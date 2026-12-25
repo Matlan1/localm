@@ -49,9 +49,22 @@ def test_a_start_file_that_ends_with_an_error_names_its_code_and_output(tmp_path
     assert not ok and said.facts == {"reason": "ended", "api_url": URL, "code": 3, "detail": "no module named torchsde"}
 
 
+def test_localms_own_comfyui_is_told_from_the_persons(tmp_path, monkeypatch):
+    from localm.media import managed_comfy
+    script = _script(tmp_path, "exit 3")
+    monkeypatch.setattr(managed_comfy, "is_managed_comfy_installed", lambda: True)
+    monkeypatch.setattr(managed_comfy, "managed_comfy_workdir", lambda *a: str(tmp_path))
+    monkeypatch.setattr(managed_comfy, "managed_comfy_launch_cmd", lambda *a: f'"{script}"')
+    assert comfy_client.ensure_comfy(URL)[1].facts == {"reason": "ended", "api_url": URL, "code": 3, "own": True}
+    monkeypatch.setattr(managed_comfy, "managed_comfy_launch_cmd", lambda *a: f'"{tmp_path / "gone" / "python"}" main.py')
+    said = comfy_client.ensure_comfy(URL)[1]
+    assert said.facts["reason"] == "cannotStart" and said.facts["own"] is True
+
+
 def test_a_command_that_cannot_run_is_named(tmp_path):
     ok, said = comfy_client.ensure_comfy(URL, launch_cmd=f'"{tmp_path / "gone" / "python"}" main.py')
     assert not ok and said.facts["reason"] == "cannotStart" and "main.py" in said.facts["command"] and said.facts["detail"]
+    assert "own" not in said.facts
 
 
 def test_no_answer_in_time_and_an_address_that_leads_elsewhere(tmp_path, monkeypatch):

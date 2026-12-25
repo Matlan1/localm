@@ -38,8 +38,8 @@ const musicGallery = createGallery({
   beforeRefresh: () => {
     refreshMusicBackend();
     refreshReloadToggle("music", "music-reload-llm");
-    musicJobs.adopt("music", (jobId) => runMusicJob(async () => jobId, false));
-    if (!musicJobs.busy) resumeComfySetup("music", $("music-log"));
+    musicJobs.adopt("music", (jobId) => runMusicJob(async () => jobId, false))
+      .then(() => { if (!musicJobs.busy) resumeComfySetup("music", $("music-log")); });
   },
 
   buildPreview: musicPreview,
@@ -406,7 +406,7 @@ $("music-generate").onclick = async () => {
   }
   await musicJobs.run(() => runMusicJob(async (log) => {
     const proceed = await checkModelsBeforeGenerate("music", log,
-      native ? nativeChoice : { model_overrides: modelOverrides.music });
+      native ? nativeChoice : { model_overrides: body.model_overrides });
     if (!proceed) return null;
     const r = await fetch("/api/music", {
       method: "POST", headers: authHeaders(), body: JSON.stringify(body),
@@ -422,7 +422,7 @@ $("music-generate").onclick = async () => {
    nothing was picked). */
 function musicModelFields(native) {
   if (native) return musicModelPicker.choice();
-  const picks = modelOverrides.music;
+  const picks = JSON.parse(JSON.stringify(modelOverrides.music || {}));
   return picks && Object.keys(picks).length ? { model_overrides: picks } : {};
 }
 
@@ -449,12 +449,12 @@ async function runMusicJob(start, mayRepeat = true) {
   log.style.display = "block";
   log.textContent = "";
   $("music-result").replaceChildren();
+  const comfy = createComfyCard("music", log, mayRepeat && (() => musicJobs.run(() => runMusicJob(start))));
   try {
     const jobId = await start(log);
     if (!jobId) return;
     showStop("music-stop", jobId);
     const missing = createMissingModelOffer(log);
-    const comfy = createComfyCard("music", log, mayRepeat && (() => musicJobs.run(() => runMusicJob(start))));
     const end = await streamJob(jobId, (line, raw) => {
       if (!missing.show(line) || !comfy.show(raw)) return;
       log.textContent += line + "\n";

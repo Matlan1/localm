@@ -2298,8 +2298,9 @@ class ComfyNotRunning(str):
     ``unsettled`` (localm's own ComfyUI is not whole), ``redirect``, ``noStart`` (nothing to
     start it with; ``folder`` is the one that was searched, ``starters`` the file names looked
     for), ``ended`` (the start file stopped at once with ``code``), ``cannotStart`` (``command``)
-    or ``tooSlow`` (no answer after ``seconds``). It also has ``api_url``, and ``detail`` with
-    the error or the end of ComfyUI's output where there is one."""
+    or ``tooSlow`` (no answer after ``seconds``); ``own`` says that it was localm's own ComfyUI.
+    It also has ``api_url``, and ``detail`` with the error or the end of ComfyUI's output where
+    there is one."""
 
     facts: dict
 
@@ -2619,10 +2620,10 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
             return False, ComfyNotRunning(
                 f"ComfyUI launcher exited immediately with code {proc.returncode}."
                 + (f" Its captured output:\n{detail}" if detail else ""),
-                "ended", api_url, code=proc.returncode, detail=detail)
+                "ended", api_url, code=proc.returncode, detail=detail, own=launch_cmd == managed_launch_cmd)
     except Exception as e:
         return False, ComfyNotRunning(f"Could not launch ComfyUI ({launch_cmd}): {e}", "cannotStart", api_url,
-                                      command=str(launch_cmd), detail=str(e))
+                                      command=str(launch_cmd), detail=str(e), own=launch_cmd == managed_launch_cmd)
     finally:
         # Close the PARENT's copy of the log handle on every path: the child
         # inherited its own dup'd descriptor, so leaving this open would leak a

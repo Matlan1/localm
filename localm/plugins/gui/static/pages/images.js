@@ -110,8 +110,8 @@ const imageGallery = createGallery({
   beforeRefresh: () => {
     refreshImageBackend().then(() => { if (imageBackend.active !== "native") refreshLoraPicker(); });
     refreshReloadToggle("image", "img-reload-llm");
-    imageJobs.adopt("imagine", followAdoptedImageJob);
-    if (!imageJobs.busy) resumeComfySetup("image", $("img-log"));
+    imageJobs.adopt("imagine", followAdoptedImageJob)
+      .then(() => { if (!imageJobs.busy) resumeComfySetup("image", $("img-log")); });
   },
 });
 
@@ -374,11 +374,10 @@ function addResultImage(name, shown) {
 
 /* Follow image job *jobId*: log lines into *log*, each saved image into the
    result area as it arrives, then the end status. */
-async function followImageJob(jobId, log, again = null) {
+async function followImageJob(jobId, log, comfy = createComfyCard("image", log)) {
   showStop("img-stop", jobId);
   const shown = new Set();
   const missing = createMissingModelOffer(log);
-  const comfy = createComfyCard("image", log, again);
   const end = await streamJob(jobId, (line, raw) => {
     if (!missing.show(line) || !comfy.show(raw)) return;
     log.textContent += line + "\n";
@@ -478,7 +477,7 @@ $("img-generate").onclick = async () => {
    nothing was picked). */
 function imageModelFields(native) {
   if (native) return imageModelPicker.choice();
-  const picks = modelOverrides.image;
+  const picks = JSON.parse(JSON.stringify(modelOverrides.image || {}));
   return picks && Object.keys(picks).length ? { model_overrides: picks } : {};
 }
 
@@ -504,9 +503,10 @@ async function generateImage(body, native, loraName, nativeChoice) {
   log.style.display = "block";
   log.textContent = "";
   $("img-result").replaceChildren();
+  const comfy = createComfyCard("image", log, () => imageJobs.run(() => generateImage(body, native, loraName, nativeChoice)));
   try {
     const proceed = await checkModelsBeforeGenerate("image", log,
-      { model_overrides: native ? undefined : modelOverrides.image, lora_name: loraName || undefined,
+      { model_overrides: native ? undefined : body.model_overrides, lora_name: loraName || undefined,
         native_models: nativeChoice.native_models });
     if (!proceed) return;
     if (native) refreshImageBackend();
@@ -515,8 +515,7 @@ async function generateImage(body, native, loraName, nativeChoice) {
     });
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || r.statusText);
-    const end = await followImageJob(data.job_id, log,
-      () => imageJobs.run(() => generateImage(body, native, loraName, nativeChoice)));
+    const end = await followImageJob(data.job_id, log, comfy);
     if (end.status === "done" && end.result) toast(t("images.generatedToast"));
     else toast(t("images.generationStatus", { status: jobStatusWord(end.status) }), end.status !== "cancelled");
   } catch (e) {

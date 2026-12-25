@@ -25,7 +25,7 @@ function sse(events) {
 
 /** The page with *own* as the state of LocaLM's own ComfyUI, installed once the setup job s1 has
  *  ended; what the page sends is in `sent`. */
-async function page({ may = ALL, own = { state: "not_installed", installed: false, target: "own" }, files = [], answers = {} } = {}) {
+async function page({ may = ALL, own = { state: "not_installed", installed: false, target: "own" }, files = [], dirs = [], answers = {} } = {}) {
   const { window } = loadAppWithPages();
   const sent = [];
   const json = (data, status = 200) => ({ ok: status < 400, status, statusText: "", text: async () => "", json: async () => data });
@@ -39,7 +39,7 @@ async function page({ may = ALL, own = { state: "not_installed", installed: fals
     if (u === "/api/activity") return json({ operations: own.state === "installing" ? [{ id: "s1", kind: "comfy-setup", status: "running" }] : [] });
     if (u === "/api/jobs/s1/events") own = { ...own, state: "installed", installed: true };
     if (u === "/api/jobs/s1/events") return sse([{ type: "line", seq: 1, text: "Installing PyTorch" }, { type: "end", seq: 2, status: "done" }]);
-    if (u.startsWith("/api/fs/dirs")) return json({ path: "D:\\c", dirs: [], files });
+    if (u.startsWith("/api/fs/dirs")) return json({ path: "D:\\c", dirs, files });
     return json({});
   };
   await runScript(window, "window.__c = { applyLanguage, setRights, createComfyCard, resumeComfySetup }; pickDirectory = async () => 'D:\\\\c';");
@@ -48,6 +48,7 @@ async function page({ may = ALL, own = { state: "not_installed", installed: fals
   const log = window.document.getElementById("img-log");
   const jobs = [];
   return { window, sent, log, jobs, installing: () => { own = { ...own, state: "installing" }; },
+    finished: () => { own = { ...own, state: "installed", installed: true }; }, broken: () => { own = { ...own, state: "corrupt", installed: false }; },
     card: () => window.document.querySelector(".comfy-card"),
     says: () => [...window.document.querySelectorAll(".comfy-card > h4, .comfy-card > p")].map((p) => p.textContent).filter(Boolean),
     buttons: () => [...window.document.querySelectorAll(".comfy-card button")].map((b) => b.textContent),
@@ -71,6 +72,8 @@ test("each reason has its sentence and only the buttons that help", async () => 
     [{ reason: "held", holder: "python.exe", pid: 7 }, /^Die Adresse http:\/\/127\.0\.0\.1:8188 ist von einem Programm belegt/, ["Erneut versuchen"]],
     [{ reason: "redirect" }, /leitet auf eine andere Adresse um/, ["Einstellungen öffnen"]],
     [{ reason: "ended", code: 3, detail: "no module" }, /Code 3/, ["Einstellungen öffnen", "Erneut versuchen"]],
+    [{ reason: "ended", own: true, code: 1 }, /^Das eigene ComfyUI von LocaLM wurde beim Starten mit einem Fehler beendet/, ["Einstellungen öffnen", "Erneut versuchen"]],
+    [{ reason: "tooSlow", own: true, seconds: 300 }, /innerhalb von 300 Sekunden/, ["Erneut versuchen", "Einstellungen öffnen"]],
     [{ reason: "cannotStart", command: "x.bat" }, /: x\.bat\./, ["Einstellungen öffnen"]],
     [{ reason: "tooSlow", seconds: 300 }, /innerhalb von 300 Sekunden/, ["Erneut versuchen", "Einstellungen öffnen"]],
   ];
@@ -100,9 +103,30 @@ test("a person without the right for settings sees the sentence and no button th
   await p.show(NO_START);
   assert.deepEqual(p.buttons(), ["Erneut versuchen"]);
   assert.ok(p.says().includes(DE["loadNotice.askOwner"]));
+  assert.match(p.says()[1], /^LocaLM weiß nicht, wo ComfyUI liegt/);
   assert.doesNotMatch(p.card().textContent, /Einstellungen/);
   await p.show({ reason: "redirect" });
   assert.deepEqual(p.buttons(), []);
+});
+
+test("a person who may change settings but is not the owner gets no button for the owner's fields", async () => {
+  const p = await page({ may: { owner: false, settings: true, models: true, plugins: false } });
+  const opened = [];
+  p.window.gotoSetting = (key, plugin) => opened.push([key, plugin]);
+  for (const event of [{ reason: "redirect" }, { reason: "cannotStart", command: "x" }]) {
+    await p.show(event);
+    assert.deepEqual(p.buttons(), []);
+    assert.ok(p.says().includes(DE["loadNotice.askOwner"]));
+  }
+  await p.show(NO_START);
+  assert.deepEqual(p.buttons(), [DE["settings.comfy.setup"], "Erneut versuchen"]);
+  assert.doesNotMatch(p.card().textContent, /Einstellungen >/);
+  await p.show({ reason: "tooSlow", seconds: 30 });
+  await p.press("Einstellungen öffnen");
+  p.window.__c.setRights({ may: ALL, network_bind: false });
+  await p.show({ reason: "redirect" });
+  await p.press("Einstellungen öffnen");
+  assert.deepEqual(opened, [["comfy_launch_timeout", ""], ["api_url", "image"]]);
 });
 
 test("the setup runs on the spot, changes which ComfyUI is used, then the same job starts again", async () => {
@@ -130,7 +154,7 @@ test("a setup that runs already is followed, not started a second time", async (
 test("an incomplete install is repaired, an unused one is only switched to", async () => {
   const p = await page({ own: { state: "corrupt", installed: false, target: "own" } });
   await p.show({ reason: "unsettled" });
-  assert.deepEqual(p.buttons(), [DE["settings.comfy.repair"]]);
+  assert.deepEqual(p.buttons(), [DE["settings.comfy.repair"], "Erneut versuchen"]);
   assert.ok(p.says().includes(DE["settings.comfy.repairBody"]));
   await p.press(DE["settings.comfy.repair"]);
   assert.deepEqual(p.sent, [["POST", "/api/comfy/repair", null]]);
@@ -147,6 +171,12 @@ test("a folder without ComfyUI is named and not saved, a right one is saved for 
   await empty.press("ComfyUI-Ordner wählen");
   assert.ok(empty.says().some((line) => line.startsWith("D:\\c enthält kein ComfyUI. Es wurde nichts gespeichert.")));
   assert.deepEqual([empty.sent, empty.jobs], [[], []]);
+  for (const [dirs, saved] of [[[], 0], [["models", ".venv"], 1]]) {
+    const source = await page({ files: ["main.py"], dirs });
+    await source.show(NO_START);
+    await source.press("ComfyUI-Ordner wählen");
+    assert.equal(source.sent.length, saved);
+  }
   const right = await page({ files: ["Run.bat"] });
   await right.show(NO_START);
   await right.press("ComfyUI-Ordner wählen");
@@ -168,6 +198,91 @@ test("after a reload the setup is shown to its end on the page that began it, an
   assert.match(p.log.textContent, /Installing PyTorch/);
   assert.deepEqual(p.says(), [DE["comfyCard.ready"], DE["comfyCard.pressGenerate"]]);
   assert.deepEqual([p.buttons(), p.sent], [[], []]);
+});
+
+test("a setup that another page has finished is used, a lost connection and a failure are said", async () => {
+  const done = await page({ answers: { "/api/comfy/setup": (json) => {
+    done.finished();
+    return json({ detail: "A managed ComfyUI already exists." }, 409);
+  } } });
+  await done.show(NO_START);
+  await done.press(DE["settings.comfy.setup"]);
+  assert.deepEqual(done.jobs, ["again"]);
+  const lost = await page({ answers: { "/api/jobs/s1/events": () => ({ ok: false, status: 404 }) } });
+  await lost.show(NO_START);
+  await lost.press(DE["settings.comfy.setup"]);
+  assert.ok(lost.says().includes(DE["settings.comfy.noLiveOutput"]));
+  assert.deepEqual([lost.jobs, lost.window.sessionStorage.getItem("localm.comfySetup")], [[], "image"]);
+  const failed = await page({ answers: { "/api/jobs/s1/events": () => {
+    failed.broken();
+    return sse([{ type: "line", seq: 1, text: "no space left" }, { type: "end", seq: 2, status: "failed" }]);
+  } } });
+  await failed.show(NO_START);
+  await failed.press(DE["settings.comfy.setup"]);
+  assert.deepEqual(failed.buttons(), [DE["settings.comfy.repair"], "Erneut versuchen"]);
+  assert.match(failed.log.textContent, /no space left/);
+  const later = await page();
+  later.broken();
+  later.window.sessionStorage.setItem("localm.comfySetup", "image");
+  later.window.__c.resumeComfySetup("image", later.log);
+  await wait(120);
+  assert.deepEqual(later.buttons(), [DE["settings.comfy.repair"]]);
+});
+
+/** The Images page after a job that found no ComfyUI; *extra* are further answers. */
+async function failedImage(extra = {}, own = undefined) {
+  const p = await page({ own, answers: { "/api/imagine": (json) => json({ job_id: "j1" }),
+    "/api/jobs/j1/events": () => sse([{ type: "line", seq: 1, text: "job line" }, { type: "comfy_missing", seq: 2, api_url: URL_, text: "the text", ...NO_START },
+      { type: "line", seq: 3, text: "the text" }, { type: "end", seq: 4, status: "failed" }]), ...extra } });
+  p.generate = async (prompt) => {
+    p.window.document.getElementById("img-prompt").value = prompt;
+    p.window.document.getElementById("img-generate").click();
+    await wait(250);
+  };
+  p.made = () => p.sent.filter(([, url]) => url === "/api/imagine").map(([, , body]) => body);
+  await p.generate("one");
+  return p;
+}
+
+test("a new job while the setup runs keeps its own log, and the setup switches and starts nothing later", async () => {
+  const gate = {};
+  const hold = (name) => new Promise((resolve) => { gate[name] = resolve; });
+  const setup = hold("setup");
+  let checks = 0;
+  const check = hold("check");
+  const p = await failedImage({
+    "/api/jobs/s1/events": () => {
+      const rest = sse([{ type: "line", seq: 1, text: "late setup line" }, { type: "end", seq: 2, status: "done" }]).body.getReader();
+      return { ok: true, status: 200, body: { getReader: () => ({ read: async () => { await setup; return rest.read(); } }) } };
+    },
+    "/api/media/image/preflight": async (json) => { if (++checks === 2) await check; return json({ missing: [] }); },
+  }, { state: "not_installed", installed: false, target: "user" });
+  await p.press(DE["settings.comfy.setup"]);
+  assert.equal(p.says()[0], DE["comfyCard.settingUp"]);
+  await p.generate("two");
+  gate.setup();
+  await wait(150);
+  gate.check();
+  await wait(300);
+  assert.doesNotMatch(p.log.textContent, /late setup line/);
+  assert.match(p.log.textContent, /job line/);
+  assert.deepEqual(p.made().map((body) => body.prompt), ["one", "two"]);
+  assert.ok(!p.sent.some(([method]) => method === "PATCH"));
+  assert.equal(p.window.sessionStorage.getItem("localm.comfySetup"), null);
+});
+
+test("the same job again does not take a model that was chosen later", async () => {
+  const p = await page({ answers: { "/api/imagine": (json) => json({ job_id: "j1" }),
+    "/api/jobs/j1/events": () => sse([{ type: "comfy_missing", seq: 1, api_url: URL_, text: "the text", ...NO_START }, { type: "end", seq: 2, status: "failed" }]) } });
+  await runScript(p.window, "modelOverrides.image = { 4: { ckpt_name: 'first' } };");
+  p.window.document.getElementById("img-prompt").value = "one";
+  p.window.document.getElementById("img-generate").click();
+  await wait(250);
+  await runScript(p.window, "modelOverrides.image[4].ckpt_name = 'later';");
+  await p.press("Erneut versuchen");
+  await wait(200);
+  const models = p.sent.filter(([, url]) => /imagine$|preflight$/.test(url)).map(([, , body]) => body.model_overrides[4].ckpt_name);
+  assert.deepEqual(models, ["first", "first", "first", "first"]);
 });
 
 test("the three pages hand the reason to the card and start the same job again", async () => {

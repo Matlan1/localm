@@ -37,8 +37,8 @@ const videoGallery = createGallery({
   beforeRefresh: () => {
     refreshVideoBackend();
     refreshReloadToggle("video", "video-reload-llm");
-    videoJobs.adopt("video", (jobId) => runVideoJob(async () => jobId, false));
-    if (!videoJobs.busy) resumeComfySetup("video", $("video-log"));
+    videoJobs.adopt("video", (jobId) => runVideoJob(async () => jobId, false))
+      .then(() => { if (!videoJobs.busy) resumeComfySetup("video", $("video-log")); });
   },
 
   buildPreview: videoPreview,
@@ -301,7 +301,7 @@ $("video-generate").onclick = async () => {
   }
   await videoJobs.run(() => runVideoJob(async (log) => {
     const proceed = await checkModelsBeforeGenerate("video", log,
-      { model_overrides: native ? undefined : modelOverrides.video,
+      { model_overrides: native ? undefined : body.model_overrides,
         native_models: nativeChoice.native_models });
     if (!proceed) return null;
     if (native) refreshVideoBackend();
@@ -319,7 +319,7 @@ $("video-generate").onclick = async () => {
    (each left out when empty). */
 function videoModelFields(native) {
   if (native) return videoModelPicker.choice();
-  const picks = modelOverrides.video;
+  const picks = JSON.parse(JSON.stringify(modelOverrides.video || {}));
   const { loras } = videoModelPicker.choice();
   return { ...(picks && Object.keys(picks).length ? { model_overrides: picks } : {}),
            ...(loras ? { loras } : {}) };
@@ -350,12 +350,12 @@ async function runVideoJob(start, mayRepeat = true) {
   log.style.display = "block";
   log.textContent = "";
   $("video-result").replaceChildren();
+  const comfy = createComfyCard("video", log, mayRepeat && (() => videoJobs.run(() => runVideoJob(start))));
   try {
     const jobId = await start(log);
     if (!jobId) return;
     showStop("video-stop", jobId);
     const missing = createMissingModelOffer(log);
-    const comfy = createComfyCard("video", log, mayRepeat && (() => videoJobs.run(() => runVideoJob(start))));
     const end = await streamJob(jobId, (line, raw) => {
       if (!missing.show(line) || !comfy.show(raw)) return;
       log.textContent += line + "\n";
