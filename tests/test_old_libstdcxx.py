@@ -81,7 +81,7 @@ def test_every_other_linux_stays_as_it_is(linux, debian, system, needs):
 
 
 def test_no_x86_library_on_another_processor(linux, debian, monkeypatch):
-    monkeypatch.setattr(sl, "_machine_arch", lambda: "arm64")
+    monkeypatch.setattr(sl, "_machine_arch", lambda: "s390x")
     target = linux("3.4.29")
     sl._bundle_missing_native_deps(target)
     assert [f.name for f in target.iterdir()] == ["libllama.so.1"]
