@@ -149,6 +149,7 @@ HIDDEN_RENDERED_BY = {
     "main_gpu_index": "app/settings-perf.js", "gpu_split_indices": "app/settings-perf.js",
     "gpu_split_ratios": "app/settings-perf.js", "max_resident_models": "app/settings-perf.js",
     "pinned_models": "app/settings-perf.js",
+    "gpu_choice_follows": "app/settings-perf.js", "gpu_choice": None,
     "user_avatar": "pages/settings.js", "user_name": "pages/settings.js",
     "model_avatar_default": "pages/settings.js", "model_avatar_overrides": "pages/settings.js",
     "logo_style": "app/logo.js", "language": "app/i18n.js",

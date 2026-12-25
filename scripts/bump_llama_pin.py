@@ -31,7 +31,7 @@ WHAT IT CHECKS BEFORE WRITING:
   * the release has a sha256 digest for every asset and at least
     ``MIN_ASSETS`` of them;
   * with ``--write``: the CUDA builds of the target tag have code for the GPU chips
-    localm's table states (``cuda_builds.check``, downloads about 1.1 GB);
+    localm's table states (``cuda_builds.check``, downloads about 2.5 GB);
   * every ``tokenizer.ggml.pre`` string the target tag accepts is covered by the
     pre-tokenizer guard (``check_pretokenizer_redos.check_names``);
   * each edited region is found exactly once.

@@ -17,13 +17,13 @@ async function waitFor(fn, timeout = 800) {
 
 // Records calls; serves /api/gpus (configurable gpu list) + the bootstrap
 // endpoints every loadApp() init pass hits.
-function makeFetch(calls, { gpus = [], mainGpuIndex = null } = {}) {
+function makeFetch(calls, { gpus = [], mainGpuIndex = null, follows } = {}) {
   return async (url, opts = {}) => {
     const u = String(url);
     const method = (opts.method || "GET").toUpperCase();
     calls.push({ u, method, body: opts.body });
     if (u.includes("/api/gpus"))
-      return { ok: true, status: 200, json: async () => ({ gpus, main_gpu_index: mainGpuIndex }) };
+      return { ok: true, status: 200, json: async () => ({ gpus, main_gpu_index: mainGpuIndex, gpu_choice_follows: follows }) };
     if (u.endsWith("/v1/config") && method === "GET")
       return { ok: true, status: 200, json: async () => ({ n_ctx: 8192, n_gpu_layers: 99 }) };
     if (u.endsWith("/v1/config") && method === "PATCH")
@@ -99,4 +99,19 @@ test("changing the selection PATCHes main_gpu_index to /v1/config", async () => 
   const patch = calls.find((c) => c.u.endsWith("/v1/config") && c.method === "PATCH");
   const body = JSON.parse(patch.body);
   assert.equal(body.main_gpu_index, 1, "PATCH carries the newly selected index");
+});
+
+test("what stays when cards change places is shown and saved, only with two or more cards", async () => {
+  const calls = [];
+  const gpus = [{ index: 0, name: "GPU A" }, { index: 1, name: "GPU B" }];
+  const { window } = loadApp({ fetchImpl: makeFetch(calls, { gpus, mainGpuIndex: 0, follows: "number" }) });
+  const doc = window.document, follows = doc.getElementById("perf-gpu-follows");
+  assert.equal(follows.closest("[hidden]")?.id, "perf-gpu-select-row", "hidden until two cards are known");
+  assert.ok(await waitFor(() => !follows.closest("[hidden]")));
+  assert.equal(follows.value, "number");
+  assert.deepEqual([...follows.options].map((o) => o.textContent), ["Keep the chosen card", "Keep the number"]);
+  follows.value = "card";
+  follows.dispatchEvent(new window.Event("change", { bubbles: true }));
+  assert.ok(await waitFor(() => calls.some((c) => c.method === "PATCH")));
+  assert.deepEqual(JSON.parse(calls.find((c) => c.method === "PATCH").body), { gpu_choice_follows: "card" });
 });

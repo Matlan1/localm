@@ -1312,14 +1312,16 @@ rem  :heartbeat_start more than once per run (retry after a certificate
 rem  fallback), and a shared path lets a still-sleeping OLD loop see a
 rem  just-recreated file disappear again and keep printing after the NEW step
 rem  already finished - measured live while building this, it doubles every
-rem  heartbeat line after the first retry.
+rem  heartbeat line after the first retry. The loop also ends when %STMP% is
+rem  gone: setup deletes that folder, and the flag in it, as its last step. See
+rem  test_the_heartbeat_ends_when_setup_deletes_its_temporary_folder.
 rem ===========================================================================
 :heartbeat_start
 set /a HBSEQ+=1
 set "HBFLAG=%STMP%\localm_setup_hb.%HBSEQ%.flag"
 if exist "%HBFLAG%" del "%HBFLAG%" >nul 2>nul
 start "" /b powershell -NoProfile -Command ^
-  "while (-not (Test-Path -LiteralPath '%HBFLAG%')) { Start-Sleep -Seconds %~1; if (-not (Test-Path -LiteralPath '%HBFLAG%')) { Write-Host '%~2' } }; Remove-Item -LiteralPath '%HBFLAG%' -ErrorAction SilentlyContinue"
+  "function on { (Test-Path -LiteralPath '%STMP%') -and -not (Test-Path -LiteralPath '%HBFLAG%') }; while (on) { Start-Sleep -Seconds %~1; if (on) { Write-Host '%~2' } }; Remove-Item -LiteralPath '%HBFLAG%' -ErrorAction SilentlyContinue"
 goto :eof
 
 :heartbeat_stop

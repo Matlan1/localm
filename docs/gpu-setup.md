@@ -29,7 +29,8 @@ GPU: CUDA0 (cuda) - used for inference
 If it says `CPU mode only`, or that the card is not used, the lines around it say why and what to run. In the page, the same
 check is under **Settings > System > Diagnostics > Run diagnostics** (Advanced view).
 
-`localm gpus` lists the cards LocaLM sees and their memory. If it shows no memory on Linux for an Intel card or for AMD graphics
+`localm gpus` lists the cards LocaLM sees and their memory. If you have several, it and **Settings** also name a card the installed
+engine cannot use; GGUF models run without it. If it shows no memory on Linux for an Intel card or for AMD graphics
 built into the processor, add yourself to the `render` group and log in again:
 
 ```bash

@@ -7,7 +7,7 @@
 
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
 import { iconEl } from "./icons.js";
-import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, currentConv, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedText, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
+import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatNotAllowedText, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, connectStore, currentConv, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedText, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshCtxLimit, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
 import { $, GIB, TOOL_CALL_DELIM, authHeaders, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
 import { fitTable } from "./table-fit.js";
 import { currentLanguage, hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
@@ -17,7 +17,7 @@ import { openServicesWindow, searchWordsLines } from "./search-services.js";
 import { chatSamplers, parseSamplerHeader, unreportedSamplers } from "./samplers.js";
 import { execChatCommand, handleSlashSubmit } from "./slash.js";
 import { CORE_VIEWS, VIEWS, _applyActiveClasses, closeNav, showView } from "./tabs.js";
-import { pageText, setRights } from "./remedies.js";
+import { mayDo, pageText, setRights } from "./remedies.js";
 
 /* ================================================================ */
 /*  Settings: performance sliders (GPU layers + context) + VRAM est  */
@@ -443,6 +443,12 @@ export function syncIndexSpaceHint(indexSpace) {
   }
 }
 
+/** ": not used for GGUF models, ..." for a card the installed engine cannot use, else "". */
+function _leftOut(g) {
+  return g.left_out ? ": " + t(g.left_out === "driver" ? "settings.perf.leftOutDriver"
+                                                       : "settings.perf.leftOutCode") : "";
+}
+
 /** Populate the "Main GPU" selector from GET /api/gpus: one option per detected
  *  device (name + total VRAM), pre-selected on the currently configured index.
  *  Hidden entirely on a single-GPU box (the common case) - there is nothing
@@ -469,12 +475,13 @@ export async function refreshMainGpuSelector() {
       const opt = document.createElement("option");
       opt.value = String(g.index);
       const gb = typeof g.total === "number" ? ` (${_perfGiB(g.total)} GB)` : "";
-      opt.textContent = `${g.index}: ${g.name || "GPU " + g.index}${gb}`;
+      opt.textContent = `${g.index}: ${g.name || "GPU " + g.index}${gb}${_leftOut(g)}`;
       sel.appendChild(opt);
     }
     const current = typeof data.main_gpu_index === "number" ? data.main_gpu_index : 0;
     sel.value = String(current);
     sel.disabled = data.index_space === "nvidia-smi" || data.index_space === "driver";
+    $("perf-gpu-follows").value = data.gpu_choice_follows || "card";
     row.hidden = false;
     syncIndexSpaceHint(data.index_space ?? null);   // after row.hidden - it reads it
   } catch {
@@ -487,15 +494,15 @@ export async function refreshMainGpuSelector() {
  *  saves on its own instead of waiting for the shared Apply button), then
  *  populate it. */
 export function setupMainGpuSelector() {
-  const sel = $("perf-main-gpu");
+  const sel = $("perf-main-gpu"), follows = $("perf-gpu-follows");
   if (!sel) return;
-  sel.onchange = async () => {
-    const idx = Number(sel.value);
-    if (!Number.isInteger(idx) || idx < 0) return;   // options are always valid indices
+  sel.onchange = follows.onchange = async (e) => {
+    const idx = Number(sel.value), main = e.target === sel;
+    if (main && (!Number.isInteger(idx) || idx < 0)) return;   // options are always valid indices
     try {
       const r = await fetch("/v1/config", {
         method: "PATCH", headers: authHeaders(),
-        body: JSON.stringify({ main_gpu_index: idx }),
+        body: JSON.stringify(main ? { main_gpu_index: idx } : { gpu_choice_follows: follows.value }),
       });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
       toast(t("settings.perf.savedNextLoad"));
@@ -508,6 +515,7 @@ export function setupMainGpuSelector() {
 // checkbox toggle can re-render the ratio row (device names) without a
 // second network round trip.
 let _lastSplitGpus = [];
+const _isLeftOut = (index) => _lastSplitGpus.some((g) => g.index === index && g.left_out);
 
 // The checked GPUs in load order: the stored gpu_split_indices order, then
 // each newly checked GPU at the end.
@@ -529,6 +537,7 @@ function _checkedInOrder(list) {
 function renderGpuSplitOrder(order) {
   const line = $("perf-gpu-split-order");
   if (!line) return;
+  order = order.filter((i) => !_isLeftOut(i));
   if (order.length < 2) { line.hidden = true; return; }
   line.textContent = t("settings.perf.splitOrder",
     { order: order.map((i) => t("settings.perf.splitOrderGpu", { index: i })).join(", ") });
@@ -603,7 +612,7 @@ function renderGpuSplitRatioRow(gpus, checkedIndices, presetRatios) {
 function renderGpuSingleHint(gpus, checkedIndices) {
   const hint = $("perf-gpu-single-hint");
   if (!hint) return;
-  if (checkedIndices.length !== 1) { hint.hidden = true; return; }
+  if (checkedIndices.length !== 1 || _isLeftOut(checkedIndices[0])) { hint.hidden = true; return; }
   const idx = checkedIndices[0];
   const gpu = gpus.find((g) => g.index === idx);
   hint.textContent = t("settings.perf.singleGpuHint",
@@ -645,7 +654,7 @@ export async function refreshGpuSplitCheckboxes() {
       cb.onchange = onGpuSplitCheckboxChange;
       label.appendChild(cb);
       const gb = typeof g.total === "number" ? ` (${_perfGiB(g.total)} GB)` : "";
-      label.appendChild(document.createTextNode(` ${g.index}: ${g.name || "GPU " + g.index}${gb}`));
+      label.appendChild(document.createTextNode(` ${g.index}: ${g.name || "GPU " + g.index}${gb}${_leftOut(g)}`));
       list.appendChild(label);
     }
     // indices (not `current`, a Set) preserves the stored ORDER, which is what
@@ -705,7 +714,7 @@ async function _saveGpuSplit() {
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
     toast(ratioWarning ? ratioWarning
         : !value ? t("settings.perf.splitDisabledToast")
-        : value.length === 1 ? t("settings.perf.singleGpuToast", { index: value[0] })
+        : value.length === 1 && !_isLeftOut(value[0]) ? t("settings.perf.singleGpuToast", { index: value[0] })
                 : t("settings.perf.savedNextLoad"),
           !!ratioWarning);
   } catch (e) {
@@ -2647,10 +2656,42 @@ function _pluginNavButton(p, cls) {
     p.builtin && hasKey(key) ? key : "");
 }
 
-/** Rebuild the plugin portion of the nav rail from the active-with-a-tab
- *  plugins, then re-derive VIEWS and re-assert the active tab. */
+const CHAT_RIGHT_POLL_MS = 30000;
+let _chatRightTimer = null;
+
+/** In place of the message box, the page of a key that may not chat says so and who can
+ *  allow it, and asks again until it is allowed. Then the box is back and the page
+ *  reads what a chat needs. */
+export function syncChatAllowed(allowed) {
+  const note = $("chat-not-allowed");
+  if (!note) return;
+  const changed = chat.allowed !== allowed;
+  chat.allowed = allowed;
+  note.hidden = allowed;
+  note.textContent = allowed ? "" : chatNotAllowedText();
+  for (const row of document.querySelectorAll("#view-chat .composer, #view-chat .composer-row")) {
+    row.style.display = allowed ? "" : "none";
+  }
+  if (!allowed) _askChatRightLater();
+  if (!changed) return;
+  if (!chatBusy()) renderChat();
+  renderConvList();
+  refreshModels();
+  if (allowed) refreshCtxLimit().then(connectStore);
+}
+
+/** Reads the rights again after a while, for as long as the key may not chat. */
+function _askChatRightLater() {
+  clearTimeout(_chatRightTimer);
+  _chatRightTimer = setTimeout(async () => {
+    await refreshPluginCommands();
+    if (!chat.allowed) _askChatRightLater();
+  }, CHAT_RIGHT_POLL_MS);
+}
+onLanguageReload(() => { if (!chat.allowed) syncChatAllowed(false); });
+
 /* Show only the core tabs the current key's scopes grant. chat is the baseline
- * anchor and is NEVER hidden (chatting needs no scope); models/plugins/settings
+ * anchor and is NEVER hidden (syncChatAllowed says when the key may not chat); models/plugins/settings
  * render only when the key holds models:read / plugins:read / config:read. A tab
  * the key lacks is not shown at all (no show-then-"no access"). Driven by
  * /api/capabilities .core. If the active view becomes hidden (e.g. a remembered
@@ -2658,6 +2699,7 @@ function _pluginNavButton(p, cls) {
  * never parked on an inaccessible view. */
 export function applyCoreTabVisibility(core) {
   if (!core) return;
+  syncChatAllowed(core.chat !== false);
   const activeView = (document.querySelector(".view.active") || {}).id;
   let activeHidden = false;
   for (const view of ["models", "plugins", "settings"]) {
@@ -3245,15 +3287,20 @@ const LIVE_RENDER_MS = 50;
  *  conversation again, with offer.why (why the server did not switch) shown
  *  beside it when present. Returns the row, or null when there is no chat to
  *  show it in. The row is not saved with the chat; a later re-render or
- *  another send removes it. */
+ *  another send removes it. With offer.grammar the button installs the grammar package first. */
 function showMediaOffer(conv, offer) {
   const box = $("chat-messages");
   if (!box) return null;
   const row = el("div", "media-offer");
   const btn = el("button", "btn-secondary routed-chip routed-suggest");
-  btn.appendChild(iconEl("models", "btn-ic"));
-  btn.appendChild(document.createTextNode(t("chat.routed.answerWith", { model: offer.suggest })));
-  btn.onclick = () => {
+  if (!offer.grammar) btn.appendChild(iconEl("models", "btn-ic"));
+  btn.appendChild(document.createTextNode(offer.grammar ? t("chat.grammar.install") : t("chat.routed.answerWith", { model: offer.suggest })));
+  btn.onclick = offer.grammar ? async () => {
+    if (!(await window.installModelPackages(t("chat.grammar").split(" (")[0], btn, true))) return;
+    if (!btn.isConnected || chat.busy) { toast(t("plugins.done.install", { name: "xgrammar" })); return; }
+    renderChat();
+    runCompletion(conv);
+  } : () => {
     row.remove();
     if (currentConv() !== conv || chat.busy) return;
     if ([...modelSelect.options].some((o) => o.value === offer.suggest)) {
@@ -3784,6 +3831,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     readOk = true;
   } catch (e) {
     removeStatusIndicator(liveBody);
+    if (e.status === 403) refreshPluginCommands();   // the owner may have stopped this key's chat
     if (e.name === "AbortError" && cutAtCall && !signal.aborted) {
       // The stream was cut at its first tool call: the reply is complete.
       readOk = true;
@@ -3870,6 +3918,9 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
         : t("chat.requestFailed", { message: e.message }), true);
       const suggest = !pinnedModel && e.routing && e.routing.suggested;
       if (suggest) mediaOffer = { suggest, why: askReasonText(e.routing) };
+      else if (/xgrammar, is not installed/.test(e.detail) && mayDo("packages") && !modelCache.peer_routes?.[modelName]) {
+        mediaOffer = { grammar: true, why: `${pageText(e.detail)} ${t("chat.grammar.why")}` };
+      }
     }
   } finally {
     signal.removeEventListener("abort", forwardAbort);

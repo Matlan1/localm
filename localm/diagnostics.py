@@ -343,7 +343,8 @@ def check_gpu_kernels(find_binary_dir: Optional[Callable] = None) -> Optional[Ch
                                                                  is_integrated,
                                                                  setup_command,
                                                                  used_cards)
-    from localm.setup_llama import HipLibrariesError
+    from localm.card_code import unfit_cards
+    from localm.setup_llama import HipLibrariesError, card_family
     try:
         found = cards_and_kernels(Path(binary_dir))
     except (HipLibrariesError, OSError) as e:
@@ -358,6 +359,9 @@ def check_gpu_kernels(find_binary_dir: Optional[Callable] = None) -> Optional[Ch
     cards, have = found
     used = used_cards(cards)
     missing = [a for a in used if a not in have]
+    if missing:         # one beside a card with kernels is left out of every load
+        out = {c.chip for c in unfit_cards(card_family.engine(Path(binary_dir)), ask=True)}
+        used, missing = ([a for a in found if a not in out] for found in (used, missing))
     unused = list(dict.fromkeys(c.arch for c in cards
                                 if c.arch not in used and c.arch not in have))
     guessed = list(dict.fromkeys(

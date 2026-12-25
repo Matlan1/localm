@@ -439,6 +439,19 @@ class TestGpusCli:
         assert r.exit_code == 0, r.output
         assert shown in self._flat(r.output)
 
+    def test_the_number_the_card_has_now_is_marked_and_said(self, cli_runner, monkeypatch):
+        from localm import config, gpu_choice
+        from localm.cli import main
+        monkeypatch.setattr(gpu_choice, "_settled", None)
+        monkeypatch.setattr(gpu_choice, "_VISIBILITY", ())
+        config.update_config(lambda cfg: cfg.update(
+            main_gpu_index=1, gpu_choice={"names": {"1": "RTX 4090"}}))
+        gpus = [dict(g, free_scope=FREE_SCOPE_DEVICE) for g in self._GPUS]
+        with patch("localm.discover.list_gpus", return_value=(gpus, GPU_PROBE_OK)):
+            said = [self._flat(cli_runner.invoke(main, ["gpus"]).output) for _ in range(2)]
+        assert "it is GPU 0 now and was GPU 1" in said[0] and "is GPU 0 now" not in said[1]
+        assert all("0 RTX 4090 20.0 GB free / 24.0 GB total (configured)" in s for s in said)
+
     def test_lists_detected_gpus(self, cli_runner):
         from localm.cli import main
         with patch("localm.discover.list_gpus",

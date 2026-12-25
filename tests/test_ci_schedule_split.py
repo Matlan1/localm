@@ -2,8 +2,8 @@
 """The nightly and weekly crons of .github/workflows/ci.yml.
 
 The nightly cron runs exactly test, gui-tests, optional-stacks, lint,
-voice-stack, proxy-tests and native-decode, behind the changes job that may skip
-them; it fires on every day but Monday, when the weekly cron runs them. A pull request
+voice-stack, proxy-tests, native-decode and real-update, behind the changes job that
+may skip them; it fires on every day but Monday, when the weekly cron runs them. A pull request
 without a label runs no pin-currency check. Each job's `if:` is evaluated here, from
 the real workflow text, under each trigger, by a small evaluator for the
 GitHub Actions expression subset the file uses.
@@ -25,9 +25,9 @@ NIGHTLY = "7 0 * * 0,2-6"
 WEEKLY = "7 0 * * 1"
 
 #: The jobs a pull request starts only when scripts/ci_scope.py says so.
-SCOPED_JOBS = {"gui-tests", "optional-stacks", "lint", "voice-stack", "proxy-tests", "native-decode"}
+SCOPED_JOBS = {"gui-tests", "optional-stacks", "lint", "voice-stack", "proxy-tests", "native-decode", "real-update"}
 NIGHTLY_JOBS = {"test-shard", "test", "gui-tests", "optional-stacks", "lint", "voice-stack",
-                "proxy-tests", "native-decode"}
+                "proxy-tests", "native-decode", "real-update"}
 GATE = "changes"
 WEEKLY_JOBS = NIGHTLY_JOBS | {
     "abi-check", "comfyui-pin-check", "llama-rocm-pin-check",
@@ -273,7 +273,7 @@ def test_the_push_trigger_runs_the_same_jobs_as_before_the_split():
 
 @pytest.mark.parametrize("labels,expected_present,expected_absent", [
     ((), {"lint", "python-pr-gate-plan", "voice-stack",
-          "proxy-tests", "gui-tests", "optional-stacks", "merge-policy", "native-decode"},
+          "proxy-tests", "gui-tests", "optional-stacks", "merge-policy", "native-decode", "real-update"},
      {"test", "comfyui-pin-check", "llama-rocm-pin-check"}),
     (("full-ci",), {"lint", "test", "gui-tests", "optional-stacks", "merge-policy"},
      {"python-pr-gate-plan"}),

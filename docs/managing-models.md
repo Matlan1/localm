@@ -326,8 +326,8 @@ If the code needs a Python package that is missing, LocaLM names it. Press **ins
 localm install-packages MODEL
 ```
 
-You see the list before anything is installed. LocaLM installs only packages it has on a reviewed list: timm, open_clip, torchaudio
-and, on Linux, flash-linear-attention. `localm install-packages --list` shows what was added.
+You see the list before anything is installed. LocaLM installs only packages it has on a reviewed list: timm, open_clip, torchaudio,
+xgrammar and, on Linux, flash-linear-attention. `localm install-packages --list` shows what was added.
 
 ## Convert a model llama.cpp cannot read
 

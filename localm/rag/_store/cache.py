@@ -119,6 +119,9 @@ def _bm25_nbytes(index: BM25) -> int:
     size += sys.getsizeof(idf) + len(idf) * _FLOAT_BYTES
     lengths = getattr(index, "_lengths", ())
     size += sys.getsizeof(lengths) + len(lengths) * 2 * _INT_BYTES
+    counting = getattr(index, "_counting", ())
+    size += (sys.getsizeof(getattr(index, "_langs", None)) + sys.getsizeof(counting)
+             + len(counting) * _INT_BYTES)
     return size
 
 
@@ -285,7 +288,7 @@ class _SnapshotCache:
             if index is not None:
                 return index
             index = BM25([c["text"] for c in snap.chunks],
-                         stop_words=ENGLISH_STOP_WORDS)
+                         stop_words=ENGLISH_STOP_WORDS, languages=True)
             self._keep(snap, "bm25", index, _bm25_nbytes(index))
             return index
 
