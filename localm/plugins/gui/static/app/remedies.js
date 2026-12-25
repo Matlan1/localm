@@ -34,7 +34,7 @@ export const REMEDIES = {
     "rest": "[^\\n]{1,300}?",
     "program": "(?<![^\\s();])[^\\s();]{1,300}(?: [^\\s();]{1,300}){0,2}",
     "files": "(?<![\\w.+-])[\\w.+-]{1,100}(?:, [\\w.+-]{1,100}){0,40}",
-    "file": "(?:(?<=: )|(?<![^\\n]))[^\\n:]{1,200}",
+    "file": "(?:(?<=:\\s)|(?<![^\\n]))[^\\n:]{1,200}",
     "package": "(?<![\\w.-])[\\w.-]{1,100}",
     "version": "\\d[\\w.+!-]{0,99}",
     "path": "[^\\n]{1,300}?",
@@ -1440,13 +1440,12 @@ function _swap(text, patterns) {
   for (const { remedy, says, pattern } of patterns) {
     out = out.replace(pattern, (...found) => {
       const gaps = typeof found.at(-1) === "object" ? found.pop() : {};
-      gaps.package ??= gaps.file;
       const rest = gaps.rest || "";
       const after = found.at(-1)[found.at(-2) + found[0].length] || "";
       const stop = found[0].endsWith(".") ? "." : "";
       // Nothing is left of a sentence of its own; of the end of another one, its full stop.
       if (!remedy.to) return /(^|[.!?\n])\s*$/.test(found.at(-1).slice(0, found.at(-2))) ? "" : stop;
-      let said = (/^[^\w'{]/.test(says) ? ". " : "") + _sentence(remedy, { ...gaps, said: found[0].replace(/\.$/, "") })
+      let said = (/^[^\w'{-]/.test(says) ? ". " : "") + _sentence(remedy, { ...gaps, package: gaps.package ?? gaps.file, said: found[0].replace(/\.$/, "") })
         + (rest && ` ${rest[0].toUpperCase()}${rest.slice(1)}.`);
       if (_opens(remedy, found.at(-1).slice(0, found.at(-2)))) said = said[0].toUpperCase() + said.slice(1);
       return !stop && /[,;:)]/.test(after) ? said.replace(/\.$/, "") : said;

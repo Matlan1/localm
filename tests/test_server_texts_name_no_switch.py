@@ -12,7 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_server_texts_have_a_remedy import ROOT, SHOWN_AS_JOB, TERMINAL, swapped, texts
+from tests.test_server_texts_have_a_remedy import SHOWN_AS_JOB, TERMINAL, swapped, texts
+
+ROOT = Path(__file__).resolve().parent.parent
 
 SWITCH = re.compile(r"(?:^|[\s(\"'`\[])--[a-z][a-z-]+|\bcommand line\b|\bin (?:a|the|your) terminal\b|(?:^|[\s(])/hooks\b", re.I)
 KNOWN = json.loads((Path(__file__).parent / "data" / "server_switches_terminal.json").read_text(encoding="utf-8"))
