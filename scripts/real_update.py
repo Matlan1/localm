@@ -199,6 +199,7 @@ class Install:
         marker.write_text("cuda " + marker.read_text(encoding="utf-8").split()[-1], encoding="utf-8")
         pins, coupled = ".venv/localm-torch-pins.txt", ".venv/localm-torch-coupled.txt"
         wanted = self.run(self.python, "-m", "localm.hwdetect", "torch-args", "cuda").split()
+        self.run(self.uv, "pip", "uninstall", "-p", ".venv", "torch", "torchvision", ok=False)
         self.run(self.uv, "pip", "install", "-p", ".venv", *wanted)
         self.run(self.python, "-m", "localm.hwdetect", "torch-pins", "--out", pins)
         self.run(self.uv, "pip", "install", "-p", ".venv", "-e", ".[hf,audio]", "-c", pins)
@@ -312,7 +313,8 @@ def main(argv: list[str]) -> int:
         install.setup(model)
         if args.models:
             install.add_models()
-            torch = install.packages()["torch"]
+        torch = install.packages().get("torch")
+        tell(f"   graphics found by setup: {install.run(install.python, '-m', 'localm.hwdetect', ok=False).strip()}")
         look(install, last, torch, models=False)
         install.answers(model, args.models)
         step = f"updated to {version}"
