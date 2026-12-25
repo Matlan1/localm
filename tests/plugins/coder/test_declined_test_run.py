@@ -22,8 +22,8 @@ _FAILS = [sys.executable, "-c", "open('ran.txt', 'a').write('x'); raise SystemEx
 _NAME, _FAILS_NAME = " ".join(_CHECK), " ".join(_FAILS)
 _FIX, _TEST, _DONE = _write(_RIGHT), _xml("run_shell", command="make test"), "Fixed."
 _NO = "Rejected by user."
-_RUNS = f"This run did not start. LocaLM runs `{_NAME}` itself when you end your answer, and you get the result if it fails."
-_LATER = _RUNS.replace("your answer,", "your answer, if you change a file first,")
+_RUNS = f"This run did not start. LocaLM runs `{_NAME}` itself when you end your answer."
+_LATER = _RUNS.replace("your answer.", "your answer, if you change a file first.")
 _ASKS = f"This run did not start. LocaLM asks the person about `{_NAME}` itself."
 _END = "This run did not start; do not start it again. When your change is done, end your answer and say what was not tested."
 _AT_END = f"LocaLM runs `{_NAME}` itself at the end."

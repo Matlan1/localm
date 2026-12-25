@@ -4078,7 +4078,7 @@ class _LoopMixin:
         then = "" if due == "due" else ", if you change a file first"
         if state == "yes":
             return f"LocaLM runs `{command_text(command)}` itself " + (
-                f"at the end{then}." if brief else f"when you end your answer{then}, and you get the result if it fails.")
+                f"at the end{then}." if brief else f"when you end your answer{then}.")
         if not brief and (state == "each" or state == "open" and self.parent is None and not self.checks_unanswered):
             return f"LocaLM asks the person about `{command_text(command)}` itself{then}."
         return ""
