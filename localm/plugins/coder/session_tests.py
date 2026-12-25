@@ -140,13 +140,16 @@ class TestRun:
 
     def label(self) -> str:
         """The failing tests by name, at most three, else the files or the
-        command."""
+        command. Names without a file, of a run in a folder below, get its folder or file."""
         shown = list(map(_said, sorted(self.names)))
         if not shown:
             what = self.command()[:80]
             return f"{what} ({self.detail})" if self.detail else what
         more = len(shown) - _NAMES_SHOWN
-        return ", ".join(shown[:_NAMES_SHOWN]) + (f" and {more} more" if more > 0 else "")
+        below = "" if self.tool or any("::" in name for name in self.names) or not self.failing else (
+            os.path.commonpath(self.failing).replace("\\", "/"))
+        return ", ".join(shown[:_NAMES_SHOWN]) + (f" and {more} more" if more > 0 else "") + (
+            f" in {below}" if "/" in below or below and len(self.failing) > 1 else "")
 
     def command(self) -> str:
         """The command line that ran it, else its runner, else the files that failed."""
@@ -883,13 +886,14 @@ class SessionTests:
             self.cut = TestRun("", {}, "", outcome.state, f"own {outcome.files}", self.cwd, set(outcome.files),
                                text=outcome.output or "")
         from .failure_report import failing_ids
-        runs = outcome.failed_runs if outcome.state == "failed" else [
-            (sorted(ran), 0, "")] if outcome.state == "passed" else []
+        whole = [sorted(ran)] if outcome.state == "passed" else []
+        runs = [(members, 0, "") for members in outcome.passed_runs or whole]
+        runs += outcome.failed_runs if outcome.state == "failed" else []
         for members, code, text in runs:
             names = set(failing_ids(text)) if code else set()
             hit = {n.split("::", 1)[0] for n in names} & set(members) or set(members)
             self._take(TestRun(
-                "", {}, "", outcome.state, f"own {members}", self.cwd, set(members), names=names,
+                "", {}, "", "failed" if code else "passed", f"own {members}", self.cwd, set(members), names=names,
                 failing=hit if code else set(), detail=f"exit {code}", text=text, began=began, ended=ended))
 
 
@@ -1009,6 +1013,7 @@ class SessionRun:
     output: str = ""
     detail: str = ""
     failed_runs: list = field(default_factory=list)
+    passed_runs: list = field(default_factory=list)
 
 
 def _group(files: list[str]) -> tuple[dict[str, list[str]], list[str]]:
@@ -1021,6 +1026,31 @@ def _group(files: list[str]) -> tuple[dict[str, list[str]], list[str]]:
         else:
             groups.setdefault(kind, []).append(rel)
     return groups, other
+
+
+def _runs(cwd: Path, files: list[str]) -> tuple[dict[tuple[str, str], list[str]], list[str]]:
+    """The test *files* by their kind and the folder below *cwd* they run in, that of the
+    nearest package.json for JavaScript and "" for *cwd*; and the ones of no kind."""
+    groups, other = _group(files)
+    runs: dict[tuple[str, str], list[str]] = {}
+    for kind, found in groups.items():
+        for rel in found:
+            own = next((str(folder) for folder in list(Path(rel).parents)[:-1]
+                        if kind == "js" and (cwd / folder / "package.json").is_file()), "")
+            runs.setdefault((kind, own), []).append(rel)
+    return runs, other
+
+
+def _not_installed(folder: Path) -> bool:
+    """Whether the package in *folder* names packages it needs and none are installed there
+    or in a folder above."""
+    try:
+        package = json.loads((folder / "package.json").read_text(encoding="utf-8"))
+        needs = package.get("dependencies") or package.get("devDependencies")
+    except (OSError, ValueError, AttributeError, RecursionError):
+        return False
+    return bool(needs) and not any((above / "node_modules").is_dir() or (above / ".pnp.cjs").is_file()
+                                   for above in (folder, *folder.parents))
 
 
 def _command(cwd: Path, kind: str, files: list[str], top: Optional[Path] = None):
@@ -1042,6 +1072,8 @@ def _command(cwd: Path, kind: str, files: list[str], top: Optional[Path] = None)
         return shell._append_caller_args(cmd, args), None
     if not (cwd / "package.json").exists() or not shell._has_js_test_script(cwd):
         return None, "the project has no npm test script"
+    if top not in (None, cwd) and _not_installed(cwd):
+        return None, "the packages it needs are not installed"
     from .testrunners import NotRunnable
     try:
         cmd = shell._js_test_command(cwd, "yarn" if "yarn" in map(shell._package_manager, (cwd, top or cwd)) else "npm")
@@ -1062,9 +1094,8 @@ def _takes_files(cwd: Path) -> bool:
 
 
 def runners_of(cwd: Path) -> list:
-    """The command that runs each kind of test file found under *cwd*."""
-    kinds, _ = _group(_test_files(Path(cwd)))
-    found = (_command(Path(cwd), kind, [])[0] for kind in kinds)
+    """The command that runs each kind of test file found under *cwd*, and each package below."""
+    found = (_command(Path(cwd) / own, kind, [], Path(cwd))[0] for kind, own in _runs(Path(cwd), _test_files(Path(cwd)))[0])
     return [command for command in found if command]
 
 
@@ -1077,14 +1108,7 @@ def run_session_tests(cwd: Path, files: list[str],
     from .testcalls import PASSED, all_skipped, verdict
     from .tools import shell
     from .tools.base import _partial_on_timeout, run_subprocess
-    groups, other = _group(files)
-    # The tests of a package in a folder below run there, with its own script.
-    runs: dict[tuple[str, str], list[str]] = {}
-    for kind, found in groups.items():
-        for rel in found:
-            own = next((str(folder) for folder in list(Path(rel).parents)[:-1]
-                        if kind == "js" and (cwd / folder / "package.json").is_file()), "")
-            runs.setdefault((kind, own), []).append(rel)
+    runs, other = _runs(cwd, files)
     outcome = SessionRun(state="inconclusive", files=list(files), unrun=list(other))
     states, outputs = [], []
     for (kind, own), members in runs.items():
@@ -1124,6 +1148,7 @@ def run_session_tests(cwd: Path, files: list[str],
                 outputs.append(f"{members}: nothing shows that they ran")
             else:
                 states.append("passed")
+                outcome.passed_runs.append(list(members))
         else:
             states.append("failed")
             outputs.append(f"{members} (exit {result.returncode}):\n{text}")

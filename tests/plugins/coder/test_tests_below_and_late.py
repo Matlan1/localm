@@ -11,7 +11,8 @@ import time
 import pytest
 
 from localm.plugins.coder.parser import ToolCall
-from localm.plugins.coder.session_tests import files_state, run_session_tests
+from localm.plugins.coder.project_checks import folder_checks
+from localm.plugins.coder.session_tests import SessionTests, files_state, run_session_tests
 from localm.plugins.coder.tools import shell
 from localm.plugins.coder.tools.base import SubprocessResult, ToolResult
 from tests.plugins.coder.test_run_end import _PY, _PYTEST, _RIGHT, _go, _put, _write, _xml
@@ -84,6 +85,50 @@ def test_a_change_in_a_package_is_tested_there(tmp_path, sign, end, note):
                                   "fix add in packages/a/calc.js", {"calc.py": _RIGHT})
     assert agent._run_end.end == end and note in answer
     assert not (tmp_path / "top.txt").exists(), "the script of the top folder is not the one of the package"
+
+
+def test_a_package_that_passes_now_is_red_no_more(tmp_path, monkeypatch):
+    files = ["packages/a/calc.test.js", "packages/b/calc.test.js"]
+    for folder in ("packages/a", "packages/b"):
+        _package(tmp_path / folder, "node --test")
+    _put(tmp_path, *files)
+    red = {"packages/a", "packages/b"}
+
+    def _run(_cmd, cwd, **_kwargs):
+        bad = cwd.relative_to(tmp_path).as_posix() in red
+        return SubprocessResult(ok=not bad, returncode=int(bad), stderr="",
+                                stdout="\u2716 adds (1ms)\n\u2139 pass 0\n\u2139 fail 1" if bad else "calc.test.js\n\u2139 pass 1\n\u2139 fail 0")
+    monkeypatch.setattr(shell, "_launch_form", lambda cmd: cmd)
+    monkeypatch.setattr("localm.plugins.coder.tools.base.run_subprocess", _run)
+    store = SessionTests(tmp_path)
+    store.reset()
+    store.begin()
+    store.settle(run_session_tests(tmp_path, files))
+    assert sorted(run.label() for run in store.open_reds()) == [f"adds in {file}" for file in files]
+    red.remove("packages/b")
+    store.settle(run_session_tests(tmp_path, files))
+    assert [run.label() for run in store.open_reds()] == ["adds in packages/a/calc.test.js"]
+
+
+def test_the_question_about_the_checks_names_the_script_of_a_package(tmp_path):
+    _put(tmp_path, "test_a.py", "web/b.test.js")
+    assert "npm test" not in folder_checks(tmp_path, None)
+    _package(tmp_path / "web", "node --test")
+    assert "npm test" in folder_checks(tmp_path, None)
+
+
+@pytest.mark.parametrize("needs, there, runs", [
+    ({}, None, True), ({"vitest": "1"}, None, False), ({"vitest": "1"}, "vendor/x/node_modules", True),
+    ({"vitest": "1"}, "node_modules", True)])
+def test_a_package_whose_packages_are_not_installed_is_not_red(tmp_path, started, needs, there, runs):
+    _put(tmp_path, "vendor/x/u.test.js")
+    (tmp_path / "vendor/x/package.json").write_text(
+        json.dumps({"scripts": {"test": "vitest"}, "devDependencies": needs}), encoding="utf-8")
+    if there:
+        (tmp_path / there).mkdir()
+    run = run_session_tests(tmp_path, ["vendor/x/u.test.js"])
+    assert bool(started) is runs and ("the packages it needs are not installed" in run.output) is not runs
+    assert run.state != "failed"
 
 
 # --------------------------------------------------------------------------- #
