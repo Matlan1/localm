@@ -118,6 +118,17 @@ def test_the_content_decides_not_the_name_or_the_stated_format(site, tmp_path, n
     assert not dest.exists() and "os.system" in " ".join(_held()["held"])
 
 
+@pytest.mark.parametrize("lead", [
+    b"GGUF" + bytes(5) + b"0",             # a number the pickle drops again
+    b"U\x07" + bytes(6) + b"{0"])          # a string and a dict it drops again
+@pytest.mark.parametrize("fmt", ["PickleTensor", "SafeTensor"])
+@pytest.mark.parametrize("name", ["old.ckpt", "old.pt", "old.bin", "old"])
+def test_a_pickle_that_begins_like_plain_weights_is_checked(site, lead, fmt, name):
+    dest = site(lead + RUNS_CODE[2:] + bytes(4096), name, fmt)
+    assert mm.pull_model(SPEC, legacy_formats=True) is False
+    assert not dest.exists() and _held()["held"]
+
+
 def test_a_bare_pickle_that_is_called_weights_is_checked(site):
     dest = site(RUNS_CODE, "old.safetensors", "SafeTensor")
     assert mm.pull_model(SPEC) is False and not dest.exists()

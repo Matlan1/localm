@@ -1131,15 +1131,20 @@ _KEEP: contextvars.ContextVar[dict | None] = contextvars.ContextVar("localm_pull
 
 def _may_be_pickled(path: Path, name: str, legacy: bool) -> bool:
     """Whether the file at *path*, to be called *name*, is to be checked as a PyTorch
-    checkpoint. Its content decides: never for a safetensors or GGUF file, always for a
-    pickle or an archive that holds one. Any other content is checked when the provider
-    lists it in an older format (*legacy*) or its name is not one of plain weights or of an
-    archive. Raises OSError."""
+    checkpoint. Loaders pick their parser by the name, so any name but one of plain weights
+    (``.safetensors``, ``.sft``, ``.gguf``) or of an archive says yes. A name of plain
+    weights says no only when the content is what it says; other content, and an archive,
+    is checked when it is a pickle or holds one, or when the provider lists it in an older
+    format (*legacy*). Raises OSError."""
+    name = name.lower()
     with open(path, "rb") as f:
         head = f.read(9)
-    if head[:4] == b"GGUF" or (head[8:] == b"{" and int.from_bytes(head[:8], "little")
-                               <= path.stat().st_size - 8):
-        return False
+    if name.endswith((".safetensors", ".sft", ".gguf")):
+        if head[:4] == b"GGUF" or (head[8:] == b"{" and int.from_bytes(head[:8], "little")
+                                   <= path.stat().st_size - 8):
+            return False
+    elif not name.endswith(".zip"):
+        return True
     if legacy or head[:1] == b"\x80":
         return True
     try:
@@ -1148,7 +1153,7 @@ def _may_be_pickled(path: Path, name: str, legacy: bool) -> bool:
                 return any(member.lower().endswith(".pkl") for member in z.namelist())
     except (zipfile.BadZipFile, ValueError, NotImplementedError):
         return True
-    return not name.lower().endswith((".safetensors", ".sft", ".gguf", ".zip"))
+    return False
 
 
 def _may_go_in(part_file: Path, dest: Path, legacy: bool) -> bool:

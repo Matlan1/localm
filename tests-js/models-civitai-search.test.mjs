@@ -288,7 +288,7 @@ test("an older format is downloaded only after a question that names CivitAI's o
   $("pull-start").onclick();
   await wait();
   assert.match($("modal-body").textContent, /run code/);
-  assert.match($("modal-body").textContent, /viruses Success, code in the file Danger/);
+  assert.match($("modal-body").textContent, /CivitAI's own check found: suspicious code\./);
   answer("Cancel");
   await wait();
   assert.equal(posted.length, 0);
@@ -305,3 +305,25 @@ test("an older format is downloaded only after a question that names CivitAI's o
   assert.equal(posted.length, 2);
   assert.ok(!("legacy_formats" in posted[1]));
 });
+
+for (const [virus, pickle, says] of [
+  ["Success", "Success", /CivitAI's own check found nothing\./],
+  ["Danger", "Danger", /found: a virus, suspicious code\./],
+  ["Success", "Pending", /CivitAI has not checked this file\./],
+  [undefined, undefined, /CivitAI has not checked this file\./]]) {
+  test(`CivitAI's own result reads as a sentence (${virus}, ${pickle})`, async () => {
+    const files = { repo: "1", source: "civitai", files: [
+      { id: 1, name: "old.ckpt", sizeKB: 100, metadata: {}, legacy: true, virusScanResult: virus, pickleScanResult: pickle }] };
+    const { window } = loadAppWithPages({ fetchImpl: makeFetch(ONE_CIVITAI_RESULT, files, []) });
+    const wait = async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0)); };
+    selectCivitai(window);
+    await window.discoverSearch();
+    const row = rowFor(window, "Detail Tweaker");
+    [...row.querySelectorAll("button")].find((b) => b.textContent === "files").click();
+    await wait();
+    [...row.querySelectorAll("button")].find((b) => b.textContent === "choose").click();
+    window.document.getElementById("pull-start").onclick();
+    await wait();
+    assert.match(window.document.getElementById("modal-body").textContent, says);
+  });
+}

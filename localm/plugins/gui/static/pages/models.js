@@ -1621,6 +1621,15 @@ function civitaiScanBadge(status) {
   return badge;
 }
 
+// What CivitAI's own scans of a file say: {virus, pickle}, each "Success", "Danger" or
+// anything else for a scan without a result.
+function civitaiCheckText({ virus, pickle }) {
+  const found = [[virus, "models.civitai.foundVirus"], [pickle, "models.civitai.foundCode"]]
+    .filter(([result]) => result === "Danger").map(([, key]) => t(key));
+  if (found.length) return t("models.civitai.checkFound", { what: found.join(", ") });
+  return t(virus === "Success" && pickle === "Success" ? "models.civitai.checkNothing" : "models.civitai.checkNone");
+}
+
 export async function discoverCivitaiFiles(versionId, filesBox, btn) {
   if (filesBox.childElementCount) {            // toggle collapse
     filesBox.replaceChildren();
@@ -4467,10 +4476,9 @@ $("pull-start").onclick = async () => {
     payload.type_is_hint = true;
   }
   if (pendingLegacyPull && pendingLegacyPull.spec === spec) {
-    const said = (v) => String(v || "").trim() || t("models.civitai.flag.unknown");
     const go = await confirmDangerAsync(
       t("models.civitai.legacyTitle", { name: pendingLegacyPull.name }),
-      t("models.civitai.legacyBody", { virus: said(pendingLegacyPull.virus), pickle: said(pendingLegacyPull.pickle) }),
+      t("models.civitai.legacyBody", { check: civitaiCheckText(pendingLegacyPull) }),
       t("models.civitai.legacyConfirm"));
     if (!go) return;
     payload.legacy_formats = true;
