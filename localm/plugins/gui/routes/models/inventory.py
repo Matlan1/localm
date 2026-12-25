@@ -857,7 +857,6 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         into main_gpu_index / gpu_split_indices."""
         from localm.config import load_config
         from localm.discover import GPU_PROBE_OK
-        cfg = load_config()
         # The reads below probe the GPU driver (or spawn the probe daemon); offload
         # them so a wedged or slow driver never blocks the event loop.
         # wait_for_inflight joins an in-flight probe instead of bouncing off it with
@@ -874,7 +873,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             # conclusive probe (GPU_PROBE_OK). Falls back to list_gpus(), with no
             # index_space claim, when the daemon or registry cannot answer (None).
             from localm.discover import (
-                _native_gpu_index_space_is_opaque, list_gpus, native_gpu_devices)
+                _native_gpu_index_space_is_opaque, list_gpus, native_gpu_devices, settle_gpu_choice)
+            settle_gpu_choice()
             if _native_gpu_index_space_is_opaque():
                 native = native_gpu_devices()
                 if native is not None:
@@ -894,9 +894,11 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         if index_space is None and any(isinstance(g, dict) and g.get("numbering")
                                        == GPU_NUMBERING_DRIVER for g in gpus):
             index_space = "driver"
+        cfg = load_config()
         out = {"gpus": gpus,
                "probe_status": probe_status,
                "main_gpu_index": cfg.get("main_gpu_index"),
+               "gpu_choice_follows": cfg.get("gpu_choice_follows"),
                "gpu_split_indices": cfg.get("gpu_split_indices"),
                "gpu_split_ratios": cfg.get("gpu_split_ratios")}
         if index_space:

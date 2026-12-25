@@ -764,7 +764,7 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
             bg_action(agent, verb.lower(), job_id.strip())
             return False
         from ..background import get_registry
-        from ..jobs_run import lifetime_text, run_jobs
+        from ..jobs_run import lifetime_text, run_jobs, runs
         registry = get_registry()
         rows = registry.list_status()
         host = getattr(agent, "job_host", None)
@@ -779,7 +779,7 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
                 console.print(f"[bold]On {safe_markup(host.where)}[/bold]")
             for r in served:
                 urls = ", ".join(str(p.get("url")) for p in r.get("ports") or [])
-                state = (lifetime_text(r, agent) if r.get("state") == "running"
+                state = (lifetime_text(r, agent) if runs(r)
                          else str(r.get("state")))
                 console.print(
                     f"  [cyan]{safe_markup(str(r.get('id')))}[/cyan]  shell  "
@@ -792,8 +792,8 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
             print_info("No background work this session. Start some with "
                        "run_shell_background or spawn_agent_background.")
         else:
-            running = [r for r in rows if r["state"] == "running"]
-            done    = [r for r in rows if r["state"] != "running"]
+            running = [r for r in rows if runs(r)]
+            done    = [r for r in rows if not runs(r)]
             if running:
                 console.print("[bold]Running[/bold]")
                 for r in running:

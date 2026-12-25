@@ -964,6 +964,12 @@
                 <label for="perf-main-gpu" data-i18n="settings.perf.mainGpuLabel">Main GPU</label>
                 <select id="perf-main-gpu"></select>
                 <div class="sub" data-i18n="settings.perf.mainGpuHelp">GPU for HuggingFace models, the embedder, the vision projector, LocaLM's own ComfyUI and native music; a GGUF chat model spreads over every GPU unless Split across GPUs names some. With none chosen each of these picks its own. Saves immediately; applies on the next model load.</div>
+                <label for="perf-gpu-follows" data-i18n="settings.perf.followsLabel">When graphics cards change places</label>
+                <select id="perf-gpu-follows">
+                  <option value="card" data-i18n="settings.perf.followsCard">Keep the chosen card</option>
+                  <option value="number" data-i18n="settings.perf.followsNumber">Keep the number</option>
+                </select>
+                <div class="sub" data-i18n="settings.perf.followsHelp">For Main GPU and Split across GPUs. Cards can get other numbers when you move or replace one. LocaLM tells you when that happens. Saves immediately.</div>
               </div>
               <div id="perf-gpu-split-row" data-view-item="r:perf-gpu-split" hidden>
                 <label data-i18n="settings.perf.splitLabel">Split across GPUs</label>

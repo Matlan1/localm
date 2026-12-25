@@ -9,7 +9,7 @@ from typing import NoReturn, Optional
 import click
 from rich.panel import Panel
 
-from .. import card_fit
+from .. import card_fit, discover
 from ..config import load_config
 from ..model_manager.registry import get_operator_model_info
 from ..console import show_url
@@ -558,7 +558,7 @@ def run(model, prompt, system, max_tokens, temperature, sampler_specs, ctx, gpu_
         os.environ[MODE_ENV_VAR] = mode.lower()
     _held.sweep_leftovers()
     click.get_current_context().call_on_close(card_fit.look(
-        lambda text: err_console.print(text, style="yellow", markup=False)))
+        lambda text: err_console.print(text, style="yellow", markup=False), discover.gpu_choice_lines))
     session_mode = effective_mode("chat")
     if session_mode == SessionMode.PRIVACY:
         from ..readline_privacy import suppress_readline_history
@@ -998,7 +998,9 @@ class _ThinkPrinter:
 class _StatusLines:
     """What the model is doing before it answers, for the terminal: each new
     status as one dim line on stderr until the first token, the vision CPU
-    fallback warning in yellow whenever it comes. *before_first* runs once,
+    fallback warning in yellow whenever it comes, and so the notice that the
+    context could not grow (``window_short``) after the first token.
+    *before_first* runs once,
     just before the first token is printed."""
 
     def __init__(self, before_first=None) -> None:
@@ -1009,7 +1011,9 @@ class _StatusLines:
     def status(self, text: str) -> None:
         from rich.markup import escape
         from localm.inference.backends.base import VISION_CPU_FALLBACK_STATUS
-        if text == VISION_CPU_FALLBACK_STATUS:
+        from localm.inference.protocol import status_code_of
+        if (text == VISION_CPU_FALLBACK_STATUS
+                or (self._started and status_code_of(text) == "window_short")):
             err_console.print(f"\n[yellow]{escape(text)}[/yellow]")
             return
         if self._started or not text or text == self._last:
@@ -1094,6 +1098,7 @@ def _stream_once(engine, messages: list, *, suggested: Optional[str] = None,
     from .samplers import reported, turn_options, unused_line
     from localm.inference.backends.base import (
         ChatTemplateMissingError,
+        ContextCapacityExceededError,
         ImageDecodeUnavailable,
         UnsupportedInputError,
     )
@@ -1142,6 +1147,9 @@ def _stream_once(engine, messages: list, *, suggested: Optional[str] = None,
         # Surface it cleanly instead of a traceback (the interactive path already
         # catches Exception; this is the single-prompt path).
         _log_worker_death(e)
+        console.print(f"\n[red]{escape(str(e))}[/red]")
+        sys.exit(1)
+    except ContextCapacityExceededError as e:
         console.print(f"\n[red]{escape(str(e))}[/red]")
         sys.exit(1)
     end = _time.monotonic()

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """REAL abort callback: llama.cpp's abort callback installed and removed around
-prompt decodes of the slot scheduler, on the native runtime with a small GGUF
-on the CPU.
+prompt decodes of the slot scheduler, and a reply whose larger context is
+refused, on the native runtime with a small GGUF on the CPU.
 
 @integration: needs the native runtime (localm setup-llama) and the model on
 disk or reachable; their absence is a skip, any later failure is real.
@@ -87,3 +87,28 @@ def test_replies_through_the_slot_scheduler_survive_a_stopped_prompt(slots2):
     stopped, _ = _reply(slots2, stop.is_set)
     assert len(stopped) < len(first)
     assert _reply(slots2) == (first, "length")
+
+
+@pytest.mark.parametrize("n_parallel", [1, 2])
+def test_a_reply_refused_a_larger_context_is_made_in_the_live_one(model_path, n_parallel):
+    from localm.inference.backends.llamacpp.llama import LlamaCpp
+    asked = []
+
+    def ram(n_ctx, offload_kqv, carried, current, current_offload_kqv):
+        asked.append(n_ctx)
+        return "fits" if n_ctx <= 2048 else "no"
+    llm = LlamaCpp(model_path, n_ctx=2048, n_ctx_max=8192, n_gpu_layers=0,
+                   n_parallel=n_parallel, ram_check=ram)
+    try:
+        def reply(limit):
+            return "".join(
+                c["choices"][0]["delta"].get("content", "")
+                for c in llm.create_chat_completion(
+                    [{"role": "user", "content": _PROMPT}], max_tokens=limit,
+                    temperature=0.0, seed=1, stream=True))
+        short = reply(24)
+        assert short.strip() and max(asked, default=0) <= 2048
+        assert reply(8192).startswith(short)
+        assert max(asked) == 8192 and llm._ctx_capacity == 2048
+    finally:
+        llm.close()

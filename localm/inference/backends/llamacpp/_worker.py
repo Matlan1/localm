@@ -586,6 +586,7 @@ class GgufWorker(VramSizingMixin):
             spec_draft_gpu=self._draft_gpu,
             **optional,
         )
+        self._llm.runtime_has_no_gpu = self.runtime_has_no_gpu
         self._loaded = True
         if metadata_only:
             return {}

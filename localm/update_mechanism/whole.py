@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Temporary, for a trial at GitHub: a new version takes the update over, builds its whole
 Python environment beside the running old version, waits until that is idle, and switches."""
-import base64, csv, hashlib, json, os, platform, shutil, ssl, subprocess, sys, time, urllib.error, urllib.request, uuid
+import base64, csv, hashlib, json, os, platform, re, shlex, shutil, ssl, subprocess, sys, time, urllib.error, urllib.request, uuid
 from pathlib import Path
 from . import applier, disk, job, mover, restoring, shared, steps, steps_data, steps_packages, steps_probe, steps_update, window  # noqa: F401
 
@@ -206,13 +206,34 @@ def own_packages(root, new_env):
     old_site, new_site = site_of(root / ".venv"), site_of(new_env); have, here = names(new_site), names(old_site)
     import tomllib
     lock = {steps.shared.updater_components._canon(p["name"]) for p in tomllib.loads((root / "uv.lock").read_text(encoding="utf-8"))["package"]}
-    mine = sorted(set(here) - set(have) - lock - {"localm", "localm_llama_runtime", "localm-llama-runtime"})
+    ours, todo = set(), ["localm", "torch", "torchvision", "transformers", "timm", "open-clip-torch"]    # and all they ask for
+    while todo:
+        name = todo.pop()
+        if name in ours or name not in here: continue
+        ours.add(name)
+        for x in (here[name] / "METADATA").read_text(encoding="utf-8", errors="replace").split("\n\n")[0].splitlines():
+            if x.startswith("Requires-Dist:"): todo.append(shared.updater_components._canon(re.match(r"[A-Za-z0-9._-]+", x[14:].strip()).group(0)))
+    mine = sorted(set(here) - set(have) - lock - ours - {"localm-llama-runtime"})
+    log(root, f"not taken along, packages of the version before: {sorted((set(here) & ours) - set(have))}")
     for name in mine:
         for row in csv.reader((here[name] / "RECORD").read_text(encoding="utf-8").splitlines()):
             if not row or row[0].endswith(".pyc"): continue
             a, b = Path(os.path.normpath(old_site / row[0])), Path(os.path.normpath(new_site / row[0]))
             if a.is_file() and not b.exists(): b.parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(a, b); shutil.copymode(a, b)
     return mine
+
+
+def pytorch(root, tree, F, uv, benv, env, update_id):
+    """PyTorch and what is around it, by the commands of the new version's setup."""
+    marker = next(root.glob("runtime/**/.localm-backend"), None); backend = marker.read_text(encoding="utf-8").split()[0] if marker else "cpu"
+    own = steps_update.child_env(env, tree, os.environ["LOCALM_HOME"], update_id); hw = [str(python_in(F)), "-P", "-m", "localm.hwdetect"]
+    spec = run(root, "torch-args", [*hw, "torch-args", backend], cwd=tree, env=own).strip().splitlines()[-1:]; log(root, f"PyTorch for {backend}: {spec}")
+    if not spec: raise No(f"the new version names no PyTorch for {backend}")
+    pip = [uv, "pip", "install", "--no-config", "-p", F]; around = ["-r", "pyproject.toml", "--extra", "hf", "--extra", "audio"]; pins, coupled = F / "localm-torch-pins.txt", F / "localm-torch-coupled.txt"
+    if spec[0] == "-e .[gpu]": run(root, "PyTorch", [*pip, "-r", "pyproject.toml", "--extra", "gpu", "--extra", "audio"], cwd=tree, env=benv); return
+    run(root, "PyTorch", [*pip, *shlex.split(spec[0])], cwd=tree, env=benv)
+    run(root, "torch-pins", [*hw, "torch-pins", "--out", pins], cwd=tree, env=own); run(root, "transformers", [*pip, *around, "-c", pins], cwd=tree, env=benv)
+    run(root, "torch-coupled", [*hw, "torch-coupled", "--out", coupled], cwd=tree, env=own); run(root, "timm and open_clip", [*pip, "-r", coupled, "-c", pins], cwd=tree, env=benv)
 
 
 def build(root, st, env, uv, update_id):
@@ -226,7 +247,7 @@ def build(root, st, env, uv, update_id):
     log(root, "home in pyvenv.cfg: " + next(x for x in (F / "pyvenv.cfg").read_text().splitlines() if x.startswith("home")))
     extras = steps_packages.used_extras(root, tree, uv, env=env); log(root, f"extras: {extras}")
     run(root, "uv sync", [*steps_packages.sync_argv(uv, extras), "--no-python-downloads"], cwd=tree, env=benv)
-    if "torch" in names(site_of(root / ".venv")): log(root, "PyTorch is there: not part of this run")
+    if "torch" in names(site_of(root / ".venv")): pytorch(root, tree, F, uv, benv, env, update_id)
     log(root, f"points at the installation: {point_at(root, site_of(F), tree)}")
     log(root, f"the person's own packages: {own_packages(root, F)}")
     if NT: run(root, "make-launcher", shared.selfcmd.argv("make-launcher", "--force", "--quiet", python=str(python_in(F))), cwd=tree, env=steps_update.child_env(env, tree, os.environ.get("LOCALM_HOME", ""), update_id))

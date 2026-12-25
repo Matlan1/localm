@@ -23,8 +23,8 @@ If you do not see a setting named here, choose **Advanced** at the top of the Se
    ```
 
    This also saves your chats and a log of requests from other programs. [Privacy](privacy.md#1-session-modes) explains the modes.
-   With only **Saved from chats** set, LocaLM uses facts and saves what you ask it to remember, but it does not learn
-   from chats on the page by itself.
+   With only **Saved from chats** set, LocaLM remembers and learns too, but it keeps no log of other programs and learns
+   nothing from them.
 
 3. Recommended: install the small model that compares meanings. Without it, memory mostly finds a fact only if your message shares
    a word with it. This model understands English only. Facts in German, French or Spanish are found by a shared word. A long
@@ -73,6 +73,9 @@ automatic part in chats. Programs can use the [memory routes](server-api.md) of 
 After a reply, at most every 15 minutes, the model reads what was added to the session logs since the last time and stores new facts.
 It also stores one line about each session, such as "Debugged a flaky upload test". Chats from before LocaLM 0.3.7, and what you say
 while **Memory** or **Grow memory automatically** is off, are not read by themselves later.
+
+When only your chats are kept (**Saved from chats**), it reads your saved chats and the logs of the terminal and the coder instead.
+The top of `/memory` says what it learns from at the moment, or why it learns nothing.
 
 The logs contain your chats, your coding sessions and requests from other programs. They also contain what other API keys wrote, so
 facts from one person's chat can end up in the memory of another.
@@ -143,6 +146,7 @@ Facts you stored earlier are prepared for the new model in the background.
   says so.
 - A fact you delete yourself is not in the archive.
 - You, the owner, have one memory. Each other API key has its own, but [learning](#how-it-learns-by-itself) reads the same logs for all.
+  Only your own memory learns from your saved chats, never that of another key.
 
 ## Privacy
 

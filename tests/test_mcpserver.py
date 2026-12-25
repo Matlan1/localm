@@ -424,6 +424,7 @@ class TestEngineCache:
         cache = EngineCache("m", engine_factory=_stub_engine_factory)
         cache.get("a")
         with patch("localm.discover.list_gpus", side_effect=_list_gpus), \
+             patch("localm.discover.settle_gpu_choice"), \
              patch("localm.config.load_config",
                    return_value={**base_cfg, "gpu_split_indices": [0, 1]}), \
              patch("localm.plugins.mcpserver.server._log", logged.append):
