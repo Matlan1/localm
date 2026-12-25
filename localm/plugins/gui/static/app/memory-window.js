@@ -288,8 +288,9 @@ export function changedPassage(before, after) {
   const sentences = (text) => text.match(/[^.!?\n]*(?:[.!?]+(?=\s|$)|\n|$|[.!?])\s*/g).filter(Boolean);
   const a = sentences(before), b = sentences(after);
   let start = 0, end = 0;
-  while (start < a.length && start < b.length && a[start] === b[start]) start++;
-  while (end < a.length - start && end < b.length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
+  const same = (one, other) => one.trim() === other.trim();
+  while (start < a.length && start < b.length && same(a[start], b[start])) start++;
+  while (end < a.length - start && end < b.length - start && same(a[a.length - 1 - end], b[b.length - 1 - end])) end++;
   const cut = (list) => {
     const part = list.slice(start, list.length - end).join("").trim();
     return part ? [start ? "..." : "", part, end ? "..." : ""].filter(Boolean).join(" ") : "...";

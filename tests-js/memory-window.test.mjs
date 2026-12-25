@@ -367,6 +367,7 @@ test("the focus stays where the person types", async () => {
 
 test("a page in privacy mode asks the server to treat every request as private", async () => {
   const p = page({ answers: [async () => ({ status: "ok", added: 0 })] });
+  await settle();                          // the start of the page reads the mode from the server
   runScript(p.window, "chat.privacy = true;");
   await p.open();
   await p.press("Delete", p.row("Mia plays"));
@@ -467,6 +468,7 @@ test("learning reads part after part and keeps with the chat what was read", asy
   const conv = chatWith(p, [{ role: "user", content: "I am moving to Lisbon" }, { role: "assistant", content: "<think>hidden</think>Nice" },
                             { role: "user", content: "web result", origin: "tool" }, { role: "user", content: "a document", tag: "doc" }]);
   await p.open();
+  runScript(p.window, "chat.persist = true;");
   await p.press("Learn from conversations now");
   assert.equal(p.note(), "Added 2 new memories.");
   assert.match(p.row("Moves to Lisbon.").textContent, /new, learned from a conversation/);
@@ -475,6 +477,7 @@ test("learning reads part after part and keeps with the chat what was read", asy
   assert.deepEqual(bodies[0].messages.map((m) => m.role), ["user", "assistant"]);
   assert.doesNotMatch(JSON.stringify(bodies), /hidden|web result|a document/);
   assert.deepEqual([...p.window.memoryMarks(conv.messages)], ["m1", "m2", "m3"]);
+  await settle(80);                        // a changed chat is saved after a moment
   const kept = p.sent.filter(([m, u]) => m === "PUT" && u.includes("/conversations/")).at(-1);
   assert.deepEqual(kept && [...p.window.memoryMarks(kept[2].messages)], ["m1", "m2", "m3"], "the marks are saved with the chat");
   await p.press("Learn from conversations now");
