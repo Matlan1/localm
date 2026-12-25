@@ -175,7 +175,7 @@ def test_a_folder_that_could_not_be_looked_into_is_not_empty(kb, monkeypatch):
     assert gone["empty"] == gone["folders"] == gone["docs"] == [] and gone["unsure"] == [str(boats)]
 
 
-@pytest.mark.skipif(sys.platform != "linux" or os.environ.get("GITHUB_ACTIONS") != "true",
+@pytest.mark.skipif(sys.platform != "linux" or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted",
                     reason="mounts a file system, which only the machines at GitHub are for")
 @pytest.mark.parametrize("inside", ["", "docs"])
 def test_a_drive_taken_away_marks_nothing_and_comes_back_whole(kb, tmp_path, inside):
