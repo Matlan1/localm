@@ -536,6 +536,12 @@ WINDOW_SHORT_STATUS = ("The context window could not grow: it holds {have} token
                        "smaller model for a longer one")
 
 
+# Follows an answer that ended because its context window could not grow, where
+# the client gets the answer as plain text only.
+CUT_SHORT_NOTE = ("(This answer was cut short: there was not enough free memory for a "
+                  "larger context window.)")
+
+
 def load_degraded_status(model: str, offloaded, total,
                          read_gb: Optional[float] = None,
                          free_gb: Optional[float] = None) -> StatusText:

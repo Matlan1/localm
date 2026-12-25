@@ -3760,12 +3760,14 @@ class LlamaCpp:
         cache_prompt: bool = True,
         thinking: Optional[bool] = None,
         opener_box: Optional[list] = None,
+        size_box: Optional[list] = None,
     ) -> Iterator[int]:
         """Yield generated token ids for a chat whose prompt includes image(s)
         or audio clip(s). *thinking* is passed to the chat template renderer
         (``_apply_model_template``) and to ``thinking_prompt``; *opener_box*,
         when given, gets the rendered prompt's ``reply_opener_of`` appended
-        before the first token is yielded.
+        before the first token is yielded, and *size_box* the prompt's token
+        count before the context is sized for it.
 
         The media+text prompt is evaluated into the KV cache by
         :meth:`_prefill_vision`, which keeps the part of the cache an earlier
@@ -3880,6 +3882,8 @@ class LlamaCpp:
                             # any evaluation; a prompt over n_ctx_max raises
                             # ContextCapacityExceededError here.
                             n_prompt = vprompt.n_tokens
+                            if size_box is not None:
+                                size_box.append(n_prompt)
                             budget_cut = self._budget_cut(n_prompt, max_new_tokens)
                             max_new_tokens = self._fit_generation_budget(n_prompt, max_new_tokens)
                             encoded_before = self._mtmd.encode_count
@@ -4560,6 +4564,17 @@ class LlamaCpp:
     # read this process's shared GPU memory after the load; None when not read.
     _born_outside_at_baseline: Optional[int] = None
 
+    def _ram_refusal(self, target: int, offload_kqv: bool) -> ContextCapacityExceededError:
+        """The error for a context of *target* cells that ``_ram_check``
+        answers "no" for. Its text puts the KV cache in VRAM only with
+        *offload_kqv* and a layer on a GPU."""
+        in_vram = offload_kqv and not getattr(self, "_cpu_only", False)
+        current = int(self._ctx_capacity) if self._ctx_ptr else 0
+        return ContextCapacityExceededError(
+            f"A {target:,}-token context with the KV cache in "
+            f"{'VRAM' if in_vram else 'system RAM'} does not fit the available "
+            f"system RAM; the {current:,}-token context is kept.")
+
     def _recreate_slots_context(self, target: int, offload_kqv: bool) -> None:
         """Replace the context with an empty one of *target* cells for the slot
         scheduler. Caller holds ``_gen_lock``. Raises
@@ -4587,11 +4602,7 @@ class LlamaCpp:
             if ram_check(target, offload_kqv, 0, current,
                          self._offload_kqv is not False) == "no":
                 self._clear_live_memory()
-                where = ("with the KV cache in VRAM" if offload_kqv
-                         else "with the KV cache in system RAM")
-                raise ContextCapacityExceededError(
-                    f"A {target:,}-token context {where} does not fit the available "
-                    f"system RAM; the {current:,}-token context is kept.")
+                raise self._ram_refusal(target, offload_kqv)
         self._consume_decode_refresh()
         before = _paged_gpu_bytes() if offload_kqv else None
         previous = int(self._ctx_capacity) if self._ctx_ptr else 0
@@ -6458,11 +6469,7 @@ class LlamaCpp:
                 elif fallback == "fits_without_carry":
                     verdict = "fits_without_carry"
             if verdict == "no":
-                where = ("with the KV cache in VRAM" if offload_kqv
-                         else "with the KV cache in system RAM")
-                raise ContextCapacityExceededError(
-                    f"A {target:,}-token context {where} does not fit the available "
-                    f"system RAM; the {current:,}-token context is kept.")
+                raise self._ram_refusal(target, offload_kqv)
             if verdict == "fits_without_carry":
                 from localm.debuglog import logger
                 logger.info("gguf context: the available system RAM does not hold a copy of "
@@ -6592,7 +6599,9 @@ class LlamaCpp:
         placed by *offload_kqv*, after a larger replacement could not be
         created: the adapters applied, the draft context rebuilt when *draft*
         and MTP is usable, and *carried* (a ``_snapshot_cache`` copy, or None)
-        loaded into it (:meth:`_restore_cache`). False, with no context, when
+        loaded into it (:meth:`_restore_cache`), except for a model with
+        recurrent layers that drafts: a loaded state has no rollback snapshots,
+        so its cache stays empty. False, with no context, when
         it cannot be created or the adapters fail (logged at WARNING). Never
         raises."""
         from localm.debuglog import logger
@@ -6625,7 +6634,9 @@ class LlamaCpp:
             self._tokenizer.use_context(self._ctx_ptr)
         if draft and self._mtp_usable:
             self._rebuild_mtp_context(cp.n_ctx, offload_kqv)
-        if carried is not None:
+        if carried is not None and not (
+                self._spec_rollback_wanted()
+                and self._model_has_recurrent_layers() is not False):
             self._restore_cache(carried)
         logger.info("gguf context: kept the %d-token context; the larger one did not fit",
                     cp.n_ctx)
@@ -6912,9 +6923,10 @@ class LlamaCpp:
         elif going_to_vision:
             # Image present + an mmproj is loaded: evaluate the image+text via mtmd
             # instead of the text-only prefill. The text path below is untouched.
-            gen = self._generate_image(
+            sizes: list[int] = []
+            start = functools.partial(
+                self._generate_image,
                 messages,
-                max_new_tokens=max_tokens,
                 temperature=temperature,
                 top_k=top_k,
                 top_p=top_p,
@@ -6929,11 +6941,14 @@ class LlamaCpp:
                 cache_prompt=cache_prompt,
                 thinking=thinking,
                 opener_box=vision_opener,
+                size_box=sizes,
             )
+            gen = self._within_memory(start, max_tokens, lambda: sizes[-1] if sizes else 0,
+                                      False, on_status)
         else:
-            gen = self._generate(
+            start = functools.partial(
+                self._generate,
                 tokens,
-                max_new_tokens=max_tokens,
                 temperature=temperature,
                 top_k=top_k,
                 top_p=top_p,
@@ -6947,10 +6962,99 @@ class LlamaCpp:
                 logprobs=logprobs,
                 cache_prompt=cache_prompt,
             )
+            gen = self._within_memory(start, max_tokens, lambda: len(tokens),
+                                      raw_prompt is not None, on_status)
 
         if going_to_vision:
             reply_opener = lambda: vision_opener[0] if vision_opener else ""  # noqa: E731
         return self._completion_result(gen, stream, logprob_sink, reply_opener)
+
+    def _within_memory(self, start: Callable[..., Iterator[int]], limit: int,
+                       prompt_size: Callable[[], int], raw: bool,
+                       on_status: Optional[Callable[[str], None]]) -> Iterator[int]:
+        """The tokens of ``start(max_new_tokens=limit)``. When that raises
+        ContextCapacityExceededError before its first token, it is started again
+        with the limit cut to each context of :meth:`_sizes_after_refusal` in
+        turn, and the last refusal is raised once none is left. *prompt_size*
+        gives the prompt's tokens, read after the refusal; *raw* is True for a
+        prompt that nobody can shorten. *on_status* gets ``window_short`` when
+        the reply reaches a cut limit."""
+        contexts: Optional[Iterator[int]] = None
+        ask, wanted, made = limit, 0, 0
+        while True:
+            gen = start(max_new_tokens=ask)
+            try:
+                for token in gen:
+                    made += 1
+                    yield token
+                break
+            except ContextCapacityExceededError as exc:
+                if made:
+                    raise
+                refused = exc
+            finally:
+                close = getattr(gen, "close", None)
+                if close is not None:
+                    close()
+            if contexts is None:
+                n_prompt = prompt_size()
+                wanted = self._target_ctx(
+                    n_prompt + (limit if limit > 0 else self.RESERVE_STEP) + self.RESERVE_PAD)
+                contexts = self._sizes_after_refusal(n_prompt, wanted, raw)
+            size = next(contexts, None)
+            if size is None:
+                raise refused
+            room = size - n_prompt - self.RESERVE_PAD
+            ask = min(limit, room) if limit > 0 else room
+            from localm.debuglog import logger
+            logger.info("gguf context: %s The reply goes on within %d tokens, its limit "
+                        "cut to %d", refused, size, ask)
+        if contexts is not None and made >= ask:
+            self._say_window_short(on_status, wanted)
+
+    def _sizes_after_refusal(self, n_prompt: int, refused: int, raw: bool) -> Iterator[int]:
+        """The contexts to try for a prompt of *n_prompt* tokens after one of
+        *refused* cells was refused: the largest of half of it, a quarter and so
+        on (whole grow steps) that is larger than the live context and that
+        memory holds (:meth:`_memory_holds`), then the live context. Only sizes
+        that leave enough room for a reply: ``compact.reply_reserve``, at most
+        half the size, or 32 tokens for a *raw* prompt."""
+        from localm.inference.compact import reply_reserve
+
+        def enough(size: int) -> bool:
+            least = 32 if raw else min(reply_reserve(size), size // 2)
+            return size - n_prompt - self.RESERVE_PAD >= least
+
+        if n_prompt <= 0:
+            return
+        size = refused
+        while True:
+            size = size // 2 // self._n_ctx_grow * self._n_ctx_grow
+            if size <= self._ctx_capacity or not enough(size):
+                break
+            if self._memory_holds(size):
+                yield size
+                break
+        if self._ctx_ptr and enough(self._ctx_capacity):
+            yield self._ctx_capacity
+
+    def _memory_holds(self, n_ctx: int) -> bool:
+        """Whether ``_ram_check`` allows a context of *n_ctx* cells with its KV
+        cache where ``_vram_check`` puts it (system RAM on False, else VRAM).
+        False when a check raises (logged at INFO)."""
+        with self._gen_lock:
+            live = self._ctx_capacity if self._ctx_ptr else 0
+            try:
+                in_vram = (self._vram_check is None
+                           or self._vram_check(n_ctx, live, hint=False) is not False)
+                return (self._ram_check is None
+                        or self._ram_check(n_ctx, in_vram, 0, live,
+                                           self._offload_kqv is not False) != "no")
+            except Exception as exc:
+                from localm.debuglog import logger
+                logger.info("gguf context: %d tokens not tried, a memory check raised %s",
+                            n_ctx, type(exc).__name__)
+                return False
 
     def _completion_result(self, gen: Iterator[int], stream: bool,
                            logprob_sink: Optional[list] = None,

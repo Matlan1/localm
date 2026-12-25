@@ -26,6 +26,7 @@ from typing import Callable, Iterator, Optional
 from localm import typedtext
 from localm.inference.backends.base import (ContextCapacityExceededError,
                                             UnsupportedInputError, stall_limits_apply)
+from localm.inference.protocol import StatusText
 
 _CHAT_TIMEOUT_S = 300
 
@@ -305,6 +306,9 @@ class HttpEngine:
                     f"server error: {last_piece.strip() or 'generation failed'}")
             status = delta.get("status")
             if status and on_status:
+                code, args = delta.get("status_code"), delta.get("status_args")
+                if isinstance(code, str) and isinstance(args, dict):
+                    status = StatusText(str(status), code, args)
                 try:
                     on_status(status)
                 except Exception:

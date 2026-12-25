@@ -41,6 +41,7 @@ import re
 
 from localm.debuglog import logger
 from localm.inference.backends.base import stream_stop_check
+from localm.inference.protocol import CUT_SHORT_NOTE, status_code_of
 from localm.plugins.builtin.jobs.store import RunStopped
 from localm.textguard import compose, untrusted_span
 
@@ -513,16 +514,32 @@ def _tool_call_grammar(engine):
 
 def _complete(engine, messages: list, *, grammar_pair=None,
               stop_requested=None) -> str:
-    """One reply of *engine*, with the samplers saved in Settings that it can run."""
+    """One reply of *engine*, with the samplers saved in Settings that it can run.
+    An answer cut short by the context window ends with ``CUT_SHORT_NOTE``."""
     from localm.inference.saved_samplers import reply_options
     kwargs, _ = reply_options(engine)
     if grammar_pair:
         grammar, triggers = grammar_pair
         engine.validate_grammar(grammar, lazy=True)
         kwargs.update(grammar=grammar, grammar_triggers=triggers, grammar_lazy=True)
-    if stop_requested is None:
-        return "".join(engine.chat_stream(messages, **kwargs)).strip()
     parts: list[str] = []
+    cut: list[bool] = []
+
+    def _on_status(status: str) -> None:
+        if parts and status_code_of(status) == "window_short":
+            cut.append(True)
+
+    def _text() -> str:
+        text = "".join(parts).strip()
+        if not cut or parse_web_calls(text):
+            return text
+        return f"{text}\n\n{CUT_SHORT_NOTE}"
+
+    kwargs["on_status"] = _on_status
+    if stop_requested is None:
+        for piece in engine.chat_stream(messages, **kwargs):
+            parts.append(piece)
+        return _text()
     try:
         with stream_stop_check(stop_requested):
             stream = engine.chat_stream(messages, **kwargs)
@@ -539,7 +556,7 @@ def _complete(engine, messages: list, *, grammar_pair=None,
         raise RunStopped(_text_so_far(parts)) from None
     if stop_requested():
         raise RunStopped(_text_so_far(parts))
-    return "".join(parts).strip()
+    return _text()
 
 
 def _text_so_far(parts: list) -> str:
