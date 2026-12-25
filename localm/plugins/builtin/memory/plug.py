@@ -1197,8 +1197,7 @@ def _stay_silent(messages) -> None:
     last = next((m for m in reversed(messages or []) if is_user_written(m)), {})
     if not last.get("again") or last.get("learn") is False or _only_chats_are_kept():
         return
-    turn = user_turns(messages)[-1]
-    known = mark(turn.text, turn.reply)
+    known = mark((turn := user_turns(messages)[-1]).text, turn.reply)
     try:
         for path in sorted((_home() / "sessions").glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True):
             for line in reversed(split_jsonl(path.read_bytes().decode("utf-8", "replace"))):
@@ -1907,7 +1906,6 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
         gens = 0                                   # real model generations this run (bounded)
         newest = watermark
         newest_stems = set(wm_stems)               # carry forward stems recorded at `watermark`
-        names_of = {f.stem: f.names for f in new_files}
         summed: list = []                          # messages of saved chats that are done
         # This session's OWN existing episodes, keyed by source stem, so a resumed
         # session supersedes its earlier record instead of adding a duplicate. A stem
@@ -1927,7 +1925,7 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
             file that ties `newest` ADDS its stem; a strictly-newer file resets the
             stem set to just itself (nothing else at that new mtime is done yet)."""
             nonlocal newest, newest_stems
-            summed.extend(names_of[stem])
+            summed.extend(next(f.names for f in new_files if f.stem == stem))
             if mt > newest:
                 newest, newest_stems = mt, {stem}
             elif mt == newest:

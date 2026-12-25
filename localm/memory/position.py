@@ -161,8 +161,8 @@ def noted(store: Path) -> dict[str, tuple[float, int, bool]]:
         logger.warning("memory: %s is damaged; messages it named are not learned from", path.name)
         return {}
     data = data if isinstance(data, dict) else {}
-    more = data.get(_MORE)
-    lists = {k: v if isinstance(v, list) else [] for k, v in more.items()} if isinstance(more, dict) else {}
+    lists = ({k: v if isinstance(v, list) else [] for k, v in more.items()}
+             if isinstance(more := data.get(_MORE), dict) else {})
     summed, silent = (frozenset(map(str, lists.get(k, ()))) for k in ("summed", "silent"))
     # Without the entry, all that is not newer than the last summary counts as summarised.
     until = -math.inf if lists else _last_summary(store)
