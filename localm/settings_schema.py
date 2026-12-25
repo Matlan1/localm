@@ -851,8 +851,8 @@ CORE_FIELDS: list = [
     # in the two-column grid the parent sits to the LEFT, not above.
     SettingField("chat_mode", Widget.SELECT, "Chat persistence override",
                  "A choice of its own for chat, in either direction: chats can be kept on disk "
-                 "even if Session persistence keeps nothing. The server's own record of chat only "
-                 "gets more private.",
+                 "even if Session persistence keeps nothing. Memory follows it too. The server's "
+                 "own record only gets more private.",
                  group="Privacy", owner="chat", options=_PRIVACY_INHERIT,
                  tier=Tier.OWNER),
     SettingField("coder_mode", Widget.SELECT, "Coder persistence override",

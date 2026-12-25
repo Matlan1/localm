@@ -176,7 +176,8 @@ class RequestPrivacyMiddleware:
     response. A mode that cannot be resolved counts as privacy and is logged
     as a warning. The mode is resolved off the event loop, and only for a
     request that sends ``X-Localm-Session-Mode`` or names the chat or coder
-    surface in ``X-Client-Id``; any other request has the server's mode."""
+    surface in ``X-Client-Id``; any other request has the server's mode. A chat of
+    the owner whose own mode keeps it is marked as such (*chat_kept*)."""
 
     def __init__(self, app) -> None:
         self.app = app
@@ -206,6 +207,19 @@ class RequestPrivacyMiddleware:
                          "treating it as privacy mode", type(e).__name__, e)
             return True
 
+    @staticmethod
+    def _chat_is_kept(scope) -> bool:
+        from localm.audit import caller_is_recorded
+        from starlette.requests import Request
+        try:
+            client, asserted = _hs._owner_caller_headers(_hs.look_only(Request(scope)))
+        except Exception as e:   # noqa: BLE001
+            from localm.debuglog import logger as _dbg
+            _dbg.warning("could not resolve the caller of a request (%s: %s); its chat "
+                         "counts as not kept", type(e).__name__, e)
+            return False
+        return (client or "").strip().lower() == "chat" and caller_is_recorded(client, asserted)
+
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
             await self.app(scope, receive, send)
@@ -214,7 +228,8 @@ class RequestPrivacyMiddleware:
         from localm.audit import request_privacy
         private = (self._may_narrow(scope)
                    and await run_in_threadpool(self._is_privacy, scope))
-        with request_privacy(private):
+        kept = private and await run_in_threadpool(self._chat_is_kept, scope)
+        with request_privacy(private, chat_kept=kept):
             await self.app(scope, receive, send)
 
 
