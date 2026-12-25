@@ -200,6 +200,7 @@ def test_the_buttons_are_rounded_alike_change_under_the_mouse_and_take_the_keybo
 
         def rgb(colour: str) -> tuple:
             return tuple(bytes.fromhex(colour[1:]))
+        assert shown.question.cget("fg") == c["text"]
         assert height(shown.again) == height(shown.cancel) > 30
         assert shown.again.cget("font") == shown.cancel.cget("font")
         for button in buttons:

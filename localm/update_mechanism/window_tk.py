@@ -58,11 +58,9 @@ TITLE = "LocaLM update"
 #: uses; a test keeps them equal to that file.
 THEMES = {
     "dark": {"bg": "#0e1014", "bg-raised": "#171c26", "border": "#2c3341",
-             "text": "#dce2ec", "text-dim": "#98a2b4", "accent": "#5aa2fb",
-             "yellow": "#d9a741"},
+             "text": "#dce2ec", "text-dim": "#98a2b4", "accent": "#5aa2fb"},
     "light": {"bg": "#f5f6f8", "bg-raised": "#ffffff", "border": "#d8dce4",
-              "text": "#23272f", "text-dim": "#6b7280", "accent": "#2563eb",
-              "yellow": "#a16207"},
+              "text": "#23272f", "text-dim": "#6b7280", "accent": "#2563eb"},
 }
 #: ``--sans`` of the GUI, the families Tk can be given.
 SANS = ("Inter", "Segoe UI")
@@ -237,7 +235,7 @@ class UpdateWindow:
                              wraplength=540, font=(family, _px(SIZES["secondary"])),
                              fg=c["text"], bg=c["bg"])
         self.question = tk.Label(tk_root, text="", anchor="w", justify="left",
-                                 wraplength=540, font=body, fg=c["yellow"], bg=c["bg"])
+                                 wraplength=540, font=body, fg=c["text"], bg=c["bg"])
         self.buttons = tk.Frame(tk_root, bg=c["bg"])
         from tkinter import font
         face = font.Font(root=tk_root, family=family, size=_px(SIZES["primary"]))
