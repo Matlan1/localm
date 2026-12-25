@@ -992,3 +992,26 @@ def test_the_repair_route_says_why_nothing_was_repaired(install, client):
     r = c.post("/api/integrity/repair", headers={"Authorization": f"Bearer {OWNER_KEY}"})
     assert r.status_code == 200 and r.json()["repaired"] is False
     assert "git clone" in r.json()["error"]
+
+
+@pytest.mark.parametrize("version", ["1.0", "0.9", None])
+def test_an_update_calls_the_persons_what_this_check_calls_changed(install, version):
+    """Also nothing at all where this check has nothing to compare with."""
+    from localm.update_mechanism import applier, mover
+    (install / "localm" / "a.py").write_bytes(b"A = 'mine'\n")
+    (install / "localm" / "left.py").write_bytes(b"left there by an earlier version")
+    if version:
+        (install / "VERSION").write_bytes(f"{version}\n".encode())
+    else:
+        (install / "VERSION").unlink()
+    ID = "0" * 32
+    new = mover.work_folder(install, ID) / "new"
+    for rel in ("localm/a.py", "localm/b.py", "localm/left.py"):
+        (new / rel).parent.mkdir(parents=True, exist_ok=True)
+        (new / rel).write_bytes(b"NEW = 1\n")
+    old = applier._statement(install)
+    plan = mover.plan_files(install, ID, update_package.files(new), old["files"], protect=[],
+                            checked=applier._is_of(old, install))
+    found = integrity.check()
+    assert {op.path for op in plan.ops if op.edited} == set(found["differ"])
+    assert found["differ"] == ([] if version == "0.9" else ["localm/a.py"])

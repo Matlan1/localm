@@ -647,26 +647,28 @@ GATE_PLANS = (lambda rel: is_gate(rel) and rel != GATE, lambda rel: rel == GATE)
 
 
 def plan_gate(root, update_id: str, part: int, new_files: Mapping,
-              old_files: Optional[Mapping], *, protect: Iterable[str]) -> Plan:
+              old_files: Optional[Mapping], *, protect: Iterable[str],
+              checked: bool = True) -> Plan:
     """The plan *part* (0 or 1, :data:`GATE_PLANS`) of the gate files of an update into a
     release without the gate, made after every other step, each after the one before is
     made: :func:`plan_files` of those paths only, in the order of :data:`GATE_FILES_LAST`.
     The other files went before with *among* :func:`is_not_gate` and no *swap*."""
     return plan_files(root, update_id, new_files, old_files, swap=GATE_FILES_LAST,
-                      protect=protect, among=GATE_PLANS[part])
+                      protect=protect, among=GATE_PLANS[part], checked=checked)
 
 
 def plan_files(root, update_id: str, new_files: Mapping, old_files: Optional[Mapping] = None, *,
                swap: Iterable[str] = GATE_FILES, protect: Iterable[str],
-               among: Optional[Callable[[str], bool]] = None) -> Plan:
+               among: Optional[Callable[[str], bool]] = None, checked: bool = True) -> Plan:
     """The plan that turns the install at *root* into the release extracted in
     ``<id>/new``. Reads only.
 
     *new_files* and *old_files* map the paths of the new release and of the
     installed one to ``{"sha256", "size"}`` (the ``files`` of their statements).
-    A file only *old_files* names is removed; with None nothing is removed and every
-    file that differs counts as the user's own. *swap* are the paths that go first,
-    in that order, and are never absent. *among*: only the paths it is true for are
+    A file only *old_files* names is removed; with None nothing is removed. A file is the
+    user's own when LocaLM's own check calls it changed (``update_package.is_changed``);
+    none is when that check has nothing to compare with (not *checked*). *swap* are the
+    paths that go first, in that order, and are never absent. *among*: only the paths it is true for are
     planned (an update whose files go in two plans). *protect* are the user's own folders below
     *root* besides the ones no update touches (a data or models folder kept there),
     relative to *root*; they are left alone with everything in them.
@@ -695,18 +697,14 @@ def plan_files(root, update_id: str, new_files: Mapping, old_files: Optional[Map
             raise Refused(f"{rel} of the new version is missing or damaged")
 
     def edited(rel: str, old: dict) -> bool:
-        if rel == package.NAME:
-            return False
-        if old_files is None:
-            return True
-        return rel not in old_files or differs(old, old_files[rel])
+        return checked and package.is_changed(dict(old_files or {}), rel, old)
 
     plan = build(a, FILES, number, new,
                  [rel for rel in old_files or () if covered(rel)],
                  identify=lambda path: disk.content_identity(path, wait), edited=edited,
                  swap=swap, keep_equal=True)
     for op in plan.ops:
-        was = (old_files or {}).get(op.path) if op.edited else None
+        was = op.old if op.path == package.NAME else (old_files or {}).get(op.path)
         op.release = [{k: was[k] for k in ("sha256", "size")}] if was else []
     return plan
 
@@ -1018,7 +1016,7 @@ class _Back:
             self._leave(op)
         elif op.dist or (st is None and not self._was_moved(op)):
             self._leave(op, theirs=not op.dist)
-        elif (op.edited or self.plan.step in VENVS) and not op.release and (   # nobody lists it
+        elif (op.edited or self.plan.step in (FILES, *VENVS)) and not op.release and (   # nobody lists it
                 self.whole and (".dist-info/" in op.path or disk.lstat(self.a.old) is None)
                 if there is None else not _is_folder(there) and (
                     op.new is None or not disk.same(live, op.new, self.wait))):
