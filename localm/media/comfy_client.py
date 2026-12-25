@@ -1548,9 +1548,10 @@ def _take_spawned(api_url: str):
         return _spawned_procs.pop(api_url, None)
 
 
-def _left_running(pid: Optional[int]) -> bool:
-    """True when the start file that ran as *pid* and has ended left a program running: on POSIX a
-    member of its process group, on Windows a process it started. False when that cannot be read."""
+def _left_running(pid: Optional[int], since: float) -> bool:
+    """True when the start file that ran as *pid* from *since* (epoch seconds) on and has ended left
+    a program running: on POSIX a member of its process group, on Windows a process it started.
+    False when that cannot be read."""
     if not isinstance(pid, int) or pid <= 1:
         return False
     try:
@@ -1558,7 +1559,8 @@ def _left_running(pid: Optional[int]) -> bool:
             os.killpg(pid, 0)
             return True
         import psutil
-        return any(p.info["ppid"] == pid for p in psutil.process_iter(["ppid"]))
+        return any(p.info["ppid"] == pid and (p.info["create_time"] or 0) >= since - 1
+                   for p in psutil.process_iter(["ppid", "create_time"]))
     except Exception:
         return False
 
@@ -2105,13 +2107,12 @@ def stop_recorded_comfy(*, skip_live_owner: bool = False) -> list[tuple[str, boo
                             "was stopped.", True))
             continue
         _remember_spawned(api_url, handle)
+        rec.drop(record)   # before the stop: a localm process waiting for this start reads it
         ok, message = stop_comfy(api_url)
         if ok and not handle.gone_within(_ADOPTED_EXIT_WAIT_S):
             ok, message = False, (f"Asked the ComfyUI localm launched (process {pid}) "
                                   "to stop, but it is still running.")
-        if ok:
-            rec.drop(record)
-        else:
+        if not ok:
             rec.restore(record)
         results.append((api_url, ok, message, True))
     return results
@@ -2618,6 +2619,7 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
         _popen_kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         _popen_kw["start_new_session"] = True
+    began = _t.time()
     try:
         proc = procs.start(argv, purpose="comfyui", cwd=workdir,
                          env=comfy_child_env(cfg),
@@ -2632,14 +2634,14 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
         def _ended() -> Optional[ComfyNotRunning]:
             """Why ComfyUI cannot come up when its start file has stopped, else None. Code 0 and a
             start file that left a program running say nothing: ComfyUI may still come up."""
-            if proc.poll() is None:
+            if proc.poll() is None or proc.returncode == 0 or _left_running(_proc_pid, began):
                 return None
             with _spawned_lock:
                 stopped = _spawned_procs.get(api_url) is not proc
-            if stopped:
+            # A stop from another localm process removes the launch record.
+            if stopped or (_record_outcomes[api_url][1] and comfy_launch_record.read_record(api_url) is None):
+                _take_spawned(api_url)
                 return ComfyNotRunning("ComfyUI was stopped before it had finished starting.", "stopped", api_url)
-            if proc.returncode == 0 or _left_running(_proc_pid):
-                return None
             _take_spawned(api_url)         # it died; drop the dead handle
             comfy_launch_record.drop_pid(api_url, _proc_pid)
             detail = _launch_log_tail(launch_log_path)

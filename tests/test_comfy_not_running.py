@@ -3,6 +3,8 @@
 import copy
 import json
 import os
+import subprocess
+import sys
 import threading
 import time
 
@@ -50,6 +52,12 @@ def test_a_start_file_that_ends_with_an_error_names_its_code_and_output(tmp_path
     assert not ok and said.facts == {"reason": "ended", "api_url": URL, "code": 3, "detail": "no module named torchsde"}
 
 
+def _stop_from_another_process():
+    code = "from localm.media import comfy_client; print(comfy_client.stop_recorded_comfy())"
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert "Stopped the ComfyUI" in done.stdout, done.stdout + done.stderr
+
+
 def test_a_start_that_dies_while_localm_waits_is_told_at_once(tmp_path):
     _script(tmp_path, "echo loading torch", "ping -n 4 127.0.0.1 >nul" if os.name == "nt" else "sleep 3",
             "echo no module named torchsde", "exit 3")
@@ -62,22 +70,37 @@ def test_a_start_that_dies_while_localm_waits_is_told_at_once(tmp_path):
     assert not comfy_launch_record.record_path(URL).exists()
 
 
-def test_a_start_that_localm_stops_is_not_told_as_an_error(tmp_path):
-    _script(tmp_path, "ping -n 40 127.0.0.1 >nul" if os.name == "nt" else "sleep 39")
-    stopper = threading.Timer(2, comfy_client.stop_comfy, [URL])
+@pytest.mark.parametrize("stop", [lambda: comfy_client.stop_comfy(URL), _stop_from_another_process])
+def test_a_start_that_localm_stops_is_not_told_as_an_error(tmp_path, stop):
+    _script(tmp_path, "ping -n 90 127.0.0.1 >nul" if os.name == "nt" else "sleep 89")
+
+    def when_started():
+        while not comfy_launch_record.record_path(URL).exists():
+            time.sleep(0.1)
+        time.sleep(1)
+        stop()
+
+    stopper = threading.Thread(target=when_started, daemon=True)
     stopper.start()
-    ok, said = comfy_client.ensure_comfy(URL, workdir=str(tmp_path), wait_seconds=30)
-    stopper.join()
+    ok, said = comfy_client.ensure_comfy(URL, workdir=str(tmp_path), wait_seconds=60)
+    stopper.join(30)
     assert not ok and said.facts == {"reason": "stopped", "api_url": URL}
 
 
 def test_a_start_file_that_leaves_comfyui_running_is_waited_for(tmp_path, monkeypatch):
     leave = 'start "" /b ping -n 7 127.0.0.1 >nul' if os.name == "nt" else "sleep 6 &"
     _script(tmp_path, leave, "exit 3")
-    began = time.monotonic()
-    monkeypatch.setattr(comfy_client, "_comfy_alive", lambda *a, **k: time.monotonic() - began > 3)
+    looks = []
+
+    def answers_later(*a, **k):
+        if (tmp_path / "launch.log").exists():
+            looks.append(time.monotonic())
+        return bool(looks) and looks[-1] - looks[0] > 3
+
+    monkeypatch.setattr(comfy_client, "_comfy_alive", answers_later)
     assert comfy_client.ensure_comfy(URL, workdir=str(tmp_path)) == (True, "ComfyUI is up.")
     monkeypatch.setattr(comfy_client, "_comfy_alive", lambda *a, **k: False)
+    comfy_client.mark_comfy_dead(URL)
     began = time.monotonic()
     ok, said = comfy_client.ensure_comfy(URL, workdir=str(tmp_path), wait_seconds=60)
     assert not ok and said.facts["reason"] == "ended" and 4 < time.monotonic() - began < 40
