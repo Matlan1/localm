@@ -209,7 +209,8 @@ The agent can hand parts of a task to sub-agents, at most two at a time. You app
 ### Background jobs
 
 The agent can start long-running commands such as a development server. They stop when the session ends, unless you keep them. If a
-job opens a network port, you are asked whether to keep it, for this job, this session or always in this project.
+job opens a network port, a line in the conversation shows its address, with **Keep running** and **Stop**. Your answer counts for this
+job, for this session or always in this project. The line also tells you when the server has ended or could not be fully stopped.
 
 In a session, use the **bg** button or `/bg`. From any terminal:
 
