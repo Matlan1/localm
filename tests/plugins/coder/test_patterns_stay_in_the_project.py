@@ -42,7 +42,7 @@ def test_the_file_search_finds_what_lies_in_the_project(project, path, pattern):
 
 @pytest.mark.parametrize("tool", [tool_git_diff, tool_git_log])
 @pytest.mark.parametrize("path", [*FAR, ":(top)//host/share/x", "://host/share/x", ":!//host/share/x", ":(top,literal)\\\\host\\share"])
-def test_git_is_not_asked_about_a_place_on_another_computer(project, tool, path):
+def test_git_is_not_asked_about_a_place_outside_of_the_project(project, tool, path):
     with patch("localm.plugins.coder.tools.git._git", side_effect=AssertionError("asked")) as asked:
         result = tool(project, path=path)
     assert not asked.called

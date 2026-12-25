@@ -158,7 +158,7 @@ _RISKY_REFUSAL = ("refused: this repository's configuration or hooks can run "
                   "programs, so git is not run on it")
 
 
-# A network or device path, also behind the magic words of a pathspec.
+# A path that starts with two separators, also behind the magic words of a pathspec.
 _FAR_PATH = re.compile(r"(?:^|[:)!^])(?:[\\/]{2}|[\\/]\?\?[\\/])")
 
 
