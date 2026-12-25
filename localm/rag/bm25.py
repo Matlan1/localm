@@ -96,6 +96,23 @@ def stem(term: str) -> str:
     return term
 
 
+#: Endings of the forms of one word, the longest first, and the letters a word keeps at
+#: least when one is cut off.
+_ENDINGS: dict[str, tuple[int, tuple[str, ...]]] = {
+    "de": (4, ("ern", "em", "en", "er", "es", "e", "n", "s")),
+    "es": (5, ("os", "as", "es", "o", "a", "e", "s")),
+}
+
+
+def root(term: str, lang: str) -> str:
+    """*term* without the longest of the endings of *lang* that leaves enough letters."""
+    keep, endings = _ENDINGS.get(lang, (0, ()))
+    for ending in endings:
+        if term.endswith(ending) and len(term) - len(ending) >= keep:
+            return term[:-len(ending)]
+    return term
+
+
 def tokenize(text: str, stop_words: frozenset[str] | None = None) -> list[str]:
     """Lowercase unicode word tokens.
 
@@ -230,12 +247,16 @@ class BM25:
         if not self._n or not self._avg_len:
             return out
         lengths = self._lengths if self._langs is None else self._counting
+        lang = self._read_as(query)
         for term in self._terms(query):
-            postings = self._texts_with(term)
-            if not postings:
+            forms = self._variants(term, lang) if lang else [term] if self._texts_with(term) else []
+            if not forms:
                 continue
-            idf = self._idf_of(term)
-            for i, f in postings:
+            idf = max(map(self._idf_of, forms))
+            postings: Counter[int] = Counter()
+            for form in forms:
+                postings.update(dict(self._texts_with(form)))
+            for i, f in postings.items():
                 denom = f + _K1 * (1 - _B + _B * lengths[i] / self._avg_len)
                 out[i] += idf * (f * (_K1 + 1)) / denom
         return out
@@ -256,8 +277,8 @@ class BM25:
     def language(self, query: str) -> Optional[str]:
         """"de", "fr" or "es" when *query* tells that it is in it, else None
         (``textlang.language_of``). It has to tell a language the more clearly, the fewer
-        of the indexed texts are in it."""
-        return language_of(query, self._needs)
+        of the indexed texts are in it. None without *languages*."""
+        return None if self._langs is None else language_of(query, self._needs)
 
     def _read_as(self, query: str) -> Optional[str]:
         """``language``, or the language nearly all indexed texts are in for a *query*
@@ -307,7 +328,8 @@ class BM25:
     def unindexed_terms(self, query: str) -> set[str]:
         """The counted terms of *query* (see ``coverage``) that no indexed text
         holds in any form ``coverage`` would match."""
-        return {term for term in self.counted(query) if not self._variants(term)}
+        lang = self._read_as(query)
+        return {term for term in self.counted(query) if not self._variants(term, lang)}
 
     def held_terms(self, query: str) -> int:
         """How many counted terms of *query* (see ``coverage``) some indexed
@@ -323,9 +345,10 @@ class BM25:
         ``_CJK_PHRASE_CHARS`` in a row instead."""
         counted = self.counted(query)
         most = max(2, self._n // 2)
+        lang = self._read_as(query)
 
         def distinctive(term: str) -> bool:
-            variants = self._variants(term)
+            variants = self._variants(term, lang)
             return (len(term) >= 3 and term in counted and bool(variants)
                     and max(len(self._texts_with(v)) for v in variants) <= most)
 
@@ -344,12 +367,16 @@ class BM25:
         """The terms of *query* that ``coverage`` and ``matched_terms`` count."""
         return set(self._terms(query)) - QUERY_FILLER
 
-    def _variants(self, term: str) -> list[str]:
-        """The indexed terms that share *term*'s ``stem``."""
-        root = stem(term)
-        return [v for v in {term} | {b + s for b in (root, root + "e")
-                                     for s in ("", "s", "es", "d", "ed", "ing")}
-                if stem(v) == root and self._texts_with(v)]
+    def _variants(self, term: str, lang: Optional[str]) -> list[str]:
+        """The indexed terms that share *term*'s ``stem``, or its ``root`` in *lang*, the
+        language the query is read in."""
+        base = stem(term)
+        found = {v for v in {term} | {b + s for b in (base, base + "e")
+                                      for s in ("", "s", "es", "d", "ed", "ing")} if stem(v) == base}
+        if lang in _ENDINGS:
+            base = root(term, lang)
+            found |= {v for v in {base} | {base + e for e in _ENDINGS[lang][1]} if root(v, lang) == base}
+        return sorted(v for v in found if self._texts_with(v))
 
     def _match(self, query: str, docs: list[int], terms: Optional[set[str]] = None):
         """``(total weight, matched weight per doc, matched term count per doc)``
@@ -362,8 +389,9 @@ class BM25:
             return 0.0, weight, count
         unseen = _idf(self._n, 0 if self._langs is None else 1)
         total = 0.0
+        lang = self._read_as(query)
         for term in terms:
-            variants = self._variants(term)
+            variants = self._variants(term, lang)
             w = max((self._idf_of(v) for v in variants), default=unseen)
             total += w
             hit = {i for v in variants for i, _ in self._texts_with(v) if i in weight}

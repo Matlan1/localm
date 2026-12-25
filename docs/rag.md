@@ -209,8 +209,9 @@ It is used as soon as it is installed. With several rerankers, choose one in the
    close to the question, or when it holds enough of the question's words. When a question is about one word ("What does it say
    about treacle?"), every piece with that word fits. A reranker with a minimum score decides this by its score instead.
 
-The two small embedding models know only English. A question in German, French or Spanish is therefore looked up by its words
-first, and by meaning only when no piece fits. It finds little when it uses other words than the document.
+Without an embedding model, a question has to use words of the document, in every language. The two small embedding models know
+only English. With them, too, a question in German, French or Spanish has to use words of the document: it is looked up by its
+words first, and by meaning only when no piece fits.
 
 The search on the Knowledge page and `localm rag query` skip step 4 and show the best matches however weak they are.
 `localm rag query --relevant-only` applies it.

@@ -148,18 +148,18 @@ ASKING_WORDS: dict[str, frozenset[str]] = {
 }
 
 #: The words for how, and what they ask for when it follows them ("how often", "wie lange", "à quelle
-#: heure"): there these are asking words, elsewhere a topic ("hot water").
+#: heure"), and greetings ("good morning"): there these are asking words, elsewhere a topic ("hot water").
 _ASKED_HOW: dict[str, tuple[frozenset[str], frozenset[str]]] = {
-    "en": (frozenset("how what".split()), frozenset("""
-        big close deep early expensive far fast heavy high hot cold large late long loud many much often old
-        quickly soon strong tall thick time times warm wide""".split())),
-    "de": (frozenset("wie viel viele welche welchem welchen welcher".split()), frozenset("""
-        alt breit dick früh groß häufig heiß hoch kalt lang lange laut oft schnell schwer spät stark teuer
-        tief uhr uhrzeit warm weit""".split())),
+    "en": (frozenset("how what good".split()), frozenset("""
+        afternoon big close cold deep early evening expensive far fast heavy high hot large late long loud
+        many morning much night often old quickly soon strong tall thick time times warm wide""".split())),
+    "de": (frozenset("wie viel viele welche welchem welchen welcher gute guten".split()), frozenset("""
+        abend alt breit dick früh groß heiß hoch häufig kalt lang lange laut morgen nacht oft schnell schwer
+        spät stark tag teuer tief uhr uhrzeit warm weit""".split())),
     "fr": (frozenset("combien quel quelle quels quelles".split()), frozenset("""
         date endroit fois fréquence heure heures jour jours moment temps""".split())),
-    "es": (frozenset("cuánto cuánta cuántos cuántas qué cuál cada".split()), frozenset("""
-        día días fecha frecuencia hora horas momento tiempo veces""".split())),
+    "es": (frozenset("cuánto cuánta cuántos cuántas qué cuál cada buenos buenas".split()), frozenset("""
+        día días fecha frecuencia hora horas momento noches tardes tiempo veces""".split())),
 }
 
 #: Words of one list that are an ordinary word in another of the languages ("die", "car").

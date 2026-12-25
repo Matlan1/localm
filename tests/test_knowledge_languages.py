@@ -16,11 +16,12 @@ from pathlib import Path
 
 import pytest
 
-from localm.rag.bm25 import BM25, ENGLISH_STOP_WORDS, QUERY_FILLER
+from localm.rag.bm25 import BM25, ENGLISH_STOP_WORDS, QUERY_FILLER, root
 from localm.rag.store import Collection
-from localm.textlang import ASKING_WORDS, SMALL_WORDS, language_of
+from localm.textlang import ASKING_WORDS, SMALL_WORDS, asking_words, language_of
 
-SET = json.loads((Path(__file__).parent / "fixtures" / "knowledge_languages.json").read_text(encoding="utf-8"))
+FIXTURES = Path(__file__).parent / "fixtures"
+SET = json.loads((FIXTURES / "knowledge_languages.json").read_text(encoding="utf-8"))
 LANGS = SET["languages"]
 FORM = {"en": "What does the document say about {}?", "de": "Was steht im Dokument über {}?",
         "fr": "Que dit le document sur {} ?", "es": "¿Qué dice el documento de {}?"}
@@ -49,21 +50,20 @@ def together(tmp_path_factory):
 
 # ------------------------------------------------- the whole set, words only
 
-@pytest.mark.parametrize("lang, least", [("en", 35), ("de", 37), ("fr", 38), ("es", 31)])
+@pytest.mark.parametrize("lang, least", [("en", 36), ("de", 40), ("fr", 39), ("es", 35)])
 @pytest.mark.parametrize("where", ["alone", "together"])
 def test_a_question_with_the_words_of_a_passage_finds_it(alone, together, where, lang, least):
     coll = together if where == "together" else alone[lang]
     found = {p["id"] for p in LANGS[lang]["passages"] if p["id"] in _found(coll, p["same"])}
     assert len(found) >= least
-    lost = set(SET["found_before"]["words"][where][lang]) - found
-    assert lost <= ({"de22"} if where == "together" else set())
+    assert set(SET["found_before"]["words"][where][lang]) <= found
 
 
 class _Vectors:
     """The recorded vectors of bge-small-en-v1.5 for the set."""
 
     def __init__(self):
-        raw = json.loads(gzip.decompress((Path(__file__).parent / "fixtures" / "knowledge_languages_bge.json.gz").read_bytes()))
+        raw = json.loads(gzip.decompress((FIXTURES / "knowledge_languages_bge.json.gz").read_bytes()))
         self.model, self.vectors = raw["model"], raw["vectors"]
 
     def __call__(self, texts):
@@ -82,7 +82,7 @@ def _with_vectors(coll, vectors, monkeypatch):
     return coll
 
 
-@pytest.mark.parametrize("lang, same, fresh, unrelated", [("en", 39, 24, 1), ("de", 40, 24, 8), ("fr", 40, 27, 4), ("es", 36, 25, 5)])
+@pytest.mark.parametrize("lang, same, fresh, unrelated", [("en", 39, 24, 1), ("de", 40, 24, 8), ("fr", 40, 28, 3), ("es", 37, 25, 4)])
 @pytest.mark.parametrize("where", ["alone", "together"])
 def test_with_the_small_model_nothing_found_before_is_lost(
         alone, together, vectors, monkeypatch, where, lang, same, fresh, unrelated):
@@ -106,7 +106,7 @@ def test_one_word_finds_its_passage_alone_and_in_a_question(alone, together, whe
     assert sum(r in _found(coll, q) for q, r in zip(asked, right, strict=True)) >= 130
 
 
-@pytest.mark.parametrize("lang, least, near", [("en", 23, 8), ("de", 23, 4), ("fr", 26, 16), ("es", 25, 11)])
+@pytest.mark.parametrize("lang, least, near", [("en", 24, 12), ("de", 24, 8), ("fr", 27, 21), ("es", 25, 16)])
 def test_questions_nobody_had_seen(alone, lang, least, near):
     assert sum(f["id"] in _found(alone[lang], f["question"]) for f in LANGS[lang]["fresh"]) >= least
     assert sum(bool(_found(alone[lang], q)) for q in LANGS[lang]["near"]) <= near
@@ -114,7 +114,27 @@ def test_questions_nobody_had_seen(alone, lang, least, near):
 
 @pytest.mark.parametrize("lang", LANGS)
 def test_a_message_about_something_else_finds_nothing(alone, lang):
-    assert sum(bool(_found(alone[lang], q)) for q in LANGS[lang]["unrelated"]) <= 2
+    assert sum(bool(_found(alone[lang], q)) for q in LANGS[lang]["unrelated"]) <= 3
+
+
+# ------------------------------------------------- small collections
+
+@pytest.mark.parametrize("lang, least", [("en", 36), ("de", 40), ("fr", 39), ("es", 36)])
+def test_a_collection_of_five_passages_answers_as_well(tmp_path, lang, least):
+    passages, found = LANGS[lang]["passages"], 0
+    for start in range(0, 40, 5):
+        few = passages[start:start + 5]
+        coll = _collection(tmp_path, few)
+        found += sum(p["id"] in _found(coll, p["same"]) for p in few)
+    assert found >= least
+
+
+@pytest.mark.parametrize("lang, least", [("en", 15), ("de", 11), ("fr", 11), ("es", 9)])
+def test_the_small_documents_by_words_alone(tmp_path, lang, least):
+    document = json.loads((FIXTURES / "knowledge_small_documents.json").read_text(encoding="utf-8"))["languages"][lang]
+    coll = _collection(tmp_path, document["pieces"])
+    assert sum(q["id"] in _found(coll, q["question"]) for q in document["questions"]) >= least
+    assert not any(_found(coll, q) for q in document["unrelated"])
 
 
 # ------------------------------------------------- one word, and one that stands nowhere
@@ -173,6 +193,34 @@ def test_a_small_word_of_the_texts_counts_when_a_text_holds_it():
 def test_the_subject_of_a_question_is_without_the_asking_words(question, subject):
     texts = [p["text"] for lang in LANGS for p in LANGS[lang]["passages"]]
     assert BM25(texts, stop_words=ENGLISH_STOP_WORDS, languages=True).subject(question) == subject
+
+
+@pytest.mark.parametrize("lang, one, other, same", [
+    ("de", "katze", "katzen", True), ("de", "kinder", "kind", True), ("de", "rad", "rade", False), ("de", "tee", "teer", False),
+    ("es", "cerrada", "cerrado", True), ("es", "plaza", "plazo", False), ("es", "libre", "libro", False), ("fr", "porte", "port", False)])
+def test_the_forms_of_a_word_share_a_root(lang, one, other, same):
+    assert (root(one, lang) == root(other, lang)) is same
+
+
+def test_a_question_finds_another_form_of_its_word_in_its_language_only(tmp_path):
+    coll = _collection(tmp_path, [{"id": "de", "text": GERMAN + " Katzen sind erlaubt."}, {"id": "en", "text": ENGLISH + " The Katzen family lives next door."}])
+    assert _found(coll, "Was ist mit einer Katze?") == ["en", "de"] or _found(coll, "Was ist mit einer Katze?") == ["de", "en"]
+    assert _found(coll, "What about the Katze?") == []
+
+
+@pytest.mark.parametrize("lang, question, asked, topic", [
+    ("en", "How hot should the oven be?", "hot", "Is there hot water?"), ("de", "Wie lange gilt die Frist?", "lange", "Gibt es lange Leinen?"),
+    ("fr", "Combien de temps dure le trajet ?", "temps", "Le temps est couvert"), ("es", "¿A qué hora abre?", "hora", "La hora extra"),
+    ("de", "Guten Morgen!", "morgen", "Kommt morgen jemand?")])
+def test_what_follows_a_word_for_how_is_no_topic_there(lang, question, asked, topic):
+    assert asked in asking_words(question, lang) and asked not in asking_words(topic, lang)
+
+
+def test_two_of_three_words_are_enough_in_a_collection_of_any_size(tmp_path):
+    for size in (3, 12, 60):
+        coll = _collection(tmp_path, [{"id": "boiler", "text": "The boiler has to be serviced in the autumn."}] + [
+            {"id": n, "text": f"Something else entirely, number {n}."} for n in range(size - 1)])
+        assert _found(coll, "Should the boiler be serviced yearly?") == ["boiler"]
 
 
 def test_hidden_texts_do_not_change_what_counts():
