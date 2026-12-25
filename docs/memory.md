@@ -69,15 +69,22 @@ automatic part in chats. Programs can use the [memory routes](server-api.md) of 
 
 ## How it learns by itself
 
-After a reply, at most every 15 minutes, the model reads the newest session logs and stores new facts. It also stores one line about
-each session, such as "Debugged a flaky upload test".
+After a reply, at most every 15 minutes, the model reads what was added to the session logs since the last time and stores new facts.
+It also stores one line about each session, such as "Debugged a flaky upload test". Chats from before LocaLM 0.3.7, and what you say
+while **Memory** or **Grow memory automatically** is off, are not read by themselves later.
 
 The logs contain your chats, your coding sessions and requests from other programs. They also contain what other API keys wrote, so
 facts from one person's chat can end up in the memory of another.
 
-- It keeps only what you said about yourself. What you only asked about, or what only the reply said, is not kept. This works by word
-  rules for English and German, so check `/memory` now and then.
-- A fact it learned by itself is updated or deleted when you say something else later. The old text is not kept.
+- It keeps only what you said about yourself and about people close to you, in the language you write in. What you only asked about, or
+  what only the reply said, is not kept. This works by word rules for English, German, French and Spanish.
+- It can get things wrong, so check `/memory` now and then. Text you paste without quotation marks can be taken for your own words, and
+  a joke for the truth. Very small models, with about 1 billion parameters or less, get facts wrong much more often.
+- A text you want corrected, translated or summarised is not learned from, even if you wrote it yourself.
+- A fact you delete is not learned again by itself from the same words. The button reads the chat on the screen again and can bring it
+  back.
+- A fact it learned by itself is updated or deleted when you say something else later. The old text is not kept. A fact it once learned
+  in another language can stay beside the new one; delete the old one then.
 - It does not change a fact you typed, and removes one only when memory is full (see [Limits](#limits)). If it finds a contradiction,
   you get a **suggested correction** in `/memory`. Choose **Apply** or **Keep as is**. A suggestion you turned down is not shown again
   in the same words.
@@ -163,8 +170,8 @@ localm memory clear
 
 This deletes your facts, the archive and the suggestions, and checks that they are gone. It does not delete:
 
-- saved chats and the session logs in `sessions/`. In `log` and `full` mode, LocaLM can learn the same facts from them again. Delete
-  those files too, or switch to `privacy`.
+- saved chats and the session logs in `sessions/`. LocaLM does not learn from them again by itself, but the button in `/memory` can.
+  Delete those files too if you want them gone.
 - the memory of other API keys. It is in `memory/chat/` in the [data folder](data.md), next to yours, in files whose names do not show
   the key. To delete the memory of all keys, run `localm memory clear`, stop LocaLM and delete `memory/`.
 

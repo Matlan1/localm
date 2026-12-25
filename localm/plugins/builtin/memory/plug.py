@@ -34,6 +34,7 @@ import asyncio
 import json
 import re
 import threading as _threading
+import time as _time
 from collections import Counter
 from pathlib import Path
 
@@ -653,13 +654,15 @@ async def memory_put(req: MemoryUpdate, request: Request = None):
                     f"{len(newer)} added since this list was opened); the store "
                     f"keeps at most {N_MAX}. Trim the list before saving.")
             if facts != base:
+                store.drop_suggestions({r.id for r in current} - {r.id for r in records})
                 store.replace(records, invalidate_ids=retexted)
         if store.lacks_vector():
             _fill_vectors_later(store)
-        return records, len(newer)
+        return records, len(newer), store.suggestions_lost
 
-    records, kept_newer = await _off_loop(_do_put, embedder_bound=False)
-    return {"status": "saved", "count": len(records), "kept_newer": kept_newer}
+    records, kept_newer, lost = await _off_loop(_do_put, embedder_bound=False)
+    return {"status": "saved", "count": len(records), "kept_newer": kept_newer,
+            **({"suggestions_lost": True} if lost else {})}
 
 
 _fill_lock = _threading.Lock()
@@ -813,9 +816,13 @@ async def memory_delete(mem_id: str, request: Request = None):
     # cross-process lock, which must not be awaited on the event-loop thread.
     # store.delete never resolves the embedder, so it is not embedder_bound -
     # it must not queue behind an unrelated embedder load.
-    deleted = await _off_loop(lambda: _request_store(request).delete(mem_id),
-                              embedder_bound=False)
-    return {"status": "deleted" if deleted else "absent", "id": mem_id}
+    def _do_delete():
+        store = _request_store(request)
+        return store.delete(mem_id), store.suggestions_lost
+
+    deleted, lost = await _off_loop(_do_delete, embedder_bound=False)
+    return {"status": "deleted" if deleted else "absent", "id": mem_id,
+            **({"suggestions_lost": True} if lost else {})}
 
 
 @_router.post("/api/memory/corrections/{cid}/accept")
@@ -926,7 +933,13 @@ async def memory_consolidate(req: MemoryConsolidate | None = None,
         requested = _add_requested_facts(principal, req.messages if req else None)
         with driving_engine(eng):
             res = synthesize_memory(complete, principal=principal,
-                                    conversation=conversation)
+                                    conversation=conversation, again=True)
+        if conversation and res.get("status") == "ok":
+            # The session logs hold the same words: the next pass does not read them again.
+            from localm.inference.protocol import user_written_text
+            from localm.memory import position
+            position.add_marks(_chat_store(principal).path, "logs",
+                               [user_written_text(m)[:2000] for m in req.messages if isinstance(m, dict)])
         if requested:
             res["added"] = res.get("added", 0) + len(requested)
             res["facts"] = requested + (res.get("facts") or [])
@@ -997,6 +1010,12 @@ def _message_text(message: dict) -> str:
     return ""
 
 
+def _turn(who: str, text: str) -> str:
+    """One turn of a transcript. A line of *text* that looks like the start of a turn is
+    indented, so a pasted transcript stays part of the turn it was pasted into."""
+    return f"{who}: " + "\n".join(re.sub(r"^(?=(?:User|Assistant): )", " ", line) for line in text.splitlines())
+
+
 def _conversation_text(messages, max_chars: int = 8000) -> str:
     """The ``User:`` / ``Assistant:`` transcript of a conversation as the client
     holds it, newest turns kept within *max_chars*, oldest first. Only the last
@@ -1026,7 +1045,7 @@ def _conversation_text(messages, max_chars: int = 8000) -> str:
         text = text.strip()
         if not text:
             continue
-        piece = f"{who}: {text}"
+        piece = _turn(who, text)
         if total + len(piece) + 1 > max_chars:
             break
         pieces.insert(0, piece)
@@ -1076,7 +1095,7 @@ def _recent_sessions_text(max_chars: int = 8000) -> str:
                 content = strip_think(content)
                 if not content.strip():
                     continue
-            piece = f"{who}: {content.strip()}"
+            piece = _turn(who, content.strip())
             added_len = len(piece) + (1 if out or file_pieces else 0)
             if total + added_len > max_chars:
                 stop = True
@@ -1088,6 +1107,78 @@ def _recent_sessions_text(max_chars: int = 8000) -> str:
     return "\n".join(out)
 
 
+# When this process loaded the plugin, in ms since 1970.
+_LOADED_MS = _time.time() * 1000
+# So long a pass waits for a log that cannot be read at the moment.
+_UNREADABLE_WAIT_MS = 3_600_000
+# The end of the reply before a user turn, for what the turn answers.
+_BEFORE_A_TURN_CHARS = 300
+
+
+def _unread_sessions_text(after: float, max_chars: int = 8000, known: frozenset = frozenset()) -> tuple:
+    """``(text, at, more)``: the oldest user turns of the session logs that were written after
+    *after* (ms since 1970) and not in the future, each with the end of the reply right before
+    it, at most *max_chars* together, the turns of a log beside each other; the time up to which
+    that is everything; and whether more is left. The text is "" when the user said nothing new.
+    A user turn is cut like in ``_conversation_text``; one whose ``position.mark`` is in *known*
+    is left out."""
+    from localm.jsonl import split_jsonl
+    from localm.memory.position import mark
+    from localm.textnorm import strip_think
+    rows: list = []
+    logs, now, seen = _home() / "sessions", _time.time() * 1000, after
+    for path in logs.glob("*.jsonl") if logs.is_dir() else ():
+        changed = now
+        try:
+            changed = path.stat().st_mtime * 1000
+            lines = split_jsonl(path.read_bytes().decode("utf-8", "replace")) if changed > after else []
+        except OSError as e:
+            from localm.debuglog import logger
+            logger.debug("memory consolidation: session %s cannot be read now: %s", path, e)
+            if now - changed < _UNREADABLE_WAIT_MS:
+                return "", after, False              # its turns would be skipped over
+            continue
+        reply = None
+        for n, line in enumerate(lines):
+            try:
+                rec = json.loads(line)
+            except (ValueError, TypeError, RecursionError):
+                continue
+            if not isinstance(rec, dict) or rec.get("type") not in ("user", "llm"):
+                continue
+            t, data = rec.get("t"), rec.get("data")
+            at = float(t) if type(t) in (int, float) else min(changed, now)
+            text = data.get("content") if isinstance(data, dict) else None
+            if not isinstance(text, str) or not after < at <= now:
+                continue
+            if rec["type"] == "llm":
+                reply = (at, path.name, n, None, text)
+                continue
+            seen = max(seen, at)
+            if mark(text) not in known and (text := text[:_CONVERSATION_USER_CHARS].strip()):
+                rows += [reply] if reply else []
+                rows.append((at, path.name, n, _turn("User", text)))
+            reply = None
+    rows.sort(key=lambda r: r[:3])
+    taken, size = 0, 0
+    for n, row in enumerate(rows):
+        if row[3] is None:
+            said = strip_think(row[4][:_CONVERSATION_ROW_CHARS]).strip()[-_BEFORE_A_TURN_CHARS:]
+            rows[n] = row = (*row[:3], _turn("Assistant", said) if said else "")
+        size += len(row[3]) + 1
+        if taken and size > max_chars:
+            break
+        taken += 1
+    # Turns of the same moment are read together, or all of them next time.
+    while 0 < taken < len(rows) and rows[taken - 1][0] == rows[taken][0] and rows[0][0] != rows[taken][0]:
+        taken -= 1
+    read = rows[:taken]
+    begins = {name: at for at, name, _n, _piece in reversed(read)}
+    text = "\n".join(r[3] for r in sorted(read, key=lambda r: (begins[r[1]], r[1], r[0], r[2])) if r[3])
+    more = taken < len(rows)
+    return text[:max_chars], read[-1][0] if more else seen, more
+
+
 def synthesis_skip_reason() -> str | None:
     """Why a synthesis pass would do nothing right now ("privacy"), or None when it
     may run. Lets a caller decide BEFORE it loads a model for the pass."""
@@ -1095,14 +1186,17 @@ def synthesis_skip_reason() -> str | None:
 
 
 def synthesize_memory(complete, *, principal: str | None = None, max_facts: int = 12,
-                      max_chars: int = 8000, conversation: str = "") -> dict:
+                      max_chars: int = 8000, conversation: str = "",
+                      again: bool = False) -> dict:
     """Distil durable user facts from the recent conversation into the structured
     store.
 
     *conversation* is the transcript of the chat the caller holds (see
     ``_conversation_text``); it is read in place of the session logs, which exist
-    only in log/full mode and can lag what the user sees. Without one the newest
-    session logs on disk are read.
+    only in log/full mode and can lag what the user sees. Without one the session logs
+    are read on from where the last pass ended (``localm.memory.position``), with *again*
+    the newest ones whether they were read before or not. A pass whose model call or reply
+    fails is tried again at the same place, three times at most.
 
     *complete* is an injected ``(prompt: str) -> str`` model call (the jobs runner
     binds it to the engine; tests pass a fake). Delegates to the memory
@@ -1110,7 +1204,8 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
 
     Privacy: gated on _persist_enabled(); in privacy mode returns
     ``{"status": "skipped", "reason": "privacy", "added": 0}`` and NEVER calls the
-    model. A switch to privacy mode during the pass ends it before the next model
+    model; the reason is ``no_sessions`` without any log. When the user said nothing new, no
+    fact is asked for and ``reason`` is ``nothing_new``, with status ``ok``. A switch to privacy mode during the pass ends it before the next model
     call and the next write. Returns ``{status, added, updated, deleted, facts}``, the
     shape the jobs "memory" runner consumes. When a model call raised in the fact pass
     or the episodic pass, ``status`` is ``"error"`` with ``reason: "model_failed"`` and
@@ -1120,19 +1215,26 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
     if not _persist_enabled():
         logger.debug("memory synthesis skipped: privacy mode active")
         return {"status": "skipped", "reason": "privacy", "added": 0}
-    sessions = ((conversation or "").strip()[-max_chars:]
-                or _recent_sessions_text(max_chars=max_chars))
-    if not sessions.strip():
+    from localm.memory import position, run_consolidation
+    store = _chat_store(principal)
+    sessions, read_to, more = (conversation or "").strip()[-max_chars:], None, False
+    if not sessions and again:
+        sessions = _recent_sessions_text(max_chars=max_chars)
+    elif not sessions:
+        sessions, read_to, more = _unread_sessions_text(
+            position.read_up_to(store.path, "logs", _LOADED_MS), max_chars=max_chars,
+            known=position.marks(store.path, "logs"))
+    logs = _home() / "sessions"
+    if not sessions.strip() and not (logs.is_dir() and any(logs.glob("*.jsonl"))):
         logger.debug("memory synthesis skipped: no session history found")
         return {"status": "skipped", "reason": "no_sessions", "added": 0}
-    logger.info("memory synthesis: analyzing session history (%d chars)...", len(sessions))
-    from localm.memory import run_consolidation
-    store = _chat_store(principal)
     _migrate_legacy(store)
     # Newly added facts come from diffing record ids: store.replace reuses the same
     # record objects, so an UPDATE keeps its id and only true ADDs appear.
     before = {r.id for r in store.all()}
     embed_fn = _deferred_embed()
+    if sessions:
+        logger.info("memory synthesis: analyzing session history (%d chars)...", len(sessions))
     res = run_consolidation(store, sessions, complete, embed_fn=embed_fn,
                             surface="chat", max_candidates=max_facts)
     new_facts = [r.text for r in store.all() if r.id not in before]
@@ -1146,9 +1248,17 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
         return {"status": "skipped", "reason": reason, "added": 0, **notes}
     if res.get("status") == "error":
         model_errors.append(res.get("error") or "the model call failed")
+    if read_to is not None and _persist_enabled():
+        if res.get("status") != "error":
+            position.move(store.path, "logs", read_to, keep_marks=more)
+        elif position.failed(store.path, "logs"):
+            logger.warning("memory synthesis: %d characters of the session logs are left out, the model "
+                           "gave no readable answer to them in %d passes", len(sessions), position.MAX_TRIES)
+            position.move(store.path, "logs", read_to, keep_marks=more)
     episodic = _store_episodes(store, complete, embed_fn=embed_fn, errors=model_errors,
-                               model_answered=(res.get("status") != "error"
-                                               or res.get("reason") == "unreadable_reply"),
+                               model_answered=bool(sessions) and (
+                                   res.get("status") != "error"
+                                   or res.get("reason") == "unreadable_reply"),
                                allowed=_persist_enabled)
     pruned = _prune_trivial_episodes(store, complete, allowed=_persist_enabled)
     # Backfill vectors for records stored before an embedder was available, so
@@ -1173,6 +1283,9 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
     if model_errors:
         reason = res.get("reason") if res.get("status") == "error" else None
         out.update(status="error", reason=reason or "model_failed", error=model_errors[0])
+    elif not sessions:
+        logger.debug("memory synthesis: nothing new was said")
+        out["reason"] = "nothing_new"
     return out
 
 
@@ -1564,7 +1677,7 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
 # durable facts into the store. Writes stay gated, so nothing runs in privacy mode.
 
 MEMORY_AUTO_MIN_INTERVAL = 900.0     # >= 15 min between auto-consolidation runs
-MEMORY_AUTO_RETRY_AFTER = 60.0       # a pass that yielded to a chat request may run again after this
+MEMORY_AUTO_RETRY_AFTER = 60.0       # a pass that yielded to a chat request or found nothing new may run again after this
 
 
 def _auto_interval() -> float:
@@ -1642,6 +1755,8 @@ def _auto_consolidate_bg(principal: str | None = None) -> None:
         try:
             with driving_engine(eng):
                 res = synthesize_memory(complete, principal=principal)
+            # The log gets a turn only after the hook that starts this pass.
+            deferred = res.get("reason") == "nothing_new" and not (res.get("episodic") or res.get("pruned"))
         except BackgroundYield:
             deferred = True
             logger.info("memory auto-consolidate: a chat request is waiting for the "
@@ -1670,6 +1785,18 @@ def _auto_consolidate_bg(principal: str | None = None) -> None:
                     if deferred else now)
         with _auto_lock:
             _auto_running = False
+
+
+def _follow_learning(principal: str | None) -> None:
+    """Keep for the memory of *principal* from when on it learns: what is said while
+    ``memory_enabled`` or ``memory_auto_consolidate`` is off is not read by itself later."""
+    if not _persist_enabled():
+        return
+    from localm.config import load_config
+    from localm.memory import position
+    cfg = load_config()
+    position.follow(_chat_store(principal).path, "logs", _LOADED_MS,
+                    bool(cfg.get("memory_auto_consolidate", True) and cfg.get("memory_enabled", True)))
 
 
 def _maybe_auto_consolidate(principal: str | None = None) -> None:
@@ -1901,6 +2028,7 @@ def _memory_outlet(text, messages, ctx):
         # Owner (ADMIN scope) collapses to the shared "owner" namespace, matching
         # memory_principal on the request-based paths and the recall inlet. Shared with
         # _memory_inlet via _ctx_principal, so reads and writes use one namespace.
+        _follow_learning(_ctx_principal(ctx))
         _maybe_auto_consolidate(_ctx_principal(ctx))
     except Exception as e:
         from localm.debuglog import logger
@@ -2262,6 +2390,11 @@ def register(host) -> None:
     _HOST = host
     from localm.memory.backfill import drop_sidecar_vectors
     drop_sidecar_vectors(_memory_root())
+    try:
+        _follow_learning(None)
+    except Exception as e:
+        from localm.debuglog import logger
+        logger.warning("memory: could not keep from when on it learns: %s", e)
 
 
 def unregister() -> None:

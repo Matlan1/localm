@@ -2746,6 +2746,7 @@ export const I18N_EN = {
   "memory.modal.readOnly": "Read-only: privacy mode blocks memory writes (no new traces). Existing memory is recalled only if \"Allow memory recall in privacy mode\" is on.",
   "memory.saved": "Memory saved",
   "memory.savedKeptNewer": "Memory saved. {count} fact(s) added since you opened it were kept.",
+  "memory.suggestionsLost": "The file with suggested changes was damaged. What could not be read in it was deleted.",
   "memory.saveFailed": "Save failed: {message}",
   "memory.tooLong": "this text has {count} characters, and one fact can have at most {limit}. Shorten it or save it as several facts.",
   "memory.tooLongInList": "Not saved. The fact that begins \"{begins}\" has {count} characters, and one fact can have at most {limit}. Shorten it or split it into several facts. Nothing was changed.",

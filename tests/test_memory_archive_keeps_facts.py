@@ -191,6 +191,7 @@ def chat_store(tmp_path, monkeypatch):
     monkeypatch.setattr(plug, "_memory_root", lambda: home / "memory")
     monkeypatch.setattr(plug, "_embed_fn", lambda: None)
     monkeypatch.setattr(plug, "_recent_sessions_text", lambda **kw: "User: my name is Ada")
+    monkeypatch.setattr(plug, "_unread_sessions_text", lambda after, **kw: ("User: my name is Ada", after))
     return _fill(plug._chat_store(), N_MAX + 4)
 
 
