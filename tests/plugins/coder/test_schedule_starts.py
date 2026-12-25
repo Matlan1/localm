@@ -57,6 +57,7 @@ def test_a_job_starts_or_waits_as_the_user_chose(proj, answer, programs, starts)
     assert (card["started"], card["why"], card["answer"]) == (
         starts, None, {"choice": answer or "ask", "of": "all", "chosen": answer is not None})
     if starts:
+        assert "First run: to" in said
         assert not JobScheduler(JobStore()).due(job, time.time()), "its first run is a later one"
 
 

@@ -833,6 +833,7 @@ export const I18N_EN = {
   "coder.final.weaker.one": "but {files} was changed after it failed",
   "coder.final.weaker.other": "but {files} were changed after they failed",
   "coder.final.changed": "changed: {files}",
+  "coder.final.noJob": "no scheduled job was set up",
   "coder.final.keepFixing": "Keep fixing",
   "coder.final.more": "{names} and {count} more",
   "coder.final.old": "already before this task",

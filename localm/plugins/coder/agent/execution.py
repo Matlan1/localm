@@ -2021,7 +2021,9 @@ class _ExecutionMixin:
 
         self._post_tool_success(call, result, snapshots)
 
-        if self.schedules and result.ok and call.name in _MUTATING_TOOLS - {"run_shell"}:
+        if self.schedules and result.ok and call.name in _SHELL_GUARDED_TOOLS:
+            self.schedules.ran(call.args.get("command"))
+        elif self.schedules and result.ok and call.name in _MUTATING_TOOLS:
             hint = self.schedules.beside_file(_written_text(call.args))
             if hint:
                 self._audit.notice("system_scheduler_in_file", hint)

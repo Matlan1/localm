@@ -81,7 +81,8 @@ class Facts:
     that are not there. *answer* is what is wrong with the final answer
     (:func:`broken_answer`), *delivered* is True when the run changed a file, and *acted*
     when it did something else for a request that is no question, or said something
-    before it ended without a word."""
+    before it ended without a word. *no_job* is not "" when regular work was asked for and
+    nothing is set up: "other" when the model turned to the system's scheduler, else "none"."""
     broke_off: str = ""
     stopped: bool = False
     denied: str = ""
@@ -96,6 +97,7 @@ class Facts:
     answer: str = ""
     delivered: bool = False
     acted: bool = False
+    no_job: str = ""
 
 
 @dataclass(frozen=True)
@@ -131,6 +133,8 @@ class RunEnd:
             kept.append(', '.join(facts.never_written)
                         + (" was cut off while it was written and does not exist" if one
                            else " were cut off while they were written and do not exist"))
+        if facts.no_job:
+            kept.append("no scheduled job was set up")
         if self.answer:
             kept.append(_ANSWER[self.answer])
         if kept and self.end == NOT_FINISHED:
@@ -166,7 +170,7 @@ class RunEnd:
                                        for name in vars(red)["tests"]]} for red in facts.red]
         return {"red": red, "cut": bool(facts.cut),
                 "gone": list(facts.deleted), "weaker": list(facts.weaker), "passed": facts.tests_pass,
-                "answer": self.answer,
+                "answer": self.answer, "no_job": bool(facts.no_job),
                 "why": {"text": str(why), **getattr(why, "__dict__", {})} if why else None}
 
 
@@ -217,7 +221,7 @@ def decide(facts: Facts) -> RunEnd:
     broken answer when nothing else came of the run; any other run is finished."""
     if facts.stopped:
         end = STOPPED
-    elif facts.broke_off or facts.denied or facts.never_written:
+    elif facts.broke_off or facts.denied or facts.never_written or facts.no_job == "other":
         end = NOT_FINISHED
     elif facts.red or facts.cut:
         end = TESTS_FAIL

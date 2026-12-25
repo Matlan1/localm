@@ -1437,7 +1437,7 @@ class _LoopMixin:
                              verify_checked_at=self._write_total(),
                              partial_notice_count=0, partial_notice_cap_announced=False,
                              nocall_escalation=0, nocall_declined=False, tool_calls_made=0,
-                             nocall_response="", code_nudged=False, code_forced=False, code_reminded=0,
+                             nocall_response="", job_asked=False, code_nudged=False, code_forced=False, code_reminded=0,
                              announce_nudged=False, verify_answer="",
                              possible_write=False, announced_step="", acted=False, spoke=False,
                              faults={},   # what is wrong with each reply without a call, by its text
@@ -2983,7 +2983,7 @@ class _LoopMixin:
         # request that needs a tool.
         if self._plan_owed(request, response, st):
             return self._plan_not_submitted(response, interactive, st)
-        offered = st.nocall_escalation >= 1 or st.code_nudged
+        offered = st.nocall_escalation >= 1 or st.code_nudged or st.job_asked
         marker = _RE_NO_TOOL_NEEDED.match(response)
         if marker is not None and (self._change_still_owed(request, st)
                                    or self._tool_demanded(request, st)):
@@ -3000,7 +3000,7 @@ class _LoopMixin:
             # The marker with no answer after it: an imperative request keeps
             # climbing the ladder, anything else is answered by the reply the
             # nudge was sent for.
-            if demands_action(request) and not st.code_nudged:
+            if demands_action(request) and not (st.code_nudged or st.job_asked):
                 declined = None
             else:
                 st.nocall_declined = True
@@ -3199,8 +3199,8 @@ class _LoopMixin:
 
         Four cases:
 
-        * the request asks for something regular, no job was set up, and the reply sends
-          the user to the system's own scheduler: the agent is told once which tool does it;
+        * the request asks for something regular and no job was set up: the agent is told
+          once which tool does it;
         * in a run nobody answers, a short question while a change is still owed:
           the agent is told once to find out for itself, and a second question
           stands as the answer;
@@ -3217,11 +3217,11 @@ class _LoopMixin:
         the final answer when the run ends with the case still open (it is then
         reported as not finished), or ``""``."""
         turns_left = self._task_turns_left() and not self.plan_mode
-        hint = (self.schedules.after_answer(response)
-                if turns_left and getattr(self, "schedules", None) is not None else None)
+        hint = (self.schedules.after_answer(response, _asks_a_question(response)) if turns_left
+                and getattr(self, "schedules", None) is not None else None)
         if hint:
-            self._audit.notice("system_scheduler_named",
-                               "the answer sends the user to the system's scheduler")
+            st.job_asked, st.nocall_response = True, response
+            self._audit.notice("not_scheduled", "regular work was asked for and no job is set up")
             self._add_assistant(response)
             self._add_user(hint)
             self._emit("info", text="LocaLM schedules jobs itself - asking the agent to set one up")
@@ -3651,7 +3651,8 @@ class _LoopMixin:
                      passed, "" if passed else self._why_not_tested(changed),
                      tuple(f for f in tests.weakened() if (self.cwd / f).is_file()),
                      tuple(f for f in self._never_written() if f not in self._files_not_needed),
-                     answer, delivered, acted)
+                     answer, delivered, acted,
+                     self.schedules.missing() if getattr(st, "job_asked", False) and not st.nocall_declined else "")
 
     def _why_not_tested(self, changed: list[str]) -> str:
         """Why the tests are not known to pass, "" when none of the *changed* files

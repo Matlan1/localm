@@ -13,6 +13,7 @@ from __future__ import annotations
 import itertools
 import re
 import threading
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -274,6 +275,24 @@ def _cron_line(line: str) -> tuple:
                        {(d + 6) % 7 for d in sets[4]})
 
 
+def _differ(first, second) -> bool:
+    """Whether both are times a job can have and not the same ones."""
+    try:
+        return time_line(first) != time_line(second)
+    except Refused:
+        return False
+
+
+def first_run(job) -> str:
+    """When *job*, which is on, runs next: "today, Friday, at 09:00"."""
+    at = _jobs("scheduler").next_run(job)
+    if at is None:
+        return "at the next of these times"
+    day = datetime.fromtimestamp(at)
+    near = {0: "today", 1: "tomorrow"}.get((day.date() - datetime.now().date()).days, f"{day:%Y-%m-%d}")
+    return f"{near}, {_DAYS[day.weekday()].capitalize()}, at {day:%H:%M}"
+
+
 def when(job) -> dict:
     """The times of *job* for a card (the Jobs plugin's ``time_of``)."""
     return _jobs("scheduler").time_of(job)
@@ -409,6 +428,21 @@ class Schedules:
     def _on_with_other_rights(self, job) -> list:
         return [j for j in _store().list() if j.enabled and j.id != job.id and _same(job, j, rights=False)]
 
+    def fill(self, call: dict) -> tuple:
+        """*call* with what it leaves out *taken* from the call before it for the same job that set nothing
+        up, and both times when they differ, which is asked about once: ``(call, taken, times)``."""
+        before = self.asked or {}
+        if call["name"] not in (None, before.get("name")) and call["task"] not in (None, before.get("task")):
+            before = {}
+        taken = [key for key, value in call.items() if value is None and before.get(key) is not None]
+        call = {**call, **{key: before[key] for key in taken}}
+        first, times = before.get("when"), None
+        if first and call["programs"] is not None and _differ(first, call["when"]):
+            times, first = (first, call["when"]), None
+            call = {**call, "when": None}
+        self.asked = {**call, "when": first or call["when"]}
+        return call, taken, times
+
     def _check(self, job, jobs: list):
         """The job that is *job* already, or None. Raises :class:`Refused` at a limit."""
         everything = [*jobs, *self._unsaved.values()]
@@ -443,18 +477,18 @@ class Schedules:
 
     def new_task(self, request: str, created=()) -> None:
         """A task with the user's words *request* begins; *created* are the files the
-        session created before it. Hints for it are given once."""
-        self._told = False
+        session created before it. *asked* is the last call that set nothing up (:meth:`fill`)."""
+        self._told, self.asked = set(), None
         self._stopped, self._passed = "", ""
         self._request, self._before = request or "", frozenset(created)
         self._set_up_before = len(self.set_up)
 
-    def _hint(self, found) -> Optional[str]:
-        """The hint to use schedule_job, once for a task and never when the user named the
-        system's scheduler."""
-        if self._told or not found or _SCHEDULER_NAMES.search(self._request):
+    def _hint(self, sign: str, found) -> Optional[str]:
+        """The hint to use schedule_job, once in a task for each *sign* and never when the user
+        named the system's scheduler."""
+        if sign in self._told or not found or _SCHEDULER_NAMES.search(self._request):
             return None
-        self._told = True
+        self._told.add(sign)
         return _HINT
 
     def _wished(self) -> bool:
@@ -466,7 +500,7 @@ class Schedules:
         scheduler, or None. The same command given again runs the ordinary way."""
         if not isinstance(command, str):
             return None
-        hint = self._hint(_SYSTEMS_SCHEDULER.search(command))
+        hint = self._hint("command", _SYSTEMS_SCHEDULER.search(command))
         if hint:
             self._stopped += command + "\n"
         else:
@@ -474,21 +508,32 @@ class Schedules:
         return hint and ("Not run yet: " + hint + "Only if the user asked for the system's own "
                          "scheduler, run this command again.")
 
+    def ran(self, command) -> None:
+        """*command* ran: one that uses the system's scheduler has set up what was asked for."""
+        if _SYSTEMS_SCHEDULER.search(str(command)):
+            self.set_up.append(command)
+
     def beside_file(self, text: str) -> Optional[str]:
         """What the model reads after it wrote *text*, which sets something up with the
         system's own scheduler, into a file, or None."""
-        hint = self._hint(self._wished() and _SCHEDULING_FILE.search(text))
+        hint = self._hint("file", self._wished() and _SCHEDULING_FILE.search(text))
         return hint and ("[hint] The file is written. " + hint + "Only if the user asked for the "
                          "system's own scheduler, go on as you were.")
 
-    def after_answer(self, text: str) -> Optional[str]:
-        """What the model reads after an answer that sends the user to the system's own
-        scheduler, or None."""
-        hint = self._hint(self._wished() and any(
-            _SCHEDULER_NAMES.search(part) and _SET_UP.search(part) and not _NOT.search(part)
-            for part in _SENTENCE.split(text)))
-        return hint and ("[not scheduled] Nothing is set up yet. " + hint + "Only if the user asked "
-                         "for the system's own scheduler, give your answer again.")
+    def after_answer(self, text: str, asks: bool = False) -> Optional[str]:
+        """What the model reads after an answer while the regular work asked for has no job, or None,
+        also when it *asks* the user something and does not send them to the system's scheduler."""
+        if self._wished() and any(_SCHEDULER_NAMES.search(part) and _SET_UP.search(part) and not _NOT.search(part)
+                                  for part in _SENTENCE.split(text)):
+            self._told.add("sent away")
+        hint = self._hint("answer", self._wished() and (not asks or "sent away" in self._told))
+        return hint and ("[not scheduled] Nothing is set up yet. " + hint + "Only if the user wants no such job, "
+                         "begin your reply with [no tool needed] and give your answer again.")
+
+    def missing(self) -> str:
+        """What the regular work asked for lacks after the hint at the answer: "other" is no job because the
+        model turned to the system's scheduler, "none" is no job at all, and "" is nothing."""
+        return "" if "answer" not in self._told or not self._wished() else "other" if len(self._told) > 1 else "none"
 
     def not_needed(self, agent) -> list[str]:
         """The scripts this task created only for the system's own scheduler, now that a

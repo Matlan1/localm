@@ -695,6 +695,7 @@
   "coder.final.weaker.one": "mais {files} a été modifié après son échec",
   "coder.final.weaker.other": "mais {files} ont été modifiés après leur échec",
   "coder.final.changed": "modifié : {files}",
+  "coder.final.noJob": "aucune tâche planifiée n'a été créée",
   "coder.final.keepFixing": "Continuer à corriger",
   "coder.final.more": "{names} et {count} de plus",
   "coder.final.old": "déjà avant cette tâche",
