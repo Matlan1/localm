@@ -127,11 +127,12 @@ def test_the_job_of_each_page_sends_the_reason_ahead_of_its_line(tmp_path, monke
 def test_the_job_of_each_page_says_which_model_files_are_missing(tmp_path, monkeypatch, plugin, route, body):
     app, _home = _media_app(tmp_path, monkeypatch, plugin)
     backend = __import__(f"localm.plugins.builtin.{plugin}.backend", fromlist=["backend"])
+    generator = __import__(f"localm.{plugin}_gen.comfy", fromlist=["comfy"])
     said = comfy_client._with_warning(comfy_client._format_missing([("VAELoader", "vae_name", "ae.safetensors", [])]), "a note")
     picks = {"4": {"vae_name": "ae.safetensors"}}
     monkeypatch.setattr(backend, "ensure_available", lambda s, *a, **k: (True, "ComfyUI is up."))
-    monkeypatch.setattr(backend, "generate", lambda *a, **k: (False, said))
-    monkeypatch.setattr(backend, "supports", lambda s, name: name == "NEEDS_COMFY_SERVER")
+    monkeypatch.setattr(generator, "ensure_comfy", lambda *a, **k: (True, "ComfyUI is up."))
+    monkeypatch.setattr(generator, "preflight_models", lambda *a, **k: (False, said))
     with TestClient(app) as client:
         started = client.post(route, json={**body, "model_overrides": picks})
         assert started.status_code == 200, started.text

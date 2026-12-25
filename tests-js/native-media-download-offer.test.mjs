@@ -315,29 +315,33 @@ test("a ComfyUI job that finds files missing asks the check once more and offers
   assert.equal(asks.length, 1, "asked once only");
 });
 
-test("a file the second check does not name keeps the job's own list", async () => {
-  const { win, log, offer, toast } = afterComfyJob({ status: "verified", missing: [AE] });
-  const done = offer.offer();
-  await until(() => modalOpen(win), "the download box");
-  click(win, "Not now");
-  assert.equal(await done, null);
-  assert.ok(log.textContent.includes(LISTED));
-  assert.doesNotMatch(toast(), /Press Generate again/);
+const NEEDED = "Needed before generating: ae.safetensors, own.ckpt.";
+
+test("after a ComfyUI job, what was not downloaded is named, also after Not now", async () => {
+  for (const answer of ["Not now", "Download"]) {
+    const { win, log, offer, toast } = afterComfyJob({ status: "verified", missing: [AE] });
+    const done = offer.offer();
+    await until(() => modalOpen(win), "the download box");
+    click(win, answer);
+    assert.equal(await done, answer === "Download" ? "done" : null);
+    assert.ok(log.textContent.includes(answer === "Download" ? LISTED : NEEDED), answer);
+    assert.doesNotMatch(toast(), /Press Generate again/);
+  }
 });
 
-test("when the second check finds nothing, cannot look or refuses, the job's own list is shown", async () => {
+test("when the second check finds nothing, cannot look or refuses, the files are named", async () => {
   for (const answer of [{ status: "verified", missing: [] }, { status: "unavailable", missing: [] }, null]) {
     const { win, log, offer, asks } = afterComfyJob(answer);
     assert.equal(await offer.offer(), null);
-    assert.ok(log.textContent.includes(LISTED), JSON.stringify(answer));
+    assert.ok(log.textContent.includes(NEEDED), JSON.stringify(answer));
     assert.equal(asks.length, 1);
     assert.equal(modalOpen(win), false);
   }
 });
 
-test("in chat the list of a ComfyUI job stays in the reply when nothing can be offered", async () => {
-  const { window: win } = loadApp({ fetchImpl: slashFetch({ kind: "video", missing: [], posts: [], jobEvents: [
+test("in chat the reply names the file of a ComfyUI job that nothing can be offered for", async () => {
+  const { window: win } = loadApp({ fetchImpl: slashFetch({ kind: "video", missing: [OWN], posts: [], jobEvents: [
     COMFY_EVENT, { type: "line", text: LISTED }, { type: "end", status: "failed" }] }) });
   await win.runVideoInChat("a fox");
-  assert.match(win.document.getElementById("chat-messages").textContent, /own\.ckpt/);
+  assert.ok(win.document.getElementById("chat-messages").textContent.includes(NEEDED));
 });

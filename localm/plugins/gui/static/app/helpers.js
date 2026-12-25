@@ -2900,9 +2900,8 @@ export async function offerNativeDownloads(parts, log) {
  *  `offer()` after the job ended offers the download in the usual box and
  *  resolves its outcome ("done", "declined", "failed", "blocked"), or null when
  *  the job named nothing missing. A "done" outcome tells the person to press
- *  Generate again. A ComfyUI job names the files only: offer() then asks the check
- *  before Generate once more, and a file that it does not name keeps the job's own
- *  text, in the log or through *say*. */
+ *  Generate again. A ComfyUI job names the files only: offer() then repeats the check
+ *  before Generate once and names what is still needed, in the log or through *say*. */
 export function createMissingModelOffer(log, say = null) {
   let pending = null;
   let hidden = null;
@@ -2928,12 +2927,12 @@ export function createMissingModelOffer(log, say = null) {
         comfy = null;
         const found = { names: [] };
         await checkModelsBeforeGenerate(kind, log, ask, found);
-        if (files.some((name) => !found.names.includes(name))) {
-          if (say) say(text);
-          else if (log) log.textContent += text + "\n";
-          else toast(text, true);
-        }
-        if (found.downloaded) toast(t("common.modelDownload.pressGenerate"));
+        const names = files.filter((name) => !found.names.includes(name)).join(", ");
+        const words = found.downloaded ? text : t("common.modelDownload.declined", { names });
+        if (!names) { if (found.downloaded) toast(t("common.modelDownload.pressGenerate")); }
+        else if (say) say(words);
+        else if (log) log.textContent += words + "\n";
+        else toast(words, true);
         return found.downloaded ? "done" : null;
       }
       if (!pending) return null;
@@ -3079,8 +3078,8 @@ function _reportPreflightUnavailable(log) {
  *  caller does not start a generation that would only stop on the missing file.
  *  Every other path resolves true (proceed) - none blocks generation on its own
  *  account. Best-effort: any failure to reach the pre-check itself also
- *  resolves true. *found* gets the ``names`` of the ComfyUI files the person was told of,
- *  and ``downloaded`` when one of them came. */
+ *  resolves true. *found* gets the ``names`` of the ComfyUI files that were downloaded or
+ *  reported in *log*, and ``downloaded`` when one of them came. */
 export async function checkModelsBeforeGenerate(kind, log, overrides = {}, found = { names: [] }) {
   let data;
   try {
@@ -3100,11 +3099,12 @@ export async function checkModelsBeforeGenerate(kind, log, overrides = {}, found
   const natives = missing.filter((m) => m.native && m.source);
   for (const m of missing) {
     if (m.native && m.source) continue;
-    found.names.push(m.filename);
+    let settled = Boolean(log);
     if (m.source || m.searchable) {
-      const got = await (m.source ? _offerModelDownload : _offerModelSearch)(m, log, kind);
-      if (got === "done") found.downloaded = true;
+      settled = await (m.source ? _offerModelDownload : _offerModelSearch)(m, log, kind) === "done";
+      if (settled) found.downloaded = true;
     } else _reportUncuratedMiss(m, log);
+    if (settled) found.names.push(m.filename);
   }
   if (natives.length) return (await offerNativeDownloads(natives, log)) === "done";
   return true;
