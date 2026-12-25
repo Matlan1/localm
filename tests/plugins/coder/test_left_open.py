@@ -429,7 +429,7 @@ def test_each_file_is_read_once_however_many_edits_it_has(tmp_path, monkeypatch)
     assert len(open_places(tmp_path, kept)) == 20 and read == ["m.py", "m.py"]
 
 
-def test_a_name_inside_a_longer_one_is_none(tmp_path):
-    (tmp_path / "m.py").write_text("subtotal = total_2\nx.total = 1\nx total total\n", encoding="utf-8")
+def test_the_place_is_the_one_the_edit_tool_would_change(tmp_path):
+    (tmp_path / "m.py").write_text("x = 1\nsubtotal = 2\ntotal = 3\n", encoding="utf-8")
     assert _open(tmp_path, {"path": "m.py", "old": "total", "new": "sum"}, X) == [("m.py", 2, "total")]
-    assert _open(tmp_path, {"path": "m.py", "old": "total total", "new": "sum"}, X) == [("m.py", 3, "total total")]
+    assert _open(tmp_path, {"path": "m.py", "old": "total = 3", "new": "sum = 3"}, X) == [("m.py", 3, "total = 3")]
