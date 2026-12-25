@@ -18,7 +18,7 @@ _ASKS = {
     "starts": ("Not set up yet: the task reads as if its runs start something, and with 'programs' false they cannot. "
                "Call this again with 'programs' alone, true or false."),
     "words": ("Not set up yet, one change and it is: each run is a coder that lists, reads and writes files with its own "
-              "tools, and the user asked for no program. Call this again with 'programs' false and 'task' as the user "
+              "tools, and the user seems to ask for no program. Call this again with 'programs' false and 'task' as the user "
               "said it, without a script or a command. Only if that cannot do it, call it with 'programs' true."),
 }
 _TIMES = ("Not set up yet: you first gave the time as '{}' and now as '{}'. Call this again with 'when' alone, as the "
@@ -27,7 +27,7 @@ _FILES_ONLY = (" Its runs can read and change files but start nothing: no tests,
                "command. If the task needs one, call this again now with 'programs' true; that "
                "takes the place of this job.")
 _NOTHING_TO_START = (" Set up with 'programs' false: its runs list, read and change files with their own tools, and the "
-                     "task names nothing to start. Only if it does, call this again with 'programs' true.")
+                     "task names nothing to start. Only if it does, give this whole call again with 'programs' true.")
 
 
 def tool_schedule_job(cwd: Path, name=None, task=None, when=None, programs=None,

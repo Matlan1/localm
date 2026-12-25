@@ -8,33 +8,33 @@ import re
 _LONGEST = 4000
 # Every word a task may have that is work on files alone, in the page's four languages.
 _FILE_WORDS = frozenset((
-    "a again all alphabetical alphabetically an and any append are as at be below both but by content contents copy "
-    "count current currently directory do does each empty every exist exists file filename filenames files find first folder "
-    "folders for found from gather give has have heading headings here if in inside into is it its keep last line lines "
-    "list listed look make missing name named names new no not note number of old on once one ones only or order other "
-    "per please project put read results same save search section shall should size sizes sort sorted still subfolder "
+    "a again all alphabetical alphabetically an and any append are as at be below both but by content contents "
+    "count current currently directory each every exist exists file filename filenames files find first folder "
+    "for found from gather give has have heading headings here if in inside into is it its last line lines "
+    "list listed look missing name named names new no not note number of old on once one ones only or order "
+    "per please project read results same save search section shall should size sizes sort sorted still subfolder "
     "subfolders sum summarise summarize summary table text texts than that the their them then there these they this those "
-    "to todo todos comment comments collect compare check whether which with word words write "
+    "to todo todos any day mentioned update comment comments collect compare check whether which with word words write "
     # German
-    "aktuelle aktuellen aktueller alle allen aller alles alphabetisch als am an auf auflisten aufgelistet aus bitte "
+    "aktuelle aktuellen erwähnte erwähnten tag aktueller alle allen aller alles alphabetisch als am an auf auflisten aufgelistet aus bitte "
     "datei dateien dateiname dateinamen das dass dem den der des die diese diesem diesen dieser ein eine einem einen einer "
     "ergänze ergänzen erste ersten es fehlende fehlenden fehlt finde finden gefundene genannte genannten gesammelt geschrieben größe größen "
     "hinzu hinzufügen ihre ihren im in ist jede jeden jeder jedes kommentar kommentare liste listen mit nach name namen "
-    "neu neue neuen noch notiere notieren nur ob oder ordner ordners ordnern projekt projektordner prüfe prüfen sammeln sammle "
-    "schreibe schreiben sind sollen soll sortiere sortieren speichere steht stehen suche suchen tabelle text todo-kommentare überschriften und "
-    "unterordner unterordnern vergleiche vergleichen verzeichnis vom von vorhanden welche werden wird wort wörter zähle "
+    "neu neue neuen noch notiere notieren nur ob oder ordner ordners projekt projektordner prüfe prüfen sammeln sammle "
+    "schreibe schreiben sind sollen soll sortiere sortieren steht stehen suche suchen tabelle text todo-kommentare überschriften und "
+    "unterordner vergleiche vergleichen verzeichnis vom von vorhanden welche werden wird wort wörter zähle "
     "zählen zeile zeilen zu zum zusammen zusammenfassen "
     # French
-    "actuel actuelle ajoute ajouter alphabétique au aux avec ce ces cet cette chaque cherche chercher commentaire "
-    "commentaires compare comparer compte compter contenu courant d dans de des dossier dossiers du écrire écris encore est et "
+    "actuel actuelle jour mentionné mentionnés ajoute ajouter alphabétique au aux avec ce ces cet cette chaque cherche chercher commentaire "
+    "commentaires compare comparer compte compter contenu courant d dans de des dossier du écrire écris encore est et "
     "existe existent fichier fichiers l la le les leur leurs ligne lignes lis lire liste lister manquant manquants "
-    "mets mot mots n nom nommé nommés noms nouveau nouveaux nouvelle ordre ou par pas pour projet qu que rassemble rassembler "
+    "mot mots n nom nommé nommés noms nouveau nouveaux nouvelle ordre ou par pas pour projet qu que rassemble rassembler "
     "résume résumé résumer s se si sont sous-dossiers sur taille tailles texte tous tout toute toutes trie trier trouve trouvés un une "
     "vérifie vérifier "
     # Spanish
-    "actual al alfabéticamente alfabético añade añadir anota anotar archivo archivos busca buscar cada carpeta carpetas "
+    "actual al día mencionado mencionados alfabéticamente alfabético añade añadir anota anotar archivo archivos busca buscar cada carpeta "
     "comentario comentarios como compara comparar comprueba comprobar con contenido cuenta contar del directorio el en encontrados "
-    "escribe escribir esta este estos existe existen faltan faltantes fichero ficheros guarda haz la las lee leer línea líneas lista "
+    "escribe escribir esta este estos existe existen faltan faltantes fichero ficheros la las lee leer línea líneas lista "
     "los nombrado nombrados nombre nombres nueva nuevo nuevos o orden ordena ordenar palabra palabras para proyecto recopila reúne "
     "resume resumen si siguen sin sobre subcarpetas su sus tabla tamaño tamaños texto toda todas todo todos una uno y ya").split())
 _FILE_NAME = re.compile(r"(?<!\S)[\"'(`]?[\w./\\-]{0,200}\w\.\w{1,5}[\"')`]?(?=[\s.,;:!?]|$)")
@@ -42,7 +42,7 @@ _WORD = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
 _COMMAND_SIGNS = re.compile(r"[>|&$<=*{}]|(?<!\S)-{1,2}\w")
 # Parts of words that may mean a program, the computer itself or the network.
 _MAY_START = re.compile(
-    r"(?i)test|lauf|lint|\b(?:run|ran|execut|start|launch|build|compil|instal|s[ck]ript|program|command|shell|batch|git|commit|push|pull"
+    r"(?i)test|lauf|lint|\b(?:free|ram|drive|call|frei|aufruf|libre|run|ran|execut|start|launch|build|compil|instal|s[ck]ript|program|command|shell|batch|git|commit|push|pull"
     r"|merg|deploy|publish|releas|format|check that|ping|curl|download|fetch|web|url|http|sites?\b|pages?\b|server|servi[cz]|back ?up"
     r"|zip|archive\b|archiv(?:e[rz]|ier)|docker|npm|pip|disk|memory|cpu|gpu|computer|process|port|database|sql|convert|imag|pictur"
     r"|video|audio|pdf|print|e?-?mail|send|notif|remind|monitor|measur|benchmark|depend|upgrad|sync|upload|version|(?:re)?boot|shut"
@@ -53,7 +53,7 @@ _MAY_START = re.compile(
 _OTHER_LETTERS = re.compile(r"[^\W\d_a-zA-ZÀ-ɏ]")
 # A sentence, or a part after "and", that orders to start something.
 _STARTS = re.compile(
-    r"(?i)(?:^|[.;:!?\n]\s*|\b(?:and|then|und|dann|et|puis|y|luego) )(?:please |then |bitte )?(?:"
+    r"(?i)(?:^|[.;:!?\n][ \t]*|\b(?:and|then|und|dann|et|puis|y|luego) )(?:please |then |bitte )?(?:"
     r"(?:run|execute|start|launch|starte|führe?|lancer?|exécuter?|démarrer?|ejecuta\w*|corre|lanza|inicia)\b[^.;:,\n]{0,40}?"
     r"(?<![\w.])(?:tests?|suite|scripts?|build|programs?|linter|skripte?|programme?|commandes?|pruebas?|comandos?|programas?|\S+\.(?:sh|bat|cmd|ps1|py|js|exe))\b"
     r"|(?:[^\W\d_]+ ){0,3}(?:tests?|skripte?|programme?) (?:ausführen|starten|laufen lassen)\b)")
@@ -68,9 +68,11 @@ def only_files(task: str) -> bool:
 
 def plain(request: str) -> bool:
     """Whether the user's *request* has words, and none that may mean a program."""
-    request = _FILE_NAME.sub(" ", request[:_LONGEST])
-    return bool(request.strip()) and not (_MAY_START.search(request) or _OTHER_LETTERS.search(request)
-                                          or _COMMAND_SIGNS.search(request))
+    if not request.strip() or len(request) > _LONGEST:
+        return False
+    request = _FILE_NAME.sub(" ", request)
+    return not (_MAY_START.search(request) or _OTHER_LETTERS.search(request)
+                or _COMMAND_SIGNS.search(request))
 
 
 def starts(task: str) -> bool:

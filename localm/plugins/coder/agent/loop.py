@@ -3014,7 +3014,8 @@ class _LoopMixin:
                 st.nocall_declined = True
                 response = st.nocall_response
         elif declined is not None:
-            st.nocall_declined = True
+            # A reply that writes schedule_job out as text wants the job it did not set up.
+            st.nocall_declined = not (st.job_asked and "schedule_job" in response)
             response = response[declined.end():]
         if declined is None and invented < 0 and not examples:
             escalated = self._escalate_no_tool_attempt(response, interactive, st)

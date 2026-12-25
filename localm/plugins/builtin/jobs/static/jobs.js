@@ -320,7 +320,7 @@ export function register(ctx) {
       listEl.appendChild(emptyStateEl("clock", tr("jobs.emptyTitle"), tr("jobs.emptyHint")));
       return;
     }
-    if (jobs.some((job) => window.otherClock(job))) listEl.appendChild(el("div", "sub", tr("jobs.clock")));
+    if (jobs.some((job) => window.otherClock?.(job))) listEl.appendChild(el("div", "sub", tr("jobs.clock")));
     const table = el("table", "data-table");
     const thead = el("thead");
     const hr = el("tr");

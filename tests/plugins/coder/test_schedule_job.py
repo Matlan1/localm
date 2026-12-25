@@ -779,7 +779,8 @@ def test_only_who_did_not_turn_to_the_systems_scheduler_is_told_how_to_decline(p
     ("Count the lines of code with cloc and write them to loc.txt", False, False), ("Water the plants", False, False),
     ("Document how to run the tests in README.md", False, False), ("列出所有文件", False, False),
     ("Do not, under any circumstances, run the tests; only count the TODO comments", False, False),
-    ("Nobody is to run any scripts; list the files", False, False), ("list.txt", False, False)])
+    ("Nobody is to run any scripts; list the files", False, False), ("Sort the files into folders by name", False, False),
+    ("Copy all files from this folder into the other folder", False, False), ("Do the check in check.py", False, False), ("list.txt", False, False)])
 def test_what_the_words_of_a_task_say_about_programs(task, files, begins):
     from localm.plugins.coder.schedule_rights import only_files, starts
     assert (only_files(task), starts(task)) == (files, begins)
@@ -789,7 +790,7 @@ def test_what_the_words_of_a_task_say_about_programs(task, files, begins):
     ("Every day at 07:04, write the names of all files in this folder into list.txt. Please set that up.", True),
     ("Jeden Tag um 07:04 sollen die Namen aller Dateien in list.txt geschrieben werden. Bitte richte das ein.", True),
     ("Every day at 9 check that pytest passes.", False), ("Jeden Tag prüfen, ob die Unittests durchlaufen.", False),
-    ("Every day write the free disk space into space.txt.", False), ("每天列出所有文件", False), ("", False)])
+    ("Every day tell me how much RAM is free.", False), ("Write the names. " * 300 + "Then run the tests every day.", False), ("每天列出所有文件", False), ("", False)])
 def test_what_the_words_of_a_request_say_about_programs(request_, is_plain):
     from localm.plugins.coder.schedule_rights import plain
     assert plain(request_) is is_plain
@@ -804,8 +805,8 @@ _WISHES_LIST, _WISHES_TESTS = "Every day at 7:04 write the file names into list.
     (_WISHES_LIST, [{"task": _LISTS}], False, "programs' false"),
     (_WISHES_LIST, [{"task": _LISTS, "programs": True}] * 2, True, "Set up and saved"),
     (_WISHES_LIST, [{"task": _LISTS, "programs": True, "when": "soon"}, {"when": "every day at 07:04"}], False, "Set up and saved"),
-    (_WISHES_LIST, [{"task": _SCRIPT, "programs": True}], None, "the user asked for no program"),
-    (_WISHES_LIST, [{"task": _SCRIPT}], None, "the user asked for no program"),
+    (_WISHES_LIST, [{"task": _SCRIPT, "programs": True}], None, "the user seems to ask for no program"),
+    (_WISHES_LIST, [{"task": _SCRIPT}], None, "the user seems to ask for no program"),
     (_WISHES_LIST, [{"task": _SCRIPT}, {"programs": False}], False, "Set up and saved"),
     (_WISHES_LIST, [{"task": _SCRIPT}, {"programs": True}], True, "Set up and saved"),
     (_WISHES_LIST, [{"task": _SCRIPT, "programs": True}, {"task": _LISTS, "programs": False}], False, "Set up and saved"),
@@ -859,6 +860,8 @@ _LOOKS = '<tool_call>\n{"name": "list_dir", "args": {}}\n</tool_call>'
     (False, ["Collected.", "All done."], 1, f"[{_ENDS}]", True),
     (False, [_LOOKS, "The table has the sum.", "[no tool needed] The table has the sum of each Friday."], 1, "", True),
     (False, [_LOOKS, "The table has the sum.", "[no tool needed]"], 1, "", True),
+    (False, [_LOOKS, "All done.", "[no tool needed] Please schedule this job:\nschedule_job\nwhen: every friday at 18:00"], 1,
+     f"[{_ENDS}]", True),
     (False, ["The table has the sum.", "[no tool needed]"], 1, "", True),
     (False, ["At what time on Fridays?"], 0, "", True),
     (False, [_LOOKS, _SENDS, _job(), "It waits for you."], 1, "", True),
