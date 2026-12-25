@@ -40,12 +40,13 @@ APPLIER = Path("localm") / "update_mechanism" / "applier.py"
 #: an MCP server is started again by its client (``localm mcp``, and one the coder runs).
 COMES_BACK = frozenset({"mcp", "mcp server"})
 #: The purposes of the helpers a server starts and starts again when it needs them: its
-#: crash watchdog and its freeze helper (at every server start), the coder's syntax checker, and the media
+#: crash watchdog and freeze helper (at server start), the syntax checker, a loaded model's worker and probe, and the media
 #: runtimes it launches for a generation (a KoboldCpp with its exit watcher, a ComfyUI).
 #: One whose parent is a server that restarts into the update ends with that server; the
 #: restarted server starts it again, a generation running in it excepted.
 SERVER_OWNED = frozenset({"crash watchdog", "python syntax checker", "koboldcpp",
-                          "koboldcpp watcher", "comfyui", "freeze helper"})
+                          "koboldcpp watcher", "comfyui", "freeze helper", "worker",
+                          "localm.inference.backends.llamacpp._vram_probe"})
 
 
 @dataclass
@@ -84,8 +85,13 @@ class Prepared:
 
     def owned(self, process: dict) -> bool:
         """Whether *process* is a helper of a server that restarts into the update: one of
-        :data:`SERVER_OWNED` whose parent is that server."""
-        return process["purpose"] in SERVER_OWNED and process.get("parent") in self.servers
+        :data:`SERVER_OWNED` whose parent is that server, or another such helper of it."""
+        by_key = {p["key"]: p for p in self.processes}
+        while process and process["purpose"] in SERVER_OWNED:
+            if process.get("parent") in self.servers:
+                return True
+            process = by_key.get(process.get("parent"), {})
+        return False
 
     def lost(self) -> list:
         """The other processes the update ends that do not come back by themselves:
@@ -417,8 +423,11 @@ def other_processes(root) -> list:
             e = by_key.get(tuple(e.parent)) if e.parent else None
         return False
 
-    return [{"key": _key(e), "pid": e.pid, "purpose": e.purpose,
-             "parent": f"{e.parent[0]}-{e.parent[1]}" if e.parent else None} for e in running
+    def starter(e):   # a venv's python.exe on Windows stands between a process and the one it starts
+        above = by_key.get(tuple(e.parent)) if e.parent else None
+        up = above.parent if above and not above.recorded else e.parent
+        return f"{up[0]}-{up[1]}" if up else None
+    return [{"key": _key(e), "pid": e.pid, "purpose": e.purpose, "parent": starter(e)} for e in running
             if e.recorded and (e.pid, e.start) not in skip and not started_by_me(e)]
 
 
