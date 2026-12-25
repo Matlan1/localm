@@ -42,10 +42,11 @@ def _civitai_file(repo: str, f: dict) -> dict:
             "pull": {**pull, "legacy_formats": True} if f["legacy"] else pull}
 
 
-def _held() -> dict:
-    """``{record id: what the check said}`` of the downloads that the check kept out."""
+def _held(spec: str) -> dict:
+    """``{record id: what the check said}`` of the downloads of *spec* that it kept out."""
     from localm.model_manager import pending_pulls
-    return {d["id"]: d["held"] for d in pending_pulls.list_interrupted() if d["held"]}
+    return {d["id"]: d["held"] for d in pending_pulls.list_interrupted()
+            if d["held"] and d["spec"] == spec}
 
 
 def _why_not_added(held: list, spec: str, legacy_formats: bool) -> str:
@@ -125,8 +126,11 @@ def build(engines: EngineCache) -> dict[str, dict]:
         nsfw = bool_arg(args, "nsfw", False)
         if source == "civitai":
             from localm.model_manager.sources import civitai_search
+            query, limit = args.get("query") or "", args.get("limit") or 20
+            if not isinstance(query, str) or not isinstance(limit, int):
+                return _text_result("'query' must be text and 'limit' a whole number.", is_error=True)
             return _from_civitai(lambda: [_civitai_row(item) for item in civitai_search(
-                args.get("query", ""), limit=min(int(args.get("limit", 20)), 50), nsfw=nsfw)["items"]])
+                query, limit=min(limit, 50), nsfw=nsfw)["items"]])
         if source != "huggingface":
             return _text_result("'source' must be 'huggingface' or 'civitai'.", is_error=True)
         from localm.discover import DiscoverError, hf_search
@@ -218,7 +222,7 @@ def build(engines: EngineCache) -> dict[str, dict]:
         # module-level singleton in model_manager/_shared.py, imported by value
         # into pull.py at load time). redirect_stdout catches it regardless of
         # which Console instance is in play.
-        before = _held()
+        before = _held(spec)
         with _quiet_stdout(), progress_listener(report_progress):
             try:
                 ok = _pull(spec, name=name, allow_local=False, keep_anyway=keep_anyway,
@@ -226,7 +230,7 @@ def build(engines: EngineCache) -> dict[str, dict]:
             except Exception as e:
                 return _text_result(f"pull failed: {e}", is_error=True)
         if not ok:
-            held = [line for pull_id, said in _held().items() if pull_id not in before for line in said]
+            held = [line for pull_id, said in _held(spec).items() if pull_id not in before for line in said]
             return _text_result(f"pull failed for {spec!r} - see server stderr for detail."
                                 f"{_why_not_added(held, spec, legacy_formats)}", is_error=True)
 

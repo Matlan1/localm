@@ -81,6 +81,26 @@ def test_a_held_file_says_why_and_goes_in_only_when_the_program_keeps_it(call, s
     assert error is False and dest.is_file() and pending_pulls.list_interrupted() == []
 
 
+def test_a_file_another_download_left_out_is_not_named(call, monkeypatch):
+    from localm.model_manager import pull
+
+    def other(spec, **k):
+        with pending_pulls.tracking({"spec": "civitai:8:80"}) as outcome:
+            pending_pulls.note_held(["another file"])
+            outcome["ok"] = False
+        return False
+    monkeypatch.setattr(pull, "pull_model", other)
+    error, text = call("pull_model", repo="civitai:7", name="mine")
+    assert error and "another file" not in text and "keep_anyway" not in text
+
+
+@pytest.mark.parametrize("bad", [{"limit": "abc"}, {"limit": 2.5}, {"query": ["x"]}])
+def test_a_wrong_argument_is_not_blamed_on_civitai(call, monkeypatch, bad):
+    monkeypatch.setattr(sources, "_civitai_get", lambda *a, **k: pytest.fail("asked"))
+    error, text = call("search_models", source="civitai", **bad)
+    assert error and "whole number" in text
+
+
 def test_network_access_off_refuses_the_download_and_the_search(call, site, monkeypatch):  # noqa: F811
     dest = site(_plain_weights(), "new.safetensors", "SafeTensor")
     monkeypatch.setenv("LOCALM_NET_MODE", "off")
