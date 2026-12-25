@@ -236,6 +236,11 @@ class BM25:
             found = [(i, f) for i, f in found if self._langs[i] not in small_in]
         return found
 
+    def _holding(self, term: str) -> int:
+        """How many indexed texts hold *term*, as a small word, too."""
+        found = self._postings.get(term) or []
+        return len(found) if self._place is None else sum(self._place[i] >= 0 for i, _ in found)
+
     def _idf_of(self, term: str) -> float:
         """The idf of the indexed *term*."""
         return (self._idf[term] if self._place is None and term not in self._small
@@ -385,18 +390,20 @@ class BM25:
     def _match(self, query: str, docs: list[int], terms: Optional[set[str]] = None):
         """``(total weight, matched weight per doc, matched term count per doc)``
         of *query*'s counted terms against *docs*; the total is 0.0 when the
-        query has no counted terms or the index is empty."""
+        query has no counted terms or the index is empty. A term that no text holds weighs
+        as if none did, in German, French and Spanish as if one did; one that only texts
+        hold in which it is a small word weighs by their number."""
         terms = self.counted(query) if terms is None else terms
         weight = dict.fromkeys(docs, 0.0)
         count = dict.fromkeys(docs, 0)
         if not terms or not self._n:
             return 0.0, weight, count
-        unseen = _idf(self._n, 0 if self._langs is None else 1)
-        total = 0.0
         lang = self._read_as(query)
+        total = 0.0
         for term in terms:
             variants = self._variants(term, lang)
-            w = max((self._idf_of(v) for v in variants), default=unseen)
+            w = (max(map(self._idf_of, variants)) if variants
+                 else _idf(self._n, self._holding(term) or (1 if lang else 0)))
             total += w
             hit = {i for v in variants for i, _ in self._texts_with(v) if i in weight}
             for i in hit:
