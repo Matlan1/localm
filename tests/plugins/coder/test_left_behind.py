@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Names an edit took away: where the project still means them, said after each edit."""
 
+import time
+
 import pytest
 
 from localm.plugins.coder import left_behind
@@ -41,9 +43,9 @@ def test_a_renamed_method_is_followed_until_nothing_is_left(tmp_path):
                             "Window.cs": "class Window { Theme theme; void Dark() { theme.Apply(\"dark\"); } }\n"})
     said = at.edit(Rules_dot_cs=RULES.replace("Apply", "Discount"))
     assert "`Apply` is no longer declared in Rules.cs (new there: `Discount`)" in said
-    assert "still named at: Log.cs:1; may be meant at: Cart.cs:4." in said
+    assert "still named at: Cart.cs:4, Log.cs:1." in said
     assert "Theme" not in said.split("Something else")[0] and "Window" not in said
-    assert at.edit(Log_dot_cs="class Log { string S() => nameof(PriceRules.Discount); }\n") == "[left behind] `Apply`: may be meant at: Cart.cs:4."
+    assert at.edit(Log_dot_cs="class Log { string S() => nameof(PriceRules.Discount); }\n") == "[left behind] `Apply`: still named at: Cart.cs:4."
     assert at.edit(Other_dot_cs="class Other { }\n") == ""
     assert at.edit(Cart_dot_cs=CART.replace("Apply", "Discount")) == "[left behind] `Apply`: none left."
     assert at.places(NAMES) == at.places(MAY) == []
@@ -155,7 +157,7 @@ def test_a_name_that_goes_in_two_classes_is_said_once(tmp_path):
 def test_nothing_is_said_when_nothing_that_was_removed_is_meant(tmp_path, files, edit):
     at = Project(tmp_path, files)
     said = at.edit(**edit)
-    assert said == "" or "nothing in the project uses it" in said
+    assert "named at" not in said and "meant at" not in said
     assert at.places(NAMES) == at.places(MAY) == []
 
 
@@ -324,7 +326,7 @@ def test_a_call_is_kept_when_only_the_class_was_corrected(tmp_path):
     assert "`Apply` is no longer declared" in at.edit(Rules_dot_cs=RULES.replace("Apply", "Discount"))
     assert "`PriceRules` is no longer declared" in at.edit(Rules_dot_cs=RULES.replace("PriceRules", "Pricing").replace("Apply", "Discount"))
     assert at.edit(Cart_dot_cs=CART.replace("PriceRules", "Pricing")) == "[left behind] `PriceRules`: none left."
-    assert at.places(MAY) == [("Cart.cs", 4)]
+    assert at.places(NAMES) + at.places(MAY) == [("Cart.cs", 4)]
 
 
 def test_a_name_that_went_with_a_broken_edit_is_said_after_the_repair(tmp_path):
@@ -414,6 +416,10 @@ GO = "package shop\ntype Cart struct { k int }\nfunc (c *Cart) TotalPrice() int 
     ({**CART, "u.py": "def f(cart):\n    cart.add_item(1)\n"}, {"cart.py": LESS}, [], [("u.py", 2)]),
     ({"cart.h": "struct cart { int item_count; int k; };\n", "m.c": "struct basket { int item_count; };\nint f(struct basket *cart) { return cart->item_count; }\n"},
      {"cart.h": "struct cart { int k; };\n"}, [], []),
+    ({**CART, "u.py": "from cart import Cart\ndef f(cart: Cart):\n    cart.add_item(1)\ndef g(cart):\n    cart.add_item(2)\n"}, {"cart.py": LESS}, [], [("u.py", 3), ("u.py", 5)]),
+    ({"c.hpp": "class Cart {\npublic:\n  void addItem();\n  int k;\n};\n", "u.cpp": "void f(other::Cart cart) { cart.addItem(); }\n"}, {"c.hpp": "class Cart {\npublic:\n  int k;\n};\n"}, [], [("u.cpp", 1)]),
+    ({**CART, "b/cart.py": "class Cart(Base):\n    def f(self): self.add_item(1)\n"}, {"cart.py": LESS}, [], [("b/cart.py", 2)]),
+    ({**CART, "b/cart.py": "class Cart:\n    def add_item(self): pass\n", "u.py": "from cart import Cart\nCart().add_item(1)\n"}, {"cart.py": LESS}, [], [("u.py", 2)]),
     # the class gets it from elsewhere now
     ({**CART, "u.py": "from cart import Cart\nCart().add_item(1)\n"}, {"base.py": "class Base:\n    def add_item(self, x): pass\n", "cart.py": "from base import Base\nclass Cart(Base):\n    k = 1\n"}, [], []),
     ({"cart.rb": "class Cart\n  def total_price; 1; end\n  def k; 1; end\nend\n", "u.rb": "Cart.new.total_price\n"},
@@ -430,7 +436,7 @@ GO = "package shop\ntype Cart struct { k int }\nfunc (c *Cart) TotalPrice() int 
     ({"cart.py": CART["cart.py"], "u.py": "from cart import Cart\nCart().add_item(1)\n"}, {"cart.py": LESS + "    def __getattr__(self, name): pass\n"}, [], [("u.py", 2)]),
     # self.x is not the function x, a closure over a parameter, a lambda, a pattern
     ({"u.py": "def load_it(): pass\n", "a.py": "from u import load_it\nclass App:\n    def load_it(self): return load_it()\n    def run(self): return self.load_it()\n"},
-     {"u.py": "x = 1\n"}, [("a.py", 1), ("a.py", 3)], []),
+     {"u.py": "x = 1\n"}, [("a.py", 1)], [("a.py", 3)]),
     ({"u.py": "def load_it(): pass\n", "a.py": "from u import load_it\ndef f(load_it):\n    def g(): return load_it()\n    return g\n"}, {"u.py": "x = 1\n"}, [("a.py", 1)], []),
     ({"C.cs": "class C {\n  int itemCount;\n  int k;\n  void F(object o) { G(itemCount => itemCount); if (o is int itemCount) { } H(out var itemCount); }\n}\n"},
      {"C.cs": "class C {\n  int k;\n  void F(object o) { G(itemCount => itemCount); if (o is int itemCount) { } H(out var itemCount); }\n}\n"}, [], []),
@@ -444,13 +450,36 @@ GO = "package shop\ntype Cart struct { k int }\nfunc (c *Cart) TotalPrice() int 
     # where the class is made with the name
     ({"cart.go": "package shop\ntype Cart struct { ItemCount int; K int }\n", "u.go": "package shop\nvar c = Cart{ItemCount: 3}\n"}, {"cart.go": "package shop\ntype Cart struct { K int }\n"}, [], [("u.go", 2)]),
     ({"r.js": "function applyIt() {}\n", "p.js": "applyIt();\n"}, {"r.js": "function useIt() {}\n"}, [], [("p.js", 1)]),
-], ids=["a variable made from the class", "a parameter with the class", "a method in Go", "two classes with the name", "a fake for a test", "a parameter without a class", "a struct with the name",
+], ids=["a variable made from the class", "a parameter with the class", "a method in Go", "two classes with the name", "a fake for a test", "a parameter without a class", "a struct with the name", "typed in one function only", "a class of another namespace", "a class with the name that has a base", "a second class that has it",
         "a new base", "a module taken in", "an extension", "exported under the old name", "a default export", "a macro", "any name through __getattr__", "a method that is called like the function",
         "a closure", "a lambda and a pattern", "an attribute in TSX", "a module of Python itself", "two imports", "the text for another file", "another package", "a literal in Go", "a script of the same page"])
 def test_surely_is_only_said_for_what_a_file_proves(tmp_path, files, edit, names, may):
     at = Project(tmp_path, files)
     at.edit(**edit)
     assert (at.places(NAMES), at.places(MAY)) == (names, may)
+
+
+@pytest.mark.parametrize("path,before,use", [
+    ("conftest.py", "def db_conn(): pass\n", "def test_x(db_conn): db_conn.go()\n"), ("Color.java", "enum Color { DARK_RED, BLUE }\n", "class M { void f(Color c) { switch (c) { case DARK_RED: break; } } }\n"),
+    ("c.rb", "class C\n  def add_item; 1; end\nend\n", "class D\n  before_action :add_item\nend\n")])
+def test_after_a_rename_the_files_with_the_word_are_said_when_no_place_is_sure(tmp_path, path, before, use):
+    old = next(name for name in ("db_conn", "DARK_RED", "add_item") if name in before)
+    at = Project(tmp_path, {path: before, "u" + path[path.rindex("."):]: use})
+    said = at.edit(**{path: before.replace(old, "otherName")})
+    assert said == f"[left behind] `{old}` is no longer in {path} (new there: `otherName`). No place was found that means it, but 1 more file(s) have the word: u{path[path.rindex('.'):]}."
+
+
+def test_a_changelog_is_no_place_to_change(tmp_path):
+    at = Project(tmp_path, {**CART, "CHANGELOG.md": "- Added `Cart.add_item`\n", "guide.md": "Call `Cart.add_item` first.\n"})
+    at.edit(**{"cart.py": LESS})
+    assert at.places(NAMES) == [] and at.places(MAY) == [("guide.md", 1)]
+
+
+def test_a_packed_file_takes_no_time(tmp_path):
+    at = Project(tmp_path, {"cart.js": "class Cart {\n  addItem() {}\n  k() {}\n}\n", "dist2/p.js": "function a(b){return c(b,1)};" * 20_000 + "cart.addItem();\n"})
+    began = time.monotonic()
+    at.edit(**{"cart.js": "class Cart {\n  k() {}\n}\n"})
+    assert time.monotonic() - began < 30
 
 
 def test_a_function_that_moved_to_another_package_leaves_its_old_place(tmp_path):
