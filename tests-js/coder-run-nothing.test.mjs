@@ -12,9 +12,11 @@ function open({ running = 0, ok = true } = {}) {
   const { window: win } = loadApp({ fetchImpl: async (url, opts = {}) => {
     const body = opts.body && JSON.parse(opts.body);
     if (opts.method === "POST") calls.push({ url: String(url), body });
-    const answer = body && "run_nothing" in body && ok
+    const own = !!body && "run_nothing" in body;
+    const good = ok || !own;
+    const answer = !own ? {} : good
       ? { id: "s1", run_nothing: body.run_nothing, commands_running: running } : { detail: "gone" };
-    return { ok, status: ok ? 200 : 409, statusText: "x", json: async () => answer, text: async () => "" };
+    return { ok: good, status: good ? 200 : 409, statusText: "x", json: async () => answer, text: async () => "" };
   } });
   runScript(win, `
     coder.sessions.set("s1", { info: { id: "s1", cwd: "/root", model: "m", total_tokens: 0, turns: 0,
@@ -53,7 +55,7 @@ test("a change that fails leaves the switch and says so", async () => {
   page.btn.click();
   await ticks();
   assert.equal(page.btn.getAttribute("aria-pressed"), "false");
-  assert.ok(page.said().includes("Could not change \"run nothing\""));
+  assert.equal(page.said(), "Could not change \"run nothing\": gone");
 });
 
 test("the last line offers to run the tests, and the click shows as a message", async () => {
