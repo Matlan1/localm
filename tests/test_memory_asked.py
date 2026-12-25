@@ -15,7 +15,7 @@ from localm.memory.explicit import explicit_request, loose_piece, refers_back, r
 from localm.plugins.builtin.memory import plug
 
 SAVED_TODAY = [
-    "Remember my nut allergy", "Can you keep in mind my nut allergy", "Can you please remember my nut allergy",
+    "Can you remember my nut allergy", "Remember my nut allergy", "Can you keep in mind my nut allergy", "Can you please remember my nut allergy",
     "Merk dir Anna raucht nicht", "Merk dir den Geburtstag von Anna", "Merk dir meine neue Adresse in Wien",
     "merk dir tom hasst mich", "remember my name = Tom", "remember my names Tom", "remember my wife's name (Anna)",
     "remember my wife -> Anna", "Merk dir keine Termine am Freitag",
@@ -220,7 +220,7 @@ def test_an_unreadable_answer_leaves_it_to_the_rules(chat):
     assert chat("The milk is good", EXAM)[:2] == (None, ["remember the milk"])
 
 
-@pytest.mark.parametrize("message", ["Can you remember my nut allergy", "Remember when we met? Anyway, I moved to Graz, hold on to that for me",
+@pytest.mark.parametrize("message", ["Remember when we met? Anyway, I moved to Graz, hold on to that for me",
                                      "Can you remember my name? It's Tom", "write this down: gym code 9911", "schreib dir das mal auf: 4711",
                                      "My new address:\nHauptstr. 5, 1010 Wien\nplease keep that in your head",
                                      "Dear LocaLM, my dentist is on 4 May at 10, hold on to that for me please",
@@ -291,11 +291,44 @@ def test_nothing_is_saved_when_the_person_stopped(tmp_path, monkeypatch):
     assert plug._chat_store().all() == [] and "memory_saved" not in ctx.state
 
 
-def test_nothing_is_saved_for_a_person_who_is_gone_already(tmp_path, monkeypatch):
+def test_what_the_model_found_is_not_saved_for_a_person_who_is_gone(tmp_path, monkeypatch):
+    ctx = _hook(tmp_path, monkeypatch, Model({"wants": "talk"}))
+    ctx.gone.set()
+    ctx.state["memory_asked"] = ["my exam is on the 14th"]
+    plug._remember_explicit([{"role": "user", "content": "my exam is on the 14th, hold on to that"}], ctx)
+    assert plug._chat_store().all() == [] and "memory_saved" not in ctx.state
+
+
+def test_a_clear_request_is_saved_also_when_the_page_was_closed(tmp_path, monkeypatch):
     ctx = _hook(tmp_path, monkeypatch, Model({"wants": "talk"}))
     ctx.gone.set()
     plug._remember_explicit([{"role": "user", "content": "Remember that my exam is on the 14th."}], ctx)
-    assert plug._chat_store().all() == [] and "memory_saved" not in ctx.state
+    assert [r.text for r in plug._chat_store().all()] == ["my exam is on the 14th"]
+
+
+@pytest.mark.parametrize("message", ["write it again", "Write it for me please", "can you write it for me?"])
+def test_writing_something_is_no_request_to_remember(chat, message):
+    assert refers_back(message) == "" and explicit_request("My landlord is called Mr Huber. " + message)[0] == []
+    assert chat({"what": "x"}, "My sister Anna has diabetes", "I am sorry.", message)[1] == []
+
+
+BOOK = 'My favourite book is "The Unlikely Pilgrimage of Harold Fry and other stories"'
+
+
+def test_a_long_quotation_in_the_persons_own_line_is_not_lost(chat):
+    assert chat({"what": "x"}, BOOK, "Nice!", "remember that")[1] == [BOOK]
+    line = BOOK + ", keep that in mind for me"
+    assert asked.read_answer(_keep("My favourite book is"), line) == line
+
+
+def test_a_stump_beside_a_hidden_text_is_not_reported_as_saved(chat):
+    saved, stored, _ = chat({"what": "My favourite drinks are"}, "My favourite drinks are:\n> tea\n> milk", "Nice!", "remember that")
+    assert stored == [] and saved["status"] == "failed"
+
+
+def test_remember_that_keeps_only_a_connected_piece(chat):
+    said = "My wife Anna is not allergic to nuts.\nBut Tom is, so no cake."
+    assert chat({"what": "Anna is allergic to nuts"}, said, "Good to know.", "Remember that")[1] == []
 
 
 def test_another_chat_does_not_wait_while_the_model_is_asked(tmp_path, monkeypatch):

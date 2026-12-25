@@ -127,7 +127,6 @@ char ::= [^"\\\x00-\x1F] | "\\\"" | "\\\\"
 '''
 
 _WORD_RE = re.compile(r"[^\W_]+")
-_SIGNED_WORD_RE = re.compile(r"[+\-]?\w+(?:[+\-](?!\w))?")
 _KEEP_RE = re.compile(r'\{\s*"wants"\s*:\s*"keep"')
 # "dass Jonas am 17.2. ..." without the word that joined it to the request.
 _THAT_RE = re.compile(r"^(?:da(?:ss|ß)\s+|que\s+|qu['\u2019]|that\s+(?=(?:i|my|we|our)\b))", re.IGNORECASE)
@@ -143,6 +142,19 @@ def own_text(text: str) -> str:
 
 def _own_words(text: str) -> str:
     return " ".join(own_text(text).replace(_PASTED, " ").split())
+
+
+def _is_cut(piece: str, own: str) -> bool:
+    """True when *piece* of *own* holds the mark of a hidden text or stands right beside it."""
+    at = own.find(piece)
+    return (_PASTED in piece or own[at + len(piece):].lstrip(" :,").startswith(_PASTED)
+            or own[:at].rstrip(" :,").endswith(_PASTED))
+
+
+def _whole_line(text: str) -> str:
+    """*text* when it is one short line, "" otherwise: what a quotation in it hides belongs to it."""
+    line = text.strip()
+    return line if len(line) <= 300 and "\n" not in line else ""
 
 
 def worth_asking(text: str) -> bool:
@@ -177,7 +189,7 @@ def _piece(keep: str, own: str) -> str:
 
 def read_answer(raw: str, text: str) -> Optional[str]:
     """What the model's answer *raw* wants kept of the message *text*; None when it says that
-    nothing is asked, "" when something is and it is too long to keep. Only a connected piece of
+    nothing is asked, "" when something is and it is too long to keep or a hidden text is part of it. Only a connected piece of
     the message comes back. An answer with anything else, one cut short, or one with only the
     words that ask gives the person's own words whole, without later questions and tasks. Raises
     ValueError when *raw* cannot be read."""
@@ -190,12 +202,16 @@ def read_answer(raw: str, text: str) -> Optional[str]:
         raise ValueError("the model gave no readable answer")
     if got["wants"] != "keep":
         return None
-    own = _own_words(text)
+    if only_asks(_own_words(text)):
+        return None
+    own = " ".join(own_text(text).split())
     keep = " ".join(str(got.get("what") or "").split()).strip(" ,;:")
     piece = _piece(keep, own) if len(_WORD_RE.findall(keep)) >= 2 and not only_asks(keep) else ""
     if piece:
-        return _THAT_RE.sub("", piece)
+        return _whole_line(text) if _is_cut(piece, own) else _THAT_RE.sub("", piece)
     whole = without_tasks(own)
+    if _PASTED in whole:
+        return _whole_line(text)
     return None if only_asks(whole) else whole if len(whole) <= MAX_KEPT_CHARS else ""
 
 
@@ -230,10 +246,16 @@ def ask_back(complete: Callable[[str, str], str], text: str, said: str, reply: s
     the assistant's answer to it. One short statement of the person is taken as it is; otherwise the
     model behind *complete* picks it, and only words that stand there come back. None when nothing
     is found. Raises what *complete* raises, unless a statement of the person is there to keep."""
-    said = own_text(said).replace(_PASTED, " ").strip()
     if refers_back(text) == "said":
         reply = ""
-    plain = said.rstrip(" .!") if len(said) <= 300 and "\n" not in said and "?" not in said and is_statement(said) else ""
+    line = _whole_line(said)
+    said = own_text(said)
+    if _PASTED in said and line and said.strip() != _PASTED:
+        said = line                            # one line with a quotation in it
+    marked = " ".join(said.split())
+    hidden = _PASTED in said
+    said = said.replace(_PASTED, " ").strip()
+    plain = said.rstrip(" .!") if not hidden and len(said) <= 300 and "\n" not in said and "?" not in said and is_statement(said) else ""
     if plain and not (reply and _WANTS_RE.match(said)):
         return plain
     said, reply = " ".join(said.split()), " ".join(reply.split())
@@ -249,9 +271,8 @@ def ask_back(complete: Callable[[str, str], str], text: str, said: str, reply: s
             return plain
         raise
     what = " ".join(str((got.get("what") if isinstance(got, dict) else "") or "").split()).strip(" ,;:")
-    marks = re.compile(r"[*_`#]+")
-    known = {w.lower() for w in _SIGNED_WORD_RE.findall(marks.sub("", said + " " + reply).translate(_PLAIN))}
-    words = [w.lower() for w in _SIGNED_WORD_RE.findall(marks.sub("", what).translate(_PLAIN))]
-    if what and _piece(what, said) and not is_statement(what) and not re.search(r"\d", what):
-        what = ""                          # the person's own question or task
-    return what if what and words and all(w in known for w in words) else plain or None
+    what, by_person, by_model = (" ".join(re.sub(r"[*_`#]+", "", s).split()) for s in (what, said, reply))
+    own = _piece(what, by_person) if what else ""
+    if own and (_is_cut(own, marked) or not is_statement(own) and not re.search(r"\d", own)):
+        own = what = ""                        # a stump, or the person's own question or task
+    return own or (_piece(what, by_model) if what else "") or plain or None

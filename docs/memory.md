@@ -46,7 +46,8 @@ In the chat and in `localm run` you can also ask in your own words: "my exam is 
 the model before it answers. It recognizes most of these requests, not all of them, and small models recognize fewer. "Remember that"
 saves what was said just before.
 
-The reply shows what was saved. If something is wrong or missing, open the window with `/memory` and change, delete or add it.
+In the chat, the reply shows what was saved. If something is wrong or missing, open the window with `/memory` and change, delete or
+add it. `localm run` does not show it; `localm memory list` does. With `--no-server` nothing is remembered.
 
 The same fact is not stored twice.
 

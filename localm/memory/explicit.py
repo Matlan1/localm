@@ -148,6 +148,8 @@ def only_asks(text: str) -> bool:
     """True when *text* is made of nothing but the words of a request to remember ("save this for
     me", "speicher bitte mal ab")."""
     words = [w.lower().replace("\u2019", "'") for w in _BARE_WORD_RE.findall(text)]
+    if "write" in words and not {"down", "memory", "mind", "head"} & set(words):
+        return False                           # "write it again"
     return any(w in _KEEPING for w in words) and all(w in _KEEPING or w in _POINTING or w in _AROUND for w in words)
 
 
@@ -979,7 +981,7 @@ def _read_as(lang: str, m: re.Match, connect_rx: re.Pattern, text: str, beyond: 
             if (can_it and _KNOWN_RE.match(fact) or _POINTS_RE[lang].match(fact)
                     or not first_person and _PART_RE.match(verb + " " + fact)):
                 return _NEVER
-            if can_it or romance or not (first_person or merk):
+            if romance or not (first_person or merk):
                 return None
         fact = " ".join((m.group("verb") + m.group("rest")[:connect.end()] + said).split()).rstrip(_FACT_END)
     if _ends_chain(sentence) or _PARAGRAPH_RE.search(m.group("rest")[:connect.end()]):

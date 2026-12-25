@@ -2831,7 +2831,8 @@ def _remember_explicit(messages, ctx, before_embed=None, announce=None) -> None:
     (see _saved_header); "off" is set by the caller. Only the user's
     own words count; a user row the client marked with an ``origin`` is not
     examined. Where the rules find no fact, the chat model is asked (see _asked_of_the_model), or what
-    it said is taken from ``ctx.state["memory_asked"]``. Nothing is stored when the client left.
+    it said is taken from ``ctx.state["memory_asked"]``. Of the model's answer
+    nothing is stored when the client left.
     Blocking (embedder, model); the caller runs it off the loop. Nothing is
     stored in privacy mode. *before_embed*, when given, is called before the
     embedder is first resolved; it must not block."""
@@ -2848,7 +2849,7 @@ def _remember_explicit(messages, ctx, before_embed=None, announce=None) -> None:
         facts = ctx.state.pop("memory_asked", None)
         if facts is None:
             facts = _asked_of_the_model(messages, ctx, user_written_text(last), announce)
-    if not facts or _is_gone(ctx):
+    if not facts or by_model and _is_gone(ctx):
         return
     ctx.state["memory_saved"] = _saved_header(facts, ["failed"] * len(facts))
     if facts == [""]:
