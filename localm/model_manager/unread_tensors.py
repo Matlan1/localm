@@ -218,7 +218,7 @@ def loader_identity() -> str:
     return "llama.cpp " + "/".join("-" if p is None else str(p) for p in parts)
 
 
-# Ends the loader of a record whose EXL folder was compared by the names it stores.
+# Ends the loader of a record about an EXL folder whose compressed layers were read as such.
 EXL_VIEW = " exl-view"
 
 
@@ -318,9 +318,6 @@ class FolderAnswer(NamedTuple):
     auxiliary: tuple = ()
     unused: tuple = ()
     unused_bytes: int = 0
-    broken: tuple = ()
-    missing: tuple = ()
-    misshaped: tuple = ()
 
 
 def ask_transformers(folder) -> FolderAnswer:
@@ -342,10 +339,7 @@ def ask_transformers(folder) -> FolderAnswer:
                 return FolderAnswer("answered", tuple(said.get("unexpected_keys", [])),
                                     auxiliary=tuple(said.get("auxiliary_keys", [])),
                                     unused=tuple(said.get("unused_keys", [])),
-                                    unused_bytes=int(said.get("unused_bytes", 0)),
-                                    broken=tuple(said.get("broken_keys", [])),
-                                    missing=tuple(said.get("missing_keys", [])),
-                                    misshaped=tuple(said.get("misshaped_keys", [])))
+                                    unused_bytes=int(said.get("unused_bytes", 0)))
             except (ValueError, RecursionError):
                 break
         if line.startswith("ERROR "):
@@ -365,24 +359,26 @@ def quantization_method(folder) -> str:
     return exl_layout.quant_method(config)
 
 
-def _weight_findings(answer: FolderAnswer, report, Finding, severity: str) -> None:
-    """Add to *report* what an answered build says about the weights: a finding for those
-    nothing uses, one for those the model needs and lacks, else a ``checked`` line."""
-    lacking = (*answer.broken, *answer.missing, *answer.misshaped)
-    if answer.unexpected:
-        count = len(answer.unexpected)
-        report.findings.append(Finding(
-            "hf-unread-tensors", severity,
-            f"the weight files hold {count} weight{'s' if count != 1 else ''} the model has no place for, so no "
-            f"loader uses {'them' if count != 1 else 'it'}: {_listed(answer.unexpected)}"))
+def _check_compressed_layers(folder, method: str, report, Finding, severity: str) -> None:
+    """Add to *report* a finding naming the compressed layers of the EXL folder *folder* that
+    lack a tensor, or ``incomplete`` when a weight file's header cannot be read."""
+    try:
+        lacking = exl_layout.incomplete_layers(folder, method)
+    except ValueError as exc:
+        report.incomplete.append(f"{folder.name}: {exc}")
+        return
     if lacking:
         count = len(lacking)
         report.findings.append(Finding(
-            "hf-missing-tensors", severity,
-            f"the weight files lack {count} weight{'s' if count != 1 else ''} the model needs, or hold "
-            f"{'them' if count != 1 else 'it'} incomplete or in the wrong size: {_listed(lacking)}"))
-    if not (answer.unexpected or lacking or answer.auxiliary or answer.unused):
-        report.checked.append("transformers uses every weight in the files (none is left over)")
+            "hf-incomplete-layers", severity,
+            f"the weight files hold {count} compressed layer{'s' if count != 1 else ''} with a part missing: "
+            f"{_listed(lacking)}"))
+
+
+def _unused_names(names: Sequence[str], method: str) -> tuple:
+    """*names* without the tensors that make up a compressed layer of an EXL *method*."""
+    parts = exl_layout.PARTS.get(method, ())
+    return tuple(name for name in names if name.rpartition(".")[2] not in parts)
 
 
 def check_hf_folder(folder, runs_folder_code: bool, report, Finding, severity: str) -> None:
@@ -393,6 +389,10 @@ def check_hf_folder(folder, runs_folder_code: bool, report, Finding, severity: s
     needs hardware or packages the check does not have) and ``incomplete`` when transformers
     fails on another model. Sets ``report.loader`` to the transformers version."""
     name = folder.name
+    method = quantization_method(folder)
+    exl = method in exl_layout.METHODS
+    if exl:
+        _check_compressed_layers(folder, method, report, Finding, severity)
     if not (folder / "config.json").is_file():
         report.skip(SKIP_UNUSED, f"{name}: no config.json, so the weights its loader uses cannot be named")
         return
@@ -400,10 +400,11 @@ def check_hf_folder(folder, runs_folder_code: bool, report, Finding, severity: s
         report.skip(SKIP_UNUSED, f"{name}: its loader is the folder's own code, which the scan does not run, "
                     "so the weights it uses cannot be named")
         return
-    report.loader = transformers_identity()
-    if quantization_method(folder) in exl_layout.METHODS:
-        report.loader += EXL_VIEW
+    report.loader = transformers_identity() + (EXL_VIEW if exl else "")
     answer = ask_transformers(folder)
+    if exl:
+        answer = answer._replace(unexpected=_unused_names(answer.unexpected, method),
+                                 auxiliary=_unused_names(answer.auxiliary, method))
     if answer.status == "unavailable":
         report.skip(SKIP_NO_TRANSFORMERS, f"{name}: weights the loader does not use were not checked ({answer.reason})")
     elif answer.status == "stopped":
@@ -417,15 +418,22 @@ def check_hf_folder(folder, runs_folder_code: bool, report, Finding, severity: s
             report.skip(SKIP_OLD_TRANSFORMERS, f"{name}: the installed transformers does not know this model type yet "
                         f"({answer.reason}), so which weights it uses could not be compared; this says "
                         "nothing about the files")
-    elif answer.status == "failed" and (method := quantization_method(folder)):
+    elif answer.status == "failed" and method:
         report.skip(SKIP_UNUSED, f"{name}: this model is stored quantized ({from_file(method)}) and the installed "
                     "transformers could not build it here without that quantizer's own hardware or "
                     f"packages ({answer.reason}), so which weights it uses could not be compared; "
                     "this says nothing about the files")
     elif answer.status == "failed":
         report.incomplete.append(f"{name}: transformers could not build this model ({answer.reason})")
-    else:
-        _weight_findings(answer, report, Finding, severity)
+    elif answer.unexpected:
+        count = len(answer.unexpected)
+        report.findings.append(Finding(
+            "hf-unread-tensors", severity,
+            f"the weight files hold {count} weight{'s' if count != 1 else ''} the model has no place for, so no "
+            f"loader uses {'them' if count != 1 else 'it'}: {_listed(answer.unexpected)}"))
+    elif not (answer.auxiliary or answer.unused):
+        report.checked.append("transformers uses every weight in the files beside the compressed layers (none is "
+                              "left over)" if exl else "transformers uses every weight in the files (none is left over)")
     if answer.unused:
         count = len(answer.unused)
         report.checked.append(

@@ -46,7 +46,7 @@ _VERDICTS = frozenset({VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE,
                        VERDICT_PARTIAL, VERDICT_PENDING})
 
 # The findings a loader's answer makes, and the ``skipped`` codes for a loader that gave none.
-_LOADER_FINDINGS = frozenset({"gguf-unread-tensors", "hf-unread-tensors", "hf-missing-tensors"})
+_LOADER_FINDINGS = frozenset({"gguf-unread-tensors", "hf-unread-tensors", "hf-incomplete-layers"})
 _LOADER_NOT_ASKED = frozenset({SKIP_NO_LLAMA, SKIP_BAD_LLAMA, SKIP_OLD_LLAMA, SKIP_OLD_TRANSFORMERS,
                                SKIP_NO_TRANSFORMERS})
 
@@ -293,9 +293,31 @@ def _scan_folder_code(folder: Path, report: ScanReport, unread: tuple = ()) -> N
         report.checked.append("folder code: none found")
 
 
+_NUMBERED = re.compile(r"(.+)-(\d{1,5})-of-(\d{1,5})\.safetensors")
+
+
+def _missing_parts_of_a_series(folder: Path, report: ScanReport) -> None:
+    """Add to *report* each file of a ``name-00001-of-00003.safetensors`` series under *folder*
+    that is not there while another one is."""
+    series: dict = {}
+    for path in folder.rglob("*.safetensors"):
+        if (match := _NUMBERED.fullmatch(path.name)) is not None:
+            series.setdefault((path.parent, match[1], len(match[2]), match[3]), set()).add(int(match[2]))
+    missing = [f"{stem}-{n:0{width}d}-of-{total}.safetensors"
+               for (_parent, stem, width, total), have in sorted(series.items())
+               for n in range(1, int(total) + 1) if n not in have]
+    if missing:
+        report.incomplete.append(f"weight files are missing: {folder_code.listed(missing)}")
+
+
 def _missing_shards(folder: Path, report: ScanReport) -> None:
     """Add to *report* each weight file a ``*.index.json`` under *folder* names
-    that is not there."""
+    that is not there. ExLlama reads the weight files an EXL folder holds: there, an index
+    none of whose files exists is not read, and each numbered series of files is checked."""
+    from . import exl_layout, unread_tensors
+    exl = unread_tensors.quantization_method(folder) in exl_layout.METHODS
+    if exl:
+        _missing_parts_of_a_series(folder, report)
     for index in sorted(folder.rglob("*.index.json")):
         try:
             weight_map = json.loads(index.read_text(encoding="utf-8"))["weight_map"]
@@ -304,6 +326,8 @@ def _missing_shards(folder: Path, report: ScanReport) -> None:
         except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError,
                 RecursionError) as exc:
             report.incomplete.append(f"{index.name} could not be read ({type(exc).__name__})")
+            continue
+        if exl and missing and len(missing) == len(names) and any(index.parent.glob("*.safetensors")):
             continue
         if missing:
             report.incomplete.append(f"weight files named by {index.name} are missing: {folder_code.listed(missing)}")
