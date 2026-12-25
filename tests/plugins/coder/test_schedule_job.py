@@ -667,9 +667,9 @@ def test_a_file_of_an_earlier_task_is_never_named(proj):
 
 
 @pytest.mark.parametrize("replies, wish", [
-    ([_write("collect.bat", "echo x\n"), _CREATE, _job("Run collect.bat and check TODO.md", True)], _WISH),
-    ([_write("collect.bat", "echo x\n"), _CREATE, _job("Run the script and check TODO.md", True)], _WISH),
-    ([_write("collect.bat", "echo x\n"), _CREATE, _job("Run collect and check TODO.md", True)], _WISH),
+    ([_write("collect.bat", "echo x\n"), _CREATE, *[_job("Run collect.bat and check TODO.md", True)] * 2], _WISH),
+    ([_write("collect.bat", "echo x\n"), _CREATE, *[_job("Run the script and check TODO.md", True)] * 2], _WISH),
+    ([_write("collect.bat", "echo x\n"), _CREATE, *[_job("Run collect and check TODO.md", True)] * 2], _WISH),
     ([_write("find_2.bat", "echo x\n"), _shell("schtasks /create /tn T /tr find_2.bat /sc weekly"),
       _job("Do what find_2 does")], _WISH),
     ([_write("collect.bat", "echo x\n"), _CREATE, _job()], "Write collect.bat and start it every Friday at 18:00."),

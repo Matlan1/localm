@@ -468,7 +468,7 @@ class Schedules:
         no right to programs the first time it is given (*note* "files")."""
         task = _text(task)
         key = " ".join(task.casefold().split())
-        if programs not in (None, True, False) or key in self._judged:
+        if not task or programs not in (None, True, False) or key in self._judged:
             return programs, ""
         ask = ""
         if schedule_rights.plain(self._request) and programs is not False:
