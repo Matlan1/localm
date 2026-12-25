@@ -86,7 +86,7 @@ venv/bin/pip install torch torchvision --index-url https://download.pytorch.org/
 venv/bin/pip install torch torchvision --index-url https://download.pytorch.org/whl/cu130
 
 # Intel Arc and other recent Intel graphics
-venv/bin/pip install torch torchvision --index-url https://download.pytorch.org/whl/xpu
+venv/bin/pip install torch==2.14.1 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/xpu
 
 # AMD on Linux
 venv/bin/pip install torch torchvision --index-url https://download.pytorch.org/whl/rocm7.2

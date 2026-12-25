@@ -160,7 +160,9 @@ def torch_args(site: Path, *, keep: bool = False) -> Optional[list]:
         return None
     if not keep and not any("==" in a for a in args) and _unfit(installed, det, args):
         stack = [n for n in hwdetect.TORCH_PIN_PACKAGES if n in installed]
-        return [f"{n}!={installed[n]['version']}" for n in stack] + args[args.index("--index-url"):]
+        variant = fresh.comfy_torch_spec(det).variant
+        exact = {r.partition("==")[0]: f"{r}+{variant}" for r in hwdetect.torch_release(variant) if "==" in r}
+        return [exact.get(n) or f"{n}!={installed[n]['version']}" for n in stack] + args[args.index("--index-url"):]
     pinned = [r for r in shared.updater_components._requirements_in(args) if "==" in r]
     if not pinned or not (shared.updater_components.unsatisfied(pinned, installed)
                           or shared.updater_components.other_amd_family(pinned, site)):

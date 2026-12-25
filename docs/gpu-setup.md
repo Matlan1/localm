@@ -246,7 +246,7 @@ If `uv` reports a missing or empty package, there is no PyTorch build for your c
 Windows. For these cards, and for computers without a graphics card, install the one for the processor:
 
 ```bash
-uv pip install -p .venv torch torchvision --torch-backend=cpu
+uv pip install -p .venv torch==2.14.1 torchvision==0.29.1 --torch-backend=cpu
 ```
 
 ### Step 2: the other packages
@@ -312,7 +312,7 @@ uv pip install -p .venv torch torchvision --torch-backend=cu126
 uv pip install -p .venv torch torchvision --torch-backend=cu130
 
 # Intel Arc and other recent Intel graphics
-uv pip install -p .venv torch torchvision --torch-backend=xpu
+uv pip install -p .venv torch==2.14.1 torchvision==0.29.1 --torch-backend=xpu
 
 # AMD RX 6000 on Windows
 uv pip install -p .venv -e ".[gpu]"
@@ -320,8 +320,8 @@ uv pip install -p .venv -e ".[gpu]"
 # AMD on Linux, for a card that is not in the table below
 uv pip install -p .venv torch torchvision --torch-backend=rocm7.2
 
-# Apple Silicon
-uv pip install -p .venv torch torchvision
+# Apple Silicon, macOS 14 or newer (older: without the versions)
+uv pip install -p .venv torch==2.14.1 torchvision==0.29.1
 ```
 
 For other AMD cards, take the two values from the table and put them in place of `LIBRARIES` and `INDEX`:
