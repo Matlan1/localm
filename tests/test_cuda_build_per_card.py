@@ -212,14 +212,15 @@ def test_a_newer_toolkit_of_upstreams_linux_build_is_found_by_name(pc, monkeypat
 
 # ------------------------------------------------- the container images
 
-@pytest.mark.parametrize("cap, driver, image", [("8.9", "12.4", "cuda-12"), ("12.0", "13.5", "cuda-13")])
+@pytest.mark.parametrize("cap, driver, images", [
+    ("8.9", "12.4", {"cuda-12"}), ("12.0", "13.5", {"cuda-12", "cuda-13"}), ("6.1", "13.5", set())])
 def test_a_container_image_is_judged_by_the_line_it_carries(pc, monkeypatch, tmp_path, cap, driver,
-                                                           image):
+                                                           images):
     pc("linux", driver, cap)
     monkeypatch.setattr(sl, "_native_gpu_loads_ok", lambda: (True, ""))
     for line in ("cuda-12", "cuda-13"):
         sl.record_staged_cuda(tmp_path, line)
-        assert sl.check_staged_cuda_runtime(tmp_path)[0] is (line == image)
+        assert sl.check_staged_cuda_runtime(tmp_path)[0] is (line in images)
 
 
 def test_every_build_of_the_table_has_a_file_to_install():

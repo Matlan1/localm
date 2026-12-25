@@ -254,7 +254,8 @@ def register(app: FastAPI, ctx) -> None:
                 named = {hwdetect.label_vendor(n) for n in det.gpu_labels}
                 unnamed = [hwdetect.vendor_label(v) for v in det.vendors if v not in named]
                 builds = [{"key": b.key, "verdict": b.verdict, "reason": b.reason, "card": b.card,
-                           "found": b.params.get("found", ""), "maker": b.params.get("maker", "")}
+                           "found": b.params.get("found", ""), "needs": b.params.get("needs", ""),
+                           "maker": b.params.get("maker", "")}
                           for b in runtime_choice.judge_builds(det)]
             except Exception:
                 pass
