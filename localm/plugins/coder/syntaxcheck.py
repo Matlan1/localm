@@ -12,7 +12,8 @@ Other languages get a note, never a refusal: ``gofmt -e`` for Go and
 ``rustfmt`` for Rust when installed (parse only, nothing built or run), else
 the tree-sitter parser for Java, C, C++, C#, TypeScript, JavaScript, Go, Rust,
 Kotlin, PHP, Ruby, Swift and Scala. tree-sitter knows only the newest grammar and mis-parses some macros, so
-its note says the code may be valid. For Java, C and C++ with the project's
+its note says the code may be valid. A note names only what the text before the edit did
+not have already. For Java, C and C++ with the project's
 compiler installed and a release or standard known, ``versioncheck`` first
 reports what only the project's own release or standard rejects.
 """
@@ -23,6 +24,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -32,6 +34,8 @@ from localm.debuglog import logger
 
 from . import grammars, languages
 from .toolchains import LanguageContext, PythonJudge, active_context
+from .uses import unread_lines
+from .versioncheck import new_errors, version_note
 
 TOOL_TIMEOUT_S = 10.0
 MAX_TREE_SITTER_BYTES = 2 * 1024 * 1024
@@ -126,12 +130,13 @@ def python_fallback_error(text: str, name: str = "<syntax check>") -> Optional[s
     return None
 
 
-def python_fallback_note(path: Path, text: str, judge: PythonJudge) -> Optional[str]:
+def python_fallback_note(path: Path, text: str, judge: PythonJudge, before: Optional[str] = None) -> Optional[str]:
     """For a fallback judge (no interpreter of the project's version): what the
     tree-sitter Python grammar, then localm's own Python, report about *text*,
-    as a note that never orders a rewrite; None when both parse it."""
+    as a note that never orders a rewrite; None when both parse it or the text
+    *before* had the same errors."""
     target = judge.target or "the project's version"
-    found = _tree_sitter_errors("python", text)
+    found = _new_tree_errors("python", text, before)
     if found == []:
         error = _compile_stage_error(text, str(path.name))
         return (f"Python {target} could not be checked here ({judge.reason}). "
@@ -213,6 +218,28 @@ def _tree_sitter_errors(key: str, text: str) -> Optional[list[_Error]]:
     return sorted(found, key=lambda e: (e.line, e.column))
 
 
+def _new_tree_errors(key: str, text: str, before: Optional[str]) -> Optional[list[_Error]]:
+    """:func:`_tree_sitter_errors` of *text* without those of *before*: the errors in the lines that the grammar cannot
+    read now and could then, else those lines. Of these the ones the edit wrote, else, when more are unread than
+    before, those with a text that was read everywhere."""
+    errors = _tree_sitter_errors(key, text)
+    if not errors or not before or not _tree_sitter_errors(key, before):
+        return errors
+
+    def unread(source: str) -> list[tuple[int, str]]:
+        tree = grammars.parse(key, source.encode("utf-8", "replace"))
+        return [(row + 1, "") for row in sorted(unread_lines(tree.root_node, lambda: False))]
+    try:
+        now, was = unread(text), unread(before)
+    except TimeoutError:
+        return errors
+    shown = {line: text.split("\n")[line - 1].strip() for line, _ in new_errors(now, text, before, lambda _: was)}
+    old = {before.split("\n")[line - 1].strip() for line, _ in was}
+    lines = [line for line in shown if shown[line] not in before] or [
+        line for line in shown if shown[line] not in old and len(now) > len(was)]
+    return [e for e in errors if e.line in lines] or [_Error(line, 0, "") for line in lines[:_NOTE_ERRORS]]
+
+
 def _describe_errors(errors: list[_Error], text: str) -> str:
     lines = text.split("\n")
     parts = []
@@ -228,28 +255,33 @@ def _describe_errors(errors: list[_Error], text: str) -> str:
 #  gofmt and rustfmt                                                            #
 # --------------------------------------------------------------------------- #
 
-_TOOL_ERROR_RE = re.compile(r"(?:<standard input>|<stdin>):(\d+):(\d+):?\s*(.*)")
+_GO_FILE = "check.go"
+_TOOL_ERROR_RE = re.compile(rf"(?:-->\s*)?(?:<stdin>|\b{re.escape(_GO_FILE)}):(\d+):(\d+):?[ \t]*(.*)")
 
 
-def _run_formatter(argv: list[str], text: str) -> tuple[Optional[str], Optional[int]]:
-    """``(error message, line)`` from a parse-only formatter run on *text* via
-    stdin; ``(None, None)`` when it parsed. Raises OSError when it could not
+def _run_formatter(argv: list[str], text: str) -> list[tuple[int, str]]:
+    """``(line, message)`` of each error that a parse-only formatter reports in *text*, [] when it parsed. gofmt
+    (``-e`` at the end) gets a file: on stdin it accepts a piece of one. Raises OSError when it could not
     run or failed without naming a line of *text* (an option it does not
     accept), ``subprocess.TimeoutExpired`` when it did not finish."""
-    done = subprocess.run(argv, input=text.encode("utf-8"), capture_output=True,
-                          timeout=TOOL_TIMEOUT_S, creationflags=_NO_WINDOW,
-                          cwd=os.path.dirname(argv[0]) or None, check=False,
-                          env=user_command_env())
+    with tempfile.TemporaryDirectory(prefix="localm-syntax-") as folder:
+        if argv[-1] == "-e":
+            (Path(folder) / _GO_FILE).write_text(text, encoding="utf-8", newline="")
+            argv = [*argv, str(Path(folder) / _GO_FILE)]
+        done = subprocess.run(argv, input=text.encode("utf-8"), capture_output=True,
+                              timeout=TOOL_TIMEOUT_S, creationflags=_NO_WINDOW,
+                              cwd=os.path.dirname(argv[0]) or None, check=False,
+                              env=user_command_env())
     if done.returncode == 0:
-        return None, None
+        return []
     err = (done.stderr or b"").decode("utf-8", "replace")
-    m = _TOOL_ERROR_RE.search(err)
-    if m:
-        message = m.group(3).strip()
-        if not message:
-            before = err[:m.start()].strip().splitlines()
-            message = before[-1].removeprefix("error:").strip() if before else "syntax error"
-        return message, int(m.group(1))
+    found = []
+    for m in _TOOL_ERROR_RE.finditer(err):
+        above = err[:m.start()].strip().splitlines()
+        found.append((int(m.group(1)), m.group(3).strip() or (
+            above[-1].removeprefix("error:").strip() if above else "syntax error")))
+    if found:
+        return found
     first = next((ln.strip() for ln in err.splitlines() if ln.strip()), "")
     raise OSError(f"exit {done.returncode} with no error location: "
                   f"{first[:200] or 'no message'}")
@@ -259,9 +291,9 @@ _RUST_EDITIONS = ("2015", "2018", "2021", "2024")
 
 
 def _toolchain_note(language: str, path: Path, text: str,
-                    ctx: LanguageContext) -> Optional[str]:
-    """The note from Go's ``gofmt -e`` or Rust's ``rustfmt``, "" when it parsed,
-    None when the tool is not available (the caller falls back to tree-sitter)."""
+                    ctx: LanguageContext, before: Optional[str] = None) -> Optional[str]:
+    """The note from Go's ``gofmt -e`` or Rust's ``rustfmt``, "" when it reports nothing that
+    *before* did not have, None when the tool is not available (the caller falls back to tree-sitter)."""
     if language == "go":
         exe = ctx.tool("go", "gofmt", path)
         argv = [exe, "-e"] if exe else None
@@ -278,13 +310,14 @@ def _toolchain_note(language: str, path: Path, text: str,
     if argv is None:
         return None
     try:
-        message, line = _run_formatter(argv, text)
+        errors = new_errors(_run_formatter(argv, text), text, before, lambda old: _run_formatter(argv, old))
     except (OSError, subprocess.TimeoutExpired) as e:
         logger.debug("syntax check: %s could not run (%s); using tree-sitter", tool, e)
         return None
-    if message is None:
+    if not errors:
         return ""
-    return f"{tool} reports a syntax error in {path.name}: line {line}: {message}"
+    return f"{tool} reports a syntax error in {path.name}: " + "; ".join(
+        f"line {line}: {message}" for line, message in errors[:_NOTE_ERRORS])
 
 
 # --------------------------------------------------------------------------- #
@@ -292,10 +325,10 @@ def _toolchain_note(language: str, path: Path, text: str,
 # --------------------------------------------------------------------------- #
 
 def other_syntax_note(path: Path, text: str,
-                      ctx: Optional[LanguageContext] = None) -> Optional[str]:
+                      ctx: Optional[LanguageContext] = None, before: Optional[str] = None) -> Optional[str]:
     """A ``[syntax check]`` note for a written non-Python source file whose
-    text does not parse, or None (it parses, the extension is not one checked,
-    or no checker is available). Never raises; never refuses anything."""
+    text does not parse, or None (it parses, the text *before* had the same errors,
+    the extension is not one checked, or no checker is available). Never raises; never refuses anything."""
     suffix = path.suffix.lower()
     entry = _GRAMMARS.get(suffix)
     if entry is None or suffix == ".py":
@@ -306,15 +339,14 @@ def other_syntax_note(path: Path, text: str,
         key, language = "cpp", "cpp"
     try:
         if ctx is not None:
-            note = _toolchain_note(language, path, text, ctx)
+            note = _toolchain_note(language, path, text, ctx, before)
             if note is not None:
                 return f"[syntax check] {note}" if note else None
             if language in ("java", "c", "cpp"):
-                from .versioncheck import version_note
-                note = version_note(language, path, text, ctx)
+                note = version_note(language, path, text, ctx, before)
                 if note:
                     return note
-        errors = _tree_sitter_errors(key, text)
+        errors = _new_tree_errors(key, text, before)
     except Exception as e:                                     # noqa: BLE001
         logger.warning("syntax check of %s failed: %s", path.name, e)
         return None

@@ -24,7 +24,7 @@ import subprocess
 import tempfile
 import threading
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Iterable, Optional
 
 from localm.config import user_command_env
 from localm.debuglog import logger
@@ -64,6 +64,28 @@ def _warn_once(exe: str, message: str) -> None:
         _warned.add(exe)
     (logger.warning if first else logger.debug)(
         "version check: %s; no version note for this file", message)
+
+
+def new_errors(errors: Iterable[tuple[int, str]], text: str, before: Optional[str],
+               look: Callable[[str], Iterable[tuple[int, str]]]) -> list[tuple[int, str]]:
+    """The *errors* of *text*, ``(line, message)`` pairs, without those that *before* had too: *look* gives its errors,
+    and two are the same with the same message and the same text in their line, or, for what is left, both at the end.
+    All for a new or empty file."""
+    errors = list(errors)
+    if not errors or not before or not before.strip():
+        return errors
+
+    def read(found: Iterable[tuple[int, str]], source: str) -> list[tuple[str, str, bool]]:
+        lines = source.rstrip().split("\n")
+        return [(message, lines[min(line, len(lines)) - 1].strip(), line >= len(lines)) for line, message in found]
+    had, new = read(look(before), before), []
+    for error, (message, shown, last) in zip(errors, read(errors, text), strict=True):
+        same = next((one for one in had if one[:2] == (message, shown)), None)
+        if same:
+            had.remove(same)
+        else:
+            new.append((error, message, last))
+    return [error for error, message, last in new if not (last and any(one[::2] == (message, True) for one in had))]
 
 
 def release_number(version: str) -> Optional[int]:
@@ -109,7 +131,7 @@ def _java_errors(output: str) -> list[tuple[int, str]]:
             for m in _JAVA_ERROR.finditer(output)]
 
 
-def _java_note(path: Path, text: str, ctx: LanguageContext) -> Optional[str]:
+def _java_note(path: Path, text: str, ctx: LanguageContext, before: Optional[str] = None) -> Optional[str]:
     lang = ctx.language("java", path)
     release = release_number(lang.version) if lang is not None else None
     exe = ctx.tool("java", "javac", path)
@@ -119,11 +141,11 @@ def _java_note(path: Path, text: str, ctx: LanguageContext) -> Optional[str]:
     if newest is None or newest <= release or newest < 9 or release < 8:
         return None
     with tempfile.TemporaryDirectory(prefix="localm-javac-") as tmp:
-        (Path(tmp) / _JAVA_FILE).write_text(text, encoding="utf-8")
         out_dir = Path(tmp) / "out"
         out_dir.mkdir()
 
-        def compile_for(rel: int) -> list[tuple[int, str]]:
+        def compile_for(rel: int, source: str = text) -> list[tuple[int, str]]:
+            (Path(tmp) / _JAVA_FILE).write_text(source, encoding="utf-8")
             _, out = _run([exe, "--release", str(rel), "-proc:none", "-encoding", "UTF-8",
                            "-nowarn", "-Xmaxerrs", "30", "-J-Duser.language=en", "-d",
                            str(out_dir), _JAVA_FILE],
@@ -135,10 +157,10 @@ def _java_note(path: Path, text: str, ctx: LanguageContext) -> Optional[str]:
             if not mine:
                 return None
             theirs = set(compile_for(newest))
+            only = new_errors([e for e in mine if e not in theirs], text, before, lambda old: compile_for(release, old))
         except (OSError, subprocess.TimeoutExpired) as e:
             _warn_once(exe, f"{exe} could not run ({e})")
             return None
-    only = [e for e in mine if e not in theirs]
     if not only:
         return None
     return _format(path, text, only, f"javac --release {release}", f"Java {release}",
@@ -232,7 +254,7 @@ def _gcc_errors(output: str) -> list[tuple[int, str]]:
 
 
 def _c_family_note(language: str, path: Path, text: str,
-                   ctx: LanguageContext) -> Optional[str]:
+                   ctx: LanguageContext, before: Optional[str] = None) -> Optional[str]:
     lang = ctx.language(language, path)
     version = lang.version if lang is not None else ""
     std = _std_flag(language, version)
@@ -248,12 +270,11 @@ def _c_family_note(language: str, path: Path, text: str,
     if entry is not None:
         extra += _entry_flags(entry)
     lang_flag = "c++" if language == "cpp" else "c"
-    data = text.encode("utf-8")
 
-    def compile_for(standard: str) -> tuple[list[tuple[int, str]], bool]:
+    def compile_for(standard: str, source: str = text) -> tuple[list[tuple[int, str]], bool]:
         code, out = _run([exe, "-x", lang_flag, f"-std={standard}", "-fsyntax-only",
                           "-fdiagnostics-color=never",
-                          *extra, "-"], cwd=folder, stdin=data)
+                          *extra, "-"], cwd=folder, stdin=source.encode("utf-8"))
         return _gcc_errors(out), code != 0 and bool(_STD_REJECTED.search(out)) and not _gcc_errors(out)
 
     try:
@@ -267,13 +288,11 @@ def _c_family_note(language: str, path: Path, text: str,
             if not rejected:
                 newest = candidate
                 break
+        only = new_errors([e for e in mine if e not in set(theirs)], text, before, lambda old: compile_for(std, old)[0])
     except (OSError, subprocess.TimeoutExpired) as e:
         _warn_once(exe, f"{exe} could not run ({e})")
         return None
-    if newest is None:
-        return None
-    only = [e for e in mine if e not in set(theirs)]
-    if not only:
+    if newest is None or not only:
         return None
     name = Path(exe).stem
     shown = {"cpp": "C++", "c": "C"}[language] + (version if version else "")
@@ -295,17 +314,18 @@ def _format(path: Path, text: str, errors: list[tuple[int, str]], command: str,
 
 
 def version_note(language: str, path: Path, text: str,
-                 ctx: Optional[LanguageContext]) -> Optional[str]:
+                 ctx: Optional[LanguageContext], before: Optional[str] = None) -> Optional[str]:
     """The note for a Java (*language* ``java``), C or C++ file whose text only
-    the project's own release or standard rejects; None when it passes, when
+    the project's own release or standard rejects, with what the text *before* did
+    not have already; None when it passes, when
     the version, the compiler or a newer release to compare with is not
     available, or in a restricted session. Never raises."""
     if ctx is None or ctx.restricted or language not in ("java", "c", "cpp"):
         return None
     try:
         if language == "java":
-            return _java_note(path, text, ctx)
-        return _c_family_note(language, path, text, ctx)
+            return _java_note(path, text, ctx, before)
+        return _c_family_note(language, path, text, ctx, before)
     except Exception as e:                                     # noqa: BLE001
         logger.warning("version check of %s failed: %s", path.name, e)
         return None
