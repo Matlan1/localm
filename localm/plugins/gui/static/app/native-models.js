@@ -581,6 +581,21 @@ export function createMusicModelPicker({ mountId, onChange = () => {} }) {
     return row && row.variant_needed ? row : null;
   }
 
+  /** The steps, CFG and shift the chosen ACE-Step 1.5 model works with; null before the
+   *  list is read and for an ACE-Step v1 model. */
+  function values() {
+    if (!data || !data.values || v1Chosen()) return null;
+    const cur = data.current || {};
+    const row = state.dit && ((data.components || {}).dit || []).find((x) => x.name === state.dit);
+    let turbo = row ? row.turbo : data.current_turbo;
+    if (variantRow()) {
+      const own = !state.dit || state.dit === cur.dit ? data.current_variant : "";
+      const variant = state.variant || own;
+      if (variant) turbo = variant === "turbo";
+    }
+    return data.values[turbo === false ? "base" : "turbo"];
+  }
+
   /** Why slot *key* takes no model for the chosen DiT kind *kind*, or "". */
   function slotOff(key, kind) {
     if (key === "dit") return "";
@@ -648,6 +663,7 @@ export function createMusicModelPicker({ mountId, onChange = () => {} }) {
       sel.onchange = () => {
         if (sel.value) state.variant = sel.value; else delete state.variant;
         nmSave(storeKey, state);
+        onChange(ditKind() !== "");
       };
       box.appendChild(nmField(t("nativeModels.music.variant"), sel));
       box.appendChild(el("div", "sub native-models-variant-note", t("nativeModels.music.variantNeeded")));
@@ -686,7 +702,7 @@ export function createMusicModelPicker({ mountId, onChange = () => {} }) {
     return refresh();
   }
 
-  return { refresh, choice, setModels, isV1: v1Chosen, get state() { return state; } };
+  return { refresh, choice, setModels, values, isV1: v1Chosen, get state() { return state; } };
 }
 
 /* ================================================================ */
