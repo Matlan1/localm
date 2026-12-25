@@ -1499,7 +1499,7 @@ export const I18N_EN = {
   "knowledge.rerank.skipped": "Knowledge results were not reranked: {note}",
   "knowledge.embed.status.lastError": "  Last error: {error}",
   "knowledge.embed.status.notSetUp":
-    "'{model}' is not there, so LocaLM searches by keywords only. Pick a model below and click \"Set up / apply\".",
+    "'{model}' is not available, so LocaLM searches by keywords only. Select a model below and click \"Set up / apply\".",
   "knowledge.embed.status.readyDim":
     "Ready: {model} ({dim}-dim). What you add now is also found by meaning. Older collections may need \"compute the search anew\" below.",
   "knowledge.embed.status.readyNoDim":
