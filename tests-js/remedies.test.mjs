@@ -176,7 +176,7 @@ const NOTES = [
   ["the components were not updated: close python.exe (pid 12), then start localm again",
     "Es wurde nichts aktualisiert. Schließen Sie python.exe (pid 12) und starten Sie LocaLM dann neu."],
   ["a note in words the page does not know", "a note in words the page does not know"],
-  ["The update to 0.3.8 failed and was undone: x. localm 0.3.7 runs.", "Die Aktualisierung auf 0.3.8 ist fehlgeschlagen, und LocaLM hat sie rückgängig gemacht: x. LocaLM 0.3.7 ist da wie vorher."],
+  ["The update to 0.3.8 failed and was undone: x. localm 0.3.7 runs.", "Die Aktualisierung auf 0.3.8 ist fehlgeschlagen, und LocaLM hat sie rückgängig gemacht: x. LocaLM 0.3.7 ist unverändert installiert."],
   ["3 file(s) that were your own are in D:\\LocaLM\\kept. What the update replaced stays in D:\\LocaLM\\old: [Errno 13] x",
     "Eigene Dateien von Ihnen liegen jetzt in D:\\LocaLM\\kept (3). Die Dateien, die die Aktualisierung ersetzt hat, liegen noch in D:\\LocaLM\\old: [Errno 13] x"],
 ];
@@ -298,9 +298,9 @@ test("what the test of a runtime found is said on both cards", async () => {
   assert.ok(p.partsText("kept the vulkan runtime b1: this release's b2 did not work here (the runtime loaded but could not run a model: x)")
     .endsWith("funktionierte hier nicht (die Engine startet, kann aber kein Modell ausführen: x)."));
   assert.equal(p.partsText("the PyTorch stack was not updated (it still differs: updates the PyTorch stack: torch 2.4 (wants the cu124 build)); the previous versions were put back"),
-    "PyTorch wurde nicht aktualisiert (es passt noch nicht: torch 2.4 (nötig: cu124)). Die frühere Version ist wieder da.");
+    "PyTorch wurde nicht aktualisiert (es passt noch nicht: torch 2.4 (nötig: cu124)). Die frühere Version wurde wiederhergestellt.");
   assert.equal(p.partsText("the managed ComfyUI was not updated (localm comfy exited 1); the previous versions were put back"),
-    "ComfyUI wurde nicht aktualisiert (LocaLM konnte das nicht abschließen: localm comfy exited 1). Die frühere Version ist wieder da.");
+    "ComfyUI wurde nicht aktualisiert (LocaLM konnte das nicht abschließen: localm comfy exited 1). Die frühere Version wurde wiederhergestellt.");
   const broken = "The package torch: files of it are lost or changed (a/x.py, b/y.py, c/z.py and 7 more). Install torch 2.11.0+cu130 again.; "
     + "These Python packages are not complete: torch 2.11.0+cu130.";
   const said = "Dateien des Pakets torch fehlen oder sind verändert (a/x.py, b/y.py, c/z.py und 7 weitere). "
@@ -322,7 +322,7 @@ const SAID = [
   ["Chat persistence is off (privacy mode). Set mode/chat_mode to 'log' or 'full' to enable it.",
     "Chat persistence is off (privacy mode). The person who runs LocaLM can choose \"Keep a log\" or \"Keep everything\" for \"What is kept\" in Settings > Privacy & data."],
   ["No installed model can. Pull one, for example 'localm pull owner/repo'.",
-    "LocaLM found no model among yours that can listen to audio. Add one that can on the Models page, under \"Add a model\", for example owner/repo."],
+    "LocaLM found no model among yours that can listen to audio. Add a model that supports this on the Models page, under \"Add a model\", for example owner/repo."],
   ["This model cannot accept image input (it is text-only), so the attached image would be ignored. A vision-capable model is already in your library: a-1.5, b. Switch to it (e.g. `localm run a-1.5`, or pick it in the GUI) and attach the image again.",
     "This model cannot look at pictures. You have one that can: a-1.5, b. Switch to it and attach the picture again."],
   ["LLAMA_CPP_LIB=x does not contain llama.dll; ignoring it and falling back to no runtime (none found - run 'localm setup-llama').",
