@@ -80,8 +80,8 @@ class _Library:
     def write(self, form: str, at: int, *values: int) -> None:
         struct.pack_into("<" + form, self.data, at, *values)
 
-    def section(self, kind: int):
-        return next((s for s in self.sections if s[1] == kind), None)
+    def section(self, kind: int) -> tuple:
+        return next((s for s in self.sections if s[1] == kind), ())
 
     def text(self, table: tuple, offset: int) -> str:
         at = table[4] + offset
