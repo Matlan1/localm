@@ -1181,16 +1181,17 @@ def test_a_site_refused_now_is_not_shown_from_its_own_store(browser, site, engin
     """Its service worker answers every request with a page it stored. *still_open*: a
     connection to it is open when the rule comes."""
     def app(h, path, body):
-        h.close_connection = not still_open
+        end = () if still_open else [("Connection", "close")]
         if path == "/sw.js":
             h.out(b"self.addEventListener('install', e => { self.skipWaiting();"
                   b" e.waitUntil(caches.open('a').then(c => c.addAll(['/stored']))); });"
                   b"self.addEventListener('activate', e => e.waitUntil(clients.claim()));"
                   b"self.addEventListener('fetch', e => e.respondWith(caches.match('/stored')));",
-                  ctype="text/javascript")
+                  ctype="text/javascript", headers=end)
         else:
             h.out(b"STORED PAGE" if path == "/stored" else
-                  b"<script>navigator.serviceWorker.register('/sw.js')</script>first")
+                  b"<script>navigator.serviceWorker.register('/sw.js')</script>first",
+                  headers=end)
     stored = site("127.0.0.1", app)
     address = stored.base.replace("127.0.0.1", "localhost")
     page = site("127.0.0.2", lambda h, p, b: h.out(b"<a href='%s/x'>go</a>" % address.encode()))
@@ -1402,7 +1403,10 @@ def test_a_killed_browser_leaves_no_page_text_on_the_disk(browser, site, full_br
     read = 0
     for root, _dirs, files in os.walk(b._profile_dir):
         for name in files:
-            data = Path(root, name).read_bytes()
+            path = Path(root, name)
+            if not path.is_file():
+                continue
+            data = path.read_bytes()
             read += 1
             for mark, found in marks.items():
                 if mark in data:
