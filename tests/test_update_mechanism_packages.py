@@ -296,7 +296,7 @@ def test_a_package_whose_own_labels_are_wrong_is_updated_and_put_back(template, 
     before = tree(root)
     begin(root)
     command = [own.uv, "pip", "install", "--no-config", "--no-index", "--find-links",
-               str(own.wheels), "-p", ".venv", "alpha==2.0", "decord==0.6"]
+               str(own.wheels), "--python", str(root / ".venv"), "alpha==2.0", "decord==0.6"]
     assert packages.stage_packages(root, ID, command, env=own.env)
     made = packages.plan_packages(root, ID)
     mover.write_plan(root, ID, made)
