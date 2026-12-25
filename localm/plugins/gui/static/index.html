@@ -1070,8 +1070,7 @@
               <div class="sub" data-i18n="settings.ownerKey.intro">The one key that grants full access to this server - the
                 named keys below are limited slices of it. Roll it if it may have leaked,
                 or set one you already use. Other devices need the new key to sign in again;
-                browsers already signed in stay signed in. To sign every browser out, run
-                localm key recover on this machine.</div>
+                browsers already signed in stay signed in.</div>
               <div class="actions">
                 <button class="btn-secondary" id="owner-key-roll" data-i18n="settings.ownerKey.generateButton">Generate new key</button>
               </div>
@@ -1083,6 +1082,7 @@
               </div>
               <div id="owner-key-secret" class="key-secret" style="display:none"></div>
               <div class="actions">
+                <button class="btn-secondary" id="owner-key-signout" data-i18n="settings.ownerKey.signOutButton">Sign out every browser</button>
                 <button class="btn-secondary" id="owner-key-clear" data-i18n="settings.ownerKey.removeButton">Remove the owner key</button>
               </div>
               <div class="sub" data-i18n="settings.ownerKey.removeHelp">Removing it also deletes every named device key and signs out every browser. This server then returns to open mode, where anyone who can reach it gets full access with no key needed, unless LOCALM_API_KEY is set (it stays protected). While "Require an API key" is on, LocaLM asks first. While other devices on the network can reach this server, the last key cannot be removed.</div>

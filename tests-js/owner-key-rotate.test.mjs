@@ -485,3 +485,24 @@ test("owner key: an unparseable clear response is NOT reported as success", asyn
     "an unparseable body is not evidence of success");
   assert.ok(msgs.some((x) => x.isErr), "and it is surfaced as a problem");
 });
+
+for (const [what, answer, failed] of [
+  ["done", { status: 200, body: { signed_out: 3 } }, false], ["the list could not be written", { status: 200, body: { signed_out: null } }, true],
+  ["refused", { status: 403, body: { detail: "no" } }, true]]) {
+  test(`owner key: sign out every browser asks first and is only called done when it is: ${what}`, async () => {
+    const sent = [];
+    const win = await ownerPanel({ "POST /api/auth/sessions/clear": (path) => { sent.push(path); return answer; } });
+    await win.refreshOwnerKeyPanel();
+    runScript(win, "window.__asked = []; confirmDanger = (t, m, l, yes) => { window.__asked.push({ m, yes }); };"
+      + " window.__reloads = 0; reloadApp = () => { window.__reloads += 1; };");
+    const t = toasts(win);
+    win.document.getElementById("owner-key-signout").onclick();
+    assert.deepEqual(sent, [], "nothing happens before the answer");
+    assert.match(win.__asked[0].m, /this one too/);
+    win.__asked[0].yes();
+    await tick();
+    assert.equal(sent.length, 1);
+    assert.equal(win.__reloads, failed ? 0 : 1);
+    assert.deepEqual([...t.all()].map((x) => [x.msg, x.isErr]), failed ? [["The browsers were not signed out. Try again.", true]] : []);
+  });
+}

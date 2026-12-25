@@ -217,6 +217,47 @@ class TestClearRouteDoesNotClaimSuccess:
             "a logout that left the session live on the server must say so"
         assert sessions.lookup(sid) is not None
 
+    def _browser(self, sid):
+        from localm.inference import http_server as hs
+        c = self._client()
+        c.cookies.set(hs.SESSION_COOKIE, sid)
+        return c, {hs.CSRF_HEADER: c.get("/api/session").json()["csrf"]}
+
+    def test_every_browser_is_signed_out_and_the_keys_stay(self, runner):
+        from localm import auth, sessions
+        auth.set_api_key(KEY)
+        device = auth.create_key("phone", [S.CHAT])["key"]
+        mine, lost = _mint_owner_session(), _mint_owner_session()
+        c, csrf = self._browser(mine)
+
+        r = c.post("/api/auth/sessions/clear", headers=csrf)
+
+        assert r.status_code == 200 and r.json() == {"signed_out": 2}
+        assert sessions.lookup(mine) is None and sessions.lookup(lost) is None
+        assert auth.get_api_key() == KEY and auth.key_grant(device) is not None
+        assert c.get("/api/session").json()["authed"] is False
+
+    def test_a_failed_sign_out_of_every_browser_says_none(self, runner, monkeypatch):
+        from localm import auth, sessions
+        auth.set_api_key(KEY)
+        sid = _mint_owner_session()
+        c, csrf = self._browser(sid)
+        _store_writes_fail(monkeypatch)
+        r = c.post("/api/auth/sessions/clear", headers=csrf)
+        assert r.status_code == 200 and r.json() == {"signed_out": None}
+        assert "set-cookie" not in r.headers and sessions.lookup(sid) is not None
+
+    def test_only_the_owner_signs_out_every_browser_and_only_from_the_page(self, runner):
+        from localm import auth, sessions
+        auth.set_api_key(KEY)
+        minter = auth.create_key("minter", [S.CHAT, S.CONFIG_WRITE])["key"]
+        sid = _mint_owner_session()
+        c, _csrf = self._browser(sid)
+        assert c.post("/api/auth/sessions/clear").status_code == 403, "no CSRF token"
+        r = self._client().post("/api/auth/sessions/clear", headers={"Authorization": f"Bearer {minter}"})
+        assert r.status_code == 403
+        assert sessions.lookup(sid) is not None
+
     def test_a_clean_logout_reports_no_warnings(self, runner):
         from localm import auth, sessions
         from localm.inference import http_server as hs

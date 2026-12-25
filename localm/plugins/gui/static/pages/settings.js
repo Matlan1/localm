@@ -1561,6 +1561,15 @@ export async function refreshOwnerKeyPanel() {
       () => remove("ask"));
   };
 
+  if ($("owner-key-signout")) $("owner-key-signout").onclick = () => {
+    const label = t("settings.ownerKey.signOutButton");
+    confirmDanger(label, t("settings.ownerKey.signOutBody"), label, async () => {
+      const r = await fetch("/api/auth/sessions/clear", { method: "POST", headers: authHeaders() }).catch(() => null);
+      const out = r && r.ok ? await r.json().catch(() => ({})) : {};
+      if (Number.isInteger(out.signed_out)) reloadApp();
+      else toast(t("settings.ownerKey.signOutFailed"), true);
+    });
+  };
   $("owner-key-roll").onclick = () => {
     confirmDanger(t("settings.ownerKey.generateConfirmTitle"), WARN, t("settings.ownerKey.generateConfirm"),
                   () => rotate({}, "settings.ownerKey.generateFailedToast"));

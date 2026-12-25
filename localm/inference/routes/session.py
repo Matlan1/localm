@@ -231,6 +231,18 @@ def register(app: FastAPI, ctx) -> None:
         _dbg.info("owner API key cleared via /api/auth/key/clear; session invalidated")
         return {"cleared": True, "warnings": [], "still_protected": still_protected}
 
+    @app.post("/api/auth/sessions/clear",
+              dependencies=[Depends(require_scope(scopes.ADMIN))],
+              include_in_schema=False)
+    async def sign_out_every_browser(request: Request, response: Response):
+        """Sign out every browser, the caller's included; keys stay. ``signed_out`` is
+        how many sessions ended, None when none did because the store could not be written."""
+        from localm import sessions
+        ended = await run_in_threadpool(sessions.revoke_all)
+        if ended is not None:
+            await run_in_threadpool(_hs.end_sessions, request, response)
+        return {"signed_out": ended}
+
     @app.post("/api/auth/key/rotate",
               dependencies=[Depends(require_scope(scopes.ADMIN))],
               include_in_schema=False)
