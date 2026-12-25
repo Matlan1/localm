@@ -164,7 +164,7 @@ def register(app: FastAPI, ctx) -> None:
             raise HTTPException(
                 409, f"Chats with '{name}' are recorded in {mode.value} mode here, "
                 f"and {would_record}, so the route was not set up. Accept it with "
-                "that instance's owner key, or change its Session persistence.")
+                "that instance's owner key, or change \"What is kept\" in its settings.")
         if route is None:
             raise HTTPException(
                 409, f"Peer instance '{instance_id}' is no longer live, no "

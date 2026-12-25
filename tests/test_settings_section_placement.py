@@ -59,7 +59,7 @@ GROUP_PLACEMENT = {
     "Coder": ("plugins", "Coder"),
     "Knowledge": ("plugins", "Knowledge (RAG)"),
     "Voice": ("plugins", "Voice"),
-    "Privacy": ("privacy", "Session persistence"),
+    "Privacy": ("privacy", "What is kept"),
     "Memory": ("privacy", "Memory"),
     "Diagnostics": ("privacy", "Crash diagnostics"),
     "Updates": ("system", "Updates"),

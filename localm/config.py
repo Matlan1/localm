@@ -1186,7 +1186,7 @@ DEFAULT_CONFIG: dict = {
     # a crash). On one card, or an older ComfyUI, or with the toggle off, media
     # generation runs on the single preferred card.
     "comfy_gpu_placement": False,
-    # Session persistence mode for ALL surfaces (chat, server, GUI, coder):
+    # What is kept ("mode") for ALL surfaces (chat, server, GUI, coder):
     #   privacy = no traces written automatically (default)
     #   log     = JSONL audit trail in <data dir>/sessions/
     #   full    = log + markdown transcript

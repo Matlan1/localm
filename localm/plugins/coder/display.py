@@ -865,7 +865,7 @@ HELP_TEXT = """\
   [bold]/exit[/bold]                 quit (also: /quit, /q, /bye, or exit, quit, q, bye)
   [bold]/clear[/bold]                clear conversation history
   [bold]/model \\[name][/bold]         show or switch model
-  [bold]/mode[/bold]                 show session persistence mode (privacy/log/full)
+  [bold]/mode[/bold]                 show what is kept (privacy/log/full)
   [bold]/cwd[/bold]                  show working directory
   [bold]/cd <path>[/bold]            change working directory
   [bold]/reindex[/bold]              rebuild the codebase index

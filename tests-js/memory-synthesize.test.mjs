@@ -58,7 +58,7 @@ test("F7: Synthesize now reports when nothing new was found", async () => {
   });
   const status = { textContent: "" };
   await window.synthesizeMemoryNow(status);
-  assert.match(status.textContent, /No new durable facts/);
+  assert.match(status.textContent, /Nothing new to remember found/);
 });
 
 test("Synthesize now says when removed facts could not be archived, and how many moved", async () => {

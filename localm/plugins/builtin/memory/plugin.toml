@@ -1,7 +1,7 @@
 [plugin]
 name = "memory"
 version = "1.0.0"
-description = "Durable chat memory: remember facts about you across conversations."
+description = "Remembers what matters about you and uses it in later conversations. In privacy mode it remembers nothing."
 scope = "memory"
 register = "plug"
 # The `localm memory` command group. Without this key the plugin shipped NO
