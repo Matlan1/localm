@@ -1135,9 +1135,10 @@ def _unread(store, turns: list, read: set, again: bool) -> list[tuple]:
     return left
 
 
-def _read_in_logs(store) -> set:
-    """The marks of the user turns in the session logs which the automatic pass has read. A
-    log that cannot be read now counts as not read."""
+def _read_in_logs(store, *, or_silent: bool = False) -> set:
+    """The marks of the user turns in the session logs which a pass has read, and with
+    *or_silent* also of those said while the memory did not learn by itself. A log that
+    cannot be read now counts as not read."""
     from localm.jsonl import split_jsonl
     from localm.memory import position
     position.read_up_to(store.path, "logs", _LOADED_MS)
@@ -1156,7 +1157,10 @@ def _read_in_logs(store) -> set:
         for line in lines:
             try:
                 rec = json.loads(line)
-                if rec["type"] == "user" and was_read(rec["t"], rec["data"].get("learn") is not False):
+                if rec["type"] != "user":
+                    continue
+                learn = rec["data"].get("learn") is not False
+                if was_read(rec["t"], learn) or (or_silent and not learn):
                     marks.add(rec["data"].get("mark") or position.mark(rec["data"]["content"]))
             except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
                 continue
@@ -1354,8 +1358,8 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
     are read on from where the last pass ended (``localm.memory.position``), with *again*
     the newest ones whether they were read before or not. A pass whose model call or reply
     fails is tried again at the same place, three times at most. *by_itself* is True for the
-    automatic pass: what was said while the memory did not learn by itself is left to the
-    button and the job.
+    automatic pass, and for a job while the memory learns by itself: what was said while it
+    did not is left out then.
 
     *complete* is an injected ``(prompt: str) -> str`` model call (the jobs runner
     binds it to the engine; tests pass a fake). Delegates to the memory
@@ -1383,7 +1387,7 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
         sessions, read_to, more = _unread_sessions_text(
             position.read_up_to(store.path, "logs", _LOADED_MS), max_chars=max_chars,
             known=(known := position.marks(store.path, "logs")),
-            earlier=lambda: known | _read_in_logs(store), by_itself=by_itself)
+            earlier=lambda: known | _read_in_logs(store, or_silent=by_itself), by_itself=by_itself)
     logs = _home() / "sessions"
     if not sessions.strip() and not (logs.is_dir() and any(logs.glob("*.jsonl"))):
         logger.debug("memory synthesis skipped: no session history found")

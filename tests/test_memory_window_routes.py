@@ -17,7 +17,8 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 from localm.audit import AuditLog
-from localm.inference.http_server import _audit_exchange
+from localm.inference.http_server import _audit_exchange, _protocol_messages_to_dicts
+from localm.inference.protocol import Message
 from localm.memory import MemoryRecord, position
 from localm.plugins.builtin.memory import plug
 
@@ -58,8 +59,9 @@ def read(monkeypatch):
     return seen
 
 
-def _log(home, name, at, *said, reply=""):
-    """What the server writes when the chat *said* (user texts, or whole rows) gets *reply*."""
+def _log(home, name, at, *said, reply="", then=None):
+    """What the server writes when the chat *said* (user texts, or whole rows) gets *reply*;
+    *then* happens while the model answers."""
     path = home / "sessions" / f"{name}.jsonl"
 
     def write(kind, data):
@@ -67,7 +69,9 @@ def _log(home, name, at, *said, reply=""):
             f.write(json.dumps({"t": NOW + at + (kind == "llm") / 2, "type": kind, "data": data}) + "\n")
     log = types.SimpleNamespace(_write=write)
     log.user, log.llm = types.MethodType(AuditLog.user, log), types.MethodType(AuditLog.llm, log)
-    _audit_exchange(log, None, [_said(r) if isinstance(r, str) else r for r in said], reply)
+    rows = _protocol_messages_to_dicts([Message(**(_said(r) if isinstance(r, str) else r)) for r in said])
+    (then or (lambda: None))()
+    _audit_exchange(log, None, rows, reply)
     os.utime(path, ((NOW + at + 0.5) / 1000,) * 2)
 
 
@@ -322,6 +326,7 @@ def switch(monkeypatch):
     """The two switches of the memory, as every program that writes a log reads them."""
     on = {"memory_enabled": True, "memory_auto_consolidate": True}
     monkeypatch.setattr("localm.config.load_config", lambda *_a, **_kw: dict(on))
+    monkeypatch.setattr("localm.config.load_config_checked", lambda: (dict(on), on.get("readable", True)))
     return on
 
 
@@ -369,17 +374,62 @@ def test_the_summary_of_a_session_leaves_out_what_was_said_while_learning_was_of
     assert any("bicycle" in p for p in prompts) and not any("iabetes" in p for p in prompts)
 
 
-def test_a_job_reads_what_was_said_while_learning_was_off(home, read, switch):
+@pytest.mark.parametrize("off", OFF)
+def test_the_switch_counts_as_it_was_when_the_message_came(home, read, switch, off):
+    switch.update(off)
+    _log(home, "s1", 1, NURSE[0], reply="Nice.", then=lambda: switch.update(dict.fromkeys(off, True)))
+    _log(home, "s1", 2, TENNIS[0], reply="Good.", then=lambda: switch.update(off))
+    switch.update(dict.fromkeys(off, True))
+    _automatic_pass()
+    assert read == ["User: I play tennis on Friday."]
+
+
+def test_a_message_said_while_learning_was_off_stays_out_when_its_reply_is_made_anew(home, read, switch):
     switch["memory_auto_consolidate"] = False
     _log(home, "s1", 1, NURSE[0], reply="Nice.")
-    from localm.inference import background_generation
-    plug.synthesize_memory(lambda p: background_generation.background_complete(None, p))
+    switch["memory_auto_consolidate"] = True
+    _log(home, "s1", 2, {**NURSE[0], "again": True}, reply="Great.")
+    _automatic_pass()
+    assert read == [] and _items() == []
+
+
+def test_the_pass_after_a_reply_leaves_out_what_was_said_while_learning_was_off(home, read, switch, monkeypatch):
+    monkeypatch.setattr(plug, "_stop", threading.Event())
+    switch["memory_auto_consolidate"] = False
+    _log(home, "s1", 1, NURSE[0], reply="Nice.")
+    switch["memory_auto_consolidate"] = True
+    _log(home, "s1", 2, TENNIS[0], reply="Good.")
+    plug._auto_consolidate_bg()
+    assert read == ["User: I play tennis on Friday."]
+
+
+def _job():
+    from localm.plugins.builtin.jobs import runner
+    from localm.plugins.builtin.jobs.store import Job
+    return runner._run_memory(Job(name="t", task_kind="memory", prompt="", schedule_kind="interval", schedule=60),
+                              engine=types.SimpleNamespace(loaded=True))
+
+
+def test_a_job_leaves_out_what_was_said_while_learning_was_off_once_it_is_on(home, read, switch):
+    switch["memory_auto_consolidate"] = False
+    _log(home, "s1", 1, NURSE[0], reply="Nice.")
+    switch["memory_auto_consolidate"] = True
+    _log(home, "s1", 2, TENNIS[0], reply="Good.")
+    _job()
+    assert read == ["User: I play tennis on Friday."]
+    assert _press(NURSE)["added"] == 1
+
+
+def test_a_job_reads_what_is_said_while_learning_is_off(home, read, switch):
+    switch["memory_auto_consolidate"] = False
+    _log(home, "s1", 1, NURSE[0], reply="Nice.")
+    _job()
     assert [i["text"] for i in _items()] == [FACTS["nurse"]]
     _delete_all()
     assert _press(NURSE)["status"] == "ask" and _items() == []
 
 
-@pytest.mark.parametrize("off", [{}, *OFF])
+@pytest.mark.parametrize("off", [{}, *OFF, {"readable": False}])
 def test_every_log_says_what_was_said_while_learning_was_off(home, switch, monkeypatch, off):
     monkeypatch.setattr("localm.audit._sessions_dir", lambda: home / "sessions")
     switch.update(off)

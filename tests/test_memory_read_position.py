@@ -228,29 +228,6 @@ def test_what_the_button_read_is_not_read_again_by_itself(home, monkeypatch):
     assert "User is a nurse in Leeds." in _facts()
 
 
-@pytest.mark.parametrize("setting", ["memory_auto_consolidate", "memory_enabled"])
-def test_what_is_said_while_learning_is_off_is_not_read_later(home, monkeypatch, setting):
-    config = {}
-    monkeypatch.setattr("localm.config.load_config", lambda *_a, **_kw: dict(config))
-    monkeypatch.setattr(plug, "_maybe_auto_consolidate", lambda *_a: None)
-    monkeypatch.setattr(plug, "_maybe_sweep_backfill", lambda: None)
-    turn = types.SimpleNamespace(state={}, principal=None, scopes=(), outcome="ok")
-    _log(home, "s1", (1, "user", "I play tennis on Friday."))
-    plug._memory_outlet("", [], turn)
-    model = _Model()
-    plug.synthesize_memory(model)
-    config[setting] = False
-    _log(home, "s1", (5, "user", "I'm a nurse in Leeds."))
-    plug._memory_outlet("", [], turn)
-    config.clear()
-    time.sleep(0.02)
-    _log(home, "s1", (time.time() * 1000 - NOW, "user", "I play tennis on Sunday, too."))
-    time.sleep(0.02)
-    plug._memory_outlet("", [], turn)
-    plug.synthesize_memory(model)
-    assert model.read[1:] == ["User: I play tennis on Sunday, too."]
-
-
 def test_a_clock_that_was_ahead_neither_stops_learning_nor_repeats(home):
     _log(home, "s1", (1, "user", "I'm a nurse in Leeds."), (90_000_000, "user", "I play tennis on Friday."))
     path, model = plug._chat_store(None).path, _Model()

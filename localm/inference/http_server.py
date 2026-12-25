@@ -8167,7 +8167,7 @@ def _audit_exchange(audit, transcript, messages: list, reply: str,
         user_text = _last_user_text(messages)
         last = next((m for m in reversed(messages) if is_user_written(m)), {})
         audit.user(user_text, "".join(mark(t.text, t.reply) for t in user_turns(messages)[-1:]),
-                   again=bool(last.get("again")))
+                   again=bool(last.get("again")), learn=last.get("learn", True))
         audit.llm(reply)
         if outcome != "success":
             audit.notice("finish_reason", outcome)
@@ -10835,7 +10835,8 @@ def _reply_logprobs(generated: str, records: list, top_n: int, answer: str, *,
 def _protocol_messages_to_dicts(messages: list[Message]) -> list:
     """Convert Pydantic Message objects to plain dicts for backends. A message's
     ``origin`` marker, when set, is kept as an ``"origin"`` key, and a string
-    message's ``user_spans`` as a ``"user_spans"`` key; a message without them
+    message's ``user_spans`` as a ``"user_spans"`` key; the last message of the user has
+    ``"learn": False`` when the memory does not learn by itself now; a message without them
     has no such key."""
     result = []
     for msg in messages:
@@ -10876,6 +10877,11 @@ def _protocol_messages_to_dicts(messages: list[Message]) -> list:
             result[-1]["again"] = True
         if msg.tool_calls:
             result[-1]["tool_calls"] = msg.tool_calls
+    from localm.audit import memory_learns
+    from localm.inference.protocol import is_user_written
+    last = next((m for m in reversed(result) if is_user_written(m)), None)
+    if last is not None and not memory_learns():
+        last["learn"] = False
     return result
 
 
