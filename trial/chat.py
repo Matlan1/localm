@@ -26,8 +26,8 @@ def main():
     save_config(cfg)
     subprocess.run([sys.executable, "-m", "localm", "plugin", "install", "memory"], check=True)
     log = open("server.log", "w", encoding="utf-8")
-    server = subprocess.Popen([sys.executable, "-m", "localm", "--debug", "serve", sys.argv[1], "--port", "18777", "-c", "8192", "-g", "0"],
-                              stdout=log, stderr=subprocess.STDOUT, env={**os.environ, "LOCALM_API_KEY": KEY})
+    server = subprocess.Popen([sys.executable, "-m", "localm", "serve", sys.argv[1], "--port", "18777", "-c", "8192", "-g", "0"],
+                              stdout=log, stderr=subprocess.STDOUT, env={**os.environ, "LOCALM_API_KEY": KEY, "LOCALM_DEBUG": "1"})
     try:
         for _ in range(180):
             try:

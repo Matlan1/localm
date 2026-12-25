@@ -83,14 +83,16 @@ def test_only_the_chat_asks_the_model(chat):
 
 
 @pytest.mark.parametrize("message", SAVED_TODAY)
-def test_a_piece_without_a_sentence_is_kept_whole_also_without_an_answer(chat, message):
-    assert explicit_request(message)[0] == [] and not refused(message)
-    assert chat({"wants": "keep", "what": message.split()[-1]}, message)[1] == [message]
+def test_what_was_saved_before_is_saved_without_the_model(chat, message):
+    _, stored, model = chat({"wants": "answer"}, message)
+    assert stored[0].casefold().endswith(message.split()[-1].casefold()) and len(stored) == 1 and model.prompts == []
 
 
-@pytest.mark.parametrize("message", SAVED_TODAY)
-def test_a_failing_model_loses_none_of_what_was_saved_before(chat, message):
-    assert chat(RuntimeError("stopped"), message)[1] == [message]
+@pytest.mark.parametrize("answer, kept", [({"wants": "keep", "what": "the milk"}, ["remember the milk"]), ({"wants": "talk"}, []),
+                                          (RuntimeError("stopped"), ["remember the milk"])])
+def test_a_piece_that_names_nobody_is_for_the_model_and_kept_whole(chat, answer, kept):
+    assert explicit_request("remember the milk")[0] == [] and not refused("remember the milk")
+    assert chat(answer, "remember the milk")[1] == kept
 
 
 def test_a_failing_model_saves_nothing_it_is_not_sure_of(chat):

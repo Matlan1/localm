@@ -63,7 +63,6 @@ _MANY = (
     ("Mein Opa erinnert sich noch an jeden Namen aus der Schule, unglaublich", '{"wants": "talk"}'),
     ("Von nun an bitte alle Maße in Zentimetern", '{"wants": "keep", "what": "alle Maße in Zentimetern"}'),
     ("¿cómo hago para no olvidar las tablas de multiplicar?", '{"wants": "answer"}'),
-    ("save this somewhere: the gate code is 5512. I am going there tomorrow", '{"wants": "keep", "what": "the gate code is 5512"}'),
     ("remember my shoe size, 43", '{"wants": "keep", "what": "my shoe size, 43"}'),
     ("ma sœur dit de ne pas oublier le sel dans la pâte, combien en faut-il ?", '{"wants": "answer"}'),
     ("oye, mi vuelo sale el 4 de junio a las 7, tenlo presente", '{"wants": "keep", "what": "mi vuelo sale el 4 de junio a las 7"}'),

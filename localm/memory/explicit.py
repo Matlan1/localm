@@ -682,7 +682,7 @@ def _unsaved(text: str) -> str:
 def refused(message: str) -> bool:
     """True when *message* opens with remember words and is no request to keep a fact by the
     rules of :func:`explicit_request` ("remember that you are a pirate", "remember when we met"),
-    not only one with nothing to go by in it ("remember my nut allergy")."""
+    not only one with nothing to go by in it ("remember the milk")."""
     if not isinstance(message, str):
         return False
     text = _without_opening(_read_part(_plain_breaks(message).strip())[0])
@@ -698,7 +698,7 @@ def is_statement(text: str) -> bool:
 
 def loose_piece(message: str) -> str:
     """*message* when it opens with remember words and has neither a sentence nor something to
-    go by behind them ("remember my nut allergy"), without a further paragraph; else ""."""
+    go by behind them ("remember the milk"), without a further paragraph; else ""."""
     if not isinstance(message, str):
         return ""
     text = _without_opening(_plain_breaks(message).strip())
@@ -743,7 +743,8 @@ def explicit_request(message: str) -> tuple[list[str], str]:
     word or is a sentence ("remember the wifi password is 1234"). Without one of these the
     person's own words are kept whole, the remember words with them, when they hold a number
     or stand behind a colon ("vergiss nicht meinen Geburtstag am 3. Mai", "merk dir: 4711");
-    otherwise nothing is stored ("remember the rules"). "Remember to ...", "remember when ...",
+    or, in English and German, speak of the person ("remember my nut allergy") or follow "merk
+    dir"; otherwise nothing is stored ("remember the rules", "remember the milk"). "Remember to ...", "remember when ...",
     questions, and "merk dir das nicht" are not requests. "Merk dir das" behind one short
     paragraph stores that paragraph. What letters and notices say to their reader ("notez que
     ...", "merken Sie sich, dass Ihre ...", a signed letter) is not stored unless it speaks in
@@ -906,10 +907,13 @@ def _read_as(lang: str, m: re.Match, connect_rx: re.Pattern, text: str, beyond: 
     if " " not in fact or not (keyword or colon or _VALUE_RE.match(fact) or (
             connect.group("punct") and (lang == "en" or merk)) or not keyword and not colon and (
             romance and "," in connect.group(0) or _SENTENCE[lang].search(fact))):
-        # No sentence. With something to go by in it, the person's own words are kept whole.
+        # No sentence. With something to go by in it, or about the person, the own words are kept whole.
         if not colon and not _NAMED_RE.search(fact):
-            points = _POINTS_RE[lang].match(fact) or not first_person and _PART_RE.match(verb + " " + fact) or asked and _ABLE_RE.search(verb) and not _PLEASE_RE.search(m.group(0)[:m.start("verb")])
-            return _NEVER if points else None
+            can_it = asked and _ABLE_RE.search(verb) and not _PLEASE_RE.search(m.group(0)[:m.start("verb")])
+            if can_it or _POINTS_RE[lang].match(fact) or not first_person and _PART_RE.match(verb + " " + fact):
+                return _NEVER
+            if romance or not (first_person or merk):
+                return None
         fact = " ".join((m.group("verb") + m.group("rest")[:connect.end()] + said).split()).rstrip(_FACT_END)
     if _ends_chain(sentence) or _PARAGRAPH_RE.search(m.group("rest")[:connect.end()]):
         return fact, "", untaken, not others
