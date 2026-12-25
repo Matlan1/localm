@@ -323,6 +323,21 @@ test("two requests that last and come at once take two places", LIMIT, async () 
   assert.ok(s.most <= 5, `${s.most} held at once`);
 });
 
+test("a request that lasts and is stopped gives its place back though nobody reads on", LIMIT, async () => {
+  const s = server();
+  const locks = someLocks();
+  const w = page(s, locks);
+  const stop = new AbortController();
+  await w.fetch("/v1/chat/completions", { method: "POST", signal: stop.signal });
+  s.lasting[0].raw("data: 1\n\n");
+  await wait(30);
+  const lasting = async () => (await locks.query()).held.filter((l) => l.name.startsWith("localm-lasting-")).length;
+  assert.equal(await lasting(), 1);
+  stop.abort();
+  await wait(30);
+  assert.equal(await lasting(), 0);
+});
+
 test("a window keeps its place when it follows one source more", LIMIT, async () => {
   const s = server();
   const locks = someLocks();
@@ -339,6 +354,7 @@ test("a window that follows nothing any more holds no place", LIMIT, async () =>
   const s = server();
   const locks = someLocks();
   const w = page(s, locks);
+  await until(() => s.held.size === 1);
   w.eval("_closeLive()");
   const a = reading(w, session("a"));
   await until(() => a.status === 200);

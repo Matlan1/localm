@@ -11,6 +11,7 @@ import { authHeaders } from "./helpers.js";
 const WATCH_PLACES = 5;
 export let WATCH_ASK_MS = 3000;      // between two looks of a window without a place
 const WATCH_GATHER_MS = 20;          // sources that come together share one connection
+const WATCH_YIELD_MS = 2000;         // how long a request waits for a stream to close
 const WATCH_MOST = 250;              // sources of one window; the server takes 256
 const FOLLOWED = /^\/api\/(?:live$|coder\/sessions\/([\w-]+)\/events\?(?:after=(\d+)|replay=true)$|jobs\/([\w-]+)\/events(?:\?after=(\d+))?$)/;
 const LASTING_GET = /^\/api\/(models\/packages\/install|plugins\/[^/]+\/install-deps)\/events$/;
@@ -33,7 +34,7 @@ function takePlace(i, kind, options, lost) {
       watchLocks.request(`localm-${kind}-${i}`, { mode: "shared" }, () => held);
       resolve(free);
       return held;
-    }).catch(() => { if (free) { free(); lost?.(); } else resolve(null); });
+    }).catch(() => { if (free) { lost?.(); free(); } else resolve(null); });
   });
 }
 
@@ -57,7 +58,11 @@ async function lastingPlace(signal) {
     if (free) return free;
     const names = new Set((await watchLocks.query()).held.map((lock) => lock.name));
     const i = placeNumbers.find((n) => names.has(`localm-watching-${n}`) && !names.has(`localm-lasting-${n}`));
-    return i === undefined ? null : takePlace(i, "lasting", { steal: true });
+    if (i === undefined) return null;
+    const taken = await takePlace(i, "lasting", { steal: true });
+    // The stream's window frees this lock once it has closed its connection.
+    await watchLocks.request(`localm-watching-${i}`, { signal: AbortSignal.timeout(WATCH_YIELD_MS) }, () => {}).catch(() => {});
+    return taken;
   });
   if (now) return now;
   return Promise.any(placeNumbers.map(async (n) => {
@@ -85,6 +90,7 @@ async function onPlace(start, signal) {
     free();
     if (!watchLocks) reopen();
   };
+  signal?.addEventListener("abort", done, { once: true });
   try {
     const r = await start();
     if (!r.body || !/^text\/event-stream/.test(r.headers.get("Content-Type") || "")) { done(); return r; }
@@ -151,7 +157,7 @@ async function connect() {
   if (!sources.length) return;
   if (watchLocks && wanted && !myPlace) {
     const got = { free: null, lost: false };
-    got.free = await freePlace("watching", () => { got.lost = true; if (myPlace === got) { myPlace = null; reopen(0); } });
+    got.free = await freePlace("watching", () => { got.lost = true; if (myPlace === got) { myPlace = null; watching?.abort(); watching = null; reopen(0); } });
     if (watching !== me) { got.free?.(); return; }
     if (got.free && !got.lost) myPlace = got;
   }
