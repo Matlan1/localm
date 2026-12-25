@@ -131,8 +131,7 @@ def move_all(store: Path) -> None:
 
 
 def pass_over(store: Path, *states: int) -> None:
-    """The messages of the page that are noted with one of *states* are learned from no more.
-    That one was said while the memory did not learn by itself stays known."""
+    """The messages of the page that are noted with one of *states* are learned from no more."""
     with _NOTED_LOCK:
         try:
             known = noted(store)
@@ -172,14 +171,10 @@ def noted(store: Path) -> dict[str, tuple[float, int, bool]]:
             if isinstance(entry, list) and len(entry) == 2 and _is_time(entry[0]) and entry[1] in range(4)}
 
 
-def summaries_file(store: Path) -> Path:
-    """Where the time of the last summary of a saved chat is kept."""
-    return store.with_name(store.stem + ".chats.episodic-watermark.json")
-
-
 def _last_summary(store: Path) -> float:
+    path = store.with_name(store.stem + ".chats.episodic-watermark.json")
     try:
-        return float(json.loads(summaries_file(store).read_text(encoding="utf-8"))["last_mtime"]) * 1000
+        return float(json.loads(path.read_text(encoding="utf-8"))["last_mtime"]) * 1000
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
         return -math.inf
 

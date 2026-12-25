@@ -1606,9 +1606,8 @@ def _episodic_watermark_path(store, chats: bool = False) -> Path:
     """Sidecar next to the episodic store holding the newest session mtime already
     turned into an episode, so a processed session is never re-summarised. The saved
     *chats* have one of their own."""
-    from localm.memory.position import summaries_file
     p = store.path
-    return summaries_file(p) if chats else p.with_name(p.stem + ".episodic-watermark.json")
+    return p.with_name(p.stem + (".chats" if chats else "") + ".episodic-watermark.json")
 
 
 def _read_episodic_watermark(store, chats: bool = False) -> float:
@@ -1756,7 +1755,6 @@ def _logged_talks(by_itself: bool) -> list[_Talk]:
 
 
 def _saved_talks(store, by_itself: bool) -> list[_Talk]:
-    """The saved chats with a message that is in no summary yet."""
     from localm.memory import position
     talks = _learned_chats(store, by_itself, to_sum=True)
     known = position.noted(store.path) if talks else {}
