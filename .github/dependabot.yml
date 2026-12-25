@@ -7,6 +7,8 @@ registries:
     url: https://repo.amd.com/rocm/whl/gfx103X-all/
 # labels: a name this repository has no label of, which Dependabot leaves out, so the pull requests
 # get no label. With an empty list they get the default ones. A label starts CI again on the same commit.
+# Dependabot comments on each pull request that `no-label` could not be found. Do not create that
+# label and do not remove the name: either one brings labels back.
 updates:
   # "uv" (not "pip"): native support for pyproject.toml + uv.lock together, GA since
   # 2025-03. The generic "pip" ecosystem only bumps pyproject.toml's version pin and
