@@ -103,8 +103,6 @@ def _start_browser(owner: str, headless: bool, starting: Future):
     live = bsession.BrowserSession(
         sid,
         headless=headless and cfg["headless"],
-        extra_deny=cfg["deny"],
-        extra_allow=cfg["allow"],
         engine=cfg["engine"],
     )
     live.start()
@@ -120,20 +118,16 @@ def _start_browser(owner: str, headless: bool, starting: Future):
 
 
 def _browser_config() -> dict:
-    """The browser settings, with the custom domain rules applied only when
-    their opt-in is on."""
+    """The settings a browser is started with."""
     from localm.config import load_config
     try:
         cfg = load_config()
     except Exception:
         cfg = {}
-    custom = bool(cfg.get("browser_custom_domain_rules", False))
     engine = str(cfg.get("browser_engine", "bundled") or "bundled")
     return {
         "headless": bool(cfg.get("browser_headless", True)),
         "engine": engine if engine in ("bundled", "system") else "bundled",
-        "deny": list(cfg.get("browser_deny") or []) if custom else [],
-        "allow": list(cfg.get("browser_allow") or []) if custom else [],
     }
 
 
