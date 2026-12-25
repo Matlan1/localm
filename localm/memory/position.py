@@ -1,15 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Up to where a memory has read what was said, so that a pass learns from new words only.
 
-One small file beside a memory holds, for every source it learns from ("logs", "chats"), a time in
+One small file beside a memory holds, for every source it learns from ("logs"), a time in
 milliseconds since 1970, how often a pass failed there, marks of the turns behind it that
-were read out of order, and the stretches before it that were passed over; and the time of the last turn while learning was off. It holds no text."""
+were read out of order, and the stretches before it that were passed over; and the time of the last turn while learning was off. It holds no text.
+
+A second file holds the names of the messages that are to be read from the saved chats, each
+with the time it was said and whether it was read."""
 
 from __future__ import annotations
 
 import hashlib
 import json
 import math
+import threading
 import time
 from pathlib import Path
 from typing import Callable, Iterable, Optional
@@ -18,9 +22,9 @@ from localm.storekit import atomic_write
 
 #: After this many failed passes at one place the text there is given up.
 MAX_TRIES = 3
-#: A message of the page is stored up to so long after its answer.
-_STORED_LATER_MS = 2000
 _MAX_MARKS = 400
+_MAX_NOTED = 3000
+_NOTED_LOCK = threading.Lock()
 
 
 def _now() -> float:
@@ -104,14 +108,6 @@ def was_read(store: Path, source: str) -> Callable[[float], bool]:
     return lambda t: start < t <= at and not any(a < t <= b for a, b in left_out)
 
 
-def learnable(store: Path, source: str) -> Callable[[float], bool]:
-    """Tells of a time whether what was said then may be learned from: not what was said
-    before *source* was first read, nor what was passed over."""
-    known = (_load(store) or {}).get(source, {})
-    start, left_out = known.get("from", -math.inf), known.get("left_out", [])
-    return lambda t: t > start and not any(a < t <= b for a, b in left_out)
-
-
 def move(store: Path, source: str, at: float, *, keep_marks: bool = False, left_out: bool = False) -> None:
     """Everything of *source* up to *at* is read, or, with *left_out*, is passed over; a
     later place stays. The marks go unless *keep_marks* says that there is more to read."""
@@ -128,6 +124,50 @@ def move_all(store: Path) -> None:
     """Everything up to now is read, in every source the memory has read before."""
     for source in (_load(store) or {}).keys() - {"off"}:
         move(store, source, _now())
+    with _NOTED_LOCK:
+        try:
+            _noted_file(store).unlink(missing_ok=True)
+        except OSError as e:
+            from localm.debuglog import logger
+            logger.warning("memory: what to read from the saved chats could not be cleared: %s", e)
+
+
+def passed_over(store: Path, source: str) -> Callable[[float], bool]:
+    """Tells of a time whether what was said then was left out of learning."""
+    spans = (_load(store) or {}).get(source, {}).get("left_out", [])
+    return lambda t: any(a < t <= b for a, b in spans)
+
+
+def _noted_file(store: Path) -> Path:
+    return store.with_name(store.stem + ".chats.json")
+
+
+def noted(store: Path) -> dict[str, tuple[float, bool]]:
+    """``{name: (when it was said, whether it was read)}`` of the messages that the memory in
+    the file *store* reads from the saved chats, the oldest first. Raises OSError when the
+    file is there and cannot be opened now."""
+    try:
+        data = json.loads(_noted_file(store).read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError, RecursionError):
+        return {}
+    return {name: (entry[0], bool(entry[1])) for name, entry in (data.items() if isinstance(data, dict) else ())
+            if isinstance(entry, list) and len(entry) == 2 and _is_time(entry[0])}
+
+
+def note(store: Path, names: Iterable[str], *, read: bool = False) -> None:
+    """The messages *names* were said now, one after the other, and are to be read from the
+    saved chats; with *read*, they were read. One that is noted already keeps its time."""
+    with _NOTED_LOCK:
+        try:
+            known, now = noted(store), _now()
+            for n, name in enumerate(names):
+                at, was_read = known.get(name, (now + n, False))
+                known[name] = (at, read or was_read)
+            store.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write(_noted_file(store), json.dumps(dict(list(known.items())[-_MAX_NOTED:])))
+        except OSError as e:
+            from localm.debuglog import logger
+            logger.warning("memory: could not note which messages to read from the saved chats: %s", e)
 
 
 def failed(store: Path, source: str) -> bool:
@@ -160,11 +200,10 @@ def add_marks(store: Path, source: str, new: Iterable[str], start: float) -> Non
     _change(store, source, marks=list(dict.fromkeys([*known, *new]))[-_MAX_MARKS:])
 
 
-def follow(store: Path, sources: Iterable[str], start: float, learning: bool) -> None:
+def follow(store: Path, source: str, start: float, learning: bool) -> None:
     """Called after every turn: what is said while *learning* is off is not learned from by
-    itself later on, in none of the *sources*."""
-    for source in sources:
-        read_up_to(store, source, start)
+    itself later on."""
+    read_up_to(store, source, start)
     data = _load(store) or {}
     try:
         if not learning:
@@ -172,9 +211,7 @@ def follow(store: Path, sources: Iterable[str], start: float, learning: bool) ->
         elif "off" in data:
             off = data.pop("off")
             _save(store, data)
-            for source in sources:
-                move(store, source, off + (_STORED_LATER_MS if source == "chats" else 0),
-                     keep_marks=True, left_out=True)
+            move(store, source, off, keep_marks=True, left_out=True)
     except OSError as e:
         from localm.debuglog import logger
         logger.debug("memory: could not keep that learning is off: %s", e)

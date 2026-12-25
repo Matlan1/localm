@@ -3515,6 +3515,11 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
       (conv.branches || []).some((b) => ids.includes(b.parent) && b.tails.length > 1)) {
     const sent = messages.findLast((m) => m.role === "user" && !m.origin && (m.own === undefined || m.own.length));
     if (sent) sent.again = true;
+  } else if (lastOwn >= 0 && !conv.tabOnly) {
+    const since = conv.messages.findLastIndex((m) => m.role === "assistant") + 1;
+    const turns = conv.messages.slice(since).filter((m) => m.turn && !m.refused).map((m) => m.turn);
+    const sent = messages.findLast((m) => m.role === "user" && !m.origin && (m.own === undefined || m.own.length));
+    if (sent && turns.length) sent.turns = turns.slice(-20);
   }
   // Spans go on the wire in Unicode code points, which is how the server
   // indexes content, not in UTF-16 units.
@@ -4600,7 +4605,7 @@ export async function dispatchChatTurn(conv, text, attachments = [], docs = [], 
   }
   const continues = typeof content === "string" && !(docs && docs.length) &&
     isContinueRequest(text) && lastReplyIndex(conv) >= 0;
-  // turn: tells the server which message this is, so it can keep when it was said.
+  // turn: the name of this message, by which the memory finds it in the saved chat.
   conv.messages.push(continues ? { role: "user", content, continues: true }
                                : { role: "user", content, turn: newConvId() });
 

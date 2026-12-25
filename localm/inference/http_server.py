@@ -10874,6 +10874,8 @@ def _protocol_messages_to_dicts(messages: list[Message]) -> list:
             result[-1]["user_spans"] = [list(s) for s in user_spans]
         if getattr(msg, "again", None):
             result[-1]["again"] = True
+        if getattr(msg, "turns", None):
+            result[-1]["turns"] = list(msg.turns)
         if msg.tool_calls:
             result[-1]["tool_calls"] = msg.tool_calls
     return result

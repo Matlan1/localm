@@ -124,6 +124,30 @@ def test_a_page_turn_starts_the_pass_when_only_chats_are_kept(server):
     assert c.passes == [None]
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_the_name_of_a_message_reaches_the_memory_only_when_nothing_else_keeps_it(server, stream):
+    from localm.memory import position
+
+    def noted(modes, headers=PAGE, key=OWNER_KEY, **more):
+        c = server(**modes)
+        name = f"n{len(names)}"
+        names.append(name)
+        r = c.post("/v1/chat/completions", headers={"Authorization": f"Bearer {key}", **headers}, json={
+            "stream": stream, "messages": [{"role": "user", "content": ASK, "turns": [name], **more}]})
+        assert r.status_code == 200 and name not in r.text
+        r.read()
+        return name in position.noted(plug._chat_store(None).path)
+
+    names: list = []
+    only_chats = {"mode": "privacy", "chat_mode": "log"}
+    assert noted(only_chats)
+    assert not noted(only_chats, again=True)
+    assert not noted(only_chats, key=auth.create_key("phone", ["chat"])["key"])
+    assert not noted(only_chats, headers=PRIVATE)
+    assert not noted({**only_chats, "memory_auto_consolidate": False})
+    assert not noted({"mode": "log", "chat_mode": None, "memory_auto_consolidate": True})
+
+
 def test_with_a_server_log_a_page_turn_starts_the_pass(server):
     c = server(mode="log")
     _say(c, ASK, PAGE)

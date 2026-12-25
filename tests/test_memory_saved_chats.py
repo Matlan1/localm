@@ -14,6 +14,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+from localm.audit import automatic_write_allowed
 from localm.memory import position
 from localm.plugins.builtin.chat import plug as chat
 from localm.plugins.builtin.jobs import runner
@@ -43,7 +44,8 @@ class _Model:
 
 
 class _Page:
-    """Saves chats as the page does, by a clock the test moves (ms since 1970)."""
+    """Talks to the server and stores its chats as the page does, by a clock the test moves
+    (ms since 1970)."""
 
     def __init__(self, home, client):
         self.home, self.client, self.now = home, client, time.time() * 1000 - 3_600_000
@@ -53,14 +55,26 @@ class _Page:
         self.count += 1
         return {"role": "user", "content": text, "turn": f"t{self.count}", **more}
 
-    def save(self, cid, *rows, wait=60_000, **fields):
-        """Add *rows* to the chat *cid* (a text is a message of the user and an answer), save it
-        and let *wait* pass."""
-        kept = self.chats.setdefault(cid, [])
-        for row in rows:
-            kept += [row] if isinstance(row, dict) else [self.said(row), {"role": "assistant", "content": "I see."}]
-        r = self.client.put(f"/api/conversations/{cid}", json={"title": "t", "messages": kept, **fields})
+    def answered(self, row, outcome="success", **more):
+        """The end of the server's answer to *row*: the memory's hook, then the log."""
+        plug._memory_outlet("I see.", [{"role": "user", "content": row["content"], "turns": [row["turn"]], **more}],
+                            types.SimpleNamespace(outcome=outcome, scopes=("admin",), principal=None))
+        if automatic_write_allowed("server"):
+            self.log("server", row["content"])
+
+    def store(self, cid, *rows, **fields):
+        self.chats.setdefault(cid, []).extend(rows)
+        r = self.client.put(f"/api/conversations/{cid}", json={"title": "t", "messages": self.chats[cid], **fields})
         assert r.status_code == 200, r.text
+
+    def save(self, cid, *texts, wait=60_000, **fields):
+        """Say *texts* in the chat *cid*, each with an answer, store it and let *wait* pass."""
+        rows = []
+        for text in texts:
+            rows += [self.said(text), {"role": "assistant", "content": "I see."}]
+            self.answered(rows[-2])
+            self.now += 10
+        self.store(cid, *rows, **fields)
         self.now += wait
 
     def stored(self, cid):
@@ -99,11 +113,12 @@ def page(tmp_path, monkeypatch, modes):
     for mod in (chat, plug):
         monkeypatch.setattr(mod, "_home", lambda: tmp_path)
     monkeypatch.setattr(plug, "_embed_fn", lambda: None)
+    monkeypatch.setattr(plug, "_maybe_auto_consolidate", lambda principal: None)
+    monkeypatch.setattr(plug, "_maybe_sweep_backfill", lambda: None)
     app = FastAPI()
     app.include_router(chat._router)
     page = _Page(tmp_path, TestClient(app))
     clock = types.SimpleNamespace(time=lambda: page.now / 1000, monotonic=time.monotonic, sleep=time.sleep)
-    monkeypatch.setattr(chat, "time", clock)
     monkeypatch.setattr(plug, "_time", clock)
     monkeypatch.setattr(position, "_now", lambda: page.now)
     monkeypatch.setattr(plug, "_LOADED_MS", page.now - 1)
@@ -139,27 +154,28 @@ def test_a_fact_told_on_the_page_is_learned_once(page):
 
 def test_chats_from_before_the_update_are_not_read_also_when_renamed_copied_or_uploaded_late(page):
     old = [{"role": "user", "content": NURSE}, {"role": "assistant", "content": "I see."}]
-    page.save("c1", *old, updated_at=page.now + 1e6, title="renamed", pinned=True)
-    page.save("copy", *old)
+    page.store("c1", *old, updated_at=page.now + 1e6, title="renamed", pinned=True)
+    page.store("copy", *old)
     page.save("c1", TENNIS)
     _res, model = _learn()
     assert model.read == ["Assistant: I see.\nUser: " + TENNIS]
 
 
-def test_a_chat_that_arrives_late_or_from_a_device_with_a_slow_clock_is_read(page):
+def test_a_chat_that_is_stored_late_or_by_a_device_with_a_slow_clock_is_read(page):
+    first = page.said(NURSE)
+    page.answered(first)
     page.save("c1", TENNIS)
-    _learn()
-    page.save("offline", NURSE, updated_at=page.now - 3_600_000)
-    _learn()
-    assert "User is a nurse in Leeds." in _facts()
+    assert _learn()[1].read == ["User: " + TENNIS]
+    page.now += 86_400_000
+    page.store("offline", first, updated_at=page.now - 3_600_000)
+    assert _learn()[1].read == ["User: " + NURSE]
 
 
-def test_nothing_of_a_long_chat_that_arrives_at_once_is_jumped_over(page):
+def test_nothing_of_a_long_chat_that_is_stored_at_once_is_jumped_over(page):
     page.save("c1", *(f"Note number {n}: " + "word " * 300 for n in range(12)))
     model, passes = _Model(), 0
     while _learn(model)[0].get("more"):
         passes += 1
-        page.now += 60_000
     read = "\n".join(model.read)
     assert passes and [read.count(f"Note number {n}:") for n in range(12)] == [1] * 12
 
@@ -181,49 +197,59 @@ def test_a_copy_of_a_chat_brings_no_deleted_fact_back(page):
     page.save("c1", NURSE)
     _learn()
     _forget_all()
-    page.save("copy", *({k: v for k, v in row.items() if k != "turn"} for row in page.chats["c1"]))
+    page.store("copy", *page.chats["c1"])
     assert _learn()[1].read == []
     page.save("copy", TENNIS)
     _learn()
     assert _facts() == ["User plays tennis on Friday."]
 
 
-def test_a_change_of_the_setting_makes_nothing_read_twice(page, modes):
-    modes(mode="log")
-    page.log("server", NURSE)
-    page.save("c1", NURSE)
-    assert _learn()[1].read == ["User: " + NURSE]
+def test_each_message_is_learned_once_while_the_mode_changes(page, modes):
+    said = []
+
+    def talk(mode, *texts):
+        modes(mode=mode)
+        page.save("c1", *texts)
+        said.extend(texts)
+
+    model = _Model()
+    talk("log", "First in the log.")
+    talk("privacy", "Second in the chat only.")
+    _learn(model)
+    talk("privacy", "Third in the chat only.")
+    talk("log", "Fourth in the log.")
+    _learn(model)
+    talk("log", *(f"{n} long " + "word " * 390 for n in range(4)))
+    talk("privacy", "Last in the chat only.")
+    while _learn(model)[0].get("more"):
+        pass
+    talk("log")
+    _learn(model)
+    read = "\n".join(model.read)
+    assert [read.count("User: " + text.strip()) for text in said] == [1] * len(said)
+
+
+def test_a_message_that_is_stored_later_counts_by_the_moment_it_was_said(page, modes):
+    """Said while learning is off, or while the server keeps a log, and stored after that."""
+    modes(memory_auto_consolidate=False)
+    off = page.said(NURSE)
+    page.answered(off)
+    modes(memory_auto_consolidate=True, mode="log")
+    logged = page.said("My cat is called Momo and she is grey.")
+    page.answered(logged)
     modes(mode="privacy")
-    page.now += 60_000
-    assert _learn()[1].read == []
-    page.save("c2", TENNIS)
-    assert _learn()[1].read == ["User: " + TENNIS]
-    modes(mode="log")
-    assert _learn()[1].read == []
-
-
-def test_what_a_log_holds_unread_is_read_once_after_the_change(page, modes):
-    modes(mode="log")
-    texts = [NURSE, *(f"{n} " + "word " * 390 for n in range(4))]
-    page.log("server", *texts)
-    page.save("c1", *texts)
-    modes(mode="privacy")
-    _learn()
-    assert _facts() == ["User is a nurse in Leeds."]
-    _forget_all()
-    page.now += 60_000
-    res, model = _learn()
-    while res.get("more"):
-        res = _learn(model)[0]
-    assert _facts() == [] and "nurse" not in "".join(model.read)
-
-
-def test_what_only_the_chats_hold_is_read_also_after_a_log_began(page, modes):
-    page.save("c1", NURSE)
-    modes(mode="log")
-    page.log("server", TENNIS)
+    page.now += 86_400_000
     page.save("c1", TENNIS)
-    assert _learn()[1].read == [f"User: {TENNIS}\nUser: {NURSE}"]
+    page.store("c1", off, logged)
+    read = "".join(_learn()[1].read)
+    assert "nurse" not in read and read.count("Momo") == 1 and "tennis" in read
+
+
+def test_a_reply_made_anew_after_learning_was_off_changes_nothing(page, modes):
+    modes(memory_auto_consolidate=False)
+    page.save("c1", NURSE)
+    modes(memory_auto_consolidate=True)
+    page.answered(page.chats["c1"][0], again=True)
     assert _learn()[1].read == []
 
 
@@ -290,59 +316,51 @@ def test_who_is_not_the_owner_never_has_a_saved_chat_opened(page, monkeypatch):
 
 
 def test_only_the_users_own_words_are_read(page):
-    page.save("c1", page.said("My secret is nurse.", refused=True), page.said("nurse in a document", tag="kb"),
-              {"role": "user", "kind": "tool", "text": "nurse on a page", "content": "nurse", "turn": "x1"},
-              page.said("nurse in a summary", bridge=True), page.said("/web nurse", turn=None), TENNIS)
+    rows = [page.said("My secret is nurse.", refused=True), page.said("nurse in a document", tag="kb"),
+            page.said("nurse on a page", kind="tool"), page.said("nurse in a summary", bridge=True),
+            page.said("nurse from a program", origin="client"), page.said("/web nurse")]
+    for row in rows[:-1]:
+        page.answered(row)
+    page.store("c1", *rows)
+    page.save("c1", TENNIS)
     assert _learn()[1].read == ["User: " + TENNIS]
 
 
-def test_a_compaction_changes_nothing(page):
+def test_a_compaction_before_the_pass_loses_nothing_and_after_it_repeats_nothing(page):
     page.save("c1", NURSE, TENNIS)
-    _learn()
-    rows = page.chats["c1"]
-    before = page.stored("c1")["said"]
-    page.chats["c1"] = [{"role": "user", "content": "Summary: a nurse.", "bridge": True, "compacted": rows[:2]},
-                        {"role": "assistant", "content": "Understood.", "bridge": True}, *rows[2:]]
-    page.save("c1")
-    assert page.stored("c1")["said"] == before
+    rows = page.chats.pop("c1")
+    page.store("c1", {"role": "user", "content": "Summary: a nurse.", "bridge": True, "compacted": rows[:2]},
+               {"role": "assistant", "content": "Understood.", "bridge": True}, *rows[2:])
+    assert _learn()[1].read == [f"User: {NURSE}\nAssistant: I see.\nUser: {TENNIS}"]
+    page.chats.pop("c1")
+    page.store("c1", {"role": "user", "content": "Summary.", "bridge": True, "compacted": rows})
     assert _learn()[1].read == []
 
 
-def test_a_message_in_a_parked_branch_keeps_its_time(page):
-    page.save("c1", NURSE)
-    said = page.stored("c1")["said"]
-    tail, page.chats["c1"] = page.chats["c1"], []
-    page.save("c1", TENNIS, branches=[{"parent": "root", "tails": [tail, None], "current": 1}])
-    assert said.items() < page.stored("c1")["said"].items()
-
-
-def test_what_is_said_while_learning_is_off_is_not_read_later(page, modes):
-    plug._follow_learning(None)
+@pytest.mark.parametrize("mode", ["privacy", "log"])
+def test_what_is_said_while_learning_is_off_is_not_read_later_nor_summarised(page, modes, mode):
+    modes(mode=mode)
+    page.save("c1", "Hello there, how are you?")
     modes(memory_auto_consolidate=False)
     page.save("c1", NURSE)
-    plug._follow_learning(None)
     modes(memory_auto_consolidate=True)
-    page.now += 60_000
-    page.save("c1", TENNIS)
-    plug._follow_learning(None)
-    assert _learn()[1].read == ["Assistant: I see.\nUser: " + TENNIS]
-    page.save("c1", LONG, wait=plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000)
+    page.save("c1", TENNIS, LONG, wait=plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000)
     model = _learn()[1]
+    assert "tennis" in model.read[0] and "nurse" not in model.read[0]
     assert len(model.summed) == 1 and "Danube" in model.summed[0] and "nurse" not in model.summed[0]
 
 
-def test_a_reply_that_was_stopped_while_learning_is_off_changes_nothing(page, modes):
+def test_what_was_said_in_a_stopped_or_failed_answer_is_treated_the_same(page, modes):
+    page.store("c1", stopped := page.said(TENNIS))
+    page.answered(stopped, outcome="abort")
     modes(memory_auto_consolidate=False)
-    page.save("c1", NURSE, wait=0)
-    page.now -= 600                                      # the page stores a message after a moment
-    plug._memory_outlet("", [], types.SimpleNamespace(outcome="abort", scopes=("admin",), principal=None))
-    page.now += 60_000
+    page.store("c1", off := page.said(NURSE))
+    page.answered(off, outcome="error")
     modes(memory_auto_consolidate=True)
-    plug._follow_learning(None)
-    assert _learn()[1].read == []
+    assert _learn()[1].read == ["User: " + TENNIS]
 
 
-def test_a_chat_that_cannot_be_read_now_is_waited_for_and_a_damaged_one_is_not(page, monkeypatch):
+def test_a_chat_that_cannot_be_read_now_is_read_later_and_a_damaged_one_harms_no_other(page, monkeypatch):
     page.save("c1", NURSE)
     page.save("c2", TENNIS)
     real = chat._load_json
@@ -353,34 +371,36 @@ def test_a_chat_that_cannot_be_read_now_is_waited_for_and_a_damaged_one_is_not(p
         return real(path)
 
     monkeypatch.setattr(chat, "_load_json", refuse)
-    assert _learn()[1].read == []
-    monkeypatch.setattr(chat, "_load_json", real)
-    (page.home / "chats" / "c1.json").write_text("{", encoding="utf-8")
     assert _learn()[1].read == ["User: " + TENNIS]
-
-
-def test_a_chat_in_use_costs_nothing_the_button_has_kept(page, monkeypatch):
-    page.save("c1", NURSE)
-    _press_the_button(_Model(), page.chats["c1"], monkeypatch)
-    _forget_all()
-    page.now += 60_000
-    real = chat._load_json
-
-    def refuse(path):
-        raise PermissionError("in use")
-
-    monkeypatch.setattr(chat, "_load_json", refuse)
-    assert _learn()[1].read == []
-    assert _press_the_button(_Model(), [], monkeypatch, again=True)["added"] == 0
     monkeypatch.setattr(chat, "_load_json", real)
-    assert _learn()[1].read == []
-
-
-def test_a_message_saved_this_moment_waits_for_the_next_pass(page):
-    page.save("c1", NURSE, wait=0)
-    assert _learn()[0]["reason"] == "nothing_new"
-    page.now += 60_000
     assert _learn()[1].read == ["User: " + NURSE]
+    page.save("c1", NURSE)
+    page.save("c2", TENNIS)
+    (page.home / "chats" / "c1.json").write_text("{", encoding="utf-8")
+    assert _learn()[1].read == ["Assistant: I see.\nUser: " + TENNIS]
+
+
+def test_a_failed_pass_is_tried_again_and_given_up_after_three(page, caplog):
+    page.save("c1", NURSE)
+
+    class Mute(_Model):
+        def __call__(self, prompt):
+            self.read.append(prompt)
+            return "no list"
+
+    model = Mute()
+    for _ in range(5):
+        _learn(model)
+    assert len(model.read) == position.MAX_TRIES
+    assert any("of the saved chats are left out" in r.getMessage() for r in caplog.records)
+    page.save("c1", TENNIS)
+    assert _learn()[1].read == ["Assistant: I see.\nUser: " + TENNIS]
+
+
+def test_clearing_the_memory_forgets_what_was_to_be_read(page):
+    page.save("c1", NURSE)
+    position.move_all(plug._chat_store(None).path)
+    assert _learn()[1].read == []
 
 
 def test_a_deleted_chat_is_not_read(page):
@@ -391,11 +411,11 @@ def test_a_deleted_chat_is_not_read(page):
 
 
 def test_each_chat_gets_one_summary_and_a_pin_or_an_old_chat_none(page):
-    page.save("old", {"role": "user", "content": LONG})
+    page.store("old", {"role": "user", "content": LONG})
     page.save("c1", LONG, wait=plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000)
     _res, model = _learn()
     assert len(model.summed) == 1 and _facts("episodic") == ["Talked about work and sport, number 1."]
-    page.save("c1", pinned=True, title="other", wait=plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000)
+    page.store("c1", pinned=True, title="other")
     assert _learn(model)[1].summed[1:] == []
     page.save("c1", "We also want to visit the abbey in Melk and taste apricots.",
               wait=plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000)
@@ -403,23 +423,20 @@ def test_each_chat_gets_one_summary_and_a_pin_or_an_old_chat_none(page):
     assert len(model.summed) == 2 and len(_facts("episodic")) == 1
 
 
-def test_the_times_are_in_no_answer_and_a_page_cannot_set_them(page):
-    page.save("c1", NURSE, said={"t1": 1}, wait=0)
-    assert page.stored("c1")["said"] == {"t1": int(page.now)}
-    assert "said" not in page.client.get("/api/conversations/c1").json()
-    for query in ("", "?meta=true"):
-        assert '"said"' not in page.client.get("/api/conversations" + query).text
-
-
-@pytest.mark.parametrize("said", [5, [], {"t1": "x"}, {"t1": float("nan")}, None])
-def test_a_damaged_list_of_times_costs_no_chat(page, said):
+@pytest.mark.parametrize("content", ["{", "[]", '{"t1": 5}', '{"t1": ["x", 0]}', '{"t1": [NaN, 0]}'])
+def test_a_damaged_list_of_what_to_read_stops_nothing(page, content):
     page.save("c1", NURSE)
-    path = page.home / "chats" / "c1.json"
-    path.write_text(json.dumps({**page.stored("c1"), "said": said}), encoding="utf-8")
+    position._noted_file(plug._chat_store(None).path).write_text(content, encoding="utf-8")
     _learn()
     page.save("c1", TENNIS)
-    _learn()
-    assert "User plays tennis on Friday." in _facts()
+    assert _learn()[1].read == ["Assistant: I see.\nUser: " + TENNIS]
+
+
+def test_the_list_of_what_to_read_holds_no_text_and_stays_small(page, monkeypatch):
+    monkeypatch.setattr(position, "_MAX_NOTED", 3)
+    page.save("c1", NURSE, *(f"Message {n} about nothing." for n in range(4)))
+    body = position._noted_file(plug._chat_store(None).path).read_text(encoding="utf-8")
+    assert list(json.loads(body)) == ["t3", "t4", "t5"] and "nurse" not in body
 
 
 def test_what_is_learned_from_is_said(page, modes, monkeypatch, caplog):

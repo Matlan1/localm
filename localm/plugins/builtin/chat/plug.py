@@ -120,10 +120,9 @@ def _home() -> Path:
 
 def _conv_with_current_pin(data: dict) -> dict:
     """Saved conversation *data* with ``pinned_model`` holding the pinned model's
-    current name and without the stored ``model_refs`` and times."""
+    current name and without the stored ``model_refs``."""
     if not isinstance(data, dict):
         return data
-    data.pop("said", None)
     refs = data.pop(model_ids.REFS_KEY, None)
     if data.get("pinned_model"):
         data["pinned_model"] = model_ids.stored_to_current(
@@ -371,10 +370,6 @@ def _would_lose_turns(stored: dict | None, req: ConversationUpsert) -> bool:
     return bool(have - _all_turn_keys(req.messages, req.branches))
 
 
-# The id the page gives a message its user typed.
-_TURN_ID = re.compile(r"[\w.-]{1,40}\Z", re.ASCII)
-
-
 def _rows_in_order(messages) -> Iterator[dict]:
     """The rows of *messages*, those a compaction archived in a row before that row."""
     for m in messages if isinstance(messages, list) else ():
@@ -383,80 +378,31 @@ def _rows_in_order(messages) -> Iterator[dict]:
             yield m
 
 
-def _is_ms(value) -> bool:
-    return type(value) in (int, float) and math.isfinite(value)
-
-
-# The times of a stored conversation as this process last saved them, by its file: (rev, said).
-_SAID_CACHE: dict = {}
-
-
-def _said_of(path: Path, row: dict | None) -> dict:
-    """The times in the stored conversation *path*, whose index row is *row*."""
-    if row is None:
-        return {}
-    cached = _SAID_CACHE.get(str(path))
-    if cached and cached[0] == row["rev"]:
-        return cached[1]
-    said = (_stored_data(path) or {}).get("said")
-    return said if isinstance(said, dict) else {}
-
-
-def _first_stored(record: dict, known: dict) -> dict:
-    """``{id: ms since 1970}`` for every message of *record*, in all its timelines, that
-    carries an id of ``_TURN_ID``: when it was first stored, by this computer's clock, or 0
-    when the server's own log holds it, too. What is in *known* stays. Messages stored
-    together are a millisecond apart, in their order."""
-    lists = [record["messages"]]
-    for fork in record["branches"] if isinstance(record["branches"], list) else ():
-        tails = fork.get("tails") if isinstance(fork, dict) else None
-        lists += tails if isinstance(tails, list) else []
-    ids = [m["turn"] for rows in lists for m in _rows_in_order(rows)
-           if isinstance(m.get("turn"), str) and _TURN_ID.match(m["turn"])]
-    from localm.audit import automatic_write_allowed
-    logged = bool(ids) and automatic_write_allowed("server")
-    now, said = int(time.time() * 1000), {}
-    for i in ids:
-        said.setdefault(i, known[i] if _is_ms(known.get(i)) else 0 if logged else now + len(said))
-    return said
-
-
-def owner_talks(after: float, *, wait_ms: float) -> list[tuple[str, list[tuple]]]:
+def owner_talks(after: float) -> list[tuple[str, list[tuple]]]:
     """``(id, rows)`` of the owner's stored conversations that changed after *after* (ms
-    since 1970). A row is ``(at, role, text)``: *at* is when a message of the user was first
-    stored, 0 for one that is not to be read here (said before there were such times, or
-    held by the server's own log) and for a reply. Left out are web and tool results,
-    knowledge excerpts, attached documents, the summary of a compaction, and a message the
-    server refused. Raises OSError when a conversation that changed within *wait_ms* cannot
-    be read now; an older one is passed over."""
+    since 1970). A row is ``(name, role, text)``, with the page's name (``turn``) of a
+    message of the user, or "". Left out are web and tool results, knowledge excerpts,
+    attached documents, the summary of a compaction, and a message the server refused. A
+    file that cannot be read now is passed over."""
     talks = []
-    root, now = _chats_root(None), time.time() * 1000
+    root = _chats_root(None)
     for p in sorted(root.glob("*.json")) if root.is_dir() else ():
-        changed = now
         try:
-            changed = p.stat().st_mtime * 1000
-            if changed + 2000 < after:             # a volume may keep whole seconds only
+            if p.stat().st_mtime * 1000 < after:
                 continue
             with _LOCKS.get(str(p)):
                 data = _load_json(p)
         except FileNotFoundError:
             continue
         except (OSError, ValueError) as e:
-            if isinstance(e, OSError) and now - changed < wait_ms:
-                raise
             _log_unreadable(p, e)
             continue
-        said = data.get("said") if isinstance(data, dict) else None
-        if not isinstance(said, dict) or not said:
-            continue
         rows = []
-        for m in _rows_in_order(data.get("messages")):
+        for m in _rows_in_order(data.get("messages") if isinstance(data, dict) else None):
             role, turn = m.get("role"), m.get("turn")
-            if role not in ("user", "assistant") or any(m.get(k) for k in ("kind", "bridge", "refused", "origin")) \
-                    or role == "user" and m.get("tag") or not (text := _message_text(m).strip()):
-                continue
-            at = said.get(turn) if role == "user" and isinstance(turn, str) else None
-            rows.append((at if _is_ms(at) else 0, role, text))
+            if role in ("user", "assistant") and not any(m.get(k) for k in ("kind", "bridge", "refused", "origin")) \
+                    and not (role == "user" and m.get("tag")) and (text := _message_text(m).strip()):
+                rows.append((turn if role == "user" and isinstance(turn, str) else "", role, text))
         talks.append((p.stem, rows))
     return talks
 
@@ -795,7 +741,6 @@ def conversation_upsert(conv_id: str, req: ConversationUpsert, request: Request)
             stored = (_stored_data(path) or {}).get("params")
             record["params"] = stored if isinstance(stored, dict) else {}
         try:
-            record["said"] = _first_stored(record, _said_of(path, row))
             payload = json.dumps(record, ensure_ascii=False)
         except RecursionError as e:
             raise HTTPException(422, "This conversation was not saved: it is nested too deeply.") from e
@@ -804,7 +749,6 @@ def conversation_upsert(conv_id: str, req: ConversationUpsert, request: Request)
         path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write(path, payload)
         _remember_meta(path, record)
-        _SAID_CACHE[str(path)] = (record["rev"], record["said"])
     return {"status": "saved", "id": conv_id, "rev": record["rev"]}
 
 

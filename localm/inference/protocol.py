@@ -95,6 +95,9 @@ class Message(BaseModel):
     # anew, or for the next round of a web search. The memory does not learn from it
     # twice. Request-only and optional.
     again: Optional[bool] = Field(default=None, exclude=True)
+    # On the last user message: the names (``turn``) under which the page stores the
+    # messages that are answered now. Request-only and optional.
+    turns: Optional[list[str]] = Field(default=None, exclude=True, max_length=20)
 
     @field_validator("role", mode="before")
     @classmethod

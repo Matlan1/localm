@@ -1577,35 +1577,7 @@ function bodyPrint(data) {
 
 /** What *conv* looked like when it was last the same as the stored copy. */
 function syncPoint(conv) {
-  return { ...convMeta(conv), body: bodyPrint(conv), at: conv.updated_at || 0, turns: turnIds(conv) };
-}
-
-/** Calls *fn* with every message of *data*, in all its timelines, those archived by a
- *  compaction included. */
-function eachMessage(data, fn) {
-  const walk = (messages) => {
-    for (const m of Array.isArray(messages) ? messages : []) {
-      if (!m || typeof m !== "object") continue;
-      fn(m);
-      walk(m.compacted);
-    }
-  };
-  walk(data.messages);
-  for (const rec of data.branches || []) for (const tail of (rec && rec.tails) || []) walk(tail);
-}
-
-/** The ids (`turn`) of the messages typed in *data*. */
-function turnIds(data) {
-  const ids = [];
-  eachMessage(data, (m) => { if (m.turn) ids.push(m.turn); });
-  return ids;
-}
-
-/** Takes the id off every message of *conv* that was stored before: the server would take
- *  it for one said now when it gets *conv* as a new conversation. */
-function forgetStoredTurns(conv) {
-  const stored = new Set((conv.sync || {}).turns);
-  eachMessage(conv, (m) => { if (stored.has(m.turn)) delete m.turn; });
+  return { ...convMeta(conv), body: bodyPrint(conv), at: conv.updated_at || 0 };
 }
 
 /** The PUT body of *conv*. `base_rev` is left out for a conversation whose
@@ -1800,11 +1772,17 @@ async function resolveStaleSave(conv, detail) {
  *  included. */
 function turnCounts(data) {
   const out = new Map();
-  eachMessage(data, (m) => {
-    const key = JSON.stringify(isToolEvent(m) ? ["", m.kind, m.query || m.url]
-      : [m.role, msgText(m), msgImages(m).length]);
-    out.set(key, (out.get(key) || 0) + 1);
-  });
+  const walk = (messages) => {
+    for (const m of Array.isArray(messages) ? messages : []) {
+      if (!m || typeof m !== "object") continue;
+      const key = JSON.stringify(isToolEvent(m) ? ["", m.kind, m.query || m.url]
+        : [m.role, msgText(m), msgImages(m).length]);
+      out.set(key, (out.get(key) || 0) + 1);
+      walk(m.compacted);
+    }
+  };
+  walk(data.messages);
+  for (const rec of data.branches || []) for (const tail of (rec && rec.tails) || []) walk(tail);
   return out;
 }
 
@@ -1836,7 +1814,6 @@ function settleNotStored(conv, deleted, { quiet = false } = {}) {
     chat.conversations = chat.conversations.filter((c) => c !== conv);
     return;
   }
-  forgetStoredTurns(conv);
   delete conv.rev;
   delete conv.sync;
   delete conv.tries;
@@ -1879,8 +1856,7 @@ function takeStoredCopy(conv, data, { body }) {
   }
   applyConvMeta(conv, merged);
   conv.rev = data.rev;
-  conv.sync = { ...stored, body: bodyPrint(data), at: data.updated_at || 0,
-                turns: turnIds(data) };
+  conv.sync = { ...stored, body: bodyPrint(data), at: data.updated_at || 0 };
   delete conv._meta;
   if (!_sameJSON(merged, stored) || (!body && conv.sync.body !== bodyPrint(conv))) {
     saveConversations(conv);
@@ -1902,7 +1878,6 @@ function keepAsCopy(conv, row) {
   retriesOver(conv);
   rekeyConversation(conv, newConvId());
   conv.title = t("chat.conv.copyTitle", { name });
-  forgetStoredTurns(conv);
   delete conv.rev;
   delete conv.sync;
   delete conv.tries;
