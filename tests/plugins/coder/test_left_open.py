@@ -349,9 +349,10 @@ GROWN = {"path": "m.py", "old": "def f(x):\n    return x", "new": "def f(x):\n  
     ("go(total)\n", ("total", "subtotal"), "go(subtotal)\n"),
     ("return x\n", ("return x", "if ok:\n    log(return x)"), "if ok:\n    log(return x)\n"),
     ("- x\n", ("- x", "- y"), "a - x\n"),
+    ("import os\n", ("import os", "import os\nimport sys"), "import os\nimport sys\n"),
     ("if x:\n  go()\n", ("  go()", "    go()"), "if x:\n    go()\n"),
     ("b\none\ntwo\n", ("one\ntwo", "two\none"), "b\ntwo\none\n"),
-], ids=["inside the new word", "inside the new line", "no longer at the begin", "indented", "swapped"])
+], ids=["inside the new word", "inside the new line", "no longer at the begin", "added", "indented", "swapped"])
 def test_a_file_written_whole_with_the_edit_in_it_has_no_open_place(tmp_path, text, edit, after):
     (tmp_path / "m.txt").write_text(text, encoding="utf-8", newline="\n")
     kept = refused_edits(tmp_path, [{"path": "m.txt", "old": edit[0], "new": edit[1]}, X])
