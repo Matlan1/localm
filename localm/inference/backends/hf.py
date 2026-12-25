@@ -387,7 +387,9 @@ class HFBackend(BaseBackend):
         wrong thing. ``GRAMMAR_LAZY_UNSUPPORTED_MESSAGE`` names the lazy mode and
         offers the two recoveries that actually apply.
         """
-        from .base import GRAMMAR_LAZY_UNSUPPORTED_MESSAGE, GrammarUnsupportedError
+        from .base import GRAMMAR_LAZY_UNSUPPORTED_MESSAGE, GRAMMAR_PACKAGE_MISSING_MESSAGE, GrammarUnsupportedError
+        if grammar and not self.supports_grammar and not getattr(self, "_grammar_unsupported", False):
+            raise GrammarUnsupportedError(GRAMMAR_PACKAGE_MISSING_MESSAGE)
         super().validate_grammar(grammar, lazy=lazy)
         if grammar and lazy:
             raise GrammarUnsupportedError(GRAMMAR_LAZY_UNSUPPORTED_MESSAGE)

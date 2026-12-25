@@ -35,6 +35,69 @@ test("vramBasisCaption: multi-GPU, NO split configured -> combined across every 
   assert.doesNotMatch(msg, /main GPU/);
 });
 
+for (const [formats, said] of [[["gguf"], "your 16 GB VRAM"], [["gguf", "hf"], "combined across 2 GPUs"]]) {
+  test(`a search for ${formats} counts a card the engine cannot use: ${formats.length > 1}`, async () => {
+    const gpus = [{ index: 0, total: 16 * GIB }, { index: 1, total: 16 * GIB, left_out: "code" }];
+    const { window } = loadAppWithPages({ fetchImpl: async (url) => ({
+      ok: true, status: 200, text: async () => "",
+      json: async () => (String(url).includes("/api/gpus") ? { gpus, gpu_split_indices: [] }
+        : String(url).includes("/api/discover/search")
+          ? { results: [], vram: { total: (formats.length > 1 ? 32 : 16) * GIB }, hf_backend_available: true } : {}) }) });
+    const $ = (id) => window.document.getElementById(id);
+    $("disc-fmt-gguf").checked = true;
+    $("disc-fmt-hf").checked = formats.includes("hf");
+    $("disc-query").value = "x";
+    await window.discoverSearch();
+    assert.match($("disc-vram").textContent, new RegExp(said));
+  });
+}
+
+test("the settings of a GGUF load name no card the engine cannot use", () => {
+  const { window } = loadAppWithPages({ fetchImpl: okFetch });
+  const gpus = [{ index: 0, total: 16 * GIB }, { index: 1, total: 8 * GIB, left_out: "code" }, { index: 2, total: 16 * GIB }];
+  const seen = (gpu_split_indices, main_gpu_index = null) => {
+    const info = window.ggufGpuInfo({ gpus, gpu_split_indices, main_gpu_index });
+    assert.deepEqual([...info.gpus].map((g) => g.index), [0, 2]);
+    return [[...info.gpu_split_indices], info.main_gpu_index];
+  };
+  assert.deepEqual(seen([1]), [[], null]);
+  assert.deepEqual(seen([1, 2], 1), [[2], 0]);
+  assert.deepEqual(seen([0, 2], 2), [[0, 2], 2]);
+});
+
+test("the files of a repo say which memory their badges mean when a card is left out", async () => {
+  const gpus = [{ index: 0, total: 16 * GIB }, { index: 1, total: 16 * GIB, left_out: "code" }];
+  const { window } = loadAppWithPages({ fetchImpl: async (url) => ({ ok: true, status: 200, text: async () => "",
+    json: async () => (String(url).includes("/api/gpus") ? { gpus, gpu_split_indices: [] }
+      : { files: [{ file: "m.gguf", size_bytes: 20 * GIB, fit: "too-big" }], vram: { total: 16 * GIB } }) }) });
+  const open = async (cards) => {
+    const box = window.document.createElement("div");
+    await window.discoverFiles("o/r", box, window.document.createElement("button"), cards, "llm");
+    return box.textContent;
+  };
+  const text = await open(gpus);
+  assert.match(text, /your 16 GB VRAM/);
+  assert.doesNotMatch(text, /split/i, "no hint to split over the card that is left out");
+  assert.doesNotMatch(await open([gpus[0]]), /your 16 GB VRAM/);
+});
+
+test("the line above a search counts the card that is left out only with Safetensors", async () => {
+  const gpus = [{ index: 0, total: 16 * GIB }, { index: 1, total: 16 * GIB, left_out: "code" }];
+  let total = 16 * GIB;
+  const { window } = loadAppWithPages({ fetchImpl: async (url) => ({ ok: true, status: 200, text: async () => "",
+    json: async () => (String(url).includes("/api/gpus") ? { gpus, gpu_split_indices: [] }
+      : { results: [], vram: { total } }) }) });
+  const $ = (id) => window.document.getElementById(id);
+  $("disc-fmt-hf").checked = false;
+  await window.discoverSearch();
+  assert.match($("disc-vram").textContent, /your 16 GB VRAM/);
+  assert.doesNotMatch($("disc-vram").textContent, /combined/);
+  $("disc-fmt-hf").checked = true;
+  total = 32 * GIB;
+  await window.discoverSearch();
+  assert.match($("disc-vram").textContent, /32 GB VRAM combined across 2 GPUs/);
+});
+
 test("vramBasisCaption: no split but a main GPU chosen -> that GPU, not combined", () => {
   const cap = caption();
   // vram_capacity() answers for the chosen main GPU then (an HF load runs on it).

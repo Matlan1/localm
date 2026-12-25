@@ -219,13 +219,14 @@ def notice() -> list:
 
 
 class Look:
-    """A look for a misfit while a terminal command runs. Its lines go to *say* when
-    :meth:`say_found` or :meth:`end` is called."""
+    """A look for a misfit while a terminal command runs, and for what *more* return. Its
+    lines go to *say* when :meth:`say_found` or :meth:`end` is called."""
 
-    def __init__(self, say: Callable[[str], None]) -> None:
+    def __init__(self, say: Callable[[str], None], *more: Callable[[], list]) -> None:
         self._say, self._lines = say, []
-        self._thread = threading.Thread(target=lambda: self._lines.extend(notice()),
-                                        daemon=True, name="card-fit")
+        self._thread = threading.Thread(
+            target=lambda: [self._lines.extend(lines()) for lines in (notice, *more)],
+            daemon=True, name="card-fit")
         self._thread.start()
 
     def say_found(self) -> None:
@@ -244,10 +245,10 @@ class Look:
 _look: Optional[Look] = None
 
 
-def look(say: Callable[[str], None]) -> Callable[[], None]:
+def look(say: Callable[[str], None], *more: Callable[[], list]) -> Callable[[], None]:
     """Start the :class:`Look` of this command; returns its :meth:`Look.end`."""
     global _look
-    _look = Look(say)
+    _look = Look(say, *more)
     return _look.end
 
 

@@ -86,6 +86,7 @@ LANGUAGE_IDS = ["en", "de", "es", "fr"]
 SETTINGS_VIEW_IDS = ["basic", "advanced", "custom"]
 # How much explanation the Settings page shows (see config.py settings_help).
 SETTINGS_HELP_IDS = ["off", "short", "full"]
+GPU_CHOICE_FOLLOWS = ["card", "number"]
 # One name in settings_custom: a letter for the kind (f field, m media field,
 # t speech field, p field of an added plugin, r hand-built setting, c card), ":" and
 # its name. An added plugin names its settings freely.
@@ -381,6 +382,12 @@ CORE_FIELDS: list = [
                  "a GGUF chat model on that card only. Blank still spreads a model "
                  "over every GPU by free VRAM.",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
+    SettingField("gpu_choice_follows", Widget.HIDDEN, "When graphics cards change places",
+                 "What stays when your graphics cards get other numbers: card or number.",
+                 group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
+    SettingField("gpu_choice", Widget.HIDDEN, "Names of the chosen graphics cards",
+                 "Written by localm to notice when a GPU number stands for another card.",
+                 group="Engine", engine_managed=True, tier=Tier.CONFIG_WRITE),
     # HIDDEN: rendered by a ratio-weight input beside each checked device in
     # the "Split across GPUs" row (settings-perf.js renderGpuSplitRatioRow),
     # not the generic settings form - same reasoning as gpu_split_indices
@@ -1880,6 +1887,10 @@ def _validate_one(key: str, val, field: SettingField, default):
             return _validate_settings_custom(key, val)
         if key == "key_presets":
             return _validate_key_presets(val)
+        if key == "gpu_choice_follows":
+            if str(val) in GPU_CHOICE_FOLLOWS:
+                return str(val)
+            raise ValueError(f"{key}: {val!r} is not one of {GPU_CHOICE_FOLLOWS}")
         if key == "main_gpu_index":
             # A HIDDEN NUMBER-shaped field (the dedicated GPU selector renders it,
             # not the generic number box - see its schema comment). val may arrive

@@ -83,6 +83,7 @@ class Facts:
     when it did something else for a request that is no question, or said something
     before it ended without a word. *left* names the places of refused edits that nobody
     made or called not needed, *left_asked* is True when the model was asked about one of them.
+    *named* is where a name that was taken away still stands, which keeps no run from finishing.
     *no_job* is not "" when regular work was asked for and nothing is set up: "other" when the
     model turned to the system's scheduler, else "none"."""
     broke_off: str = ""
@@ -101,6 +102,7 @@ class Facts:
     acted: bool = False
     left: tuple[str, ...] = ()
     left_asked: bool = False
+    named: tuple[str, ...] = ()
     no_job: str = ""
 
 
@@ -166,6 +168,9 @@ class RunEnd:
             said += [_ANSWER[self.answer]] if self.answer else []
         if self.end == NO_CHANGE:
             said.append("no file changed, although the task asks for a change")
+        if facts.named:
+            said.append(f"a name that was taken away still stands at: {'; '.join(facts.named[:10])}"
+                        + (f" and {len(facts.named) - 10} more" if len(facts.named) > 10 else ""))
         return "".join(f"\n\n[{line}]" for line in said)
 
     def tests(self) -> dict:
@@ -178,7 +183,7 @@ class RunEnd:
                                        for name in vars(red)["tests"]]} for red in facts.red]
         return {"red": red, "cut": bool(facts.cut),
                 "gone": list(facts.deleted), "weaker": list(facts.weaker), "passed": facts.tests_pass,
-                "answer": self.answer, "left": list(facts.left), "no_job": bool(facts.no_job),
+                "answer": self.answer, "left": list(facts.left), "named": list(facts.named), "no_job": bool(facts.no_job),
                 "why": {"text": str(why), **getattr(why, "__dict__", {})} if why else None}
 
 
