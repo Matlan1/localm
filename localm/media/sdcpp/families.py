@@ -207,7 +207,7 @@ _FAMILY_DEFAULTS = {
 }
 
 # Wan 2.1 1.3B, and the two-file Wan 2.2 A14B: image to video, and text to video, whose
-# files have the shapes of Wan 2.1 14B. stable-diffusion.cpp takes one CFG for both halves.
+# files have the shapes of Wan 2.1 14B. One CFG serves both halves.
 WAN21_SMALL = Defaults(30, 6.0, 832, 480, 3.0, 16)
 _WAN22_A14B_IMAGE = Defaults(30, 3.5, 832, 480, 5.0, 16, 0.9)
 _WAN22_A14B_TEXT = Defaults(30, 3.5, 832, 480, 3.0, 16, 0.875)

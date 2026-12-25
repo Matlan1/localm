@@ -294,6 +294,18 @@ class _Graph:
             cur = nxt
         return None
 
+    def before(self, nid: str) -> set:
+        """*nid* and every node its inputs lead back to."""
+        seen: set = set()
+        todo = [nid]
+        while todo:
+            cur = todo.pop()
+            if cur in seen or cur not in self.nodes:
+                continue
+            seen.add(cur)
+            todo += [v.node for v in self.nodes[cur]["inputs"].values() if isinstance(v, _Link)]
+        return seen
+
     def of(self, classes) -> list:
         return sorted((nid for nid, n in self.nodes.items() if n["class_type"] in classes),
                       key=lambda x: (len(x), x))
@@ -804,12 +816,12 @@ def convert(data, media: str, reg: Optional[dict] = None) -> tuple[dict, dict]:
                  + "".join(f"; {ROLE_WORDS[r]} conditioning" for r in linked))
             length = _number(g.nodes[lat]["inputs"].get("length"))
             if media == "video" and length is not None:
-                fps = None
+                fps, saver = None, ""
                 for nid in g.of(("CreateVideo", "SaveAnimatedWEBP", "SaveWEBM")):
-                    fps = _number(g.value(nid, "fps", notes))
+                    fps, saver = _number(g.value(nid, "fps", notes)), nid
                     if fps:
                         break
-                between = [nid for nid in g.nodes
+                between = [nid for nid in sorted(g.before(saver))
                            if adds_inbetween_frames(g.nodes[nid]["class_type"])]
                 for nid in between if fps else ():
                     fps /= _number(g.value(nid, "multiplier", notes)) or 1

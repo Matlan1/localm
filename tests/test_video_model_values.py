@@ -80,10 +80,11 @@ def fake_video(tmp_path, monkeypatch):
     monkeypatch.setattr(shared, "arm_idle_timer", lambda seconds=None: None)
     monkeypatch.setattr(sd_runtime, "resolve", lambda choice="auto": sd_runtime.Runtime(
         backend="vulkan", path=tmp_path / "rt"))
+    monkeypatch.setattr(native, "_pyav_problem", lambda: None)
     monkeypatch.setattr(native, "_write_mp4",
                         lambda out, result, fps: Path(out).write_bytes(b"clip"))
     blk = {}
-    for slot in ("model", "t5xxl", "vae"):
+    for slot in ("model", "t5xxl", "clip_vision", "vae"):
         blk[slot] = str(tmp_path / f"{slot}.gguf")
         Path(blk[slot]).write_bytes(b"w")
     return runner, {"backend": "native", "native": blk}
@@ -182,11 +183,15 @@ def test_the_starter_model_and_an_unknown_model(fake_video, tmp_path):
     assert runner.generates[0]["fps"] == 24
 
 
-def test_a_clip_too_long_at_the_models_own_rate_is_refused(wan, tmp_path):
-    runner, s, values = wan
-    ok, msg = native.generate(s, "p", tmp_path / "a.mp4", seconds=16)
-    assert not ok and f"16 s at {values[5]} fps" in msg
-    assert not runner.generates
+def test_a_clip_too_long_at_the_models_own_rate_is_refused_before_anything_is_unloaded(wan):
+    _runner, s, values = wan
+    assert f"16 s at {values[5]} fps" in native.refusal(s=s, seconds=16)
+    assert native.refusal(s=s, seconds=10) is None
+
+
+def test_the_starter_models_values_follow_settings(fake_video):
+    shown = native.status({"native": {"steps": 12, "flow_shift": 8.0}})["recommended"]
+    assert (shown["steps"], shown["flow_shift"], shown["cfg_scale"], shown["fps"]) == (12, 8.0, 6.0, 16)
 
 
 def test_the_route_takes_a_clip_without_a_frame_rate(video_app, tmp_path):
@@ -211,6 +216,7 @@ def test_the_terminal_passes_a_frame_rate_only_when_given(monkeypatch, tmp_path)
 
     from localm.cli import main, media
     calls = []
+    monkeypatch.setattr("localm.plugins.lookup.is_available", lambda name: True)
     monkeypatch.setattr(media, "_via_backend", lambda *a, **k: calls.append(k))
     for extra in ([], ["--fps", "12"]):
         r = CliRunner().invoke(main, ["video", "a fox", "-o", str(tmp_path / "a.mp4"), *extra])
@@ -245,13 +251,25 @@ def test_the_frame_rate_of_a_workflow(graph, rates):
     assert video_rates(graph) == rates
 
 
+def test_a_field_of_the_workflow_set_for_the_job_counts():
+    assert video_rates(_graph(32, 2), {"10": {"fps": 48}, "90": {"multiplier": 3}}) == (48, 3)
+
+
+def test_files_with_and_without_added_frames_keep_one_length():
+    graph = _graph(32, 2)
+    graph["95"] = {"class_type": "SaveWEBM", "inputs": {"images": ["9", 0], "fps": 16}}
+    assert video_rates(graph) == (32, 2)
+    comfy.set_video_fps(graph, 24)
+    assert (graph["10"]["inputs"]["fps"], graph["95"]["inputs"]["fps"]) == (24, 12)
+
+
 @pytest.mark.parametrize("graph,asked,written,frames", [
     (_graph(16), {}, 16, 81),
     (_graph(24), {}, 24, 121),
     (_graph(16), {"fps": 24}, 24, 121),
     (_graph(32, 2), {}, 32, 81),
     (_graph(32, 2), {"fps": 24}, 24, 61),
-    (_graph(16), {"workflow_inputs": {"10": {"fps": 8}}}, 8, 41),
+    (_graph(23.976), {}, 23.976, 121),
     (_graph(["91", 0]) | {"91": {"class_type": "GetVideoComponents", "inputs": {}}}, {}, 24, 121),
 ])
 def test_a_comfyui_clip_keeps_its_length(tmp_path, graph, asked, written, frames):
@@ -283,3 +301,18 @@ def test_an_imported_workflow_is_not_made_at_the_doubled_rate(ui):
     wf, report = ci.convert(_ui(api) if ui else api, "video", reg={})
     assert (wf["params"]["fps"], wf["params"]["seconds"]) == (16, 5.06)
     assert any("RIFE VFI" in n and "keeps its length" in n for n in report["notes"])
+
+
+def test_an_import_leaves_out_added_frames_of_another_file():
+    api = {
+        "7": {"class_type": "EmptyHunyuanLatentVideo",
+              "inputs": {"width": 832, "height": 480, "length": 81, "batch_size": 1}},
+        "8": {"class_type": "KSampler", "inputs": {"seed": 1, "steps": 30, "cfg": 6.0,
+                                                   "latent_image": ["7", 0]}},
+        "9": {"class_type": "VAEDecode", "inputs": {"samples": ["8", 0]}},
+        "10": {"class_type": "CreateVideo", "inputs": {"images": ["9", 0], "fps": 16.0}},
+        "12": {"class_type": "FILM VFI", "inputs": {"frames": ["9", 0], "multiplier": 2}},
+        "13": {"class_type": "CreateVideo", "inputs": {"images": ["12", 0], "fps": 32.0}},
+    }
+    wf, _report = ci.convert(api, "video", reg={})
+    assert (wf["params"]["fps"], wf["params"]["seconds"]) == (16, 5.06)

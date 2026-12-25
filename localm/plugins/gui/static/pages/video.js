@@ -54,7 +54,7 @@ const videoGallery = createGallery({
     $("video-image").value = m.input_image || "";
     $("video-end-image").value = (m.input_files || {}).end_image || m.end_image || "";
     $("video-seconds").value = m.seconds ?? "";
-    $("video-fps").value = m.fps ?? "";
+    $("video-fps").value = m.fps <= Number($("video-fps").max) ? m.fps : "";
     $("video-width").value = m.width ?? "";
     $("video-height").value = m.height ?? "";
     $("video-seed").value = m.seed ?? "";

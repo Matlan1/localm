@@ -388,6 +388,8 @@ def status(s: dict) -> dict:
         "loaded": shared.worker_pid() is not None,
         "recommended": {
             "name": rec.name, **rec.values.shown(),
+            **{k: v for k, v in _native_block(s).items()
+               if k in ("steps", "cfg_scale", "flow_shift") and v is not None},
             "size_bytes": sum(p.size_bytes for p in rec.parts),
             "parts": [{"role": p.role, "repo": p.repo, "file": p.file, "spec": p.spec,
                        "filename": p.filename, "size_bytes": p.size_bytes,
@@ -418,10 +420,10 @@ def vram_estimate_bytes(s: dict) -> Optional[int]:
     return int(total * 1.2) + COMPUTE_ALLOWANCE_BYTES
 
 
-def job_fps(fps: Optional[int], values: Optional[families.Defaults]) -> int:
-    """The frame rate of a job: *fps* when given, else the one of the model with the
-    defaults *values*, else ``UNKNOWN_MODEL_FPS``."""
-    return int(fps or (values.fps if values else None) or UNKNOWN_MODEL_FPS)
+def job_fps(fps: Optional[float], values: Optional[families.Defaults]) -> int:
+    """The frame rate of a job, a whole number: *fps* when given, else the one of the model
+    with the defaults *values*, else ``UNKNOWN_MODEL_FPS``."""
+    return max(1, round(fps or (values.fps if values else None) or UNKNOWN_MODEL_FPS))
 
 
 def _too_many_frames(seconds: float, fps: int) -> Optional[str]:
@@ -525,8 +527,8 @@ def refusal(*, model_overrides=None, placement=None, width=None, height=None,
     settings), an unknown sampler in Settings is refused
     (``sampling.settings_refusal``), and with an *input_image* or *end_image* too
     a configured model known not to take a start or end image; others are
-    checked once loaded. Without *fps* the clip's length is checked by ``_generate``,
-    which knows the model's own frame rate."""
+    checked once loaded. Without *fps* the clip's length is checked at the frame rate of
+    the configured model."""
     if unsupported:
         return ("The native video backend does not support: "
                 + ", ".join(sorted(unsupported)) + ".")
@@ -547,8 +549,13 @@ def refusal(*, model_overrides=None, placement=None, width=None, height=None,
         bad = check_size(int(width), int(height))
         if bad:
             return bad
+    if seconds is not None and fps is None and s is not None:
+        try:
+            fps = job_fps(None, resolve_models(s)["defaults"])
+        except Exception:  # noqa: BLE001 - the job itself names what is wrong with the model.
+            fps = None
     if seconds is not None and fps is not None:
-        bad = _too_many_frames(seconds, int(fps))
+        bad = _too_many_frames(seconds, job_fps(fps, None))
         if bad:
             return bad
     if s is not None:
@@ -811,7 +818,7 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
               instance_token: Optional[str] = None,
               negative_prompt: Optional[str] = None,
               seconds: float = 5.0,
-              fps: Optional[int] = None,
+              fps: Optional[float] = None,
               width: Optional[int] = None,
               height: Optional[int] = None,
               steps: Optional[int] = None,
@@ -875,9 +882,6 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
     rec = models["recommended"]
     defaults = models.get("defaults")
     fps = job_fps(fps, defaults)
-    refused = _too_many_frames(seconds, fps)
-    if refused:
-        return False, refused
     refused = sampling.settings_refusal(blk, "video", steps)
     if refused:
         return False, refused

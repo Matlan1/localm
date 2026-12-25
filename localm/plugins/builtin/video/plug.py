@@ -53,7 +53,7 @@ class VideoRequest(BaseModel):
     prompt: str                       # scene description (motion verbs matter)
     negative_prompt: str | None = None
     seconds: float = 5.0
-    fps: int | None = None            # the model's or the workflow's own
+    fps: float | None = Field(None, allow_inf_nan=False)  # the model's or the workflow's own
     width: int | None = None
     height: int | None = None
     steps: int | None = None

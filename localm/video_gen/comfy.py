@@ -354,7 +354,7 @@ def generate_video(
     *,
     negative_prompt: Optional[str] = None,
     seconds: float = 5.0,
-    fps: Optional[int] = None,
+    fps: Optional[float] = None,
     width: Optional[int] = None,
     height: Optional[int] = None,
     steps: Optional[int] = None,
