@@ -286,8 +286,7 @@ _CUDA_TOOLKIT = {os_fragment: {f"cuda-{major}": _pinned_cuda_toolkit(os_fragment
 # Upstream's own CUDA 12 build for Linux x64, beside the one of _CUDA_LINUX_REPO.
 _CUDA_UPSTREAM = "cuda-12-upstream"
 
-# The oldest glibc the Linux CUDA builds load with, and the oldest one the builds for x64 load
-# with once older_glibc.py has adapted them.
+# The oldest glibc the Linux CUDA builds load with; the same for x64 once older_glibc.py adapted them.
 _CUDA_LINUX_GLIBC = (2, 38)
 _CUDA_LINUX_GLIBC_ADAPTED = (2, 34)
 
