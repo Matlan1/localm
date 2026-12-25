@@ -208,6 +208,13 @@ def _run_localm(args: list, say: Say) -> tuple:
     return steps_update.run_child(selfcmd.argv(*args), cwd=os.getcwd(), env=os.environ, say=say)
 
 
+def _chosen(item: str) -> bool:
+    """Whether the person set the engine of pictures or of video to the build *item*."""
+    from localm.config import load_config
+    config = load_config()
+    return any(((config.get(kind) or {}).get("native") or {}).get("runtime") == item for kind in ("image", "video"))
+
+
 def _prepare_folders(root: Path, update_id: str, name: str, plan: dict, out: dict,
                      say: Say) -> Optional[dict]:
     """Fetch and test each build of the sd.cpp or KoboldCpp runtime the update installs.
@@ -232,18 +239,14 @@ def _prepare_folders(root: Path, update_id: str, name: str, plan: dict, out: dic
                 runtime.install(item, into=into, on_progress=say)
             except sdcpp.VcRuntimeMissingError as e:
                 why = " ".join(str(e).split()).rstrip(".")
-                out["notes"].append(f"the {item} build of the {plan['label']} {plan['target']} was not installed "
-                                    f"({why}). LocaLM installs it when it is needed")
+                out["notes"].append(f"the {item} build of the {plan['label']} {plan['target']} is installed "
+                                    f"when it is needed ({why})")
             except (sdcpp.LoadTestError, kobold.LoadTestError) as e:
                 why = " ".join(str(e).split()).rstrip(".")
-                if runtime is kobold:
-                    out["notes"].append(f"the {item} build of the {plan['label']} {plan['target']} does not work here "
-                                        f"({why}). LocaLM tries it again with the next piece of music")
-                else:
-                    out["notes"].append(
-                        f"the {item} build of the {plan['label']} {plan['target']} does not work here ({why}). "
-                        "Set to automatic, LocaLM makes pictures and videos with another build and tries this one "
-                        "again when the graphics card, its driver or its libraries change")
+                out["notes"].append(
+                    f"the {item} build of the {plan['label']} {plan['target']} does not work here ({why})"
+                    + ("; pictures and videos are made with another one" if runtime is sdcpp and not _chosen(item) else ""))
+                if runtime is sdcpp:
                     mark = into / f"{plan['target']}-{item}"
                     mark.mkdir(exist_ok=True)
                     (mark / sdcpp.FAILED_MARKER).write_text(json.dumps(

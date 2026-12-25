@@ -434,8 +434,8 @@ def test_steps_of_another_schema_fail_the_update(update, spec):
 
 # ------------------------------------------------------- builds that do not run here
 
-@pytest.mark.parametrize("name", ["sdcpp", "koboldcpp"])
-def test_a_media_build_that_does_not_run_here_is_left_out_with_a_note(tmp_path, monkeypatch, name):
+@pytest.mark.parametrize("name, chosen", [("sdcpp", False), ("sdcpp", True), ("koboldcpp", False)])
+def test_a_media_build_that_does_not_run_here_is_left_out_with_a_note(tmp_path, monkeypatch, name, chosen):
     from localm.cli import update_prepare
     from localm.media.koboldcpp import runtime as kobold
     from localm.media.sdcpp import runtime as sdcpp
@@ -451,14 +451,14 @@ def test_a_media_build_that_does_not_run_here_is_left_out_with_a_note(tmp_path, 
             return
         raise runtime.LoadTestError("the launcher could not be started")
     monkeypatch.setattr(runtime, "install", install)
+    monkeypatch.setattr("localm.config.load_config", lambda: {"video": {"native": {"runtime": "bad" if chosen else "auto"}}})
     out: dict = {"notes": []}
     plan = {"label": "native runtime", "target": "v2", "current": "v1", "items": ["bad", "good"]}
     part = update_prepare._prepare_folders(root, ID, name, plan, out, lambda _t: None)
     assert part["kind"] == "folders" and len(out["notes"]) == 1
     note = out["notes"][0]
-    assert "does not work here (the launcher could not be started). " in note
-    assert ("with another build" if name == "sdcpp" else "the next piece of music") in note
-    assert "localm setup" not in note
+    assert note.startswith("the bad build of the native runtime v2 does not work here (the launcher could not be started)")
+    assert note.endswith("; pictures and videos are made with another one") is (name == "sdcpp" and not chosen)
     assert (steps.Place(base, ID).new(mover.WHOLE) / "v2-good" / "launcher").is_file()
 
 

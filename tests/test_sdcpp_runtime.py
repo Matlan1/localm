@@ -767,25 +767,70 @@ def test_auto_fetches_no_other_engine_that_was_never_there(fake_release, monkeyp
     assert fake_release == ["fake-vulkan.zip"]
 
 
-def test_the_environment_an_update_tries_a_version_in_has_amds_libraries(tmp_path):
-    """It holds the packages that change and finds the others through a ``.pth`` file
-    (``steps_packages.Future``); one that changes counts in its new version only."""
+_WHAT_THE_ENGINES_FIND = """
+import json
+from localm.inference.backends.llamacpp import _loader
+from localm.media.sdcpp import runtime
+said = {b: runtime.extra_dirs_for(b) for b in runtime.BACKENDS}
+said["text"] = _loader.rocm_runtime_dirs()
+print(json.dumps({k: [str(d) for d in v if "_rocm_sdk_" in str(d)] for k, v in said.items()}))
+"""
+
+
+def test_every_engine_finds_in_the_environment_of_an_update_what_it_finds_installed(tmp_path):
+    """An update tests the engines in an environment that holds the packages that change and
+    finds the others through a ``.pth`` file (``steps_packages.Future``). A package that
+    changes counts in its new version only."""
     import subprocess
     import sys
 
     from localm.update_mechanism import steps_packages
-    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(tmp_path / "stage")], check=True)
-    python = steps_packages.python_in(tmp_path / "stage")
     windows = sys.platform == "win32"
     inside = "Lib/site-packages" if windows else f"lib/python3.{sys.version_info[1]}/site-packages"
-    stage, installed = tmp_path / "stage" / inside, tmp_path / "installed"
     sub, name = ("bin", "hipblas.dll") if windows else ("lib", "libhipblas.so.3")
-    for site_dir, package in ((installed, "_rocm_sdk_libraries"), (installed, "_rocm_sdk_core"), (stage, "_rocm_sdk_core")):
-        (site_dir / package / sub).mkdir(parents=True)
-        (site_dir / package / sub / name).write_bytes(b"")
-    (stage / steps_packages._LINK).write_text(f"import site; site.addsitedir({str(installed)!r})\n", encoding="utf-8")
-    code = (f"import runpy; m = runpy.run_path({str(Path(runtime.__file__).parents[2] / 'rocm_paths.py')!r})\n"
-            "print(*m['rocm_runtime_dirs'](), sep='\\n')")
-    said = subprocess.run([str(python), "-I", "-c", code], check=True, capture_output=True, text=True).stdout.splitlines()
-    found = [os.path.realpath(line) for line in said if "_rocm_sdk_" in line]
-    assert found == [os.path.realpath(d / sub) for d in (stage / "_rocm_sdk_core", installed / "_rocm_sdk_libraries")]
+    ours = [p for p in sys.path if Path(p).name == "site-packages"]
+
+    def environment(folder, packages, links):
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(folder)], check=True)
+        for package in packages:
+            (folder / inside / package / sub).mkdir(parents=True)
+            (folder / inside / package / sub / name).write_bytes(b"")
+        lines = [f"import site; site.addsitedir({str(link)!r})\n" for link in links]
+        (folder / inside / steps_packages._LINK).write_text("".join(lines), encoding="utf-8")
+        said = subprocess.run([str(steps_packages.python_in(folder)), "-c", _WHAT_THE_ENGINES_FIND], check=True,
+                              capture_output=True, text=True, cwd=Path(runtime.__file__).parents[3]).stdout
+        return {engine: [Path(d) for d in found] for engine, found in json.loads(said.splitlines()[-1]).items()}
+
+    both = ["_rocm_sdk_core", "_rocm_sdk_libraries"]
+    installed = environment(tmp_path / "installed", both, ours)
+    tried = environment(tmp_path / "tried", both[:1], [tmp_path / "installed" / inside, *ours])
+    assert [d.parent.name for d in installed["rocm"]] == [d.parent.name for d in installed["text"]] == both
+    assert {k: [d.parent.name for d in v] for k, v in tried.items()} == {
+        k: [d.parent.name for d in v] for k, v in installed.items()}
+    assert ["tried" in d.parts for d in tried["rocm"]] == [True, False]
+
+
+#: Who asks for the folders of this interpreter instead of importing, and why the environment
+#: of an update is no trouble there: only rocm_paths follows its ``.pth`` file.
+_FOLDERS_OF_THIS_INTERPRETER = {
+    "rocm_paths.py": "takes every folder Python imports from",
+    "hwdetect.py": "installed_torch: the update names the environment it asks about",
+    "updater_parts.py": "the environment to repair, never that of an update",
+    "applaunch.py": "LocaLM.exe, never started by an update's preparation",
+    "cli/plugins.py": "a command of the person",
+    "updater.py": "whether localm itself was installed by pip",
+    "install_manifest.py": "what an uninstall may not delete",
+    "_mp_spawn.py": "worker processes; takes sys.path of the one that starts them"}
+
+
+def test_no_other_part_looks_for_packages_as_folders():
+    import ast
+    package = Path(runtime.__file__).parents[2]
+    found = set()
+    for path in package.rglob("*.py"):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Attribute) and (
+                    node.attr in ("getsitepackages", "getusersitepackages")
+                    or ast.unparse(node) in ("sys.prefix", "sysconfig.get_paths", "sysconfig.get_path")):
+                found.add(path.relative_to(package).as_posix())
+    assert found == set(_FOLDERS_OF_THIS_INTERPRETER)
