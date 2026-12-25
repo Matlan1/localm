@@ -2184,7 +2184,7 @@ export async function startCoderSession(opts = {}) {
     const started = coder.sessions.get(info.id);
     for (const note of info.notes || []) {
       toast(note);
-      if (started) feedAppend(started, el("div", "feed-info", note));
+      if (started) feedAppend(started, el("div", "feed-info", pageText(note)));
     }
     if (info.resumed) toast(t("coder.session.resumedToast"));
     else if (resume) toast(t("coder.session.noSavedResume"));

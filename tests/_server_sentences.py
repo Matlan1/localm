@@ -16,7 +16,7 @@ _PULL = "localm pull a/b:c.gguf --type vae --sha256 " + "ab12" * 16
 _MODELS = ("localm rm my B\u00fccher and localm rm b", "localm rm b")
 #: What stands in a gap, by the expression the server puts there.
 VALUES = {
-    "Path(path).name": ("m-1.gguf",), "escape(dest.name)": ("mmproj-1.gguf",), "model_name": ("phi-3",), "path.name": ("bge.gguf",),
+    "Path(path).name": ("M\u00fcller 1.gguf",), "escape(dest.name)": ("mmproj M\u00fcller.gguf",), "model_name": ("phi-3",), "path.name": ("bge.gguf",),
     "len(still_gone)": ("12",), "limit": ("50",), "len(recs)": ("3",), "len(parts)": ("2",), "len(group)": ("3",), "int(elapsed)": ("45",),
     "' and '.join(('localm rm ' + escape(n) for n, _ in taken))": _MODELS, "removals": _MODELS, "repo_id": ("owner/repo",),
     "tool": ("edit_file",), "parts[0]": ("restored D:\\my b\u00fccher\\a.py (12 lines)", "deleted D:\\my b\u00fccher\\a.py (file was new)"),
