@@ -210,7 +210,7 @@ def test_a_name_the_map_has_no_room_for_is_found(tmp_path):
 def test_too_many_places_are_summed_up(tmp_path):
     _project(tmp_path, a__many_dot_py="cart.add(1)\n" * 250, b__few_dot_py="shop.add(1)\nadd(2)\n")
     result = tool_find_references(tmp_path, "add")
-    assert "252 call(s)" in result.output and result.truncated and len(result.output) <= 8000
+    assert "252 call(s)" in result.output and result.output.count(": cart.add(1)") == 250 and not result.truncated
     assert "Before the name in calls: cart 250, shop 1, nothing 1" in result.output
     assert "By folder: a 250, b 2" in result.output
 
@@ -375,10 +375,10 @@ def test_a_path_limits_the_search(tmp_path, path, files):
     assert {line.split(":")[0].strip() for line in text.splitlines() if line.startswith("  ")} == files
 
 
-@pytest.mark.parametrize("path", ["../other", "/etc/hosts", "C:/Windows/win.ini", "C:\\Windows", "//host/share/x", "\\\\host\\share", "nowhere"])
+@pytest.mark.parametrize("path", ["../other", "<whole>/other/a.py", "<whole>\\other", "//host/share/x", "\\\\host\\share", "nowhere"])
 def test_a_path_out_of_the_project_or_to_nothing_is_refused(tmp_path, path):
     _project(tmp_path, other__a_dot_py="total(1)\n", p__b_dot_py="total(1)\n")
-    result = tool_find_references(tmp_path / "p", "total", path=path)
+    result = tool_find_references(tmp_path / "p", "total", path=path.replace("<whole>", str(tmp_path)))
     assert not result.ok and "total(1)" not in result.output
 
 
