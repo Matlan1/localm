@@ -372,6 +372,20 @@ test("what a stop left running can be stopped again", async () => {
   assert.deepEqual([v.server.sent, v.title(), v.buttons()], [[["stop", "job"]], "Server stopped", []]);
 });
 
+test("a program that ended before the second stop gives no error, and a second page follows", async () => {
+  const LEFT = { ...RECORD, state: "killed", left: 1 };
+  const gone = { ...LEFT, left: 0, outcome: "already killed", answer: { scope: "job", remembered: false, note: "" } };
+  const v = await serverLine({ job: LEFT, reply: () => gone });
+  await v.click("stop");
+  assert.equal(v.title(), "Server stopped");
+  assert.equal(v.window.document.getElementById("toast").textContent, "");
+  const other = await serverLine({ job: LEFT });
+  assert.equal(other.title(), "The server was not fully stopped");
+  other.server.job = { ...LEFT, left: 0 };
+  await other.tell({ type: "job_changed", job_id: "job_p", state: "killed" });
+  assert.deepEqual([other.title(), other.buttons()], ["Server stopped", []]);
+});
+
 test("the keyboard stays on its button, and goes to the line when that is gone", async () => {
   const v = await serverLine();
   const at = () => v.window.document.activeElement;

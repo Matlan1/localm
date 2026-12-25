@@ -369,6 +369,15 @@ class BackgroundJob:
         be checked. Under ``self._lock``."""
         return int(self._poll() is None)
 
+    def _recount_left(self) -> None:
+        """Bring ``left`` up to date once a stop left something running, and have
+        it told when it changed. Under ``self._lock``."""
+        before = self.left
+        if before:
+            self.left = self._count_left()
+            if self.left != before:
+                _note_change(self)
+
     def _stop_left(self) -> str:
         """Stop what an earlier stop left running. Under ``self._lock``."""
         if self._poll() is None:
@@ -387,7 +396,8 @@ class BackgroundJob:
         itself still runs, or "already <state>"."""
         with self._lock:
             if self.state != "running":
-                if self.left and self._count_left():
+                self._recount_left()
+                if self.left:
                     return self._stop_left()
                 return f"already {self.state}"
             # Reaped here, under the lock, so the pid cannot be recycled between
@@ -432,8 +442,7 @@ class BackgroundJob:
 
     def status(self) -> dict:
         with self._lock:
-            if self.left:
-                self.left = self._count_left()
+            self._recount_left()
             return {
                 "id": self.id,
                 "kind": self.kind,

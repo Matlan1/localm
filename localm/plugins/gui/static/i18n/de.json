@@ -436,7 +436,7 @@
   "coder.bg.droppedAgent.other": "{count} Hintergrund-Unteragenten-Ergebnisse wurden verworfen, bevor sie abgerufen werden konnten, und sind verloren.",
   "coder.bg.droppedOther.one": "{count} älterer abgeschlossener Job ist aus dieser Liste herausgefallen (sie ist pro Art begrenzt) und kann nicht mehr abgefragt werden.",
   "coder.bg.droppedOther.other": "{count} ältere abgeschlossene Jobs sind aus dieser Liste herausgefallen (sie ist pro Art begrenzt) und können nicht mehr abgefragt werden.",
-  "coder.bg.emptyHint": "Der Agent startet diese mit run_shell_background oder spawn_agent_background; sie erscheinen hier, während sie laufen.",
+  "coder.bg.emptyHint": "Server und längere Aufgaben, die der Coder nebenher laufen lässt, erscheinen hier.",
   "coder.bg.emptyTitle": "Noch keine Hintergrundarbeit",
   "coder.bg.exitCode": "Exit {code}",
   "coder.bg.finishedHeading": "Abgeschlossen",

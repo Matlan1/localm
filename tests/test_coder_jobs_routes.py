@@ -615,6 +615,45 @@ def test_the_page_is_told_once_that_a_job_was_kept_let_go_or_ended(app, tmp_path
         assert _changes(elsewhere) == []
 
 
+class _Leftover:
+    """A program of a job that lives on until its second kill."""
+    pid = 4242
+
+    def __init__(self):
+        self.kills = 0
+
+    def kill(self):
+        self.kills += 1
+
+
+@pytest.mark.parametrize("ending", ["a second stop", "by itself"])
+def test_what_a_stop_left_running_is_told_and_stopped_again(app, tmp_path, monkeypatch, ending):
+    monkeypatch.setattr(bg, "_KILL_GRACE", 1.0)
+    program = _Leftover()
+    alive = lambda self: [program] if program.kills < 2 else []     # noqa: E731
+    with TestClient(app) as client:
+        _sid, session = _gui_session(client, tmp_path)
+        job_id = _job_in(client, session, tmp_path)
+        bg.get_registry().set_disposition(job_id, "keep")
+        monkeypatch.setattr(bg.ShellJob, "_surviving_descendants", alive)
+        url = f"/api/coder/jobs/{job_id}"
+        first = client.post(f"{url}/stop", headers=OWNER).json()
+        assert (first["state"], first["left"]) == ("killed", 1)
+        (listed,) = client.get("/api/coder/jobs", headers=OWNER).json()["jobs"]
+        assert (listed["left"], listed["disposition"]) == (1, "keep")
+        _until(lambda: _changes(session), [(job_id, "running"), (job_id, "killed")])
+        if ending == "by itself":
+            program.kills = 2
+        again = client.post(f"{url}/stop", headers=OWNER)
+        assert again.status_code == 200
+        assert (again.json()["state"], again.json()["left"]) == ("killed", 0)
+        assert again.json()["outcome"] == ("killed" if ending == "a second stop" else "already killed")
+        assert program.kills == 2
+        _until(lambda: _changes(session)[2:], [(job_id, "killed")])
+        (listed,) = client.get("/api/coder/jobs", headers=OWNER).json()["jobs"]
+        assert listed["left"] == 0
+
+
 def test_a_sub_agent_that_ends_tells_the_page_nothing(app, tmp_path):
     class _Agentish(bg.BackgroundJob):
         kind = "agent"

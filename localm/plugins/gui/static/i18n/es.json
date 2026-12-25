@@ -449,7 +449,7 @@
   "coder.bg.droppedAgent.other": "{count} resultados de subagentes en segundo plano se descartaron antes de poder recogerse y se han perdido.",
   "coder.bg.droppedOther.one": "{count} trabajo terminado antiguo ha salido de esta lista (tiene un límite por tipo) y ya no se puede consultar.",
   "coder.bg.droppedOther.other": "{count} trabajos terminados antiguos han salido de esta lista (tiene un límite por tipo) y ya no se pueden consultar.",
-  "coder.bg.emptyHint": "El agente los inicia con run_shell_background o spawn_agent_background; aparecen aquí mientras se ejecutan.",
+  "coder.bg.emptyHint": "Aquí aparecen los servidores y las tareas largas que el coder ejecuta mientras trabaja.",
   "coder.bg.emptyTitle": "Aún no hay trabajo en segundo plano",
   "coder.bg.exitCode": "salida {code}",
   "coder.bg.finishedHeading": "Terminados",

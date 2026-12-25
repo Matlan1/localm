@@ -566,7 +566,7 @@ export const I18N_EN = {
   "coder.bg.droppedOther.one": "{count} older finished job has aged out of this list (it is capped per kind) and can no longer be checked.",
   "coder.bg.droppedOther.other": "{count} older finished jobs have aged out of this list (it is capped per kind) and can no longer be checked.",
   "coder.bg.emptyHint":
-    "The agent starts these with run_shell_background or spawn_agent_background; they show up here while they run.",
+    "Servers and longer tasks that the coder runs alongside its work appear here.",
   "coder.bg.emptyTitle": "No background work yet",
   "coder.bg.exitCode": "exit {code}",
   "coder.bg.finishedHeading": "Finished",

@@ -449,7 +449,7 @@
   "coder.bg.droppedAgent.other": "{count} résultats de sous-agents en arrière-plan ont été abandonnés avant d'avoir pu être récupérés, et ils sont perdus.",
   "coder.bg.droppedOther.one": "{count} ancienne tâche terminée est sortie de cette liste (elle est plafonnée par type) et ne peut plus être consultée.",
   "coder.bg.droppedOther.other": "{count} anciennes tâches terminées sont sorties de cette liste (elle est plafonnée par type) et ne peuvent plus être consultées.",
-  "coder.bg.emptyHint": "L'agent les lance avec run_shell_background ou spawn_agent_background ; elles apparaissent ici pendant leur exécution.",
+  "coder.bg.emptyHint": "Les serveurs et les longues tâches que le coder fait tourner pendant son travail apparaissent ici.",
   "coder.bg.emptyTitle": "Aucune tâche en arrière-plan pour l'instant",
   "coder.bg.exitCode": "code de sortie {code}",
   "coder.bg.finishedHeading": "Terminées",
