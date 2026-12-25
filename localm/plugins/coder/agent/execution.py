@@ -512,7 +512,7 @@ class _ExecutionMixin:
         def run_nothing(self) -> bool: ...
 
         def says_no(self) -> str: ...
-        def _tests_instead(self, interactive: bool, brief: bool) -> str: ...
+        def _own_check_next(self, brief: bool) -> str: ...
         _refused_tests: dict
         _last_test_run_at: float
         _test_jobs_read: set[str]
@@ -2199,8 +2199,8 @@ class _ExecutionMixin:
         self._audit.notice("confirmation_denied", result.output)
         self._step_ended(call, NOT_RUN, summary, because(
             "own_data" if reason.startswith("localm-") else "needs_approval"))
-        instead = self._tests_instead(False, brief=True) if _is_test_run(call) else ""
-        return result.noted(f" {instead}") if instead else result
+        own = self._own_check_next(brief=True) if _is_test_run(call) else ""
+        return result.noted(f" {own}") if own else result
 
     def _not_approved(self, call: ToolCall, interactive: bool) -> ToolResult:
         """The result of *call* after its confirmation was not approved: it was
@@ -2217,7 +2217,7 @@ class _ExecutionMixin:
         self._remember_refusal(call, asked_again=unanswered or bool(ended))
         if tested:
             self._root_agent()._refused_tests[_test_key(call)] = (
-                "nobody answered the question about it" if unanswered or ended or stopped else "you said no to running it")
+                "nobody answered the question about it" if unanswered or ended else "you said no to running it")
         if ended:
             self._stop_for_prompt_end(ended)
             if interactive:
@@ -2251,7 +2251,10 @@ class _ExecutionMixin:
             print_tool_result(call.name, result, verbose=False)
         self._step_ended(call, outcome, summary, because(code))
         if tested and outcome == DECLINED:
-            result.output = f"{err_msg}\n{self._tests_instead(interactive, brief=bool(reject_reason))}"
+            own = self._own_check_next(brief=bool(reject_reason))
+            result.output = f"{err_msg}\nThis run did not start" + (
+                f". {own}" if own else "." if reject_reason else
+                "; do not start it again. When your change is done, end your answer and say what was not tested.")
         return result
 
     def _search_root(self):

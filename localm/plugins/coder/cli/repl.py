@@ -382,6 +382,7 @@ def _repl(agent: Agent) -> None:
                                        agent.goal_max_iters, agent.cwd,
                                        interactive=True)
                 finally:
+                    agent.goal_running = None
                     _warn_goal_run_sensitive_changes(agent, before)
             else:
                 if attachments:

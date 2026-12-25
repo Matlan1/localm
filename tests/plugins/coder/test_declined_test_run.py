@@ -8,11 +8,12 @@ import sys
 
 import pytest
 
-from localm.plugins.coder import display
+from localm.plugins.coder import display, verify
+from localm.plugins.coder.cli import _run_goal_loop, repl
 from localm.plugins.coder.confirm import mark_unanswered
 from localm.plugins.coder.parser import ToolCall
 from localm.plugins.coder.project_checks import settle
-from localm.plugins.coder.tools import ToolResult
+from tests.plugins.coder.test_goal_repl import _drive_repl_with_one_message
 from tests.plugins.coder.test_loose_call_format import _agent, _Backend, _texts, _xml
 from tests.plugins.coder.test_run_end import _PY, _RIGHT, _SCRIPT, _WRONG, _write
 
@@ -23,11 +24,9 @@ _FIX, _TEST, _DONE = _write(_RIGHT), _xml("run_shell", command="make test"), "Fi
 _NO = "Rejected by user."
 _RUNS = f"This run did not start. LocaLM runs `{_NAME}` itself when you end your answer, and you get the result if it fails."
 _LATER = _RUNS.replace("your answer,", "your answer, if you change a file first,")
-_ASKS = f"This run did not start. LocaLM asks the person whether it may run `{_NAME}` itself when you end your answer."
-_NOTHING = "This run did not start, and LocaLM does not run the tests either."
-_SAY_SO = " End your answer and say that they did not run after your change."
-_GO_ON = " Go on without it, and say in your answer that they did not run."
-_JUST_THIS = "This run did not start, and LocaLM does not run it either."
+_ASKS = f"This run did not start. LocaLM asks the person about `{_NAME}` itself."
+_END = "This run did not start; do not start it again. When your change is done, end your answer and say what was not tested."
+_AT_END = f"LocaLM runs `{_NAME}` itself at the end."
 
 
 def _start(folder, replies, said=None, act=lambda agent: None, allowed=("write_file", "run_hook"), **kwargs):
@@ -96,7 +95,7 @@ def test_a_question_nobody_answered_is_not_announced_again(tmp_path):
     agent = _start(tmp_path, [_FIX, _TEST, _DONE])
     agent.checks_asker = lambda names: None
     agent.run_task("Fix add in calc.py")
-    assert _told(agent) == [f"{_NO}\n{_NOTHING}{_SAY_SO}"] and _ran(tmp_path) == 0
+    assert _told(agent) == [f"{_NO}\n{_END}"] and _ran(tmp_path) == 0
 
 
 def test_a_check_that_is_asked_about_every_time_is_announced_as_a_question(tmp_path):
@@ -110,76 +109,105 @@ def test_a_check_that_is_asked_about_every_time_is_announced_as_a_question(tmp_p
     (None, lambda agent: None, {"verify_cmd": None}),
     (True, lambda agent: agent.set_run_nothing(True), {}),
     (True, lambda agent: agent.set_plan_mode(True), {}),
-], ids=["declined", "none known", "run nothing", "plan mode"])
-def test_when_nothing_runs_the_model_is_told_to_say_so(tmp_path, said, act, kwargs):
+    (None, lambda agent: setattr(agent, "goal_cmd", _CHECK), {"verify_cmd": None}),
+], ids=["declined", "none known", "run nothing", "plan mode", "a goal that does not run"])
+def test_when_nothing_is_certain_nothing_is_promised(tmp_path, said, act, kwargs):
     agent = _start(tmp_path, [_FIX, _TEST, _DONE], said, act, **kwargs)
     agent.run_task("Fix add in calc.py")
-    assert _told(agent) == [f"{_NO}\n{_NOTHING}{_SAY_SO}"] and _ran(tmp_path) == 0
+    assert _told(agent) == [f"{_NO}\n{_END}"] and _ran(tmp_path) == 0
 
 
-def test_without_a_change_the_model_goes_on(tmp_path):
-    agent = _start(tmp_path, [_TEST, _DONE], verify_cmd=None)
+def test_an_open_question_before_a_change_is_announced_for_after_one(tmp_path):
+    agent = _start(tmp_path, [_TEST, _DONE])
     agent.run_task("Fix add in calc.py")
-    assert _told(agent) == [f"{_NO}\n{_NOTHING}{_GO_ON}"]
+    assert _told(agent) == [f"{_NO}\n{_ASKS[:-1]}, if you change a file first."] and _ran(tmp_path) == 0
 
 
 def test_changes_that_are_only_shown_bring_no_check(tmp_path):
     agent = _start(tmp_path, [_FIX, _TEST, _DONE], said=True)
     agent.patch_mode = True
     agent.run_task("Fix add in calc.py")
-    assert _told(agent) == [f"{_NO}\n{_NOTHING}{_GO_ON}"] and _ran(tmp_path) == 0
+    assert _told(agent) == [f"{_NO}\n{_END}"] and _ran(tmp_path) == 0
 
 
-@pytest.mark.parametrize("check, fact", [
-    (_CHECK, _RUNS.replace("when you end your answer", "at the end")), (None, _NOTHING)])
-def test_a_typed_reason_comes_first_and_only_the_fact_follows(tmp_path, check, fact):
-    agent = _start(tmp_path, [_FIX, _TEST, _DONE], said=True, verify_cmd=check,
+@pytest.mark.parametrize("replies, said, check, fact", [
+    ([_FIX, _TEST, _DONE], True, _CHECK, f" {_AT_END}"), ([_FIX, _TEST, _DONE], True, None, ""),
+    ([_FIX + "\n" + _TEST, _DONE], None, _CHECK, "")], ids=["runs", "none known", "open"])
+def test_a_typed_reason_comes_first_and_only_the_fact_follows(tmp_path, replies, said, check, fact):
+    agent = _start(tmp_path, replies, said=said, verify_cmd=check,
                    act=lambda agent: display._last_reject_reason.set("change b.py first"))
     agent.run_task("Fix add in calc.py")
-    assert _told(agent) == [f"Rejected by user: change b.py first\n{fact}"]
+    assert _told(agent) == [f"Rejected by user: change b.py first\nThis run did not start.{fact}"]
 
 
 def test_checks_switched_off_after_the_no(tmp_path):
     agent = _start(tmp_path, [_FIX, _TEST, _DONE], said=True)
+    chat = agent.backend.chat
 
-    def switch_off(event):
-        if event.get("outcome") == "declined":
+    def switch_off_then_reply(messages, **kwargs):
+        if _told(agent):
             agent.verify_cmd, agent.verify_off = None, True
-    agent.on_event = switch_off
+        return chat(messages, **kwargs)
+    agent.backend.chat = switch_off_then_reply
     answer = agent.run_task("Fix add in calc.py")
     assert _told(agent) == [f"{_NO}\n{_RUNS}"] and _ran(tmp_path) == 0
     assert "[not tested: running tests was not allowed]" in answer and "tests pass" not in answer
 
 
-def test_an_earlier_run_that_is_repeated_is_not_denied(tmp_path):
-    script = "open('ran.txt', 'a').write('x')\n" + _SCRIPT
-    agent = _start(tmp_path, [_xml("run_shell", command=f'"{_PY}" tests.py'), _FIX, _TEST, _DONE], verify_cmd=None)
-    (tmp_path / "tests.py").write_text(script, encoding="utf-8")
+def test_a_no_after_a_run_that_passed_does_not_deny_it(tmp_path):
+    agent = _start(tmp_path, [_FIX, _xml("run_shell", command=f'"{_PY}" tests.py'), _TEST, _DONE], verify_cmd=None)
+    (tmp_path / "tests.py").write_text(_SCRIPT, encoding="utf-8")
+    answer = agent.run_task("Fix add in calc.py")
+    assert _told(agent) == [f"{_NO}\n{_END}"] and "[tests pass]" in answer
+
+
+def test_the_command_of_a_goal_is_announced_to_a_single_task_and_runs(tmp_path):
+    agent = _start(tmp_path, [_FIX, _TEST, _DONE], verify_cmd=None, confirm_handler=None,
+                   auto_approve=True, always_confirm={"run_shell"})
+    met, _answer = _run_goal_loop(agent, "Fix add in calc.py", _CHECK, 2, tmp_path)
+    [told] = _told(agent)
+    assert told.endswith(f" {_AT_END}") and "Rejected" not in told
+    assert met and _ran(tmp_path) == 1
+
+
+def test_the_command_of_a_goal_in_the_terminal_is_announced_only_while_it_holds(tmp_path, monkeypatch):
+    agent = _start(tmp_path, [_FIX, _TEST, _DONE, _TEST, _DONE], verify_cmd=None)
+    agent.goal_cmd = _CHECK
+    _drive_repl_with_one_message(repl, agent, monkeypatch, "Fix add in calc.py")
+    assert _told(agent) == [f"{_NO}\n{_RUNS}"] and _ran(tmp_path) == 1
     agent.run_task("Fix add in calc.py")
-    assert _told(agent)[-1] == f"{_NO}\n{_JUST_THIS} End your answer and say that it did not run after your change."
-    assert _ran(tmp_path) == 2
+    assert _told(agent)[1:] == [f"{_NO}\n{_END}"]
 
 
-def test_a_sub_agent_speaks_only_of_this_run(tmp_path):
+def test_a_goal_that_was_stopped_is_not_promised_again(tmp_path, monkeypatch):
+    outcome = verify.VerifyOutcome(124, "no output for 600s", stopped=True)
+    monkeypatch.setattr("localm.plugins.coder.cli._run_verify", lambda *_a, **_k: outcome)
+    agent = _start(tmp_path, [_FIX, _DONE, _TEST, _DONE], verify_cmd=None)
+    assert _run_goal_loop(agent, "Fix add in calc.py", _CHECK, 3, tmp_path)[0] is False
+    assert _told(agent) == [f"{_NO}\n{_END}"]
+
+
+def test_after_a_no_the_model_is_not_sent_to_run_the_tests(tmp_path):
+    agent = _start(tmp_path, [_FIX, _TEST, _DONE, _DONE], verify_cmd=None, self_verify=True)
+    agent.run_task("Fix add in calc.py")
+    [nudge] = [text for text in _texts(agent, "user") if text.startswith("[self-verification]")]
+    assert "re-read the changed files" in nudge and "run_tests" not in nudge
+
+
+def test_a_sub_agent_is_promised_nothing(tmp_path):
     parent = _start(tmp_path, [], said=True)
     child = _start(tmp_path, [_TEST, _DONE], parent=parent, verify_cmd=None)
     child.run_task("Fix add in calc.py")
-    assert _told(child) == [f"{_NO}\n{_JUST_THIS} Go on without it, and say in your answer that it did not run."]
+    assert _told(child) == [f"{_NO}\n{_END}"]
 
 
-def test_where_nobody_can_be_asked_no_person_is_named(tmp_path):
+def test_where_nobody_can_be_asked_the_denial_stays(tmp_path):
     agent = _start(tmp_path, [_FIX, _TEST, _DONE], verify_cmd=None, confirm_handler=None,
                    auto_approve=True, always_confirm={"run_shell"})
     agent.checks_asker = None
     agent.run_task("Fix add in calc.py")
     [told] = _told(agent)
-    assert told.endswith(f" {_NOTHING}") and "no approval handler" in told and "Rejected" not in told
-
-
-def test_a_denied_test_run_says_nothing_where_the_tests_do_run(tmp_path):
-    agent = _agent(tmp_path, _Backend([]))
-    call = ToolCall("run_tests", {}, "", 0, 0)
-    assert agent._deny_unconfirmed(call, ToolResult.error("denied"), "lenient").output == "denied"
+    assert "no approval handler" in told and not any(word in told for word in ("Rejected", "did not start", "LocaLM"))
 
 
 def test_a_question_nobody_answered_reads_as_before(tmp_path):

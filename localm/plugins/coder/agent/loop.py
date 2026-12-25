@@ -1106,6 +1106,8 @@ class _LoopMixin:
 
         def _record_typed_request(self, text: str) -> None: ...
 
+    goal_running: Any = None              # the goal command that runs after this answer
+
     def run_task(self, task: str, attachments: str = "", *,
                  record_request: bool = True, interactive: bool = False) -> str:
         """
@@ -2916,7 +2918,7 @@ class _LoopMixin:
             self._add_assistant(response)
             # Name the project's real check when one is known, so the nudge asks
             # for a command run rather than a re-read.
-            if project_checks.verify_declined(self):
+            if project_checks.verify_declined(self) or self._root_agent()._refused_tests:
                 how = "re-read the changed files to check for mistakes"
             elif self.verify_cmd is not None:
                 from ..verify import command_text
@@ -4063,33 +4065,23 @@ class _LoopMixin:
             return "" if self.patch_mode else "unchanged"
         return "failed" if getattr(st, "asked_at", None) == self._work_done() else "due"
 
-    def _tests_instead(self, interactive: bool, brief: bool) -> str:
-        """What the model reads about a test run that got no yes: that it did not start, and
-        whether LocaLM runs the check when the answer ends (``_check_next`` and ``stand``, as in the
-        gate). *brief* leaves out what to do now. "" when the tests of the changed files run."""
+    def _own_check_next(self, brief: bool) -> str:
+        """What is certain about the command LocaLM runs or asks about itself after this answer:
+        the goal's, else the project's check as ``_check_next`` and ``project_checks.stand`` tell
+        the gate too. "" when nothing is. *brief* names only a command that runs."""
         from ..verify import command_text
-        due = "" if self.says_no() else self._check_next(getattr(self, "_run_state", None))
-        state = project_checks.stand(self, "verify", self.verify_cmd)[0]
-        check = command_text(self.verify_cmd) if due else ""
-        when = ("at the end" if brief else "when you end your answer") + (
-            "" if due == "due" else ", if you change a file first")
-        if due and state == "yes":
-            return f"This run did not start. LocaLM runs `{check}` itself {when}, and you get the result if it fails."
-        if due and (state == "each" and (interactive or self.confirm_handler is not None)
-                    or state == "open" and self.parent is None and not self.checks_unanswered):
-            return f"This run did not start. LocaLM asks the person whether it may run `{check}` itself {when}."
-        refused, tests = self._root_agent()._refused_tests, self._session_tests
-        if state == "yes" and not refused:
-            return ""
-        tests.look()
-        repeated = [run for run in tests.to_rerun()[0]
-                    if _test_key(ToolCall(run.tool, dict(run.args), "", 0, 0)) not in refused]
-        what, they = ("it", "it") if repeated or self.parent is not None else ("the tests", "they")
-        said = f"This run did not start, and LocaLM does not run {what} either."
-        if brief:
-            return said
-        return said + (f" End your answer and say that {they} did not run after your change." if self._unverified_writes
-                       else f" Go on without it, and say in your answer that {they} did not run.")
+        command, due, state = self.goal_running, "due", "yes"
+        if command is None:
+            command = self.verify_cmd
+            due = "" if self.says_no() else self._check_next(getattr(self, "_run_state", None))
+            state = project_checks.stand(self, "verify", command)[0] if due else ""
+        then = "" if due == "due" else ", if you change a file first"
+        if state == "yes":
+            return f"LocaLM runs `{command_text(command)}` itself " + (
+                f"at the end{then}." if brief else f"when you end your answer{then}, and you get the result if it fails.")
+        if not brief and (state == "each" or state == "open" and self.parent is None and not self.checks_unanswered):
+            return f"LocaLM asks the person about `{command_text(command)}` itself{then}."
+        return ""
 
     def _run_verify_gate(self, response, interactive, st):
         """The harness-run exit-code oracle at the pre-done boundary.

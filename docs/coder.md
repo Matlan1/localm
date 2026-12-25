@@ -300,7 +300,7 @@ turn limit. It lifts an order to wait or only to report, such as "do not fix it 
 
 The first time, LocaLM asks whether it may run the project's own checks, because they are programs that can do anything you can.
 Your answer covers checks added to the project later. `/verify ask` on the terminal, or **controls** on the page, lets you change it.
-If you say no to a single test run of the agent, this answer still holds, and the agent is told whether LocaLM runs the check at the end.
+If you say no to a single test run of the agent, this answer still holds, and the agent is told when LocaLM runs the check itself at the end.
 
 To set the command yourself:
 
