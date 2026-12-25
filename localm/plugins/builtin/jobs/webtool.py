@@ -559,6 +559,12 @@ def _complete(engine, messages: list, *, grammar_pair=None,
     return _text()
 
 
+def _ends_in_a_call(reply: str) -> bool:
+    """True when the last tool-call marker of *reply* opens a call."""
+    markers = _WRAP_MARKER_RE.findall(reply)
+    return bool(markers) and markers[-1] in ("<tool_call>", "<|tool_call>")
+
+
 def _text_so_far(parts: list) -> str:
     """The visible text of a reply that was cut off by a stop: its pieces
     without reasoning and provenance tags."""
@@ -715,6 +721,8 @@ def run_chat_with_web(engine, prompt: str, *, max_rounds=None,
             break
         calls = parse_web_calls(reply)
         if not calls:
+            if reply.endswith(CUT_SHORT_NOTE) and _ends_in_a_call(reply):
+                break
             return _final_answer(reply)        # the model answered
         # The tool NAMES are operational; the ARGS (the model's search queries,
         # derived from the user prompt) are chat content - never log them in

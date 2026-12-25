@@ -4567,8 +4567,9 @@ class LlamaCpp:
     def _ram_refusal(self, target: int, offload_kqv: bool) -> ContextCapacityExceededError:
         """The error for a context of *target* cells that ``_ram_check``
         answers "no" for. Its text puts the KV cache in VRAM only with
-        *offload_kqv* and a layer on a GPU."""
-        in_vram = offload_kqv and not getattr(self, "_cpu_only", False)
+        *offload_kqv*, a layer on a GPU and a runtime with a GPU backend."""
+        in_vram = offload_kqv and not (getattr(self, "_cpu_only", False)
+                                       or getattr(self, "runtime_has_no_gpu", False))
         current = int(self._ctx_capacity) if self._ctx_ptr else 0
         return ContextCapacityExceededError(
             f"A {target:,}-token context with the KV cache in "
@@ -7009,16 +7010,18 @@ class LlamaCpp:
             from localm.debuglog import logger
             logger.info("gguf context: %s The reply goes on within %d tokens, its limit "
                         "cut to %d", refused, size, ask)
-        if contexts is not None and made >= ask:
+        if contexts is not None and made >= ask and (ask < limit or limit <= 0):
             self._say_window_short(on_status, wanted)
 
     def _sizes_after_refusal(self, n_prompt: int, refused: int, raw: bool) -> Iterator[int]:
         """The contexts to try for a prompt of *n_prompt* tokens after one of
-        *refused* cells was refused: the largest of half of it, a quarter and so
-        on (whole grow steps) that is larger than the live context and that
-        memory holds (:meth:`_memory_holds`), then the live context. Only sizes
-        that leave enough room for a reply: ``compact.reply_reserve``, at most
-        half the size, or 32 tokens for a *raw* prompt."""
+        *refused* cells was refused: one between the live context and *refused*
+        that memory holds (:meth:`_memory_holds`), then the live context. The
+        first asked for is half of *refused*, or, when that is too small, the
+        middle between it and *refused* and so on; then half of that one and so
+        on; each rounded by :meth:`_target_ctx`. Only sizes that leave enough
+        room for a reply: ``compact.reply_reserve``, at most half the size, or
+        32 tokens for a *raw* prompt."""
         from localm.inference.compact import reply_reserve
 
         def enough(size: int) -> bool:
@@ -7027,14 +7030,14 @@ class LlamaCpp:
 
         if n_prompt <= 0:
             return
-        size = refused
-        while True:
-            size = size // 2 // self._n_ctx_grow * self._n_ctx_grow
-            if size <= self._ctx_capacity or not enough(size):
-                break
+        size = self._target_ctx(refused // 2)
+        while size < refused and not enough(size):
+            size = self._target_ctx((size + refused + 1) // 2)
+        while self._ctx_capacity < size < refused and enough(size):
             if self._memory_holds(size):
                 yield size
                 break
+            refused, size = size, self._target_ctx(size // 2)
         if self._ctx_ptr and enough(self._ctx_capacity):
             yield self._ctx_capacity
 

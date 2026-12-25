@@ -77,9 +77,9 @@ class _Linked(_SimContext):
 def slots():
     made = []
 
-    def make(live, ceiling, holds, *, vram=None, n_slots=1, eog_at=None):
-        ctx = _Linked(capacity=live, n_ctx_max=ceiling, base=1024, grow=1024, vram_fits=vram)
-        llm = make_bare_llama(_model_ptr=1, _ctx_ptr=1, _ctx_capacity=live, _n_ctx=1024,
+    def make(live, ceiling, holds, *, vram=None, n_slots=1, eog_at=None, base=1024):
+        ctx = _Linked(capacity=live, n_ctx_max=ceiling, base=base, grow=1024, vram_fits=vram)
+        llm = make_bare_llama(_model_ptr=1, _ctx_ptr=1, _ctx_capacity=live, _n_ctx=base,
                               _n_ctx_max=ceiling, _n_ctx_grow=1024)
         llm._vram_check = lambda n, cur, hint=True: vram
         llm._note_residency = lambda: None
@@ -111,20 +111,14 @@ def test_a_refused_reply_goes_on_in_the_context_there_is(slots, vram, limit):
     assert _short(said) == []
 
 
-def test_the_cached_prompt_of_every_slot_survives_the_refusal(slots):
-    llm, ctx, ram = slots(5120, 8192, 8192, n_slots=2, eog_at=10)
-    first, second = PROMPT * 200, [7, 8, 9] * 300
-    ctx.step_calls.clear()
-    _ask(llm, first, 100)
-    _ask(llm, second, 100)
-    ram["holds"] = 5120
+def test_the_refused_reply_reuses_its_cached_prompt(slots):
+    llm, ctx, _ram = slots(5120, 8192, 5120, n_slots=2, eog_at=10, base=5120)
+    prompt = PROMPT * 200
+    _ask(llm, prompt, 100)
     decoded = []
     ctx.during_decode = lambda entries: decoded.append(len(entries))
-    _ask(llm, [*first, *_reference(first, 10)[0], 11, 12], 4096)
-    assert sum(decoded) < 40
-    decoded.clear()
-    _ask(llm, [*second, *_reference(second, 10)[0], 11, 12], 1000)
-    assert sum(decoded) < 40
+    assert len(_ask(llm, [*prompt, *_reference(prompt, 10)[0], 11, 12], 4096)) == 10
+    assert 0 < sum(decoded) < 40
 
 
 def test_a_small_live_context_gives_way_to_half_the_refused_size(slots):
@@ -145,7 +139,8 @@ def test_a_second_refusal_falls_back_to_the_live_context(slots):
     ctx.keep_above = 5120
     said = []
     assert len(_ask(llm, PROMPT * 200, 32768, said=said)) == 50
-    assert ctx.cap == 5120 and [t for t, _k in ctx.recreated] == [16384]
+    assert ctx.cap == 5120 and ctx.recreated == [(16384, True), (16384, False)]
+    assert _short(said) == []
 
 
 def test_too_little_room_is_the_error_and_a_raw_prompt_uses_it(slots):
@@ -169,6 +164,36 @@ def test_a_reply_without_a_limit_is_refused_as_before(slots):
     llm, _ctx, _ram = slots(5120, 8192, 5120)
     with pytest.raises(ContextCapacityExceededError):
         _ask(llm, PROMPT * 980, 0)
+
+
+def test_a_raw_prompt_without_a_limit_goes_on_to_the_end_of_the_context(slots):
+    llm, _ctx, _ram = slots(5120, 8192, 5120)
+    said = []
+    assert len(_ask(llm, PROMPT * 980, 0, raw=True, said=said)) == 5120 - 4900 - 64
+    assert len(_short(said)) == 1
+
+
+@pytest.mark.parametrize("prompt,raw,sizes", [
+    (3000, False, [8192]), (9000, True, [12288]), (9000, False, [12288]), (12500, False, [])])
+def test_the_sizes_tried_with_the_default_growth_step(prompt, raw, sizes):
+    llm = _llm(4096, vram_check=lambda n, c, hint=True: None, cached=[])
+    llm._n_ctx_max = 14336
+    llm._ram_check = lambda n, *a: "fits"
+    assert list(llm._sizes_after_refusal(prompt, 14336, raw)) == sizes
+
+
+def test_a_second_try_that_gives_the_whole_limit_says_nothing():
+    llm = make_bare_llama(_ctx_ptr=1, _ctx_capacity=8192)
+    llm._ram_check = lambda *a: "no"
+    asked, said = [], []
+
+    def start(max_new_tokens):
+        asked.append(max_new_tokens)
+        if len(asked) == 1:
+            raise ContextCapacityExceededError("beside another reply")
+        yield from range(max_new_tokens)
+    assert len(list(llm._within_memory(start, 4000, lambda: 1000, False, said.append))) == 4000
+    assert asked == [4000, 4000] and said == []
 
 
 def test_a_refusal_after_the_first_token_is_not_tried_again():
@@ -288,9 +313,11 @@ def test_a_saved_state_that_drafting_would_rewind_is_not_loaded_back(drafts, rec
     assert llm._restore_cache.called is loaded
 
 
-@pytest.mark.parametrize("cpu_only,where", [(True, "in system RAM"), (False, "in VRAM")])
-def test_the_refusal_names_where_the_cache_would_be(cpu_only, where):
-    llm = make_bare_llama(_ctx_ptr=1, _ctx_capacity=108544, _cpu_only=cpu_only)
+@pytest.mark.parametrize("cpu_only,no_gpu,where", [
+    (True, False, "in system RAM"), (False, True, "in system RAM"), (False, False, "in VRAM")])
+def test_the_refusal_names_where_the_cache_would_be(cpu_only, no_gpu, where):
+    llm = make_bare_llama(_ctx_ptr=1, _ctx_capacity=108544, _cpu_only=cpu_only,
+                          runtime_has_no_gpu=no_gpu)
     assert str(llm._ram_refusal(158720, True)) == (
         f"A 158,720-token context with the KV cache {where} does not fit the available "
         "system RAM; the 108,544-token context is kept.")
@@ -381,6 +408,25 @@ def test_a_web_job_marks_a_cut_answer_only():
         assert webtool._complete(engine, ASK, stop_requested=lambda: False).endswith(CUT_SHORT_NOTE)
         engine.chat_stream = _early_notice
         assert webtool.run_chat_with_web(engine, "hi") == "whole answer"
+
+
+def test_a_web_job_answers_when_a_search_call_was_cut():
+    from localm.plugins.builtin.jobs import webtool
+    asked = []
+
+    def stream(messages, on_status=None, **kw):
+        asked.append(messages[-1]["content"])
+        if len(asked) > 1:
+            yield "the answer"
+            return
+        yield 'I look it up. <tool_call>{"name": "web_se'
+        on_status(window_short_status(8192, 65536))
+    with patch("localm.inference.saved_samplers.reply_options", lambda e: ({}, None)), \
+            patch.object(webtool, "_tool_call_grammar", lambda e: None), \
+            patch.object(webtool, "web_enabled", lambda: True):
+        engine = SimpleNamespace(chat_stream=stream, context_capacity=lambda: 8192)
+        assert webtool.run_chat_with_web(engine, "hi") == "the answer"
+    assert len(asked) == 2 and "already gathered" in asked[1]
 
 
 @pytest.mark.parametrize("stream,notes", [(_cut_stream, [CUT_SHORT_NOTE]), (_early_notice, [])])
