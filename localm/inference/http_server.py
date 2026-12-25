@@ -5926,25 +5926,29 @@ def require_any_scope(*wanted: str):
     return dep
 
 
-def model_in_use() -> Optional[dict]:
+async def model_in_use() -> Optional[dict]:
     """What a caller that may chat but not list models is told about the model that
     answers it: ``name``, ``active``, ``loaded`` and, where known, ``vision`` and
-    ``audio_input``; None when no model would answer. Reads files, so call it off
-    the event loop."""
-    from localm.config import load_registry
+    ``audio_input``; None when no model would answer."""
+    from localm.executor import get_plugin_executor
     from localm.model_manager import capabilities as caps
+    loop = asyncio.get_running_loop()
+    registry, read_ok = await loop.run_in_executor(get_plugin_executor(), load_registry_checked)
+    prune_removed_models(registry, read_ok)
     name = _resolve_unnamed_model_name()
     if not name:
         return None
-    registry = load_registry()
     engine = _engines.get(name)
     row = {"name": name, "active": name == _active_model_name,
            "loaded": bool(engine is not None and engine.loaded)}
+
+    def _known() -> dict:
+        found = {field: caps.model_capability(name, capability, reg=registry)
+                 for field, capability in (("vision", caps.VISION), ("audio_input", caps.AUDIO))}
+        return {field: value for field, value in found.items() if value is not None}
+
     if name in registry:
-        for field, capability in (("vision", caps.VISION), ("audio_input", caps.AUDIO)):
-            value = caps.model_capability(name, capability, reg=registry)
-            if value is not None:
-                row[field] = value
+        row.update(await loop.run_in_executor(get_plugin_executor(), _known))
     return row
 
 

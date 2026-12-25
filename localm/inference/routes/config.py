@@ -148,18 +148,25 @@ def register(app: FastAPI, ctx) -> None:
         # the template has a reasoning block.
         out["tool_format"], out["chat_template_reasoning"] = await run_in_threadpool(
             _engine_tool_format, _hs._engine)
+        # The model's own tool-call openings and closings its template writes,
+        # which the coder holds to its json calls.
+        out["tool_call_markers"] = await run_in_threadpool(_engine_call_markers, _hs._engine)
         return out
 
     async def _chat_config(request: Request) -> dict:
         """``GET /v1/config`` for a caller that may chat but not read settings:
         what a chat client works with, and no other setting."""
-        from localm.audit import effective_mode
+        from localm.audit import SessionMode, effective_mode
         from localm.config import instance_id, load_config
         cfg = load_config()
+        # The server's chat store goes by the chat mode for every caller, but the
+        # server logs this caller's chats by its own mode, so a chat counts as private
+        # only when both are.
+        chat_mode = effective_mode("chat")
         return {"limited": True, "instance_id": instance_id(),
                 "effective_mode": ctx.mode.value,
-                # The mode the server's chat store goes by, for every caller.
-                "effective_chat_mode": effective_mode("chat").value,
+                "effective_chat_mode": (ctx.mode if chat_mode == SessionMode.PRIVACY
+                                        else chat_mode).value,
                 "memory_enabled": cfg.get("memory_enabled", True) is not False,
                 "chat_tool_grammar": cfg.get("chat_tool_grammar", True) is not False,
                 **await _engine_facts(request)}
@@ -205,9 +212,6 @@ def register(app: FastAPI, ctx) -> None:
                 os.environ.get(netpolicy.NET_MODE_ENV_VAR, "").strip().lower()
                 in netpolicy.NET_MODES)
         cfg.update(await _engine_facts(request))
-        # The model's own tool-call openings and closings its template writes,
-        # which the coder holds to its json calls.
-        cfg["tool_call_markers"] = await run_in_threadpool(_engine_call_markers, _hs._engine)
         # A stable per-data-directory id, so the GUI can tell a restart of this
         # install apart from a different install that shares the browser origin
         # (localStorage is scoped by origin only, not by data directory).

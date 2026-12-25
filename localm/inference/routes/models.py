@@ -77,8 +77,7 @@ def register(app: FastAPI, ctx) -> None:
         """The registered models. A key that may chat but not list models is told
         only the model that answers it, with ``limited`` true."""
         if not _hs.caller_grants(request, scopes.MODELS_READ):
-            row = await asyncio.get_running_loop().run_in_executor(
-                get_plugin_executor(), _hs.model_in_use)
+            row = await _hs.model_in_use()
             return {"object": "list", "data": [_openai_row(row)] if row else [],
                     "limited": True}
         from localm.config import load_registry
@@ -135,8 +134,7 @@ def register(app: FastAPI, ctx) -> None:
         key that may chat but not list models gets the short entry of the model
         that answers it, and 403 for any other name."""
         if not _hs.caller_grants(request, scopes.MODELS_READ):
-            row = await asyncio.get_running_loop().run_in_executor(
-                get_plugin_executor(), _hs.model_in_use)
+            row = await _hs.model_in_use()
             if row is None or model_id != row["name"]:
                 raise HTTPException(403, f"Key lacks required scope: {scopes.MODELS_READ}")
             return {**_openai_row(row), "limited": True}

@@ -949,8 +949,8 @@ Scope: `models:read`. Lists your models, without support files such as projector
 `active` is the model that answers when a request names none. `vision` and `audio_input` are left out when the files could not be
 inspected.
 
-A key with `chat` but without `models:read` gets only the model that answers it, and `"limited": true`. `/v1/models/{id}`,
-`/api/models`, `/api/tags` and `/api/show` do the same, and answer `403` for any other name. Such a key can still name another
+A key with `chat` but without `models:read` gets only the model that answers it, and `"limited": true`. So do `/v1/models/{id}` and
+`/api/models`, and without that mark `/api/tags` and `/api/show`. Asked for any other name they answer `403`. Such a key can still name another
 registered model in a request, and the model is loaded for it.
 
 `GET /v1/models/{id}` returns one model, of any type. An unknown one is a `404`. It has these fields besides those above:

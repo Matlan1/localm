@@ -61,7 +61,6 @@ def server(tmp_path, monkeypatch):
     registry = {n: {"path": f"Z:/secret-folder/{n}.gguf", "source": "local",
                     "model_type": "llm"} for n in ("in-use", "other-model")}
     monkeypatch.setattr(cfg, "load_registry", lambda: registry)
-    monkeypatch.setattr(hs, "prune_removed_models", lambda *a, **k: False)
     monkeypatch.setattr(capabilities, "model_capability",
                         lambda name, cap, **kw: cap == capabilities.VISION)
     cfg.save_config({**cfg.load_config(), "chat_system_prompt": "Call me Captain",
@@ -117,15 +116,24 @@ def test_every_short_answer_field_by_field(server):
     assert set(config) == {
         "limited", "instance_id", "effective_mode", "effective_chat_mode", "memory_enabled",
         "chat_tool_grammar", "effective_ctx_max", "effective_ctx_model",
-        "effective_ctx_model_key", "sampler_start", "tool_format", "chat_template_reasoning"}
+        "effective_ctx_model_key", "sampler_start", "tool_format", "chat_template_reasoning",
+        "tool_call_markers"}
     assert (config["limited"], config["effective_ctx_max"], config["effective_ctx_model"]) == (
         True, 8192, "in-use")
 
 
-def test_the_chat_mode_is_the_one_the_saved_chats_go_by(server):
-    """Otherwise a phone takes itself for private and puts its chats away."""
-    config = _json(server.get("/v1/config", headers=_headers("chat")))
-    assert (config["effective_mode"], config["effective_chat_mode"]) == ("privacy", "log")
+@pytest.mark.parametrize("mode,chat_mode,told", [
+    ("privacy", "log", "log"), ("log", "privacy", "log"), ("full", "privacy", "full"),
+    ("privacy", "privacy", "privacy"), ("log", "full", "full")])
+def test_a_chat_is_called_private_only_when_nothing_is_kept_of_it(
+        server, mode, chat_mode, told):
+    """The chat store goes by the chat mode, the server's own log of such a key's chats
+    by the server's mode."""
+    import localm.config as cfg
+    cfg.save_config({**cfg.load_config(), "mode": mode, "chat_mode": chat_mode})
+    with TestClient(hs.create_app(_Model("in-use"))) as c:
+        config = _json(c.get("/v1/config", headers=_headers("chat")))
+    assert (config["effective_mode"], config["effective_chat_mode"]) == (mode, told)
 
 
 @pytest.mark.parametrize("method,path,body", [
@@ -182,6 +190,18 @@ def test_with_no_model_there_is_no_row(server, monkeypatch):
     assert _json(server.get("/api/tags", headers=h)) == {"models": []}
     assert _json(server.get("/api/models", headers=h))["models"] == []
     assert server.post("/api/show", headers=h, json={"model": "in-use"}).status_code == 403
+
+
+def test_a_model_removed_meanwhile_is_not_named(server, monkeypatch):
+    import localm.config as cfg
+    h = _headers("chat")
+    assert _json(server.get("/v1/models", headers=h))["data"][0]["id"] == "in-use"
+    left = {"third": {"path": "Z:/x/third.gguf", "source": "local", "model_type": "llm"}}
+    monkeypatch.setattr(cfg, "load_registry", lambda: left)
+    hs._engines["in-use"].loaded = False
+    for path in ("/api/models", "/v1/models", "/api/tags"):
+        r = server.get(path, headers=h)
+        assert r.status_code == 200 and "in-use" not in r.text, path
 
 
 def test_an_unloaded_model_is_named_as_the_one_that_comes_back(server, monkeypatch):

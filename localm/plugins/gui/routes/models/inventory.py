@@ -88,8 +88,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
     async def _short_list() -> dict:
         """``GET /api/models`` for a caller that may chat but not list models: the
         model that answers it, and nothing about the others."""
-        row = await asyncio.get_running_loop().run_in_executor(
-            get_plugin_executor(), _hs.model_in_use)
+        row = await _hs.model_in_use()
         current = active_model()
         out = {"models": [{**row, "model_type": "llm"}] if row else [],
                "active": current, "limited": True}

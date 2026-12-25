@@ -11,7 +11,7 @@ import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatParams, cha
 import { $, GIB, TOOL_CALL_DELIM, authHeaders, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
 import { fitTable } from "./table-fit.js";
 import { currentLanguage, hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
-import { announcedLoadingModel, isPeerSelected, modelCache, modelOptionText, modelSelect, refreshModels, reloadModel, toastLoadResult, unpinnedModel, waitForModelLoad, warnOnModelPick } from "./models-sidebar.js";
+import { announcedLoadingModel, isPeerSelected, modelCache, modelOptionText, modelSelect, refreshModels, reloadModel, selectedModel, toastLoadResult, unpinnedModel, waitForModelLoad, warnOnModelPick } from "./models-sidebar.js";
 import { pickPath, saveTextFs } from "./picker.js";
 import { openServicesWindow, searchWordsLines } from "./search-services.js";
 import { chatSamplers, parseSamplerHeader, unreportedSamplers } from "./samplers.js";
@@ -3424,7 +3424,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // user's own words (the memory recall query, the audit's user line).
   // The model this request asks for; earlier turns' images and clips it
   // refused are left out of the request (wireParts).
-  const askedModel = pinnedModelName(conv) || modelSelect.value || modelCache.active;
+  const askedModel = pinnedModelName(conv) || selectedModel();
   let lastUserIdx = -1;
   conv.messages.forEach((m, i) => {
     if (m.role === "user" && !isToolEvent(m) && !m.refused) lastUserIdx = i;
@@ -3521,8 +3521,8 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // selected model is only the preferred one: the server answers with an
   // installed model that has what this request needs when it lacks it.
   const pinnedModel = pinnedModelName(conv);
-  const modelName = pinnedModel || unpinnedModel();
-  const body = { model: modelName, messages, stream: true, pin_model: !!pinnedModel };
+  const modelName = pinnedModel || selectedModel();
+  const body = { model: pinnedModel || unpinnedModel(), messages, stream: true, pin_model: !!pinnedModel };
   // The samplers saved in Settings count in this chat; one the answering model
   // cannot run is left out.
   body.sampler_options = { use_saved: true, skip_unsupported: true };
@@ -3591,6 +3591,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   let runCounted = -1;   // the run end whose lookups were last counted
   let runFull = false;   // that run asks for every lookup this message may still run
   let readOk = false;   // the request and its stream completed without throwing
+  let servedBy = "";    // the model the reply names, where the request named none
   const reqCtl = new AbortController();
   const forwardAbort = () => reqCtl.abort();
   signal.addEventListener("abort", forwardAbort, { once: true });
@@ -3670,6 +3671,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
           streamErr = chunk.localm_error;
           return;
         }
+        if (modelCache.limited && !pinnedModel && chunk.model) servedBy = chunk.model;
         if (chunk.usage) usage = chunk.usage;
         if (chunk.choices?.[0]?.finish_reason) finishReason = chunk.choices[0].finish_reason;
         const d = chunk.choices?.[0]?.delta || {};
@@ -3892,7 +3894,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // flag: inert metadata, content stays the raw text (the "*[stopped]*"
   // marker is added at render time only, in chat.js, so the model never sees
   // that literal marker in its own prior turn on the next request).
-  const answeredBy = (routing && routing.routed && routing.resolved) || modelName;
+  const answeredBy = (routing && routing.routed && routing.resolved) || servedBy || modelName;
   // The server loaded another model to answer: re-read which model is active.
   if (answeredBy && answeredBy !== modelCache.active) refreshModels();
   const routedNote = routing && routing.routed

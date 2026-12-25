@@ -1534,13 +1534,14 @@ function _publishActiveChange(previous) {
     { detail: { model: modelCache.active } }));
 }
 
-/** The model a chat that is not pinned is sent to: the selected one. A key that is
- *  told only the model in use asks for that one by the server's own name for it, so
- *  a switch by the owner in the meantime is followed. */
-export function unpinnedModel() {
-  if (modelCache.limited) return "localm";
-  return modelSelect.value || modelCache.active || modelCache.resumable || "";
-}
+/** The name of the model a chat that is not pinned is meant for: the selected one. */
+export const selectedModel = () =>
+  modelSelect.value || modelCache.active || modelCache.resumable || "";
+
+/** The name such a chat is sent with. A key that is told only the model in use asks
+ *  for that one by the server's own name for it, so a switch by the owner in the
+ *  meantime is followed. */
+export const unpinnedModel = () => modelCache.limited ? "localm" : selectedModel();
 
 export async function refreshModels() {
   const generation = _activeGeneration;

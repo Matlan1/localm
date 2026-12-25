@@ -268,8 +268,7 @@ def register(app: FastAPI, ctx) -> None:
         being the model that answers it or None; ``(False, None)`` otherwise."""
         if _hs.caller_grants(request, scopes.MODELS_READ):
             return False, None
-        return True, await asyncio.get_running_loop().run_in_executor(
-            get_plugin_executor(), _hs.model_in_use)
+        return True, await _hs.model_in_use()
 
     @route("/api/tags", methods=["HEAD"], include_in_schema=False, dependencies=read_or_chat)
     @route("/api/tags", methods=["GET"], dependencies=read_or_chat)
