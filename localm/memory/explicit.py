@@ -734,6 +734,19 @@ def refused(message: str) -> bool:
     return _one_request(_list_spread(text)) == _NEVER
 
 
+def ends_without_a_fact(text: str) -> bool:
+    """True when the last sentence of *text* asks not to remember ("I like tea. Merk dir das
+    nicht."), or only points ("remember that") and what stands before it says nothing to keep."""
+    *before, last = [*_sentences(" ".join(text.split()))] or [""]
+    if not before:
+        return False
+    if only_asks(last) and not only_points(last) and "?" not in last:
+        words = {w.lower() for w in _BARE_WORD_RE.findall(last)}
+        return bool(words & _POINTING) and bool(words & {"not", "don't", "dont", "nicht", "pas", "no"})
+    rest = " ".join(before)
+    return only_points(last) and not _DIGIT_RE.search(rest) and (rest.endswith("?") or not is_statement(rest))
+
+
 def without_tasks(text: str) -> str:
     """The sentences of *text* up to the first question or task for the assistant; *text* when it
     begins with one."""

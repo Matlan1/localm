@@ -9,7 +9,7 @@ import re
 from collections.abc import Callable
 from typing import Optional
 
-from .explicit import explicit_request, is_statement, loose_piece, only_asks, refers_back, refused, without_tasks
+from .explicit import ends_without_a_fact, explicit_request, is_statement, loose_piece, only_asks, refers_back, refused, without_tasks
 
 MAX_KEPT_CHARS = 2000
 MAX_ANSWER_TOKENS = 300
@@ -150,7 +150,7 @@ def worth_asking(text: str) -> bool:
     if not _HINT_RE.search(text) or explicit_request(text)[0]:
         return False
     own = _own_words(text)
-    if not _HINT_RE.search(own):
+    if not _HINT_RE.search(own) or ends_without_a_fact(own):
         return False
     first, mark, after = own.partition("?")
     if mark and after.strip() and refused(first + mark):
@@ -250,4 +250,6 @@ def ask_back(complete: Callable[[str, str], str], text: str, said: str, reply: s
     marks = re.compile(r"[*_`#]+")
     known = {w.lower() for w in _SIGNED_WORD_RE.findall(marks.sub("", said + " " + reply).translate(_PLAIN))}
     words = [w.lower() for w in _SIGNED_WORD_RE.findall(marks.sub("", what).translate(_PLAIN))]
-    return what if words and all(w in known for w in words) else plain or None
+    if what and _piece(what, said) and not is_statement(what) and not re.search(r"\d", what):
+        what = ""                          # the person's own question or task
+    return what if what and words and all(w in known for w in words) else plain or None

@@ -53,7 +53,9 @@ jobs:
           curl -fsSL -o models/${{ matrix.name }}.gguf "${{ matrix.url }}"
           sha256sum models/*.gguf
       - name: Open set
-        run: python trial/ask.py models/${{ matrix.name }}.gguf trial/set1.json many
+        run: |
+          python trial/ask.py models/${{ matrix.name }}.gguf trial/set1.json many
+          python trial/ask.py models/${{ matrix.name }}.gguf trial/set1.json clear
       - name: A real chat
         if: ${{ !cancelled() }}
         run: python trial/chat.py models/${{ matrix.name }}.gguf || { tail -60 server.log; exit 1; }

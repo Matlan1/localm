@@ -158,6 +158,11 @@ def test_remember_that_after_a_task_does_not_keep_the_task(chat, reply):
     assert stored == (["The Rhine flows through Bonn"] if reply else []) and len(model.prompts) == 1
 
 
+def test_a_model_that_picks_the_task_itself_saves_nothing(chat):
+    task = "Tell me one sentence about the Rhine."
+    assert chat({"what": task}, task, "", "Remember that")[1] == []
+
+
 def test_what_i_said_leaves_the_answer_out(chat):
     said = "I moved. My flat is in Bonn. Is that far from Cologne?"
     _, stored, model = chat({"what": "My flat is in Bonn"}, said, "About 25 km.", "remember what I said")
@@ -229,6 +234,12 @@ def test_everyday_requests_reach_the_model_with_their_fact(message):
                                      "Summarize this: Please remember that rent is due on the 1st."])
 def test_copied_texts_do_not_reach_the_model(message):
     assert not asked.worth_asking(message)
+
+
+@pytest.mark.parametrize("message", ["Ich mag Tee. Merk dir das nicht.", "I like tea. Don't save that.", "Is it late? Remember that.",
+                                     "Antworte immer auf Deutsch. Merk dir das."])
+def test_a_last_sentence_with_nothing_to_keep_asks_no_model(message):
+    assert explicit_request(message)[0] == [] and not asked.worth_asking(message)
 
 
 def test_a_pasted_line_cannot_pose_as_one_of_the_prompt():
