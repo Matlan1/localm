@@ -5176,7 +5176,7 @@
   "remedy.trustProject": "Este proyecto trae sus propios comandos ({any}). LocaLM solo los usa cuando los permites en «hooks» al iniciar el coder.",
   "remedy.noCollections": "Aún no hay ninguna colección. Crea una en la página «Conocimiento» con «Crear».",
   "remedy.turnsUsed": "El coder paró después de {count} turnos, antes de terminar la tarea. Divídela en tareas más pequeñas.",
-  "remedy.packagesHere": "Mientras otros dispositivos puedan acceder a LocaLM, no instala paquetes. En el ordenador en el que funciona LocaLM, pon «Desde dónde se puede acceder» en 127.0.0.1 en Ajustes > Servidor y red, reinicia, pulsa «instalar paquetes» junto al modelo y vuelve a poner la dirección anterior.",
+  "remedy.packagesHere": "Mientras otros dispositivos puedan acceder a LocaLM, no instala paquetes. En el equipo en el que funciona LocaLM, pon «Desde dónde se puede acceder» en 127.0.0.1 en Ajustes > Servidor y red, reinicia, pulsa «instalar paquetes» junto al modelo y vuelve a poner la dirección anterior.",
   "remedy.ownBuild": "Elige un motor en Ajustes > Sistema > Actualizaciones, en «Motor de IA», para reemplazar el tuyo.",
   "remedy.goneFolders": "Si ya no van a volver, abre «info» en la fila de la colección, en la página «Conocimiento». Ahí puedes quitarlas.",
   "remedy.nothingSynced": "LocaLM no pudo acceder a las carpetas de la colección {name}, así que no se sincronizó nada. Si ya no van a volver, quítalas en la página «Conocimiento», en «info».",
