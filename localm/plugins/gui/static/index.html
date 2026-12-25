@@ -730,15 +730,13 @@
     <section id="view-video" class="view">
       <div class="page">
         <h2 data-i18n="video.title">Video generation</h2>
-        <div class="sub" data-i18n="video.intro">Slowest generator here: minutes to hours per clip, so iterate
-        with short durations and fewer steps. Keep the model's native resolution (the
-        Width and Height defaults) or quality collapses.</div>
+        <div class="sub" data-i18n="video.intro">Video is the slowest generator: minutes to hours per clip, so iterate with short durations and fewer steps. Keep the model's native resolution (the Width and Height defaults); otherwise quality drops sharply.</div>
         <div class="card">
           <div class="card-head"><span class="ic cat-ic cat-violet" data-icon="video"></span>
             <div class="card-head-text"><h3 data-i18n="mediaGallery.generate">Generate</h3></div></div>
           <div class="sub" id="video-backend-note" hidden></div>
           <div id="video-native-models" class="native-models-mount" hidden></div>
-          <label data-i18n="video.promptLabel">Prompt - subject, motion, camera, lighting (motion verbs matter)</label>
+          <label data-i18n="video.promptLabel">Prompt - subject, motion, camera, lighting (include motion verbs)</label>
           <textarea id="video-prompt" rows="2" placeholder="a red fox running through fresh snow, low camera tracking shot, golden hour" data-i18n-placeholder="video.promptPlaceholder"></textarea>
           <label data-i18n="video.negativePromptLabel">Negative prompt (optional): what should not be in the video</label>
           <textarea id="video-negative" rows="1" placeholder="default" data-i18n-placeholder="mediaGallery.defaultPlaceholder"></textarea>
