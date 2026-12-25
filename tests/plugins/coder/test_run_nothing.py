@@ -76,6 +76,13 @@ def test_a_yes_during_the_question_no_longer_starts_the_command(tmp_path):
     assert not _call(agent, "run_shell", command=_MARK).ok and not _ran(tmp_path)
 
 
+def test_a_refused_command_asks_nobody(tmp_path):
+    agent, asked = _agent(_project(tmp_path), _Backend([]), auto_approve=False), []
+    agent.confirm_handler = lambda *_a, **_k: asked.append(1) or True
+    agent.set_run_nothing(True)
+    assert not _call(agent, "run_shell", command=_MARK).ok and not asked
+
+
 def test_the_switch_wins_over_a_command_that_is_always_allowed(tmp_path):
     agent = _agent(_project(tmp_path), _Backend([]))
     assert _call(agent, "run_shell", command=_MARK).ok and _ran(tmp_path)

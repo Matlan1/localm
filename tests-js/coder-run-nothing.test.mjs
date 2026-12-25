@@ -35,7 +35,7 @@ for (const [running, words] of [[0, null], [1, "1 background command is still ru
     await ticks();
     assert.deepEqual(page.calls.at(-1).body, { run_nothing: true });
     assert.ok(page.said().includes("The coder runs nothing until you turn this off"));
-    assert.equal(/still running/.test(page.said()), !!words);
+    assert.equal(/background commands? (is|are) still running/.test(page.said()), !!words);
     if (words) assert.ok(page.said().includes(words));
   });
 }
