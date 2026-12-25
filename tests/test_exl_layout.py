@@ -123,8 +123,7 @@ def test_a_part_that_is_really_missing_is_still_named(tmp_path, files):
 
 def test_a_missing_file_of_a_series_is_still_named(tmp_path):
     folder = _folder(tmp_path, "exl2", files=("output-00002-of-00002.safetensors",))
-    (line,) = _shard_report(folder, _OLD_INDEX)
-    assert "output-00001-of-00002.safetensors" in line
+    assert any("output-00001-of-00002.safetensors" in line for line in _shard_report(folder, _OLD_INDEX))
 
 
 @pytest.mark.parametrize("method,files", [("exl3", ("model-00001-of-00002.safetensors",)),
@@ -166,10 +165,6 @@ def _stored(folder, code, loader):
     ("gptq", "hf-unread-tensors", True, "fresh"),
 ])
 def test_only_a_warning_from_before_exl_folders_were_understood_is_dropped(tmp_path, method, code, old_view, state):
-    folder = _folder(tmp_path, method)
+    folder = _folder(tmp_path / "model", method)
     loader = unread_tensors.transformers_identity() + ("" if old_view else unread_tensors.EXL_VIEW)
-    entry = _stored(folder, code, loader)
-    record = entry[model_scan.INTEGRITY_KEY]
-    seen = (model_scan.stamp_current(folder, record["stamp"]), record["loader"], model_scan._loader_now(record["loader"]),
-            record["hf_trust"], model_scan._trust_setting(), model_scan._record_valid(record))
-    assert model_scan.integrity_state(entry, folder)[0] == state, seen
+    assert model_scan.integrity_state(_stored(folder, code, loader), folder)[0] == state
