@@ -131,7 +131,7 @@ export const videoWorkflowCard = createNativeWorkflowCard({
   fields: {
     read: () => ({
       negative_prompt: $("video-negative").value.trim() || null,
-      seconds: nwfNumber("video-seconds"), fps: nwfNumber("video-fps"),
+      seconds: nwfNumber("video-seconds"), fps: Math.round(nwfNumber("video-fps") ?? 0) || null,
       width: nwfNumber("video-width"), height: nwfNumber("video-height"),
       steps: nwfNumber("video-steps"), cfg: nwfNumber("video-cfg"),
       flow_shift: nwfNumber("video-flow-shift"),
