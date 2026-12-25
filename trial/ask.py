@@ -10,20 +10,6 @@ from localm.memory.explicit import explicit_request
 def main():
     model, name, show = sys.argv[1], sys.argv[2], len(sys.argv) < 5
     data = json.loads(Path(name).read_text(encoding="utf-8"))
-    if sys.argv[3] == "clear":
-        q = A.QUESTION
-        for old, new in (
-                ('words ("keep in mind", "note down", "don\'t forget", "from now on", "for the future").',
-                 'words ("keep in mind", "note this", "save that", "write it down for me", "don\'t forget", "from now on", "for the future"), '
-                 'also as a polite question.'),
-                ('"work": a text, a translation, a summary, a recipe or a program.',
-                 '"work": the assistant has to write something new: a text, a translation, a summary, a recipe or a program.'),
-                ('Message: remember my shoe size, 43\nAnswer: {"wants": "keep", "what": "my shoe size, 43"}',
-                 'Message: Tu pourrais noter que le plombier passe mardi à 10 h ? Je serai au bureau.\n'
-                 'Answer: {"wants": "keep", "what": "le plombier passe mardi à 10 h"}')):
-            assert q.count(old) == 1, old
-            q = q.replace(old, new)
-        A.QUESTION = q
     from localm.inference.engine import Engine
     engine = Engine(model, n_ctx=8192, n_gpu_layers=0)
     engine.load()
