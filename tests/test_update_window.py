@@ -502,3 +502,13 @@ def test_the_window_program_says_it_will_stop_no_more(tmp_path):
     assert time.monotonic() - begun < 10
     assert not shown.stopped.is_set()
     shown.end("Done.")
+
+
+def test_a_window_that_does_not_say_it_will_stop_no_more_is_ended(tmp_path):
+    """A window that stays silent could still show a stop the update no longer hears."""
+    said: list = []
+    shown = window.Window.start(said.append, _fake(tmp_path / "w.py", tmp_path / "w.log", []))
+    assert shown is not None, said
+    shown.stoppable(False, wait_s=1.0)
+    assert shown.proc.wait(timeout=10) is not None
+    shown.end("Done.")

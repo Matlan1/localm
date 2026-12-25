@@ -143,11 +143,12 @@ class Window:
     def say(self, text: str) -> None:
         self._send({"say": text})
 
-    def stoppable(self, on: bool, wait_s: float = 5.0) -> None:
+    def stoppable(self, on: bool, wait_s: float = 20.0) -> None:
         """Let closing the window stop the update (*on*), or end that. Ending it returns
-        once the window said it, at most *wait_s* seconds later, so that
-        :attr:`stopped` then holds every close before it."""
-        if self._send({"stoppable": on}) and not on:
+        once the window said it, so that :attr:`stopped` then holds every close before
+        it; one that does not say it within *wait_s* seconds is ended."""
+        if self._send({"stoppable": on}) and not on and not self._kept.wait(wait_s):
+            _stop(self.proc)   # it must not show a stop that nothing hears any more
             self._kept.wait(wait_s)
 
     def ask(self, text: str, closing: Optional[str] = CANCEL,
