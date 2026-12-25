@@ -70,9 +70,8 @@ GGML_SENTENCE = ("This is an old-format GGML file (the pre-GGUF format used by e
 MLX_SENTENCE = ("This is an MLX-quantized model (mlx-community format), which runs "
                 "only in Apple's MLX and cannot be loaded here. Use the GGUF of the "
                 "same model, or the original non-MLX weights.")
-EXL2_SENTENCE = ("This model is quantized with EXL2, a format only ExLlamaV2 can run, "
-                 "so localm cannot load it. Use a GGUF of the same model, or the "
-                 "original Hugging Face weights.")
+EXL2_SENTENCE = ("This version of LocaLM cannot run EXL2 models. Use the same model as "
+                 "EXL3 or GGUF.")
 EXL3_SENTENCE = ("This model is quantized with EXL3, a format only ExLlamaV3 can run, "
                  "so localm cannot load it. Use a GGUF of the same model, or the "
                  "original Hugging Face weights.")

@@ -39,6 +39,7 @@ export const REMEDIES = {
     "version": "\\d[\\w.+!-]{0,99}",
     "need": "[^\\n]{1,20}?",
     "free": "[^\\n]{1,20}?",
+    "have": "[^\\n]{1,20}?",
     "path": "[^\\n]{1,300}?",
     "folder": "[^\\n]{1,300}?(?=\\.(?:\\s|$)|;|$)"
   },
@@ -460,6 +461,10 @@ export const REMEDIES = {
       "; run 'localm gui' directly"] }
   ],
   "starts": [
+    { "to": "said.noExl2", "says": [
+      "This version of LocaLM cannot run EXL2 models. Use the same model as EXL3 or GGUF"] },
+    { "to": "said.cudaTooOld", "says": [
+      "LocaLM cannot run ExLlama here: it needs an NVIDIA driver with CUDA {need} or newer, and this computer's driver has CUDA {have}. Update the NVIDIA driver"] },
     { "to": "said.latestNotRocm", "says": [
       "Note: '--tag latest' does not apply to the amd-rocm backend - it ships from lemonade-sdk's own release numbering ({any}), a different tag series, fixed by the localm release you are running. The setting stays and applies to every other backend"] },
     { "to": "said.undone", "says": [

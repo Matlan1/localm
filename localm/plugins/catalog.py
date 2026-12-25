@@ -42,6 +42,7 @@ class CatalogEntry:
                                   # `localm plugin install <name>` still works
     opt_in: bool = False          # never part of "install everything"
     needs_nvidia_linux: bool = False  # runs only on Linux with an NVIDIA GPU
+    needs_cuda: str = ""          # CUDA version the NVIDIA driver has to support
 
     def source_url(self) -> str:
         """Repo to fetch from when the plugin is missing from the bundled store."""
@@ -75,9 +76,9 @@ CATALOG: tuple = (
     CatalogEntry("tts", "Text-to-speech (neural voices) for reading replies aloud"),
     CatalogEntry("mcp", "Expose your local models to MCP clients"),
     CatalogEntry("jobs", "Scheduled recurring tasks"),
-    CatalogEntry("exllama", "Run EXL2 and EXL3 models with ExLlama (NVIDIA GPU, Linux x86-64). "
+    CatalogEntry("exllama", "Run EXL3 models with ExLlama (NVIDIA GPU, Linux x86-64). "
                  "Downloads its own PyTorch: 4.7 GB, 8.5 GB on disk",
-                 opt_in=True, needs_nvidia_linux=True),
+                 opt_in=True, needs_nvidia_linux=True, needs_cuda="13.0"),
 )
 
 _BY_NAME = {e.name: e for e in CATALOG}
@@ -137,9 +138,22 @@ async def check_hardware_off_loop() -> None:
         await asyncio.to_thread(check_hardware)
 
 
+def driver_too_old(entry: CatalogEntry) -> str:
+    """The sentence for a machine whose NVIDIA driver supports an older CUDA than *entry*
+    needs, "" for every other machine and for a driver whose version was not read."""
+    if not entry.needs_cuda:
+        return ""
+    from localm import cuda_fit, hwdetect
+    have = hwdetect.detect().cuda_driver
+    if not have or cuda_fit.ver_at_least(cuda_fit.ver(have), cuda_fit.ver(entry.needs_cuda)):
+        return ""
+    return (f"LocaLM cannot run ExLlama here: it needs an NVIDIA driver with CUDA {entry.needs_cuda} "
+            f"or newer, and this computer's driver has CUDA {have}. Update the NVIDIA driver.")
+
+
 def runnable_here(entry: CatalogEntry) -> bool:
-    """False when *entry* needs hardware or a platform this machine lacks."""
-    return not entry.needs_nvidia_linux or _nvidia_linux()
+    """False when *entry* needs hardware, a platform or a driver this machine lacks."""
+    return not entry.needs_nvidia_linux or (_nvidia_linux() and not driver_too_old(entry))
 
 
 def not_runnable_reason(entry: CatalogEntry) -> str:
@@ -151,6 +165,8 @@ def not_runnable_reason(entry: CatalogEntry) -> str:
         return hwdetect.system_too_old()
     if hwdetect.platform_key() == "linux" and hwdetect.machine_arch() != "x64":
         return "needs an x86-64 computer, which this one is not"
+    if _nvidia_linux():
+        return driver_too_old(entry)
     return "needs Linux with an NVIDIA GPU, which this machine does not have"
 
 

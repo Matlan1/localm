@@ -1,7 +1,7 @@
 [plugin]
 name = "exllama"
 version = "0.1.0"
-description = "Run EXL2 and EXL3 quantized models with ExLlama on an NVIDIA GPU (Linux)."
+description = "Run EXL3 quantized models with ExLlama on an NVIDIA GPU (Linux)."
 scope = "exllama"
 register = "plug"
 capabilities = ["inference-backend"]

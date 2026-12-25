@@ -8,13 +8,13 @@ This page lists every kind of model LocaLM can run. [Managing models](managing-m
 Some kinds need more than the model:
 
 - Language models that are not GGUF need [PyTorch](gpu-setup.md#huggingface-transformers-pytorch).
-- Images, video, music, EXL2 or EXL3 models, and speech in the page or through the server each need their [plugin](using-plugins.md).
+- Images, video, music, EXL3 models, and speech in the page or through the server each need their [plugin](using-plugins.md).
 
 ## Formats
 
 - **GGUF**, also inside an Ollama store (`sha256-*` blobs), a llamafile, a Jan store, the Hugging Face cache or a split `-00001-of-0000N` set.
 - **Hugging Face folders** (`config.json` with `.safetensors`, `.bin`, `.pt` or `.pth` weights).
-- **EXL2 and EXL3 folders**, on Linux with an NVIDIA card.
+- **EXL3 folders**, on Linux with an NVIDIA card.
 - **Single checkpoint files** for image, video and music: `.gguf`, `.safetensors`, `.sft`, and `.pth` / `.pt` for upscalers.
 - **CTranslate2** Whisper models for speech to text, and **ONNX** for the browser voice.
 
@@ -32,7 +32,7 @@ Some kinds need more than the model:
 - **Hugging Face Transformers:** models whose `config.json` names an architecture ending in `ForCausalLM`, `LMHeadModel`, `ForConditionalGeneration`, `ForSeq2SeqLM`, `ForImageTextToText`, `ForVision2Seq`.
 - **Quantized Hugging Face models:** `aqlm`, `auto-round`, `awq`, `bitnet`, `bitsandbytes`, `bitsandbytes_4bit`, `bitsandbytes_8bit`, `compressed-tensors`, `eetq`, `fbgemm_fp8`, `fouroversix`, `fp8`, `fp_quant`, `gemma`, `gptq`, `higgs`, `hqq`, `metal`, `mxfp4`, `mxfp8`, `quanto`, `quark`, `sinq`, `spqr`, `torchao`, `vptq`.
 - **Hugging Face models with their own code:** the code runs only with **Allow model-bundled custom code** (Advanced view, `hf_trust_remote_code`) on, which is off by default. With it off, the model uses the support in Transformers, if there is any. LocaLM always uses its own support for `ouro`, `qwen`.
-- **EXL2 and EXL3:** through the ExLlama plugin.
+- **EXL3:** through the ExLlama plugin. EXL2 models do not run in this version.
 - **Diffusion language models (GGUF):** `dream`, `llada`, `llada-moe`, `rnd1`.
 - **Faster generation:** speculative decoding by `mtp`, `ngram`, `draft`; multi-token prediction on `bailingmoe3`, `cohere2moe`, `deepseek2`, `deepseek32`, `deepseek4`, `glm-dsa`, `glm4moe`, `glm5-next`, `hy_v3`, `mellum`, `mimo2`, `nemotron_h_moe`, `qwen35`, `qwen35moe`, `qwen3next`, `qwen4exp`, `step35`, `xing4_0`.
 - **LoRA adapters (GGUF)** attached to a GGUF model.

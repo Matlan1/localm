@@ -19,7 +19,7 @@ and the HTTP API all use the same core.
      v              v                                                v
    +-------------------- Engine: inference/engine.py ------------------+
    |  GgufBackend            HFBackend             backend of a plugin |
-   |  llama.cpp by ctypes    Transformers          (EXL2, EXL3)        |
+   |  llama.cpp by ctypes    Transformers          (EXL3)              |
    +-------- each model runs in a child process of its own ------------+
 ```
 
@@ -116,8 +116,8 @@ end at the same markers as with GGUF models; the rule is in `backends/base.py`.
 ### Backends from plugins
 
 A plugin can run model formats the two built-in backends refuse. It registers an `InferenceBackendDescriptor`, and
-`inference/backend_registry.py` keeps the list. First-party plugins are asked before third-party ones. The `exllama` plugin (EXL2
-and EXL3 models on Linux with an NVIDIA card) works this way. See [Plugins](plugins.md) for the interface.
+`inference/backend_registry.py` keeps the list. First-party plugins are asked before third-party ones. The `exllama` plugin (EXL3
+models on Linux with an NVIDIA card) works this way. See [Plugins](plugins.md) for the interface.
 
 ### Embeddings, reranking and speech
 

@@ -35,7 +35,7 @@ _SHIM_SOURCE = "#include <math.h>\n#include <immintrin.h>\n" + "".join(
     for name in _MVEC)
 _CHECK = ("import sys, importlib.util as u; s = u.spec_from_file_location('envsetup', sys.argv[1]); "
           "m = u.module_from_spec(s); s.loader.exec_module(m); m.prepare(sys.argv[2], sys.argv[3]); "
-          "import torch, triton, exllamav2, exllamav3")
+          "import torch, triton, exllamav3")
 
 
 def _cache_dir() -> Path:
@@ -66,7 +66,7 @@ def _triton_build(folder: str):
         target = os.path.join(srcdir, name + sysconfig.get_config_var("EXT_SUFFIX"))
         command, env = _zig_command(folder)
         command += [src, "-O3", "-shared", "-fPIC", "-Wno-psabi", "-o", target]
-        command += [_libcuda() if lib == "cuda" else f"-l{lib}" for lib in libraries]
+        command += [_libcuda() if "cuda" in lib else f"-l{lib}" for lib in libraries]
         command += [f"-L{path}" for path in library_dirs]
         command += [f"-I{path}" for path in (*include_dirs, srcdir, sysconfig.get_paths()["include"]) if path]
         done = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
@@ -103,9 +103,9 @@ def finish(folder: Path, say) -> None:
     """Adapt the freshly installed *folder* to this system and check that torch and both
     ExLlama libraries import from it. Raises RuntimeError with the reason."""
     from localm.setup_llama import native_deps, older_glibc
-    libraries = sorted(folder.glob("exllamav[23]_ext*.so"))
-    if len(libraries) != 2:
-        raise RuntimeError("the ExLlama libraries were not installed")
+    libraries = sorted(folder.glob("exllamav3_ext*.so"))
+    if len(libraries) != 1:
+        raise RuntimeError("the ExLlama library was not installed")
     compat = folder / COMPAT
     compat.mkdir(exist_ok=True)
     if _older_than(platform.libc_ver()[1], _WANTS_GLIBC):

@@ -133,7 +133,7 @@ def test_the_shipped_list_pins_every_package_by_hash():
     assert entries and all("--hash=sha256:" in e for e in entries)
     assert all("==" in e or " @ https://github.com/turboderp-org/" in e for e in entries)
     named = {e.split("==")[0].split(" @ ")[0].strip() for e in entries}
-    assert {"torch", "exllamav2", "exllamav3", "triton", "ziglang", "transformers"} <= named
+    assert {"torch", "exllamav3", "triton", "ziglang", "transformers"} <= named and "exllamav2" not in named
     assert spec.finish == "envsetup.py" and (PLUGIN / spec.finish).is_file()
 
 
@@ -156,7 +156,7 @@ def test_missing_packages_are_named_only_where_they_can_be_built(monkeypatch):
 
 @pytest.mark.parametrize("libc,adapted", [("2.34", True), ("2.39", False)])
 def test_an_older_linux_gets_the_adapted_libraries(tmp_path, monkeypatch, libc, adapted):
-    for name in ("exllamav2_ext.so", "exllamav3_ext.so"):
+    for name in ("exllamav3_ext.so",):
         (tmp_path / name).write_bytes(b"lib")
     calls: list = []
     monkeypatch.setattr(envsetup.platform, "libc_ver", lambda: ("glibc", libc))
@@ -166,10 +166,10 @@ def test_an_older_linux_gets_the_adapted_libraries(tmp_path, monkeypatch, libc, 
                         lambda command, **kw: calls.append(("run", command)) or subprocess.CompletedProcess(command, 0, "", ""))
     envsetup.finish(tmp_path, lambda line: None)
     names = sorted(envsetup._MVEC)
-    assert [c for c in calls if c[0] == "adapt"] == ([("adapt", names)] * 2 if adapted else [])
+    assert [c for c in calls if c[0] == "adapt"] == ([("adapt", names)] * 1 if adapted else [])
     compiled = [c[1] for c in calls if c[0] == "run" and "ziglang" in c[1]]
     assert bool(compiled) is adapted
-    assert ("cxx", 2) in calls and calls[-1][1][1:3] == ["-P", "-c"]
+    assert ("cxx", 1) in calls and calls[-1][1][1:3] == ["-P", "-c"]
 
 
 def test_triton_compiles_with_the_folders_zig(tmp_path, monkeypatch):
@@ -254,7 +254,7 @@ def test_a_linux_too_old_for_the_engines_is_not_offered_the_download(monkeypatch
     from localm import hwdetect
     monkeypatch.setattr(hwdetect, "platform_key", lambda: "linux")
     monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
-    monkeypatch.setattr(hwdetect, "detect", lambda: type("Card", (), {"vendors": ["nvidia"]})())
+    monkeypatch.setattr(hwdetect, "detect", lambda: type("Card", (), {"vendors": ["nvidia"], "cuda_driver": "13.2"})())
     entry = catalog.get("exllama")
     catalog._nvidia_linux.cache_clear()
     try:
@@ -273,7 +273,7 @@ def test_an_arm_computer_is_told_why(monkeypatch):
     from localm.plugins.builtin.exllama import backend
     monkeypatch.setattr(backend.sys, "platform", "linux")
     monkeypatch.setattr(hwdetect, "machine_arch", lambda: "arm64")
-    assert "x86-64" in backend._platform_refusal("exl3")
+    assert "x86-64" in backend._platform_refusal()
 
 
 def test_the_mcp_tool_names_the_size_instead_of_downloading(monkeypatch):
@@ -284,3 +284,22 @@ def test_the_mcp_tool_names_the_size_instead_of_downloading(monkeypatch):
     reply = plugin_admin.build()["install_plugin"]["handler"]({"plugin": "exllama"})
     text = " ".join(part["text"] for part in reply["content"])
     assert "4.7 GB" in text and "with_deps=true" in text
+
+
+@pytest.mark.parametrize("driver,said", [("12.8", True), ("13.0", False), ("13.2", False), ("", False)])
+def test_a_driver_without_cuda_13_is_not_offered_the_download(monkeypatch, driver, said):
+    from localm import hwdetect
+    monkeypatch.setattr(hwdetect, "detect", lambda: type("Card", (), {"vendors": ["nvidia"], "cuda_driver": driver})())
+    monkeypatch.setattr(catalog, "_nvidia_linux", lambda: True)
+    entry = catalog.get("exllama")
+    assert catalog.runnable_here(entry) is not said
+    assert ("CUDA 13.0 or newer" in catalog.not_runnable_reason(entry)) is said
+
+
+def test_triton_links_the_driver_library_under_either_name(tmp_path, monkeypatch):
+    seen: list = []
+    monkeypatch.setattr(envsetup, "_libcuda", lambda: "/usr/lib/libcuda.so.1")
+    monkeypatch.setattr(envsetup.subprocess, "run",
+                        lambda command, **kw: seen.append(command) or subprocess.CompletedProcess(command, 0, "", ""))
+    envsetup._triton_build("/envs/x")("stub", "a.c", str(tmp_path), [], [], ["libcuda.so.1"])
+    assert "/usr/lib/libcuda.so.1" in seen[0] and "-llibcuda.so.1" not in seen[0]

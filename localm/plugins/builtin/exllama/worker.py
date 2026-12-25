@@ -3,8 +3,7 @@
 ``_hf_runner`` spawns for ``backend.ExllamaBackend``.
 
 Imported from its file under a private module name, so it uses absolute
-imports only. EXL3 folders load through ExLlamaV3, EXL2 folders through
-ExLlamaV2. The prompt is rendered and tokenised with the folder's Hugging Face
+imports only. EXL3 folders load through ExLlamaV3. The prompt is rendered and tokenised with the folder's Hugging Face
 tokenizer and chat template, the same path the HF backend uses.
 """
 
@@ -64,7 +63,7 @@ def _template_messages(messages: list[dict]) -> list[dict]:
             for part in content:
                 if part.get("type", "text") != "text":
                     raise UnsupportedInputError(
-                        "EXL2 and EXL3 models in localm take text only; this "
+                        "EXL3 models in localm take text only; this "
                         f"message carries a {part.get('type')!r} part.")
                 parts.append({"type": "text", "text": part.get("text", "")})
             out.append({**msg, "content": parts})
@@ -105,48 +104,6 @@ class _V3Runtime:
         self.generator = self.cache = self.model = None
 
 
-class _V2Runtime:
-    """ExLlamaV2: EXL2 weights, split across every visible GPU."""
-
-    def load(self, model_path: str, cache_tokens: int, device: Optional[str]) -> None:
-        from exllamav2 import ExLlamaV2, ExLlamaV2Cache, ExLlamaV2Config, ExLlamaV2Tokenizer
-        from exllamav2.generator import ExLlamaV2DynamicGenerator
-        self.config = ExLlamaV2Config(model_path)
-        self.config.arch_compat_overrides()
-        self.config.max_seq_len = cache_tokens
-        # ExLlamaV2 gives wrong answers through PyTorch's attention (SDPA) with these versions.
-        self.config.no_sdpa = True
-        self.model = ExLlamaV2(self.config)
-        self.cache = ExLlamaV2Cache(self.model, max_seq_len=cache_tokens, lazy=True)
-        self.model.load_autosplit(self.cache)
-        self.tokenizer = ExLlamaV2Tokenizer(self.config)
-        # Paged mode needs flash-attn; unpaged serves one request at a time, as the runner does.
-        self.generator = ExLlamaV2DynamicGenerator(
-            model=self.model, cache=self.cache, tokenizer=self.tokenizer, paged=False)
-
-    def job(self, input_ids, max_new_tokens: int, sampling: dict, seed, stop: list):
-        from exllamav2.generator import ExLlamaV2DynamicJob, ExLlamaV2Sampler
-        settings = ExLlamaV2Sampler.Settings()
-        settings.temperature = sampling["temperature"]
-        settings.top_k = sampling["top_k"]
-        settings.top_p = sampling["top_p"]
-        settings.min_p = sampling["min_p"]
-        settings.token_repetition_penalty = sampling["repeat_penalty"]
-        settings.token_presence_penalty = sampling["presence_penalty"]
-        settings.token_frequency_penalty = sampling["frequency_penalty"]
-        return ExLlamaV2DynamicJob(input_ids=input_ids, max_new_tokens=max_new_tokens,
-                                   gen_settings=settings, seed=seed, stop_conditions=stop)
-
-    def unload(self) -> None:
-        model = getattr(self, "model", None)
-        if model is not None:
-            model.unload()
-        self.generator = self.cache = self.model = None
-
-
-_RUNTIMES = {"exl3": _V3Runtime, "exl2": _V2Runtime}
-
-
 def _envsetup():
     """The ``envsetup`` module beside this file."""
     import importlib.util
@@ -160,19 +117,16 @@ def _envsetup():
 
 
 class ExllamaWorker:
-    """One EXL2 / EXL3 model on the GPU, driven by ``_hf_runner``'s dispatch
+    """One EXL3 model on the GPU, driven by ``_hf_runner``'s dispatch
     loop. Not thread-safe; the runner serialises every call."""
 
     supports_images = False
     processor_error: Optional[str] = None
     can_embed = False
 
-    def __init__(self, model_path: str, fmt: str, cache_tokens: int,
+    def __init__(self, model_path: str, cache_tokens: int,
                  device: Optional[str] = None, packages: Optional[str] = None) -> None:
-        if fmt not in _RUNTIMES:
-            raise ValueError(f"unknown ExLlama format {fmt!r}")
         self.model_path = model_path
-        self.fmt = fmt
         self.cache_tokens = int(cache_tokens)
         self.device = device
         self.packages = packages
@@ -201,7 +155,7 @@ class ExllamaWorker:
         from transformers import AutoTokenizer
         self._tokenizer = AutoTokenizer.from_pretrained(self.model_path, trust_remote_code=False)
         self._stop_ids = _stop_token_ids(self.model_path, self._tokenizer)
-        runtime = _RUNTIMES[self.fmt]()
+        runtime = _V3Runtime()
         runtime.load(self.model_path, self.cache_tokens, self.device)
         self._runtime = runtime
         self.context_capacity = self.cache_tokens
@@ -209,10 +163,6 @@ class ExllamaWorker:
         names = [torch.cuda.get_device_name(i) for i in range(count)]
         self.resolved_device = self.device or (
             f"cuda ({', '.join(names)})" if names else "cuda")
-        if self.device and self.fmt == "exl2":
-            self.load_notes.append(
-                f"device {self.device} was not applied: ExLlamaV2 splits EXL2 "
-                "models across every visible GPU")
 
     def unload(self) -> None:
         """Free the model and the cache."""
@@ -284,7 +234,7 @@ class ExllamaWorker:
         return max(1, len(" ".join(pieces)) // 4)
 
     def embed(self, texts: list[str]) -> list[list[float]]:
-        raise NotImplementedError("EXL2 and EXL3 models do not produce embeddings in localm")
+        raise NotImplementedError("EXL3 models do not produce embeddings in localm")
 
     def chat_stream(
         self,
@@ -324,7 +274,7 @@ class ExllamaWorker:
         )
         if grammar:
             raise GrammarUnsupportedError(
-                "Grammar-constrained output is not available for EXL2 or EXL3 models.")
+                "Grammar-constrained output is not available for EXL3 models.")
         if self._runtime is None:
             raise RuntimeError("Model not loaded - call load() first")
         self.last_finish_reason = "stop"

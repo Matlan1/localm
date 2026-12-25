@@ -621,7 +621,7 @@ Scope: `chat`. The model continues `prompt` as it is, without chat template, sys
 {"model": "MODEL", "prompt": "def add(a, b):", "max_tokens": 64}
 ```
 
-The text is in `choices[0].text`. Works with GGUF, Transformers and EXL2/EXL3 models; others answer `400`.
+The text is in `choices[0].text`. Works with GGUF, Transformers and EXL3 models; others answer `400`.
 
 | Field | Notes |
 |---|---|

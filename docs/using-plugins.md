@@ -20,7 +20,7 @@ search and read aloud.
 | `tts` | Natural voices for reading replies aloud | [The web page](gui.md) |
 | `browser` | A web browser the coding agent can control | [The browser plugin](network.md#the-browser-plugin) |
 | `mcp` | Lets other programs, such as Claude Desktop, use your models | [MCP](mcp.md) |
-| `exllama` | EXL2 and EXL3 models. Only on Linux (x86-64) with an NVIDIA card. Installing it downloads its own PyTorch, 4.7 GB (8.5 GB on disk). | [Supported models](models.md) |
+| `exllama` | EXL3 models. Only on Linux (x86-64) with an NVIDIA card. Installing it downloads its own PyTorch, 4.7 GB (8.5 GB on disk). | [Supported models](models.md) |
 
 `chat` is also a plugin, but you cannot turn it off or remove it.
 
