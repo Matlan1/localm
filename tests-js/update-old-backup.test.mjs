@@ -57,7 +57,7 @@ test("Remove asks first, posts once and says it was removed", async () => {
   await flush();
   const ok = doc.querySelector("#modal-body .btn-danger");
   assert.ok(ok, "removing a backup cannot be undone, so it confirms first");
-  assert.match(doc.getElementById("modal-body").textContent, /localm 0\.3\.2/);
+  assert.match(doc.getElementById("modal-body").textContent, /LocaLM 0\.3\.2/);
   assert.equal(calls.filter((c) => c.startsWith("POST")).length, 0);
   ok.click();
   await flush();
