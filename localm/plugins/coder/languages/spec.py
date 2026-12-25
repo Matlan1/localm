@@ -14,7 +14,7 @@ from typing import Mapping, Optional
 #   outline   shown by outline_file
 #   syntax    read by the language's grammar after an edit
 #   cut_off   scanned for a text that stops in the middle
-#   reminded  the model is asked to test it after a change, and its covering tests run before "done"
+#   reminded  the model is asked to test it after a change; where test files are known, those that cover it run before "done"
 #   lint      given to the project's linters
 USES = ("counted", "file", "text", "outline", "syntax", "cut_off", "reminded", "lint")
 NO_TESTS = ("lint",)
@@ -56,7 +56,8 @@ class TestTool:
     of the code such a run tests. ``project_files`` show that a folder uses it,
     ``module_files`` that a folder below is a part of the same build. ``hint``
     tells the model how to pick one test. ``by_class`` holds the option that picks test classes: the text before them,
-    for each one and between two. ``picks`` matches an option that
+    for each one and between two. With the options ``offline`` and the variables ``offline_env`` it downloads nothing;
+    with ``names_tests`` its output names each test. ``picks`` matches an option that
     limits a run, ``value_options`` are those whose next word is a value, None
     when the tool takes no test's name as a bare word. ``without`` gives the
     reason for each point the entry leaves empty."""
@@ -71,6 +72,9 @@ class TestTool:
     module_files: tuple[str, ...] = ()
     hint: str = ""
     by_class: tuple[str, ...] = ()
+    offline: tuple[str, ...] = ()
+    offline_env: tuple[tuple[str, str], ...] = ()
+    names_tests: str = ""
     picks: str = ""
     value_options: Optional[frozenset[str]] = None
     without: Mapping[str, str] = field(default_factory=dict)

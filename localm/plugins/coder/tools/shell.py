@@ -1489,9 +1489,9 @@ _BUILD_RUNNERS = {"maven": "maven", "gradle": "gradle", "dotnet": "dotnet",
                   "ctest": "cmake", "cmake": "cmake", "meson": "meson", "make": "make"}
 
 
-def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult:
+def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel, variables: dict | None = None) -> ToolResult:
     """Run a build-tool ``TestPlan``: its steps in order, stopping at the first
-    that fails; *extra_args* go to the last (test) step. A *path* other than
+    that fails, with *variables* in their environment; *extra_args* go to the last (test) step. A *path* other than
     the whole project is refused with the runner's own way to pick tests."""
     from ..testrunners import FILTER_HINTS, run_env
     if path and path not in (".", "./"):
@@ -1501,6 +1501,7 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
     from ..testresults import FAILED, NONE, NOT_BUILT, UNSURE, english_env, narrows, read_failed, read_run, test_program
     program = test_program(plan.steps[-1][1])
     env = english_env(plan.steps[-1][1], run_env(plan))
+    env = {**(os.environ if env is None else env), **variables} if variables else env
     narrowed = extra_args if narrows(program, extra_args) else ""
     state = why = ""
     outputs: list[str] = []
@@ -1622,7 +1623,7 @@ def _no_test_ran_note(why: str, narrowed: str) -> str:
             f"verified. {then}</note>")
 
 
-_RE_GO_TEST = re.compile(r"^func\s+((?:Test|Example|Fuzz)\w*)\s*\(", re.MULTILINE)
+_RE_GO_TEST = re.compile(r"^func\s+((?!TestMain\b)(?:Test|Example|Fuzz)(?![a-z])\w*)\s*\(", re.MULTILINE)
 
 
 def _project_path(cwd: Path, path: str, shown: str = "") -> str:
@@ -1702,7 +1703,7 @@ def _cargo_path_args(cwd: Path, path: str) -> list[str]:
 
 
 def _run_build(cwd: Path, kind: str, path: str, extra_args: str, cancel,
-               plan=None) -> ToolResult:
+               plan=None, variables: dict | None = None) -> ToolResult:
     """Run the build-tool *kind*'s tests in *cwd* (*plan* when already built).
     A *path* inside a module folder of the build (``testrunners.module_of``)
     runs only that module's tests from the root build."""
@@ -1716,7 +1717,7 @@ def _run_build(cwd: Path, kind: str, path: str, extra_args: str, cancel,
             plan = build_plan(kind, cwd)
     except NotRunnable as e:
         return ToolResult.error(str(e))
-    return _run_plan(cwd, with_build_type(plan, extra_args), path, extra_args, cancel)
+    return _run_plan(cwd, with_build_type(plan, extra_args), path, extra_args, cancel, variables)
 
 
 def tool_run_tests(
@@ -1760,16 +1761,17 @@ def tool_run_tests(
     return _run_tests(cwd, runner, path, extra_args, _cancel, _changed)
 
 
-def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _changed=None) -> ToolResult:
-    """:func:`tool_run_tests` for a *path* and *extra_args* that lie in the project."""
+def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _changed=None,
+               variables: dict | None = None) -> ToolResult:
+    """:func:`tool_run_tests` for a *path* and *extra_args* that lie in the project, with *variables* in its environment."""
     part = _part_of(cwd, path)
     if part is not None:
         root, rel = part
-        inner = _run_tests(root, runner, rel, extra_args, _cancel)
+        inner = _run_tests(root, runner, rel, extra_args, _cancel, variables=variables)
         folder = root.relative_to(cwd.resolve()).as_posix()
         return replace(inner, output=f"<folder>{folder}/</folder>\n{inner.output}")
     if runner in _BUILD_RUNNERS:
-        return _run_build(cwd, _BUILD_RUNNERS[runner], path, extra_args, _cancel)
+        return _run_build(cwd, _BUILD_RUNNERS[runner], path, extra_args, _cancel, variables=variables)
     if runner == "auto":
         own = _path_language(cwd, path, _changed)
         if own is not None:
@@ -1818,7 +1820,7 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
         FAILED, NO_SCRIPT, NONE, NOT_BUILT, UNSURE, narrows, read_failed, read_run, test_env, test_program,
     )
     program = test_program(cmd)
-    if program == "js" and _js_test_script(cwd) == "":
+    if program == "js" and _js_test_script(cwd) == "" and _runner_label(cmd) != "bun test":
         return ToolResult(ok=True, summary="tests no tests found", tests_state=NONE, shown=_said(NONE, NO_SCRIPT),
                           output=f"<runner>{_runner_label(cmd)}</runner>\n<status>no tests found</status>"
                                  f"{_no_test_ran_note(NO_SCRIPT, '')}", **_test_facts("no tests found", "", 0))
@@ -1851,7 +1853,7 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
         return ToolResult.error(str(e))
     from ..testrunners import TEST_IDLE_TIMEOUT_S
     result = run_subprocess(launch, cwd, timeout=None, cancel=_cancel,
-                            idle_timeout=TEST_IDLE_TIMEOUT_S, env=test_env(cmd))
+                            idle_timeout=TEST_IDLE_TIMEOUT_S, env=test_env(cmd, variables))
 
     if result.not_found:
         return ToolResult.error(

@@ -15,7 +15,7 @@ GO = Language(
     test_family="go", test_files=r"_test\.go$",
     asserts=(r"\.(?:Error|Fatal)f?\((?!\))|\.Fail(?:Now)?\(|\b(?:assert|require)\.\w+\(|\bExpect\("
              r"|^\s*(?:\} else )?if\b.*(?:[=!<>]=|[<>!])"),
-    switches_off=r"\.Skip(?:f|Now)?\(|^//go:build ignore" + NEVER,
+    switches_off=r"(?:\b(?:t|tb|b|f)|\.T\(\))\.Skip(?:f|Now)?\(|^//go:build ignore" + NEVER,
 )
 
 LANGUAGES = (GO,)

@@ -301,7 +301,8 @@ LocaLM recognises Cargo, Go, npm, yarn, pnpm, bun, Deno, Maven, Gradle, .NET, py
 or `check` target. The tool has to be installed. If a project has several, a language you set yourself goes first.
 
 A task without a check command first runs the tests of the files it changed: those named after a file or using it, in Go those of its
-folder. If a test that failed asserts less afterwards or is switched off, the agent is asked about it once.
+folder. These runs download nothing; if something is missing, the answer says so. If a test that failed asserts less afterwards or
+is switched off, the agent is asked about it once.
 
 A test run that prints nothing and uses no processor time for 5 minutes is stopped. A build may run for 10 minutes.
 

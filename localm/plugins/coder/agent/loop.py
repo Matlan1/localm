@@ -3702,10 +3702,12 @@ class _LoopMixin:
         if later == ["?"]:
             return reason("unknown change")
         unclear = [reason(why, command[:60]) for command, why in tests.unclear.items()]
+        own = [f"{file} ({why})" for file, why in ((tests.result or {}).get("why") or {}).items()]
         return (self._verify_unproven or (unclear[-1] if unclear else self._tests_not_begun)
                 or (reason("unread") if last == "unknown" else "")
                 or (reason("changed", *later) if later else "")
                 or (reason("uncovered", *tests.uncovered) if tests.uncovered else "")
+                or (reason("own run", *own) if own else "")
                 or (reason("partial", *tests.unproven) if last else "") or reason("late"))
 
     def _repeat_test_run(self, run, interactive: bool) -> None:
@@ -3825,10 +3827,12 @@ class _LoopMixin:
             elif result["state"] == "unfinished":
                 parts.append(f"session tests did not finish (stopped by the tool, "
                              f"no verdict): {names}")
-            else:
+            elif not result["unrun"]:
                 parts.append(f"session tests not run: {names}")
             if result["unrun"]:
-                parts.append("no runner for: " + ", ".join(result["unrun"]))
+                why = result.get("why", {})
+                parts.append("not known to pass: " + ", ".join(
+                    f"{file} ({why[file]})" if why.get(file) else file for file in result["unrun"]))
         if tests.uncovered:
             parts.append("no test found for: " + ", ".join(tests.uncovered))
         for rel, removed in tests.weakened().items():
@@ -4074,14 +4078,16 @@ class _LoopMixin:
             return None
 
         if inconclusive:
-            self._verify_unproven = reason("command" if did_not_start else "none")
+            missing = getattr(outcome, "why", "")
+            self._verify_unproven = reason("own run", f"`{label}` ({missing})") if missing else reason(
+                "command" if did_not_start else "none")
             # Not a pass and not a fixable failure: the check either could not
             # start or collected nothing, so settle instead of retrying, state
             # that nothing was verified, and record the third state.
             st.verify_settled = True
             self._last_verify_state = "inconclusive"
             msg = (f"verification inconclusive: `{label}` "
-                   f"{_verify.inconclusive_reason(cmd, code, did_not_start)} "
+                   f"{missing or _verify.inconclusive_reason(cmd, code, did_not_start)} "
                    f"(exit {code}) - nothing was actually verified")
             self._emit("info", text=msg)
             _agent.print_warning(msg)
@@ -4283,7 +4289,7 @@ class _LoopMixin:
                 and (red.failing or red.key in repeated)]
         if not files and not reds:
             return None
-        from ..session_tests import (SessionRun, run_session_tests, tests_feedback,
+        from ..session_tests import (SessionRun, others_feedback, run_session_tests, tests_feedback,
                                      unfinished_feedback)
         outcome = SessionRun("passed")
         refusal = self._verify_refusal("tests: " + ", ".join(files), interactive, "tests") if files else None
@@ -4303,9 +4309,9 @@ class _LoopMixin:
             if interactive:
                 print_info(f"(running the tests of this run: {', '.join(files)})")
                 with ActivitySpinner("Running the tests of this run..."):
-                    outcome = run_session_tests(self.cwd, files, cancel=self._cancel_check)
+                    outcome = run_session_tests(self.cwd, files, cancel=self._cancel_check, changed=tests.changed())
             else:
-                outcome = run_session_tests(self.cwd, files, cancel=self._cancel_check)
+                outcome = run_session_tests(self.cwd, files, cancel=self._cancel_check, changed=tests.changed())
             if self.stop_pending:
                 self._stop_requested = False
                 self._break_off("stopped by the user")
@@ -4336,6 +4342,11 @@ class _LoopMixin:
                 return (False, "")
             return None
         if outcome.state != "failed":
+            if outcome.others and not getattr(st, "other_failures_told", False) and self._task_turns_left():
+                st.other_failures_told, st.asked_at = True, self._work_done()
+                self._add_gate_feedback(response, others_feedback(outcome))
+                self._emit("info", text="tests of other files fail: telling the agent that they may have failed before")
+                return (False, "")
             if outcome.state == "inconclusive":
                 st.session_tests_settled = True
                 _agent.print_warning(

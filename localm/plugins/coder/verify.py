@@ -53,10 +53,12 @@ class VerifyOutcome(tuple):
 
     stopped: bool
     cancelled: bool
+    why: str        # what was missing for a command that would have needed a download
 
     def __new__(cls, code: int, output: str, launch_failed: bool = False,
-                stopped: bool = False, cancelled: bool = False):
+                stopped: bool = False, cancelled: bool = False, why: str = ""):
         outcome = super().__new__(cls, (code, output))
+        outcome.why = why
         outcome.launch_failed = launch_failed
         outcome.stopped = stopped
         outcome.cancelled = cancelled
@@ -131,7 +133,8 @@ def run_verify(command: VerifyCommand, work_dir: Path,
     auto-detected commands arrive (see :func:`detect_verify_command`) - joining
     them into a shell string would break on an interpreter path containing
     spaces. Either way the harness - not the model - runs it, so its exit code is
-    an un-gameable judge of success.
+    an un-gameable judge of success. A list command downloads nothing (``own_run``);
+    when it would, or ends for want of a package, it counts as not started.
 
     There is no time limit. A command that prints nothing and uses no CPU for
     ``CHECK_IDLE_TIMEOUT_S`` seconds is ended (:func:`stopped`), and so is one whose
@@ -141,10 +144,17 @@ def run_verify(command: VerifyCommand, work_dir: Path,
     if missing is not None:
         return VerifyOutcome(125, "failed to run verification command: command "
                              "not found: %s" % missing, launch_failed=True)
-    from .testresults import test_env
+    from . import own_run
+    from .testresults import test_env, test_program
+    own, variables = not isinstance(command, str) and bool(command), {}
+    if own:
+        tool, words = test_program(command) or "", [str(part) for part in command]
+        if why := own_run.cannot_start(work_dir, tool, " ".join(words[1:]) if tool == "deno" else words[0]):
+            return VerifyOutcome(125, why, launch_failed=True, why=why)
+        command, variables = own_run.offline(words)
     result = run_subprocess(command, work_dir, timeout=None, cancel=cancel,
                             idle_timeout=CHECK_IDLE_TIMEOUT_S,
-                            shell_wrap=isinstance(command, str), env=test_env(command))
+                            shell_wrap=isinstance(command, str), env=test_env(command, variables))
     if result.cancelled:
         return VerifyOutcome(124, "stopped with the run", cancelled=True)
     if result.timed_out:
@@ -156,8 +166,10 @@ def run_verify(command: VerifyCommand, work_dir: Path,
         # display code, never the evidence.
         return VerifyOutcome(125, "failed to run verification command: %s" % (
             result.error or "command not found"), launch_failed=True)
-    return VerifyOutcome(result.returncode,
-                         (result.stdout or "") + (result.stderr or ""))
+    output = (result.stdout or "") + (result.stderr or "")
+    if own and result.returncode and own_run.NOT_FETCHED.search(output) and not own_run.failed(tool, output, work_dir, work_dir, ()):
+        return VerifyOutcome(125, output, launch_failed=True, why=own_run.telling_line(output))
+    return VerifyOutcome(result.returncode, output)
 
 
 def unproven(command: VerifyCommand, code: int, output: str) -> tuple[str, str]:
@@ -302,11 +314,11 @@ def _has_project_check(cwd: Path) -> bool:
     if kind in ("cargo", "go"):
         # `cargo test` and `go test ./...` also compile, so they are never vacuous.
         return _runner_available(kind, cwd)
-    if kind == "js":
-        return _has_js_test_script(cwd) and _runner_available(_package_manager(cwd), cwd)
-    if kind == "deno":
+    if kind in ("js", "deno"):
         from .session_tests import _test_files, test_file_kind
-        return "task" in value or any(test_file_kind(file) == "js" for file in _test_files(cwd))
+        manager = _package_manager(cwd) if kind == "js" else "deno"
+        return (_has_js_test_script(cwd) or "task" in value or manager in ("bun", "deno") and any(
+            test_file_kind(file) == "js" for file in _test_files(cwd))) and _runner_available(manager, cwd)
     if kind == "python":
         return _has_python_tests(cwd) and _project_pytest_available(cwd)
     if kind == "plan":

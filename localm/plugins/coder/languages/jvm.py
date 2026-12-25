@@ -7,7 +7,7 @@ _GRADLE_ROOTS = ("settings.gradle", "settings.gradle.kts")
 _TESTS = r"(?:^|/)(?:Test\w+|\w+(?:Tests?|(?<=[a-z\d])IT|Spec|TestCase))\.(?:java|kt)$"
 _ASSERTS = (r"\bassert\w*\b|\bfail\(|\bverify\w*\(|\bexpect\w*\("
             r"|(?<!void )(?<!fun )\bshould(?:Be|Not|Throw|Contain|Have|Match|Start|End)\w*")
-_OFF = r"@(?:Disabled|Ignore|Enabled)\w*|\bassum\w+\(|\benabled\s*=\s*false|\bx(?:test|it|describe|context|should)\s*\(" + NEVER
+_OFF = r"@(?:Disabled|Ignore|Enabled)\w*|\bassum\w+\(|(?:@\w+|\.config)\([^)]*\benabled\s*=\s*false|\bx(?:test|it|describe|context|should)\s*\(" + NEVER
 
 JAVA = Language(
     name="java", shown="Java", endings=(".java",),

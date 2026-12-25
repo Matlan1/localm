@@ -9,6 +9,7 @@ it cannot follow is ``unread``.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 from pathlib import PurePath
@@ -122,6 +123,9 @@ def narrows(program: Optional[str], extra_args: str) -> bool:
 
 
 def _go(text: str) -> tuple[str, str]:
+    if text.startswith('{"'):                                                      # go test -json: the lines it holds
+        text = "".join(json.loads(said) for said in re.findall(
+            r'"Output":("(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9A-Fa-f]{4}))*")\}$', text, re.M))
     if re.search(r"^\s*--- SKIP: ", text, re.M) and not re.search(r"^\s*--- (?:PASS|FAIL): ", text, re.M):
         return NONE, SKIPPED
     lines = re.findall(r"^(?:ok[ \t]|\?[ \t]).*$", text, re.M)
@@ -213,8 +217,10 @@ def _dotnet(text: str) -> tuple[str, str]:
     if any(failed or passed for failed, passed in counts) or re.search(
             r"^[ \t]*(?:Passed|Failed|succeeded|failed): *[1-9]\d*[ \t]*$", text, re.M):
         return RAN, ""
-    if counts:
+    if counts or re.search(r"^Test run summary: Zero tests ran\n(?:.*\n){1,4}? *skipped: [1-9]", text, re.M):
         return NONE, "dotnet skipped every test"
+    if "Test run summary: Zero tests ran" in text:
+        return NONE, "dotnet found no test that matches"
     if "No test matches the given testcase filter" in text:
         return NONE, "dotnet found no test that matches the filter"
     if "No test is available in" in text:
@@ -295,7 +301,7 @@ _FAILED_COUNT = re.compile(
     r"|%: Checks: \d+, (?:Failures: [1-9]|Failures: 0, Errors: [1-9])"
     r"|Failed: +[1-9]\d*, Passed:"
     r"|Executed \d+ of \d+ \([1-9]\d* FAILED\)"
-    r"|tests passed, [1-9]\d* tests failed out of")
+    r"|tests passed, [1-9]\d* tests failed out of|\"(?:numFailedTests|failures)\": ?[1-9]")
 # Lines about a failure that any program may print: they count only without a total line of passed tests.
 _LOOSE_LINE = re.compile(r"^[ \t]*(?:[1-9]\d* (?:tests? failed|failing)|\S{1,4} fail[ \t]+[1-9]\d*|FAIL)[ \t]*$", re.M)
 # Total lines that count no test at all.
@@ -390,7 +396,8 @@ def read_run(command: Union[list, tuple, str], output: str) -> tuple[str, str]:
     """:func:`read_tests` for *command*, an argument list or a typed command line
     that ended with exit code 0; ``unsure`` too when an option of make takes the
     meaning from its exit code."""
-    from .testcalls import _MAKES, _WORD, _name, _split, all_skipped
+    from .testcalls import _MAKES, _WORD, _name, _split, all_skipped, started
+    command = started(command)
     program = test_program(command)
     state, why = read_tests(program, output)
     text = _ANSI.sub("", (output or "").replace("\r\n", "\n"))
@@ -427,7 +434,7 @@ _NOT_BUILT = {
 # A part of a command line that only enters a folder or sets a variable.
 _ENTERS_ONLY = re.compile(r"[\s(]*(?:cd|pushd|export|set)\s")
 _NO_MATCH = re.compile(r"No tests matching pattern .* were executed|^> No tests found for given includes"
-                       r"|^> There are test sources present and .* did not discover any tests", re.M)
+                       r"|^> There are test sources present and .* did not discover any tests|^Test run summary: Zero tests ran", re.M)
 
 
 def read_failed(command: Union[list, tuple, str], output: str) -> tuple[str, str]:
@@ -435,10 +442,10 @@ def read_failed(command: Union[list, tuple, str], output: str) -> tuple[str, str
     code other than 0: ``not built`` when the code or a part of it does not
     compile, ``none`` when no test ran, ``("", "")`` for any other failure, and
     when another program stands before the test run in a command line."""
-    from .testcalls import _split
+    from .testcalls import _split, started
     if isinstance(command, str) and not all(map(_ENTERS_ONLY.match, _split(command)[0][:-1])):
         return "", ""
-    program, text = test_program(command), _ANSI.sub("", (output or "").replace("\r\n", "\n"))
+    program, text = test_program(started(command)), _ANSI.sub("", (output or "").replace("\r\n", "\n"))
     if program == "js" and _NPM_STUB.search(text) and _by_any_tool(text)[0] == UNREAD:
         return NONE, NO_SCRIPT
     if program in (None, "js") and _JS_NO_FILES.search(text) and _by_any_tool(text)[0] in (UNREAD, UNSURE):
@@ -499,6 +506,8 @@ def read_tests(program: Optional[str], output: str) -> tuple[str, str]:
     if reader is None:
         return UNREAD, ""
     text = re.sub(r"\n{3,}", "\n\n", _ANSI.sub("", (output or "").replace("\r\n", "\n")))
+    if program not in ("js", "make") and text.strip() in ("", "(no output)"):
+        return UNSURE, "it printed nothing"
     state, why = reader(text)
     if state == NONE and "bytes not kept" in text:
         return UNREAD, ""
@@ -519,10 +528,11 @@ _NO_INSTALL = {f"{prefix}_{name}": value for prefix in ("npm_config", "pnpm_conf
     ("verify_deps_before_run", "false"), ("pm_on_fail", "ignore"), ("manage_package_manager_versions", "false"))}
 
 
-def test_env(command: Union[list, tuple, str]) -> Optional[dict]:
-    """:func:`english_env` for *command*, for the argument list of a pnpm also one in which it installs nothing."""
+def test_env(command: Union[list, tuple, str], more: Optional[dict] = None) -> Optional[dict]:
+    """:func:`english_env` for *command*, for the argument list of a pnpm also one in which it installs nothing, with
+    the variables *more*."""
     from .testcalls import _name
-    env = english_env(command)
-    if isinstance(command, str) or not command or _name(str(command[0])) != "pnpm":
-        return env
-    return {**(os.environ if env is None else env), **_NO_INSTALL, "COREPACK_ENABLE_NETWORK": "0"}
+    env, more = english_env(command), dict(more or {})
+    if not isinstance(command, str) and command and _name(str(command[0])) == "pnpm":
+        more |= {**_NO_INSTALL, "COREPACK_ENABLE_NETWORK": "0"}
+    return {**(os.environ if env is None else env), **more} if more else env

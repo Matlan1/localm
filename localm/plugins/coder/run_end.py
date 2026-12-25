@@ -42,6 +42,7 @@ REASONS = {
     "changed": ("changed", "{} changed after the last test run began"),
     "late": ("late", "no test ran after the last change"),
     "partial": ("unsure", "the last test run is not known to cover {}"),
+    "own run": ("unsure", "nothing is known of {}"),
     "unread": ("unsure", "the result of the last test run could not be read"),
     "not again": ("again", "{} failed before and did not run again"),
     "gone": ("gone", "{} failed before and could not be found again"),

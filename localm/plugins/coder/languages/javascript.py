@@ -21,7 +21,7 @@ _JSX = Lexer(squote="string", backtick="template", regex=True, jsx=True)
 _TESTS = r"\.(?:test|spec)\.[mc]?[jt]sx?$|(?:^|[/_])test\.[mc]?[jt]sx?$"
 _ASSERTS = r"\bassert\w*\b|\bexpect\s*\(|\.should\b|\.to(?:Be|Equal|Throw|Match|Contain|Have)\w*\("
 _OFF = (r"\b(?:it|test|describe)\.(?:skip|todo|ignore)\b|\b(?:xit|xtest|xdescribe)\s*\("
-        r"|\b(?:skip|todo|ignore)\s*:\s*(?:true|['\"`])" + NEVER)
+        r"|\b(?:it|test|describe)\s*\(.*\b(?:skip|todo|ignore)\s*:\s*(?:true|['\"`])|^\s*(?:skip|todo|ignore)\s*:\s*true,?\s*$" + NEVER)
 
 JAVASCRIPT = Language(
     name="javascript", shown="JavaScript", endings=(".js", ".mjs", ".cjs", ".jsx"),

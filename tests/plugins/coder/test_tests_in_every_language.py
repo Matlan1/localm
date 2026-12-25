@@ -5,6 +5,7 @@ ends, and what a run of all of them proves."""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
@@ -12,9 +13,9 @@ import pytest
 from localm.plugins.coder import languages, project_checks
 from localm.plugins.coder.review_guard import classify_sensitive_changes
 from localm.plugins.coder.session_tests import (
-    SessionTests, covering_tests, lines_only_in, run_session_tests, test_file_kind as kind_of)
+    SessionTests, covering_tests, lines_only_in, run_session_tests, test_file_kind as kind_of, tests_feedback)
 from localm.plugins.coder.testrunners import picked
-from localm.plugins.coder.tools import shell
+from localm.plugins.coder.tools import base, shell
 from localm.plugins.coder.tools.base import SubprocessResult
 from tests.plugins.coder.test_empty_test_runs import _session
 from tests.plugins.coder.test_loose_call_format import _xml
@@ -52,24 +53,27 @@ def test_a_file_of_rust_that_holds_tests_is_one(tmp_path):
 # Test file: lines that assert something, lines that switch a test off, lines that do neither.
 _LINES = {
     "a_test.go": (['t.Fatal("x")', 't.Errorf("%d", x)', "if got != 5 {", "assert.Equal(t, 1, x)"],
-                  ['t.Skip("later")', "t.SkipNow()", "//go:build ignore", "if false {"],
-                  ["msg := err.Error()", 't.Run("a", f)', '// t.Fatal("x")', "// t.Skip()"]),
+                  ['t.Skip("later")', "t.SkipNow()", "b.Skipf(\"%d\", n)", "//go:build ignore", "if false {"],
+                  ["msg := err.Error()", "got := list.Skip(2).Take(1)", 't.Run("a", f)', '// t.Fatal("x")', "// t.Skip()"]),
     "tests/a.rs": (["assert_eq!(1, x);", "prop_assert!(x);", 'panic!("x");'],
                    ["#[ignore]", '#[ignore = "slow"]', "#[should_panic]", "if false {"], ["let x = f();", "// assert!(x);", "// #[ignore]", "#[test]"]),
     "ATest.java": (["assertEquals(1, x);", 'fail("x");', "verify(m).run();"],
                    ["@Disabled", '@Ignore("x")', "@Test(enabled = false)", "assumeTrue(x);", "if (false) {"],
-                   ["int x = f();", "void shouldThrowWhenEmpty() {", "// assertTrue(x);", "* assertTrue(x);", "@Test"]),
-    "ATest.kt": (["assertEquals(1, x)", "x shouldBe 3"], ["@Disabled", 'xtest("a") {'], ["fun shouldBeFine() {", "val x = f()"]),
+                   ["int x = f();", "void shouldThrowWhenEmpty() {", "user.enabled = false;", "// assertTrue(x);", "* assertTrue(x);", "@Test"]),
+    "ATest.kt": (["assertEquals(1, x)", "x shouldBe 3"], ["@Disabled", 'xtest("a") {', "test(\"a\").config(enabled = false) {"],
+                 ["fun shouldBeFine() {", "val x = f()", "val s = Settings(enabled = false)"]),
     "ATests.cs": (["Assert.Equal(1, x);", "CollectionAssert.AreEqual(a, b);", "x.Should().Be(1);"],
-                  ['[Fact(Skip = "x")]', "[Ignore]", '[Test, Ignore("x")]', "#if false", "if (false) {"], ["var x = F();", "[Fact]", "// Assert.True(x);"]),
+                  ['[Fact(Skip = "x")]', "[Ignore]", '[Test, Ignore("x")]', "#if false", "if (false) {"],
+                  ["var x = F();", "[Fact]", "var q = new Query { Skip = 10, Take = 5 };", "// Assert.True(x);"]),
     "ATests.fs": (["Assert.Equal(1, x)", "x |> should equal 1", "x =! 1"], ['[<Fact(Skip = "x")>]', "[<Ignore>]", "if false then"],
                   ["let x = f ()", "[<Fact>]"]),
     "test_a.c": (["assert(x == 1);", "TEST_ASSERT_EQUAL(1, x);"], ["#if 0", "TEST_IGNORE();", "if (0) {"],
                  ["#include <assert.h>", "#if 1", "int x = f();", "// assert(x);"]),
     "a_test.cc": (["EXPECT_EQ(1, x);", "REQUIRE(x);"], ["GTEST_SKIP();", "TEST(A, DISABLED_b) {"], ["TEST(A, b) {", "/* EXPECT_EQ(1, x); */"]),
     "a.test.ts": (["expect(x).toBe(1);", "assert.equal(1, x);"],
-                  ["it.skip('a', f);", "xit('a', f);", "test('a', { skip: true }, f);", "Deno.test.ignore('a', f);", "if (false) {"],
-                  ["run(x);", "it('a', f);", "// expect(x).toBe(1);"]),
+                  ["it.skip('a', f);", "xit('a', f);", "test('a', { skip: true }, f);", "Deno.test.ignore('a', f);", "Deno.test({ name: 'a', ignore: true, fn });",
+                   "  ignore: true,", "if (false) {"],
+                  ["run(x);", "const s = add([], { todo: 'buy milk' });", "const o = { skip: true, take: 1 };", "it('a', f);", "// expect(x).toBe(1);"]),
     "test_a.py": (["assert x == 1", "with pytest.raises(E):", "self.assertEqual(1, x)"], ["@pytest.mark.skip", "if False:", "self.skipTest('x')"],
                   ["run(x)", "# assert x", "# @pytest.mark.skip"]),
 }
@@ -119,6 +123,12 @@ def test_the_tests_that_cover_a_changed_file(tmp_path, files, changed, tests):
     assert covering_tests(_put(tmp_path, files), [changed]) == (tests, [] if tests else [changed])
 
 
+def test_in_a_large_go_package_the_test_named_for_the_file_comes_first(tmp_path):
+    _put(tmp_path, {"go.mod": "module x\n", "server.go": "", "server_test.go": "", **{f"a{n:02}_test.go": "" for n in range(16)}})
+    tests, _ = covering_tests(tmp_path, ["server.go"])
+    assert tests[0] == "server_test.go" and len(tests) == 15
+
+
 # --- how they are run ------------------------------------------------------------------------------------- #
 
 @pytest.fixture
@@ -139,23 +149,28 @@ def programs(monkeypatch):
     return there
 
 
+_OFFLINE = "--offline -Porg.gradle.java.installations.auto-download=false"
 _CLASS_PICK = "-Dsurefire.failIfNoSpecifiedTests=false -Dtest="
 _MAVEN_OK = "[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0\n"
 _NET_OK = "Passed!  - Failed:     0, Passed:     1, Skipped:     0, Total:     1, Duration: 3 ms - x.dll (net10.0)\n"
-_CARGO_OK = "running 1 test\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
+_CARGO_OK = "running 1 test\ntest unit::u ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
 _RUNS = {   # files of the project, the test files, what is started and the folder below the project, its output
-    "go": (_GO, ["a_test.go", "pkg/b_test.go"], [("test . -run ^(TestA)$", ""), ("test ./pkg -run ^(TestB|TestC)$", "")], "ok  \tx\t0.1s\n"),
-    "maven": (_JAVA, ["src/test/java/ATest.java"], [(f"-B -ntp test {_CLASS_PICK}ATest", "")], _MAVEN_OK),
+    "go": (_GO, ["a_test.go", "pkg/b_test.go"], [("test . -run ^(TestA)$ -v", ""), ("test ./pkg -run ^(TestB|TestC)$ -v", "")],
+           "--- PASS: TestA (0.00s)\n--- PASS: TestB (0.00s)\nok  \tx\t0.1s\n"),
+    "maven": (_JAVA, ["src/test/java/ATest.java"], [(f"-B -ntp test {_CLASS_PICK}ATest -o", "")], _MAVEN_OK),
     "a module of maven": ({"pom.xml": "<project><module>core</module></project>", "core/pom.xml": "<project/>", "core/src/CTest.java": "class CTest {}\nclass Help {}\n"},
-                          ["core/src/CTest.java"], [(f"-B -ntp -pl core -am -Dsurefire.failIfNoSpecifiedTests=false test {_CLASS_PICK}CTest,Help", "")], _MAVEN_OK),
+                          ["core/src/CTest.java"], [(f"-B -ntp -pl core -am -Dsurefire.failIfNoSpecifiedTests=false test {_CLASS_PICK}CTest,Help -o", "")], _MAVEN_OK),
     "gradle with a settings file alone": ({"settings.gradle.kts": 'include("app")\n', "app/build.gradle.kts": "", "app/ATest.kt": "class ATest\n"},
-                                          ["app/ATest.kt"], [(":app:test --console=plain --tests ATest", "")], "> Task :app:test\n"),
+                                          ["app/ATest.kt"], [(f":app:test --console=plain --tests ATest {_OFFLINE}", "")], "> Task :app:test\n"),
+    "gradle, an Android module": ({"settings.gradle": "include 'app'\n", "app/build.gradle": "plugins { id 'com.android.application' }\n",
+                                   "app/ATest.kt": "class ATest\n"}, ["app/ATest.kt"], [(f":app:test --console=plain {_OFFLINE}", "")],
+                                  "> Task :app:testDebugUnitTest\n> Task :app:test\n"),
     "dotnet": (_NET, ["App.Tests/UserTests.cs", "App.Tests/OtherTests.cs"],
-               [("test --filter FullyQualifiedName~UserTests|FullyQualifiedName~OtherTests", "App.Tests")], _NET_OK),
-    "fsharp": ({"T/T.fsproj": "", "T/ATests.fs": "module ATests\n"}, ["T/ATests.fs"], [("test --filter FullyQualifiedName~ATests", "T")], _NET_OK),
+               [("test --filter FullyQualifiedName~UserTests|FullyQualifiedName~OtherTests --no-restore", "App.Tests")], _NET_OK),
+    "fsharp": ({"T/T.fsproj": "", "T/ATests.fs": "module ATests\n"}, ["T/ATests.fs"], [("test --filter FullyQualifiedName~ATests --no-restore", "T")], _NET_OK),
     "cargo": (_RUST, ["tests/api.rs", "tests/words.rs"], [("test --color=never --test api --test words", "")], _CARGO_OK),
     "cargo, tests inside": (_RUST, ["src/unit.rs", "tests/api.rs"], [("test --color=never", "")], _CARGO_OK),
-    "make": ({**_C, "Makefile": "test:\n\t./t\n"}, ["tests/b_test.cc"], [("test", "")], "1 passed\n"),
+    "make": ({**_C, "Makefile": "test:\n\t./b_test\n"}, ["tests/b_test.cc"], [("test", "")], "./b_test\n"),
 }
 
 
@@ -172,8 +187,9 @@ _RED = {
     "java": (_JAVA, "src/test/java/ATest.java", "[ERROR] ATest.bad -- Time elapsed: 0.02 s <<< FAILURE!\nx\n[ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0\n"),
     "kotlin": ({"build.gradle.kts": "", "ATest.kt": ""}, "ATest.kt", "> Task :test FAILED\n\nATest > bad() FAILED\n    x at ATest.kt:1\n\n2 tests completed, 1 failed\n"),
     "csharp": (_NET, "App.Tests/UserTests.cs", "  Failed UserTests.Bad [2 ms]\n  Error Message:\n   x\n" + _NET_OK.replace("Passed!", "Failed!").replace("Failed:     0", "Failed:     1")),
-    "rust": (_RUST, "src/unit.rs", "running 1 test\ntest u ... FAILED\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n"),
-    "c": ({**_C, "Makefile": "test:\n\t./t\n"}, "tests/test_all.c", "make: *** [Makefile:2: test] Error 1\n"),
+    "rust": (_RUST, "src/unit.rs", "running 1 test\ntest unit::u ... FAILED\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n"),
+    "c": ({**_C, "Makefile": "test:\n\t./t\n"}, "tests/test_all.c",
+          "./t\nt: tests/test_all.c:3: main: Assertion `x == 1' failed.\nmake: *** [Makefile:2: test] Aborted\n"),
     "a build that fails": (_GO, "a_test.go", "# x\n./a.go:3:2: undefined: g\nFAIL\tx [build failed]\nFAIL\n"),
 }
 
@@ -204,13 +220,13 @@ def test_a_run_that_tested_nothing_is_neither_passed_nor_failed(tmp_path, progra
     ({"ATest.java": ""}, "ATest.java", "no test tool for ATest.java")])
 def test_what_cannot_be_run_says_why_and_starts_nothing(tmp_path, programs, files, test, said):
     outcome = run_session_tests(_put(tmp_path, files), [test])
-    assert not programs.ran and outcome.state == "inconclusive" and said in outcome.output
+    assert not programs.ran and outcome.state == "inconclusive" and said in outcome.why[test]
 
 
 def test_a_go_file_without_a_test_runs_the_tests_of_its_package(tmp_path, programs):
     programs.text = "ok  \tx\t0.1s\n"
     run_session_tests(_put(tmp_path, {**_GO, "pkg/help_test.go": "package pkg\n"}), ["pkg/help_test.go"])
-    assert programs.ran == [("test ./pkg -run .", tmp_path.name)]
+    assert programs.ran == [("test ./pkg -run . -v", tmp_path.name)]
 
 
 def test_a_filter_the_test_platform_does_not_know_is_not_given(tmp_path):
@@ -230,6 +246,212 @@ def test_the_question_names_the_test_tool_of_each_part(tmp_path, monkeypatch):
     assert project_checks.folder_checks(tmp_path, None) == ["go test", "mvn test"]
 
 
+# --- what the output of localm's own run shows -------------------------------------------------------------- #
+
+_TWO_GO = {**_GO, "b_test.go": "//go:build integration\n\npackage x\n\nfunc TestB(t *testing.T) {}\n",
+           "c_test.go": "package x\n\nfunc TestC(t *testing.T) { t.Skip() }\n"}
+_CLASS = "[INFO] Tests run: {}, Failures: 0, Errors: 0, Skipped: {}, Time elapsed: 0.04 s -- in p.{}\n"
+
+
+@pytest.mark.parametrize("files, tests, output, why", [
+    (_TWO_GO, ["a_test.go", "b_test.go", "c_test.go"], "--- PASS: TestA (0.00s)\n--- SKIP: TestC (0.00s)\nok  \tx\t0.1s\n",
+     {"b_test.go": "none of its tests ran", "c_test.go": "every test was skipped"}),
+    ({**_JAVA, "BTest.java": "class BTest {}\n", "CTest.java": "class CTest {}\n"}, ["src/test/java/ATest.java", "BTest.java", "CTest.java"],
+     _CLASS.format(2, 0, "ATest") + _CLASS.format(3, 3, "BTest") + "[WARNING] Tests run: 5, Failures: 0, Errors: 0, Skipped: 3\n",
+     {"BTest.java": "every test was skipped", "CTest.java": "none of its tests ran"}),
+    ({**_RUST, "src/other.rs": "#[test] fn o() {}\n"}, ["src/unit.rs", "src/other.rs"], _CARGO_OK, {"src/other.rs": "none of its tests ran"}),
+    ({"package.json": '{"scripts": {"test": "vitest run"}}', "a.test.js": "", "b.test.js": "", "c.test.js": ""}, ["a.test.js", "b.test.js", "c.test.js"],
+     " \u2713 a.test.js (1 test) 2ms\n \u2193 b.test.js (1 test | 1 skipped)\n\n      Tests  1 passed | 1 skipped (2)\n",
+     dict.fromkeys(("b.test.js", "c.test.js"), "nothing shows that it ran"))])
+def test_a_green_run_counts_only_for_the_files_whose_tests_it_shows(tmp_path, programs, monkeypatch, files, tests, output, why):
+    monkeypatch.setattr(base, "run_subprocess", programs.run)
+    programs.text = output
+    outcome = run_session_tests(_put(tmp_path, files), tests)
+    assert (outcome.state, outcome.unrun, outcome.why) == ("passed", list(why), why)
+
+
+@pytest.mark.parametrize("files, test, output, why", [
+    ({"go.mod": "module x\n", "a_test.go": "func TestA(t *testing.T) { t.Skip() }\n"}, "a_test.go", "--- SKIP: TestA (0.00s)\nPASS\nok  \tx\t0.002s\n",
+     "every test was skipped"),
+    (_NET, "App.Tests/UserTests.cs", "Test run summary: Zero tests ran\n  total: 1\n  failed: 0\n  succeeded: 0\n  skipped: 1\n", "dotnet skipped every test"),
+    (_NET, "App.Tests/UserTests.cs", "", "The exit code is 0, but that does not show that all tests passed: it printed nothing"),
+    ({**_C, "Makefile": "test:\n\t@./other\n"}, "tests/test_all.c", "", "nothing shows that it ran"),
+    ({**_C, "Makefile": "test:\n\t@./other\n"}, "tests/test_all.c", "other: 3 passed\n", "nothing shows that it ran")])
+def test_a_green_run_that_shows_no_test_of_the_file_is_not_passed(tmp_path, programs, files, test, output, why):
+    programs.text = output
+    outcome = run_session_tests(_put(tmp_path, files), [test])
+    assert (outcome.state, outcome.why) == ("inconclusive", {test: why})
+
+
+def test_no_test_in_the_new_platform_of_dotnet_is_no_failure(tmp_path, programs):
+    programs.code = 8
+    programs.text = "Test run summary: Zero tests ran\n  error: 1\n  total: 0\n  failed: 0\n  succeeded: 0\n  skipped: 0\n"
+    outcome = run_session_tests(_put(tmp_path, _NET), ["App.Tests/UserTests.cs"])
+    assert (outcome.state, outcome.failed_runs) == ("inconclusive", [])
+
+
+_LINKER = "error: linker `link.exe` not found\n  |\n  = note: program not found\n\nerror: could not compile `x` (lib test) due to 1 previous error\n"
+_NO_ACCESS = "Network access disabled by the environment; can't reach https://registry.npmjs.org/pnpm/-/pnpm-9.1.0.tgz"
+
+
+@pytest.mark.parametrize("files, test, output, why", [
+    (_RUST, "src/unit.rs", _LINKER, "error: linker `link.exe` not found"),
+    (_RUST, "tests/api.rs", "error: target `api` in package `x` requires the features: `net`\n", "error: target `api` in package `x` requires the features: `net`"),
+    (_GO, "a_test.go", "go: go.mod requires go >= 1.99 (running go 1.22; GOTOOLCHAIN=local)\n", "go: go.mod requires go >= 1.99 (running go 1.22; GOTOOLCHAIN=local)"),
+    (_NET, "App.Tests/UserTests.cs", "/sdk/Microsoft.NET.TargetFrameworkInference.targets(166,5): error NETSDK1045: The current .NET SDK does not support "
+     "targeting .NET 10.0. [/x/App.Tests.csproj]\n", "/sdk/Microsoft.NET.TargetFrameworkInference.targets(166,5): error NETSDK1045: The current"),
+    (_JAVA, "src/test/java/ATest.java", "The JAVA_HOME environment variable is not defined correctly,\nthis environment variable is needed to run this program.\n",
+     "The JAVA_HOME environment variable is not defined correctly,"),
+    ({"build.gradle.kts": "", "ATest.kt": ""}, "ATest.kt", "Exception in thread \"main\" java.net.UnknownHostException: services.gradle.org\n"
+     "\tat org.gradle.wrapper.Download.sendHeadRequest(Download.java:104)\n", "Exception in thread \"main\" java.net.UnknownHostException: services.gradle.org"),
+    ({"build.gradle.kts": "", "ATest.kt": ""}, "ATest.kt", "FAILURE: Build failed with an exception.\n\n* Where:\nBuild file '{root}/build.gradle.kts' line: 2\n\n"
+     "* What went wrong:\nPlugin [id: 'org.jetbrains.kotlin.jvm', version: '2.4.21'] was not found in any of the following sources:\n",
+     "Plugin [id: 'org.jetbrains.kotlin.jvm', version: '2.4.21'] was not found in any of the following sources:"),
+    ({"build.gradle": "", "ATest.java": ""}, "ATest.java", "FAILURE: Build failed with an exception.\n\n* What went wrong:\n"
+     "Problem configuring task :test from command line.\n> Unknown command-line option '--tests'.\n",
+     "Problem configuring task :test from command line. Unknown command-line option '--tests'."),
+    ({"package.json": '{"packageManager": "pnpm@9.1.0", "scripts": {"test": "vitest run"}}', "a.test.js": ""}, "a.test.js",
+     f"Internal Error: {_NO_ACCESS}\n    at fetch (/corepack/dist/lib/corepack.cjs:22882:11)\n", f"Internal Error: {_NO_ACCESS}")])
+def test_a_red_run_that_says_nothing_about_the_code_is_no_failure(tmp_path, programs, monkeypatch, files, test, output, why):
+    monkeypatch.setattr(base, "run_subprocess", programs.run)
+    programs.text, programs.code = output.replace("{root}", tmp_path.as_posix()), 1
+    outcome = run_session_tests(_put(tmp_path, files), [test])
+    assert programs.ran and (outcome.state, outcome.unrun, outcome.failed_runs) == ("inconclusive", [test], [])
+    assert outcome.why[test].startswith(why)
+
+
+@pytest.mark.parametrize("files, test, changed, output", [
+    (_RUST, "src/unit.rs", (), "error[E0308]: mismatched types\n --> src/lib.rs:4:18\n  |\n4 | let n: i32 = var(\"N\").expect(\"failed to get N\");\n\n"
+     "error: could not compile `x` (lib test) due to 1 previous error\n"),
+    (_GO, "a_test.go", ("a.go",), "# x\npkg/b.go:3:2: undefined: g\nFAIL\tx [build failed]\nFAIL\n"),
+    (_NET, "App.Tests/UserTests.cs", (), "{root}/App/User.cs(3,5): error CS0103: The name 'nope' does not exist [{root}/App.Tests/App.Tests.csproj]\n"),
+    (_JAVA, "src/test/java/ATest.java", (), "[ERROR] COMPILATION ERROR : \n[ERROR] {root}/src/main/java/A.java:[3,9] cannot find symbol\n"),
+    ({**_C, "Makefile": "test:\n"}, "tests/b_test.cc", (), "src/a.c:3:5: error: expected ';' before 'return'\nmake: *** [Makefile:2: a.o] Error 1\n"),
+    ({**_C, "Makefile": "test:\n"}, "tests/b_test.cc", (), "/usr/bin/ld: b_test.o: in function `main':\nb_test.cc:(.text+0x5): undefined reference to `f'\n"),
+    ({"build.gradle": "", "ATest.java": ""}, "ATest.java", ("build.gradle",), "FAILURE: Build failed with an exception.\n\n* Where:\n"
+     "Build file '{root}/build.gradle' line: 3\n\n* What went wrong:\nCould not compile build file '{root}/build.gradle'.\n"),
+    ({"Cargo.toml": "[package\n", "tests/a.rs": ""}, "tests/a.rs", ("Cargo.toml",), "error: failed to parse manifest at `{root}/Cargo.toml`\n"),
+    ({"deno.json": "{}", "a_test.ts": "", "b.ts": ""}, "a_test.ts", (), "error: SyntaxError: Expression expected\n  |\n    at file://{root}/b.ts:1:12\n")])
+def test_code_that_does_not_compile_is_a_failure_also_in_another_file(tmp_path, programs, monkeypatch, files, test, changed, output):
+    monkeypatch.setattr(base, "run_subprocess", programs.run)
+    programs.text, programs.code = output.replace("file://{root}", tmp_path.as_uri()).replace("{root}", tmp_path.as_posix()), 1
+    outcome = run_session_tests(_put(tmp_path, files), [test], changed=changed)
+    assert outcome.state == "failed" and [row[0] for row in outcome.failed_runs] == [[test]]
+
+
+@pytest.mark.parametrize("changed, state", [((), "inconclusive"), (("pom.xml",), "failed")])
+def test_a_broken_build_file_counts_only_when_the_task_changed_it(tmp_path, programs, changed, state):
+    programs.text = f"[ERROR] Some problems were encountered while processing the POMs:\n[FATAL] Non-parseable POM {tmp_path.as_posix()}/pom.xml: x @2:3\n"
+    programs.code = 1
+    assert run_session_tests(_put(tmp_path, _JAVA), ["src/test/java/ATest.java"], changed=changed).state == state
+
+
+def test_a_run_that_is_stopped_for_silence_did_not_finish(tmp_path, monkeypatch, programs):
+    monkeypatch.setattr(shell, "run_subprocess", lambda *a, **k: SubprocessResult(ok=False, returncode=None, stdout="=== RUN TestA\n", stderr="", timed_out=True))
+    outcome = run_session_tests(_put(tmp_path, _GO), ["a_test.go"])
+    assert (outcome.state, outcome.unrun, outcome.failed_runs) == ("unfinished", [], [])
+
+
+# --- a run of all tests ------------------------------------------------------------------------------------ #
+
+_NET_NEW = {"T/T.csproj": "", "global.json": '{"test": {"runner": "Microsoft.Testing.Platform"}}'}
+_OLD = {**_RUST, "src/old.rs": "#[test]\nfn o() {}\n"}
+_RUST_RED = "running 2 tests\ntest old::o ... FAILED\ntest unit::u ... {}\n\ntest result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n"
+
+
+@pytest.mark.parametrize("files, test, output, state, others", [
+    (_OLD, "src/unit.rs", _RUST_RED.format("ok"), "inconclusive", ["old::o"]), (_OLD, "src/unit.rs", _RUST_RED.format("FAILED"), "failed", ["old::o"]),
+    (_OLD, "src/unit.rs", _RUST_RED.format("ok") + "\nthread 'old::o' panicked at src/unit.rs:7:5:\nx\n", "failed", []),
+    ({**_C, "Makefile": "test:\n"}, "tests/b_test.cc", "2 tests\n1 failed, 1 passed\ntests/test_all.c:9: Assertion failed\nmake: *** [test] Error 1\n",
+     "inconclusive", ["a test that the output does not name"]),
+    ({**_NET_NEW, "T/ATests.cs": "class ATests { [TestMethod] public void Bad() {} }\n"}, "T/ATests.cs",
+     "failed Bad (8ms)\n  Assertion failed.\nTest run summary: Failed!\n  total: 2\n  failed: 1\n", "failed", []),
+    ({**_NET_NEW, "T/ATests.cs": "class ATests { [TestMethod] public void Good() {} }\n"}, "T/ATests.cs",
+     "failed Bad (8ms)\n  Assertion failed.\nTest run summary: Failed!\n  total: 2\n  failed: 1\n", "inconclusive", ["Bad"]),
+    ({**_C, "Makefile": "test:\n", "tests/b_test.cc": "TEST(Parser, Empty) { abort(); }\n"}, "tests/b_test.cc",
+     "[  FAILED  ] Parser.Empty (0 ms)\n[  FAILED  ] 1 test, listed below:\n[  FAILED  ] Parser.Empty\nmake: *** [test] Error 1\n", "failed", [])])
+def test_an_old_failure_in_a_run_of_all_tests_is_no_order_to_repair(tmp_path, programs, files, test, output, state, others):
+    programs.text, programs.code = output, 101
+    outcome = run_session_tests(_put(tmp_path, files), [test])
+    assert (outcome.state, outcome.others) == (state, others)
+    if state == "failed" and others:
+        assert "They may have failed before this task" in tests_feedback(outcome)
+
+
+def test_the_agent_hears_once_of_an_old_failure_and_the_task_ends_unproven(tmp_path, monkeypatch):
+    _put(tmp_path, _OLD)
+    edit = _xml("write_file", path="src/unit.rs", content="#[test]\nfn u() { assert!(true) }\n")
+    agent, answer, backend, _events = _session(tmp_path, monkeypatch, [edit, "Done.", "It is older."], [(101, _RUST_RED.format("ok"))])
+    assert len(backend.calls) == 3 and "They may have failed before this task" in str(backend.calls[2])
+    assert "[tests fail" not in answer and "[tests pass]" not in answer
+    assert "not known to pass: src/unit.rs (all tests ran, and failed: old::o)" in answer
+
+
+# --- nothing is downloaded --------------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize("files, test, variables", [
+    (_GO, "a_test.go", {"GOPROXY": "off", "GONOPROXY": "none", "GOTOOLCHAIN": "local"}), (_RUST, "tests/api.rs", {"CARGO_NET_OFFLINE": "true"}),
+    ({"package.json": '{"scripts": {"test": "jest"}}', "yarn.lock": "", "a.test.js": ""}, "a.test.js", {"COREPACK_ENABLE_NETWORK": "0", "npm_config_yes": "false"}),
+    ({**_C, "Makefile": "test:\n"}, "tests/b_test.cc", {"GOPROXY": "off", "CARGO_NET_OFFLINE": "true", "npm_config_offline": "true"})])
+def test_the_own_run_forbids_the_network_by_its_environment(tmp_path, programs, monkeypatch, files, test, variables):
+    seen = []
+    for place in (shell, base):
+        monkeypatch.setattr(place, "run_subprocess", lambda argv, cwd, **k: seen.append(k["env"] or {}) or SubprocessResult(
+            ok=True, returncode=0, stdout="", stderr=""))
+    run_session_tests(_put(tmp_path, files), [test])
+    assert variables.items() <= seen[0].items()
+    shell.tool_run_tests(tmp_path)
+    assert "GOPROXY" not in seen[1] or seen[1]["GOPROXY"] != "off"
+
+
+_ASSETS = '{"project": {"frameworks": {"net8.0": {"dependencies": {"xunit": {"target": "Package", "version": "[2.5.0, )"}}}}}}'
+_WRAPPER = {"gradle/wrapper/gradle-wrapper.properties": "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.5-bin.zip\n",
+            "gradlew": "", "gradlew.bat": "", "build.gradle": "", "ATest.java": ""}
+
+
+@pytest.mark.parametrize("files, test, changed, why", [
+    (_WRAPPER, "ATest.java", (), "gradlew would download its Gradle first"),
+    ({"mvnw": "", "mvnw.cmd": "", **_JAVA, ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https://x/apache-maven-3.9.6-bin.zip\n"},
+     "src/test/java/ATest.java", (), "mvnw would download its Maven first"),
+    ({**_NET, "App.Tests/obj/project.assets.json": _ASSETS, "App.Tests/App.Tests.csproj": '<PackageReference Include="Moq" Version="4.0" />'},
+     "App.Tests/UserTests.cs", (), "the package Moq 4.0 is not restored (dotnet restore does it)"),
+    ({"deno.json": '{"tasks": {"test": "deno install && deno test"}}', "a_test.ts": ""}, "a_test.ts", (),
+     "its test task does more than deno test, so it may download packages"),
+    ({**_C, "Makefile": "test:\n", "deps.cmake": "FetchContent_Declare(x)\n"}, "tests/b_test.cc", ("deps.cmake",),
+     "a changed build file fetches code from elsewhere")])
+def test_a_run_that_would_download_something_is_not_started(tmp_path, programs, monkeypatch, files, test, changed, why):
+    monkeypatch.setattr(base, "run_subprocess", programs.run)
+    monkeypatch.setenv("GRADLE_USER_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("MAVEN_USER_HOME", str(tmp_path / "home"))
+    outcome = run_session_tests(_put(tmp_path / "p", files), [test], changed=changed)
+    assert not programs.ran and outcome.state == "inconclusive" and outcome.why == {test: why}
+
+
+def test_a_wrapper_whose_tool_is_there_is_started(tmp_path, programs, monkeypatch):
+    monkeypatch.setenv("GRADLE_USER_HOME", str(_put(tmp_path / "home", {"wrapper/dists/gradle-8.5-bin/abc/gradle-8.5-bin.zip.ok": ""})))
+    programs.text = "> Task :test\n"
+    assert run_session_tests(_put(tmp_path / "p", _WRAPPER), ["ATest.java"]).state == "passed" and len(programs.ran) == 1
+
+
+@pytest.mark.parametrize("version, assets, stale", [("2.5", _ASSETS, False), ("2.5.0", _ASSETS, False), ("2.6", _ASSETS, True), ("2.6", "", False)])
+def test_a_dotnet_project_is_restored_when_its_packages_are_the_ones_it_names(tmp_path, programs, version, assets, stale):
+    files = {**_NET, "App.Tests/App.Tests.csproj": f'<PackageReference Include="xunit" Version="{version}" />', **(
+        {"App.Tests/obj/project.assets.json": assets} if assets else {})}
+    programs.text = _NET_OK
+    run_session_tests(_put(tmp_path, files), ["App.Tests/UserTests.cs"])
+    assert bool(programs.ran) is not stale
+
+
+def test_a_long_list_of_go_tests_runs_the_package(tmp_path):
+    _put(tmp_path, {"a_test.go": "".join(f"func Test{'Long' * 10}{n}(t *testing.T) {{}}\n" for n in range(200))})
+    assert picked("go", tmp_path, ["a_test.go"]) == [(["a_test.go"], "a_test.go", "-run .")]
+
+
+def test_the_main_function_of_go_tests_is_no_test(tmp_path):
+    _put(tmp_path, {"main_test.go": "func TestMain(m *testing.M) {}\n", "a_test.go": _GO["a_test.go"]})
+    assert picked("go", tmp_path, ["main_test.go"]) == [(["main_test.go"], "a_test.go", "-run .")]
+
+
 # --- what a run proves ------------------------------------------------------------------------------------ #
 
 def _record(tmp_path, files, changed, command, output, code=0) -> SessionTests:
@@ -245,7 +467,7 @@ def _record(tmp_path, files, changed, command, output, code=0) -> SessionTests:
     (_GO, ["pkg/b.go"], "go test ./pkg/...", True), (_GO, ["pkg/b.go"], "go test ./pkg", True), (_GO, ["pkg/b.go"], "go test", False),
     (_JAVA, ["src/main/java/A.java"], "mvn test", True), (_JAVA, ["src/main/java/A.java"], "mvn test -Dtest=ATest", False),
     (_RUST, ["src/lib.rs", "src/unit.rs"], "cargo test", True), (_RUST, ["src/lib.rs"], "cargo test --test api", False),
-    (_NET, ["App/User.cs"], "dotnet test", True), (_C, ["src/a.c", "src/b.cc"], "make test", True), (_C, ["src/a.c"], "ctest", True),
+    (_NET, ["App/User.cs"], "dotnet test", True), (_C, ["src/a.c", "src/b.cc"], "make test", True), (_C, ["src/a.c"], "ctest", False),
     (_C, ["src/a.c"], "pytest", False), (_GO, ["a.go"], "npm test", False)])
 def test_what_a_green_run_proves_about_a_file_with_tests(tmp_path, files, changed, command, passes):
     tests = _record(tmp_path, files, changed, command, "")
@@ -255,13 +477,28 @@ def test_what_a_green_run_proves_about_a_file_with_tests(tmp_path, files, change
 @pytest.mark.parametrize("files, changed, command, again", [
     (_JAVA, "src/main/java/A.java", "mvn test -Dtest=ATest", ["src/test/java/ATest.java"]),
     (_JAVA, "src/main/java/A.java", "gradle test --tests ATest", ["src/test/java/ATest.java"]),
-    (_GO, "a.go", "go test -run TestA ./...", ["a_test.go"]), (_RUST, "src/parse.rs", "cargo test --test api", ["tests/words.rs"]),
+    (_JAVA, "src/main/java/A.java", "gradle test --tests=ATest", ["src/test/java/ATest.java"]),
+    (_GO, "a.go", "go test -run TestA ./...", ["a_test.go"]), (_GO, "a.go", "go test -run=TestA ./...", ["a_test.go"]), (_RUST, "src/parse.rs", "cargo test --test api", ["tests/words.rs"]),
+    (_RUST, "src/parse.rs", "cargo test --test=api", ["tests/words.rs"]),
     (_RUST, "src/parse.rs", "cargo test word", ["tests/words.rs"]),
     (_NET, "App/User.cs", "dotnet test --filter UserTests", ["App.Tests/OtherTests.cs", "App.Tests/UserTests.cs"]),
     (_GO, "a.go", "go test -tags slow ./...", [])])
 def test_a_run_of_picked_tests_is_followed_by_one_of_the_covering_files(tmp_path, files, changed, command, again):
     tests = _record(tmp_path, files, [changed], command, "")
     assert not tests.passes() and tests.to_rerun() == ([], again)
+
+
+@pytest.mark.parametrize("files, changed, command, product", [
+    (_C, "src/a.c", "ctest", "build/a.o"), (_C, "src/a.c", "cd build && ctest", "build/a.obj"),
+    (_NET, "App/User.cs", "dotnet test --no-build", "App/bin/App.dll")])
+def test_a_run_of_what_was_built_before_proves_no_later_change(tmp_path, files, changed, command, product):
+    tests = _record(tmp_path, {**files, product: ""}, [changed], "pytest", "")
+    os.utime(tmp_path / product, (1, 1))
+    tests.record("run_shell", {"command": command}, {"state": "passed", "detail": ""}, "")
+    assert not tests.passes() and tests.to_rerun()[1]
+    os.utime(tmp_path / product)
+    tests.record("run_shell", {"command": command}, {"state": "passed", "detail": ""}, "")
+    assert tests.passes() or "cd " in command
 
 
 def test_go_test_in_a_folder_says_nothing_about_the_folders_below(tmp_path):

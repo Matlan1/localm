@@ -124,6 +124,10 @@ _TOOLS = (
     _Tool(re.compile(r"^(?:  Failed (\S.*) \[(?:< )?[\d.,]+ (?:ms|s|m|h)\b.*\]|\[xUnit\.net [\d:.]+\] +(\S.*) \[FAIL\])$"),
           re.compile(r"^  (?:Passed|Skipped) \S|^\S+!\s+[-:] "), re.compile(r"^\S+!\s+[-:] .*"),
           re.compile(r"Error|Exception|Expected|Actual|\.(?:cs|fs|vb):line \d+")),
+    # .NET with Microsoft.Testing.Platform
+    _Tool(re.compile(r"^failed (\S.*?) \((?:\d[\d.]*(?:ms|s|m|h) ?)+\)$"), re.compile(r"^(?:failed|passed|skipped) \S|^\S+\.(?:dll|exe) \(|^Test run summary: "),
+          re.compile(r"^Test run summary: .*"), re.compile(r"Error|Exception|Expected|Actual|Assert|\.(?:cs|fs|vb):(?:line )?\d+"),
+          has=re.compile(r"^Test run summary: ")),
     # Deno
     _Tool(re.compile(r"^(\S.*?) => \S+:\d+:\d+$"), re.compile(r"^(?: FAILURES|FAILED \| )"),
           re.compile(r"^FAILED \| \d+ passed.*"), re.compile(r"Error|error:|^\s*[-+] |^\s+at "),

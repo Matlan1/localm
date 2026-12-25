@@ -662,6 +662,10 @@ def tool_for(cwd: Path, test: str) -> tuple[str, Optional[TestPlan]]:
     raise why or NotRunnable(f"the project has no test tool for {test} that is known")
 
 
+# Most characters of the options that pick tests; Windows takes about 32,000 for a whole command.
+_PICKS_MAX = 6000
+# A Gradle module whose ``test`` task takes no ``--tests``, or that has none.
+_TEST_TASK_ONLY_STARTS = re.compile(r"com\.android\.|plugins\.android|\bandroid *\{|multiplatform", re.I)
 _TEST_CLASS = re.compile(r"^[ \t]*(?:[\w@]+[ \t]+)*(?:class|object|module|type)[ \t]+(\w+)", re.MULTILINE)
 
 
@@ -671,8 +675,8 @@ def picked(kind: str, cwd: Path, files: list[str]) -> list[tuple[list[str], str,
     the test classes in one module of a build. All tests where they cannot be picked by file or are too many."""
     whole = [(files, ".", "")]
     if kind == "cargo":
-        named = [Path(Path(f).parts[1]).stem for f in files if f.startswith("tests/")]
-        return whole if len(named) < len(files) else [(files, ".", " ".join(f"--test {name}" for name in named))]
+        named = " ".join(f"--test {Path(Path(f).parts[1]).stem}" for f in files if f.startswith("tests/"))
+        return [(files, ".", named)] if all(f.startswith("tests/") for f in files) and len(named) < _PICKS_MAX else whole
     if kind == "go":
         return _go_packages(cwd, files)
     by_class = next(tool.by_class for tool in languages.STARTED if tool.name == kind)
@@ -684,7 +688,9 @@ def picked(kind: str, cwd: Path, files: list[str]) -> list[tuple[list[str], str,
     for module, mine in grouped(files, lambda file: module_of(cwd, kind, file) or ".").items():
         names = dict.fromkeys(name for file in mine for name in (Path(file).stem, *_TEST_CLASS.findall(_read(cwd / file))))
         extra = before + between.join(each.format(name) for name in names)
-        runs.append((mine, module, extra if len(extra) < 6000 else ""))
+        by_name = len(extra) < _PICKS_MAX and not (kind == "gradle" and any(_TEST_TASK_ONLY_STARTS.search(
+            _read(cwd / module / file)) for file in ("build.gradle", "build.gradle.kts")))
+        runs.append((mine, module, extra if by_name else ""))
     return runs
 
 
@@ -704,8 +710,8 @@ def _go_packages(cwd: Path, files: list[str]) -> list[tuple[list[str], str, str]
         tests = {f: _RE_GO_TEST.findall(_read(cwd / f)) for f in (
             *mine, *(p.relative_to(cwd).as_posix() for p in sorted((cwd / folder).glob("*_test.go"))))}
         names = [name for f in mine for name in tests[f]] if all(tests[f] for f in mine) else []
-        holder = next((f for f in tests if tests[f]), None)
-        runs.append((mine, holder or mine[0], f"-run ^({'|'.join(names)})$" if names else "-run ."))
+        holder, picks = next((f for f in tests if tests[f]), mine[0]), f"-run ^({'|'.join(names)})$"
+        runs.append((mine, holder, picks if names and len(picks) < _PICKS_MAX else "-run ."))
     return runs
 
 
