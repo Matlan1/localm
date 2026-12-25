@@ -156,6 +156,15 @@ def test_no_room_for_the_runtime_alone_fetches_nothing(pc, monkeypatch):
     assert e.value.part == "runtime" and pc.commands == []
 
 
+def test_a_build_that_does_not_work_is_not_swapped_for_the_vulkan_that_is_there(pc):
+    (pc.lib / ".localm-backend").write_text("vulkan b1", encoding="utf-8")
+    pc.codes["cuda"] = sl.BUILD_UNUSABLE_EXIT
+    with pytest.raises(card_setup.Failed) as e:
+        _prepare(pc, backend="cuda", torch=False)
+    assert (e.value.part, e.value.code, str(e.value)) == ("runtime", "unusable", "the last line")
+    assert len(pc.commands) == 1 and card_setup.ready() == [] and pc.left() == []
+
+
 def test_a_gpu_setting_changed_meanwhile_stays(pc):
     update_config(lambda c: c.update(main_gpu_index=1))
     _prepare(pc, torch=False, settings={"main_gpu_index": 1})

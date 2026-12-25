@@ -395,15 +395,15 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         name="find_references",
         fn=tool_find_references,
         description=(
-            "Find call sites of a symbol in the indexed project - who calls "
-            "this before you change its signature. Best-effort and "
-            "single-repo (a regex reverse index, not a real call graph): a "
-            "shadowed local of the same name, or a call reached only through "
-            "an alias or attribute access, is not distinguished from a "
-            "genuine hit. Use grep for an exhaustive search."
+            "Find who calls or uses a function, method or class. Use it before you rename, change or delete "
+            "one: it searches every source file and template of the project and finds calls that a pattern "
+            "for grep misses, such as `Apply<Order>(x)`, `nameof(Apply)` or a method passed on without "
+            "brackets. Each place is listed with its line, sorted into calls, other uses, text, declarations "
+            "and comments. Several things with the same name are not told apart."
         ),
         params={
-            "symbol": {"type": "string", "description": "Function/method/class name to find call sites of", "required": True},
+            "symbol": {"type": "string", "description": "Name of the function, method or class, e.g. total or Cart.total", "required": True},
+            "path":   {"type": "string", "description": "Leave it out to see every place. With a file or folder, only the places in it are shown with their lines", "required": False},
         },
     ),
     "git_status": ToolDef(
@@ -768,8 +768,8 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         ),
         params={},
     ),
-    # Not destructive: the job is off until the user turns it on (schedules.py), so
-    # there is nothing for a confirmation to decide.
+    # Not destructive: whether the job waits for the user is decided by their own
+    # answer (schedule_choices.py), and no confirmation or auto-approve counts for it.
     "schedule_job": ToolDef(
         name="schedule_job",
         fn=tool_schedule_job,
@@ -777,8 +777,8 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
             "Do something again and again at set times: every morning, each Friday, "
             "every 30 minutes. Whenever the user asks for that, call this. A coder does "
             "the task at each of those times, so write no script for it, and use no other "
-            "scheduler (schtasks, cron) unless the user names it. The user sees a card "
-            "and turns the job on; until then say that it waits for them."
+            "scheduler (schtasks, cron) unless the user names it. The user sees a card; "
+            "the result says whether the job waits for them to turn it on or is on."
         ),
         params={
             "name": {"type": "string", "description": "Short name of the job", "required": True},

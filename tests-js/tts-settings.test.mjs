@@ -279,7 +279,7 @@ test("an overridden field offers no choice of its own so a dropdown override is 
   const sel = sec.querySelector('[data-field-key="voice"] select');
   const inherit = [...sel.options].find((o) => o.value === "");
   assert.ok(inherit, "an overridden select must offer a way back to the default");
-  assert.equal(inherit.textContent, "No choice of its own");
+  assert.equal(inherit.textContent, "Use the default");
   sel.value = "";
   sec.querySelector(".settings-section-save").click();
   for (let i = 0; i < 16; i++) await new Promise((r) => setTimeout(r, 0));

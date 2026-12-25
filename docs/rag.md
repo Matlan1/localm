@@ -76,7 +76,7 @@ no option: they use the embedding model if one is installed.
 
 | You want to | Run |
 |---|---|
-| Use a different embedding model | Choose it on the Knowledge page, then press **re-embed** for each collection |
+| Use a different embedding model | Choose it on the Knowledge page (it has to be a single GGUF file), then press **compute the search anew** for each collection |
 | Do that in a terminal | `localm setup-embeddings --model NAME`, then `localm rag reembed COLLECTION` |
 | Read every file again | `localm rag repair COLLECTION --embed` |
 
@@ -180,8 +180,8 @@ Files the key uploads do not come from a folder, so they are not limited by this
 
 ## Better answers: a reranker
 
-A reranker is a second small model. It reads the best matches again and puts the most useful ones first. It runs on your computer
-and makes each search take a little longer.
+A reranker is a second small model. It reads the best matches again and puts the most useful ones first. In a chat, it also
+leaves out what does not fit well enough. It runs on your computer and makes each search take a little longer.
 
 On the Knowledge page, under **Reranking**, press **Download the reranker**. In a terminal:
 
@@ -200,11 +200,18 @@ It is used as soon as it is installed. With several rerankers, choose one in the
 ## How it works
 
 1. A document is cut into pieces of about 1200 characters.
-2. A question is compared with every piece by its words (BM25). If the collection has embeddings, also by meaning. The two
-   scores count equally. If fewer than 80% of the pieces have embeddings, only the words count. The page shows `hybrid` or
-   `BM25` for each collection.
+2. A question is compared with every piece by its words (BM25). Small words such as "the" or "ich" do not count in an
+   English, German, French or Spanish text. If the collection has embeddings, also by meaning. The two
+   scores count equally. If fewer than 80% of the pieces have embeddings, only the words count. The page shows
+   **keywords and meaning** or **keywords only** for each collection.
 3. If a reranker is installed, it scores the best pieces again.
-4. Pieces that do not fit the question well enough are dropped. Up to four go to the model.
+4. Pieces that do not fit the question well enough are dropped. Up to four go to the model. A piece fits when its meaning is
+   close to the question, or when it holds enough of the question's words. When a question is about one word ("What does it say
+   about treacle?"), every piece with that word fits, but a number alone is not enough. A reranker with a minimum score decides this by its score instead.
+
+Without an embedding model, a question has to use words of the document, in every language. The two small embedding models know
+only English. A question in German, French or Spanish is looked up by its words first, and by meaning only when no piece fits,
+which finds little. So use words of the document there, too.
 
 The search on the Knowledge page and `localm rag query` skip step 4 and show the best matches however weak they are.
 `localm rag query --relevant-only` applies it.
@@ -229,9 +236,9 @@ Search reads every piece, so a collection with very many documents answers more 
 
 | What you see | What to do |
 |---|---|
-| Nothing is found | Use words from the document, or set up the embedding model and press **re-embed**. Check with `localm rag docs NAME` that the file is there. |
-| The page shows `BM25` or **re-embed needed** | Press **re-embed**, or run `localm rag reembed NAME`. |
-| "Semantic search fell back to BM25" | The stored embeddings are damaged. Run `localm rag reembed NAME`. |
+| Nothing is found | Use words from the document, or set up the embedding model and press **compute the search anew**. Check with `localm rag docs NAME` that the file is there. |
+| The page shows **keywords only** or **compute the search anew** | Press **compute the search anew**, or run `localm rag reembed NAME`. |
+| "Searched by keywords only" with a reason | The stored embeddings are damaged. Run `localm rag reembed NAME`. |
 | **index damaged** | Press **repair**. Documents you uploaded cannot be repaired; upload them again. |
 | "is being written by another localm process" | Something else is indexing this collection. Wait for it, then run the command again. Nothing was changed. |
 | A scanned PDF or an image was not added | Install a [model that reads images](managing-models.md), then add the file again on the Knowledge page. |

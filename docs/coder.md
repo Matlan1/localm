@@ -153,7 +153,7 @@ type `/plan`. The agent can then only read, until you answer its plan:
 | Page | Terminal | What happens |
 |---|---|---|
 | **Approve plan** | `y` | The agent starts work and asks as usual |
-| **Approve and auto-run** | `a` | It works without asking for this task, then runs the project's check |
+| **Approve and auto-run** | `a` | It changes files and runs commands for this task without asking, then runs the project's check, if there is one |
 | **Send back** | `n`, or your changes as text | It stays in plan mode and revises the plan |
 
 ### Change direction or stop
@@ -209,7 +209,8 @@ The agent can hand parts of a task to sub-agents, at most two at a time. You app
 ### Background jobs
 
 The agent can start long-running commands such as a development server. They stop when the session ends, unless you keep them. If a
-job opens a network port, you are asked whether to keep it, for this job, this session or always in this project.
+job opens a network port, a line in the conversation shows its address, with **Keep running** and **Stop**. Your answer counts for this
+job, for this session or always in this project. The line also tells you when the server has ended or could not be fully stopped.
 
 In a session, use the **bg** button or `/bg`. From any terminal:
 
@@ -235,7 +236,8 @@ default a session can run 4 jobs and a server 12.
 | Get the edits as a patch file, your files stay as they are | `--patch-mode changes.patch` | **Patch mode**, then **patch** |
 | Keep the file tools inside part of the project | `--scope "src/**/*.py"` | **Scope** |
 
-Commands and tests still run in patch mode and can change files. A scope does not limit them either.
+Commands and tests still run in patch mode and can change files. A scope does not limit them either, nor `git_diff` and `git_log`.
+Searches and folder lists leave out what is outside the scope and say so.
 
 ## Make it check its work
 
@@ -252,6 +254,9 @@ On the page, the last line of a task says what the tests say:
 - `Task finished · tests pass · changed: calc.py`
 - `Tests fail: test_add, test_sub · changed: calc.py`
 - `Task finished · not tested: pytest is not installed · changed: calc.py`
+- `Task ended, the answer broke off`, for a question. When work was done all the same, the task counts as finished and the line says both.
+- `Task ended, edits never made: src/report.cc:7,11`. The agent sent several edits at once, one did not fit, so none was made. LocaLM asks
+  it once about those that are still missing, and this line names the places that still have their old text after that.
 
 It goes by the test runs of the task, not by the words of the answer. When tests fail, the line has a **Keep fixing** button. In a
 terminal session LocaLM asks `Keep fixing? [y/N]` instead.
@@ -408,6 +413,16 @@ tool it also gets `ok`, `output` and `output_truncated`. The variables `LOCALM_C
 - If file edits run without asking and commands do not, each hook run needs an approval. A single task without `--yes` has nobody to
   give it, so the hook is refused.
 
+### Which files it knows
+
+At the start the agent gets a map of the project of up to 3,000 characters: the source, script and text files, and the functions and
+classes in them as far as there is room.
+
+- **In a git project** it lists the files that are in git, and new ones that git does not ignore. That holds when the folder is the top
+  folder of the project.
+- **Left out everywhere:** hidden folders, installed packages and build output such as `node_modules` and `build`.
+- **The map says what is left out:** the folders, and how many files are of a kind LocaLM does not know.
+
 ### Language and version
 
 LocaLM reads the language and version from the project's own files, such as `pyproject.toml`, `package.json`, `pom.xml`, `go.mod` or
@@ -429,7 +444,7 @@ syntax with another version and says so.
 ### Lessons from earlier sessions
 
 After a session the agent notes what it learned about the project, and uses it the next time. In privacy mode nothing is noted.
-These notes are in LocaLM's data folder, not in your project. Turn them off with **Coder episodic memory** in Settings > Plugins >
+These notes are in LocaLM's data folder, not in your project. Turn them off with **Coder learns from earlier sessions** in Settings > Plugins >
 Coder.
 
 On the page, **lessons** in the setup form lists them; you can forget, restore, merge and erase them. In a terminal:
@@ -459,8 +474,8 @@ The agent saves its sessions by default. That differs from chat, which starts in
 | `log` | The same without the transcript |
 | `privacy` | Nothing by itself. The files the agent edits stay, of course. |
 
-Choose with `--mode privacy`, or with **Session persistence** in the setup form. For all sessions, set **Coder persistence override** in
-Settings > Privacy & data, or **Session persistence** there, which covers chat too. A running session cannot change its mode.
+Choose with `--mode privacy`, or with **What is kept** in the setup form. For all sessions, set **Saved from the coder** in
+Settings > Privacy & data, or **What is kept** there, which covers chat too. A running session cannot change its mode.
 
 The page also remembers the project folders you used; turn that off with **Remember projects you have coded in**.
 [Privacy](privacy.md) has the details.
@@ -537,7 +552,7 @@ Web tools and `git push` are denied in such a run while network access is on `as
 | Code | Meaning |
 |---|---|
 | 0 | Finished. Also a run you stopped yourself, unless you used `--ci` or `--until`. |
-| 1 | Not finished: turn limit, a denied tool, stuck, a file it began and never wrote, or a failed `--until` command that is not a test run. Without `--ci`, also when it could not start. |
+| 1 | Not finished: turn limit, a denied tool, stuck, a file it began and never wrote, a question whose answer broke off or is missing, or a failed `--until` command that is not a test run. Without `--ci`, also when it could not start. |
 | 2 | Could not start, with `--ci`. Also wrong options. |
 | 3 | The work is done but tests fail |
 
@@ -612,7 +627,7 @@ someone who uses your server with a key that has the `coder` scope but not `code
 | `search_files` | Find files by name pattern | no | yes |
 | `grep` | Search file contents with a regular expression | no | yes |
 | `outline_file` | List the classes and functions of a file | no | yes |
-| `find_references` | Find where a function is called (best effort) | no | yes |
+| `find_references` | Find every place that calls or uses a function, method or class | no | yes |
 | `read_output` | Read back a tool result that was too long to show | no | yes |
 | `git_status` | Git status | no | yes |
 | `git_diff` | Unstaged or staged changes | no | yes |
@@ -630,7 +645,7 @@ someone who uses your server with a key that has the `coder` scope but not `code
 | `run_shell_background` | Start a background job | yes | no |
 | `check_shell_job` | State, addresses and output of a background job | no | no |
 | `kill_shell_job` | Stop a background job or sub-agent | yes | no |
-| `schedule_job` | Set up a [scheduled job](jobs.md#jobs-the-coder-sets-up) that is off until you turn it on | no | no |
+| `schedule_job` | Set up a [scheduled job](jobs.md#jobs-the-coder-sets-up). It waits until you turn it on, or starts as you [chose](jobs.md#how-much-the-coder-may-schedule-on-its-own) | no | no |
 | `run_tests` | Run the project's tests | yes | no |
 | `git_commit` | Commit files, or every change including new files | yes | no |
 | `git_create_branch` | Create a branch | yes | no |

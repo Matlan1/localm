@@ -67,6 +67,24 @@ test("every other case has its own words", async () => {
   assert.match(await words({ ...torch, parts: [{ part: "comfyui", gb: 2 }] }), /not used by ComfyUI/);
 });
 
+test("a card that ran with Vulkan and can have CUDA now", async () => {
+  const s = state({ card: "RTX 3060", needed: { ...NEEDED, made_for: "Vulkan", effect: "", back_to_automatic: [],
+    parts: [{ part: "runtime", gb: 0.8, backend: "cuda" }] } });
+  const p = await page(s);
+  assert.match(p.box().textContent, /^LocaLM can now use your RTX 3060 with CUDAIt then usually reads long texts.*ran with Vulkan\.Setting it up downloads the runtime for models \(about 0\.8 GB\)/);
+  assert.doesNotMatch(p.box().textContent, /not used|set up for Vulkan/);
+  assert.deepEqual(buttons(p.box()), ["Set up for this card", "Not now"]);
+  for (const [lang, words] of [["de", /^LocaLM kann Ihre RTX 3060 jetzt mit CUDA nutzenDamit liest es/],
+    ["es", /^LocaLM ya puede usar tu RTX 3060 con CUDAAsí suele leer/],
+    ["fr", /^LocaLM peut maintenant utiliser votre RTX 3060 avec CUDAIl lit alors/]]) {
+    const texts = JSON.parse(readFileSync(new URL(`../localm/plugins/gui/static/i18n/${lang}.json`, import.meta.url), "utf8"));
+    const q = await page(s, undefined, { [`/i18n/${lang}.json`]: texts, [`i18n/${lang}.json`]: texts });
+    runScript(q.w, "setLanguageReloadOpen(true);");
+    await q.w.applyLanguage(lang);
+    assert.match(q.box().textContent, words);
+  }
+});
+
 test("every reason the server can give has words on the page", async () => {
   const { w } = await page(state());
   const src = readFileSync(new URL("../localm/card_fit.py", import.meta.url), "utf8");
@@ -133,7 +151,10 @@ test("a failure says what was changed, the reason and offers another try", async
     + "does not say which AMD cards it was made for; These Python packages are not complete: rocm 7.13.0. Run localm's setup again, which repairs that." } });
   await p.w.pollSetupCard();
   assert.match(p.box().textContent, /could not be exchanged\. The runtime for models is done/);
-  assert.match(p.box().textContent, /AMD's PyTorch cannot be downloaded again: .* These packages are not complete: rocm 7\.13\.0\. Run the setup in LocaLM's folder again/);
+  assert.match(p.box().textContent, /AMD's PyTorch cannot be downloaded again: .* These packages are not complete: rocm 7\.13\.0\. If LocaLM shows "Repair" in Settings/);
+  p.s = state({ last: { ...last, part: "runtime", code: "unusable" } });
+  await p.w.pollSetupCard();
+  assert.match(p.box().textContent, /The runtime for models could not be exchanged\. Everything is as it was/);
   p.s = state({ last: { ...last, when: "exchange", backend: "" } });
   await p.w.pollSetupCard();
   assert.match(p.box().textContent, /PyTorch for HuggingFace models could not be exchanged\. Everything is as it was/);
@@ -237,7 +258,7 @@ test("parts another program held are still there, and Try again restarts", async
 test("who may not set it up sees why, and no button", async () => {
   const p = await page(state({ owner: false, ends: null }));
   assert.deepEqual(buttons(p.box()), []);
-  const asks = /Only the person who runs this localm can fix this/;
+  const asks = /Only the person who runs this LocaLM can fix this/;
   assert.match(p.box().textContent, asks);
   assert.match(p.box("runtime-setup-card").textContent, asks);
   p.s = state({ owner: false, ends: null, running: { part: "pytorch", number: 2, of: 2, log: "" } });
@@ -371,9 +392,9 @@ test("both sentences are in the language of the page", async () => {
 });
 
 test("a runtime kept because the driver was missing says that", async () => {
-  const note = "kept the cuda runtime b1: Windows has no working driver for its graphics card. "
+  const note = "kept the cuda runtime b1: Linux has no working driver for its graphics card. "
     + "Once it has one: localm setup-llama --backend cuda --force";
-  const kept = "The runtime for models (cuda, b1) was not updated: Windows had no working driver for its graphics card. "
+  const kept = "The runtime for models (cuda, b1) was not updated: its graphics card had no working driver. "
     + "Once the driver is installed, update it here.";
   const answer = (steps, driver) => ({ consistent: true, problems: [], last_steps: steps,
     runtime_to_update: driver ? { backend: "cuda", build: "b1", driver } : null });

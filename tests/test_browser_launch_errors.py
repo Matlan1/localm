@@ -26,6 +26,7 @@ import threading
 import time
 import types
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -598,20 +599,47 @@ def test_the_real_missing_headless_shell_marks_a_half_installed_build(
     assert provision.is_chromium_installed() is False
 
 
-#: The switches a launch must carry so the browser's own network stack resolves
-#: no host and a page's WebRTC sends no UDP.
-_NO_OWN_NETWORK = ["--host-resolver-rules=MAP * ~NOTFOUND",
-                   "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]
+#: The switches a launch must carry so the browser's own network stack resolves no
+#: host but the session's proxy and a page's WebRTC sends no UDP.
+def _switches(sess):
+    return [f"--host-resolver-rules=MAP {sess._proxy.name} 127.0.0.1,MAP * ~NOTFOUND",
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]
 
 
-def test_a_bundled_launch_passes_the_headless_setting_and_no_channel():
+def test_the_hidden_bundled_browser_is_launched_without_a_profile_or_channel():
     sentinel = object()
-    sess = _session("bundled", sentinel, headless=False)
+    sess = _session("bundled", sentinel)
 
     assert asyncio.run(sess._launch_bundled()) is sentinel
 
-    assert sess._pw.chromium.calls == [{"headless": False, "args": _NO_OWN_NETWORK}]
+    assert sess._pw.chromium.calls == [{"headless": True, "args": _switches(sess)}]
+    assert sess._pw.chromium.profiles == []
     assert sess.browser_name == "Bundled Chromium"
+
+
+def test_the_bundled_browser_with_a_window_gets_the_profile_preferences():
+    context = SimpleNamespace(browser=object())
+    sess = _session("bundled", context, headless=False)
+
+    try:
+        assert asyncio.run(sess._launch_bundled()) is context.browser
+    finally:
+        shutil.rmtree(sess._profile_dir, ignore_errors=True)
+
+    assert sess._pw.chromium.calls == [{"headless": False, "args": _switches(sess)}]
+    assert [json.loads(p) for p in sess._pw.chromium.profile_preferences] == [
+        bsession._PROFILE_PREFERENCES]
+    assert sess.browser_name == "Bundled Chromium"
+
+
+def test_a_bundled_browser_with_a_window_that_will_not_start_leaves_no_profile_folder():
+    sess = _session("bundled", RuntimeError(MISSING_LIBRARY_LINUX), headless=False)
+
+    with pytest.raises(bsession.BrowserUnavailableError):
+        asyncio.run(sess._launch_bundled())
+
+    (folder,) = sess._pw.chromium.profiles
+    assert not Path(folder).exists() and sess._profile_dir is None
 
 
 def test_the_system_engine_launches_chrome_by_its_channel(monkeypatch):
@@ -622,18 +650,20 @@ def test_the_system_engine_launches_chrome_by_its_channel(monkeypatch):
     assert _launch_system(sess) is sentinel
 
     assert sess._pw.chromium.calls == [
-        {"headless": True, "args": _NO_OWN_NETWORK, "channel": "chrome"}]
+        {"headless": True, "args": _switches(sess), "channel": "chrome"}]
     assert sess.browser_name == "Google Chrome"
 
 
-def test_the_system_engine_profile_holds_the_webrtc_preference(monkeypatch):
+def test_the_system_engine_profile_sends_no_udp_and_fills_in_no_forms(monkeypatch):
     _browsers(monkeypatch, CHROME)
     sess = _session("system", object())
 
     _launch_system(sess)
 
     assert [json.loads(p) for p in sess._pw.chromium.profile_preferences] == [
-        {"webrtc": {"ip_handling_policy": "disable_non_proxied_udp"}}]
+        {"webrtc": {"ip_handling_policy": "disable_non_proxied_udp"},
+         "autofill": {"profile_enabled": False, "credit_card_enabled": False},
+         "credentials_enable_service": False}]
 
 
 def test_a_system_browser_that_will_not_start_leaves_no_profile_folder(monkeypatch):
@@ -654,7 +684,7 @@ def test_the_system_engine_launches_a_browser_with_no_channel_by_its_path(monkey
     _launch_system(sess)
 
     assert sess._pw.chromium.calls == [
-        {"headless": True, "args": _NO_OWN_NETWORK,
+        {"headless": True, "args": _switches(sess),
          "executable_path": "/usr/bin/brave-browser"}]
     assert sess.browser_name == "Brave"
 
@@ -678,7 +708,7 @@ def test_every_system_browser_tried_carries_the_resolver_rule(monkeypatch):
     _launch_system(sess)
 
     assert [c.get("args") for c in sess._pw.chromium.calls] == [
-        _NO_OWN_NETWORK, _NO_OWN_NETWORK]
+        _switches(sess), _switches(sess)]
 
 
 def test_the_system_engine_with_no_browser_launches_nothing_and_says_what_it_sought(

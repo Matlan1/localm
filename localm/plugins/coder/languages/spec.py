@@ -10,7 +10,7 @@ from typing import Mapping, Optional
 # What the coder does with a file by its ending:
 #   counted   counted to order the languages of a mixed project
 #   file      known as a file of its language
-#   map       listed with its symbols in the project map
+#   text      read by grep without a look for binary data first
 #   outline   shown by outline_file
 #   syntax    read by the language's grammar after an edit
 #   cut_off   scanned for a text that stops in the middle
@@ -18,7 +18,7 @@ from typing import Mapping, Optional
 #   tests     its covering tests are looked up and run before "done"
 #   lint      given to the project's linters
 #   named     a changed test file with it is named to the person
-USES = ("counted", "file", "map", "outline", "syntax", "cut_off", "reminded", "tests", "lint",
+USES = ("counted", "file", "text", "outline", "syntax", "cut_off", "reminded", "tests", "lint",
         "named")
 NO_TESTS = ("tests", "lint", "named")
 
@@ -108,7 +108,7 @@ class Language:
     files that mark its build's root. ``version_program`` is the arguments and
     the pattern that read an installed program's version. ``outline`` holds
     ``(kind, pattern)`` pairs: group 1 is the indentation, group 2 the name.
-    ``definition_line`` matches a line that defines something. ``folders`` hold
+    ``folders`` hold
     installed packages or build output. ``test_family`` groups the languages
     one test runner takes, ``test_tools`` names those that run its tests
     (:class:`TestTool`), the one asked first in front. ``partly`` marks a language only some parts of the
@@ -130,7 +130,6 @@ class Language:
     module_of: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     version_program: Optional[tuple[tuple[str, ...], str]] = None
     outline: tuple[tuple[str, str], ...] = ()
-    definition_line: str = ""
     folders: tuple[str, ...] = ()
     test_family: str = ""
     test_tools: tuple[str, ...] = ()

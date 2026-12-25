@@ -20,13 +20,11 @@ STATIC = ROOT / "localm" / "plugins" / "gui" / "static"
 
 #: key: why its text may name a command, a switch or a program of the terminal.
 ALLOWED = {
-    "settings.field.comfyDisableAutoLaunch.help": "names the switch ComfyUI's own start file has to pass on",
     "coder.memory.addPlaceholder": "an example of a note about a project's own tests",
-    "settings.ownerKey.intro": "TODO: needs a button that signs out every browser",
 }
 
 #: Running text in which a command's name follows the word localm.
-PROSE = re.compile(r"\bthis LocaLM key\b|\ba localm image\b|\blet (?:localm run its|LocaLM run)\b")
+PROSE = re.compile(r"\bthis LocaLM key\b|\ba LocaLM image\b|\blet (?:localm run its|LocaLM run)\b")
 
 COMMANDS = sorted(name for name in main.commands if not name.startswith("_"))
 _COMMAND = re.compile(
@@ -64,7 +62,7 @@ def test_a_command_is_recognised(text):
 
 
 @pytest.mark.parametrize("text", [
-    "a localm image", "This localm could not reach it.", "An update of localm may support it.",
+    "a LocaLM image", "This localm could not reach it.", "An update of localm may support it.",
     "The localm data folder", "a long - and wide -- list", "The terminal coder", "this LocaLM key",
     "Add it to .localcoder/config.toml", "let localm run its own ComfyUI"])
 def test_running_text_is_not_a_command(text):

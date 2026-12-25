@@ -79,7 +79,7 @@ def _reply(response: dict, output: list) -> ProviderReply:
         finish = ("length" if details.get("reason") == "max_output_tokens"
                   else str(details.get("reason") or "incomplete"))
     else:
-        finish = "tool_calls" if calls else "stop"
+        finish = "refusal" if refusal else "tool_calls" if calls else "stop"
     keep = not refusal and (bool("".join(text)) or any(i not in broken for i, _n, _a in calls))
     removed = [t for t in response.get("input_transformations") or [] if isinstance(t, dict)]
     return ProviderReply(

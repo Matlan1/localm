@@ -54,6 +54,9 @@ def test_a_limit_the_caller_set_asks_for_a_shorter_answer(tmp_path):
     notes = _notes(agent)
     assert len(notes) == 1 and "Give a shorter answer" in notes[0]
     assert "the limit this run was given" in notes[0]
+    words, condition, advice = notes[0].partition("For such a file: ")
+    assert "An answer in words stays here in the reply" in words
+    assert condition and "write_file" not in words and "write_file" in advice
     assert result.startswith("A short answer.")
 
 

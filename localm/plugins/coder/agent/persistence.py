@@ -84,9 +84,12 @@ class _PersistenceMixin:
         cwd: Path
         mode: Any
         _audit: Any
+        _session_tests: Any
 
+        def _writes_were_tested(self) -> None: ...
         def _emit(self, event_type: str, **data) -> None: ...
         def _instruction_inputs(self) -> str: ...
+        def _keeps_something(self) -> bool: ...
         def _provider_record(self) -> Optional[ProviderRecord]: ...
 
         @property
@@ -253,7 +256,7 @@ class _PersistenceMixin:
             entry["last_tool"] = tool
 
     def _absorb_child_state(self, child, label: str = "") -> None:
-        """Fold a spawned child agent's changed-files, error trace and
+        """Fold a spawned child agent's changed-files, error trace, test runs and
         confirmation denials into this parent.
 
         A child from ``spawn_agent`` shares this cwd but is never ``close()``d, so
@@ -277,6 +280,13 @@ class _PersistenceMixin:
             self._error_trace.extend(child_errors)
             if len(self._error_trace) > _MAX_ERROR_TRACE:
                 self._error_trace = self._error_trace[-_MAX_ERROR_TRACE:]
+        if tests := getattr(child, "_session_tests", None):
+            self._session_tests.take_over(tests)
+            if getattr(child, "_last_test_run_at", 0) > self._last_test_run_at:
+                self._last_test_run, self._last_test_run_at = child._last_test_run, child._last_test_run_at
+                if self._session_tests.last_run and self._session_tests.last_run[0] == "passed" and not (
+                        self._session_tests.moved(self._session_tests.last_began, code=True)):
+                    self._writes_were_tested()
         self._absorb_child_denials(child, label)
 
     def _absorb_child_denials(self, child, label: str = "") -> None:
@@ -628,6 +638,8 @@ class _PersistenceMixin:
             # Plan mode, so a resumed session is still read-only until its plan
             # is approved. An older checkpoint restores as plan mode off.
             "plan_mode": bool(self._plan_mode),
+            # Outside content was read. An older checkpoint restores as "yes".
+            "read_outside": self._read_outside,
             # The tools search_tools activated, so a resumed native-tools session
             # declares the schemas its restored conversation already relies on.
             "activated_tools": sorted(getattr(self, "_activated_tools", ())),
@@ -815,6 +827,8 @@ class _PersistenceMixin:
         self.set_todos(normalize_todos(data.get("todos")))
         if data.get("plan_mode") is True and "exit_plan_mode" not in self.disabled_tools:
             self._plan_mode = True
+        self._read_outside = data.get("read_outside") is not False or (
+            self._read_outside and self._keeps_something())
         self._restore_activated_tools(data.get("activated_tools"))
         self._restore_record(data.get("provider_record"))
         self._restore_delegated(data.get("delegated"))

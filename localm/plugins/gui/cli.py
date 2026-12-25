@@ -473,9 +473,10 @@ def _running_session_modes(existing: dict) -> dict:
 # (surface, the key a server reports that surface's mode under, how a
 # conflict names that surface's own setting), for _chosen_mode_conflicts.
 _CHOSEN_MODE_SURFACES = (
-    ("server", "effective_mode", "Session persistence"),
-    ("chat", "effective_chat_mode", "chat persistence"),
-    ("coder", "effective_coder_mode", "coder persistence"),
+    ("server", "effective_mode", '"What is kept"'),
+    ("chat", "effective_chat_mode", '"Saved from chats"'),
+    ("coder", "effective_coder_mode",
+     '"Saved from the coder"'),
 )
 
 
@@ -1266,18 +1267,21 @@ def _start_preload(console, engine) -> None:
 
 def _say_unused_card(console, self_host: str, port: int, stopped: threading.Event) -> None:
     """Once ``(self_host, port)`` accepts a connection, say on *console* and in the log
-    that a graphics card of this PC is not used (``card_fit.notice``), from a daemon thread
-    that ends when the server is *stopped* before that."""
+    that a graphics card of this PC is not used (``card_fit.notice``,
+    ``discover.left_out_sentences``), from a daemon thread that ends when the server is
+    *stopped* before that."""
     import socket
 
     def look() -> None:
+        from localm.discover import left_out_sentences
         while not stopped.wait(0.25):
             try:
                 socket.create_connection((self_host, port), 0.5).close()
             except OSError:
                 continue
-            for line in card_fit.notice():
-                console.print(line, style="yellow", markup=False)
+            for lines in (card_fit.notice, left_out_sentences):
+                for line in lines():
+                    console.print(line, style="yellow", markup=False)
             return
     threading.Thread(target=look, daemon=True, name="card-fit").start()
 
@@ -1612,7 +1616,7 @@ def _serve_beside_native_window(serve, plan: _BindPlan, open_url: str, *, on_qui
                    "EXCEPT in privacy mode (chat content is never written there).")
 @click.option("--mode", default=None,
               type=click.Choice(["privacy", "log", "full"], case_sensitive=False),
-              help="Session persistence for every surface of this server, the "
+              help="What is kept for every surface of this server, the "
                    "coder's included [default: the settings: chat and the server "
                    "privacy, the coder full]. privacy = nothing saved; log = JSONL "
                    "audit of chat traffic; full = log + markdown transcript.")

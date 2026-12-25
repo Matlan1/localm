@@ -9,6 +9,7 @@ import { $, authHeaders, checkModelsBeforeGenerate, createMissingModelOffer, dis
 import { t } from "../app/i18n.js";
 import { bindReloadToggle, createGallery, createJobFollower, musicPreview, playerDetail, reportMediaLoadFailure, refreshReloadToggle } from "../app/media-gallery.js";
 import { createMusicModelPicker, mountEnhanceButton } from "../app/native-models.js";
+import { createComfyCard, resumeComfySetup } from "../app/comfy-card.js";
 import { createNativeWorkflowCard, nwfNumber, nwfSetField } from "../app/native-workflows.js";
 import { chatPageModelChoice } from "../app/slash.js";
 import { hideStop, showStop } from "./images.js";
@@ -37,7 +38,8 @@ const musicGallery = createGallery({
   beforeRefresh: () => {
     refreshMusicBackend();
     refreshReloadToggle("music", "music-reload-llm");
-    musicJobs.adopt("music", (jobId) => runMusicJob(async () => jobId));
+    musicJobs.adopt("music", (jobId) => runMusicJob(async () => jobId, false))
+      .then(() => { if (!musicJobs.busy) resumeComfySetup("music", $("music-log")); });
   },
 
   buildPreview: musicPreview,
@@ -404,7 +406,7 @@ $("music-generate").onclick = async () => {
   }
   await musicJobs.run(() => runMusicJob(async (log) => {
     const proceed = await checkModelsBeforeGenerate("music", log,
-      native ? nativeChoice : { model_overrides: modelOverrides.music });
+      native ? nativeChoice : { model_overrides: body.model_overrides });
     if (!proceed) return null;
     const r = await fetch("/api/music", {
       method: "POST", headers: authHeaders(), body: JSON.stringify(body),
@@ -420,7 +422,7 @@ $("music-generate").onclick = async () => {
    nothing was picked). */
 function musicModelFields(native) {
   if (native) return musicModelPicker.choice();
-  const picks = modelOverrides.music;
+  const picks = JSON.parse(JSON.stringify(modelOverrides.music || {}));
   return picks && Object.keys(picks).length ? { model_overrides: picks } : {};
 }
 
@@ -441,22 +443,23 @@ chatPageModelChoice.music = musicPageModelChoice;
 /* Run one music job on this page: *start(log)* resolves to the job id to
    follow (null when nothing was started); its log lines and the track fill
    the page, and the end status is toasted. */
-async function runMusicJob(start) {
+async function runMusicJob(start, mayRepeat = true) {
   $("music-generate").disabled = true;
   const log = $("music-log");
   log.style.display = "block";
   log.textContent = "";
   $("music-result").replaceChildren();
+  const comfy = createComfyCard("music", log, mayRepeat && (() => musicJobs.run(() => runMusicJob(start))));
   try {
     const jobId = await start(log);
     if (!jobId) return;
     showStop("music-stop", jobId);
     const missing = createMissingModelOffer(log);
-    const end = await streamJob(jobId, (line) => {
-      if (!missing.show(line)) return;
+    const end = await streamJob(jobId, (line, raw) => {
+      if (!missing.show(line) || !comfy.show(raw)) return;
       log.textContent += line + "\n";
       log.scrollTop = log.scrollHeight;
-    }, undefined, undefined, missing.onEvent);
+    }, undefined, undefined, (ev) => { missing.onEvent(ev); comfy.onEvent(ev); });
     if (end.status === "done" && end.result) {
       toast(t("music.generatedToast"));
       const player = document.createElement("audio");
@@ -471,6 +474,7 @@ async function runMusicJob(start) {
     } else {
       toast(t("music.generationStatus", { status: jobStatusWord(end.status) }), end.status !== "cancelled");
       await missing.offer();
+      await comfy.offer();
     }
   } catch (e) {
     toast(t("music.generationFailed", { message: e.message }), true);

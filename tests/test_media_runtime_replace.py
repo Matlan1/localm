@@ -204,7 +204,7 @@ def test_a_forced_reinstall_replaces_the_folder_and_leaves_no_copy(media_runtime
     install()
     (dest / "stale.txt").write_text("from the old install", encoding="utf-8")
     install(force=True)
-    assert not (dest / "stale.txt").exists()
+    assert (dest / "stale.txt").exists() is (dest.parent.name == "sdcpp")   # keeps what localm did not install
     assert [p.name for p in dest.parent.iterdir() if p.name.startswith(".")] == [".localm-update"]
     assert [p.name for p in (dest.parent / ".localm-update").iterdir()] == ["lock"]
 

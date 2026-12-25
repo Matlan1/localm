@@ -838,7 +838,7 @@ def test_a_call_in_any_tool_result_is_never_meant(tmp_path, name):
     from localm.plugins.coder.tools import ToolResult
 
     def result(agent):
-        agent._result_block(SimpleNamespace(name=name), ToolResult.success("page: " + _call_json(2)))
+        agent._result_block(SimpleNamespace(name=name, args={}), ToolResult.success("page: " + _call_json(2)))
         agent._untrusted_in_context = False
     assert not _quoting_after(tmp_path, result)
 

@@ -297,6 +297,8 @@ def memory_forget(mem_id: str, yes: bool) -> None:
         _fail(f"Could not forget {mem_id}: the store refused the delete. "
               "Nothing was changed.")
     click.echo(f"Deleted {mem_id}.")
+    if store.suggestions_lost:
+        click.echo("The file with suggested changes was damaged. What could not be read in it was deleted.")
 
 
 @main.command("restore")
@@ -321,6 +323,8 @@ def memory_clear(yes: bool) -> None:
     gone = len(store.forgotten())
     legacy = _legacy_memory_file()
     if not store.remnants() and not legacy.exists():
+        from localm.memory import position
+        position.move_all(store.path)
         click.echo("Nothing to clear.")
         return
     if not yes:

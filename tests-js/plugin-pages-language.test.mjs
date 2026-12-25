@@ -65,7 +65,7 @@ test("the Jobs page follows a language switch and keeps what was typed", async (
   assert.deepEqual(texts(view, "thead th"),
     ["Name", "Status", "Zeitplan", "Aufgabe", "Letzter Lauf", ""]);
   assert.equal(view.querySelector('button[data-action="run"]').textContent, "Jetzt ausführen");
-  assert.match(view.querySelector("tbody").textContent, /aktiv.*ok.*Alle 2 Stunden\..*Sammlung: docs/);
+  assert.match(view.querySelector("tbody").textContent, /Digestan.*ok.*Alle 2 Stunden\..*Sammlung: docs/);
   assert.equal(view.querySelector("#jobs-add").textContent, "Job hinzufügen");
   assert.equal(view.querySelector("#jobs-name").placeholder, "Nächtliche Zusammenfassung");
   assert.equal(view.querySelector('#jobs-model option[value="m1"]').textContent, "m1 (aktiv)");
@@ -89,11 +89,11 @@ test("the Browser page's buttons and status line follow a language switch", asyn
 
   await switchTo(win, "de");
 
-  assert.equal(status.textContent, "Es konnte kein Browser geöffnet werden.");
+  assert.equal(status.textContent, "Es ließ sich kein Browser öffnen.");
   assert.ok(status.classList.contains("browser-status-error"), "still shown as a refusal");
   assert.equal(go.textContent, "Öffnen");
   assert.equal(go.title, "Einen Browser mit dieser Adresse öffnen");
-  assert.equal(view.querySelector("img.browser-frame").alt, "Live-Ansicht des automatisierten Browsers");
+  assert.equal(view.querySelector("img.browser-frame").alt, "Bild des Browsers, den das Modell bedient");
 });
 
 test("a sidebar group name follows a language switch", async () => {

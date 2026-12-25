@@ -90,7 +90,7 @@ async function runGenerationInChat(spec, promptText) {
     });
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || r.statusText);
-    const missing = createMissingModelOffer(null);
+    const missing = createMissingModelOffer(null, (text) => { outcome += "\n\n" + text; });
     let held = false;
     const end = await streamJob(data.job_id, (line) => {
       if (!missing.show(line)) return;

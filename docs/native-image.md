@@ -123,7 +123,7 @@ Leave a field empty to use the model's own value. Most are under **Advanced** on
 | Guidance | `--guidance` | The same idea for FLUX models. |
 | Size | `--size 768x512` | 64 to 2048 pixels per side, in multiples of 8 |
 | Seed | `--seed` | The same seed and settings give the same image. Random by default. |
-| Input image path | `--image` | Start from this picture |
+| Input image | `--image` | Start from this picture |
 | Denoise | `--denoise` | With an input image: 0 keeps it, 1 replaces it. Default 0.75. |
 | LoRAs | `--lora NAME` | Up to 8 installed LoRAs, each with a strength. The command takes one. |
 | Steps | - | 1 to 200 |
@@ -240,7 +240,7 @@ own, in Settings > Media or with `localm plugin config image KEY VALUE`:
 
 | Setting | Key | Values |
 |---|---|---|
-| **Media VRAM swap** | `swap_policy` | `auto` (default): unload the chat model only if the image model does not fit beside it. `always`: always unload it. `never`: leave it loaded. |
+| **Unload the chat model for pictures, music and video** | `swap_policy` | `auto` (default): unload the chat model only if the image model does not fit beside it. `always`: always unload it. `never`: leave it loaded. |
 | **Reload chat model after generating** | `reload_after` | On (default): the chat model comes back after each job. Off: the image model stays loaded, which is faster for many images in a row. |
 
 The image model is unloaded after 10 minutes without a job.

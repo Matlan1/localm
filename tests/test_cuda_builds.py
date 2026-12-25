@@ -106,6 +106,12 @@ def test_a_table_that_is_right_has_no_problem_and_a_new_toolkit_is_found_by_name
     assert "llama-b9-bin-win-cuda-13.6-x64.zip" in made.asked and len(made.asked) == 5
 
 
+def test_a_linux_archive_that_cannot_be_adapted_to_an_older_glibc_is_named(made, monkeypatch):
+    monkeypatch.setattr(cuda_builds, "not_adaptable", lambda archive: [archive.name])
+    assert sorted(made.problems()) == sorted(n for n in made.asked if n.endswith(".tar.gz"))
+    assert len(made.problems()) == 3
+
+
 def test_a_chip_gained_or_lost_and_a_newer_glibc_are_named(made):
     assert made.problems({("linux", "x64", "cuda-12"): ("", "8.6 8.9", "7.5")}) == [
         "llama-b9-bin-ubuntu-cuda-x64.tar.gz: machine code for 8.6 8.9, the table says 7.5 "

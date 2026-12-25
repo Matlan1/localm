@@ -7,11 +7,11 @@
 
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
 import { iconEl } from "./icons.js";
-import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, currentConv, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedText, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showPinnedGone, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, wireHasImageAndAudio, wireParts } from "./chat.js";
+import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, currentConv, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedText, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
 import { $, GIB, TOOL_CALL_DELIM, authHeaders, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
 import { fitTable } from "./table-fit.js";
 import { currentLanguage, hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
-import { announcedLoadingModel, isPeerSelected, modelCache, modelOptionText, modelSelect, refreshModels, reloadModel, toastLoadResult, waitForModelLoad, warnOnModelPick } from "./models-sidebar.js";
+import { announcedLoadingModel, isPeerSelected, modelCache, modelOptionText, modelSelect, refreshModels, reloadModel, selectedModel, toastLoadResult, unpinnedModel, waitForModelLoad, warnOnModelPick } from "./models-sidebar.js";
 import { pickPath, saveTextFs } from "./picker.js";
 import { openServicesWindow, searchWordsLines } from "./search-services.js";
 import { chatSamplers, parseSamplerHeader, unreportedSamplers } from "./samplers.js";
@@ -443,6 +443,12 @@ export function syncIndexSpaceHint(indexSpace) {
   }
 }
 
+/** ": not used for GGUF models, ..." for a card the installed engine cannot use, else "". */
+function _leftOut(g) {
+  return g.left_out ? ": " + t(g.left_out === "driver" ? "settings.perf.leftOutDriver"
+                                                       : "settings.perf.leftOutCode") : "";
+}
+
 /** Populate the "Main GPU" selector from GET /api/gpus: one option per detected
  *  device (name + total VRAM), pre-selected on the currently configured index.
  *  Hidden entirely on a single-GPU box (the common case) - there is nothing
@@ -469,7 +475,7 @@ export async function refreshMainGpuSelector() {
       const opt = document.createElement("option");
       opt.value = String(g.index);
       const gb = typeof g.total === "number" ? ` (${_perfGiB(g.total)} GB)` : "";
-      opt.textContent = `${g.index}: ${g.name || "GPU " + g.index}${gb}`;
+      opt.textContent = `${g.index}: ${g.name || "GPU " + g.index}${gb}${_leftOut(g)}`;
       sel.appendChild(opt);
     }
     const current = typeof data.main_gpu_index === "number" ? data.main_gpu_index : 0;
@@ -508,6 +514,7 @@ export function setupMainGpuSelector() {
 // checkbox toggle can re-render the ratio row (device names) without a
 // second network round trip.
 let _lastSplitGpus = [];
+const _isLeftOut = (index) => _lastSplitGpus.some((g) => g.index === index && g.left_out);
 
 // The checked GPUs in load order: the stored gpu_split_indices order, then
 // each newly checked GPU at the end.
@@ -529,6 +536,7 @@ function _checkedInOrder(list) {
 function renderGpuSplitOrder(order) {
   const line = $("perf-gpu-split-order");
   if (!line) return;
+  order = order.filter((i) => !_isLeftOut(i));
   if (order.length < 2) { line.hidden = true; return; }
   line.textContent = t("settings.perf.splitOrder",
     { order: order.map((i) => t("settings.perf.splitOrderGpu", { index: i })).join(", ") });
@@ -603,7 +611,7 @@ function renderGpuSplitRatioRow(gpus, checkedIndices, presetRatios) {
 function renderGpuSingleHint(gpus, checkedIndices) {
   const hint = $("perf-gpu-single-hint");
   if (!hint) return;
-  if (checkedIndices.length !== 1) { hint.hidden = true; return; }
+  if (checkedIndices.length !== 1 || _isLeftOut(checkedIndices[0])) { hint.hidden = true; return; }
   const idx = checkedIndices[0];
   const gpu = gpus.find((g) => g.index === idx);
   hint.textContent = t("settings.perf.singleGpuHint",
@@ -645,7 +653,7 @@ export async function refreshGpuSplitCheckboxes() {
       cb.onchange = onGpuSplitCheckboxChange;
       label.appendChild(cb);
       const gb = typeof g.total === "number" ? ` (${_perfGiB(g.total)} GB)` : "";
-      label.appendChild(document.createTextNode(` ${g.index}: ${g.name || "GPU " + g.index}${gb}`));
+      label.appendChild(document.createTextNode(` ${g.index}: ${g.name || "GPU " + g.index}${gb}${_leftOut(g)}`));
       list.appendChild(label);
     }
     // indices (not `current`, a Set) preserves the stored ORDER, which is what
@@ -705,7 +713,7 @@ async function _saveGpuSplit() {
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
     toast(ratioWarning ? ratioWarning
         : !value ? t("settings.perf.splitDisabledToast")
-        : value.length === 1 ? t("settings.perf.singleGpuToast", { index: value[0] })
+        : value.length === 1 && !_isLeftOut(value[0]) ? t("settings.perf.singleGpuToast", { index: value[0] })
                 : t("settings.perf.savedNextLoad"),
           !!ratioWarning);
   } catch (e) {
@@ -2521,6 +2529,7 @@ export async function refreshPluginCommands() {
     caps.networkBind = data.network_bind === true;
     caps.modelScan = data.model_scan === true;
     setRights(data);
+    _step("chat boxes", syncChatRights);
     // The rail comes first, from the plugins whose tab needs no client module, so
     // nothing below can keep an entry such as Coder from appearing.
     _step("render the sidebar", renderNav);
@@ -2859,9 +2868,14 @@ function memoryRefusal(data, r, key = "memory.tooLong") {
 export async function rememberFact(fact) {
   if (!fact) { toast(t("memory.rememberUsage"), true); return; }
   const conv = currentConv();
+  if (conv && conv.tabOnly) {
+    returnComposer(conv, { text: "/remember " + fact, attachments: [], docs: [], clips: [] });
+    toast(t("memory.tabOnly"), true);
+    return;
+  }
   try {
     const r = await fetch("/api/memory/append", {
-      method: "POST", headers: authHeaders(),
+      method: "POST", headers: authHeaders(privateChatHeader()),
       body: JSON.stringify({ text: fact }),
     });
     const data = await r.json();
@@ -2872,6 +2886,11 @@ export async function rememberFact(fact) {
     returnComposer(conv || currentConv() || { id: "" }, { text: "/remember " + fact, attachments: [], docs: [], clips: [] });
     toast(t("memory.couldNotSave", { message: e.message }), true);
   }
+}
+
+/** Asks the server to handle a request as private while this page is in privacy mode. */
+function privateChatHeader() {
+  return chat.privacy ? { "X-Localm-Session-Mode": "privacy" } : {};
 }
 
 /** The open conversation as `{role, content}` rows for the memory pass: what
@@ -2896,11 +2915,17 @@ export async function synthesizeMemoryNow(statusEl) {
   // Manual trigger of the same consolidation the background pass runs, for
   // immediate feedback (a tester can chat, then click this and watch facts
   // appear). Reads the conversation on screen; needs a loaded model (the route
-  // 503s otherwise).
+  // 503s otherwise). A chat held in this tab only is not sent.
+  const conv = currentConv();
+  if (conv && conv.tabOnly) {
+    if (statusEl) statusEl.textContent = t("memory.tabOnly");
+    toast(t("memory.tabOnly"));
+    return;
+  }
   if (statusEl) statusEl.textContent = t("memory.synth.running");
   try {
     const r = await fetch("/api/memory/consolidate", {
-      method: "POST", headers: authHeaders(),
+      method: "POST", headers: authHeaders(privateChatHeader()),
       body: JSON.stringify({ messages: memoryConversation() }),
     });
     const data = await r.json();
@@ -3003,9 +3028,10 @@ export async function openMemoryModal() {
           const data = await r.json();
           if (!r.ok) throw memoryRefusal(data, r, "memory.tooLongInList");
           await refreshMemory();
-          toast(data.kept_newer
+          const saved = data.kept_newer
             ? t("memory.savedKeptNewer", { count: data.kept_newer })
-            : t("memory.saved"));
+            : t("memory.saved");
+          toast(data.suggestions_lost ? saved + " " + t("memory.suggestionsLost") : saved);
           $("modal").style.display = "none";
         } catch (e) {
           const why = e.recorded ? e.message : t("memory.saveFailed", { message: e.message });
@@ -3368,7 +3394,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // `repaired` whether the pending-action repair ran, and `final` that the next
   // completion is the tool-free last one of this send.
   if (!web) {
-    if ($("p-web").checked) await refreshWebPolicy();
+    if (webAccessOn()) await refreshWebPolicy();
     web = { seen: new Set(), putOff: new Set(), found: new Set(), lookups: 0, stale: 0,
             formatRepairs: 0, ask: null, repaired: false, final: false,
             evidence: false, max: webMaxLookups() };
@@ -3376,7 +3402,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   const contextRouting = await maybeCompactConversation(conv, signal);
   if (signal.aborted) return { stopped: true, liveRow: null };
   const params = chatParams();
-  const webEnabled = $("p-web").checked && !chat.netOff;
+  const webEnabled = webAccessOn();
   const messages = [];
   // Per-chat System prompt (the drawer) OVERRIDES; a blank drawer inherits the
   // Settings "Default system prompt" (chat.systemDefault, from /v1/config).
@@ -3407,7 +3433,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // user's own words (the memory recall query, the audit's user line).
   // The model this request asks for; earlier turns' images and clips it
   // refused are left out of the request (wireParts).
-  const askedModel = pinnedModelName(conv) || modelSelect.value || modelCache.active;
+  const askedModel = pinnedModelName(conv) || selectedModel();
   let lastUserIdx = -1;
   conv.messages.forEach((m, i) => {
     if (m.role === "user" && !isToolEvent(m) && !m.refused) lastUserIdx = i;
@@ -3480,6 +3506,17 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
       messages.push(entry);
     }
   }
+  // The last message the user wrote says when it was sent before: a reply, a web
+  // tool event or a parked older reply hangs below it.
+  const lastOwn = conv.messages.findLastIndex((m) => m.role === "user" && !isToolEvent(m) && !m.refused &&
+    m.tag !== "kb" && m.tag !== "doc");
+  const below = lastOwn < 0 ? [] : conv.messages.slice(lastOwn);
+  const ids = below.map((m) => m.id);
+  if (below.some((m) => m.role === "assistant" || isToolEvent(m)) ||
+      (conv.branches || []).some((b) => ids.includes(b.parent) && b.tails.length > 1)) {
+    const sent = messages.findLast((m) => m.role === "user" && !m.origin && (m.own === undefined || m.own.length));
+    if (sent) sent.again = true;
+  }
   // Spans go on the wire in Unicode code points, which is how the server
   // indexes content, not in UTF-16 units.
   for (const m of messages) {
@@ -3504,8 +3541,8 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // selected model is only the preferred one: the server answers with an
   // installed model that has what this request needs when it lacks it.
   const pinnedModel = pinnedModelName(conv);
-  const modelName = pinnedModel || modelSelect.value || modelCache.active || modelCache.resumable || "";
-  const body = { model: modelName, messages, stream: true, pin_model: !!pinnedModel };
+  const modelName = pinnedModel || selectedModel();
+  const body = { model: pinnedModel || unpinnedModel(), messages, stream: true, pin_model: !!pinnedModel };
   // The samplers saved in Settings count in this chat; one the answering model
   // cannot run is left out.
   body.sampler_options = { use_saved: true, skip_unsupported: true };
@@ -3574,6 +3611,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   let runCounted = -1;   // the run end whose lookups were last counted
   let runFull = false;   // that run asks for every lookup this message may still run
   let readOk = false;   // the request and its stream completed without throwing
+  let servedBy = "";    // the model the reply names, where the request named none
   const reqCtl = new AbortController();
   const forwardAbort = () => reqCtl.abort();
   signal.addEventListener("abort", forwardAbort, { once: true });
@@ -3653,6 +3691,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
           streamErr = chunk.localm_error;
           return;
         }
+        if (modelCache.limited && !pinnedModel && chunk.model) servedBy = chunk.model;
         if (chunk.usage) usage = chunk.usage;
         if (chunk.choices?.[0]?.finish_reason) finishReason = chunk.choices[0].finish_reason;
         const d = chunk.choices?.[0]?.delta || {};
@@ -3875,7 +3914,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // flag: inert metadata, content stays the raw text (the "*[stopped]*"
   // marker is added at render time only, in chat.js, so the model never sees
   // that literal marker in its own prior turn on the next request).
-  const answeredBy = (routing && routing.routed && routing.resolved) || modelName;
+  const answeredBy = (routing && routing.routed && routing.resolved) || servedBy || modelName;
   // The server loaded another model to answer: re-read which model is active.
   if (answeredBy && answeredBy !== modelCache.active) refreshModels();
   const routedNote = routing && routing.routed
@@ -4387,7 +4426,7 @@ export async function refreshKbSelect(isCurrent = () => true) {
     for (const c of data.collections) {
       const opt = document.createElement("option");
       opt.value = c.name;
-      opt.textContent = `${c.name} (${c.n_docs} docs, ${c.n_chunks} chunks)`;
+      opt.textContent = `${c.name} (${tn("knowledge.docsCount", c.n_docs)}, ${tn("knowledge.chunksCount", c.n_chunks)})`;
       sel.appendChild(opt);
     }
     if ([...sel.options].some((o) => o.value === current)) sel.value = current;
@@ -4632,7 +4671,7 @@ export function refuseWithoutModel() {
     toast(t("chat.stillLoading", { model: modelCache.loading }), true);
     return true;
   }
-  toast(t("chat.noModelToast"), true);
+  toast(t(modelCache.limited ? "chat.noModelLimited" : "chat.noModelToast"), true);
   return true;
 }
 

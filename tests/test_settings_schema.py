@@ -355,6 +355,8 @@ def test_admin_only_keys_lists_the_owner_only_settings():
         # running on the machine, and how many.
         | {"coder_background_servers", "coder_background_jobs_per_run",
            "coder_background_jobs_per_server"}
+        # coder_schedules decides whether a job of the coder starts without the user.
+        | {"coder_schedules"}
         # llama_runtime_pin decides which native build setup-llama downloads and
         # the server then loads in-process; llama_runtime_history is what
         # --rollback reads.

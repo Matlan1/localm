@@ -9,8 +9,9 @@
 import { $, applyChatBackground, authHeaders, autoGrow, CHAT_SURFACE_HEADERS, confirmDanger, copyImageBlob, copyTextWithFeedback, el, fetchImageURL, fileNameFromURL, INSTANCE_ID_KEY, INSTANCE_SCOPED_KEYS, promptText, readStoredJSON, reconcileInstanceId, renderMarkdown, revealFilledAdvanced, safeAvatarImageSrc, scrubMarkers, splitThink, stripAsrPrefix, stripThink, toast, updateAdvancedCount } from "./helpers.js";
 import { restoreRecentGuiErrors, setRecentGuiErrorStore } from "./client-log.js";
 import { currentLanguage, t, tn, tOr } from "./i18n.js";
+import { mayDo } from "./remedies.js";
 import { emptyState, iconEl } from "./icons.js";
-import { modelCache, modelSelect, warnOnModelPick } from "./models-sidebar.js";
+import { modelCache, modelSelect, unpinnedModel, warnOnModelPick } from "./models-sidebar.js";
 import { askReasonText, openMemoryModal, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, stripInferenceError, toolEventPrompt, webNameList } from "./settings-perf.js";
 import { appendSearchOffer } from "./search-services.js";
 import { namesUnusedCard, onSetupCard, setupCardButton, setupCardNoAnswer } from "./setup-card.js";
@@ -466,7 +467,7 @@ async function summaryPass(content, maxTokens, signal, conv) {
       method: "POST",
       headers: authHeaders(chatSurfaceHeaders(conv)),
       body: JSON.stringify({
-        model: pinnedModel || modelSelect.value || modelCache.active,
+        model: pinnedModel || unpinnedModel(),
         pin_model: !!pinnedModel,
         // origin "client": the server does not recall memories for this
         // prompt or log it as the user's line.
@@ -714,9 +715,24 @@ export function applyWebPolicy(cfg) {
   }
   if ("net_mode" in cfg) {
     chat.netOff = cfg.net_mode === "off";
-    const row = $("p-web") && $("p-web").closest(".check-row");
-    if (row) row.style.display = chat.netOff ? "none" : "";
   }
+  syncChatRights();
+}
+
+/** Whether a chat of this page may use the web: the box is ticked, network access is
+ *  on, and the key in use may search. */
+export function webAccessOn() {
+  return $("p-web").checked && !chat.netOff && mayDo("web");
+}
+
+/** Shows the boxes Web access and Memory only to who can use them. */
+export function syncChatRights() {
+  const show = (id, on) => {
+    const row = $(id) && $(id).closest(".check-row");
+    if (row) row.style.display = on ? "" : "none";
+  };
+  show("p-web", !chat.netOff && mayDo("web"));
+  show("p-memory", mayDo("settings"));
 }
 
 /** Re-reads the web settings from the server. Best effort: an unreachable
@@ -2413,10 +2429,23 @@ export function setConversationPin(on) {
 window.setConversationPin = setConversationPin;
 
 /** True when *name* is certainly not a registered model: the list the page
- *  holds is known (not empty) and neither lists nor serves it. */
+ *  holds is known (not empty) and neither lists nor serves it. A key that is told
+ *  only the model in use never knows that. */
 export function isModelGone(name) {
+  if (modelCache.limited) return false;
   const listed = (modelCache.models || []).map((m) => m.name);
   return !!name && listed.length > 0 && !listed.includes(name) && name !== modelCache.active;
+}
+
+/** The model the server's copy of *conv* is pinned to, "" when it has none or cannot
+ *  be read. The server corrects that pin when a model is renamed. */
+async function storedPin(conv) {
+  if (!chat.persist || conv._meta) return "";
+  try {
+    const r = await fetch("/api/conversations/" + encodeURIComponent(conv.id),
+                          { headers: authHeaders() });
+    return (r.ok && (await r.json()).pinned_model) || "";
+  } catch { return ""; }
 }
 
 /** Whether *conv*'s pinned model can answer: true when it is not pinned or
@@ -2433,6 +2462,15 @@ export async function resolvePinnedModel(conv) {
   try {
     const r = await fetch("/api/models", { headers: authHeaders() });
     const data = r.ok ? await r.json() : null;
+    if (data && data.limited) {
+      const stored = data.models.some((m) => m.name === name) ? "" : await storedPin(conv);
+      if (stored && stored !== name) {
+        conv.pinnedModel = stored;
+        saveConversations();
+        syncPinModelToggle(conv);
+      }
+      return true;
+    }
     if (data && Array.isArray(data.models) && data.models.length) {
       rows = data.models;
       registered = new Set(rows.map((m) => m.name));
@@ -2449,20 +2487,12 @@ export async function resolvePinnedModel(conv) {
     syncPinModelToggle(conv);
     return true;
   }
-  if (chat.persist && !conv._meta) {
-    try {
-      const r = await fetch("/api/conversations/" + encodeURIComponent(conv.id),
-                            { headers: authHeaders() });
-      const stored = r.ok ? (await r.json()).pinned_model : null;
-      if (stored && registered.has(stored)) {
-        conv.pinnedModel = stored;
-        saveConversations();
-        syncPinModelToggle(conv);
-        return true;
-      }
-    } catch { /* the stored copy cannot be read; the pin is gone */ }
-  }
-  return false;
+  const stored = await storedPin(conv);
+  if (!registered.has(stored)) return false;
+  conv.pinnedModel = stored;
+  saveConversations();
+  syncPinModelToggle(conv);
+  return true;
 }
 
 /** Removes the pin of *conv* and says in the chat that the model it named no

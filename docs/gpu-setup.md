@@ -29,7 +29,8 @@ GPU: CUDA0 (cuda) - used for inference
 If it says `CPU mode only`, or that the card is not used, the lines around it say why and what to run. In the page, the same
 check is under **Settings > System > Diagnostics > Run diagnostics** (Advanced view).
 
-`localm gpus` lists the cards LocaLM sees and their memory. If it shows no memory on Linux for an Intel card or for AMD graphics
+`localm gpus` lists the cards LocaLM sees and their memory. If you have several, it and **Settings** also name a card the installed
+engine cannot use; GGUF models run without it. If it shows no memory on Linux for an Intel card or for AMD graphics
 built into the processor, add yourself to the `render` group and log in again:
 
 ```bash
@@ -110,8 +111,9 @@ Setup installs `cuda` and downloads the CUDA libraries with it. Your driver must
 
 With several NVIDIA cards, LocaLM takes a build that runs on all of them, if there is one for your driver. ARM computers need CUDA 13.5 or newer.
 
-On Linux, the system must have glibc 2.38 or newer, as in Ubuntu 24.04 or Debian 13. `ldd --version` shows yours. On an older
-system, such as Ubuntu 22.04 or Debian 12, LocaLM uses Vulkan.
+On Linux, the system must have glibc 2.34 or newer, as in Ubuntu 22.04, Debian 12 or Red Hat 9. `ldd --version` shows yours. The
+CUDA files are made for glibc 2.38. On an older system LocaLM gives a few system functions in them their older names, so that they
+load there; what computes stays as published. If that is not possible, LocaLM says why and uses Vulkan. ARM computers need glibc 2.38.
 
 On some cards the first start takes longer, because the NVIDIA driver first prepares the engine for them. This happens again after
 a driver update.

@@ -319,7 +319,7 @@ test("owner key: a key the environment demands stays, and the page says why", as
 
 for (const [reason, pattern] of [
   ["key", /LOCALM_API_KEY environment variable still protects/],
-  ["require_auth", /Require an API key is on, so this server refuses everyone/],
+  ["require_auth", /"Require an API key" is on, so this server refuses everyone/],
 ]) {
   test(`owner key: a removal that leaves the server protected (${reason}) says so and stays on the page`, async () => {
     const win = await ownerPanel({
@@ -485,3 +485,24 @@ test("owner key: an unparseable clear response is NOT reported as success", asyn
     "an unparseable body is not evidence of success");
   assert.ok(msgs.some((x) => x.isErr), "and it is surfaced as a problem");
 });
+
+for (const [what, answer, said] of [
+  ["done", { status: 200, body: { rotated: true, key: "new-key-1", signed_out: 2 } }, [["Owner key updated", false], ["All other browsers are signed out.", false]]],
+  ["nobody was", { status: 200, body: { rotated: true, key: "new-key-1", signed_out: null } }, [["Owner key updated", false], ["The browsers were not signed out. Try again.", true]]],
+  ["no key was written", { status: 503, body: { detail: "English" } }, [["Generate failed", true]]]]) {
+  test(`owner key: a new key signs out all other browsers after a question, and only then it says so: ${what}`, async () => {
+    const sent = [];
+    const win = await ownerPanel({ "POST /api/auth/key/rotate": (_path, opts) => { sent.push(JSON.parse(opts.body)); return answer; } });
+    await win.refreshOwnerKeyPanel();
+    runScript(win, "window.__asked = []; confirmDanger = (t, m, l, yes) => { window.__asked.push({ m, yes }); };");
+    const t = toasts(win);
+    win.document.getElementById("owner-key-signout").onclick();
+    assert.deepEqual(sent, [], "nothing happens before the answer");
+    assert.match(win.__asked[0].m, /this one stays signed in/);
+    win.__asked[0].yes();
+    await tick();
+    assert.deepEqual(sent, [{ sign_out: true }]);
+    assert.deepEqual([...t.all()].map((x) => [x.msg, x.isErr]), said);
+    assert.equal(win.document.querySelector("#owner-key-secret input")?.value ?? null, answer.body.key ?? null);
+  });
+}

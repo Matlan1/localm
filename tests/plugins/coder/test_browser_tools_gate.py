@@ -193,9 +193,11 @@ class TestNoDeadSettings:
     def test_every_browser_setting_is_actually_read(self):
         """A setting nothing reads is a facade. Each of these has a consumer."""
         import inspect
+        from localm.browser import netgate
         from localm.plugins.coder.tools import browser as bt
         from localm.plugins.builtin.coder import plug
-        src = (inspect.getsource(bt) + inspect.getsource(plug._browser_enabled_for))
+        src = (inspect.getsource(bt) + inspect.getsource(plug._browser_enabled_for)
+               + inspect.getsource(netgate.own_lists))
         for key in ("browser_enabled", "browser_headless", "browser_engine",
                     "browser_custom_domain_rules", "browser_allow", "browser_deny"):
             assert key in src, key + " is declared in the schema but read nowhere"

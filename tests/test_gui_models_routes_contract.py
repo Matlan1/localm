@@ -180,13 +180,15 @@ class TestRouteSet:
         seen = {}
         for route in _api_routes(app):
             gates = [dep.call for dep in route.dependant.dependencies
-                     if getattr(dep.call, "__qualname__", "") == "require_scope.<locals>.dep"]
+                     if getattr(dep.call, "__qualname__", "") in (
+                         "require_scope.<locals>.dep", "require_any_scope.<locals>.dep")]
             for method in route.methods:
                 assert len(gates) == 1, (
-                    f"{method} {route.path} carries {len(gates)} require_scope "
+                    f"{method} {route.path} carries {len(gates)} scope "
                     "dependencies, expected exactly one")
-                seen[(method, route.path)] = inspect.getclosurevars(gates[0]).nonlocals["scope"]
-        assert seen == EXPECTED_ROUTES
+                held = inspect.getclosurevars(gates[0]).nonlocals
+                seen[(method, route.path)] = held.get("scope") or held["wanted"]
+        assert seen == {**EXPECTED_ROUTES, ("GET", "/api/models"): (S.MODELS_READ, S.CHAT)}
 
 
 # --------------------------------------------------------------------------- #
@@ -704,11 +706,12 @@ class TestGpus:
         monkeypatch.setattr("localm.discover._native_gpu_index_space_is_opaque", lambda: False)
         monkeypatch.setattr("localm.discover.list_gpus", probe_double(gpus))
         monkeypatch.setattr("localm.config.load_config",
-                            lambda: {"main_gpu_index": 0, "gpu_split_indices": [0, 1]})
+                            lambda: {"main_gpu_index": 0, "gpu_split_indices": [0, 1],
+                                     "gpu_split_ratios": [3, 1]})
         with TestClient(harness.app) as c:
             data = c.get("/api/gpus").json()
         assert data == {"gpus": gpus, "probe_status": GPU_PROBE_OK,
-                        "main_gpu_index": 0, "gpu_split_indices": [0, 1]}
+                        "main_gpu_index": 0, "gpu_split_indices": [0, 1], "gpu_split_ratios": [3, 1]}
 
     def test_inconclusive_probe_is_labelled(self, harness, monkeypatch):
         monkeypatch.setattr("localm.discover._native_gpu_index_space_is_opaque", lambda: False)

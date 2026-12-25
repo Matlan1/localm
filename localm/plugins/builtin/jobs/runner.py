@@ -732,7 +732,8 @@ def _load_engine(model: Optional[str]) -> tuple[Optional[object], bool]:
             # ceiling is the one switch_engine's eviction gate uses.
             from localm import vram as _vram
             from localm.discover import vram_capacity_joined
-            free = vram_capacity_joined()[0].get("free")
+            from localm.inference.engine import _is_gguf
+            free = vram_capacity_joined(llama=_is_gguf(str(model_path)))[0].get("free")
             est = _vram.media_estimate_bytes("chat")
             if _vram.should_swap_for_media(free, est):
                 _evict_shared_engine_for_media(_live)
@@ -784,10 +785,11 @@ def _run_memory(job: Job, *, engine=None) -> str:
     # Pin the engine busy and touch its activity clock for the WHOLE synthesis pass
     # (synthesize_memory can call complete() several times), so idle-unload cannot
     # unload it mid-run.
+    from localm.audit import memory_learns
     from localm.inference.http_server import driving_engine
     try:
         with driving_engine(eng):
-            result = synthesize_memory(complete)
+            result = synthesize_memory(complete, by_itself=memory_learns())
     except BackgroundYield:
         return ("memory synthesis stopped: a chat request was waiting for the model. "
                 "It will run again at the next scheduled time.")
@@ -916,9 +918,11 @@ def _run_rag(job: Job) -> str:
     skipped = result["unavailable_roots"] + result["blocked_roots"]
     if result["roots"] and len(skipped) >= len(result["roots"]):
         why = "; ".join(f"{r['root']}: {r['reason']}" for r in skipped[:5])
+        gone = (" If they are gone for good, localm removes them under \"info\" in the row of the collection "
+                "on the Knowledge page.") if result["unavailable_roots"] else ""
         raise JobError(
             f"Nothing was synced: every indexed folder of '{name}' was "
-            f"skipped, so nothing under it was indexed or flagged ({why}).")
+            f"skipped, so nothing under it was indexed or flagged ({why}).{gone}")
     return _format_rag_result(name, result, lines,
                               embedded=embed_fn is not None,
                               had_vectors=had_vectors)
@@ -1306,6 +1310,8 @@ def _run_coder(job: Job, *, engine=None) -> str:
         payer=_payer(job),
     )
     from localm.plugins.coder.runner import unattended_network_setting
+    from localm.plugins.coder.turn_limit import FOR_JOB
+    agent.turn_limit_reader = FOR_JOB
     agent.unattended_network = unattended_network_setting()
     # A scheduled run has nobody to ask about its background jobs.
     agent.job_questions = False

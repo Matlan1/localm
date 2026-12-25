@@ -19,7 +19,7 @@ function makeFetch(calls, state) {
     }
     if (u === "/api/memory" && method === "PUT") {
       return { ok: true, status: 200, text: async () => "",
-        json: async () => ({ status: "saved", count: 2, kept_newer: state.keptNewer }) };
+        json: async () => ({ status: "saved", count: 2, kept_newer: state.keptNewer, ...state.more }) };
     }
     return { ok: true, status: 200, text: async () => "", json: async () => ({}) };
   };
@@ -54,4 +54,14 @@ test("Save sends the text the dialog showed as its base", async () => {
   assert.ok(put, "Save sent a PUT");
   assert.deepEqual(put.body, { text: "- old fact\n- typed fact", base: "- old fact" });
   assert.match(window.document.getElementById("toast").textContent, /1 fact\(s\) added since/);
+});
+
+test("Save says that a damaged file of suggestions was deleted", async () => {
+  const state = { text: "- old fact", keptNewer: 0, more: { suggestions_lost: true } };
+  const { window } = loadAppWithPages({ fetchImpl: makeFetch([], state) });
+  await window.openMemoryModal();
+  [...window.document.querySelectorAll("#modal-body button")]
+    .find((b) => b.className.includes("btn-primary")).click();
+  await flush();
+  assert.match(window.document.getElementById("toast").textContent, /suggested changes was damaged/);
 });

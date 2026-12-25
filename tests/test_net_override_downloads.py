@@ -621,6 +621,38 @@ class TestEmbeddingRoutes:
         assert fetched == [(_repo, filename)]
         assert job.status == "done"
 
+    def test_a_second_press_gets_the_running_download_and_a_late_stop_leaves_it_done(
+            self, rag_client, monkeypatch):
+        go_on = threading.Event()
+
+        def _slow_hf_download(_repo, fname, local_dir=None, **kw):
+            assert go_on.wait(30)
+            target = Path(local_dir) / fname
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"GGUF")
+            return str(target)
+
+        monkeypatch.setattr(huggingface_hub, "hf_hub_download", _slow_hf_download)
+        _pin_known_models_to_fake_bytes(monkeypatch)
+
+        def press(key):
+            r = rag_client.c.post("/api/rag/embedding/download", headers=_hdr(key))
+            assert r.status_code == 200, r.text
+            return r.json()["job_id"]
+        try:
+            first = press(rag_client.rag_writer)
+            assert press(rag_client.rag_writer) == first
+            assert press(OWNER_KEY) != first
+            rag_client.app.state.jobs.get(first).cancel()
+        finally:
+            go_on.set()
+        assert _wait_job(rag_client.app, first).status in ("cancelled", "done")
+        jobs = rag_client.app.state.jobs
+        deadline = time.time() + 30
+        while jobs.get(first).finished_at is None and time.time() < deadline:
+            time.sleep(0.01)
+        assert jobs.get(first).status == "done"
+
     def test_download_route_409_for_non_internal_model(self, rag_client):
         from localm.config import update_config
         update_config(lambda c: c.__setitem__(

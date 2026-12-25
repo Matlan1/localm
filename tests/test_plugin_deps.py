@@ -16,6 +16,14 @@ import pytest
 from localm.plugins import deps
 
 
+@pytest.fixture(autouse=True)
+def _markers_read_on_this_machine():
+    """Make ``packaging`` read this machine again before each test, so a system an
+    earlier test faked is not in its per-process cache."""
+    from packaging import markers
+    markers._cached_default_environment.cache_clear()
+
+
 # --------------------------------------------------------------------------- #
 #  Resolver: extra -> concrete requirement strings                            #
 # --------------------------------------------------------------------------- #

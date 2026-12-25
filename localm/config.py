@@ -1186,7 +1186,7 @@ DEFAULT_CONFIG: dict = {
     # a crash). On one card, or an older ComfyUI, or with the toggle off, media
     # generation runs on the single preferred card.
     "comfy_gpu_placement": False,
-    # Session persistence mode for ALL surfaces (chat, server, GUI, coder):
+    # What is kept ("mode") for ALL surfaces (chat, server, GUI, coder):
     #   privacy = no traces written automatically (default)
     #   log     = JSONL audit trail in <data dir>/sessions/
     #   full    = log + markdown transcript
@@ -1308,6 +1308,10 @@ DEFAULT_CONFIG: dict = {
     # that opens a port is asked about; the rest stop), "keep" (until the localm
     # server stops) or "stop". A session's or project's own answer wins.
     "coder_background_servers": "ask",
+    # Whether a job the coder sets up waits until the user turns it on: "ask" (every
+    # job), "risky" (one that may run programs or can cost money) or "start" (none).
+    # A folder's own answer wins; see plugins/coder/schedule_choices.py.
+    "coder_schedules": "ask",
     # How many coder background jobs one run or session, and the whole server,
     # may have running at once.
     "coder_background_jobs_per_run": 4,
@@ -2334,6 +2338,20 @@ def load_config_checked() -> tuple:
     return _loop_safe_read("config.json", _load_config_checked_now)
 
 
+def config_is_current() -> bool:
+    """Whether load_config() answers what was saved last: config.json can be read, or
+    nothing was saved yet. False when it answers the ``.bak`` copy or the defaults. On a
+    running event loop the read follows ``_loop_safe_read``."""
+    return _loop_safe_read("config.json (is it current)", _config_is_current_now)
+
+
+def _config_is_current_now() -> bool:
+    """``config_is_current()`` read on the calling thread."""
+    if CONFIG_FILE.is_file():
+        return _read_json_state(CONFIG_FILE, {})[1] == READ_CURRENT
+    return not CONFIG_FILE.with_name(CONFIG_FILE.name + ".bak").is_file()
+
+
 def _load_config_checked_now() -> tuple:
     """``load_config_checked()`` read on the calling thread."""
     from localm import model_ids
@@ -2448,7 +2466,7 @@ def _user_delta(cfg: dict) -> dict:
 # Kept in config.json even at their default value once somebody set them, so the
 # file tells a choice from the default (see config_key_stored). A blank value is no
 # choice and is not stored.
-_KEPT_WHEN_SET = frozenset({"embedding_model", "mode"})
+_KEPT_WHEN_SET = frozenset({"embedding_model", "mode", "coder_schedules"})
 
 
 def keys_kept_when_set() -> frozenset:

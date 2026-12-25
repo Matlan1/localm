@@ -85,8 +85,27 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
     switch_model = context.switch_model
     jobs = context.jobs
 
-    @app.get("/api/models", dependencies=[Depends(require_scope(scopes.MODELS_READ))])
+    async def _short_list() -> dict:
+        """``GET /api/models`` for a caller that may chat but not list models: the
+        model that answers it, and nothing about the others."""
+        row = await _hs.model_in_use()
+        current = active_model()
+        out = {"models": [{**row, "model_type": "llm"}] if row else [],
+               "active": current, "limited": True}
+        engine = _hs._engines.get(current) if current else None
+        loading = _hs._switch_loading or (
+            current if getattr(engine, "loading", False) is True else "")
+        if loading:
+            out["loading"] = loading
+        if row and not current:
+            out["resumable"] = row["name"]
+        return out
+
+    @app.get("/api/models", dependencies=[
+        Depends(_hs.require_any_scope(scopes.MODELS_READ, scopes.CHAT))])
     async def gui_models(request: Request, type: str = ""):
+        if not _hs.caller_grants(request, scopes.MODELS_READ):
+            return await _short_list()
         # The annotation stays a builtin so FastAPI can resolve the forward-ref
         # this module's ``from __future__ import annotations`` produces. "" is the
         # no-filter sentinel, as on the sibling routes.
@@ -617,7 +636,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         ``available`` and ``fits`` are then None: the free reading already
         excludes part of that load."""
         from localm.config import load_config, load_registry
-        from localm.discover import vram_capacity
+        from localm.discover import vram_capacity_joined
+        from localm.inference.engine import _is_gguf
         from localm.model_meta import cached_n_layers
         from localm.model_manager import _entry_path
         from localm.model_manager.gguf import (
@@ -751,7 +771,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         loop = asyncio.get_running_loop()
         info, status = await loop.run_in_executor(
             get_plugin_executor(),
-            lambda: vram_capacity(return_status=True, wait_for_inflight=True))
+            lambda: vram_capacity_joined(llama=epath is not None and _is_gguf(str(epath)), ask=False))
         total = info.get("total")
         free = info.get("free") if _vram_reading_trusted(info, status) else None
         if isinstance(free, int) and isinstance(total, int):
@@ -827,7 +847,9 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         when the reading is in nvidia-smi's own numbering on a box where torch
         numbers the GPUs (discover._nvidia_smi_numbering), so the indices are
         not the ones main_gpu_index / gpu_split_indices use; the client locks
-        its GPU choices then. Absent otherwise. That
+        its GPU choices then. Absent otherwise. A card the installed llama.cpp cannot
+        compute on carries ``left_out``: ``"code"`` or ``"driver"``, as the start of the server
+        or the last load found it (``discover.left_out_cards``). That
         is llama.cpp's own device list,
         NOT the raw ggml registry order: integrated GPUs and accelerators are
         dropped and the rest renumbered before they get here
@@ -862,7 +884,10 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
 
         gpus, probe_status, index_space = await loop.run_in_executor(
             get_plugin_executor(), _read_devices)
-        from localm.discover import GPU_NUMBERING_DRIVER, GPU_NUMBERING_NVIDIA_SMI
+        from localm.discover import GPU_NUMBERING_DRIVER, GPU_NUMBERING_NVIDIA_SMI, left_out_cards
+        left = await loop.run_in_executor(get_plugin_executor(), left_out_cards, gpus)
+        gpus = [dict(g, left_out=left[g["index"]].why) if left and g.get("index") in left else g
+                for g in gpus]
         if index_space is None and any(isinstance(g, dict) and g.get("numbering")
                                        == GPU_NUMBERING_NVIDIA_SMI for g in gpus):
             index_space = "nvidia-smi"
@@ -872,7 +897,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         out = {"gpus": gpus,
                "probe_status": probe_status,
                "main_gpu_index": cfg.get("main_gpu_index"),
-               "gpu_split_indices": cfg.get("gpu_split_indices")}
+               "gpu_split_indices": cfg.get("gpu_split_indices"),
+               "gpu_split_ratios": cfg.get("gpu_split_ratios")}
         if index_space:
             out["index_space"] = index_space
         return out

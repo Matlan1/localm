@@ -889,6 +889,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # Fresh loaded-model session: re-arm the RAM-offload notice.
         self._ram_kv_hint_shown = False
         self.preflight()
+        self._reading_failed = False
+        self._use_repaired_copy()
         from localm.discover import (GpuSplitConfigError, end_shared_gpu_reading,
                                      left_out_note, start_shared_gpu_reading)
         if self.n_gpu_layers != 0 and (note := left_out_note()):
@@ -904,15 +906,19 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                 _dbg.warning("draft model %s does not fit in VRAM beside %s; it runs "
                              "on the CPU", Path(str(self.spec_draft_model)).name,
                              Path(self.model_path).name)
-        self._set_parallel_copies(self._requested_parallel_slots())
         # The sizing below reads the GPUs through one list_gpus probe;
         # _load_native ends the shared reading before it spawns the worker.
         start_shared_gpu_reading()
+        self._repair_before_sizing = True
         try:
+            self._set_parallel_copies(self._requested_parallel_slots())
             self._recall_vram_margin()
             # Resolve the effective GPU-layer count once, so _check_vram and
             # _load_native both read the same value.
             self.effective_gpu_layers = self._effective_gpu_layers()
+            # A memory reading that failed raised the overhead: place the draft again.
+            if self._draft_moved_after_failed_reading():
+                self.effective_gpu_layers = self._effective_gpu_layers()
             self._check_vram()
             try:
                 self._load_native_repairing_scales()
@@ -946,7 +952,51 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                     vram_hint += f" {split_note}"
                 raise _load_failure_error(exc, vram_hint) from exc
         finally:
+            self._repair_before_sizing = False
             end_shared_gpu_reading()
+
+    # True while load() sizes the load: a memory reading refused for a missing
+    # weight scale then repairs the file.
+    _repair_before_sizing = False
+
+    def _use_repaired_copy(self) -> None:
+        """Point ``_load_path``, the file the memory readings and the load
+        open, at the repaired copy of the model file written earlier, or at the
+        model file itself when there is none. Writes nothing."""
+        from localm.model_manager.gguf_scale_repair import existing_repaired_copy
+        known = existing_repaired_copy(Path(self.model_path))
+        self._load_path = str(known.path) if known is not None else None
+
+    def _repair_for_reading(self, why: str) -> bool:
+        """During load(), repair the model file when the memory reading failed
+        with *why* because a weight scale is missing. True when ``_load_path``
+        then names the repaired file, so the reading is to be made again. False
+        outside load(), for any other failure, when ``_load_path`` is already a
+        repaired copy, and when the repair cannot be written (the load tries it
+        again and reports why). Repairs at most once per load. Raises
+        ModelLoadCancelled when the cancel event ends the repair."""
+        refusal = weight_scale_refusal(why)
+        if (not self._repair_before_sizing or refusal is None or not refusal.missing
+                or self._load_path not in (None, self.model_path)):
+            return False
+        self._repair_before_sizing = False
+        from localm.model_manager.gguf_scale_repair import (
+            ScaleRepairCancelled, ScaleRepairImpossible, repair_model_file)
+        original = Path(self.model_path)
+        try:
+            copy = repair_model_file(
+                original, cancel=self._load_cancel,
+                announce=lambda line: console.print(f"[dim]  {line}[/dim]"))
+        except ScaleRepairCancelled:
+            raise ModelLoadCancelled(
+                f"loading {original.name} was superseded while it was being repaired"
+            ) from None
+        except (ScaleRepairImpossible, OSError) as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("gguf scale repair before sizing failed: %s", exc)
+            return False
+        self._load_path = str(copy.path)
+        return True
 
     def _load_native_repairing_scales(self) -> None:
         """Run ``_load_native``, loading the scale-repaired copy of the file
@@ -1126,6 +1176,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         GPUs, which the placement plan sizes per device."""
         if gpu_layers == 0 or self.is_diffusion or getattr(self, "_gpu_placement", None):
             return None
+        if self._load_path is None:
+            self._use_repaired_copy()
         params: dict[str, Any] = dict(
             model_path=self._load_path or self.model_path,
             mmproj_path=None,

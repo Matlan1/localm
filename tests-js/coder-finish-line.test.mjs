@@ -20,6 +20,10 @@ const line = (end, tests, changed = ["calc.py"], win = page) => {
 for (const [name, end, tests, expected] of [
   ["green", "finished", { passed: true }, "check | Task finished, tests pass"],
   ["red", "tests fail", { red: [red(["test_add", "test_sub"])] }, "close | Tests fail: test_add, test_sub"],
+  ["a question cut off", "not finished", { answer: "cut" }, "warning | Task ended, the answer broke off"],
+  ["a question without an answer", "not finished", { answer: "empty" }, "warning | Task ended, there is no final answer"],
+  ["green, the text cut off", "finished", { passed: true, answer: "held" }, "warning | Task finished, tests pass, the answer broke off"],
+  ["red, the text cut off", "tests fail", { red: [red(["test_add"])], answer: "error" }, "close | Tests fail: test_add, the answer broke off"],
   ["program missing", "finished", { why: why("missing", ["pytest"]) },
     "warning | Task finished, not tested: pytest is not installed"],
   ["green, a changed test", "finished", { passed: true, weaker: ["test_calc.py"] },
@@ -47,6 +51,14 @@ for (const [name, end, tests, expected] of [
     "warning | Task finished, not tested: the moon is full"],
   ["a reason without parts", "finished", { why: { text: "the moon is full" } },
     "warning | Task finished, not tested: the moon is full"],
+  ["refused edits never made", "not finished", { left: ["src/a.py:7,11", "b.py:2"] },
+    "warning | Task ended, edits never made: src/a.py:7,11, b.py:2"],
+  ["refused edits nobody was asked about", "finished", { passed: true, left: ["b.py:2"] },
+    "warning | Task finished, tests pass, edits never made: b.py:2"],
+  ["red and refused edits", "tests fail", { red: [red(["test_add"])], left: ["b.py:2"] },
+    "close | Tests fail: test_add, edits never made: b.py:2"],
+  ["regular work without a job", "finished", { no_job: true }, "warning | Task finished, no scheduled job was set up"],
+  ["the same after another way was tried", "not finished", { no_job: true }, "warning | Task ended, no scheduled job was set up"],
   ["no word about tests", "finished", undefined, " | Task finished"],
 ]) {
   test(`the finish line: ${name}`, () => assert.equal(line(end, tests), `${expected} | changed: calc.py · ${END}`));
@@ -164,4 +176,13 @@ test("a click sends the id of the offer once, a refusal gives the button back", 
   page.fetch = before;
   assert.deepEqual(sent, [["/api/coder/sessions/s3/keep-fixing", "POST", "one"]]);
   assert.equal(button.disabled, false);
+});
+
+test("the notes about a cut answer are not part of it", () => {
+  const half = "The fault is in add: it";
+  const out = page.splitFinalNotes(`${half}\n\n[cut off: this answer reached the reply length limit and ends here]`
+    + "\n\n[not finished: the answer is cut off]\n\n[session record: no files changed]");
+  assert.equal(out.body, half);
+  assert.equal(out.notes.length, 3);
+  assert.equal(page.splitFinalNotes(`${half}\n\n[tests fail: test_add]\n\n[the answer is cut off]`).body, half);
 });

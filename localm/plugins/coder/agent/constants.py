@@ -59,7 +59,7 @@ _PATCH_MODE_ELIGIBLE_TOOLS: frozenset[str] = _UNDOABLE_TOOLS | frozenset({
 
 # Read tools that, in patch mode, take the session's captured writes into
 # account (the dispatcher injects the overlay as ``_overlay``).
-_PATCH_OVERLAY_READ_TOOLS: frozenset[str] = frozenset({"read_file", "grep", "search_replace"})
+_PATCH_OVERLAY_READ_TOOLS: frozenset[str] = frozenset({"read_file", "grep", "search_replace", "find_references"})
 
 # Write tools patch mode refuses: their output (an image file) has no text diff,
 # so they neither run nor are captured while patch mode is on.
@@ -125,10 +125,16 @@ _SCOPED_TOOLS: frozenset[str] = frozenset({
     "read_file", "write_file", "edit_file", "edit_files", "patch_file",
     "list_dir", "tree", "outline_file",
     # The rest of the file-reading/writing tools.
-    "grep", "search_files", "search_replace", "read_env",
+    "grep", "search_files", "search_replace", "find_references", "read_env",
     "edit_notebook_cell", "generate_image", "browser_screenshot",
     # The sub-agent spawners: their `files` pre-load reads each listed path.
     "spawn_agent", "spawn_agent_background",
+})
+
+# The scoped tools that gather files themselves: they get the scope's check as
+# ``_allowed`` and leave out what it does not cover (see _scope_violation).
+_SCOPE_FILTERING_TOOLS: frozenset[str] = frozenset({
+    "grep", "search_files", "search_replace", "list_dir", "tree", "find_references",
 })
 
 # Tools NOT confined by the scope glob: git_diff / git_log take a git
@@ -195,11 +201,11 @@ def confirm_forced(always_confirm, name: str, tool_def) -> bool:
     return (EXECUTES_PROJECT_CODE in confirmed
             and getattr(tool_def, "executes_project_code", False) is True)
 
-# Tools that block on a child process or a render of their own and are handed
+# Tools that block on a child process, a render or a long search and are handed
 # the run's cancel token (``_cancel``), so a cancelled run stops that work
 # instead of waiting it out.
 _CANCELLABLE_SUBPROCESS_TOOLS: frozenset[str] = frozenset(
-    {"run_shell", "run_tests", "generate_image"})
+    {"run_shell", "run_tests", "generate_image", "find_references"})
 
 # Tools the shell reject-list inspects before anything else can run them. The
 # shell pair takes a command line; git_push takes argv parts and appends its
@@ -309,12 +315,6 @@ _TODO_TOOLS: frozenset[str] = frozenset({"set_todos", "read_todos"})
 # are handed the Agent as the same hidden `_session` arg. Separate from
 # _TODO_TOOLS: injected identically, but they touch unrelated state.
 _SKILL_STATE_TOOLS: frozenset[str] = frozenset({"use_skill"})
-
-# Tools that read THIS session's live ProjectMap (tools/references.py), so the
-# dispatcher hands them the Agent as the same hidden `_session` arg. Separate
-# set again: injected identically to _TODO_TOOLS/_SKILL_STATE_TOOLS, but reads
-# project-index state rather than writing session state.
-_PROJECT_MAP_TOOLS: frozenset[str] = frozenset({"find_references"})
 
 # Browser tools (tools/browser.py). They act on the ONE browser session that
 # belongs to this coder session, and each re-checks the capability off the

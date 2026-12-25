@@ -73,15 +73,16 @@ def pid_liveness(pid: int) -> Optional[bool]:
     """Whether *pid* is a live process: True, False, or None when this
     platform cannot tell (Windows without a working psutil, an unexpected
     OSError from the signal-0 probe). A zombie is reported dead, see
-    _is_zombie. A pid that is not a positive int is False."""
+    _is_zombie, and so is a process that has ended while Windows still lists
+    it, see _win_process_ended. A pid that is not a positive int is False."""
     if not is_pid(pid):
         return False
     if sys.platform == "win32":
         try:
             import psutil
-            return psutil.pid_exists(pid)
+            return psutil.pid_exists(pid) and not _win_process_ended(pid)
         except Exception as e:
-            logger.debug("psutil check failed (%s); liveness of pid %s unknown", e, pid)
+            logger.debug("liveness check failed (%s); liveness of pid %s unknown", e, pid)
             return None
     try:
         os.kill(pid, 0)
@@ -167,17 +168,19 @@ def start_identity_differs(recorded, current) -> bool:
     return False
 
 
-_WIN_THREAD_API = None
+_WIN_API = None
 
 
-def _win_thread_api():
-    """ctypes bindings for the kernel32 thread calls thread_start_identity
+def _win_api():
+    """ctypes bindings for the kernel32 process and thread calls this module
     makes on Windows, created once."""
-    global _WIN_THREAD_API
-    if _WIN_THREAD_API is None:
+    global _WIN_API
+    if _WIN_API is None:
         import ctypes
         from ctypes import wintypes
         k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k.OpenProcess.restype = wintypes.HANDLE
         k.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         k.OpenThread.restype = wintypes.HANDLE
         k.GetProcessIdOfThread.argtypes = [wintypes.HANDLE]
@@ -189,14 +192,27 @@ def _win_thread_api():
         k.GetThreadTimes.restype = wintypes.BOOL
         k.CloseHandle.argtypes = [wintypes.HANDLE]
         k.CloseHandle.restype = wintypes.BOOL
-        _WIN_THREAD_API = (ctypes, wintypes, k)
-    return _WIN_THREAD_API
+        _WIN_API = (ctypes, wintypes, k)
+    return _WIN_API
+
+
+def _win_process_ended(pid: int) -> bool:
+    """Whether process *pid* can be opened and has ended. False for a running
+    process and for one that cannot be opened."""
+    _, _, k = _win_api()
+    h = k.OpenProcess(0x00100000, False, pid)
+    if not h:
+        return False
+    try:
+        return k.WaitForSingleObject(h, 0) == 0
+    finally:
+        k.CloseHandle(h)
 
 
 def _win_thread_created(pid: int, tid: int) -> int | None:
     """The creation time of running thread *tid* of process *pid*, in 100 ns
     units since 1601, or None."""
-    ctypes, wintypes, k = _win_thread_api()
+    ctypes, wintypes, k = _win_api()
     h = k.OpenThread(0x0800 | 0x00100000, False, tid)
     if not h:
         return None

@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import languages
-from .indexer import _SYMBOL_LANGS, _lang_for_ext
+from .indexer import _TEXT_EXTS
 
 
 @dataclass(frozen=True)
@@ -56,10 +56,8 @@ class FormattedOutline:
 
 _MAX_DECL_CHARS = 110   # a declaration longer than this is shown cut short
 
-# Extensions the indexer has no symbol language for but that share a grammar
-# with one it does.
-_EXT_LANG: dict[str, str] = {ending: name for ending, name in languages.by_ending("outline").items()
-                             if ending not in _SYMBOL_LANGS}
+# Every extension that can be outlined, with its language.
+_EXT_LANG: dict[str, str] = languages.by_ending("outline")
 
 
 def _clip(text: str) -> str:
@@ -198,15 +196,12 @@ _MAX_REGEX_LINE = 400   # a longer line (minified code) is not scanned
 
 def _lang_of(suffix: str) -> str:
     suffix = suffix.lower()
-    return _EXT_LANG.get(suffix) or _lang_for_ext(suffix)
+    return _EXT_LANG.get(suffix) or ("text" if suffix in _TEXT_EXTS else "unknown")
 
 
 def supported_suffixes() -> list[str]:
     """Extensions outline_source() can outline, sorted."""
-    exts = {ext for ext, lang in _SYMBOL_LANGS.items()
-            if lang == "python" or lang in _PATTERNS}
-    exts |= {ext for ext, lang in _EXT_LANG.items() if lang == "python" or lang in _PATTERNS}
-    return sorted(exts)
+    return sorted(ext for ext, lang in _EXT_LANG.items() if lang == "python" or lang in _PATTERNS)
 
 
 def _regex_declarations(lines: list[str], lang: str) -> list[tuple[int, int, str, str]]:

@@ -93,7 +93,7 @@ localm config require_auth true
 
 ### If a key leaked
 
-- **The owner key:** run `localm key recover` on the computer LocaLM runs on. It makes a new owner key and signs out every browser.
+- **The owner key:** under **Settings > Security > Owner key**, press **New key, sign out all other browsers** and copy the new key. `localm key recover` on the computer LocaLM runs on does the same.
   Other keys keep working. If the key is in `LOCALM_API_KEY`, change it there too.
 - **Another key:** revoke it under **Settings > Security > Keys & devices**, or with `localm key rm`.
 
@@ -120,7 +120,7 @@ owner can grant them, and in the terminal `localm key create` needs `--allow-pri
 
 | Scope | What its holder can do |
 |---|---|
-| `chat` | Chat and text completion, and the saved chats and personas of this key |
+| `chat` | Chat and text completion, and the saved chats and personas of this key. It sees the name of the model in use, not your other models. |
 | `models:read` | See the installed models |
 | `models:write` | Load, unload, download, rename and remove models |
 | `image`, `video`, `music` | Generate media |

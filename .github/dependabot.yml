@@ -5,7 +5,10 @@ registries:
   amd-rocm-wheels:
     type: python-index
     url: https://repo.amd.com/rocm/whl/gfx103X-all/
-# labels: []: the pull requests get no label. A label starts CI again on the same commit.
+# labels: a name this repository has no label of, which Dependabot leaves out, so the pull requests
+# get no label. With an empty list they get the default ones. A label starts CI again on the same commit.
+# Dependabot comments on each pull request that `no-label` could not be found. Do not create that
+# label and do not remove the name: either one brings labels back.
 updates:
   # "uv" (not "pip"): native support for pyproject.toml + uv.lock together, GA since
   # 2025-03. The generic "pip" ecosystem only bumps pyproject.toml's version pin and
@@ -17,7 +20,7 @@ updates:
       - amd-rocm-wheels
     schedule:
       interval: "weekly"
-    labels: []
+    labels: ["no-label"]
     # Minor and patch updates arrive as one pull request; major updates and the
     # packages under exclude-patterns keep a pull request each.
     groups:
@@ -61,6 +64,10 @@ updates:
       # The pin currency check turns red when neither does any more.
       - dependency-name: "tokenizers"
         versions: [">=0.24.0"]
+      # With 1.46 or newer nobody can go back to 0.3.7b2 or an older version of LocaLM.
+      # See test_the_way_back_to_an_older_version_stays_open.
+      - dependency-name: "opentelemetry-api"
+        versions: [">=1.46"]
       # 2026.11.25 brings back the stale required-string cache ghost match (the heap-read
       # bug, regex issue 612) that tests/test_model_supplied_regex_bound.py pins; a newer
       # release is still proposed.
@@ -70,7 +77,7 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    labels: []
+    labels: ["no-label"]
     groups:
       actions-minor-and-patch:
         patterns:
@@ -87,7 +94,7 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    labels: []
+    labels: ["no-label"]
     groups:
       npm-minor-and-patch:
         patterns:

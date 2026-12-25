@@ -15,6 +15,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from localm.inference import responses_protocol as R
+from localm.inference.backends.base import without_notes
 from localm.inference.http_server import create_app
 from localm.inference.tool_calling import CLOSE_TAG, OPEN_TAG
 
@@ -122,7 +123,7 @@ def test_instructions_and_input_items_reach_the_model(home):
         max_output_tokens=50, temperature=0.3, top_p=0.8)
     roles = [m["role"] for m in served.messages]
     assert roles[0] == "system" and served.messages[0]["content"].startswith("Be terse.")
-    assert served.messages[-1] == {"role": "user", "content": "weather?"}
+    assert without_notes(served.messages)[-1] == {"role": "user", "content": "weather?"}
     assert any(m["role"] == "system" and m["content"].startswith("Use metric.")
                for m in served.messages)
     kw = served.kwargs

@@ -1394,8 +1394,8 @@ def test_doctor_lists_the_parts_that_differ(monkeypatch):
     from rich.console import Console
     from localm import updater_parts
     doctor = importlib.import_module("localm.cli.doctor")
-    monkeypatch.setattr(updater_parts, "installed_parts", lambda: {
-        "app": "0.3.2", "install_record": "0.1.5", "install_record_matches": False,
+    monkeypatch.setattr(updater_parts, "installed_parts", lambda **_k: {
+        "damaged": None, "app": "0.3.2", "install_record": "0.1.5", "install_record_matches": False,
         "install_record_problem": True,
         "deps_problems": [], "runtime": {}, "components": [], "consistent": False,
         "problems": ["the venv's install record is localm 0.1.5, but localm 0.3.2 is installed"]})

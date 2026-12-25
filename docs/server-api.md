@@ -36,7 +36,7 @@ To set up an existing program, read [Connect other programs](connect-apps.md). T
 | [`POST /v1/audio/transcriptions`](#post-v1audiotranscriptions) | Speech to text | `voice` |
 | [`POST /v1/audio/speech`](#post-v1audiospeech) | Text to speech | `tts` |
 | [`POST /v1/images/generations`](#post-v1imagesgenerations) | Make images | `image` |
-| [`GET /v1/models`](#get-v1models) | List models | `models:read` |
+| [`GET /v1/models`](#get-v1models) | List models | `models:read`, or `chat` for the model in use |
 | [`GET /health`](#get-health) | Is the server up | none |
 | `/api/chat`, `/api/generate`, ... | [Ollama API](ollama-api.md) | |
 
@@ -406,6 +406,7 @@ changed. To avoid doing this again every turn, shorten your copy when you see th
 | `untrusted_spans` | `[[start, end], ...]`: character ranges of `content` that came from elsewhere, such as a web page. Control tokens in them count as plain text. |
 | `origin` | `"tool"` or `"client"`: the user did not write this message. It is not used to look up memories, and not saved as the user's words. |
 | `user_spans` | `[[start, end], ...]`: the only parts of a mixed `user` message the user wrote. Works like `origin` for the rest. |
+| `again` | `true` on the last `user` message when it was sent before, for a reply made anew. Memory does not learn from it twice. |
 
 ### Images and audio
 
@@ -949,6 +950,10 @@ Scope: `models:read`. Lists your models, without support files such as projector
 `active` is the model that answers when a request names none. `vision` and `audio_input` are left out when the files could not be
 inspected.
 
+A key with `chat` but without `models:read` gets only the model that answers it, and `"limited": true`. So do `/v1/models/{id}` and
+`/api/models`, and without that mark `/api/tags` and `/api/show`. Asked for any other name they answer `403`. Such a key can still name another
+registered model in a request, and the model is loaded for it.
+
 `GET /v1/models/{id}` returns one model, of any type. An unknown one is a `404`. It has these fields besides those above:
 
 | Field | Meaning |
@@ -1058,7 +1063,7 @@ Reading needs `config:read`, changing needs `config:write`.
 
 | Route | What it does |
 |---|---|
-| `GET /v1/config` | All settings and some values of the running server |
+| `GET /v1/config` | All settings and some values of the running server. With `chat` but without `config:read`: only what a chat needs, such as the context size and the session mode, and `"limited": true`. |
 | `PATCH /v1/config` | Changes settings |
 | `GET /v1/config/schema` | What each setting is: label, help, type, limits, value. Returns `{"fields": [...]}`. |
 | `GET /v1/media/config` | The settings of images, music and video |
@@ -1118,7 +1123,7 @@ These settings widen a trust boundary. Only the owner sees and changes them:
 | Network | `net_mode`, `net_allow`, `net_deny`, `net_allow_private`, `net_allow_model_downloads`, `net_search_url`, `web_search_services`, `credential_redirects`, `allow_network_drives` |
 | Privacy | `mode`, `chat_mode`, `coder_mode`, `privacy_keep`, `keep_diagnostics`, `memory_recall_in_privacy`, `memory_recall_in_privacy_chat`, `memory_recall_in_privacy_coder`, `temp_location` |
 | Models | `hf_trust_remote_code`, `embedding_model`, `spec_draft_model`, `binary_dir`, `llama_runtime_pin`, `llama_runtime_history` |
-| Coder | `coder_reviewer`, `coder_reviewer_model`, `coder_anthropic_model`, `coder_openai_model`, `coder_unattended_network`, `coder_untrusted_provenance`, `coder_background_servers`, `coder_background_jobs_per_run`, `coder_background_jobs_per_server` |
+| Coder | `coder_reviewer`, `coder_reviewer_model`, `coder_anthropic_model`, `coder_openai_model`, `coder_unattended_network`, `coder_untrusted_provenance`, `coder_background_servers`, `coder_schedules`, `coder_background_jobs_per_run`, `coder_background_jobs_per_server` |
 | Browser | `browser_enabled`, `browser_engine`, `browser_allow`, `browser_deny`, `browser_custom_domain_rules` |
 | Knowledge | `rag_allowed_roots`, `rag_denied_roots`, `rag_indexing_mode` |
 | ComfyUI | `comfy_api_url`, `comfy_launch_cmd`, `comfy_workdir`, `comfy_output_dir` |
@@ -1199,7 +1204,7 @@ Scope: `admin`.
 
 **rotate** returns `rotated`, `key` (shown once), `active` and `warnings`. `active` is `false` when the server still uses another
 key, for example the one in `LOCALM_API_KEY`. Browsers stay signed in. If somebody else had the key, use `localm key recover`
-in a terminal, which signs them out. A key that is too short or has unusual characters is a `400`.
+in a terminal or send `"sign_out": true` too: both sign them out, and `signed_out` is how many (`null`: nobody, try again). A key that is too short or has unusual characters is a `400`.
 
 **clear** returns `cleared`, `warnings` and `still_protected`. `cleared` is `true` only if all keys and sessions are gone.
 `still_protected` is `null` when the server is now open, `"key"` when a key is left, for example the one in `LOCALM_API_KEY`, or
@@ -1516,13 +1521,15 @@ Scope: `rag`. These routes exist while the plugin is active. [Knowledge](rag.md)
 | `POST /collections/{name}/upload` | Adds files you send. Runs as a job. |
 | `POST /collections/{name}/query` | Searches it |
 | `POST /collections/{name}/remove-doc` | Removes one document: `{"path"}` |
+| `GET /collections/{name}/gone` | What is no longer on this computer: `folders` (each with its `docs`), `docs`, `drives`, the drives of these paths that are not there, and `unsure`, the folders that did not answer |
+| `POST /collections/{name}/remove-gone` | Removes the named `docs` and `folders`, each only when it is still gone. Answers `removed` and `kept`; 409 while another run works on the collection. |
 | `POST /collections/{name}/reembed` | Makes the vectors new with the current embedding model. Runs as a job. |
 | `POST /collections/{name}/repair` | Reads the documents again: `embed`, `confirm`. Runs as a job. Uploaded files cannot be read again. |
 | `POST /collections/{name}/look` | Looks for files that were left out. Owner. Runs as a job. |
 | `POST /extract` | The text of a file: `filename`, `content_b64`, `max_chars` |
 | `GET /embedding` | The embedding model: `model`, `status` (`ready`, `not_installed`, `unknown`), `dim`, `error`, `can_download` and others |
 | `POST /embedding` | Changes it: `model`. Without `confirm: true` it only says what would be affected. Runs as a job, one at a time (`409`). Owner. |
-| `POST /embedding/download` | Downloads the chosen one, as a job, or answers `already_installed`. Also needs `config:write`. `409` when network access is off or LocaLM has no download for this model. |
+| `POST /embedding/download` | Downloads the chosen one, as a job, or answers `already_installed`. A download that you started and that is still running is given back, and one that was stopped goes on. Also needs `config:write`. `409` when network access is off or LocaLM has no download for this model. |
 | `GET /rerank` | Whether results are reranked: `enabled`, `installed`, `model`, `candidates`, `note`, `configured`, `can_change` |
 
 Routes that run as a job return `{"job_id"}`. [Follow it](#running-operations) under that id.
@@ -1585,26 +1592,37 @@ Sometimes nothing is changed, and the answer asks you first:
 
 ## Memory (memory plugin)
 
-Scope: `memory`. These routes exist while the plugin is active. In privacy mode nothing can be changed (`403`).
+Scope: `memory`. These routes exist while the plugin is active. In privacy mode facts can be read and deleted, and every other change
+is refused (`403`).
 [Memory](memory.md) explains the terms.
 
 | Route under `/api/memory` | What it does | Returns |
 |---|---|---|
-| `GET` | All facts, and suggested corrections | `text`, `items`, `corrections`, `writable` and others |
+| `GET` | All facts, and suggested corrections | `text`, `items`, `corrections`, `writable`, `recall` and others |
 | `PUT` | Saves an edited list: `{"text", "base"}` | `status`, `count`, `kept_newer` |
 | `POST /append` | Adds one: `{"text"}` | `status` (`appended` or `exists`), `id` |
 | `PATCH /{id}` | Changes its `text` or `importance` | `status`, `item` |
-| `DELETE /{id}` | Deletes it | `status` (`deleted` or `absent`), `id` |
+| `DELETE /{id}` | Deletes it. Works in privacy mode. | `status` (`deleted` or `absent`), `id`, `item`, `next` |
+| `POST /back` | Undoes a delete. Send the fields of the `item` that `DELETE` returned, and its `next`. | `status` (`back` or `exists`), `item` |
 | `POST /corrections/{id}/accept`, `.../reject` | Applies or drops a suggestion | `status`, `id`, `target_id`, `action` |
-| `POST /consolidate` | Finds new facts in `messages`, or in recent chats. Needs a loaded model. | `status`, `added`, `updated`, `deleted`, `proposed` and others |
+| `POST /consolidate` | Finds new facts in what is new in `messages`, or in the saved chats. Needs a loaded model. | `status`, `added`, `updated`, `deleted`, `proposed`, `read`, `more` and others |
 | `GET /forgotten` | Facts that were archived. Works in privacy mode. | `items` |
 | `POST /forgotten/{id}/restore` | Brings one back | `status`, `item` |
 
 - For `PUT`, `base` is the `text` you got before editing, and it is required (`422`). Facts added in the meantime are kept, and
   facts you did not change are not touched. A line that begins with two spaces belongs to the fact above it.
-- An item has `id`, `text`, `importance`, `source`, `kind`, `uses` and `updated`. A correction has `id`, `action`,
+- An item has `id`, `text`, `importance`, `source`, `kind`, `uses`, `created` and `updated`. A correction has `id`, `action`,
   `proposed_text`, `target_id`, `target_text`, `confidence`, `created` and `target_updated`.
-- `embedder_missing` in the list names an embedding model that is not installed.
+- `recall` says whether chats get the facts. That is a setting, and privacy mode has one of its own.
+- `embedder_missing` in the list names an embedding model that is not installed. `embedder_partial` is how many bytes of it a stopped
+  download has left.
+- `POST /consolidate` with `messages` leaves out what LocaLM has already learned from. When nothing is left, `status` is `ask`. Send
+  `again: true` to have it read once more; facts that were deleted can come back then.
+- One request reads up to about 8,000 characters. `more` in the answer says that some is left. `read` holds a mark for each user message
+  that was read. Send all marks you got for this chat as `read` with the next request, and those messages are not read again. For a second
+  reading, begin with an empty `read` and `again: true`, and send both on until `more` is `false`.
+- Deleting a fact, with `DELETE` or `PUT`, deletes the suggestions about it, too. If a file of the suggestions was damaged, what could
+  not be read in it is deleted, and the answer has `suggestions_lost: true`.
 - `POST /consolidate` also returns `evicted_user`, how many facts you entered went to the archive because the memory was full. If the
   archive cannot be written, it returns `archive_failed: true` and drops nothing. With `"status": "skipped"` and `"reason": "archive"`
   it did not start for that reason. Both come with a sentence in `warning`.
@@ -1613,7 +1631,7 @@ Scope: `memory`. These routes exist while the plugin is active. In privacy mode 
 |---|---|
 | `400` | The text is empty |
 | `404` | No such fact, correction or archived fact |
-| `409` | Another program is writing |
+| `409` | Another program is writing, or uses a file of the memory. Nothing was changed. |
 | `413` | More than 256 facts, or a fact over 500 characters. Nothing was saved. A longer one from an older version may stay or lose parts. A list that is already over 256 may be edited, but not made longer. |
 | `500` | The old value could not be archived, or the model gave no usable list |
 | `503` | No model is loaded |
@@ -1749,6 +1767,19 @@ For the owner and `coder:full`.
 | `GET /languages?cwd=PATH` | The languages found in a project, and the Python versions installed |
 | `POST /languages/probe` | Runs a compiler or interpreter to read its version: `language`, `path` |
 | `POST /languages/install-python` | Installs a Python version: `version`. Owner. |
+
+### How much the coder may schedule on its own
+
+For the owner; others get `403`. The answer for everything is the setting `coder_schedules`.
+
+| Route | What it does |
+|---|---|
+| `GET /api/coder/schedule-choices` | `general` (`ask`, `risky` or `start`), `folders` with their own answer (`folder`, `choice`, and `state`: `ok`, `missing` or `replaced`), `on`: how many jobs the coder set up are on, and `jobs`: whether the Jobs plugin is on. `null` where an answer cannot be read. With `?folder=PATH` also `answer`, the one that counts for that folder, and `without`, the one that would without its own |
+| `PUT /api/coder/schedule-choices` | Keeps the answer of one folder: `folder`, `choice`. Without `choice` the folder uses the general one again |
+| `POST /api/coder/schedule-choices/discard` | Empties the folders' answers when they cannot be read |
+| `POST /api/coder/schedule-choices/turn-off` | Turns off the jobs the coder set up |
+
+Each answers with the same fields. The coder decides by them when it sets up a job; a change does not touch jobs that are there.
 
 ### Hooks and tool servers of a project
 
@@ -1895,7 +1926,7 @@ These exist while the page is served: with `localm gui`, or after `localm gui` j
 
 | Route | Scope | What it does |
 |---|---|---|
-| `GET /api/models` | `models:read` | All models with every detail the page shows. `?type=` filters. |
+| `GET /api/models` | `models:read`, or `chat` for the model in use | All models with every detail the page shows. `?type=` filters. |
 | `GET /api/models/shortcuts`, `GET /api/models/roles` | `models:read` | The starter models, and what models are used for |
 | `POST /api/models/pull` | `models:write` | Downloads one: `spec`, and `name`, `mmproj`, `sha256`, `model_type`. Returns `job_id`. |
 | `GET /api/models/pulls/interrupted`, `POST .../{id}/resume`, `/delete`, `/dismiss` | `models:write` | Downloads that stopped |

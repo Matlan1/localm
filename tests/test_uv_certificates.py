@@ -76,10 +76,11 @@ def test_every_uv_localm_starts_accepts_either_store_unless_the_person_chose(
 
 @pytest.fixture
 def noting(monkeypatch):
-    """The stub uv also notes UV_SYSTEM_CERTS; setup has set it to 1."""
+    """The stub uv notes UV_SYSTEM_CERTS at each try of a step; setup has set it to 1."""
     monkeypatch.setenv("UV_SYSTEM_CERTS", "1")
     monkeypatch.setattr(retry, "STUB", retry.STUB.replace(
-        "done.append(sys.argv[1:])", 'done.append([os.environ.get("UV_SYSTEM_CERTS", "unset")])'))
+        "done.append(sys.argv[1:])", 'if sys.argv[1] == "cache":\n    sys.exit(0)\n'
+        'done.append([os.environ.get("UV_SYSTEM_CERTS", "unset")])'))
 
 
 @retry.needs_bash

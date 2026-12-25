@@ -96,7 +96,7 @@ test("affected collections: the confirm modal shows them before any confirmed PA
   assert.match(modal.textContent, /may invalidate/);
   assert.match(modal.textContent, /docs/);
   assert.match(modal.textContent, /old-model/);
-  assert.match(modal.textContent, /42 chunks/);
+  assert.match(modal.textContent, /42 passages/);
   assert.equal(confirmedBody(calls), null, "no confirmed PATCH before the user answers");
 });
 

@@ -51,7 +51,8 @@ Send the key as `Authorization: Bearer KEY`. Most Ollama clients have a field fo
 |---|---|
 | `POST /api/chat`, `/api/generate` | `chat` |
 | `POST /api/embed`, `/api/embeddings`, `GET /api/version` | any valid key |
-| `GET /api/tags`, `GET /api/ps`, `POST /api/show` | `models:read` |
+| `GET /api/tags`, `POST /api/show` | `models:read`. With `chat` alone, only the model in use. |
+| `GET /api/ps` | `models:read` |
 | `POST /api/copy`, `POST /api/pull`, `/api/push`, `/api/create`, `DELETE /api/delete`, `/api/blobs/{digest}` | `models:write` |
 
 In open mode (no key is set up) any program on this computer can use all routes except those in the last row.

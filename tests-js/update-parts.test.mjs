@@ -52,6 +52,43 @@ test("Installed parts: a part that differs is listed with Repair", async () => {
   assert.equal(doc.getElementById("update-parts-list").textContent, "The vulkan runtime has build b1; LocaLM 0.3.3 uses b2.");
 });
 
+test("Installed parts: lost files are looked for when Settings open, not before, and listed with Repair", async () => {
+  const calls = [];
+  const found = { consistent: false, last_steps: [], damaged: { names: ["torch", "rocm"] },
+    problems: ["files of these packages are missing: torch, rocm"] };
+  const answers = { false: CONSISTENT, true: found };
+  const fetchImpl = (url, opts) => makeFetch(answers[String(url).includes("files=1")], {}, calls)(url, opts);
+  const { window } = loadAppWithPages({ fetchImpl });
+  const doc = window.document;
+  await window.__localmPartsCheck();
+  await flush();
+  assert.ok(calls.length && calls.every((c) => c === "GET /api/update/parts"), calls.join());
+  window.onViewShown("settings");
+  await flush();
+  assert.equal(calls.filter((c) => c === "GET /api/update/parts?files=1").length, 1);
+  assert.equal(doc.getElementById("app-parts-block").hidden, false);
+  assert.equal(doc.getElementById("update-repair-actions").hidden, false);
+  assert.equal(doc.getElementById("update-parts-list").textContent, "Files of these packages are missing: torch, rocm");
+});
+
+test("Installed parts: a look for lost files that fails leaves the first answer", async () => {
+  for (const second of [{ __status: 500 }, null]) {
+    const fetchImpl = async (url, opts) => {
+      if (!String(url).includes("files=1")) return makeFetch(DIFFERS, {}, [])(url, opts);
+      if (!second) throw new Error("gone");
+      return makeFetch(second, {}, [])(url, opts);
+    };
+    const { window } = loadAppWithPages({ fetchImpl });
+    await flush();
+    await flush();
+    await window.__localmPartsCheck();
+    window.onViewShown("settings");
+    await flush();
+    assert.equal(window.document.getElementById("app-parts-block").hidden, false);
+    assert.match(window.document.getElementById("update-parts-list").textContent, /^The vulkan runtime has build b1/);
+  }
+});
+
 test("Installed parts: a last result alone shows without Repair", async () => {
   const parts = { consistent: true, problems: [], last_steps: [
     { part: "runtime", state: "updated", note: "re-provisioned the cpu runtime: b1 -> b2" }] };
@@ -63,6 +100,14 @@ test("Installed parts: a last result alone shows without Repair", async () => {
     "nothing differs: nothing to repair");
   assert.equal(doc.getElementById("update-parts-steps-head").hidden, false);
   assert.equal(doc.getElementById("update-parts-steps").textContent, "The cpu runtime was updated: b1 -> b2");
+});
+
+test("Installed parts: a repair that kept files names them and the folder", async () => {
+  const note = "torch/functional.py, torch/a b.py: not as in the package. If you changed these files, your copies are in D:\\x y\\.venv\\.localm-kept\\ab12";
+  const parts = { consistent: true, problems: [], last_steps: [{ part: "repair", state: "updated", note }] };
+  const { window } = loadAppWithPages({ fetchImpl: makeFetch(parts, {}, []) });
+  await window.__localmPartsCheck();
+  assert.equal(window.document.getElementById("update-parts-steps").textContent, note);
 });
 
 test("Installed parts: a problem line is text, never markup", async () => {
