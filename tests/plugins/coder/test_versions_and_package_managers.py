@@ -65,7 +65,8 @@ def test_the_versions_a_project_names(tmp_path, files, said):
 
 @pytest.mark.parametrize("name, text", [
     ("rust-toolchain", "\n" * 100_000), ("build.gradle", "id" + " " * 60_000), ("build.gradle", "/*" * 60_000), ("build.gradle", "kotlin_version" + " " * 60_000),
-    ("global.json", '"sdk":{' * 30_000), ("gradle/libs.versions.toml", "\n" * 100_000)])
+    ("global.json", '"sdk":{' * 30_000), ("gradle/libs.versions.toml", "\n" * 100_000)],
+    ids=["rust", "gradle, blanks", "gradle, comments", "gradle, a version", "dotnet", "a catalog"])
 def test_a_hostile_project_file_is_read_in_no_time(tmp_path, name, text):
     _put(tmp_path, {"Cargo.toml": _CARGO, "App.csproj": "", "build.gradle": "apply plugin: 'org.jetbrains.kotlin.jvm'\n", name: text})
     began = time.process_time()

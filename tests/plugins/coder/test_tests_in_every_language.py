@@ -490,7 +490,8 @@ def test_the_tests_of_a_rust_file_are_found_in_no_time():
 
 
 @pytest.mark.parametrize("text", ["    at p.ATest.x(ATest.java:12)\n" * 30_000, "a.go:3: x\n" * 90_000, " " * 1_000_000, "make" * 250_000,
-                                  "Tests run: 1, Skipped: 0, Time elapsed: " * 500])
+                                  "Tests run: 1, Skipped: 0, Time elapsed: " * 500],
+                         ids=["a stack", "places", "blanks", "make", "totals"])
 def test_a_long_output_is_judged_in_no_time(tmp_path, text):
     _put(tmp_path, {"a.go": "", "p/ATest.java": ""})
     assert _seconds(lambda: own_run.places(text, tmp_path, tmp_path, ["p/ATest.java"])) < 2
@@ -507,6 +508,7 @@ _RUST_RED = "running 2 tests\ntest old::o ... FAILED\ntest unit::u ... {}\n\ntes
 @pytest.mark.parametrize("files, test, output, state, others", [
     (_OLD, "src/unit.rs", _RUST_RED.format("ok"), "inconclusive", ["old::o"]), (_OLD, "src/unit.rs", _RUST_RED.format("FAILED"), "failed", ["old::o"]),
     (_OLD, "src/unit.rs", _RUST_RED.format("ok") + "\n---- old::o stdout ----\nthread 'old::o' panicked at src/unit.rs:7:5:\nx\n", "failed", []),
+    ({**_RUST, "src/old.rs": "#[test]\nfn u() {}\n"}, "src/unit.rs", _RUST_RED.format("ok").replace("old::o", "old::u"), "inconclusive", ["old::u"]),
     ({**_C, "Makefile": "test:\n"}, "tests/b_test.cc", "2 tests\n1 failed, 1 passed\ntests/test_all.c:9: Assertion failed\nmake: *** [test] Error 1\n",
      "inconclusive", ["tests/test_all.c"]),
     ({**_C, "Makefile": "test:\n"}, "tests/b_test.cc", "2 of 9 tests failed\nmake: *** [test] Error 1\n", "inconclusive", ["a test that the output does not name"]),
@@ -767,7 +769,7 @@ _NOT_LOST = [
     ("ATests.fs", "put r 9 |> should equal -1", "put r 9 |> should equal 0"), ("a.test.js", 'test("s", () => assert.equal(show(-5), "-5"));', 'test("s", () => assert.equal(show(-5), "-0.05 EUR"));'),
     ("a.test.ts", "expect(put(9)).toEqual([1, 2]);", "expect(put(9)).toEqual([2]);"), ("test_a.py", "assert put(9) is None", "assert put(9) == 3")]
 _LOST = [
-    ("test_a.c", "assert(put(9) == -1);", "assert(put(9) != -1);"), ("test_a.c", "assert(put(9) == -1);", "assert(put(9) >= 0);"), ("test_a.c", "assert(put(9) == -1);", "// assert(put(9) == -1);"),
+    ("test_a.c", "assert(put(9) == -1);", "assert(put(9) != -1);"), ("test_a.c", "assert(put(9) == -1);", "assert(put(9) >= 0);"), ("test_a.c", "assert(put(9) != 5);", "assert(put(9) != 4);"), ("test_a.c", "assert(put(9) == -1);", "// assert(put(9) == -1);"),
     ("test_a.c", "assert(!put(9));", "assert(put(9));"), ("a_test.cc", "EXPECT_NEAR(1.0, f(), 0.001);", "EXPECT_NEAR(1.0, f(), 10);"), ("a_test.go", "if got < 5 {", "if got < 1 {"),
     ("a_test.go", "if err != nil {", "if err == nil {"), ("tests/a.rs", "assert_ne!(f(1), 2);", "assert_ne!(f(1), 9);"), ("ATest.java", "assertEquals(-1, r.put(9));", "assertNotNull(r.put(9));"),
     ("ATest.kt", "assertEquals(3, f(1))", "assertEquals(3, f(2))"), ("ATests.cs", "Assert.InRange(x, 1, 2);", "Assert.InRange(x, 0, 99);"), ("ATests.fs", "Assert.Equal(3, f 1)", "Assert.NotEqual(3, f 1)"),
