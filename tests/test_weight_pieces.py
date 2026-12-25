@@ -275,8 +275,8 @@ def test_every_context_creation_allocates_its_buffers_in_256_mib_pieces(monkeypa
                 state["in_guard"] = False
 
     @contextlib.contextmanager
-    def _pieces(piece_bytes, what="weights", until_line=None):
-        opened.append((piece_bytes, what, until_line, state["in_guard"]))
+    def _pieces(piece_bytes, what="weights", until_line=None, again=()):
+        opened.append((piece_bytes, what, until_line, again, state["in_guard"]))
         yield W.WeightPieces()
     monkeypatch.setattr(_alloc_guard, "alloc_guard", _guard)
     monkeypatch.setattr(W, "weight_pieces", _pieces)
@@ -285,7 +285,8 @@ def test_every_context_creation_allocates_its_buffers_in_256_mib_pieces(monkeypa
         lambda model, params: opened.append("created") or None))
     _api.llama_init_from_model(1, _Params())
     assert W.CONTEXT_PIECE_BYTES == 256 * 1024 ** 2
-    assert opened == [(W.CONTEXT_PIECE_BYTES, "context buffers", W.MEMORY_DONE_LINE, True),
+    assert opened == [(W.CONTEXT_PIECE_BYTES, "context buffers", W.MEMORY_DONE_LINE,
+                       W.MEMORY_AGAIN_LINES, True),
                       "created"]
 
 
@@ -346,6 +347,27 @@ def test_a_context_splits_its_kv_cache_and_makes_its_compute_buffer_one_allocati
     assert gpu.allocs == [256 * MIB, 256 * MIB, 88 * MIB, 1710 * MIB]
     assert fns["ggml_backend_buft_get_max_size"](gpu.buft) == W._SIZE_MAX
     assert tap._listeners == []
+
+
+def test_a_memory_that_is_made_a_second_time_is_split_again(win, monkeypatch, tap):
+    gpu = _Device(0x1000, "Vulkan0", GPU)
+    fns = _registry([gpu])
+    monkeypatch.setattr(W, "_registry", lambda: fns)
+
+    def _log(line):
+        tap._on_log(1, f"{line}\n".encode(), None)
+    with W.weight_pieces(W.CONTEXT_PIECE_BYTES, "context buffers",
+                         until_line=W.MEMORY_DONE_LINE, again=W.MEMORY_AGAIN_LINES) as res:
+        _llama_context(fns, gpu, 300 * MIB, 10 * MIB)
+        _log("sched_reserve: flash attention disabled, recreating the memory with transposed V")
+        for size in (256 * MIB, 44 * MIB):
+            assert fns["ggml_backend_buft_get_max_size"](gpu.buft) == 256 * MIB
+            _alloc_through(gpu, size)
+        _log("graph_reserve: reserving a graph for ubatch with n_tokens =  512")
+        assert fns["ggml_backend_buft_get_max_size"](gpu.buft) == W._SIZE_MAX
+        _alloc_through(gpu, 900 * MIB)
+    assert res.pieces == [256 * MIB, 44 * MIB] * 2
+    assert res.lifted and res.after == [10 * MIB, 900 * MIB]
 
 
 def test_a_context_whose_memory_done_line_never_comes_is_split_whole_and_warned(

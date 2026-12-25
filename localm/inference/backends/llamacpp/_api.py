@@ -229,7 +229,8 @@ def llama_init_from_model(
     context's memory module (KV cache, recurrent state) is allocated in pieces
     of at most ``_weight_pieces.CONTEXT_PIECE_BYTES`` on Windows GPUs
     (``_weight_pieces.weight_pieces``); the limit ends at
-    ``_weight_pieces.MEMORY_DONE_LINE``, so the scheduler's compute buffers are
+    ``_weight_pieces.MEMORY_DONE_LINE`` and is back for the module's second allocation
+    (``MEMORY_AGAIN_LINES``), so the scheduler's compute buffers are
     one allocation per buffer type.
     Raises TypeError when *params* is not the loaded build's layout."""
     cls = _context_params_class()
@@ -254,9 +255,11 @@ def llama_init_from_model(
         cls,
     )
     from ._alloc_guard import alloc_guard, note_created
-    from ._weight_pieces import CONTEXT_PIECE_BYTES, MEMORY_DONE_LINE, weight_pieces
+    from ._weight_pieces import (CONTEXT_PIECE_BYTES, MEMORY_AGAIN_LINES,
+                                 MEMORY_DONE_LINE, weight_pieces)
     with alloc_guard() as guarded, weight_pieces(CONTEXT_PIECE_BYTES, "context buffers",
-                                                 until_line=MEMORY_DONE_LINE):
+                                                 until_line=MEMORY_DONE_LINE,
+                                                 again=MEMORY_AGAIN_LINES):
         result = fn(model, params)
     if result:
         note_created(result, guarded)
@@ -1640,7 +1643,7 @@ def llama_kv_cache_seq_rm(
 # Derived mechanically from upstream at MTP_ARCH_SOURCE_TAG, which must track
 # localm.setup_llama._PINNED_TAG. scripts/check_mtp_arch_allowlist.py is the gate
 # that fails when the two drift apart, and can re-derive this set from upstream.
-MTP_ARCH_SOURCE_TAG = "b13361"
+MTP_ARCH_SOURCE_TAG = "b13683"
 
 MTP_GRAPH_ARCHITECTURES = frozenset({
     "bailingmoe3",

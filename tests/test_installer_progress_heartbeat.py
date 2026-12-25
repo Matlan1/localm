@@ -17,6 +17,10 @@ These tests run against the REAL shipped setup.bat / setup.sh, not a fixture, so
 they catch the heartbeat being copied back to a live-output site by anyone, in
 any future edit.
 """
+import os
+import re
+import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -125,3 +129,38 @@ def test_the_torch_and_base_installs_print_their_own_progress():
                 assert cmd not in head, (
                     f"{path.name}: `{cmd}` is back under a heartbeat - it writes "
                     "live progress to the console and the ticks will corrupt it.")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="setup.bat runs on Windows")
+def test_the_heartbeat_ends_when_setup_deletes_its_temporary_folder(tmp_path):
+    """Setup deletes its temporary folder, with the stop flag in it, right after the last
+    step. A heartbeat that is still asleep then has to end too: it holds setup's console
+    and folder for as long as it runs."""
+    text = BAT.read_bytes().decode("utf-8")
+    block = re.search(r"(?ms)^:heartbeat_start\r?$.*?^:heartbeat_stop\r?$.*?^goto :eof\r?$", text)
+    assert block, "the heartbeat block of setup.bat moved"
+    driver = tmp_path / "driver.bat"
+    driver.write_bytes("\r\n".join((
+        "@echo off", "setlocal EnableDelayedExpansion", 'set "STMP=.localm-setup-tmp"', 'mkdir "%STMP%"',
+        'call :heartbeat_start 1 "still working"', "ping -n 6 127.0.0.1 >nul", "call :heartbeat_stop",
+        'rmdir /s /q "%STMP%"', "echo finished", "exit /b 0", block.group(0), "")).encode("utf-8"))
+    out = tmp_path / "out.txt"
+    with open(out, "wb") as f:
+        proc = subprocess.Popen(["cmd", "/d", "/c", str(driver)], cwd=tmp_path, stdin=subprocess.DEVNULL, stdout=f,
+                                stderr=f, creationflags=subprocess.CREATE_NO_WINDOW)
+    try:
+        assert proc.wait(60) == 0
+        assert b"still working" in out.read_bytes(), "the heartbeat printed nothing while the step ran"
+        for _ in range(20):
+            try:
+                tmp_path.rename(tmp_path.with_name("moved"))
+                break
+            except OSError:
+                time.sleep(1)
+        else:
+            pytest.fail("the heartbeat still runs and holds the folder:\n" + out.read_text(encoding="ascii"))
+        tmp_path.with_name("moved").rename(tmp_path)
+    finally:
+        flag = tmp_path / ".localm-setup-tmp"
+        flag.mkdir(exist_ok=True)
+        (flag / "localm_setup_hb.1.flag").write_bytes(b"")
