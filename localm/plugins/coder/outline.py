@@ -311,7 +311,7 @@ def _by_grammar(key: str, root: Any, data: bytes, starts: list[int], values: boo
             found.setdefault(at, _Found(
                 declaration.start_byte, declaration.end_byte, "value" if which == "values" else kind,
                 _declaration_text(declaration, at, data, starts),
-                "" if unnamed else data[at:name.end_byte].decode("utf-8", "replace")))
+                "" if unnamed or name is None else data[at:name.end_byte].decode("utf-8", "replace")))
     rows: dict[tuple[int, int], set[int]] = {}                  # the lines of the names of one declaration
     for at, f in found.items():
         rows.setdefault((f.start, f.end), set()).add(bisect_right(starts, at))
