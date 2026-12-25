@@ -10856,6 +10856,8 @@ def _protocol_messages_to_dicts(messages: list[Message]) -> list:
             result[-1]["user_spans"] = [list(s) for s in user_spans]
         if getattr(msg, "again", None):
             result[-1]["again"] = True
+        if isinstance(getattr(msg, "turns", None), list):
+            result[-1]["turns"] = msg.turns[:20]
         if msg.tool_calls:
             result[-1]["tool_calls"] = msg.tool_calls
     from localm.audit import memory_learns

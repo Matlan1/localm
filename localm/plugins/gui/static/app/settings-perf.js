@@ -7,7 +7,7 @@
 
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
 import { iconEl } from "./icons.js";
-import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatNotAllowedText, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, connectStore, currentConv, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedText, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshCtxLimit, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
+import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatNotAllowedText, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, connectStore, currentConv, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedText, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConvId, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshCtxLimit, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
 import { $, GIB, TOOL_CALL_DELIM, authHeaders, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
 import { fitTable } from "./table-fit.js";
 import { currentLanguage, hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
@@ -2843,6 +2843,7 @@ export async function refreshMemory(isCurrent = () => true) {
     if (!isCurrent()) return;
     memory.text = data.text || "";
     memory.writable = !!data.writable;
+    memory.learning = data.learning || "";
     // Pending supersede proposals: the system spotted a later statement that
     // contradicts a saved fact but never auto-overwrites it (memory-audit [9]).
     memory.corrections = Array.isArray(data.corrections) ? data.corrections : [];
@@ -3022,6 +3023,12 @@ export async function openMemoryModal() {
   openModal(t("memory.modal.title"), (body) => {
     body.appendChild(el("div", "sub",
       t(memory.writable ? "memory.modal.writable" : "memory.modal.readOnly")));
+    if (memory.learning && memory.learning !== "privacy") {
+      const line = el("div", "sub", t("memory.learning." + memory.learning));
+      line.id = "mem-learning";
+      line.style.marginTop = "6px";
+      body.appendChild(line);
+    }
     if (memory.canDownloadEmbedder) {
       const hint = el("div", "sub", t("memory.embedder.hint", { model: memory.embedderModel }));
       hint.style.marginTop = "6px";
@@ -3556,6 +3563,11 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     const sent = messages.findLast((m) => m.role === "user" && !m.origin && (m.own === undefined || m.own.length));
     if (sent) sent.again = true;
   }
+  // The names of the messages this request answers.
+  const answered = conv.messages.slice(0, lastOwn + 1).findLastIndex((m) => m.role === "assistant") + 1;
+  const turns = conv.messages.slice(answered, lastOwn + 1).filter((m) => m.turn && !m.refused).map((m) => m.turn);
+  const asks = messages.findLast((m) => m.role === "user" && !m.origin && (m.own === undefined || m.own.length));
+  if (asks && turns.length && !conv.tabOnly) asks.turns = turns.slice(-20);
   // Spans go on the wire in Unicode code points, which is how the server
   // indexes content, not in UTF-16 units.
   for (const m of messages) {
@@ -4644,8 +4656,9 @@ export async function dispatchChatTurn(conv, text, attachments = [], docs = [], 
   }
   const continues = typeof content === "string" && !(docs && docs.length) &&
     isContinueRequest(text) && lastReplyIndex(conv) >= 0;
+  // turn: the name of this message, by which the memory finds it in the saved chat.
   conv.messages.push(continues ? { role: "user", content, continues: true }
-                               : { role: "user", content });
+                               : { role: "user", content, turn: newConvId() });
 
   if (isFirstMessage && titleIsAutomatic(conv)) {
     conv.title = titleFromText(text) ||
