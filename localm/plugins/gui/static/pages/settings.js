@@ -1457,7 +1457,7 @@ export async function refreshOwnerKeyPanel() {
     } catch { toast(t(failedKey), true); return; }
     if (!r.ok) {
       const e = await r.json().catch(() => ({}));
-      toast(e.detail || t(failedKey), true);
+      toast((!body.sign_out && e.detail) || t(failedKey), true);
       return;
     }
     const out = await r.json();
@@ -1564,7 +1564,7 @@ export async function refreshOwnerKeyPanel() {
 
   if ($("owner-key-signout")) $("owner-key-signout").onclick = () => {
     const label = t("settings.ownerKey.signOutButton");
-    confirmDanger(label, t("settings.ownerKey.signOutBody"), label, () => rotate({ sign_out: true }, "settings.ownerKey.signOutFailed"));
+    confirmDanger(label, t("settings.ownerKey.signOutBody"), label, () => rotate({ sign_out: true }, "settings.ownerKey.generateFailedToast"));
   };
   $("owner-key-roll").onclick = () => {
     confirmDanger(t("settings.ownerKey.generateConfirmTitle"), WARN, t("settings.ownerKey.generateConfirm"),

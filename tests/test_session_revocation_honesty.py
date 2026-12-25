@@ -257,15 +257,78 @@ class TestClearRouteDoesNotClaimSuccess:
         r = self._client().post(self.ROTATE, headers={"Authorization": f"Bearer {KEY}"}, json={"sign_out": True})
         assert r.json()["signed_out"] == 1 and "set-cookie" not in r.headers
 
-    def test_a_failed_sign_out_with_a_new_key_says_none(self, runner, monkeypatch):
+    @pytest.mark.parametrize("who", ["lost", "copy of my cookie", "signs in with the old key meanwhile"])
+    def test_nobody_else_reads_the_new_key_while_it_is_written(self, runner, monkeypatch, who):
+        """The QR route shows the owner key to every session of the owner: it is asked right
+        before and right after the new key is written."""
+        from unittest.mock import MagicMock
+
+        from fastapi.testclient import TestClient
+
+        from localm import auth
+        from localm.inference import http_server as hs
+        from localm.plugins.gui.routes import pairing
+        app = hs.create_app(None)
+        pairing.register(app, MagicMock())
+        mine, lost = _mint_owner_session(), _mint_owner_session()
+        me, other = TestClient(app), TestClient(app)
+        me.cookies.set(hs.SESSION_COOKIE, mine)
+        csrf = {hs.CSRF_HEADER: me.get("/api/session").json()["csrf"]}
+        other.cookies.set(hs.SESSION_COOKIE, mine if "copy" in who else lost)
+        assert other.get("/api/pairing/qr").status_code == 200, "until then it can read the key"
+        asked, write = [], auth.regenerate_key
+
+        def written():
+            asked.append(other.get("/api/pairing/qr").status_code)
+            if "meanwhile" in who:
+                assert other.post("/api/session", json={"key": KEY}).status_code == 200
+            key = write()
+            if "meanwhile" not in who:
+                asked.append(other.get("/api/pairing/qr").status_code)
+            return key
+
+        monkeypatch.setattr(auth, "regenerate_key", written)
+        r = me.post(self.ROTATE, headers=csrf, json={"sign_out": True})
+
+        assert r.status_code == 200 and r.json()["rotated"] is True
+        asked.append(other.get("/api/pairing/qr").status_code)
+        assert set(asked) == {401}, asked
+        assert me.get("/api/pairing/qr").status_code == 200, "this browser stays signed in"
+
+    @pytest.mark.parametrize("payload, answer", [({"sign_out": True}, 500), ({"sign_out": True, "key": "short"}, 400)])
+    def test_without_a_new_key_this_browser_stays_signed_in(self, runner, monkeypatch, payload, answer):
+        from localm import auth, sessions
+        auth.set_api_key(KEY)
+        mine, lost = _mint_owner_session(), _mint_owner_session()
+        c, csrf = self._browser(mine)
+
+        def full():
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(auth, "regenerate_key", full)
+        r = c.post(self.ROTATE, headers=csrf, json=payload)
+        assert r.status_code == answer and "No space" not in r.text
+        assert auth.get_api_key() == KEY and sessions.lookup(lost) is None
+        assert c.get("/api/session").json()["authed"] is True
+
+    def test_no_new_key_when_nobody_could_be_signed_out(self, runner, monkeypatch):
         from localm import auth, sessions
         auth.set_api_key(KEY)
         sid = _mint_owner_session()
         c, csrf = self._browser(sid)
-        monkeypatch.setattr(sessions, "revoke_all", lambda: None)
+        _store_writes_fail(monkeypatch)
         r = c.post(self.ROTATE, headers=csrf, json={"sign_out": True})
-        assert r.json()["signed_out"] is None and auth.get_api_key() == r.json()["key"]
+        assert r.status_code == 503 and auth.get_api_key() == KEY
         assert "set-cookie" not in r.headers and sessions.lookup(sid) is not None
+
+    def test_a_failed_second_sign_out_is_said(self, runner, monkeypatch):
+        from localm import auth, sessions
+        auth.set_api_key(KEY)
+        c, csrf = self._browser(_mint_owner_session())
+        end, calls = sessions.revoke_all, []
+        monkeypatch.setattr(sessions, "revoke_all", lambda: calls.append(1) or (end() if len(calls) == 1 else None))
+        r = c.post(self.ROTATE, headers=csrf, json={"sign_out": True})
+        assert r.json()["rotated"] is True and r.json()["signed_out"] is None and len(calls) == 2
 
     def test_a_clean_logout_reports_no_warnings(self, runner):
         from localm import auth, sessions

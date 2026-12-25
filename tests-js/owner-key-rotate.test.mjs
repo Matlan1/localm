@@ -489,7 +489,7 @@ test("owner key: an unparseable clear response is NOT reported as success", asyn
 for (const [what, answer, said] of [
   ["done", { status: 200, body: { rotated: true, key: "new-key-1", signed_out: 2 } }, [["Owner key updated", false], ["All other browsers are signed out.", false]]],
   ["nobody was", { status: 200, body: { rotated: true, key: "new-key-1", signed_out: null } }, [["Owner key updated", false], ["The browsers were not signed out. Try again.", true]]],
-  ["the server failed", { status: 500 }, [["The browsers were not signed out. Try again.", true]]]]) {
+  ["no key was written", { status: 503, body: { detail: "English" } }, [["Generate failed", true]]]]) {
   test(`owner key: a new key signs out all other browsers after a question, and only then it says so: ${what}`, async () => {
     const sent = [];
     const win = await ownerPanel({ "POST /api/auth/key/rotate": (_path, opts) => { sent.push(JSON.parse(opts.body)); return answer; } });
@@ -503,6 +503,6 @@ for (const [what, answer, said] of [
     await tick();
     assert.deepEqual(sent, [{ sign_out: true }]);
     assert.deepEqual([...t.all()].map((x) => [x.msg, x.isErr]), said);
-    assert.equal(win.document.querySelector("#owner-key-secret input")?.value ?? null, answer.body ? "new-key-1" : null);
+    assert.equal(win.document.querySelector("#owner-key-secret input")?.value ?? null, answer.body.key ?? null);
   });
 }
