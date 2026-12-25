@@ -153,8 +153,8 @@ def test_bug_report_cli_bundles_live_server_hang_trace(cli_runner):
 
 
 def _the_blocking_call_in_this_test(release, written):
-    written.wait(5)
-    release.wait(5)
+    written.wait(60)
+    release.wait(60)
 
 
 def test_saved_report_carries_the_loop_thread_first_and_every_thread(tmp_path, monkeypatch):
@@ -173,23 +173,26 @@ def test_saved_report_carries_the_loop_thread_first_and_every_thread(tmp_path, m
     release, written = threading.Event(), threading.Event()
     loop = threading.Thread(target=_the_blocking_call_in_this_test,
                             args=(release, written), name="report-loop", daemon=True)
-    other = threading.Thread(target=release.wait, args=(5,), name="report-other",
+    other = threading.Thread(target=release.wait, args=(60,), name="report-other",
                              daemon=True)
-    loop.start()
-    other.start()
+    third = threading.Thread(target=release.wait, args=(60,), daemon=True)
+    for thread in (loop, other, third):
+        thread.start()
     trace = _seed_hang(home, body="===== LOCALM HANG WATCHDOG: event loop stalled 12.0s =====\n"
                                   f"while reading {model}\n")
     try:
-        expected = {t.ident for t in threading.enumerate()} - {threading.get_ident()}
+        running = [t for t in threading.enumerate() if t is not threading.current_thread()]
         with open(trace, "a", encoding="utf-8") as fh:
             hs._write_thread_stacks(fh, loop.ident)
+        # A thread that ended in the meantime may be missing.
+        expected = {t.ident for t in running if t.is_alive()}
         written.set()
         path = bugreport.save_user_report("the app froze", include_log=False)
     finally:
         written.set()
         release.set()
-        loop.join(5)
-        other.join(5)
+        for thread in (loop, other, third):
+            thread.join(5)
     assert path is not None
     text = path.read_text(encoding="utf-8")
     section = text.split("## Server stall", 1)[1].split("\n## ", 1)[0]
@@ -199,6 +202,7 @@ def test_saved_report_carries_the_loop_thread_first_and_every_thread(tmp_path, m
     assert '"report-loop"' in headers[0] and "[event loop thread]" in headers[0]
     assert any('"report-other" daemon=True' in h for h in headers), headers
     shown = {int(h.split()[1], 16) for h in headers}
+    assert {loop.ident, other.ident, third.ident} <= expected
     assert expected <= shown, (expected - shown, headers)
     assert "the event loop thread was in" in section
     assert "test_bugreport_hang_trace.py:" in section
