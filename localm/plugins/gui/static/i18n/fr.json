@@ -4326,7 +4326,7 @@
   "settings.unsaved.notSaved": "Certaines modifications de paramètres n'ont pas pu être enregistrées, la page n'a donc pas été rechargée.",
   "settings.unsaved.restored": "Vos modifications de paramètres non enregistrées d'avant le rechargement sont de retour. Enregistrez-les pour les garder.",
   "settings.update.appHelp": "Recherchez une version plus récente de LocaLM et installez-la d'un clic. LocaLM n'en installe jamais de lui-même. Après l'installation, il redémarre.",
-  "settings.update.appHelp.short": "Cherche une version plus récente. Rien n'est installé tant que vous n'avez pas cliqué.",
+  "settings.update.appHelp.short": "Cherche une version plus récente. Rien ne s'installe sans votre clic.",
   "settings.update.appSubHead": "LocaLM",
   "settings.update.applyButton": "Mettre à jour",
   "settings.update.applyFailed": "Échec de la mise à jour : {message}",
