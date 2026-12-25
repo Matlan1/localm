@@ -573,12 +573,61 @@ def test_a_chat_that_is_stored_after_a_newer_one_was_summarised_gets_its_summary
     assert len(_learn(model)[1].summed) == 2
 
 
-def test_the_note_of_an_earlier_build_without_a_summary_mark_is_read(page):
+def _as_the_build_before_reads_it(path):
+    """What ``noted`` of localm#3818 keeps of the file *path*, which that build then writes."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return {n: e for n, e in data.items()
+            if isinstance(e, list) and len(e) == 2 and position._is_time(e[0]) and e[1] in range(4)}
+
+
+def test_an_update_from_the_build_before_and_the_way_back_repeat_and_lose_nothing(page):
+    settled = plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000
+    page.save("c1", LONG, wait=settled)
+    model = _learn()[1]
     page.save("c1", NURSE)
     path = position._noted_file(plug._chat_store(None).path)
-    path.write_text(json.dumps({n: e[:2] for n, e in json.loads(path.read_text(encoding="utf-8")).items()}),
-                    encoding="utf-8")
-    assert _learn()[1].read == ["User: " + NURSE]
+    for _build in range(2):
+        old = _as_the_build_before_reads_it(path)
+        assert list(old) == ["t1", "t2"]
+        path.write_text(json.dumps(old), encoding="utf-8")          # as that build writes it
+    page.now += settled
+    assert _learn(model)[1].read[1:] == ["Assistant: I see.\nUser: " + NURSE]
+    assert len(model.summed) == 2 and len(_facts("episodic")) == 1
+    path.write_text(json.dumps(_as_the_build_before_reads_it(path)), encoding="utf-8")
+    assert len(_learn(model)[1].summed) == 2 and len(model.read) == 2
+
+
+def test_what_is_beside_the_messages_goes_with_them_and_is_no_message(page, monkeypatch):
+    path = position._noted_file(plug._chat_store(None).path)
+    page.save("c1", LONG, wait=plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000)
+    _learn()
+    assert json.loads(path.read_text(encoding="utf-8"))[position._MORE] == {"summed": ["t1"], "silent": []}
+    monkeypatch.setattr(position, "_MAX_NOTED", 2)
+    page.save("c1", NURSE, TENNIS)
+    assert list(position.noted(plug._chat_store(None).path)) == ["t2", "t3"]
+    page.client.delete("/api/conversations/c1")
+    assert json.loads(path.read_text(encoding="utf-8")) == {position._MORE: {"summed": [], "silent": []}}
+
+
+@pytest.mark.parametrize("answer, asked", [("fail", 3), ("", 1)])
+def test_a_chat_without_a_usable_summary_is_not_asked_for_again_and_again(page, answer, asked):
+    from localm.memory import ConsolidationModelError
+    calls = []
+
+    def model(prompt):
+        if '"facts"' in prompt:
+            return '{"facts": []}'
+        calls.append(1)
+        if answer == "fail":
+            raise ConsolidationModelError("no")
+        return answer
+
+    page.save("c1", LONG, wait=plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000)
+    page.save("chatter", "Hi.", wait=plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000)
+    for n in range(5):
+        page.save("other", f"Number {n}.")                          # the model answers something each time
+        _learn(model)
+    assert len(calls) == asked
 
 
 def test_what_is_learned_from_is_said(page, modes, monkeypatch, caplog):

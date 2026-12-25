@@ -163,7 +163,7 @@ def test_an_answer_made_anew_keeps_that_learning_was_off(server, tmp_path, first
     def ask(mode, learning, **more):
         c = server(mode=mode, chat_mode="full", memory_auto_consolidate=learning)
         r = c.post("/v1/chat/completions", headers={"Authorization": f"Bearer {OWNER_KEY}", **PAGE}, json={
-            "model": "standin", "messages": [{"role": "user", "content": ASK, **names, **more}]})
+            "model": "standin", "messages": [{"role": "user", "content": ASK + "\u2028", **names, **more}]})
         assert r.status_code == 200, r.text
 
     ask(first.split(",")[0], False)
@@ -173,7 +173,7 @@ def test_an_answer_made_anew_keeps_that_learning_was_off(server, tmp_path, first
     names = {"turns": ["n1"]} if named else {}
     ask("log", True)
     lines = [json.loads(line) for p in sorted((tmp_path / "sessions").glob("*.jsonl"), key=lambda p: p.stat().st_mtime)
-             for line in p.read_text(encoding="utf-8").splitlines()]
+             for line in p.read_text(encoding="utf-8").split("\n") if line]
     learned = [r["data"].get("learn", True) for r in sorted(lines, key=lambda r: r["t"]) if r["type"] == "user"]
     assert learned == [*([False] if first == "log" else []), False, True]
 

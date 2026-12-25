@@ -26,6 +26,9 @@ MAX_TRIES = 3
 _MAX_MARKS = 400
 _MAX_NOTED = 3000
 _NOTED_LOCK = threading.Lock()
+#: The entry beside the messages, by a name none of them can have: ``{"summed": [names],
+#: "silent": [names]}``. The build that came before skips it.
+_MORE = " more"
 #: Where a message of the page is learned from: the saved chat, not read yet or read; not
 #: there, because a log holds it or it was passed over; there, but only by an asked pass (said
 #: while the memory did not learn by itself); nowhere, for the same reason.
@@ -134,8 +137,8 @@ def pass_over(store: Path, *states: int) -> None:
         try:
             known = noted(store)
             if any(state in states for _at, state, _summed in known.values()):
-                _save(store, {name: (at, state if state not in states else SILENT if state == OFF else LOGGED, summed)
-                              for name, (at, state, summed) in known.items()}, _noted_file(store))
+                _save_noted(store, {n: (at, state if state not in states else SILENT if state == OFF else LOGGED, done)
+                                    for n, (at, state, done) in known.items()})
         except OSError as e:
             from localm.debuglog import logger
             logger.warning("memory: what to read from the saved chats could not be cleared: %s", e)
@@ -158,9 +161,34 @@ def noted(store: Path) -> dict[str, tuple[float, int, bool]]:
         from localm.debuglog import logger
         logger.warning("memory: %s is damaged; messages it named are not learned from", path.name)
         return {}
-    return {name: (entry[0], entry[1], entry[2:] == [True])
-            for name, entry in (data.items() if isinstance(data, dict) else ())
-            if isinstance(entry, list) and len(entry) in (2, 3) and _is_time(entry[0]) and entry[1] in range(5)}
+    data = data if isinstance(data, dict) else {}
+    more = data.get(_MORE)
+    lists = {k: v if isinstance(v, list) else [] for k, v in more.items()} if isinstance(more, dict) else {}
+    summed, silent = (frozenset(map(str, lists.get(k, ()))) for k in ("summed", "silent"))
+    # Without the entry, all that is not newer than the last summary counts as summarised.
+    until = -math.inf if lists else _last_summary(store)
+    return {name: (entry[0], SILENT if name in silent else entry[1], name in summed or entry[0] <= until)
+            for name, entry in data.items()
+            if isinstance(entry, list) and len(entry) == 2 and _is_time(entry[0]) and entry[1] in range(4)}
+
+
+def summaries_file(store: Path) -> Path:
+    """Where the time of the last summary of a saved chat is kept."""
+    return store.with_name(store.stem + ".chats.episodic-watermark.json")
+
+
+def _last_summary(store: Path) -> float:
+    try:
+        return float(json.loads(summaries_file(store).read_text(encoding="utf-8"))["last_mtime"]) * 1000
+    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return -math.inf
+
+
+def _save_noted(store: Path, known: dict) -> None:
+    data: dict = {name: (at, LOGGED if state == SILENT else state) for name, (at, state, _summed) in known.items()}
+    data[_MORE] = {"summed": [n for n, e in known.items() if e[2]],
+                   "silent": [n for n, e in known.items() if e[1] == SILENT]}
+    _save(store, data, _noted_file(store))
 
 
 def summed(store: Path, names: Iterable[str]) -> None:
@@ -168,7 +196,7 @@ def summed(store: Path, names: Iterable[str]) -> None:
     with _NOTED_LOCK:
         try:
             known = noted(store)
-            _save(store, {**known, **{n: (*known[n][:2], True) for n in names if n in known}}, _noted_file(store))
+            _save_noted(store, {**known, **{n: (*known[n][:2], True) for n in names if n in known}})
         except OSError as e:
             from localm.debuglog import logger
             logger.warning("memory: could not note what is summarised, so it is summarised again: %s", e)
@@ -193,7 +221,7 @@ def note(store: Path, names: Iterable[str], state: Optional[int], *, anew: bool 
                 if known.pop(name)[1] == UNREAD:
                     logger.warning("memory: a message in the saved chats is too long ago and is not learned from")
             if given:
-                _save(store, known, _noted_file(store))
+                _save_noted(store, known)
             return given
         except OSError as e:
             logger.warning("memory: could not note where messages are learned from: %s", e)

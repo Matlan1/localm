@@ -1188,6 +1188,29 @@ def _read_in_logs(store, *, or_silent: bool = False) -> set:
     return marks
 
 
+def _stay_silent(messages) -> None:
+    """A message that is sent again stays (``learn``) what the newest line of the session logs
+    with its mark says; when a log cannot be read, the memory does not learn from it again."""
+    from localm.inference.protocol import is_user_written, user_turns
+    from localm.jsonl import split_jsonl
+    from localm.memory.position import mark
+    last = next((m for m in reversed(messages or []) if is_user_written(m)), {})
+    if not last.get("again") or last.get("learn") is False or _only_chats_are_kept():
+        return
+    turn = user_turns(messages)[-1]
+    known = mark(turn.text, turn.reply)
+    try:
+        for path in sorted((_home() / "sessions").glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True):
+            for line in reversed(split_jsonl(path.read_bytes().decode("utf-8", "replace"))):
+                if known in line and (data := json.loads(line)["data"]).get("mark") == known:
+                    last["learn"] = data.get("learn") is not False
+                    return
+    except (OSError, ValueError, KeyError, AttributeError, RecursionError) as e:
+        from localm.debuglog import logger
+        logger.debug("memory: a session log cannot be read now: %s", e)
+        last["learn"] = False
+
+
 def _only_chats_are_kept() -> bool:
     """True while the server writes no log of its own: the session logs then hold what was
     said in the terminal, and the saved chats of the owner what was said on the page."""
@@ -1583,8 +1606,9 @@ def _episodic_watermark_path(store, chats: bool = False) -> Path:
     """Sidecar next to the episodic store holding the newest session mtime already
     turned into an episode, so a processed session is never re-summarised. The saved
     *chats* have one of their own."""
+    from localm.memory.position import summaries_file
     p = store.path
-    return p.with_name(p.stem + (".chats" if chats else "") + ".episodic-watermark.json")
+    return summaries_file(p) if chats else p.with_name(p.stem + ".episodic-watermark.json")
 
 
 def _read_episodic_watermark(store, chats: bool = False) -> float:
@@ -1653,8 +1677,9 @@ def _session_text(path: Path, max_chars: int = 6000, *, by_itself: bool = False)
         logger.debug("memory consolidation: unreadable session %s skipped "
                      "(excluded from this summary): %s", path, e)
         return ""
+    from localm.jsonl import split_jsonl
     turns, learned = [], True
-    for line in raw.splitlines():
+    for line in split_jsonl(raw):
         try:
             rec = json.loads(line)
         except (ValueError, TypeError, RecursionError):
@@ -2197,6 +2222,8 @@ def _note_said(messages, ctx, *, at_the_end: bool = False) -> None:
     server's log is written. Whether the memory learned by itself is said in the message
     (``learn``), as it was when it came."""
     try:
+        if not at_the_end:
+            _stay_silent(messages)
         if getattr(ctx, "state", None) is not None and _ctx_principal(ctx) is None \
                 and ctx.state.get("client_id") != "coder" and _persist_enabled():
             _note_where(messages, ctx, at_the_end)
