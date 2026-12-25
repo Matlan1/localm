@@ -604,3 +604,75 @@ def test_the_window_opens_headed_as_preparing(tmp_path):
     time.sleep(2)
     shown.end("Done.")
     assert out.read_text(encoding="utf-8") == window.PREPARING
+
+
+#: The files whose sentences an update says, and the calls that say them.
+_SOURCES = ("update_mechanism/applier.py", "update_mechanism/steps_update.py",
+            "update_mechanism/steps_packages.py", "cli/update_prepare.py", "updater_components.py",
+            "media/managed_comfy_update.py", "browser/provision.py", "media/sdcpp/runtime.py",
+            "media/koboldcpp/runtime.py")
+#: The sentences the window leaves to the log, each value written as 7.
+_LOG_ONLY = {
+    "The update cannot be made: 7",
+    "Press Ctrl+C to stop the update; nothing has been changed yet.",
+    "What the server of localm 7 restarted into could not be ended: 7",
+    "Replacing the uv inside localm by uv 7...",
+    "Stopping the managed ComfyUI (pid 7)...",
+    "Moving custom node 7 to 7 (from 7) ...",
+    "Already at the pinned ComfyUI (7); re-verifying patches ...",
+    "patch 7: 7 (7)",
+    "Reinstalling ComfyUI requirements into the managed venv ...",
+    "The 7 is ready (7): 7",
+    "The 7 runtime did not work here (7); 7.",
+    "7. Until then localm uses the installed 7 runtime.",
+    "Testing the 7 (7)...",
+    "The native image and video runtime is damaged (missing or incomplete: 7); localm downloads it again.",
+    "Installing the 7 (stable-diffusion.cpp 7, 7): 7",
+    "The 7 runtime could not be downloaded (7); using the installed 7 runtime.",
+    "Native music runtime ready (KoboldCpp 7, 7 build)",
+    "Installing the native music runtime (KoboldCpp 7, 7 build, 7 MB)",
+    "Unpacking the native music runtime...",
+}
+
+
+def _written(node) -> str:
+    """The sentence of the source *node*, each value as 7; "" when it is not written there."""
+    import ast
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(_written(part) if isinstance(part, ast.Constant) else "7" for part in node.values)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return (_written(node.left) or "7") + (_written(node.right) or "7")
+    return ""
+
+
+def _sentences() -> set:
+    import ast
+    found = set()
+    for name in _SOURCES:
+        for node in ast.walk(ast.parse((REPO / "localm" / name).read_text(encoding="utf-8"))):
+            if not (isinstance(node, ast.Call) and node.args):
+                continue
+            call = node.func
+            said = call.id if isinstance(call, ast.Name) else (
+                call.attr if isinstance(call, ast.Attribute) and isinstance(call.value, ast.Name)
+                and call.value.id == "self" else "")
+            if said in ("say", "_say", "on_progress") and _written(node.args[0]):
+                found.add(_written(node.args[0]))
+    return found
+
+
+def test_every_sentence_of_an_update_is_shown_or_known_to_stay_in_the_log():
+    """A reworded or new sentence fails here until the window shows it or it is listed."""
+    sentences = _sentences()
+    assert len(sentences) > 40
+    hidden = set()
+    for sentence in sentences:
+        sent: list = []
+        shown = window.Window.__new__(window.Window)
+        shown._loading, shown._last, shown._send = "the x", "", sent.append
+        shown.say(sentence)
+        if not sent:
+            hidden.add(sentence)
+    assert hidden == _LOG_ONLY
