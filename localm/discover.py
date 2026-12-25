@@ -3549,13 +3549,12 @@ def llama_settings(config: Optional[dict] = None, gpus: Optional[list] = None, a
 
 def picture_cards(devices: list, settings: dict) -> list:
     """*devices* (a GPU reading) without the cards the installed stable-diffusion.cpp cannot
-    compute on, when media *settings* make pictures or video with it; else *devices*."""
-    native = settings.get("native")
-    if settings.get("backend") != "native" or native is None or "native_runtime" in settings:
+    compute on, when it is the ``native_engine`` of media *settings*; else *devices*."""
+    if settings.get("native_engine") != "sdcpp":
         return devices
     from localm.card_code import unfit_cards
     from localm.media.sdcpp import runtime
-    found = runtime.resolve(native.get("runtime") or "auto")
+    found = runtime.resolve((settings.get("native") or {}).get("runtime") or "auto")
     out = {c.bus for c in unfit_cards(runtime.card_engine(found.path), ask=True)} if found else {}
     return [g for g in devices if g.get("pci_bus_id") not in out] or devices
 

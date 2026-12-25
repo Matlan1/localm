@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import importlib
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -888,14 +889,21 @@ def test_the_picture_engine_judges_by_its_own_chips(pc, pictures):
     assert card_code.unfit_cards(runtime.card_engine(pictures), ask=True) == []
 
 
-@pytest.mark.parametrize("settings, short", [
-    ({"backend": "native", "native": {}}, {"index": 1, "free": 2 * GIB}),
-    ({"backend": "comfy", "native": {}}, None),
-    ({"backend": "native", "native": {}, "native_runtime": "auto"}, None)])     # music
-def test_the_memory_sentence_of_a_picture_names_the_card_it_goes_to(pictures, settings, short):
+@pytest.mark.parametrize("plugin, settings, short", [
+    ("image", {"backend": "native"}, {"index": 1, "free": 2 * GIB}),
+    ("video", {"backend": "native"}, {"index": 1, "free": 2 * GIB}),
+    ("image", {"backend": "comfy"}, None),
+    (None, {"backend": "native", "native_engine": "koboldcpp"}, None)])     # music
+def test_the_memory_sentence_of_a_picture_names_the_card_it_goes_to(
+        pictures, plugin, settings, short):
+    settings = {"native": {}, **settings}
+    if plugin:
+        backend = importlib.import_module(f"localm.plugins.builtin.{plugin}.backend")
+        settings = backend.prepare_for_job(
+            settings, {"plugins": {plugin: {"vram_estimate_gb": 4}}})
+    settings = {**settings, "swap_policy": "auto", "vram_estimate_bytes": 4 * GIB}
     readings = _readings(MAXWELL, NEW, free=(6, 2))
     cfg = _config(gpu_split_indices=None, gpu_split_ratios=None, main_gpu_index=None)
     with _box(readings, []):
-        found = vram.media_single_device_shortfall(
-            {"swap_policy": "auto", "vram_estimate_bytes": 4 * GIB, **settings}, config=cfg)
+        found = vram.media_single_device_shortfall(settings, config=cfg)
     assert (found and {k: found[k] for k in ("index", "free")}) == short
