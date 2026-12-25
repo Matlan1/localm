@@ -467,15 +467,26 @@ _SHOWN = {
     "vitest, another file ran": (_own_script("vitest run src"), ["a.test.js"], (), 0, " \u2713 src/b.test.js  (1 test) 2ms\n\n      Tests  1 passed (1)\n", "inconclusive", {"a.test.js": _NOTHING}),
     "mocha, a folder of its own and a pending test": (_own_script("mocha test"), ["a.test.js"], (), 0, "  adds\n    \u2713 works\n  new\n    - later\n\n  1 passing (5ms)\n  1 pending\n",
                                                       "inconclusive", {"a.test.js": _NOTHING}),
+    **{f"mocha, {option}": (_own_script(f"mocha {option}"), ["a.test.js"], (), 0, "  adds\n    \u2713 works\n    - later\n\n  1 passing (5ms)\n  1 pending\n", "passed", {})
+       for option in ("--require ./a.test.js", "-r ./a.test.js", "--config package.json", "--reporter package.json")},
+    "jest, another file by its folder": (_own_script("jest src"), ["a.test.js"], (), 0, "PASS src/__tests__/b.js\n\nTests:       1 passed, 1 total\n", "inconclusive", {"a.test.js": _NOTHING}),
+    "vitest, another file by its folder": (_own_script("vitest run src"), ["a.test.js"], (), 0, " \u2713 src/__tests__/b.js (1 test) 2ms\n\n      Tests  1 passed (1)\n",
+                                           "inconclusive", {"a.test.js": _NOTHING}),
     "mocha, a pending test": (_own_script("mocha --timeout 500"), ["a.test.js"], (), 0, "  adds\n    \u2713 works\n    - later\n\n  1 passing (5ms)\n  1 pending\n", "passed", {}),
     "pytest, a reason with a word of success": (_PY, ["test_a.py", "test_b.py"], (), 0, "test_a.py::test_x PASSED    [ 50%]\ntest_b.py::test_y SKIPPED (pass --runslow to run it)    [100%]\n\n"
                                                 "1 passed, 1 skipped in 0.02s\n", "passed", {"test_b.py": _NOTHING}),
+    "pytest, an expected failure in the summary": (_PY, ["test_a.py", "test_b.py"], (), 0, "test_a.py::test_x PASSED    [ 50%]\ntest_b.py::test_y XFAIL (later)    [100%]\n"
+                                                   "XFAIL test_b.py::test_y - does not pass yet\n1 passed, 1 xfailed in 0.02s\n", "passed", {"test_b.py": _NOTHING}),
+    "pytest, a skipped test of a worker": (_PY, ["test_a.py", "test_b.py"], (), 0, "[gw0] [ 50%] PASSED test_a.py::test_x \n[gw1] [100%] SKIPPED test_b.py::test_y[ok] \n"
+                                           "1 passed, 1 skipped in 0.02s\n", "passed", {"test_b.py": _NOTHING}),
     "pytest, a name with a word of success": (_PY, ["test_a.py", "test_b.py"], (), 0, "test_a.py::test_x PASSED    [ 50%]\ntest_b.py::test_y[ok] SKIPPED (no gpu)    [100%]\n\n"
                                               "1 passed, 1 skipped in 0.02s\n", "passed", {"test_b.py": _NOTHING}),
     "cargo, a program that ends too early": (_CRATE, ["src/a.rs"], (), 0, "running 2 tests\ntest a::it_works ... ok\n", "inconclusive",
                                              {"src/a.rs": "The exit code is 0, but that does not show that all tests passed: a test program ended before its tests were finished"}),
     **{f"make, {line.strip()}": (_MAKE, ["tests/test_a.c"], (), 0, f"{line}\nother: ok\n", "inconclusive", {"tests/test_a.c": _NOTHING}) for line in (
         "  LD      build/test_a", "[100%] Built target test_a", "Linking test_a", "Compiling tests/test_a.c now", "test_a is not built here", "rm -f test_a", "test_a: disabled", "TODO: test_a")},
+    **{f"make, {line.strip()}": (_MAKE, ["tests/test_a.c"], (), 0, f"{line}\nPASS: other\n", "inconclusive", {"tests/test_a.c": _NOTHING}) for line in (
+        "  CCLD     test_a", "  CXXLD    test_a", "Consolidate compiler generated dependencies of target test_a", "Scanning dependencies of target test_a")},
     "make, running": (_MAKE, ["tests/test_a.c"], (), 0, "Running test_a\n", "passed", {}),
     "dotnet, a failure and exit code 0": (_CS, ["T/ATests.cs"], (), 0, "Test run summary: Failed!\n  total: 2\n  failed: 1\n  succeeded: 1\n", "failed", {}),
     "dotnet, one line with a failure and exit code 0": (_CS, ["T/ATests.cs"], (), 0, _NET_OK.replace("Passed!", "Failed!").replace("Failed:     0", "Failed:     1"), "failed", {}),
@@ -647,7 +658,7 @@ def test_only_a_package_that_is_needed_and_not_there_keeps_dotnet_from_starting(
 @pytest.mark.parametrize("task, refused", [
     ('"deno test -A"', False), ('"DENO_ENV=test deno test -A"', False), ('{"description": "runs tests", "command": "deno test -A"}', False),
     ('"deno test --allow-read=\\"./a\\""', False), ('"deno test $(deno run npm:x)"', True), ('"deno test -A && deno lint"', True),
-    ('{"command": "deno test", "dependencies": ["b"]}', True), ('"deno test > out.txt"', True), ('"deno test src/*_test.ts"', True), ('"deno testing"', True)])
+    ('{"command": "deno test", "dependencies": ["b"]}', True), ('"deno test > out.txt"', True), ('"deno test src/*_test.ts"', True), ('"deno testing"', True), ('"deno test -A --"', True)])
 def test_a_task_of_deno_that_only_tests_is_started(tmp_path, task, refused):
     _put(tmp_path, {"deno.jsonc": '{\n  // the tasks\n  "tasks": {"dev": "deno run a.ts", "test": %s,},\n}' % task})
     assert bool(own_run.cannot_start(tmp_path, "deno", "task test a_test.ts")) is refused
@@ -897,6 +908,45 @@ def test_a_failed_test_that_is_not_collected_any_more_is_missed(tmp_path, path, 
     assert not tests.passes() and tests.not_again() and not tests.weakened()
 
 
+@pytest.mark.parametrize("text, name, named", [
+    ("int main(void) { return 0; }\n", "test_a", False), ('#include "mylib.h"\nint main(void) { return 0; }\n', "mylib.test_a", False), ("int main(void) { return 0; }\n", "main", False),
+    ("int main(void) { return 0; }\n", "mylib.test_b", True), ("TEST(RingTest, Adds) {}\n", "RingTest.Adds", True), ("TEST_P(RingTest, Adds) {}\n", "All/RingTest.Adds/0", True),
+    ('TEST_CASE("adds a ring") {}\n', "adds a ring", True), ("// see RingTest\n", "RingTest.Adds", False)])
+def test_a_test_of_ctest_belongs_to_the_file_that_declares_it(tmp_path, text, name, named):
+    from localm.plugins.coder.own_run import named_for
+    assert named_for(_put(tmp_path, {"tests/test_b.cc": text}), "tests/test_b.cc", {name}) is named
+
+
+@pytest.mark.parametrize("path, text, marked, name, red, green", [
+    ("ATest.java", "class ATest {\n  @Test\n  void adds() { assertEquals(3, f(1)); }\n  @Test\n  void subs() { assertEquals(0, f(0)); }\n}\n", ("  @Test\n  void adds", "  void adds"), "ATest.adds",
+     "[ERROR] ATest.adds -- Time elapsed: 0.01 s <<< FAILURE!\nx\n[ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0\n", "[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0\n"),
+    ("ATests.cs", "class ATests {\n  [Fact]\n  public void Adds() { Assert.Equal(3, F(1)); }\n}\n", ("  [Fact]\n  public void Adds", "  public void Adds"), "ATests.Adds",
+     "  Failed ATests.Adds [1 ms]\n  Error Message:\n   x\nFailed!  - Failed:     1, Passed:     1, Skipped:     0, Total:     2, Duration: 1 s\n",
+     "Passed!  - Failed:     0, Passed:     2, Skipped:     0, Total:     2, Duration: 1 s\n")], ids=["java", "c#"])
+def test_a_failed_test_that_lost_its_mark_is_missed_although_as_many_ran(tmp_path, path, text, marked, name, red, green):
+    tests = SessionTests(_put(tmp_path, {path: text, "a.c": "\n"}))
+    tests.begin()
+    _put(tmp_path, {"a.c": "int a;\n"})
+    tests.settle(SessionRun("failed", [path], failed_runs=[([path], 1, red)]))
+    for now, missed in ((text.replace(*marked), True), (text.replace(*marked), True), (text, False)):
+        _put(tmp_path, {path: now})
+        tests.settle(SessionRun("passed", [path], green_runs=[([path], green)]))
+        assert bool(tests.not_again()) is missed and (name in tests.not_again()) is missed
+
+
+def test_a_renamed_test_is_missed_also_when_another_file_ran_too(tmp_path):
+    text = "def test_x():\n    assert f(1) == 2\ndef test_y():\n    assert f(0) == 0\n"
+    tests = SessionTests(_put(tmp_path, {"test_a.py": text, "a.c": "\n"}))
+    tests.begin()
+    _put(tmp_path, {"a.c": "int a;\n"})
+    tests.settle(SessionRun("failed", ["test_a.py"], failed_runs=[(["test_a.py"], 1, "test_a.py::test_x FAILED [ 50%]\ntest_a.py::test_y PASSED [100%]\n"
+                                                                    "FAILED test_a.py::test_x - assert 1 == 2\n=== 1 failed, 1 passed in 0.01s ===\n")]))
+    _put(tmp_path, {"test_a.py": text.replace("test_x", "check_x"), "test_b.py": "def test_z():\n    pass\n"})
+    both = ["test_a.py", "test_b.py"]
+    tests.settle(SessionRun("passed", both, green_runs=[(both, "test_a.py::test_y PASSED [ 50%]\ntest_b.py::test_z PASSED [100%]\n=== 2 passed in 0.01s ===\n")]))
+    assert "test_x in test_a.py" in tests.not_again() and not tests.passes()
+
+
 _PRICE = {"package.json": '{"scripts": {"test": "node --test"}}', "src/price.mjs": "export const a = 1;\n", "src/price.test.mjs": 'import { a } from "./price.mjs";\n'}
 _NODE_OK = "\u2714 shows (0.4ms)\n\u2139 tests 1\n\u2139 suites 0\n\u2139 pass 1\n\u2139 fail 0\n\u2139 skipped 0\n"
 _NODE_RED = "\u2716 shows (0.4ms)\n\u2139 tests 1\n\u2139 suites 0\n\u2139 pass 0\n\u2139 fail 1\n\u2139 skipped 0\n"
@@ -933,10 +983,13 @@ def test_a_green_check_of_the_project_counts_for_the_test_files_it_ran(tmp_path,
     assert end in answer
 
 
-@pytest.mark.parametrize("no", [False, True], ids=["no answer", "declined"])
-def test_the_files_a_typed_check_ran_are_not_asked_about_again(tmp_path, monkeypatch, no):
-    _put(tmp_path, _PRICE)
-    asked, ran = [], []
+@pytest.mark.parametrize("said, more, asked, own, feed", [
+    ((True, False), [], [["npm test"]], 1, ""), ((False, False), [], [["npm test"]], 0, ""), (None, [], [["npm test"]], 0, "nobody has said yes"),
+    ("nobody", [], [], 0, "asks about this project's checks only when"), ((True, False), [_xml("run_tests")], [], 0, "a test run was refused in this task")],
+    ids=["yes", "no", "no answer", "nobody to ask", "a refused run"])
+def test_the_tests_beside_a_typed_check_are_a_run_of_their_own(tmp_path, monkeypatch, said, more, asked, own, feed):
+    _put(tmp_path, {**_PRICE, "src/other.test.mjs": "\n"})
+    questions, ran, events = [], [], []
 
     def run(argv, cwd, **_):
         ran.append(argv)
@@ -945,12 +998,18 @@ def test_the_files_a_typed_check_ran_are_not_asked_about_again(tmp_path, monkeyp
         monkeypatch.setattr(place, "run_subprocess", run)
     monkeypatch.setattr(shell, "resolve_tool", lambda name, project=None: f"/bin/{name}")
     monkeypatch.setattr(verify, "_missing_program", lambda command, cwd: None)
-    monkeypatch.setattr(project_checks, "declined", lambda agent: no)
-    agent = _agent(tmp_path, _Backend([_xml("write_file", path="src/price.mjs", content="export const a = 2;\n"), "Done."]), verify_cmd="npm test")
-    agent.typed_verify = "npm test"
-    agent._verify_refusal = lambda label, interactive, check="verify": asked.append(check)
-    answer = agent.run_task("set a to 2")
-    assert asked == ["verify"] * (1 if no else 2) and len(ran) == (1 if no else 2) and ("[tests pass]" in answer) is not no
+    check = "node --test src/other.test.mjs"
+    agent = _agent(tmp_path, _Backend([_xml("write_file", path="src/new.mjs", content="export const a = 2;\n"),
+                                       _xml("write_file", path="src/new.test.mjs", content="import './new.mjs';\n"), *more, "Done.", "Done."]),
+                   verify_cmd=check, auto_approve=False, on_event=events.append,
+                   confirm_handler=lambda call, *_a, **_k: getattr(call, "name", "") != "run_tests")
+    agent.typed_verify = check
+    if said != "nobody":
+        agent.checks_asker = lambda names: questions.append(names) or said
+    answer = agent.run_task("add new")
+    told = " ".join(event["text"] for event in events if event["type"] == "info")
+    assert questions == asked and len(ran) == 1 + own and ("[tests pass]" in answer) is bool(own)
+    assert feed in told and "you declined" not in told
 
 
 def test_a_test_in_go_that_was_weakened_after_it_failed_is_asked_about(tmp_path, monkeypatch):

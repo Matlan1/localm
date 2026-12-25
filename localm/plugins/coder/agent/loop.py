@@ -4339,17 +4339,17 @@ class _LoopMixin:
         files = [f for f in tests.to_rerun()[1] if self.verify_cmd is None or f in own]
         files += [f for f in once if f not in files]
         typed = bool(files) and set(files) <= set(once) and project_checks.set_by_person(self, self.verify_cmd)
-        if typed and project_checks.declined(self):       # the check the person chose ran, and nothing beside it may
-            files = []
         repeated = {run.key for run in again}
         reds = [red for red in tests.open_reds() if red.tool and not tests.moved(red.ended)
                 and (red.failing or red.key in repeated)]
         if not files and not reds:
             return None
         outcome = SessionRun("passed")
-        refusal = self._verify_refusal("tests: " + ", ".join(files), interactive, "verify" if typed else "tests") if files else None
+        refusal = self._verify_refusal("tests: " + ", ".join(files), interactive, "tests") if files else None
         if refusal is not None:
             st.session_tests_settled = not reds
+            if typed and not reds and refusal == project_checks.DECLINED:     # the check the person chose ran, and nothing beside it may
+                return None
             tests.settle(SessionRun("inconclusive", files, unrun=list(files)))
             self._report_not_checked(st, refusal, (
                 f"the tests of this run were not run: they run code the project "

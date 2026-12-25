@@ -159,7 +159,7 @@ def _deno_test(root: Path) -> Optional[tuple[dict, list[str]]]:
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         return None
     plain = r"[^\s$`(&|;<>*?\[{~\"'\\]"
-    if not re.fullmatch(rf"(?:\w+={plain}* +)*deno test(?![^ ])(?:(?! -- )(?:{plain}| |\"[^\"$`\\\n]*\"|'[^'\n]*'))*", said):
+    if not re.fullmatch(rf"(?:\w+={plain}* +)*deno test(?![^ ])(?:(?! --(?: |$))(?:{plain}| |\"[^\"$`\\\n]*\"|'[^'\n]*'))*", said):
         return None
     words = shlex.split(said)
     at = words.index("deno")
@@ -300,7 +300,7 @@ def unproven(tool: str, root: Path, files: list[str], text: str) -> dict[str, st
         passed |= set(re.findall(r"^\[       OK \] (\S+)", text, re.M))
         lines = [line for line in text.splitlines() if not re.match(r"\$ ", line) and not re.search(
             r"(?i)^\S+$|\bskip|\bignored|\bpending|\.\w+:\d+|In file |\bcc\b|\bg?cc\b|\bclang\b|\bg\+\+|\becho\b"
-            r"|^\s*(?:cc|cxx|ld|ar|as|link|gen|rm|clean)\s|^\[ *\d+%\]|\b(?:built target|building|linking|compiling|generating|rm|disabled|todo"
+            r"|^\s*(?:cc|cxx|ccld|cxxld|ccas|fc|fcld|ld|ar|as|link|gen|rm|clean)\s|^\[ *\d+%\]|\b(?:built target|dependencies of target|building|linking|compiling|generating|rm|disabled|todo"
             r"|not (?:built|run|available|supported))\b", line[:_LINE_MAX])]
         return {file: "nothing shows that it ran" for file in files if not any(_mentions(root, file, name) for name in passed)
                 and not any(map(_file_word(file).search, lines))}
@@ -322,10 +322,12 @@ def unproven(tool: str, root: Path, files: list[str], text: str) -> dict[str, st
 
 
 def named_for(root: Path, file: str, passed: Iterable[str]) -> bool:
-    """Whether one of the *passed* tests of CTest or Meson is named for the test file *file* in *root*, or for a suite in it."""
+    """Whether one of the *passed* tests of CTest or Meson is named for the test file *file* in *root*, or for a suite or a test
+    that it declares."""
     stem = re.sub(r"(?i)^(?:unit)?tests?(?:[_-]|(?=[A-Z])|$)|(?:^|[_-])(?:unit)?tests?$|(?<=[a-z\d])Tests?$", "", Path(file).stem)
     word = re.compile(rf"(?i)(?<![a-z\d]){re.escape(stem)}(?![a-z\d])|{re.escape(stem) if len(stem) > 3 else '(?!)'}")
-    return any(word.search(name) or _mentions(root, file, name) for name in passed)
+    declared = set(re.findall(r"TEST(?:_F|_P|_CASE|_SUITE)?\s*\(\s*\"?((?<=\")[^\"]*|\w+)", _read(root / file)))
+    return any(word.search(name) or name in declared or any(part in declared for part in re.findall(r"(\w+)\.\w+(?:/\w+)*$", name)) for name in passed)
 
 
 def _file_word(file: str) -> re.Pattern:
@@ -359,7 +361,7 @@ def shown_files(files: list[str], text: str) -> list[str]:
             head = start.group(1) or start.group(2)
         elif head and re.search(r" \.\.\. ok\b|^\(pass\) ", line):
             found.add(head)
-        elif re.search(r"::.* (?:SKIPPED|XFAIL|FAILED|ERROR)\b|^SKIPPED \[", line):
+        elif re.search(r"::.* (?:SKIPPED|XFAIL|FAILED|ERROR)\b|^(?:\[gw\d+\] .*)?(?:SKIPPED|XFAIL|FAILED|ERROR)\b", line):
             continue
         elif _RAN.search(line) or re.match(r"\S+\.py [.sxXFE]*\.", line):
             found.add(line)

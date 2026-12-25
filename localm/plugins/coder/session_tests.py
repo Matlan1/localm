@@ -697,7 +697,7 @@ class SessionTests:
                 self.baseline.setdefault(rel, self._text(rel))
         new.early = bool(early)
         self._take(new)
-        for rel in list(self.baseline) if new.state == "passed" and not new.part else ():
+        for rel in list(self.baseline) if new.state == "passed" and not (new.part or self.left) else ():
             if self._covers(new, rel) and not any(self._checks_since(rel)):
                 self.baseline.pop(rel)
 
@@ -803,6 +803,8 @@ class SessionTests:
                 # In two places at once, and skipped in one of them before: the other one failed and passes.
                 if not (name in run.skipped and name in passed):
                     self.left[name] = entry
+            elif new.state == "passed" and name not in passed and self._unmarked(name):
+                self.left[name] = entry._replace(why="gone")
             elif name in passed and not (name in run.passed and numbers == "doubt") or _IN_FILE.match(name) and not (
                     self.cwd / name.split("::", 1)[0]).is_file():
                 continue
@@ -813,6 +815,16 @@ class SessionTests:
                 self.left[name] = before or entry._replace(why="unsure again")
             elif not numbers and before and not self.moved(before.began, code=True):
                 self.left[name] = before
+
+    def _unmarked(self, name: str) -> bool:
+        """Whether the failed test *name* was marked as a test in a test file when it failed (``Language.test_mark``) and is not now."""
+        last = re.escape(re.split(r"::|\.| > ", re.sub(r"[(\[].*", "", name))[-1])
+        for rel, before in self.baseline.items():
+            if (lang := languages.of_file(rel)) and lang.test_mark:
+                marked = re.compile(rf"^[ \t]*{lang.test_mark}[^;{{}}]*?(?<!\w){last}(?!\w)", re.M)
+                if marked.search(before) and not marked.search(self._text(rel)):
+                    return True
+        return False
 
     def _passed_in(self, new: TestRun) -> set[str]:
         """The tests that passed in *new*: those its output names, and a failed one that
@@ -891,8 +903,7 @@ class SessionTests:
                 new.files or new.folders) and above in (red.base.resolve(), *red.base.resolve().parents)
             gone = {f for f in red.failing if wide and not red.exact and self._covers(new, f)}
             if red.state == "failed":
-                shown = red.names if self._by_numbers(new, red) == "doubt" else red.names & new.skipped
-                self._prove({n for n in shown if gone and gone == red.failing or n.split("::", 1)[0] in gone}, new, red)
+                self._prove({n for n in red.names if gone and gone == red.failing or n.split("::", 1)[0] in gone}, new, red)
             red.failing -= gone
             red.names = {n for n in red.names if n.split("::", 1)[0] not in gone}
             if gone and not red.failing:
@@ -1024,15 +1035,15 @@ class SessionTests:
         for members, code, text in runs:
             names = set(failing_ids(text)) if code else set()
             hit = {n.split("::", 1)[0] for n in names} & set(members) or set(members)
-            for rel in hit:
-                if code:
-                    self.baseline.setdefault(rel, self._text(rel))
-                elif not any(self._checks_since(rel)):
-                    self.baseline.pop(rel, None)
+            for rel in hit if code else ():
+                self.baseline.setdefault(rel, self._text(rel))
             new = TestRun("", {}, "", outcome.state, f"own {members}", self.cwd, set(members), unnamed=not code and set(members) <= outcome.unnamed,
                           failing=hit if code else set(), detail=f"exit {code}", text=text, began=began, ended=ended)
             self._count(new)
             self._take(new)
+            for rel in () if code or self.left else hit:
+                if not any(self._checks_since(rel)):
+                    self.baseline.pop(rel, None)
 
 
 def cut_short(last_run: Optional[tuple]) -> str:
@@ -1289,16 +1300,20 @@ def _takes_files(cwd: Path, runners: str = r"\b(?:jest|vitest|mocha|ava|jasmine)
     return bool(re.search(runners, _last_command_of(_js_test_script(cwd) or "")))
 
 
+# An option of a JavaScript test runner whose value is no file or folder with tests.
+_ONE_VALUE = re.compile(r"-[rRcu]|--(?:require|config|ui|file|import|(?:experimental-)?loader|(?:test-)?reporter)")
+
+
 def _others_ran(cwd: Path, file: str, text: str) -> bool:
     """Whether the green output *text* of a JavaScript run speaks against the test *file*: it names other test files as run,
     or it counts tests that did not run and the script runs files or folders of its own."""
     from .testresults import _ANSI
     from .tools.shell import _js_test_script, _last_command_of
-    if re.search(r"^\s*(?:PASS|[\u2713\u2714\u221a]) +\S+\.(?:test|spec)\.\w+\b", _ANSI.sub("", text), re.M):
+    if re.search(r"^\s*(?:PASS +\S+\.[cm]?[jt]sx?\b|[\u2713\u2714\u221a] +\S+\.(?:(?:test|spec)\.\w+\b|[cm]?[jt]sx? +\(\d))", _ANSI.sub("", text), re.M):
         return True
     words = ["", *re.split(r"\b(?:jest|vitest|mocha|ava|jasmine)\b|--test\b", _last_command_of(_js_test_script(cwd) or ""), maxsplit=1)[-1].split()]
     return shown_tests(text).left > 0 and any(
-        word not in ("run", "") and word[0] != "-" and (before[:1] != "-" or (cwd / word).exists()) for before, word in zip(words, words[1:], strict=False))
+        word not in ("run", "") and word[0] != "-" and not _ONE_VALUE.fullmatch(before) and (before[:1] != "-" or (cwd / word).exists()) for before, word in zip(words, words[1:], strict=False))
 
 
 def _run_alone(cwd: Path, kind: str, files: list[str]) -> list[list[str]]:
