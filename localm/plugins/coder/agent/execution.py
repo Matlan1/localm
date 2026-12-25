@@ -2083,6 +2083,8 @@ class _ExecutionMixin:
 
         self._post_tool_success(call, result, snapshots)
 
+        if self.schedules and call.name == "ask_user":
+            self.schedules.said_more = True
         if self.schedules and result.ok and call.name in _SHELL_GUARDED_TOOLS:
             self.schedules.ran(call.args.get("command"))
         elif self.schedules and result.ok and call.name in _MUTATING_TOOLS:

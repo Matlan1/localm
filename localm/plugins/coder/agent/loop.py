@@ -1380,6 +1380,8 @@ class _LoopMixin:
             self._note_typed_request(queued)
             self._record_typed_request(queued)
             self._typed_now = queued
+            if self.schedules:
+                self.schedules.said_more = True
             self._no_run_order = order_after(queued, self._no_run_order)
             self._add_user(
                 "[user steering note - read this before continuing, it "
