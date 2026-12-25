@@ -134,11 +134,19 @@ def _extended(path: Path) -> str:
 
 def _state(info: Path) -> str:
     """The state of the installed package described by *info* (a .dist-info
-    folder): "no-metadata"; "no-record" when RECORD is absent, empty or zero
-    bytes, so uv cannot uninstall by it; "partial" when a file RECORD lists is
-    missing or emptied; else "whole", also when RECORD cannot be read now."""
-    if not os.path.isfile(_extended(info / "METADATA")):
+    folder): "no-metadata", also when METADATA names no package and version;
+    "no-record" when RECORD is absent, empty, zero bytes or no text, so uv cannot
+    uninstall by it; "partial" when a file RECORD lists is
+    missing or emptied; else "whole", also when a file cannot be read now."""
+    try:
+        with open(_extended(info / "METADATA"), encoding="utf-8", errors="replace") as metadata:
+            head = metadata.read(4096).splitlines()
+        if not all(any(re.match(rf"{key}:\s*\S", line) for line in head) for key in ("Name", "Version")):
+            return "no-metadata"
+    except FileNotFoundError:
         return "no-metadata"
+    except OSError:
+        pass  # cannot be read now: RECORD decides
     try:
         with open(_extended(info / "RECORD"), encoding="utf-8") as record:
             text = record.read()
@@ -147,7 +155,9 @@ def _state(info: Path) -> str:
         rows = list(csv.reader(text.splitlines()))
     except FileNotFoundError:
         return "no-record"
-    except (OSError, UnicodeError, csv.Error):
+    except (UnicodeError, csv.Error):
+        return "no-record"
+    except OSError:
         return "whole"
     for row in rows:
         if not row or not row[0] or row[0].endswith(".pyc"):
@@ -663,7 +673,7 @@ def _run(args: argparse.Namespace, command: list) -> int:
     cause = classify(text, code)
     if cause == "stop":
         return EXIT_STOP
-    if cause == "cert_unknown_issuer" and not os.environ.get("UV_SYSTEM_CERTS"):
+    if cause == "cert_unknown_issuer" and os.environ.get("UV_SYSTEM_CERTS", "false") == "false":
         args.again = True   # uv already uses its own certificate list
     kept = f"{SCROLLED}\n{text}" if scrolled and text else text
     written = record(Path(args.log), args.step, code, cause, kept)

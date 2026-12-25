@@ -113,7 +113,7 @@ class TestEndToEnd:
 
     def test_recall_output_is_fenced_and_labelled_as_data(self, mem_home):
         """Recalled text leaves this process into a client's prompt, so it
-        ships through render_memories - fenced and neutralised - not raw."""
+        ships through fit_facts - fenced and neutralised - not raw."""
         _store(mem_home).add(MemoryRecord(text="The user works on localm",
                                           source="user"))
         body = _text(_call(_server(), "memory_recall", {"query": "localm"}))
@@ -320,6 +320,15 @@ class TestTrustBoundary:
         assert [r.text for r in records] == [self.TRUSTED]
         assert records[0].id == seeded.id
         assert records[0].source == "user"
+
+    @pytest.mark.parametrize("text", ["x" * 612, CONTRADICTION + " " * 3 + "y" * 600])
+    def test_a_text_that_is_too_long_is_refused_with_its_length(self, mem_home, text):
+        self._seed(mem_home)
+        resp = _call(_server(), "memory_append", {"text": text})
+        assert resp["result"]["isError"] is True
+        assert str(len(text)) in _text(resp) and "500" in _text(resp)
+        store = _store(mem_home)
+        assert [r.text for r in store.all()] == [self.TRUSTED] and store.corrections() == []
 
     def test_the_contradiction_is_queued_for_review(self, mem_home):
         seeded = self._seed(mem_home)

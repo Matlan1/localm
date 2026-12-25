@@ -221,9 +221,10 @@ def test_memory_md_limits_match_the_store():
     from localm.memory import store
 
     doc = _collapsed("docs/memory.md")
-    assert f"holds at most {store.N_MAX} records, each capped at {store.MAX_TEXT_LEN} characters" in doc
+    assert f"holds at most {store.N_MAX} records" in doc
+    assert f"One fact can have at most {store.MAX_TEXT_LEN} characters" in doc
     assert f"Up to {memory.MAX_INJECT} facts are injected" in doc
-    assert f"a {memory.INJECT_BLOCK_CHARS:,}-character block" in doc
+    assert f"at least {memory.SMALL_CHARS:,} characters" in doc
     assert f"holds {store.N_MAX} records" in doc
 
 

@@ -86,8 +86,8 @@ uv_manual_hint() {  # the manual uv-install command; used from two call sites be
 }
 # The uv release this setup installs; its installer script runs only when its
 # sha256 matches UV_INSTALLER_SHA256.
-UV_INSTALLER_VERSION="0.13.17"
-UV_INSTALLER_SHA256="36f357cce9558b7679f91d20c67afb0f8d48f5d782c377683ce72bf85f1142bc"
+UV_INSTALLER_VERSION="0.14.0"
+UV_INSTALLER_SHA256="1cf969be5fcc047c827961e3d01261692caa370a456a3c422cdb1e8baed247f3"
 file_sha256() {  # file_sha256 FILE  ->  prints the hex sha256, or nothing when no hashing tool exists
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
   elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d' ' -f1
@@ -257,7 +257,7 @@ uv_step() {
     case "$rc" in
       10) again="--again"; continue ;;
       13) exit 130 ;;
-      14) unset UV_SYSTEM_CERTS; again="--again"; continue ;;
+      14) export UV_SYSTEM_CERTS=false; again="--again"; continue ;;
     esac
     [ "$YES" = 1 ] && { gave_up "$name"; return; }
     asked=$((asked + 1))   # input that has ended reads as Enter: stop at 10
@@ -586,7 +586,7 @@ step_done portable-choice
 # root, already has, so a managed machine behind one verifies on the very first
 # attempt with nothing ever shown (verified live: uv's own bundled-only default
 # fails such a network with "invalid peer certificate: UnknownIssuer";
-# --system-certs does not). Falls back to unset (uv's own bundled Mozilla root
+# --system-certs does not). Falls back to false (uv's own bundled Mozilla root
 # list) below ONLY on a certificate error - the one case native-store-first
 # misses: a freshly-imaged system whose store has not yet cached a legitimate CA
 # chain. Real env var (UV_SYSTEM_CERTS is uv's own documented override), so
@@ -782,16 +782,16 @@ create_venv() {
     fi
     heartbeat_stop
     # Failed silently so far. Only ever falls back once: if UV_SYSTEM_CERTS is
-    # already unset, the fallback was already tried - show it for real below
+    # already false, the fallback was already tried - show it for real below
     # instead of guessing again. Applies in --yes mode too (fully automatic, no
     # prompt needed) - only the GENERIC failure path below still aborts
     # immediately under --yes.
-    if [ -n "${UV_SYSTEM_CERTS:-}" ] && printf '%s' "$errtext" | grep -qi certificate; then
+    if [ "${UV_SYSTEM_CERTS:-}" != false ] && printf '%s' "$errtext" | grep -qi certificate; then
       say "  [i] Your system's certificate store did not verify a required download"
       say "      (possibly a freshly-installed system that has not cached the real"
       say "      certificate yet). Falling back to uv's own verified certificate"
       say "      bundle ..."
-      unset UV_SYSTEM_CERTS
+      export UV_SYSTEM_CERTS=false
       continue
     fi
     say ""

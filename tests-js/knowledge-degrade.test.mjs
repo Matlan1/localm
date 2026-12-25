@@ -28,7 +28,7 @@ test("info modal shows the vector degrade reason when the index is degraded", as
   await tick();
   await tick();
   const modal = win.document.getElementById("modal");
-  assert.match(modal.textContent, /fell back to BM25/);
+  assert.match(modal.textContent, /Searched by keywords only/);
   assert.match(modal.textContent, /unreadable/);
 });
 
@@ -41,5 +41,5 @@ test("info modal shows no degrade warning when the index is healthy", async () =
   await tick();
   await tick();
   const modal = win.document.getElementById("modal");
-  assert.equal(/fell back to BM25/.test(modal.textContent), false);
+  assert.equal(/Searched by keywords only/.test(modal.textContent), false);
 });

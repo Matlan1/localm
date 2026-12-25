@@ -193,7 +193,7 @@ Each model on your list has one of these types, or `unknown` if its file does no
 
 - **`controlnet`:** ControlNets that steer image generation from a reference image.
 - **`decision`:** Decision models: answer a typed question with option probabilities (for example Perplexity pplx-decider). LocaLM cannot run them.
-- **`diffusion-unet`:** Image and video generation checkpoints and diffusion models.
+- **`diffusion-unet`:** Image, video and music generation checkpoints and diffusion models.
 - **`embedding`:** Embedding models for Knowledge (RAG) and memory, and rerankers.
 - **`llm`:** Language models: chat, completion, tools, and image or audio input with a projector.
 - **`lora`:** LoRA adapters: GGUF adapters for language models, and LoRA files for image and video models.

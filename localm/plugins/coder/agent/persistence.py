@@ -22,6 +22,7 @@ from ..audit import SessionMode
 from ..backends.record import ProviderRecord
 from ..diffutil import unified_diff_lines
 from ..run_end import FINISHED, TESTS_FAIL, end_in, verdict
+from ..tools.base import because
 from .checkpoint import (
     _checkpoint_path_for, _derive_title, _index_deadline,
     _legacy_checkpoint_path_for, _legacy_home_checkpoint_path_for,
@@ -83,7 +84,10 @@ class _PersistenceMixin:
         cwd: Path
         mode: Any
         _audit: Any
+        _session_tests: Any
 
+        def _writes_were_tested(self) -> None: ...
+        def _emit(self, event_type: str, **data) -> None: ...
         def _instruction_inputs(self) -> str: ...
         def _keeps_something(self) -> bool: ...
         def _provider_record(self) -> Optional[ProviderRecord]: ...
@@ -252,7 +256,7 @@ class _PersistenceMixin:
             entry["last_tool"] = tool
 
     def _absorb_child_state(self, child, label: str = "") -> None:
-        """Fold a spawned child agent's changed-files, error trace and
+        """Fold a spawned child agent's changed-files, error trace, test runs and
         confirmation denials into this parent.
 
         A child from ``spawn_agent`` shares this cwd but is never ``close()``d, so
@@ -276,6 +280,13 @@ class _PersistenceMixin:
             self._error_trace.extend(child_errors)
             if len(self._error_trace) > _MAX_ERROR_TRACE:
                 self._error_trace = self._error_trace[-_MAX_ERROR_TRACE:]
+        if tests := getattr(child, "_session_tests", None):
+            self._session_tests.take_over(tests)
+            if getattr(child, "_last_test_run_at", 0) > self._last_test_run_at:
+                self._last_test_run, self._last_test_run_at = child._last_test_run, child._last_test_run_at
+                if self._session_tests.last_run and self._session_tests.last_run[0] == "passed" and not (
+                        self._session_tests.moved(self._session_tests.last_began, code=True)):
+                    self._writes_were_tested()
         self._absorb_child_denials(child, label)
 
     def _absorb_child_denials(self, child, label: str = "") -> None:
@@ -581,13 +592,17 @@ class _PersistenceMixin:
         return _legacy_home_checkpoint_path_for(self.cwd)
 
     def _checkpoint_writable(self) -> bool:
-        """Whether this session may write a checkpoint: not in privacy mode."""
-        return self.mode != SessionMode.PRIVACY
+        """Whether this session may write a checkpoint: not in privacy mode, not
+        with a shared key, not as a sub-agent."""
+        return (self.mode != SessionMode.PRIVACY
+                and not getattr(self, "restricted", False)
+                and getattr(self, "parent", None) is None)
 
     def save_checkpoint(self) -> bool:
         """Persist current conversation state so it can be resumed later.
 
-        No-op (returns True) in privacy mode - the checkpoint contains the
+        No-op (returns True) with a shared key, for a sub-agent and in privacy
+        mode - the checkpoint contains the
         full conversation, which privacy mode promises never to write to
         disk. The task list rides along in the same file and is therefore
         covered by the same promise: in privacy mode it stays in memory
@@ -655,8 +670,15 @@ class _PersistenceMixin:
             "pinned_requests": list(getattr(self, "_pinned_requests", [])),
             "pinned_requests_dropped": int(getattr(self, "_pinned_requests_dropped", 0) or 0),
         }
+        if page := self.__dict__.get("page"):
+            # What the page showed (kept_page.kept). An older build ignores it.
+            try:
+                data["page"] = page.kept_events()
+            except Exception:
+                logger.warning("the steps the page showed are not saved with "
+                               "this conversation", exc_info=True)
         record = self.__dict__.get("_provider_rec")
-        if record is not None and record.items:
+        if record is not None and record.items and not record._stale:
             data["provider_record"] = {"inputs": self._instruction_inputs(),
                                        "record": record.to_dict()}
         p = self._checkpoint_path
@@ -681,11 +703,7 @@ class _PersistenceMixin:
         state left from earlier in this run is never resumed as if it were
         current."""
         self.__dict__["_run_finished"] = True
-        keeps = (self._checkpoint_writable()
-                 and not getattr(self, "restricted", False)
-                 and getattr(self, "parent", None) is None
-                 and bool(self._messages))
-        if not keeps:
+        if not (self._checkpoint_writable() and self._messages):
             return
         try:
             saved = self.save_checkpoint()
@@ -760,6 +778,8 @@ class _PersistenceMixin:
                             self._legacy_checkpoint_path):
             data = _read_checkpoint(legacy_path)
             if data is not None:
+                # Without the steps that a file in the project folder names.
+                data.pop("page", None)
                 self._checkpoint_id = migrate_legacy_checkpoint(
                     self.cwd, legacy_path, data)
                 return data
@@ -968,6 +988,8 @@ class _PersistenceMixin:
                 summary += ("\nWARNING: the undo did NOT fully succeed: "
                             + "; ".join(failures)
                             + " - these files still hold the change.")
+        self._emit("undone", call_id=entry.get("step"), text=summary,
+                   why=because("undone_partly") if failures else because("undone"))
         self._tell_agent_of_undo(tool, parts, failures)
         return summary
 

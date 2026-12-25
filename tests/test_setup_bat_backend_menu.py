@@ -269,13 +269,14 @@ def test_the_real_list_is_shown_and_its_numbers_give_the_backends(tmp_path):
         "from localm import hwdetect, runtime_location\n"
         f"hwdetect._win_gpu_names = lambda: ({AWKWARD!r}, True)\n"
         "hwdetect.amd_gpu_archs = lambda: ['gfx1201']\n"
+        "hwdetect._win_driverless = lambda listed: ([], False)\n"
         "hwdetect._nvidia_smi_cards = lambda: []\n"
         "hwdetect.machine_arch = lambda: 'x64'\n"
         "runtime_location.installed_record = lambda: ('', '')\n", encoding="utf-8")
     body = 'set "REC=vulkan"\n' + _between(MENU_START, MENU_END) + "\necho BACKEND=!BACKEND!\n"
     out = _run(tmp_path, body, stdin="2\n",
                env={"PYTHONPATH": os.pathsep.join([str(site), str(ROOT)])})
-    assert "Your graphics card: AMD Radeon PATH calc x y z BACKEND RX 9070 XT" in out, out
+    assert "My graphics card: AMD Radeon PATH calc x y z BACKEND RX 9070 XT" in out, out
     assert "[1] amd-rocm - the build for your" in out and "(recommended)" in out
     assert "[7] I will build or provide my own (skip the download)" in out
     assert "Pick 1-7 [1]:" in out

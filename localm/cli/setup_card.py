@@ -70,7 +70,7 @@ def setup_card(yes: bool, later: bool, prepare: bool, state: bool) -> None:
     """
     from rich.markup import escape
 
-    from localm import card_fit, hwdetect
+    from localm import card_fit, card_setup, hwdetect
     from localm.config import DEFAULT_CONFIG, load_config, update_config
     from localm.setup_llama.cli import _refuse_when_net_off
     from localm.setup_spec import VC_RUNTIME_ABSENT_EXIT
@@ -85,6 +85,16 @@ def setup_card(yes: bool, later: bool, prepare: bool, state: bool) -> None:
     if prepare:
         return _prepare(todo, cfg)
     fit, torch, comfy, pictures = todo.fit, todo.torch, todo.comfy, todo.pictures
+    if later:
+        card_setup.forget_failure()
+    if fit and fit.driver:
+        console.print(f"[yellow]{escape(fit.driver)}[/yellow]")
+        if later:
+            console.print("LocaLM says nothing more about it until the cards change.")
+            return card_fit.not_now(fit)
+        if not (pictures or torch or comfy):
+            return console.print(f"[dim]To hear no more about it: {card_fit.COMMAND} --later[/dim]")
+        fit = None
     if not (fit or pictures or torch or comfy):
         if not det.probe_ok:
             console.print("[red]The graphics cards of this PC could not be read.[/red] "
@@ -103,6 +113,8 @@ def setup_card(yes: bool, later: bool, prepare: bool, state: bool) -> None:
         _say_pytorch_that_stays()
         return
     why = (fit.sentence() if fit else
+           "PyTorch is not installed, so HuggingFace models do not run." if torch and
+           _no_pytorch() else
            f"The installed PyTorch is not the one for your {todo.card}." if torch or comfy else
            "The engine for pictures and videos was made for another graphics card.")
     console.print(f"[yellow]{escape(why)}[/yellow]")
@@ -137,7 +149,8 @@ def setup_card(yes: bool, later: bool, prepare: bool, state: bool) -> None:
     if fit.made_for:
         auto = fit.backend == hwdetect.recommended_install_backend()
         code = _run("The runtime for models", "setup-llama", "--backend",
-                    "auto" if auto else fit.backend, "--force", "--yes", also=VC_RUNTIME_ABSENT_EXIT)
+                    "auto" if auto else fit.backend, "--force", "--yes",
+                    *["--only"] * (fit.made_for == card_fit.VULKAN), also=VC_RUNTIME_ABSENT_EXIT)
         if saved:
             update_config(lambda c: c.update(dict.fromkeys(saved)))
         if code:
@@ -155,7 +168,7 @@ def setup_card(yes: bool, later: bool, prepare: bool, state: bool) -> None:
                       "replaced at the next start.")
         return
     left = card_fit.misfit(asked=True)
-    if left is not None:
+    if left is not None and not left.driver:
         console.print(f"[red]Not finished:[/red] {escape(left.sentence())}")
         sys.exit(1)
     console.print(f"[green]Done.[/green] LocaLM is set up for your {escape(fit.card)}.")
@@ -171,6 +184,7 @@ def _state(todo: Needed) -> dict:
     card_setup.drop_misfit()
     fit = todo.fit
     return {"card": todo.card, "later": bool(fit and card_fit.is_later(fit)),
+            "driver": fit.driver if fit else "",
             "needed": {"made_for": fit.made_for if fit else "", "effect": fit.effect if fit else "",
                        "torch_for": card_fit.MADE_FOR.get(made := fit.torch or fit.comfy, made) if fit else "",
                        "parts": todo.parts(), "back_to_automatic": list(todo.saved),
@@ -230,7 +244,8 @@ def _run(what: str, *args: str, also: int = 0) -> int:
 
 def _pytorch_to_replace(fit, det, models: bool) -> tuple:
     """Whether the PyTorch of LocaLM (never without *models*) and the one of ComfyUI are
-    replaced: one made for another maker, or for other cards of the same. Unless *fit* names
+    replaced: one made for another maker, or for other cards of the same, and LocaLM's also
+    where there is none and *fit* names no other part. Unless *fit* names
     a new runtime, one that runs on another card of this PC stays."""
     from localm import hwdetect, setup_llama as sl, updater, updater_components as uc
     from localm.media import managed_comfy, managed_comfy_packages
@@ -245,7 +260,15 @@ def _pytorch_to_replace(fit, det, models: bool) -> tuple:
     ours = new or (models and sl.runtime_in_use()["source"] == "provisioned"
                    and sl.installed_backend() not in (None, "custom"))
     return ours and bool(uc.plan_torch_for_card(
-        updater.repo_root(), fit.backend if new else None, new_maker=new)["update"]), comfy
+        updater.repo_root(), fit.backend if new else None,
+        new_maker=new or (fit is None and _no_pytorch()))["update"]), comfy
+
+
+def _no_pytorch() -> bool:
+    """Whether the install has no PyTorch at all."""
+    from localm import updater, updater_components as uc
+    site = uc.site_packages(updater.repo_root() / ".venv")
+    return site is not None and "torch" not in uc.dists(site)
 
 
 def _say_pytorch_that_stays() -> None:

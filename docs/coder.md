@@ -252,6 +252,7 @@ On the page, the last line of a task says what the tests say:
 - `Task finished · tests pass · changed: calc.py`
 - `Tests fail: test_add, test_sub · changed: calc.py`
 - `Task finished · not tested: pytest is not installed · changed: calc.py`
+- `Task ended, the answer broke off`, for a question. When work was done all the same, the task counts as finished and the line says both.
 
 It goes by the test runs of the task, not by the words of the answer. When tests fail, the line has a **Keep fixing** button. In a
 terminal session LocaLM asks `Keep fixing? [y/N]` instead.
@@ -459,8 +460,8 @@ The agent saves its sessions by default. That differs from chat, which starts in
 | `log` | The same without the transcript |
 | `privacy` | Nothing by itself. The files the agent edits stay, of course. |
 
-Choose with `--mode privacy`, or with **Session persistence** in the setup form. For all sessions, set **Coder persistence override** in
-Settings > Privacy & data, or **Session persistence** there, which covers chat too. A running session cannot change its mode.
+Choose with `--mode privacy`, or with **What is kept** in the setup form. For all sessions, set **Saved from the coder** in
+Settings > Privacy & data, or **What is kept** there, which covers chat too. A running session cannot change its mode.
 
 The page also remembers the project folders you used; turn that off with **Remember projects you have coded in**.
 [Privacy](privacy.md) has the details.
@@ -537,7 +538,7 @@ Web tools and `git push` are denied in such a run while network access is on `as
 | Code | Meaning |
 |---|---|
 | 0 | Finished. Also a run you stopped yourself, unless you used `--ci` or `--until`. |
-| 1 | Not finished: turn limit, a denied tool, stuck, a file it began and never wrote, or a failed `--until` command that is not a test run. Without `--ci`, also when it could not start. |
+| 1 | Not finished: turn limit, a denied tool, stuck, a file it began and never wrote, a question whose answer broke off or is missing, or a failed `--until` command that is not a test run. Without `--ci`, also when it could not start. |
 | 2 | Could not start, with `--ci`. Also wrong options. |
 | 3 | The work is done but tests fail |
 

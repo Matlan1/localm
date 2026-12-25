@@ -131,40 +131,40 @@ test("the usage line shows MTP acceptance, a pause, a stop, an off reply or unav
   const usage = $id => window.document.getElementById($id);
   window.updateUsageDisplay({ total_tokens: 7, tokens_per_sec: 3,
                               mtp: { state: "on", drafted: 40, accepted: 30, reason: null } });
-  assert.match(usage("chat-usage").textContent, /3 tok\/s · MTP 75% accepted/);
-  assert.match(usage("chat-usage").title, /30 of 40/);
+  assert.match(usage("chat-usage").textContent, /3 tok\/s · Draft: 75% accepted/);
+  assert.match(usage("chat-usage").title, /\(MTP\): 30 of 40/);
 
   window.updateUsageDisplay({ total_tokens: 7, mtp: { state: "stopped", drafted: 4, accepted: 3,
                                                        reason: "draft-decode-failed:1" } });
-  assert.match(usage("chat-usage").textContent, /MTP stopped/);
+  assert.match(usage("chat-usage").textContent, /Drafts stopped/);
   assert.match(usage("chat-usage").title, /draft-decode-failed:1/);
 
   window.updateUsageDisplay({ total_tokens: 7, mtp: { state: "paused", drafted: 6, accepted: 3,
                                                        paused_steps: 40, reason: "slower-than-plain" } });
-  assert.match(usage("chat-usage").textContent, /MTP paused/);
+  assert.match(usage("chat-usage").textContent, /Drafts paused/);
   assert.match(usage("chat-usage").title, /40 steps/);
 
   window.updateUsageDisplay({ total_tokens: 7, mtp: { state: "unavailable", drafted: 0, accepted: 0,
                                                        reason: "no-mtp-graph:llama" } });
-  assert.match(usage("chat-usage").textContent, /MTP unavailable/);
+  assert.match(usage("chat-usage").textContent, /Drafts not available/);
 
   window.updateUsageDisplay({ total_tokens: 7, mtp: { state: "off", drafted: 0, accepted: 0,
                                                        reason: "image" } });
-  assert.match(usage("chat-usage").textContent, /MTP off/);
+  assert.match(usage("chat-usage").textContent, /Drafts off/);
   assert.match(usage("chat-usage").title, /with an image/);
 
   window.updateUsageDisplay({ total_tokens: 7, mtp: { state: "off", drafted: 0, accepted: 0,
                                                        reason: "audio" } });
-  assert.match(usage("chat-usage").textContent, /MTP off/);
+  assert.match(usage("chat-usage").textContent, /Drafts off/);
   assert.match(usage("chat-usage").title, /with audio/,
     "the audio skip reason has its own label, not the raw reason string");
 
   window.updateUsageDisplay({ total_tokens: 7, mtp: { state: "idle", drafted: 0, accepted: 0 } });
-  assert.doesNotMatch(usage("chat-usage").textContent, /MTP/);
+  assert.doesNotMatch(usage("chat-usage").textContent, /Draft/);
   assert.equal(usage("chat-usage").title, "");
 
   window.updateUsageDisplay({ total_tokens: 7, mtp: { state: "on", drafted: 0, accepted: 0 } });
-  assert.doesNotMatch(usage("chat-usage").textContent, /MTP/,
+  assert.doesNotMatch(usage("chat-usage").textContent, /Draft/,
     "a reply that verified no drafts has no acceptance rate to show");
 });
 
@@ -173,12 +173,12 @@ test("the usage line shows n-gram drafting from usage.speculation and leaves an 
   const usage = $id => window.document.getElementById($id);
   window.updateUsageDisplay({ total_tokens: 7, tokens_per_sec: 3,
     speculation: { source: "ngram", state: "on", drafted: 20, accepted: 15, reason: null } });
-  assert.match(usage("chat-usage").textContent, /3 tok\/s · N-gram 75% accepted/);
-  assert.match(usage("chat-usage").title, /15 of 20/);
+  assert.match(usage("chat-usage").textContent, /3 tok\/s · Draft: 75% accepted/);
+  assert.match(usage("chat-usage").title, /\(N-gram\): 15 of 20/);
 
   window.updateUsageDisplay({ total_tokens: 7, speculation: { source: "ngram", state: "unavailable",
                                                               drafted: 0, accepted: 0, reason: "rewind-unsupported" } });
-  assert.match(usage("chat-usage").textContent, /N-gram unavailable/);
+  assert.match(usage("chat-usage").textContent, /Drafts not available/);
   assert.match(usage("chat-usage").title, /rewind-unsupported/);
 
   window.updateUsageDisplay({ total_tokens: 7, speculation: { source: "ngram", state: "off",
@@ -187,21 +187,21 @@ test("the usage line shows n-gram drafting from usage.speculation and leaves an 
 
   window.updateUsageDisplay({ total_tokens: 7, speculation: { source: "ngram", state: "idle",
                                                               drafted: 0, accepted: 0 } });
-  assert.doesNotMatch(usage("chat-usage").textContent, /N-gram/);
+  assert.doesNotMatch(usage("chat-usage").textContent, /Draft/);
 
   window.updateUsageDisplay({ total_tokens: 7, tokens_per_sec: 3,
     speculation: { source: "draft", state: "on", drafted: 10, accepted: 6, reason: null } });
-  assert.match(usage("chat-usage").textContent, /3 tok\/s · Draft 60% accepted/);
-  assert.match(usage("chat-usage").title, /Draft-model drafting: 6 of 10/);
+  assert.match(usage("chat-usage").textContent, /3 tok\/s · Draft: 60% accepted/);
+  assert.match(usage("chat-usage").title, /Drafts by a smaller model: 6 of 10/);
 
   window.updateUsageDisplay({ total_tokens: 7,
     speculation: { source: "draft", state: "on", drafted: 10, accepted: 6, reason: "draft-on-cpu" } });
-  assert.match(usage("chat-usage").textContent, /Draft 60% accepted/);
-  assert.match(usage("chat-usage").title, /Draft-model drafting on the CPU: 6 of 10/);
+  assert.match(usage("chat-usage").textContent, /Draft: 60% accepted/);
+  assert.match(usage("chat-usage").title, /smaller model on the processor: 6 of 10/);
 
   window.updateUsageDisplay({ total_tokens: 7, speculation: { source: "draft", state: "unavailable",
                                                               drafted: 0, accepted: 0, reason: "draft-model-missing" } });
-  assert.match(usage("chat-usage").textContent, /Draft unavailable/);
+  assert.match(usage("chat-usage").textContent, /Drafts not available/);
   assert.match(usage("chat-usage").title, /draft-model-missing/);
 
   window.updateUsageDisplay({ total_tokens: 7, speculation: { source: "toString", state: "on",
@@ -211,8 +211,8 @@ test("the usage line shows n-gram drafting from usage.speculation and leaves an 
   window.updateUsageDisplay({ total_tokens: 7,
     mtp: { state: "on", drafted: 40, accepted: 30 },
     speculation: { source: "mtp", state: "on", drafted: 40, accepted: 30 } });
-  assert.match(usage("chat-usage").textContent, /MTP 75% accepted/);
-  assert.doesNotMatch(usage("chat-usage").textContent, /N-gram/,
+  assert.equal(usage("chat-usage").textContent.match(/75% accepted/g).length, 1);
+  assert.match(usage("chat-usage").title, /MTP/,
     "an mtp source is shown once, from usage.mtp");
 });
 

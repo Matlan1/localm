@@ -8,7 +8,7 @@ import { loadAppWithPages, runScript } from "./harness.mjs";
 // each non-secret field carrying its current value as `default`.
 const SCHEMA = {
   fields: [
-    { key: "mode", widget: "select", label: "Session persistence",
+    { key: "mode", widget: "select", label: "What is kept",
       help: "how much is saved", group: "Privacy", owner: "core",
       options: ["privacy", "log", "full"], default: "log" },
     { key: "n_ctx", widget: "number", label: "Context window", help: "",

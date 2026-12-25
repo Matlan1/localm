@@ -7,7 +7,7 @@ import { clearRecentGuiErrors, dismissRecentGuiError, onRecentGuiErrorsChange, r
 import { pickDirectory } from "../app/picker.js";
 import { $, GIB, askAndConvert, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, copyTextWithFeedback, downloadRate, el, fmtBytes, fmtDuration, keepReason, okToQuit, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
 import { initModelRemoval, keepTicks, openRemoveWindow, refreshOffList, removalTick } from "./models-remove.js";
-import { onLanguageReload, t, tn } from "../app/i18n.js";
+import { hasKey, onLanguageReload, t, tn } from "../app/i18n.js";
 import { onServerUnreachable } from "../app/init.js";
 import { bugAttachmentIds, bugAttachmentsBlocked, offerBugLeaveOut, clearBugAttachments, createAttachmentArea, initBugAttachments, showReviewFiles, stagedFiles } from "../app/bugreport-attachments.js";
 import { emptyState, iconEl } from "../app/icons.js";
@@ -15,7 +15,7 @@ import { fitTable } from "../app/table-fit.js";
 import { refreshModels, scanMarkShown, setScanMarkSettings, showKeyGate, switchModel, toastLoadFailure, toastLoadResult } from "../app/models-sidebar.js";
 import { deleteInterrupted, findInterrupted, interruptedState, loadInterrupted, onInterruptedChange, renderInterrupted, setResumeHandler, startResume } from "../app/interrupted-pulls.js";
 import { PLAIN_RELOAD_KEYS, backendOverrideNote, caps, capsLoaded, refreshBackendInfo, refreshPerfEstimate, reloadWithToasts } from "../app/settings-perf.js";
-import { failureText, mayDo, pageText, partsText, updateText } from "../app/remedies.js";
+import { failureText, mayDo, pageText, partsText, scanText, updateText } from "../app/remedies.js";
 import { onSetupCard, setupCardUpdateLine } from "../app/setup-card.js";
 
 /* ================================================================ */
@@ -65,6 +65,14 @@ const TYPE_HINT_KEYS = {
   "planner": "models.typeHint.planner",
 };
 
+// The name of a registry type in the language of the page. A type without a
+// name of its own is shown as the registry writes it.
+export function typeName(type) {
+  if (type === UNTAGGED_TYPE) return `(${t("models.typeSelect.notSet")})`;
+  const key = "models.type." + String(type).replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+  return hasKey(key) ? t(key) : type;
+}
+
 // The type reported for a registry entry with no recorded model_type. The route
 // still sends `model_type: "llm"` for such an entry, plus
 // `model_type_recorded: false`; an absent flag means recorded. Not
@@ -108,7 +116,7 @@ export function typesWithOwnTab() {
 }
 
 // A group heading borrows the tab strip's own label. A type with no tab has no
-// label to borrow and shows its raw registry value.
+// label to borrow and shows the name of the type.
 export function typeLabel(type) {
   const nav = $("models-tab-nav");
   if (nav && /^[a-z0-9-]+$/i.test(type)) {
@@ -120,7 +128,7 @@ export function typeLabel(type) {
       if (text) return text;
     }
   }
-  return type;
+  return typeName(type);
 }
 
 // Heading order: the tab strip's order first, then any remaining known type,
@@ -659,10 +667,10 @@ export async function refreshModelsPage() {
       none.selected = true;
       typeSel.appendChild(none);
     }
-    for (const t of MODEL_TYPE_OPTIONS) {
-      const opt = el("option", "", t);
-      opt.value = t;
-      if (!untagged && (m.model_type || "llm") === t) opt.selected = true;
+    for (const type of MODEL_TYPE_OPTIONS) {
+      const opt = el("option", "", typeName(type));
+      opt.value = type;
+      if (!untagged && (m.model_type || "llm") === type) opt.selected = true;
       typeSel.appendChild(opt);
     }
     typeSel.onchange = async () => {
@@ -674,7 +682,7 @@ export async function refreshModelsPage() {
         });
         const data = await r.json().catch(() => ({}));
         if (!r.ok) { toast(data.detail || t("models.setType.failed"), true); return; }
-        toast(t("models.setType.toast", { name: m.name, type: typeSel.value }));
+        toast(t("models.setType.toast", { name: m.name, type: typeName(typeSel.value) }));
         refreshModelsPage();
         refreshPerfEstimate();
       } finally { typeSel.disabled = false; }
@@ -1017,7 +1025,7 @@ export async function showModelDetail(name, wanted = () => true) {
       row.appendChild(el("span", "t", label));
       if (rowKind === "type") {
         row.appendChild(el("span", "type-badge type-" + modelType,
-                            modelUntagged ? t("models.typeSelect.notSet") : modelType));
+                            modelUntagged ? t("models.typeSelect.notSet") : typeName(modelType)));
         // Rendered beside the type, not as a row of its own, so an unconfirmed
         // capability renders nothing at all.
         const visBadge = visionBadge(data.vision);
@@ -1137,15 +1145,16 @@ function integrityDescribe(m) {
   if (res.state === "stale") return d("stale", "models.integrity.notScanned", [], "models.integrity.staleHint");
   if (res.state === "pending") return d("pending", "models.integrity.pending", [], "models.integrity.pendingHint");
   if (res.state !== "fresh") return d("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint");
-  if (res.verdict === "incomplete") return d("incomplete", "models.integrity.incomplete", res.incomplete || [], "models.integrity.incompleteHint");
+  if (res.verdict === "incomplete") return d("incomplete", "models.integrity.incomplete", (res.incomplete || []).map((line) => scanText(line, "not checked")), "models.integrity.incompleteHint");
   if (res.verdict === "clean") {
     const on = scannedOn(res.scanned_at);
     return d("clean", "models.integrity.clean", on ? [t("models.integrity.scannedOn", { when: on })] : [],
       "models.integrity.cleanHint");
   }
-  if (res.verdict === "partial") return d("partial", "models.integrity.partial", res.not_judged || [], "models.integrity.partialHint");
+  if (res.verdict === "partial") return d("partial", "models.integrity.partial", (res.not_judged || []).map((line) => scanText(line, "left out")), "models.integrity.partialHint");
   if (res.verdict !== "findings") return d("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint");
-  const lines = res.findings || [];
+  const lines = (res.findings || []).map((line, i) => scanText(line, (res.finding_codes || [])[i]));
+  if (res.finding_count > lines.length) lines.push(t("scanPart.more", { count: (res.finding_count - lines.length).toLocaleString(document.documentElement.lang) }));
   if (res.acknowledged) return d("kept", "models.integrity.kept", lines, "models.integrity.keptHint");
   return res.severity !== "medium"
     ? d("unsafe", "models.integrity.findings", lines, "models.integrity.findingsHint")
@@ -1454,7 +1463,7 @@ function discRepoRow(m, gpus) {
   // Best-effort HF classification, DISPLAY ONLY - never gates whether a result
   // is shown.
   if (m.detected_type) {
-    head.appendChild(el("span", "type-badge type-" + m.detected_type, m.detected_type));
+    head.appendChild(el("span", "type-badge type-" + m.detected_type, typeName(m.detected_type)));
   }
   // Architecture family, MoE-ness and param count from discover.py's
   // classified-row fields - display only, never gating which results show, and
@@ -3104,8 +3113,8 @@ export async function updatePartsCheck() {
     }
     if (list) list.replaceChildren(...(differs ? d.problems || [] : []).map((p) => item(partsText(p))));
     const notes = steps.map((s) => partsText(s.note));
-    const away = kept && t("said.runtimeCardAway", { backend: kept.backend, name: kept.build });
-    if (away && !notes.some((note) => note.includes(away))) notes.push(`${away} ${t("said.runtimeCardBack")}`);
+    const away = kept && t(kept.driver ? "said.runtimeNoDriver" : "said.runtimeCardAway", { backend: kept.backend, name: kept.build });
+    if (away && !notes.some((note) => note.includes(away))) notes.push(`${away} ${t(kept.driver ? "said.runtimeDriverBack" : "said.runtimeCardBack")}`);
     if ($("update-parts-steps-head")) $("update-parts-steps-head").hidden = !notes.length;
     if ($("update-parts-steps")) $("update-parts-steps").replaceChildren(...notes.map(item));
     if (kept && mayDo("settings")) $("update-parts-steps")?.appendChild(_updateKeptRuntime());

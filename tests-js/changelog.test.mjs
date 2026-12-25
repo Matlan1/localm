@@ -55,5 +55,5 @@ test("Changelog: a missing changelog is reported, never a blank modal", async ()
   const doc = window.document;
   doc.getElementById("changelog-show").click();
   await flush();
-  assert.match(doc.getElementById("modal").textContent, /No changelog/i);
+  assert.match(doc.getElementById("modal").textContent, /The changelog could not be read/);
 });

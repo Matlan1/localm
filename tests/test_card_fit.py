@@ -68,7 +68,11 @@ def install(pc, tmp_path, monkeypatch):  # noqa: F811
         (lib / ".localm-backend").write_text(marker, encoding="utf-8")
         det = pc(*names, **kw)
         monkeypatch.setattr(sl, "nvidia_preflight", lambda: SimpleNamespace(
-            present="nvidia" in det.vendors, cuda_line=line, compute_capability=cap))
+            present="nvidia" in det.vendors, cuda_line=line, compute_capability=cap,
+            caps=[tuple(map(int, cap.split(".")))] if cap else [],
+            driver_runs=lambda needs: True, cuda_capability="", pick=None))
+        monkeypatch.setattr(hwdetect, "_cuda_compute_capabilities",
+                            lambda: [tuple(map(int, cap.split(".")))] if cap else [])
         return out
     out.set = set_
     return out
@@ -98,8 +102,6 @@ CHIP = {"archs": ["gfx1201"]}
      "Your RTX 4070 is not used: LocaLM was set up for an AMD card and runs on the processor."),
     ("amd-rocm b1 for=gfx120x", (ARC,), {}, None,
      "Your Arc B580 is not used: LocaLM was set up for an AMD card and runs on the processor."),
-    ("cuda b1 for=cuda-12", ("NVIDIA GeForce RTX 5090",), {"cap": "12.0", "line": "cuda-13"}, None,
-     "Your RTX 5090 is not used: LocaLM was set up for another NVIDIA card."),
     ("cuda b1 for=cuda-13", ("NVIDIA GeForce GTX 1080",), {"cap": "6.1"}, None,
      "Your GTX 1080 is not used: LocaLM was set up for another NVIDIA card."),
     ("cpu b1", (RTX,), {}, [], "Your RTX 4070 is not used: LocaLM was set up for the processor."),
@@ -107,7 +109,7 @@ CHIP = {"archs": ["gfx1201"]}
      "Your RTX 4070 is not used: LocaLM was set up for the graphics inside the processor."),
     ("amd-rocm b1 for=gfx103x", (RX, "AMD Radeon RX 6800"), {"archs": ["gfx1201", "gfx1030"]}, None,
      f"Your RX 9070 XT {RX6000}"),
-    ("cuda b1 for=cuda-12", (RTX, "NVIDIA GeForce RTX 5090"), {"cap": "12.0", "line": "cuda-13"},
+    ("cuda b1 for=cuda-13", ("NVIDIA GeForce GTX 1080", "NVIDIA GeForce GTX 1070"), {"cap": "6.1"},
      None, "Your graphics card is not used: LocaLM was set up for another NVIDIA card."),
     ("amd-rocm b1 for=gfx120x", (RTX, RYZEN), {"archs": ["gfx1036"]}, None,
      "Your RTX 4070 is not used: LocaLM was set up for an AMD card and models stop at the first "
@@ -120,6 +122,8 @@ CHIP = {"archs": ["gfx1201"]}
     ("amd-rocm b1 for=gfx110x", (RTX, "AMD Radeon 780M Graphics"), {"archs": ["gfx1103"]}, ["amd"],
      "Your RTX 4070 is not used: LocaLM was set up for an AMD card."),
     # Quiet.
+    ("cuda b1 for=cuda-12", ("NVIDIA GeForce RTX 5090",), {"cap": "12.0", "line": "cuda-13"}, None,
+     ""),
     ("sycl b1", (RTX, UHD), {}, ["nvidia"], ""),
     ("amd-rocm b1 for=gfx110x", (RTX, "AMD Radeon 780M Graphics"), {"archs": ["gfx1103"]}, None, ""),
     ("cuda b1 for=cuda-13", ("NVIDIA GeForce RTX 5090",), {"cap": ""}, None, ""),
@@ -223,7 +227,7 @@ def test_a_pytorch_without_code_for_a_card_of_its_maker(install, monkeypatch, ca
                                                         speaks):
     monkeypatch.setattr(hwdetect, "_cuda_compute_capabilities", lambda: [cap])
     vars(install.set(f"cuda b1 for={runtime}", RTX, cap=".".join(map(str, cap)),
-                     line="cuda-13" if cap >= (12, 0) else "cuda-12")).update(torch=torch)
+                     line="cuda-12-upstream" if cap >= (12, 0) else "cuda-12")).update(torch=torch)
     fit = card_fit.misfit()
     assert bool(fit) == speaks
     if speaks:
@@ -299,9 +303,9 @@ def test_an_update_keeps_the_record_and_a_choice_renews_it(install):
     install.set("cpu b1", RTX)
     _record(install.lib, [], [["x"]])
     card_family.note_cards(install.lib, "cpu", chosen=False)
-    assert card_family.read_cards(install.lib) == {"cards": [], "later": [["x"]], "idle": None}
+    assert card_family.read_cards(install.lib) == {"cards": [], "later": [["x"]], "idle": None, "table": False}
     card_family.note_cards(install.lib, "cpu", chosen=True)
-    assert card_family.read_cards(install.lib) == {"cards": ["nvidia"], "later": [], "idle": None}
+    assert card_family.read_cards(install.lib) == {"cards": ["nvidia"], "later": [], "idle": None, "table": True}
 
 
 def test_an_update_while_the_card_is_out_keeps_that_it_was_there(install):
@@ -316,9 +320,9 @@ def test_a_new_runtime_takes_the_record_along(tmp_path):
     live.mkdir()
     _record(live, [])
     with runtime_dir.staged_runtime(live, tmp_path / "new") as staged:
-        assert card_family.read_cards(staged) == {"cards": [], "later": [], "idle": None}
+        assert card_family.read_cards(staged) == {"cards": [], "later": [], "idle": None, "table": False}
     runtime_dir._clear_target(live)
-    assert card_family.read_cards(live) == {"cards": [], "later": [], "idle": None}
+    assert card_family.read_cards(live) == {"cards": [], "later": [], "idle": None, "table": False}
     assert runtime_dir._files_to_replace(live) == [live / ".localm-backend-cards"]
 
 
@@ -557,7 +561,7 @@ def setup(monkeypatch, unused, pc):  # noqa: F811
     pc(RX)
     out = SimpleNamespace(steps=[], fail="", code=5, settings={"n_gpu_layers": 99},
                           pictures=False, held=[], state="updated", fit=unused, marker={},
-                          replaces=True, older=(False, False))
+                          replaces=True, older=(False, False), no_torch=False)
 
     def run(argv):
         name = next(a for a in argv if a in ("setup-llama", "comfy", "setup-sdcpp"))
@@ -566,7 +570,7 @@ def setup(monkeypatch, unused, pc):  # noqa: F811
 
     def misfit(**kw):
         done = [s if isinstance(s, str) else s[0] for s in out.steps]
-        if out.fit is None or not done:
+        if out.fit is None or not done or out.fit.driver:
             return out.fit
         left = card_fit.Misfit(out.fit.card, torch="" if "pytorch" in done else out.fit.torch,
                                comfy="" if "comfy" in done else out.fit.comfy)
@@ -575,6 +579,7 @@ def setup(monkeypatch, unused, pc):  # noqa: F811
     monkeypatch.setattr(setup_card.subprocess, "run", run)
     monkeypatch.setattr(setup_card, "_picture_engine_is_foreign", lambda: out.pictures)
     monkeypatch.setattr(setup_card, "_say_pytorch_that_stays", lambda: None)
+    monkeypatch.setattr(setup_card, "_no_pytorch", lambda: out.no_torch)
     monkeypatch.setattr(setup_card, "_pytorch_to_replace",
                         lambda fit, det, models: (bool(models and fit and fit.torch) or out.older[0],
                                                   bool(fit and fit.comfy) or out.older[1]))
@@ -750,6 +755,41 @@ def test_both_pytorches_are_asked_for_beside_a_runtime_that_fits(stacks, names, 
     assert ASKS_FOR_BOTH(None, hwdetect.detect(), False) == (False, answer[1])
 
 
+@pytest.mark.parametrize("names, backend, kw, source, asked", [
+    ((RX,), "amd-rocm", NEW, "provisioned", True), ((RTX,), "cuda", {}, "provisioned", True),
+    ((RX,), "amd-rocm", NEW, "binary_dir", False), ((UHD,), "sycl", {}, "provisioned", False)])
+def test_a_missing_pytorch_is_asked_for_again_beside_a_runtime_that_fits(stacks, monkeypatch, names,
+                                                                         backend, kw, source, asked):
+    """After a setup that changed the runtime and then failed at PyTorch."""
+    parts = stacks.set(names, backend, "2.9.1+cu126", **kw)
+    parts.there, parts.source, stacks.no_torch = {}, source, True
+    monkeypatch.setattr(updater_components, "torch_args",
+                        lambda tree, backend, venv: hwdetect.torch_pip_args(backend, hwdetect.detect()))
+    monkeypatch.setattr(updater_components, "torch_step", lambda tree, spec: (
+        updater_components._requirements_in(spec.split()), [], None))
+    assert ASKS_FOR_BOTH(None, hwdetect.detect(), True) == (asked, False)
+    assert ASKS_FOR_BOTH(None, hwdetect.detect(), False) == (False, False)
+    # It does not come along unasked when only ComfyUI's PyTorch is for other cards.
+    assert ASKS_FOR_BOTH(card_fit.Misfit("X", comfy="amd"), hwdetect.detect(), True)[0] is False
+
+
+def test_the_setup_says_that_pytorch_is_missing(setup):
+    setup.fit, setup.older, setup.no_torch = None, (True, False), True
+    done = CliRunner().invoke(main, ["setup-card", "--yes"])
+    assert "PyTorch is not installed, so HuggingFace models do not run." in done.output
+    assert "made for" not in done.output and "pytorch" in setup.steps
+
+
+def test_whether_an_install_has_no_pytorch(monkeypatch, tmp_path):
+    monkeypatch.setattr(updater, "repo_root", lambda: tmp_path)
+    assert setup_card._no_pytorch() is False   # no environment to look into
+    _amd_torch(tmp_path / ".venv" / "Lib" / "site-packages", "gfx120X")
+    assert setup_card._no_pytorch() is False
+    import shutil
+    shutil.rmtree(tmp_path / ".venv" / "Lib" / "site-packages" / f"torch-{ROCM}.dist-info")
+    assert setup_card._no_pytorch() is True
+
+
 def test_beside_a_new_runtime_the_pytorch_goes_with_it(stacks):
     parts = stacks.set((RTX, RX), "cuda", "2.9.1+cu126", **NEW)
     fit = card_fit.Misfit("X", "another card", backend="amd-rocm")
@@ -890,7 +930,8 @@ def test_which_cuda_13_builds_run_on(monkeypatch, tmp_path):
     (tmp_path / ".localm-backend").write_text("cuda b1 for=cuda-13", encoding="utf-8")
     for cap, moved in (("7.5", None), ("8.9", None), ("6.1", ("cuda-13", "cuda-12")), ("", None)):
         monkeypatch.setattr(sl, "nvidia_preflight", lambda c=cap: SimpleNamespace(
-            present=True, cuda_line="cuda-12", compute_capability=c))
+            present=True, cuda_line="cuda-12", compute_capability=c,
+            caps=[tuple(map(int, c.split(".")))] if c else [], driver_runs=lambda needs: True))
         assert card_family.moved_card(tmp_path, "cuda") == moved
 
 
@@ -1036,3 +1077,209 @@ def test_the_notice_names_the_cards_amds_pytorch_was_made_for(install, monkeypat
     monkeypatch.setattr("localm.card_setup.drop_misfit", lambda: None)
     monkeypatch.setattr(update_prepare, "other_runtime_note", lambda: "")
     assert setup_card._state(todo)["needed"]["torch_for"] == "RX 6000 cards"
+
+
+# ------------------------------------------------ PyTorch after a setup for the processor
+
+@pytest.fixture
+def without_torch(monkeypatch, tmp_path):
+    """An install without PyTorch, as a setup for the processor makes it, with a card in the
+    PC whose runtime takes the NVIDIA one."""
+    root = tmp_path / "inst"
+    (root / ".venv" / "Lib" / "site-packages").mkdir(parents=True)
+    (root / "VERSION").write_text("0.3.7", encoding="utf-8")
+    monkeypatch.setattr(updater, "repo_root", lambda: root)
+    monkeypatch.setattr(updater_components, "_updates_dir", lambda create=True: tmp_path)
+    monkeypatch.setattr(updater_components, "_llama_backend", lambda r: "cuda")
+    monkeypatch.setattr(updater_components, "torch_args",
+                        lambda *a: "torch torchvision --torch-backend=cu126")
+    monkeypatch.setattr(updater_components, "_extras", lambda tree, extras: ["transformers>=5"])
+    monkeypatch.setattr(updater_components, "comfy_info", lambda tree: None)
+    return root
+
+
+def test_the_setup_for_a_new_card_brings_a_missing_pytorch(without_torch):
+    plan = updater_components.plan_torch_for_card(without_torch, "cuda", new_maker=True)
+    assert plan["update"] and plan["installed"] is False and plan["wanted"] == "cu126"
+    assert "torch missing" in plan["note"] and "transformers missing" in plan["note"]
+    assert len(plan["items"]) == 2
+
+
+def test_the_runtime_for_the_processor_brings_none(without_torch, monkeypatch):
+    monkeypatch.setattr(updater_components, "torch_args", lambda *a: hwdetect.torch_pip_args("cpu", _pc(RTX)))
+    assert updater_components.plan_torch_for_card(without_torch, "cpu")["update"] is False
+
+
+def test_no_update_installs_a_missing_pytorch(without_torch):
+    """Neither one the person starts nor the check at a start."""
+    plans = {p["name"]: p for p in updater_components.plan(without_torch, without_torch, deep=True)}
+    assert plans["pytorch"] == updater_components._new("pytorch")   # nothing to do and nothing to say
+    updater_components.catch_up(without_torch)
+    pending = updater_components.read_pending() or {}
+    assert not [p for p in pending.get("components", []) if p.get("name") == "pytorch" and p.get("update")]
+
+
+# --------------------------------------------------------------- a card without its driver
+
+NO_DRIVER = "There is an NVIDIA card in this PC, but Windows has no working driver for it."
+
+
+def _bare(install, marker, *names, chip="nvidia:2786", **kw):
+    """:func:`install` with a card Windows has no driver for beside the cards *names*."""
+    install.set(marker, *names, **kw)
+    det = hwdetect.detect()
+    det.driverless, det.driverless_chips = [chip.partition(":")[0]], [chip]
+    return det
+
+
+@pytest.mark.parametrize("marker, names, kw", [
+    ("cpu b1", (), {}), ("sycl b1", (UHD,), {}), ("cuda b1 for=cuda-12", (), {}),
+    ("amd-rocm b1 for=gfx110x", ("AMD Radeon 780M Graphics",), {"archs": ["gfx1103"]})])   # runs on it
+def test_a_card_without_its_driver_is_told_until_not_now(install, marker, names, kw):
+    det = _bare(install, marker, *names, **kw)
+    said, later = card_fit.notice()
+    assert said.startswith(NO_DRIVER) and later == "To hear no more about it: localm setup-card --later"
+    fit = card_fit.misfit()
+    assert fit.sentence() == fit.driver and not (fit.made_for or fit.torch or fit.comfy)
+    card_fit.not_now(fit)
+    assert card_fit.notice() == [] and card_fit.is_later(card_fit.misfit(asked=True))
+    det.driver_restart = True
+    assert "only after a restart" in card_fit.notice()[0]
+    det.driver_restart, det.driverless_chips = False, ["nvidia:2c02"]   # another card of the same maker
+    assert card_fit.notice()[0].startswith(NO_DRIVER)
+
+
+@pytest.fixture
+def vulkan(install, monkeypatch):
+    """``vulkan(driver, caps, names)``: an install with Vulkan, chosen before the table of CUDA
+    builds, on a Windows PC whose nvidia-smi lists these cards."""
+    monkeypatch.setattr(sl, "_platform_key", lambda: "win32")
+
+    def set_(driver, caps=("8.9",), names=("NVIDIA GeForce RTX 4070",), beside=()):
+        install.set("vulkan b1", *names, *beside, cap=max(caps, key=float))
+        _record(install.lib, ["nvidia"])
+        info = sl.NvidiaInfo(present=True, gpu_name=names[0], cuda_capability=driver,
+                             compute_capability=max(caps, key=float),
+                             capabilities=list(caps), gpus=[{"index": i, "name": n} for i, n in enumerate(names)])
+        monkeypatch.setattr(sl, "nvidia_preflight", lambda: info)
+        return install
+    return set_
+
+
+def test_a_card_that_had_to_take_vulkan_is_told_once_that_cuda_works(vulkan):
+    lib = vulkan("12.3").lib
+    fit = card_fit.misfit()
+    assert (fit.card, fit.made_for, fit.effect, fit.backend) == ("RTX 4070", "Vulkan", "", "cuda")
+    assert card_fit.notice() == [
+        "LocaLM can now use your RTX 4070 with CUDA. It then usually reads long texts and conversations "
+        "faster and writes answers at about the same speed. Until now the card ran with Vulkan.",
+        "Set it up for this card: localm setup-card"]
+    card_fit.not_now(fit)
+    assert card_fit.misfit() is None and card_fit.misfit(asked=True) == fit
+    card_family.note_cards(lib, "vulkan", chosen=False)   # an update
+    assert card_fit.misfit() is None and card_fit.misfit(asked=True) == fit
+
+
+@pytest.mark.parametrize("driver", ["12.4", "11.8", ""])
+def test_vulkan_that_was_picked_or_is_still_needed_is_no_notice(vulkan, driver):
+    """CUDA was offered already, does not run with this driver, or the driver says nothing."""
+    vulkan(driver)
+    assert card_fit.misfit(asked=True) is None
+
+
+def test_after_a_choice_from_now_on_nothing_is_said_about_vulkan(vulkan):
+    """Also when CUDA was tried and did not work, so that Vulkan was installed again."""
+    lib = vulkan("12.3").lib
+    card_family.note_cards(lib, "vulkan", chosen=True)
+    assert card_fit.misfit(asked=True) is None
+
+
+@pytest.mark.parametrize("caps, names, said", [
+    (("12.0", "3.5"), ("NVIDIA GeForce RTX 5090", "NVIDIA GeForce GTX 780"), "RTX 5090"),
+    (("3.5", "12.0"), ("NVIDIA GeForce GTX 780", "NVIDIA GeForce RTX 5090"), "RTX 5090"),
+    (("12.0", "6.1"), ("NVIDIA GeForce RTX 5090", "NVIDIA GeForce GTX 1080"), "graphics card")])
+def test_of_two_cards_the_one_that_gets_cuda_is_named(vulkan, caps, names, said):
+    vulkan("13.4", caps, names)
+    assert card_fit.misfit().card == said
+
+
+def test_cuda_is_not_offered_where_vulkan_uses_a_card_of_another_maker_too(vulkan):
+    vulkan("12.3", beside=(RX,))
+    assert card_fit.misfit(asked=True) is None
+
+
+@pytest.mark.parametrize("torch, comfy", [("cu126", ""), ("", "2.9.1+rocm7.13.0")])
+def test_a_pytorch_that_does_not_run_is_told_before_the_offer(vulkan, torch, comfy):
+    install = vulkan("13.0", ("12.0",), ("NVIDIA GeForce RTX 5070",))
+    install.torch, install.comfy, install.coming = torch, comfy, {"update": True, "wanted": "cu130"}
+    fit = card_fit.misfit()
+    assert (fit.made_for, bool(fit.torch), bool(fit.comfy)) == ("", bool(torch), bool(comfy))
+    assert fit.sentence().startswith("Your RTX 5070 is not used by ")
+    install.torch = install.comfy = ""
+    assert card_fit.misfit().made_for == "Vulkan"
+
+
+@pytest.mark.parametrize("fail, code", [("", 0), ("setup-llama", 5)])
+def test_cuda_that_does_not_work_leaves_vulkan_and_the_settings(setup, fail, code):
+    setup.fit, setup.fail = card_fit.Misfit("RTX 4070", card_fit.VULKAN, "", "cuda"), fail
+    setup.settings["main_gpu_index"] = 1
+    done = CliRunner().invoke(main, ["setup-card", "--yes"])
+    assert setup.steps == [["setup-llama", "--backend", "cuda", "--force", "--yes", "--only"]]
+    assert (done.exit_code, setup.settings["main_gpu_index"]) == (code, 1 if fail else None)
+    assert ("Not finished" in done.output, "Done." in done.output) == (bool(fail), not fail)
+
+
+def test_nothing_is_said_beside_a_card_that_works(install):
+    _bare(install, "cuda b1 for=cuda-12", RTX, chip="amd:164e")
+    assert card_fit.misfit(asked=True) is None
+
+
+def test_graphics_that_stop_models_come_before_a_card_without_a_driver(install):
+    _bare(install, "amd-rocm b1 for=gfx103x", "AMD Radeon 680M", archs=["gfx1035"])
+    assert card_fit.misfit().sentence().startswith("Your Radeon 680M is not used")
+    card_fit.not_now(card_fit.misfit())
+    assert card_fit.misfit().driver.startswith(NO_DRIVER)
+
+
+@pytest.mark.parametrize("args, code, more", [
+    ([], 0, ""), (["--later"], 0, "says nothing more about it until the cards change")])
+def test_setup_card_names_the_missing_driver_and_sets_nothing_up(setup, monkeypatch, args, code, more):
+    asked = []
+    monkeypatch.setattr(card_fit, "not_now", asked.append)
+    setup.fit = card_fit.Misfit("graphics card", driver=f"{NO_DRIVER} Install it.")
+    done = CliRunner().invoke(main, ["setup-card", *args])
+    assert done.exit_code == code and NO_DRIVER in done.output and more in done.output
+    assert setup.steps == [] and len(asked) == len(args) and "Nothing to set up" not in done.output
+
+
+@pytest.mark.parametrize("args, times", [(["--later"], 1), ([], 0)])
+def test_not_now_in_the_terminal_ends_a_failed_try_too(setup, monkeypatch, args, times):
+    forgotten = []
+    monkeypatch.setattr("localm.card_setup.forget_failure", lambda: forgotten.append(1))
+    setup.fit = card_fit.Misfit("graphics card", driver=NO_DRIVER)
+    CliRunner().invoke(main, ["setup-card", *args])
+    assert len(forgotten) == times
+
+
+def test_the_other_parts_are_set_up_beside_a_card_without_its_driver(setup):
+    setup.fit = card_fit.Misfit("graphics card", driver=f"{NO_DRIVER} Install it.")
+    setup.older = (True, False)
+    done = CliRunner().invoke(main, ["setup-card", "--yes"])
+    assert done.exit_code == 0 and NO_DRIVER in done.output and "pytorch" in setup.steps
+    assert "Not finished" not in done.output
+
+
+def test_the_page_gets_the_sentence_about_the_driver(monkeypatch):
+    monkeypatch.setattr("localm.card_setup.drop_misfit", lambda: None)
+    monkeypatch.setattr(card_fit, "is_later", lambda fit: False)
+    fit = card_fit.Misfit("graphics card", driver=NO_DRIVER)
+    state = setup_card._state(setup_card.Needed("graphics card", fit, False, False, False, {}))
+    assert (state["driver"], state["needed"], state["later"]) == (NO_DRIVER, None, False)
+
+
+def test_diagnostics_name_the_driver_and_no_setup(monkeypatch, capsys):
+    make_console_wide_and_plain(monkeypatch)
+    monkeypatch.setattr(card_fit, "misfit", lambda **kw: card_fit.Misfit("graphics card", driver=NO_DRIVER))
+    doctor._check_card_fit()
+    out = " ".join(capsys.readouterr().out.split())
+    assert NO_DRIVER in out and "setup-card" not in out

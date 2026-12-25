@@ -419,8 +419,9 @@ def environment(root, base=None) -> dict:
     folder uv itself uses in this environment (:func:`_named_by_uv`), else
     ``<root>/.cache``; ``UV_NO_CACHE`` is removed. ``UV_PYTHON_INSTALL_DIR`` is the recorded
     ``python_dir``, else ``<root>/.python`` when that folder is there or the install is
-    self-contained; otherwise it is left as *base* has it."""
-    env = dict(os.environ if base is None else base)
+    self-contained; otherwise it is left as *base* has it. uv checks servers with
+    the certificates of ``selfcmd.uv_certificates``."""
+    env = shared.selfcmd.uv_certificates(dict(os.environ if base is None else base))
     record = _installed(root)
     inside = Path(os.path.abspath(root))
     own = str(inside / ".cache")

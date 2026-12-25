@@ -122,7 +122,7 @@ test("a pushed activity list drives the pill", async () => {
     operations: [{ id: "j1", kind: "pull", label: "Model pull a/b", status: "running", pct: 42 }],
   });
   const pill = p.win.document.getElementById("activity-pill");
-  assert.ok(await waitFor(() => /Model pull a\/b/.test(pill.textContent) && /42%/.test(pill.textContent)),
+  assert.ok(await waitFor(() => /Download a\/b/.test(pill.textContent) && /42%/.test(pill.textContent)),
     pill.textContent);
   assert.notEqual(pill.style.display, "none");
 });

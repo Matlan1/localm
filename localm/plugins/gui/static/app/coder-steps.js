@@ -300,23 +300,30 @@ export function slimArgs(args) {
   return slim;
 }
 
-/** The name of the argument *name* in the language of the page, for the frequent ones. */
-export const argName = (name) => (hasKey(`coder.arg.${name}`) ? t(`coder.arg.${name}`) : name);
+/** The row of the argument *name* with *value* in a call of *tool*: its name in the
+ *  language of the page, for the frequent ones, and its value, both to be seen. */
+export function argRow(tool, name, value) {
+  if (tool === "run_shell" && name === "timeout" && typeof value === "number") {
+    return [t("coder.arg.atMost"), tn("coder.arg.seconds", value)];
+  }
+  const key = `coder.arg.${name}`;
+  return [seen(hasKey(key) ? t(key) : name), seen(typeof value === "string" ? value : JSON.stringify(value, null, 1))];
+}
 
 /** What an opened step shows: what was said in its question (*asked*), the
  *  tool, every argument, the change, the output. */
 function stepBody(call, end, asked = []) {
   const body = el("div", "step-body");
   const list = el("dl");
-  const row = (name, value) => list.append(el("dt", "", seen(name)), el("dd", "", seen(value)));
+  const row = (name, value) => list.append(el("dt", "", name), el("dd", "", value));
   const took = typeof end?.duration_s === "number"
     ? t("coder.tool.duration", { duration: end.duration_s.toFixed(1) }) : "";
-  row(t("coder.step.tool"), call.tool + took);
+  row(t("coder.step.tool"), seen(call.tool) + took);
   const diff = end?.diff || call.diff;
   const plan = asked.some((n) => n.classList.contains("plan-body"));
   for (const [name, value] of Object.entries((diff ? slimArgs(call.args) : call.args) || {})) {
     if (plan && name === "plan") continue;
-    row(argName(name), typeof value === "string" ? value : JSON.stringify(value, null, 1));
+    row(...argRow(call.tool, name, value));
   }
   body.append(...asked, list);
   if (diff) body.appendChild(renderDiff(diff));
@@ -352,6 +359,21 @@ export function drawStep(node, end = node.step.end, over = false) {
   if (running) line.append(" \u2026");
   node.firstChild.replaceChildren(line, ...noteEls(node.told ? [...notes, node.told] : notes), chevron());
   node.lastChild.replaceWith(stepBody(call, end, node.asked));
+}
+
+/** Draw the folded line of *group*. */
+function drawFold(group) {
+  const answers = [...group.lastChild.children].filter((n) => n.said).map((n) => n.said);
+  const { text, notes } = foldWords(stepsOf(group).map((n) => n.step), answers);
+  group.firstChild.replaceChildren(el("span", "step-line", text), ...noteEls(notes), chevron());
+}
+
+/** Let the line of the step *node*, and the folded line of its run, warn of *why*. */
+export function warnStep(node, why) {
+  const { end, over } = node.step;
+  drawStep(node, { ...end, warnings: [...(end?.warnings || []), why] }, over);
+  const group = node.closest(".steps");
+  if (group && !group.classList.contains("running")) drawFold(group);
 }
 
 /** An open run of steps. Its folded line is hidden until foldSteps(). */
@@ -414,10 +436,8 @@ export function foldSteps(group) {
   const steps = stepsOf(group).map((n) => n.step);
   if (!group.classList.contains("running") || steps.length < 2 || asksInside(group)
     || steps.some((step) => !step.end && !step.over)) return;
-  const answers = [...group.lastChild.children].filter((n) => n.said).map((n) => n.said);
-  const { text, notes } = foldWords(steps, answers);
   const read = beingRead(group);
-  group.firstChild.replaceChildren(el("span", "step-line", text), ...noteEls(notes), chevron());
+  drawFold(group);
   group.classList.remove("running");
   if (!read && group.contains(document.activeElement)) restOn(group.firstChild);
   group.open = read;

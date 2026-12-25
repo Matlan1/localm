@@ -1852,12 +1852,14 @@ export function gotoSettingsSection(secId, item) {
 window.gotoSettingsSection = gotoSettingsSection;
 
 /** Open Settings at the control of setting *key* and mark it. The Settings page builds
- *  its controls when it is shown, so the control is looked for until it exists. */
-export function gotoSetting(key) {
+ *  its controls when it is shown, so the control is looked for until it exists. *plugin*
+ *  ("image", "music", "video") names whose field it is where each has one. */
+export function gotoSetting(key, plugin = "") {
   if (typeof window.showView === "function") window.showView("settings");
   const started = Date.now();
   const find = () => {
-    const row = document.querySelector(`#view-settings [data-field-key="${key}"]`);
+    const row = document.querySelector(
+      `#view-settings ${plugin && `[data-plugin="${plugin}"] `}[data-field-key="${key}"]`);
     if (!row) {
       if (Date.now() - started < 5000) setTimeout(find, 100);
       return;

@@ -81,9 +81,9 @@ def test_adding_a_registered_file_under_a_new_name_from_the_gui_adds_the_name(
 
 
 def _gated_error():
-    import httpx
+    import httpx2
     from huggingface_hub.errors import GatedRepoError
-    response = httpx.Response(401, request=httpx.Request("GET", "https://huggingface.co/x/y"))
+    response = httpx2.Response(401, request=httpx2.Request("GET", "https://huggingface.co/x/y"))
     return GatedRepoError("401 Client Error. Cannot access gated repo", response=response)
 
 

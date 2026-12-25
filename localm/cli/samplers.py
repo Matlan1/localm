@@ -24,9 +24,9 @@ LABELS = {
 DOES = {
     "dry": "stops repeated phrases", "xtc": "less predictable wording",
     MIN_P: "drops words far less likely than the best one",
-    "dynatemp": "bolder only where the model is unsure",
+    "dynatemp": "more random only where the model is unsure",
     "typical": "keeps words of ordinary likelihood",
-    "top_n_sigma": "keeps only the clear front runners",
+    "top_n_sigma": "keeps only the clearly most likely words",
     "mirostat": "holds the surprise level steady",
     "adaptive": "prefers words of a chosen likelihood",
 }

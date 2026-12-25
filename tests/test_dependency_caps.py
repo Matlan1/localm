@@ -25,13 +25,13 @@ def _base_requirement(name: str) -> Requirement:
 
 
 def test_huggingface_hub_stays_below_what_tokenizers_accepts():
-    """tokenizers 0.22.x, which faster-whisper and transformers pull in,
-    requires huggingface-hub<2.0. Allowing 2.x makes the resolver take it and
-    fall back to tokenizers 0.13.3, which has no Python 3.12 wheel and needs a
-    Rust compiler to build, so the install fails on most machines."""
+    """tokenizers, which faster-whisper and transformers pull in, requires
+    huggingface-hub<3.0. Allowing 3.x makes the resolver take it and fall back
+    to tokenizers 0.13.3, which has no Python 3.12 wheel and needs a Rust
+    compiler to build, so the install fails on most machines."""
     spec = _base_requirement("huggingface-hub").specifier
-    assert not spec.contains("2.0.0"), spec
-    assert spec.contains("1.30.0"), spec
+    assert not spec.contains("3.0.0"), spec
+    assert spec.contains("2.8.0"), spec
 
 
 def test_the_lock_agrees_with_the_cap():

@@ -289,6 +289,106 @@ def test_a_shipped_script_that_names_another_has_its_tests_run_when_the_other_ch
     assert missed == {}, "a change of the second script does not run these tests of the first"
 
 
+@pytest.fixture
+def lending_repo(repo):
+    """The base checkout plus a test file that names a script of each kind, one that borrows
+    from it, one that borrows from the borrower, and one that borrows from a test of localm."""
+    mod, root = repo
+    for rel, text in {
+        "scripts/gate.sh": "exit 0\n",
+        "tests/test_lender.py": "NAMES = ('gate.sh', 'tool.py')\nclass Install: pass\n",
+        "tests/sub/test_borrower.py": "from tests.test_lender import Install\n",
+        "tests/test_second.py": "from tests.sub.test_borrower import Install\n",
+        "tests/test_bare.py": "import test_lender\n",
+        "tests/test_from_b.py": "from tests.test_b import test_b as other\n",
+    }.items():
+        (root / rel).write_text(text, encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "lenders")
+    return mod, root
+
+
+def test_every_pattern_matches_where_its_plain_part_stands(repo, monkeypatch):
+    mod, root = repo
+    for rel, text in {
+        "localm/api.py": "from fastapi import FastAPI\nfrom localm import b\n\napp = FastAPI()\n\n\n"
+                         "@app.get('/api/other/state')\nasync def state():\n    return b.func()\n",
+        "localm/bugreport/__init__.py": "from localm.bugreport.text import x\n", "localm/bugreport/text.py": "x = 1\n",
+        "scripts/second.py": "import tool\n",
+    }.items():
+        (root / rel).parent.mkdir(exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "one file for each kind of pattern")
+    real, needles = mod._Needle, []
+    monkeypatch.setattr(mod, "_Needle", lambda *args: needles.append(real(*args)) or needles[-1])
+    _select(mod, ["localm/b.py", "localm/routes.py", "localm/bugreport/text.py", "localm/static/index.html",
+                  "scripts/tool.py"], depth=1)
+    assert {"names localm.b", "names route /api/thing/status", "names tool.py", "names index.html",
+            "names second.py, which uses a changed script", "names localm.bugreport",
+            "names route /api/other/state of localm.api, which imports localm.b"} <= {n.label for n in needles}
+    for needle in needles:
+        match = needle.pattern.search(f'"{needle.part}"')
+        assert match and needle.part in match[0], needle
+
+
+def _searched(mod, monkeypatch, make):
+    """The texts the patterns of the module's function *make* are asked to search."""
+    real, texts = getattr(mod, make), []
+
+    class Pattern:
+        def __init__(self, name):
+            self.found = real(name)
+
+        def search(self, text):
+            texts.append(text)
+            return self.found.search(text)
+    monkeypatch.setattr(mod, make, Pattern)
+    return texts
+
+
+@pytest.mark.parametrize("make,changed,name", [("_whole_file_name", "scripts/gate.sh", "gate.sh"),
+                                               ("_spelled", "scripts/tool.py", "tool")])
+def test_a_test_file_is_searched_with_a_pattern_only_when_it_has_the_name_somewhere(
+        lending_repo, monkeypatch, make, changed, name):
+    mod, _ = lending_repo
+    texts = _searched(mod, monkeypatch, make)
+    assert f"names {Path(changed).name}" in _select(mod, [changed])["tests/test_lender.py"]
+    assert texts and all(name in text for text in texts)
+
+
+_BORROWERS = {"tests/sub/test_borrower.py", "tests/test_second.py", "tests/test_bare.py"}
+
+
+@pytest.mark.parametrize("changed", ["tests/test_lender.py", "scripts/gate.sh", "scripts/tool.py"])
+def test_a_test_file_that_imports_an_affected_one_runs_too(lending_repo, changed):
+    mod, _ = lending_repo
+    selected = _select(mod, [changed], depth=1)
+    how = "changed" if changed == "tests/test_lender.py" else "a change reaches"
+    assert selected["tests/test_bare.py"] == [f"imports tests/test_lender.py, which {how}"]
+    assert _BORROWERS <= selected.keys() and "tests/test_from_b.py" not in selected
+
+
+def test_a_test_file_that_is_gone_still_selects_the_ones_that_import_it(lending_repo):
+    mod, root = lending_repo
+    _git(root, "rm", "-q", "tests/test_lender.py")
+    assert _BORROWERS <= _select(mod, ["tests/test_lender.py"], depth=1).keys()
+
+
+def test_a_change_of_localm_does_not_reach_a_test_through_another_test_file(lending_repo):
+    mod, _ = lending_repo
+    selected = _select(mod, ["localm/b.py"], depth=1)
+    assert "tests/test_b.py" in selected and "tests/test_from_b.py" not in selected
+
+
+def test_a_file_a_scan_and_an_import_select_is_no_mere_scan(lending_repo, monkeypatch):
+    mod, _ = lending_repo
+    monkeypatch.setattr(mod, "_TREE_SCANNERS", {"tests/test_bare.py": (("scripts/*",), "reads all")})
+    scanned: set[str] = set()
+    mod.select(["scripts/gate.sh"], mod.Graph(), depth=1, scanned=scanned)
+    assert scanned == set()
+
+
 def test_the_name_of_a_module_of_localm_alone_selects_nothing(repo):
     mod, root = repo
     (root / "tests" / "test_word.py").write_text('KIND = "a"\n', encoding="utf-8")
@@ -1015,6 +1115,15 @@ def test_a_lock_change_moving_only_a_package_spelled_in_a_string_selects_its_use
     assert _select(mod, ["uv.lock"]) == {"tests/test_music.py": [
         "imports localm.music, which names librosa in a string literal: changed dependency librosa"]}
     assert "tests/test_coder.py" not in _select(mod, ["uv.lock"], depth=1)
+
+
+def test_a_test_file_is_searched_for_a_package_only_when_it_has_the_name_somewhere(lazy_repo, monkeypatch):
+    mod, root = lazy_repo
+    (root / "tests" / "test_coder.py").write_text("NAME = 'LibRosa'\n", encoding="utf-8")
+    _bump(root, "librosa", "0.11.0", "1.0.1")
+    texts = _searched(mod, monkeypatch, "_names_in_a_string")
+    assert _select(mod, ["uv.lock"])["tests/test_coder.py"] == ["names librosa: changed dependency librosa"]
+    assert [text for text in texts if text] == ["NAME = 'LibRosa'\n"]
 
 
 def test_a_removed_package_selects_the_tests_of_the_package_that_dropped_it(lazy_repo):

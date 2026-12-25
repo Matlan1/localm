@@ -204,10 +204,10 @@ class _SessionMixin:
         parent: Any
         def _provider_record(self) -> Any: ...
         def save_checkpoint(self) -> bool: ...
+        def get_todos(self) -> list[dict]: ...
+        def set_todos(self, todos: list[dict]) -> None: ...
 
         _read_outside: bool
-
-        def get_todos(self) -> list: ...
 
         @property
         def _checkpoint_path(self) -> Path: ...
@@ -591,16 +591,26 @@ class _SessionMixin:
         kept = str(self._memory)
         gone = [line.lstrip("-* ").strip() for line in before.splitlines()
                 if line.lstrip().startswith(("-", "*")) and line not in kept]
+
+        def without(text: str) -> str:
+            for entry in filter(None, gone):
+                # a whole word, also right after a written \n, \t or \r
+                text = re.sub(rf"(?:(?<!\w)|(?<=\\[ntr])){re.escape(entry)}(?!\w)",
+                              "[forgotten]", text)
+            return text
+
         for message in self._messages:
             content = message.get("content")
             if isinstance(content, str):
-                for entry in gone:
-                    if entry:
-                        content = re.sub(
-                            # a whole word, also right after a written \n, \t or \r
-                            rf"(?:(?<!\w)|(?<=\\[ntr])){re.escape(entry)}(?!\w)",
-                            "[forgotten]", content)
-                message["content"] = content
+                message["content"] = without(content)
+        self._session_title = without(self._session_title)
+        # The text of _last_user_request; assigning that counts a new request.
+        self.__dict__["_last_user_request_text"] = without(self.__dict__.get("_last_user_request_text", ""))
+        for name in ("_pinned_requests", "_durable_notes", "_pending_undo_notes"):
+            self.__dict__[name] = [without(text) for text in self.__dict__.get(name, ())]
+        self.set_todos([{**t, "text": without(t["text"])} for t in self.get_todos()])
+        if page := self.__dict__.get("page"):
+            page.rewrite_shown(without)
         self._restart_record()
         # The saved session holds the text too.
         if self._checkpoint_path.is_file():

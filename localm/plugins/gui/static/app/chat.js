@@ -8,7 +8,7 @@
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
 import { $, applyChatBackground, authHeaders, autoGrow, CHAT_SURFACE_HEADERS, confirmDanger, copyImageBlob, copyTextWithFeedback, el, fetchImageURL, fileNameFromURL, INSTANCE_ID_KEY, INSTANCE_SCOPED_KEYS, promptText, readStoredJSON, reconcileInstanceId, renderMarkdown, revealFilledAdvanced, safeAvatarImageSrc, scrubMarkers, splitThink, stripAsrPrefix, stripThink, toast, updateAdvancedCount } from "./helpers.js";
 import { restoreRecentGuiErrors, setRecentGuiErrorStore } from "./client-log.js";
-import { t, tn, tOr } from "./i18n.js";
+import { currentLanguage, t, tn, tOr } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
 import { modelCache, modelSelect, warnOnModelPick } from "./models-sidebar.js";
 import { askReasonText, openMemoryModal, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, stripInferenceError, toolEventPrompt, webNameList } from "./settings-perf.js";
@@ -3761,6 +3761,7 @@ const MEMORY_DEGRADE_LABELS = {
   no_vectors: "chat.memoryChip.noVectors",
   low_coverage: "chat.memoryChip.lowCoverage",
   dim_mismatch: "chat.memoryChip.dimMismatch",
+  model_language: "chat.memoryChip.modelLanguage",
   query_embed_failed: "chat.memoryChip.queryEmbedFailed",
 };
 
@@ -3824,6 +3825,7 @@ export function buildMemoryChip(mem) {
   const reason = MEMORY_DEGRADE_LABELS[mem.degrade] ? t(MEMORY_DEGRADE_LABELS[mem.degrade]) : "";
   chip.title = [
     tn("chat.memoryChip.used", n),
+    memoryPartText(mem),
     facts.length ? facts.map((t) => "- " + t).join("\n") : "",
     reason ? "(" + reason + ")" : "",
   ].filter(Boolean).join("\n");
@@ -3832,12 +3834,29 @@ export function buildMemoryChip(mem) {
   return chip;
 }
 
+/** The sentence that says how much of the memories given to the model only in part it got,
+ *  "" when all were given whole. */
+export function memoryPartText(mem) {
+  const cut = (mem.items || []).filter((it) => it && it.of && Array.isArray(it.parts));
+  if (!cut.length) return "";
+  const given = cut.reduce((sum, it) => sum + it.parts.filter(Array.isArray).reduce((s, [a, b]) => s + b - a, 0), 0);
+  const total = cut.reduce((sum, it) => sum + it.of, 0);
+  return tn("chat.memoryPart", cut.length,
+    { given: given.toLocaleString(currentLanguage()), total: total.toLocaleString(currentLanguage()) });
+}
+
 /** The sentence for the outcome of a "remember ..." request the server handled
  *  for a message: `saved` is `{ text, status }`, status "saved" | "exists" | "full" |
- *  "failed" | "off". For a message with several requests it is `{ status, facts }`:
+ *  "failed" | "off" | "too_long" (with `chars` and `limit`). `rest` is what the request
+ *  went on with and was not saved. For a message with several requests it is `{ status, facts }`:
  *  `facts` ([{ text, status }]) gives one line per outcome, naming the facts it
  *  applies to. */
 export function memorySavedText(saved) {
+  const rest = saved && saved.rest && saved.rest.text;
+  return memoryOutcomeText(saved) + (rest ? "\n" + t("chat.memory.rest", { text: rest }) : "");
+}
+
+function memoryOutcomeText(saved) {
   const facts = saved && Array.isArray(saved.facts) ? saved.facts : [];
   if (facts.length > 1) {
     const lines = { saved: "chat.memory.saved", exists: "chat.memory.exists",
@@ -3846,11 +3865,13 @@ export function memorySavedText(saved) {
     return Object.entries(lines).flatMap(([status, line]) => {
       const named = facts.filter((f) => f && f.status === status).map((f) => f.text);
       return named.length ? [t(line, { text: named.join("; ") })] : [];
-    }).join("\n");
+    }).concat(facts.filter((f) => f && f.status === "too_long").map((f) =>
+      t("chat.memory.tooLongFact", { text: f.text, count: f.chars, limit: f.limit }))).join("\n");
   }
   const key = { saved: "chat.memory.saved", exists: "chat.memory.exists",
-                full: "chat.memory.full", off: "chat.memory.off" }[saved && saved.status] || "chat.memory.saveFailed";
-  return t(key, { text: (saved && saved.text) || "" });
+                full: "chat.memory.full", off: "chat.memory.off",
+                too_long: "chat.memory.tooLong" }[saved && saved.status] || "chat.memory.saveFailed";
+  return t(key, { text: (saved && saved.text) || "", count: saved && saved.chars, limit: saved && saved.limit });
 }
 
 /** The confirmation line under a reply whose message asked to remember
@@ -4090,7 +4111,11 @@ export function addMessageRow(container, role, text, opts = {}) {
     meta.appendChild(btn);
   }
   if (opts.memory && opts.memory.saved) meta.appendChild(buildMemorySavedNote(opts.memory.saved));
-  if (opts.memory && opts.memory.n > 0) meta.appendChild(buildMemoryChip(opts.memory));
+  if (opts.memory && opts.memory.n > 0) {
+    meta.appendChild(buildMemoryChip(opts.memory));
+    const part = memoryPartText(opts.memory);
+    if (part) meta.appendChild(el("span", "mem-part", part));
+  }
   if (opts.routed) meta.appendChild(buildRoutedChip(opts.routed));
   row.appendChild(meta);
   container.appendChild(row);

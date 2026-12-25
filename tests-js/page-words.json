@@ -1,0 +1,415 @@
+{
+"words": [
+  {
+    "thing": "preview",
+    "is": "A click on it shows the page or picture from a reply finished, beside the text.",
+    "en": "Preview", "de": "Vorschau", "es": "Vista previa", "fr": "Aperçu",
+    "not": {
+      "en": ["artifact*"],
+      "de": ["Artefakt*", "Leinwand"],
+      "es": ["artefacto*"],
+      "fr": ["artefact*", "artéfact*"]
+    }
+  },
+  {
+    "thing": "conversation",
+    "is": "One exchange with a model, a line in the list on the left. The page itself is called Chat, the model for it chat model.",
+    "en": "conversation", "de": "Unterhaltung", "es": "conversación", "fr": "conversation",
+    "not": {
+      "de": ["Gespräch*", "Konversation*"],
+      "fr": ["discussion*"]
+    }
+  },
+  {
+    "thing": "summarise",
+    "is": "Makes one short text from the older messages, so that the model has room again.",
+    "en": "Summarise", "de": "Zusammenfassen", "es": "Resumir", "fr": "Résumer",
+    "not": {
+      "de": ["verdicht*"],
+      "es": ["compact*"],
+      "fr": ["compact*"]
+    }
+  },
+  {
+    "thing": "generate",
+    "is": "A model makes something: a picture, a track, a clip, speech or text. A key or a folder is created (erstellen).",
+    "en": "Generate", "de": "Generieren", "es": "Generar", "fr": "Générer",
+    "not": {
+      "de": ["erzeug*", "Erzeugung*"]
+    }
+  },
+  {
+    "thing": "computer",
+    "is": "The device LocaLM runs on.",
+    "en": "computer", "de": "Computer", "es": "equipo", "fr": "ordinateur",
+    "not": {
+      "de": ["Rechner*", "PC"],
+      "es": ["ordenador*", "máquina*", "PC"],
+      "fr": ["machine*", "PC"]
+    }
+  },
+  {
+    "thing": "pin a model",
+    "is": "This conversation is always answered by this model, also when it cannot do what was asked.",
+    "en": "Always use this model for this chat", "de": "Für diese Unterhaltung immer dieses Modell verwenden", "es": "Usar siempre este modelo en esta conversación", "fr": "Toujours utiliser ce modèle pour cette conversation"
+  },
+  {
+    "thing": "what is kept",
+    "is": "The choice what LocaLM saves of chats and coder sessions by itself: nothing, a log, or everything.",
+    "en": "What is kept", "de": "Was behalten wird", "es": "Qué se guarda", "fr": "Ce qui est conservé",
+    "not": {
+      "en": ["persistence"],
+      "de": ["*persistenz*"],
+      "es": ["persistencia"],
+      "fr": ["persistance"]
+    }
+  },
+  {
+    "thing": "memory",
+    "is": "All that LocaLM remembers about you.",
+    "en": "memory", "de": "Gedächtnis", "es": "memoria", "fr": "mémoire"
+  },
+  {
+    "thing": "memory entry",
+    "is": "One thing LocaLM remembers.",
+    "en": "memory", "de": "Erinnerung", "es": "recuerdo", "fr": "souvenir",
+    "not": {
+      "de": ["Fakt", "Fakten"]
+    }
+  },
+  {
+    "thing": "learn now",
+    "is": "The model reads the conversations and adds what is new to the memory.",
+    "en": "Learn from conversations now", "de": "Jetzt aus Unterhaltungen lernen", "es": "Aprender ahora de las conversaciones", "fr": "Apprendre maintenant à partir des conversations",
+    "not": {
+      "en": ["synthesize*", "distil*"]
+    }
+  },
+  {
+    "thing": "lessons",
+    "is": "What the coder learned in earlier sessions on this project.",
+    "en": "lessons", "de": "Erfahrungen", "es": "experiencias", "fr": "leçons",
+    "not": {
+      "en": ["episodic"],
+      "de": ["Lektion*", "episodisch*", "Lehren"],
+      "es": ["lección", "lecciones", "episódic*"],
+      "fr": ["épisodique*"]
+    }
+  },
+  {
+    "thing": "allow",
+    "is": "Your yes to something LocaLM asks for, and the setting that says it beforehand.",
+    "en": "Allow", "de": "Zulassen", "es": "Permitir", "fr": "Autoriser",
+    "not": {
+      "de": ["Genehmig*", "Freigabe*"],
+      "es": ["aprobar automáticamente", "aprobación automática"],
+      "fr": ["approuv*", "approbation*"]
+    }
+  },
+  {
+    "thing": "refuse",
+    "is": "Your no to it.",
+    "en": "Deny", "de": "Ablehnen", "es": "Rechazar", "fr": "Refuser",
+    "not": {
+      "es": ["denegar"],
+      "fr": ["rejet*"]
+    }
+  },
+  {
+    "thing": "tool",
+    "is": "Something a model can use: read a file, search the web, run a command.",
+    "en": "tool", "de": "Werkzeug", "es": "herramienta", "fr": "outil",
+    "not": {
+      "de": ["Tool*", "*-Tool*"],
+      "es": ["tool*"],
+      "fr": ["tool*"]
+    }
+  },
+  {
+    "thing": "allowed files",
+    "is": "The files the coder may touch, as a pattern.",
+    "en": "Allowed files", "de": "Erlaubte Dateien", "es": "Archivos permitidos", "fr": "Fichiers autorisés",
+    "not": {
+      "de": ["Geltungsbereich*"],
+      "es": ["alcance (glob*"],
+      "fr": ["portée (glob*"]
+    }
+  },
+  {
+    "thing": "layer",
+    "is": "A part of a model. The more of them lie on the graphics card, the faster it answers.",
+    "en": "layer", "de": "Layer", "es": "capa", "fr": "couche",
+    "not": {
+      "de": ["Schicht", "Schichten", "*-Schicht*", "Modellschicht*"],
+      "es": ["layer*"],
+      "fr": ["layer*"]
+    }
+  },
+  {
+    "thing": "engine",
+    "is": "The program that runs the models (llama.cpp, stable-diffusion.cpp, KoboldCpp).",
+    "en": "runtime", "de": "Engine", "es": "motor", "fr": "moteur",
+    "not": {
+      "de": ["Laufzeit*", "*-Laufzeit*", "Runtime*"],
+      "es": ["runtime*", "entorno de ejecución"],
+      "fr": ["runtime*", "environnement d'exécution"]
+    }
+  },
+  {
+    "thing": "graphics memory",
+    "is": "The memory on the graphics card. Only the small gauge on the left says VRAM.",
+    "en": "VRAM", "de": "Grafikspeicher", "es": "memoria gráfica", "fr": "mémoire graphique",
+    "not": {
+      "de": ["VRAM", "VRAM-*", "*-VRAM", "GPU-Speicher*"],
+      "es": ["VRAM", "memoria de GPU", "memoria de la GPU", "memoria de vídeo"],
+      "fr": ["VRAM", "mémoire GPU", "mémoire du GPU", "mémoire vidéo"]
+    }
+  },
+  {
+    "thing": "main memory",
+    "is": "The memory of the computer. Only the small gauge on the left says RAM.",
+    "en": "RAM", "de": "Arbeitsspeicher", "es": "memoria RAM", "fr": "mémoire vive",
+    "not": {
+      "de": ["RAM", "*-RAM"],
+      "fr": ["RAM", "mémoire système"]
+    }
+  },
+  {
+    "thing": "tokens",
+    "is": "The pieces a model counts text in.",
+    "en": "tokens", "de": "Tokens", "es": "tokens", "fr": "tokens",
+    "not": {
+      "fr": ["jeton*"]
+    }
+  },
+  {
+    "thing": "drafts",
+    "is": "A small model, the earlier text or the model itself writes ahead, the model checks it. Faster, same answer.",
+    "en": "Drafts", "de": "Entwürfe", "es": "Borradores", "fr": "Brouillons",
+    "not": {
+      "de": ["spekulativ*", "vorausgeraten*", "Vorausrat*"],
+      "es": ["especulativ*"],
+      "fr": ["spéculati*"],
+      "en": ["speculative*"]
+    }
+  },
+  {
+    "thing": "against freezing",
+    "is": "For a computer that freezes while a large model is loaded. Prompts are then read more slowly.",
+    "en": "Prevent freezing while large models load", "de": "Gegen Einfrieren beim Laden großer Modelle", "es": "Evitar cuelgues al cargar modelos grandes", "fr": "Contre les blocages au chargement de grands modèles",
+    "not": {
+      "en": ["unpinned"],
+      "de": ["Host-Gewichte*"]
+    }
+  },
+  {
+    "thing": "media swap",
+    "is": "Whether the chat model leaves the graphics card while a picture, track or clip is made.",
+    "en": "Unload the chat model for pictures, music and video", "de": "Chat-Modell für Bilder, Musik und Video entladen", "es": "Quitar el modelo de chat de la memoria al crear imágenes, música o vídeo", "fr": "Décharger le modèle de chat pour les images, la musique et la vidéo",
+    "not": {
+      "en": ["VRAM swap"],
+      "de": ["*-Swap", "VRAM-Wechsel*"]
+    }
+  },
+  {
+    "thing": "main key",
+    "is": "The one key that may do everything.",
+    "en": "owner key", "de": "Hauptschlüssel", "es": "clave principal", "fr": "clé principale",
+    "not": {
+      "de": ["Owner-*", "Besitzerschlüssel*"],
+      "es": ["clave de propietario", "clave del propietario"],
+      "fr": ["clé du propriétaire"]
+    }
+  },
+  {
+    "thing": "owner",
+    "is": "The person LocaLM belongs to.",
+    "en": "owner", "de": "Besitzer", "es": "propietario", "fr": "propriétaire",
+    "not": {
+      "de": ["Owner", "Owners"],
+      "es": ["owner"],
+      "fr": ["owner"]
+    }
+  },
+  {
+    "thing": "previous version",
+    "is": "Brings back the version that was installed before the last update.",
+    "en": "Roll back", "de": "Vorherige Version wiederherstellen", "es": "Restaurar la versión anterior", "fr": "Rétablir la version précédente",
+    "not": {
+      "de": ["zurückroll*", "Rollback*"],
+      "es": ["revertir la actualización"]
+    }
+  },
+  {
+    "thing": "sort hits again",
+    "is": "A second model puts the hits of a search in a better order.",
+    "en": "Reranking", "de": "Treffer nachsortieren", "es": "Reordenar los resultados", "fr": "Reclasser les résultats",
+    "not": {
+      "de": ["Rerank*"],
+      "es": ["rerank*"],
+      "fr": ["rerank*"]
+    }
+  },
+  {
+    "thing": "compute the search anew",
+    "is": "Reads a collection anew for another embedding model, without reading the files.",
+    "en": "Compute the search anew", "de": "Suche neu berechnen", "es": "Recalcular la búsqueda", "fr": "Recalculer la recherche",
+    "not": {
+      "en": ["re-embed*"],
+      "de": ["re-embed*"],
+      "es": ["re-embed*"],
+      "fr": ["re-embed*"]
+    }
+  },
+  {
+    "thing": "passage",
+    "is": "A piece of a document that a search finds.",
+    "en": "passage", "de": "Abschnitt", "es": "fragmento", "fr": "extrait",
+    "not": {
+      "en": ["chunk*"],
+      "de": ["Chunk*"],
+      "es": ["chunk*"],
+      "fr": ["chunk*"]
+    }
+  },
+  {
+    "thing": "denoise",
+    "is": "How far a picture may move away from the one you gave.",
+    "en": "Denoise", "de": "Änderungsstärke (Denoise)", "es": "Intensidad del cambio (Denoise)", "fr": "Force du changement (Denoise)",
+    "not": {
+      "de": ["Denoise*", "*-Denoise"],
+      "es": ["denoise"],
+      "fr": ["denoise", "débruitage"]
+    }
+  },
+  {
+    "thing": "cfg",
+    "is": "How closely the picture or track follows your prompt.",
+    "en": "CFG", "de": "Prompt-Treue (CFG)", "es": "Fidelidad al prompt (CFG)", "fr": "Fidélité au prompt (CFG)",
+    "not": {
+      "de": ["CFG", "CFG-*"],
+      "es": ["CFG"],
+      "fr": ["CFG"]
+    }
+  },
+  {
+    "thing": "hires",
+    "is": "A second pass that makes the picture larger and finer.",
+    "en": "Hires", "de": "Hohe Auflösung (Hires)", "es": "Alta resolución (Hires)", "fr": "Haute résolution (Hires)",
+    "not": {
+      "de": ["Hires*"],
+      "es": ["hires"],
+      "fr": ["hires"]
+    }
+  },
+  {
+    "thing": "send report",
+    "is": "Sends the report about a fault. Where it goes stands above it.",
+    "en": "Send to maintainer", "de": "Bericht senden", "es": "Enviar el informe", "fr": "Envoyer le rapport",
+    "not": {
+      "de": ["Maintainer*"],
+      "es": ["maintainer", "mantenedor*"],
+      "fr": ["maintainer", "mainteneur*"]
+    }
+  },
+  {
+    "thing": "sent reports",
+    "is": "The reports you have sent, with their state.",
+    "en": "Sent reports", "de": "Gesendete Berichte", "es": "Informes enviados", "fr": "Rapports envoyés"
+  },
+  {
+    "thing": "folder",
+    "is": "A folder on the disk.",
+    "en": "folder", "de": "Ordner", "es": "carpeta", "fr": "dossier",
+    "not": {
+      "de": ["*verzeichnis*"],
+      "es": ["directorio*"],
+      "fr": ["répertoire*"]
+    }
+  },
+  {
+    "thing": "log",
+    "is": "What LocaLM writes down while it works.",
+    "en": "log", "de": "Protokoll", "es": "registro", "fr": "journal",
+    "not": {
+      "de": ["Log", "Logs", "*-Log", "*-Logs", "Logdatei*", "Audit-*"],
+      "es": ["log", "logs"],
+      "fr": ["log", "logs"]
+    }
+  },
+  {
+    "thing": "job",
+    "is": "Work that LocaLM does later or again and again.",
+    "en": "job", "de": "Job", "es": "trabajo", "fr": "tâche planifiée",
+    "not": {
+      "de": ["Auftrag*", "Aufträge*"]
+    }
+  },
+  {
+    "thing": "private mode",
+    "is": "LocaLM keeps nothing of chats and sessions by itself.",
+    "en": "privacy mode", "de": "Privatmodus", "es": "modo privado", "fr": "mode privé",
+    "not": {
+      "de": ["Datenschutzmodus"],
+      "es": ["modo privacidad", "modo de privacidad"],
+      "fr": ["mode confidentialité", "mode de confidentialité"]
+    }
+  },
+  {
+    "thing": "built in",
+    "is": "Comes with LocaLM and needs no ComfyUI.",
+    "en": "built in", "de": "eingebaut", "es": "integrado", "fr": "intégré",
+    "not": {
+      "de": ["natives", "nativer", "native Laufzeit*", "nativen Laufzeit*", "native Backend*", "nativen Backend*", "native Musik*", "nativen Musik*", "native Sampling*", "native Flow*", "native CFG*", "native High*"],
+      "es": ["backend nativo", "runtime nativo", "motor nativo"],
+      "fr": ["backend natif", "runtime natif", "moteur natif"]
+    }
+  },
+  {
+    "thing": "time limit",
+    "is": "After this time LocaLM gives up.",
+    "en": "timeout", "de": "Zeitlimit", "es": "límite de tiempo", "fr": "limite de temps",
+    "not": {
+      "de": ["Timeout*", "*-Timeout*"],
+      "es": ["timeout*"],
+      "fr": ["timeout*"]
+    }
+  },
+  {
+    "thing": "component",
+    "is": "A part LocaLM is made of or uses: its packages, the engine, ComfyUI, uv.",
+    "en": "component", "de": "Komponente", "es": "componente", "fr": "composant",
+    "not": {
+      "de": ["Installierte Teile"]
+    }
+  },
+  {
+    "thing": "product",
+    "is": "The name of the product. In a sentence always written like this, localm only in commands and paths.",
+    "en": "LocaLM", "de": "LocaLM", "es": "LocaLM", "fr": "LocaLM"
+  }
+],
+"quoted": {
+  "en": ["mean", "last", "admin", "browser", "coder:full", "Stop LocaLM", "More precise", "More creative", "(copy)", "continue", "I", "*", "*.example.com", "remember that", "not secure", "Trust this CA to identify websites", "trust for websites", "Trusted Root Certification Authorities", "Privacy & Security", "Install again / repair"],
+  "de": ["*", "*.example.com", "admin", "coder (full)", "coder:full", "de", "en", "nur Besitzer", "Stop LocaLM", "Genauer", "Kreativer", "(Kopie)", "weiter", "ich", "nicht sicher", "Dieser CA vertrauen, um Websites zu identifizieren",
+    "Vertrauenswürdige Stammzertifizierungsstellen", "Datenschutz & Sicherheit", "Install again / repair"],
+  "es": ["*", "*.example.com", "admin", "browser", "Coder completo", "coder:full", "es", "solo propietario", "Stop LocaLM", "Más preciso", "Más creativo", "(copia)", "continúa", "yo", "no seguro", "Confiar en esta CA para identificar sitios web",
+    "Entidades de certificación raíz de confianza", "en", "de", "Privacidad y seguridad", "Install again / repair"],
+  "fr": ["*", "*.example.com", "admin", "browser", "Coder complet", "coder:full", "de", "en", "propriétaire uniquement", "Stop LocaLM", "Plus précis", "Plus créatif", "(copie)", "continue", "je", "non sécurisé", "Confirmer cette AC pour identifier des sites web",
+    "Autorités de certification racines de confiance", "Vie privée et sécurité", "Install again / repair"]
+},
+"except": {
+  "chat.empty.yourModel": "The end of a sentence that greets the person.",
+  "chat.usage.mtpPaused.title": "The text is about the drafting itself, not about the setting of that name.",
+  "settings.field.mtpDraftTokens.label": "The setting beside it has the same name without (MTP).",
+  "imageInputs.editorHint": "The sheet a mask is painted on is a canvas.",
+  "imageInputs.extend": "The sheet a mask is painted on is a canvas.",
+  "picker.thisPc": "The name Windows gives this place.",
+  "said.civitai": "Speaks of a key of CivitAI, not of the setting.",
+  "sidebar.hw.vramGbTotal": "The small gauge on the left says VRAM and RAM.",
+  "sidebar.systemLoad": "The small gauge on the left says VRAM and RAM.",
+  "slash.unpinned": "A conversation taken from the top of the list, not the memory of a model.",
+  "web.services.about.wikipedia": "Facts on Wikipedia, not in the memory.",
+  "web.services.wikipediaSub": "Facts on Wikipedia, not in the memory."
+}
+}

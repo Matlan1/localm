@@ -31,6 +31,6 @@ test("the switch question names the disk when the experts are read from it", asy
   const { window } = loadApp();
   runScript(window, "window.__ask = confirmLoadText;");
   const asked = { status: "confirm_required", reason: "degraded_load", model: "m", plan_mb: 1, full_mb: 2, free_mb: 0 };
-  assert.match(window.__ask({ ...asked, experts_on_disk: true }), /keeps its routed experts on disk/);
+  assert.match(window.__ask({ ...asked, experts_on_disk: true }), /reads parts from disk as they are needed/);
   assert.match(window.__ask({ ...asked, experts_on_disk: false }), /on the CPU/);
 });

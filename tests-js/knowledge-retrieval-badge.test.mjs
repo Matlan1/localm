@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadAppWithPages, runScript } from "./harness.mjs";
 
-// A BM25 row in the collections table carries an inline "re-embed needed"
+// A BM25 row in the collections table carries an inline "compute the search anew"
 // badge and a highlighted re-embed button when the embedding model is ready,
 // and neither when it is not installed.
 
@@ -27,7 +27,7 @@ function setup({ collections, embedding }) {
 const READY = { status: "ready", model: "bge-small-en-v1.5", dim: 384, internal: [], error: null };
 const NOT_INSTALLED = { status: "not_installed", model: "bge-small-en-v1.5", dim: null, internal: [], error: null };
 
-test("BM25 row gets a 're-embed needed' badge + warn button when the embedding model is ready", async () => {
+test("BM25 row gets a 'compute the search anew' badge + warn button when the embedding model is ready", async () => {
   const window = setup({
     collections: [{ name: "kb", n_docs: 1, n_chunks: 2, has_vectors: false,
                     vector_degrade_reason: null }],
@@ -39,13 +39,13 @@ test("BM25 row gets a 're-embed needed' badge + warn button when the embedding m
   const table = window.document.getElementById("kb-table");
   const badge = table.querySelector(".retrieval-badge");
   assert.ok(badge, "a .retrieval-badge is rendered inline in the row");
-  assert.equal(badge.textContent, "re-embed needed");
+  assert.equal(badge.textContent, "compute the search anew");
 
   const reembedBtn = [...table.querySelectorAll("button")]
-    .find((b) => b.textContent.includes("re-embed"));
+    .find((b) => b.textContent.includes("compute the search anew"));
   assert.ok(reembedBtn, "the re-embed button is present");
   assert.equal(reembedBtn.className, "warn", "it is styled as the fix for the badge");
-  assert.equal(reembedBtn.textContent, "re-embed", "the button names the action; the badge says it is needed");
+  assert.equal(reembedBtn.textContent, "compute the search anew", "the badge names the button");
 });
 
 test("BM25 row shows the vector_degrade_reason in the badge tooltip when present", async () => {
@@ -78,10 +78,10 @@ test("BM25 row has no badge and a plain re-embed button when the embedding model
   assert.equal(table.querySelector(".retrieval-badge"), null,
     "no badge: nothing to re-embed INTO since there is no ready embedding model");
   const reembedBtn = [...table.querySelectorAll("button")]
-    .find((b) => b.textContent.includes("re-embed"));
+    .find((b) => b.textContent.includes("compute the search anew"));
   assert.ok(reembedBtn);
   assert.equal(reembedBtn.className, "secondary", "not highlighted - re-embedding wouldn't help right now");
-  assert.equal(reembedBtn.textContent, "re-embed");
+  assert.equal(reembedBtn.textContent, "compute the search anew");
 });
 
 test("a hybrid row (has_vectors true) never gets the badge, even when the embedding model is ready", async () => {
@@ -95,9 +95,9 @@ test("a hybrid row (has_vectors true) never gets the badge, even when the embedd
 
   const table = window.document.getElementById("kb-table");
   assert.equal(table.querySelector(".retrieval-badge"), null);
-  assert.match(table.textContent, /hybrid/);
+  assert.match(table.textContent, /keywords and meaning/);
   const reembedBtn = [...table.querySelectorAll("button")]
-    .find((b) => b.textContent.includes("re-embed"));
+    .find((b) => b.textContent.includes("compute the search anew"));
   assert.equal(reembedBtn.className, "secondary");
 });
 
@@ -111,8 +111,8 @@ test("the embedding-ready panel copy qualifies that existing collections may nee
   await tick(); await tick(); await tick();
 
   const status = window.document.getElementById("kb-embed-status");
-  assert.match(status.textContent, /semantic search is on for new indexing/);
-  assert.match(status.textContent, /Existing collections may need "re-embed"/);
+  assert.match(status.textContent, /What you add now is also found by meaning/);
+  assert.match(status.textContent, /Older collections may need "compute the search anew"/);
 });
 
 test("clicking the highlighted re-embed button calls the reembed endpoint", async () => {
@@ -145,7 +145,7 @@ test("clicking the highlighted re-embed button calls the reembed endpoint", asyn
   await tick(); await tick(); await tick();
 
   const reembedBtn = [...window.document.getElementById("kb-table").querySelectorAll("button")]
-    .find((b) => b.textContent.includes("re-embed"));
+    .find((b) => b.textContent.includes("compute the search anew"));
   reembedBtn.onclick();
   for (let i = 0; i < 8; i++) await tick();
 

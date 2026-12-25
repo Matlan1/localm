@@ -16,7 +16,7 @@ const SHELL = [
   "/app/logo.js", "/app/tabs.js", "/app/models-sidebar.js", "/app/interrupted-pulls.js", "/app/chat.js",
   "/app/cmdk.js", "/app/settings-perf.js", "/app/settings-views.js", "/app/settings-simple.js", "/app/search-services.js", "/app/coder.js", "/app/coder-steps.js", "/app/coder-languages.js", "/app/schedule-answers.js",
   "/app/slash.js", "/app/samplers.js",
-  "/app/init.js", "/app/media-gallery.js", "/app/native-models.js", "/app/native-workflows.js",
+  "/app/init.js", "/app/media-gallery.js", "/app/native-models.js", "/app/native-workflows.js", "/app/comfy-card.js",
   "/app/image-inputs.js", "/app/workflow-fields.js", "/app/table-fit.js", "/app/bugreport-attachments.js",
   // Per-page modules.
   "/pages/dispatch.js", "/pages/models.js", "/pages/models-remove.js", "/pages/images.js",

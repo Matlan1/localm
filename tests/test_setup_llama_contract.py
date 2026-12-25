@@ -897,8 +897,8 @@ def test_amd_rocm_cpu_overlay_that_cannot_be_rolled_back_is_not_reported_as_load
 
 
 @pytest.mark.parametrize("cap, cuda, line, ver, need, blackwell", [
-    ("8.9", "12.5", "cuda-12", "12.4", "12.4", ""),
-    ("12.0", CUDA13, "cuda-13", W13, CUDA13, " (Blackwell)"),
+    ("8.9", "12.5", "cuda-12", "12.4", "12.0", ""),
+    ("12.0", CUDA13, "cuda-13", W13, "13.0", " (Blackwell)"),
 ])
 def test_windows_cuda_pairs_the_build_with_its_cudart_bundle(world, cap, cuda, line, ver, need,
                                                              blackwell):

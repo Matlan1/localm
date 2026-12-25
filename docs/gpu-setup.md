@@ -101,10 +101,20 @@ The `amd-rocm` build is the exception. Its version belongs to the LocaLM release
 
 Setup installs `cuda` and downloads the CUDA libraries with it. Your driver must be new enough:
 
-| Card | The driver must support |
-|---|---|
-| RTX 50 series, RTX PRO Blackwell, B100, B200 | CUDA 13.5 or newer |
-| Every older card | CUDA 12.4 or newer |
+| Card | Windows: the driver must support | Linux: the driver must support |
+|---|---|---|
+| RTX 50 series | CUDA 12.8 or newer | CUDA 12.8 or newer |
+| RTX 30 and 40 series | CUDA 12.0 or newer | CUDA 12.0 or newer |
+| RTX 20 and GTX 16 series | CUDA 12.4 or newer | CUDA 12.0 or newer |
+| GTX 900 and GTX 10 series, Titan V | CUDA 12.4 or newer | CUDA 12.8 or newer |
+
+With several NVIDIA cards, LocaLM takes a build that runs on all of them, if there is one for your driver. ARM computers need CUDA 13.5 or newer.
+
+On Linux, the system must have glibc 2.38 or newer, as in Ubuntu 24.04 or Debian 13. `ldd --version` shows yours. On an older
+system, such as Ubuntu 22.04 or Debian 12, LocaLM uses Vulkan.
+
+On some cards the first start takes longer, because the NVIDIA driver first prepares the engine for them. This happens again after
+a driver update.
 
 `nvidia-smi` shows the version your driver supports, in the top right corner. If it is too old, LocaLM uses Vulkan until you
 update the driver. Then run:
@@ -113,8 +123,9 @@ update the driver. Then run:
 localm setup-llama --backend cuda --force
 ```
 
-On 64-bit Intel and AMD Linux, the CUDA build comes from the project
-[hybridgroup/llama-cpp-builder](https://github.com/hybridgroup/llama-cpp-builder), and the CUDA libraries from PyPI.
+On 64-bit Intel and AMD Linux, the CUDA build for the GTX 16, RTX 20, 30 and 40 series comes from the project
+[hybridgroup/llama-cpp-builder](https://github.com/hybridgroup/llama-cpp-builder), and the CUDA libraries from PyPI. For the other
+cards, both come from llama.cpp itself.
 
 ## AMD (ROCm, HIP)
 
@@ -373,5 +384,5 @@ itself when such a model does not fit. The settings are in
 
 ## Unpinned host weights: when loading a large model freezes the desktop
 
-If Windows freezes for seconds while a large model loads, turn on **Keep host weights unpinned** (Advanced view). It makes reading long prompts
+If Windows freezes for seconds while a large model loads, turn on **Prevent freezing while large models load** (Advanced view). It makes reading long prompts
 slower. See [model tuning](model-tuning.md#the-desktop-freezes-while-a-model-loads).

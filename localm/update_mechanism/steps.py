@@ -213,9 +213,10 @@ def change(work: Place, stages: Iterable[Callable[[], object]], *, old: str = ""
     fails. Ends what an interrupted earlier change left first; with *whole*, for a
     change that replaces the whole component, also one that cannot be put back.
     *reinstall* as in :func:`put_back`."""
+    way_out = mover.way_out(next((v for v in mover.VENVS.values() if (work.root / v).is_dir()), ".venv"))
     with job.Lock(work.root) as lock:
         lock.keep = work.id
-        lost = _unsettled(lambda: put_back(lambda: job.settle(lock), reinstall))
+        lost = _unsettled(lambda: put_back(lambda: job.settle(lock), reinstall, way_out))
         if lost and not whole:
             raise Failed("an interrupted change cannot be undone", lost)
         if lost:
@@ -234,7 +235,7 @@ def change(work: Place, stages: Iterable[Callable[[], object]], *, old: str = ""
             return job.finish(lock, ask=ask)
         except BaseException as e:
             try:
-                back = put_back(lambda: job.restore(lock, wait_s=wait_s, ask=ask), reinstall)
+                back = put_back(lambda: job.restore(lock, wait_s=wait_s, ask=ask), reinstall, way_out)
             except STEP_ERRORS as again:
                 back = job.Result("failed", [str(again)])
                 back.held += [again] if isinstance(again, Held) else []
@@ -256,7 +257,7 @@ Reinstall = Callable[[list], object]
 
 
 def put_back(restore: Callable[[], job.Result], reinstall: Optional[Reinstall],
-             repair: str = "Run localm's setup again, which repairs that.") -> job.Result:
+             repair: str = mover.SETUP_REPAIRS) -> job.Result:
     """What *restore*, a way back, returns once *reinstall* has installed the packages
     it named again. When some stay named, its last error names them and says *repair*."""
     result = restore()
