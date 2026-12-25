@@ -494,7 +494,7 @@ def _differing(venv: Path, names, uc):
     of a package without a usable list."""
     from localm.update_mechanism import disk, mover, packages
     site = uc.site_packages(venv)
-    for name, folder in packages._infos(site, {uc._canon(n) for n, _v in names}):
+    for name, folder in sorted(packages._infos(site, {uc._canon(n) for n, _v in names})):
         try:
             listed = packages._records(site, venv, folder, name)
         except mover.Refused:
