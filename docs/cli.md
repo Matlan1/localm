@@ -977,6 +977,7 @@ Approvals and checks:
 | `--until COMMAND` | Repeats a single task until this command succeeds | |
 | `--goal-max-iters N` | How often `--until` tries, 1 to 50 | 5 |
 | `--dry-run` | Changes and runs nothing | |
+| `--run-nothing` | Changes files, but [starts no command and no test](coder.md#run-nothing). Not with `--until` | |
 | `--estimate` | Prints a plan and the rough effort, then exits | |
 | `--patch-mode FILE` | Writes the edits to a patch file. `-` prints them. | |
 

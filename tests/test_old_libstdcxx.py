@@ -4,6 +4,7 @@ gets Debian's newer one beside the engine, loaded only while the system's is old
 
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -80,7 +81,7 @@ def test_every_other_linux_stays_as_it_is(linux, debian, system, needs):
 
 
 def test_no_x86_library_on_another_processor(linux, debian, monkeypatch):
-    monkeypatch.setattr(sl, "_machine_arch", lambda: "arm64")
+    monkeypatch.setattr(sl, "_machine_arch", lambda: "s390x")
     target = linux("3.4.29")
     sl._bundle_missing_native_deps(target)
     assert [f.name for f in target.iterdir()] == ["libllama.so.1"]
@@ -104,6 +105,14 @@ def test_a_local_build_without_it_is_refused_with_the_reason(linux, monkeypatch,
     assert "older C++ library" in said and "The installed runtime was left as it was" in said
 
 
+def test_an_arm_pc_gets_the_library_for_arm(linux, debian, monkeypatch):
+    target = linux("3.4.29")
+    monkeypatch.setattr(sl, "_machine_arch", lambda: "arm64")
+    monkeypatch.setattr(native_deps, "_sha256_file", lambda p: native_deps._LIBSTDCXX_ARM64[1])
+    sl._bundle_missing_native_deps(target)
+    assert debian == [native_deps._LIBSTDCXX_ARM64[0]] and (target / "libstdc++.so.6.0.30").is_file()
+
+
 @pytest.mark.parametrize("why", ["Network access is off", "sha256", "no route"])
 def test_a_library_that_cannot_be_fetched_is_said_and_nothing_is_placed(
         linux, debian, monkeypatch, why):
@@ -124,12 +133,12 @@ def test_a_library_that_cannot_be_fetched_is_said_and_nothing_is_placed(
 def test_the_start_loads_it_only_while_the_systems_is_older(linux, monkeypatch, system, loaded):
     target = linux(system)
     seen = []
-    monkeypatch.setattr(_loader, "_preload", seen.append)
-    _loader._preload_newer_libstdcxx(target)
+    monkeypatch.setattr(elf_deps.ctypes, "CDLL", lambda path, mode=0: seen.append(Path(path)))
+    elf_deps.open_cxx_library(target)
     assert seen == []                       # nothing was put there
     ours = target / "libstdc++.so.6.0.30"
     ours.write_bytes(b"x")
-    _loader._preload_newer_libstdcxx(target)
+    elf_deps.open_cxx_library(target)
     assert seen == ([ours] if loaded else [])
 
 
@@ -142,9 +151,10 @@ def test_the_engines_start_loads_it_before_its_own_libraries(linux, monkeypatch)
     monkeypatch.setattr(_loader, "_loaded_lib", None)
     monkeypatch.setattr(_loader, "_settled_binary_dir", lambda explicit: target)
     monkeypatch.setattr(_loader, "_preload", lambda p: seen.append(p.name))
+    monkeypatch.setattr(elf_deps, "open_cxx_library", lambda d: seen.append(d.name))
     with pytest.raises(RuntimeError, match="Failed to load"):
         _loader.load_lib()
-    assert seen == ["libstdc++.so.6.0.30", name.replace("llama", "ggml-base")]
+    assert seen == [target.name, name.replace("llama", "ggml-base")]
 
 
 def test_no_engine_process_loads_a_cxx_library_before_the_engine():

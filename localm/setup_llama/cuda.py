@@ -489,18 +489,13 @@ def _glibc_below(limit: tuple) -> str:
     return cuda_fit.glibc_below(name, version, limit)
 
 
-def _oldest_glibc() -> tuple:
-    """The oldest glibc the CUDA builds can be made to load with on this processor."""
-    return cuda_fit.oldest_glibc(_sl._machine_arch())
-
-
 def _old_glibc() -> str:
-    """The glibc version of this Linux when the CUDA builds do not load with it, else ""."""
-    return _glibc_below(_oldest_glibc())
+    """The glibc version of this Linux when no engine can be made to load with it, else ""."""
+    return _glibc_below(cuda_fit.LINUX_GLIBC_ADAPTED)
 
 
 def glibc_to_adapt_to() -> str:
-    """The glibc version of this Linux when the CUDA builds have to be adapted to it, else ""."""
+    """The glibc version of this Linux when the engines have to be adapted to it, else ""."""
     return "" if _old_glibc() else _glibc_below(_CUDA_LINUX_GLIBC)
 
 
@@ -572,7 +567,7 @@ def _cuda_setup_dialogue(info: NvidiaInfo, assume_yes: bool, det=None,
     glibc = _old_glibc()
     if glibc:
         return _keep_choice_and_use_vulkan(
-            f"the CUDA builds need a Linux with glibc {'.'.join(map(str, _oldest_glibc()))} or "
+            f"the CUDA builds need a Linux with glibc {'.'.join(map(str, cuda_fit.LINUX_GLIBC_ADAPTED))} or "
             f"newer, and this one has {glibc}",
             assume_yes, explicit)
 
