@@ -4564,12 +4564,15 @@ class LlamaCpp:
     # read this process's shared GPU memory after the load; None when not read.
     _born_outside_at_baseline: Optional[int] = None
 
+    # True when the native runtime ships no GPU backend; set by GgufWorker.load.
+    runtime_has_no_gpu = False
+
     def _ram_refusal(self, target: int, offload_kqv: bool) -> ContextCapacityExceededError:
         """The error for a context of *target* cells that ``_ram_check``
         answers "no" for. Its text puts the KV cache in VRAM only with
         *offload_kqv*, a layer on a GPU and a runtime with a GPU backend."""
         in_vram = offload_kqv and not (getattr(self, "_cpu_only", False)
-                                       or getattr(self, "runtime_has_no_gpu", False))
+                                       or self.runtime_has_no_gpu)
         current = int(self._ctx_capacity) if self._ctx_ptr else 0
         return ContextCapacityExceededError(
             f"A {target:,}-token context with the KV cache in "
@@ -6981,7 +6984,7 @@ class LlamaCpp:
         prompt that nobody can shorten. *on_status* gets ``window_short`` when
         the reply reaches a cut limit."""
         contexts: Optional[Iterator[int]] = None
-        ask, wanted, made = limit, 0, 0
+        ask, wanted, made, n_prompt = limit, 0, 0, 0
         while True:
             gen = start(max_new_tokens=ask)
             try:
@@ -7047,9 +7050,9 @@ class LlamaCpp:
         False when a check raises (logged at INFO)."""
         with self._gen_lock:
             live = self._ctx_capacity if self._ctx_ptr else 0
+            check = getattr(self, "_vram_check", None)
             try:
-                in_vram = (self._vram_check is None
-                           or self._vram_check(n_ctx, live, hint=False) is not False)
+                in_vram = check is None or check(n_ctx, live, hint=False) is not False
                 return (self._ram_check is None
                         or self._ram_check(n_ctx, in_vram, 0, live,
                                            self._offload_kqv is not False) != "no")
