@@ -204,7 +204,8 @@ def route(det=None) -> Route:
         return Route("metal", "")
     d = det if det is not None else _detected()
     if d.gpu_state == "none":
-        return Route("cpu", "")
+        from localm.hwdetect import driver_missing
+        return Route("cpu", driver_missing(d))
     fallback = "vulkan" if (plat, "vulkan") in pins.ASSETS else "cpu"
     reasons = []
     for vendor in d.vendors:

@@ -175,6 +175,13 @@ def discard(**keep) -> None:
         _write(keep)
 
 
+def forget_failure() -> None:
+    """:func:`discard` the record of a try that failed when nothing of it is prepared. A try
+    that runs has none: it starts by deleting it."""
+    if (read().get("last") or {}).get("status") == "failed" and not ready():
+        discard()
+
+
 def note_end(when: str, part: str, why: str) -> None:
     """Record that a program of the setup ended at *part* in *when* (:meth:`Failed.last`),
     unless it recorded that itself."""

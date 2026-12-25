@@ -133,7 +133,8 @@ def _prepare_uv(root: Path, tree: Path, update_id: str, plan: dict, say: Say) ->
 def _prepare_runtime(root: Path, update_id: str, plan: dict, out: dict, say: Say) -> Optional[dict]:
     """Fetch and test the runtime of the new tree beside the installed one. None when it
     does not work here and the installed one works with the new tree: that one is kept."""
-    from localm import setup_llama as sl, updater_runtime as ur
+    from localm import hwdetect, setup_llama as sl, updater_runtime as ur
+    from localm.setup_llama import card_family
     from localm.setup_llama.library_files import RUNTIME_SUBDIRS
     from localm.setup_llama.runtime_dir import _PRESERVED_TARGET_FILES
     from localm.setup_spec import VC_RUNTIME_ABSENT_EXIT
@@ -141,13 +142,17 @@ def _prepare_runtime(root: Path, update_id: str, plan: dict, out: dict, say: Say
     live = Path(os.path.realpath(ur.runtime_lib(root)))
     folder, backend = live.parent, plan["backend"]
     if plan.get("away") and ur._runtime_loads(live, "cpu", sl)[0]:
+        why, back = ur.NO_CARD, f"When the card is back: localm setup-llama --backend {backend} --force"
         kept = f"kept the {backend} runtime {plan['current']}: no graphics card it can use is in this PC now."
+        if card_family._BACKEND_MAKER.get(backend) in hwdetect.detect().driverless:
+            why, back = ur.NO_DRIVER, f"Once it has one: localm setup-llama --backend {backend} --force"
+            kept = f"kept the {backend} runtime {plan['current']}: Windows has no working driver for its graphics card."
         out["notes"].append(
-            f"{kept} When the card is back: localm setup-llama --backend {backend} --force"
+            f"{kept} {back}"
             if plan["away"] == backend else
             f"{kept} For the card that is here: localm setup-llama --backend {plan['away']} --force")
         out["kept"].append({"backend": backend, "kept": plan["current"] or "",
-                            "target": plan["target"], "why": ur.NO_CARD})
+                            "target": plan["target"], "why": why})
         return None
     why = steps.unsettled(folder, wait_s=steps.SETTLE_WAIT_S)
     if why:
