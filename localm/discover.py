@@ -3541,6 +3541,15 @@ def left_out_cards(devices) -> dict:
     return {buses[c.bus]: c for c in unfit_cards(_llama_engine()) if c.bus in buses}
 
 
+def left_out_sentences() -> list:
+    """Asks which cards the installed llama.cpp cannot compute on (blocks): a sentence for each,
+    or the one that says why the cards could not be told apart."""
+    from localm import card_code
+    found = card_code.answer(_llama_engine(), ask=True, kept=False)
+    return ([card_code.Unfit(*c).sentence() for c in found.get("unfit", [])]
+            or [note for note in [found.get("note")] if note])
+
+
 def left_out_note() -> str:
     """At the start of a llama.cpp load: ask which cards the engine cannot compute on (blocks);
     the sentences about those the saved split or main GPU names, or ""."""
@@ -4611,7 +4620,7 @@ def _vram_info_from(gpus: list, status, config: Optional[dict] = None) -> dict:
 
 def vram_capacity(config: Optional[dict] = None, *, return_status: bool = False,
                   deadline: Optional[float] = None, wait_for_inflight: bool = False,
-                  combined_only: bool = False, llama: bool = False):
+                  combined_only: bool = False, llama: bool = False, ask: bool = True):
     """{"total": bytes, "free"?: bytes} to weigh a model's fit against - the
     right ceiling for any "will this model fit" decision (a pre-load refusal
     gate, a fit badge, a VRAM-estimate readout).
@@ -4672,11 +4681,12 @@ def vram_capacity(config: Optional[dict] = None, *, return_status: bool = False,
     detected devices, or - visible via ``return_status`` - a non-OK probe served
     stale data). The classic (default) shape is unchanged; the ``"devices"``
     key is added ONLY under ``combined_only``.
-    ``llama``: for a llama.cpp load, the same figures without :func:`left_out_cards`.
+    ``llama``: for a llama.cpp load, the same figures without :func:`left_out_cards`; without
+    ``ask`` as they are known, no question is started.
     """
     from localm.config import load_config
     cfg = config if config is not None else load_config()
-    cfg = llama_settings(cfg, ask=True) if llama or combined_only else cfg
+    cfg = llama_settings(cfg, ask=ask) if llama or combined_only else cfg
 
     def _vi():
         # Forward ONLY the opt-in kwargs the caller supplied, so the call stays
@@ -5561,8 +5571,8 @@ def _list_gpus_reading(deadline: Optional[float] = None, *,
     return list_gpus(), GPU_PROBE_OK
 
 
-def vram_capacity_joined(*, llama: bool = False) -> tuple:
-    """``(info, status)`` from :func:`vram_capacity`, with its *llama*, for a caller deciding a
+def vram_capacity_joined(*, llama: bool = False, ask: bool = True) -> tuple:
+    """``(info, status)`` from :func:`vram_capacity`, with its *llama* and *ask*, for a caller deciding a
     model's placement off the event loop. It joins a probe already in flight
     (``wait_for_inflight``) instead of answering :data:`GPU_PROBE_BUSY` with
     the last reading, so it can block up to :func:`list_gpus`' default
@@ -5580,6 +5590,8 @@ def vram_capacity_joined(*, llama: bool = False) -> tuple:
             kw["wait_for_inflight"] = True
     if llama and _takes_kwarg(vram_capacity, "llama"):
         kw["llama"] = True
+    if not ask and _takes_kwarg(vram_capacity, "ask"):
+        kw["ask"] = False
     result = vram_capacity(**kw)
     if isinstance(result, tuple) and len(result) == 2:
         return result

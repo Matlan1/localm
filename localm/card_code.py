@@ -25,7 +25,7 @@ _VISIBLE = {"nvidia": ("CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER"),
             "amd": ("HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")}
 _HIP_PROBE = Path(__file__).with_name("setup_llama") / "_hip_probe.py"
 _NVML_LIMIT_S, _PROBE_LIMIT_S, _AMD_VENDOR_ID = 5.0, 30, 0x1002
-_WHY = {"code": "the installed engine has no code for it",
+_WHY = {"code": "the installed engine does not support it",
         "driver": "the installed engine needs a newer NVIDIA driver for it"}
 
 

@@ -615,6 +615,9 @@ def _check_gpu_verdict(find_binary_dir, lib_healthy: bool, smi_or_torch_gpu: boo
             # names), same risk class as nvidia-smi/rocm-smi output.
             console.print(f"  {_OK_SYM}  GPU: {', '.join(escape(g) for g in gpu)}"
                           f"{tag} - used for inference")
+            from localm.discover import left_out_sentences
+            for line in left_out_sentences():
+                console.print(f"  {_WARN_SYM}  {escape(line)}")
             return True
         console.print(f"  {_WARN_SYM}  GPU: none in the loaded runtime{tag} - CPU mode only")
         from localm import hwdetect
