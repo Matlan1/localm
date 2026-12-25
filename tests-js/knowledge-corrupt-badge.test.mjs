@@ -50,7 +50,7 @@ test("a corrupt collection with a known malformed-line count names it instead of
   const badge = table.querySelector(".corrupt-badge");
   assert.ok(badge);
   assert.equal(badge.textContent, "62 malformed line(s)");
-  assert.match(badge.title, /62 malformed chunk line\(s\)/);
+  assert.match(badge.title, /62 damaged line\(s\) in the index/);
   assert.ok(table.querySelector("button.corrupt-fix"));
 });
 
@@ -87,10 +87,10 @@ test("corrupt and re-embed badges can both show at once, distinctly", async () =
   const corruptBadge = table.querySelector(".corrupt-badge");
   const retrievalBadge = table.querySelector(".retrieval-badge");
   assert.ok(corruptBadge, "the corrupt badge is rendered");
-  assert.ok(retrievalBadge, "the re-embed badge is rendered alongside it");
+  assert.ok(retrievalBadge, "the badge about the search is rendered alongside it");
   assert.notEqual(corruptBadge, retrievalBadge, "the two badges are distinct nodes");
   assert.equal(corruptBadge.textContent, "index damaged");
-  assert.equal(retrievalBadge.textContent, "re-embed needed");
+  assert.equal(retrievalBadge.textContent, "compute the search anew");
   assert.equal(corruptBadge.parentElement, retrievalBadge.parentElement,
     "both badges live in the same retrieval cell");
   assert.ok(table.querySelector("button.corrupt-fix"), "the repair button is offered");
@@ -132,7 +132,7 @@ test("info modal names the malformed-line count when the server can give one", a
   await tick();
   await tick();
   const modal = win.document.getElementById("modal");
-  assert.match(modal.textContent, /62 malformed chunk line\(s\)/);
+  assert.match(modal.textContent, /62 damaged line\(s\) in the index/);
 });
 
 test("info modal shows no corrupt warning when the collection is healthy", async () => {

@@ -107,7 +107,7 @@ test("Repair and Keep post to their routes and show the new result", async () =>
   assert.equal(text(w, "integrity-status"), "Every file matches localm 1.0; 1 kept as yours.");
   await w.integrityKeep();
   assert.equal(posts[1].url, "/api/integrity/keep");
-  assert.match(text(w, "integrity-action-status"), /Kept as yours: 2 file/);
+  assert.match(text(w, "integrity-action-status"), /Marked as your changes: 2 file/);
   await w.integrityRun(true);
   assert.deepEqual(posts[2], { url: "/api/integrity/check", body: { full: true } });
 });
@@ -119,7 +119,7 @@ test("only runtime files differing offers Repair, which installs the runtime aga
   w.renderIntegrity({ result: rtResult });
   assert.equal(w.document.getElementById("integrity-repair").hidden, false);
   assert.equal(w.document.getElementById("integrity-keep").hidden, true);
-  assert.ok(items(w).includes("The native runtime is not part of the release: Repair installs it again."));
+  assert.ok(items(w).includes("The native runtime is not part of the release: Repair installs it again, unless it is a build of your own."));
   const replies = [
     { repaired: true, files: [], failed: [], result: { ...rtResult, count: 0,
       runtime: { present: true, listed: true, differ: [], missing: [] } },

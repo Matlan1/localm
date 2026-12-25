@@ -226,7 +226,7 @@ test("a start model that is gone names the one loaded instead and leads to the s
   const gone = (extra) => ({ model: "Beta", code: "start_gone", kind: "start", other: "Alpha", reason: "r",
     fix: null, at: 300, owner: true, previous: null, ...extra });
   w.applyLoadNotices([gone()]);
-  assert.match(card(w).textContent, /Beta should load at the start, but it is not there any more\. Alpha was loaded instead\./);
+  assert.match(card(w).textContent, /Beta is set to load at start but is no longer available\. Alpha was loaded instead\./);
   assert.deepEqual(buttons(card(w)), ["Open the setting", "Dismiss"]);
   card(w).querySelector("button").click();
   assert.deepEqual(opened, ["start_model"]);

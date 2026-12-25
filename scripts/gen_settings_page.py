@@ -72,7 +72,7 @@ localm config start_model ""
 Two cases are different:
 
 - **A saved token or API key:** press **Clear** next to it and save, or run `localm config hf_token ""`.
-- **Session persistence:** once you set it, it applies to the coding agent too, even with the default `privacy`. To keep full
+- **What is kept:** once you set it, it applies to the coding agent too, even with the default `privacy`. To keep full
   transcripts of the agent, run `localm config coder_mode full`.
 
 ### If you do not see a setting on the page
@@ -132,8 +132,8 @@ EMPTY_DEFAULTS = {
     "tls_key": "the built-in one",
     "cors_origins": "pages on this computer",
     "allowed_hosts": "its own names only",
-    "chat_mode": "as **Session persistence**",
-    "coder_mode": "as **Session persistence** if you set it, else `full`",
+    "chat_mode": "as **What is kept**",
+    "coder_mode": "as **What is kept** if you set it, else `full`",
     "privacy_keep": "nothing",
     "embedding_pooling": "`mean`, or `last` if the model asks for it",
     "embedding_gpu_layers": "automatic",

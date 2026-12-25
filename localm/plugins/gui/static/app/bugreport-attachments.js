@@ -434,9 +434,13 @@ export function createAttachmentArea(prefix, cardId) {
         ev.preventDefault();
         await area.stageFiles(files);
       });
-      const hint = at("attach-hint");
-      if (hint) hint.textContent = t("settings.bug.attach.hint", { max: MAX_FILES });
-      area.render();
+      const show = () => {
+        const hint = at("attach-hint");
+        if (hint) hint.textContent = t("settings.bug.attach.hint", { max: MAX_FILES });
+        area.render();
+      };
+      document.addEventListener("localm:language", show);
+      show();
       card.addEventListener("focusin", () => area.ensureRestored());
       card.addEventListener("pointerenter", () => area.ensureRestored());
     },

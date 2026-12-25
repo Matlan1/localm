@@ -594,6 +594,9 @@ def _cuda_setup_dialogue(info: NvidiaInfo, assume_yes: bool, det=None,
             console.print(f"  [{colour}]{mark}[/{colour}] Driver {info.driver_version} "
                           f"supports CUDA {info.cuda_capability} "
                           f"(need >= {need[0]}.{need[1]} for the {info.cuda_line} line)")
+    elif det and "nvidia" in det.driverless:
+        from localm import hwdetect
+        console.print(f"  [yellow]![/yellow] {hwdetect.driver_missing(det)}")
     elif other_vendors:
         seen = "/".join(v.upper() for v in other_vendors)
         console.print(f"  [yellow]?[/yellow] Could not run nvidia-smi - this machine "

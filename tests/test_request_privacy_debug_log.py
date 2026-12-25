@@ -335,13 +335,16 @@ def test_the_memory_outlet_runs_inside_the_request_scope(memory_app, monkeypatch
     app, _captured, _hdr = memory_app
     plug = sys.modules["localm.plugins.builtin.memory.plug"]
     seen: list = []
+    passes: list = []
+    monkeypatch.setattr(plug, "_maybe_sweep_backfill", lambda: seen.append(
+        (audit.request_is_privacy(), plug._persist_enabled())))
     monkeypatch.setattr(plug, "_maybe_auto_consolidate",
-                        lambda principal=None: seen.append(
-                            (audit.request_is_privacy(), plug._persist_enabled())))
+                        lambda principal=None: passes.append(len(seen)))
     with TestClient(app) as c:
         _chat(c, "hello there", PRIVACY)
         _chat(c, "hello there")
     assert seen == [(True, False), (False, True)]
+    assert passes == [1], "only the request that is not private starts a pass"
 
 
 # --------------------------------------------------------------------------- #

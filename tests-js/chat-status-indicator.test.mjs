@@ -320,7 +320,7 @@ test("load_degraded and window_short take the warning style and a localized labe
 
   window.updateStatusIndicator(body, "The context window could not grow: ...",
     "window_short", { have: "8192", wanted: "32768" });
-  assert.match(ind.querySelector(".status-text").textContent, /^Das Kontextfenster konnte nicht wachsen: Es fasst 8192 Tokens/);
+  assert.match(ind.querySelector(".status-text").textContent, /^Für diese Nachricht war nicht genug Platz: Das Kontextfenster fasst 8192 Tokens, nötig waren 32768/);
   assert.ok(ind.classList.contains("st-warn"), "window_short uses the warning style");
 
   window.removeStatusIndicator(body);

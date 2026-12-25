@@ -24,8 +24,8 @@ Models run on your computer. This is what LocaLM saves if you change nothing:
 | Images, music and video you generate | Until LocaLM stops. Save the ones you want to keep. |
 | Scheduled jobs, Knowledge, uploads, saved prompts | Yes, always |
 
-To keep your chats, set **Settings > Privacy & data > Session persistence** to **Keep a log** or **Keep everything**. To keep
-nothing from the coding agent either, set **Coder persistence override** to **Keep nothing**.
+To keep your chats, set **Settings > Privacy & data > What is kept** to **Keep a log** or **Keep everything**. To keep
+nothing from the coding agent either, set **Saved from the coder** to **Keep nothing**.
 
 ### What leaves your computer
 
@@ -37,7 +37,7 @@ nothing from the coding agent either, set **Coder persistence override** to **Ke
 | Model names and search words, and your token for that site if there is one. For downloads from Hugging Face this can be a login you made there with another program, such as `hf auth login`. | You look for a model or download one. If the vision file of a downloaded model is missing, LocaLM fetches it without asking. | Hugging Face, CivitAI, or the address you gave |
 | Your LocaLM version | [Update checks](#4-update-checks-network-policy-not-a-persistence-mode), while the page is open | LocaLM's update server |
 | The report you wrote and reviewed | You [send a bug report or feedback](#3-bug-reports-and-feedback) | LocaLM's bug-report server. It becomes a public GitHub issue. |
-| The numbers of reports you sent | You press **Refresh** in **Settings > System > Issues**, or run `localm issues` | LocaLM's bug-report server |
+| The numbers of reports you sent | You press **Refresh** in **Settings > System > Sent reports**, or run `localm issues` | LocaLM's bug-report server |
 | Plain downloads | LocaLM fetches a part it needs, such as the llama.cpp build. On Windows, setup asks before it downloads Microsoft's Visual C++ installer. | Mostly GitHub, PyPI, Hugging Face, and the servers of PyTorch, AMD and Microsoft |
 
 Each server also sees your IP address and the time.
@@ -181,6 +181,7 @@ Nothing it reads is kept.
 - The server also keeps its own log. For chat and the coding agent it uses the more private of `mode` and their own mode. With
   `chat_mode = privacy`, chats stay out of it even if `mode` is `full`.
 - Requests from other programs follow `mode`.
+- What LocaLM remembers about you follows the chat mode. [Memory](memory.md#privacy) has the details.
 - The chat and coder modes count only for you, the owner. With a [limited key](security.md) the server logs everything by `mode`, the
   chat page included.
 
@@ -426,7 +427,7 @@ bug report, and the text becomes a public issue too.
 
 LocaLM remembers the numbers and titles of the last 100 reports you sent in `bug-reports/filed-issues.json`, in privacy mode only
 until it stops.
-**Refresh** in **Settings > System > Issues** and `localm issues` ask the bug-report server for the state of each one. If Network
+**Refresh** in **Settings > System > Sent reports** and `localm issues` ask the bug-report server for the state of each one. If Network
 access is off, they do not ask.
 
 ## 4. Update checks (network policy, not a persistence mode)
@@ -473,7 +474,7 @@ LocaLM does not delete session logs, transcripts or job results on its own.
 | What | How |
 |---|---|
 | One chat | **Delete conversation** in the sidebar |
-| All chats of your key | **Settings > Privacy & data > Your data > Delete all conversations** |
+| All chats of your key | **Settings > Privacy & data > My data > Delete all conversations** |
 | Session logs and transcripts | Delete the files in `sessions/`. The coding agent's transcripts are in `.localcoder/sessions/` of each project. |
 | A coding session | The delete button in its entry on the Coder page. The log in `sessions/` and the transcript in the project stay. |
 | Lessons of the coding agent | `localm coder --forget-episodes` in the project folder. Delete files in `coder/pending_lessons/` by hand. |

@@ -106,7 +106,7 @@ test("scan-reason: an unconfigured ComfyUI workdir surfaces the config hint, not
   // Negative case: the old bare "Added 0" text must be gone.
   assert.ok(!/Added 0/.test(msg), `must not show a bare "Added 0" (got: ${msg})`);
   // The humanized reason must point the user at where to fix it.
-  assert.match(msg, /workdir/i, `must name the missing workdir (got: ${msg})`);
+  assert.match(msg, /No ComfyUI folder is set/, `must name the missing folder (got: ${msg})`);
   assert.match(msg, /Settings/i, `must point the user to Settings (got: ${msg})`);
 });
 
@@ -190,5 +190,5 @@ test("scan-reason: scanResultMessage maps method reasons directly (unit)", async
   // The notfound and success mappings are already exercised end to end via the
   // click-driven tests above; this unit layer keeps one representative case.
   const unconfigured = fn({ added: 0, skipped: 0, method: "none (comfy_workdir not configured)" });
-  assert.ok(!/Added 0/.test(unconfigured) && /workdir/i.test(unconfigured) && /Settings/i.test(unconfigured));
+  assert.ok(!/Added 0/.test(unconfigured) && /No ComfyUI folder is set/.test(unconfigured) && /Settings/i.test(unconfigured));
 });

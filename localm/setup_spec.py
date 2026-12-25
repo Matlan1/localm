@@ -216,10 +216,10 @@ OWN_LABEL = "I will build or provide my own (skip the download)"
 OWN_INSTALLED = "own-build"
 OWN_INSTALLED_LABEL = "your own build; it stays as it is, nothing is downloaded"
 #: The marks behind an entry, in the order they are written.
-CHOSEN, INSTALLED, RECOMMENDED = "your earlier choice", "installed", "recommended"
+CHOSEN, INSTALLED, RECOMMENDED = "my earlier choice", "installed", "recommended"
 
-CARD_LINE = "Your graphics card: {card}"
-CARDS_LINE = "Your graphics cards: {card}"
+CARD_LINE = "My graphics card: {card}"
+CARDS_LINE = "My graphics cards: {card}"
 RUNS_HEADING = "Runs on this PC:"
 OTHER_HEADING = "For other hardware:"
 UNREAD_LINE = "LocaLM could not read your graphics card. Pick the build that fits it:"
@@ -260,12 +260,13 @@ REASONS = {
                                 "installed; try it if {first} has problems",
     "any-card": "uses your graphics card if its driver supports Vulkan, otherwise the processor",
     "needs-card": "needs a graphics card",
+    "needs-driver": "needs a graphics card with a working driver",
     "apple": "for Apple Silicon",
     "processor": "runs on the processor only",
     "no-card": "no graphics card found; runs on the processor",
 }
 FOUND_SUFFIX = "; found: {found}"
-CPU_CHOSEN = "your choice: runs on the processor only"
+CPU_CHOSEN = "my choice: runs on the processor only"
 NO_CARD_NAME = "graphics card"
 UNNAMED_CARD = "{maker} graphics chip"
 
@@ -395,6 +396,8 @@ def backend_rows(det, cpu_only: bool = False, installed: tuple = (),
         rows.append(MenuRow(UNREAD_LINE))
     else:
         cards = card_names(det)
+        if _hw().waits_for_driver(det):
+            rows.append(MenuRow(_hw().driver_missing(det)))
         if cards:
             line = CARDS_LINE if len(cards) > 1 else CARD_LINE
             rows.append(MenuRow(line.format(card=", ".join(cards))))

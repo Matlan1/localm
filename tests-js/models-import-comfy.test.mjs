@@ -165,7 +165,7 @@ test("import-comfy: a managed ComfyUI install shows the quick-fill row and it fi
   await flush();
   const body = window.document.getElementById("modal-body");
   const buttons = [...body.querySelectorAll("button")];
-  const managedBtn = buttons.find((b) => b.textContent.includes("localm's own ComfyUI"));
+  const managedBtn = buttons.find((b) => b.textContent.includes("LocaLM's own ComfyUI"));
   assert.ok(managedBtn, "the managed-ComfyUI quick-fill button exists");
   assert.equal(managedBtn.closest(".row").style.display, "flex", "its row becomes visible once installed resolves true");
   const input = body.querySelector("input[type=text]");
@@ -177,7 +177,7 @@ test("import-comfy: a managed ComfyUI install shows the quick-fill row and it fi
 // visible, so "not offered" means the row is display:none, not that the button
 // is absent from the DOM.
 function managedRowOf(body) {
-  const btn = [...body.querySelectorAll("button")].find((b) => b.textContent.includes("localm's own ComfyUI"));
+  const btn = [...body.querySelectorAll("button")].find((b) => b.textContent.includes("LocaLM's own ComfyUI"));
   return btn ? btn.closest(".row") : null;
 }
 

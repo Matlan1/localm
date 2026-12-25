@@ -1605,6 +1605,8 @@ Scope: `memory`. These routes exist while the plugin is active. In privacy mode 
 - An item has `id`, `text`, `importance`, `source`, `kind`, `uses` and `updated`. A correction has `id`, `action`,
   `proposed_text`, `target_id`, `target_text`, `confidence`, `created` and `target_updated`.
 - `embedder_missing` in the list names an embedding model that is not installed.
+- Deleting a fact, with `DELETE` or `PUT`, deletes the suggestions about it, too. If a file of the suggestions was damaged, what could
+  not be read in it is deleted, and the answer has `suggestions_lost: true`.
 - `POST /consolidate` also returns `evicted_user`, how many facts you entered went to the archive because the memory was full. If the
   archive cannot be written, it returns `archive_failed: true` and drops nothing. With `"status": "skipped"` and `"reason": "archive"`
   it did not start for that reason. Both come with a sentence in `warning`.
@@ -1613,7 +1615,7 @@ Scope: `memory`. These routes exist while the plugin is active. In privacy mode 
 |---|---|
 | `400` | The text is empty |
 | `404` | No such fact, correction or archived fact |
-| `409` | Another program is writing |
+| `409` | Another program is writing, or uses a file of the memory. Nothing was changed. |
 | `413` | More than 256 facts, or a fact over 500 characters. Nothing was saved. A longer one from an older version may stay or lose parts. A list that is already over 256 may be edited, but not made longer. |
 | `500` | The old value could not be archived, or the model gave no usable list |
 | `503` | No model is loaded |
@@ -1622,6 +1624,10 @@ For a fact that is too long, the answer also has `too_long` with `chars` (its le
 
 When a chat uses memories, the reply has the header `X-Localm-Memory` with JSON of at most 4 KB: `n` (how many), `items`,
 `degrade` (why the search was limited) and `saved`.
+
+The items are the memories the model got. `fp` is a fingerprint of the stored text. A memory given in part has `of`, its length in
+characters, and `parts`, the ranges that were given. When these do not fit, `parts` is one range from 0 that is as long as all of
+them.
 
 | `degrade` | Meaning |
 |---|---|

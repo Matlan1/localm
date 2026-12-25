@@ -242,9 +242,9 @@ def _uv() -> str:
 
 
 def _run_kwargs() -> dict:
-    from localm import config
+    from localm import config, selfcmd
     env = {k: v for k, v in config.contained_pip_env().items()
-           if not k.upper().startswith("UV_") or k.upper() == "UV_CACHE_DIR"}
+           if not k.upper().startswith("UV_") or k.upper() in ("UV_CACHE_DIR", *selfcmd.UV_CERTIFICATES)}
     kw: dict = {"env": env, "stdin": subprocess.DEVNULL}
     if os.name == "nt":
         kw["creationflags"] = subprocess.CREATE_NO_WINDOW

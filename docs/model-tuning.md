@@ -106,9 +106,9 @@ localm run llama3.2-3b --no-server -g 20     # for one session
 | **Graphics card** (Basic view) | `n_gpu_layers` | Automatic | **Do not use it** runs models on the processor. |
 | **GPU layers (next load)** | `n_gpu_layers` | 99 | 99 puts on what fits, 999 always puts on all, other numbers are used as given. |
 | **Auto-size GPU layers from VRAM** | `n_gpu_layers_auto` | on | If off, 99 also means all layers, and a model that does not fit is slow or fails to load. |
-| **Reserved VRAM overhead (MB)** | `vram_overhead_mb` | 1500 | Video memory kept back for the calculation itself. |
+| **VRAM kept free (MB)** | `vram_overhead_mb` | 1500 | Video memory kept back for the calculation itself. |
 
-Warning: a lower **Reserved VRAM overhead** can crash the model or hang the graphics driver.
+Warning: a lower **VRAM kept free** can crash the model or hang the graphics driver.
 
 A model that reads images has a second part, the projector, which also takes video memory. Set the environment variable
 `LOCALM_MTMD_CPU=1` before you start LocaLM to keep it on the processor. Reading images is then much slower.
@@ -357,5 +357,5 @@ off:
 localm config gguf_unpin_host_weights true
 ```
 
-In the page it is **Keep host weights unpinned** (Advanced view), off by default. Reading a long prompt then takes several times
+In the page it is **Prevent freezing while large models load** (Advanced view), off by default. Reading a long prompt then takes several times
 as long. The speed of the answer itself stays the same.

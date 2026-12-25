@@ -50,9 +50,8 @@ dependencies = [
     "filelock>=4.4.2",
     # The updater's dependency step runs the uv this package installs into the
     # venv (localm.uv_tool.bundled_uv), found without PATH.
-    # Below 0.14: from 0.14 an unset UV_SYSTEM_CERTS means the system certificate
-    # store on Windows and macOS instead of uv's bundled roots.
-    "uv>=0.13.11,<0.14",
+    # From 0.13.17 uv reads UV_TLS_CA_STORE (localm.selfcmd.uv_certificates).
+    "uv>=0.13.17,<0.15",
     # Reads another process's environment on Windows, Linux and macOS: the coder
     # finds what an MCP server left behind by the label it set there
     # (localm.procs.find_labelled).

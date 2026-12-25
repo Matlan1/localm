@@ -90,7 +90,7 @@ def cards_and_kernels(binary_dir: Path) -> Optional[tuple[list, set[str]]]:
 def unsupported_gpu_detail(binary_dir: Optional[Path] = None) -> str:
     """A sentence naming the card whose gfx target the installed runtime has no
     kernels for, and the command that fixes it; "" when every card the HIP
-    runtime reports is covered or the question cannot be answered. Starts with
+    runtime reports is covered or left out, or the question cannot be answered. Starts with
     a space so it can be appended to a crash report."""
     try:
         if binary_dir is None:
@@ -101,8 +101,11 @@ def unsupported_gpu_detail(binary_dir: Optional[Path] = None) -> str:
         found = cards_and_kernels(binary_dir)
         if found is None:
             return ""
+        from localm.card_code import unfit_cards
+        from localm.setup_llama.card_family import engine
+        left_out = {c.chip for c in unfit_cards(engine(binary_dir))}
         cards, have = found
-        missing = [a for a in used_cards(cards) if a not in have]
+        missing = [a for a in used_cards(cards) if a not in have and a not in left_out]
     except Exception as e:  # noqa: BLE001 - a diagnostic must never replace the crash report
         logger.warning("gpu targets: the runtime check failed (%s: %s)",
                        type(e).__name__, e)

@@ -43,6 +43,7 @@ from localm.storekit import NamespaceLockRegistry, atomic_write as _storekit_ato
 from localm.textlang import (MIN_COMPOUND_CHARS, foreign_language, has_foreign_word, one_in_other,
                              small_words, telling_words, without_accents)
 
+from . import position
 from .corrections import PendingCorrection
 from .record import MemoryRecord
 from .relevance import generic_tokens, lexical_match
@@ -128,6 +129,27 @@ class DeferredEmbed:
         return fn(texts)
 
 
+class _AskedTogether:
+    """The embed callable for the texts of one recall: all are embedded in one call."""
+
+    def __init__(self, embed_fn: EmbedFn, texts: list[str]):
+        self._fn, self._texts = embed_fn, texts
+        self._vectors: dict = {}
+
+    @property
+    def unavailable(self) -> bool:
+        return getattr(self._fn, "unavailable", False)
+
+    @property
+    def english_only(self) -> bool:
+        return english_only(self._fn)
+
+    def __call__(self, texts: list[str]) -> list[list[float]]:
+        if not self._vectors:
+            self._vectors = dict(zip(self._texts, self._fn(self._texts), strict=True))
+        return [self._vectors[t] for t in texts]
+
+
 class EmbeddedAhead:
     """Vectors computed before the namespace lock was taken, as an embed callable.
     A text it holds no vector for raises EmbedderUnavailable, so a writer stores
@@ -203,15 +225,18 @@ _STOPWORDS = frozenset(
 )
 
 
-def _shares_word(words: set, held: set, telling: frozenset) -> bool:
-    """Whether *held* has one of *words* that is no small word of the language of the two
-    texts, given by their *telling* words, with or without its accents; in a language other
-    than English also as part of a longer word. The only word of a message is never small."""
+def shared_words(words: set, held: set, telling: frozenset) -> set:
+    """Those of *words*, without accents, that *held* has and that are no small word of the
+    language of the two texts, given by their *telling* words; in a language other than
+    English also as part of a longer word. The only word of a message is never small."""
     small = small_words(telling) if len(words) > 1 else frozenset()
     asked = {without_accents(w) for w in words - small}
     kept = {without_accents(h) for h in held - small}
-    return bool(asked & kept) or (foreign_language(telling) is not None and any(
-        one_in_other(w, h) for w in asked if len(w) >= MIN_COMPOUND_CHARS for h in kept))
+    found = asked & kept
+    if foreign_language(telling) is not None:
+        found |= {w for w in asked - found if len(w) >= MIN_COMPOUND_CHARS
+                  and any(one_in_other(w, h) for h in kept)}
+    return found
 
 
 def _content_tokens(text: str) -> set:
@@ -508,8 +533,19 @@ def _namespace_write_lock(ns_hash: str, store_file: Path, op: str,
         gate.release()
 
 
+class MemoryFileInUse(CollectionLockedError):
+    """A file of a memory cannot be opened or written right now. Nothing was deleted."""
+
+    def __init__(self) -> None:
+        RuntimeError.__init__(self, "A file of this memory cannot be opened right now, another program "
+                                    "may be using it. Nothing was deleted. Try again in a moment.")
+
+
 class MemoryStore:
     """JSONL-backed store for one ``(principal, agent, scope_key)`` namespace."""
+
+    #: A delete found a damaged file of suggestions and deleted what could not be read in it.
+    suggestions_lost = False
 
     def __init__(self, principal: str, agent: str, scope_key: str = "", *,
                  root: Optional[Path] = None) -> None:
@@ -647,6 +683,7 @@ class MemoryStore:
     def _load(self) -> None:
         self._records = []
         self._telling_of: dict[str, frozenset] = {}
+        self._words_of: dict[str, set] = {}
         self._carried = []
         if self._file.is_file():
             # split_jsonl, not splitlines(): splitlines() also breaks on
@@ -885,11 +922,14 @@ class MemoryStore:
             return rec
 
     def delete(self, mem_id: str, *, save: bool = True) -> bool:
-        """Drop the record *mem_id*, and with it the temporary files of a write of this
-        namespace that was cut off, which can hold its text. False when there is none."""
+        """Drop the record *mem_id*, and with it the suggestions about it and the temporary
+        files of a write of this namespace that was cut off, which can hold its text. False
+        when there is none. Raises MemoryFileInUse, with the record still there, when a file
+        of the suggestions cannot be opened or written."""
         with self._wlock('a delete'):
             if save:
                 self._load()
+                self.drop_suggestions({mem_id})
             before = len(self._records)
             self._records = [r for r in self._records if r.id != mem_id]
             self._bm25 = None
@@ -915,7 +955,8 @@ class MemoryStore:
         inside its dedup key) - both hold the same verbatim user text as the
         forgotten archive.
 
-        The default is False; the CLI passes True.
+        The default is False; the CLI passes True. A file that cannot be deleted is logged
+        and named by ``remnants``.
         """
         with self._wlock('a clear'):
             self._records = []
@@ -925,9 +966,9 @@ class MemoryStore:
             self._dim = None
             self._save()
             if include_forgotten:
-                self._forgotten_file().unlink(missing_ok=True)
-                self._corrections_file().unlink(missing_ok=True)
-                self._dismissed_file().unlink(missing_ok=True)
+                # What was said up to now is not learned again.
+                position.move_all(self._file)
+                self._remove([self._forgotten_file(), self._corrections_file(), self._dismissed_file()])
             self._remove(self._leftovers())
 
     def remnants(self) -> list[str]:
@@ -1161,6 +1202,15 @@ class MemoryStore:
                 and not (asked is not None and foreign_language(asked | self._telling(r))) else 0.0
                 for r in self._records]
 
+    def _opens_profile(self, query: str, embed_fn: Optional[EmbedFn]) -> bool:
+        """Whether *query* is about the asker and cannot be judged by meaning. In a language
+        the embedding model does not know, only one content word at most ("wie ist mein
+        name") says so."""
+        usable, reason = self._vector_status(embed_fn, query)
+        few = (reason != "model_language"
+               or len(_content_tokens(query) - small_words(telling_words(query))) <= 1)
+        return not usable and few and _is_self_referential(query)
+
     def _english_nearest(self, query: str, embed_fn: Optional[EmbedFn]) -> list[int]:
         """The positions of the at most TRUST_FALLBACK_K records nearest in meaning to a
         *query* in another language, among those whose own text shows no foreign word and
@@ -1230,14 +1280,22 @@ class MemoryStore:
             diagnostics["degrade_reason"] = None       # semantic signal active
         return _maxnorm(out)
 
-    def _eligible(self, query: str, embed_fn: Optional[EmbedFn]) -> list[bool]:
+    def _held(self, record: MemoryRecord) -> set:
+        """``_content_tokens`` of *record*, kept per text until the next load."""
+        words = self._words_of.get(record.text)
+        if words is None:
+            words = self._words_of[record.text] = _content_tokens(record.text)
+        return words
+
+    def _eligible(self, query: str, embed_fn: Optional[EmbedFn]) -> list[str]:
         """Per-record ABSOLUTE relevance eligibility for the recall precision
         gate: a record is eligible for injection only when the query shares a
         CONTENT word with it (lexical) OR its raw cosine to the query clears
         REL_COS_MIN (semantic, when vectors are usable). A record failing BOTH is
         dropped, so recall stays SILENT when nothing is relevant. The query is
         embedded once here - a single short-string embed against the cached embedder
-        singleton, negligible next to the turn's own inference."""
+        singleton, negligible next to the turn's own inference. A record is told by what
+        let it in, "meaning" or "word", one that is not eligible by ""."""
         q_tokens = _content_tokens(query)
         usable, _reason = self._vector_status(embed_fn, query)
         cos = None
@@ -1259,7 +1317,7 @@ class MemoryStore:
         # query (see relevance.lexical_match), so a generic word ("model", "local")
         # does not pull the same summaries into every turn. Trusted facts and
         # semantic records keep the single-word hit.
-        rec_tokens = [_content_tokens(r.text) for r in self._records]
+        rec_tokens = [self._held(r) for r in self._records]
         asked = telling_words(query)
         telling = [asked | self._telling(r) for r in self._records]
         is_episode = [r.kind == "episodic" and r.source not in TRUSTED_SOURCES
@@ -1272,10 +1330,8 @@ class MemoryStore:
         fact_tokens = (q_tokens - frequent) or q_tokens
         lex_hits = [lexical_match(q_tokens - small_words(telling[i]),
                                   rec_tokens[i], generic) if is_episode[i]
-                    else _shares_word(fact_tokens, rec_tokens[i] - (frequent - fact_tokens),
-                                      telling[i])
-                    for i in range(len(self._records))]
-        sem_hits = [cos is not None and cos[i] >= REL_COS_MIN
+                    else bool(shared_words(fact_tokens, rec_tokens[i] - (frequent - fact_tokens),
+                                           telling[i]))
                     for i in range(len(self._records))]
         # A LEXICAL HIT RAISES THE BAR FOR EVERYTHING ELSE. When the query shares a
         # content word with some record, that word says what the query is about, so
@@ -1284,15 +1340,15 @@ class MemoryStore:
         # strong paraphrase, so a semantic-only record can out-rank a
         # lexical-only one.
         REL_COS_COMPANION = 0.75
-        if any(lex_hits) and cos is not None:
-            return [lex_hits[i] or cos[i] >= REL_COS_COMPANION
-                    for i in range(len(self._records))]
-        return [lex_hits[i] or sem_hits[i] for i in range(len(self._records))]
+        bar = REL_COS_COMPANION if any(lex_hits) else REL_COS_MIN
+        return ["meaning" if cos is not None and cos[i] >= bar else "word" if lex_hits[i] else ""
+                for i in range(len(self._records))]
 
-    def recall(self, query: str, *, k: int = 6, embed_fn: Optional[EmbedFn] = None,
+    def recall(self, query: str, *, also: str = "", k: int = 6, embed_fn: Optional[EmbedFn] = None,
                reinforce: bool = False, now: Optional[float] = None,
                diagnostics: Optional[dict] = None) -> list[MemoryRecord]:
-        """Top-*k* records for *query* by relevance+recency+importance.
+        """Top-*k* records for *query* by relevance+recency+importance. *also* is a second
+        text to search for: each is judged on its own, the better result counts per record.
 
         ``reinforce=True`` bumps last_used/uses on the returned records (a WRITE):
         the caller passes ``reinforce=gating.writes_allowed(surface)`` so privacy
@@ -1302,7 +1358,8 @@ class MemoryStore:
         recall's observability (``degrade_reason`` - why the semantic/cosine signal
         was not used, or None when it was; ``n_records``/``n_vectors``/
         ``n_recalled``) so a caller can surface "used N memories" + the degrade
-        reason. Default None keeps the call side-effect-free."""
+        reason, with ``matches`` (record id -> passages.Match) and ``common`` (words of many
+        records). Default None keeps the call side-effect-free."""
         if not (query or "").strip() or not self._records:
             if diagnostics is not None:
                 diagnostics.update({"degrade_reason": None,
@@ -1312,7 +1369,12 @@ class MemoryStore:
             return []
         k = max(1, min(int(k), K_CAP))
         now = time.time() if now is None else now
+        texts = [query, also] if also.strip() and also != query else [query]
+        if embed_fn is not None:
+            embed_fn = _AskedTogether(embed_fn, texts)
         rel = self._relevance(query, embed_fn, diagnostics=diagnostics)
+        if len(texts) > 1:
+            rel = [max(pair) for pair in zip(rel, self._relevance(also, embed_fn), strict=True)]
         # Recency is RAW exponential decay (already in [0,1]), NOT max-normalised:
         # max-normalising would make the newest record always score 1.0, so recall
         # could never fall silent on a store of only stale/irrelevant memories.
@@ -1337,6 +1399,10 @@ class MemoryStore:
         # query (lexical content-word hit or cosine over REL_COS_MIN); an off-topic
         # turn injects nothing rather than the top-k.
         eligible = self._eligible(query, embed_fn)
+        if len(texts) > 1:
+            # "meaning" before "word" before "".
+            eligible = [min(pair, key=("meaning", "word", "").index)
+                        for pair in zip(eligible, self._eligible(also, embed_fn), strict=True)]
         # With the semantic signal degraded the gate above is LEXICAL-ONLY, and
         # exact content-word overlap misses every paraphrase ("what is my name" vs
         # "User is called Sam" share nothing). Rather than falling back to the
@@ -1352,30 +1418,27 @@ class MemoryStore:
         # installed: low_coverage alone degrades any store whose backfill has not
         # caught up yet.
         hits = [(s, r) for s, i, r in scored if s > FLOOR and eligible[i]][:k]
-        usable, reason = self._vector_status(embed_fn, query)
         promoted = 0
-        if reason == "model_language" and not hits:
-            for i in self._english_nearest(query, embed_fn):
-                eligible[i] = True
-            hits = [(s, r) for s, i, r in scored if eligible[i]][:k]
+        if not hits:
+            near = [i for text in texts if self._vector_status(embed_fn, text)[1] == "model_language"
+                    for i in self._english_nearest(text, embed_fn)]
+            for i in near:
+                eligible[i] = "weak"
+            hits = [(s, r) for s, i, r in scored if i in near][:k]
         # ONLY when the recall would otherwise be SILENT: an on-topic query that
         # already found a lexical hit must not have unrelated trusted facts dragged
         # in behind it. And only for a SELF-REFERENTIAL query - without that the
         # fallback cannot tell "what is my name" from "recommend a pasta recipe"
         # (identical zero-overlap inputs) and would re-inject unrelated profile
         # facts on every off-topic turn.
-        # In a language the embedding model does not know, only a query of one content
-        # word at most ("wie ist mein name") opens it.
-        few = (reason != "model_language"
-               or len(_content_tokens(query) - small_words(telling_words(query))) <= 1)
-        if not usable and not hits and few and _is_self_referential(query):
+        if not hits and any(self._opens_profile(text, embed_fn) for text in texts):
             for _s, i, r in scored:                    # score order: best trusted first
                 if promoted >= TRUST_FALLBACK_K:
                     break
                 if eligible[i] or _s <= FLOOR:
                     continue                            # already in, or below the floor
                 if r.source in TRUSTED_SOURCES:
-                    eligible[i] = True
+                    eligible[i] = "weak"
                     promoted += 1
             if promoted:
                 hits = [(s, r) for s, i, r in scored if s > FLOOR and eligible[i]][:k]
@@ -1429,6 +1492,10 @@ class MemoryStore:
             diagnostics["n_records"] = len(self._records)
             diagnostics["n_vectors"] = len(self._vectors)
             diagnostics["n_recalled"] = len(results)
+            from .passages import Match
+            how = {r.id: eligible[i] for _s, i, r in scored}
+            diagnostics["matches"] = {r.id: Match(how[r.id]) for _s, r in hits}
+            diagnostics["common"] = generic_tokens([self._held(r) for r in self._records])
             # How many facts only made it in through the trust fallback, i.e.
             # because the semantic signal was unavailable. The caller already
             # surfaces degrade_reason ("keyword-only matching") alongside it.
@@ -1778,7 +1845,7 @@ class MemoryStore:
                 raw = data                       # unstamped bare array
             else:
                 return set()
-            return {tuple(k) for k in raw if isinstance(k, (list, tuple))}
+            return {tuple(k) for k in raw if isinstance(k, (list, tuple)) and k}
         except (json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError, RecursionError):
             from localm.debuglog import logger as _dbg
             _dbg.warning(
@@ -1794,6 +1861,31 @@ class MemoryStore:
             return
         self._atomic_write(df, json.dumps(
             {"v": FORMAT_VERSION, "keys": [list(k) for k in trimmed]}))
+
+    def drop_suggestions(self, gone: set) -> None:
+        """Take the suggestions about the records with the ids *gone*, waiting and turned
+        down, off the disk: they hold the text. What cannot be read in a damaged file goes
+        too, and ``suggestions_lost`` is then True. Raises MemoryFileInUse when a file
+        cannot be opened or written."""
+        with self._wlock('a delete'):
+            try:
+                waiting, rejected = self._load_corrections(), self._load_dismissed()
+                cf = self._corrections_file()
+                damaged = not rejected and self._dismissed_file().is_file()
+                lines = sum(bool(line.strip()) for line in cf.read_bytes().split(b"\n")) if cf.is_file() else 0
+                left = [c for c in waiting if c.target_id not in gone]
+                if len(left) != lines:
+                    self._save_corrections(left)
+                kept = {key for key in rejected if key[0] not in gone}
+                if len(kept) != len(rejected) or damaged:
+                    self._save_dismissed(kept)
+            except OSError as e:
+                raise MemoryFileInUse from e
+            if len(waiting) != lines or damaged:
+                self.suggestions_lost = True
+                from localm.debuglog import logger as _dbg
+                _dbg.warning("memory %s: a file of the suggested changes was damaged, what could "
+                             "not be read in it was deleted", self._file)
 
     def propose_corrections(self, proposals: list[PendingCorrection]) -> int:
         """Append *proposals* to the pending-corrections sidecar, skipping any that

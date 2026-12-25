@@ -1158,7 +1158,7 @@ def install_python(version: str) -> Toolchain:
     refusal = python_install_refusal()
     if refusal:
         raise ToolchainError(f"Python {version} was not installed: {refusal}")
-    from localm import uv_tool
+    from localm import selfcmd, uv_tool
     uv = uv_tool.find_uv(uv_tool.install_root())
     if not uv:
         raise ToolchainError(f"Python {version} was not installed: uv was not found "
@@ -1168,7 +1168,7 @@ def install_python(version: str) -> Toolchain:
         raise ToolchainError("Python was not installed: localm's home folder is unknown")
     target = base / "python"
     target.mkdir(parents=True, exist_ok=True)
-    env = user_command_env()
+    env = selfcmd.uv_certificates(user_command_env())
     env["UV_PYTHON_INSTALL_DIR"] = str(target)
     env.pop("UV_PYTHON_DOWNLOADS", None)
     from localm.debuglog import logger

@@ -106,6 +106,8 @@ def collect_diagnostics(context: Optional[dict] = None) -> dict:
                 f"detection failed ({det.probe_error or 'adapter enumeration did not run'})")
         else:
             diag["gpu_vendors"] = det.vendors or []
+        if det.driverless:
+            diag["gpu_without_driver"] = [*det.driverless, *["restart needed"] * det.driver_restart]
         # recommended_install_backend, NOT det.recommended: the latter is the
         # blanket "vulkan whenever any GPU is present" value and can contradict
         # what the installer would actually provision.

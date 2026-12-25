@@ -5,7 +5,10 @@ registries:
   amd-rocm-wheels:
     type: python-index
     url: https://repo.amd.com/rocm/whl/gfx103X-all/
-# labels: []: the pull requests get no label. A label starts CI again on the same commit.
+# labels: a name this repository has no label of, which Dependabot leaves out, so the pull requests
+# get no label. With an empty list they get the default ones. A label starts CI again on the same commit.
+# Dependabot comments on each pull request that `no-label` could not be found. Do not create that
+# label and do not remove the name: either one brings labels back.
 updates:
   # "uv" (not "pip"): native support for pyproject.toml + uv.lock together, GA since
   # 2025-03. The generic "pip" ecosystem only bumps pyproject.toml's version pin and
@@ -17,7 +20,7 @@ updates:
       - amd-rocm-wheels
     schedule:
       interval: "weekly"
-    labels: []
+    labels: ["no-label"]
     # Minor and patch updates arrive as one pull request; major updates and the
     # packages under exclude-patterns keep a pull request each.
     groups:
@@ -66,17 +69,11 @@ updates:
       # release is still proposed.
       - dependency-name: "regex"
         versions: ["2026.11.25"]
-      # From uv 0.14 an unset UV_SYSTEM_CERTS means the system certificate store on
-      # Windows and macOS instead of uv's bundled roots. localm's setup falls back by
-      # unsetting it, and in-app installs run the locked uv without it. Lift once both
-      # set UV_SYSTEM_CERTS=false where they want the bundled roots.
-      - dependency-name: "uv"
-        versions: [">=0.14.0"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
-    labels: []
+    labels: ["no-label"]
     groups:
       actions-minor-and-patch:
         patterns:
@@ -93,7 +90,7 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    labels: []
+    labels: ["no-label"]
     groups:
       npm-minor-and-patch:
         patterns:
