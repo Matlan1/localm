@@ -34,6 +34,7 @@ test("a turn that reasoned and went straight to a tool call reads Thoughts, not 
   const { window } = loadApp();
   const s = coderSession(window);
   window.handleCoderEvent(s, { type: "reasoning", text: "I should start the server." });
+  window.paintLiveBlock(s);
   assert.equal(s.feedEl.querySelector(".think-block summary").textContent, "Thinking…");
   window.handleCoderEvent(s, { type: "tool_call", tool: "run_shell", call_id: "c1", args: {} });
   assert.equal(s.feedEl.querySelector(".think-block summary").textContent, "Thoughts");
@@ -45,5 +46,6 @@ test("FIRES-CONTROL: a turn still reasoning keeps reading Thinking", () => {
   const s = coderSession(window);
   window.handleCoderEvent(s, { type: "reasoning", text: "still going" });
   window.handleCoderEvent(s, { type: "reasoning", text: " and going" });
+  window.paintLiveBlock(s);
   assert.equal(s.feedEl.querySelector(".think-block summary").textContent, "Thinking…");
 });

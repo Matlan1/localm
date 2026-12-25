@@ -582,7 +582,7 @@
   "coder.confirm.askerPrefix": "Unteragent ",
   "coder.confirm.askerSuffix": " fragt",
   "coder.confirm.autoApprovedToast": "{tool} ist für den Rest dieser Sitzung zugelassen",
-  "coder.confirm.noReply": "LocaLM hat Ihre Antwort noch nicht bekommen. Ist es in mehreren Fenstern offen? Schließen Sie eines und antworten Sie noch einmal.",
+  "coder.confirm.noReply": "LocaLM hat Ihre Antwort noch nicht erhalten. Bitte antworten Sie noch einmal.",
   "coder.confirm.noLongerPending": "Diese Frage ist nicht mehr offen.",
   "coder.confirm.rejectBtn": "Ablehnen",
   "coder.controls.applyBtn": "Übernehmen",

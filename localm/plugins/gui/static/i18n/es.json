@@ -595,7 +595,7 @@
   "coder.confirm.askerPrefix": "el subagente ",
   "coder.confirm.askerSuffix": " pregunta",
   "coder.confirm.autoApprovedToast": "{tool} se aprueba automáticamente el resto de esta sesión",
-  "coder.confirm.noReply": "LocaLM aún no recibió tu respuesta. ¿Está abierto en varias ventanas? Cierra una y responde otra vez.",
+  "coder.confirm.noReply": "LocaLM aún no recibió tu respuesta. Responde otra vez, por favor.",
   "coder.confirm.noLongerPending": "Esta pregunta ya no está abierta.",
   "coder.confirm.rejectBtn": "Rechazar",
   "coder.controls.applyBtn": "Aplicar",
