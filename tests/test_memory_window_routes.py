@@ -327,6 +327,7 @@ def switch(monkeypatch):
     on = {"memory_enabled": True, "memory_auto_consolidate": True}
     monkeypatch.setattr("localm.config.load_config", lambda *_a, **_kw: dict(on))
     monkeypatch.setattr("localm.config.load_config_checked", lambda: (dict(on), on.get("readable", True)))
+    monkeypatch.setattr("localm.plugins.lookup.is_available", lambda _name: True)
     return on
 
 
