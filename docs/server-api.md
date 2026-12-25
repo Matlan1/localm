@@ -309,6 +309,7 @@ These work as with OpenAI, with the differences given here:
 | `messages` | Roles `system`, `developer` (read as `system`), `user`, `assistant`, `tool`. See [Images and audio](#images-and-audio) for other content. |
 | `stream`, `stream_options` | `{"include_usage": true}` puts the usage into a last chunk of its own. Without it, the chunk with `finish_reason` has it. |
 | `max_tokens`, `max_completion_tokens` | The longest reply. Without it, or with 0, the setting applies (4096). Two different values are a `400`. |
+| `no_reply_limit` | `true`: without a `max_tokens` the reply has no limit, whatever the setting |
 | `temperature`, `top_p`, `seed` | The same seed repeats the same random choices. A reply can [still differ](#behaviour-notes). |
 | `stop` | A string or up to 16, each up to 1024 characters. The reply is cut before the first match. Not applied inside reasoning. |
 | `presence_penalty`, `frequency_penalty` | -2 to 2. GGUF models look at the last 64 tokens. A text diffusion model answers `400` to these and to `min_p`. |
@@ -628,7 +629,7 @@ The text is in `choices[0].text`. Works with GGUF, Transformers and EXL2/EXL3 mo
 | `prompt` | A string, or a list with exactly one string |
 | `echo` | `true` puts the prompt in front of the reply |
 | `logprobs` | 0 to 20, GGUF only. Returns `tokens`, `token_logprobs`, `top_logprobs` and `text_offset` for the reply. |
-| `max_tokens`, `temperature`, `top_p`, `top_k`, `min_p`, `seed`, `stop`, `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `cache_prompt`, `stream`, `stream_options` | As on chat |
+| `max_tokens`, `no_reply_limit`, `temperature`, `top_p`, `top_k`, `min_p`, `seed`, `stop`, `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `cache_prompt`, `stream`, `stream_options` | As on chat |
 | `grammar`, `grammar_lazy`, `grammar_triggers`, [optional samplers](#optional-samplers) | As on chat |
 
 - `tools`, `response_format`, `chat_template_kwargs` and the fields for [choosing a model](#which-model-answers) are ignored.
