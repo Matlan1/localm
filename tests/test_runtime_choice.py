@@ -28,6 +28,7 @@ def on(monkeypatch):
         monkeypatch.setattr(hwdetect, "machine_arch", lambda: arch)
         monkeypatch.setattr(hwdetect, "_rocm_toolkit_present", lambda: False)
         monkeypatch.setattr(hwdetect, "_cuda_compute_capabilities", lambda: [])
+        monkeypatch.setattr(hwdetect, "_win_driverless", lambda listed: ([], False))
     _on()
     return _on
 
@@ -716,3 +717,27 @@ def test_the_amd_rocm_refusal_names_the_card(on, monkeypatch):
         assets._resolve_amd_rocm_asset()
     assert e.value.message.startswith("amd-rocm has no build for your RX 580 (")
     assert "--backend vulkan" in e.value.message
+
+
+# --------------------------------------------------------------- a card without its driver
+
+@pytest.mark.parametrize("found, bare, best, reasons", [
+    ([], ["nvidia"], "cpu", {"cuda": "needs-driver", "vulkan": "needs-driver", "cpu": "processor",
+                             "sycl": "needs-intel"}),
+    (["intel"], ["nvidia"], "sycl", {"cuda": "needs-driver", "vulkan": "driver-only-beside",
+                                     "cpu": "processor"}),
+    ([], [], "cpu", {"cuda": "needs-nvidia", "vulkan": "needs-card", "cpu": "no-card"})])
+def test_a_card_without_its_driver_is_not_called_missing(monkeypatch, found, bare, best, reasons):
+    from localm import setup_spec
+    monkeypatch.setattr(hwdetect.sys, "platform", "win32")
+    monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
+    names = ["Intel UHD Graphics 770"] if found else []
+    det = hwdetect.Detection(vendors=found, gpu_names="\n".join(names).lower(), gpu_labels=names,
+                             driverless=bare)
+    builds = {b.key: b for b in runtime_choice.judge_builds(det)}
+    assert {k: builds[k].reason for k in reasons} == reasons
+    assert next(k for k, b in builds.items() if b.verdict == runtime_choice.BEST) == best
+    assert ("needs-driver" in runtime_choice.CANNOT_RUN
+            and (not bare or builds["cuda"].verdict == runtime_choice.OTHER))
+    first = setup_spec.backend_rows(det)[0].text
+    assert (first == hwdetect.driver_missing(det)) is bool(bare)

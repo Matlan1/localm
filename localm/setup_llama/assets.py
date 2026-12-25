@@ -200,6 +200,8 @@ def _resolve_amd_rocm_asset() -> tuple[str, Optional[str], None]:
             f"The amd-rocm build is made per AMD GPU family, and this machine's GPU could "
             f"not be read ({e}). Use --backend vulkan, which runs on any AMD GPU.") from e
     asset_tag = _AMD_ROCM_ASSET_TAG.get(fam)
+    if asset_tag is None and "amd" in det.driverless and "amd" not in det.vendors:
+        raise click.ClickException(hwdetect.driver_missing(det))
     if asset_tag is None:
         card = det.gpu_names.strip().replace("\n", ", ") or "none found"
         chips = ", ".join(det.gpu_archs) or "not readable"

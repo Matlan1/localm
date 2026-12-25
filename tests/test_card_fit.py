@@ -570,7 +570,7 @@ def setup(monkeypatch, unused, pc):  # noqa: F811
 
     def misfit(**kw):
         done = [s if isinstance(s, str) else s[0] for s in out.steps]
-        if out.fit is None or not done:
+        if out.fit is None or not done or out.fit.driver:
             return out.fit
         left = card_fit.Misfit(out.fit.card, torch="" if "pytorch" in done else out.fit.torch,
                                comfy="" if "comfy" in done else out.fit.comfy)
@@ -1117,3 +1117,89 @@ def test_no_update_installs_a_missing_pytorch(without_torch):
     updater_components.catch_up(without_torch)
     pending = updater_components.read_pending() or {}
     assert not [p for p in pending.get("components", []) if p.get("name") == "pytorch" and p.get("update")]
+
+
+# --------------------------------------------------------------- a card without its driver
+
+NO_DRIVER = "There is an NVIDIA card in this PC, but Windows has no working driver for it."
+
+
+def _bare(install, marker, *names, chip="nvidia:2786", **kw):
+    """:func:`install` with a card Windows has no driver for beside the cards *names*."""
+    install.set(marker, *names, **kw)
+    det = hwdetect.detect()
+    det.driverless, det.driverless_chips = [chip.partition(":")[0]], [chip]
+    return det
+
+
+@pytest.mark.parametrize("marker, names, kw", [
+    ("cpu b1", (), {}), ("sycl b1", (UHD,), {}), ("cuda b1 for=cuda-12", (), {}),
+    ("amd-rocm b1 for=gfx110x", ("AMD Radeon 780M Graphics",), {"archs": ["gfx1103"]})])   # runs on it
+def test_a_card_without_its_driver_is_told_until_not_now(install, marker, names, kw):
+    det = _bare(install, marker, *names, **kw)
+    said, later = card_fit.notice()
+    assert said.startswith(NO_DRIVER) and later == "To hear no more about it: localm setup-card --later"
+    fit = card_fit.misfit()
+    assert fit.sentence() == fit.driver and not (fit.made_for or fit.torch or fit.comfy)
+    card_fit.not_now(fit)
+    assert card_fit.notice() == [] and card_fit.is_later(card_fit.misfit(asked=True))
+    det.driver_restart = True
+    assert "only after a restart" in card_fit.notice()[0]
+    det.driver_restart, det.driverless_chips = False, ["nvidia:2c02"]   # another card of the same maker
+    assert card_fit.notice()[0].startswith(NO_DRIVER)
+
+
+def test_nothing_is_said_beside_a_card_that_works(install):
+    _bare(install, "cuda b1 for=cuda-12", RTX, chip="amd:164e")
+    assert card_fit.misfit(asked=True) is None
+
+
+def test_graphics_that_stop_models_come_before_a_card_without_a_driver(install):
+    _bare(install, "amd-rocm b1 for=gfx103x", "AMD Radeon 680M", archs=["gfx1035"])
+    assert card_fit.misfit().sentence().startswith("Your Radeon 680M is not used")
+    card_fit.not_now(card_fit.misfit())
+    assert card_fit.misfit().driver.startswith(NO_DRIVER)
+
+
+@pytest.mark.parametrize("args, code, more", [
+    ([], 0, ""), (["--later"], 0, "says nothing more about it until the cards change")])
+def test_setup_card_names_the_missing_driver_and_sets_nothing_up(setup, monkeypatch, args, code, more):
+    asked = []
+    monkeypatch.setattr(card_fit, "not_now", asked.append)
+    setup.fit = card_fit.Misfit("graphics card", driver=f"{NO_DRIVER} Install it.")
+    done = CliRunner().invoke(main, ["setup-card", *args])
+    assert done.exit_code == code and NO_DRIVER in done.output and more in done.output
+    assert setup.steps == [] and len(asked) == len(args) and "Nothing to set up" not in done.output
+
+
+@pytest.mark.parametrize("args, times", [(["--later"], 1), ([], 0)])
+def test_not_now_in_the_terminal_ends_a_failed_try_too(setup, monkeypatch, args, times):
+    forgotten = []
+    monkeypatch.setattr("localm.card_setup.forget_failure", lambda: forgotten.append(1))
+    setup.fit = card_fit.Misfit("graphics card", driver=NO_DRIVER)
+    CliRunner().invoke(main, ["setup-card", *args])
+    assert len(forgotten) == times
+
+
+def test_the_other_parts_are_set_up_beside_a_card_without_its_driver(setup):
+    setup.fit = card_fit.Misfit("graphics card", driver=f"{NO_DRIVER} Install it.")
+    setup.older = (True, False)
+    done = CliRunner().invoke(main, ["setup-card", "--yes"])
+    assert done.exit_code == 0 and NO_DRIVER in done.output and "pytorch" in setup.steps
+    assert "Not finished" not in done.output
+
+
+def test_the_page_gets_the_sentence_about_the_driver(monkeypatch):
+    monkeypatch.setattr("localm.card_setup.drop_misfit", lambda: None)
+    monkeypatch.setattr(card_fit, "is_later", lambda fit: False)
+    fit = card_fit.Misfit("graphics card", driver=NO_DRIVER)
+    state = setup_card._state(setup_card.Needed("graphics card", fit, False, False, False, {}))
+    assert (state["driver"], state["needed"], state["later"]) == (NO_DRIVER, None, False)
+
+
+def test_diagnostics_name_the_driver_and_no_setup(monkeypatch, capsys):
+    make_console_wide_and_plain(monkeypatch)
+    monkeypatch.setattr(card_fit, "misfit", lambda **kw: card_fit.Misfit("graphics card", driver=NO_DRIVER))
+    doctor._check_card_fit()
+    out = capsys.readouterr().out
+    assert NO_DRIVER in out and "setup-card" not in out

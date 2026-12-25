@@ -167,6 +167,8 @@ def test_a_start_says_why_the_runtime_was_kept(pc, tmp_path, cfg):  # noqa: F811
 
 @pytest.mark.parametrize("backend, cards, kw, installed, why, offered", [
     ("cuda", (RTX,), {}, "b11757", updater_runtime.NO_CARD, True),
+    ("cuda", (), {}, "b11757", updater_runtime.NO_DRIVER, False),
+    ("cuda", (RTX,), {}, "b11757", updater_runtime.NO_DRIVER, True),
     ("cuda", (UHD,), {}, "b11757", updater_runtime.NO_CARD, False),
     ("cuda", (RX,), {}, "b11757", updater_runtime.NO_CARD, False),
     ("cuda", (), {}, "b11757", updater_runtime.NO_CARD, False),
@@ -182,7 +184,8 @@ def test_a_kept_runtime_can_be_updated_once_its_card_is_back(pc, tmp_path, cfg, 
     _provision(inst, backend, installed)
     updater_runtime._record_kept(_lib(inst), backend, "b11757", "b11928", why)
     assert updater_parts.installed_parts(inst)["runtime_to_update"] == (
-        {"backend": backend, "build": "b11757"} if offered else None)
+        {"backend": backend, "build": "b11757",
+         **({"driver": True} if why == updater_runtime.NO_DRIVER else {})} if offered else None)
 
 
 def test_the_note_about_a_kept_runtime_goes_with_that_runtime(tmp_path, monkeypatch):
@@ -199,7 +202,8 @@ def test_the_note_about_a_kept_runtime_goes_with_that_runtime(tmp_path, monkeypa
     assert updater_parts._last_steps(None, inst)[0]["note"] == "kept your PyTorch"
 
 
-@pytest.mark.parametrize("why, again", [(updater_runtime.NO_CARD, False), ("no device", True)])
+@pytest.mark.parametrize("why, again", [
+    (updater_runtime.NO_CARD, False), (updater_runtime.NO_DRIVER, False), ("no device", True)])
 def test_a_start_leaves_what_an_update_kept_for_a_card_that_was_away(pc, tmp_path, cfg,  # noqa: F811
                                                                      monkeypatch, why, again):
     pc(UHD)
@@ -210,12 +214,13 @@ def test_a_start_leaves_what_an_update_kept_for_a_card_that_was_away(pc, tmp_pat
     assert updater_runtime.plan(_tree(tmp_path / "s"), inst)["reprovision"] is again
 
 
-def test_an_update_with_the_card_back_brings_the_kept_runtime_up_to_date(pc, tmp_path,
-                                                                         cfg):  # noqa: F811
+@pytest.mark.parametrize("why", [updater_runtime.NO_CARD, updater_runtime.NO_DRIVER])
+def test_an_update_with_the_card_back_brings_the_kept_runtime_up_to_date(pc, tmp_path,  # noqa: F811
+                                                                         cfg, why):  # noqa: F811
     pc(RTX)
     inst, staged = _tree(tmp_path / "inst"), _tree(tmp_path / "s")
     _provision(inst, "cuda", "b11757")
-    updater_runtime._record_kept(_lib(inst), "cuda", "b11757", "b11928", updater_runtime.NO_CARD)
+    updater_runtime._record_kept(_lib(inst), "cuda", "b11757", "b11928", why)
     assert updater_runtime.plan(staged, inst)["reprovision"] is False
     assert updater_runtime.plan(staged, inst, updating=True)["reprovision"] is True
 
@@ -268,6 +273,7 @@ def prepare(monkeypatch, tmp_path):
     """``_prepare_runtime`` for a plan; *loads* maps a backend to whether the installed
     runtime passes its test, *code* is what ``setup-llama`` ends with."""
     fetched = []
+    monkeypatch.setattr(hwdetect, "detect", lambda *a: Detection())
     monkeypatch.setattr(updater_runtime, "runtime_lib", lambda root: tmp_path / "lib")
     monkeypatch.setattr(job, "own_part", lambda *a: None)
     monkeypatch.setattr(job, "discard", lambda *a: None)
@@ -299,6 +305,25 @@ def test_an_update_leaves_the_runtime_of_a_card_that_is_away(prepare):
                             "why": "no graphics card it can use is in this PC now"}]
     assert out["notes"] == ["kept the cuda runtime b1: no graphics card it can use is in this PC "
                             "now. When the card is back: localm setup-llama --backend cuda --force"]
+
+
+def test_an_update_says_that_the_card_has_no_driver(prepare, monkeypatch, tmp_path):
+    from localm import updater_parts
+    monkeypatch.setattr(hwdetect, "detect", lambda *a: Detection(driverless=["nvidia"]))
+    _part, out, _fetched = prepare(_plan(away="cuda"), {"cpu": True})
+    assert out["kept"][0]["why"] == updater_runtime.NO_DRIVER
+    assert out["notes"] == ["kept the cuda runtime b1: Windows has no working driver for its graphics card. "
+                            "Once it has one: localm setup-llama --backend cuda --force"]
+    monkeypatch.setattr(updater_runtime, "plan", lambda *a: {
+        "backend": "cuda", "current": "b1", "card_back": updater_runtime.NO_DRIVER})
+    assert updater_parts.installed_parts(_tree(tmp_path / "inst"))["runtime_to_update"] == {
+        "backend": "cuda", "build": "b1", "driver": True}
+
+
+def test_a_driver_another_card_lacks_changes_nothing(prepare, monkeypatch):
+    monkeypatch.setattr(hwdetect, "detect", lambda *a: Detection(driverless=["amd"]))
+    _part, out, _fetched = prepare(_plan(away="cuda"), {"cpu": True})
+    assert out["kept"][0]["why"] == updater_runtime.NO_CARD
 
 
 def test_an_update_names_the_build_for_the_card_that_is_here(prepare):

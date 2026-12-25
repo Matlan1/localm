@@ -46,6 +46,8 @@ export const REMEDIES = {
       "localm setup-llama --backend {backend} --force"] },
     { "to": "said.runtimeCardBack", "may": "settings", "says": [
       "When the card is back: localm setup-llama --backend {backend} --force"] },
+    { "to": "said.runtimeDriverBack", "may": "settings", "says": [
+      "Once it has one: localm setup-llama --backend {backend} --force"] },
     { "to": "", "says": [
       " For the card that is here: localm setup-llama --backend {backend} --force"] },
     { "to": "remedy.newestBuild", "may": "settings", "says": [
@@ -278,6 +280,12 @@ export const REMEDIES = {
       "Note: '--tag latest' does not apply to the amd-rocm backend - it ships from lemonade-sdk's own release numbering ({any}), a different tag series, fixed by the localm release you are running. The setting stays and applies to every other backend"] },
     { "to": "said.packageBroken", "says": [
       "the package {name} is not complete ({any}), so it cannot be replaced safely"] },
+    { "to": "said.driverMissing", "says": [
+      "There is an {any} card in this PC, but Windows has no working driver for it. Install its driver and start LocaLM again, then LocaLM can use the card"] },
+    { "to": "said.driverRestart", "says": [
+      "There is an {any} card in this PC, but Windows uses its driver only after a restart. Restart the PC, then LocaLM can use the card"] },
+    { "to": "said.runtimeNoDriver", "says": [
+      "kept the {backend} runtime {name}: Windows has no working driver for its graphics card"] },
     { "to": "said.runtimeCardAway", "says": [
       "kept the {backend} runtime {name}: no graphics card it can use is in this PC now"] },
     { "to": "said.netNoDownload", "says": [
@@ -752,6 +760,8 @@ export const REMEDIES = {
     { "to": "parts.newNotInstalled", "says": [": this release's {any} could not be installed ({why})"] },
     { "to": "parts.nextStart", "says": ["It is tried again on the next start"] },
     { "to": "parts.cardWasAway", "says": [": its graphics card was not in the PC at the last update"] },
+    { "to": "parts.cardHadNoDriver", "says": [": its graphics card had no working driver at the last update"] },
+    { "to": "parts.driverBack", "may": "settings", "says": ["; once it has one: localm setup-llama --backend {backend} --force"] },
     { "to": "parts.cardBack", "may": "settings", "says": ["; once the card is back: localm setup-llama --backend {backend} --force"] },
     { "to": "parts.unchanged", "says": ["the {backend} runtime was left as it is (it is current or was changed since)"] },
     { "to": "parts.runtimeInUse", "says": ["the {backend} runtime is in use, so it was not changed"] },
@@ -1205,7 +1215,7 @@ function _sentence(remedy, gaps) {
  *  content or what a person typed. */
 export function pageText(text) {
   const out = String(text ?? "");
-  return /localm|pip install|_mode to |[ (]--[a-z]/.test(out) ? _swap(out, _PATTERNS) : out;
+  return /localm|LocaLM can use|pip install|_mode to |[ (]--[a-z]/.test(out) ? _swap(out, _PATTERNS) : out;
 }
 
 /** A line of the self-checks or of the model scan as the page says it. */
@@ -1309,9 +1319,9 @@ export function failureText(output) {
 }
 
 /** A line of the card on the installed parts: what differs from this version, or what the last
- *  update did. The line about a runtime whose graphics card was away goes to pageText() whole. */
+ *  update did. The line about a runtime whose graphics card was away or had no driver goes to pageText() whole. */
 export function partsText(text) {
-  return String(text ?? "").split("\n").map((line) => (/no graphics card it can use/.test(line) ? pageText(line)
+  return String(text ?? "").split("\n").map((line) => (/no graphics card it can use|has no working driver for its/.test(line) ? pageText(line)
     : _swap(updateText(_swap(line.replace(/ \(and (\d+ more)\)$/, ", plus $1")
       .replace(/(?:managed )?(PyTorch|stable-diffusion\.cpp|KoboldCpp|ComfyUI|llama\.cpp)(?: stack|(?: image| music)? runtime)?/g, "$1"), _PARTS)), _LOAD)
       .replace(/\.(?=[;:]|\.(?:\s|$))/g, ""))).join("\n");

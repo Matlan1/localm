@@ -483,8 +483,8 @@ def _check_runtime_matches_release(build) -> None:
             and kept["kept"] == build and not current):
         console.print(f"  {_WARN_SYM}  kept the {escape(str(backend))} runtime {escape(build)}: "
                       f"this release's {escape(str(target))} "
-                      f"{'was not installed' if kept['why'] == updater_runtime.NO_CARD else 'did not work here'} "
-                      f"({escape(kept['why'])})")
+                      f"{'was not installed' if kept['why'] in updater_runtime.AWAY else 'did not work here'} "
+                      f"({escape(updater_runtime.AWAY.get(kept['why'], kept['why']).split(';')[0])})")
         console.print(f"     [dim]to try it again: {escape(fix)}[/dim]")
         return
     if pending is not None:
@@ -629,7 +629,9 @@ def _check_gpu_verdict(find_binary_dir, lib_healthy: bool, smi_or_torch_gpu: boo
         return True
     if marker_trustworthy and backend == "cpu":
         console.print(f"  {_WARN_SYM}  GPU: 'cpu' backend provisioned - CPU mode only")
-        console.print("       [dim]run 'localm setup-llama --backend vulkan' to enable GPU[/dim]")
+        from localm.hwdetect import detect
+        if not detect().driverless:
+            console.print("       [dim]run 'localm setup-llama --backend vulkan' to enable GPU[/dim]")
         return False
 
     # (2b) The probe RAN AND FAILED: not "no GPU" but "could not find out", and
@@ -676,7 +678,8 @@ def _check_card_fit() -> None:
     fit = card_fit.misfit(asked=True)
     if fit is not None:
         console.print(f"  {_WARN_SYM}  {escape(fit.sentence())}")
-        console.print(f"       [dim]set it up for this card: {card_fit.COMMAND}[/dim]")
+        if not fit.driver:
+            console.print(f"       [dim]set it up for this card: {card_fit.COMMAND}[/dim]")
 
 
 def _check_adapter_probe() -> None:
