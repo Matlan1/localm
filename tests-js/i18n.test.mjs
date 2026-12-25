@@ -429,8 +429,7 @@ test("the Companion app status line survives a language change", async () => {
   await toGerman(window);
   assert.equal(hint.textContent, DE["settings.companion.hintInstalled"]);
   window.applyInstallUI({});
-  assert.ok(hint.textContent.includes("LocaLM"), hint.textContent);
-  assert.ok(hint.textContent !== DE["settings.companion.hintInstalled"], "the generic hint returns");
+  assert.equal(hint.textContent, DE["settings.companion.installHint"].replace(/<\/?b>/g, ""), "the generic hint returns");
 });
 
 test("the Coder setup model dropdown's first option follows a language change", async () => {
