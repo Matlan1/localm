@@ -37,6 +37,10 @@ CHECK_IDLE_TIMEOUT_S = 600
 STOPPED = f"stopped after {CHECK_IDLE_TIMEOUT_S} s without output"
 
 
+class FoundCommand(str):
+    """A command line that localm found for the project itself."""
+
+
 class VerifyOutcome(tuple):
     """``(exit_code, output)``, plus ``launch_failed``, ``stopped`` (the command was
     ended by localm for printing nothing and using no CPU) and ``cancelled`` (it was
@@ -133,8 +137,8 @@ def run_verify(command: VerifyCommand, work_dir: Path,
     auto-detected commands arrive (see :func:`detect_verify_command`) - joining
     them into a shell string would break on an interpreter path containing
     spaces. Either way the harness - not the model - runs it, so its exit code is
-    an un-gameable judge of success. A list command downloads nothing (``own_run``);
-    when it would, or ends for want of a package, it counts as not started.
+    an un-gameable judge of success. A list or a :class:`FoundCommand` downloads nothing
+    (``own_run``); when it would, or ends for want of a package, it counts as not started.
 
     There is no time limit. A command that prints nothing and uses no CPU for
     ``CHECK_IDLE_TIMEOUT_S`` seconds is ended (:func:`stopped`), and so is one whose
@@ -146,12 +150,13 @@ def run_verify(command: VerifyCommand, work_dir: Path,
                              "not found: %s" % missing, launch_failed=True)
     from . import own_run
     from .testresults import test_env, test_program
-    own, variables = not isinstance(command, str) and bool(command), {}
+    own, variables = isinstance(command, FoundCommand) or not isinstance(command, str) and bool(command), {}
     if own:
-        tool, words = test_program(command) or "", [str(part) for part in command]
+        tool = test_program(command) or ""
+        words = [str(part) for part in (command.rpartition(" && ")[2].split() if isinstance(command, str) else command)]
         if why := own_run.cannot_start(work_dir, tool, " ".join(words[1:]) if tool == "deno" else words[0]):
             return VerifyOutcome(125, why, launch_failed=True, why=why)
-        command, variables = own_run.offline(words)
+        command, variables = own_run.offline(command if isinstance(command, str) else words)
     result = run_subprocess(command, work_dir, timeout=None, cancel=cancel,
                             idle_timeout=CHECK_IDLE_TIMEOUT_S,
                             shell_wrap=isinstance(command, str), env=test_env(command, variables))
@@ -295,7 +300,8 @@ def _detect_verify_command(cwd: Path) -> Optional[VerifyCommand]:
     if not _has_project_check(cwd):
         return None
     from .tools.shell import _detect_test_runner
-    return _detect_test_runner(cwd)
+    found = _detect_test_runner(cwd)
+    return FoundCommand(found) if isinstance(found, str) else found
 
 
 def _has_project_check(cwd: Path) -> bool:

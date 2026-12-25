@@ -160,6 +160,9 @@ def test_bun_without_a_script_runs_the_tests_of_a_change(tmp_path, ran):
 
 @pytest.mark.parametrize("command, output, code, started", [
     (["/bin/go", "test", "./..."], "a.go:3:8: module lookup disabled by GOPROXY=off\nFAIL\tx [setup failed]\n", 1, False),
+    (["/bin/go", "test", "./..."], "go: go.mod requires go >= 1.99 (running go 1.22; GOTOOLCHAIN=local)\n", 1, False),
+    (["/bin/dotnet", "test"], "/sdk/x.targets(266,5): error NETSDK1005: Assets file has no target for 'net9.0'. [/x/x.csproj]\n", 1, False),
+    (["/bin/cargo", "test"], "error: failed to download `serde v1.0.200`\n\nCaused by:\n  attempting to make an HTTP request, but --offline was specified\n", 101, False),
     (["/bin/go", "test", "./..."], "--- FAIL: TestA (0.00s)\nFAIL\tx\t0.1s\n", 1, True), (["/bin/mvn", "test"], "BUILD SUCCESS\n", 0, True)])
 def test_the_check_localm_found_downloads_nothing(tmp_path, monkeypatch, command, output, code, started):
     seen = []
@@ -168,9 +171,24 @@ def test_the_check_localm_found_downloads_nothing(tmp_path, monkeypatch, command
         ok=code == 0, returncode=code, stdout=output, stderr=""))
     outcome = verify.run_verify(command, tmp_path)
     assert verify.launch_failed(outcome) is not started and outcome[0] == (code if started else 125)
-    assert seen[0][1].get("GOPROXY") == "off" if command[0] == "/bin/go" else seen[0][0] == [*command, "-o"]
+    name, options, variable = {"/bin/go": ("GOPROXY", [], "off"), "/bin/cargo": ("CARGO_NET_OFFLINE", [], "true"), "/bin/mvn": ("", ["-o"], None),
+                               "/bin/dotnet": ("", ["--no-restore"], None)}[command[0]]
+    assert seen[0][0] == [*command, *options] and seen[0][1].get(name) == variable
     verify.run_verify("go test ./...", tmp_path)
     assert "GOPROXY" not in seen[-1][1] or seen[-1][1]["GOPROXY"] != "off"
+
+
+def test_the_check_of_a_cmake_project_downloads_nothing(tmp_path, monkeypatch):
+    seen = []
+    monkeypatch.setattr(shell, "resolve_tool", lambda name, project=None: f"/bin/{name}")
+    monkeypatch.setattr(verify, "_missing_program", lambda command, cwd: None)
+    monkeypatch.setattr(verify, "run_subprocess", lambda argv, cwd, **k: seen.append(k["env"] or {}) or SubprocessResult(
+        ok=False, returncode=1, stdout="ERROR: No matching distribution found for x\n", stderr=""))
+    command = verify.detect_verify_command(_put(tmp_path, {
+        "CMakeLists.txt": "project(x C)\n", "test_a.c": "", "build/CMakeCache.txt": f"CMAKE_HOME_DIRECTORY:INTERNAL={tmp_path.as_posix()}\n"}))
+    assert isinstance(command, str) and verify.launch_failed(verify.run_verify(command, tmp_path))
+    assert not verify.launch_failed(verify.run_verify("".join(["cmake --build build && ", "ctest"]), tmp_path))
+    assert seen[0]["PIP_NO_INDEX"] == "1" and "PIP_NO_INDEX" not in seen[1]
 
 
 def test_a_check_that_would_need_a_download_says_what_is_missing(tmp_path, monkeypatch):
