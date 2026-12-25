@@ -86,7 +86,7 @@ export function createComfyCard(media, log, again = null) {
     job ||= ((await _ask("/api/activity")).operations || [])
       .find((op) => op.kind === "comfy-setup" && op.status === "running")?.id;
     begin("comfyCard.settingUp");
-    say("comfyCard.goesOn");
+    say("comfyCard.download");
     if (!job) { say("settings.comfy.noLiveOutput"); return; }
     _mark(media);
     log.style.display = "block";
@@ -107,7 +107,9 @@ export function createComfyCard(media, log, again = null) {
     warning.textContent = missing ? t("comfyCard.folderEmpty", { folder, files: found.starters.join(", ") }) : "";
     if (missing) return;
     await _ask(`/v1/media/config/${media}`, "POST", { workdir: folder });
-    restart();
+    if (again) { restart(); return; }
+    card.remove();
+    toast(t("settings.toast.saved"));
   };
 
   const draw = async () => {
@@ -129,7 +131,8 @@ export function createComfyCard(media, log, again = null) {
         if (noStart) button("comfyCard.use", () => useOwn(own));
         else button("comfyCard.settings", () => window.gotoSetting("comfy_target"));
       } else {
-        say(own.state === "corrupt" ? "settings.comfy.repairBody" : "comfyCard.download");
+        if (own.state === "corrupt") say("settings.comfy.repairBody");
+        say("comfyCard.download");
         button(own.state === "corrupt" ? "settings.comfy.repair" : "settings.comfy.setup", () => setUp(own));
       }
     }
