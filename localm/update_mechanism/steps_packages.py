@@ -35,11 +35,15 @@ _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+!-]*")
 _SPACE_FACTOR = 4
 
 
-def sync_argv(uv, extras: Iterable[str]) -> list:
-    """``localm.pyinstall.sync_command`` of the uv at *uv*."""
+def sync_argv(uv, extras: Iterable[str], tree=None) -> list:
+    """``localm.pyinstall.sync_command`` of the uv at *uv*. PyTorch, and what only it needs
+    in the lock of *tree*, stays as it is: its build follows the graphics card."""
+    extras = [str(e) for e in extras]
     argv = [str(uv), "sync", "--frozen", "--inexact", "--no-config"]
     for extra in extras:
-        argv += ["--extra", str(extra)]
+        argv += ["--extra", extra]
+    for name in shared.locked_set.torch_only(tree, extras) if tree is not None else ():
+        argv += ["--no-install-package", name]
     return argv
 
 
@@ -75,7 +79,7 @@ def used_extras(root, new, uv, *, env: Mapping, run: packages.Runner = packages.
     there = set(_project(new).get("optional-dependencies") or {})
     used = [e for e in always if e in there]
     for extra in sorted((here & there) - set(used) - TORCH_EXTRAS):
-        argv = [*packages.command(sync_argv(uv, [extra])), "--dry-run"]
+        argv = [*packages.command(sync_argv(uv, [extra], root)), "--dry-run"]
         code, output = run(argv, str(root), packages._environment(env))
         if code != 0:
             continue
@@ -181,7 +185,7 @@ class Future:
         record (:func:`run_packages`), None when the install's venv already has them.
         Raises :class:`.mover.Refused` and OSError."""
         project = scripts(self.root) != scripts(self.tree)
-        changed = self.add(sync_argv(self.uv, extras))
+        changed = self.add(sync_argv(self.uv, extras, self.tree))
         if project:
             self._fetch_build()
         return {"extras": list(extras), "project": project} if changed or project else None
@@ -223,7 +227,7 @@ def run_packages(root, update_id: str, sync: Optional[Mapping], more: list, uv, 
         argv, project = [str(uv), *more[-1]], False
     else:
         assert sync is not None
-        argv, project = sync_argv(uv, sync["extras"]), bool(sync["project"])
+        argv, project = sync_argv(uv, sync["extras"], root), bool(sync["project"])
     packages.forward(root, update_id, plan, argv, env=env, project=project, run=run, ask=ask)
 
 

@@ -260,7 +260,7 @@ class Run:
         self.say("Replacing Python packages...")
         steps_packages.run_packages(self.root, self.id, sync, torch, self.uv, env=self.env,
                                     ask=self.ask)
-        why = why_torch_fails(self.root / ".venv", env=self.env) if torch else None
+        why = why_torch_fails(self.root / ".venv", env=self.env, models=True) if torch else None
         if why:
             raise Refused(why)
 
@@ -333,16 +333,26 @@ class Run:
 _UV = "uv.exe" if os.name == "nt" else "uv"
 
 
-def why_torch_fails(venv, *, env: Mapping) -> Optional[str]:
+#: Loads the part of transformers that needs PyTorch, which transformers itself only names.
+_MODELS = ("import torch, transformers.modeling_utils as m, transformers.utils as u\n"
+           "assert u.is_torch_available(), 'transformers does not use this PyTorch'")
+
+
+def why_torch_fails(venv, *, env: Mapping, models: bool = False) -> Optional[str]:
     """None when the Python environment *venv* has no PyTorch or imports it in a new
-    process, else why not."""
+    process, with *models* also the transformers there, else why not."""
     venv = Path(disk.short_path(Path(venv)))
     site = steps.shared.updater_components.site_packages(venv)
-    if site is None or "torch" not in steps.shared.updater_components.dists(site):
+    there = {} if site is None else steps.shared.updater_components.dists(site)
+    if "torch" not in there:
         return None
-    code, last = run_child([steps_packages.python_in(venv), "-I", "-c", "import torch"], cwd=venv,
-                           env=steps_packages.packages._environment(env), say=lambda _t: None)
-    return None if code == 0 else f"the new PyTorch does not load: {last}"
+    for name, load in [("PyTorch", "import torch"),
+                       *([("transformers", _MODELS)] if models and "transformers" in there else [])]:
+        code, last = run_child([steps_packages.python_in(venv), "-I", "-c", load], cwd=venv,
+                               env=steps_packages.packages._environment(env), say=lambda _t: None)
+        if code != 0:
+            return f"the new {name} does not load: {last}"
+    return None
 
 
 def run(lock: job.Lock, update_id: str, *, uv, home, env: Mapping, say: Say,

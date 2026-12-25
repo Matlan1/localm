@@ -52,10 +52,12 @@ def library() -> bytes:
     pytest.skip("no native library to copy")
 
 
-def wheel(folder: Path, name: str, version: str, files: dict, scripts: dict | None = None) -> None:
+def wheel(folder: Path, name: str, version: str, files: dict, scripts: dict | None = None,
+          requires: tuple = ()) -> None:
     info = f"{name}-{version}.dist-info"
     entries = {**files,
-               f"{info}/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n",
+               f"{info}/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
+                                   + "".join(f"Requires-Dist: {r}\n" for r in requires),
                f"{info}/WHEEL": "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\n"
                                 "Tag: py3-none-any\n"}
     for script, content in (scripts or {}).items():

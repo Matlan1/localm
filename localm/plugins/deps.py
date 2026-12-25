@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
-from localm import config, pyinstall, selfcmd, uv_tool
+from localm import config, locked_set, pyinstall, selfcmd, uv_tool
 from localm.debuglog import logger
 
 #: Progress sink: called with one human-readable line at a time (a pip output
@@ -175,15 +175,17 @@ def _tail(text: str, limit: int = 600) -> str:
 def _locked_selection(uv: str, root: Path, extras: list) -> list:
     """The entries of the ``uv.lock`` at *root* for localm's dependencies plus
     *extras* (:func:`localm.pyinstall.locked_requirements`) that apply on this
-    machine and are not installed at the locked version or newer. Raises what
-    ``locked_requirements`` raises."""
+    machine and are not installed at the locked version or newer. An installed PyTorch
+    and what only it needs stay as they are: its build follows the graphics card. Raises
+    what ``locked_requirements`` raises."""
     import importlib.metadata as md
 
     from packaging.version import InvalidVersion, Version
+    held = locked_set.torch_only(root, extras) if is_satisfied("torch") else []
     out = []
     for entry in pyinstall.locked_requirements(uv, root, extras,
                                                env=config.contained_pip_env()):
-        if not entry.applies():
+        if not entry.applies() or entry.name in held:
             continue
         try:
             installed = md.version(entry.name)

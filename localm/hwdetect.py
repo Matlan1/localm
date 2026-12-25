@@ -56,7 +56,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple, Optional
 
-from localm import rocm_paths, sysprog
+from localm import locked_set, rocm_paths, sysprog
 
 _log = logging.getLogger(__name__)
 
@@ -1353,9 +1353,11 @@ def main(argv=None) -> int:
     prebuilt build for this machine (``prebuilt_backends``), space-separated,
     or "none".
 
-    ``python -m localm.hwdetect torch-pins [--out FILE]`` -> :func:`torch_pins`
-    for this interpreter, one per line (nothing when none is installed): the
-    constraints of the install step after the PyTorch install. With ``--out``
+    ``python -m localm.hwdetect torch-pins [--without-torch] [--out FILE]`` ->
+    :func:`torch_pins` for this interpreter and the versions of the Hugging Face
+    packages in this release's lock (``locked_set.constraints``), one per line: the
+    constraints of the install step after the PyTorch install, and with
+    ``--without-torch`` those of one that installs PyTorch itself. With ``--out``
     they are written to FILE (empty when none) instead of printed; exit 1 with
     the reason on stderr when FILE cannot be written.
 
@@ -1378,7 +1380,14 @@ def main(argv=None) -> int:
             return 1
         return 0
     if args and args[0] == "torch-pins":
-        text = "".join(f"{line}\n" for line in torch_pins())
+        pins = [] if "--without-torch" in args else torch_pins()
+        torch = next((p.partition("==")[2] for p in pins if p.startswith("torch==")), "")
+        locked = locked_set.constraints(Path(__file__).resolve().parents[1], torch)
+        if not locked:
+            print("torch-pins: the newest Hugging Face packages the project allows are installed: "
+                  + (f"PyTorch {torch} is too old for this release's own."
+                     if locked_set.too_old(torch) else "there is no uv.lock here."), file=sys.stderr)
+        text = "".join(f"{line}\n" for line in pins + locked)
         if "--out" not in args[1:]:
             sys.stdout.write(text)
             return 0

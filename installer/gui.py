@@ -1161,14 +1161,16 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
         def torch_uv(args: list[str], step: str) -> int:
             return run_uv(args, emit, plan, step=step, allow_fail=True)
 
+        pins = [str(venv_python(ROOT)), "-m", "localm.hwdetect", "torch-pins", "--out",
+                TORCH_PINS_FILE]
         if spec == "-e .[gpu]":
-            codes = [torch_uv(["pip", "install", "-p", ".venv", "-e", ".[gpu,audio]"],
-                              "Installing PyTorch")]
+            codes = [_run([*pins, "--without-torch"], emit, plan, allow_fail=True),
+                     torch_uv(["pip", "install", "-p", ".venv", "-e", ".[gpu,audio]",
+                               "-c", TORCH_PINS_FILE], "Installing PyTorch")]
         else:
             codes = [torch_uv(["pip", "install", "-p", ".venv", *spec.split()],
                               "Installing PyTorch")]
-            codes.append(_run([str(venv_python(ROOT)), "-m", "localm.hwdetect", "torch-pins",
-                               "--out", TORCH_PINS_FILE], emit, plan, allow_fail=True))
+            codes.append(_run(pins, emit, plan, allow_fail=True))
             codes.append(torch_uv(["pip", "install", "-p", ".venv", "-e", ".[hf,audio]",
                                    "-c", TORCH_PINS_FILE], "Installing transformers"))
             coupled = [_run([str(venv_python(ROOT)), "-m", "localm.hwdetect", "torch-coupled",

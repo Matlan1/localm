@@ -798,16 +798,16 @@ def torch_step(tree: Path, spec: str) -> tuple:
     and leave the project and ``Scripts/localm.exe`` as they are, so they can run
     while that launcher is the running program. See
     test_the_pytorch_step_leaves_the_project_alone."""
+    from localm.hwdetect import TORCH_PINS_FILE
     if spec.strip() == "-e .[gpu]":
         return (_extras(tree, ["gpu", "audio"]),
                 [["pip", "install", "-p", ".venv", "-r", "pyproject.toml",
-                  "--extra", "gpu", "--extra", "audio"]], None)
+                  "--extra", "gpu", "--extra", "audio", "-c", TORCH_PINS_FILE]], None)
     args = shlex.split(spec, posix=True)
     line = None
     for a in args:
         if a.startswith("--torch-backend="):
             line = a.split("=", 1)[1]
-    from localm.hwdetect import TORCH_PINS_FILE
     coupled = [str(r) for r in (_literals(tree / "localm" / "hwdetect.py",
                                           {"TORCH_COUPLED_REQUIREMENTS"})
                                 .get("TORCH_COUPLED_REQUIREMENTS") or ())]
@@ -860,7 +860,48 @@ def plan_torch_for_card(root: Path, backend: Optional[str] = None,
     the one for the card of this machine, with *new_maker* also from another maker's, beside
     the *backend* runtime (default the installed one). ``wanted`` is the label of the new
     build."""
-    return _plan_torch(Path(root), Path(root), True, new_maker=new_maker, backend=backend)
+    return _plan_torch(Path(root), Path(root), True, new_maker=new_maker, backend=backend,
+                       around=False)
+
+
+def _applies(marker: str) -> bool:
+    """Whether the lock's *marker* ("" for none) holds on this machine."""
+    Requirement, _ = _packaging()
+    return not marker or bool(Requirement(f"x; {marker}").marker.evaluate({"extra": ""}))
+
+
+def _behind(tree: Path, installed_root: Path, installed: dict) -> list:
+    """The packages around PyTorch among *installed* that the release at *tree* locks in
+    another version, as requirements: each older one, and each that still is the one the
+    install at *installed_root* locks. Those the dependency step installs are left out.
+    Beside a PyTorch too old for the locked ones: those the release's ranges refuse."""
+    from localm import _apply_update as au, locked_set
+    if locked_set.too_old((installed.get("torch") or {}).get("version") or ""):
+        return [r for r in _extras(tree, locked_set.HF_EXTRAS)
+                if _canon(re.split(r"[^\w.-]", r)[0]) in installed and unsatisfied([r], installed)]
+    before = locked_set.versions(installed_root)
+    synced = locked_set.versions(tree, au.DEPS_EXTRAS, (), _applies)
+    wanted = [f"{n}{'==' if installed[n]['version'] == before.get(n) else '>='}{v}"
+              for n, v in locked_set.versions(tree, applies=_applies).items()
+              if n in installed and n not in synced]
+    return [r for r in wanted if unsatisfied([r], installed)]
+
+
+def _some(names: list) -> str:
+    return ", ".join(names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")
+
+
+def _plan_around(out: dict, behind: list, installed: dict) -> dict:
+    """The plan *out* of an install whose PyTorch stays: only the packages *behind*
+    (:func:`_behind`) are updated."""
+    from localm.hwdetect import TORCH_PINS_FILE
+    if behind:
+        out.update(update=True, target="its own Hugging Face packages", stays=out["note"],
+                   items=[["pip", "install", "-p", ".venv", *behind, "-c", TORCH_PINS_FILE]])
+        out["note"] = "; ".join(["updates the Hugging Face packages: "
+                                 + _some(unsatisfied(behind, installed)),
+                                 *([out["note"]] if out["note"] else [])])
+    return out
 
 
 def _newer_cuda_line_works(label: Optional[str], line: str) -> bool:
@@ -873,13 +914,15 @@ def _newer_cuda_line_works(label: Optional[str], line: str) -> bool:
 
 
 def _plan_torch(tree: Path, installed_root: Path, deep: bool, new_maker: bool = False,
-                backend: Optional[str] = None) -> dict:
+                backend: Optional[str] = None, around: bool = True) -> dict:
     """The PyTorch stack's plan. The installed torch counts as the one setup
     installed when its build label is one either tree's setup installs from
     its wheel sources (:func:`torch_labels`), or, against an exact pin, a build
     of the pin's family; any other build is the user's and is kept, and so is one for
     another maker's cards unless *new_maker*, with which a missing one is installed too: every
-    setup installs it with the runtime of a card and leaves it out for the processor."""
+    setup installs it with the runtime of a card and leaves it out for the processor. On a
+    Mac PyPI's build, which has no label, is setup's. Beside a PyTorch that stays, the
+    packages around it are updated (:func:`_behind`) unless *around* is False."""
     out = _new("pytorch")
     site = site_packages(Path(installed_root) / ".venv")
     if site is None:
@@ -900,28 +943,31 @@ def _plan_torch(tree: Path, installed_root: Path, deep: bool, new_maker: bool = 
         out["note"] = ("could not ask this release which PyTorch it installs here; the "
                        "PyTorch stack was left as it is")
         return out
+    behind = _behind(tree, installed_root, installed) if there and around else []
     if not spec:
-        return out
+        return _plan_around(out, behind, installed)
     reqs, commands, line = torch_step(tree, spec)
     have = installed["torch"]["version"] if there else ""
     label = _local_label(have)
     wanted = out["wanted"] = line or _torch_req_label(reqs)
     known = torch_labels(tree) | torch_labels(Path(installed_root))
-    ours = not there or label is not None and (label in known or (
-        line is None and wanted is not None and _family(label) == _family(wanted)))
+    ours = not there or (label is None and wanted is None) or label is not None and (
+        label in known or (line is None and wanted is not None and _family(label) == _family(wanted)))
     if not ours or (not new_maker and wanted and _family(label) != _family(wanted)):
         if wanted and label != wanted:
             out["kept"] = True
             out["note"] = (f"kept your PyTorch {have}; this release installs the "
                            f"{wanted} build for the {backend} runtime")
-        return out
+        return _plan_around(out, behind, installed)
     problems = unsatisfied(reqs, installed) + other_amd_family(reqs, site)
+    named = {_canon(p.split()[0]) for p in problems}
+    problems += [p for p in unsatisfied(behind, installed) if p.split()[0] not in named]
     if there and line and label != line and not _newer_cuda_line_works(label, line):
         problems.append(f"torch {have} (wants the {line} build)")
     if not problems:
         return out
     out.update(update=True, target=spec, items=commands)
-    out["note"] = "updates the PyTorch stack: " + ", ".join(problems)
+    out["note"] = "updates the PyTorch stack: " + _some(problems)
     return out
 
 
@@ -2405,7 +2451,7 @@ def _commands(p: dict, root: Path):
         uv = updater._uv_for_deps(root)
         for c in p["items"]:
             if TORCH_PINS_FILE in c:
-                _write_torch_pins(root)
+                _write_torch_pins(root, torch="gpu" not in c)
             yield [uv, *c]
         return
     from localm import selfcmd
@@ -2427,18 +2473,22 @@ def _commands(p: dict, root: Path):
         yield cmd
 
 
-def _write_torch_pins(root: Path, venv: Optional[Path] = None,
-                      path: Optional[Path] = None) -> Path:
-    """Write the exact versions of the torch packages the venv at *venv* (default the
-    one of the install at *root*) has now (``hwdetect.torch_pins``), one per line,
-    empty when it has none, to *path* (default ``hwdetect.TORCH_PINS_FILE`` there).
-    Returns the path. Raises OSError when it cannot be written."""
+def _write_torch_pins(root: Path, venv: Optional[Path] = None, path: Optional[Path] = None,
+                      tree: Optional[Path] = None, torch: bool = True) -> Path:
+    """Write what ``python -m localm.hwdetect torch-pins`` prints, for the venv at *venv*
+    (default the one of the install at *root*) and the lock of *tree* (default *root*), to
+    *path* (default ``hwdetect.TORCH_PINS_FILE`` there), without PyTorch's own packages
+    unless *torch*. Returns the path. Raises OSError when it cannot be written."""
+    from localm import locked_set
     from localm.hwdetect import TORCH_PINS_FILE, torch_pins
     site = site_packages(Path(root) / ".venv" if venv is None else venv)
     installed = {name: (info or {}).get("version")
                  for name, info in (dists(site) if site is not None else {}).items()}
     path = Path(root) / TORCH_PINS_FILE if path is None else path
-    path.write_text("".join(f"{line}\n" for line in torch_pins(installed)), encoding="utf-8")
+    lines = torch_pins(installed) + locked_set.constraints(
+        root if tree is None else tree, installed.get("torch") or "") if torch else \
+        locked_set.constraints(root if tree is None else tree)
+    path.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
     return path
 
 
@@ -2454,7 +2504,8 @@ def fetch_pytorch(future, commands, say: Callable) -> list:
     ready = []
     for command in commands:
         if TORCH_PINS_FILE in command:
-            pins = _write_torch_pins(future.root, future.stage, future.work / "torch-pins.txt")
+            pins = _write_torch_pins(future.root, future.stage, future.work / "torch-pins.txt",
+                                     future.tree, torch="gpu" not in command)
             command = [str(_short(pins)) if a == TORCH_PINS_FILE else a for a in command]
         try:
             pyinstall.check_command([future.uv, *command], future.tree)
@@ -2512,7 +2563,7 @@ def exchange_pytorch(work, ready: list, items: list, env: dict, say: Callable, *
     try:
         steps.change(work, [lambda: steps_packages.run_packages(
             root, work.id, None, ready, uv, env=env)],
-            prove=lambda: steps_update.why_torch_fails(root / ".venv", env=env),
+            prove=lambda: steps_update.why_torch_fails(root / ".venv", env=env, models=True),
             reinstall=steps_packages.reinstaller(
                 root, uv, env=env, say=say,
                 options=lambda _id, _part: {"indexes": steps_packages.index_args(items)},
