@@ -260,7 +260,8 @@ says that the check fails.
 On the page, the last line of a task says what the tests say:
 
 - `Task finished · tests pass · changed: calc.py`
-- `Task finished · the tests ran and none failed · changed: Calc.kt`. Gradle and .NET do not print which tests passed.
+- `Task finished · the tests ran and none failed · changed: Calc.kt`. Gradle and .NET do not print which tests passed,
+  and with CTest and Meson no test that passed may be named for the file.
 - `Task finished · tests pass, what a failed test expects was changed in test_calc.py:4: check that it is what you asked for`
 - `Tests fail: test_add, test_sub · changed: calc.py`
 - `Task finished · not tested: pytest is not installed · changed: calc.py`

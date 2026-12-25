@@ -373,7 +373,13 @@ _MAKE = {"Makefile": "test:\n", "src/b.c": "", "lib/b.c": "", "tests/test.c": ""
 _MAKE_STOP = "make: *** [Makefile:2: test] {}\n"
 _MESON = {"meson.build": "", "build/meson-private/x": "", "src/b.c": "", "tests/test_a.c": ""}
 _CS = {"T/T.csproj": "", "T/A.cs": "", "T/P.razor": "", "T/ATests.cs": "class ATests {}\n"}
+_EXEC = "[INFO] --- exec-maven-plugin:3.1.0:exec (generate) @ x ---\n"
 _NOTHING, _NONE_RAN = "nothing shows that it ran", "none of its tests ran"
+
+
+def _own_script(script: str) -> dict:
+    return {**_SCRIPT["jest"], "package.json": json.dumps({"scripts": {"test": script}})}
+
 
 # Files, the test files asked for, the files changed, exit code, output, then the state and why nothing is known of a file.
 _SHOWN = {
@@ -450,6 +456,29 @@ _SHOWN = {
     "N4 no file": (_CS, ["T/ATests.cs"], (), 1, "CSC : error CS5001: Program does not contain a static 'Main' method [{root}/T/T.csproj]\n", "failed", {}),
     "N4 a module of the project": (_SCRIPT["mocha"], ["a.test.js"], (), 1, " Exception during run: Error [ERR_MODULE_NOT_FOUND]: Cannot find module '{root}/c.mjs' "
                                    "imported from {root}/a.test.js\n    at finalizeResolution (node:internal/modules/esm/resolve:281:11)\n", "failed", {}),
+    "Maven, another plugin and tests that are skipped": (_JAVA, ["src/test/java/ATest.java"], (), 0, _EXEC + "[INFO] Tests are skipped.\n[INFO] BUILD SUCCESS\n",
+                                                         "inconclusive", {"src/test/java/ATest.java": _NONE_RAN}),
+    "Maven, another plugin and no tests": (_JAVA, ["src/test/java/ATest.java"], (), 0, _EXEC + "[INFO] No tests to run.\n[INFO] BUILD SUCCESS\n",
+                                           "inconclusive", {"src/test/java/ATest.java": _NONE_RAN}),
+    "Maven, antrun and a total of 0": (_JAVA, ["src/test/java/ATest.java"], (), 0, _EXEC.replace("exec", "antrun") + "Running ATest\nTests run: 0, Failures: 0, Errors: 0, "
+                                       "Skipped: 0, Time elapsed: 0.001 sec\n\nTests run: 0, Failures: 0, Errors: 0, Skipped: 0\n", "inconclusive", {"src/test/java/ATest.java": _NONE_RAN}),
+    "Maven, another plugin and a total": (_JAVA, ["src/test/java/ATest.java"], (), 0, _EXEC + _MAVEN_OK, "passed", {}),
+    "jest, another file ran": (_own_script("jest src"), ["a.test.js"], (), 0, "PASS src/b.test.js\n  \u2713 adds (2 ms)\n\nTests:       1 passed, 1 total\n", "inconclusive", {"a.test.js": _NOTHING}),
+    "vitest, another file ran": (_own_script("vitest run src"), ["a.test.js"], (), 0, " \u2713 src/b.test.js  (1 test) 2ms\n\n      Tests  1 passed (1)\n", "inconclusive", {"a.test.js": _NOTHING}),
+    "mocha, a folder of its own and a pending test": (_own_script("mocha test"), ["a.test.js"], (), 0, "  adds\n    \u2713 works\n  new\n    - later\n\n  1 passing (5ms)\n  1 pending\n",
+                                                      "inconclusive", {"a.test.js": _NOTHING}),
+    "mocha, a pending test": (_own_script("mocha --timeout 500"), ["a.test.js"], (), 0, "  adds\n    \u2713 works\n    - later\n\n  1 passing (5ms)\n  1 pending\n", "passed", {}),
+    "pytest, a reason with a word of success": (_PY, ["test_a.py", "test_b.py"], (), 0, "test_a.py::test_x PASSED    [ 50%]\ntest_b.py::test_y SKIPPED (pass --runslow to run it)    [100%]\n\n"
+                                                "1 passed, 1 skipped in 0.02s\n", "passed", {"test_b.py": _NOTHING}),
+    "pytest, a name with a word of success": (_PY, ["test_a.py", "test_b.py"], (), 0, "test_a.py::test_x PASSED    [ 50%]\ntest_b.py::test_y[ok] SKIPPED (no gpu)    [100%]\n\n"
+                                              "1 passed, 1 skipped in 0.02s\n", "passed", {"test_b.py": _NOTHING}),
+    "cargo, a program that ends too early": (_CRATE, ["src/a.rs"], (), 0, "running 2 tests\ntest a::it_works ... ok\n", "inconclusive",
+                                             {"src/a.rs": "The exit code is 0, but that does not show that all tests passed: a test program ended before its tests were finished"}),
+    **{f"make, {line.strip()}": (_MAKE, ["tests/test_a.c"], (), 0, f"{line}\nother: ok\n", "inconclusive", {"tests/test_a.c": _NOTHING}) for line in (
+        "  LD      build/test_a", "[100%] Built target test_a", "Linking test_a", "Compiling tests/test_a.c now", "test_a is not built here", "rm -f test_a", "test_a: disabled", "TODO: test_a")},
+    "make, running": (_MAKE, ["tests/test_a.c"], (), 0, "Running test_a\n", "passed", {}),
+    "dotnet, a failure and exit code 0": (_CS, ["T/ATests.cs"], (), 0, "Test run summary: Failed!\n  total: 2\n  failed: 1\n  succeeded: 1\n", "failed", {}),
+    "dotnet, one line with a failure and exit code 0": (_CS, ["T/ATests.cs"], (), 0, _NET_OK.replace("Passed!", "Failed!").replace("Failed:     0", "Failed:     1"), "failed", {}),
     "O2 src/bin": (_CRATE, ["src/bin/tool.rs"], (), 0, "test t1 ... ok\n" + _CARGO_TOTAL, "passed", {}),
 }
 
@@ -792,6 +821,7 @@ def test_a_new_expectation_is_not_a_lost_one(tmp_path, path, old, new, lost, cod
 _PRICE = {"package.json": '{"scripts": {"test": "node --test"}}', "src/price.mjs": "export const a = 1;\n", "src/price.test.mjs": 'import { a } from "./price.mjs";\n'}
 _NODE_OK = "\u2714 shows (0.4ms)\n\u2139 tests 1\n\u2139 suites 0\n\u2139 pass 1\n\u2139 fail 0\n\u2139 skipped 0\n"
 _NODE_RED = "\u2716 shows (0.4ms)\n\u2139 tests 1\n\u2139 suites 0\n\u2139 pass 0\n\u2139 fail 1\n\u2139 skipped 0\n"
+_MESON_OK = "1/1 x:%s OK              0.00s\n\nOk:                1   \nFail:              0   \n"
 _BUILT = (0, "1/1 Test #1: a ....   Passed    0.00 sec\n\n100% tests passed, 0 tests failed out of 1\n")
 
 
@@ -805,13 +835,16 @@ _BUILT = (0, "1/1 Test #1: a ....   Passed    0.00 sec\n\n100% tests passed, 0 t
     (_PRICE, "src/price.mjs", ["/bin/npm", "test"], [(0, _NODE_OK), (1, _NODE_RED)], "[not tested: nothing is known of src/price.test.mjs (the check passed, but run alone it fails)]"),
     (_KT, "src/A.kt", ["/bin/gradle", "test", "--console=plain"], [(0, _GRADLE_OK)], "[the tests ran and none failed]"),
     (_C, "src/a.c", verify.FoundCommand("/bin/cmake --build build && /bin/ctest --test-dir build --output-on-failure"), [_BUILT], "[tests pass]"),
-    (_C, "src/a.c", ["/bin/meson", "test", "-C", "build"], [(0, "1/1 x:a OK              0.00s\n\nOk:                1   \nFail:              0   \n")], "[tests pass]"),
+    (_C, "src/a.c", ["/bin/meson", "test", "-C", "build"], [(0, _MESON_OK % "test_all")], "[tests pass]"),
+    (_C, "src/a.c", ["/bin/meson", "test", "-C", "build"], [(0, _MESON_OK % "other")], "[the tests ran and none failed]"),
+    ({"meson.build": "", "build/meson-private/x": "", "b.c": "\n", "test_b.c": "\n"}, "b.c", None, [(0, _MESON_OK % "a")], "[the tests ran and none failed]"),
+    ({"meson.build": "", "build/meson-private/x": "", "b.c": "\n", "test_b.c": "\n"}, "b.c", None, [(0, _MESON_OK % "b")], "[tests pass]"),
     ({"Makefile": "test:\n\tpytest -q\n", "a.py": "a = 1\n", "test_a.py": "import a\n"}, "a.py", ["/bin/make", "test"],
      [(0, "pytest -q\n.                     [100%]\n1 passed in 0.01s\n")], "[tests pass]"),
     ({"Makefile": "test:\n\tpytest -q\n", "a.py": "a = 1\n", "test_a.py": "import a\n"}, "a.py", ["/bin/make", "test"],
      [(0, "pytest -q\n.                     [100%]\n1 passed in 0.01s\n"), (1, "FAILED test_a.py::test_a - assert 1 == 2\n1 failed in 0.01s\n")],
      "[not tested: nothing is known of test_a.py (the check passed, but run alone it fails)]")],
-    ids=["node", "mocha", "ava", "jasmine", "another program", "node, red alone", "gradle", "ctest", "meson", "make", "make, red alone"])
+    ids=["node", "mocha", "ava", "jasmine", "another program", "node, red alone", "gradle", "ctest", "meson", "meson, another test", "meson, own run of another test", "meson, own run", "make", "make, red alone"])
 def test_a_green_check_of_the_project_counts_for_the_test_files_it_ran(tmp_path, monkeypatch, files, path, command, outputs, end):
     _put(tmp_path, files)
     monkeypatch.setattr(verify, "_missing_program", lambda command, cwd: None)

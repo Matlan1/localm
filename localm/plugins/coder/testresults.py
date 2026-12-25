@@ -141,6 +141,8 @@ def _go(text: str) -> tuple[str, str]:
 def _cargo(text: str) -> tuple[str, str]:
     results = re.findall(r"^test result: \w+\. (\d+) passed; (\d+) failed; (\d+) ignored; "
                          r"\d+ measured; (\d+) filtered out", text, re.M)
+    if len(re.findall(r"^running \d+ tests?$", text, re.M)) > len(re.findall(r"^test result: ", text, re.M)) and "bytes not kept" not in text:
+        return UNSURE, "a test program ended before its tests were finished"
     if sum(int(r[0]) for r in results):
         return RAN, ""
     if not results and re.search(r"^[ \t]+Executable[ \t]", text, re.M):
@@ -214,7 +216,9 @@ _DOTNET_TOTAL = re.compile(r"^[ \t]*\S+![ \t]+[-:] [^:,\n]+: +(\d+), [^:,\n]+: +
 
 def _dotnet(text: str) -> tuple[str, str]:
     counts = [tuple(map(int, m)) for m in _DOTNET_TOTAL.findall(text)]
-    if any(failed or passed for failed, passed in counts) or re.search(
+    if any(failed for failed, _ in counts) or re.search(r"^(?:Test run summary:|Total tests:).*\n(?:.*\n){0,6}? *(?i:failed): *[1-9]", text, re.M):
+        return FAILED, _ALLOWED
+    if any(passed for _, passed in counts) or re.search(
             r"^[ \t]*(?:Passed|Failed|succeeded|failed): *[1-9]\d*[ \t]*$", text, re.M):
         return RAN, ""
     if counts or re.search(r"^Test run summary: Zero tests ran\n(?:.*\n){1,4}? *skipped: [1-9]", text, re.M):

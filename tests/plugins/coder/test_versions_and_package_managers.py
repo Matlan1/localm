@@ -257,6 +257,9 @@ _VITEST_SKIPPED = " \u2193 a.test.js (1 test | 1 skipped)\n\n Test Files  1 skip
     ("node --test nothing.test.js", "Could not find 'nothing.test.js'\n", 1, None),
     ("go test -v ./...", "=== RUN   TestA\n--- SKIP: TestA (0.00s)\nPASS\nok  \tx\t0.002s\n", 0, None),
     ("go test -v ./...", "=== RUN   TestA\n--- SKIP: TestA (0.00s)\n=== RUN   TestB\n--- PASS: TestB (0.00s)\nPASS\nok  \tx\t0.002s\n", 0, "passed"),
+    ("cargo test", "running 2 tests\ntest adds ... ok\n", 0, "unknown"),
+    ("cargo test", "running 1 test\ntest adds ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n\nrunning 2 tests\ntest runs ... ok\n", 0, "unknown"),
+    ("dotnet test", "Test run summary: Failed!\n  total: 2\n  failed: 1\n  succeeded: 1\n", 0, "failed"),
     ("mvn test -Dtest=Typo", "[INFO] --- surefire:3.5.2:test (default-test) @ x ---\n[INFO] BUILD SUCCESS\n", 0, None),
     ("gradle test", "> Task :test FAILED\n\n* What went wrong:\n> There are test sources present and no filters are applied, "
      "but the test task did not discover any tests to execute.\n", 1, None),

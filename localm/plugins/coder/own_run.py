@@ -281,7 +281,7 @@ def unproven(tool: str, root: Path, files: list[str], text: str) -> dict[str, st
     Go, Cargo and Maven name the tests or classes that ran; under make a line has to name the file or a test of it. Of
     CTest and Meson only a skipped test named for the file counts, of the others nothing does."""
     from .shown_tests import shown_tests
-    from .testresults import SKIPPED
+    from .testresults import RAN, SKIPPED, read_tests
     if (entry := tool_named(tool)) and entry.hides_passed:
         return {}
     shown = shown_tests(text)
@@ -289,7 +289,9 @@ def unproven(tool: str, root: Path, files: list[str], text: str) -> dict[str, st
     if tool == "make":
         passed |= set(re.findall(r"^\[       OK \] (\S+)", text, re.M))
         lines = [line for line in text.splitlines() if not re.match(r"\$ ", line) and not re.search(
-            r"(?i)^\S+$|\bskip|\bignored|\bpending|\.\w+:\d+|In file |\bcc\b|\bg?cc\b|\bclang\b|\bg\+\+|\becho\b", line[:_LINE_MAX])]
+            r"(?i)^\S+$|\bskip|\bignored|\bpending|\.\w+:\d+|In file |\bcc\b|\bg?cc\b|\bclang\b|\bg\+\+|\becho\b"
+            r"|^\s*(?:cc|cxx|ld|ar|as|link|gen|rm|clean)\s|^\[ *\d+%\]|\b(?:built target|building|linking|compiling|generating|rm|disabled|todo"
+            r"|not (?:built|run|available|supported))\b", line[:_LINE_MAX])]
         return {file: "nothing shows that it ran" for file in files if not any(_mentions(root, file, name) for name in passed)
                 and not any(map(_file_word(file).search, lines))}
     if entry and ".c" in entry.covers:
@@ -299,7 +301,7 @@ def unproven(tool: str, root: Path, files: list[str], text: str) -> dict[str, st
         classes = re.findall(r"^(?:\[\w+\] )?Tests run: (\d+), Failures: \d+, Errors: \d+, Skipped: (\d+)(?:, Flakes: \d+)?, "
                              r"Time elapsed: [\d.,]+ \w+ -{1,2} in ([\w.$]+)$", text, re.M)
         passed, skipped = ({name for ran, left, name in classes if (int(ran) > int(left)) is well} for well in (True, False))
-        if not classes and len(files) == 1:       # its total is that of the one class that was asked for
+        if not classes and len(files) == 1 and read_tests("maven", text)[0] == RAN:       # the total of the one class that was asked for
             return {}
     left = {}
     for file in files:
@@ -307,6 +309,13 @@ def unproven(tool: str, root: Path, files: list[str], text: str) -> dict[str, st
                 passed and not _names(file, _read(root / file))):
             left[file] = SKIPPED if any(_belongs(root, file, name) for name in skipped) else "none of its tests ran"
     return left
+
+
+def named_for(root: Path, file: str, passed: Iterable[str]) -> bool:
+    """Whether one of the *passed* tests of CTest or Meson is named for the test file *file* in *root*, or for a suite in it."""
+    stem = re.sub(r"(?i)^(?:unit)?tests?(?:[_-]|(?=[A-Z])|$)|(?:^|[_-])(?:unit)?tests?$|(?<=[a-z\d])Tests?$", "", Path(file).stem)
+    word = re.compile(rf"(?i)(?<![a-z\d]){re.escape(stem)}(?![a-z\d])|{re.escape(stem) if len(stem) > 3 else '(?!)'}")
+    return any(word.search(name) or _mentions(root, file, name) for name in passed)
 
 
 def _file_word(file: str) -> re.Pattern:
@@ -340,6 +349,8 @@ def shown_files(files: list[str], text: str) -> list[str]:
             head = start.group(1) or start.group(2)
         elif head and re.search(r" \.\.\. ok\b|^\(pass\) ", line):
             found.add(head)
+        elif re.search(r"::.* (?:SKIPPED|XFAIL|FAILED|ERROR)\b|^SKIPPED \[", line):
+            continue
         elif _RAN.search(line) or re.match(r"\S+\.py [.sxXFE]*\.", line):
             found.add(line)
     return [f for f in files if any(re.search(rf"{names[f]}(?![\w-])", said) for said in found)]

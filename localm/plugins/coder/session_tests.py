@@ -886,8 +886,13 @@ class SessionTests:
     def _green(self, rel: str, named: bool = False) -> bool:
         """Whether a run of the whole test file *rel* passed and no code changed
         since it began, with *named* one that says which tests passed."""
-        return any(run.state == "passed" and not (run.part or named and run.unnamed) and self._covers(run, rel)
+        return any(run.state == "passed" and not (run.part or named and self._nameless(run, rel)) and self._covers(run, rel)
                    and not self.moved(run.began, code=True) for run in self.runs.values())
+
+    def _nameless(self, run: TestRun, rel: str) -> bool:
+        """Whether *run* does not say that a test of the file *rel* passed: its tool never does, or CTest or Meson names no such test."""
+        from .own_run import named_for
+        return run.unnamed or bool(run.tool and re.match(r"ctest|meson", run.runner)) and not named_for(self.cwd, rel, run.passed)
 
     def _needed(self, changed: list[str]) -> list[str]:
         """The test files among *changed* and the ones that cover the code files in
@@ -1181,6 +1186,7 @@ def _run_part(cwd: Path, root: Path, files: list[str], cancel: Optional[Callable
     without a download. ``(state, output)`` of each run that says something about them; *outcome* takes in the others.
     *changed* are the files the task changed."""
     from . import own_run
+    from .shown_tests import shown_tests
     from .testresults import FAILED, NONE, UNSURE
     from .testrunners import NotRunnable, picked, tool_for
     from .tools import shell
@@ -1201,7 +1207,8 @@ def _run_part(cwd: Path, root: Path, files: list[str], cancel: Optional[Callable
         text, code, asked = done.test_output or done.output, (done.why or {}).get("code", ""), [inside[f] for f in mine]
         if done.tests_ran:
             left = own_run.unproven(tool, root, mine, text)
-            outcome.unnamed |= set(asked) if entry.hides_passed else set()
+            passed = shown_tests(text).passed
+            outcome.unnamed |= {inside[f] for f in mine if entry.hides_passed or tool in ("cmake", "meson") and not own_run.named_for(root, f, passed)}
             runs += [("", outcome.leave([inside[file]], reason)) for file, reason in left.items()]
             runs += [("passed", text)] if len(left) < len(mine) else []
         elif code == "time_limit":
@@ -1230,6 +1237,20 @@ def _takes_files(cwd: Path, runners: str = r"\b(?:jest|vitest|mocha|ava|jasmine)
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return False
     return bool(re.search(runners, _last_command_of(str(script))))
+
+
+def _others_ran(cwd: Path, file: str, text: str) -> bool:
+    """Whether the green output *text* of a JavaScript run speaks against the test *file*: it names other test files as run,
+    or it counts tests that did not run and the script runs files or folders of its own."""
+    from .shown_tests import shown_tests
+    from .testresults import _ANSI
+    from .tools.shell import _last_command_of
+    if re.search(r"^\s*(?:PASS|[\u2713\u2714\u221a]) +\S+\.(?:test|spec)\.\w+\b", _ANSI.sub("", text), re.M):
+        return True
+    script = json.loads((cwd / "package.json").read_text(encoding="utf-8"))["scripts"]["test"]
+    words = ["", *re.split(r"\b(?:jest|vitest|mocha|ava|jasmine)\b|--test\b", _last_command_of(str(script)), maxsplit=1)[-1].split()]
+    return shown_tests(text).left > 0 and any(
+        word not in ("run", "") and word[0] != "-" and (before[:1] != "-" or (cwd / word).exists()) for before, word in zip(words, words[1:], strict=False))
 
 
 def _run_alone(cwd: Path, kind: str, files: list[str]) -> list[list[str]]:
@@ -1313,7 +1334,7 @@ def run_session_tests(cwd: Path, files: list[str], cancel: Optional[Callable[[],
             outputs.append(outcome.leave(members, why or "every test was skipped"))
         elif not result.returncode and state != FAILED:
             named = own_run.shown_files(members, text) or (
-                members if len(members) == 1 and (kind == "python" or _takes_files(cwd)) and (state == RAN or verdict(text) == PASSED) and not re.search(
+                members if len(members) == 1 and (kind == "python" or _takes_files(cwd) and not _others_ran(cwd, members[0], text)) and (state == RAN or verdict(text) == PASSED) and not re.search(
                     rf"\u2193.*{re.escape(Path(members[0]).name)}", text) else [])
             if left := [m for m in members if m not in named]:
                 outputs.append(outcome.leave(left, "nothing shows that it ran"))
