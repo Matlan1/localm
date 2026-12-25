@@ -4455,9 +4455,10 @@ class _LoopMixin:
                         [p for p in edits if p.sure]),
                  Source("These belong to refused edits too and may be done in another way. Look whether each is done, and "
                         "leave the same text alone where it belongs to something else:", [p for p in edits if not p.sure]),
-                 self._old_names(NAMES, "You took {} away, and these places still use the old name. Change them:"),
+                 self._old_names(NAMES, "You took {} away, and these places still use the old name. Change them, but none that the task "
+                                        "tells you to leave alone:"),
                  self._old_names(MAY, "These may mean {}, which you took away, or something else with that name. Look at each, and "
-                                      "change only those that mean what you took away:"))
+                                      "change only those that mean what you took away and that the task lets you change:"))
         left = [Source(says, [p for p in places if p.key not in self._not_needed]) for says, places in kinds]
         return [source for source in left if source.places]
 
@@ -4465,7 +4466,8 @@ class _LoopMixin:
         """Where a name an edit of this task took away still stands, as *means* says; *says* with those names in it."""
         kept = self.__dict__.get("_names_left") if self._predone_checks_apply() else None
         places = [Place(*spot[:3], of=spot.name) for spot in kept.places(self.cwd, means, self._scope_filter())] if kept else []
-        return Source(says.format(", ".join(dict.fromkeys(f"`{place.of}`" for place in places))), places)
+        names = list(dict.fromkeys(f"`{place.of}`" for place in places))
+        return Source(says.format(", ".join(names[:8]) + (f" and {len(names) - 8} more" if len(names) > 8 else "")), places)
 
     def _was_asked(self, place: Place) -> bool:
         """True when a question of this task named *place*."""

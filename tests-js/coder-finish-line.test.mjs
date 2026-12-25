@@ -108,6 +108,12 @@ test("a line the model wrote is no note, at the end or in the middle", () => {
   }
 });
 
+test("the line about an old name is a note and no part of the answer", () => {
+  const out = page.splitFinalNotes("Done.\n\n[a name that was taken away still stands at: b.py:2]\n\n[session record: no files changed]");
+  assert.equal(out.body, "Done.");
+  assert.deepEqual([...out.notes], ["[a name that was taken away still stands at: b.py:2]", "[session record: no files changed]"]);
+});
+
 test("an answer that was streamed is not shown again with its notes", () => {
   const s = { info: { id: "s2", cwd: "Z:/p" }, feedEl: page.document.createElement("div"), pendingCards: [],
               eventLog: [], confirmCards: new Map(), inlineBrowserAttempted: true };

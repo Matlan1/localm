@@ -246,3 +246,128 @@ def test_of_a_very_short_name_only_the_removal_is_said(tmp_path):
     at = Project(tmp_path, {"m.py": "def g():\n    return 2\n\n\nKEPT = 1\n", "u.py": "from m import g\ng()\n"})
     assert at.edit(m_dot_py="KEPT = 1\n") == "[left behind] `g` is no longer in m.py."
     assert at.places(NAMES) == at.places(MAY) == []
+
+
+JAVA = "class Cart {\n  private int total;\n  Cart(int total) { this.total = total; }\n  int get() { return this.total; }\n}\n"
+PYTHON = "class Cart(Base):\n    def total(self): pass\n    def twice(self): return self.total()\n"
+HEADER = "#pragma once\nclass Cart {\npublic:\n  int total() { return 1; }\n};\n"
+
+
+@pytest.mark.parametrize("files,edit", [
+    ({"Cart.java": JAVA}, {"Cart_dot_java": JAVA.replace("private int total", "private int sum").replace("this.total", "this.sum")}),
+    ({"cart.py": "class Cart:\n    def total(self): pass\n    def add(self, total): return dict(total=total)\n"},
+     {"cart_dot_py": "class Cart:\n    def subtotal(self): pass\n    def add(self, total): return dict(total=total)\n"}),
+    ({"cart.py": PYTHON, "base.py": "class Base:\n    def total(self): pass\n", "u.py": "from cart import Cart\nCart().total()\n"},
+     {"cart_dot_py": "class Cart(Base):\n    def twice(self): return self.total()\n"}),
+    ({"utils.py": "def slug(): pass\nK = 1\n", "lib/string_utils.py": "", "page.py": "from lib.string_utils import slug\nslug()\n"}, {"utils_dot_py": "K = 1\n"}),
+    ({"db/utils.py": "def slug(): pass\nK = 1\n", "utils.py": "def slug(): pass\n", "page.py": "from utils import slug\nslug()\n"}, {"db__utils_dot_py": "K = 1\n"}),
+    ({"a.py": "def slug(): pass\nK = 1\n", "old/a.py": "def slug(): pass\n", "page.py": "from old.a import slug\nslug()\n"}, {"a_dot_py": "K = 1\n"}),
+    ({"utils.js": "export function price() {}\n", "page.js": "import { price } from './utils.js';\nprice();\n"},
+     {"price_dot_js": "export function price() {}\n", "utils_dot_js": "export { price } from './price.js';\n"}),
+    ({"cart.py": "class Cart:\n    @property\n    def total(self): return 1\n", "u.py": "from cart import Cart\nCart().total\n"},
+     {"cart_dot_py": "class Cart:\n    def __init__(self): self.total = 1\n"}),
+    ({"cart.rb": "class Cart\n  def total; 1; end\n  def sum; 1; end\nend\n", "u.rb": "Cart.new.total\n"},
+     {"cart_dot_rb": "class Cart\n  def sum; 1; end\n  alias_method :total, :sum\nend\n"}),
+    ({"a.js": "export function tax() {}\n", "b.js": "import * as a from './a';\na.tax(1);\n"}, {"a_dot_js": "export const { tax } = make();\n"}),
+], ids=["a parameter with the name", "the name of an argument", "the class above has it", "the end of another module's name", "a shorter module",
+        "a longer module", "handed on from the old place", "an attribute now", "an alias now", "taken out of an object now"])
+def test_a_place_that_is_right_is_never_named(tmp_path, files, edit):
+    at = Project(tmp_path, files)
+    said = at.edit(**edit)
+    assert at.places(NAMES) == at.places(MAY) == [] and "named at" not in said and "meant at" not in said
+
+
+def test_a_module_that_became_a_package_leaves_its_imports_right(tmp_path):
+    at = Project(tmp_path, {"utils.py": "def price(): pass\n", "u.py": "from utils import price\nprice()\n"})
+    at.edit(utils____init___dot_py="from .price import price\n", utils__price_dot_py="def price(): pass\n")
+    assert at.edit(utils_dot_py="") == "" and at.places(NAMES) == []
+
+
+def test_a_method_that_every_object_has_is_only_said_to_be_gone(tmp_path):
+    at = Project(tmp_path, {"A.java": "class A {\n  public String toString() { return \"\"; }\n  int k;\n}\n", "B.java": "class B { String s(A a) { return a.toString(); } }\n"})
+    assert at.edit(A_dot_java="class A {\n  int k;\n}\n") == "[left behind] `toString` is no longer in A.java." and at.places(MAY) == []
+
+
+@pytest.mark.parametrize("ending", ["h", "hpp"])
+def test_a_class_in_a_header_is_read_as_cpp(tmp_path, ending):
+    at = Project(tmp_path, {f"a.{ending}": HEADER, "m.cpp": "int main() { Cart cart; return cart.total(); }\n"})
+    assert "`total` is no longer declared" in at.edit(**{f"a_dot_{ending}": HEADER.replace("total", "sum")}) and at.places(NAMES) == [("m.cpp", 1)]
+
+
+def test_a_call_is_kept_when_only_the_class_was_corrected(tmp_path):
+    at = Project(tmp_path, {"Rules.cs": RULES, "Cart.cs": CART})
+    said = at.edit(Rules_dot_cs=RULES.replace("PriceRules", "Pricing").replace("Apply", "Discount"))
+    assert "`PriceRules` is no longer declared" in said and "`Apply` is no longer declared" in said
+    assert at.edit(Cart_dot_cs=CART.replace("PriceRules", "Pricing")) == "[left behind] `PriceRules`: none left."
+    assert at.places(MAY) == [("Cart.cs", 4)]
+
+
+def test_a_name_that_went_with_a_broken_edit_is_said_after_the_repair(tmp_path):
+    at = Project(tmp_path, {"a.py": "def apply_tax(): pass\n", "b.py": "from a import apply_tax\n"})
+    assert at.edit(a_dot_py="def reduce_tax(:\n    pass\n") == ""
+    assert "`apply_tax` is no longer declared in a.py" in at.edit(a_dot_py="def reduce_tax(): pass\n") and at.places(NAMES) == [("b.py", 1)]
+
+
+def test_the_place_of_a_line_that_moved_is_the_new_one(tmp_path):
+    at = Project(tmp_path, {"cart.py": "class Cart:\n    def total(self): pass\n", "u.py": "from cart import Cart\nCart.total\n"})
+    at.edit(cart_dot_py="class Cart:\n    def sum(self): pass\n")
+    assert at.edit(u_dot_py="import os\nimport re\nfrom cart import Cart\nCart.total\n") == "" and at.places(NAMES) == [("u.py", 4)]
+    (tmp_path / "u.py").write_text("x = 1\nfrom cart import Cart\nCart.total\n", encoding="utf-8")
+    assert at.places(NAMES) == [("u.py", 3)]
+    (tmp_path / "u.py").write_text("from cart import Cart\nmyCart.total\n", encoding="utf-8")
+    assert at.places(NAMES) == []
+
+
+def test_a_name_put_back_by_other_means_is_no_longer_gone(tmp_path):
+    old = "class Cart:\n    def total(self): pass\n"
+    at = Project(tmp_path, {"cart.py": old, "u.py": "from cart import Cart\nCart.total\n"})
+    at.edit(cart_dot_py=old.replace("total", "sum"))
+    assert at.places(NAMES) == [("u.py", 2)]
+    (tmp_path / "cart.py").write_text(old, encoding="utf-8")
+    assert at.places(NAMES) == []
+
+
+def test_a_file_that_cannot_be_read_any_more_breaks_nothing(tmp_path, monkeypatch):
+    from localm.plugins.coder.tools import references
+    at = Project(tmp_path, {"cart.py": "class Cart:\n    def total(self): pass\n", "u.py": "from cart import Cart\nCart.total\n"})
+    at.edit(cart_dot_py="class Cart:\n    def sum(self): pass\n")
+
+    def refuse(*_args):
+        raise PermissionError("in use")
+    monkeypatch.setattr(references, "_text_of", refuse)
+    assert at.places(NAMES) == []
+
+
+@pytest.mark.parametrize("text", ["cart = Cart(total)\nX = '" + "a1" * 1_100_000 + "'\n"])
+def test_a_file_too_large_to_be_read_is_said(tmp_path, text):
+    at = Project(tmp_path, {"m.py": GONE + "K = 1\n", "big.py": text + "gone()\n"})
+    assert "Not every file was looked at" in at.edit(m_dot_py="K = 1\n")
+
+
+def test_a_list_of_files_that_was_cut_is_said(tmp_path, monkeypatch):
+    from localm.plugins.coder.tools import references
+    monkeypatch.setattr(references, "_MAX_FILES", 2)
+    at = Project(tmp_path, {"a.py": GONE + "K = 1\n", **{f"u{i}.py": "X = 1\n" for i in range(5)}})
+    assert at.edit(a_dot_py="K = 1\n") == "[left behind] `gone` is no longer in a.py. Not every file was looked at, so it may still be used."
+
+
+def test_a_long_run_of_letters_takes_no_time(tmp_path):
+    at = Project(tmp_path, {"cart.py": "class Cart:\n    def total(self): pass\n",
+                            "u.py": "from cart import Cart\nCart.total\nX = '" + "a1" * 200_000 + "'\n"})
+    assert "u.py:2" in at.edit(cart_dot_py="class Cart:\n    def sum(self): pass\n")
+
+
+def test_of_many_names_a_few_are_spoken_of(tmp_path):
+    defs = "".join(f"def old_{i}(): pass\n" for i in range(100))
+    at = Project(tmp_path, {"lib.py": defs, "u.py": "import lib\n" + "".join(f"lib.old_{i}()\n" for i in range(100))})
+    said = at.edit(lib_dot_py=defs.replace("old_", "new_"))
+    assert said.count("is no longer") == 8 and "52 more names went or changed" in said and len(said) < 2500
+
+
+def test_a_name_with_other_letters_and_a_file_without_letters(tmp_path):
+    at = Project(tmp_path, {"b.py": "class Bericht:\n    def \u00dcbersicht(self): pass\n", "u.py": "from b import Bericht\nBericht.\u00dcbersicht\n",
+                            "_.js": "export function row() {}\n", "v.js": "import { row } from './_';\n"})
+    at.edit(b_dot_py="class Bericht:\n    def Liste(self): pass\n", __dot_js="export function line() {}\n")
+    assert at.places(NAMES) == [("u.py", 2)]
+    changes = [("_.js", "export function row() {}\n", "export function line() {}\n")]
+    assert "v.js:1" in at.left.after(tmp_path, changes, None, lambda: False)

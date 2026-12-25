@@ -257,7 +257,7 @@ On the page, the last line of a task says what the tests say:
 - `Task ended, edits never made: src/report.cc:7,11`. The agent sent several edits at once, one did not fit, so none was made. LocaLM asks
   it once about those that are still missing, and this line names the places that still have their old text after that.
 - `Task finished, old name still at: Log.cs:7`. An edit renamed or removed a function, method or class, and other files still use
-  the old name. The agent is told after each edit and asked once before the end. This line names what is left, for you to decide.
+  the old name. The agent is told after each edit and asked once before the end. This line names the places that surely mean it, for you to decide.
 
 It goes by the test runs of the task, not by the words of the answer. When tests fail, the line has a **Keep fixing** button. In a
 terminal session LocaLM asks `Keep fixing? [y/N]` instead.

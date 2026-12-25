@@ -17,7 +17,7 @@ FILES = {"src/cart.py": "class Cart:\n    def total(self):\n        return 1\n",
          "src/bill.py": "from cart import Cart\n\nprint(Cart.total)\n",
          "src/shop.py": "from cart import Cart\n\n\ndef due(c):\n    return c.total()\n",
          "other/bill.py": "from cart import Cart\n\nprint(Cart.total)\n"}
-NOTE, ASKED, MAY_ASKED = "[left behind]", "You took `total` away, and these places still use the old name.", "These may mean `total`, which you took away"
+NOTE, ASKED, MAY_ASKED = "[left behind]", "You took `total` away, and these places still use the old name. Change them, but none that the task tells you to leave alone:", "These may mean `total`, which you took away"
 FACT = "a name that was taken away still stands at: "
 
 
@@ -171,3 +171,26 @@ def test_a_look_that_breaks_takes_nothing_from_the_edit(make, monkeypatch, caplo
 def test_many_places_are_named_in_short_at_the_end():
     end = decide(Facts(delivered=True, named=tuple(f"f{i}.py:1" for i in range(13))))
     assert end.end == FINISHED and "f9.py:1 and 3 more]" in end.notes() and "f10.py" not in end.notes()
+
+
+def test_the_page_gets_the_places_and_only_open_ones_are_a_warning(make):
+    agent, results = make(), []
+    agent.on_event = lambda event: results.append(event) if "warnings" in event or event["type"] == "step_end" else None
+    _run(agent, [RENAME, "All done."])
+    assert agent._run_end.tests()["named"] == ["other/bill.py:3", "src/bill.py:3"]
+    assert "unless the task tells you to leave them" in _told(agent, NOTE)[0]
+    agent = make()
+    agent.on_event = lambda event: results.append(event) if "warnings" in event or event["type"] == "step_end" else None
+    results.clear()
+    _run(agent, [RENAME, BILL, OTHER, SHOP])
+    codes = [[warning["code"] for warning in event.get("warnings") or ()] for event in results]
+    assert "definition_gone" in codes[0] and "definition_gone" not in codes[-1]
+
+
+def test_a_task_that_goes_on_keeps_the_names(make):
+    agent = make()
+    _run(agent, [RENAME, "All done."])
+    kept = agent._names_left
+    with patch.object(agent, "_call_llm", return_value="Done."):
+        agent.continue_task("Go on")
+    assert agent._names_left is kept and agent._run_end.tests()["named"] == ["other/bill.py:3", "src/bill.py:3"]
