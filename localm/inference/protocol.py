@@ -91,6 +91,10 @@ class Message(BaseModel):
     # means none of it. Request-only and optional: a message without it is the
     # user's words in full.
     user_spans: Optional[list[list[int]]] = Field(default=None, exclude=True)
+    # True on the last user message when the client sent it before: for a reply made
+    # anew, or for the next round of a web search. The memory does not learn from it
+    # twice. Request-only and optional.
+    again: Optional[bool] = Field(default=None, exclude=True)
 
     @field_validator("role", mode="before")
     @classmethod

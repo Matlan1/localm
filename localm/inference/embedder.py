@@ -858,19 +858,23 @@ def _pin_mismatch(path: Path, pin: Optional[tuple]) -> Optional[str]:
 
 
 def _download_pinned(name: str, repo: str, filename: str, dest: Path,
-                     pin: tuple, extra: dict) -> Optional[str]:
+                     pin: tuple, extra: dict, on_bytes=None) -> Optional[str]:
     """Download the pinned file into a scratch folder beside *dest*, check its
     sha256 and only then move it to *dest*, so a file that fails the check or is
     interrupted mid-check never sits at *dest*. A download that was stopped or broke off
-    stays in the scratch folder and goes on from there the next time. Raises
-    RuntimeError on a mismatch."""
+    stays in the scratch folder and goes on from there the next time. While another
+    download of this process runs, *on_bytes* gets how much is there, and can stop the
+    wait. Raises RuntimeError on a mismatch."""
     import shutil
 
     from huggingface_hub import hf_hub_download
 
     from localm.model_manager.pull import _ensure_hf_resumable_download
     from localm.model_source_credentials import get_hf_token
-    with _PINNED_DOWNLOAD_LOCK:
+    while not _PINNED_DOWNLOAD_LOCK.acquire(timeout=0.5):
+        if on_bytes is not None:
+            on_bytes(partial_download_bytes(name), 0)
+    try:
         if dest.is_file() and _pin_mismatch(dest, pin) is None:
             return str(dest)
         scratch = _scratch_folder(dest)
@@ -884,6 +888,8 @@ def _download_pinned(name: str, repo: str, filename: str, dest: Path,
         finally:
             if not _partials(scratch):
                 shutil.rmtree(scratch, ignore_errors=True)
+    finally:
+        _PINNED_DOWNLOAD_LOCK.release()
 
 
 def _put_in_place(name: str, got: Path, dest: Path, pin: tuple) -> str:
@@ -1007,7 +1013,7 @@ def _download_known(name: str, repo: str, filename: str, dest: Path,
             f"the embedding model {name}", on_progress or _no_progress, on_bytes=on_bytes)}
         pin = _EMBEDDING_PINS.get((repo, filename))
         if pin is not None:
-            return _download_pinned(name, repo, filename, dest, pin, extra)
+            return _download_pinned(name, repo, filename, dest, pin, extra, on_bytes)
         got = hf_hub_download(repo, filename, local_dir=str(dest.parent),
                               endpoint=_HF_ENDPOINT, token=get_hf_token(), **extra)
         # hf may nest under the repo dir; normalise to dest.

@@ -518,7 +518,7 @@ class NullAuditLog:
     def set_turn(self, turn: int) -> None:
         pass
 
-    def user(self, content: str, mark: str = "") -> None:
+    def user(self, content: str, mark: str = "", again: bool = False) -> None:
         pass
 
     def llm(self, content: str, tokens: int = 0, reasoning: str = "") -> None:
@@ -592,10 +592,11 @@ class AuditLog:
     def set_turn(self, turn: int) -> None:
         self._turn = turn
 
-    def user(self, content: str, mark: str = "") -> None:
+    def user(self, content: str, mark: str = "", again: bool = False) -> None:
         """Record what the user wrote. *mark* (``memory.position.mark``) is what the memory
-        knows the whole turn by."""
-        self._write("user", {"content": content[:2000], **({"mark": mark} if mark else {})})
+        knows the whole turn by, and *again* says that it was sent before."""
+        self._write("user", {"content": content[:2000], **({"mark": mark} if mark else {}),
+                             **({"again": True} if again else {})})
 
     def llm(self, content: str, tokens: int = 0, reasoning: str = "") -> None:
         """Record one LLM turn. ``reasoning`` (the separated

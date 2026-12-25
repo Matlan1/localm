@@ -1752,8 +1752,11 @@ def _download_reports(job) -> dict:
         job.raise_if_cancelled()
         job.push({"type": "line", "text": text})
 
-    return {"on_progress": on_progress,
-            "on_bytes": lambda done, total: job.progress(done=done, total=total, unit="bytes")}
+    def on_bytes(done: int, total: int) -> None:
+        job.raise_if_cancelled()
+        job.progress(done=done, total=total, unit="bytes")
+
+    return {"on_progress": on_progress, "on_bytes": on_bytes}
 
 
 @_router.post("/api/rag/embedding/download")

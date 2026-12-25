@@ -189,6 +189,49 @@ def test_a_short_fact_in_the_second_chat_of_a_log_does_not_come_back(home, read,
     assert _press(chat)["status"] == "ask" and _items() == []
 
 
+def test_a_reply_made_anew_does_not_teach_a_deleted_fact_again(home, read):
+    _log(home, "s1", 1, NURSE[0], reply="Nice.")
+    _automatic_pass()
+    _delete_all()
+    _log(home, "s2", 2, {**NURSE[0], "again": True}, reply="Great.")
+    _automatic_pass()
+    assert len(read) == 1 and _items() == []
+
+
+@pytest.mark.parametrize("where", ["this chat", "another chat"])
+def test_the_same_words_said_again_are_learned_again(home, read, where):
+    _log(home, "s1", 1, NURSE[0], reply="Nice.")
+    _automatic_pass()
+    _delete_all()
+    _log(home, "s1", 2, *(NURSE if where == "this chat" else []), NURSE[0], reply="Nice.")
+    _automatic_pass()
+    assert len(read) == 2 and [i["text"] for i in _items()] == [FACTS["nurse"]]
+
+
+def test_a_message_sent_again_that_was_never_read_is_read(home, read):
+    _log(home, "s1", 1, {**NURSE[0], "again": True}, reply="Nice.")
+    _automatic_pass()
+    assert [i["text"] for i in _items()] == [FACTS["nurse"]]
+
+
+def test_a_log_line_from_before_the_marks_is_known_by_its_words(home, read):
+    def before(at):
+        _log(home, "s1", at, NURSE[0], reply="Nice.")
+        path = home / "sessions" / "s1.jsonl"
+        lines = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+        for line in lines:
+            line["data"].pop("mark", None)
+        path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+        os.utime(path, ((NOW + at + 0.5) / 1000,) * 2)
+    before(1)
+    _automatic_pass()
+    _delete_all()
+    assert _press(NURSE)["status"] == "ask"
+    before(2)
+    _automatic_pass()
+    assert [i["text"] for i in _items()] == [FACTS["nurse"]]
+
+
 def test_a_long_message_is_known_from_the_log_that_holds_its_beginning(home, read):
     long = " " * 150 + "I'm a nurse in Leeds.\n\n" + "The garden   is wide.\n" * 300
     _log(home, "s1", 1, long)

@@ -406,6 +406,7 @@ changed. To avoid doing this again every turn, shorten your copy when you see th
 | `untrusted_spans` | `[[start, end], ...]`: character ranges of `content` that came from elsewhere, such as a web page. Control tokens in them count as plain text. |
 | `origin` | `"tool"` or `"client"`: the user did not write this message. It is not used to look up memories, and not saved as the user's words. |
 | `user_spans` | `[[start, end], ...]`: the only parts of a mixed `user` message the user wrote. Works like `origin` for the rest. |
+| `again` | `true` on the last `user` message when it was sent before, for a reply made anew. Memory does not learn from it twice. |
 
 ### Images and audio
 

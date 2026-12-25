@@ -109,6 +109,18 @@ def test_the_second_of_two_downloads_finds_the_file(hub):
     assert asked == [0]
 
 
+def test_a_download_that_waits_for_another_one_can_be_stopped(hub):
+    seen = []
+
+    def stop(done, total):
+        seen.append((done, total))
+        raise Cancelled("stopped")
+    with embedder._PINNED_DOWNLOAD_LOCK, pytest.raises(Cancelled):
+        _load(on_bytes=stop)
+    assert seen == [(0, 0)] and hub[1] == []
+    assert _load() is not None
+
+
 def test_an_installed_file_that_cannot_be_read_is_fetched_again(hub, monkeypatch):
     folder, asked = hub
     dest = folder / "model.gguf"

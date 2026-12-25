@@ -82,14 +82,14 @@ facts from one person's chat can end up in the memory of another.
 - It can get things wrong, so check `/memory` now and then. Text you paste without quotation marks can be taken for your own words, and
   a joke for the truth. Very small models, with about 1 billion parameters or less, get facts wrong much more often.
 - A text you want corrected, translated or summarised is not learned from, even if you wrote it yourself.
-- A fact you delete is not learned again by itself from the same words. The button reads the chat on the screen again and can bring it
-  back.
+- A fact you delete is not learned again from the same words. When you say it again, it is new.
 - A fact it learned by itself is updated or deleted when you say something else later. The old text is not kept. A fact it once learned
   in another language can stay beside the new one; delete the old one then.
 - It does not change a fact you typed, and removes one only when memory is full (see [Limits](#limits)). If it finds a contradiction,
   you get a **suggested correction** in `/memory`. Choose **Apply** or **Keep as is**. A suggestion you turned down is not shown again
   in the same words.
-- To start it at once, press **Synthesize now** in `/memory`. This reads the chat on the screen.
+- To start it at once, press **Synthesize now** in `/memory`. This reads what is new in the chat on
+  the screen. A long chat is read in parts, one each time you press.
 - To run it on a schedule, install the Jobs plugin and add a [job](jobs.md):
 
   ```bash

@@ -38,7 +38,7 @@ import threading as _threading
 import time as _time
 from collections import Counter
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -144,7 +144,7 @@ class MemoryBack(BaseModel):
     created: float = Field(0, ge=0, le=4e9)
     updated: float = Field(0, ge=0, le=4e9)
     last_used: float = Field(0, ge=0, le=4e9)
-    meta: dict[str, str | bool | float | None] = Field(default_factory=dict, max_length=20)
+    meta: dict[str, bool | float | None | Annotated[str, Field(max_length=2000)]] = Field(default_factory=dict, max_length=20)
     next: str | None = None
 
 
@@ -1229,18 +1229,19 @@ _UNREADABLE_WAIT_MS = 3_600_000
 _BEFORE_A_TURN_CHARS = 300
 
 
-def _unread_sessions_text(after: float, max_chars: int = 8000, known: frozenset = frozenset()) -> tuple:
+def _unread_sessions_text(after: float, max_chars: int = 8000, known: frozenset = frozenset(),
+                          earlier=set) -> tuple:
     """``(text, at, more)``: the oldest user turns of the session logs that were written after
     *after* (ms since 1970) and not in the future, each with the end of the reply right before
     it, at most *max_chars* together, the turns of a log beside each other; the time up to which
     that is everything; and whether more is left. The text is "" when the user said nothing new.
     A user turn is cut to ``_CONVERSATION_USER_CHARS``; one whose mark is in *known*
-    is left out."""
+    is left out, and one that was sent again when its mark is among what *earlier* returns."""
     from localm.jsonl import split_jsonl
     from localm.memory.position import mark
     from localm.textnorm import strip_think
     rows: list = []
-    logs, now, seen = _home() / "sessions", _time.time() * 1000, after
+    logs, now, seen, before = _home() / "sessions", _time.time() * 1000, after, None
     for path in logs.glob("*.jsonl") if logs.is_dir() else ():
         changed = now
         try:
@@ -1271,7 +1272,9 @@ def _unread_sessions_text(after: float, max_chars: int = 8000, known: frozenset 
                 reply = (at, path.name, n, None, text)
                 continue
             seen = max(seen, at)
-            if (data.get("mark") or mark(text)) not in known and (text := text[:_CONVERSATION_USER_CHARS].strip()):
+            if data.get("again") and before is None:
+                before = earlier()
+            if (data.get("mark") or mark(text)) not in (before if data.get("again") else known) and (text := text[:_CONVERSATION_USER_CHARS].strip()):
                 rows += [reply] if reply else []
                 rows.append((at, path.name, n, _turn("User", text)))
             reply = None
@@ -1339,7 +1342,8 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
     elif not sessions:
         sessions, read_to, more = _unread_sessions_text(
             position.read_up_to(store.path, "logs", _LOADED_MS), max_chars=max_chars,
-            known=position.marks(store.path, "logs"))
+            known=(known := position.marks(store.path, "logs")),
+            earlier=lambda: known | _read_in_logs(store))
     logs = _home() / "sessions"
     if not sessions.strip() and not (logs.is_dir() and any(logs.glob("*.jsonl"))):
         logger.debug("memory synthesis skipped: no session history found")

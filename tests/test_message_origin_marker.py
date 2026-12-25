@@ -298,6 +298,18 @@ def test_a_merged_row_logs_only_the_user_s_words():
     assert _last_user_text([plain]) == row["content"]
 
 
+def test_a_message_that_was_sent_before_says_so_up_to_the_log():
+    from localm.inference.http_server import _audit_exchange
+    lines = []
+    log = types.SimpleNamespace(llm=lambda *_a: None, user=lambda text, mark, again: lines.append((text, bool(mark), again)))
+    for again in (None, True):
+        rows = _protocol_messages_to_dicts([Message(role="user", content="I'm a nurse", again=again),
+                                            Message(role="user", content="[page]", origin="tool")])
+        _audit_exchange(log, None, rows, "Nice.")
+    assert lines == [("I'm a nurse", True, False), ("I'm a nurse", True, True)]
+    assert "again" not in Message(role="user", content="x", again=True).model_dump()
+
+
 def test_user_spans_survive_the_request_model():
     row = _merged(QUESTION, RESULTS, own={0})
     back = _protocol_messages_to_dicts(
