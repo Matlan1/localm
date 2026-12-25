@@ -260,6 +260,9 @@ class _Listing:
     def ended(self, source) -> None:
         self._open.pop(source, None)
 
+    def websockets(self) -> list:
+        return [source for source, entry in self._open.items() if entry[1].startswith("ws")]
+
     def not_connected(self, source) -> None:
         """The proxy made no connection for *source*."""
         entry = self._open.get(source)
@@ -396,6 +399,8 @@ class BrowserSession:
                          settings_changed=self._forget_answers))
         #: The address the driven page was last sent to, a redirect's included.
         self._heading_for: Optional[str] = None
+        #: WebSockets of the document that page is about to leave.
+        self._left_behind: list = []
         #: Work started from an event, held until it is done.
         self._tasks: set = set()
         self._page = None
@@ -701,6 +706,7 @@ class BrowserSession:
         self._page = page
         page.on("console", self._on_console)
         page.on("close", self._on_page_closed)
+        page.on("domcontentloaded", self._on_new_document)
         await self._watch_windows(page)
         if self._cdp is not None:
             previous, self._cdp = self._cdp, None
@@ -989,7 +995,15 @@ class BrowserSession:
             if (request.is_navigation_request() and self._page is not None
                     and request.frame == self._page.main_frame):
                 self._heading_for = request.url
+                self._left_behind = self._listing.websockets()
         self._listing.asked(request, request.url)
+
+    def _on_new_document(self, _page) -> None:
+        """The driven page shows another document. The driver does not report the end of
+        the WebSockets of the one before."""
+        for ws in self._left_behind:
+            self._listing.ended(ws)
+        self._left_behind = []
 
     def _on_request_failed(self, request) -> None:
         failure = request.failure or ""
