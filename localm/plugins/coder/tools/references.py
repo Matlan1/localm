@@ -136,9 +136,8 @@ def _set_aside(root: Path, names: list[str], end: float, late: Callable[[], bool
             continue
 
 
-def _holding(files: Iterable[Path], words: str, overlay, late: Callable[[], bool], unread: bool = False) -> list[Path]:
-    """Those of the *files* that hold *words*, with *unread* also those that could not be searched.
-    localm's own are left out unopened. Raises TimeoutError when *late*."""
+def _holding(files: Iterable[Path], words: str, overlay, late: Callable[[], bool], name: str = "") -> list[Path]:
+    """The *files* that hold *words*, with *name* also those not searched. localm's own stay closed. May raise TimeoutError."""
     held, targets, rx = [], data_guard.protected_targets(), re.compile(words.encode("utf-8"))
     for file in files:
         if late():
@@ -146,12 +145,13 @@ def _holding(files: Iterable[Path], words: str, overlay, late: Callable[[], bool
         if data_guard.protected_file(file, targets=targets):
             continue
         try:
-            if _text_of(file, lambda data, _code: rx.search(data), overlay, late) is not None:
+            if _text_of(file, lambda data, code: name.encode(code) in data and (code != "utf-8" or rx.search(data)),
+                        overlay, late) is not None:
                 held.append(file)
         except (OSError, ValueError) as e:
             if isinstance(e, TimeoutError):
                 raise
-            if unread and not isinstance(e, FileNotFoundError):
+            if name and not isinstance(e, FileNotFoundError):
                 held.append(file)
     return held
 
@@ -255,7 +255,7 @@ class _Search:
             aside = (file for file in _set_aside(root, left_out, time.monotonic() + _ASIDE_S, late)
                      if (rel := file.relative_to(root).as_posix()) not in known and (allowed is None or allowed(rel)))
             try:
-                found += _names(root, _holding(aside, rx, overlay, late, unread=True))
+                found += _names(root, _holding(aside, rx, overlay, late, self.name))
             except TimeoutError:
                 found.append("not all were looked into")
         try:
