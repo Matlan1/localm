@@ -245,8 +245,7 @@ def test_pid_alive_self_and_invalid():
 
 @pytest.mark.skipif(
     sys.platform == "win32",
-    reason="a zombie is a POSIX process state; the Windows arm uses "
-           "psutil.pid_exists, which is enumeration-based and unaffected")
+    reason="a zombie is a POSIX process state")
 def test_pid_alive_is_false_for_an_unreaped_child():
     """A child that has EXITED but not been waited on is a zombie, and
     os.kill(pid, 0) SUCCEEDS for it - so a signal-0-only probe reports a dead
@@ -478,32 +477,6 @@ def test_a_live_process_matches_its_own_start_identity():
 #  kill_pid (the `localm stop` direct-kill fallback)                 #
 # ------------------------------------------------------------------ #
 
-def _wait_until_reads_dead(pid: int, timeout: float = 10.0) -> bool:
-    """Wait for *pid* to stop reading as alive, and report whether it did.
-
-    Popen.wait() returns as soon as the process handle is signalled, which is
-    process TERMINATION, not the end of process rundown. On Windows the exited
-    process stays in the OS process enumeration for a short window afterwards,
-    and psutil.pid_exists() (what pid_alive uses there) is enumeration-based,
-    not exit-code-based: OpenProcess + GetExitCodeProcess already report the
-    real exit code while psutil still answers True. Sampling pid_alive ONCE
-    right after wait() therefore samples inside that window and is inherently
-    racy.
-
-    The contract under test is that a pid which has exited stops reading as
-    alive, not that the OS process table updates synchronously with exit, so
-    this polls for it. The timeout is orders of magnitude larger than the
-    enumeration window, so a genuine regression (a pid that never stops reading
-    as alive) still fails hard rather than being waited away.
-    """
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if instances.pid_alive(pid) is False:
-            return True
-        time.sleep(0.001)
-    return False
-
-
 def test_kill_pid_invalid_pid_is_noop():
     assert instances.kill_pid(-1) is True
     assert instances.kill_pid(0) is True
@@ -512,8 +485,7 @@ def test_kill_pid_invalid_pid_is_noop():
 def test_kill_pid_already_dead_returns_true():
     proc = subprocess.Popen([sys.executable, "-c", "pass"])
     proc.wait(timeout=10)
-    assert _wait_until_reads_dead(proc.pid), (
-        "an exited pid never stopped reading as alive")
+    assert instances.pid_alive(proc.pid) is False
     assert instances.kill_pid(proc.pid) is True
 
 
