@@ -289,15 +289,22 @@ def test_file_kind(path: str) -> Optional[str]:
     return None
 
 
+def _ignored(folder: Path) -> tuple[bool, set[str]]:
+    """Whether git can tell what it ignores below *folder*, and the paths of that."""
+    from .tools.git import run_git
+    listed = run_git(("ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory"), folder, timeout=10)
+    paths = {path.rstrip("/") for path in str(listed.stdout or "").split("\0")} - {""}
+    told = listed.returncode == 0 and not listed.timed_out and "." not in paths
+    return told, paths if told else set()
+
+
 def files_state(cwd: Path) -> Optional[dict]:
     """``{path: (size, time of the last change)}`` of the code, test and
-    configuration files under *cwd* without what git ignores, or without tool,
+    configuration files under *cwd* without what git ignores, a repository inside
+    asked for itself, or without tool,
     build and dot folders where git cannot tell. None for a folder with more than
     ``_MAX_ENTRIES`` entries."""
-    from .tools.git import run_git
-    listed = run_git(("ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory"), cwd, timeout=10)
-    ignored = {path.rstrip("/") for path in str(listed.stdout or "").split("\0")}
-    by_git = listed.returncode == 0 and not listed.timed_out and "." not in ignored
+    by_git, ignored = _ignored(cwd)
     skipped = _SKIPPED_DIRS - ({"env", "build", "dist", "target"} if by_git else set())
     found: dict = {}
     seen, folders = 0, [""]
@@ -310,9 +317,11 @@ def files_state(cwd: Path) -> Optional[dict]:
         seen += len(entries)
         if seen > _MAX_ENTRIES:
             return None
+        if folder and any(entry.name == ".git" for entry in entries):
+            ignored |= {folder + path for path in _ignored(cwd / folder)[1]}
         for entry in entries:
             rel = folder + entry.name
-            if by_git and rel in ignored:
+            if rel in ignored:
                 continue
             if not entry.is_dir(follow_symlinks=False):
                 _add_file(found, cwd, rel, _COUNTED)
@@ -1014,9 +1023,9 @@ def _group(files: list[str]) -> tuple[dict[str, list[str]], list[str]]:
     return groups, other
 
 
-def _command(cwd: Path, kind: str, files: list[str]):
-    """``(argv, None)`` that runs *files* with the project's runner of *kind*, or
-    ``(None, reason)``."""
+def _command(cwd: Path, kind: str, files: list[str], top: Optional[Path] = None):
+    """``(argv, None)`` that runs *files* with the runner of *kind* of the project or
+    package in *cwd*, or ``(None, reason)``. *top* is the project a package is part of."""
     from .tools import shell
     if kind == "python":
         cmd = shell._python_test_command(cwd)
@@ -1035,7 +1044,7 @@ def _command(cwd: Path, kind: str, files: list[str]):
         return None, "the project has no npm test script"
     from .testrunners import NotRunnable
     try:
-        cmd = shell._js_test_command(cwd, shell._package_manager(cwd))
+        cmd = shell._js_test_command(cwd, "yarn" if "yarn" in map(shell._package_manager, (cwd, top or cwd)) else "npm")
     except NotRunnable as e:
         return None, str(e)
     return shell._append_caller_args(cmd, list(files)), None
@@ -1062,25 +1071,25 @@ def runners_of(cwd: Path) -> list:
 def run_session_tests(cwd: Path, files: list[str],
                       cancel: Optional[Callable[[], bool]] = None) -> SessionRun:
     """Run the test *files* (relative to *cwd*), each language with the
-    project's own runner, stopping a run only when it prints nothing and uses no CPU for
+    project's own runner and JavaScript in the folder of its own package.json, stopping a run only when it prints nothing and uses no CPU for
     ``TEST_IDLE_TIMEOUT_S`` seconds. A file no runner here collects, or that a
     green script of the project does not seem to have run, is listed in ``unrun``."""
     from .testcalls import PASSED, all_skipped, verdict
     from .tools import shell
     from .tools.base import _partial_on_timeout, run_subprocess
     groups, other = _group(files)
-    # The tests of a package in a folder below are not the ones of the script here.
-    below = [f for f in groups.get("js", ()) if any(
-        (cwd / folder / "package.json").is_file() for folder in list(Path(f).parents)[:-1])]
-    other += below
-    if below:
-        groups["js"] = [f for f in groups["js"] if f not in below]
+    # The tests of a package in a folder below run there, with its own script.
+    runs: dict[tuple[str, str], list[str]] = {}
+    for kind, found in groups.items():
+        for rel in found:
+            own = next((str(folder) for folder in list(Path(rel).parents)[:-1]
+                        if kind == "js" and (cwd / folder / "package.json").is_file()), "")
+            runs.setdefault((kind, own), []).append(rel)
     outcome = SessionRun(state="inconclusive", files=list(files), unrun=list(other))
     states, outputs = [], []
-    for kind, members in groups.items():
-        if not members:
-            continue
-        cmd, reason = _command(cwd, kind, members)
+    for (kind, own), members in runs.items():
+        at = cwd / own
+        cmd, reason = _command(at, kind, [Path(rel).relative_to(own).as_posix() for rel in members], cwd)
         if cmd is None:
             outcome.unrun += members
             outputs.append(f"not run ({kind}): {reason}")
@@ -1091,7 +1100,7 @@ def run_session_tests(cwd: Path, files: list[str],
             outcome.unrun += members
             outputs.append(f"not run ({kind}): {e}")
             continue
-        result = run_subprocess(launch, cwd, timeout=None, cancel=cancel,
+        result = run_subprocess(launch, at, timeout=None, cancel=cancel,
                                 idle_timeout=TEST_IDLE_TIMEOUT_S)
         text = f"{result.stdout or ''}{result.stderr or ''}".strip()
         if result.not_found or result.error is not None:
@@ -1110,7 +1119,7 @@ def run_session_tests(cwd: Path, files: list[str],
         elif result.returncode == 0:
             said = "\n".join(ln for ln in text.splitlines() if not ln.startswith(">"))
             if all_skipped(text) or kind == "js" and not (
-                    any(Path(m).name in said for m in members) or _takes_files(cwd) and verdict(said) == PASSED):
+                    any(Path(m).name in said for m in members) or _takes_files(at) and verdict(said) == PASSED):
                 outcome.unrun += members
                 outputs.append(f"{members}: nothing shows that they ran")
             else:

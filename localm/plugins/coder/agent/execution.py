@@ -2952,7 +2952,7 @@ class _ExecutionMixin:
     def _note_test_run(self, call: ToolCall, result: ToolResult, took: float = 0.0,
                        began: Optional[dict] = None) -> None:
         """Record the test run *call* was, if any (``read_test_run``), which took
-        *took* seconds, *began* being the project's files before it: as the last
+        *took* seconds (a background job its own time), *began* being the project's files before it: as the last
         test run and in the run's own tests. A run whose result cannot be read is
         the newest one there, with the state ``unknown``. A finished background job
         is taken in once, when it started after the last run ended or failed and its
@@ -2973,6 +2973,7 @@ class _ExecutionMixin:
         job = call.name == "check_shell_job"
         tests, args = self._session_tests, {"command": command} if job else call.args
         if job:
+            took = result.test_took
             began = next((files for at, files in reversed(tests.job_starts)
                           if at <= result.test_started), None)
         elif began is None:
