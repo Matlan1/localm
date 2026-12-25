@@ -462,6 +462,9 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
         "walks the AST of every coder .py for hard-coded tool-call examples"),
     "tests/test_debug_content_in_reports.py": (
         _LOCALM_PY, "walks the AST of every localm .py for log calls behind the content gate"),
+    "tests/test_watch_route.py": (
+        ("localm/plugins/*.py", _GUI_STATIC + "app/watch.js"),
+        "reads every plugin module for routes that answer with an event stream"),
 }
 # Test files that walk a folder of the checkout, or load a module that does,
 # while their result does not depend on what that folder holds, with how.

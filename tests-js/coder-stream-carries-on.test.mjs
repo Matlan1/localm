@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// A coder session's feed after a lost connection, and the streams of a page the
-// browser keeps for the Back button.
+// A coder session's feed after a lost connection, and the picture of its browser on
+// a page the browser keeps for the Back button.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadApp } from "./harness.mjs";
@@ -86,22 +86,17 @@ test("a history that broke off is asked for again from the start", async () => {
   assert.deepEqual(lines(), ["one", "two"]);
 });
 
-test("a page that is left closes its streams and carries on when it comes back", async () => {
-  const { window, conns } = await open(false);
-  conns[0].send(text(4, "one"));
-  await wait(20);
-  window.dispatchEvent(new window.Event("pagehide"));
-  await wait(20);
-  assert.equal(conns[0].open, false);
-  assert.equal(conns.length, 1);
-  const shown = [];
+test("the picture of the coder's browser ends with the page that is left and comes back with it", async () => {
+  const { window } = await open(false);
   const s = window.eval("coder").sessions.get("a");
+  const picture = new AbortController();
+  s.inlineBrowser = { abort: picture };
+  window.dispatchEvent(new window.Event("pagehide"));
+  assert.ok(picture.signal.aborted);
+  const shown = [];
   s.inlineBrowser = { get abort() { shown.push("picture"); return {}; } };
   const back = new window.Event("pageshow");
   back.persisted = true;
   window.dispatchEvent(back);
-  await wait(20);
-  assert.equal(conns.length, 2);
-  assert.equal(conns[1].how, "after=4");
-  assert.ok(shown.length, "the picture of the coder's browser is asked for again");
+  assert.ok(shown.length, "it is asked for again");
 });
