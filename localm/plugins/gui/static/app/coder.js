@@ -673,7 +673,8 @@ export function registerSession(info, { replay }) {
     inlineBrowserAttempted: false,
     inlineBrowser: null,       // {mod, img, status, abort, jobId} once attached
   };
-  s.streamReplay = !!replay;
+  s.streamReplay = !!replay;   // the next connection asks for the whole history
+  s.lastSeq = 0;               // the number of the newest event shown
   feedEl.addEventListener("scroll", () => { if (feedEl.clientHeight) s.follows = nearBottom(feedEl); });
   coder.sessions.set(info.id, s);
   if (!_deferRebalance) rebalanceStreams();
@@ -1733,21 +1734,30 @@ export function handleCoderEvent(s, ev) {
 }
 
 export async function streamSession(s, replay) {
+  if (replay) s.streamReplay = true;
   const ctl = new AbortController();
   s.streamCtl = ctl;
   try {
-    await _streamSessionLoop(s, replay, ctl);
+    await _streamSessionLoop(s, ctl);
   } finally {
     if (s.streamCtl === ctl) s.streamCtl = null;
   }
 }
 
-async function _streamSessionLoop(s, replay, ctl) {
+/* Every event has a number (seq). A connection carries on after the newest one
+ * shown; the server answers with "reset" and the whole history when it cannot.
+ * A history that broke off before its end is asked for again from the start. */
+async function _streamSessionLoop(s, ctl) {
   const live = () => coder.sessions.has(s.info.id) && !s.closed && s.streamCtl === ctl;
   while (live()) {
     try {
+      if (s.replaying) {
+        _resetSessionView(s);
+        s.replaying = false;
+        s.streamReplay = true;
+      }
       const r = await fetch(
-        `/api/coder/sessions/${s.info.id}/events${replay ? "?replay=true" : ""}`,
+        `/api/coder/sessions/${s.info.id}/events?${s.streamReplay ? "replay=true" : "after=" + (s.lastSeq || 0)}`,
         { headers: authHeaders(), signal: ctl.signal });
       if (r.status === 404) {
         stopInlineBrowserStream(s);
@@ -1756,12 +1766,22 @@ async function _streamSessionLoop(s, replay, ctl) {
         break;
       }
       if (!r.ok) throw new Error(r.statusText);
-      s.replaying = !!replay;
-      replay = false;   // only the first connection replays
+      s.replaying = s.streamReplay;
+      s.streamReplay = false;
       await readSSE(r, (payload) => {
         let ev;
         try { ev = JSON.parse(payload); } catch { return; }
-        if (coder.sessions.has(s.info.id) && s.streamCtl === ctl) handleCoderEvent(s, ev);
+        if (!coder.sessions.has(s.info.id) || s.streamCtl !== ctl) return;
+        if (ev.type === "reset") {
+          _resetSessionView(s);
+          s.replaying = true;
+          return;
+        }
+        if (Number.isInteger(ev.seq)) {
+          if (ev.seq <= s.lastSeq && ev.type !== "closed" && ev.type !== "replay_done") return;
+          s.lastSeq = ev.seq;
+        }
+        handleCoderEvent(s, ev);
       });
     } catch {
       if (!live()) return;
@@ -1774,9 +1794,9 @@ async function _streamSessionLoop(s, replay, ctl) {
  * one open events stream per coder session starves every other request once
  * several sessions are open. Up to MAX_LIVE_STREAMS sessions keep a stream;
  * beyond that, the session on screen and the busy ones (or those waiting for
- * an approval) hold the streams and the rest are parked, then re-read in full
- * from the server (replay) when one of them is shown or becomes busy. A Run now
- * of a job holds a connection until the run ends, and takes one of them. */
+ * an approval) hold the streams and the rest are parked, and carry on where
+ * they stopped when one of them is shown or becomes busy. A Run now of a job
+ * holds a connection until the run ends, and takes one of them. */
 const MAX_LIVE_STREAMS = 3;
 let runsAwaited = 0;
 let _deferRebalance = false;
@@ -1827,20 +1847,22 @@ export function rebalanceStreams() {
   }
   for (const s of all) {
     if (keep.has(s)) {
-      if (s.streamCtl) continue;
-      let replay = s.streamReplay;
-      if (s.streamedOnce) {
-        _resetSessionView(s);
-        replay = true;
-      }
-      s.streamedOnce = true;
-      s.streamReplay = false;
-      streamSession(s, replay);
+      if (!s.streamCtl) streamSession(s);
     } else if (s.streamCtl) {
       _closeStream(s);
     }
   }
 }
+
+// A browser keeps a page that was left, with its open connections, for the Back
+// button. Its streams close, and carry on when it is shown again.
+window.addEventListener("pagehide", () => {
+  for (const s of coder.sessions.values()) {
+    _closeStream(s);
+    stopInlineBrowserStream(s);
+  }
+});
+window.addEventListener("pageshow", (e) => { if (e.persisted) rebalanceStreams(); });
 
 /** What `start` answers: the request that starts a job, which ends with the job's run.
  *  Until then it takes the place of one session's stream. */

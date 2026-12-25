@@ -12,11 +12,11 @@ function eventsFetch() {
   const open = new Set();
   const opened = [];
   const impl = async (url, opts = {}) => {
-    const m = /\/api\/coder\/sessions\/([^/]+)\/events(\?replay=true)?/.exec(String(url));
+    const m = /\/api\/coder\/sessions\/([^/]+)\/events\?(replay=true|after=\d+)/.exec(String(url));
     if (!m) return { ok: true, status: 200, json: async () => ({ sessions: [] }) };
     const id = m[1];
     open.add(id);
-    opened.push({ id, replay: !!m[2] });
+    opened.push({ id, how: m[2] });
     if (opts.signal) opts.signal.addEventListener("abort", () => open.delete(id));
     return {
       ok: true, status: 200,
@@ -40,7 +40,7 @@ test("with more sessions than the stream budget, only the active one holds a str
   assert.deepEqual([...open], ["e"]);
 });
 
-test("a busy session keeps its stream and a parked one is re-read in full when shown", async () => {
+test("a busy session keeps its stream and a parked one carries on where it stopped", async () => {
   const { impl, open, opened } = eventsFetch();
   const { window } = loadApp({ fetchImpl: impl });
   for (const id of ["a", "b", "c", "d", "e"]) register(window, id, id === "b");
@@ -50,12 +50,11 @@ test("a busy session keeps its stream and a parked one is re-read in full when s
   window.activateSession("a");
   await settle();
   assert.deepEqual([...open].sort(), ["a", "b"], "e did not park when a took the screen");
-  const last = opened.filter((o) => o.id === "a").pop();
-  assert.equal(last.replay, true, "a was parked once the fourth session registered, so it is re-read in full");
+  assert.equal(opened.filter((o) => o.id === "a").pop().how, "after=0");
+  window.eval("coder").sessions.get("e").lastSeq = 7;
   window.activateSession("e");
   await settle();
-  assert.equal(opened.filter((o) => o.id === "e").pop().replay, true,
-    "a parked session must be re-read in full when it returns");
+  assert.equal(opened.filter((o) => o.id === "e").pop().how, "after=7");
 });
 
 test("up to the budget every session keeps streaming", async () => {
