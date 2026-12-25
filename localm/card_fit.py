@@ -117,7 +117,7 @@ def _runtime(lib: Path, backend: str, det, cards: list, record: dict, key: list)
                 return fits
             card_family.write_cards(lib, {**record, "idle": key})
         return card, MADE_FOR[maker], _SLOW, foreign
-    if backend == "vulkan" and best == "cuda" and not record["table"]:
+    if backend == "vulkan" and best == "cuda" and cards == ["nvidia"] and not record["table"]:
         new = set(cuda.new_to_cuda(sl.nvidia_preflight()))
         if new:
             return runtime_choice.short_card(new.pop()) if len(new) == 1 else "graphics card", VULKAN, "", best
@@ -195,6 +195,8 @@ def misfit(*, asked: bool = False) -> Optional[Misfit]:
             plan = uc.plan_torch_for_card(updater.repo_root(), coming)
             if not plan["update"] or hwdetect.torch_maker(f"+{plan['wanted']}", []) not in cards:
                 torch = ""
+        if made_for == VULKAN and (torch or comfy):
+            made_for, coming = "", backend   # what does not run is told first, this offer after it
         fit = Misfit(card, made_for, effect, coming, torch, comfy, key)
         return fit if made_for or torch or comfy else driver
     except Exception as e:  # noqa: BLE001 - a notice never stops what it stands beside

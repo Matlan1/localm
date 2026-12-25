@@ -143,7 +143,7 @@ function _words(kind) {
       : "setupCard.ready.seconds", { card: _card() }), ""];
   }
   // ComfyUI comes after all other parts.
-  const key = last.part === "comfyui" ? "comfyui" : last.when === "prepare" ? (last.backend ? "prepareRest" : "prepare") : last.backend && last.part !== "runtime" ? "exchangeRest" : "exchange";
+  const key = last.part === "comfyui" ? "comfyui" : last.when === "prepare" && last.code !== "unusable" ? (last.backend ? "prepareRest" : "prepare") : last.backend && last.part !== "runtime" ? "exchangeRest" : "exchange";
   return [t("setupCard.title.failed", { card: _card() }), t(`setupCard.failed.${key}`,
     { part: _upper(last.part ? _part(last.part) : t("setupCard.part.runtime")) }), partsText(last.detail)];
 }

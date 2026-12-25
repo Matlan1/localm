@@ -149,7 +149,8 @@ def setup_card(yes: bool, later: bool, prepare: bool, state: bool) -> None:
     if fit.made_for:
         auto = fit.backend == hwdetect.recommended_install_backend()
         code = _run("The runtime for models", "setup-llama", "--backend",
-                    "auto" if auto else fit.backend, "--force", "--yes", also=VC_RUNTIME_ABSENT_EXIT)
+                    "auto" if auto else fit.backend, "--force", "--yes",
+                    *["--only"] * (fit.made_for == card_fit.VULKAN), also=VC_RUNTIME_ABSENT_EXIT)
         if saved:
             update_config(lambda c: c.update(dict.fromkeys(saved)))
         if code:

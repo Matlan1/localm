@@ -152,6 +152,9 @@ test("a failure says what was changed, the reason and offers another try", async
   await p.w.pollSetupCard();
   assert.match(p.box().textContent, /could not be exchanged\. The runtime for models is done/);
   assert.match(p.box().textContent, /AMD's PyTorch cannot be downloaded again: .* These packages are not complete: rocm 7\.13\.0\. Run the setup in LocaLM's folder again/);
+  p.s = state({ last: { ...last, part: "runtime", code: "unusable" } });
+  await p.w.pollSetupCard();
+  assert.match(p.box().textContent, /The runtime for models could not be exchanged\. Everything is as it was/);
   p.s = state({ last: { ...last, when: "exchange", backend: "" } });
   await p.w.pollSetupCard();
   assert.match(p.box().textContent, /PyTorch for HuggingFace models could not be exchanged\. Everything is as it was/);

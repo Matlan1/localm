@@ -1155,11 +1155,11 @@ def vulkan(install, monkeypatch):
     builds, on a Windows PC whose nvidia-smi lists these cards."""
     monkeypatch.setattr(sl, "_platform_key", lambda: "win32")
 
-    def set_(driver, caps=("8.9",), names=("NVIDIA GeForce RTX 4070",)):
-        install.set("vulkan b1", *names)
+    def set_(driver, caps=("8.9",), names=("NVIDIA GeForce RTX 4070",), beside=()):
+        install.set("vulkan b1", *names, *beside, cap=max(caps, key=float))
         _record(install.lib, ["nvidia"])
         info = sl.NvidiaInfo(present=True, gpu_name=names[0], cuda_capability=driver,
-                             compute_capability=max(caps, key=lambda c: tuple(map(int, c.split(".")))),
+                             compute_capability=max(caps, key=float),
                              capabilities=list(caps), gpus=[{"index": i, "name": n} for i, n in enumerate(names)])
         monkeypatch.setattr(sl, "nvidia_preflight", lambda: info)
         return install
@@ -1201,6 +1201,32 @@ def test_after_a_choice_from_now_on_nothing_is_said_about_vulkan(vulkan):
 def test_of_two_cards_the_one_that_gets_cuda_is_named(vulkan, caps, names, said):
     vulkan("13.4", caps, names)
     assert card_fit.misfit().card == said
+
+
+def test_cuda_is_not_offered_where_vulkan_uses_a_card_of_another_maker_too(vulkan):
+    vulkan("12.3", beside=(RX,))
+    assert card_fit.misfit(asked=True) is None
+
+
+@pytest.mark.parametrize("torch, comfy", [("cu126", ""), ("", "2.9.1+rocm7.13.0")])
+def test_a_pytorch_that_does_not_run_is_told_before_the_offer(vulkan, torch, comfy):
+    install = vulkan("13.0", ("12.0",), ("NVIDIA GeForce RTX 5070",))
+    install.torch, install.comfy, install.coming = torch, comfy, {"update": True, "wanted": "cu130"}
+    fit = card_fit.misfit()
+    assert (fit.made_for, bool(fit.torch), bool(fit.comfy)) == ("", bool(torch), bool(comfy))
+    assert fit.sentence().startswith("Your RTX 5070 is not used by ")
+    install.torch = install.comfy = ""
+    assert card_fit.misfit().made_for == "Vulkan"
+
+
+@pytest.mark.parametrize("fail, code", [("", 0), ("setup-llama", 5)])
+def test_cuda_that_does_not_work_leaves_vulkan_and_the_settings(setup, fail, code):
+    setup.fit, setup.fail = card_fit.Misfit("RTX 4070", card_fit.VULKAN, "", "cuda"), fail
+    setup.settings["main_gpu_index"] = 1
+    done = CliRunner().invoke(main, ["setup-card", "--yes"])
+    assert setup.steps == [["setup-llama", "--backend", "cuda", "--force", "--yes", "--only"]]
+    assert (done.exit_code, setup.settings["main_gpu_index"]) == (code, 1 if fail else None)
+    assert ("Not finished" in done.output, "Done." in done.output) == (bool(fail), not fail)
 
 
 def test_nothing_is_said_beside_a_card_that_works(install):
