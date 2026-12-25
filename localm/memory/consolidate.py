@@ -558,18 +558,18 @@ def _nearest(candidate: str, records: list[MemoryRecord]) -> tuple:
     return best_i, best_r
 
 
-def _decide(complete: Complete, candidate: str, existing: str) -> tuple:
+def _decide(complete: Complete, candidate: str, existing: str, unread: str = "NO_OP") -> tuple:
     """Ask the model ADD/UPDATE/DELETE/NO_OP for *candidate* vs *existing*.
-    Returns (decision, confidence); defaults to NO_OP (safe: touch nothing) when the
+    Returns (decision, confidence); defaults to *unread* (NO_OP: touch nothing) when the
     reply does not parse. Raises ConsolidationModelError when the model call itself
     raises."""
     prompt = (_DECIDE_PROMPT + f"EXISTING: {existing}\nCANDIDATE: {candidate}\n"
               "\nJSON:")
     raw = _call_model(complete, prompt)
     obj = _parse_json_object(raw)
-    decision = str(obj.get("decision", "NO_OP")).strip().upper()
+    decision = str(obj.get("decision", unread)).strip().upper()
     if decision not in ("ADD", "UPDATE", "DELETE", "NO_OP"):
-        decision = "NO_OP"
+        decision = unread
     try:
         conf = float(obj.get("confidence", 0.5))
     except (TypeError, ValueError):
@@ -796,7 +796,7 @@ def _decide_changeset(store: MemoryStore, snapshot: list, candidates: list,
                 decision = "NO_OP"
 
         passage = store.passage_like(text, embed_fn, SEMANTIC_MATCH_THRESHOLD) if decision == "ADD" else ""
-        if passage and _decide(complete, text, passage)[0] == "NO_OP":
+        if passage and _decide(complete, text, passage, unread="ADD")[0] == "NO_OP":
             # It stands in a long fact already. No other answer changes a long fact.
             decision = "NO_OP"
         if not log_content("memory consolidation: decision for %r -> %s", text, decision):

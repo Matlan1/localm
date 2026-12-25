@@ -142,8 +142,9 @@ Facts you stored earlier are prepared for the new model in the background.
 - One fact can have at most 20,000 characters, for example a contract or a recipe. A longer one is not saved, and LocaLM tells you its
   length. For longer texts use Knowledge.
 - What LocaLM learns by itself has at most 500 characters: a longer fact is left out, and a longer summary of a chat is cut.
-- Of a fact with more than 500 characters the model often gets only the parts that fit your message. The mark under the reply shows them.
-- Learning never changes or deletes a fact with more than 500 characters, and it is not dropped to make room.
+- Of a fact with more than 500 characters the model often gets only the parts that fit your message. The mark under the reply says how much
+  of it the model got.
+- Learning never changes or deletes a fact with more than 500 characters. One that you typed is the last to be dropped to make room.
 - LocaLM 0.3.6 and older show only the beginning of such a fact, with `[...]` at the end. The rest is kept and is back after an update. If you
   change the beginning in 0.3.6, the change counts and the rest is lost there.
 - When automatic learning goes over the limit, the weakest facts are dropped. This can include facts you typed and have not used for a

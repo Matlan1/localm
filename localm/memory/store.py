@@ -772,7 +772,7 @@ class MemoryStore:
                     if self._vec_saved is not None:
                         self._vec_saved.update({(k,): p.get("fp") for k, p in parts.items() if isinstance(p, dict)})
                 self._drop_stale_vectors()
-                self._dim = data.get("dim") or _first_dim(self._vectors)
+                self._dim = _first_dim(self._vectors)
             except (json.JSONDecodeError, OSError, ValueError, RecursionError) as exc:
                 # The sidecar EXISTS but is corrupt/unreadable: degrade to no
                 # vectors (recall falls back to lexical BM25) and warn - unlike an
@@ -826,7 +826,14 @@ class MemoryStore:
         if not self._long():
             return set()
         out = set()
-        for line in self._forgotten_lines():
+        try:
+            lines = self._forgotten_lines()
+        except OSError as e:
+            from localm.debuglog import logger as _dbg
+            _dbg.warning("memory %s: the archive cannot be read now, its texts are left out of the "
+                         "numbering of equal beginnings (%s)", self._file, e)
+            return out
+        for line in lines:
             try:
                 entry = json.loads(line)
                 if FULL in entry["meta"]:
@@ -841,7 +848,7 @@ class MemoryStore:
         self._vec_saved = None
         if self._vectors or self._parts:
             self._atomic_write(vf, json.dumps({
-                "dim": self._dim, "vectors": self._vectors, "fp": self._vec_fp,
+                "dim": self._dim if self._vectors else None, "vectors": self._vectors, "fp": self._vec_fp,
                 **({"parts_model": self._parts_model, "parts": self._parts} if self._parts else {})}))
         else:
             vf.unlink(missing_ok=True)
@@ -1731,7 +1738,7 @@ class MemoryStore:
                             reinforced.append(r)
                     self._save()
                     results = reinforced
-            except CollectionLockedError as e:
+            except (CollectionLockedError, OSError) as e:
                 from localm.debuglog import logger
                 logger.debug(
                     "memory recall: skipped reinforcing %d record(s), the "
@@ -1937,6 +1944,9 @@ class MemoryStore:
                 # SUPERSEDED: revert in place. Only text (+ the timestamps a
                 # correction-accept itself would touch) - mirrors exactly what
                 # resolve_correction's UPDATE branch can change, nothing more.
+                if len(live.text) > SHORT_TEXT_LEN and live.text != snapshot.text \
+                        and not self._archive_forgotten([live]):
+                    raise MemoryFileInUse
                 live.text = snapshot.text
                 live.updated = time.time()
                 live.last_used = live.updated
@@ -1962,7 +1972,7 @@ class MemoryStore:
         """Forget decayed, low-value memories and enforce the size cap. User- and
         import-sourced records are never auto-dropped by decay (only the size cap
         may evict them, weakest first); synth memories below ``PRUNE_FLOOR`` are
-        forgotten. A long record is dropped by neither while a short one is left. Evicted records are archived to a ``.forgotten.jsonl`` sidecar
+        forgotten. A long record of the user is the last to go. Evicted records are archived to a ``.forgotten.jsonl`` sidecar
         (recoverable, not a silent hard delete) and the user-sourced evictions are
         exposed on ``last_evicted_user`` so a caller can surface them. When the
         archive could not be written nothing is removed, and ``last_prune_kept`` is
@@ -1978,11 +1988,11 @@ class MemoryStore:
             now = time.time() if now is None else now
             kept = [
                 r for r in self._records
-                if r.source in ("user", "import") or len(r.text) > SHORT_TEXT_LEN
-                or self._decayed(r, now) >= PRUNE_FLOOR
+                if r.source in ("user", "import") or self._decayed(r, now) >= PRUNE_FLOOR
             ]
             if len(kept) > n_max:
-                kept.sort(key=lambda r: (len(r.text) > SHORT_TEXT_LEN, self._decayed(r, now)), reverse=True)
+                kept.sort(key=lambda r: (r.source in TRUSTED_SOURCES and len(r.text) > SHORT_TEXT_LEN,
+                                         self._decayed(r, now)), reverse=True)
                 kept = kept[:n_max]
             kept_ids = {r.id for r in kept}
             evicted = [r for r in self._records if r.id not in kept_ids]

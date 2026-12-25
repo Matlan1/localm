@@ -2800,7 +2800,7 @@ export const I18N_EN = {
   "memory.synth.button": "Learn from conversations now",
   "memory.synth.title": "The model reads the open chat and remembers what matters in the long run (what was saved last if the chat is empty)",
   "memory.embedder.ready": "The search model is ready. LocaLM now also finds memories in English by their meaning.",
-  "memory.embedder.setupHint": "So far LocaLM finds a memory only when it has the same words. With the Knowledge plugin LocaLM can also search by meaning. You install it on the Plugins page.",
+  "memory.embedder.setupHint": "So far LocaLM finds a memory only when it has the same words. With the Knowledge plugin LocaLM can also search by meaning. On the Plugins page you can install it or turn it on.",
   "memory.modal.title": "Memory",
   "memory.window.intro": "What LocaLM remembers about you. When something in it fits your message, the model gets it too.",
   "memory.learning.logs": "LocaLM learns from your chats here and in the terminal, from your coding sessions and from what other programs send.",

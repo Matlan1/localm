@@ -407,6 +407,52 @@ def test_another_model_or_text_makes_them_again(store, open_store):
     assert open_store().lacks_parts("two.gguf") and open_store().vectorless_count() == 1
 
 
+def test_short_facts_get_vectors_of_another_model_beside_a_long_one(open_store):
+    class Longer(Model):
+        def embed(self, texts):
+            return [[*v, 0.5] for v in super().embed(texts)]
+    store = open_store()
+    store.add(MemoryRecord(text=LEASE, source="user"))
+    short = store.add(MemoryRecord(text="I drink tea.", source="user"))
+    _fill(store, Model())
+    store.update(short.id, text="I drink green tea.")
+    _fill(open_store(), Longer("models/two.gguf"))
+    assert open_store().vectorless_count() == 0
+    assert open_store()._vector_status(Longer().embed, "tea") == (True, None)
+
+
+def test_an_archive_that_cannot_be_read_stops_neither_saving_nor_recall(store, open_store, monkeypatch, caplog):
+    def held(self):
+        raise PermissionError("held by another program")
+    monkeypatch.setattr(MemoryStore, "_forgotten_lines", held)
+    store.add(MemoryRecord(text="I bought a bike.", source="user"))
+    assert "I bought a bike." in _texts(open_store()) and "archive cannot be read" in caplog.text
+    assert store.recall("Which bike did I buy?", reinforce=True)
+
+
+def test_a_use_that_cannot_be_saved_still_gives_the_facts(store, monkeypatch):
+    def full(self):
+        raise OSError("no space")
+    monkeypatch.setattr(MemoryStore, "_save", full)
+    found = {}
+    assert store.recall("Which tea do I like?", reinforce=True, diagnostics=found) and found["reinforce_skipped"]
+
+
+def test_restoring_an_older_text_keeps_the_long_one(open_store, monkeypatch):
+    store = open_store()
+    fact = store.add(MemoryRecord(text="I rent a flat in Bern.", source="user"))
+    assert store._archive_forgotten([fact])
+    store.update(fact.id, text=LEASE)
+    with monkeypatch.context() as broken:
+        broken.setattr(MemoryStore, "_archive_forgotten", lambda self, records: not records)
+        with pytest.raises(MemoryFileInUse):
+            open_store().restore_forgotten(fact.id)
+    assert _texts(open_store()) == [LEASE.strip()]
+    assert open_store().restore_forgotten(fact.id).text == "I rent a flat in Bern."
+    assert LEASE.strip() in [e["text"] for e in open_store().forgotten()]
+    assert open_store().restore_forgotten(fact.id).text == LEASE.strip()
+
+
 def test_saving_a_long_fact_embeds_nothing(open_store):
     model, store = Model(), open_store()
     fact = store.add(MemoryRecord(text=LEASE), embed_fn=model.embed)
@@ -544,6 +590,16 @@ def test_the_model_decides_whether_the_same_words_say_the_same(open_store, learn
     assert out["added"] == 1 and "eat meat twice" in asked[1]
 
 
+@pytest.mark.parametrize("reply", ["I think these two are different.", "", "<think>The first one says", '{"decision": "MAYBE"}'])
+def test_an_answer_that_cannot_be_read_does_not_cost_the_new_fact(open_store, learns, reply):
+    store = open_store()
+    store.add(MemoryRecord(text=LEASE, source="user"))
+    fact = "The user's deposit is three monthly rents."
+    out = run_consolidation(store, "User: My deposit is three monthly rents.", lambda prompt: reply if "CANDIDATE:" in prompt
+                            else json.dumps({"facts": [{"fact": fact, "confidence": 0.9}]}))
+    assert out["added"] == 1 and fact in _texts(open_store())
+
+
 def test_a_long_fact_does_not_hide_the_short_one_that_is_replaced(open_store, learns):
     class Towns(Model):
         TOPICS = (("berlin", "munich", "lives", "moved"), ("deposit",))
@@ -597,9 +653,19 @@ def test_a_suggestion_about_a_long_fact_is_neither_kept_nor_applied(open_store):
     assert _texts(open_store()) == [LEASE.strip()] and open_store().corrections() == []
 
 
+def test_a_long_fact_of_a_program_ages_and_pushes_out_nothing_typed(open_store):
+    store = open_store()
+    store.add(MemoryRecord(text=LEASE, source="synth", importance=0.5, created=1.0))
+    assert store.prune() == 1 and [e["text"] for e in open_store().forgotten()] == [LEASE.strip()]
+    store.add(MemoryRecord(text=RECIPE, source="synth", importance=0.5))
+    for n in range(3):
+        store.add(MemoryRecord(text=f"Fact {n}.", source="user", importance=1.0))
+    assert store.prune(n_max=3) == 1 and _texts(open_store()) == ["Fact 0.", "Fact 1.", "Fact 2."]
+
+
 def test_a_long_fact_is_never_forgotten_by_age_or_for_room(open_store):
     store = open_store()
-    store.add(MemoryRecord(text=LEASE, source="synth", importance=0.0, created=1.0))
+    store.add(MemoryRecord(text=LEASE, source="import", importance=0.0, created=1.0))
     for n in range(4):
         store.add(MemoryRecord(text=f"Fact {n}.", source="user", importance=1.0))
     assert store.prune(n_max=3) == 2
@@ -732,3 +798,16 @@ def test_a_long_fact_with_only_a_piece_of_a_joined_word_is_not_meant():
     text = "Mon contrat. " + "Le loyer est de 700 euros. " * 30 + "Rien apr\u00e8s dix heures. " + "La cave est au fond. " * 10
     assert longrecall.by_words([text], "Une sieste d'apr\u00e8s-midi") == {}
     assert longrecall.by_words([text], "Combien fait le loyer ?")
+
+
+def test_a_single_word_brings_no_more_than_the_small_room(open_store):
+    store = open_store()
+    pills = " ".join(f"Entry {n}: the pill of box {n} is taken with water." for n in range(300))
+    store.add(MemoryRecord(text=pills, source="user"))
+    for n in range(5):
+        store.add(MemoryRecord(text=f"House {n}. " + "The pill box is in the hall. " + "Nothing else is here to say. " * 40, source="user"))
+    found = {}
+    records = store.recall("What is a pill?", diagnostics=found)
+    block, sent = fit_facts(records, ["What is a pill?"], found["matches"], room=6400)
+    given = sum(b - a for item in sent for a, b in item.get("parts", [(0, item.get("of", len(item["text"])))]))
+    assert sent and given <= 1200 and len(block) < 2000

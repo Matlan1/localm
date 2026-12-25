@@ -116,9 +116,9 @@ class _Fact:
         if self.words - common:
             self.words -= common
             sentences = [words - common for words in sentences]
-        clear = self._is_clear(match, [one_each(words, text) for words, text in zip(sentences, said, strict=True)])
-        self.clear = clear or match.how == "word" and bool(match.places)
-        self.by_words = self.clear and not clear and len(self.text) > 2 * WHOLE_CHARS
+        self.clear = self._is_clear(match, [one_each(words, text) for words, text in zip(sentences, said, strict=True)])
+        self.by_words = (match.how == "word" and bool(match.places) and not self.clear
+                         and len(self.text) > 2 * WHOLE_CHARS)
         self.taken: list[tuple[int, int]] = []
         self.line = ""
         self._ranked: Optional[list[int]] = None
@@ -229,7 +229,8 @@ def fit_facts(records: Sequence, asked: Sequence[str] = (), matches: Optional[di
     *asked* are the texts that were searched for, *matches* says per record id why it was
     recalled (:class:`Match`, a word when missing), and the words *common* to many facts count
     for nothing. A block has at most *small* characters or at most *room* bytes. Facts with a
-    clear match grow in the larger room, all others share *small*. A fact that does not fit
+    clear match grow in the larger room, all others share *small*; of long ones found by single
+    words it is their text that has at most SMALL_CHARS together. A fact that does not fit
     whole is given in passages; none ends the list."""
     asked = [text[:_ASKED_CHARS] for text in asked]
     facts = [_Fact(r, (matches or {}).get(getattr(r, "id", None)) or Match(), asked, common)
@@ -274,6 +275,10 @@ def fit_facts(records: Sequence, asked: Sequence[str] = (), matches: Optional[di
     weak = [f for f in facts if not f.clear]
     for fact in weak:
         if not fact.line or fact.part:
+            if fact.by_words:
+                fits, left = allowed(fact, facts, room, octets), SMALL_CHARS - sum(len(f.line) for f in weak if f is not fact)
+                fact.grow(lambda line, part, fits=fits, left=left: len(line) <= left and fits(line, part))
+                continue
             fits, within = in_block(fact), allowed(fact, weak, small)
             fact.grow(lambda line, part, fits=fits, within=within: fits(line, part) and within(line, part))
     sent = [f for f in facts if f.line]
