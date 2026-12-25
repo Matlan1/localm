@@ -22,6 +22,8 @@ import time
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Sequence
 
+from .. import textfile
+
 log = logging.getLogger(__name__)
 
 # The file tools that run the pass; each takes the session's ``_restricted`` flag.
@@ -177,8 +179,7 @@ def run_diagnostics(cwd: Path, paths: Sequence[Path], before: Mapping[Path, Opti
                 argv, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
                 errors="replace", stdin=subprocess.DEVNULL, timeout=TIMEOUT_SECONDS,
                 **kwargs)
-        now = _without_place(_finding_lines(proc.stdout), lambda path: (cwd / path).read_text(
-            encoding="utf-8", errors="replace")) if proc.returncode == 1 and before else []
+        now = _without_place(_finding_lines(proc.stdout), lambda path: textfile.read_text(cwd / path)) if proc.returncode == 1 and before else []
         had: list[tuple[str, str, str]] = []
         until = time.monotonic() + TIMEOUT_SECONDS
         for p in py if now else ():

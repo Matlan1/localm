@@ -73,6 +73,10 @@ for (const [name, end, tests, expected] of [
     "warning | Task finished, tests pass, old name still at: Log.cs:7, src/a.cs:2,9"],
   ["red and an old name", "tests fail", { red: [red(["test_add"])], named: ["b.py:2"] },
     "close | Tests fail: test_add, old name still at: b.py:2"],
+  ["a file a check changed", "finished", { passed: true, by_check: ["src/X.java"] },
+    "warning | Task finished, tests pass, files changed while a check ran: src/X.java"],
+  ["a file a check changed in a stopped task", "stopped", { by_check: ["a.txt"] },
+    "warning | Task ended, files changed while a check ran: a.txt"],
   ["regular work without a job", "finished", { no_job: true }, "warning | Task finished, no scheduled job was set up"],
   ["the same after another way was tried", "not finished", { no_job: true }, "warning | Task ended, no scheduled job was set up"],
   ["no word about tests", "finished", undefined, " | Task finished"],
@@ -136,12 +140,49 @@ for (const [code, expected] of [
   });
 }
 
+for (const [code, last, told, settings] of [
+  ["en", "files changed while a check ran: src/X.java", "While checkstyle ran, files changed: src/X.java. This can come from the project's own build, or", "project's own settings"],
+  ["de", "während einer Prüfung geänderte Dateien: src/X.java", "Während checkstyle lief, haben sich Dateien geändert: src/X.java. Das kann vom eigenen Build des Projekts", "eigenen Einstellungen des Projekts"],
+  ["es", "archivos que cambiaron durante una comprobación: src/X.java", "Mientras se ejecutaba checkstyle, cambiaron archivos: src/X.java. Puede venir de la propia compilación del proyecto", "propia configuración del proyecto"],
+  ["fr", "fichiers modifiés pendant une vérification : src/X.java", "Pendant l'exécution de checkstyle, des fichiers ont changé : src/X.java. Cela peut venir de la compilation propre au projet", "réglages propres au projet"],
+]) {
+  test(`a file that a check changed is told once and in the last line, in ${code}`, () => {
+    const { window: win } = loadApp();
+    if (code !== "en") {
+      const words = readFileSync(new URL(`../localm/plugins/gui/static/i18n/${code}.json`, import.meta.url), "utf-8");
+      runScript(win, `_catalog = ${words};`);
+    }
+    const s = { info: { id: "s1", cwd: "Z:/proj", mode: "log" }, feedEl: win.document.createElement("div"), pendingCards: [],
+                busy: true, eventLog: [], confirmCards: new Map(), inlineBrowserAttempted: true };
+    const said = (name, from, file) => `While ${name} ran, files changed: ${file}. This can come from the project's own ${from}, or from somebody who saved them meanwhile.`;
+    const text = said("checkstyle", "build", "src/X.java"), other = said("eslint", "settings", "b.txt");
+    win.handleCoderEvent(s, { type: "info", code: "changed_by_build", name: "checkstyle", file: "src/X.java", text });
+    win.handleCoderEvent(s, { type: "info", code: "changed_by_check", name: "eslint", file: "b.txt", text: other });
+    win.handleCoderEvent(s, { type: "user", keep_fixing: true, text: "go on" });
+    win.handleCoderEvent(s, { type: "final", ok: false, end: "stopped", text: `Done.\n\n[${text}]\n\n[${other}]`, turns: 1, total_tokens: 5,
+                              changed_files: ["src/A.java"], tests: { by_check: ["src/X.java", "b.txt"] } });
+    const lines = [...s.feedEl.querySelectorAll(".feed-info")].map((n) => n.textContent);
+    assert.equal(lines.filter((l) => l.includes("src/X.java")).length, 1, JSON.stringify(lines));
+    assert.ok(lines[0].startsWith(told), lines[0]);
+    assert.deepEqual(lines.filter((l) => l.includes("b.txt")).map((l) => l.includes("eslint") && l.includes(settings)), [true], JSON.stringify(lines));
+    const end = s.feedEl.querySelector(".feed-final").textContent;
+    assert.ok(end.includes(last) && end.includes("src/A.java"), end);
+  });
+}
+
 test("a line the model wrote is no note, at the end or in the middle", () => {
   for (const answer of ["All good.\n\n[tests pass]", "I ran it [tests fail: a] and then fixed list[int]", "see [1]\n[2]"]) {
     const out = page.splitFinalNotes(`${answer}\n\n[tests fail: test_a]\n\n[session record: no files changed]`);
     assert.equal(out.body, answer);
     assert.deepEqual([...out.notes], ["[tests fail: test_a]", "[session record: no files changed]"]);
   }
+});
+
+test("the line about files that changed during a check is a note and no part of the answer", () => {
+  const note = "[While eslint ran, files changed: b.txt. This can come from the project's own settings, or from somebody who saved them meanwhile.]";
+  const out = page.splitFinalNotes(`Done.\n\n${note}\n\n[session record: no files changed]`);
+  assert.equal(out.body, "Done.");
+  assert.deepEqual([...out.notes], [note, "[session record: no files changed]"]);
 });
 
 test("the line about an old name is a note and no part of the answer", () => {

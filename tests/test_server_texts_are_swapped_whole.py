@@ -19,7 +19,7 @@ WHOLE = {f"remedy.{name}" for name in (
 WHOLE |= {f"said.{name}" for name in (
     "undone undoneFiles undoneNot resumed comfyWaits comfyLaunch comfyFolder whisperMissing lessonsKept noInstaller "
     "needsFile musicSlow comfyDeps nameTaken orSha shaOther shaMany shaWrong alreadyThere starterChanged janInPlace builtInOnly "
-    "notTrusted notTrustedTool customLong gitPrograms languageUnknown versionOther noAddOn").split()}
+    "notTrusted notTrustedTool projectProgram notesLink customLong gitPrograms languageUnknown versionOther noAddOn").split()}
 
 
 @pytest.mark.parametrize("key", sorted(WHOLE))

@@ -370,6 +370,7 @@ While a reply is prepared, a stream sends chunks whose `delta` has `status` (a t
 | `load_degraded` | It runs partly on the processor or from disk, so it is slow | `model`, `offloaded`, `total` |
 | `compacting` | Older messages are being summarised | |
 | `growing_context` | The context window is being made larger | |
+| `replacing_runtime` | The llama.cpp runtime is being updated or switched; the request waits and is answered afterwards, so keep the connection open | |
 | `window_short` | The context window could not grow as far as asked | `have`, `wanted` |
 | `kv_in_ram` | The conversation no longer fits in video memory, so replies are slower | `tokens` |
 | `vram_taken` | Another program took video memory, so part of the model moved to system memory | `mib` |
@@ -1010,6 +1011,7 @@ load.
 | `gpu_layers_offloaded`, `gpu_layers_total` | How much of the model is on the graphics card |
 | `degraded` | `true` when a part is not. The model works, but slower. |
 | `moe_cpu_layers`, `moe_ram_read_bytes` | Layers whose experts are in system memory, and how much is read there |
+| `held_by` | `{"port", "model"}` of another LocaLM on this computer that holds the graphics card, when that is why layers are not on it |
 | `parallel_slots` | How many requests it answers at once, when more than one |
 | `adapters` | The LoRA adapters applied |
 | `use_mmap`, `mmap`, `mmap_from_disk`, `mmap_cpu_from_disk` | How the file is read (memory mapping) |

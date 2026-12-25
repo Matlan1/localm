@@ -342,6 +342,8 @@ def _generate(s: dict, tags: str, out_path: Path, *, self_url: Optional[str] = "
     plan = bool(s.get("plan", True))
     t0 = time.monotonic()
     from localm.discover import listed_gpus
+    from localm.media.koboldcpp.models import default_names, shown_name
+    from localm.media.koboldcpp.sampling import REQUEST_KEYS
     try:
         data, backend = music.generate_wav(
             _native(s), s.get("native_runtime") or "auto", request, plan=plan,
@@ -372,6 +374,8 @@ def _generate(s: dict, tags: str, out_path: Path, *, self_url: Optional[str] = "
         "steps": steps,
         "cfg": cfg,
         "shift": shift,
+        "model": shown_name(str(_native(s).get("dit") or "")) or default_names("dit")[0],
+        "used": {k: request.get(v) for k, v in REQUEST_KEYS.items()},
         "backend": f"native ({backend})",
         "planner": plan,
         "length_seconds": round(seconds, 2),

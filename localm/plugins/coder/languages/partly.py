@@ -4,7 +4,7 @@ project yet, and none can be set."""
 
 import re
 
-from .spec import CLASS_LIKE, FUN_KEYWORD, IDENT, NO_TESTS, Language, Lexer, left_out
+from .spec import CLASS_LIKE, FUN_KEYWORD, IDENT, Language, Lexer, left_out
 
 _NOT_YET = "not known yet"
 _EMPTY = {"project_files": _NOT_YET, "version_program": _NOT_YET}
@@ -12,7 +12,7 @@ _NO_TOOLS = {**_EMPTY, "test_tools": _NOT_YET}
 
 
 def _none_in(endings: tuple, *uses: str) -> dict:
-    return left_out(endings, "counted", "file", *NO_TESTS, *uses)
+    return left_out(endings, "counted", "file", *uses)
 
 
 PHP = Language(

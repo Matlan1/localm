@@ -69,6 +69,22 @@ def _mtp_status_kind(status) -> str:
     return str(status or "").split(":", 1)[0]
 
 
+def _driver_card_for_worker(gpu_layers: int, gpus: list) -> Optional[tuple]:
+    """``(PCI bus number, total bytes)`` of the card the model process reads
+    free memory of from the driver, so that it starts no probe daemon of its own:
+    Linux with a CUDA runtime, layers on a GPU and exactly one GPU in *gpus*.
+    None otherwise. There the driver's free figure is what a process holding a
+    context on the card reads."""
+    if gpu_layers == 0 or not sys.platform.startswith("linux") or len(gpus) != 1:
+        return None
+    bus, total = gpus[0].get("pci_bus_id"), gpus[0].get("total")
+    if not (isinstance(bus, int) and isinstance(total, int) and total > 0):
+        return None
+    from .llamacpp._sizing import _discover_module
+    names = _discover_module()._native_backend_ggml_names()
+    return (bus, total) if any("cuda" in n for n in names) else None
+
+
 def _count(value) -> int:
     """A non-negative int from an envelope field, 0 when absent or not a number."""
     try:
@@ -895,6 +911,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                                      left_out_note, start_shared_gpu_reading)
         if self.n_gpu_layers != 0 and (note := left_out_note()):
             console.print(f"[yellow]  gpu:[/yellow] {note}", highlight=False)
+        if self.n_gpu_layers != 0:
+            self._start_probe_helper()
         # Place the draft model before the target's GPU layers are sized.
         if (getattr(self, "spec_source", None) == "draft"
                 and not self._decide_draft_placement()):
@@ -1167,10 +1185,12 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             if reason is not None:
                 raise AdapterLoadError(f"LoRA adapter {name} cannot be applied: {reason}")
 
-    def _measure_params(self, gpu_layers: int, n_cpu_moe: int, n_ctx: int) -> Optional[dict]:
+    def _measure_params(self, gpu_layers: int, n_cpu_moe: int, n_ctx: int,
+                        n_ubatch: int = 0) -> Optional[dict]:
         """The worker parameters of a load of this model with *gpu_layers* layers
         on the GPU, *n_cpu_moe* layers' routed experts in system RAM and a
-        context of *n_ctx* cells, as the runtime's memory breakdown asks for
+        context of *n_ctx* cells and *n_ubatch* (0: as large as n_batch), as
+        the runtime's memory breakdown asks for
         them (``_measured.read``); None where the breakdown does not describe the
         load: a CPU-only load, a diffusion model and a placement over several
         GPUs, which the placement plan sizes per device."""
@@ -1189,6 +1209,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             mtp_enabled=self.mtp_enabled,
             use_mmap=False,
         )
+        if n_ubatch:
+            params["n_ubatch"] = int(n_ubatch)
         if self.adapters:
             params["adapters"] = [[p, s] for p, s in self.adapters]
         if self.mtp_draft_tokens is not None:
@@ -1439,11 +1461,16 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             vram_margin=self.vram_margin,
             vram_idle_cap=self._idle_cap_for_worker(gpu_layers, load_gpu_total),
         )
+        card = _driver_card_for_worker(gpu_layers, vram_before)
+        if card is not None:
+            params["driver_card"] = card
         if self.ctx_auto and ctx_max is not None and self.ctx_vram_window is not None:
             params["ctx_auto"] = True
             params["ctx_vram_window"] = int(self.ctx_vram_window)
         if self.runtime_has_no_gpu:
             params["runtime_has_no_gpu"] = True
+        if gpu_layers != 0 and self.effective_n_ubatch:
+            params["n_ubatch"] = self.effective_n_ubatch
         if self.adapters:
             params["adapters"] = [[p, s] for p, s in self.adapters]
         if self.mtp_draft_tokens is not None:
@@ -1496,7 +1523,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             # child over its control queue.
             from localm.discover import end_shared_gpu_reading
             end_shared_gpu_reading()
-            meta, mmap_decision = self._spawn_and_load(params, mmap_decision, timeout)
+            meta, mmap_decision = self._load_in_worker(params, mmap_decision, timeout)
 
         self._loaded = True
         self._supports_images = bool(meta.get("supports_images"))
@@ -1760,6 +1787,25 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         from localm.debuglog import logger as _dbg
         _dbg.warning("mmap on: %s", note)
         return "mmap on: " + note
+
+    def _load_in_worker(self, params: dict, decision, timeout: float):
+        """:meth:`_spawn_and_load`, once more in a new worker when it fails and the runtime
+        was replaced while it ran."""
+        from localm.setup_llama import installed_runtime_identity
+        before = installed_runtime_identity()
+        try:
+            return self._spawn_and_load(params, decision, timeout)
+        except ModelLoadCancelled:
+            raise
+        except Exception as e:
+            from .llamacpp._loader import runtime_replaced_since
+            if not runtime_replaced_since(before):
+                raise
+            from localm.debuglog import logger as _dbg
+            _dbg.info("the runtime was replaced during this load (%s); loading again", e)
+        from .llamacpp._runner import ModelRunner
+        self._runner = ModelRunner()
+        return self._spawn_and_load(params, decision, timeout)
 
     def _spawn_and_load(self, params: dict, decision, timeout: float):
         """``(meta, decision)`` of the worker's load of *params*. A load that
@@ -2091,8 +2137,11 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                 source = vram_margins.DEATH_AFTER_GROW
         if source is None or not (isinstance(budget, int) and isinstance(usage, int)
                                   and isinstance(per, int) and isinstance(step, int)):
-            _dbg.info("gguf: the model process died before a reply (exit %s) with no sign of a "
-                      "video memory fault; no margin is learned from it", exit_reason or "unknown")
+            _dbg.info("gguf: the model process died before a reply (exit %s) %s; no margin is "
+                      "learned from it", exit_reason or "unknown",
+                      "with no sign of a video memory fault" if source is None
+                      else f"({source}), and there is no Windows video memory budget to "
+                           "learn a margin below")
             return
         if live.get("budget_dropped") or live.get("budget_short") or live.get("evicted_by"):
             _dbg.info("gguf: the model process died before a reply (exit %s, a %s) while "

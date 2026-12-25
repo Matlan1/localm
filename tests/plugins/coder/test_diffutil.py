@@ -104,7 +104,7 @@ class TestUnreadableOldContentIsNotANewFile:
         target = tmp_path / "real.py"
         target.write_text("line one\nline two\n", encoding="utf-8")
 
-        real_read = Path.read_text
+        real_read = Path.read_bytes
 
         def flaky(self, *a, **kw):
             if self.name == "real.py":
@@ -114,7 +114,7 @@ class TestUnreadableOldContentIsNotANewFile:
         import pytest as _pytest
         mp = _pytest.MonkeyPatch()
         try:
-            mp.setattr(Path, "read_text", flaky)
+            mp.setattr(Path, "read_bytes", flaky)
             content, readable = read_old_content_checked(tmp_path, "real.py")
         finally:
             mp.undo()

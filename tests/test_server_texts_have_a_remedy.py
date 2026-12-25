@@ -182,7 +182,8 @@ def test_every_ending_and_every_start_is_one_the_server_writes():
     said = {v for path in (ROOT / "localm").rglob("*.py")
             for _, versions in texts(path.read_text(encoding="utf-8")) for v in versions}
     said |= server_sentences()
-    written = {v for v in said if re.search(r"localm|pip install|_mode to |(?:^|[ (])--[a-z]|/hooks |pre_tool_use", v)}
+    written = {v for v in said if re.search(r"localm|pip install|_mode to |(?:^|[ (])--[a-z]|/hooks |pre_tool_use"
+                                             r"|^toolchains: |^LOCALCODER", v)}
     unused = [says for says, ending in PATTERNS if not any(ending.search(v) for v in written)]
     assert not unused, f"no text of the server ends like this any more: {unused}"
     said |= {swapped(v) for v in written} | {net_off_lead(v) for v in said if re.search(r"\bnot?\b|nothing", v)}
@@ -447,6 +448,8 @@ SCAN_WHOLE = {
         "the tensors that look unused: 7",
     "the weight files hold 7 weight7 the model has no place for, so no loader uses 7: 7":
         "the weight files hold 7 weights the model has no place for, so no loader uses them: 7",
+    "the weight files have 7 place7 where a layer is missing or incomplete: 7":
+        "the weight files have 7 places where a layer is missing or incomplete: 7",
 }
 #: Lines that hold a text the scan was given, and no sentence of its own.
 SCAN_PASSED_ON = {"line", "str(exc)"}

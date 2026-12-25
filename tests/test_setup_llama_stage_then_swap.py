@@ -170,16 +170,6 @@ def test_a_build_for_an_update_stays_aside(tmp_path):
     assert (into / sl._lib_name()).read_bytes() == b"new working build"
 
 
-def test_a_runtime_in_use_is_refused_before_anything_changes(tmp_path, monkeypatch):
-    target = tmp_path / "lib"
-    before = _installed(target)
-    monkeypatch.setattr(sl, "_files_in_use",
-                        lambda t: [target / sl._lib_name()] if t.name == target.name else [])
-    with pytest.raises(sl.RuntimeInUseError):
-        _put(target)
-    assert _snapshot(target) == before
-
-
 _KILLED = """
 import os, sys
 from pathlib import Path

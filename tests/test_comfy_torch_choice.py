@@ -452,7 +452,6 @@ def test_a_broken_amd_package_is_fetched_for_the_family_it_was(tmp_path, monkeyp
         return 0, ""
     monkeypatch.setattr(mover, "work_folder", lambda root, update_id: tmp_path)
     monkeypatch.setattr(steps_packages, "_until_free", lambda *a: None)
-    monkeypatch.setattr(steps_packages, "_keep_edits", lambda *a: None)
     steps_packages.reinstall(tmp_path, "x", mover.PACKAGES, wanted, "uv", env={}, run=run)
     amd = [(argv, names) for argv, names in ran if AMD_INDEX.format(family) in argv]
     assert [n for _argv, names in amd for n in names] == taken
@@ -478,7 +477,6 @@ def test_a_broken_amd_package_of_an_unknown_family_is_not_guessed(tmp_path, monk
         (info / "METADATA").write_text(f"Name: {name}\nVersion: 7.13.0\n", encoding="utf-8")
     monkeypatch.setattr(mover, "work_folder", lambda root, update_id: tmp_path)
     monkeypatch.setattr(steps_packages, "_until_free", lambda *a: None)
-    monkeypatch.setattr(steps_packages, "_keep_edits", lambda *a: None)
     versions = {"torch": "2.11.0+rocm7.13.0", "torchvision": "0.26.0+rocm7.13.0"}
     with pytest.raises(mover.Refused, match="does not say which AMD cards"):
         steps_packages.reinstall(
@@ -511,7 +509,6 @@ def test_the_other_packages_are_put_back_before_amds_are_refused(tmp_path, monke
     (tmp_path / "uv.lock").write_bytes((REPO / "uv.lock").read_bytes())
     monkeypatch.setattr(mover, "work_folder", lambda root, update_id: tmp_path)
     monkeypatch.setattr(steps_packages, "_until_free", lambda *a: None)
-    monkeypatch.setattr(steps_packages, "_keep_edits", lambda *a: None)
     ran = []
     with pytest.raises(mover.Refused, match="does not say which AMD cards"):
         steps_packages.reinstall(tmp_path, "x", mover.PACKAGES, [("rocm", "7.13.0"), ("a-package", "1.0")],

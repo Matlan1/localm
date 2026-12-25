@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// A coder session's feed after a lost connection.
+// A coder session's feed after a lost connection, and the picture of its browser on
+// a page the browser keeps for the Back button.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadApp } from "./harness.mjs";
@@ -83,4 +84,19 @@ test("a history that broke off is asked for again from the start", async () => {
   conns[1].send(text(0, "one"), text(0, "two"), { type: "replay_done", seq: 2 });
   await wait(20);
   assert.deepEqual(lines(), ["one", "two"]);
+});
+
+test("the picture of the coder's browser ends with the page that is left and comes back with it", async () => {
+  const { window } = await open(false);
+  const s = window.eval("coder").sessions.get("a");
+  const picture = new AbortController();
+  s.inlineBrowser = { abort: picture };
+  window.dispatchEvent(new window.Event("pagehide"));
+  assert.ok(picture.signal.aborted);
+  const shown = [];
+  s.inlineBrowser = { get abort() { shown.push("picture"); return {}; } };
+  const back = new window.Event("pageshow");
+  back.persisted = true;
+  window.dispatchEvent(back);
+  assert.ok(shown.length, "it is asked for again");
 });

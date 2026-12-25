@@ -661,7 +661,7 @@ localm music "folk ballad, acoustic guitar" --lyrics song.txt -d 180
 | `--lyrics FILE` | Lyrics, with marks such as `[verse]` and `[chorus]` | instrumental |
 | `-d`, `--duration SECONDS` | 1 to 3600 | 120 |
 | `--seed N` | Repeats a result | random |
-| `--steps N` | Steps | 8, with an ACE-Step v1 model 60, with ComfyUI 50 |
+| `--steps N` | Steps | 8 with a turbo model, 50 with a base or SFT model, 60 with ACE-Step v1, 50 with ComfyUI |
 | `--cfg N` | How closely to follow the tags | the model's own |
 | `--shift N` | How the steps are spread | the model's own |
 
@@ -896,6 +896,7 @@ Options of `add`:
 | `--cwd FOLDER` | Project folder of a coding job | |
 | `--scope GLOB` | Limits a coding job's file tools to matching paths | the whole project |
 | `--allow-shell` | Lets a coding job run commands | |
+| `--allow-web` | With `--allow-shell`: the job uses the web without asking and goes on working after it has read a page. See the [warning](jobs.md#coding-jobs). | |
 | `--rag` | Re-syncs a Knowledge collection. Needs `--collection`. | |
 | `--collection NAME` | The collection for `--rag` | |
 | `--memory` | Collects facts from recent chats into the memory | |
@@ -1225,7 +1226,8 @@ localm setup-llama --rollback            # back to the build before
 
 - A build is tested before it replaces the installed one. If it does not work on your computer, you are offered another one. If
   it came from `--from` or `--url`, the installed one stays instead.
-- On Windows, unload all models first.
+- You do not have to unload anything first. Replies that are running are finished first, and after 10 minutes they are
+  stopped. A model that answers in `localm run` or `localm mcp` loads again at its next message.
 
 ### localm setup-card
 

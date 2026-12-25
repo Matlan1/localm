@@ -13,6 +13,8 @@ import difflib
 from pathlib import Path
 from typing import Iterable, Optional
 
+from . import textfile
+
 
 _NO_NEWLINE_MARKER = "\\ No newline at end of file\n"
 
@@ -73,7 +75,7 @@ def read_old_content_checked(cwd: Path, path_arg: str) -> tuple[str, bool]:
     if not abs_path.is_file():
         return "", True                    # a new file: an honest empty
     try:
-        return abs_path.read_text(encoding="utf-8", errors="replace"), True
+        return textfile.read_text(abs_path), True
     except Exception:
         return "", False                   # EXISTS, and we could not read it
 
@@ -166,7 +168,7 @@ def compute_search_replace_diff(cwd: Path, pattern: str, replacement: str,
     chunks = []
     for rel, old_bytes, new_text in result.changes:
         # old_bytes are the raw bytes on disk, new_text has line feeds only.
-        old_text = line_feeds(old_bytes.decode("utf-8", errors="replace"))
+        old_text = line_feeds(textfile.decode(old_bytes))
         diff_lines = unified_diff_lines(
             old_text, new_text, f"a/{rel}", f"b/{rel}")
         if diff_lines:

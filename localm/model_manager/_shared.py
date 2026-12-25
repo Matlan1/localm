@@ -22,6 +22,7 @@ from localm.stdio import force_utf8_stdio
 force_utf8_stdio()
 
 from localm.console import SafeConsole as Console
+from localm.selfcmd import PROGRESS_SENTINEL
 
 console = Console()
 
@@ -29,7 +30,6 @@ console = Console()
 # parses its stdout. When LOCALM_PROGRESS_JSON=1 the downloader streams
 # structured progress lines (this sentinel + JSON) that the GUI renders as a
 # progress bar; interactive CLI use keeps huggingface_hub's own tqdm bars.
-PROGRESS_SENTINEL = "\x1flocalm-progress\x1f"
 
 
 def _emit_progress(downloaded: int, total: int, *, phase: str = "download",

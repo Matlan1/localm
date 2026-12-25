@@ -71,8 +71,8 @@ localm music "folk ballad, acoustic guitar, female vocals" --lyrics song.txt -d 
 | Lyrics | `--lyrics FILE` | Text with `[verse]` and `[chorus]` marks | Instrumental |
 | Duration | `-d` | 1 to 3600 seconds | 120 |
 | Seed | `--seed` | The same seed and settings give the same song | Random |
-| Steps | `--steps` | 1 to 200. ACE-Step 1.5 uses at most 100. | 8 |
-| CFG | `--cfg` | How closely to follow the tags. No effect with the turbo model you start with. | 1 |
+| Steps | `--steps` | 1 to 200. ACE-Step 1.5 uses at most 100. | 8 with a turbo model, 50 with a base or SFT model |
+| CFG | `--cfg` | How closely to follow the tags. No effect with the turbo model you start with. | 1 with a turbo model, 7 with a base or SFT model |
 | Shift | `--shift` | Changes how the steps are spread | 3 |
 
 Songs can come out a few seconds shorter than you ask. A planner chooses tempo, key and structure first, and it also decides where
@@ -122,7 +122,7 @@ the field is called **Variant**.
 
 A copy with BF16, F16 or F32 weights works. Scaled FP8 files do not.
 
-Base and SFT models need more steps than the default of 8, and a CFG above 1. Start with `--steps 50 --cfg 7`.
+Base and SFT models take longer than turbo models, because they need 50 steps instead of 8. localm sees in the file which kind it is.
 
 ### ACE-Step v1
 

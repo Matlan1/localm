@@ -187,14 +187,14 @@ class TestAgentConfirmTool:
         (tmp_path / "real.py").write_text("line one\nline two\n", encoding="utf-8")
         call = self._call("write_file", path="real.py", content="brand new\n")
 
-        real_read = _P.read_text
+        real_read = _P.read_bytes
 
         def flaky(self, *a, **kw):
             if self.name == "real.py":
                 raise OSError(13, "Permission denied")
             return real_read(self, *a, **kw)
 
-        with patch.object(_P, "read_text", flaky), \
+        with patch.object(_P, "read_bytes", flaky), \
              patch("localm.plugins.coder.agent.print_diff_preview"), \
              patch("localm.plugins.coder.agent.confirm_diff", return_value=True):
             agent._confirm_tool(call)

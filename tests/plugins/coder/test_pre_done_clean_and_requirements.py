@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from localm.plugins.coder import predone_checks
 from localm.plugins.coder.predone_checks import (
-    configured_linters, findings_of, scratch_candidates)
+    configured_linters, scratch_candidates)
 from localm.plugins.coder.requirements import (
     Finding, explicit_findings, extract_requirements, model_findings,
     requirements_feedback)
@@ -137,14 +137,18 @@ def test_a_project_without_linter_configuration_runs_no_linter(tmp_path):
     assert configured_linters(tmp_path) == ["ruff", "flake8"]
 
 
+def _found(name: str, output: str) -> set[str]:
+    return {f"{file}: {problem}" for file, problem, *_ in predone_checks._reported(predone_checks._BY_NAME[name], output)}
+
+
 def test_findings_are_read_from_the_linters_own_output():
     ruff = "app.py:3:1: F401 [*] `os` imported but unused\nFound 1 error.\n"
-    assert findings_of(ruff) == {"app.py: F401 [*] `os` imported but unused"}
+    assert _found("ruff", ruff) == {"app.py: F401 [*] `os` imported but unused"}
     pyright = "  C:\\proj\\app.py:4:5 - error: \"x\" is not defined (reportUndefinedVariable)\n"
-    assert any("is not defined" in f for f in findings_of(pyright))
+    assert any("is not defined" in f for f in _found("pyright", pyright))
     eslint = "/proj/a.js\n  3:7  error  'x' is assigned a value but never used  no-unused-vars\n"
-    assert findings_of(eslint) == {"/proj/a.js: error  'x' is assigned a value but never used  no-unused-vars"}
-    assert findings_of("All checks passed!") == frozenset()
+    assert _found("eslint", eslint) == {"/proj/a.js: error  'x' is assigned a value but never used  no-unused-vars"}
+    assert _found("ruff", "All checks passed!") == set()
 
 
 # ---- requirements ----------------------------------------------------------
