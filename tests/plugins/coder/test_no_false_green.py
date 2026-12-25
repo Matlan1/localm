@@ -146,7 +146,7 @@ def test_a_refused_command_says_nothing_and_a_stopped_one_is_not_known(project):
     ('bash -c "cd api && npm test"', 'bash -c "cd web && npm test"'), ("gradle :api:test", "gradle :web:test"),
     ("python3.9 -m pytest", "python3.12 -m pytest"), ("uv run --package api pytest", "uv run --package web pytest"),
     ("npm test -- --foo api", "npm test"), ("api/node_modules/.bin/jest", "web/node_modules/.bin/jest"), ("pnpm -r test", "pnpm test"),
-    ("cargo test", "cargo test --lib"), ("cargo test", "cargo test --doc"), ("npx jest", "npx jest -o"), ("npm test --workspaces", "npm test"),
+    ("cargo test", "cargo nextest run"), ("cargo test", "cargo test --lib"), ("cargo test", "cargo test --doc"), ("npx jest", "npx jest -o"), ("npm test --workspaces", "npm test"),
     ("mvn test", "mvn test -N"), ("ctest", "ctest --rerun-failed"), ("./gradlew test", "./gradlew integrationTest"),
     ("mvn -pl api test", "mvn -pl web test"), ("py -3.9 -m pytest", "py -3.12 -m pytest")])
 def test_a_green_run_elsewhere_leaves_the_failure(project, red, green):

@@ -502,6 +502,8 @@ def run_words(command: str) -> Optional[tuple[list[str], list[str]]]:
     programs = [w for w in words[:len(before) + 1] if _name(w) in _STARTS_IT | _RUNNERS or _PYTHON.fullmatch(_name(w))]
     entered += [folder for w in programs if (folder := _own_folder(w))]
     kept, unsure = [*entered, *kept], [*entered, *unsure]
+    # nextest leaves out the doc tests that cargo test runs.
+    kept += ["nextest"] if call.runner == "cargo" and "nextest" in words else []
     skip = 0          # 1: the next word belongs to an option that shows, 2: to one that is kept
     for at, word in enumerate(after):
         if not skip and word.startswith("-") and not _has_value(after, at) and not (
