@@ -309,8 +309,7 @@ def _files(folder: Path) -> dict:
 
 
 def _harmed(have: list, was: list) -> bool:
-    """True when the installed file *was* is cut short, or its beginning or end is only zeros now
-    (what a power failure can leave); False when *have* is whole or another file."""
+    """True when *have* is the installed file *was* cut short, or with only zeros at its beginning or end."""
     if have[0] < was[0]:
         return have[0] < _END or have[1] in (was[1], _ZEROS)
     return have[1] == _ZEROS != was[1] or have[1] == was[1] and have[2] == _ZEROS != was[2]
