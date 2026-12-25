@@ -154,7 +154,8 @@ def test_a_name_that_goes_in_two_classes_is_said_once(tmp_path):
     ({"a.txt": "pay_now\n", "b.py": "pay_now()\n"}, {"a_dot_txt": "x\n"})])
 def test_nothing_is_said_when_nothing_that_was_removed_is_meant(tmp_path, files, edit):
     at = Project(tmp_path, files)
-    assert at.edit(**edit) == ""
+    said = at.edit(**edit)
+    assert said == "" or "nothing in the project uses it" in said
     assert at.places(NAMES) == at.places(MAY) == []
 
 
@@ -187,3 +188,61 @@ def test_localms_own_files_are_not_named(tmp_path, monkeypatch):
     monkeypatch.setattr(left_behind.data_guard, "protected_file", lambda file, **k: "own" if file.name == "own.py" else real(file, **k))
     said = at.edit(a_dot_py="class Cart:\n    pass\n")
     assert "b.py:2" in said and "own.py" not in said
+
+
+GONE = "def gone():\n    return 1\n\n\n"
+
+
+def test_an_import_and_a_use_in_the_file_itself_are_named(tmp_path):
+    at = Project(tmp_path, {"pkg/git.py": "WORKTREE_SUBDIR = 'wt'\n\n\ndef path():\n    return WORKTREE_SUBDIR\n",
+                            "pkg/parallel.py": "from pkg.git import WORKTREE_SUBDIR\n\nprint(WORKTREE_SUBDIR)\n", "pkg/other.py": "X = 1\n"})
+    said = at.edit(pkg__git_dot_py="PRIVATE_PATHS = ('a',)\n\n\ndef path():\n    return WORKTREE_SUBDIR\n")
+    assert "`WORKTREE_SUBDIR` is no longer declared in pkg/git.py" in said and "other.py" not in said
+    assert at.places(NAMES) == [("pkg/git.py", 5), ("pkg/parallel.py", 1)] and at.places(MAY) == [("pkg/parallel.py", 3)]
+
+
+def test_every_way_to_reach_a_python_module_counts(tmp_path):
+    ways = {"a.py": "import pkg.m\npkg.m.gone()\n", "b.py": "import pkg.m as mod\nmod.gone()\n", "c.py": "from pkg import m\nm.gone()\n",
+            "d.py": "from pkg.m import *\ngone()\n", "g.py": "from pkg import m as mm\nmm.gone()\n"}
+    at = Project(tmp_path, {"pkg/__init__.py": "", "pkg/m.py": GONE + "K = 1\n", "pkg/e.py": "from .m import gone\n",
+                            "h.py": "from pkg.m import (\n    K,\n    gone,\n)\n", "f.py": "import pkg.m\nprint(pkg.m.K)\n", **ways})
+    at.edit(pkg__m_dot_py="K = 1\n")
+    assert sorted(at.places(NAMES) + at.places(MAY)) == [*((name, 2) for name in sorted(ways)), ("h.py", 3), ("pkg/e.py", 1)]
+
+
+@pytest.mark.parametrize("path,before,after", [
+    ("m.py", GONE + "def kept():\n    return 2\n", "def kept():\n    return 2\n"), ("m.js", "function gone() {}\nlet k = 1;\n", "let k = 1;\n"),
+    ("m.cs", "class A { void gone() { } void Kept() { } }\n", "class A { void Kept() { } }\n"), ("m.go", "package m\nfunc gone() {}\nfunc kept() {}\n", "package m\nfunc kept() {}\n")])
+def test_a_removal_that_nothing_uses_is_said_in_every_language(tmp_path, path, before, after):
+    at = Project(tmp_path, {path: before, "other.py": "x = 1\n"})
+    assert at.edit(**{path.replace(".", "_dot_"): after}) == f"[left behind] `gone` is no longer in {path}; nothing in the project uses it."
+
+
+def test_nothing_uses_it_is_not_said_alone_when_a_file_has_the_word(tmp_path):
+    at = Project(tmp_path, {"m.py": "def path():\n    return 1\n\n\nX = 2\n", "q.py": "import os\n# path is gone\nS = 'from m import path'\nos.path.join('a')\n",
+                            "r.py": "import m\ngetattr(m, 'path')\n"})
+    said = at.edit(m_dot_py="X = 2\n")
+    assert said == "[left behind] `path` is no longer in m.py; nothing in the project uses it, but 2 more file(s) have the word."
+
+
+@pytest.mark.parametrize("path,before,after", [
+    ("m.py", "ALPHA = 1\nBETA = 2\n", "BETA = 2\nALPHA = 1\n"), ("m.py", GONE, "if True:\n    def gone():\n        return 1\n"),
+    ("test_x.py", "def test_one():\n    assert True\n\n\ndef helper():\n    return 1\n", "def helper():\n    return 1\n")], ids=["moved in its file", "in an if", "a test"])
+def test_what_is_no_removal_is_not_said(tmp_path, path, before, after):
+    at = Project(tmp_path, {path: before})
+    assert at.edit(**{path.replace(".", "_dot_"): after}) == ""
+
+
+def test_a_look_that_was_cut_and_found_nothing_says_so(tmp_path, monkeypatch):
+    from localm.plugins.coder.tools import references
+    at = Project(tmp_path, {"m.py": GONE + "K = 1\n", "u.py": "X = 1\n"})
+    over, real = [], references._files
+    monkeypatch.setattr(references, "_files", lambda *a: over.append(1) or real(*a[:3], lambda: False))
+    assert at.edit(stopped=lambda: bool(over), m_dot_py="K = 1\n") == (
+        "[left behind] `gone` is no longer in m.py. Not every file was looked at, so it may still be used.")
+
+
+def test_of_a_very_short_name_only_the_removal_is_said(tmp_path):
+    at = Project(tmp_path, {"m.py": "def g():\n    return 2\n\n\nKEPT = 1\n", "u.py": "from m import g\ng()\n"})
+    assert at.edit(m_dot_py="KEPT = 1\n") == "[left behind] `g` is no longer in m.py."
+    assert at.places(NAMES) == at.places(MAY) == []

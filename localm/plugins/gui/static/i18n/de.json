@@ -683,6 +683,7 @@
   "coder.final.weaker.other": "aber {files} wurden nach dem Fehlschlag geändert",
   "coder.final.changed": "geändert: {files}",
   "coder.final.left": "diese Änderungen fehlen noch: {places}",
+  "coder.final.named": "alter Name steht noch hier: {places}",
   "coder.final.noJob": "es wurde kein Job eingerichtet",
   "coder.final.keepFixing": "Weiter reparieren",
   "coder.final.more": "{names} und {count} weitere",

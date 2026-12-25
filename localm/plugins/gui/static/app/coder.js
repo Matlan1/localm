@@ -873,7 +873,7 @@ function renderLiveBlock(s) {
 
 // The bracketed lines the harness appends to a run's final text.
 const FINAL_NOTE_RE =
-  /(?<=^|\n)\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*|(?:tests fail|not finished|tool use not achieved|the tests did not finish|failed and is no longer there|your check|the reviewer only saw|cut off)[: ][^\n]*|the answer (?:is cut off|was held back|broke off)[^\]]*|there is no final answer|refused edits were never made[^\n]*|no scheduled job was set up|no file changed, although the task asks for a change)\]$/;
+  /(?<=^|\n)\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*|(?:tests fail|not finished|tool use not achieved|the tests did not finish|failed and is no longer there|your check|the reviewer only saw|cut off)[: ][^\n]*|the answer (?:is cut off|was held back|broke off)[^\]]*|there is no final answer|refused edits were never made[^\n]*|a name that was taken away still stands at[^\n]*|no scheduled job was set up|no file changed, although the task asks for a change)\]$/;
 
 /** The final text without the harness's trailing bracketed lines
  *  ("[max_turns=40 reached]", "[session record: ...]"), and those lines apart. */
@@ -898,7 +898,7 @@ function fewNames(names, marks = []) {
 /** The last line of a task from its *final* event: the name of its icon (or ""), how it
  *  ended and what about the tests, and the details. */
 export function finalLine(ev) {
-  const { red = [], cut, gone = [], weaker = [], passed, why, answer, left = [], no_job: noJob } = ev.tests || {};
+  const { red = [], cut, gone = [], weaker = [], passed, why, answer, left = [], named = [], no_job: noJob } = ev.tests || {};
   const parts = [];
   if (red.length) {
     const marks = red.flatMap((r) => {
@@ -919,12 +919,13 @@ export function finalLine(ev) {
   }
   if (left.length) parts.push(t("coder.final.left", { places: fewNames(left) }));
   if (noJob) parts.push(t("coder.final.noJob"));
+  if (named.length) parts.push(t("coder.final.named", { places: fewNames(named) }));
   if (answer) parts.push(t(answer === "empty" ? "coder.final.noAnswer" : "coder.final.answerBroke"));
   if (ev.end !== "tests fail" || !parts.length) parts.unshift(t(ev.ok ? "coder.final.taskFinished" : "coder.final.taskEnded"));
   const title = parts.join(", ");
   const details = [tn("coder.final.turnsTokens", ev.turns, { turns: ev.turns, tokens: ev.total_tokens })];
   if (ev.changed_files?.length) details.unshift(t("coder.final.changed", { files: fewNames(ev.changed_files) }));
-  const unsure = !ev.ok || cut || answer || left.length || noJob || gone.length || weaker.length || (why && !passed);
+  const unsure = !ev.ok || cut || answer || left.length || named.length || noJob || gone.length || weaker.length || (why && !passed);
   return { icon: red.length ? "close" : unsure ? "warning" : passed ? "check" : "",
            title: title[0].toUpperCase() + title.slice(1), details: details.join(" · ") };
 }

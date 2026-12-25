@@ -24,6 +24,7 @@ _NAMESPACE = re.compile(rb"^\s*(?:namespace|package)\s+(?:[\w.\\:]*[.\\:])?(\w+)
 _IMPORTS = re.compile(r"\b(?:import|from|use|using|include|require\w*)\b")
 _WORDS = re.compile(r"[a-z0-9][A-Z]|[A-Za-z0-9]_[A-Za-z0-9]")        # in a name of two or more words
 _PROSE = re.compile(r"\.(?:md|markdown|txt|rst|adoc|log|csv|lock)$")
+_TEST = re.compile(r"test|(?<![a-z])tests?$|Tests?$", re.I)
 _HEADED = ("c", "cpp")                                               # a function has a head and a body there
 
 
@@ -81,7 +82,8 @@ def gone(path: str, before: str, after: str, late: Callable[[], bool]) -> tuple[
     left.subtract(name for _owner, name, _head in now[0].elements())
     came, found = now[0] - had[0], {}
     for owner, name, head in had[0] - now[0]:
-        if left[name] > 0 and len(name) > 2 and name != owner and not name.startswith("__") and not any(
+        if left[name] > 0 and name != owner and not name.startswith("__") and not (
+                _TEST.match(name) and _TEST.search(Path(path).stem)) and not any(
                 use.word == "import" for use in uses.find(new, ending, name, late, _READ_S)[0]):
             fresh = sorted({other for around, other, _head in came if around == owner})
             found.setdefault(name, Gone(name, path, owner, head, frozenset({_plain(owner)}) if owner else _place(path, data),
@@ -131,7 +133,7 @@ def look(found: list[Gone], files: Files, came: set[tuple[str, str]], late: Call
     holds what it is asked for. *came* are the names, with their file, that the task has declared outside of a class."""
     kept: dict[str, list[tuple[str, uses.Use, _Here, set[str]]]] = {one.name: [] for one in found}
     places: dict[str, frozenset[str]] = {}
-    words = [(one, one.name.lower().encode()) for one in found]
+    words = [(one, one.name.lower().encode()) for one in found if len(one.name) > 2]        # no look for a shorter one
     for path, read in files:
         ending = Path(path).suffix.lower()
         if late():
@@ -186,6 +188,7 @@ def look(found: list[Gone], files: Files, came: set[tuple[str, str]], late: Call
                 spot = spots.setdefault((path, use.line), Spot(path, use.line, use.line_text, one.name, means))
                 spots[path, use.line] = spot._replace(means=NAMES if NAMES in (means, spot.means) else MAY)
         one.spots = list(spots.values())
+        one.more += len({path for path, *_rest in kept[one.name]} - {path for path, _line in spots} - {*one.others, *one.homes})
         if one.homes:                                   # it moved: only its old place can be wrong now
             old = one.labels - frozenset().union(*(places[path] for path in one.homes))
             one.spots = [spot for spot in one.spots if old and not one.owner and spot.means == NAMES]
@@ -257,9 +260,14 @@ class LeftBehind:
         return "; ".join(parts) + "."
 
     def _first(self, one: Gone, allowed: Optional[Callable[[str], bool]]) -> str:
-        """The first words about *one*, "" when no place is left that means it."""
+        """The first words about *one*; "" when it has moved or another name came for it, and no place is left."""
+        if len(one.name) < 3:
+            return "" if one.new else f"`{one.name}` is no longer in {one.path}."
+        if not one.spots and one.cut:
+            return f"`{one.name}` is no longer in {one.path}. Not every file was looked at, so it may still be used."
         if not one.spots:
-            return ""
+            word = f", but {one.more} more file(s) have the word" if one.more else ""
+            return "" if one.homes or one.new else f"`{one.name}` is no longer in {one.path}; nothing in the project uses it{word}."
         if one.homes:
             return f"`{one.name}` moved from {one.path} to {', '.join(one.homes[:3])}, but its old place is {self._where(one, allowed)}"
         new = f" (new there: {', '.join(f'`{name}`' for name in one.new)})" if one.new else ""

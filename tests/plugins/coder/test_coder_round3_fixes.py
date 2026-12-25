@@ -290,100 +290,13 @@ def test_the_hard_limit_stops_a_run_that_changes_method_every_time(tmp_path, mon
     assert "circuit breaker: " in result and "write calls on t.py" in result
 
 
-# ---- (5) an edit that removes a definition names it ------------------------
+# ---- (5) an edit that drops tests ------------------------------------------
 
-def _project(tmp_path):
-    (tmp_path / "pkg").mkdir()
-    (tmp_path / "pkg" / "git.py").write_text(
-        "WORKTREE_SUBDIR = 'wt'\n\n\ndef path():\n    return WORKTREE_SUBDIR\n", encoding="utf-8")
-    (tmp_path / "pkg" / "parallel.py").write_text(
-        "from pkg.git import WORKTREE_SUBDIR\n\nprint(WORKTREE_SUBDIR)\n", encoding="utf-8")
-    (tmp_path / "pkg" / "other.py").write_text("X = 1\n", encoding="utf-8")
-
-
-def test_removing_a_definition_names_it_and_who_imports_it(tmp_path):
-    _project(tmp_path)
-    result = tool_edit_file(tmp_path, "pkg/git.py", "WORKTREE_SUBDIR = 'wt'\n\n\n",
-                            "PRIVATE_PATHS = ('a',)\n\n\n")
-    assert result.ok
-    assert "[removed definition] This change removed `WORKTREE_SUBDIR` (module-level " \
-           "assignment) from git.py" in result.output
-    assert "pkg/parallel.py:1 (imports it)" in result.output
-    assert "pkg/git.py:5 (this file)" in result.output
-    assert "other.py" not in result.output
-
-
-def test_removing_an_unused_function_says_nothing_else_mentions_it(tmp_path):
-    (tmp_path / "m.py").write_text("def gone():\n    return 1\n\n\ndef kept():\n    return 2\n",
-                                   encoding="utf-8")
-    result = tool_edit_file(tmp_path, "m.py", "def gone():\n    return 1\n\n\n", "")
-    assert "removed `gone` (function) from m.py. No import or use of it was found: " in result.output
-    assert "Python file(s) of the project were searched" in result.output
-    assert "mentions it" not in result.output
-
-
-def test_moving_a_definition_inside_its_file_is_not_a_removal(tmp_path):
-    (tmp_path / "m.py").write_text("A = 1\nB = 2\n", encoding="utf-8")
-    result = tool_edit_file(tmp_path, "m.py", "A = 1\nB = 2\n", "B = 2\nA = 1\n")
-    assert result.ok and "[removed definition]" not in result.output
-
-
-def test_a_definition_wrapped_in_an_if_is_not_removed(tmp_path):
-    (tmp_path / "m.py").write_text("def f():\n    return 1\n", encoding="utf-8")
-    result = tool_edit_file(tmp_path, "m.py", "def f():\n    return 1\n",
-                            "if True:\n    def f():\n        return 1\n")
-    assert result.ok and "[removed definition]" not in result.output
-
-
-def test_a_word_in_a_comment_string_or_attribute_is_not_a_use(tmp_path):
-    (tmp_path / "m.py").write_text("def path():\n    return 1\n\n\nX = 2\n", encoding="utf-8")
-    (tmp_path / "q.py").write_text(
-        "import os\n# path is gone\nS = 'from m import path'\nos.path.join('a')\n", encoding="utf-8")
-    result = tool_edit_file(tmp_path, "m.py", "def path():\n    return 1\n\n\n", "")
-    assert "removed `path` (function)" in result.output
-    assert "q.py" not in result.output
-
-
-def test_every_way_to_reach_the_module_counts_as_a_use(tmp_path):
-    (tmp_path / "pkg").mkdir()
-    (tmp_path / "pkg" / "__init__.py").write_text("", encoding="utf-8")
-    (tmp_path / "pkg" / "m.py").write_text("def gone():\n    return 1\n\n\nK = 1\n", encoding="utf-8")
-    (tmp_path / "a.py").write_text("import pkg.m\npkg.m.gone()\n", encoding="utf-8")
-    (tmp_path / "b.py").write_text("import pkg.m as mod\nmod.gone()\n", encoding="utf-8")
-    (tmp_path / "c.py").write_text("from pkg import m\nm.gone()\n", encoding="utf-8")
-    (tmp_path / "d.py").write_text("from pkg.m import *\ngone()\n", encoding="utf-8")
-    (tmp_path / "pkg" / "e.py").write_text("from .m import gone\n", encoding="utf-8")
-    (tmp_path / "f.py").write_text("import pkg.m\nprint(pkg.m.K)\n", encoding="utf-8")
-    result = tool_edit_file(tmp_path, "pkg/m.py", "def gone():\n    return 1\n\n\n", "")
-    for user in ("a.py:2 (uses it)", "b.py:2 (uses it)", "c.py:2 (uses it)",
-                 "d.py:2 (uses it through a star import)", "pkg/e.py:1 (imports it)"):
-        assert user in result.output, result.output
-    assert "f.py" not in result.output
-
-
-def test_a_truncated_search_says_so_instead_of_claiming_nothing_uses_it(tmp_path, monkeypatch):
-    from localm.plugins.coder.tools import definition_users
-    monkeypatch.setattr(definition_users, "SEARCH_FILE_LIMIT", 2)
-    (tmp_path / "m.py").write_text("def gone():\n    return 1\n\n\nK = 1\n", encoding="utf-8")
-    for i in range(5):
-        (tmp_path / f"u{i}.py").write_text("X = 1\n", encoding="utf-8")
-    result = tool_edit_file(tmp_path, "m.py", "def gone():\n    return 1\n\n\n", "")
-    assert "the search stopped after 2 files, so more were not read" in result.output
-    assert "mentions it" not in result.output
-
-
-def test_dropping_tests_from_a_test_file_gets_no_definition_note(tmp_path):
+def test_dropping_tests_from_a_test_file_gets_a_test_count(tmp_path):
     body = "".join(f"def test_{i}():\n    assert True\n\n\n" for i in range(4)) + "def helper():\n    return 1\n"
     (tmp_path / "test_x.py").write_text(body, encoding="utf-8")
     result = tool_write_file(tmp_path, "test_x.py", "def helper():\n    return 1\n")
-    assert "[removed definition]" not in result.output
     assert "[test count]" in result.output
-
-
-def test_a_non_python_file_gets_no_claim_about_its_users(tmp_path):
-    (tmp_path / "m.js").write_text("function gone() {}\nlet k = 1;\n", encoding="utf-8")
-    result = tool_edit_file(tmp_path, "m.js", "function gone() {}\n", "")
-    assert result.ok and "[removed definition]" not in result.output
 
 
 # ---- (6) read_file's wrapper tags are not written --------------------------

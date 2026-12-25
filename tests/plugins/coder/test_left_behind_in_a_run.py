@@ -123,7 +123,7 @@ def test_a_place_that_a_command_changed_is_not_asked_about(make):
     _call("write_file", path="src/cart.py", content="class Cart:\n    def subtotal(self):\n        return 1\n")], ids=["edit_files", "search_replace", "write_file"])
 def test_every_tool_that_writes_says_it(make, call):
     agent = make()
-    _run(agent, [call])
+    _run(agent, [_call("read_file", path="src/cart.py"), call])
     said = _told(agent, NOTE)
     assert len(said) == 1 and "other/bill.py:3" in said[0] and ("src/bill.py:3" in said[0]) == ("edit_files" not in call)
 

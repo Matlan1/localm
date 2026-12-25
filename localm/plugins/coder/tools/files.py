@@ -40,7 +40,6 @@ from ..languages import endings as _endings
 from .._patch import closest_snippet as _closest_snippet
 from .cutoff import unclosed_end
 from .diagnostics import run_diagnostics
-from . import definition_users as _definitions
 from ..pycheck import CheckUnavailable
 from ..syntaxcheck import (CHECKED_SUFFIXES, MAX_TREE_SITTER_BYTES, compile_python,
                            current_python_judge, other_syntax_note, python_fallback_error,
@@ -477,38 +476,6 @@ def _with_test_shrink(result: ToolResult, changes: list) -> ToolResult:
                         because("tests_removed", n=sum(n for _, n, _ in notes)))
 
 
-def _with_removed_definitions(result: ToolResult, cwd: Path, changes: list) -> ToolResult:
-    """*result* with a note for each top-level definition of a Python file that
-    a change in *changes* (``(path, before, after)``) removed: its name, what it
-    was, where the project still imports or uses it, or what was searched when
-    nothing was found."""
-    lines = []
-    for path, before, after in changes:
-        if Path(path).suffix.lower() != ".py" or not before or not before.strip():
-            continue
-        had = _definitions.module_definitions(before)
-        now = _definitions.module_definitions(after)
-        if not had or now is None:
-            continue
-        is_test_file = bool(_TEST_FILE_RE.match(Path(path).name))
-        for name in sorted(set(had) - set(now)):
-            if is_test_file and name.startswith("test"):
-                continue
-            found = _definitions.find_users(cwd, Path(path), after, name)
-            if found.users:
-                where = ("It is still used at: " + ", ".join(found.users)
-                         + ". Restore the definition, or change those uses to match. "
-                         + found.coverage())
-            else:
-                where = "No import or use of it was found: " + found.coverage()
-            lines.append(f"[removed definition] This change removed `{name}` "
-                         f"({had[name]}) from {Path(path).name}. {where}")
-    if not lines:
-        return result
-    return result.noted("\n\n" + "\n".join(lines), "a definition is gone",
-                        because("definition_gone"))
-
-
 def _with_diagnostics(result: ToolResult, cwd: Path, paths: list[Path],
                       restricted: bool) -> ToolResult:
     """*result* with the syntax notes for *paths* (:func:`_syntax_notes`) and
@@ -867,8 +834,7 @@ def tool_write_file(cwd: Path, path: str, content: str,
     else:
         result = _with_diagnostics(result, cwd, [p], _restricted)
     changes = [(p, before, content)]
-    return _with_removed_definitions(
-        _with_test_shrink(_with_cut_notes(result, changes), changes), cwd, changes)
+    return _with_test_shrink(_with_cut_notes(result, changes), changes)
 
 
 # Bounds for the whitespace-tolerant edit fallback below.
@@ -1762,8 +1728,7 @@ def tool_edit_file(cwd: Path, path: str, old: str, new: str,
     else:
         result = _with_diagnostics(result, cwd, [p], _restricted)
     changes = [(p, text, new_text)]
-    return _with_removed_definitions(
-        _with_test_shrink(_with_cut_notes(result, changes), changes), cwd, changes)
+    return _with_test_shrink(_with_cut_notes(result, changes), changes)
 
 
 def edit_call_refusal(cwd: Path, tool_name: str, args: dict) -> Optional[str]:
@@ -2079,8 +2044,7 @@ def tool_edit_files(cwd: Path, edits: list, _restricted: bool = True) -> ToolRes
     result = _with_diagnostics(result, cwd, syntax_ok, _restricted)
     changes = [(p, snapshots[p].decode("utf-8", "replace"), current[p])
                for p in targets]
-    return _with_removed_definitions(
-        _with_test_shrink(_with_cut_notes(result, changes), changes), cwd, changes)
+    return _with_test_shrink(_with_cut_notes(result, changes), changes)
 
 
 def _plan_patch(cwd: Path, path: str, diff: str):
@@ -2178,8 +2142,7 @@ def tool_patch_file(cwd: Path, path: str, diff: str,
     else:
         result = _with_diagnostics(result, cwd, [p], _restricted)
     changes = [(p, original, patched)]
-    return _with_removed_definitions(
-        _with_test_shrink(_with_cut_notes(result, changes), changes), cwd, changes)
+    return _with_test_shrink(_with_cut_notes(result, changes), changes)
 
 
 _Allowed = Optional[Callable[..., bool]]        # the check of a session's scope, None without one
@@ -3059,5 +3022,4 @@ def tool_search_replace(
         result = result.noted("\n\n[syntax check] " + "\n[syntax check] ".join(warnings),
                               "syntax error", because("syntax_error"))
     result = _with_diagnostics(result, cwd, syntax_ok, _restricted)
-    return _with_removed_definitions(
-        _with_test_shrink(_with_cut_notes(result, edits), edits), cwd, edits)
+    return _with_test_shrink(_with_cut_notes(result, edits), edits)
