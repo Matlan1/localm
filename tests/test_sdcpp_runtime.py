@@ -501,10 +501,16 @@ def _cut(path: Path, size: int) -> None:
     path.write_bytes(path.read_bytes()[:size])
 
 
+def _zeros(path: Path, start: int = 0) -> None:
+    data = path.read_bytes()
+    path.write_bytes(data[:start] + bytes(len(data) - start))
+
+
 @pytest.mark.parametrize("name, harm", [
     (PART, lambda p: p.unlink()), (_binding.lib_filename(), lambda p: p.unlink()),
-    (PART, lambda p: _cut(p, 10_000)), (_binding.lib_filename(), lambda p: _cut(p, 100))])
-def test_a_library_that_is_gone_or_cut_short_is_fetched_again(engine, name, harm):
+    (PART, lambda p: _cut(p, 10_000)), (_binding.lib_filename(), lambda p: _cut(p, 100)),
+    (PART, _zeros), (_binding.lib_filename(), lambda p: _zeros(p, 200_000)), (PART, lambda p: p.write_bytes(bytes(9_000)))])
+def test_a_library_that_is_gone_cut_short_or_zeros_is_fetched_again(engine, name, harm):
     whole = {p.name: p.read_bytes() for p in (engine.lib, engine.part)}
     engine.use()
     assert engine.loads == [] and engine.said == []
@@ -512,7 +518,7 @@ def test_a_library_that_is_gone_or_cut_short_is_fetched_again(engine, name, harm
     assert runtime.installed("vulkan") is None and runtime.damaged("vulkan") == (name,)
     engine.use()
     assert {p.name: p.read_bytes() for p in (engine.lib, engine.part)} == whole
-    assert engine.loads == ["fake-vulkan.zip"]
+    assert engine.loads == ["fake-vulkan.zip"] and not list(engine.path.glob("*.own"))
     assert engine.said[0] == ("The native image and video runtime is damaged (missing or incomplete: "
                               f"{name}); localm downloads it again.")
 
@@ -523,7 +529,7 @@ def test_a_library_of_the_users_own_is_never_replaced(engine, size):
     engine.part.write_bytes(own)
     other = engine.path / PART.replace("part", "more")
     listed = json.loads((engine.path / runtime.MARKER).read_text(encoding="utf-8"))
-    listed["files"][other.name] = [1000, "0"]                            # and one that is missing
+    listed["files"][other.name] = [1000, "0", "0"]                            # and one that is missing
     (engine.path / runtime.MARKER).write_text(json.dumps(listed), encoding="utf-8")
     assert engine.use().path == engine.path
     assert engine.loads == [] and engine.part.read_bytes() == own and engine.said == []
@@ -624,13 +630,11 @@ def test_auto_repairs_the_runtime_it_would_use_although_another_one_is_installed
 def test_auto_does_not_download_another_runtime_when_files_go_missing_again(engine, monkeypatch, other_installed):
     _auto(monkeypatch, "rocm" if other_installed else "vulkan")
     best = runtime.install("rocm", probe=_ok_probe).path if other_installed else engine.path
+    (best / PART).unlink()
+    engine.use(choice="auto")
+    (best / PART).unlink()
+    engine.loads.clear()
     for _ in range(2):
-        engine.loads.clear()
-        (best / PART).unlink(missing_ok=True)
-        if _ == 0:
-            engine.use(choice="auto")
-            (best / PART).unlink()
-            engine.loads.clear()
         if other_installed:
             assert engine.use(choice="auto").backend == "vulkan"
             assert len(engine.said) == 1 and "A virus scanner may have removed the files" in engine.said[0]

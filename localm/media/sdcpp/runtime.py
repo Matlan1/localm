@@ -288,26 +288,36 @@ def _has_backend_device(backend: str, devices: list) -> bool:
                for d in devices)
 
 
-#: How much of the beginning of a file is compared to tell a cut file from another one.
-_HEAD = 4096
+#: How much of the beginning and of the end of a file is compared to tell a damaged one from another.
+_END = 4096
+_ZEROS = "zeros"
 
 
 def _files(folder: Path) -> dict:
-    """``{path in folder: [size, sha256 of the first _HEAD bytes]}`` of the files in *folder*."""
+    """``{path in folder: [size, beginning, end]}`` of the files in *folder*: the sha256 of _END
+    bytes each, or _ZEROS when they are nothing else."""
     out = {}
     for path in sorted(p for p in folder.rglob("*") if p.is_file() and p.name != MARKER):
+        size = path.stat().st_size
         with open(path, "rb") as f:
-            head = hashlib.sha256(f.read(_HEAD)).hexdigest()
-        out[path.relative_to(folder).as_posix()] = [path.stat().st_size, head]
+            first = f.read(_END)
+            f.seek(max(0, size - _END))
+            ends = first, f.read(_END)
+        out[path.relative_to(folder).as_posix()] = [size, *(
+            _ZEROS if e and not e.strip(b"\0") else hashlib.sha256(e).hexdigest() for e in ends)]
     return out
 
 
-def _cut_short(have: list, was: list) -> bool:
-    return have[0] < was[0] and (have[0] < _HEAD or have[1] == was[1])
+def _harmed(have: list, was: list) -> bool:
+    """True when the installed file *was* is cut short, or its beginning or end is only zeros now
+    (what a power failure can leave); False when *have* is whole or another file."""
+    if have[0] < was[0]:
+        return have[0] < _END or have[1] in (was[1], _ZEROS)
+    return have[1] == _ZEROS != was[1] or have[1] == was[1] and have[2] == _ZEROS != was[2]
 
 
 def damaged(backend: str) -> tuple[str, ...]:
-    """The libraries of the runtime for *backend* that are missing or cut short since localm
+    """The libraries of the runtime for *backend* that are missing or :func:`_harmed` since localm
     installed it. () when none is, when the install recorded no list, while files are being
     moved, or when one is another file than the installed one (one of the user's own)."""
     from localm.update_mechanism import steps
@@ -321,7 +331,7 @@ def damaged(backend: str) -> tuple[str, ...]:
         for name, was in meta["files"].items():
             if not re.search(r"\.(?:dll|dylib|so)(?:\.|$)", name):
                 continue
-            if name not in here or _cut_short(here[name], was):
+            if name not in here or _harmed(here[name], was):
                 lost.append(name)
             elif here[name] != was:
                 return ()
@@ -336,7 +346,7 @@ def _carry_over(old: Path, new: Path) -> None:
     listed = (_read_json(old / MARKER) or {}).get("files")
     for name, have in (_files(old) if isinstance(listed, dict) else {}).items():
         was = listed.get(name)
-        if name == FAILED_MARKER or was is not None and (have == was or _cut_short(have, was)):
+        if name == FAILED_MARKER or was is not None and (have == was or _harmed(have, was)):
             continue
         target = new / (name if was is None else f"{name}.own")
         if not target.exists():
