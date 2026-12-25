@@ -890,6 +890,21 @@ def _fast_kill(monkeypatch):
     monkeypatch.setattr(bg, "_POLL_INTERVAL", 0.01)
 
 
+def test_a_job_that_could_not_be_stopped_says_so_until_it_is_gone(make_registry, _fast_kill):
+    job = make_registry(kind_caps={"shell": 4}).submit(_UnkillableJob, kind="shell")
+    assert job.status()["left"] == 0
+    assert job.kill().startswith("kill FAILED")
+    assert (job.status()["state"], job.status()["left"]) == ("failed", 1)
+    assert job.kill().startswith("kill FAILED"), "a second stop did not try again"
+    signals = []
+    job._terminate = lambda *, force: signals.append(force)
+    job._poll = lambda: 0 if signals else None
+    assert job.kill() == "killed"
+    assert signals == [True]
+    assert job.status()["left"] == 0
+    assert job.kill() == "already failed"
+
+
 # -- finding 1: a failed kill at exit was counted as a success --------------- #
 
 def test_shutdown_does_not_count_a_failed_kill_as_a_success(
@@ -1282,6 +1297,12 @@ def test_kill_reports_descendants_that_outlived_the_direct_child(
         f"the kill's outcome hid a surviving descendant: {outcome!r}")
     assert any("survived the kill" in w and "4242" in w for w in job.warnings), (
         f"a surviving descendant went unreported; warnings: {job.warnings}")
+    assert job.status()["left"] == 1
+    assert "still running" in job.kill(), "a second stop did not go after what was left"
+
+    monkeypatch.setattr(ShellJob, "_surviving_descendants", lambda self: [])
+    assert job.status()["left"] == 0, "what has ended meanwhile still counts as running"
+    assert job.kill() == "already killed"
 
 
 def test_kill_stays_quiet_when_the_tree_really_died(

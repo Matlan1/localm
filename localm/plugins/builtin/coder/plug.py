@@ -3056,6 +3056,14 @@ def _push_job_port(job, event: dict) -> None:
     session._push(event)
 
 
+def _push_job_changed(job) -> None:
+    """Tell the live GUI session that owns the shell job *job* that it ended or
+    was kept or let go, so its line reads the job again."""
+    session = _session_of_job(job) if job.kind == "shell" else None
+    if session is not None:
+        session._push({"type": "job_changed", "job_id": job.id, "state": job.state})
+
+
 def _follow_model_rename(old_name: str, new_name: str) -> None:
     from localm.plugins.coder.sessions import follow_model_rename
     follow_model_rename(old_name, new_name)
@@ -3089,6 +3097,7 @@ def register(host) -> None:
     from localm.plugins.coder import ports as _ports
     _bg.add_submit_listener(_stamp_session_key)
     _bg.add_submit_listener(_ports.watch)
+    _bg.add_change_listener(_push_job_changed)
     from localm import auth as _auth
     _auth.add_revoke_listener(_end_jobs_of_revoked_key)
     _ports.add_listener(_push_job_port)
@@ -3103,6 +3112,7 @@ def unregister() -> None:
     from localm.plugins.coder import ports as _ports
     model_settings.unregister()
     _bg.remove_submit_listener(_ports.watch)
+    _bg.remove_change_listener(_push_job_changed)
     _bg.remove_submit_listener(_stamp_session_key)
     from localm import auth as _auth
     _auth.remove_revoke_listener(_end_jobs_of_revoked_key)
