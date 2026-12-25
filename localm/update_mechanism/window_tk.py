@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import queue
 import subprocess
 import sys
@@ -71,10 +72,7 @@ SIZES = {"logo": 18, "body": 14.5, "primary": 14, "secondary": 13}
 PADDING = {"primary": (10, 22), "secondary": (9, 16)}
 #: The text of ``.btn-primary``.
 ON_ACCENT = "#fff"
-#: The token of the border of the Cancel button per theme: ``.btn-secondary``'s
-#: ``--border``, and in the dark theme, where that border barely shows on ``--bg`` and Tk
-#: has no hover, the border ``.btn-secondary:hover`` gets (``--text-dim``).
-EDGE = {"dark": "text-dim", "light": "border"}
+RADIUS = 8   # ``border-radius`` of ``.btn-primary`` and ``.btn-secondary``
 #: The key of Windows' own setting for the theme of apps.
 _PERSONALIZE = r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"
 _HIDDEN = 0x08000000  # CREATE_NO_WINDOW
@@ -149,6 +147,41 @@ def _dark_title_bar(tk_root) -> None:
     ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(on), ctypes.sizeof(on))
 
 
+def _rounded(tk, master, width: int, height: int, fill: str, edge: str, line: int, outside: str):
+    """A picture of a rectangle with corners of :data:`RADIUS`: *fill* inside *line* pixels of
+    *edge*, smoothed into *outside* (colours as ``#rrggbb``)."""
+    shades, r = list(zip(*map(bytes.fromhex, (outside[1:], edge[1:], fill[1:])), strict=True)), RADIUS
+
+    def pixel(x: int, y: int) -> str:
+        qx, qy = abs(x + .5 - width / 2) - width / 2 + r, abs(y + .5 - height / 2) - height / 2 + r
+        d = math.hypot(max(qx, 0), max(qy, 0)) + min(max(qx, qy), 0) - r
+        a, b = (min(max(.5 - v, 0), 1) for v in (d, d + line))
+        return "#" + "".join(f"{round(o + a * (e - o) + b * (f - e)):02x}" for o, e, f in shades)
+
+    image = tk.PhotoImage(master=master, width=width, height=height)
+    image.put(" ".join("{%s}" % " ".join(pixel(x, y) for x in range(width)) for y in range(height)))
+    return image
+
+
+def _button(tk, master, text: str, command, face, kind: str, outside: str, looks: list):
+    """A rounded Tk button of *kind* (:data:`PADDING`). *looks* are ``(fill, edge, edge width,
+    text colour)`` at rest, under the mouse and with the keyboard's focus. Enter presses it."""
+    size = (face.measure(text) + 2 * PADDING[kind][1],
+            face.metrics("linespace") + 2 * PADDING["primary"][0])
+    rest, hover, focus = pictures = [(_rounded(tk, master, *size, *look[:3], outside), look[3])
+                                     for look in looks]
+    button = tk.Button(master, text=text, command=command, font=face, image=rest[0],
+                       compound="center", fg=rest[1], activeforeground=hover[1], bg=outside,
+                       activebackground=outside, relief="flat", bd=0, highlightthickness=0,
+                       padx=0, pady=0, cursor="hand2")
+    for event, look in (("<Enter>", hover), ("<FocusIn>", focus), ("<Leave>", rest),
+                        ("<FocusOut>", rest)):
+        button.bind(event, lambda _e, look=look: button.configure(image=look[0], fg=look[1]))
+    button.bind("<Return>", lambda _e: button.invoke())
+    button.pictures = pictures   # Tk drops an image nothing in Python holds
+    return button
+
+
 # ------------------------------------------------------------------ the window
 
 class UpdateWindow:
@@ -198,7 +231,7 @@ class UpdateWindow:
         self.text = tk.Text(tk_root, width=72, height=12, wrap="word", state="disabled",
                             relief="flat", borderwidth=0, highlightthickness=0,
                             font=(family, _px(SIZES["secondary"])), fg=c["text-dim"],
-                            bg=c["bg"], padx=0, pady=0)
+                            bg=c["bg"], padx=0, pady=0, takefocus=0)
         self.text.pack(fill="both", expand=True, padx=16)
         self.hint = tk.Label(tk_root, text=_w.STOP_HINT, anchor="w", justify="left",
                              wraplength=540, font=(family, _px(SIZES["secondary"])),
@@ -206,21 +239,18 @@ class UpdateWindow:
         self.question = tk.Label(tk_root, text="", anchor="w", justify="left",
                                  wraplength=540, font=body, fg=c["yellow"], bg=c["bg"])
         self.buttons = tk.Frame(tk_root, bg=c["bg"])
-        (py, px), (sy, sx) = PADDING["primary"], PADDING["secondary"]
-        self.again = tk.Button(
-            self.buttons, text="Try again", command=lambda: self._pressed(AGAIN),
-            font=(family, _px(SIZES["primary"])), fg=ON_ACCENT, bg=c["accent"],
-            activeforeground=ON_ACCENT, activebackground=c["accent"], relief="flat",
-            bd=0, highlightthickness=0, padx=px, pady=py, cursor="hand2")
-        # The 1 px border of .btn-secondary: the button inside a frame of that colour.
-        edge = tk.Frame(self.buttons, bg=c[EDGE[self.theme]])
-        self.cancel = tk.Button(
-            edge, text="Cancel", command=lambda: self._pressed(CANCEL),
-            font=(family, _px(SIZES["secondary"])), fg=c["text-dim"], bg=c["bg"],
-            activeforeground=c["text"], activebackground=c["bg"], relief="flat", bd=0,
-            highlightthickness=0, padx=sx, pady=sy, cursor="hand2")
-        self.cancel.pack(padx=1, pady=1)
-        edge.pack(side="right", padx=(8, 0))
+        from tkinter import font
+        face = font.Font(root=tk_root, family=family, size=_px(SIZES["primary"]))
+        accent, bg, text, edge = c["accent"], c["bg"], c["text"], c["border"]
+        lighter = "#" + "".join(f"{v + (255 - v) // 8:02x}" for v in bytes.fromhex(accent[1:]))
+        self.again = _button(
+            tk, self.buttons, "Try again", lambda: self._pressed(AGAIN), face, "primary", bg,
+            [(accent, accent, 0, ON_ACCENT), (lighter, lighter, 0, ON_ACCENT),
+             (accent, text, 2, ON_ACCENT)])
+        self.cancel = _button(
+            tk, self.buttons, "Cancel", lambda: self._pressed(CANCEL), face, "secondary", bg,
+            [(bg, edge, 1, c["text-dim"]), (bg, c["text-dim"], 1, text), (bg, accent, 2, text)])
+        self.cancel.pack(side="right", padx=(8, 0))
         self.again.pack(side="right")
 
     def lines(self) -> list:
