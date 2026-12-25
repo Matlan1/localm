@@ -468,7 +468,7 @@
             <input type="text" id="pull-spec" data-i18n-placeholder="models.pull.specPlaceholder" placeholder="owner/repo:file.gguf  ·  https://…  ·  a local folder or .gguf path" spellcheck="false">
             <input type="text" id="pull-name" data-i18n-placeholder="models.pull.namePlaceholder" placeholder="name (optional)" spellcheck="false" style="max-width:min(180px,100%)">
             <select id="pull-mmproj" style="display:none; max-width:min(200px,100%)">
-              <option value="" data-i18n="models.pull.noVisionProjector">No vision projector</option>
+              <option value="" data-i18n="models.pull.noVisionProjector">No add-on for images and audio</option>
             </select>
             <input type="text" id="pull-sha256" data-i18n-placeholder="models.pull.sha256Placeholder" placeholder="sha256 (optional)" spellcheck="false" maxlength="64" style="max-width:min(180px,100%)" data-i18n-title="models.pull.sha256Title" title="Expected SHA256. Verified against the downloaded (or local) file; refused on a mismatch. Not supported for a full HuggingFace repo or a local folder - both are many files with no single digest.">
             <select id="pull-store" style="max-width:min(280px,100%)" data-i18n-title="models.pull.storeTitle" title="Only applies to a local folder/file path - a HuggingFace or URL download always lands in the models folder of this instance's data folder, and a CivitAI download goes into your ComfyUI's model folders when a ComfyUI is set up, otherwise into that models folder.">
@@ -525,7 +525,7 @@
             <div class="models-view-opts">
               <label class="inline-check" id="models-show-other-wrap"
                      data-i18n="models.view.showOther" data-i18n-title="models.view.showOtherTitle"
-                     title="Vision projectors and anything LocaLM could not classify live on the Other tab. Tick this to list them here too.">
+                     title="Add-ons for images and audio, and anything LocaLM could not classify, are on the Other tab. Tick this to list them here too.">
                 <input type="checkbox" id="models-show-other"> show other types here
               </label>
               <label class="inline-check" id="models-group-wrap"
@@ -1084,7 +1084,7 @@
               <div class="actions">
                 <button class="btn-secondary" id="owner-key-clear" data-i18n="settings.ownerKey.removeButton">Remove the owner key</button>
               </div>
-              <div class="sub" data-i18n="settings.ownerKey.removeHelp">Removing it also deletes every named device key and signs out every browser. This server then returns to open mode, where anyone who can reach it gets full access with no key needed, unless LOCALM_API_KEY is set (it stays protected). While "Require an API key" is on, LocaLM asks first.</div>
+              <div class="sub" data-i18n="settings.ownerKey.removeHelp">Removing it also deletes every named device key and signs out every browser. This server then returns to open mode, where anyone who can reach it gets full access with no key needed, unless LOCALM_API_KEY is set (it stays protected). While Require an API key is on, LocaLM asks first. While other devices on the network can reach this server, the last key cannot be removed.</div>
             </section>
 
             <section class="card settings-section" id="keys-card" data-group="security" data-view-item="c:keys-card" data-sec-label="Keys &amp; devices">

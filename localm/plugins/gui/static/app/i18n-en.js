@@ -2006,7 +2006,7 @@ export const I18N_EN = {
   "models.pull.intro":
     "From HuggingFace (owner/repo[:file.gguf]) or an https URL, or add one already on disk - paste a folder/file path, or use Browse to pick a folder.",
   "models.pull.namePlaceholder": "name (optional)",
-  "models.pull.noVisionProjector": "No vision projector",
+  "models.pull.noVisionProjector": "No add-on for images and audio",
   "models.pull.pauseButton": "Pause",
   "models.pull.pauseTitle": "Stop the download and keep what has been downloaded so far. Resume continues from there.",
   "models.pull.pausedStatus": "paused - the data saved so far is kept, Resume continues from it",
@@ -2178,7 +2178,7 @@ export const I18N_EN = {
   "models.partOf": "part of {model}",
   "models.type.llm": "LLM",
   "models.type.embedding": "Embedding",
-  "models.type.mmproj": "Add-on for reading images",
+  "models.type.mmproj": "Add-on for images and audio",
   "models.type.tts": "Speech output",
   "models.type.diffusionUnet": "Image, video and music",
   "models.type.textEncoder": "Text encoder",
@@ -2229,7 +2229,7 @@ export const I18N_EN = {
     "Break the list into one section per model type instead of one flat list.",
   "models.view.showOther": "show other types here",
   "models.view.showOtherTitle":
-    "Vision projectors and anything LocaLM could not classify live on the Other tab. Tick this to list them here too.",
+    "Add-ons for images and audio, and anything LocaLM could not classify, are on the Other tab. Tick this to list them here too.",
   "models.vramBasis.combined":
     "Badges compare each file against your {gib} GB VRAM combined across {count} GPUs (weights + ~3.3 GB overhead).",
   "models.vramBasis.mainGpu":
@@ -3058,13 +3058,13 @@ export const I18N_EN = {
   "settings.field.chatStyleNote.help": "Asks the model to answer directly and to call itself \"I\", in LocaLM's chat and the terminal chat. Requests from other programs are not changed.",
   "settings.field.chatStyleNote.short": "Asks the model to answer directly and to say \"I\".",
   "settings.field.guiPreviewEnabled.label": "Preview of generated pages",
-  "settings.field.guiPreviewEnabled.help": "Adds a canvas button to a reply with a complete HTML page or SVG picture. The preview has no access to the internet or to LocaLM. On by default.",
+  "settings.field.guiPreviewEnabled.help": "Adds a preview button to a reply with a complete HTML page or SVG picture. The preview has no access to the internet or to LocaLM. On by default.",
   "settings.field.guiPreviewEnabled.short": "Adds a button to view a reply's HTML or SVG safely.",
   "settings.field.guiPreviewOwnerOnly.label": "Preview only for the owner",
-  "settings.field.guiPreviewOwnerOnly.help": "Shows the canvas button to the owner only, not to other API keys. The reply text stays the same.",
+  "settings.field.guiPreviewOwnerOnly.help": "Shows the preview button to the owner only, not to other API keys. The reply text stays the same.",
   "settings.field.guiPreviewOwnerOnly.short": "On: only the owner gets the preview button, not other keys.",
   "settings.field.canvasAllowNavigation.label": "Let the preview open other pages",
-  "settings.field.canvasAllowNavigation.help": "Lets a page in the canvas open other web pages. The address it opens can carry data out. Off, the default, closes the canvas instead.",
+  "settings.field.canvasAllowNavigation.help": "Lets a page in the preview open other web pages. The address it opens can carry data out. Off, the default, closes the preview instead.",
   "settings.field.canvasAllowNavigation.short": "On: a preview can open web pages and so send data out.",
 
   // Settings > schema fields: Server
@@ -3196,10 +3196,10 @@ export const I18N_EN = {
 
   // Settings > schema fields: Privacy
   "settings.field.mode.label": "What is kept",
-  "settings.field.mode.help": "\"Keep nothing\" is privacy mode. \"Keep a log\" saves your chats and an activity log; \"Keep everything\" adds readable transcripts. Until you choose, the coder keeps everything.",
+  "settings.field.mode.help": "\"Keep nothing\" is privacy mode. \"Keep a log\" saves chats and an activity log; \"Keep everything\" adds transcripts, the coder's in the project folder. Until you choose, the coder keeps everything.",
   "settings.field.mode.short": "What is saved. Until you choose: chats nothing, coder all.",
   "settings.field.chatMode.label": "Saved from chats",
-  "settings.field.chatMode.help": "A choice of its own for chat, stricter or looser than \"What is kept\". It never makes the server record more of the chat, only less.",
+  "settings.field.chatMode.help": "A choice of its own for chat, stricter or looser than \"What is kept\". It never makes the server record more of the chat, only less. Memory follows it too.",
   "settings.field.chatMode.short": "A different choice for chats alone.",
   "settings.field.chatMode.option.": "Like \"What is kept\"",
   "settings.field.coderMode.label": "Saved from the coder",
@@ -3209,7 +3209,7 @@ export const I18N_EN = {
 
   // Settings > schema fields: Memory
   "settings.field.memoryEnabled.label": "Memory recall",
-  "settings.field.memoryEnabled.help": "Gives the model what LocaLM has learned about you that fits your message. Off: the memories are kept, but not used, and LocaLM learns none by itself.",
+  "settings.field.memoryEnabled.help": "Gives the model what LocaLM has learned about you that fits your message. Off: the memories are kept, but not used, and chats add no new ones, except with /remember.",
   "settings.field.memoryEnabled.short": "Uses what LocaLM knows about you; privacy mode: if allowed.",
   "settings.field.memoryAutoConsolidate.label": "Grow memory automatically",
   "settings.field.memoryAutoConsolidate.help": "Learns facts about you from your chats by itself, at most about every 15 minutes. Needs \"Memory recall\". Never in privacy mode. Off: only when you ask.",
@@ -3319,7 +3319,7 @@ export const I18N_EN = {
   "settings.field.reloadLlmAfterImagine.help": "Loads the chat model again as soon as the generation is finished. Off: only with your next message. Turn it off if you generate several in a row.",
   "settings.field.reloadLlmAfterImagine.short": "Loads the chat model again after a picture, song or video.",
   "settings.field.modelAutoswitch.label": "Model autoswitch",
-  "settings.field.modelAutoswitch.help": "When LocaLM may switch to another of your models by itself. Pinned chats never switch.",
+  "settings.field.modelAutoswitch.help": "When LocaLM may switch to another of your models by itself. A chat that always uses the same model never switches.",
   "settings.field.modelAutoswitch.short": "When LocaLM may switch to a model that fits the task.",
   "settings.field.modelAutoswitch.option.off": "Never",
   "settings.field.modelAutoswitch.option.image": "Only for pictures and sound the model cannot read",
@@ -3408,7 +3408,7 @@ export const I18N_EN = {
   "settings.field.diffusionMaxTokens.help": "Length of a reply from a diffusion language model, in tokens. It is always filled, so longer is slower. Limited to 2048, by \"Max tokens per reply\" and by the room the prompt leaves.",
   "settings.field.diffusionMaxTokens.short": "Diffusion language models: reply length; longer is slower.",
   "settings.field.metricsEnabled.label": "Prometheus metrics",
-  "settings.field.metricsEnabled.help": "Serves counts of requests, tokens and graphics memory at /metrics for Prometheus, with no texts or model names. Prometheus needs a key with the \"admin\" right. Takes effect at the next start.",
+  "settings.field.metricsEnabled.help": "Serves counts of requests, tokens and graphics memory at /metrics for Prometheus, no texts or model names. Once an API key exists, it needs one with the \"admin\" right. Takes effect at the next start.",
   "settings.field.metricsEnabled.short": "Usage numbers for Prometheus; never chat text.",
   "settings.field.tempLocation.label": "Temporary files",
   "settings.field.tempLocation.help": "Where temporary files go: auto, data (the data folder), system (the system temp folder) or a full path. auto, the default, is the data folder if it lies in the LocaLM folder, else system.",
@@ -3493,7 +3493,7 @@ export const I18N_EN = {
   "settings.field.media.nativeVocoder.help": "Vocoder file for ACE-Step v1: a name from your list or a file path. Blank looks for a fitting one. Must be blank for ACE-Step 1.5.",
   "settings.field.media.nativeVocoder.short": "Only for ACE-Step v1 music models. Otherwise leave it blank.",
   "settings.field.media.nativeVariant.label": "Native 1.5 variant",
-  "settings.field.media.nativeVariant.help": "For an ACE-Step 1.5 .safetensors model without its config.json: turbo, or base (also for SFT models). \"As the model file says\" reads the file.",
+  "settings.field.media.nativeVariant.help": "For an ACE-Step 1.5 .safetensors model without its config.json: turbo, or base (also for SFT models). \"As the model file says\" takes it from the config.json.",
   "settings.field.media.nativeVariant.short": "Only for ACE-Step 1.5 models without a config.json.",
   "settings.field.media.nativeVariant.option.config": "As the model file says",
   "settings.field.media.workdir.label": "ComfyUI folder",
@@ -3702,7 +3702,7 @@ export const I18N_EN = {
   "settings.comfy.updating": "Updating...",
   "settings.comfy.updateFailed": "Update failed",
   "settings.comfy.updateUnfinished": "The update did not finish. See the log below.",
-  "settings.comfy.updatedToast": "LocaLM's ComfyUI was updated",
+  "settings.comfy.updatedToast": "LocaLM's ComfyUI is up to date",
   "settings.comfy.updateUnfinishedToast": "Update did not finish (see the log)",
   "settings.comfy.pillIncomplete": "incomplete - needs repair",
   "settings.comfy.incompleteBody": "LocaLM's ComfyUI at {path} is not complete, for example because its setup was interrupted. Repair sets it up again. Your downloaded models and settings are kept.",
@@ -3734,7 +3734,7 @@ export const I18N_EN = {
   "settings.ownerKey.pastePlaceholder": "or paste a key to use instead",
   "settings.ownerKey.setButton": "Set this key",
   "settings.ownerKey.removeButton": "Remove the owner key",
-  "settings.ownerKey.removeHelp": "Removing it also deletes every named device key and signs out every browser. This server then returns to open mode, where anyone who can reach it gets full access with no key needed, unless LOCALM_API_KEY is set (it stays protected). While \"Require an API key\" is on, LocaLM asks first.",
+  "settings.ownerKey.removeHelp": "Removing it also deletes every named device key and signs out every browser. This server then returns to open mode, where anyone who can reach it gets full access with no key needed, unless LOCALM_API_KEY is set (it stays protected). While Require an API key is on, LocaLM asks first. While other devices on the network can reach this server, the last key cannot be removed.",
   "settings.ownerKey.removeHelp.short": "Deletes all device keys too and can open LocaLM to everyone.",
   "settings.ownerKey.rotateWarning":
     "Other devices need the new key to sign in again. Browsers already signed in, this one included, stay signed in.",
@@ -3828,7 +3828,7 @@ export const I18N_EN = {
   "settings.signIn.title": "Sign in on this device",
   "settings.signIn.intro":
     "Save an API key on this device (a secure cookie) so you stay signed in. Leave blank and Save to sign out.",
-  "settings.signIn.intro.short": "Stay signed in on this device; save it blank to sign out.",
+  "settings.signIn.intro.short": "Signed in until unused for 30 days; save blank to sign out.",
   "settings.signIn.keyPlaceholder": "only needed when this server has a key",
   "settings.signIn.saveButton": "Save key",
   "settings.signIn.noKeyOnServer": "This server has no API key, so there is nothing to sign in to. Create a key under Keys and devices first.",
@@ -4258,7 +4258,7 @@ export const I18N_EN = {
   "settings.update.reinstallConfirm": "Reinstall",
   "settings.update.downgradeTitle": "Downgrade to {version}?",
   "settings.update.downgradeBody":
-    "{version} is older than the {current} you are running. Problems fixed since then come back. Your settings, keys, model registry, jobs, Knowledge, memory and plugins are first copied to updates/data-before-<version>-<date>-<time>-<id> in your data folder; conversations are not copied. To restore them, copy those files back while LocaLM is stopped. Roll back returns you to {current}.",
+    "{version} is older than the {current} you are running. Problems fixed since then come back. Your settings, keys, model registry, jobs, Coder sessions, Knowledge, memory and plugins are first copied to updates/data-before-<version>-<date>-<time>-<id> in your data folder; conversations from the Chat page are not copied. To restore them, copy those files back while LocaLM is stopped. Roll back returns you to {current}.",
   "settings.update.downgradeConfirm": "Downgrade",
   "settings.update.installing": "Downloading and checking {version}…",
   "settings.update.unverifiedStatus": "The signature of {version} does not verify: {reason}",
@@ -4327,7 +4327,7 @@ export const I18N_EN = {
   "settings.integrity.itemUnreadable": "could not be read: {path}",
   "settings.integrity.runtimeListUnreadable": "The native runtime's list of its files could not be read ({reason}).",
   "settings.integrity.runtimeUnlisted": "The native runtime has no list of its files yet; it gets one the next time it is installed.",
-  "settings.integrity.runtimeHint": "The native runtime is not part of the release: Repair installs it again.",
+  "settings.integrity.runtimeHint": "The native runtime is not part of the release: Repair installs it again, unless it is a build of your own.",
   "settings.integrity.runtimeRepaired": "Installed the {backend} runtime {build} again: {count} file(s) of it repaired.",
   "settings.integrity.runtimeNotRepaired": "The native runtime was not repaired: {error}. To repair it: {fix}",
   "settings.integrity.checkButton": "Check now",
@@ -4542,7 +4542,7 @@ export const I18N_EN = {
   "appearance.logoStyle.help.short": "How the name looks in the sidebar.",
   "appearance.logoStyle.tile": "Use the {name} wordmark, with \"{blue}\" in blue",
   "appearance.logoStyle.saveFailed": "The logo style could not be saved on the server - it applies in this browser for now, and the saved style returns on the next load.",
-  "appearance.showMmproj": "Show the add-on files that let a model read images (.mmproj) in search results (this browser only)",
+  "appearance.showMmproj": "Show the add-on files for images and audio (.mmproj) in search results (this browser only)",
   "appearance.title": "Appearance",
 
   // ---- Media gallery (shared engine + shared card skeleton: Images/Music/Video) ----
@@ -4730,7 +4730,7 @@ export const I18N_EN = {
   "images.backendComfy": "Backend: ComfyUI.",
   "images.backendNative": "Backend: native stable-diffusion.cpp, model {model}, runtime {runtime}.",
   "images.backendNativeNoModel":
-    "Backend: native stable-diffusion.cpp. No image model is ready yet: Generate says what is missing and offers to download it (if you chose none: {name}).",
+    "Backend: native stable-diffusion.cpp. No image model is ready yet: Generate says what is missing and offers a download where there is one (if you chose no model: {name}).",
   "images.backendRuntimeOnFirstUse": "installed on first use",
   "images.cfgPlaceholder": "default 3.5, only with negative prompt",
   "images.cfgPlaceholderNative": "model default",

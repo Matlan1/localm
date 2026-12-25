@@ -366,7 +366,7 @@ def test_uv_index_settings_from_the_environment_are_not_passed_on(monkeypatch):
     monkeypatch.setenv("UV_EXTRA_INDEX_URL", "https://evil.example/simple")
     monkeypatch.setenv("UV_INDEX_STRATEGY", "unsafe-best-match")
     env = mpk._run_kwargs()["env"]
-    assert not any(k.upper().startswith("UV_") and k.upper() != "UV_CACHE_DIR" for k in env)
+    assert {k.upper() for k in env if k.upper().startswith("UV_")} == {"UV_CACHE_DIR", "UV_TLS_CA_STORE"}
     assert env["UV_CACHE_DIR"]
 
 
