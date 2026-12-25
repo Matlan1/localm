@@ -3091,13 +3091,15 @@ export async function oldBackupRemove() {
 if ($("update-old-backup-remove")) $("update-old-backup-remove").onclick = oldBackupRemove;
 
 // Installed parts: the GUI form of `localm update --repair`. The block shows
-// only when a part of the install differs from the installed version.
-export async function updatePartsCheck() {
+// only when a part of the install differs from the installed version. With *files* the
+// server also looks for lost files of packages, which takes seconds; else it says what it knows.
+export async function updatePartsCheck(files = false) {
   const block = $("app-parts-block"), list = $("update-parts-list");
   if (!block) return;
   try {
-    const r = await fetch("/api/update/parts", { headers: authHeaders() });
+    const r = await fetch(files ? "/api/update/parts?files=1" : "/api/update/parts", { headers: authHeaders() });
     const d = await r.json().catch(() => ({}));
+    if (files && !r.ok) return;
     const steps = (r.ok && d.last_steps) || [];
     const differs = r.ok && d.consistent === false;
     const kept = r.ok && d.runtime_to_update;
@@ -3119,7 +3121,7 @@ export async function updatePartsCheck() {
     if ($("update-parts-steps")) $("update-parts-steps").replaceChildren(...notes.map(item));
     if (kept && mayDo("settings")) $("update-parts-steps")?.appendChild(_updateKeptRuntime());
   } catch (e) {
-    block.hidden = true;
+    if (!files) block.hidden = true;
     console.warn("could not read the installed parts:", e);
   }
 }

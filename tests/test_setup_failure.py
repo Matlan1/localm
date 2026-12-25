@@ -212,6 +212,8 @@ def test_a_package_without_record_is_reinstalled_and_removed_only_beside_a_whole
     assert sorted(sf.repair_args(["uv", "sync"], tmp_path)) == [
         "--reinstall-package=alone", "--reinstall-package=zeroed"]
     assert (site / "alone-1.0.dist-info").exists()
+    # uv refuses to replace a package whose RECORD says nothing.
+    assert (site / "zeroed-1.0.dist-info").exists() and not (site / "zeroed-1.0.dist-info" / "RECORD").exists()
     assert not (site / "twice-1.0.dist-info").exists() and (site / "twice-2.0.dist-info").exists()
 
 

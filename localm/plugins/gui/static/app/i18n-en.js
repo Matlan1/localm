@@ -5284,6 +5284,8 @@ export const I18N_EN = {
   "parts.noRecord": "LocaLM is not installed in its own Python environment.",
   "parts.otherRecord": "The Python environment still belongs to LocaLM {any}, but {name} is installed.",
   "parts.packages": "Packages LocaLM {any} needs are missing or have the wrong version.",
+  "parts.different": "{any}: not as in the package. If you changed these files, your copies are in {folder}",
+  "parts.files": "Files of these packages are missing.",
   "parts.missing": "{package} is missing (needed: {any})",
   "parts.wrong": "{package} {version} (needed: {any})",
   "parts.more": "{count} more",

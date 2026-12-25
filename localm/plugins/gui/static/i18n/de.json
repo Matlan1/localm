@@ -4888,6 +4888,8 @@
   "parts.noRecord": "LocaLM ist in seiner eigenen Python-Umgebung nicht installiert.",
   "parts.otherRecord": "Die Python-Umgebung gehört noch zu LocaLM {any}, installiert ist aber {name}.",
   "parts.packages": "Pakete, die LocaLM {any} braucht, fehlen oder haben die falsche Version.",
+  "parts.different": "{any}: anders als im Paket. Falls Sie diese Dateien geändert haben, liegen Ihre Fassungen in {folder}",
+  "parts.files": "Von diesen Paketen fehlen Dateien.",
   "parts.missing": "{package} fehlt (nötig: {any})",
   "parts.wrong": "{package} {version} (nötig: {any})",
   "parts.more": "{count} weitere",
