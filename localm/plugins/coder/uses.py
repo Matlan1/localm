@@ -78,6 +78,8 @@ _FIRST = ("name", "pattern", "left", "declarator", "bound_identifier", "paramete
 _INSIDE = re.compile(r"_statement$|^else_clause$")
 # A module of Ruby or a trait of PHP that a class takes in, looked for in the first bytes of its body.
 _MIXED = re.compile(rb"^\s*(?:include|extend|prepend|use)[ \t]+([A-Z\\][\w:\\, ]*)\s*[;\n{]", re.M)
+# What a type of F# takes over or implements, looked for there as well.
+_TAKES = re.compile(rb"^\s*(?:inherit|interface(?=[^\n{]*\bwith\b))[ \t]+([\w.]+)", re.M)
 _BODY = 20_000
 _NO_BASE = frozenset({"extends", "implements", "public", "private", "virtual", "object", "ABC", "Protocol"})
 # A string or comment longer than this in a file with errors is taken for unread code.
@@ -179,7 +181,8 @@ def _bases(node: Any, data: bytes) -> list[str]:
     bases = [node.child_by_field_name("superclasses"), node.child_by_field_name("trait"),
              *(child for child in node.children if _BASE.search(child.type))]
     named = re.findall(r"[A-Za-z_]\w*", b" ".join(data[b.start_byte:b.end_byte] for b in bases if b).decode("utf-8", "replace"))
-    for mixed in _MIXED.findall(data, node.start_byte, min(node.end_byte, node.start_byte + _BODY)):
+    end = min(node.end_byte, node.start_byte + _BODY)
+    for mixed in (*_MIXED.findall(data, node.start_byte, end), *_TAKES.findall(data, node.start_byte, end)):
         named += re.findall(r"[A-Za-z_]\w*", mixed.decode("utf-8", "replace"))
     return [name for name in named if name not in _NO_BASE]
 
@@ -390,6 +393,7 @@ def declared(data: bytes, ending: str, late: Callable[[], bool], seconds: float)
         if root is None:
             return None
         spans, names, heads = [], [], {}
+        announces = "announces" in QUERIES[key].traits
         for which in ("owners", "definitions", "values"):
             for node, declaration in _named(key, which, root, lambda: late() or time.monotonic() > end):
                 name = last_name(node)
@@ -402,7 +406,7 @@ def declared(data: bytes, ending: str, late: Callable[[], bool], seconds: float)
                 if which != "owners" and name:
                     ahead = data[node.start_byte:name.start_byte].decode("utf-8", "replace").rstrip(": ")
                     names.append((name.start_byte, re.split(r"\W+", ahead)[-1], data[name.start_byte:name.end_byte].decode("utf-8", "replace"),
-                                  which == "definitions" and declaration.type in _ANNOUNCED))
+                                  announces or which == "definitions" and declaration.type in _ANNOUNCED))
     except TimeoutError:
         return None
     found: Counter = Counter()
@@ -454,6 +458,8 @@ def find(data: bytes, ending: str, name: str, late: Callable[[], bool], seconds:
         if before and before.group(2) and key not in _ARROWS:
             before = None
         kind, word, where, binds = places[i] if places else (TEXT, "", "", "")
+        if kind == DECLARED and "selves" in QUERIES[key].traits:
+            before = None
         if short and data[start:stop] == short and word != "attribute":
             continue
         uses.append(Use(at + 1, kind, word, where, _shown_part(data, begin, ends[at], start),

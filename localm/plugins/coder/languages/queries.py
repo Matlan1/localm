@@ -16,6 +16,7 @@ class Queries:
     definition belongs to where no definition around it says so. *also* names ways another
     file may spell a name declared here (``uses.other_spellings``). *listed* is what only an outline
     names besides the definitions. *traits*: ``headed`` a function has a head and a body,
+    ``announces`` a file holds only heads, ``selves`` a member is declared behind a name for its object (``this.total``),
     ``modules`` a file is reached by its import, ``one_space`` a name stands for one thing in a namespace, ``bare`` a member
     needs no ``this``. *gives*: a pattern for how a file gives the name ``@`` where the grammar shows no declaration."""
     definitions: str
@@ -39,12 +40,15 @@ _FS = """
 (module_defn (identifier) @name) @t
 (exception_definition exception_name:(_) @name) @t
 (member_defn (member_signature (identifier) @name)) @t
-""" + _named("named_module", "namespace")
+([(named_module name:(long_identifier (identifier) @name .)) (namespace name:(long_identifier (identifier) @name .))]) @t
+"""
 _FS_VALUES = """
 (record_field . (identifier) @name) @t
 (union_type_case (identifier) @name) @t
 (enum_type_case (identifier) @name) @t
 """
+_FS_GIVES = (r"\blet\s+(?:(?:rec|inline|mutable|private|internal|public)\s+)*\(?(?:\w+\s*,\s*)*@\s*,|\bval\s+(?:mutable\s+)?@\b"
+             r"|\(\|[^)\n]{0,200}\b@\b[^)\n]{0,200}\|\)")
 
 
 _C_FUNCTION = "[(function_declarator)(_ (function_declarator))(_ (_ (function_declarator)))] @name"
@@ -129,14 +133,15 @@ QUERIES = {
 (member_defn (method_or_prop_defn name:(_) @name)) @t
 (member_defn (property_or_ident) @name) @t
 (member_defn (additional_constr_defn "new" @name)) @t
+(extern_binding (identifier) @name) @t
 """, _FS_VALUES, """
 (application_expression . (_) @f)
 (infix_expression (infix_op) @o . (_) @f (#any-of? @o "|>" "||>" "|||>" ">>" "<|"))
 (infix_expression . (_) @f . (infix_op) @o (#any-of? @o "<|" ">>"))
 (class_inherits_decl . (_) @f)
 (object_expression (_) @f)
-"""),
-    "fsharp_signature": Queries(_FS + f"(value_definition {_FS_NAMES}) @t", _FS_VALUES, ""),
+""", traits="one_space bare selves", gives=_FS_GIVES),
+    "fsharp_signature": Queries(_FS + f"(value_definition {_FS_NAMES}) @t", _FS_VALUES, "", traits="headed announces one_space bare", gives=_FS_GIVES),
     "go": Queries(_named(
         "function_declaration", "method_declaration", "type_spec", "type_alias", "method_elem"), """
 (source_file (const_declaration (const_spec name:(identifier) @name) @t))
