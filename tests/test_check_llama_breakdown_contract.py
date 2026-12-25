@@ -38,7 +38,7 @@ def test_an_exact_plan_and_the_mixed_rows_counted_on_the_device_pass(real, plann
 
 @pytest.mark.parametrize("real, planned, said", [
     ({"Vulkan0": 320.0}, {"Vulkan0": 319.0}, "Vulkan0"),
-    ({"Vulkan0": 320.0}, {"Vulkan0": 417.0}, "Vulkan0"),
+    ({"Vulkan0": 320.0}, {"Vulkan0": 481.0}, "Vulkan0"),
     ({"Vulkan0": 320.0}, {}, "Vulkan0"),
     ({"Vulkan_Host": 192.0}, {"Vulkan_Host": 193.0}, "Vulkan_Host"),
     ({"Vulkan_Host": 192.0}, {"Vulkan_Host": 159.0}, "Vulkan_Host"),

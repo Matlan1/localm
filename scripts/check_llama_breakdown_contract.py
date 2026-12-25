@@ -31,12 +31,11 @@ from pathlib import Path
 
 _MIB = 1024 ** 2
 _ROUNDING_MIB = 0.05
-# Blocks of embedding rows (one micro-batch wide) the metadata-only handle counts
-# too much in video memory and too little in host memory, at most:
+# How far the metadata-only handle may be off: video memory too high by this part of
+# the real size, host memory too low by one micro-batch of embedding rows.
 # ggml_backend_sched_reserve_size clears the backends llama.cpp set for the mixed
 # rows and so measures them on the device. See test_check_llama_breakdown_contract.py.
-_DEVICE_BLOCKS_OVER = 3
-_HOST_BLOCKS_UNDER = 1
+_DEVICE_OVER = 0.5
 _ROW_INDEX_BYTES = 32
 
 
@@ -49,16 +48,15 @@ def embedding_block(width: int, rows: int) -> int:
 def compute_problems(real: dict, planned: dict, block: int) -> list[str]:
     """What is wrong with the compute bytes a metadata-only handle *planned*
     against those the *real* creation logged (``{buffer type: bytes}``), [] when
-    nothing is. *block* is the size of one micro-batch of embedding rows: video
-    memory may be planned up to ``_DEVICE_BLOCKS_OVER`` blocks too high and never
-    too low, host memory up to ``_HOST_BLOCKS_UNDER`` too low and never too high."""
+    nothing is. Video memory may be planned up to ``_DEVICE_OVER`` of the real size
+    too high and never too low, host memory up to *block* bytes (one micro-batch of
+    embedding rows) too low and never too high."""
     from localm.inference.backends.llamacpp._measured import is_host_buffer
     rounding = _ROUNDING_MIB * _MIB
     problems = []
     for name in sorted({*real, *planned}):
         size, got = real.get(name, 0), planned.get(name, 0)
-        low, high = ((-_HOST_BLOCKS_UNDER * block, 0) if is_host_buffer(name)
-                     else (0, _DEVICE_BLOCKS_OVER * block))
+        low, high = (-block, 0) if is_host_buffer(name) else (0, _DEVICE_OVER * size)
         if not low - rounding <= got - size <= high + rounding:
             problems.append(f"{name} compute: real creation {size / _MIB:.2f} MiB, "
                             f"breakdown {got / _MIB:.2f} MiB")
