@@ -736,7 +736,7 @@ def main(
         if md_path:
             print_info(f"Session transcript saved → {md_path}")
         if session_mode == SessionMode.PRIVACY:
-            clear_shell_history_traces()
+            clear_shell_history_traces(task=task or "")
         if patch_lost:
             sys.exit(2 if ci else 1)
 

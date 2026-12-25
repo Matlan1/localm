@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-_FINDERS = ("_psreadline_history_paths", "_unix_history_paths")
+_FINDERS = ("_psreadline_history_paths", "_unix_history_paths", "_unparsed_history_paths")
 
 
 def _history_finder_namespaces():
