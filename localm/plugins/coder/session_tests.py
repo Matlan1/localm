@@ -666,7 +666,9 @@ class SessionTests:
         stems, passed = set(map(_stem, new.passed | new.skipped | new.names)), self._passed_in(new)
         for name in names:
             before = self.left.pop(name, None)
-            run = red or before.red
+            run = red or (before.red if before else None)
+            if run is None:
+                continue
             numbers, entry = self._by_numbers(new, run), NotAgain("not again", new.key, new.began, run)
             if name in new.skipped:
                 # In two places at once, and skipped in one of them before: the other one failed and passes.
