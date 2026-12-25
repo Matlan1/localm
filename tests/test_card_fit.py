@@ -303,9 +303,9 @@ def test_an_update_keeps_the_record_and_a_choice_renews_it(install):
     install.set("cpu b1", RTX)
     _record(install.lib, [], [["x"]])
     card_family.note_cards(install.lib, "cpu", chosen=False)
-    assert card_family.read_cards(install.lib) == {"cards": [], "later": [["x"]], "idle": None, "table": False}
+    assert card_family.read_cards(install.lib) == {"cards": [], "later": [["x"]], "idle": None, "table": False, "waits": False}
     card_family.note_cards(install.lib, "cpu", chosen=True)
-    assert card_family.read_cards(install.lib) == {"cards": ["nvidia"], "later": [], "idle": None, "table": True}
+    assert card_family.read_cards(install.lib) == {"cards": ["nvidia"], "later": [], "idle": None, "table": True, "waits": False}
 
 
 def test_an_update_while_the_card_is_out_keeps_that_it_was_there(install):
@@ -320,9 +320,9 @@ def test_a_new_runtime_takes_the_record_along(tmp_path):
     live.mkdir()
     _record(live, [])
     with runtime_dir.staged_runtime(live, tmp_path / "new") as staged:
-        assert card_family.read_cards(staged) == {"cards": [], "later": [], "idle": None, "table": False}
+        assert card_family.read_cards(staged) == {"cards": [], "later": [], "idle": None, "table": False, "waits": False}
     runtime_dir._clear_target(live)
-    assert card_family.read_cards(live) == {"cards": [], "later": [], "idle": None, "table": False}
+    assert card_family.read_cards(live) == {"cards": [], "later": [], "idle": None, "table": False, "waits": False}
     assert runtime_dir._files_to_replace(live) == [live / ".localm-backend-cards"]
 
 

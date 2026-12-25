@@ -3,7 +3,7 @@
 
 import re
 
-from .spec import CLASS_LIKE, NO_TESTS, TYPED_METHOD, Language, Lexer, left_out
+from .spec import CLASS_LIKE, IDENT, NO_TESTS, TYPED_METHOD, Language, Lexer, left_out
 
 _VERSION = (("--version",), r"^(\d+\.\d+\.\d+)")
 
@@ -21,11 +21,17 @@ CSHARP = Language(
 )
 
 _NOT_YET = "not known yet"
+_FSHARP_FILES = (".fs", ".fsi", ".fsx")
+_LET = r"(?:(?:inline|mutable|rec|private|internal|public|static|member|abstract|override|default|val)\s+)*"
 FSHARP = Language(
-    name="fsharp", shown="F#", endings=(".fs",), aliases=("f#", "fs"),
-    not_in=left_out((".fs",), "text", "outline", "syntax", "cut_off", "reminded", *NO_TESTS),
+    name="fsharp", shown="F#", endings=_FSHARP_FILES, aliases=("f#", "fs"),
+    not_in=left_out(_FSHARP_FILES, "text", "syntax", "cut_off", "reminded", *NO_TESTS),
+    grammar="fsharp", grammars={".fsi": "fsharp_signature"},
+    grammar_shown={"fsharp_signature": "F# (signature files)"},
     project_endings=(".fsproj",), version_program=_VERSION, test_tools=("dotnet",),
-    without={"grammar": _NOT_YET, "lexer": _NOT_YET, "outline": _NOT_YET},
+    outline=(("class", rf"^(\s*)(?:type|module|namespace|exception)\s+{_LET}(?:{IDENT}\.)*({IDENT})"),
+             ("function", rf"^(\s{{0,4}})(?:let|val|member|abstract|override|default|static)\s+{_LET}(?:{IDENT}\.)?({IDENT})")),
+    without={"lexer": _NOT_YET},
 )
 
 LANGUAGES = (CSHARP, FSHARP)

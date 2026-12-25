@@ -10,7 +10,6 @@ import contextlib
 import json
 import logging
 import os
-import re
 import sys
 import time
 from pathlib import Path
@@ -19,7 +18,8 @@ import pytest
 
 from localm.audit import SessionMode
 from localm.plugins.coder import indexer
-from localm.plugins.coder.indexer import ProjectMap, _extract_symbols
+from localm.plugins.coder.indexer import ProjectMap
+from localm.plugins.coder.outline import names as names_of
 
 RUST = b"pub fn add(a: i32, b: i32) -> i32 { a + b }\nfn main() { add(1, 2); }\n"
 ODD = "caf\udce9"     # the byte E9 in a file name, as Python reads it on Linux
@@ -154,7 +154,7 @@ def test_a_saved_map_with_names_that_are_no_text_is_not_used(tmp_path):
     assert ProjectMap.load_cached_and_reconcile(tmp_path, cache) is None
 
 
-@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("version", [1, 2, 4])
 def test_a_map_saved_by_an_earlier_version_is_not_used(tmp_path, version):
     (tmp_path / "main.rs").write_bytes(RUST)
     cache = tmp_path / ".cache" / "map.json"
@@ -172,15 +172,7 @@ def test_a_map_saved_by_an_earlier_version_is_not_used(tmp_path, version):
     "pub unsafe fn run() {}", 'pub unsafe extern "C" fn run() {}', "extern fn run() {}",
 ])
 def test_every_form_of_a_rust_function_is_a_definition(line):
-    assert _extract_symbols(line + "\n", "rust") == ["run"]
-
-
-@pytest.mark.parametrize("word", ["async", "const", "unsafe", "extern"])
-def test_the_rust_pattern_stays_fast_on_a_file_of_keywords(word):
-    text = f"{word}\n" * 40_000
-    start = time.perf_counter()
-    assert _extract_symbols(text, "rust") == []
-    assert time.perf_counter() - start < 5
+    assert names_of(line + "\n", ".rs", 12) == ["run"]
 
 
 # ---------------------------------------------------------------------------
@@ -188,37 +180,39 @@ def test_the_rust_pattern_stays_fast_on_a_file_of_keywords(word):
 # ---------------------------------------------------------------------------
 
 SOURCES = {
-    ".py": ("async def one():\n    pass\nclass Two:\n    pass\n", ["one", "Two"]),
-    ".js": ("export async function one() {}\nclass Two {}\n", ["one", "Two"]),
-    ".jsx": ("export const One = () => null\nfunction two() {}\n", ["two", "One"]),
-    ".ts": ("export function one() {}\nexport class Two {}\n", ["one", "Two"]),
+    ".py": ("async def one():\n    pass\nclass Two:\n    pass\n", ["Two", "one"]),
+    ".js": ("export async function one() {}\nclass Two {}\n", ["Two", "one"]),
+    ".jsx": ("export const One = () => null\nfunction two() {}\n", ["One", "two"]),
+    ".ts": ("export function one() {}\nexport class Two {}\n", ["Two", "one"]),
     ".tsx": ("export function One() {}\nconst two = async () => 1\n", ["One", "two"]),
     ".go": ("func one() {}\nfunc (s *Srv) Two() {}\n", ["one", "Two"]),
     ".rs": ("fn one() {}\npub async fn two() {}\n", ["one", "two"]),
-    ".java": ("class A {\n  public void one() {}\n  static int two() {}\n}\n", ["one", "two"]),
-    ".cs": ("class A {\n  public void One() {}\n  static bool Two() {}\n}\n", ["One", "Two"]),
-    ".cpp": ("class One {};\nint two() { return 1; }\n", ["One"]),
-    ".c": ("int one(void) { return 1; }\n", []),
-    ".rb": ("def one\nend\nclass Two\nend\n", ["one", "Two"]),
-    ".php": ("<?php\nfunction one() {}\nclass Two {}\n", ["one", "Two"]),
-    ".swift": ("func one() {}\nclass Two {}\n", ["one", "Two"]),
-    ".kt": ("fun one() {}\nclass Two\n", ["Two"]),
+    ".java": ("class A {\n  public void one() {}\n  static int two() {}\n}\n", ["A", "one", "two"]),
+    ".cs": ("class A {\n  public void One() {}\n  static bool Two() {}\n}\n", ["A", "One", "Two"]),
+    ".cpp": ("class One {};\nint two() { return 1; }\n", ["One", "two"]),
+    ".c": ("int one(void) { return 1; }\n", ["one"]),
+    ".rb": ("def one\nend\nclass Two\nend\n", ["Two", "one"]),
+    ".php": ("<?php\nfunction one() {}\nclass Two {}\n", ["Two", "one"]),
+    ".swift": ("func one() {}\nclass Two {}\n", ["Two", "one"]),
+    ".kt": ("fun one() {}\nclass Two\n", ["Two", "one"]),
     ".lua": ("function one() end\n", ["one"]),
-    ".sh": ("function one() { :; }\ntwo() { :; }\n", ["one"]),
+    ".sh": ("function one() { :; }\ntwo() { :; }\n", ["one", "two"]),
     ".bash": ("function one() { :; }\n", ["one"]),
-    ".pyi": ("def one() -> None: ...\nclass Two: ...\n", ["one", "Two"]),
+    ".pyi": ("def one() -> None: ...\nclass Two: ...\n", ["Two", "one"]),
     ".mjs": ("export function one() {}\n", ["one"]),
     ".cjs": ("function one() {}\n", ["one"]),
     ".mts": ("export class One {}\n", ["One"]),
     ".cts": ("function one() {}\n", ["one"]),
-    ".h": ("int one(void);\n", []),
+    ".h": ("int one(void);\n", ["one"]),
     ".cc": ("class One {};\n", ["One"]),
     ".cxx": ("class One {};\n", ["One"]),
     ".hpp": ("class One {};\n", ["One"]),
     ".hh": ("class One {};\n", ["One"]),
     ".hxx": ("class One {};\n", ["One"]),
     ".kts": ("class One\n", ["One"]),
-    ".fs": ("let one x = x\n", []),
+    ".fs": ("let one x = x\ntype Two = { A: int }\n", ["Two", "one"]),
+    ".fsi": ("module M\nval one : int -> int\n", ["M", "one"]),
+    ".fsx": ("let one x = x\n", ["one"]),
     ".rake": ("def one\nend\n", ["one"]),
     ".gemspec": ("def one\nend\n", ["one"]),
     ".scala": ("class One\n", ["One"]),
@@ -245,11 +239,11 @@ def test_a_file_of_every_language_gets_its_line(tmp_path, ext):
 # ---------------------------------------------------------------------------
 
 def test_a_file_our_own_code_fails_on_costs_only_its_names(project, monkeypatch, caplog):
-    """The extractor returns pairs instead of names."""
+    """The names come as pairs."""
     (project / "main.rs").write_bytes(RUST)
     with monkeypatch.context() as broken:
-        broken.setattr(indexer, "_extract_symbols_rust", lambda text: re.findall(
-            r"^pub\s+fn\s+(\w+)|^fn\s+(\w+)", text, re.MULTILINE))
+        broken.setattr(indexer, "names", lambda text, ending, most: (
+            [("add", ""), ("", "main")] if ending == ".rs" else names_of(text, ending, most)))
         for _start_number in (1, 2):
             caplog.clear()
             with caplog.at_level(logging.WARNING, logger="localm"):
@@ -258,7 +252,7 @@ def test_a_file_our_own_code_fails_on_costs_only_its_names(project, monkeypatch,
             assert "- good" in _row(shown, "good.py")
             said = [r.getMessage() for r in caplog.records if "project map" in r.getMessage()]
             assert len(said) == 1 and "'main.rs'" in said[0] and "TypeError" in said[0]
-    # The next start with the extractor repaired finds the names again.
+    # The next start with that repaired finds the names again.
     assert "- add, main" in _row(_start(project)[1], "main.rs")
 
 

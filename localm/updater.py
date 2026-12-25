@@ -1071,6 +1071,7 @@ def _carry_trust_forward() -> None:
 
 
 _BRIDGE_MODULE = "_update_trust_bridge.py"
+_PACKAGES = Path("localm") / "update_mechanism" / "packages.py"
 
 
 def _needs_trust_bridge(root: Path) -> bool:
@@ -1170,6 +1171,52 @@ def _install_uv_bridge(root: Path, uv: str, target: Path) -> None:
             f.write(stanza)
     except OSError as e:
         raise LocalmError("could not prepare the older version to install later updates",
+                          reason=str(e)) from None
+
+
+#: ``(what localm 0.3.4 to 0.3.7b2 have, what this build has)`` in
+#: ``localm/update_mechanism/packages.py``: with the first of each pair an install that
+#: holds decord cannot be updated on Linux.
+_PACKAGES_REPAIR = (
+    ('             "uv_build.json")\n',
+     '             "uv_build.json")\n_READ = (*_METADATA, "RECORD", "entry_points.txt")\n'),
+    ('            found[rel] = (row[1] if len(row) > 1 else "",\n'
+     '                          int(size) if size.isdecimal() and len(size) < 19 else None)\n',
+     '            own, _, file = rel.rpartition("/")\n'
+     '            found[rel] = None if own == f"{inner}/{folder}" and file not in _READ else (\n'
+     '                row[1] if len(row) > 1 else "",\n'
+     '                int(size) if size.isdecimal() and len(size) < 19 else None)\n'),
+    ('        if removed or installed:\n'
+     '            raise Refused("uv would still change packages: "\n'
+     '                          + ", ".join(sorted({e[0] for e in removed + installed})))\n',
+     '        left = {e[0] for e in {*removed} ^ {*installed}} | {e[0] for e in installed if e[2]}\n'
+     '        if left:\n'
+     '            raise Refused("uv would still change packages: " + ", ".join(sorted(left)))\n'),
+)
+
+
+def _needs_packages_bridge(root: Path) -> bool:
+    """True when the build at *root* has an update program that stops at decord
+    (localm 0.3.4 to 0.3.7b2)."""
+    try:
+        text = (root / _PACKAGES).read_text(encoding="utf-8")
+    except OSError:
+        return False
+    return "\n_READ = " not in text and all(text.count(old) == 1 for old, _new in _PACKAGES_REPAIR)
+
+
+def _install_packages_bridge(root: Path) -> None:
+    """Give the update program of the staged build at *root* this build's handling of
+    decord (:data:`_PACKAGES_REPAIR`). Raises :class:`~localm.bugreport.LocalmError`
+    when the write fails."""
+    from localm.bugreport import LocalmError
+    try:
+        text = (root / _PACKAGES).read_text(encoding="utf-8")
+        for old, new in _PACKAGES_REPAIR:
+            text = text.replace(old, new)
+        (root / _PACKAGES).write_text(text, encoding="utf-8", newline="\n")
+    except OSError as e:
+        raise LocalmError("could not prepare the older version to replace the Python packages",
                           reason=str(e)) from None
 
 

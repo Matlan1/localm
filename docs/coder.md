@@ -156,6 +156,23 @@ type `/plan`. The agent can then only read, until you answer its plan:
 | **Approve and auto-run** | `a` | It changes files and runs commands for this task without asking, then runs the project's check, if there is one |
 | **Send back** | `n`, or your changes as text | It stays in plan mode and revises the plan |
 
+### Run nothing
+
+Press **run nothing** under the message box, or type `/run-nothing`, and the coder reads and changes files but starts no command and no
+test until you turn it off again. That also holds for the tests LocaLM runs by itself, for sub-agents and for the next tasks of the
+conversation, whatever was approved before. The last line of a task then says `not tested: "run nothing" is on`.
+
+- A hook of your project still runs before a change, but not after one.
+- A tool of an MCP server or a plugin asks each time, since LocaLM cannot see what it starts. The MCP servers themselves still start.
+- A task with a goal does not start, because the goal needs its command.
+
+A program you started yourself, such as a test watcher, still reacts to the changed files. Background commands that already run go on. **bg** on the page, or `/bg` on the terminal, stops them.
+
+When your task itself says not to run the tests, the line at its end has a **Run the tests** button. It runs the tests of the changed
+files without asking the model. If they fail, **Keep fixing** comes next. The button is not there while **run nothing** is on.
+
+For a single task in the terminal: `localm coder --run-nothing "TASK"`.
+
 ### Change direction or stop
 
 - **Page:** a message you send while the agent works is delivered at its next step. **Stop** halts it.
@@ -433,6 +450,10 @@ classes in them as far as there is room.
   folder of the project.
 - **Left out everywhere:** hidden folders, installed packages and build output such as `node_modules` and `build`.
 - **The map says what is left out:** the folders, and how many files are of a kind LocaLM does not know.
+- **Names beside a file** are its types and functions first, then the members of its classes.
+- **The outline of a file** (`outline_file`) lists what it declares, with first and last lines. Where the parser could not read the
+  file, a line is marked `[by pattern]` and its last line is an estimate. Shell and Lua are listed by pattern as a whole.
+- **F# files** (`.fs`, `.fsi`, `.fsx`) are in the map, the outline and the search for uses. An edit in them gets no syntax check.
 
 ### Language and version
 
@@ -604,6 +625,7 @@ In the terminal:
 | `/cwd`, `/cd PATH` | Shows or changes the project folder |
 | `/reindex` | Reads the project's file list again |
 | `/plan [on\|off]` | Plan mode |
+| `/run-nothing [on\|off]` | [Starts no command and no test](#run-nothing) |
 | `/approve` | Turns auto-approve on or off |
 | `/verbose` | Turns full tool output on or off |
 | `/changes`, `/diff [PATH]` | Changed files, and the differences |
@@ -637,7 +659,7 @@ someone who uses your server with a key that has the `coder` scope but not `code
 | `tree` | Folder tree with file sizes | no | yes |
 | `search_files` | Find files by name pattern | no | yes |
 | `grep` | Search file contents with a regular expression | no | yes |
-| `outline_file` | List the classes and functions of a file | no | yes |
+| `outline_file` | List the classes and functions of a file, with their lines | no | yes |
 | `find_references` | Find every place that calls or uses a function, method or class | no | yes |
 | `read_output` | Read back a tool result that was too long to show | no | yes |
 | `git_status` | Git status | no | yes |

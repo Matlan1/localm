@@ -6,7 +6,10 @@ sha256) and extracting it without letting a member escape the destination.
 from __future__ import annotations
 
 import hashlib
+import posixpath
+import shutil
 import socket
+import stat
 import tarfile
 import tempfile
 import urllib.error
@@ -16,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from localm.debuglog import logger
 from localm.http_ssl import RedirectDowngradeRefused
 from localm.netpolicy import NetworkPolicyError
 from localm.setup_llama._common import console
@@ -397,6 +401,24 @@ def _safe_extractall_tar(tf: tarfile.TarFile, dest: Path) -> None:
     tf.extractall(dest)
 
 
+def _put_linked_files(zf: zipfile.ZipFile, dest: Path) -> None:
+    """Put a copy of the file it points to in the place of every link of *zf*, which
+    ``extractall`` wrote to *dest* as a text with the name of that file. A link to anything
+    that is no file of the archive stays such a text and is logged."""
+    links = {i.filename: zf.read(i).decode("utf-8", "replace") for i in zf.infolist()
+             if stat.S_ISLNK(i.external_attr >> 16)}
+    files = {i.filename for i in zf.infolist() if not i.is_dir()} - set(links)
+    for name in links:
+        at = name
+        for _ in links:
+            if at in links:
+                at = posixpath.normpath(posixpath.join(posixpath.dirname(at), links[at]))
+        if at in files:
+            shutil.copy2(dest / at, dest / name)
+        else:
+            logger.warning("the archive link %s points to %s, which is no file in it", name, links[name])
+
+
 def _extract_archive(path: Path, dest: Path) -> None:
     """Extract a validated zip or tar.gz into *dest*, refusing any member that
     would escape *dest* (an absolute path, a drive letter, or a ``..`` segment).
@@ -409,6 +431,7 @@ def _extract_archive(path: Path, dest: Path) -> None:
                         or (len(n) > 1 and n[1] == ":"):
                     raise ArtifactError(f"unsafe path in archive: {n!r}")
             zf.extractall(dest)
+            _put_linked_files(zf, dest)
         return
     with tarfile.open(path) as tf:
         try:

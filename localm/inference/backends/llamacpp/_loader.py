@@ -32,6 +32,8 @@ from localm.debuglog import logger
 from localm.rocm_paths import rocm_runtime_dirs
 
 _loaded_lib: Optional[ctypes.CDLL] = None
+# The build recorded beside the library when this process loaded it, None when none was.
+_loaded_build: Optional[str] = None
 # Whether load_lib() saw at least one ggml COMPUTE BACKEND registered. None until
 # load_lib() has run. A build can load cleanly yet register zero backends, so this
 # is tracked separately from _loaded_lib and read by setup-llama's load-test,
@@ -55,6 +57,15 @@ def native_lib_loaded() -> bool:
     consumer: once this is True it skips the torch attempt entirely.
     gpu_memory_isolated() is a torch-free substitute."""
     return _loaded_lib is not None
+
+
+def build_in_use() -> Optional[str]:
+    """The recorded build of the library this process has loaded, else of the one it would
+    load now; None when the folder records none."""
+    if _loaded_lib is not None:
+        return _loaded_build
+    from ._sizing import loaded_runtime_build
+    return loaded_runtime_build()
 
 
 def lib_filename() -> str:
@@ -225,15 +236,6 @@ def _preload_hip_libraries(binary_dir: Path, hip_dirs: list[Path]) -> None:
         path = d / "hipblas.dll"
         if path.is_file():
             _preload(path)
-
-
-def _preload_newer_libstdcxx(binary_dir: Path) -> None:
-    """Load the C++ library setup put into *binary_dir* while the system's was read and is
-    older, so every library loaded after it uses that one."""
-    from localm import elf_deps
-    ours = binary_dir / elf_deps.LIBSTDCXX
-    if ours.is_file() and () < elf_deps.system_glibcxx() < elf_deps.LIBSTDCXX_HAS:
-        _preload(ours)
 
 
 def _runtime_ships_rocblas_data(dirs: list[Path]) -> bool:
@@ -645,7 +647,7 @@ def load_lib() -> ctypes.CDLL:
     Idempotent: subsequent calls return the already-loaded handle.
     Raises RuntimeError if the library cannot be found or loaded.
     """
-    global _loaded_lib
+    global _loaded_lib, _loaded_build
     if _loaded_lib is not None:
         return _loaded_lib
 
@@ -656,14 +658,15 @@ def load_lib() -> ctypes.CDLL:
         raise RuntimeError(f"Cannot find {name} - {RUNTIME_MISSING_TEXT}.")
     lib_path = binary_dir / name
     _warn_if_not_bundled(binary_dir)
-    from localm import card_code, comgr_temp
-    from localm.setup_llama import card_family
+    from localm import card_code, comgr_temp, elf_deps
+    from localm.setup_llama import _provisioned_build, card_family
+    _loaded_build = _provisioned_build(binary_dir)
     comgr_temp.register_if_hip(binary_dir)
     # Before any library of the engine: hide the cards it has no code for.
     card_code.hide_unfit_cards(card_family.engine(binary_dir))
 
     # Before any other library of the engine.
-    _preload_newer_libstdcxx(binary_dir)
+    elf_deps.open_cxx_library(binary_dir)
 
     # Keep the Vulkan backend's model weights in DEDICATED VRAM. Must run before
     # ggml-vulkan initialises, i.e. before the preload below.

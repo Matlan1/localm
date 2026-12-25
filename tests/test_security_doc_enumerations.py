@@ -231,12 +231,19 @@ def test_plugins_md_nav_icons_match_the_gui_icon_map():
 
 
 def test_cuda_driver_floor_in_docs_matches_setup_llama():
-    from localm.setup_llama.cuda import _MIN_DRIVER_CUDA
-    major, minor = _MIN_DRIVER_CUDA["cuda-13"]
-    stated = set()
-    for rel in ("docs/gpu-setup.md", "docs/docker.md"):
-        stated |= set(re.findall(r"CUDA (?:>= )?(13\.\d+)", _collapsed(rel)))
+    from localm import cuda_fit
+    major, minor = cuda_fit.MIN_DRIVER["cuda-13"]
+    stated = set(re.findall(r"CUDA (?:>= )?(13\.\d+)", _collapsed("docs/gpu-setup.md")))
     assert stated == {f"{major}.{minor}"}
+
+
+def test_the_driver_of_each_container_image_in_the_docs_is_the_one_its_engine_needs():
+    from localm import cuda_fit
+    stated = re.findall(r"CUDA (\d+\.\d+) or newer for `(cuda\w*)`", _collapsed("docs/docker.md"))
+    builds = cuda_fit.BUILDS["linux", "x64"]
+    assert dict((tag, needs) for needs, tag in stated) == {
+        tag: "{}.{}".format(*cuda_fit.build_on(builds, line, [card]).needs)
+        for tag, line, card in (("cuda", "cuda-12", (8, 9)), ("cuda13", "cuda-13", (12, 0)))}
 
 
 def test_server_api_md_status_codes_match_the_protocol_map():

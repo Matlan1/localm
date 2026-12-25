@@ -4,6 +4,7 @@
 virtual machine.
 
 - [Before you install](#before-you-install)
+- [Older Linux systems](#older-linux-systems)
 - [Start LocaLM](#start-localm)
 - [Graphics cards on Linux](#graphics-cards-on-linux)
 - [PyTorch on Linux](#pytorch-on-linux)
@@ -14,14 +15,22 @@ virtual machine.
 
 You need `git` and `curl`. Setup brings its own Python and does not use `sudo`.
 
-On Red Hat Enterprise Linux 9, Rocky Linux 9 and AlmaLinux 9 the system's C++ library is older than the engine needs. Setup then
-downloads a newer one and puts it into the LocaLM folder. Your system stays as it is.
-
 The one-line installer uses `~/localm`. To install somewhere else, set `LOCALM_DIR` on the `bash` side of the pipe:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Matlan1/localm/master/install.sh | LOCALM_DIR=~/apps/localm bash
 ```
+
+## Older Linux systems
+
+The engines for text, pictures and video need a Linux with glibc 2.34 or newer, as in Ubuntu 22.04, Debian 12 or Red Hat 9.
+`ldd --version` shows yours. On an older system LocaLM says so before it downloads an engine.
+
+Some engines are made for glibc 2.38. On a system between the two, LocaLM gives a few system functions in their files their older
+names, so that they load there. What computes stays as published. `localm doctor` shows when the text engine was adapted.
+
+On Red Hat Enterprise Linux 9, Rocky Linux 9 and AlmaLinux 9 the system's C++ library is older than the engines need. LocaLM then
+downloads a newer one and puts it beside the engine. Your system stays as it is.
 
 ## Start LocaLM
 
@@ -63,6 +72,10 @@ The project has not tested the `hip` build on a Linux computer with an AMD card.
 `./localm.sh setup-llama --backend vulkan`.
 
 An Intel card can also use the `sycl` build, which needs Intel's oneAPI runtime on the system.
+
+Pictures and video on an NVIDIA card use NVIDIA's Vulkan driver. On a system without a desktop it needs `libvulkan1`, `libgl1`,
+`libegl1` and `libxext6` (Debian, Ubuntu), or `vulkan-loader`, `libglvnd-glx`, `libglvnd-egl` and `libXext` (Fedora, Rocky).
+Without them LocaLM makes pictures on the processor and names the missing ones.
 
 On ARM64 there are `cpu`, `vulkan` and `cuda` builds. The `cuda` one is only for NVIDIA cards of the Blackwell generation or
 newer.

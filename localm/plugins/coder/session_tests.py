@@ -1060,11 +1060,13 @@ def runners_of(cwd: Path) -> list:
 
 
 def run_session_tests(cwd: Path, files: list[str],
-                      cancel: Optional[Callable[[], bool]] = None) -> SessionRun:
+                      cancel: Optional[Callable[[], bool]] = None,
+                      may_start: Optional[Callable[[], bool]] = None) -> SessionRun:
     """Run the test *files* (relative to *cwd*), each language with the
     project's own runner, stopping a run only when it prints nothing and uses no CPU for
     ``TEST_IDLE_TIMEOUT_S`` seconds. A file no runner here collects, or that a
-    green script of the project does not seem to have run, is listed in ``unrun``."""
+    green script of the project does not seem to have run, is listed in ``unrun``, as is
+    each language left once *may_start* says no."""
     from .testcalls import PASSED, all_skipped, verdict
     from .tools import shell
     from .tools.base import _partial_on_timeout, run_subprocess
@@ -1081,6 +1083,8 @@ def run_session_tests(cwd: Path, files: list[str],
         if not members:
             continue
         cmd, reason = _command(cwd, kind, members)
+        if may_start is not None and not may_start():
+            cmd, reason = None, "running was switched off"
         if cmd is None:
             outcome.unrun += members
             outputs.append(f"not run ({kind}): {reason}")

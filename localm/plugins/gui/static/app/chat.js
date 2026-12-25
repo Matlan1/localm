@@ -12,7 +12,8 @@ import { currentLanguage, t, tn, tOr } from "./i18n.js";
 import { mayDo } from "./remedies.js";
 import { emptyState, iconEl } from "./icons.js";
 import { modelCache, modelSelect, unpinnedModel, warnOnModelPick } from "./models-sidebar.js";
-import { askReasonText, openMemoryModal, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, stripInferenceError, toolEventPrompt, webNameList } from "./settings-perf.js";
+import { openMemoryModal } from "./memory-window.js";
+import { askReasonText, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, stripInferenceError, toolEventPrompt, webNameList } from "./settings-perf.js";
 import { appendSearchOffer } from "./search-services.js";
 import { namesUnusedCard, onSetupCard, setupCardButton, setupCardNoAnswer } from "./setup-card.js";
 import { chatSamplers, mountChatSamplers, showSamplerReport } from "./samplers.js";
@@ -284,7 +285,7 @@ export function archiveCopy(m) {
   if (isToolEvent(m)) return { ...m };
   const out = { role: m.role, content: msgText(m) };
   for (const k of ["id", "tag", "model", "truncated", "stopped", "failed", "cut", "continues", "webUnfinished", "noWebEvidence", "bridge",
-                   "turn", "refused"]) {
+                   "turn", "refused", "memoryRead"]) {
     if (m[k] !== undefined) out[k] = m[k];
   }
   const media = msgImages(m).length + msgAudioClips(m).length +
@@ -1564,9 +1565,31 @@ function applyConvMeta(conv, meta) {
 
 const _sameJSON = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 
-/** A short fingerprint of the messages and branches of *data*. */
+/** The marks of the user messages of *messages* that the memory has read, those in an
+ *  archive of earlier messages included. */
+export function memoryMarks(messages) {
+  const marks = new Set();
+  for (const m of messages || []) {
+    for (const mark of Array.isArray(m.memoryRead) ? m.memoryRead : []) marks.add(mark);
+    if (Array.isArray(m.compacted)) for (const mark of memoryMarks(m.compacted)) marks.add(mark);
+  }
+  return [...marks];
+}
+
+/** Keeps *marks* with the first user message of *conv*, so that editing or taking back a
+ *  later one leaves them. Returns whether one was new. */
+export function addMemoryMarks(conv, marks) {
+  const first = conv && (conv.messages || []).find((m) => m.role === "user");
+  const known = new Set(first ? memoryMarks(conv.messages) : marks);
+  const more = marks.filter((mark) => !known.has(mark));
+  if (more.length) first.memoryRead = [...(first.memoryRead || []), ...more];
+  return more.length > 0;
+}
+
+/** A short fingerprint of the messages and branches of *data*. What the memory has read is
+ *  no change of a conversation. */
 function bodyPrint(data) {
-  const text = JSON.stringify([data.messages || [], data.branches || []]);
+  const text = JSON.stringify([data.messages || [], data.branches || []], (key, value) => (key === "memoryRead" ? undefined : value));
   let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
   for (let i = 0; i < text.length; i++) {
     const ch = text.charCodeAt(i);
@@ -1845,7 +1868,7 @@ function takeStoredCopy(conv, data, { body }) {
   const stored = { title: data.title ?? mine.title, pinned: !!data.pinned,
                    folder: data.folder || null, pinned_model: data.pinned_model || null,
                    params: data.params || {} };
-  const merged = {};
+  const merged = {}, marks = memoryMarks(conv.messages);
   for (const key of Object.keys(stored)) {
     const changedHere = base && !_sameJSON(mine[key], base[key]);
     merged[key] = changedHere ? mine[key] : stored[key];
@@ -1855,11 +1878,12 @@ function takeStoredCopy(conv, data, { body }) {
     conv.messages = data.messages || [];
     conv.branches = data.branches || [];
   }
+  const marked = body && addMemoryMarks(conv, marks);
   applyConvMeta(conv, merged);
   conv.rev = data.rev;
   conv.sync = { ...stored, body: bodyPrint(data), at: data.updated_at || 0 };
   delete conv._meta;
-  if (!_sameJSON(merged, stored) || (!body && conv.sync.body !== bodyPrint(conv))) {
+  if (marked || !_sameJSON(merged, stored) || (!body && conv.sync.body !== bodyPrint(conv))) {
     saveConversations(conv);
   } else {
     delete conv.unsaved;

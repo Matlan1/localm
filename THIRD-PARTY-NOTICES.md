@@ -190,7 +190,7 @@ licenses. For localm they ask only that the upstream license notices are kept.
 The GPL is a strong copyleft license. Whether a build that includes the `desktop`, `gpu`, `hf` or `voice` extra may be passed on under
 localm's AGPL-3.0-or-later is a legal question that this file does not answer. Get your own advice before you distribute such a build.
 
-`tree-sitter` and its grammar packages (`tree-sitter-c`, `-c-sharp`, `-cpp`, `-go`, `-java`, `-javascript`, `-kotlin`, `-php`,
+`tree-sitter` and its grammar packages (`tree-sitter-c`, `-c-sharp`, `-cpp`, `-fsharp`, `-go`, `-java`, `-javascript`, `-kotlin`, `-php`,
 `-python`, `-ruby`, `-rust`, `-scala`, `-swift`, `-typescript`) are MIT licensed. `psutil` is BSD-3-Clause.
 
 ## Arm's-length tools (not bundled, linked, or redistributed)

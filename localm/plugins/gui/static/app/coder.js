@@ -612,7 +612,7 @@ export function activateSession(id) {
       ? t("coder.usage.tokTurn", { tokens: s.info.total_tokens, turn: s.info.turns }) : "";
     if (s.inlineBrowser) startInlineBrowserStream(s);
     readScheduleCards();
-    syncPlanToggle(s);
+    syncComposerSwitches(s);
     const modelBtn = $("coder-model");
     if (modelBtn) {
       modelBtn.textContent = s.info.model || "";
@@ -945,7 +945,7 @@ function showKeepFixing(s, ev) {
   s.feedEl.querySelector(".feed-final button")?.remove();
   const line = [...s.feedEl.querySelectorAll(".feed-final")].pop();
   if (!ev.id || !line) return;
-  const btn = el("button", "btn-secondary", t("coder.final.keepFixing"));
+  const btn = el("button", "btn-secondary", t(ev.tests ? "coder.final.runTests" : "coder.final.keepFixing"));
   _appendTo(s, line, btn);
   btn.onclick = async () => {
     btn.disabled = true;
@@ -1566,9 +1566,10 @@ export function handleCoderEvent(s, ev) {
       holdCard(card);
       break;
     }
-    case "plan_mode": {
-      s.info.plan_mode = !!ev.on;
-      syncPlanToggle(s);
+    case "plan_mode":
+    case "run_nothing": {
+      s.info[ev.type] = !!ev.on;
+      syncComposerSwitches(s);
       break;
     }
     case "user": {
@@ -1577,7 +1578,7 @@ export function handleCoderEvent(s, ev) {
       s.shownInfo = new Set();
       s.steps = null;
       const stick = feedFollows(s);
-      addMessageRow(s.feedEl, "user", ev.keep_fixing ? t("coder.final.keepFixing") : ev.text,
+      addMessageRow(s.feedEl, "user", ev.keep_fixing ? t(ev.run_tests ? "coder.final.runTests" : "coder.final.keepFixing") : ev.text,
         ev.queued ? { cls: "web-note", label: t("coder.task.queuedLabel") } : {});
       if (stick) s.feedEl.scrollTop = s.feedEl.scrollHeight;
       break;
@@ -1624,7 +1625,7 @@ export function handleCoderEvent(s, ev) {
       flushAssistantBlock(s);
       s.steps = null;
       if (ev.role === "assistant") addMessageRow(s.feedEl, "assistant", ev.text || "", { label: t("coder.step.speaker") });
-      else addMessageRow(s.feedEl, "user", ev.keep_fixing ? t("coder.final.keepFixing") : ev.text || "");
+      else addMessageRow(s.feedEl, "user", ev.keep_fixing ? t(ev.run_tests ? "coder.final.runTests" : "coder.final.keepFixing") : ev.text || "");
       break;
     }
     case "asked": {
@@ -1698,7 +1699,8 @@ export function handleCoderEvent(s, ev) {
     case "keep_fixing": {
       showKeepFixing(s, ev);
       if (!ev.started) break;
-      handleCoderEvent(s, { type: "user", text: t("coder.final.keepFixing") });
+      handleCoderEvent(s, { type: "user", keep_fixing: true, run_tests: ev.tests,
+                            text: t(ev.tests ? "coder.final.runTests" : "coder.final.keepFixing") });
       s.busy = true;
       if (s.info.id === coder.activeId) setCoderState("working");
       renderSessionSelect();
@@ -2185,7 +2187,7 @@ export async function startCoderSession(opts = {}) {
     const started = coder.sessions.get(info.id);
     for (const note of info.notes || []) {
       toast(note);
-      if (started) feedAppend(started, el("div", "feed-info", note));
+      if (started) feedAppend(started, el("div", "feed-info", pageText(note)));
     }
     if (info.resumed) toast(t("coder.session.resumedToast"));
     else if (resume) toast(t("coder.session.noSavedResume"));
@@ -3225,14 +3227,33 @@ export async function estimateCoderTask() {
   }
 }
 
-/** Show *s*'s plan-mode state on the composer switch. Only the session on
- *  screen drives it. */
-export function syncPlanToggle(s = activeSession()) {
-  const btn = $("coder-plan");
-  if (!btn || !s || s.info.id !== coder.activeId) return;
-  const on = !!s.info.plan_mode;
-  btn.classList.toggle("active", on);
-  btn.setAttribute("aria-pressed", on ? "true" : "false");
+/** Show on the composer's switches whether *s* is in plan mode and whether it runs
+ *  nothing. Only the session on screen drives them. */
+export function syncComposerSwitches(s = activeSession()) {
+  if (!s || s.info.id !== coder.activeId) return;
+  for (const [id, on] of [["coder-plan", s.info.plan_mode], ["coder-run-nothing", s.info.run_nothing]]) {
+    $(id)?.classList.toggle("active", !!on);
+    $(id)?.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+}
+
+/** Switch "run nothing" of the active session (the REPL's `/run-nothing`). */
+export async function toggleCoderRunNothing() {
+  const s = activeSession();
+  if (!s) { toast(t("coder.session.none"), true); return; }
+  const btn = $("coder-run-nothing");
+  btn.disabled = true;
+  try {
+    const d = await postSessionSettings({ run_nothing: !s.info.run_nothing }, s);
+    syncComposerSwitches(s);
+    const still = d.run_nothing && d.commands_running;
+    toast(t(d.run_nothing ? "coder.runNothing.on" : "coder.runNothing.off")
+      + (still ? ". " + tn("coder.runNothing.still", still, { button: t("coder.bar.bgBtn") }) : ""));
+  } catch (e) {
+    toast(t("coder.runNothing.toggleFailed") + e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 /** Switch the active session's plan mode (the REPL's `/plan`). */
@@ -3243,7 +3264,7 @@ export async function toggleCoderPlanMode() {
   btn.disabled = true;
   try {
     const d = await postSessionSettings({ plan_mode: !s.info.plan_mode }, s);
-    syncPlanToggle(s);
+    syncComposerSwitches(s);
     toast(t(d.plan_mode ? "coder.plan.on" : "coder.plan.off"));
   } catch (e) {
     toast(t("coder.plan.toggleFailed") + e.message, true);
@@ -3254,6 +3275,7 @@ export async function toggleCoderPlanMode() {
 
 $("coder-files").onclick = openFilesModal;
 $("coder-plan").onclick = toggleCoderPlanMode;
+$("coder-run-nothing").onclick = toggleCoderRunNothing;
 $("coder-patch").onclick = downloadCoderPatch;
 $("coder-estimate").onclick = estimateCoderTask;
 $("setup-episodes").onclick = openEpisodesModal;
@@ -3751,7 +3773,7 @@ export function openSessionControls() {
  *  the running session; these routes reload it, which is the whole point.
  *
  *  NAMED openCoderMemoryModal, not openMemoryModal, and it must stay that way:
- *  settings-perf.js already exports openMemoryModal for the CHAT memory (facts
+ *  memory-window.js already exports openMemoryModal for the CHAT memory (facts
  *  remembered about the user), and these scripts share ONE global lexical
  *  environment - so the shorter name silently shadowed it and the chat memory
  *  chip stopped opening anything. Two different memories, two different names. */

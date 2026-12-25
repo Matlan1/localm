@@ -778,6 +778,11 @@ test("Runtime: a card that was not read gets no recommendation, an old ROCm is n
       { key: "hip", verdict: "needs", reason: "hip-needs-rocm", card: "", found: "6.4" }] } }));
   assert.equal(text("hip"),
     "hip - runs on your graphics card once AMD's ROCm 7 or newer is installed; found: 6.4");
+  window.dispatchEvent(new window.CustomEvent("localm:backend-info", { detail: {
+    installed: "vulkan", gpu_state: "found", cards: ["NVIDIA GeForce RTX 3060"], builds: [
+      { key: "vulkan", verdict: "best", reason: "driver-only", card: "RTX 3060", found: "", needs: "" },
+      { key: "cuda", verdict: "needs", reason: "nvidia-driver", card: "RTX 3060", found: "11.7", needs: "12.0" }] } }));
+  assert.equal(text("cuda"), "cuda - runs on your RTX 3060 with a newer NVIDIA driver, one for CUDA 12.0 or newer; found: 11.7");
 });
 
 test("Runtime: the check names a runtime loaded from an override", async () => {

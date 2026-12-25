@@ -47,6 +47,29 @@ test("a switch: the outgoing model is not shown as the answer, loading is", asyn
   assert.equal(banner(win).hidden, false);
 });
 
+for (const [prepares, said] of [[true, /first load after an installation or an update takes longer/], [false, /Loading new\. A large/]]) {
+  test(`a load that runs long says that the driver is at work only where it is: ${prepares}`, async () => {
+    const win = await boot({ models: [{ name: "old", active: true }], active: "old" });
+    const late = [], real = win.setTimeout.bind(win);
+    win.setTimeout = (fn, ms, ...rest) => (ms === 15000 ? late.push(fn) : real(fn, ms, ...rest));
+    const asked = [];
+    const models = modelsFetch({ models: [{ name: "old", active: true }, { name: "new", active: false }],
+                                 active: "old", loading: "new" });
+    win.fetch = async (url, opts) => {
+      if (!String(url).endsWith("/api/backend?loading=new")) return models(url, opts);
+      asked.push(url);
+      return { ok: true, status: 200, json: async () => ({ driver_prepares_engine: prepares }) };
+    };
+    await win.refreshModels();
+    await win.refreshModels();
+    assert.match(banner(win).textContent, /Loading new\. A large model/);
+    assert.deepEqual([late.length, asked.length], [1, 0], "one wait for one load, nothing asked before");
+    await late[0]();
+    assert.match(banner(win).textContent, said);
+    assert.equal(asked.length, 1);
+  });
+}
+
 test("the dropdown and banner go back to normal when the load has ended", async () => {
   const win = await boot({ models: [{ name: "old", active: true }], active: "old", loading: "new" });
   await win.refreshModels();

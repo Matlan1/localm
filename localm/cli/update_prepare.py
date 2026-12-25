@@ -238,7 +238,8 @@ def _prepare_folders(root: Path, update_id: str, name: str, plan: dict, out: dic
                     mark = into / f"{plan['target']}-{item}"
                     mark.mkdir(exist_ok=True)
                     (mark / sdcpp.FAILED_MARKER).write_text(json.dumps(
-                        {"tag": plan["target"], "backend": item, "reason": str(e)}),
+                        {"tag": plan["target"], "backend": item, "reason": str(e),
+                         "machine": sdcpp.machine_now()}),
                         encoding="utf-8")
     except (sdcpp.ProvisionError, kobold.ProvisionError) as e:
         raise PrepareFailed(f"the {plan['label']} {plan['target']} could not be fetched: {e}") from e

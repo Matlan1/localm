@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // A chat that is held in this tab only gives nothing to the memory: neither
-// /remember nor "Synthesize now" sends anything from it, and the page says why.
+// /remember nor the button of the memory window sends anything from it, and the page says why.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -19,7 +19,13 @@ function page(tabOnly) {
     messages: [{ role: "user", content: "I am moving to Lisbon" }], ...(tabOnly ? { tabOnly } : {}) };
   runScript(window, "chat.conversations = [window.__CONV__]; chat.activeId = 'c1';");
   const memory = () => sent.filter(([url]) => url.startsWith("/api/memory"));
-  return { window, memory, toast: () => window.document.getElementById("toast").textContent };
+  const learn = async () => {
+    await window.openMemoryModal();
+    window.document.querySelector('#modal-body [data-act="learn"]').click();
+    for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
+    return window.document.querySelector("#modal-body .mem-note").textContent;
+  };
+  return { window, memory, learn, toast: () => window.document.getElementById("toast").textContent };
 }
 
 test("/remember in a chat of this tab only sends nothing, says so and gives the text back", async () => {
@@ -30,29 +36,26 @@ test("/remember in a chat of this tab only sends nothing, says so and gives the 
   assert.equal(window.document.getElementById("chat-input").value, "/remember I am moving to Lisbon");
 });
 
-test("Synthesize now sends nothing of a chat of this tab only and says so", async () => {
-  const { window, memory, toast } = page(true);
-  const status = { textContent: "" };
-  await window.synthesizeMemoryNow(status);
+test("the button sends nothing of a chat of this tab only and says so", async () => {
+  const { memory, learn } = page(true);
+  assert.equal(await learn(), SAYS);
   assert.deepEqual(memory(), []);
-  assert.equal(status.textContent, SAYS);
-  assert.ok(toast().includes(SAYS), toast());
 });
 
 test("a chat that is saved is sent by both", async () => {
-  const { window, memory } = page(false);
+  const { window, memory, learn } = page(false);
   await window.rememberFact("I am moving to Lisbon");
-  await window.synthesizeMemoryNow({ textContent: "" });
+  await learn();
   assert.deepEqual(memory().map(([url]) => url), ["/api/memory/append", "/api/memory/consolidate"]);
   assert.equal(memory()[1][1].messages[0].content, "I am moving to Lisbon");
   assert.deepEqual(memory().map(([, , headers]) => headers["X-Localm-Session-Mode"]), [undefined, undefined]);
 });
 
 test("while the page is in privacy mode both ask the server to treat them as private", async () => {
-  const { window, memory } = page(false);
+  const { window, memory, learn } = page(false);
   runScript(window, "chat.privacy = true;");
   await window.rememberFact("I am moving to Lisbon");
-  await window.synthesizeMemoryNow({ textContent: "" });
+  await learn();
   assert.deepEqual(memory().map(([url, , headers]) => [url, headers["X-Localm-Session-Mode"]]),
     [["/api/memory/append", "privacy"], ["/api/memory/consolidate", "privacy"]]);
 });

@@ -3537,7 +3537,7 @@ export function runtimeBuildText(data, build) {
   const card = build.card || (build.maker
     ? t("settings.runtime.unnamedCard", { maker: build.maker }) : t("settings.runtime.noCardName"));
   const reason = keepsOlderSycl(data, build) ? "intel-older-installed" : build.reason;
-  const text = t(`settings.runtime.reason.${reason}`, { card, first: best ? best.key : "" });
+  const text = t(`settings.runtime.reason.${reason}`, { card, first: best ? best.key : "", needs: build.needs });
   return build.found ? text + t("settings.runtime.foundSuffix", { found: build.found }) : text;
 }
 

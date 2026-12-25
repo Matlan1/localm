@@ -56,7 +56,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple, Optional
 
-from localm import rocm_paths, sysprog
+from localm import cuda_fit, rocm_paths, sysprog
 
 _log = logging.getLogger(__name__)
 
@@ -163,6 +163,10 @@ class Detection:
     # Linux with an AMD GPU: "ready" when the hip build's ROCm libraries load, "old"
     # when a ROCm is installed and they do not, "absent" without one. "" elsewhere.
     rocm: str = ""
+    # With an NVIDIA card: the compute capability of each, as tuples, and the CUDA version its
+    # driver supports ("12.4"); [] and "" when nvidia-smi did not say.
+    cuda_caps: list = field(default_factory=list)
+    cuda_driver: str = ""
     rocm_version: str = ""                         # the installed ROCm, "6.4", or ""
     # The makers of cards that have no working driver, and whether Windows waits for a
     # restart with one of them. They are not in ``vendors``, on Linux unless another card
@@ -548,6 +552,8 @@ def detect(venv: Optional[Path] = None) -> Detection:
                      other_gpus=[n for n in labels if (nouveau if label_vendor(n) == "nvidia" else
                                                        _OTHER_GPU.search(n) and not label_vendor(n))],
                      rocm=rocm, rocm_version=rocm_version,
+                     cuda_caps=_cuda_compute_capabilities() if "nvidia" in ordered else [],
+                     cuda_driver=_cuda_of_driver() if "nvidia" in ordered else "",
                      driverless=[v for v in VENDORS if any(c.startswith(f"{v}:") for c in chips)],
                      driver_restart=restart, driverless_chips=chips)
 
@@ -929,8 +935,9 @@ def recommended_install_backend(det: Detection | None = None) -> str:
       * NVIDIA, any OS                        -> cuda      (llama.cpp ships a
         self-contained cudart bundle on both Windows and Linux, so it is
         out-of-the-box with no CUDA Toolkit on either, and setup-llama's driver
-        preflight + load-test fall back to vulkan if the driver is too old or the
-        build fails to load)
+        preflight + load-test fall back to vulkan if the build fails to load);
+        vulkan when no CUDA build has code for the card, or the driver or the Linux
+        is too old for them (``cuda_obstacle``)
       * AMD, Windows (``amd_windows_backend``)  -> amd-rocm for a card with its
         own self-contained build; hip for a chip no amd-rocm build contains and
         the hip build's kernels cover (setup fetches the ROCm libraries, no
@@ -960,7 +967,7 @@ def recommended_install_backend(det: Detection | None = None) -> str:
     setup-llama then refuses, naming ``--from``."""
     d = det or detect()
     choice = _hardware_install_backend(d)
-    if choice == "cuda" and machine_arch() == "arm64" and _arm64_cuda_build_excluded():
+    if choice == "cuda" and cuda_obstacle(d):
         choice = "vulkan"
     if has_prebuilt(choice):
         return choice
@@ -975,7 +982,7 @@ def _hardware_install_backend(d: Detection) -> str:
     if d.gpu_state == "unknown":
         return "vulkan"
     if not d.has_gpu:
-        return "vulkan" if any(map(label_vendor, d.other_gpus)) else "cpu"
+        return "vulkan" if on_nouveau(d) else "cpu"
     if "nvidia" in d.vendors:
         return "cuda"
     if d.vendors == ["amd"] or ("amd" in d.vendors and amd_card_is_discrete(d)):
@@ -994,6 +1001,12 @@ def _hardware_install_backend(d: Detection) -> str:
     if d.vendors == ["intel"] and sys.platform == "win32" and intel_sycl_covers(d):
         return "sycl"
     return "vulkan"
+
+
+def on_nouveau(d: Detection) -> str:
+    """The maker of a card of *d* that only Vulkan can use, an NVIDIA card on Linux' own
+    driver nouveau, else ""."""
+    return next(filter(None, map(label_vendor, d.other_gpus)), "")
 
 
 def on_apple_silicon() -> bool:
@@ -1091,12 +1104,6 @@ _AMD_ROCM_WIN_TORCHVISION = "torchvision==0.26.0+rocm7.13.0"
 _AMD_ROCM_WIN_TORCHAUDIO = "torchaudio==2.11.0+rocm7.13.0"
 _AMD_ROCM_WIN_SDK = "7.13.0"
 
-# Mirrors setup_llama._BLACKWELL_MIN_CAP. Data-center Blackwell is compute
-# capability 10.x and consumer/workstation Blackwell is 12.x, so (10, 0) is the
-# lower bound covering both.
-_CUDA_BLACKWELL_MIN_CAP = (10, 0)
-
-
 def _cuda_compute_capabilities() -> list:
     """Every NVIDIA GPU's compute capability on this machine, as comparable
     tuples (one per card; multi-GPU boxes report one line per device).
@@ -1116,12 +1123,32 @@ def _cuda_compute_capabilities() -> list:
     return caps
 
 
-def _arm64_cuda_build_excluded() -> bool:
-    """Whether the newest NVIDIA GPU is read as older than Blackwell, which the
-    ARM64 CUDA build does not serve (setup-llama picks the build line from the
-    newest card). False when no compute capability can be read."""
-    caps = _cuda_compute_capabilities()
-    return bool(caps) and max(caps) < _CUDA_BLACKWELL_MIN_CAP
+def _cuda_of_driver() -> str:
+    """The CUDA version the NVIDIA driver supports ("12.4"), "" when nvidia-smi names none."""
+    smi = sysprog.find("nvidia-smi")
+    for args in ([smi], [smi, "-q"]):
+        found = cuda_fit.DRIVER_CUDA_RE.search(_run(args))
+        if found:
+            return found[1]
+    return ""
+
+
+def system_too_old() -> str:
+    """The sentence for a Linux on which none of the engines LocaLM installs starts, "" for
+    every other system and for one whose version was not read."""
+    have = cuda_fit.glibc_below(*platform.libc_ver(), cuda_fit.LINUX_GLIBC_ADAPTED) if (
+        sys.platform.startswith("linux")) else ""
+    return have and ("LocaLM's engines need a Linux with glibc 2.34 or newer, such as Ubuntu 22.04, "
+                     f"Debian 12 or Red Hat 9. This one has glibc {have}.")
+
+
+def cuda_obstacle(d: Detection) -> cuda_fit.Obstacle | None:
+    """What keeps llama.cpp's CUDA builds off the machine *d* describes, None when they run,
+    when it has no NVIDIA card, and for what could not be read."""
+    if "nvidia" not in d.vendors:
+        return None
+    return cuda_fit.obstacle("win32" if sys.platform == "win32" else "linux", machine_arch(),
+                             d.cuda_caps, d.cuda_driver, platform.libc_ver())
 
 
 def _cuda_is_blackwell() -> bool:
@@ -1129,7 +1156,7 @@ def _cuda_is_blackwell() -> bool:
     line. Shared by pytorch_index_url and torch_pip_args so ComfyUI's torch
     install and the HF backend's always agree."""
     caps = _cuda_compute_capabilities()
-    return any(cap >= _CUDA_BLACKWELL_MIN_CAP for cap in caps)
+    return any(cap >= cuda_fit.BLACKWELL for cap in caps)
 
 
 def pytorch_index_url(variant: str) -> str | None:
@@ -1431,7 +1458,7 @@ def main(argv=None) -> int:
         print(recommended_torch_variant(backend))
         return 0
     d = detect()
-    vendor = d.vendors[0] if d.vendors else d.gpu_state
+    vendor = d.vendors[0] if d.vendors else on_nouveau(d) or d.gpu_state
     print(f"{vendor} {recommended_install_backend(d)}")
     return 0
 
