@@ -1575,13 +1575,19 @@ class _PrefillLayerProgress:
     """Sends ``prefill_layers_status`` through *on_status* while the prompt passes
     through *layers*, at most once per *interval* seconds, counting from
     construction. Each status is progress for the parent's first-token limit.
-    Reports only the first pass through the stack (the prompt): nothing is sent
-    once the last layer has run, or after ``close()``. Hooks every layer at
+    A prompt of *tokens* tokens that is read *at_once* tokens at a time passes the
+    stack once per step, and is reported in tokens (``prefill_progress_status``).
+    Reports only the prompt: nothing is sent once the last layer has run in its
+    last step, or after ``close()``. Hooks every layer at
     construction; ``close()`` removes the hooks and is idempotent. A status
     callback that raises is logged at debug and ignored."""
 
     def __init__(self, on_status: Callable[[str], None], layers: Sequence,
-                 interval: float, clock: Callable[[], float] = time.monotonic) -> None:
+                 interval: float, clock: Callable[[], float] = time.monotonic,
+                 tokens: int = 0, at_once: Optional[int] = None) -> None:
+        self._tokens = tokens
+        self._steps = max(1, -(-tokens // at_once)) if isinstance(at_once, int) else 1
+        self._steps_done = 0
         self._on_status = on_status
         self._total = len(layers)
         self._interval = interval
@@ -1595,16 +1601,21 @@ class _PrefillLayerProgress:
         def hook(_module, _inputs, _output) -> None:
             if self._done:
                 return
+            passed = self._steps_done * self._total + done
             if done == self._total:
-                self._done = True
-                return
+                self._steps_done += 1
+                if self._steps_done >= self._steps:
+                    self._done = True
+                    return
             now = self._clock()
             if now - self._last < self._interval:
                 return
             self._last = now
-            from localm.inference.protocol import prefill_layers_status
+            from localm.inference.protocol import prefill_layers_status, prefill_progress_status
             try:
-                self._on_status(prefill_layers_status(done, self._total))
+                self._on_status(prefill_layers_status(done, self._total) if self._steps == 1 else
+                                prefill_progress_status(self._tokens * passed // (self._steps * self._total),
+                                                        self._tokens))
             except Exception:
                 logger.debug("prefill progress status callback raised (ignored)",
                              exc_info=True)
@@ -2289,9 +2300,8 @@ class HFWorker:
             from localm.inference.backends import _hf_on_demand_experts
             target = "cpu" if device == "cpu" else f"cuda:{on_demand_device}"
             budget, margin = _hf_on_demand_experts.free_bytes(device, gpu=on_demand_device if isinstance(on_demand_device, int) else 0)
-            self._expert_store = _hf_on_demand_experts.attach(self._model, self.model_path, target, budget)
-            self._model.generation_config.prefill_chunk_size = _hf_on_demand_experts.tokens_at_once(
-                self._model.config, margin)
+            self._expert_store = _hf_on_demand_experts.attach(
+                self._model, self.model_path, target, budget, margin)
             self.load_notes.append(
                 f"larger than this machine's memory: the routed experts stay on disk and are read as needed, so "
                 f"replies are slow; up to {budget / 1024 ** 3:.1f} GB of them stay in "
@@ -3091,7 +3101,8 @@ class HFWorker:
         if on_status is not None and layers is not None:
             from localm.inference.protocol import PREFILL_PROGRESS_INTERVAL_S
             prefill_progress = _PrefillLayerProgress(
-                on_status, layers, PREFILL_PROGRESS_INTERVAL_S)
+                on_status, layers, PREFILL_PROGRESS_INTERVAL_S, tokens=inputs["input_ids"].shape[-1],
+                at_once=getattr(getattr(model, "generation_config", None), "prefill_chunk_size", None))
         thread = threading.Thread(target=_run_generate, daemon=True)
         thread.start()
 

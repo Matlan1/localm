@@ -52,10 +52,10 @@ def _whole(folder):
     return tr.AutoModelForCausalLM.from_pretrained(folder, device_map="cpu", dtype=torch.float32)
 
 
-def _on_demand(folder, capacity):
+def _on_demand(folder, capacity, margin=10 ** 9):
     od.prepare()
     model = tr.AutoModelForCausalLM.from_pretrained(folder, device_map={"": "cpu"}, dtype=torch.float32)
-    store = od.attach(model, str(folder), "cpu", capacity)
+    store = od.attach(model, str(folder), "cpu", capacity, margin)
     return model, store
 
 
@@ -202,14 +202,15 @@ def test_a_long_prompt_is_read_in_steps_that_fit_the_memory_left(margin, tokens)
 
 
 def test_reading_in_steps_gives_the_same_answer(tmp_path, restored_class):
-    model, _ = _on_demand(_checkpoint(tmp_path / "m"), 10 ** 9)
-    ids = torch.randint(3, 64, (1, 200))
+    folder = _checkpoint(tmp_path / "m")
+    ids = torch.randint(3, 64, (1, 600))
     ask = dict(input_ids=ids, attention_mask=torch.ones_like(ids), max_new_tokens=8, do_sample=False, pad_token_id=0)
-    whole = model.generate(**ask)
+    whole = _whole(folder).generate(**ask)
+    model, _ = _on_demand(folder, 10 ** 9, margin=0)
     seen, forward = [], model.model.forward
     model.model.forward = lambda *a, **k: seen.append(k["input_ids"].shape[1]) or forward(*a, **k)
-    model.generation_config.prefill_chunk_size = 64
-    assert torch.equal(model.generate(**ask), whole) and max(seen) == 64
+    assert torch.equal(model.generate(**ask), whole)
+    assert seen[:3] == [256, 256, 88] and set(seen[3:]) == {1}
 
 
 def test_it_is_used_only_for_a_kimi_linear_checkpoint_that_does_not_fit(tmp_path):

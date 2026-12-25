@@ -161,9 +161,10 @@ def prepare() -> None:
     modeling.KimiLinearExperts = OnDemandExperts
 
 
-def attach(model, model_path: str, device, available_bytes: int) -> ExpertStore:
+def attach(model, model_path: str, device, available_bytes: int, margin: int) -> ExpertStore:
     """Give every :class:`OnDemandExperts` of *model* one store, which keeps up to
-    *available_bytes* of experts on *device*. Returns the store."""
+    *available_bytes* of experts on *device*, and have *model* read a prompt in steps that fit
+    *margin*. Returns the store."""
     folder = Path(model_path)
     dtype = next(p.dtype for p in model.parameters() if p.is_floating_point())
     store = ExpertStore(folder, _weight_map(folder), device, dtype, available_bytes)
@@ -172,6 +173,8 @@ def attach(model, model_path: str, device, available_bytes: int) -> ExpertStore:
         if isinstance(experts, OnDemandExperts):
             experts.store = store
             experts.layer = layer
+    model.generation_config.prefill_chunk_size = tokens_at_once(model.config, margin)
+    model.generation_config.use_cache = True        # transformers reads in steps only with it
     return store
 
 
