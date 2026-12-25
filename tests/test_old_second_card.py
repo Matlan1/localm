@@ -19,7 +19,7 @@ import pytest
 from click.testing import CliRunner
 from fastapi.testclient import TestClient
 
-from localm import card_code, discover, vram
+from localm import card_code, discover, elf_deps, vram
 from localm import setup_llama as sl
 from localm.inference.backends.gguf import GgufBackend
 from localm.inference.backends.llamacpp import _gpu_targets, _loader
@@ -118,7 +118,7 @@ def _seen_by_the_engine(monkeypatch, folder):
     def first(_folder):
         seen.append(os.environ.get("CUDA_VISIBLE_DEVICES"))
         raise FirstLibrary
-    monkeypatch.setattr(_loader, "_preload_newer_libstdcxx", first)
+    monkeypatch.setattr(elf_deps, "open_cxx_library", first)
     with pytest.raises(FirstLibrary):
         _loader.load_lib()
     return seen[0]

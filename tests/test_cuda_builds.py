@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from tests import test_older_glibc
+
 
 def _script(name):
     spec = importlib.util.spec_from_file_location(
@@ -81,6 +83,7 @@ def made(tmp_path):
         names = ["llama-b9-bin-win-cuda-12.4-x64.zip", "llama-b9-bin-win-cuda-13.6-x64.zip",
                  "llama-b9-bin-ubuntu-cuda-12.8-x64.tar.gz"]
         asked: list = []
+        other = b"GLIBC_2.38\0"
         math = {"cublas": ([50, 75, 86], [120]), "cublasLt": ([50], [75])}
 
         def problems(self, change=None, glibc=b"GLIBC_2.38\0", major=None):
@@ -88,13 +91,15 @@ def made(tmp_path):
 
             def get(repo, name):
                 self.asked.append(name)
+                key = next((k for k, (_r, pattern) in cuda_builds.ARCHIVES.items()
+                            if name == cuda_builds.archive_name(
+                                pattern, "b9", self.table[k[:2]][k[2]][0], self.names)), None)
                 if name.startswith("cudart-"):
                     form = "{}64_12.dll" if name.endswith("zip") else "x/lib{}.so.12.8.4"
                     return _archive(tmp_path / name, {form.format(lib): _library(*has, b"")
                                                       for lib, has in self.math.items()})
-                key = next(k for k, (_r, pattern) in cuda_builds.ARCHIVES.items()
-                           if name == cuda_builds.archive_name(
-                               pattern, "b9", self.table[k[:2]][k[2]][0], self.names))
+                if key is None:
+                    return _archive(tmp_path / name, {"libllama.so": self.other})
                 _, code, ptx = (change or {}).get(key) or self.table[key[:2]][key[2]]
                 chips = [[int(c.replace(".", "")) for c in part.split()] for part in (code, ptx)]
                 lib = "ggml-cuda.dll" if name.endswith("zip") else "libggml-cuda.so"
@@ -108,7 +113,8 @@ def made(tmp_path):
 
 def test_a_table_that_is_right_has_no_problem_and_a_new_toolkit_is_found_by_name(made):
     assert made.problems() == []
-    assert "llama-b9-bin-win-cuda-13.6-x64.zip" in made.asked and len(made.asked) == 8
+    assert "llama-b9-bin-win-cuda-13.6-x64.zip" in made.asked and len(made.asked) == 10
+    assert {"llama-b9-bin-ubuntu-rocm-10.0-x64.tar.gz", "llama-b9-bin-ubuntu-cuda-13.5-arm64.tar.gz"} <= set(made.asked)
 
 
 def test_a_math_library_that_does_not_serve_a_chip_of_the_table_is_named(made):
@@ -131,7 +137,16 @@ def test_which_chips_a_library_serves(code, ptx, left):
 def test_a_linux_archive_that_cannot_be_adapted_to_an_older_glibc_is_named(made, monkeypatch):
     monkeypatch.setattr(cuda_builds, "not_adaptable", lambda archive: [archive.name])
     assert sorted(made.problems()) == sorted(n for n in made.asked if n.startswith("llama") and n.endswith(".tar.gz"))
-    assert len(made.problems()) == 3
+    assert len(made.problems()) == 5
+
+
+@pytest.mark.parametrize("version, known", [("OMP_1.0", True), ("GOMP_5.0", False), ("libcudart.so.13", True),
+                                            ("LIBNEW_1", False)])
+def test_a_need_nobody_knows_stops_the_tool(made, version, known):
+    made.other = test_older_glibc.library(("f", "libnew.so.1", version))
+    found = [p for p in made.problems() if version in p]
+    assert (found == []) is known
+    assert known or "asks libnew.so.1 for" in found[0]
 
 
 def test_a_chip_gained_or_lost_and_a_newer_glibc_are_named(made):

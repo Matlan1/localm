@@ -8,6 +8,9 @@ guaranteed present on every Linux distribution localm runs on."""
 
 from __future__ import annotations
 
+import ctypes
+import json
+import mmap
 import re
 import struct
 from pathlib import Path
@@ -21,7 +24,11 @@ _DT_NEEDED = 1
 #: Debian's C++ library beside the engine, under a name no file asks for, and the newest
 #: GLIBCXX version it has.
 LIBSTDCXX, LIBSTDCXX_HAS = "libstdc++.so.6.0.30", (3, 4, 30)
-_SYSTEM_FOLDERS = ("/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/usr/lib")
+#: The record ``setup_llama.older_glibc`` leaves beside the libraries it adapted.
+ADAPTED = ".localm-adapted"
+#: What ``std::ios_base::Init`` wrote; the C++ library may read it until the program ends.
+_streams: list = []
+_SYSTEM_FOLDERS = ("/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/usr/lib")
 
 
 def glibcxx(path: Path) -> tuple:
@@ -29,11 +36,12 @@ def glibcxx(path: Path) -> tuple:
     libstdc++ the newest it has, for another library the newest it needs. In a file without a
     dynamic section the newest anywhere in it. () for none, or a file that cannot be read."""
     try:
-        data = path.read_bytes()
-    except OSError:
+        with path.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            _, _, start, size = _dynamic_tables(data) or (0, 0, 0, len(data))
+            text = data[start:start + size]
+    except (OSError, ValueError):
         return ()
-    _, _, start, size = _dynamic_tables(data) or (0, 0, 0, len(data))
-    found = re.findall(rb"GLIBCXX_(\d+(?:\.\d+)+)", data[start:start + size])
+    found = re.findall(rb"GLIBCXX_(\d+(?:\.\d+)+)", text)
     return max((tuple(map(int, v.split(b"."))) for v in found), default=())
 
 
@@ -42,7 +50,26 @@ def system_glibcxx() -> tuple:
     return next((v for d in _SYSTEM_FOLDERS if (v := glibcxx(Path(d) / "libstdc++.so.6"))), ())
 
 
-def _dynamic_tables(data: bytes) -> Optional[tuple]:
+def open_cxx_library(folder: Path) -> None:
+    """Make this process ready for the C++ libraries in *folder*; to be called before one of
+    them is opened. Loads the C++ library setup put there while the system's was read and is
+    older. Sets up std::cout and its like, once, when the record of the adapted files says that
+    a library takes them to be. A C++ library that cannot be loaded is left to the opening of
+    the engine, which fails with its name."""
+    ours = folder / LIBSTDCXX
+    try:
+        if ours.is_file() and () < system_glibcxx() < LIBSTDCXX_HAS:
+            ctypes.CDLL(str(ours), mode=ctypes.RTLD_GLOBAL)
+        needed = json.loads((folder / ADAPTED).read_text(encoding="utf-8"))["streams"]
+        if needed is True and not _streams:
+            library = ctypes.CDLL("libstdc++.so.6", mode=ctypes.RTLD_GLOBAL)
+            _streams.append(ctypes.create_string_buffer(64))
+            library._ZNSt8ios_base4InitC1Ev(_streams[0])
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return
+
+
+def _dynamic_tables(data: bytes | mmap.mmap) -> Optional[tuple]:
     """``(offset, size, offset, size)`` of the dynamic section of the 64-bit little-endian ELF
     file *data* and of the string table it links to; None for any other file."""
     if len(data) < 64 or data[:6] != _ELF64_LSB:
@@ -74,9 +101,14 @@ def needed_libraries(path: Path) -> list[str]:
     section is ``.dynstr`` - a binary that also carries an unstripped
     ``.strtab`` symbol-name table would make that guess wrong."""
     try:
-        data = path.read_bytes()
-    except OSError:
+        with path.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            return _needed(data)
+    except (OSError, ValueError):
         return []
+
+
+def _needed(data) -> list[str]:
+    """The ``DT_NEEDED`` names of the ELF file *data*, [] for any other file."""
     tables = _dynamic_tables(data)
     if tables is None:
         return []

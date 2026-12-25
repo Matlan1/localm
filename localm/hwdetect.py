@@ -1133,6 +1133,15 @@ def _cuda_of_driver() -> str:
     return ""
 
 
+def system_too_old() -> str:
+    """The sentence for a Linux on which none of the engines LocaLM installs starts, "" for
+    every other system and for one whose version was not read."""
+    have = cuda_fit.glibc_below(*platform.libc_ver(), cuda_fit.LINUX_GLIBC_ADAPTED) if (
+        sys.platform.startswith("linux")) else ""
+    return have and ("LocaLM's engines need a Linux with glibc 2.34 or newer, such as Ubuntu 22.04, "
+                     f"Debian 12 or Red Hat 9. This one has glibc {have}.")
+
+
 def cuda_obstacle(d: Detection) -> cuda_fit.Obstacle | None:
     """What keeps llama.cpp's CUDA builds off the machine *d* describes, None when they run,
     when it has no NVIDIA card, and for what could not be read."""
