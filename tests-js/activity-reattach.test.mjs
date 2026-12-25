@@ -4,8 +4,15 @@
 // streamJob() is stubbed in most tests here.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { loadApp, loadAppWithPages, runScript } from "./harness.mjs";
 
+const HERE = dirname(fileURLToPath(import.meta.url));
+const serverSources = () => readdirSync(join(HERE, "..", "localm"), { recursive: true })
+  .filter((f) => f.endsWith(".py")).map((f) => readFileSync(join(HERE, "..", "localm", f), "utf8"));
+const DE = JSON.parse(readFileSync(join(HERE, "..", "localm/plugins/gui/static/i18n/de.json"), "utf8"));
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
 function makeActivityFetch(responses) {
@@ -41,7 +48,7 @@ test("pollActivity: a single running operation shows its label and pct in the pi
 
   const pill = win.document.getElementById("activity-pill");
   assert.notEqual(pill.style.display, "none");
-  assert.match(pill.textContent, /Model pull qwen2\.5/);
+  assert.match(pill.textContent, /^Download qwen2\.5 42%$/);
   assert.match(pill.textContent, /42%/);
 });
 
@@ -72,7 +79,7 @@ test("pollActivity: an unreadable state (R1) keeps the pill's last known renderi
   // Boot's own startHwStats() -> pollActivity() consumes responses[0]; the
   // explicit call below is the next poll tick.
   const { fetchImpl } = makeActivityFetch([
-    [{ id: "j1", kind: "pull", label: "Model pull", status: "running", pct: 10 }],
+    [{ id: "j1", kind: "pull", label: "Model pull org/m", status: "running", pct: 10 }],
     "fail",
   ]);
   const { window: win } = loadApp({ fetchImpl });
@@ -142,7 +149,7 @@ test("reattachActivity: a running operation is reattached via streamJob and toas
 
   assert.deepEqual(Array.from(win.__streamJobCalls), ["j1"], "streamJob was called once, for the running job's id");
   const toastEl = win.document.getElementById("toast");
-  assert.match(toastEl.textContent, /Reattached to a running Model pull qwen2\.5/);
+  assert.match(toastEl.textContent, /Still running: Download qwen2\.5/);
 });
 
 test("reattachActivity: no running operations reattaches nothing and does not toast", async () => {
@@ -174,12 +181,12 @@ test("reattachActivity: multiple running operations reattach each and toast a su
 
   assert.deepEqual(Array.from(win.__streamJobCalls).sort(), ["j1", "j2"]);
   const toastEl = win.document.getElementById("toast");
-  assert.match(toastEl.textContent, /Reattached to 2 running operations/);
+  assert.match(toastEl.textContent, /2 tasks are still running/);
 });
 
 test("reattachActivity: a streamJob line is collected into the details modal's log", async () => {
   const { fetchImpl } = makeActivityFetch([
-    [{ id: "j1", kind: "pull", label: "Model pull", status: "running" }],
+    [{ id: "j1", kind: "pull", label: "Model pull org/m", status: "running" }],
   ]);
   const { window: win } = loadAppWithPages({ fetchImpl });
   runScript(win, `
@@ -199,7 +206,7 @@ test("reattachActivity: a streamJob line is collected into the details modal's l
 
 test("reattachActivity: a reattach that ends 'disconnected' does not overwrite the last known status", async () => {
   const { fetchImpl } = makeActivityFetch([
-    [{ id: "j1", kind: "pull", label: "Model pull", status: "running" }],
+    [{ id: "j1", kind: "pull", label: "Model pull org/m", status: "running" }],
   ]);
   const { window: win } = loadAppWithPages({ fetchImpl });
   runScript(win, `
@@ -245,7 +252,7 @@ test("showActivityDetails: a confirmed empty read shows 'Nothing running.' (a re
 test("showActivityDetails: renders a running operation's age from the SERVER's clock (now - created_at), not the browser's own", async () => {
   // now=1000, created_at=880 -> 120s ago -> fmtDuration(120) == "2m 00s".
   const { fetchImpl } = makeActivityFetch([
-    { ops: [{ id: "j1", kind: "pull", label: "Model pull", status: "running", created_at: 880 }], now: 1000 },
+    { ops: [{ id: "j1", kind: "pull", label: "Model pull org/m", status: "running", created_at: 880 }], now: 1000 },
   ]);
   const { window: win } = loadAppWithPages({ fetchImpl });
   await tick(); await tick(); await tick();
@@ -257,23 +264,35 @@ test("showActivityDetails: renders a running operation's age from the SERVER's c
     "the age must not repeat the word the adjacent status pill already shows");
 });
 
+test("showActivityDetails: how long ago work ended is said in seconds, minutes or hours", async () => {
+  const ages = [20, 59, 60, 300, 800, 3599, 3600, 7300];
+  const { fetchImpl } = makeActivityFetch([{ now: 10000, ops: ages.map((age, i) => (
+    { id: `j${i}`, kind: "pull", status: "done", created_at: 100, finished_at: 10000 - age })) }]);
+  const { window: win } = loadApp({ fetchImpl });
+  await win.pollActivity();
+  win.showActivityDetails();
+  const shown = [...win.document.querySelectorAll("#modal-body .job-head > .sub")].map((n) => n.textContent);
+  assert.deepEqual(shown, ["20 s ago", "59 s ago", "1 min ago", "5 min ago", "13 min ago", "59 min ago",
+    "1 h ago", "2 h ago"]);
+});
+
 test("showActivityDetails: a finished operation's age reads '<duration> ago', not 'running <duration>'", async () => {
   const { fetchImpl } = makeActivityFetch([
-    { ops: [{ id: "j1", kind: "pull", label: "Model pull", status: "done", created_at: 940 }], now: 1000 },
+    { ops: [{ id: "j1", kind: "pull", label: "Model pull org/m", status: "done", created_at: 940 }], now: 1000 },
   ]);
   const { window: win } = loadAppWithPages({ fetchImpl });
   await tick(); await tick(); await tick();
 
   win.showActivityDetails();
   const modalBody = win.document.getElementById("modal-body");
-  assert.match(modalBody.textContent, /1m 00s ago/);
+  assert.match(modalBody.textContent, /1 min ago/);
   assert.doesNotMatch(modalBody.textContent, /running 1m 00s/);
 });
 
 test("showActivityDetails: a finished operation's age is computed from finished_at, not created_at (#1078 post-merge review)", async () => {
-  // now=1000, created_at=940, finished_at=990 -> "10s ago".
+  // now=1000, created_at=940, finished_at=990 -> "10 s ago".
   const { fetchImpl } = makeActivityFetch([
-    { ops: [{ id: "j1", kind: "pull", label: "Model pull", status: "done",
+    { ops: [{ id: "j1", kind: "pull", label: "Model pull org/m", status: "done",
               created_at: 940, finished_at: 990 }], now: 1000 },
   ]);
   const { window: win } = loadAppWithPages({ fetchImpl });
@@ -281,22 +300,22 @@ test("showActivityDetails: a finished operation's age is computed from finished_
 
   win.showActivityDetails();
   const modalBody = win.document.getElementById("modal-body");
-  assert.match(modalBody.textContent, /10s ago/);
-  assert.doesNotMatch(modalBody.textContent, /1m 00s ago/,
+  assert.match(modalBody.textContent, /10 s ago/);
+  assert.doesNotMatch(modalBody.textContent, /1 min ago/,
     "must use finished_at's age, not created_at's, once finished_at is present");
 });
 
 test("showActivityDetails: a finished operation with no finished_at falls back to created_at's age", async () => {
   // The fixture omits finished_at entirely.
   const { fetchImpl } = makeActivityFetch([
-    { ops: [{ id: "j1", kind: "pull", label: "Model pull", status: "done", created_at: 940 }], now: 1000 },
+    { ops: [{ id: "j1", kind: "pull", label: "Model pull org/m", status: "done", created_at: 940 }], now: 1000 },
   ]);
   const { window: win } = loadAppWithPages({ fetchImpl });
   await tick(); await tick(); await tick();
 
   win.showActivityDetails();
   const modalBody = win.document.getElementById("modal-body");
-  assert.match(modalBody.textContent, /1m 00s ago/);
+  assert.match(modalBody.textContent, /1 min ago/);
 });
 
 // --------------------------------------------------------------------------- //
@@ -314,7 +333,7 @@ test("showActivityDetails: an open modal re-renders on the next poll, not a froz
     return {
       ok: true, status: 200,
       json: async () => ({ operations: [
-        { id: "j1", kind: "pull", label: "Model pull", status: "running", pct: advanced ? 55 : 10 },
+        { id: "j1", kind: "pull", label: "Model pull org/m", status: "running", pct: advanced ? 55 : 10 },
       ] }),
     };
   };
@@ -334,8 +353,8 @@ test("showActivityDetails: an open modal re-renders on the next poll, not a froz
 
 test("showActivityDetails: a DIFFERENT open modal is never overwritten by an activity poll", async () => {
   const { fetchImpl } = makeActivityFetch([
-    [{ id: "j1", kind: "pull", label: "Model pull", status: "running", pct: 10 }],
-    [{ id: "j1", kind: "pull", label: "Model pull", status: "running", pct: 90 }],
+    [{ id: "j1", kind: "pull", label: "Model pull org/m", status: "running", pct: 10 }],
+    [{ id: "j1", kind: "pull", label: "Model pull org/m", status: "running", pct: 90 }],
   ]);
   const { window: win } = loadApp({ fetchImpl });
   await win.pollActivity();
@@ -349,8 +368,8 @@ test("showActivityDetails: a DIFFERENT open modal is never overwritten by an act
 
 test("showActivityDetails: a CLOSED activity modal is not silently reopened by a later poll", async () => {
   const { fetchImpl } = makeActivityFetch([
-    [{ id: "j1", kind: "pull", label: "Model pull", status: "running", pct: 10 }],
-    [{ id: "j1", kind: "pull", label: "Model pull", status: "running", pct: 90 }],
+    [{ id: "j1", kind: "pull", label: "Model pull org/m", status: "running", pct: 10 }],
+    [{ id: "j1", kind: "pull", label: "Model pull org/m", status: "running", pct: 90 }],
   ]);
   const { window: win } = loadApp({ fetchImpl });
   await win.pollActivity();
@@ -368,7 +387,7 @@ test("showActivityDetails: a CLOSED activity modal is not silently reopened by a
 
 test("renderActivityPill: a single failed poll does not flap the pill (routine at a 2.5s tick)", async () => {
   const { fetchImpl } = makeActivityFetch([
-    [{ id: "j1", kind: "pull", label: "Model pull", status: "running", pct: 10 }],
+    [{ id: "j1", kind: "pull", label: "Model pull org/m", status: "running", pct: 10 }],
     "fail",
   ]);
   const { window: win } = loadApp({ fetchImpl });
@@ -376,13 +395,13 @@ test("renderActivityPill: a single failed poll does not flap the pill (routine a
   await win.pollActivity();   // index1 (the array's last entry repeats): one failure
 
   const pill = win.document.getElementById("activity-pill");
-  assert.match(pill.textContent, /Model pull/);
+  assert.match(pill.textContent, /Download org\/m/);
   assert.doesNotMatch(pill.textContent, /unknown/i, "one dropped poll must not yet claim the state is unknown");
 });
 
 test("renderActivityPill: reads failing 3 times in a row marks a running op's pill as unknown", async () => {
   const { fetchImpl } = makeActivityFetch([
-    [{ id: "j1", kind: "pull", label: "Model pull", status: "running", pct: 10 }],
+    [{ id: "j1", kind: "pull", label: "Model pull org/m", status: "running", pct: 10 }],
     "fail", "fail", "fail",
   ]);
   const { window: win } = loadApp({ fetchImpl });
@@ -428,7 +447,7 @@ test("renderActivityPill: a successful read after failures immediately clears th
       return {
         ok: true, status: 200,
         json: async () => ({ operations: [
-          { id: "j1", kind: "pull", label: "Model pull", status: "running", pct: recovered ? 77 : 10 },
+          { id: "j1", kind: "pull", label: "Model pull org/m", status: "running", pct: recovered ? 77 : 10 },
         ] }),
       };
     }
@@ -452,7 +471,7 @@ test("renderActivityPill: a successful read after failures immediately clears th
 
 test("showActivityDetails: the modal notes staleness once reads have failed 3 times in a row", async () => {
   const { fetchImpl } = makeActivityFetch([
-    [{ id: "j1", kind: "pull", label: "Model pull", status: "running", pct: 10 }],
+    [{ id: "j1", kind: "pull", label: "Model pull org/m", status: "running", pct: 10 }],
     "fail", "fail", "fail",
   ]);
   const { window: win } = loadApp({ fetchImpl });
@@ -464,17 +483,67 @@ test("showActivityDetails: the modal notes staleness once reads have failed 3 ti
 
   const modalBody = win.document.getElementById("modal-body");
   assert.match(modalBody.textContent, /[Cc]ould not reach the server/);
-  assert.match(modalBody.textContent, /Model pull/, "the last known op list is still shown below the notice");
+  assert.match(modalBody.textContent, /Download org\/m/, "the last known op list is still shown below the notice");
+});
+
+const shownNames = async (ops, language = "en") => {
+  const { fetchImpl } = makeActivityFetch([ops.map((op, i) => ({ id: `j${i}`, status: "done", ...op }))]);
+  const { window: win } = loadAppWithPages({ fetchImpl: async (url, opts) => String(url).includes("/i18n/de.json")
+    ? { ok: true, status: 200, json: async () => DE } : fetchImpl(url, opts) });
+  if (language !== "en") {
+    runScript(win, `window.__p = applyLanguage(${JSON.stringify(language)});`);
+    await win.__p;
+  }
+  await tick(); await tick(); await tick();
+  win.showActivityDetails();
+  return [...win.document.querySelectorAll("#modal-body .job-name")].map((n) => n.textContent);
+};
+
+test("every kind and label of work the server starts has a name on the page", async () => {
+  const starts = serverSources().flatMap((py) => [...py.matchAll(
+    /\b(?:start_fn|start_cli|_start_view_job)\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/g)].map(([, args]) => args));
+  const kinds = [...new Set(starts.filter((args) => !/label/.test(args))
+    .flatMap((args) => /^\s*"([a-z][a-z-]+)"/.exec(args)?.[1] ?? []))];
+  const labels = [...new Set(starts.flatMap((args) =>
+    [...args.replace(/^\s*"[^"]*"/, "").replace(/f"[^"]*"/g, "").replace(/\[[^\]]*\]|result_path=[^,]*/g, "")
+      .matchAll(/"([A-Za-z][\w.]* [^"]+)"/g)].map(([, label]) => label)))]
+    .filter((label) => !/^(?:watching |browser ready)/.test(label));
+  assert.ok(kinds.length > 10 && labels.length > 8, JSON.stringify([kinds, labels]));
+  const names = await shownNames([...kinds.map((kind) => ({ kind })), ...labels.map((label) => ({ kind: "x", label }))],
+    "de");
+  assert.deepEqual([...kinds, ...labels].filter((server, i) => names[i] === server), [],
+    "add them to _WORK or _WORK_LABELS in models-sidebar.js");
+});
+
+test("each thing the activity window lists has the name of what it is", async () => {
+  const cases = [
+    [{ kind: "pull", label: "Model pull org/some model" }, "Download org/some model"],
+    [{ kind: "pull", label: "Register D:/models/a.gguf" }, "Add D:/models/a.gguf"],
+    [{ kind: "model-convert", label: "Convert a" }, "Convert a"],
+    [{ kind: "speak", label: "Speak with Kokoro" }, "Read aloud with Kokoro"],
+    [{ kind: "comfy-update", label: "ComfyUI update" }, "Update ComfyUI"],
+    [{ kind: "runtime-update", label: "llama.cpp runtime update" }, "Update llama.cpp"],
+    [{ kind: "runtime-update", label: "llama.cpp runtime setup" }, "Install llama.cpp"],
+    [{ kind: "model-scan" }, "Look for ComfyUI models"],
+    [{ kind: "model-scan", label: "Model scan" }, "Check the models"],
+    [{ kind: "browser", label: "Agent browser view" }, "View of the coder's browser"],
+    [{ kind: "scheduled-job", label: "Register the letters" }, "Register the letters"],
+    [{ kind: "scheduled-job", label: "Model scan" }, "Model scan"],
+    [{ kind: "something-new", label: "Something new" }, "Something new"],
+    [{ kind: "imagine", label: "A private ComfyUI job was cut off (id 7)" }, "A private ComfyUI job was cut off (id 7)"],
+    [{}, "Task"],
+  ];
+  assert.deepEqual(await shownNames(cases.map(([op]) => op)), cases.map(([, name]) => name));
 });
 
 test("a running operation in the phase 'queued' is shown as queued, in the pill and the list", async () => {
   const { fetchImpl } = makeActivityFetch([
-    [{ id: "j1", kind: "imagine", label: "Image", status: "running", phase: "queued" }],
+    [{ id: "j1", kind: "imagine", status: "running", phase: "queued" }],
   ]);
   const { window: win } = loadAppWithPages({ fetchImpl });
   await tick(); await tick(); await tick();
 
-  assert.match(win.document.getElementById("activity-pill").textContent, /Image - queued/);
+  assert.match(win.document.getElementById("activity-pill").textContent, /Generate an image - queued/);
   win.showActivityDetails();
   const state = win.document.querySelector("#modal-body .job-state");
   assert.equal(state.textContent, "queued");
@@ -482,12 +551,12 @@ test("a running operation in the phase 'queued' is shown as queued, in the pill 
 
 test("a running operation past the queue is shown as running", async () => {
   const { fetchImpl } = makeActivityFetch([
-    [{ id: "j1", kind: "imagine", label: "Image", status: "running", phase: "running", pct: 30 }],
+    [{ id: "j1", kind: "imagine", status: "running", phase: "running", pct: 30 }],
   ]);
   const { window: win } = loadAppWithPages({ fetchImpl });
   await tick(); await tick(); await tick();
 
-  assert.match(win.document.getElementById("activity-pill").textContent, /Image 30%/);
+  assert.match(win.document.getElementById("activity-pill").textContent, /Generate an image 30%/);
   win.showActivityDetails();
   assert.equal(win.document.querySelector("#modal-body .job-state").textContent, "running");
 });
@@ -543,14 +612,14 @@ test("stalls: a new stall is toasted once, shows the pill, and is listed in the 
   await win.pollActivity();
   const toastEl = win.document.getElementById("toast");
   const pill = win.document.getElementById("activity-pill");
-  assert.doesNotMatch(toastEl.textContent, /blocked/);
+  assert.doesNotMatch(toastEl.textContent, /frozen/);
   assert.equal(pill.style.display, "none");
 
   state.body = { operations: [], now: 1080, stalls: [STALL] };
   await win.pollActivity();
-  assert.match(toastEl.textContent, /^Server blocked 74 s: json\/encoder\.py:258 .* kept Python busy$/);
+  assert.match(toastEl.textContent, /^Server frozen for 74 s: json\/encoder\.py:258 .* was busy calculating, so nothing else could run$/);
   assert.notEqual(pill.style.display, "none");
-  assert.match(pill.textContent, /Server was blocked/);
+  assert.match(pill.textContent, /Server was frozen/);
 
   toastEl.textContent = "";
   await win.pollActivity();
@@ -573,7 +642,7 @@ test("stalls: a stall from a restarted server with a different id is toasted aga
   state.body = { operations: [], now: 5000,
     stalls: [{ ...STALL, id: "9-9-7", at: 4900, seconds: 12 }] };
   await win.pollActivity();
-  assert.match(toastEl.textContent, /Server blocked 12 s:/);
+  assert.match(toastEl.textContent, /Server frozen for 12 s:/);
 });
 
 test("stalls: a stall that ended long before the first read is listed but not toasted", async () => {
@@ -581,19 +650,19 @@ test("stalls: a stall that ended long before the first read is listed but not to
   const { window: win } = loadApp({ fetchImpl });
   await tick(); await tick(); await tick();
   await win.pollActivity();
-  assert.doesNotMatch(win.document.getElementById("toast").textContent, /blocked/);
+  assert.doesNotMatch(win.document.getElementById("toast").textContent, /frozen/);
   assert.equal(win.document.getElementById("activity-pill").style.display, "none");
   win.showActivityDetails();
-  assert.match(win.document.getElementById("modal-body").textContent, /Server blocked 74 s:/);
+  assert.match(win.document.getElementById("modal-body").textContent, /Server frozen for 74 s:/);
 });
 
 for (const [kind, cause, text] of [
-  ["gil", "thread-cpu", "Server blocked 12 s: BRIEF kept Python busy"],
-  ["gil", "blocked-native", "Server blocked 12 s: BRIEF held Python in native code"],
-  ["gil", "unproven-thread", "Server blocked 12 s: most likely BRIEF held Python"],
-  ["gil", "unseen", "Server blocked 12 s: what held it up could not be seen"],
-  ["system", "not-scheduled", "Server stood still 12 s: its whole process did not run (WHERE)"],
-  ["system", "python-idle", "Server stood still 12 s: no thread was running Python (WHERE)"],
+  ["gil", "thread-cpu", "Server frozen for 12 s: BRIEF was busy calculating, so nothing else could run"],
+  ["gil", "blocked-native", "Server frozen for 12 s: BRIEF held up everything else, inside a code library"],
+  ["gil", "unproven-thread", "Server frozen for 12 s: most likely BRIEF held up everything else"],
+  ["gil", "unseen", "Server frozen for 12 s: what held it up could not be seen"],
+  ["system", "not-scheduled", "Server frozen for 12 s: the computer did not let LocaLM run (WHERE)"],
+  ["system", "python-idle", "Server frozen for 12 s: none of LocaLM's own code ran during that time (WHERE)"],
 ]) {
   test(`stalls: the notice of a ${cause} stall says what was read and no more`, async () => {
     const { fetchImpl, state } = makeStallFetch({ operations: [], now: 1000, stalls: [] });
@@ -615,10 +684,10 @@ test("stalls: an ongoing stall is not toasted until it has ended", async () => {
   const toastEl = win.document.getElementById("toast");
   state.body = { operations: [], now: 1050, stalls: [{ ...STALL, kind: "loop", ongoing: true }] };
   await win.pollActivity();
-  assert.doesNotMatch(toastEl.textContent, /blocked/);
+  assert.doesNotMatch(toastEl.textContent, /frozen/);
   state.body = { operations: [], now: 1090, stalls: [{ ...STALL, kind: "loop", ongoing: false }] };
   await win.pollActivity();
-  assert.match(toastEl.textContent, /json\/encoder\.py:258 .* kept its event loop busy/);
+  assert.match(toastEl.textContent, /json\/encoder\.py:258 .* kept it from answering requests/);
 });
 
 test("notes: a row that is a note to its reader is toasted once, said to be shown, and listed", async () => {

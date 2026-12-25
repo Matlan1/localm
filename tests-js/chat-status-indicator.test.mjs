@@ -192,7 +192,7 @@ test("updateStatusIndicator localizes the pill from status_code when German is a
   window.updateStatusIndicator(body, "Encoding image (GPU)...", "encoding_image_gpu");
   const ind = body.querySelector(".msg-status-indicator");
   const label = () => ind.querySelector(".status-text").textContent;
-  assert.equal(label(), "Bild wird kodiert (GPU)…");
+  assert.equal(label(), "Bild wird vorbereitet (Grafikkarte)…");
   assert.ok(!label().includes("Encoding"), `expected no English leftover, got ${label()}`);
 
   window.removeStatusIndicator(body);
@@ -259,8 +259,8 @@ test("updateStatusIndicator localizes the load-beside status from its args, with
     window.updateStatusIndicator(body, BESIDE_EN, "loading_beside", { model: "b", resident: "'a'" });
     const ind = body.querySelector(".msg-status-indicator");
     const label = ind.querySelector(".status-text").textContent;
-    assert.equal(label, "'b' wird neben 'a' geladen (nicht entladbar): Es ist nicht genug " +
-      "GPU-Speicher frei, daher läuft ein Teil auf der CPU (langsamer)…");
+    assert.equal(label, "„b“ wird zusätzlich geladen. Gerade nicht entladen ließ sich: 'a'. Es ist nicht genug " +
+      "Grafikspeicher frei, daher läuft ein Teil auf dem Prozessor (langsamer)…");
     assert.ok(ind.classList.contains("st-warn"), "loading_beside uses the warning style");
 
     window.removeStatusIndicator(body);
@@ -290,7 +290,7 @@ test("a status delta's args reach the localized label during a reply", async () 
 
   await window.runCompletion({ id: "c_test", title: "t", messages: [{ role: "user", content: "hello" }] });
 
-  assert.match(label, /^'b' wird neben 'a' geladen/);
+  assert.match(label, /^„b“ wird zusätzlich geladen\. Gerade nicht entladen ließ sich: 'a'/);
 });
 
 test("statusLabel keeps the server text when a status code's args are missing", async () => {
@@ -315,7 +315,7 @@ test("load_degraded and window_short take the warning style and a localized labe
   window.updateStatusIndicator(body, "'m' runs partly from disk or the CPU (20 of 40 layers on the GPU): ...",
     "load_degraded", { model: "m", offloaded: "20", total: "40" });
   const ind = body.querySelector(".msg-status-indicator");
-  assert.match(ind.querySelector(".status-text").textContent, /^'m' läuft teilweise von der Festplatte/);
+  assert.match(ind.querySelector(".status-text").textContent, /^„m“ läuft zum Teil von der Festplatte/);
   assert.ok(ind.classList.contains("st-warn"), "load_degraded uses the warning style");
 
   window.updateStatusIndicator(body, "The context window could not grow: ...",

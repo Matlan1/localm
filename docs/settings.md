@@ -111,7 +111,7 @@ See [managing models](managing-models.md).
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Model autoswitch**<br>`model_autoswitch` | When LocaLM may switch to another of your models by itself. Pinned chats never switch. Choices: Never (`off`), Only for pictures and sound the model cannot read (`image`), Ask me first (`ask`), Only to models that are loaded (`loaded`), Whenever the model lacks something (`auto`), Also to models whose abilities are unknown (`eager`). | `image` | at once |
+| **Model autoswitch**<br>`model_autoswitch` | When LocaLM may switch to another of your models by itself. A chat that always uses the same model never switches. Choices: Never (`off`), Only for pictures and sound the model cannot read (`image`), Ask me first (`ask`), Only to models that are loaded (`loaded`), Whenever the model lacks something (`auto`), Also to models whose abilities are unknown (`eager`). | `image` | at once |
 | **Folder import depth**<br>`import_max_depth` | Folder levels searched when you add a folder and by the models-folder scan: 1 is the folder itself, 2 also its subfolders. The models-folder scan always searches at least 2 levels. | `3` (1 to 10) | at once |
 | **Confirm before deleting models**<br>`confirm_remove` | Ask for confirmation before the terminal deletes a model's files on disk. The Remove button on the Models page always asks. | `on` | at once |
 | **Show model scan marks**<br>`models_show_scan_marks` | Scan shields and the check file button in model lists. Off, only unsafe files are flagged. Scanning, details, the API and load warnings or refusals stay as they are. | `off` | at once |
@@ -152,9 +152,9 @@ Values for every new chat. You can change most of them for a single chat in its 
 | **Grammar-constrain chat tool calls**<br>`chat_tool_grammar` | Once the model starts a &lt;tool_call> (the web search/fetch tool), force it to be valid tool-call JSON (lazy GBNF grammar; local grammar-capable backends only). Free text and thinking are unaffected. | `on` | at once |
 | **Web lookups per message**<br>`chat_web_max_lookups` | Most web searches and page reads for one message or scheduled job run. They also end on repeats or two rounds with nothing new. 0 = no limit (a job still ends after 100 rounds). | `20` (0 to 100) | at once |
 | **Add the chat style note**<br>`chat_style_note` | In this app's chat and in the terminal chat, add a short note to the system prompt asking the model to answer directly and to speak of itself as "I". API requests from other programs never get it. | `off` | at once |
-| **Preview generated pages in a sandboxed canvas**<br>`gui_preview_enabled`<br>*admin* | Adds a canvas button to a self-contained HTML or SVG block in a reply, rendering it in a sandboxed frame with no network access and no access to this app. On by default. | `on` | at once |
-| **Restrict the preview canvas to owner sessions**<br>`gui_preview_owner_only`<br>*admin* | Offers the canvas button only to the owner, not to other API keys. The reply text itself is unchanged either way. | `off` | at once |
-| **Let canvas artifacts open other pages**<br>`canvas_allow_navigation`<br>*admin* | Off by default: the canvas closes when an artifact tries to load another page. On lets it load any web page in the canvas, and that page's address can carry data out. | `off` | at once |
+| **Preview of generated pages**<br>`gui_preview_enabled`<br>*admin* | Adds a preview button to an HTML page or an SVG picture in a reply. It shows the finished page in a closed frame, without access to the network or to LocaLM. On by default. | `on` | at once |
+| **Preview only for the owner**<br>`gui_preview_owner_only`<br>*admin* | Only the owner gets the preview button, other API keys do not. The reply itself stays the same. | `off` | at once |
+| **Let the preview open other pages**<br>`canvas_allow_navigation`<br>*admin* | Off by default: the preview closes when its page tries to load another one. On: it may load any web page, and the address of that page can carry data out. | `off` | at once |
 
 ### Embeddings
 
