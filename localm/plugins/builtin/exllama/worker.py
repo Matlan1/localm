@@ -118,8 +118,9 @@ class _V2Runtime:
         self.cache = ExLlamaV2Cache(self.model, max_seq_len=cache_tokens, lazy=True)
         self.model.load_autosplit(self.cache)
         self.tokenizer = ExLlamaV2Tokenizer(self.config)
+        # Paged mode needs flash-attn; unpaged serves one request at a time, as the runner does.
         self.generator = ExLlamaV2DynamicGenerator(
-            model=self.model, cache=self.cache, tokenizer=self.tokenizer)
+            model=self.model, cache=self.cache, tokenizer=self.tokenizer, paged=False)
 
     def job(self, input_ids, max_new_tokens: int, sampling: dict, seed, stop: list):
         from exllamav2.generator import ExLlamaV2DynamicJob, ExLlamaV2Sampler
@@ -144,6 +145,16 @@ class _V2Runtime:
 _RUNTIMES = {"exl3": _V3Runtime, "exl2": _V2Runtime}
 
 
+def _envsetup():
+    """The ``envsetup`` module beside this file."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "_localm_exllama_envsetup", Path(__file__).resolve().with_name("envsetup.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 class ExllamaWorker:
     """One EXL2 / EXL3 model on the GPU, driven by ``_hf_runner``'s dispatch
     loop. Not thread-safe; the runner serialises every call."""
@@ -153,13 +164,14 @@ class ExllamaWorker:
     can_embed = False
 
     def __init__(self, model_path: str, fmt: str, cache_tokens: int,
-                 device: Optional[str] = None) -> None:
+                 device: Optional[str] = None, packages: Optional[str] = None) -> None:
         if fmt not in _RUNTIMES:
             raise ValueError(f"unknown ExLlama format {fmt!r}")
         self.model_path = model_path
         self.fmt = fmt
         self.cache_tokens = int(cache_tokens)
         self.device = device
+        self.packages = packages
         self.context_capacity: Optional[int] = None
         self.resolved_device: Optional[str] = None
         self.load_notes: list[str] = []
@@ -169,9 +181,12 @@ class ExllamaWorker:
         self._stop_ids: list[int] = []
 
     def load(self) -> None:
-        """Check for a CUDA device, then load the tokenizer and the weights.
+        """Ready the plugin's own packages (``packages``, a folder) where given, check for a
+        CUDA device, then load the tokenizer and the weights.
         Raises ModelRefusedError when PyTorch has no CUDA device (a CPU or ROCm
         build, or no NVIDIA driver)."""
+        if self.packages:
+            _envsetup().prepare(self.packages)
         import torch
 
         from localm.inference.backends.base import ModelRefusedError

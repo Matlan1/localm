@@ -286,19 +286,11 @@ def _as_machine(monkeypatch, system: str) -> None:
     monkeypatch.setattr(markers, "default_environment", lambda: dict(seen))
 
 
-def test_the_exllama_plugins_packages_can_be_read_from_the_lock_on_linux(monkeypatch):
-    uv = _uv()
-    _as_machine(monkeypatch, "linux")
-    entries = pyinstall.locked_requirements(uv, ROOT, ["hf", "exllama"])
-    applying = {e.name for e in entries if e.applies()}
-    assert {"exllamav3", "exllamav2", "torch", "transformers"} <= applying
-
-
 def test_a_download_address_that_applies_is_still_refused(monkeypatch):
     uv = _uv()
     _as_machine(monkeypatch, "win32")
     with pytest.raises(RuntimeError, match="rocm @ https://repo.amd.com"):
-        pyinstall.locked_requirements(uv, ROOT, ["hf", "exllama"])
+        pyinstall.locked_requirements(uv, ROOT, ["hf"])
 
 
 def test_plugin_install_uses_the_uv_in_its_own_environment_and_stays_locked(monkeypatch, capture):

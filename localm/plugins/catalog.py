@@ -75,9 +75,9 @@ CATALOG: tuple = (
     CatalogEntry("tts", "Text-to-speech (neural voices) for reading replies aloud"),
     CatalogEntry("mcp", "Expose your local models to MCP clients"),
     CatalogEntry("jobs", "Scheduled recurring tasks"),
-    CatalogEntry("exllama", "Run EXL2 and EXL3 models with ExLlama (NVIDIA GPU, Linux). "
-                 "Tested by the project without a GPU so far; bug reports welcome",
-                 extra="exllama", opt_in=True, needs_nvidia_linux=True),
+    CatalogEntry("exllama", "Run EXL2 and EXL3 models with ExLlama (NVIDIA GPU, Linux x86-64). "
+                 "Downloads its own PyTorch: 4.7 GB, 8.5 GB on disk",
+                 opt_in=True, needs_nvidia_linux=True),
 )
 
 _BY_NAME = {e.name: e for e in CATALOG}
@@ -109,7 +109,8 @@ def _nvidia_linux() -> bool:
     """Whether this machine is Linux with an NVIDIA GPU detected (cached for the
     process; hwdetect never raises)."""
     from localm import hwdetect
-    return hwdetect.platform_key() == "linux" and "nvidia" in hwdetect.detect().vendors
+    return (hwdetect.platform_key() == "linux" and hwdetect.machine_arch() == "x64"
+            and "nvidia" in hwdetect.detect().vendors)
 
 
 # Held across the hardware check, which is bounded by hwdetect's subprocess

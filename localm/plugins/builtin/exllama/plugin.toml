@@ -4,6 +4,13 @@ version = "0.1.0"
 description = "Run EXL2 and EXL3 quantized models with ExLlama on an NVIDIA GPU (Linux)."
 scope = "exllama"
 register = "plug"
-# hf brings the tokenizer and chat-template stack, exllama the ExLlama runtimes.
-requires_extras = ["hf", "exllama"]
 capabilities = ["inference-backend"]
+
+# ExLlama's ready-made libraries fit an older PyTorch than LocaLM's, so its packages
+# live in a folder of their own, downloaded when the plugin is installed.
+[environment]
+requirements = "requirements-linux-x64.txt"
+finish = "envsetup.py"
+abi = 1
+download_bytes = 4657676512
+disk_bytes = 8476105047

@@ -138,16 +138,16 @@ class TestParentRefusals:
         with pytest.raises(ModelRefusedError, match="on Linux with an NVIDIA GPU only"):
             b.load()
 
-    def test_missing_runtime_is_refused_with_the_install_command(
+    def test_missing_packages_are_refused_with_the_install_command(
             self, tmp_path, monkeypatch, no_spawn):
         monkeypatch.setattr("localm.hwdetect.detect", lambda: _Detection(["nvidia"], "found"))
+        monkeypatch.setattr("localm.hwdetect.system_too_old", lambda: "")
         monkeypatch.setattr(exl_backend.sys, "platform", "linux")
-        monkeypatch.setattr(exl_backend.importlib.util, "find_spec",
-                            lambda name: None if name == "exllamav3" else object())
+        monkeypatch.setattr(exl_backend, "packages_folder", lambda: None)
         b = exl_backend.ExllamaBackend(str(_model_dir(tmp_path / "m", EXL3_QUANT)), fmt="exl3")
         with pytest.raises(ModelRefusedError) as exc:
             b.load()
-        assert "exllamav3 is not installed" in str(exc.value)
+        assert "its own packages are not installed" in str(exc.value)
         assert "localm plugin install-deps exllama" in str(exc.value)
 
     def test_the_descriptor_refusal_is_the_load_refusal(self, tmp_path, monkeypatch, no_spawn):
@@ -338,6 +338,7 @@ FAKES = {
 
         class Generator:
             def __init__(self, **kw):
+                self.kw = kw
                 self.jobs = []
 
             def enqueue(self, job):
@@ -553,6 +554,7 @@ class TestWorkerInProcess:
         job = next(e for e in events if e["event"] == "job")
         assert job["sampling"]["token_repetition_penalty"] == 1.1
         assert job["sampling"]["token_presence_penalty"] == 0.0
+        assert w._runtime.generator.kw["paged"] is False
 
     def test_the_token_budget_ends_with_length(self, tmp_path, fakes):
         w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT), "exl3")

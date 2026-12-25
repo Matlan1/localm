@@ -8,9 +8,9 @@ hang or a native fault there is contained the same way as for the HF backend.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import sys
+import tomllib
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
@@ -77,16 +77,33 @@ def _platform_refusal(fmt: str) -> Optional[str]:
             f"plugin runs it on Linux with an NVIDIA GPU only. {_ALTERNATIVE}")
 
 
-def _runtime_refusal(fmt: str) -> Optional[str]:
-    """The sentence refusing a load when a module the worker needs is not
-    installed, or None."""
-    missing = [m for m in ("torch", "transformers", _RUNTIMES.get(fmt, "exllamav3"))
-               if importlib.util.find_spec(m) is None]
-    if not missing:
+def packages_folder() -> Optional[Path]:
+    """The folder of the plugin's own packages, or None when they are not installed
+    (or the manifest cannot be read)."""
+    from localm.plugins import own_env
+    manifest = Path(__file__).resolve().with_name("plugin.toml")
+    try:
+        with open(manifest, "rb") as f:
+            spec = own_env.parse(tomllib.load(f).get("environment"), manifest)
+    except (OSError, ValueError) as e:
+        logger.debug("exllama: cannot read %s: %s", manifest, e)
         return None
-    return (f"The ExLlama plugin cannot load this model: {', '.join(missing)} "
-            "is not installed. Install the plugin's dependencies with: "
-            "localm plugin install-deps exllama")
+    if spec is None:
+        return None
+    return own_env.usable("exllama", spec, manifest.with_name(spec.requirements))
+
+
+def _runtime_refusal(fmt: str) -> Optional[str]:
+    """The sentence refusing a load when this Linux is too old or the plugin's own
+    packages are not installed, or None."""
+    from localm.hwdetect import system_too_old
+    too_old = system_too_old()
+    if too_old:
+        return too_old
+    if packages_folder() is not None:
+        return None
+    return ("The ExLlama plugin cannot load this model: its own packages are not installed. "
+            "Install the plugin's dependencies with: localm plugin install-deps exllama")
 
 
 def load_refusal(fmt: str) -> Optional[str]:
@@ -220,7 +237,8 @@ class ExllamaBackend(BaseBackend):
                                 backend_label="ExLlama")
         meta = self._runner.spawn_and_load(
             {"model_path": self.model_path, "fmt": self._fmt,
-             "cache_tokens": cache_tokens, "device": self._device},
+             "cache_tokens": cache_tokens, "device": self._device,
+             "packages": str(folder) if (folder := packages_folder()) else None},
             timeout=HFBackend._load_timeout_seconds())
         capacity = meta.get("context_capacity") or cache_tokens
         self.effective_ctx_max = capacity

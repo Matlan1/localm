@@ -172,7 +172,6 @@ The defined extras are:
 | `gpu` | The same for AMD RX 6000 cards on Windows, with PyTorch included. Only in a downloaded or cloned LocaLM folder, not with pip. |
 | `audio` | Audio as input for Hugging Face models |
 | `grammar` | Structured output for Hugging Face models |
-| `exllama` | EXL2 and EXL3 models, on Linux with an NVIDIA card and the CUDA toolkit. Install it together with `hf`. |
 | `cpu` | Nothing. It marks an install as processor-only. |
 | `dev` | Tools for working on LocaLM itself |
 | `docs` | Tools for building this documentation as a website |

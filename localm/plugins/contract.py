@@ -148,6 +148,7 @@ class PluginSpec:
     description: str = ""
     scope: str = ""                          # capability scope; defaults to name
     requires_extras: list = field(default_factory=list)   # pip extras to install
+    environment: Optional[Any] = None        # own_env.EnvSpec of an [environment] table
     requires: list = field(default_factory=list)          # other plugins this needs
     capabilities: list = field(default_factory=list)      # declared in the manifest; informational
     data_subdir: str = ""                    # one folder name; "" = none

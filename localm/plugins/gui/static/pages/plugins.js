@@ -3,7 +3,7 @@
 "use strict";
 
 // --- ES module imports ---
-import { $, authHeaders, confirmDanger, el, readSSE, toast, whileBusy } from "../app/helpers.js";
+import { $, authHeaders, confirmDanger, confirmDangerAsync, el, readSSE, toast, whileBusy } from "../app/helpers.js";
 import { onLanguageReload, pluginLabel, t, tn, tOr } from "../app/i18n.js";
 import { emptyState, iconEl } from "../app/icons.js";
 import { fitTable } from "../app/table-fit.js";
@@ -123,7 +123,8 @@ export function _catalogRow(p) {
     const dep = el("button", "btn-primary", t("plugins.installDependencies"));
     dep.style.marginLeft = "6px";
     dep.dataset.depsfor = p.name;
-    dep.onclick = () => whileBusy(dep, t("plugins.working.install"), () => installPluginDeps(p.name));
+    dep.onclick = () => whileBusy(dep, t("plugins.working.install"),
+      () => installPluginDeps(p.name, { environment: p.environment }));
     actions.appendChild(dep);
   }
   tr.appendChild(actions);
@@ -249,8 +250,14 @@ export async function installRequirements(name, missing, btn = null) {
 
 // Install a plugin's missing pip extras on the HOST, streaming progress. The
 // server refuses (403) a non-local caller, which is reported as a note to
-// install on the host; `opts.silent` suppresses that note.
+// install on the host; `opts.silent` suppresses that note. `opts.environment`
+// ({download, disk}) names packages of the plugin's own: their size is asked
+// about first.
 export async function installPluginDeps(name, opts = {}) {
+  if (opts.environment && !await confirmDangerAsync(
+      t("plugins.download.title", { name }),
+      t("plugins.download.text", { download: opts.environment.download, disk: opts.environment.disk }),
+      t("plugins.download.confirm"), "btn-primary")) return;
   const box = $("catalog-table");
   let r;
   try {
@@ -324,7 +331,7 @@ export async function _maybeAutoInstallDeps(name) {
     if (data.auto_install_plugin_deps === false) return;
     const p = (data.plugins || []).find((x) => x.name === name);
     if (p && Array.isArray(p.missing_deps) && p.missing_deps.length) {
-      await installPluginDeps(name, { silent: true });
+      await installPluginDeps(name, { silent: true, environment: p.environment });
     }
   } catch { /* best-effort */ }
 }
