@@ -1066,6 +1066,11 @@ class _LoopMixin:
         @property
         def disabled_tools(self) -> frozenset: ...
 
+        @property
+        def run_nothing(self) -> bool: ...
+
+        def says_no(self) -> str: ...
+
         max_turns: int
         _task_start_turns: int
         patch_mode: bool

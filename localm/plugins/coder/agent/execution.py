@@ -502,7 +502,10 @@ class _ExecutionMixin:
         _hook_objections: Any
         _no_run_order: Any
         _hooks_left_out: bool
-        run_nothing: bool
+
+        @property
+        def run_nothing(self) -> bool: ...
+
         def says_no(self) -> str: ...
         _refused_tests: dict
         _last_test_run_at: float
