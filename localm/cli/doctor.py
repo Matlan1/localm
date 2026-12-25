@@ -981,7 +981,7 @@ def _check_installed_parts() -> None:
     from rich.markup import escape
     try:
         from localm import updater_parts
-        parts = updater_parts.installed_parts()
+        parts = updater_parts.installed_parts(files="now")
     except Exception as e:  # noqa: BLE001 - a check must not fail doctor; surface why.
         console.print(f"  {_WARN_SYM}  could not compare the parts of the install with this "
                       f"version [dim]({escape(str(e))})[/dim]")
@@ -995,6 +995,12 @@ def _check_installed_parts() -> None:
             console.print(f"     [dim]the record names another version than {app}; it is "
                           "rewritten by the next update that changes the "
                           "dependencies[/dim]")
+    if parts["damaged"] and parts["damaged"].get("failed"):
+        console.print(f"  {_WARN_SYM}  could not look for packages with lost files: "
+                      + escape(parts["damaged"]["failed"]))
+    if parts["damaged"] and parts["damaged"]["foreign"]:
+        console.print(f"  {_WARN_SYM}  not from LocaLM: files of these packages are missing: "
+                      + escape(", ".join(parts["damaged"]["foreign"])))
     if parts["consistent"]:
         return
     console.print(f"  {_WARN_SYM}  parts of this install differ from localm {app}:")
