@@ -91,26 +91,26 @@ class _HopBHandler(BaseHTTPRequestHandler):
     def _route(self):
         self.server.hit_paths.append(self.path)
         path = urlparse(self.path).path
-        if path == "/object_info":
+        if path == "/api/object_info":
             return self._json(200, {"marker": "HOPB"})
-        if path == "/system_stats":
+        if path == "/api/system_stats":
             return self._json(200, {"marker": "HOPB"})
-        if path == "/free":
+        if path == "/api/free":
             return self._json(200, {})
-        if path == "/interrupt":
+        if path == "/api/interrupt":
             return self._json(200, {})
-        if path == "/queue":
+        if path == "/api/queue":
             return self._json(200, {})
-        if path == "/history":
+        if path == "/api/history":
             return self._json(200, {})
-        if path.startswith("/history/"):
+        if path.startswith("/api/history/"):
             pid = path.rsplit("/", 1)[-1]
             return self._json(200, {pid: {"outputs": {}}})
-        if path == "/prompt":
+        if path == "/api/prompt":
             return self._json(200, {"prompt_id": "hopb-injected-pid"})
-        if path == "/upload/image":
+        if path == "/api/upload/image":
             return self._json(200, {"name": "hopb-injected-name.png"})
-        if path == "/view":
+        if path == "/api/view":
             return self._raw(200, _HOPB_BYTES)
         return self._json(404, {})
 
@@ -151,7 +151,7 @@ def test_object_info_refuses_redirect_never_reaches_hop_b(hops):
     # surfaces hop B's data.
     assert c.comfy_object_info(a.base_url, timeout=2) is None
     assert b.hit_paths == []          # the redirect target was NEVER dialed
-    assert a.hit_paths == ["/object_info"]
+    assert a.hit_paths == ["/api/object_info"]
 
 
 def test_comfy_alive_refuses_redirect_never_reaches_hop_b(hops):

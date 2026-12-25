@@ -53,8 +53,8 @@ from localm.media.managed_comfy_provision import (
 # A tagged, known-version ComfyUI to fetch fresh. A fixed CONSTANT here; advancing
 # it and carrying localm's own patches on top of it is stage S4's job.
 COMFYUI_REPO = "https://github.com/comfyanonymous/ComfyUI.git"
-COMFYUI_PINNED_COMMIT = "81ede5430d11d1b4020e8bf0d84fbf990896696e"
-COMFYUI_PINNED_VERSION = "v0.49.0"
+COMFYUI_PINNED_COMMIT = "908b255d84823bcd8449ce149bdd1ef3706a6490"
+COMFYUI_PINNED_VERSION = "v0.50.0"
 
 # The FIRST upstream release tag carrying comfy_extras/nodes_multigpu.py, i.e. the
 # per-component placement nodes (SelectModelDevice/SelectCLIPDevice/SelectVAEDevice).
