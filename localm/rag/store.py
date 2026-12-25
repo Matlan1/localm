@@ -643,7 +643,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         empty folder with documents in the collection too."""
         state = is_gone(folder)
         if state is False:
-            return (bool(emptied(folder)) or None) if self._unmounted_reason(Path(folder)) else os.path.isfile(folder)
+            return os.path.isfile(folder) or bool(self._unmounted_reason(Path(folder))) and (bool(emptied(folder)) or None)
         return state
 
     def gone_folders(self, states: dict) -> tuple[dict, list, list]:
