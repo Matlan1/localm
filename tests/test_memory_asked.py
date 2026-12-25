@@ -326,6 +326,17 @@ def test_a_stump_beside_a_hidden_text_is_not_reported_as_saved(chat):
     assert stored == [] and saved["status"] == "failed"
 
 
+@pytest.mark.parametrize("what", ["that", "I've got that", "Okay, I\u2019ve got that", "it"])
+def test_words_that_say_nothing_are_never_a_memory(chat, what):
+    drinks = "My favourite drinks are:\n> green tea\n> warm milk"
+    saved, stored, _ = chat({"what": what}, drinks, "Okay, I\u2019ve got that. I've got that, it is tea.", "remember that")
+    assert stored == [] and saved["status"] == "failed"
+
+
+def test_a_short_piece_with_a_content_is_kept(chat):
+    assert chat({"what": "Canberra"}, "What is the capital of Australia?", "Canberra", "Remember that")[1] == ["Canberra"]
+
+
 def test_remember_that_keeps_only_a_connected_piece(chat):
     said = "My wife Anna is not allergic to nuts.\nBut Tom is, so no cake."
     assert chat({"what": "Anna is allergic to nuts"}, said, "Good to know.", "Remember that")[1] == []

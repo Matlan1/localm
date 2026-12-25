@@ -9,7 +9,7 @@ import re
 from collections.abc import Callable
 from typing import Optional
 
-from .explicit import ends_without_a_fact, explicit_request, is_statement, loose_piece, only_asks, refers_back, refused, without_tasks
+from .explicit import ends_without_a_fact, explicit_request, is_statement, loose_piece, only_asks, refers_back, refused, says_nothing, without_tasks
 
 MAX_KEPT_CHARS = 2000
 MAX_ANSWER_TOKENS = 300
@@ -206,7 +206,7 @@ def read_answer(raw: str, text: str) -> Optional[str]:
         return None
     own = " ".join(own_text(text).split())
     keep = " ".join(str(got.get("what") or "").split()).strip(" ,;:")
-    piece = _piece(keep, own) if len(_WORD_RE.findall(keep)) >= 2 and not only_asks(keep) else ""
+    piece = _piece(keep, own) if len(_WORD_RE.findall(keep)) >= 2 and not says_nothing(keep) else ""
     if piece:
         return _whole_line(text) if _is_cut(piece, own) else _THAT_RE.sub("", piece)
     whole = without_tasks(own)
@@ -272,6 +272,8 @@ def ask_back(complete: Callable[[str, str], str], text: str, said: str, reply: s
         raise
     what = " ".join(str((got.get("what") if isinstance(got, dict) else "") or "").split()).strip(" ,;:")
     what, by_person, by_model = (" ".join(re.sub(r"[*_`#]+", "", s).split()) for s in (what, said, reply))
+    if says_nothing(what):
+        what = ""                              # "that" out of "I've got that"
     own = _piece(what, by_person) if what else ""
     if own and (_is_cut(own, marked) or not is_statement(own) and not re.search(r"\d", own)):
         own = what = ""                        # a stump, or the person's own question or task

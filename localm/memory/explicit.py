@@ -153,6 +153,19 @@ def only_asks(text: str) -> bool:
     return any(w in _KEEPING for w in words) and all(w in _KEEPING or w in _POINTING or w in _AROUND for w in words)
 
 
+_CONFIRMING = frozenset(
+    "i ve ll will have got noted remembered saved stored sure understood done yes "
+    "ich habe hab werde gemerkt notiert gespeichert verstanden klar ja "
+    "j ai je vais noté retenu enregistré compris oui he lo anotado guardado apuntado entendido sí claro".split())
+
+
+def says_nothing(text: str) -> bool:
+    """True when *text* holds no word with a content: only words that point, ask to keep something
+    or confirm it ("that", "I've got that", "ich habe das notiert")."""
+    words = [w.lower() for w in _BARE_WORD_RE.findall(text)]
+    return all(w in _KEEPING or w in _POINTING or w in _AROUND or w in _CONFIRMING for w in words)
+
+
 def only_points(text: str) -> bool:
     """True when *text* asks to remember something and only points at it ("remember that", "garde
     ça en tête", "can you save this for me?"). "Merk dir das nicht" and "remember that?" do not."""
