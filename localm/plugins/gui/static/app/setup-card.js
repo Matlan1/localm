@@ -43,7 +43,7 @@ export async function pollSetupCard() {
     }
     _sayDone();
   }
-  if (_setup && (_setup.running || !_setup.judged || _setup.exchanging) && !document.hidden
+  if (_setup && (_setup.running || !_setup.judged || _setup.exchanging || _setup.comparing) && !document.hidden
       && !window.__localmLocked) _timer = setTimeout(pollSetupCard, POLL_MS);
 }
 
@@ -51,7 +51,8 @@ export async function pollSetupCard() {
  *  which are written into the card that is there. */
 export function setupCardKey() {
   const kind = setupCardKind();
-  return kind && JSON.stringify([kind, _setup.later, _setup.owner, _words(kind)]);
+  return (kind && JSON.stringify([kind, _setup.later, _setup.owner, _words(kind)]))
+    + (_setup?.moved?.length ? JSON.stringify(_setup.moved) : "");
 }
 
 function _sayDone() {
@@ -179,7 +180,8 @@ async function _restart() {
   window.onServerUnreachable?.({ priorInstanceId: before?.instance_id });
 }
 
-const _RUN = { setUp: () => _postSetup({}).then(_mark), restart: _restart, later: () => _postSetup({ later: true }) };
+const _RUN = { setUp: () => _postSetup({}).then(_mark), restart: _restart, later: () => _postSetup({ later: true }),
+  read: () => _postSetup({ moved: true }) };
 
 function _button(action, label, cls) {
   const b = el("button", cls, label);
@@ -205,10 +207,21 @@ export function setupCardButton() {
       : "setupCard.action.setUp"), "btn-primary");
 }
 
+/** The card that says which numbers the chosen graphics cards have now, null for no news. */
+function _movedNode() {
+  if (!_setup?.moved?.length) return null;
+  const card = el("div", "load-notice"), actions = el("div", "actions");
+  card.dataset.setup = "moved";
+  actions.appendChild(_button("read", t("common.modal.ok"), "btn-primary"));
+  card.append(el("h4", "", t("gpuMoved.title")), ..._setup.moved.map((x) => el("p", "load-notice-reason",
+    t("before" in x ? "gpuMoved.card" : "gpuMoved.number", x))), el("p", "sub", t("gpuMoved.where")), actions);
+  return card;
+}
+
 /** The card for Chat and Models, null when there is nothing to show or it was put off. */
 export function setupCardNode() {
   const kind = setupCardKind();
-  if (!kind || (_setup.later && kind !== "running")) return null;
+  if (!kind || (_setup.later && kind !== "running")) return _movedNode();
   const card = el("div", "load-notice");
   card.dataset.setup = kind;
   const [title, text, small] = _words(kind);

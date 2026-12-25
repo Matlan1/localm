@@ -481,6 +481,7 @@ export async function refreshMainGpuSelector() {
     const current = typeof data.main_gpu_index === "number" ? data.main_gpu_index : 0;
     sel.value = String(current);
     sel.disabled = data.index_space === "nvidia-smi" || data.index_space === "driver";
+    $("perf-gpu-follows").value = data.gpu_choice_follows || "card";
     row.hidden = false;
     syncIndexSpaceHint(data.index_space ?? null);   // after row.hidden - it reads it
   } catch {
@@ -493,15 +494,15 @@ export async function refreshMainGpuSelector() {
  *  saves on its own instead of waiting for the shared Apply button), then
  *  populate it. */
 export function setupMainGpuSelector() {
-  const sel = $("perf-main-gpu");
+  const sel = $("perf-main-gpu"), follows = $("perf-gpu-follows");
   if (!sel) return;
-  sel.onchange = async () => {
-    const idx = Number(sel.value);
-    if (!Number.isInteger(idx) || idx < 0) return;   // options are always valid indices
+  sel.onchange = follows.onchange = async (e) => {
+    const idx = Number(sel.value), main = e.target === sel;
+    if (main && (!Number.isInteger(idx) || idx < 0)) return;   // options are always valid indices
     try {
       const r = await fetch("/v1/config", {
         method: "PATCH", headers: authHeaders(),
-        body: JSON.stringify({ main_gpu_index: idx }),
+        body: JSON.stringify(main ? { main_gpu_index: idx } : { gpu_choice_follows: follows.value }),
       });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
       toast(t("settings.perf.savedNextLoad"));

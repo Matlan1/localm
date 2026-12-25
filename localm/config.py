@@ -967,6 +967,10 @@ DEFAULT_CONFIG: dict = {
     # at load time is dropped with a logged warning, not trusted blindly (see
     # discover.resolve_gpu_split).
     "gpu_split_indices": None,
+    # What stays when the cards get other numbers, "card" or "number", and the names of
+    # the chosen cards with the news about them (localm/gpu_choice.py).
+    "gpu_choice_follows": "card",
+    "gpu_choice": None,
     # Optional relative weight per entry in gpu_split_indices (same length,
     # any positive numbers, read as proportions). None means AUTOMATIC: a GGUF
     # load gives each card the layers that fit its free VRAM
