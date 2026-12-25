@@ -20,6 +20,7 @@ async function info({ answers = [NOTHING], detail = {}, removed = { removed: 1, 
     if (u.endsWith("/api/rag/collections")) return ok({ collections: [{ name: "kb", n_docs: 6, n_chunks: 6 }] });
     return ok({});
   } });
+  win.document.getElementById("view-knowledge").classList.add("active");
   runScript(win, 'kbInfoModal("kb");');
   await settle();
   const body = win.document.getElementById("modal-body");
@@ -121,6 +122,19 @@ test("a removal while a sync runs says so, and nothing opens over another window
   end({ removed: 1, kept: [] });
   await settle();
   assert.ok(body.querySelector(".kb-search-input"), "the search the person opened stays");
+});
+
+test("the box does not open over another page when a removal ends there", async () => {
+  let end;
+  const { win, press, looks, toast } = await info({ answers: [{ ...NOTHING, docs: ["a"] }], removed: new Promise((r) => { end = r; }) });
+  await press("Remove 1 document");
+  await press("Remove 1 document");
+  win.document.getElementById("view-knowledge").classList.remove("active");
+  end({ removed: 1, kept: [] });
+  await settle();
+  assert.equal(win.document.getElementById("modal").style.display, "none");
+  assert.equal(looks.length, 1);
+  assert.equal(toast(), "Removed");
 });
 
 test("a look that fails is said, and a collection without folders and missing files is not looked at", async () => {

@@ -1219,7 +1219,7 @@ async function paintGone(box, name) {
         removingGone = false;
         refreshKnowledgePage();
       }
-      if ($("modal").style.display === "none") kbInfoModal(name);
+      if ($("modal").style.display === "none" && $("view-knowledge").classList.contains("active")) kbInfoModal(name);
     };
     const row = el("div", "kb-folder");
     row.append(foldOut(said, () => docs.map((path) => el("div", "log-entry", path))), remove);

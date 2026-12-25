@@ -2095,10 +2095,12 @@ async def rag_gone(name: str, request: Request):
 
 @_router.post("/api/rag/collections/{name}/remove-gone")
 async def rag_remove_gone(name: str, req: RagRemoveGoneRequest, request: Request):
-    """Remove exactly the named documents and folders, each only when it is still gone."""
+    """Remove exactly the named documents, and for the owner folders, each only when it is still gone."""
+    import localm.inference.http_server as _hs
     coll = await _get_collection_off_loop(name)
     _require_rag_confinement(name, request)
-    return await _write_off_loop(lambda: coll.remove_gone(req.docs, req.folders))
+    owner = _hs.caller_is_operator(request)
+    return await _write_off_loop(lambda: coll.remove_gone(req.docs, req.folders if owner else []))
 
 
 def _extract_refusal(message: str, filename: str) -> str:

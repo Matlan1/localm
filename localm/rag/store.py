@@ -664,11 +664,19 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                 unsure.append(root)
         return gone, unsure, sorted(d for d in docs if self._meta["docs"][d].get("missing"))
 
+    def _gone_now(self, paths: list) -> set:
+        """Those of *paths*, documents and folders of this collection, that are gone. An uploaded
+        document never is, and nothing that _GONE_LOOK_S leaves no time for."""
+        end, roots = time.monotonic() + _GONE_LOOK_S, self.roots()
+        known = {d for d in self._meta.get("docs", {}) if not d.startswith("upload:")}.union(roots)
+        return {p for p in dict.fromkeys(paths) if p in known and time.monotonic() < end
+                and (self.folder_is_gone(p) if p in roots else is_gone(p))}
+
     def remove_gone(self, docs: list, folders: list) -> dict:
-        """Take *docs* and the records of *folders* out, each only when it is gone now. Returns
-        ``{"removed": number of documents, "kept": what is there, could not be looked at in time or
-        was uploaded}``; the record of a folder with something kept in it stays. Raises
-        :class:`CollectionLockedError` when another run of this process holds the collection for longer than _GONE_WAIT_S."""
+        """Take *docs* and the records of *folders* out, each only when it is gone before and behind
+        the locks. Returns ``{"removed": number of documents, "kept": the others}``; the record of a folder
+        with something kept in it stays. Raises :class:`CollectionLockedError` after _GONE_WAIT_S."""
+        gone = self._gone_now([*docs, *folders])
         lock = _collection_lock(self.name)
         if not lock.acquire(timeout=_GONE_WAIT_S):
             raise CollectionLockedError(self.name, None, _GONE_WAIT_S, same_process=True)
@@ -677,21 +685,18 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                 if not self.exists():
                     return {"removed": 0, "kept": []}
                 self._load(use_cache=False)
-                end = time.monotonic() + _GONE_LOOK_S
                 here = [d for d in dict.fromkeys(docs) if d in self._meta["docs"]]
                 away = [f for f in dict.fromkeys(folders) if f in self.roots()]
-                looks = [(d, is_gone) for d in here] + [(f, self.folder_is_gone) for f in away]
-                kept = [p for p, look in looks
-                        if p.startswith("upload:") or time.monotonic() > end or not look(p)]
-                gone = set(here).difference(kept)
-                self._drop_docs(gone)
+                gone = self._gone_now([p for p in [*here, *away] if p in gone])
+                kept = [p for p in [*here, *away] if p not in gone]
+                self._drop_docs(gone.intersection(here))
                 inside = [r for r in self.roots() if any(_under(r, f) for f in away)
                           and not any(_under(k, r) for k in kept)]
                 for root in inside:
                     del self._meta["roots"][root]
-                if gone or inside:
+                if gone:
                     self._save()
-                return {"removed": len(gone), "kept": kept}
+                return {"removed": len(gone.intersection(here)), "kept": kept}
         finally:
             lock.release()
 

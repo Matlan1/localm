@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 
 from localm.rag import store
 from localm.rag.store import Collection
+from tests.test_jobs_rag_kind import _rag_job
 from tests.test_rag_confinement import _scoped_rag_app, rag_route_app  # noqa: F401
 
 NAMES = [f"note{i}.txt" for i in range(1, 7)]
@@ -268,6 +269,11 @@ def test_another_key_sees_no_folder_that_holds_none_of_its_documents(tmp_path, m
     monkeypatch.setattr(Collection, "folder_is_gone", lambda self, f: None if f.endswith("away") else real(self, f))
     with TestClient(app) as client:
         gone = client.get("/api/rag/collections/kb/gone", headers=key).json()
+        full = gone["folders"][0]
+        for folders in ([str(home / "empty")], [full["folder"]]):
+            answer = client.post("/api/rag/collections/kb/remove-gone", headers=key, json={"docs": full["docs"], "folders": folders})
+            assert answer.status_code == 200 and answer.json()["kept"] == []
+    assert len(Collection("kb").roots()) == 3 and len(Collection("kb")._meta["docs"]) == 1
     assert [os.path.basename(f["folder"]) for f in gone["folders"]] == ["full"] and gone["unsure"] == []
 
 
@@ -281,3 +287,31 @@ def test_a_file_that_is_back_keeps_only_the_record_of_its_own_folder(kb):
     answer = _remove(client, docs=docs, folders=[str(boats), str(rivers)])
     assert answer == {"removed": 11, "kept": [str(rivers / NAMES[0]), str(rivers)]}
     assert Collection("kb").roots() == [str(rivers)]
+
+
+def test_an_emptied_folder_is_not_offered_only_its_flagged_files(kb):
+    client, boats, _rivers = kb
+    for name in NAMES:
+        (boats / name).unlink()
+    assert _look(client) == {"folders": [], "docs": [], "drives": [], "unsure": []}
+    Collection("kb").resync()
+    gone = _look(client)
+    assert gone["folders"] == gone["unsure"] == [] and len(gone["docs"]) == 6
+    _remove(client, docs=gone["docs"])
+    assert _docs() == set() and str(boats) in Collection("kb").roots()
+
+
+def test_the_sync_of_a_collection_works_again_after_a_missing_drive_is_removed(kb, monkeypatch):
+    from localm.plugins.builtin.jobs.runner import run_job
+    client, boats, rivers = kb
+    shutil.rmtree(boats)
+    shutil.rmtree(rivers)
+    drive, real = Path(boats).anchor, store.is_gone
+    monkeypatch.setattr(store, "is_gone", lambda path: True if path == drive else real(path))
+    assert run_job(_rag_job(collection="kb"), engine=None)["status"] == "error"
+    gone = _look(client)
+    assert gone["drives"] == [drive]
+    _remove(client, docs=[d for f in gone["folders"] for d in f["docs"]], folders=[f["folder"] for f in gone["folders"]])
+    assert Collection("kb").roots() == []
+    result = run_job(_rag_job(collection="kb"), engine=None)
+    assert result["status"] != "error", result
