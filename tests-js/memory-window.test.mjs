@@ -664,7 +664,7 @@ test("the search model: a reason of the server is told without its commands", as
   await job.end("failed", "error: Network access is off. Turn it on, or turn on \"Allow model downloads while network access is off\", "
     + "in Settings > Server & network; or run: localm config net_mode ask (or: localm config net_allow_model_downloads true)");
   assert.match(offer(p), /Network access is off\. Turn it on, or turn on "Allow model downloads/);
-  assert.doesNotMatch(offer(p), /localm config/);
+  assert.doesNotMatch(offer(p), /localm config|\.\./);
 });
 
 test("the search model: a lost connection is no failure, and only an error line is a reason", async () => {

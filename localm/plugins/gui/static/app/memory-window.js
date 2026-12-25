@@ -447,7 +447,7 @@ function downloadReason(said) {
   const why = (inner ? inner[1] : said).trim().replace(/[.\s]+$/, "");
   if (/getaddrinfo|name resolution|connect|timed? ?out|max retries|unreachable|network is/i.test(why)) return t("memory.window.noConnection");
   if (/no space|disk full|errno 28/i.test(why)) return t("memory.window.noSpace");
-  return pageText(why);
+  return pageText(why).replace(/\.$/, "");
 }
 
 function downloadText(d) {
