@@ -47,8 +47,8 @@ _DENO = TestTool(
 _MAVEN = TestTool(
     name="maven", labels="maven|mvn", covers=_JVM_FILES, programs={"mvn": "mvn", "mvnw": "mvn"},
     asks="own", project_files=("pom.xml",), module_files=("pom.xml",),
-    hint="extra_args=\"-Dtest=ClassName#method\"", by_class=("-Dsurefire.failIfNoSpecifiedTests=false -Dtest=", "{}", ","),
-    picks=r"-D(?:it\.)?test",
+    hint="extra_args=\"-Dtest=ClassName#method\"", picks=r"-D(?:it\.)?test",
+    by_class=("-Dsurefire.failIfNoSpecifiedTests=false -Dtest=", "{}", ","),
 )
 
 _GRADLE = TestTool(
@@ -61,8 +61,8 @@ _GRADLE = TestTool(
 
 _DOTNET = TestTool(
     name="dotnet", labels="dotnet", covers=(".cs", ".fs", ".vb"), programs={"dotnet": "dotnet"},
-    asks="word", hint="extra_args=\"--filter FullyQualifiedName~Name\"",
-    by_class=("--filter ", "FullyQualifiedName~{}", "|"), picks=r"--filter[\w-]*",
+    asks="word", hint="extra_args=\"--filter FullyQualifiedName~Name\"", picks=r"--filter[\w-]*",
+    by_class=("--filter ", "FullyQualifiedName~{}", "|"),
     without={"project_files": _OWN_CHECK, "module_files": _NO_MODULES},
 )
 

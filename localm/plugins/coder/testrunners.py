@@ -21,7 +21,7 @@ import re
 import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Callable, Optional, Union
+from typing import Any, Callable, Optional, Union
 
 from . import languages
 from .testcalls import is_test_command, runs_tests  # noqa: F401
@@ -681,23 +681,26 @@ def picked(kind: str, cwd: Path, files: list[str]) -> list[tuple[list[str], str,
         return whole
     before, each, between = by_class
     runs = []
-    for module, mine in _grouped(files, lambda file: module_of(cwd, kind, file) or "."):
+    for module, mine in grouped(files, lambda file: module_of(cwd, kind, file) or ".").items():
         names = dict.fromkeys(name for file in mine for name in (Path(file).stem, *_TEST_CLASS.findall(_read(cwd / file))))
         extra = before + between.join(each.format(name) for name in names)
         runs.append((mine, module, extra if len(extra) < 6000 else ""))
     return runs
 
 
-def _grouped(files: list[str], key: Callable[[str], str]) -> list[tuple[str, list[str]]]:
-    """The *files* with the same *key* together, in order."""
-    return [(name, [f for f in files if key(f) == name]) for name in dict.fromkeys(map(key, files))]
+def grouped(files: list[str], key: Callable[[str], Any]) -> dict[Any, list[str]]:
+    """The *files* by their *key*, in order."""
+    found: dict[Any, list[str]] = {}
+    for file in files:
+        found.setdefault(key(file), []).append(file)
+    return found
 
 
 def _go_packages(cwd: Path, files: list[str]) -> list[tuple[list[str], str, str]]:
     """:func:`picked` for Go. With a file that holds no test itself all tests of its package run."""
     from .tools.shell import _RE_GO_TEST
     runs = []
-    for folder, mine in _grouped(files, lambda file: Path(file).parent.as_posix()):
+    for folder, mine in grouped(files, lambda file: Path(file).parent.as_posix()).items():
         tests = {f: _RE_GO_TEST.findall(_read(cwd / f)) for f in (
             *mine, *(p.relative_to(cwd).as_posix() for p in sorted((cwd / folder).glob("*_test.go"))))}
         names = [name for f in mine for name in tests[f]] if all(tests[f] for f in mine) else []

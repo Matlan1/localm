@@ -32,7 +32,6 @@ _FAILURE_LINE = re.compile(
     rf"\bFAILED\b|\bERROR\b|^\s*FAIL\s|Error\b|Traceback|\.{_SUFFIX}:(?:line )?\d+|^E ")
 # The test families whose runners name a file with its folder and run the files they are given.
 _BY_FILE = ("python", "js")
-# The endings of the code that some runner tests.
 _TESTED = frozenset(ending for tool in languages.TEST_TOOLS for ending in tool.covers)
 # An option that picks some of the tests; the word after it is its value.
 _PICKS = re.compile(r"-[kmt]|--(?:lf|last-failed|ff|failed-first|sw|stepwise|deselect|grep|filter"
@@ -134,8 +133,7 @@ class TestRun:
 
     def reaches(self, path: Path) -> bool:
         """Whether, with no file or folder in its command, it takes in the file *path*: a runner of its language, of any
-        for a file of none, in a folder above it. One in the folder of another package does not, nor a ``flat`` one for
-        a file in a folder below."""
+        for a file of none, in a folder above it, that of no other package, with ``flat`` in the same folder."""
         above, base, suffix = list(path.parents), self.base.resolve(), path.suffix.lower()
         covered = self.languages()
         if self.files or self.folders or base not in above or not covered or suffix not in covered and suffix in _TESTED:
@@ -179,6 +177,7 @@ _LEAVES_OUT = re.compile(r"--(?:deselect|ignore|ignore-glob|skip|exclude|exclude
                          r"|-(?:skip|E|LE|x)")
 # The options in _PICKS and those of go test and CTest that pick tests by name.
 _PICKS_BY_NAME = re.compile(_PICKS.pattern + "|-run|-R")
+_CHOOSES = re.compile(_PICKS_BY_NAME.pattern + r"|--tests?|-Dtest=.*")
 
 
 def _said(name: str) -> str:
@@ -576,8 +575,8 @@ class SessionTests:
             new.files |= self._test_files_in(word.split("::")[0], base)
             named = target.is_file() and bool(test_file_kind(target.as_posix()))
             new.part = new.part or "::" in word or not named
-            new.own_way = new.own_way or not (named or picks or _PICKS.fullmatch(word))
-            picks = bool(_PICKS.fullmatch(word)) and "=" not in word
+            new.own_way = new.own_way or not (named or picks or _CHOOSES.fullmatch(word) or word in new.picked and runner.startswith("cargo"))
+            picks = bool(_CHOOSES.fullmatch(word)) and "=" not in word
         new.place = None if words is None or moved else tuple(sorted(place))
         if new.state == "did not finish":
             self.cut = new
@@ -964,9 +963,9 @@ def _other_patterns(rel: str, kind: str) -> tuple[re.Pattern, re.Pattern]:
 
 def covering_tests(cwd: Path, written: list[str]) -> tuple[list[str], list[str]]:
     """``(tests, uncovered)``: the test files that cover the code files in
-    *written* (the file itself when it holds tests, a test named for the file, or one that imports its module or names
-    its class), at most ``_MAX_COVERING_PER_FILE`` per file with the named ones first, and the written code
-    files no test was found for."""
+    *written* (the file itself when it holds tests, a test named for the file, or one that uses it), at most
+    ``_MAX_COVERING_PER_FILE`` per file with the named ones first, and the written
+    code files no test was found for."""
     code = _code_files(written)
     if not code:
         return [], []
@@ -1056,25 +1055,22 @@ def _command(cwd: Path, kind: str, files: list[str]):
 
 def _by_part(cwd: Path, files: list[str]) -> dict[Path, list[str]]:
     """The *files* by the folder of the part of the project they lie in, *cwd* for those in none."""
+    from .testrunners import grouped
     from .tools.shell import _part_of
     parts = {folder: _part_of(cwd, folder.as_posix()) for folder in {Path(rel).parent for rel in files}}
-    found: dict[Path, list[str]] = {}
-    for rel in files:
-        part = parts[Path(rel).parent]
-        found.setdefault(part[0] if part else cwd.resolve(), []).append(rel)
-    return found
+    return grouped(files, lambda rel: (parts[Path(rel).parent] or (cwd.resolve(),))[0])
 
 
-# How a build says that it could not begin: a package cannot be fetched, or nothing is there for what was asked.
+# How a run says that it could not begin: a package cannot be fetched, a program or what was asked for is not there.
 _NOT_BEGUN = re.compile(
-    r"Could not (?:resolve|GET|transfer artifact|find artifact)|failed to (?:get|download|load source)|dial tcp"
-    r"|\bNU1\d{3}\b|\bMSB1003\b|no test target named|No tests found for given includes")
+    r"Could not (?:resolve|GET|transfer artifact|find artifact)|failed to (?:get|download|load source)|dial tcp|\boffline mode\b"
+    r"|module lookup disabled|\berror NU1\d{3}\b|\bMSB1003\b|no test target named|No tests found for given includes|Failed loading https?://"
+    r"|^\S*sh: (?:(?:line )?\d+: )?\S+: (?:command )?not found$|' is not recognized as an internal or external command", re.M)
 
 
 def _run_part(cwd: Path, root: Path, files: list[str], cancel: Optional[Callable]) -> list[tuple[str, list[str], str]]:
-    """``(state, files, output)`` of each run of the test *files*, all of one language and in the part *root* of the
-    project, with the tool that part has for them, judged as run_tests judges it: a state of ``SessionRun``, where one
-    that failed without naming a test is ``inconclusive`` when its build could not begin."""
+    """``(state, files, output)`` of each run of the test *files*, of one language in the part *root* of the project, as
+    run_tests runs and judges them: a state of ``SessionRun``, ``inconclusive`` too when a build could not begin."""
     from .testrunners import NotRunnable, picked, tool_for
     from .tools import shell
     inside = {(cwd.resolve() / rel).relative_to(root).as_posix(): rel for rel in files}
@@ -1088,7 +1084,7 @@ def _run_part(cwd: Path, root: Path, files: list[str], cancel: Optional[Callable
     for mine, path, extra in picked(tool, root, list(inside)):
         done = shell._run_tests(root, tool, path, extra, cancel)
         text, why = done.test_output or done.output, (done.why or {}).get("code", "")
-        failed = why in ("tests_failed", "tests_red", "build_failed") or why == "exit" and not _NOT_BEGUN.search(text)
+        failed = why in ("tests_failed", "tests_red") or why in ("exit", "build_failed") and not _NOT_BEGUN.search(text)
         runs.append(("passed" if done.tests_ran else "unfinished" if why == "time_limit" else
                      "failed" if failed else "inconclusive", [inside[f] for f in mine], text))
     return runs
@@ -1123,11 +1119,11 @@ def runners_of(cwd: Path) -> list:
 def run_session_tests(cwd: Path, files: list[str],
                       cancel: Optional[Callable[[], bool]] = None) -> SessionRun:
     """Run the test *files* (relative to *cwd*), each language with the
-    project's own runner: Python and JavaScript in one run each, stopped only when it prints nothing and uses no CPU
-    for ``TEST_IDLE_TIMEOUT_S`` seconds, any other as run_tests does (``_run_part``). A file no runner here collects, or that a
+    project's own runner, stopping a run only when it prints nothing and uses no CPU for
+    ``TEST_IDLE_TIMEOUT_S`` seconds. A file no runner here collects, or that a
     green script of the project does not seem to have run, is listed in ``unrun``."""
     from .testcalls import PASSED, all_skipped, verdict
-    from .testresults import FAILED, NONE, UNSURE, read_run, test_env
+    from .testresults import FAILED, NONE, UNSURE, read_failed, read_run, test_env
     from .tools import shell
     from .tools.base import _partial_on_timeout, run_subprocess
     groups, other = _group(cwd, files)
@@ -1164,7 +1160,8 @@ def run_session_tests(cwd: Path, files: list[str],
         result = run_subprocess(launch, cwd, timeout=None, cancel=cancel,
                                 idle_timeout=TEST_IDLE_TIMEOUT_S, env=test_env(cmd))
         text = f"{result.stdout or ''}{result.stderr or ''}".strip()
-        read = read_run(cmd, text)[0] if result.returncode == 0 else FAILED
+        read = read_run(cmd, text)[0] if result.returncode == 0 else NONE if _NOT_BEGUN.search(text) and not verdict(
+            text) else read_failed(cmd, text)[0] or FAILED
         if result.not_found or result.error is not None:
             outcome.unrun += members
             outputs.append(f"not run ({kind}): {result.error or cmd[0] + ' not found'}")

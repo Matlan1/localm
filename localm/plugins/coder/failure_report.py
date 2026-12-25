@@ -128,6 +128,9 @@ _TOOLS = (
     _Tool(re.compile(r"^(\S.*?) => \S+:\d+:\d+$"), re.compile(r"^(?: FAILURES|FAILED \| )"),
           re.compile(r"^FAILED \| \d+ passed.*"), re.compile(r"Error|error:|^\s*[-+] |^\s+at "),
           re.compile(r"^ ERRORS$"), re.compile(r"^ FAILURES$"), has=re.compile(r"^(?:ok|FAILED) \| \d+ passed")),
+    # bun
+    _Tool(re.compile(r"^\(fail\) (\S.*?)(?: \[[\d.]+m?s\])?$"), re.compile(r"^\((?:pass|skip|todo)\) |^ *\d+ pass$"),
+          re.compile(r"^ *[1-9]\d* fail$"), re.compile(r"error:|Expected|Received"), before=re.compile(r"^bun test v")),
     # CTest
     _Tool(re.compile(r"^ *\d+/\d+ Test +#\d+: (?=.*\*\*\*(?!Skipped|Not Run \(Disabled\)))(\S+(?: [^ .]\S*)*)"),
           re.compile(r"^ *(?:\d+/\d+ Test |Start +\d+: |\d+% tests passed)"),

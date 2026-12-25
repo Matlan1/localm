@@ -9,7 +9,6 @@ package imports nothing else from localm.
 
 from __future__ import annotations
 
-import os
 import re
 from typing import Optional
 
@@ -61,7 +60,7 @@ def of_ending() -> dict[str, str]:
 
 def of_file(path: str) -> Optional[Language]:
     """The language of the file *path* by its ending."""
-    return _BY_ENDING.get(os.path.splitext(path)[1].lower())
+    return _BY_ENDING.get("." + path.rpartition(".")[2].lower())
 
 
 def test_family(path: str) -> str:

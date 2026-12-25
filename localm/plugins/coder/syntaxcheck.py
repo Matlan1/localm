@@ -12,8 +12,8 @@ Other languages get a note, never a refusal: ``gofmt -e`` for Go and
 ``rustfmt`` for Rust when installed (parse only, nothing built or run), else
 the tree-sitter parser for Java, C, C++, C#, TypeScript, JavaScript, Go, Rust,
 Kotlin, PHP, Ruby, Swift and Scala. tree-sitter knows only the newest grammar and mis-parses some macros, so
-its note says the code may be valid. A note names only what the text before the edit did
-not have already. For Java, C and C++ with the project's
+its note says the code may be valid. A note names only
+what the text before the edit did not have. For Java, C and C++ with the project's
 compiler installed and a release or standard known, ``versioncheck`` first
 reports what only the project's own release or standard rejects.
 """
@@ -133,8 +133,7 @@ def python_fallback_error(text: str, name: str = "<syntax check>") -> Optional[s
 def python_fallback_note(path: Path, text: str, judge: PythonJudge, before: Optional[str] = None) -> Optional[str]:
     """For a fallback judge (no interpreter of the project's version): what the
     tree-sitter Python grammar, then localm's own Python, report about *text*,
-    as a note that never orders a rewrite; None when both parse it or the text
-    *before* had the same errors."""
+    as a note that never orders a rewrite; None without an error that *before* had not."""
     target = judge.target or "the project's version"
     found = _new_tree_errors("python", text, before)
     if found == []:
@@ -219,9 +218,8 @@ def _tree_sitter_errors(key: str, text: str) -> Optional[list[_Error]]:
 
 
 def _new_tree_errors(key: str, text: str, before: Optional[str]) -> Optional[list[_Error]]:
-    """:func:`_tree_sitter_errors` of *text* without those of *before*: the errors in the lines that the grammar cannot
-    read now and could then, else those lines. Of these the ones the edit wrote, else, when more are unread than
-    before, those with a text that was read everywhere."""
+    """:func:`_tree_sitter_errors` in the lines of *text* that the grammar could read in *before*, else those lines: the
+    ones the edit wrote or, when more are unread than before, those with a text that was read everywhere."""
     errors = _tree_sitter_errors(key, text)
     if not errors or not before or not _tree_sitter_errors(key, before):
         return errors
@@ -268,9 +266,8 @@ def _run_formatter(argv: list[str], text: str) -> list[tuple[int, str]]:
         if argv[-1] == "-e":
             (Path(folder) / _GO_FILE).write_text(text, encoding="utf-8", newline="")
             argv = [*argv, str(Path(folder) / _GO_FILE)]
-        done = subprocess.run(argv, input=text.encode("utf-8"), capture_output=True,
-                              timeout=TOOL_TIMEOUT_S, creationflags=_NO_WINDOW,
-                              cwd=os.path.dirname(argv[0]) or None, check=False,
+        done = subprocess.run(argv, input=text.encode("utf-8"), capture_output=True, timeout=TOOL_TIMEOUT_S,
+                              creationflags=_NO_WINDOW, cwd=os.path.dirname(argv[0]) or None, check=False,
                               env=user_command_env())
     if done.returncode == 0:
         return []

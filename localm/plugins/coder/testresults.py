@@ -96,9 +96,8 @@ def _goals(words: list[str]) -> list[str]:
 
 
 def _asks_js(name: str, words: list[str]) -> bool:
-    """The project's ``test`` script; ``bun test`` starts bun's own test runner."""
-    return name != "bun" and (words[:1] == ["test"] or words[:2] == ["run", "test"]
-                              or name == "npm" and words[:1] in (["t"], ["tst"]))
+    """The project's ``test`` script, or bun's own test runner."""
+    return words[:1] == ["test"] or words[:2] == ["run", "test"] or name == "npm" and words[:1] in (["t"], ["tst"])
 
 
 def _asks_make(name: str, words: list[str]) -> bool:
@@ -123,6 +122,8 @@ def narrows(program: Optional[str], extra_args: str) -> bool:
 
 
 def _go(text: str) -> tuple[str, str]:
+    if re.search(r"^\s*--- SKIP: ", text, re.M) and not re.search(r"^\s*--- (?:PASS|FAIL): ", text, re.M):
+        return NONE, SKIPPED
     lines = re.findall(r"^(?:ok[ \t]|\?[ \t]).*$", text, re.M)
     if any(ln.startswith("ok") and "[no tests to run]" not in ln for ln in lines):
         return RAN, ""
@@ -181,7 +182,7 @@ def _maven(text: str) -> tuple[str, str]:
         return NONE, "Maven found no test that matches, or skipped them all"
     if "Tests are skipped." in text:
         return NONE, "the project's build skips the tests"
-    if "No tests to run." in text:
+    if "No tests to run." in text or "BUILD SUCCESS" in text and re.search(r"--- \S*surefire\S*:test \(", text):
         return NONE, "Maven found no tests"
     return UNREAD, ""
 
@@ -272,7 +273,7 @@ _RAN_COUNT = re.compile(
 _RAN_WORD = re.compile(
     r"[pPsSeE](?<!\w.)(?i:(?<=p)ass(?:ed)?(?:[ \t]*\]|:)?[ \t]+[1-9]|(?<=e)xecuted [1-9]"
     r"|(?<=s)ucc(?:eeded|ess|essful)(?:[ \t]*\]|:)?[ \t]+[1-9])")
-_RAN_LINE = re.compile(r"^(?:[ \t]*(?:PASS\b|Ran [1-9])|All tests (?:passed|successful)\b)", re.M | re.IGNORECASE)
+_RAN_LINE = re.compile(r"^(?:[ \t]*(?:PASS\b|Ran [1-9](?!\d* tests? across ))|All tests (?:passed|successful)\b)", re.M | re.IGNORECASE)
 # A result line of the Test Anything Protocol, and one of a test that ran.
 _TAP_LINE = re.compile(r"^[ \t]*(?:not )?ok \d+\b.*$", re.M)
 _TAP_RAN = re.compile(r"^[ \t]*(?:not )?ok [1-9]\d*\b(?!.*#[ \t]*(?:SKIP|TODO))", re.M | re.IGNORECASE)
@@ -285,6 +286,7 @@ _FAILED_LINE = re.compile(
     r"|^Total tests: \d+\s*\n(?: *(?:Passed|Skipped): +\d+ *\n){0,2} *Failed: +[1-9]"
     r"|^# PASS: +\d+ *\n(?:# [A-Z]+: +\d+ *\n){0,4}# (?:FAIL|XPASS|ERROR): +[1-9]"
     r"|^(\S{1,4}) pass[ \t]+\d+[ \t]*\n\1 fail[ \t]+[1-9]"
+    r"|^[ \t]*\d+ pass\n(?:[ \t]*\d+ (?:skip|todo)\n)*[ \t]*[1-9]\d* fail$"
     r"|^[ \t]*\d+ passing\b.*\n(?:[ \t]*\d+ pending[ \t]*\n)?[ \t]*[1-9]\d* failing\b"
     r"|^[ \t]*[1-9]\d* failed[ \t]*\n(?: {4}\S.*\u203a |(?:(?: {4}|[ \t]*\d+ (?:flaky|skipped|interrupted|did not run)).*\n)"
     r"{0,50}[ \t]*\d+ passed \([\d.]+(?:ms|[smh])\))", re.M)
@@ -307,13 +309,14 @@ _ALL_SKIPPED = re.compile(
 # A line of a program's log that begins like pytest's line for a failed test.
 _LOG_LINE = re.compile(r"^ERROR (?!\S*\.py::)\S+::.*$", re.M)
 _CHECK_MARK = re.compile(r"^[ \t]*[\u2713\u2714\u221a\u2715\u2716\u00d7]", re.M)
-# The words of jest, vitest, mocha and node --test for a run without tests, and for skipped tests.
+# The words of jest, vitest, mocha, node --test and bun for a run without tests, without a test file, and for skipped tests.
 _JS_NONE = re.compile(
-    r"^No tests? (?:files? )?found\b|^[ \t]*0 passing\b|^\S{1,4} pass 0[ \t]*$"
+    r"^No tests? (?:files? )?found\b|^[ \t]*0 pass(?:ing\b|$)|^\S{1,4} pass 0[ \t]*$"
     r"|^[ \t]*Tests:?[ \t]+(?:[1-9]\d* (?:skipped|todo)(?:, | \| |[ \t]+))+(?:\d+ total|\(\d+\))", re.M)
 # What the test script prints that npm init writes.
 _NPM_STUB = re.compile(r"^Error: no test specified[ \t]*$", re.M)
-_JS_SKIPPED = re.compile(r"^[ \t]*[1-9]\d* pending\b|^\S{1,4} (?:skipped|todo) [1-9]|^[ \t]*Tests:?[ \t]", re.M)
+_JS_NO_FILES = re.compile(r"^(?:Error: )?No tests? (?:files? )?found\b|^error: regex \".*\" matched 0 tests|\ACould not find '[^'\n]*'\s*\Z", re.M)
+_JS_SKIPPED = re.compile(r"^[ \t]*[1-9]\d* (?:pending\b|skip$)|^\S{1,4} (?:skipped|todo) [1-9]|^[ \t]*Tests:?[ \t]", re.M)
 
 
 def _by_any_tool(text: str) -> tuple[str, str]:
@@ -391,8 +394,8 @@ def read_run(command: Union[list, tuple, str], output: str) -> tuple[str, str]:
     program = test_program(command)
     state, why = read_tests(program, output)
     text = _ANSI.sub("", (output or "").replace("\r\n", "\n"))
-    if program is None and _ALL_SKIPPED.search(text) and all_skipped(text):
-        return NONE, SKIPPED
+    if program is None and (_JS_NONE.search(text) and _js(text)[0] == NONE or _ALL_SKIPPED.search(text) and all_skipped(text)):
+        return NONE, SKIPPED if all_skipped(text) else _js(text)[1]
     words = ([str(a) for a in command] if isinstance(command, (list, tuple))
              else _WORD.findall(_split(command)[0][-1]))
     if state not in (RAN, UNREAD) or not words or _name(words[0]) not in _MAKES - {"just"}:
@@ -423,7 +426,8 @@ _NOT_BUILT = {
 }
 # A part of a command line that only enters a folder or sets a variable.
 _ENTERS_ONLY = re.compile(r"[\s(]*(?:cd|pushd|export|set)\s")
-_NO_MATCH = re.compile(r"No tests matching pattern .* were executed|^> No tests found for given includes", re.M)
+_NO_MATCH = re.compile(r"No tests matching pattern .* were executed|^> No tests found for given includes"
+                       r"|^> There are test sources present and .* did not discover any tests", re.M)
 
 
 def read_failed(command: Union[list, tuple, str], output: str) -> tuple[str, str]:
@@ -437,6 +441,8 @@ def read_failed(command: Union[list, tuple, str], output: str) -> tuple[str, str
     program, text = test_program(command), _ANSI.sub("", (output or "").replace("\r\n", "\n"))
     if program == "js" and _NPM_STUB.search(text) and _by_any_tool(text)[0] == UNREAD:
         return NONE, NO_SCRIPT
+    if program in (None, "js") and _JS_NO_FILES.search(text) and _by_any_tool(text)[0] in (UNREAD, UNSURE):
+        return NONE, "the test script found no tests"
     if program == "deno" and re.search(r"^error: No test modules found", text, re.M):
         return NONE, "deno found no test files"
     if program not in _NOT_BUILT:
@@ -514,8 +520,7 @@ _NO_INSTALL = {f"{prefix}_{name}": value for prefix in ("npm_config", "pnpm_conf
 
 
 def test_env(command: Union[list, tuple, str]) -> Optional[dict]:
-    """The environment for a test *command*: :func:`english_env`, for the argument list of a pnpm that localm starts
-    itself also one in which it installs nothing; None for the inherited one."""
+    """:func:`english_env` for *command*, for the argument list of a pnpm also one in which it installs nothing."""
     from .testcalls import _name
     env = english_env(command)
     if isinstance(command, str) or not command or _name(str(command[0])) != "pnpm":

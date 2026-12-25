@@ -14,6 +14,7 @@ from typing import Any, Optional, Union
 from localm.pathsafe import is_unc_or_device_path
 from .. import languages
 from ..pyenv import find_any_python, find_project_python
+from ..langdetect import package_manager as _package_manager
 from .base import (
     DONE,
     FAILED as CALL_FAILED,
@@ -1043,8 +1044,7 @@ def _js_test_command(cwd: Path, package_manager: str) -> list[str]:
       forwards the bare flag correctly, and warns that a future yarn "will
       forward any explicit -- as-is to the scripts", which would hand the runner
       a literal ``--`` and demote the flag to a positional argument.
-    * pnpm and bun hand on what follows the script. ``bun test`` is bun's own test runner, used when there is no
-      script; the script is started with ``bun run test``.
+    * pnpm and bun hand on what follows the script; ``bun test`` is bun's own test runner, ``bun run test`` the script.
 
     Positional arguments need no separator on any (``npm test somepath``
     reaches the script), so ``run_tests`` can append its ``path`` after this
@@ -1056,8 +1056,7 @@ def _js_test_command(cwd: Path, package_manager: str) -> list[str]:
     Raises ``testrunners.NotRunnable`` when the package manager is not on PATH
     outside the project (:func:`_runner_path`).
     """
-    script = package_manager == "bun" and _has_js_test_script(cwd)
-    cmd = [_runner_path(package_manager, cwd), *(["run"] if script else []), "test"]
+    cmd = [_runner_path(package_manager, cwd), *(["run"] if package_manager == "bun" and _has_js_test_script(cwd) else []), "test"]
     if _script_runner_takes_no_tests_flag(cwd):
         # npm forwards nothing flag-shaped without the separator; yarn forwards
         # it fine and warns that a future version will pass an explicit `--`
@@ -1068,8 +1067,7 @@ def _js_test_command(cwd: Path, package_manager: str) -> list[str]:
 
 
 def _deno_command(cwd: Path) -> Optional[list[str]]:
-    """``deno task test`` where the deno.json of *cwd* has that task, else ``deno test``; None without a deno.json.
-    Raises ``testrunners.NotRunnable`` as :func:`_js_test_command` does."""
+    """``deno task test`` where the deno.json of *cwd* has that task, else ``deno test``; None without a deno.json."""
     from ..testrunners import _read
     settings = [_read(cwd / name) for name in languages.DENO_FILES if (cwd / name).is_file()]
     if not settings:
@@ -1317,11 +1315,6 @@ def _path_language(cwd: Path, path: str,
         return "js", _js_test_command(cwd, _package_manager(cwd))
     except NotRunnable as e:
         return "blocked", str(e)
-
-
-def _package_manager(cwd: Path) -> str:
-    from ..langdetect import package_manager
-    return package_manager(cwd)
 
 
 def _python_test_command(cwd: Path) -> list[str]:

@@ -312,8 +312,7 @@ def _kotlin(root: Path, text: str, source: str) -> ProjectLanguage:
 
 
 def _jvm(root: Path, names: set[str], top: Optional[Path] = None) -> list[ProjectLanguage]:
-    """Java and Kotlin by the build files *names* in *root*, a module of the build *top* when given. A Gradle root with
-    only a settings file has the languages of its modules."""
+    """Java and Kotlin by the build files *names* in *root*, a module of *top*, or by those of its Gradle modules."""
     found: list[ProjectLanguage] = []
     if "pom.xml" in names:
         text = _read(root / "pom.xml")

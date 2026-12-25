@@ -68,9 +68,8 @@ def _warn_once(exe: str, message: str) -> None:
 
 def new_errors(errors: Iterable[tuple[int, str]], text: str, before: Optional[str],
                look: Callable[[str], Iterable[tuple[int, str]]]) -> list[tuple[int, str]]:
-    """The *errors* of *text*, ``(line, message)`` pairs, without those that *before* had too: *look* gives its errors,
-    and two are the same with the same message and the same text in their line, or, for what is left, both at the end.
-    All for a new or empty file."""
+    """The *errors* of *text*, ``(line, message)`` pairs, without those that *before* had too, as *look* gives them: the
+    same message at the same text of a line or, for what is left, at the end. All for a new or empty file."""
     errors = list(errors)
     if not errors or not before or not before.strip():
         return errors
@@ -316,8 +315,7 @@ def _format(path: Path, text: str, errors: list[tuple[int, str]], command: str,
 def version_note(language: str, path: Path, text: str,
                  ctx: Optional[LanguageContext], before: Optional[str] = None) -> Optional[str]:
     """The note for a Java (*language* ``java``), C or C++ file whose text only
-    the project's own release or standard rejects, with what the text *before* did
-    not have already; None when it passes, when
+    the project's own release or standard rejects; None when it passes or *before* had the same errors, when
     the version, the compiler or a newer release to compare with is not
     available, or in a restricted session. Never raises."""
     if ctx is None or ctx.restricted or language not in ("java", "c", "cpp"):

@@ -124,8 +124,7 @@ def _target_version(path: Path) -> Optional[str]:
 
 
 def _without_place(findings: list[str], read: Callable[[str], str]) -> list[tuple[str, str, str]]:
-    """Each of the *findings* as its path, its message without a line number, and the text of its line in the file
-    that *read* gives for the path."""
+    """Each finding as its path, its message without a line number, and the text of its line in what *read* gives."""
     parts = [_FINDING.findall(line)[0] for line in findings]
     lines = {path: read(path).splitlines() for path in {path for path, _, _ in parts}}
     return [(path, re.sub(r"\bline \d+", "line", said), "".join(lines[path][int(at) - 1:int(at)]).strip())
@@ -135,8 +134,7 @@ def _without_place(findings: list[str], read: Callable[[str], str]) -> list[tupl
 def run_diagnostics(cwd: Path, paths: Sequence[Path], before: Mapping[Path, Optional[str]] | None = None) -> Optional[str]:
     """The ``[ruff]`` block for the Python files in *paths*, or None when there is
     nothing to say (ruff absent, opted out, stopped after repeated failures, no
-    Python file, or no findings). *before* holds the text a file had before the
-    edit: a finding it had already is left out.
+    Python file, or no findings). A finding that the text of *before* had is left out.
 
     A timeout or a ruff failure returns a one-line note instead of None, because
     silence would read as a clean result."""
@@ -183,9 +181,8 @@ def run_diagnostics(cwd: Path, paths: Sequence[Path], before: Mapping[Path, Opti
         for p in py if now else ():
             if (old := (before or {}).get(p)) and any(shown in old for *_, shown in now):
                 was = subprocess.run(
-                    [*argv[:argv.index("--")], "--stdin-filename", _target_arg(p, cwd), "-"], cwd=str(cwd),
-                    input=old, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                    timeout=TIMEOUT_SECONDS, **kwargs)
+                    [*argv[:argv.index("--")], "--stdin-filename", _target_arg(p, cwd), "-"], cwd=str(cwd), input=old,
+                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TIMEOUT_SECONDS, **kwargs)
                 had += _without_place(_finding_lines(was.stdout), lambda _path, old=old: old)
     except subprocess.TimeoutExpired:
         return _note_failure(

@@ -785,7 +785,7 @@ def _said_not_started(call: RunnerCall, code: str, text: str) -> bool:
     program that starts it in ``call.part`` or the shell reports that no test was
     started."""
     if call.runner == "pytest" and (code == "5" or code == "4" and re.search(
-            r"^ERROR: (?:usage: |file or directory not found: )", text, re.MULTILINE)):
+            r"^ERROR: (?:usage: |(?:file or directory )?not found: )", text, re.MULTILINE)):
         return "INTERNALERROR" not in text
     if call.runner in ("unittest", "pytest") and code == "5":
         return True
