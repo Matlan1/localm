@@ -27,6 +27,7 @@ from typing import Callable, Iterator, Optional
 from xml.etree import ElementTree
 
 from localm.config import coder_command_mark, user_command_env
+from localm.jsonreply import loads
 
 from . import languages
 from .own_run import NOT_FETCHED, telling_line
@@ -207,7 +208,7 @@ def _named_files(path: Path, linter: languages.Linter) -> Iterator[str]:
             reader.read_string(_read(path))
             data = dict(reader[section])
         yield from (str(value) for key, value in data.items() if any(fnmatch(key, name) for name in linter.reports))
-    except (ElementTree.ParseError, configparser.Error, ValueError, KeyError, TypeError, AttributeError, OSError):
+    except (ElementTree.ParseError, configparser.Error, ValueError, KeyError, TypeError, AttributeError, OSError, RecursionError):
         return                                           # the program cannot read them either
 
 
@@ -476,7 +477,7 @@ def _same(path: Path) -> str:
     return os.path.normcase(os.path.realpath(path))
 
 
-def _judged(cwd: Path, linter: languages.Linter, code: int, text: str, files: list[str]) -> tuple[dict[str, str], dict[str, str], list[str]]:
+def _judged(cwd: Path, linter: languages.Linter, code: Optional[int], text: str, files: list[str]) -> tuple[dict[str, str], dict[str, str], list[str]]:
     """What *linter*, which ended with *code* and printed *text*, reports for *files*: ``{problem: lines}``, then
     ``{file: reason}`` of those that are not known to be clean, then those with a problem that the settings of the project
     let pass. Raises ``NotRunnable`` with the reason when it checked none."""
@@ -557,7 +558,7 @@ def _not_shown(cwd: Path, linter: languages.Linter, text: str, folders: dict[Pat
     said = [(0.0, cwd, text)] if linter.names and not (linter.record or linter.units) else [
         (path.stat().st_mtime, folder, path.read_text(encoding="utf-8", errors="replace"))
         for folder in folders for place in linter.record for path in folder.glob(place)]
-    told = [*map(json.loads, units)]
+    told = [*map(loads, units)]
     built = [unit for unit in told if "filenames" in unit]
     members = {unit["package_id"] for unit in built if unit["profile"]["test"] or _same(Path(unit["manifest_path"])) == _same(cwd / "Cargo.toml")
                or not {"bin", "example"}.isdisjoint(unit["target"]["kind"]) and any(name.endswith(".rmeta") for name in unit["filenames"])}

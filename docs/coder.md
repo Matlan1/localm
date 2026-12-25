@@ -356,17 +356,27 @@ usually refused. If `ruff` is on your `PATH`, unused imports and undefined names
 ### Linters and formatters
 
 If your project is set up for one of these, LocaLM runs it before a task ends, and the agent corrects what it finds in the files it
-changed: Ruff, Flake8, mypy, Pyright, basedpyright, Black, ESLint, Biome, Prettier, golangci-lint, Clippy, rustfmt, Checkstyle,
-Spotless, ktlint, detekt, `dotnet format`, Fantomas, clang-format and clang-tidy. They only check. Nothing is installed or
-downloaded. LocaLM leaves out a program that is missing, or that with the settings of your project would download something or
-write a file outside of the build folders, and says so.
+changed:
+
+- Ruff, Flake8, mypy, Pyright, basedpyright and Black
+- ESLint, Biome and Prettier
+- golangci-lint, Clippy and rustfmt
+- Checkstyle, Spotless, ktlint and detekt
+- `dotnet format`, Fantomas, clang-format and clang-tidy
+
+They only check. Nothing is installed or downloaded. LocaLM leaves out a program that is missing, or that with the settings of your
+project would download something or write a file outside of the build folders, and says so.
 
 LocaLM cannot prevent that code of your project itself, such as a plug-in or a build script, writes a file. It compares the files
-of the project before and after each program, also when you stop it. When files changed meanwhile, LocaLM tells you which, in the
-last line of the task too. It cannot tell whether your project changed them or somebody who saved them. A program is not started
-again in the session when a file it was asked about changed, or when files change a second time while it runs. Such a change is not
-one of the agent: it is not in the list of changed files, and Undo takes back only what the agent changed. Files that git ignores,
-the build folders and folders of editors are not compared.
+of the project before and after each program, also when you stop it. Files that git ignores, the build folders and folders of
+editors are not compared.
+
+When files changed meanwhile, LocaLM tells you which, in the last line of the task too. It cannot tell whether your project changed
+them or somebody who saved them. Such a change is not one of the agent: it is not in the list of changed files, and Undo takes back
+only what the agent changed.
+
+A program is not started again in the session when a file it was asked about changed, or when files change a second time while it
+runs.
 
 A file counts as clean only when the program shows that it looked at it. Some do not say which files they look at, for example
 golangci-lint, detekt and clang-tidy. For these LocaLM says that they reported nothing.

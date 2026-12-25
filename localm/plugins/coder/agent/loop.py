@@ -958,6 +958,7 @@ class _LoopMixin:
         _changed_files: dict
         _changed_by_checks: list[tuple[str, bool, tuple[str, ...]]]
         _checks_counted_from: int
+        language_context: Any
         _step_ended: Any
 
         def _accumulate_usage(self) -> None: ...

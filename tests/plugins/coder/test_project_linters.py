@@ -593,6 +593,13 @@ def test_a_file_named_in_a_line_that_cannot_be_read_is_not_clean(bench, beside):
     assert bench.lint(file).state == "clean"
 
 
+def test_a_unit_that_is_nested_too_deep_is_no_answer_of_clippy(bench):
+    file, _ = _case(bench, "clippy")
+    bench.answer = lambda argv, given: (0, '{"reason":' + "[" * 200_000 + "\n")
+    run = bench.lint(file)
+    assert run.state != "clean" and not run.findings and "nested too deeply" in run.notes[0]
+
+
 def test_clippy_has_looked_only_at_the_files_of_its_own_units(bench):
     """Another run of cargo, with a feature that clippy does not use, has read src/fast.rs."""
     file, _ = _case(bench, "clippy", 1)
