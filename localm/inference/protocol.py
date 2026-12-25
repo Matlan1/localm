@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import uuid
-from typing import Annotated, Any, Literal, Optional, Union
+from typing import Annotated, Any, Literal, NamedTuple, Optional, Union
 
 from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
 
@@ -814,6 +814,39 @@ def is_user_written(message: dict) -> bool:
         return False
     spans = message.get("user_spans")
     return not (isinstance(spans, list) and not spans)
+
+
+class UserTurn(NamedTuple):
+    """What the user said in one go: the messages that no reply separates, and the reply
+    before the first of them ("" when there is none)."""
+    parts: tuple[str, ...]
+    reply: str
+
+    @property
+    def text(self) -> str:
+        return "\n\n".join(self.parts)
+
+
+def user_turns(messages) -> list[UserTurn]:
+    """The user's turns in the plain-dict rows *messages*, in order. Rows the user did not
+    write (``is_user_written``) and rows without text are left out."""
+    turns: list[UserTurn] = []
+    reply, goes_on = "", False
+    for m in messages or []:
+        if not isinstance(m, dict):
+            continue
+        content = m.get("content")
+        if m.get("role") == "assistant":
+            reply = content if isinstance(content, str) else " ".join(
+                str(p.get("text", "")) for p in content if isinstance(p, dict)) if isinstance(content, list) else ""
+            goes_on = False
+        elif m.get("role") == "user" and is_user_written(m) and (text := user_written_text(m).strip()):
+            if goes_on:
+                turns[-1] = turns[-1]._replace(parts=(*turns[-1].parts, text))
+            else:
+                turns.append(UserTurn((text,), reply))
+            reply, goes_on = "", True
+    return turns
 
 
 def user_written_text(message: dict) -> str:

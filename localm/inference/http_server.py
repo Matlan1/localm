@@ -8122,8 +8122,10 @@ def _audit_exchange(audit, transcript, messages: list, reply: str,
     if audit is None:
         return
     try:
+        from localm.inference.protocol import user_turns
+        from localm.memory.position import mark
         user_text = _last_user_text(messages)
-        audit.user(user_text)
+        audit.user(user_text, "".join(mark(t.text, t.reply) for t in user_turns(messages)[-1:]))
         audit.llm(reply)
         if outcome != "success":
             audit.notice("finish_reason", outcome)

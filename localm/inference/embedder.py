@@ -864,7 +864,6 @@ def _download_pinned(name: str, repo: str, filename: str, dest: Path,
     interrupted mid-check never sits at *dest*. A download that was stopped or broke off
     stays in the scratch folder and goes on from there the next time. Raises
     RuntimeError on a mismatch."""
-    import os
     import shutil
 
     from huggingface_hub import hf_hub_download
@@ -881,22 +880,34 @@ def _download_pinned(name: str, repo: str, filename: str, dest: Path,
             got = Path(hf_hub_download(repo, filename, local_dir=str(scratch),
                                        endpoint=_HF_ENDPOINT, revision=pin[0],
                                        token=get_hf_token(), **extra))
-            actual = file_sha256(got)
-            if actual != pin[1].lower():
-                got.unlink(missing_ok=True)
-                raise RuntimeError(
-                    f"the downloaded embedding model {name!r} has sha256 {actual}, not the "
-                    f"pinned {pin[1]}; it was not kept")
-            os.replace(got, dest)
-            return str(dest)
-        except (OSError, RuntimeError):
-            # Another program downloaded the same file meanwhile.
-            if dest.is_file() and _pin_mismatch(dest, pin) is None:
-                return str(dest)
-            raise
+            return _put_in_place(name, got, dest, pin)
         finally:
             if not _partials(scratch):
                 shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _put_in_place(name: str, got: Path, dest: Path, pin: tuple) -> str:
+    """Check the sha256 of *got* and move it to *dest*. Another program that downloaded the
+    same file can hold it or be first; that is waited for, up to 5 seconds. Raises
+    RuntimeError on a mismatch and OSError when the file cannot be moved."""
+    import os
+    for tries_left in range(20, -1, -1):
+        try:
+            if dest.is_file() and _pin_mismatch(dest, pin) is None:
+                return str(dest)
+            actual = file_sha256(got)
+            if actual == pin[1].lower():
+                os.replace(got, dest)
+                return str(dest)
+            got.unlink(missing_ok=True)
+            break
+        except OSError:
+            if not tries_left:
+                raise
+            time.sleep(0.25)
+    raise RuntimeError(
+        f"the downloaded embedding model {name!r} has sha256 {actual}, not the "
+        f"pinned {pin[1]}; it was not kept")
 
 
 _PINNED_DOWNLOAD_LOCK = threading.Lock()

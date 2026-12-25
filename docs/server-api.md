@@ -1522,7 +1522,7 @@ Scope: `rag`. These routes exist while the plugin is active. [Knowledge](rag.md)
 | `POST /extract` | The text of a file: `filename`, `content_b64`, `max_chars` |
 | `GET /embedding` | The embedding model: `model`, `status` (`ready`, `not_installed`, `unknown`), `dim`, `error`, `can_download` and others |
 | `POST /embedding` | Changes it: `model`. Without `confirm: true` it only says what would be affected. Runs as a job, one at a time (`409`). Owner. |
-| `POST /embedding/download` | Downloads the chosen one, as a job, or answers `already_installed`. A download that is running already is given back, and one that was stopped goes on. Also needs `config:write`. `409` when network access is off or LocaLM has no download for this model. |
+| `POST /embedding/download` | Downloads the chosen one, as a job, or answers `already_installed`. A download that you started and that is still running is given back, and one that was stopped goes on. Also needs `config:write`. `409` when network access is off or LocaLM has no download for this model. |
 | `GET /rerank` | Whether results are reranked: `enabled`, `installed`, `model`, `candidates`, `note`, `configured`, `can_change` |
 
 Routes that run as a job return `{"job_id"}`. [Follow it](#running-operations) under that id.
@@ -1612,7 +1612,8 @@ is refused (`403`).
 - `POST /consolidate` with `messages` leaves out what LocaLM has already learned from. When nothing is left, `status` is `ask`. Send
   `again: true` to have it read once more; facts that were deleted can come back then.
 - One request reads up to about 8,000 characters. `more` in the answer says that some is left. `read` holds a mark for each user message
-  that was read. Send all marks you got for this chat as `read` with the next request, and those messages are not read again.
+  that was read. Send all marks you got for this chat as `read` with the next request, and those messages are not read again. For a second
+  reading, begin with an empty `read` and `again: true`, and send both on until `more` is `false`.
 - Deleting a fact, with `DELETE` or `PUT`, deletes the suggestions about it, too. If a file of the suggestions was damaged, what could
   not be read in it is deleted, and the answer has `suggestions_lost: true`.
 - `POST /consolidate` also returns `evicted_user`, how many facts you entered went to the archive because the memory was full. If the

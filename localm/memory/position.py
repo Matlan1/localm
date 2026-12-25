@@ -127,8 +127,13 @@ def failed(store: Path, source: str) -> bool:
     return tries >= MAX_TRIES
 
 
-def mark(text: str) -> str:
-    """What tells a turn with *text* from another one."""
+def mark(text: str, reply: str = "") -> str:
+    """What tells a user turn with *text* from another one. A very short one, like "Yes,
+    please.", is told from others by the beginning of the *reply* before it, too."""
+    from localm.textnorm import strip_think
+    text = " ".join(text.split())
+    if len(text) < 40 and len(text.split()) < 5:
+        text += "\n" + " ".join(strip_think(reply).split())[:200]
     return hashlib.sha256(" ".join(text.split()).encode("utf-8", "replace")).hexdigest()[:16]
 
 
@@ -137,8 +142,10 @@ def marks(store: Path, source: str) -> frozenset:
     return frozenset((_load(store) or {}).get(source, {}).get("marks", ()))
 
 
-def add_marks(store: Path, source: str, new: Iterable[str]) -> None:
-    """The turns with the marks *new* were read out of order: a pass does not read them again."""
+def add_marks(store: Path, source: str, new: Iterable[str], start: float) -> None:
+    """The turns with the marks *new* were read out of order: a pass does not read them
+    again. *start* is as for :func:`read_up_to`."""
+    read_up_to(store, source, start)
     known = (_load(store) or {}).get(source, {}).get("marks", [])
     _change(store, source, marks=list(dict.fromkeys([*known, *new]))[-_MAX_MARKS:])
 

@@ -1942,6 +1942,7 @@ async def rag_embedding_set(req: EmbeddingModelRequest, request: Request):
                  "network policy (net_mode). Pick a model from the list, or the "
                  "internal default (bge-small-en-v1.5).")
             return False
+        job.raise_if_cancelled()
         # Load and probe via the shared embedder, so it stays loaded for real use.
         # get_embedder records a load error rather than raising it (surfaced
         # verbatim below) and raises LoadBusyError while another load holds the GPU.

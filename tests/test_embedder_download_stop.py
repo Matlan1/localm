@@ -127,10 +127,14 @@ def test_an_installed_file_that_cannot_be_read_is_fetched_again(hub, monkeypatch
 def test_a_file_that_another_program_finished_meanwhile_is_taken(hub, monkeypatch):
     dest = hub[0] / "model.gguf"
 
-    def lost(_src, _dst):
-        dest.write_bytes(BODY)
+    tries = []
+
+    def held(_src, _dst):
+        tries.append(1)
+        if len(tries) == 3:
+            dest.write_bytes(BODY)
         raise PermissionError("in use")
-    monkeypatch.setattr("os.replace", lost)
+    monkeypatch.setattr("os.replace", held)
     extra = {"tqdm_class": embedder._download_progress_class("m", lambda _t: None)}
     pin = embedder._EMBEDDING_PINS[("org/repo", "model.gguf")]
     assert embedder._download_pinned("m", "org/repo", "model.gguf", dest, pin, extra) == str(dest)

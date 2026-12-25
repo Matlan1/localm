@@ -15,6 +15,8 @@ import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
 
+from localm.audit import AuditLog
+from localm.inference.http_server import _audit_exchange
 from localm.memory import MemoryRecord, position
 from localm.plugins.builtin.memory import plug
 
@@ -55,11 +57,25 @@ def read(monkeypatch):
     return seen
 
 
-def _log(home, name, at, text, kind="user"):
+def _log(home, name, at, *said, reply=""):
+    """What the server writes when the chat *said* (user texts, or whole rows) gets *reply*."""
     path = home / "sessions" / f"{name}.jsonl"
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps({"t": NOW + at, "type": kind, "data": {"content": text[:2000]}}) + "\n")
-    os.utime(path, ((NOW + at) / 1000,) * 2)
+
+    def write(kind, data):
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": NOW + at + (kind == "llm") / 2, "type": kind, "data": data}) + "\n")
+    log = types.SimpleNamespace(_write=write)
+    log.user, log.llm = types.MethodType(AuditLog.user, log), types.MethodType(AuditLog.llm, log)
+    _audit_exchange(log, None, [_said(r) if isinstance(r, str) else r for r in said], reply)
+    os.utime(path, ((NOW + at + 0.5) / 1000,) * 2)
+
+
+def _said(text):
+    return {"role": "user", "content": text}
+
+
+def _replied(text):
+    return {"role": "assistant", "content": text}
 
 
 def _press(rows, **more):
@@ -133,47 +149,53 @@ def test_a_long_chat_is_read_in_portions_and_nothing_is_left_out(home, read):
 
 
 def test_two_messages_without_a_reply_are_known_from_the_log(home, read):
-    _log(home, "s1", 1, "I'm a nurse in Leeds.\n\nWhat do I cook today?")
+    _log(home, "s1", 1, NURSE[0]["content"] + "\n\nWhat do I cook today?")
     _automatic_pass()
     _delete_all()
-    assert _press([NURSE[0], {"role": "user", "content": "What do I cook today?"}])["status"] == "ask"
+    chat = [NURSE[0], _said("What do I cook today?")]
+    assert _press(chat)["status"] == "ask"
+    assert _press([*chat, TENNIS[0]])["status"] == "ok" and read[-1] == "User: I play tennis on Friday."
 
 
-@pytest.mark.parametrize("before", ["Are you a vegetarian?", "<think>Hm.</think>Are you a vegetarian? " + "Tell me. " * 900])
-def test_a_short_answer_is_left_out_after_the_same_question_only(home, read, before):
-    _log(home, "s1", 1, "Shall we begin with the garden, then?")
-    _log(home, "s1", 2, before, "llm")
-    _log(home, "s1", 3, "Yes.")
+THOUGHTS = "<think>" + "Hm. " * 900 + "</think>"
+
+
+@pytest.mark.parametrize("before", ["Are you a vegetarian?", THOUGHTS + "Are you a vegetarian?", "Are you one? " + "Tell me. " * 900])
+def test_a_short_answer_is_known_by_the_question_before_it(home, read, before):
+    _log(home, "s1", 1, "Shall we begin with the garden, then?", reply=before)
+    _log(home, "s1", 2, "Shall we begin with the garden, then?", _replied(before), "Yes.")
     _automatic_pass()
-    asked = [{"role": "assistant", "content": before}, {"role": "user", "content": "Yes."}]
-    other = [{"role": "assistant", "content": "Do you live in Leeds?"}, {"role": "user", "content": "Yes."}]
-    assert _press(asked)["status"] == "ask"
-    known = _press(other)
-    assert known["status"] == "ok" and read[-1] == "Assistant: Do you live in Leeds?\nUser: Yes."
-    _log(home, "s2", 4, "Do you like tennis?", "llm")
-    _log(home, "s2", 5, "Yes.")
+    shown = _replied(before.replace(THOUGHTS, ""))
+    assert _press([shown, _said("Yes.")])["status"] == "ask"
+    assert _press([_replied("Do you live in Leeds?"), _said("Yes.")])["status"] == "ok"
+    assert read[-1] == "Assistant: Do you live in Leeds?\nUser: Yes."
+    _log(home, "s1", 4, _replied("Do you like tennis?"), "Yes.")
     _automatic_pass()
-    assert read[-1] == "Assistant: Do you like tennis?\nUser: Yes."
+    assert read[-1].endswith("User: Yes.")
+
+
+@pytest.mark.parametrize("first", ["button", "pass"])
+def test_a_short_fact_in_the_second_chat_of_a_log_does_not_come_back(home, read, first):
+    chat = [_said("I'm a nurse."), _replied("Nice.")]
+    _log(home, "s1", 1, "How do I bake bread for a big family?", reply="With flour.")
+    if first == "button":
+        _press(chat)
+    _log(home, "s1", 2, chat[0], reply="Nice.")
+    if first == "pass":
+        _automatic_pass()
+    assert [i["text"] for i in _items()] == [FACTS["nurse"]]
+    _delete_all()
+    _automatic_pass()
+    assert _press(chat)["status"] == "ask" and _items() == []
 
 
 def test_a_long_message_is_known_from_the_log_that_holds_its_beginning(home, read):
-    long = "  I'm a nurse in Leeds.\n\n" + "The garden   is wide.\n" * 300
+    long = " " * 150 + "I'm a nurse in Leeds.\n\n" + "The garden   is wide.\n" * 300
     _log(home, "s1", 1, long)
     _automatic_pass()
     _delete_all()
-    chat = [{"role": "user", "content": long}]
-    assert _press(chat)["status"] == "ask" and _items() == []
-    after = [*chat, {"role": "user", "content": TENNIS[0]["content"]}]
-    assert _press(after)["read"][0] == _marks(TENNIS[0])[0] and "nurse" not in read[-1]
-
-
-def test_a_pass_does_not_read_what_the_button_has_read(home, read):
-    chat = [NURSE[0], {"role": "user", "content": "What do I cook today?"}]
-    _press(chat)
-    _delete_all()
-    _log(home, "s1", 1, "I'm a nurse in Leeds.\n\nWhat do I cook today?")
-    _automatic_pass()
-    assert len(read) == 1 and _items() == []
+    assert _press([_said(long)])["status"] == "ask" and _items() == []
+    assert _press([_said(long), TENNIS[0]])["status"] == "ok" and read[-1] == "User: I play tennis on Friday."
 
 
 def test_a_fact_asked_for_and_deleted_does_not_come_back_without_a_question(home, read):
@@ -187,15 +209,38 @@ def test_a_fact_asked_for_and_deleted_does_not_come_back_without_a_question(home
     assert read == [] and _press(chat)["status"] == "ask" and _items() == []
 
 
-def test_a_message_that_asks_for_more_than_was_saved_is_still_read(home, read):
+@pytest.mark.parametrize("between", [" By the way, ", "\n\n", "\n \n"])
+def test_a_message_that_says_more_than_was_saved_is_still_read(home, read, between):
     ctx = types.SimpleNamespace(state={}, principal=None, scopes=())
-    text = "Remember that I like tea. By the way, I'm a nurse in Leeds and need a recipe."
-    plug._remember_explicit([{"role": "user", "content": text}], ctx)
-    if not ctx.state["memory_saved"].get("rest"):
-        pytest.skip("the whole message was saved")
+    text = f"Remember that I like tea.{between}I'm a nurse in Leeds and I have two kids."
+    plug._remember_explicit([_said(text)], ctx)
     _log(home, "s1", 1, text)
     _automatic_pass()
-    assert len(read) == 1
+    assert len(read) == 1 and "nurse" in read[0]
+
+
+def test_a_new_memory_that_begins_with_a_request_does_not_read_older_logs(home, read):
+    _log(home, "old", -90_000, NURSE[0]["content"])
+    plug._remember_explicit([_said("Remember that I like tea.")], types.SimpleNamespace(state={}, principal=None, scopes=()))
+    _automatic_pass()
+    assert read == [] and [i["text"] for i in _items()] == ["I like tea"]
+
+
+def test_a_part_the_model_cannot_answer_does_not_block_the_rest(home, monkeypatch):
+    seen = []
+
+    def model(_engine, prompt, **_kw):
+        if '"facts"' not in prompt:
+            return "{}"
+        seen.append("tennis" in prompt)
+        return json.dumps({"facts": [{"fact": FACTS["tennis"], "confidence": 0.9}]}) if seen[-1] else "I cannot."
+    monkeypatch.setattr("localm.inference.background_generation.background_complete", model)
+    chat = [m for n in range(5) for m in (_said(f"Message {n}. " + "I walk by the sea. " * 80), _replied("Fine."))] + TENNIS
+    for _ in range(position.MAX_TRIES):
+        with pytest.raises(HTTPException) as failed:
+            _press(chat)
+        assert failed.value.status_code == 500
+    assert _press(chat)["facts"] == [FACTS["tennis"]] and seen == [False] * position.MAX_TRIES + [True]
 
 
 def test_what_was_passed_over_was_not_read(home, read, monkeypatch):
@@ -257,6 +302,17 @@ def test_a_deleted_fact_comes_back_as_it_was_and_in_its_place(home):
     assert asyncio.run(plug.memory_delete("0" * 16, None)) == {"status": "absent", "id": "0" * 16}
 
 
+@pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+def test_two_deleted_facts_come_back_in_their_places_in_any_order(home, order):
+    for n, text in enumerate(("I like tea", "I live in Leeds", "I play tennis", "I have a dog")):
+        plug._chat_store(None).add(MemoryRecord(text=text, source="user", created=100.0 + n))
+    before = [r.to_dict() for r in plug._chat_store(None).all()]
+    gone = [asyncio.run(plug.memory_delete(before[n]["id"], None)) for n in (1, 2)]
+    for n in order:
+        asyncio.run(plug.memory_back(plug.MemoryBack(**gone[n]["item"], next=gone[n]["next"]), None))
+    assert [r.to_dict() for r in plug._chat_store(None).all()] == before
+
+
 def test_a_full_memory_refuses_what_should_come_back(home, monkeypatch):
     monkeypatch.setattr("localm.memory.store.N_MAX", 1)
     plug._chat_store(None).add(MemoryRecord(text="I like tea", source="user"))
@@ -266,7 +322,7 @@ def test_a_full_memory_refuses_what_should_come_back(home, monkeypatch):
 
 
 @pytest.mark.parametrize("wrong", [{"id": "../x"}, {"text": ""}, {"text": " \n"}, {"text": "x" * 200_001}, {"meta": {"a": ["b"]}}, {"source": "admin"},
-                                   {"created": float("inf")}, {"importance": 7}])
+                                   {"created": float("inf")}, {"last_used": 1.7e12}, {"importance": 7}])
 def test_what_comes_back_has_to_be_a_fact(wrong):
     with pytest.raises(ValidationError):
         plug.MemoryBack(**{"id": "0" * 16, "text": "I like tea", **wrong})
