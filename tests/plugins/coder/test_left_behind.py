@@ -32,7 +32,7 @@ class Project:
         return self.left.after(self.root, changes, self.allowed, stopped)
 
     def places(self, means):
-        return sorted((spot.path, spot.line) for spot in self.left.places(means, self.allowed))
+        return sorted((spot.path, spot.line) for spot in self.left.places(self.root, means, self.allowed))
 
 
 def test_a_renamed_method_is_followed_until_nothing_is_left(tmp_path):

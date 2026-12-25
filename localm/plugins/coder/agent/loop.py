@@ -40,6 +40,7 @@ from .. import project_checks
 from .. import run_baseline as _run_baseline
 from ..hooks import Objections
 from ..session_tests import is_code
+from ..left_behind import MAY, NAMES, LeftBehind
 from ..left_open import Place, Source, in_short, open_places, question
 from ..run_end import FINISHED, Facts, RunEnd, Said, broken_answer, changed_after_failing, decide, no_run_order, order_after, reason
 from ..run_end import NOT_FINISHED, TESTS_FAIL, named_order
@@ -1368,6 +1369,7 @@ class _LoopMixin:
         self._cut_in_run = set()           # see _never_written
         if not self.__dict__.pop("_same_task", False) or "_questions" not in self.__dict__:
             self._refused_edits = {}       # see left_open.refused_edits
+            self._names_left = LeftBehind()
             self._questions = []           # the places of each question, see _note_not_needed
             self._not_needed = set()
         self._review_partial = ""          # what the newest review did not read
@@ -3670,7 +3672,8 @@ class _LoopMixin:
                      tuple(f for f in self._never_written() if Place(f).key not in self._not_needed),
                      answer, delivered, acted,
                      in_short(left), any(map(self._was_asked, left)),
-                     self.schedules.missing() if getattr(st, "job_asked", False) and not st.nocall_declined else "")
+                     named=in_short([p for p in self._old_names(NAMES) if p.key not in self._not_needed]),
+                     no_job=self.schedules.missing() if getattr(st, "job_asked", False) and not st.nocall_declined else "")
 
     def _why_not_tested(self, changed: list[str]) -> str:
         """Why the tests are not known to pass, "" when none of the *changed* files
@@ -4451,9 +4454,17 @@ class _LoopMixin:
                  Source("These edits were refused together with others and never made. The places still have their old text:",
                         [p for p in edits if p.sure]),
                  Source("These belong to refused edits too and may be done in another way. Look whether each is done, and "
-                        "leave the same text alone where it belongs to something else:", [p for p in edits if not p.sure]))
+                        "leave the same text alone where it belongs to something else:", [p for p in edits if not p.sure]),
+                 Source("A name you took away still stands here. Change these places:", self._old_names(NAMES)),
+                 Source("These may mean a name you took away, or something else that is called the same. Look at each, and change "
+                        "only those that mean the one you took away:", self._old_names(MAY)))
         left = [Source(says, [p for p in places if p.key not in self._not_needed]) for says, places in kinds]
         return [source for source in left if source.places]
+
+    def _old_names(self, means: str) -> list[Place]:
+        """Where a name an edit of this task took away still stands, as *means* says."""
+        kept = self.__dict__.get("_names_left") if self._predone_checks_apply() else None
+        return [Place(*spot[:3]) for spot in kept.places(self.cwd, means, self._scope_filter())] if kept else []
 
     def _was_asked(self, place: Place) -> bool:
         """True when a question of this task named *place*."""

@@ -114,7 +114,7 @@ def _means(one: Gone, use: uses.Use, path: str, here: _Here) -> str:
         return NAMES
     if before in one.classes or before in _SELF and (here.own or where & one.classes - one.labels):
         return ""
-    if use.kind != uses.TEXT and one.owner and before in _SELF and where & one.labels:
+    if use.kind != uses.TEXT and before in _SELF and (where & one.labels if one.owner else path == one.path):
         return NAMES
     if not one.others and _WORDS.search(one.name.strip("_")) and (          # nothing else has this name
             use.kind == uses.CALLED or before or use.word in ("import", "base", "attribute", *(["type"] if one.name[0].isupper() else []))
@@ -267,7 +267,9 @@ class LeftBehind:
                 + (f" Something else is called `{one.name}` too, in {', '.join(one.others[:3])}: leave that as it is." if one.others else "")
                 + (" Not every file was looked at." if one.cut else ""))
 
-    def places(self, means: str, allowed: Optional[Callable[[str], bool]]) -> list[Spot]:
-        """The places left that *means* fits, as they were after the last edit."""
-        return [spot for one in self.kept.values() for spot in one.spots
-                if spot.means == means and (allowed is None or allowed(spot.path))]
+    def places(self, root: Path, means: str, allowed: Optional[Callable[[str], bool]]) -> list[Spot]:
+        """The places below *root* that *means* fits and *allowed* lets see, each once and only while its line is there."""
+        found = dict.fromkeys(spot for one in self.kept.values() for spot in one.spots
+                              if spot.means == means and (allowed is None or allowed(spot.path)))
+        return [spot for spot in found if (root / spot.path).is_file() and spot.text.removeprefix("... ").removesuffix(" ...")
+                in (root / spot.path).read_text(encoding="utf-8", errors="replace")]
