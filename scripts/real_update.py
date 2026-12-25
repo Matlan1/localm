@@ -198,6 +198,8 @@ class Install:
                                   ok=False))
         if not self.localm.is_file() or not self.home.is_dir():
             raise Wrong(f"setup made no install:\n{said[-6000:]}")
+        if "torch" in self.packages():
+            raise Wrong(f"setup found a graphics card on this machine and installed PyTorch:\n{said[-6000:]}")
         config = self.home / "config.json"
         chosen = json.loads(config.read_text(encoding="utf-8")) if config.is_file() else {}
         config.write_text(json.dumps({
@@ -206,7 +208,11 @@ class Install:
         self.run(self.localm, "add", model)
 
     def _no_card(self) -> Path:
-        """A folder whose ``lspci`` lists no graphics card."""
+        """A folder whose ``lspci`` lists no graphics card. On GitHub's machine the system's own
+        one, which LocaLM asks first, is made not runnable."""
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            for own in {os.path.realpath(p) for p in ("/usr/bin/lspci", "/usr/sbin/lspci") if os.path.exists(p)}:
+                subprocess.run(["sudo", "-n", "chmod", "a-x", own], check=True)
         folder = self.root.parent / "no-card"
         folder.mkdir()
         (folder / "lspci").write_text("#!/bin/sh\n", encoding="ascii")
