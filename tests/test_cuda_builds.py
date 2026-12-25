@@ -130,7 +130,7 @@ def test_which_chips_a_library_serves(code, ptx, left):
 
 def test_a_linux_archive_that_cannot_be_adapted_to_an_older_glibc_is_named(made, monkeypatch):
     monkeypatch.setattr(cuda_builds, "not_adaptable", lambda archive: [archive.name])
-    assert sorted(made.problems()) == sorted(n for n in made.asked if n.endswith(".tar.gz"))
+    assert sorted(made.problems()) == sorted(n for n in made.asked if n.startswith("llama") and n.endswith(".tar.gz"))
     assert len(made.problems()) == 3
 
 
