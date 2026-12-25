@@ -19,7 +19,7 @@ FROM ${UBUNTU_IMAGE}
 
 ARG BACKEND=cpu
 ARG EXTRAS=coder,monitor,rag
-# 0.13.17, not 0.14: uv 0.14 refuses AMD's rocm-sdk-core for Windows (its command "amdclang++").
+# 0.13.17, not 0.14: uv 0.14 refuses AMD's rocm-sdk-core (its command "amdclang++").
 ARG UV_VERSION=0.13.17
 ARG UV_SHA256=aed32e5d7f83da8d91dc5cd266791282eb2c4d0393ae825d26786d1cf72ac55c
 ARG IMAGE_VERSION=unknown

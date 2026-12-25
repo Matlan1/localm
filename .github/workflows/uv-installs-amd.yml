@@ -1,7 +1,7 @@
 name: uv installs AMD's packages
 
 # uv checks the packages it installs, and a newer uv can refuse one that an older uv
-# took: uv 0.14 refuses rocm-sdk-core for Windows. This installs that package from AMD's
+# took: uv 0.14 refuses rocm-sdk-core. This installs that package from AMD's
 # server with each uv that LocaLM pins, when a pull request changes one of these pins.
 
 on:
@@ -21,9 +21,13 @@ concurrency:
 
 jobs:
   install:
-    name: uv installs AMD's packages (Windows)
-    runs-on: windows-latest
+    name: uv installs AMD's packages (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
     defaults:
       run:
         shell: bash
@@ -53,7 +57,7 @@ jobs:
           fi
           for version in $(uvs HEAD | sort -u); do
             pip install --quiet --only-binary :all: --target "$RUNNER_TEMP/uv-$version" "uv==$version"
-            uv="$RUNNER_TEMP/uv-$version/bin/uv.exe"
+            uv="$RUNNER_TEMP/uv-$version/bin/uv"
             "$uv" --version
             "$uv" venv --python 3.12 "$RUNNER_TEMP/venv-$version"
             "$uv" pip install --no-config --no-deps -p "$RUNNER_TEMP/venv-$version" \

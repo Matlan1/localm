@@ -86,7 +86,7 @@ uv_manual_hint() {  # the manual uv-install command; used from two call sites be
 }
 # The uv release this setup installs; its installer script runs only when its
 # sha256 matches UV_INSTALLER_SHA256.
-# 0.13.17, not 0.14: uv 0.14 refuses AMD's rocm-sdk-core for Windows (its command "amdclang++").
+# 0.13.17, not 0.14: uv 0.14 refuses AMD's rocm-sdk-core (its command "amdclang++").
 UV_INSTALLER_VERSION="0.13.17"
 UV_INSTALLER_SHA256="36f357cce9558b7679f91d20c67afb0f8d48f5d782c377683ce72bf85f1142bc"
 file_sha256() {  # file_sha256 FILE  ->  prints the hex sha256, or nothing when no hashing tool exists

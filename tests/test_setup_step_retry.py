@@ -827,7 +827,7 @@ def _pytorch_commands(clone: Path) -> list:
 @pytest.mark.parametrize("listed", [True, False])
 def test_sh_the_pytorch_steps_run_the_uv_of_localms_own_list(tmp_path, listed):
     """An own uv of the person can refuse a package LocaLM installs, as uv 0.14 does with
-    AMD's rocm-sdk-core for Windows."""
+    AMD's rocm-sdk-core."""
     source = (ROOT / "setup.sh").read_text(encoding="utf-8")
     block = _sh_between(source, "  # The uv of LocaLM's own list", '\nelse\n  say ""\n  say "  Skipping the PyTorch')
     helper = f"cat > scripts/setup_failure.py <<'EOF'\n{_SAYS_WHICH_UV}\nEOF\n"

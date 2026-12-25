@@ -51,7 +51,7 @@ dependencies = [
     # The updater's dependency step runs the uv this package installs into the
     # venv (localm.uv_tool.bundled_uv), found without PATH.
     # From 0.13.17 uv reads UV_TLS_CA_STORE (localm.selfcmd.uv_certificates).
-    # uv 0.14 refuses AMD's rocm-sdk-core for Windows, whose command is called
+    # uv 0.14 refuses AMD's rocm-sdk-core, one of whose commands is called
     # "amdclang++": .github/workflows/uv-installs-amd.yml installs it.
     "uv>=0.13.17,<0.14",
     # Reads another process's environment on Windows, Linux and macOS: the coder
