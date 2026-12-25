@@ -47,8 +47,7 @@ _FS_VALUES = """
 (union_type_case (identifier) @name) @t
 (enum_type_case (identifier) @name) @t
 """
-_FS_GIVES = (r"\blet\s+(?:(?:rec|inline|mutable|private|internal|public)\s+)*\(?(?:\w+\s*,\s*)*@\s*,|\bval\s+(?:mutable\s+)?@\b"
-             r"|\(\|[^)\n]{0,200}\b@\b[^)\n]{0,200}\|\)")
+_FS_GIVES = r"\blet\s+(?:(?:rec|inline|mutable|private|internal|public)\s+)*\(?(?:\w+\s*,\s*)*@\s*,|\bval\s+(?:mutable\s+)?@\b"
 
 
 _C_FUNCTION = "[(function_declarator)(_ (function_declarator))(_ (_ (function_declarator)))] @name"

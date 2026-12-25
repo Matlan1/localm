@@ -405,8 +405,9 @@ def declared(data: bytes, ending: str, late: Callable[[], bool], seconds: float)
                                   "(" if which != "owners" and _FUNCTION.search(declaration.type) else _owner(text)))
                 if which != "owners" and name:
                     ahead = data[node.start_byte:name.start_byte].decode("utf-8", "replace").rstrip(": ")
-                    names.append((name.start_byte, re.split(r"\W+", ahead)[-1], data[name.start_byte:name.end_byte].decode("utf-8", "replace"),
-                                  announces or which == "definitions" and declaration.type in _ANNOUNCED))
+                    said = data[name.start_byte:name.end_byte].decode("utf-8", "replace")
+                    names += [(name.start_byte, re.split(r"\W+", ahead)[-1], word, announces or which == "definitions" and declaration.type in _ANNOUNCED)
+                              for word in (re.findall(r"[^\W\d_]\w*", said) if name.type == "active_pattern" else [said])]
     except TimeoutError:
         return None
     found: Counter = Counter()
