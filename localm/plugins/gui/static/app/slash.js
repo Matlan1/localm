@@ -7,7 +7,8 @@ import { addMessageRow, chat, chatBusy, chatSurfaceHeaders, currentConv, newConv
 import { activeSession, exportCoderSession, openFilesModal, switchActiveSessionModel } from "./coder.js";
 import { $, authHeaders, autoGrow, checkModelsBeforeGenerate, createMissingModelOffer, el, jobStatusWord, nearBottom, openModal, renderMarkdown, streamJob, toast } from "./helpers.js";
 import { t } from "./i18n.js";
-import { GROUNDING_PAGE_BACKED, applyPersona, exportConversation, WEB_DENIED_NOTE, askWebServices, lookupOutcomeNote, needsWebChoice, nextSourceId, openMemoryModal, personaCache, pluginSuggestion, refuseWithoutModel, rememberFact, requestWebTool, runChatTurn, runCompletion, webCallOutcomeEvent, webServices } from "./settings-perf.js";
+import { openMemoryModal } from "./memory-window.js";
+import { GROUNDING_PAGE_BACKED, applyPersona, exportConversation, WEB_DENIED_NOTE, askWebServices, lookupOutcomeNote, needsWebChoice, nextSourceId, personaCache, pluginSuggestion, refuseWithoutModel, rememberFact, requestWebTool, runChatTurn, runCompletion, webCallOutcomeEvent, webServices } from "./settings-perf.js";
 
 /* ================================================================ */
 /*  Slash commands                                                   */

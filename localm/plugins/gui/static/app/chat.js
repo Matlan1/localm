@@ -12,7 +12,8 @@ import { currentLanguage, t, tn, tOr } from "./i18n.js";
 import { mayDo } from "./remedies.js";
 import { emptyState, iconEl } from "./icons.js";
 import { modelCache, modelSelect, unpinnedModel, warnOnModelPick } from "./models-sidebar.js";
-import { askReasonText, openMemoryModal, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, stripInferenceError, toolEventPrompt, webNameList } from "./settings-perf.js";
+import { openMemoryModal } from "./memory-window.js";
+import { askReasonText, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, stripInferenceError, toolEventPrompt, webNameList } from "./settings-perf.js";
 import { appendSearchOffer } from "./search-services.js";
 import { namesUnusedCard, onSetupCard, setupCardButton, setupCardNoAnswer } from "./setup-card.js";
 import { chatSamplers, mountChatSamplers, showSamplerReport } from "./samplers.js";
@@ -282,7 +283,7 @@ export function truncateAtWord(text, max) {
 export function archiveCopy(m) {
   if (isToolEvent(m)) return { ...m };
   const out = { role: m.role, content: msgText(m) };
-  for (const k of ["id", "tag", "model", "truncated", "stopped", "failed", "cut", "continues", "webUnfinished", "noWebEvidence", "bridge"]) {
+  for (const k of ["id", "tag", "model", "truncated", "stopped", "failed", "cut", "continues", "webUnfinished", "noWebEvidence", "bridge", "memoryRead"]) {
     if (m[k] !== undefined) out[k] = m[k];
   }
   const media = msgImages(m).length + msgAudioClips(m).length +

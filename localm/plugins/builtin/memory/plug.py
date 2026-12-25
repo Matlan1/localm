@@ -276,8 +276,8 @@ def _embedder_download_status(request: Request | None) -> dict:
         from localm import scopes
         from localm.config import load_config
         from localm.inference.embedder import (
-            DEFAULT_EMBEDDING_MODEL, KNOWN_EMBEDDING_MODELS, configured_model_path,
-            embedding_download_refusal, partial_download_bytes)
+            DEFAULT_EMBEDDING_MODEL, EMBEDDING_FILE_BYTES, KNOWN_EMBEDDING_MODELS,
+            configured_model_path, embedding_download_refusal, partial_download_bytes)
         import localm.inference.http_server as _hs
         rag_mounted = False
         if request is not None:
@@ -295,6 +295,7 @@ def _embedder_download_status(request: Request | None) -> dict:
                     and embedding_download_refusal() is None):
                 return {"can_download_embedder": button,
                         "embedder_partial": partial_download_bytes(model) if button else 0,
+                        "embedder_bytes": EMBEDDING_FILE_BYTES.get(model, 0) if button else 0,
                         "embedder_model": model if button else None,
                         "embedder_missing": model}
     except Exception as e:
@@ -561,6 +562,7 @@ def _rendered_text(store) -> str:
 @_router.get("/api/memory")
 async def memory_get(request: Request = None):
     from localm.inference.http_server import path_formatter as _path_formatter
+    from localm.memory import MAX_TEXT_LEN
     writable = _persist_enabled()
 
     # Off the loop (opening a store waits for the namespace lock) and never queued
@@ -576,7 +578,7 @@ async def memory_get(request: Request = None):
         # touching the sidecar.
         return {"text": _rendered_text(store), "writable": writable,
                 "recall": _recall_enabled() and (writable or _recall_in_privacy("chat")),
-                "items": [_item(r) for r in store.all()],
+                "items": [_item(r) for r in store.all()], "limit": MAX_TEXT_LEN,
                 "corrections": _corrections_payload(store) if writable else [],
                 "path": _path_formatter(request)(store.path),
                 **_embedder_download_status(request)}
@@ -822,11 +824,15 @@ async def memory_patch(mem_id: str, req: MemoryPatch, request: Request = None):
     if isinstance(fields.get("text"), str) and not _strip_bullet(fields["text"]):
         raise HTTPException(400, "Nothing to remember")
 
-    # A changed text loses its vector and the background fill adds the new one.
+    # A changed text loses its vector and the background fill adds the new one. It counts
+    # as the words of the person who changed it.
     def _do_patch():
         store = _request_store(request)
-        if not fields:
-            return store.get(mem_id)
+        before = store.get(mem_id)
+        if not fields or before is None:
+            return before
+        if isinstance(fields.get("text"), str) and fields["text"].strip() != before.text:
+            fields.update(source="user", importance=fields.get("importance", max(before.importance, 0.8)))
         rec = store.update(mem_id, **fields)
         if rec is not None and store.lacks_vector([rec]):
             _fill_vectors_later(store)
