@@ -34,7 +34,7 @@ CAPTURED = "captured"      # patch mode: kept as a patch, nothing written
 NOTHING = "nothing"        # it ran and found, or changed, nothing
 INCOMPLETE = "incomplete"  # a sub-agent that did not finish its task
 
-_NOT_FOUND = re.compile(r"(?:\S+: )?(?:File|Path) not found: ")
+_NOT_FOUND = re.compile(r"(?:Edits NOT applied - no file was changed: )?(?:\S+: )?(?:File|Path) not found: ")
 
 
 def because(code: str, **values) -> dict:
