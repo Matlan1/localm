@@ -41,7 +41,8 @@ from .clauses import names_a_person, self_statement_stems, split_foreign, stems
 from .corrections import PendingCorrection
 from .gating import writes_allowed
 from .record import MemoryRecord
-from .store import MAX_TEXT_LEN, N_MAX, TRUSTED_SOURCES, DeferredEmbed, MemoryStore
+from .longtext import SHORT_TEXT_LEN
+from .store import N_MAX, TRUSTED_SOURCES, DeferredEmbed, MemoryStore
 
 Complete = Callable[[str], str]
 EmbedFn = Callable[[list[str]], list[list[float]]]
@@ -260,9 +261,9 @@ def extract(complete: Complete, session_text: str, *,
         text = " ".join(text.split())
         if not text:
             continue
-        if len(text) > MAX_TEXT_LEN:
+        if len(text) > SHORT_TEXT_LEN:
             logger.info("memory consolidation: a learned fact of %d characters was left out, "
-                        "one fact can have at most %d", len(text), MAX_TEXT_LEN)
+                        "a learned one can have at most %d", len(text), SHORT_TEXT_LEN)
             continue
         try:
             conf = float(confidence)
@@ -467,7 +468,7 @@ def summarize_session(complete: Complete, session_text: str) -> str:
             return ""                        # the model declined; later prose is not a summary
         if not _is_usable_summary(line):
             continue
-        return line[:MAX_TEXT_LEN]
+        return line[:SHORT_TEXT_LEN]
     return ""
 
 
@@ -487,7 +488,7 @@ def judge_episode(complete: Complete, summary: str) -> bool:
     if not (summary or "").strip():
         return True
     try:
-        raw = complete(_JUDGE_PROMPT + summary[:MAX_TEXT_LEN] + "\n=== end ===\n") or ""
+        raw = complete(_JUDGE_PROMPT + summary[:SHORT_TEXT_LEN] + "\n=== end ===\n") or ""
     except Cancelled:
         raise
     except Exception:

@@ -45,6 +45,7 @@ from localm.textlang import (MIN_COMPOUND_CHARS, foreign_language, has_foreign_w
 
 from . import position
 from .corrections import PendingCorrection
+from .longtext import FULL, SHORT_TEXT_LEN, join_line, line_key, split_line
 from .record import MemoryRecord
 from .relevance import generic_tokens, lexical_match
 
@@ -181,7 +182,7 @@ class EmbeddedAhead:
 FORMAT_VERSION = 1
 
 # ---- bounds (DoS / poisoning / bloat) ------------------------------------- #
-MAX_TEXT_LEN = 500          # per-record text cap; a longer text is refused
+MAX_TEXT_LEN = 20_000       # per-record text cap; a longer text is refused
 
 #: Vector files an older version made for the archive and for the pending corrections.
 SIDECAR_VECTORS = (".forgotten.vec.json", ".corrections.vec.json")
@@ -685,6 +686,7 @@ class MemoryStore:
         self._telling_of: dict[str, frozenset] = {}
         self._words_of: dict[str, set] = {}
         self._carried = []
+        self._replaced: list[MemoryRecord] = []     # whole texts whose beginning was changed elsewhere
         if self._file.is_file():
             # split_jsonl, not splitlines(): splitlines() also breaks on
             # U+0085/U+2028/U+2029, which json.dumps(ensure_ascii=False) writes
@@ -706,7 +708,10 @@ class MemoryStore:
                         raise ValueError("memory record line is not a JSON object")
                     check_stamp(data.get("v"), FORMAT_VERSION, self._file,
                                 "memory store")
+                    data, old = join_line(data)
                     self._records.append(MemoryRecord.from_dict(data))
+                    if old:
+                        self._replaced.append(MemoryRecord.from_dict({**data, "text": old}))
                 except StoreFormatTooNew:
                     raise
                 except (json.JSONDecodeError, TypeError, ValueError, RecursionError):
@@ -720,7 +725,9 @@ class MemoryStore:
         self._vec_fp = {}
         self._dim = None
         vf = self._vec_file()
+        self._vec_saved = {}
         if vf.is_file():
+            self._vec_saved = None
             try:
                 data = json.loads(vf.read_text(encoding="utf-8"))
                 # A non-object top level (a bare list/number) has no .get; treat
@@ -734,6 +741,7 @@ class MemoryStore:
                 fps = data.get("fp") if isinstance(data, dict) else None
                 if isinstance(fps, dict):
                     self._vec_fp = {k: fps[k] for k in self._vectors if fps.get(k)}
+                    self._vec_saved = {k: fps.get(k) for k in vecs}
                 self._drop_stale_vectors()
                 self._dim = data.get("dim") or _first_dim(self._vectors)
             except (json.JSONDecodeError, OSError, ValueError, RecursionError) as exc:
@@ -754,24 +762,38 @@ class MemoryStore:
 
     def _save(self) -> None:
         self._file.parent.mkdir(parents=True, exist_ok=True)
+        # The old whole text is archived before the line that still holds it is written anew.
+        replaced = [] if self._archive_forgotten(self._replaced) else self._replaced
+        kept = {r.id: r.text for r in replaced}
         # Each line carries the format version so a future breaking schema
         # change can migrate instead of silently skipping (see FORMAT_VERSION).
-        body = "\n".join(json.dumps({"v": FORMAT_VERSION, **r.to_dict()},
-                                    ensure_ascii=False)
-                         for r in self._records)
+        taken = {line_key(r.text) for r in self._records if len(r.text) <= SHORT_TEXT_LEN}
+        lines = [split_line(r.to_dict(), taken) for r in self._records]
+        for line in lines:
+            if line["id"] in kept and FULL not in line["meta"]:
+                line["meta"] = {**line["meta"], FULL: kept[line["id"]]}
+        body = "\n".join(json.dumps({"v": FORMAT_VERSION, **line}, ensure_ascii=False) for line in lines)
         body.encode("utf-8")      # a record is never written with undecodable bytes
         if self._carried:
             body = "\n".join(part for part in (body, *self._carried) if part)
         _storekit_atomic_write(self._file, body + ("\n" if body else ""),
                                errors="surrogateescape")
-        vf = self._vec_file()
+        self._replaced = replaced
         self._drop_stale_vectors()
+        if self._vec_saved != self._vec_fp:
+            self._save_vectors()
+        self._bm25 = None
+
+    def _save_vectors(self) -> None:
+        """Write the vector file, or delete it when there is no vector."""
+        vf = self._vec_file()
+        self._vec_saved = None
         if self._vectors:
             self._atomic_write(vf, json.dumps({
                 "dim": self._dim, "vectors": self._vectors, "fp": self._vec_fp}))
         else:
             vf.unlink(missing_ok=True)
-        self._bm25 = None
+        self._vec_saved = dict(self._vec_fp)
 
     def _drop_stale_vectors(self) -> None:
         """Keep only the vectors whose fingerprint is that of their record's text,
@@ -791,6 +813,7 @@ class MemoryStore:
             return False
         self._vectors[record.id] = vec
         self._vec_fp[record.id] = _text_fp(record.text)
+        self._vec_saved = None
         return True
 
     def _drop_vector(self, mem_id: str) -> None:
@@ -932,6 +955,7 @@ class MemoryStore:
                 self.drop_suggestions({mem_id})
             before = len(self._records)
             self._records = [r for r in self._records if r.id != mem_id]
+            self._replaced = [r for r in self._replaced if r.id != mem_id]
             self._bm25 = None
             self._drop_vector(mem_id)
             removed = len(self._records) != before
@@ -960,6 +984,7 @@ class MemoryStore:
         """
         with self._wlock('a clear'):
             self._records = []
+            self._replaced = []
             self._carried = []
             self._vectors = {}
             self._vec_fp = {}
@@ -1533,7 +1558,7 @@ class MemoryStore:
         """``(id, text, forgotten_at)`` of an archive line, None for one that cannot
         be read."""
         try:
-            entry = json.loads(line)
+            entry = join_line(json.loads(line))[0]
             return entry.get("id"), entry.get("text"), entry.get("forgotten_at")
         except (ValueError, AttributeError, RecursionError):
             return None
@@ -1556,7 +1581,7 @@ class MemoryStore:
             # "v": FORMAT_VERSION mirrors the main record store's stamp - same
             # forward-tolerant from_dict pattern, so a future schema change has a
             # migration hook here too, not just on the primary store.
-            new = [json.dumps({"v": FORMAT_VERSION, **r.to_dict(),
+            new = [json.dumps({"v": FORMAT_VERSION, **split_line(r.to_dict()),
                                "forgotten_at": time.time()}, ensure_ascii=False)
                    for r in records]
             room = max(0, _FORGOTTEN_MAX - len(new))
@@ -1604,7 +1629,7 @@ class MemoryStore:
                 data = json.loads(line)
                 if not isinstance(data, dict):
                     raise ValueError("forgotten line is not a JSON object")
-                out.append(data)
+                out.append(join_line(data)[0])
             except (json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError, RecursionError):
                 skipped += 1
         if skipped:
