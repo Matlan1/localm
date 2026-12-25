@@ -71,4 +71,5 @@ test("the last line offers to run the tests, and the click shows as a message", 
   win.handleCoderEvent(s, { type: "keep_fixing", id: null, started: true, tests: true });
   assert.ok(!s.feedEl.querySelector(".feed-final button"));
   assert.ok(s.busy && s.feedEl.textContent.includes("Run the tests"));
+  assert.match(win.coderLogToMarkdown(s.eventLog, "# t"), /\*\*: Run the tests/);
 });

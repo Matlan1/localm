@@ -1339,6 +1339,7 @@ class _ExecutionMixin:
         # Asked again right before the tool starts.
         stopped = self._stopped_by_switch(call, tool_def, interactive)
         if stopped is not None:
+            self._audit_refused(call, stopped.output)
             return stopped
 
         if tool_def is None:
@@ -1910,6 +1911,7 @@ class _ExecutionMixin:
 
         stopped = self._stopped_by_switch(call, tool_def, interactive)
         if stopped is not None:
+            self._audit_refused(call, stopped.output)
             return stopped
 
         # Snapshot file content before undoable writes so /undo can restore it and
@@ -2712,7 +2714,6 @@ class _ExecutionMixin:
         if said is None:
             return None
         self._audit.notice("run_nothing_refused", said)
-        self._audit_refused(call, said)
         self._step_ended(call, NOT_RUN, "not run: running is switched off", because("run_nothing"))
         if interactive:
             print_tool_error(call.name, said)

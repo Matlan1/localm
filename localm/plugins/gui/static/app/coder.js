@@ -1699,7 +1699,8 @@ export function handleCoderEvent(s, ev) {
     case "keep_fixing": {
       showKeepFixing(s, ev);
       if (!ev.started) break;
-      handleCoderEvent(s, { type: "user", keep_fixing: true, run_tests: ev.tests });
+      handleCoderEvent(s, { type: "user", keep_fixing: true, run_tests: ev.tests,
+                            text: t(ev.tests ? "coder.final.runTests" : "coder.final.keepFixing") });
       s.busy = true;
       if (s.info.id === coder.activeId) setCoderState("working");
       renderSessionSelect();
