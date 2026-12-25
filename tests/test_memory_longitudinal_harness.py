@@ -227,6 +227,7 @@ def test_longitudinal_memory_compounds_across_sessions(
     # --- replay N sessions, consolidating after EACH one (mirrors the        #
     #     debounced auto-consolidate outlet firing after a real turn) ------- #
     mtime = time.time() - len(_SESSIONS) * 10
+    monkeypatch.setattr(plug, "_LOADED_MS", (mtime - 1) * 1000)
     episodic_counts = []
     results = []
     for name, user_text in _SESSIONS:

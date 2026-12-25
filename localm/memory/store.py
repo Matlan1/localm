@@ -43,6 +43,7 @@ from localm.storekit import NamespaceLockRegistry, atomic_write as _storekit_ato
 from localm.textlang import (MIN_COMPOUND_CHARS, foreign_language, has_foreign_word, one_in_other,
                              small_words, telling_words, without_accents)
 
+from . import position
 from .corrections import PendingCorrection
 from .record import MemoryRecord
 from .relevance import generic_tokens, lexical_match
@@ -532,8 +533,19 @@ def _namespace_write_lock(ns_hash: str, store_file: Path, op: str,
         gate.release()
 
 
+class MemoryFileInUse(CollectionLockedError):
+    """A file of a memory cannot be opened or written right now. Nothing was deleted."""
+
+    def __init__(self) -> None:
+        RuntimeError.__init__(self, "A file of this memory cannot be opened right now, another program "
+                                    "may be using it. Nothing was deleted. Try again in a moment.")
+
+
 class MemoryStore:
     """JSONL-backed store for one ``(principal, agent, scope_key)`` namespace."""
+
+    #: A delete found a damaged file of suggestions and deleted what could not be read in it.
+    suggestions_lost = False
 
     def __init__(self, principal: str, agent: str, scope_key: str = "", *,
                  root: Optional[Path] = None) -> None:
@@ -910,11 +922,14 @@ class MemoryStore:
             return rec
 
     def delete(self, mem_id: str, *, save: bool = True) -> bool:
-        """Drop the record *mem_id*, and with it the temporary files of a write of this
-        namespace that was cut off, which can hold its text. False when there is none."""
+        """Drop the record *mem_id*, and with it the suggestions about it and the temporary
+        files of a write of this namespace that was cut off, which can hold its text. False
+        when there is none. Raises MemoryFileInUse, with the record still there, when a file
+        of the suggestions cannot be opened or written."""
         with self._wlock('a delete'):
             if save:
                 self._load()
+                self.drop_suggestions({mem_id})
             before = len(self._records)
             self._records = [r for r in self._records if r.id != mem_id]
             self._bm25 = None
@@ -940,7 +955,8 @@ class MemoryStore:
         inside its dedup key) - both hold the same verbatim user text as the
         forgotten archive.
 
-        The default is False; the CLI passes True.
+        The default is False; the CLI passes True. A file that cannot be deleted is logged
+        and named by ``remnants``.
         """
         with self._wlock('a clear'):
             self._records = []
@@ -950,9 +966,9 @@ class MemoryStore:
             self._dim = None
             self._save()
             if include_forgotten:
-                self._forgotten_file().unlink(missing_ok=True)
-                self._corrections_file().unlink(missing_ok=True)
-                self._dismissed_file().unlink(missing_ok=True)
+                # What was said up to now is not learned again.
+                position.move_all(self._file)
+                self._remove([self._forgotten_file(), self._corrections_file(), self._dismissed_file()])
             self._remove(self._leftovers())
 
     def remnants(self) -> list[str]:
@@ -1829,7 +1845,7 @@ class MemoryStore:
                 raw = data                       # unstamped bare array
             else:
                 return set()
-            return {tuple(k) for k in raw if isinstance(k, (list, tuple))}
+            return {tuple(k) for k in raw if isinstance(k, (list, tuple)) and k}
         except (json.JSONDecodeError, UnicodeDecodeError, TypeError, ValueError, RecursionError):
             from localm.debuglog import logger as _dbg
             _dbg.warning(
@@ -1845,6 +1861,31 @@ class MemoryStore:
             return
         self._atomic_write(df, json.dumps(
             {"v": FORMAT_VERSION, "keys": [list(k) for k in trimmed]}))
+
+    def drop_suggestions(self, gone: set) -> None:
+        """Take the suggestions about the records with the ids *gone*, waiting and turned
+        down, off the disk: they hold the text. What cannot be read in a damaged file goes
+        too, and ``suggestions_lost`` is then True. Raises MemoryFileInUse when a file
+        cannot be opened or written."""
+        with self._wlock('a delete'):
+            try:
+                waiting, rejected = self._load_corrections(), self._load_dismissed()
+                cf = self._corrections_file()
+                damaged = not rejected and self._dismissed_file().is_file()
+                lines = sum(bool(line.strip()) for line in cf.read_bytes().split(b"\n")) if cf.is_file() else 0
+                left = [c for c in waiting if c.target_id not in gone]
+                if len(left) != lines:
+                    self._save_corrections(left)
+                kept = {key for key in rejected if key[0] not in gone}
+                if len(kept) != len(rejected) or damaged:
+                    self._save_dismissed(kept)
+            except OSError as e:
+                raise MemoryFileInUse from e
+            if len(waiting) != lines or damaged:
+                self.suggestions_lost = True
+                from localm.debuglog import logger as _dbg
+                _dbg.warning("memory %s: a file of the suggested changes was damaged, what could "
+                             "not be read in it was deleted", self._file)
 
     def propose_corrections(self, proposals: list[PendingCorrection]) -> int:
         """Append *proposals* to the pending-corrections sidecar, skipping any that
