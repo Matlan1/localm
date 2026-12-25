@@ -3286,6 +3286,7 @@ def sync_models_dir(prune: Optional[bool] = None, *,
 
     flagged = restored = pruned = 0
     backfilled = 0
+    header_reads = 0
     retyped = 0
     cap_backfilled = 0
     mmproj_wanted: list[tuple[str, dict, Path]] = []    # (name, entry, path)
@@ -3317,7 +3318,7 @@ def sync_models_dir(prune: Optional[bool] = None, *,
 
     def _reconcile(reg: dict) -> None:
         nonlocal flagged, restored, pruned, note, backed_up, backfilled, retyped
-        nonlocal cap_backfilled
+        nonlocal cap_backfilled, header_reads
 
         # Managed models = those whose file lives under the models folder.
         managed = [
@@ -3354,15 +3355,24 @@ def sync_models_dir(prune: Optional[bool] = None, *,
                 # metadata comes from), only when BOTH keys are genuinely
                 # absent (an entry with either key, even a stored 0/false, was
                 # already resolved and must never be re-read or overwritten),
-                # and only up to the per-call cap.
-                if (backfilled < _BACKFILL_CAP and path.suffix.lower() == ".gguf"
+                # and only up to the per-call cap. A header that was read and
+                # names no architecture leaves both keys absent and stores
+                # "no_architecture", the file's placing.stamp; while that stamp
+                # holds the file is not read again and takes nothing of the cap.
+                if (header_reads < _BACKFILL_CAP and path.suffix.lower() == ".gguf"
                         and "architecture" not in entry and "expert_count" not in entry):
-                    gmeta = gguf_registry_metadata(path)
-                    if gmeta.get("architecture") is not None:
-                        entry["architecture"] = gmeta["architecture"]
-                    if gmeta.get("expert_count") is not None:
-                        entry["expert_count"] = gmeta["expert_count"]
-                    backfilled += 1
+                    stamp = list(placing.stamp(path) or ())
+                    if entry.get("no_architecture") != stamp:
+                        header_reads += 1
+                        meta = _gguf_metadata_probe(path)
+                        gmeta = gguf_registry_metadata(path, meta=meta)
+                        if gmeta["architecture"] is not None:
+                            entry["architecture"] = gmeta["architecture"]
+                            entry["expert_count"] = gmeta["expert_count"]
+                            entry.pop("no_architecture", None)
+                            backfilled += 1
+                        elif meta:
+                            entry["no_architecture"] = stamp
                 # An 'llm' entry whose GGUF declares a text-to-speech
                 # architecture takes the type a fresh registration of it gets.
                 if (entry.get("model_type") == "llm" and path.suffix.lower() == ".gguf"

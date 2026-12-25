@@ -1098,8 +1098,6 @@ class Launcher(tk.Tk):
                 bits.append(f"{result.restored} restored")
             if result.pruned:
                 bits.append(f"{result.pruned} pruned")
-            if result.backfilled:
-                bits.append(f"{result.backfilled} metadata backfilled")
             if bits:
                 self.status_msg(f"Models folder synced: {', '.join(bits)}.")
                 return

@@ -14,6 +14,7 @@ lone-.safetensors parent-dir scan.
     default chat model; its type is mutable via set_model_type / the CLI.
 """
 
+import io
 import json
 import os
 import struct
@@ -21,11 +22,16 @@ import time
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner
+from rich.console import Console
 
 from localm import model_manager as mm
+from localm.cli import main as cli_main
 from localm.model_manager import gguf as _gguf_mod
+from localm.model_manager import registry as _registry_mod
 from localm.model_manager.gguf import gguf_embedding_signal, gguf_is_mmproj
 from localm.model_manager.pull import _hf_pipeline_tag_to_type
+from localm.plugins.gui.cli import _sync_models_folder
 
 
 def _backdate(path, seconds=60):
@@ -910,6 +916,96 @@ class TestSyncModelsDirBackfillsArchAndExpertCount:
         result = mm.sync_models_dir()
         assert result.backfilled == 0
         assert "architecture" not in mm.load_registry()["an-hf-model"]
+
+
+def _build_gguf_bytes_without_architecture() -> bytes:
+    return _build_gguf_bytes("llama").replace(b"general.architecture", b"general.quantized_by")
+
+
+def _register_bare(home, name, data):
+    """A registry entry without architecture/expert_count over a file holding *data*."""
+    dest = home / "models" / f"{name}.gguf"
+    dest.write_bytes(data)
+    _backdate(dest)
+    mm._register(name, dest, "local", model_type="llm")
+    return dest
+
+
+def _count_header_reads(monkeypatch):
+    read = []
+    real = _registry_mod.gguf_registry_metadata
+
+    def counting(path, *args, **kwargs):
+        read.append(Path(path).name)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(_registry_mod, "gguf_registry_metadata", counting)
+    return read
+
+
+class TestSyncModelsDirHeaderWithoutArchitecture:
+    def test_the_file_is_read_once_and_reports_nothing(self, isolated_home, monkeypatch):
+        _register_bare(isolated_home, "sd", _build_gguf_bytes_without_architecture())
+        read = _count_header_reads(monkeypatch)
+
+        for _start in range(3):
+            result = mm.sync_models_dir()
+            assert result.backfilled == 0
+            assert result.changed is False
+
+        assert read == ["sd.gguf"]
+        entry = mm.load_registry()["sd"]
+        assert "architecture" not in entry and "expert_count" not in entry
+
+    def test_six_of_them_do_not_keep_a_later_model_from_its_details(self, isolated_home):
+        for i in range(6):
+            _register_bare(isolated_home, f"sd-{i}", _build_gguf_bytes_without_architecture())
+        _register_bare(isolated_home, "zz-normal", _build_gguf_bytes("llama"))
+
+        assert mm.sync_models_dir().backfilled == 0
+        assert mm.sync_models_dir().backfilled == 1
+        assert mm.load_registry()["zz-normal"]["architecture"] == "llama"
+
+    def test_a_file_replaced_at_the_same_path_is_read_anew(self, isolated_home):
+        dest = _register_bare(isolated_home, "sd", _build_gguf_bytes_without_architecture())
+        mm.sync_models_dir()
+
+        dest.write_bytes(_build_gguf_bytes("llama"))
+        _backdate(dest, 30)
+
+        assert mm.sync_models_dir().backfilled == 1
+        entry = mm.load_registry()["sd"]
+        assert entry["architecture"] == "llama"
+        assert "no_architecture" not in entry
+
+    def test_a_header_that_could_not_be_read_is_tried_again(self, isolated_home, monkeypatch):
+        _register_bare(isolated_home, "busy", _build_gguf_bytes("llama"))
+        with monkeypatch.context() as m:
+            m.setattr(_registry_mod, "_gguf_metadata_probe", lambda path: {})
+            assert mm.sync_models_dir().backfilled == 0
+
+        assert mm.sync_models_dir().backfilled == 1
+        assert mm.load_registry()["busy"]["architecture"] == "llama"
+
+
+class TestSyncLineOnlyForWhatChangedForThePerson:
+    def test_launcher_start_prints_nothing_when_details_were_filled_in(self, isolated_home):
+        _register_bare(isolated_home, "old", _build_gguf_bytes("llama"))
+        out = io.StringIO()
+
+        _sync_models_folder(Console(file=out, width=200))
+
+        assert mm.load_registry()["old"]["architecture"] == "llama"
+        assert out.getvalue() == ""
+
+    def test_list_prints_no_sync_line_when_details_were_filled_in(self, isolated_home):
+        _register_bare(isolated_home, "old", _build_gguf_bytes("llama"))
+
+        res = CliRunner().invoke(cli_main, ["list"])
+
+        assert res.exit_code == 0, res.output
+        assert mm.load_registry()["old"]["architecture"] == "llama"
+        assert "Models folder synced" not in res.output
 
 
 # ------------------------- the pull's detection note ---------------------- #

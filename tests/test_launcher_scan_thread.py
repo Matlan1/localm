@@ -250,6 +250,17 @@ class TestScanResultReachesTheWindow:
         finally:
             app.destroy()
 
+    def test_details_filled_in_are_not_announced(self, monkeypatch):
+        from localm.model_manager.registry import ModelSyncResult
+        mod = _load_launcher()
+        app = _real_launcher(mod, monkeypatch,
+                             sync=(ModelSyncResult(backfilled=2), None))
+        try:
+            _run_until(app, lambda: not app._ticker_active)
+            assert app.status.cget("text") == "Up to date (1 model)."
+        finally:
+            app.destroy()
+
     def test_closing_the_window_during_a_scan_raises_nothing(self, monkeypatch):
         mod = _load_launcher()
         thread_errors = []
