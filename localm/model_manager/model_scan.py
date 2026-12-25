@@ -46,7 +46,7 @@ _VERDICTS = frozenset({VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE,
                        VERDICT_PARTIAL, VERDICT_PENDING})
 
 # The findings a loader's answer makes, and the ``skipped`` codes for a loader that gave none.
-_LOADER_FINDINGS = frozenset({"gguf-unread-tensors", "hf-unread-tensors"})
+_LOADER_FINDINGS = frozenset({"gguf-unread-tensors", "hf-unread-tensors", "hf-missing-tensors"})
 _LOADER_NOT_ASKED = frozenset({SKIP_NO_LLAMA, SKIP_BAD_LLAMA, SKIP_OLD_LLAMA, SKIP_OLD_TRANSFORMERS,
                                SKIP_NO_TRANSFORMERS})
 
@@ -594,8 +594,10 @@ def _loader_now(recorded: Optional[str]) -> Optional[str]:
         return None
     from . import unread_tensors
     try:
-        return (unread_tensors.transformers_identity() if recorded.startswith("transformers")
-                else unread_tensors.loader_identity())
+        if not recorded.startswith("transformers"):
+            return unread_tensors.loader_identity()
+        view = unread_tensors.EXL_VIEW if recorded.endswith(unread_tensors.EXL_VIEW) else ""
+        return unread_tensors.transformers_identity() + view
     except Exception as exc:  # noqa: BLE001 - a runtime that cannot be read makes the record old.
         logger.debug("scan: could not read the loader identity: %s", exc)
         return "unreadable"
@@ -608,6 +610,20 @@ def _keeps_a_problem(rec: dict, path: Optional[Path]) -> bool:
             and (path is None or stamp_current(path, rec.get("stamp"))))
 
 
+def _judged_by_plain_names(rec: dict, path: Path) -> bool:
+    """Whether *rec* holds nothing but ``hf-unread-tensors`` findings about an EXL2 or EXL3
+    folder *path* from a check that did not know how those store a weight."""
+    from . import exl_layout, unread_tensors
+    findings = rec.get("findings")
+    if not isinstance(findings, list) or not findings or not all(
+            isinstance(f, dict) and f.get("code") == "hf-unread-tensors" for f in findings):
+        return False
+    loader = rec.get("loader")
+    if isinstance(loader, str) and loader.endswith(unread_tensors.EXL_VIEW):
+        return False
+    return path.is_dir() and unread_tensors.quantization_method(path) in exl_layout.METHODS
+
+
 def integrity_state(entry: Optional[dict], path: Optional[Path] = None) -> tuple[str, Optional[dict]]:
     """``(state, record)`` of the integrity record on registry *entry*:
     ``missing`` (none), ``unreadable`` (not the shape this localm writes),
@@ -616,13 +632,15 @@ def integrity_state(entry: Optional[dict], path: Optional[Path] = None) -> tuple
     *record* is the stored dict for every state but ``missing`` and
     ``unreadable``, for ``fresh`` with its lines as ``_for_people`` gives them. A record with findings or an unfinished check of unchanged files stays
     ``fresh`` after the scanner, the loader or the own-code setting changed, and then carries
-    ``outdated`` (True): only a result with nothing found goes ``stale`` for those. Never
-    raises."""
+    ``outdated`` (True): only a result with nothing found goes ``stale`` for those. A
+    record that ``_judged_by_plain_names`` is ``stale``. Never raises."""
     rec = entry.get(INTEGRITY_KEY) if isinstance(entry, dict) else None
     if rec is None:
         return STATE_MISSING, None
     if not isinstance(rec, dict):
         return STATE_UNREADABLE, None
+    if path is not None and _judged_by_plain_names(rec, path):
+        return STATE_STALE, rec
     if rec.get("scanner") != SCANNER_VERSION:
         if _keeps_a_problem(rec, path):
             return STATE_FRESH, {**_for_people(rec), "outdated": True}

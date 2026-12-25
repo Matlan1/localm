@@ -4,7 +4,9 @@ Run as ``python -m localm.inference.backends._hf_dry_load <folder>``. The model 
 on the ``meta`` device (no weight is read or allocated) with the classes localm loads
 the folder with and no folder code is run. The last line printed on stdout is
 ``RESULT <json>`` with ``unexpected_keys`` (weights in the files the model has no
-parameter for), ``auxiliary_keys`` (weights of the extra next-token prediction layers the
+parameter for), for an EXL2 or EXL3 folder ``broken_keys`` (quantized layers lacking a
+tensor), ``missing_keys`` (weights of the model the files do not hold) and
+``misshaped_keys`` (weights of the wrong size), ``auxiliary_keys`` (weights of the extra next-token prediction layers the
 config declares) and ``unused_keys`` with their ``unused_bytes`` (weights of other parts of
 this model type, and older stored buffers, that the built model does not read), or
 ``ERROR <text>`` when the model cannot be built.
@@ -193,6 +195,47 @@ def _layer_shapes(config, takes: dict) -> dict:
     return shapes
 
 
+# The most a stored size of a quantized layer may exceed the model's: ExLlama pads to it.
+_PADDING = 32
+# The shape of a stand-in weight whose size the files do not tell.
+_UNTOLD = (0,)
+
+
+def _fits(stored: tuple, wanted: tuple) -> bool:
+    """Whether a stored size *stored* can be the weight of size *wanted*, padded or not,
+    in either order of its two sides."""
+    if stored == _UNTOLD:
+        return True
+    return len(stored) == len(wanted) and any(
+        all(0 <= have - need < _PADDING for have, need in zip(order, wanted))
+        for order in (stored, stored[::-1]))
+
+
+def _exl_model(torch, transformers, config: dict, folder: Path, method: str, seen: dict):
+    """The model of the EXL folder *folder*, built on the meta device from a stand-in for
+    each stored weight (:func:`localm.model_manager.exl_layout.folder_view`), so the names
+    transformers gives the weights are compared. Fills *seen* with ``broken`` and
+    ``misshaped``."""
+    from localm.model_manager import exl_layout
+    view = exl_layout.folder_view(folder, method)
+    stand_ins = {name: torch.empty(_UNTOLD if shape is None else shape, device="meta", dtype=torch.float16)
+                 for name, shape in view.weights.items()}
+    plain = transformers.AutoConfig.from_pretrained(str(folder), trust_remote_code=False)
+    for owner in (plain, getattr(plain, "text_config", None)):
+        if owner is not None and getattr(owner, "quantization_config", None) is not None:
+            del owner.quantization_config
+    model_class = _model_class(transformers, config)
+    if model_class is transformers.AutoModelForCausalLM:
+        model_class = model_class._model_mapping[type(plain)]
+    model, info = model_class.from_pretrained(
+        None, config=plain, state_dict=stand_ins, device_map="meta", use_kernels=False,
+        ignore_mismatched_sizes=True, output_loading_info=True)
+    seen["broken"] = view.broken
+    seen["misshaped"] = sorted(name for name, stored, wanted in info["mismatched_keys"]
+                               if not _fits(tuple(stored), tuple(wanted)))
+    return model
+
+
 def _sort_leftovers(torch, transformers, model, folder: Path, leftovers) -> tuple[list, list, list]:
     """``(unread, auxiliary, unused)`` of the weight names *leftovers* the built *model* takes
     no part of: *unread* no loader uses; *auxiliary* belong to the next-token prediction layers
@@ -241,7 +284,7 @@ def main(argv: list[str]) -> int:
     except ImportError as exc:
         print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
         return 3
-    from localm.model_manager import folder_code
+    from localm.model_manager import exl_layout, folder_code
     folder = Path(argv[1])
     try:
         config = json.loads((folder / "config.json").read_text(encoding="utf-8"))
@@ -255,18 +298,27 @@ def main(argv: list[str]) -> int:
 
         def _keep_unfiltered(self, loading_info):
             seen["unexpected"] = set(loading_info.unexpected_keys)
-            return adjust(self, loading_info)
+            adjusted = adjust(self, loading_info)
+            seen["missing"] = sorted(loading_info.missing_keys)
+            return adjusted
 
         transformers.PreTrainedModel._adjust_missing_and_unexpected_keys = _keep_unfiltered
-        model: Any = _model_class(transformers, config).from_pretrained(
-            str(folder), device_map="meta", trust_remote_code=False, use_kernels=False)
+        method = exl_layout.quant_method(config)
+        model: Any = (
+            _exl_model(torch, transformers, config, folder, method, seen) if method in exl_layout.METHODS
+            else _model_class(transformers, config).from_pretrained(
+                str(folder), device_map="meta", trust_remote_code=False, use_kernels=False))
         if "unexpected" not in seen:
             raise RuntimeError("this transformers does not report the weight names before filtering them")
         unread, auxiliary, unused = _sort_leftovers(torch, transformers, model, folder, seen["unexpected"])
     except Exception as exc:  # noqa: BLE001 - the parent reports it as a model that could not be built.
         print("ERROR " + " ".join(f"{type(exc).__name__}: {exc}".split())[:300], flush=True)
         return 0
+    exl = method in exl_layout.METHODS
     print("RESULT " + json.dumps({"unexpected_keys": unread, "auxiliary_keys": auxiliary,
+                                  "broken_keys": list(seen.get("broken", ())),
+                                  "missing_keys": seen.get("missing", []) if exl else [],
+                                  "misshaped_keys": seen.get("misshaped", []),
                                   "unused_keys": [name for name, _size in unused],
                                   "unused_bytes": sum(size for _name, size in unused)}), flush=True)
     return 0

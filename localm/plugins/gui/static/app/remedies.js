@@ -813,6 +813,9 @@ export const REMEDIES = {
     { "to": "scan.weightsLeft", "of": "hf-unread-tensors", "list": "any", "says": [
       "the weight files hold {count} weights the model has no place for, so no loader uses them: {any}",
       "the weight files hold {count} weight the model has no place for, so no loader uses it: {any}"] },
+    { "to": "scan.weightsLacking", "of": "hf-missing-tensors", "list": "any", "says": [
+      "the weight files lack {count} weights the model needs, or hold them incomplete or in the wrong size: {any}",
+      "the weight files lack {count} weight the model needs, or hold it incomplete or in the wrong size: {any}"] },
     { "to": "scan.code", "of": "hf-bundled-code", "key": "hf_trust_remote_code", "list": "any", "says": [
       "this folder ships code ({any}) and it runs when the model loads, because 'Allow model-bundled custom code' is on"] },
     { "to": "scan.codeCalls", "of": "hf-bundled-code-calls", "list": "any", "says": [

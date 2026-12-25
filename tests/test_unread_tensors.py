@@ -3,6 +3,7 @@ refuses such a file without naming the tensor, so the scan asks the runtime and 
 tensors that look unused."""
 from __future__ import annotations
 
+import json
 import struct
 import sys
 
@@ -653,3 +654,60 @@ def test_the_buffers_older_versions_stored_are_accepted(tmp_path):
     _rewrite_weights(other, {"decoder.block.0.layer.1.EncDecAttention.relative_attention_bias.weight":
                              torch.zeros(t5.relative_attention_num_buckets, t5.num_heads)})
     assert model_scan.scan_model_path(other).findings == []
+
+
+def _exl_names(method, state):
+    """*state* (``{name: shape}``) with every layer's matrix stored the way EXL2 or EXL3 stores it."""
+    out = {}
+    for name, shape in state.items():
+        if len(shape) != 2 or not name.endswith("_proj.weight"):
+            out[name] = shape
+            continue
+        layer, (tall, wide) = name.removesuffix(".weight"), shape
+        if method == "exl3":
+            out |= {f"{layer}.trellis": (wide // 16, tall // 16, 16), f"{layer}.suh": (wide,), f"{layer}.svh": (tall,)}
+        else:
+            out |= {f"{layer}.q_weight": (4, tall), f"{layer}.q_scale": (1, tall // 8), f"{layer}.q_scale_max": (1,),
+                    f"{layer}.q_groups": (wide // 16,), f"{layer}.q_invperm": (wide,)}
+    return out
+
+
+@pytest.mark.parametrize("method", ["exl2", "exl3"])
+@pytest.mark.parametrize("moe", [False, True])
+def test_the_real_build_of_an_exl_folder_is_silent_when_whole_and_names_damage(tmp_path, method, moe):
+    torch = pytest.importorskip("torch")
+    tr = pytest.importorskip("transformers")
+    from safetensors.torch import save_file
+    common = dict(hidden_size=32, num_attention_heads=2, num_key_value_heads=2, num_hidden_layers=1,
+                  intermediate_size=64, vocab_size=64, tie_word_embeddings=False)
+    config = (tr.Qwen3MoeConfig(moe_intermediate_size=32, num_experts=2, num_experts_per_tok=1, head_dim=16, **common)
+              if moe else tr.LlamaConfig(**common))
+    model_class = tr.Qwen3MoeForCausalLM if moe else tr.LlamaForCausalLM
+    model_class(config).save_pretrained(tmp_path / "plain")
+    from safetensors import safe_open
+    with safe_open(str(tmp_path / "plain" / "model.safetensors"), framework="pt") as plain:
+        state = {name: tuple(plain.get_slice(name).get_shape()) for name in plain.keys()}
+    stored = _exl_names(method, state)
+    saved = json.loads((tmp_path / "plain" / "config.json").read_text())
+    saved["quantization_config"] = {"quant_method": method}
+
+    def scan(label, shapes):
+        folder = tmp_path / label
+        folder.mkdir()
+        (folder / "config.json").write_text(json.dumps(saved))
+        save_file({name: torch.zeros(shape, dtype=torch.float16) for name, shape in shapes.items()},
+                  str(folder / "model.safetensors"), metadata={"format": "pt"})
+        return model_scan.scan_model_path(folder)
+
+    whole = scan("whole", stored)
+    assert whole.findings == [] and whole.incomplete == []
+    assert any("none is left over" in line for line in whole.checked)
+    part = next(name for name in stored if name.endswith((".svh", ".q_scale")))
+    cut = scan("cut", {name: shape for name, shape in stored.items() if name != part})
+    assert [f.code for f in cut.findings] == ["hf-missing-tensors"]
+    assert part.rsplit(".", 1)[0] in cut.findings[0].message
+    extra = scan("extra", {**stored, "model.layers.0.hidden.weight": (8,)})
+    assert [f.code for f in extra.findings] == ["hf-unread-tensors"]
+    whole_layer = part.rsplit(".", 1)[0]
+    gone = scan("gone", {name: shape for name, shape in stored.items() if not name.startswith(whole_layer + ".")})
+    assert [f.code for f in gone.findings] == ["hf-missing-tensors"]
