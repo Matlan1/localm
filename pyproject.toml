@@ -186,9 +186,8 @@ desktop = [
 # separate download, and playwright pins one exact build revision per version,
 # so this extra alone does not make the browser runnable:
 #   python -m playwright install chromium
-# must run too, and must run again after any change to the pin below. Keep the
-# upper bound: widening it silently leaves the installed browser build behind
-# the driver, which then refuses to launch.
+# must run too, and must run again after any change to the pin below. An update of
+# LocaLM fetches it (localm.browser.provision.bring_along), a pip install does not.
 # Install with:  pip install "localm[browser]"
 browser = [
     "playwright>=1.61,<1.67",
