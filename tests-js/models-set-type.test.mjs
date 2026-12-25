@@ -8,7 +8,8 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { loadAppWithPages } from "./harness.mjs";
+import { readFileSync } from "node:fs";
+import { loadAppWithPages, runScript } from "./harness.mjs";
 
 function makeFetch(models, calls) {
   return async (url, opts = {}) => {
@@ -72,4 +73,40 @@ test("models-set-type: changing the control POSTs the chosen type once", async (
   assert.equal(calls[0].url.replace(/\?.*/, ""), "/api/models/type");
   assert.deepEqual(calls[0].body, { model: "mystery", model_type: "llm" },
     "the control posts the model name and the chosen type");
+});
+
+test("models-set-type: a type is shown by its name in the language of the page and sent as the registry writes it", async () => {
+  const de = JSON.parse(readFileSync(new URL("../localm/plugins/gui/static/i18n/de.json", import.meta.url), "utf8"));
+  const calls = [];
+  const models = [
+    { name: "flux", active: false, loaded: false, model_type: "diffusion-unet", size_bytes: 100 },
+  ];
+  const rest = makeFetch(models, calls);
+  const { window } = loadAppWithPages({ fetchImpl: async (url, opts) => (String(url).includes("/i18n/de.json")
+    ? { ok: true, status: 200, json: async () => de, text: async () => JSON.stringify(de) } : rest(url, opts)) });
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  await window.refreshModelsPage();
+  await tick();
+  const select = () => window.document.querySelector("#models-table tbody tr select");
+  const shown = () => Object.fromEntries([...select().options].map((o) => [o.value, o.textContent]));
+  assert.equal(shown()["diffusion-unet"], "Image, video and music");
+  runScript(window, 'window.__p = applyLanguage("de");');
+  await window.__p;
+  await window.refreshModelsPage();
+  await tick();
+  const names = shown();
+  assert.equal(select().value, "diffusion-unet");
+  assert.equal(names["diffusion-unet"], de["models.tab.diffusionUnet"], "the column uses the name of the tab");
+  assert.equal(names["text-encoder"], "Text-Encoder");
+  assert.equal(names.unknown, "Unbekannt");
+  for (const [type, name] of Object.entries(names)) {
+    const key = "models.type." + type.replace(/-([a-z])/g, (_, c) => c.toUpperCase());
+    assert.equal(name, de[key], `${type} has a name of its own`);
+  }
+
+  select().value = "text-encoder";
+  select().dispatchEvent(new window.Event("change"));
+  await tick();
+  assert.deepEqual(calls[0].body, { model: "flux", model_type: "text-encoder" });
+  assert.equal(window.document.getElementById("toast").textContent, "„flux“ ist jetzt vom Typ Text-Encoder");
 });

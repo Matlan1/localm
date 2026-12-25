@@ -275,9 +275,9 @@ test("group-by-type: one heading per present type, in the tab strip's own order"
   assert.deepEqual(groupHeads(window), [
     { label: "LLMs", count: "3" },
     { label: "Embedding", count: "1" },
-    // No tab, so no label to borrow: the raw registry value.
-    { label: "mmproj", count: "1" },
-    { label: "unknown", count: "1" },
+    // No tab, so no label to borrow: the name of the type.
+    { label: "Add-on for reading images", count: "1" },
+    { label: "Unknown", count: "1" },
     // A type neither the strip nor MODEL_TYPE_OPTIONS names sorts behind the
     // known kinds.
     { label: "tts-voice", count: "1" },

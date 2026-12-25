@@ -1378,10 +1378,10 @@ CORE_FIELDS: list = [
                  "\"Allowed domains\". Empty = none. Not for updates or the runtime download.",
                  group="Network", owner="web", tier=Tier.OWNER),
     SettingField("net_allow_private", Widget.TOGGLE,
-                 "Allow private/loopback targets (not link-local or cloud metadata)",
-                 "Lets the model reach this computer and your own network, so it could open pages "
-                 "there. A web page could exploit that. Off by default; turn it on only if you "
-                 "need it.",
+                 "Open my network to the model",
+                 "Lets the model reach this computer (loopback) and your own network (private "
+                 "addresses), but not link-local or cloud metadata. A web page could exploit "
+                 "that. Off by default; turn it on only if needed.",
                  # admin_only: flipping this relaxes the server-wide SSRF guard, so
                  # it widens a network trust boundary exactly like the rag_* folder
                  # keys widen a filesystem one - a non-owner config:write key must not
