@@ -111,7 +111,7 @@ test("an install shows the plugin's own install note (voice: the speech model do
   await settle();
   const shown = win.document.getElementById("toast").textContent;
   assert.match(shown, /^voice is installed\. /);
-  assert.ok(shown.endsWith(note), shown);
+  assert.ok(shown.endsWith(" Network access is off, so nothing was downloaded."), shown);
 });
 
 test("each plugin action is reported as a sentence, done and failed", async () => {

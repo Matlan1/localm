@@ -1302,6 +1302,15 @@ async function _splitGpus() {
   return info.index_space === "driver" ? [] : info.gpus;
 }
 
+/** *info* of _gpuInfo() as a GGUF load sees it: without the cards the installed engine
+ *  cannot use, also in the saved split and main GPU. */
+export function ggufGpuInfo(info) {
+  const gpus = info.gpus.filter((g) => !g.left_out);
+  const used = (i) => !info.gpus.some((g) => g.index === i && g.left_out);
+  return { ...info, gpus, gpu_split_indices: info.gpu_split_indices.filter(used),
+           main_gpu_index: used(info.main_gpu_index) ? info.main_gpu_index : gpus[0]?.index };
+}
+
 /** Caption naming what the fit-badge VRAM number is. Mirrors
  *  discover.vram_capacity: the number is COMBINED when 2+ configured split
  *  indices map to detected devices, or when neither a split nor a main GPU is
@@ -1700,8 +1709,9 @@ export async function discoverSearch() {
     if (gen !== _discSearchGen) return;
     if (!r.ok) throw new Error(data.detail || r.statusText);
     // One GPU probe drives both the basis caption and the per-row split hint.
-    const gpuInfo = await _gpuInfo();
+    const allGpus = await _gpuInfo();
     if (gen !== _discSearchGen) return;
+    const gpuInfo = formats.includes("hf") ? allGpus : ggufGpuInfo(allGpus);
     $("disc-vram").textContent = data.vram.total
       ? vramBasisCaption(data.vram.fit_total || data.vram.total, gpuInfo)
       : t("models.disc.noGpuVram");
@@ -1776,13 +1786,18 @@ export async function discoverFiles(repo, filesBox, btn, gpus, detectedType) {
   btn.disabled = true;
   filesBox.replaceChildren(el("div", "sub", t("models.disc.loadingFiles")));
   if (!Array.isArray(gpus)) gpus = await _splitGpus();   // not supplied by the caller
+  const leftOut = gpus.some((g) => g.left_out) ? ggufGpuInfo(await _gpuInfo()) : null;
+  gpus = gpus.filter((g) => !g.left_out);
   try {
     const r = await fetch("/api/discover/files?repo=" + encodeURIComponent(repo),
                           { headers: authHeaders() });
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || r.statusText);
     filesBox.replaceChildren();
-    
+    if (leftOut && data.vram?.total) {
+      filesBox.appendChild(el("div", "sub",
+        vramBasisCaption(data.vram.fit_total || data.vram.total, leftOut)));
+    }
     const showMmproj = localStorage.getItem("localm.showMmprojFiles") === "true";
     let filesToShow = data.files;
     if (showMmproj && data.mmprojs && data.mmprojs.length > 0) {
@@ -3091,13 +3106,15 @@ export async function oldBackupRemove() {
 if ($("update-old-backup-remove")) $("update-old-backup-remove").onclick = oldBackupRemove;
 
 // Installed parts: the GUI form of `localm update --repair`. The block shows
-// only when a part of the install differs from the installed version.
-export async function updatePartsCheck() {
+// only when a part of the install differs from the installed version. With *files* the
+// server also looks for lost files of packages, which takes seconds; else it says what it knows.
+export async function updatePartsCheck(files = false) {
   const block = $("app-parts-block"), list = $("update-parts-list");
   if (!block) return;
   try {
-    const r = await fetch("/api/update/parts", { headers: authHeaders() });
+    const r = await fetch(files ? "/api/update/parts?files=1" : "/api/update/parts", { headers: authHeaders() });
     const d = await r.json().catch(() => ({}));
+    if (files && !r.ok) return;
     const steps = (r.ok && d.last_steps) || [];
     const differs = r.ok && d.consistent === false;
     const kept = r.ok && d.runtime_to_update;
@@ -3119,7 +3136,7 @@ export async function updatePartsCheck() {
     if ($("update-parts-steps")) $("update-parts-steps").replaceChildren(...notes.map(item));
     if (kept && mayDo("settings")) $("update-parts-steps")?.appendChild(_updateKeptRuntime());
   } catch (e) {
-    block.hidden = true;
+    if (!files) block.hidden = true;
     console.warn("could not read the installed parts:", e);
   }
 }

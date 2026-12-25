@@ -284,7 +284,102 @@ def test_a_card_without_a_driver_is_there_and_not_found(monkeypatch, names, chip
     assert hwdetect.waits_for_driver(d) is waits
 
 
-def test_what_is_said_about_a_card_without_a_driver():
+RTX, RX, ARC = (0x10de, 0x2786), (0x1002, 0x7550), (0x8086, 0xe20b)
+
+
+def _bus(root, *cards):
+    """/sys/bus/pci/devices with *cards*, each ``(ids, driver)``, and a sound card without a driver."""
+    for n, ((maker, chip), driver, *kind) in enumerate([*cards, ((0x10de, 0x22bc), None, 0x040300)]):
+        device = root / f"0{n + 1}-00.0"
+        device.mkdir()
+        for name, value in (("vendor", maker), ("device", chip), ("class", *(kind or [0x030000]))):
+            (device / name).write_text(f"{value:#x}\n", encoding="ascii")
+        (device / "uevent").write_text((f"DRIVER={driver}\n" if driver else "") + "PCI_CLASS=1\n", encoding="ascii")
+    return root
+
+
+@pytest.fixture
+def linux(monkeypatch, tmp_path):
+    """Detection on a Linux PC whose PCI bus and lspci lines are made up."""
+    def detect(lspci, *cards):
+        bus, read = _bus(tmp_path, *cards), hwdetect._linux_cards
+        monkeypatch.setattr(hwdetect, "_linux_cards", lambda: read(bus))
+        monkeypatch.setattr(hwdetect.sys, "platform", "linux")
+        monkeypatch.setattr(hwdetect, "_linux_gpu_names", lambda: ("\n".join(
+            f"0{n + 1}:00.0 VGA compatible controller: {line}" for n, line in enumerate(lspci)), True))
+        monkeypatch.setattr(hwdetect, "_nvidia_smi_cards", lambda: [])
+        monkeypatch.setattr(hwdetect.shutil, "which", lambda n: None)
+        monkeypatch.setattr(hwdetect, "_rocm_left_over", lambda *a: True)
+        monkeypatch.setattr(hwdetect, "linux_rocm_state", lambda venv=None: ("absent", ""))
+        monkeypatch.setattr(hwdetect, "amd_gpu_archs", lambda: [])
+        monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
+        return hwdetect.detect()
+    return detect
+
+
+NV = "NVIDIA Corporation AD104 [GeForce RTX 4070]"
+AMD = "Advanced Micro Devices, Inc. [AMD/ATI] Navi 48 [Radeon RX 9070 XT]"
+INTEL = "Intel Corporation Battlemage G21 [Arc B580]"
+
+
+@pytest.mark.parametrize("lspci, cards, found, driverless", [
+    ([NV], [(RTX, "nvidia")], ["nvidia"], []),
+    ([NV], [(RTX, None)], [], ["nvidia"]), ([AMD], [(RX, None)], [], ["amd"]), ([INTEL], [(ARC, None)], [], ["intel"]),
+    ([NV, AMD], [(RTX, None), (RX, "amdgpu")], ["amd"], ["nvidia"]),
+    ([NV, NV], [(RTX, None), (RTX, "nvidia")], ["nvidia"], ["nvidia"]),
+    ([NV], [(RTX, "vfio-pci")], ["nvidia"], []),          # given to a virtual machine
+    ([NV], [], ["nvidia"], []),                           # Linux does not say
+])
+def test_a_linux_card_without_a_kernel_driver_is_there_and_not_found(linux, lspci, cards, found, driverless):
+    d = linux(lspci, *cards)
+    assert (d.vendors, d.driverless, d.driver_restart, d.other_gpus) == (found, driverless, False, [])
+    assert hwdetect.waits_for_driver(d) is (not found)
+    if driverless:
+        assert "but Linux has no working driver for it. Install its driver" in hwdetect.driver_missing(d)
+
+
+def test_a_device_linux_says_nothing_readable_about_is_left_out(tmp_path):
+    bus = _bus(tmp_path, (RTX, None), (RX, None), (ARC, None))
+    (bus / "01-00.0/uevent").unlink()
+    (bus / "02-00.0/device").write_text("?", encoding="ascii")
+    assert hwdetect._linux_cards(bus) == [("intel", "intel:e20b", "")]
+    assert hwdetect._linux_cards(bus / "gone") == []
+
+
+def test_a_card_on_nouveau_gets_vulkan_and_no_build_for_nvidias_driver(linux):
+    from localm.media import managed_comfy_fresh
+    from localm.media.koboldcpp import runtime as kobold
+    from localm.media.sdcpp import runtime as sdcpp
+    d = linux([NV], (RTX, "nouveau"))
+    assert (d.vendors, d.driverless) == ([], []) and len(d.other_gpus) == 1 and "RTX 4070" in d.other_gpus[0]
+    assert hwdetect.recommended_install_backend(d) == "vulkan"
+    assert hwdetect.recommended_torch_variant("vulkan", d) == "none"
+    assert managed_comfy_fresh.comfy_torch_spec(d).variant == "cpu"
+    assert "cuda" not in (kobold.recommended_backend(d), sdcpp.route(d).backend)
+
+
+def test_beside_a_card_that_works_nouveau_does_not_decide(linux):
+    d = linux([NV, AMD], (RTX, "nouveau"), (RX, "amdgpu"))
+    assert (d.vendors, hwdetect.recommended_install_backend(d)) == (["amd"], "vulkan")
+    assert hwdetect.recommended_torch_variant("cuda", d) == "cuda"   # asked for by name
+
+
+@pytest.mark.parametrize("backend, other, said", [
+    ("vulkan", ["NVIDIA GeForce RTX 4070"], True), ("cpu", ["NVIDIA GeForce RTX 4070"], False),
+    ("vulkan", ["Qualcomm Adreno X1-85 GPU"], False)])
+def test_doctor_says_why_vulkan_computes_on_the_processor(monkeypatch, capsys, backend, other, said):
+    import importlib
+    doctor = importlib.import_module("localm.cli.doctor")
+    monkeypatch.setattr(doctor, "_provisioned_backend_name", lambda find: backend)
+    monkeypatch.setattr(doctor, "_probe_gpu_devices", lambda: {"loaded": True, "devices": [("CPU", 0)]})
+    monkeypatch.setattr(hwdetect, "detect", lambda *a: hwdetect.Detection(other_gpus=other))
+    doctor._check_gpu_verdict(None, True, False)
+    out = " ".join(capsys.readouterr().out.split())
+    assert "CPU mode only" in out and ("Linux' own driver nouveau. Install NVIDIA's driver" in out) is said
+
+
+def test_what_is_said_about_a_card_without_a_driver(monkeypatch):
+    monkeypatch.setattr(hwdetect.sys, "platform", "win32")
     said = hwdetect.driver_missing
     assert said(hwdetect.Detection()) == ""
     assert said(hwdetect.Detection(driverless=["nvidia"])) == (

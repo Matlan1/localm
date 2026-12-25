@@ -119,13 +119,13 @@ def register(app: FastAPI, ctx) -> None:
         Baseline-gated (any valid key): a key must be able to learn its OWN
         entitlements without holding plugins:read, otherwise a narrow key could
         never see the tabs it IS allowed. In open mode (no key configured) caller
-        is None and everything is granted. chat is always present: it is the page a
-        key without the scope 'chat' reads why it cannot chat on."""
+        is None and everything is granted. The chat tab always stays: a key without
+        the scope 'chat' reads there why it cannot chat."""
         held = caller                      # None => open mode / full access
         def granted(required: str) -> bool:
             return caller_grants(request, required)
         core = {
-            "chat":     True,
+            "chat":     granted(scopes.CHAT),
             "models":   granted(scopes.MODELS_READ),
             "plugins":  granted(scopes.PLUGINS_READ),
             "settings": granted(scopes.CONFIG_READ),

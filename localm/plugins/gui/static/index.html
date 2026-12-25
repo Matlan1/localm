@@ -183,6 +183,7 @@
           </details>
         </div>
         <div id="attach-chips"></div>
+        <div id="chat-not-allowed" class="chat-not-allowed" role="status" hidden></div>
         <div class="composer">
           <button class="attach" id="chat-attach" data-icon="attach"
                   title="Attach images, audio or documents (pdf, docx, txt, md, …)"
@@ -337,6 +338,7 @@
              phones are a supported target. For the off-machine options this is
              not documentation, it is the consent surface. -->
         <div id="setup-backend-hint" class="sub" style="display:none"></div>
+        <div id="setup-schedules" hidden></div>
         <label for="setup-scope" data-i18n="coder.setup.scopeLabel">Scope (optional glob - file tools are confined to matching paths)</label>
         <input type="text" id="setup-scope" placeholder="src/**/*.py" spellcheck="false">
         <label for="setup-system" title="Overrides this project's .localcoder/system.md for this session; leave blank to use that file. Extra guidance added to the agent's system prompt: conventions, style, constraints." data-i18n-title="coder.setup.systemTitle" data-i18n="coder.setup.systemLabel">Custom instructions (optional - conventions, style, constraints)</label>
@@ -1069,10 +1071,10 @@
               <div class="sub" data-i18n="settings.ownerKey.intro">The one key that grants full access to this server - the
                 named keys below are limited slices of it. Roll it if it may have leaked,
                 or set one you already use. Other devices need the new key to sign in again;
-                browsers already signed in stay signed in. To sign every browser out, run
-                localm key recover on this machine.</div>
+                browsers already signed in stay signed in.</div>
               <div class="actions">
                 <button class="btn-secondary" id="owner-key-roll" data-i18n="settings.ownerKey.generateButton">Generate new key</button>
+                <button class="btn-secondary" id="owner-key-signout" data-i18n="settings.ownerKey.signOutButton">New key, sign out all other browsers</button>
               </div>
               <input type="text" id="owner-key-value" placeholder="or paste a key to use instead"
                      data-i18n-placeholder="settings.ownerKey.pastePlaceholder"
@@ -1107,6 +1109,7 @@
               <label class="key-owner-keys"><input type="checkbox" id="key-owner-keys">
                 <span data-i18n="settings.keys.ownerKeysLabel">May use my Claude and OpenAI keys</span></label>
               <div class="sub" data-i18n="settings.keys.ownerKeysHelp">For keys that use the coder. Off: the holder types or saves their own Claude or OpenAI key. On: it may also spend yours, when it has none saved. A key with coder (full) or admin can read your saved keys either way.</div>
+              <div class="sub" id="key-chat-line" role="status"></div>
               <div class="actions">
                 <button class="btn-secondary" id="key-create" data-i18n="settings.keys.createButton">Create &amp; show QR</button>
               </div>

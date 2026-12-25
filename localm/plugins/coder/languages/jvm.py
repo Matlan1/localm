@@ -14,7 +14,6 @@ JAVA = Language(
                "pom.xml": ("pom.xml",)},
     version_program=(("-version",), r"(?:javac|version)\s+\"?(\d+(?:\.\d+)*)"),
     outline=(("class", CLASS_LIKE), ("method", TYPED_METHOD)),
-    definition_line=r"^\s*(?:public|private|protected|static|final|abstract|synchronized)\s",
     folders=("target",), test_tools=("maven", "gradle"),
 )
 
@@ -27,8 +26,7 @@ KOTLIN = Language(
     version_program=(("-version",), r"(?:kotlinc-jvm|Kotlin)\D*(\d+\.\d+(?:\.\d+)?)"),
     outline=(("class", CLASS_LIKE), ("function", FUN_KEYWORD)),
     test_tools=("gradle", "maven"),
-    without={"definition_line": "the general one is used",
-             "project_files": "shares Java's build files"},
+    without={"project_files": "shares Java's build files"},
 )
 
 LANGUAGES = (JAVA, KOTLIN)

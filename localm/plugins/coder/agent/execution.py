@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import inspect
 import itertools
 import json
 import os
@@ -16,7 +17,7 @@ import shlex
 import threading
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterable, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Sequence
 
 from localm.storekit import ConfigUnreadable, replace_file
 from localm.web_retrieval.consent import choice_needed, keep_choice
@@ -57,9 +58,9 @@ from .constants import (
     _CODE_EXTS, _GLOBAL_ERROR_ABORT, _MAX_SHELL_SCOPE_FLAGS,
     _MCP_SCOPE_PATH_ARGS, _MUTATING_TOOLS, _NETWORK_TOOLS, _PARENT_AGENT_TOOLS,
     _BROWSER_TOOLS, _PATCH_MODE_ELIGIBLE_TOOLS, _PATCH_MODE_REFUSED_TOOLS,
-    _PATCH_OVERLAY_READ_TOOLS, _PROJECT_MAP_TOOLS,
+    _PATCH_OVERLAY_READ_TOOLS,
     _RESTRICTED_PATH_WRITE_TOOLS, _SCOPE_PATH_ARGS,
-    _SCOPED_TOOLS, _SHELL_COMMAND_ARGS, _SHELL_DECLARED_PATH_ARGS,
+    _SCOPE_FILTERING_TOOLS, _SCOPED_TOOLS, _SHELL_COMMAND_ARGS, _SHELL_DECLARED_PATH_ARGS,
     _SHELL_EXEC_TOOLS, _SHELL_GUARDED_TOOLS, _SKILL_STATE_TOOLS,
     _CANCELLABLE_SUBPROCESS_TOOLS,
     _SHELL_UNSCOPED_TOOLS,
@@ -69,8 +70,9 @@ from .constants import (
     _WRITE_LOOP_WINDOW,
     HOOK_RUN_TOOL, confirm_forced,
 )
+from ..left_open import refused_edits, without_made
 from .planmode import INTERACTION_TOOLS, plan_mode_refusal
-from .scope import _scope_pattern
+from .scope import _leads_to_scope, _scope_pattern
 
 # The file tools whose result carries the language note of the project part a
 # file sits in.
@@ -740,9 +742,9 @@ class _ExecutionMixin:
                 raw="".join(calls[k].raw for k in group),
                 start=first.start, end=last.end, native=first.native)
             dropped.update(group[1:])
-            notes.append(f"[edit group] Your {len(group)} edit_file calls were applied "
-                         "together as one edit_files change: all of them or none, and one "
-                         "undo step.")
+            notes.append(f"[edit group] Your {len(group)} edit_file calls ran as one edit_files call "
+                         f"(edits[0] to edits[{len(group) - 1}]): all of them are made or none, as its result "
+                         "says, and they are one undo step.")
             self._audit.notice("edit_group", f"{len(group)} native edit_file calls "
                                "applied as one edit_files call")
         out = [merged_at.get(k, c) for k, c in enumerate(calls) if k not in dropped]
@@ -785,8 +787,8 @@ class _ExecutionMixin:
         """
         raw = str(value).replace("\\", "/")
         p = Path(raw)
-        cwd = self.cwd.resolve()
         if p.is_absolute():
+            cwd = self.cwd.resolve()
             try:
                 # No resolve(): the path may contain glob chars or not exist, and
                 # resolving it would STAT what this gate exists to refuse.
@@ -803,12 +805,18 @@ class _ExecutionMixin:
             return None   # escapes cwd
         return "/".join(parts)
 
-    def _scope_allows(self, value: str) -> bool:
-        """True if *value* (a path or glob arg) is within the active scope."""
+    def _scope_allows(self, value: str, folder: bool = False) -> bool:
+        """True if *value* (a path or glob arg) is within the active scope. With
+        *folder* also if it is a folder or glob that may hold files of the scope."""
         rel = self._scope_rel(value)
         if rel is None:
             return False
-        return _scope_pattern(self.scope).match(rel) is not None
+        return (_scope_pattern(self.scope).match(rel) is not None
+                or folder and _leads_to_scope(self.scope, rel))
+
+    def _scope_filter(self) -> Optional[Callable[..., bool]]:
+        """The check a tool that gathers files gets as ``_allowed``, None without a scope."""
+        return self._scope_allows if self.scope else None
 
     def _scope_rel_lexical(self, value: str) -> Optional[str]:
         """Filesystem-free twin of :meth:`_scope_rel`, for the shell WARNING only.
@@ -859,8 +867,17 @@ class _ExecutionMixin:
 
         Defaults to checking the ``path`` arg; ``_SCOPE_PATH_ARGS`` overrides
         this for tools whose primary target is a ``glob`` or ``output_path``
-        arg (and may add ``path`` alongside it).
+        arg (and may add ``path`` alongside it). An arg not given counts with its
+        default. A tool in ``_SCOPE_FILTERING_TOOLS`` is refused only for a path
+        or glob that can hold nothing of the scope.
         """
+        if call.name in _SCOPE_FILTERING_TOOLS:
+            base = str(call.args.get("path") or ".")
+            globs = [str(call.args[name]) for name in _SCOPE_PATH_ARGS.get(call.name, ())
+                     if name != "path" and call.args.get(name)]
+            return next((value for value in (base, *globs) if not self._scope_allows(
+                value if value is base else os.path.join(base, value), folder=True)), None)
+        defaults: dict[str, Any] = {}
         # MCP and PLUGIN tools are registered dynamically with unknown arg schemas,
         # so an owner's --scope confines their file ops via a broad set of common
         # path-arg names. Best-effort: an unusual path-arg name is not caught.
@@ -875,8 +892,10 @@ class _ExecutionMixin:
                 if not self._scope_allows(value):
                     return value
             arg_names = _SCOPE_PATH_ARGS.get(call.name, ("path",))
+            params = inspect.signature(_agent.TOOL_REGISTRY[call.name].fn).parameters
+            defaults = {name: p.default for name, p in params.items() if isinstance(p.default, str)}
         for name in arg_names:
-            value = call.args.get(name)
+            value = call.args.get(name) or defaults.get(name)
             if value:
                 if not self._scope_allows(str(value)):
                     return str(value)
@@ -1898,13 +1917,11 @@ class _ExecutionMixin:
         if call.name in _PARENT_AGENT_TOOLS:
             args["_parent_agent"] = self
         # The task-list tools operate on THIS session's state (tools/tasks.py),
-        # use_skill arms this session's active-skill restriction (skills.py), and
-        # find_references reads this session's live ProjectMap (tools/references.py),
+        # use_skill arms this session's active-skill restriction (skills.py),
         # and search_tools activates tools on this session (tools/toolsearch.py).
         # Injected after the copy, so a model-supplied "_session" cannot win and
         # choose its own restriction.
         if call.name in _TODO_TOOLS or call.name in _SKILL_STATE_TOOLS \
-                or call.name in _PROJECT_MAP_TOOLS \
                 or call.name in _BROWSER_TOOLS \
                 or call.name in ("search_tools", "schedule_job"):
             args["_session"] = self
@@ -1918,6 +1935,9 @@ class _ExecutionMixin:
         # it they get None.
         if call.name in _PATCH_OVERLAY_READ_TOOLS:
             args["_overlay"] = self._patch_overlay if self.patch_mode else None
+        # With a scope, a tool that gathers files leaves out what lies outside.
+        if call.name in _SCOPE_FILTERING_TOOLS or call.name == "read_env":
+            args["_allowed"] = self._scope_filter()
         # The interaction tools prompt this session's user (tools/interact.py).
         # Injected after the copy, so a model-supplied "_session" or
         # "_interactive" cannot win.
@@ -2021,7 +2041,9 @@ class _ExecutionMixin:
 
         self._post_tool_success(call, result, snapshots)
 
-        if self.schedules and result.ok and call.name in _MUTATING_TOOLS - {"run_shell"}:
+        if self.schedules and result.ok and call.name in _SHELL_GUARDED_TOOLS:
+            self.schedules.ran(call.args.get("command"))
+        elif self.schedules and result.ok and call.name in _MUTATING_TOOLS:
             hint = self.schedules.beside_file(_written_text(call.args))
             if hint:
                 self._audit.notice("system_scheduler_in_file", hint)
@@ -2161,6 +2183,7 @@ class _ExecutionMixin:
         result = ToolResult.error(err_msg)
         if summary == REJECTED_SUMMARY:
             result = self._track_tool_failure(call, result, rejected=True)
+        result.outcome = outcome
         if interactive:
             print_tool_result(call.name, result, verbose=False)
         self._step_ended(call, outcome, summary, because(code))
@@ -2776,6 +2799,16 @@ class _ExecutionMixin:
         self._reject_run = 0
         if call.name in _WRITE_LOOP_TOOLS:
             self._note_write_call(call, result)
+        if call.name in ("edit_file", "edit_files"):
+            kept = self.__dict__.get("_refused_edits") or {}
+            edits = call.args.get("edits") if call.name == "edit_files" else [call.args]
+            if result.ok:
+                self._refused_edits = without_made(self.cwd, kept, edits)
+            elif result.output.startswith("Edits NOT applied"):
+                again = refused_edits(self.cwd, edits)
+                self._refused_edits = {**kept, **again}
+                self._not_needed = {key for key in self.__dict__.get("_not_needed", ())
+                                    if not any((edit.path, edit.old) == (key[0], key[2]) for edit in again.values())}
         # Track consecutive failures and inject escalating recovery hints;
         # at 4 identical failures the circuit breaker stops the task after
         # this batch (checked in _loop).
@@ -3055,7 +3088,8 @@ class _ExecutionMixin:
                 self.cwd, call.args.get("pattern", ""),
                 call.args.get("replacement", ""),
                 call.args.get("glob", "**/*"),
-                dry_run=True, _restricted=self.restricted, _overlay=overlay)
+                dry_run=True, _restricted=self.restricted, _overlay=overlay,
+                _allowed=self._scope_filter())
             if not result.ok or not result.changes:
                 return None
             return self._capture_changes(

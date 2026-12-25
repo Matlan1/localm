@@ -19,9 +19,10 @@ import textwrap
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
 
 from localm import storekit as _storekit
+from localm.pathsafe import is_unc_or_device_path
 from localm.storekit import IncompleteWrite
 from localm.textguard import neutralise
 
@@ -1802,16 +1803,26 @@ def edit_call_refusal(cwd: Path, tool_name: str, args: dict) -> Optional[str]:
 
 def _missing_line_note(old: str, text: str) -> str:
     """For an `old` of several lines that is not in *text*: the first of its
-    non-blank lines that no line of *text* equals, and the line of *text* most
-    like it, numbered; "" when *old* is one line or every line is in *text*."""
-    olds = old.split("\n")
+    non-blank lines that no line of *text* equals, indentation aside, and the line of
+    *text* most like it, numbered; the places of its lines when *text* has all of them,
+    but not one after the other; else ""."""
+    olds = [ln for ln in old.split("\n") if ln.strip()]
     if len(olds) < 2:
         return ""
     lines = text.split("\n")
-    present = set(lines)
-    missing = next((ln for ln in olds if ln.strip() and ln not in present), None)
+    numbers: dict[str, list[int]] = {}
+    for n, ln in enumerate(lines, 1):
+        numbers.setdefault(ln.strip(), []).append(n)
+    places = [numbers.get(wanted.strip(), []) for wanted in olds]
+    missing = next((wanted for wanted, at in zip(olds, places, strict=True) if not at), None)
     if missing is None:
-        return ""
+        at = [places[0][0]]
+        for found in places[1:]:
+            at.append(next((n for n in found if n > at[-1]), found[0]))
+        if at == list(range(at[0], at[0] + len(at))):
+            return ""
+        return (f"Each line of `old` is in the file, but not one after the other: they are at lines {', '.join(map(str, at))}. "
+                "Put the lines between them into `old` and `new` as well, or make one edit for each place.\n")
     note = f"This line of `old` is not in the file: `{_shorten_tail(missing.strip())}`\n"
     near = difflib.get_close_matches(missing, lines, n=1, cutoff=0.6)
     if near:
@@ -1847,9 +1858,8 @@ def _edit_miss_message(path: str, old: str, text: str) -> str:
 def _restore_snapshots(snapshots: dict, written: list) -> list[str]:
     """Restore each already-written file from its pre-edit bytes.
 
-    Returns the paths that could NOT be restored (with the reason), so a failed
-    rollback is surfaced rather than swallowed - a caller told "rolled back"
-    when a file is still half-edited is worse than no rollback at all.
+    Returns the paths that could NOT be restored and differ from those bytes, with the
+    reason.
     """
     failures: list[str] = []
     for p in written:
@@ -1859,7 +1869,8 @@ def _restore_snapshots(snapshots: dict, written: list) -> list[str]:
         try:
             replace_file(p, original)
         except Exception as e:
-            failures.append(f"{p} ({e})")
+            if _bytes_or_none(p) != original:
+                failures.append(f"{p} ({e})")
     return failures
 
 
@@ -1880,11 +1891,33 @@ class EditFilesPlan:
     n_edits: int
 
 
+_NO_FILE_CHANGED = "NOT applied - no file was changed: "
+_EXPLAINED_EDITS = 3     # how many edits that do not fit are explained in full
+
+
+def _edits_refused(problems: list[tuple[str, str]], total: int, unchecked: Iterable[str] = ()) -> str:
+    """The error of an ``edit_files`` call of *total* edits that changed nothing.
+    *problems* are the edits that do not fit, each with the reason; *unchecked* names
+    edits behind one of them in the same file."""
+    texts = [f"{label}: {why}" if label else why for label, why in problems]
+    first, _nl, details = texts[0].partition("\n")
+    lines = [f"Edits {_NO_FILE_CHANGED}{first}"]
+    if total > 1:
+        which = ", ".join(label for label, _why in problems if label) or "what does not fit"
+        lines.append(f"None of the {total} edits was made. Correct {which}, then send all {total} again, "
+                     "also the ones that fit.")
+    if unchecked:
+        lines.append(f"Not checked, behind an edit of the same file that does not fit: {', '.join(unchecked)}.")
+    return "\n".join([*lines, *([details] if details else []), *texts[1:_EXPLAINED_EDITS],
+                      *(text.partition("\n")[0] for text in texts[_EXPLAINED_EDITS:])])
+
+
 def plan_edit_files(cwd: Path, edits: object,
                     read: Optional[Callable[[str], str]] = None) -> EditFilesPlan | str:
     """Validate and compose an ``edit_files`` batch, reading but writing
     nothing. Returns the :class:`EditFilesPlan`, or the error message
-    ``edit_files`` reports when it refuses the whole batch: a malformed item,
+    ``edit_files`` reports when it refuses the whole batch, which names every edit
+    that does not fit (:func:`_edits_refused`): a malformed item,
     a path outside *cwd*, a missing file, an ``old`` that matches no single
     region (exact first, else one whitespace-tolerant match, as edit_file), or
     a result that breaks a ``.py``/``.toml`` file that parsed before.
@@ -1893,42 +1926,45 @@ def plan_edit_files(cwd: Path, edits: object,
     call wrote it (a patch-mode overlay) instead of the disk; then no file has
     to exist and ``snapshots`` stays empty."""
     if not isinstance(edits, list) or not edits:
-        return ("`edits` must be a non-empty list of {path, old, new} objects. "
+        return (f"Edits {_NO_FILE_CHANGED}`edits` must be a non-empty list of {{path, old, new}} objects. "
                 "For a single file, edit_file is simpler.")
     targets: list[Path] = []
     labels: dict[Path, str] = {}
     snapshots: dict[Path, bytes] = {}
     before: dict[Path, str] = {}
     current: dict[Path, str] = {}
-    for i, edit in enumerate(edits):
-        label = f"edits[{i}]"
+    stuck: set[Path] = set()      # files with an edit that does not fit
+    unchecked: list[str] = []
+
+    def misfit(label: str, edit: object) -> str:
+        """Why *edit* does not fit, "" when it is now part of ``current``."""
         if not isinstance(edit, dict):
-            return (f"{label} is not an object - each edit must be "
-                    '{"path": ..., "old": ..., "new": ...}.')
+            return 'not an object - each edit must be {"path": ..., "old": ..., "new": ...}.'
         path = edit.get("path") or ""
         old  = edit.get("old")
         new  = edit.get("new")
         if not path:
-            return f"{label} has no `path`."
+            return "it has no `path`."
         if old is None or new is None:
-            return f"{label} ({path}) needs both `old` and `new`."
+            return f"{path} needs both `old` and `new`."
         old, new = str(old), str(new)
         if not old:
-            return (f"{label} ({path}): `old` is empty - pass the exact text to "
-                    "replace (read the file first and copy the snippet). To "
-                    "replace the whole file, use write_file.")
+            return f"{path}: {_EMPTY_OLD_MESSAGE}"
         if old == new:
-            return f"{label} ({path}): {_IDENTICAL_MESSAGE}"
+            return f"{path}: {_IDENTICAL_MESSAGE}"
         try:
             p = _confine(cwd, str(path))
         except PermissionError as e:
-            return f"{label}: {e}"
+            return str(e)
         if read is None and not p.exists():
-            return f"{label}: File not found: {p}"
+            return f"File not found: {p}"
         if read is None and not p.is_file():
-            return f"{label}: Not a file: {p}"
+            return f"Not a file: {p}"
 
         # Later edits to one file see the text as earlier edits left it.
+        if p in stuck:
+            unchecked.append(label)
+            return ""
         if p in current:
             text = current[p]
         else:
@@ -1939,24 +1975,31 @@ def plan_edit_files(cwd: Path, edits: object,
                 else:
                     text = read(str(path))
             except Exception as e:
-                return f"{label} ({path}): {e}"
+                return f"{path}: {e}"
             targets.append(p)
             labels[p] = str(path)
             before[p] = text
 
         located = _resolve_edit(text, old)
         if located is None:
-            return f"{label}: " + _edit_miss_message(str(path), old, text)
+            stuck.add(p)
+            return _edit_miss_message(str(path), old, text)
         start, end, _count, _tolerant = located
         current[p] = text[:start] + new + text[end:]
+        return ""
 
+    problems = [(f"edits[{i}]", misfit(f"edits[{i}]", edit)) for i, edit in enumerate(edits)]
+    problems = [(label, why) for label, why in problems if why]
+    if problems:
+        return _edits_refused(problems, len(edits), unchecked)
     for p in targets:
         base = snapshots[p].decode("utf-8", "replace") if p in snapshots else before[p]
         broken = _broken_by_edit(p, base, current[p])
         if broken:
             rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
-            return (f"Edits NOT applied - no file was changed: {rel} would have a "
-                    f"{broken}. " + _refusal_advice(broken, current[p], "edits"))
+            problems.append(("", f"{rel} would have a {broken}. " + _refusal_advice(broken, current[p], "edits")))
+    if problems:
+        return _edits_refused(problems, len(edits))
     return EditFilesPlan(targets, labels, snapshots, before, current, len(edits))
 
 
@@ -1993,10 +2036,10 @@ def tool_edit_files(cwd: Path, edits: list, _restricted: bool = True) -> ToolRes
             # in place and can be left incomplete when its own restore fails.
             rollback_errors = _restore_snapshots(snapshots, written + [p])
             failed_rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
-            msg = (f"Failed to write {failed_rel}: {e}\n"
-                   f"Rolled back {len(written) + 1} file(s) - no file was left "
-                   "partially edited.")
+            msg = (f"Edits {_NO_FILE_CHANGED}could not write {failed_rel}: {e}\n"
+                   f"Rolled back {len(written) + 1} file(s): none of the {plan.n_edits} edits was made.")
             if rollback_errors:
+                msg = f"Failed to write {failed_rel}: {e}"
                 # A rollback that itself failed is not reported as clean: name the files
                 # that are now suspect.
                 msg += ("\nWARNING: the rollback ITSELF failed for: "
@@ -2058,18 +2101,17 @@ def _plan_patch(cwd: Path, path: str, diff: str):
     except Exception as e:
         return str(e)
     original = _EOL_RE.sub("\n", raw)
+    rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
     try:
         patched = apply_diff(original, diff)
     except PatchError as e:
-        return str(e)
+        return f"Patch NOT applied - {rel} is unchanged, send the whole diff again: {e}"
     except Exception as e:
         return f"Unexpected patch error: {e}"
     if patched == original:
-        rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
         return f"Patch NOT applied - the patch changes nothing in {rel}"
     broken = _broken_by_edit(p, original, patched)
     if broken:
-        rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
         return (f"Patch NOT applied - {rel} is unchanged: the result would have a "
                 f"{broken}. " + _refusal_advice(broken, patched, "patch"))
     return p, raw, original, patched
@@ -2140,7 +2182,21 @@ def tool_patch_file(cwd: Path, path: str, diff: str,
         _with_test_shrink(_with_cut_notes(result, changes), changes), cwd, changes)
 
 
-def tool_list_dir(cwd: Path, path: str = ".") -> ToolResult:
+_Allowed = Optional[Callable[..., bool]]        # the check of a session's scope, None without one
+
+
+def _outside(allowed: _Allowed, cwd: Path, path: Path, folder: bool = False) -> bool:
+    """Whether the check of the session's scope, *allowed*, leaves *path* out."""
+    return allowed is not None and not allowed(
+        str(path.relative_to(cwd) if path.is_relative_to(cwd) else path), folder)
+
+
+def _outside_note(count: int) -> str:
+    """The line that says how many files or folders the scope left out."""
+    return f"\n[{count} outside this session's scope, left out]" if count else ""
+
+
+def tool_list_dir(cwd: Path, path: str = ".", _allowed: _Allowed = None) -> ToolResult:
     try:
         p = _confine(cwd, path)
     except PermissionError as e:
@@ -2150,7 +2206,8 @@ def tool_list_dir(cwd: Path, path: str = ".") -> ToolResult:
     if not p.is_dir():
         return ToolResult.error(f"Not a directory: {p}")
 
-    entries = sorted(p.iterdir(), key=lambda e: (e.is_file(), e.name.lower()))
+    there = sorted(p.iterdir(), key=lambda e: (e.is_file(), e.name.lower()))
+    entries = [e for e in there if not _outside(_allowed, cwd, e, e.is_dir())]
     lines = []
     for e in entries[:200]:
         if e.is_dir():
@@ -2164,6 +2221,7 @@ def tool_list_dir(cwd: Path, path: str = ".") -> ToolResult:
     output = f"{rel}/\n" + "\n".join(lines)
     if len(entries) > 200:
         output += f"\n  ... ({len(entries) - 200} more entries)"
+    output += _outside_note(len(there) - len(entries))
     return ToolResult.success(output, summary=f"{rel}/ - {len(entries)} entries")
 
 
@@ -2172,6 +2230,7 @@ def tool_tree(
     path: str = ".",
     max_depth: int = 3,
     max_files: int = 300,
+    _allowed: _Allowed = None,
 ) -> ToolResult:
     """Recursive directory tree with file sizes."""
     try:
@@ -2190,7 +2249,7 @@ def tool_tree(
     }
 
     lines: list[str] = []
-    total = 0
+    total = left_out = 0
     limit_hit = False
     cwd_resolved = cwd.resolve()
     escaped: list[str] = []
@@ -2215,7 +2274,7 @@ def tool_tree(
         return f"{n}B"
 
     def _walk(dirpath: Path, prefix: str, depth: int) -> None:
-        nonlocal total, limit_hit
+        nonlocal total, limit_hit, left_out
         if depth > max_depth or total >= max_files:
             return
         try:
@@ -2225,10 +2284,12 @@ def tool_tree(
         entries = [e for e in entries if e.name not in _IGNORE and not e.name.endswith(".egg-info")]
         kept = []
         for e in entries:
-            if _inside(e):
-                kept.append(e)
-            else:
+            if not _inside(e):
                 escaped.append(e.name)
+            elif _outside(_allowed, cwd, e, e.is_dir()):
+                left_out += 1
+            else:
+                kept.append(e)
         entries = kept
         for i, entry in enumerate(entries):
             if total >= max_files:
@@ -2262,7 +2323,7 @@ def tool_tree(
             f"link outside the project root and were not followed: {shown})"
         )
     return ToolResult.success(
-        "\n".join(lines),
+        "\n".join(lines) + _outside_note(left_out),
         summary=f"tree {rel}/ ({total} files)",
     )
 
@@ -2322,7 +2383,8 @@ def tool_edit_notebook_cell(
     )
 
 
-def tool_search_files(cwd: Path, pattern: str, path: str = ".") -> ToolResult:
+def tool_search_files(cwd: Path, pattern: str, path: str = ".",
+                      _allowed: _Allowed = None) -> ToolResult:
     try:
         base = _confine(cwd, path)
     except PermissionError as e:
@@ -2331,6 +2393,14 @@ def tool_search_files(cwd: Path, pattern: str, path: str = ".") -> ToolResult:
         return ToolResult.error(f"Path not found: {base}")
     if not base.is_dir():
         return ToolResult.error(f"Not a directory: {base}")
+    cwd_resolved = cwd.resolve()
+    fixed = re.split(r"[*?\[]", pattern, maxsplit=1)[0]
+    wild = pattern[len(fixed):]
+    place = _os_path.abspath(_os_path.join(base, _os_path.dirname(fixed) if wild else fixed))
+    if (is_unc_or_device_path(pattern) or ".." in re.split(r"[\\/]", wild)
+            or not Path(place).is_relative_to(cwd_resolved)):
+        return ToolResult.error(f"'{pattern}' resolves outside the working directory '{cwd_resolved}'. "
+                                "All file operations must stay within the project root.")
     full_pattern = str(base / pattern) if not Path(pattern).is_absolute() else pattern
     try:
         matches = set(_glob.glob(full_pattern, recursive=True))
@@ -2343,12 +2413,13 @@ def tool_search_files(cwd: Path, pattern: str, path: str = ".") -> ToolResult:
     except Exception as e:
         return ToolResult.error(str(e))
 
-    # Filter results that escaped cwd via pattern traversal (e.g. ../../etc/*)
-    cwd_resolved = cwd.resolve()
-    matches = [m for m in matches if Path(m).resolve().is_relative_to(cwd_resolved)]
+    # Filter results that lie outside cwd, reached through a link
+    there = [m for m in matches if Path(m).resolve().is_relative_to(cwd_resolved)]
+    matches = [m for m in there if not _outside(_allowed, cwd, Path(m), _os_path.isdir(m))]
+    note = _outside_note(len(there) - len(matches))
 
     if not matches:
-        return ToolResult.success("No files matched.", summary="0 matches", outcome=NOTHING)
+        return ToolResult.success("No files matched." + note, summary="0 matches", outcome=NOTHING)
 
     rel_matches = []
     for m in matches[:200]:
@@ -2363,7 +2434,7 @@ def tool_search_files(cwd: Path, pattern: str, path: str = ".") -> ToolResult:
         output += f"\n... ({len(matches) - 200} more)"
     return ToolResult(
         ok=True,
-        output=output,
+        output=output + note,
         summary=f"{len(matches)} file(s) matched '{pattern}'",
         truncated=trunc,
     )
@@ -2497,7 +2568,8 @@ def _grep_file_hits(fp: Path, rx, context: int, cap: int,
 def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
               context: int = 2, max_per_file: Optional[int] = None,
               max_output_lines: Optional[int] = None,
-              max_file_bytes: Optional[int] = None, _overlay=None) -> ToolResult:
+              max_file_bytes: Optional[int] = None, _overlay=None,
+              _allowed: _Allowed = None) -> ToolResult:
     """Search file contents with a regex pattern (pure Python, no external tools).
 
     Files are streamed line by line rather than read whole, and three classes of
@@ -2538,9 +2610,9 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
         return ToolResult.error(str(e))
 
     # ---- Pre-filter: decide what to read BEFORE reading anything ----
-    # Checks run cheapest first: name-only checks, then one stat (regular file and
-    # size), then the cwd-confinement resolve, then the binary sniff, which is the
-    # only step that opens the file.
+    # Checks run in this order: name-only checks, one stat (regular file), the
+    # cwd-confinement resolve, the scope, the size, then the binary sniff, which is
+    # the only step that opens the file.
     #
     # Confinement gates every file that is read: a traversal glob makes base.glob()
     # climb above the project root, so the resolved path is checked back inside cwd
@@ -2556,7 +2628,7 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
     prune_dirs = _SKIP_DIRS - requested
     files: list[Path] = []
     skipped_noise: set = set()
-    skipped_binary = skipped_large = skipped_localm = 0
+    skipped_binary = skipped_large = skipped_localm = left_out = 0
     guard_targets = _data_guard.protected_targets()
     for fp in candidates:
         # Noise directories are pruned by name and only below the search root, so
@@ -2574,11 +2646,14 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
             continue          # vanished or unstattable: nothing to search
         if not _stat.S_ISREG(st.st_mode):
             continue
-        if size_cap and st.st_size > size_cap:
-            skipped_large += 1
-            continue
         real = _os_path.normcase(_os_path.realpath(fp))
         if real != cwd_prefix and not real.startswith(cwd_prefix_sep):
+            continue
+        if _outside(_allowed, cwd, fp):
+            left_out += 1
+            continue
+        if size_cap and st.st_size > size_cap:
+            skipped_large += 1
             continue
         if _data_guard.protected_file(fp, targets=guard_targets):
             skipped_localm += 1
@@ -2589,7 +2664,8 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
         files.append(fp)
     if _overlay is not None:
         files.extend(f for f in _overlay.new_files(base, file_glob)
-                     if not any(part in prune_dirs for part in f.parts[base_depth:-1]))
+                     if not any(part in prune_dirs for part in f.parts[base_depth:-1])
+                     and not _outside(_allowed, cwd, f))
 
     results = []
     total_hits = 0
@@ -2668,6 +2744,7 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
                        "(raise with max_file_bytes=)")
     if reasons:
         skipped_note = ("\n[not searched: " + "; ".join(reasons) + "]")
+    skipped_note += _outside_note(left_out)
 
     if not results:
         msg = f"No matches for '{pattern}'"
@@ -2701,6 +2778,7 @@ def tool_search_replace(
     dry_run: bool = False,
     _restricted: bool = False,
     _overlay=None,
+    _allowed: _Allowed = None,
 ) -> ToolResult:
     """
     Search for *pattern* across files and replace all matches.
@@ -2720,6 +2798,8 @@ def tool_search_replace(
         ``RESTRICTED_UNWRITABLE_DIRS`` directory, in a folder such an entry
         redirects to, or with another hard link is left unchanged and listed
         in the output; when every match is such a file, the call is an error.
+    _allowed:
+        The check of the session's scope. Files it does not cover are left out and counted.
 
     A file over the ``coder_grep_max_file_bytes`` cap is not searched and is
     named in the output, whatever else the call returns.
@@ -2727,9 +2807,9 @@ def tool_search_replace(
     try:
         rx = _compile_model_pattern(pattern, _model_regex_flags())
     except _ModelRegexInvalid as e:
-        return ToolResult.error(f"Invalid regex: {e}")
+        return ToolResult.error(f"search_replace {_NO_FILE_CHANGED}Invalid regex: {e}")
     except _ModelRegexUnavailable as e:
-        return ToolResult.error(str(e))
+        return ToolResult.error(f"search_replace {_NO_FILE_CHANGED}{e}")
 
     # Reuse grep's configured per-file size cap.
     size_cap = _grep_cap(None, _grep_config(), "coder_grep_max_file_bytes",
@@ -2745,6 +2825,8 @@ def tool_search_replace(
     )
     if _overlay is not None:
         candidates = sorted({*candidates, *_overlay.new_files(cwd, glob)})
+    there = len(candidates)
+    candidates = [p for p in candidates if not _outside(_allowed, cwd, p)]
     changes: list[tuple[Path, Path, str, int, bytes]] = []  # (abs, rel, new_text, count, old_bytes)
     joins: list[str] = []       # warnings for files whose lines the replacement joined
     joined_files: set[Path] = set()
@@ -2806,7 +2888,7 @@ def tool_search_replace(
         except (_ModelRegexTooSlow, _ModelRegexTooExpensive) as e:
             # Abort before writing anything: changes is applied after this loop, so
             # returning here leaves the working tree untouched.
-            return ToolResult.error(str(e))
+            return ToolResult.error(f"search_replace {_NO_FILE_CHANGED}{e}")
         try:
             rel = fp.relative_to(cwd)
         except ValueError:
@@ -2825,7 +2907,7 @@ def tool_search_replace(
         cut = _refusal_reason(fp, text, new_text, syntax=False)
         if cut:
             return ToolResult.error(
-                f"search_replace NOT applied - no file was changed: {rel} would "
+                f"search_replace {_NO_FILE_CHANGED}{rel} would "
                 f"have a {cut}. Make `replacement` close every bracket, brace and "
                 "string it opens.")
         changes.append((fp, rel, new_text, len(matches), old_bytes))
@@ -2836,12 +2918,12 @@ def tool_search_replace(
 
     # Warn about unreadable files: matches in them were skipped, not applied, so the
     # replacement may be partial.
-    unreadable_note = ""
+    unreadable_note = _outside_note(there - len(candidates))
     if unreadable:
         shown = ", ".join(unreadable[:20])
         if len(unreadable) > 20:
             shown += f", ... (+{len(unreadable) - 20} more)"
-        unreadable_note = (
+        unreadable_note += (
             f"\n[WARNING: {len(unreadable)} file(s) could not be read and were "
             f"skipped; any matches there were NOT replaced: {shown}]"
         )
@@ -2934,8 +3016,7 @@ def tool_search_replace(
                     not_back.append(f"{done_rel}: {back}")
             if not kept:
                 return ToolResult.error(
-                    f"search_replace NOT applied - no file was changed: could not "
-                    f"write {rel}: {e}")
+                    f"search_replace {_NO_FILE_CHANGED}could not write {rel}: {e}")
             return ToolResult.error(
                 f"Failed to write {rel}: {e}\n"
                 f"[PARTIAL APPLY: {len(kept)} of {len(changes)} file(s) are modified "

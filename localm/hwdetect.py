@@ -157,14 +157,16 @@ class Detection:
     # Display names of the adapters of the vendors above ("AMD Radeon RX 9070 XT").
     gpu_labels: list = field(default_factory=list)
     # Display names of graphics chips no build but vulkan and cpu could serve
-    # (Qualcomm Adreno), whose maker is not in ``vendors``.
+    # (Qualcomm Adreno, an NVIDIA card on Linux' own driver nouveau), whose maker is
+    # not in ``vendors``.
     other_gpus: list = field(default_factory=list)
     # Linux with an AMD GPU: "ready" when the hip build's ROCm libraries load, "old"
     # when a ROCm is installed and they do not, "absent" without one. "" elsewhere.
     rocm: str = ""
     rocm_version: str = ""                         # the installed ROCm, "6.4", or ""
-    # Windows: the makers of cards that have no working driver, and whether Windows waits
-    # for a restart with one of them. They are not in ``vendors``.
+    # The makers of cards that have no working driver, and whether Windows waits for a
+    # restart with one of them. They are not in ``vendors``, on Linux unless another card
+    # of theirs has one.
     driverless: list = field(default_factory=list)
     driver_restart: bool = False
     driverless_chips: list = field(default_factory=list)   # the same cards as "nvidia:2786"
@@ -278,6 +280,22 @@ def _win_driverless(listed: str) -> tuple[list, bool]:
     return answer
 
 
+def _linux_cards(root: Path = Path("/sys/bus/pci/devices")) -> list:
+    """``(maker, "nvidia:2786", kernel driver)`` of each graphics card on the PCI bus, ""
+    for one without a driver. [] where Linux does not say."""
+    cards = []
+    for device in sorted(root.glob("*")):
+        try:
+            kind, maker, chip = (int((device / n).read_text("ascii"), 16) for n in ("class", "vendor", "device"))
+            driver = re.search(r"^DRIVER=(\S+)", (device / "uevent").read_text("ascii"), re.M)
+        except (OSError, ValueError):
+            continue
+        name = _PCI_MAKERS.get(f"{maker:04X}")
+        if name and kind >> 16 == 3:
+            cards.append((name, f"{name}:{chip:04x}", driver[1] if driver else ""))
+    return cards
+
+
 def waits_for_driver(det: Detection) -> bool:
     """Whether a card without its driver is all that stands between this PC and a graphics
     card of its own: none that works is here."""
@@ -292,7 +310,8 @@ def driver_missing(det: Detection) -> str:
     if det.driver_restart:
         return (f"There is an {maker} card in this PC, but Windows uses its driver only after a "
                 "restart. Restart the PC, then LocaLM can use the card.")
-    return (f"There is an {maker} card in this PC, but Windows has no working driver for it. "
+    system = "Windows" if sys.platform == "win32" else "Linux"
+    return (f"There is an {maker} card in this PC, but {system} has no working driver for it. "
             "Install its driver and start LocaLM again, then LocaLM can use the card.")
 
 
@@ -457,6 +476,7 @@ def detect(venv: Optional[Path] = None) -> Detection:
     interpreter's)."""
     found: list = []
     probe_error = "the display-adapter enumeration did not run"
+    bare, nouveau = [], False
 
     if sys.platform == "win32":
         listed, probe_ok = _win_gpu_names()
@@ -502,6 +522,11 @@ def detect(venv: Optional[Path] = None) -> Detection:
         src = "lspci / driver tools"
         if not probe_ok:
             probe_error = _linux_probe_error()
+        cards = _linux_cards()
+        bare = sorted({chip for _maker, chip, driver in cards if not driver})
+        drivers = {maker: {d for m, _c, d in cards if m == maker} - {""} for maker, _c, _d in cards}
+        nouveau = drivers.get("nvidia") == {"nouveau"}
+        found = [v for v in found if drivers.get(v, True) and not (nouveau and v == "nvidia")]
 
     # Priority order, de-duplicated.
     ordered = [v for v in VENDORS if v in found]
@@ -511,7 +536,7 @@ def detect(venv: Optional[Path] = None) -> Detection:
                for n in map(_adapter_label, smi_cards or []) if n]
     rocm, rocm_version = (linux_rocm_state(venv) if "amd" in ordered and sys.platform != "win32"
                           else ("", ""))
-    chips, restart = _win_driverless(listed) if sys.platform == "win32" else ([], False)
+    chips, restart = _win_driverless(listed) if sys.platform == "win32" else (bare, False)
     # probe_ok/probe_error describe the enumeration, not the conclusion, and are
     # recorded even when shutil.which identified a vendor anyway. gpu_state
     # resolves the two into an answer.
@@ -520,7 +545,8 @@ def detect(venv: Optional[Path] = None) -> Detection:
                      gpu_archs=amd_gpu_archs() if "amd" in ordered else [],
                      probe_error=("" if probe_ok else probe_error),
                      gpu_labels=[n for n in labels if label_vendor(n) in ordered],
-                     other_gpus=[n for n in labels if _OTHER_GPU.search(n) and not label_vendor(n)],
+                     other_gpus=[n for n in labels if (nouveau if label_vendor(n) == "nvidia" else
+                                                       _OTHER_GPU.search(n) and not label_vendor(n))],
                      rocm=rocm, rocm_version=rocm_version,
                      driverless=[v for v in VENDORS if any(c.startswith(f"{v}:") for c in chips)],
                      driver_restart=restart, driverless_chips=chips)
@@ -949,7 +975,7 @@ def _hardware_install_backend(d: Detection) -> str:
     if d.gpu_state == "unknown":
         return "vulkan"
     if not d.has_gpu:
-        return "cpu"
+        return "vulkan" if any(map(label_vendor, d.other_gpus)) else "cpu"
     if "nvidia" in d.vendors:
         return "cuda"
     if d.vendors == ["amd"] or ("amd" in d.vendors and amd_card_is_discrete(d)):

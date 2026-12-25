@@ -166,6 +166,7 @@ export const chat = {
   activeId: null,
   abort: null,
   busy: false,
+  allowed: true,     // whether the key in use may chat (see syncChatAllowed)
   queue: [],
   webCall: null,     // the running tool event(s) while web lookups are in flight, else null
   attachments: [],   // image attachments: {name, dataUri}
@@ -3674,7 +3675,7 @@ export function renderConvList() {
     list.appendChild(el("div", "privacy-hint", t("chat.conv.noMatches")));
   } else if (!term && !chat.conversations.length) {
     list.appendChild(emptyState("chat", t("chat.conv.empty"),
-      t("chat.conv.empty.hint")));
+      chat.allowed ? t("chat.conv.empty.hint") : ""));
   }
 }
 
@@ -4400,6 +4401,10 @@ function appendToolEventMeta(row, ev, opts) {
   row.appendChild(meta);
 }
 
+/** What the page of a key that may not chat says: who can allow it, and where. */
+export const chatNotAllowedText = () => t("chat.notAllowed", { settings: t("nav.settings"),
+  security: t("settings.group.security"), keys: t("settings.keys.title") });
+
 export function buildEmptyHint() {
   const div = el("div", "empty-hint");
   const big = el("div", "big");
@@ -4408,6 +4413,12 @@ export function buildEmptyHint() {
   accent.style.color = "var(--accent)";
   big.appendChild(accent);
   div.appendChild(big);
+  if (!chat.allowed) {
+    const why = el("div", "chat-not-allowed", chatNotAllowedText());
+    why.setAttribute("role", "status");
+    div.appendChild(why);
+    return div;
+  }
   div.appendChild(document.createTextNode(
     t("chat.empty.blurb", { model: modelCache.active || t("chat.empty.yourModel") })));
   const tip = el("div", "", t("chat.empty.tip"));
@@ -4605,14 +4616,14 @@ export function renderChat() {
     }
     const tag = m.tag;
     const actions = [];
-    if (m.role === "user" && !tag && !chatBusy()) {
+    if (m.role === "user" && !tag && !chatBusy() && chat.allowed) {
       actions.push([t("chat.action.edit"), () => editMessage(conv, i)]);
       actions.push([t("chat.action.revert"), () => revertTo(conv, i)]);
     }
     if (m.role === "assistant" && !tag) {
       actions.push([t("chat.action.speak"), (btn) => speakToggle(btn, msgText(m)), "speak"]);
     }
-    if (m.role === "assistant" && i === conv.messages.length - 1 && !chatBusy()) {
+    if (m.role === "assistant" && i === conv.messages.length - 1 && !chatBusy() && chat.allowed) {
       actions.push([t("chat.action.regenerate"), () => regenerate(conv)]);
     }
     const noteSuffix = m.refused

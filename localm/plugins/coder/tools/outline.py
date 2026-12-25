@@ -4,7 +4,7 @@ the exact line span of each, so a large file can be navigated by structure and
 then read one span at a time with ``read_file(path, offset, limit)``.
 
 Stateless and read-only: it reads one file inside the confined cwd and needs no
-session (unlike find_references)."""
+session."""
 
 from __future__ import annotations
 

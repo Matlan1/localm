@@ -209,7 +209,8 @@ The agent can hand parts of a task to sub-agents, at most two at a time. You app
 ### Background jobs
 
 The agent can start long-running commands such as a development server. They stop when the session ends, unless you keep them. If a
-job opens a network port, you are asked whether to keep it, for this job, this session or always in this project.
+job opens a network port, a line in the conversation shows its address, with **Keep running** and **Stop**. Your answer counts for this
+job, for this session or always in this project. The line also tells you when the server has ended or could not be fully stopped.
 
 In a session, use the **bg** button or `/bg`. From any terminal:
 
@@ -235,7 +236,8 @@ default a session can run 4 jobs and a server 12.
 | Get the edits as a patch file, your files stay as they are | `--patch-mode changes.patch` | **Patch mode**, then **patch** |
 | Keep the file tools inside part of the project | `--scope "src/**/*.py"` | **Scope** |
 
-Commands and tests still run in patch mode and can change files. A scope does not limit them either.
+Commands and tests still run in patch mode and can change files. A scope does not limit them either, nor `git_diff` and `git_log`.
+Searches and folder lists leave out what is outside the scope and say so.
 
 ## Make it check its work
 
@@ -253,6 +255,8 @@ On the page, the last line of a task says what the tests say:
 - `Tests fail: test_add, test_sub · changed: calc.py`
 - `Task finished · not tested: pytest is not installed · changed: calc.py`
 - `Task ended, the answer broke off`, for a question. When work was done all the same, the task counts as finished and the line says both.
+- `Task ended, edits never made: src/report.cc:7,11`. The agent sent several edits at once, one did not fit, so none was made. LocaLM asks
+  it once about those that are still missing, and this line names the places that still have their old text after that.
 
 It goes by the test runs of the task, not by the words of the answer. When tests fail, the line has a **Keep fixing** button. In a
 terminal session LocaLM asks `Keep fixing? [y/N]` instead.
@@ -623,7 +627,7 @@ someone who uses your server with a key that has the `coder` scope but not `code
 | `search_files` | Find files by name pattern | no | yes |
 | `grep` | Search file contents with a regular expression | no | yes |
 | `outline_file` | List the classes and functions of a file | no | yes |
-| `find_references` | Find where a function is called (best effort) | no | yes |
+| `find_references` | Find every place that calls or uses a function, method or class | no | yes |
 | `read_output` | Read back a tool result that was too long to show | no | yes |
 | `git_status` | Git status | no | yes |
 | `git_diff` | Unstaged or staged changes | no | yes |
@@ -641,7 +645,7 @@ someone who uses your server with a key that has the `coder` scope but not `code
 | `run_shell_background` | Start a background job | yes | no |
 | `check_shell_job` | State, addresses and output of a background job | no | no |
 | `kill_shell_job` | Stop a background job or sub-agent | yes | no |
-| `schedule_job` | Set up a [scheduled job](jobs.md#jobs-the-coder-sets-up) that is off until you turn it on | no | no |
+| `schedule_job` | Set up a [scheduled job](jobs.md#jobs-the-coder-sets-up). It waits until you turn it on, or starts as you [chose](jobs.md#how-much-the-coder-may-schedule-on-its-own) | no | no |
 | `run_tests` | Run the project's tests | yes | no |
 | `git_commit` | Commit files, or every change including new files | yes | no |
 | `git_create_branch` | Create a branch | yes | no |
