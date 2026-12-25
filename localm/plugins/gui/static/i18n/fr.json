@@ -1520,7 +1520,7 @@
   "knowledge.intro": "Ajoutez des dossiers ou des fichiers à une collection, puis choisissez cette collection dans les « paramètres » d'une conversation. À chaque message, LocaLM cherche alors les extraits qui conviennent et les donne au modèle ; vous les voyez au-dessus de la réponse. La recherche se fait sur cet ordinateur : toujours par mots-clés, et avec un modèle d'embeddings aussi par le sens.",
   "knowledge.itemsCount": "{count} fichiers ou dossiers",
   "knowledge.loadFailed": "Impossible de charger les collections : {message}",
-  "knowledge.name.placeholder": "nom (espaces et emoji acceptés)",
+  "knowledge.name.placeholder": "nom de la collection",
   "knowledge.newCollectionCard.title": "Nouvelle collection",
   "knowledge.reembed.failedMsg": "Échec du recalcul de la recherche : {message}",
   "knowledge.reembed.finished": "La recherche a été recalculée",

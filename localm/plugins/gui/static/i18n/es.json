@@ -1520,7 +1520,7 @@
   "knowledge.intro": "Añade carpetas o archivos a una colección y elige esa colección en los ajustes de un chat. Con cada mensaje, LocaLM busca entonces los fragmentos adecuados y se los da al modelo; los verás encima de la respuesta. La búsqueda se hace en este equipo: siempre por palabras clave y, con un modelo de embeddings, también por significado.",
   "knowledge.itemsCount": "{count} elementos",
   "knowledge.loadFailed": "No se pudieron cargar las colecciones: {message}",
-  "knowledge.name.placeholder": "nombre (se admiten espacios y emoji)",
+  "knowledge.name.placeholder": "nombre de la colección",
   "knowledge.newCollectionCard.title": "Nueva colección",
   "knowledge.reembed.failedMsg": "No se pudo recalcular: {message}",
   "knowledge.reembed.finished": "Búsqueda recalculada",

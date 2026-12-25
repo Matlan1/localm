@@ -1597,7 +1597,7 @@ export const I18N_EN = {
     "Add folders or files to a collection, then choose that collection in the settings of a chat. For each message, LocaLM then looks up fitting passages and gives them to the model; you see them above the reply. The search runs on this computer: always by keywords, and with an embedding model also by meaning.",
   "knowledge.itemsCount": "{count} items",
   "knowledge.loadFailed": "Could not load collections: {message}",
-  "knowledge.name.placeholder": "name (spaces & emoji ok)",
+  "knowledge.name.placeholder": "name of the collection",
   "knowledge.newCollectionCard.title": "New collection",
   "knowledge.reembed.failedMsg": "Computing the search anew failed: {message}",
   "knowledge.reembed.finished": "The search is computed anew",

@@ -1502,7 +1502,7 @@
   "knowledge.intro": "Lesen Sie Ordner oder Dateien in eine Sammlung ein und wählen Sie diese in den Einstellungen des Chats aus. Zu jeder Nachricht sucht LocaLM dann passende Stellen heraus und gibt sie dem Modell mit; Sie sehen sie über der Antwort. Gesucht wird auf diesem Computer: immer nach Stichwörtern, mit einem Embedding-Modell auch dem Sinn nach.",
   "knowledge.itemsCount": "{count} Dateien oder Ordner",
   "knowledge.loadFailed": "Die Sammlungen ließen sich nicht laden: {message}",
-  "knowledge.name.placeholder": "Name (Leerzeichen und Emoji sind erlaubt)",
+  "knowledge.name.placeholder": "Name der Sammlung",
   "knowledge.newCollectionCard.title": "Neue Sammlung",
   "knowledge.reembed.failedMsg": "Nicht neu berechnet: {message}",
   "knowledge.reembed.finished": "Die Suche ist neu berechnet",
