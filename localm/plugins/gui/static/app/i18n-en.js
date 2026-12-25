@@ -630,7 +630,7 @@ export const I18N_EN = {
   "coder.plan.cardTitle": "Plan for your approval",
   "coder.plan.approveBtn": "Approve plan",
   "coder.plan.autorunBtn": "Approve and auto-run",
-  "coder.plan.autorunTitle": "Approve the plan and let this task run its tools without asking, then run the project's check",
+  "coder.plan.autorunTitle": "Approve the plan and auto-approve changes, deletions and commands for this task. Then the project's check runs, if it has one",
   "coder.plan.reviseBtn": "Send back",
   "coder.plan.feedbackPlaceholder": "What should change? (optional; the agent stays in plan mode and revises)",
   "coder.plan.approved": "Plan approved",
@@ -1038,7 +1038,7 @@ export const I18N_EN = {
   "coder.setup.backendModelLabel": "Model name at that server",
   "coder.setup.backendModelPlaceholder": "default or last pick",
   "coder.setup.backendTitle":
-    "Which model server answers this session. Anything other than \"this LocaLM (offline)\" sends your prompts and the file contents the agent reads off your machine.",
+    "Which model server answers this session. With any choice other than \"this LocaLM (offline)\", your prompts and the file contents the agent reads go to that server. If it is not on this computer, they leave your computer.",
   "coder.setup.backendUrlLabel": "Endpoint URL",
   "coder.setup.browseBtn": "browse…",
   "coder.setup.browseTitle": "Pick the project directory",
