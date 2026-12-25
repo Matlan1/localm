@@ -582,7 +582,7 @@ def test_every_setting_of_a_remedy_has_the_right_and_the_place_it_names():
 
 #: file: how many places in it draw a server's text without the swap. A number only gets smaller.
 #: The one in samplers.js is an element, no text.
-RAW_PLACES = {"app/coder.js": 9, "app/samplers.js": 1}
+RAW_PLACES = {"app/coder.js": 8, "app/samplers.js": 1}
 
 _DRAWS = re.compile(r"^[^\n]*?(?:textContent \+?=|\.title =|createTextNode\(|\bel\(|\.append\(|\bonLine\()(.*?);(?=\s|$)", re.M | re.S)
 _SERVER_TEXT = re.compile(r"\b(?!voice\.)\w+\.(?:\w+_)?(?:detail|reason|error|warning|note|message|summary|blocked|line)\b")
