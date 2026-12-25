@@ -151,7 +151,7 @@ def test_packages_missing_for_nvidias_vulkan_are_named_and_once_there_it_is_trie
     monkeypatch.setattr(sdcpp, "platform_key", lambda: "linux")
     monkeypatch.setattr(sdcpp, "runtimes_root", lambda: tmp_path)
     monkeypatch.setattr(sdcpp, "_detected", lambda: _nvidia([(8, 6)], "13.2"))
-    monkeypatch.setattr(sdcpp, "system_too_old", lambda: "")
+    monkeypatch.setattr(hwdetect, "system_too_old", lambda: "")
     monkeypatch.setattr(sdcpp, "_fit_to_linux", lambda *a: None)
     monkeypatch.setattr(sdcpp, "_fetch_into", lambda name, sha, staging, tmp, say: None)
     said = []
