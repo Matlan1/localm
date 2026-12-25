@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -232,3 +233,21 @@ def test_preparing_nobody_can_see_or_stop_ends_by_itself(tmp_path):
     assert update.is_old(), err
     assert "preparing it did not end within" in update.result()["note"]
     assert [s["VERSION"] for s in _started(update)] == ["1"]
+
+
+def test_stopping_ends_what_preparing_started_but_no_window_and_no_console_host(monkeypatch):
+    """Of the processes below the applier, its window with what that started and the
+    console hosts go on."""
+    me = os.getpid()
+    table = {me: (1, 10, "python.exe"), 11: (me, 11, "conhost.exe"), 12: (me, 12, "python.exe"),
+             13: (12, 13, "uv.exe"), 14: (me, 14, "pythonw.exe"), 15: (14, 15, "python.exe")}
+    ended: list = []
+    monkeypatch.setattr(procs, "_table", lambda: table)
+    monkeypatch.setattr(procs, "_proven", lambda *_a: True)
+    monkeypatch.setattr(procs, "_end", lambda entry, _force: ended.append(entry.pid))
+    monkeypatch.setattr(applier, "_procs", lambda: procs)
+    update = applier.Applier.__new__(applier.Applier)
+    update.started = None
+    update.window = SimpleNamespace(proc=SimpleNamespace(pid=14))  # type: ignore[assignment]
+    update._end_preparing()
+    assert sorted(ended) == [12, 13]
