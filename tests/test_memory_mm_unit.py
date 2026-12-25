@@ -527,8 +527,8 @@ def test_the_download_hint_waits_for_neither_the_embedder_nor_a_name_lookup(
     monkeypatch.setattr(hs, "caller_grants", lambda request, scope: False)
     monkeypatch.setattr(hs, "caller_is_operator", lambda request: False)
     nobody = plug._embedder_download_status(request)
-    assert nobody == {"can_download_embedder": False, "embedder_partial": 0, "embedder_model": None,
-                      "embedder_missing": None}
+    assert nobody == {"can_download_embedder": False, "embedder_partial": 0, "embedder_bytes": 0,
+                      "embedder_model": None, "embedder_missing": None}
     assert asked == []
     monkeypatch.setattr(hs, "caller_grants", lambda request, scope: True)
     got = []
