@@ -1365,7 +1365,12 @@ async def session_message(session_id: str, req: MessageRequest, request: Request
 
 @_session_router.post("/api/coder/sessions/{session_id}/keep-fixing")
 async def session_keep_fixing(session_id: str, req: KeepFixingRequest, request: Request):
-    """Go on with the task of the last run until its tests pass."""
+    """Go on with the task of the last run until its tests pass, or run the tests it left out."""
+    own = request.state.coder_session
+    if own.agent.may_run_tests() and any(
+            s["busy"] and s["id"] != session_id and s["cwd"] == str(own.cwd)
+            for s in request.app.state.coder_sessions.list(reap=False)):
+        raise HTTPException(409, "Another conversation is working in this folder. Run the tests when it is done.")
     if not request.state.coder_session.keep_fixing(req.id):
         raise HTTPException(409, "The agent is working" if request.state.coder_session.busy
                             else "This offer is no longer open")

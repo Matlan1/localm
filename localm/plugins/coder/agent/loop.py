@@ -1206,8 +1206,10 @@ class _LoopMixin:
         """Run the tests the last run left out because its request said so, without a turn of
         the model. The person asked for it, so that order holds no more. A run that raises
         leaves the order and the end of the last one as they were."""
+        if not self.cwd.is_dir():
+            raise FileNotFoundError(f"The project folder is no longer there: {self.cwd}")
         order, last = self._no_run_order, (self._run_end, self._broke_off)
-        self._no_run_order, self._only_tests = Order(), True
+        self._no_run_order, self._only_tests, self._checks_refused = Order(), True, False
         try:
             return self._with_kept_report(self._loop(interactive=interactive, again=True))
         except Exception:

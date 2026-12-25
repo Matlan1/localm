@@ -256,8 +256,10 @@ def test_a_goal_does_not_start_in_the_terminal(tmp_path, monkeypatch):
     assert not started and said == ['The goal needs `pytest -q`, and "run nothing" is on. Turn it off or leave out the goal.']
 
 
-def test_the_start_option_and_a_goal_exclude_each_other():
+def test_the_start_option_and_a_goal_exclude_each_other(monkeypatch):
     from localm.plugins.coder.cli import main
+    from localm.plugins.engine import PluginManager
+    monkeypatch.setattr(PluginManager, "is_active", lambda self, name: True)
     done = CliRunner().invoke(main, ["--run-nothing", "--until", "pytest -q", "fix it"])
     assert done.exit_code == 2 and '"run nothing" is on' in re.sub(r"\s+", " ", done.output)
 
@@ -299,15 +301,23 @@ def test_the_button_is_not_there_while_the_switch_is_on(tmp_path):
 def test_a_no_to_the_checks_is_said(tmp_path):
     agent, _backend = _left_out(tmp_path)
     agent._verify_refusal = lambda *_args: "the user declined to run it"
-    assert "[not tested: the user declined to run it]" in agent.run_tests_now() and not _ran(tmp_path)
+    assert "[not tested: running the project's checks was not allowed]" in agent.run_tests_now() and not _ran(tmp_path)
+
+
+def test_the_refusal_of_the_last_run_is_no_reason_after_the_click(tmp_path, monkeypatch):
+    agent, _backend = _left_out(tmp_path)
+    monkeypatch.setattr(agent, "_run_session_tests_gate", lambda *_a: None)
+    answer = agent.run_tests_now()
+    assert "[not tested" in answer and "was not allowed" not in answer
 
 
 def test_a_folder_that_is_gone_is_said(tmp_path):
     folder = tmp_path / "p"
     agent, _backend = _left_out(folder)
     shutil.rmtree(folder)
-    answer = agent.run_tests_now()
-    assert "[not tested" in answer and not agent.last_run_ok
+    with pytest.raises(FileNotFoundError, match="The project folder is no longer there"):
+        agent.run_tests_now()
+    assert agent._no_run_order
 
 
 def test_a_run_that_raises_leaves_the_order_and_the_end(tmp_path, monkeypatch):
@@ -322,7 +332,7 @@ def test_a_run_that_raises_leaves_the_order_and_the_end(tmp_path, monkeypatch):
 
 
 def test_a_page_starts_the_run_once_and_then_offers_to_fix(tmp_path):
-    session = CoderSession(cwd=_project(tmp_path), auto_approve=True, auto_verify=False,
+    session = CoderSession(cwd=_project(tmp_path), auto_approve=True,
                            backend=_Backend([_xml("read_file", path="calc.py"), _OTHER_WRONG, *["Done."] * 4]))
     session.send_message(_NO_TESTS)
     session._thread.join(60)
@@ -334,3 +344,27 @@ def test_a_page_starts_the_run_once_and_then_offers_to_fix(tmp_path):
         (offer, True, False), (None, True, True), (session._fix_id, False, False)]
     from localm.plugins.coder.kept_page import kept
     assert {"type": "user", "text": "Run the tests", "keep_fixing": True, "run_tests": True} in kept(list(session.history))
+
+
+def test_the_tests_wait_while_another_conversation_works_in_the_folder(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from tests.test_coder_cli_gui_parity import _owner
+    app, proj, owner = _owner(tmp_path, monkeypatch)
+    with TestClient(app) as client:
+        ids = [client.post("/api/coder/sessions", headers=owner, json={"cwd": str(proj)}).json()["id"] for _ in range(2)]
+        mine, other = (app.state.coder_sessions.get(i) for i in ids)
+        started = []
+        monkeypatch.setattr(mine.agent, "may_run_tests", lambda: not started)
+        monkeypatch.setattr(mine.agent, "run_tests_now", lambda: started.append(1) or "Done.")
+        mine._fix_open = True
+        mine.say_offer()
+        url, offer = f"/api/coder/sessions/{ids[0]}/keep-fixing", {"id": mine._fix_id}
+        other.busy = True
+        answer = client.post(url, headers=owner, json=offer)
+        assert answer.status_code == 409 and "Another conversation is working" in answer.json()["detail"] and not started
+        other.busy = False
+        assert client.post(url, headers=owner, json=offer).status_code == 200
+        mine._thread.join(60)
+        assert started == [1]
+        for i in ids:
+            client.delete(f"/api/coder/sessions/{i}", headers=owner)
