@@ -1260,8 +1260,7 @@ else
   say "    NVIDIA CUDA:       uv pip install -p .venv ${cudaspec:-torch torchvision --torch-backend=cu126}"
   rocmspec="$(.venv/bin/python -m localm.hwdetect torch-args hip 2>/dev/null)"
   say "    AMD ROCm (Linux):  uv pip install -p .venv ${rocmspec:-torch torchvision --torch-backend=rocm7.2}"
-  xpuspec="$(.venv/bin/python -m localm.hwdetect torch-args sycl 2>/dev/null)"
-  say "    Intel Arc / XPU:   uv pip install -p .venv ${xpuspec:-torch torchvision --torch-backend=xpu}"
+  say "    Intel Arc / XPU:   uv pip install -p .venv torch==2.14.1 torchvision==0.29.1 --torch-backend=xpu"
 fi
 
 step_done torch

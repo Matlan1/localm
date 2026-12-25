@@ -124,7 +124,7 @@ def test_the_docs_and_setup_name_the_same_release():
     pair = " ".join(f"{name}=={version}" for name, version in hwdetect._TORCH_RELEASE.items())
     named = {doc: re.findall(r"torch==(?:(?!\+)\S)+ torchvision==(?:(?!\+)\S)+(?=\s)", (_GPU_SETUP_DOC.parents[1] / doc).read_text(encoding="utf-8"))
              for doc in ("docs/gpu-setup.md", "docs/flux-setup.md", "setup.sh")}
-    assert named == {"docs/gpu-setup.md": [pair] * 3, "docs/flux-setup.md": [pair], "setup.sh": [pair]}
+    assert named == {"docs/gpu-setup.md": [pair] * 3, "docs/flux-setup.md": [pair], "setup.sh": [pair] * 2}
 
 
 def test_torch_backend_avoids_the_setuptools_conflict_index_url_hits():
