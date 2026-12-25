@@ -1234,6 +1234,79 @@ def test_a_green_check_of_the_project_counts_for_the_test_files_it_ran(tmp_path,
     assert end in answer
 
 
+_GO_BROKEN = ("FAIL\tshop/cmd [build failed]\n?   \tshop/price\t[no test files]\nFAIL\n# shop/cmd\ncmd/main.go:9:26: not enough arguments in call to price.Total\n"
+              "\thave (number)\n\twant (int, int)\n")
+_GO_NONE = "?   \tshop/cmd\t[no test files]\n?   \tshop/price\t[no test files]\n"
+_NO_TEST = {"state": "unknown", "detail": "no test ran"}
+
+
+def _reds(folder, first, printed, then, told=_NO_TEST, output=_GO_NONE):
+    tests = SessionTests(_put(folder, {"go.mod": "module shop\n", "cmd/main.go": "package main\n"}))
+    tests.begin()
+    tests.record("run_shell", {"command": first}, {"state": "failed", "detail": "exit 1"}, printed)
+    tests.record("run_shell", {"command": then}, told, output)
+    return len(tests.reds())
+
+
+@pytest.mark.parametrize("command, broken", [
+    ("go test ./...", _GO_BROKEN), ("cargo test", "error: could not compile `x` (lib test) due to 1 previous error\n"), ("gradle test", "> Task :compileJava FAILED\n\nBUILD FAILED in 1s\n"),
+    ("mvn test", "[ERROR] COMPILATION ERROR : \n[ERROR] /x/A.java:[3,1] wrong\n"), ("dotnet test", "/x/A.cs(3,1): error CS1002: ; expected [/x/a.csproj]\n")])
+def test_a_build_that_broke_is_no_open_failure_after_the_same_run_ended_well_without_a_test(tmp_path, command, broken):
+    assert _reds(tmp_path, command, broken, command) == 0
+    assert _reds(tmp_path, command, broken, command + " x") == 1 and _reds(tmp_path, command, broken, "cd cmd && " + command) == 1
+    assert _reds(tmp_path, command, broken, command, {"state": "unknown", "detail": "exit 0"}) == 1
+
+
+@pytest.mark.parametrize("command, broken", [
+    ("go test ./...", "--- FAIL: TestA (0.00s)\nFAIL\nFAIL\tshop/a\t0.1s\nFAIL\tshop/cmd [build failed]\n"), ("npx jest --passWithNoTests", "  \u25cf Test suite failed to run\n"),
+    ("ctest --test-dir build", "Could not find executable a\n"), ("make test", "a.c:3:1: error: wrong\nmake: *** [Makefile:2: a.o] Error 1\n")],
+    ids=["a named test", "jest told to pass without tests", "ctest builds nothing", "make"])
+def test_any_other_failure_stays_open_after_a_run_without_a_test(tmp_path, command, broken):
+    assert _reds(tmp_path, command, broken, command) == 1
+
+
+def test_the_end_after_a_repaired_build_says_that_no_test_ran_and_not_that_tests_fail(tmp_path, monkeypatch):
+    _put(tmp_path, {"go.mod": "module shop\n", "cmd/main.go": "package main\n\nfunc main() { f(1) }\n"})
+    edit = [_xml("edit_file", path="cmd/main.go", old=old, new=new) for old, new in (("f(1)", "f(2)"), ("f(2)", "f(2, 3)"))]
+    agent, answer, _backend, _events = _session(tmp_path, monkeypatch, [_xml("read_file", path="cmd/main.go"), edit[0], "Done.", edit[1], *["Done."] * 3],
+                                                [(1, _GO_BROKEN), (0, _GO_NONE)], verify_cmd=["/bin/go", "test", "./..."])
+    assert "tests fail" not in answer and "tests pass" not in answer and "go found no test files" in answer, answer
+    assert not agent._session_tests.reds()
+
+
+_FETCH = "FetchContent_Declare(x\n  GIT_REPOSITORY https://x/x.git\n  GIT_TAG v1)\n"
+_CTEST = verify.FoundCommand("/bin/cmake --build build && /bin/ctest --test-dir build --output-on-failure")
+
+
+@pytest.mark.parametrize("name, old, new, command, started", [
+    ("CMakeLists.txt", "project(a C)\n", "project(a C)\n" + _FETCH, _CTEST, False), ("CMakeLists.txt", _FETCH, _FETCH.replace("v1", "v2"), _CTEST, False),
+    ("deps.cmake", None, _FETCH, _CTEST, False), ("vcpkg.json", '{"dependencies": []}\n', '{"dependencies": ["x"]}\n', _CTEST, False),
+    ("subprojects/x.wrap", "[wrap-git]\nrevision = 1\n", "[wrap-git]\nrevision = 2\n", _CTEST, False),
+    ("CMakeLists.txt", _FETCH, _FETCH.replace("\n  ", "\n      ") + "set(A 1)\n", _CTEST, True), ("CMakeLists.txt", "project(a C)\n", "project(b C)\n", _CTEST, True),
+    ("CMakeLists.txt", "project(a C)\n", _FETCH, "cmake --build build && ctest", True)],
+    ids=["a new call", "another version", "a new file", "a list of packages", "a wrap file", "an old call moved", "no call", "a check the person typed"])
+def test_the_check_of_the_project_is_not_started_after_a_change_that_downloads(tmp_path, monkeypatch, name, old, new, command, started):
+    _put(tmp_path, {**_C, **({name: old} if old else {})})
+    ran = []
+    monkeypatch.setattr(verify, "_missing_program", lambda command, cwd: None)
+    monkeypatch.setattr(verify, "run_subprocess", lambda argv, cwd, **_: ran.append(argv) or SubprocessResult(ok=True, returncode=0, stdout=_BUILT[1], stderr=""))
+    agent = _agent(tmp_path, model := _Backend([*([_xml("read_file", path=name)] if old else []), _xml("write_file", path=name, content=new), *["Done."] * 4]), verify_cmd=command)
+    agent._verify_refusal = lambda *_args, **_options: None
+    said = []
+    emit = agent._emit
+    agent._emit = lambda kind, **data: said.append(str(data.get("text", ""))) or emit(kind, **data)
+    agent.run_task("change the build")
+    assert bool(ran) is started and (tmp_path / name).read_text(encoding="utf-8") == new, model.calls[-1]
+    assert any("verification inconclusive" in text and "a changed build file fetches code from elsewhere" in text for text in said) is not started
+
+
+def test_a_download_of_an_earlier_task_does_not_hold_back_the_check(tmp_path):
+    _put(tmp_path, {"CMakeLists.txt": _FETCH, "a.wrap": "x\n"})
+    texts = {"CMakeLists.txt": _FETCH, "a.wrap": "x\n"}
+    assert own_run.fetch_anew(tmp_path, texts, texts.get) == []
+    assert own_run.fetch_anew(tmp_path, texts, lambda rel: None) == ["CMakeLists.txt", "a.wrap"]
+
+
 @pytest.mark.parametrize("said, more, asked, own, feed", [
     ((True, False), [], [["npm test"]], 1, ""), ((False, False), [], [["npm test"]], 0, ""), (None, [], [["npm test"]], 0, "nobody has said yes"),
     ("nobody", [], [], 0, "asks about this project's checks only when"), ((True, False), [_xml("run_tests")], [], 0, "a test run was refused in this task")],

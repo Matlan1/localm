@@ -14,7 +14,7 @@ import os
 import re
 import shlex
 from pathlib import Path
-from typing import Iterable, Optional, Union
+from typing import Callable, Iterable, Optional, Union
 
 from . import languages
 from localm.pathsafe import is_unc_or_device_path
@@ -149,10 +149,22 @@ def _deno_test(root: Path) -> Optional[tuple[dict, list[str]]]:
     return dict(word.split("=", 1) for word in words[:at]), words[at + 2:]
 
 
+def _fetched(file: Path, text: str) -> set[str]:
+    """What the build file *file* of CMake or Meson with *text* tells the build to download: its calls, a list of packages as a whole."""
+    listed = file.suffix == ".wrap" or file.name in ("vcpkg.json", "vcpkg-configuration.json", "conanfile.txt", "conanfile.py")
+    return {" ".join(call.split()) for call in ([text] if listed else re.findall(
+        r"(?i)(?:\bFetchContent_|\bExternalProject_Add|\bCPMAddPackage|\bfile\s*\(\s*DOWNLOAD|\bsubproject\s*\()[^)]*", text)
+        if file.name in ("CMakeLists.txt", "meson.build") or file.suffix == ".cmake" else ())}
+
+
 def _fetches(file: Path) -> bool:
-    """Whether the build file *file* of CMake or Meson tells the build to download code; any change to a list of packages counts."""
-    return file.suffix == ".wrap" or file.name in ("vcpkg.json", "vcpkg-configuration.json", "conanfile.txt", "conanfile.py") or (file.name in ("CMakeLists.txt", "meson.build") or file.suffix == ".cmake") and bool(re.search(
-        r"(?i)\bFetchContent_|\bExternalProject_Add|\bCPMAddPackage|\bfile\s*\(\s*DOWNLOAD|\bsubproject\s*\(", _read(file)))
+    """Whether the build file *file* tells the build to download something now."""
+    return bool(_fetched(file, _read(file)))
+
+
+def fetch_anew(root: Path, files: Iterable[str], start: Callable[[str], Optional[str]]) -> list[str]:
+    """Those of *files* that tell a build to download something that their text at the start of the task, *start*, did not."""
+    return [file for file in files if _fetched(root / file, _read(root / file)) - _fetched(root / file, start(file) or "")]
 
 
 def failed(tool: Optional[str], text: str, cwd: Path, root: Path, files: Iterable[str], changed: Iterable[str] = ()) -> bool:

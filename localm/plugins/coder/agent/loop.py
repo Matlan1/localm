@@ -1899,7 +1899,8 @@ class _LoopMixin:
                 self._add_user(combined)
 
                 if breaker_msg is not None:
-                    final_response = breaker_msg
+                    final_response = (self._checks_at_refusals(breaker_msg, interactive, st)
+                                      if self._broke_off == "the user rejected the last actions" else breaker_msg)
                     break
 
             else:
@@ -2752,7 +2753,7 @@ class _LoopMixin:
 
         Counts from ``_task_start_turns``, the session turn count when the task
         started, so turns earlier tasks in the session used do not count. Never in
-        :meth:`run_tests_now`, which gives the model none."""
+        :meth:`run_tests_now` and :meth:`_checks_at_refusals`, which give the model none."""
         if self._only_tests:
             return False
         cap = self._task_turn_cap
@@ -2838,6 +2839,19 @@ class _LoopMixin:
         if summary and not interactive and self.on_event is None:
             print_assistant_response(final_response, name=self.name)
         return final_response
+
+    def _checks_at_refusals(self, stop: str, interactive: bool, st) -> str:
+        """*stop*, the text of a run that ends because the person refused one call after another, and behind it how the
+        run ended: the project's checks they said yes to run first, and no turn of the model follows."""
+        self._only_tests = True
+        try:
+            for check, gate in (("lint", self._run_lint_gate), ("verify", self._run_verify_gate), ("tests", self._run_session_tests_gate)):
+                if (not self._user_stopped and project_checks.stand(self, check, self.verify_cmd)[0] == "yes"
+                        and (told := gate(stop, interactive, st))):
+                    return told[1]
+            return self._finish_answer(stop, interactive, st)[1]
+        finally:
+            self._only_tests = False
 
     def _handle_no_tool_calls(self, response, interactive, st,
                               examples: bool = False, nudge: str = "") -> tuple[bool, str]:
@@ -4134,7 +4148,7 @@ class _LoopMixin:
         if due != "due":
             return None
 
-        from .. import verify as _verify
+        from .. import own_run, verify as _verify
         cmd = self.verify_cmd
         label = _verify.command_text(cmd)
         refusal = self._verify_refusal(label, interactive)
@@ -4147,12 +4161,13 @@ class _LoopMixin:
             return None
         self._emit("info", text=f"verification: running `{label}`")
         began = self._session_tests.look()
+        new = own_run.fetch_anew(self.cwd, [f["path"] for f in self._files_changed_this_task(st)], lambda rel: self._start_text_of(st, rel))
         if interactive:
             print_info(f"(verification: running `{label}`)")
             with ActivitySpinner(f"Verifying with `{label}`..."):
-                outcome = _verify.run_verify(cmd, self.cwd, cancel=self._cancel_check)
+                outcome = _verify.run_verify(cmd, self.cwd, cancel=self._cancel_check, fetching=new)
         else:
-            outcome = _verify.run_verify(cmd, self.cwd, cancel=self._cancel_check)
+            outcome = _verify.run_verify(cmd, self.cwd, cancel=self._cancel_check, fetching=new)
         if _verify.cancelled(outcome):
             self._stop_requested = False
             self._break_off("stopped by the user")
@@ -4265,6 +4280,7 @@ class _LoopMixin:
         its output shows failed ones. Returns whether it does."""
         import shlex
         from ..testcalls import RED, runner_call, shows_failure, unknown_run
+        from ..testresults import NONE
         from ..verify import FoundCommand, stopped, unproven
         code, output = outcome
         command = cmd if isinstance(cmd, str) else shlex.join(cmd)
@@ -4273,12 +4289,13 @@ class _LoopMixin:
             self._last_test_run, self._last_test_run_at = {"state": "unknown", "detail": ""}, time.time()
         if code == 125 or call is None and (stopped(outcome) or unknown_run(command, str(code), output) != RED):
             return call is not None
+        none = unproven(cmd, code, output, self.cwd)[0] == NONE
         state = "did not finish" if stopped(outcome) else "failed" if code else (
             "unknown" if unproven(cmd, code, output, self.cwd)[0] else "passed")
         before = self._newest_run()
         self._last_test_run, self._last_test_run_at = {"state": state, "detail": f"exit {code}" if code else ""}, time.time()
         self._session_tests.record(
-            "run_shell", {"command": command}, {"state": state, "detail": f"exit {code}"},
+            "run_shell", {"command": command}, {"state": state, "detail": "no test ran" if none else f"exit {code}"},
             output, runner=call.runner if call else "", began=began, found=not isinstance(cmd, str) or isinstance(cmd, FoundCommand))
         if state == "passed":
             self._note_only_checks(command, before)
@@ -4679,7 +4696,7 @@ class _LoopMixin:
         ``_handle_no_tool_calls`` returns."""
         broke = getattr(st, "not_built", "") and self._session_tests.look() and self._session_tests.moved(st.checked_at, code=True)
         if (not self._predone_checks_apply() or getattr(st, "lint_settled", False) and not broke
-                or not self._task_turns_left()):
+                or not (self._only_tests or self._task_turns_left())):
             return None
         written = [f["path"] for f in self._files_changed_this_task(st, keep_gone=True)]
         from ..predone_checks import Watch, check_places, lint_feedback, run_checks
@@ -4726,12 +4743,12 @@ class _LoopMixin:
             self._emit("info", text=f"lint: {note}", **(vars(note) if isinstance(note, Said) else {}))
             if interactive:
                 print_info(f"(lint: {note})")
-        if run.state != "failed" and not (run.once and self.verify_max_retries > 0):
+        if run.state != "failed" and not (run.once and self.verify_max_retries > 0 and self._task_turns_left()):
             if run.state == "unfinished" or run.state == "unavailable" and not compiled:
                 st.lint_settled = True
             return None
         rounds = self._fix_rounds(st, "lint_rounds") if run.findings else None
-        if rounds is None or rounds.ask_again(run.findings):
+        if rounds is None or self._task_turns_left() and rounds.ask_again(run.findings):
             self._add_gate_feedback(response, lint_feedback(run))
             msg = (f"the project's linter ({', '.join(run.tools)}) reports "
                    f"{len(run.findings)} problem(s); asking for a fix (round {rounds.asked})" if rounds else

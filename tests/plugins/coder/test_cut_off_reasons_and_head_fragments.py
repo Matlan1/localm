@@ -15,6 +15,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from localm.inference import tool_formats as tf
+from localm.plugins.coder import parser
 from localm.plugins.coder.agent.context import _ContextMixin
 from tests import test_harmony_tool_format as H
 from tests import test_kimi_tool_format as K
@@ -162,6 +163,17 @@ def test_a_call_head_fragment_is_never_the_answer(tmp_path, fmt, model, fragment
     result = _run(agent, "hello, how are you", [(fragment, "stop"), "Hello, I am fine."])
     assert fragment not in result and "Hello, I am fine." in result
     assert len(_notes(agent, "[tool-call format]")) == 1
+
+
+@pytest.mark.parametrize("answer, head", [
+    ('Done. It writes "index [" instead of "index {"', False), ('Done.\n3. `out << "a [\\n";` - writes "index [" instead of "index {"\n', False),
+    ('The text is now {"', True), ('I set "a" to "b".\n{"', True), ('It says "a" and "b". {"', True), ('He said "go.\n{"', True),
+    ('It writes "index {"nam', True), ('It writes "index {"name": "wri', True)])
+def test_a_brace_before_the_closing_quote_at_the_end_of_an_answer_is_no_call(tmp_path, answer, head):
+    assert parser.call_head_fragment(answer) is head
+    agent = _agent(tmp_path, *SESSIONS[1])
+    result = _run(agent, "hello, how are you", [(answer, "stop"), "Hello, I am fine."])
+    assert ("Hello, I am fine." in result) is head and bool(_notes(agent, "[tool-call format]")) is head
 
 
 @pytest.mark.parametrize("fragment", ['{"nam', '{"name": "wri'])
