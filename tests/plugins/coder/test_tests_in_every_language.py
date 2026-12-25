@@ -465,8 +465,6 @@ _SHOWN = {
     "Maven, another plugin and a total": (_JAVA, ["src/test/java/ATest.java"], (), 0, _EXEC + _MAVEN_OK, "passed", {}),
     "jest, another file ran": (_own_script("jest src"), ["a.test.js"], (), 0, "PASS src/b.test.js\n  \u2713 adds (2 ms)\n\nTests:       1 passed, 1 total\n", "inconclusive", {"a.test.js": _NOTHING}),
     "vitest, another file ran": (_own_script("vitest run src"), ["a.test.js"], (), 0, " \u2713 src/b.test.js  (1 test) 2ms\n\n      Tests  1 passed (1)\n", "inconclusive", {"a.test.js": _NOTHING}),
-    "mocha, a folder of its own and a pending test": (_own_script("mocha test"), ["a.test.js"], (), 0, "  adds\n    \u2713 works\n  new\n    - later\n\n  1 passing (5ms)\n  1 pending\n",
-                                                      "inconclusive", {"a.test.js": _NOTHING}),
     **{f"mocha, {option}": (_own_script(f"mocha {option}"), ["a.test.js"], (), 0, "  adds\n    \u2713 works\n    - later\n\n  1 passing (5ms)\n  1 pending\n", "passed", {})
        for option in ("--require ./a.test.js", "-r ./a.test.js", "--config package.json", "--reporter package.json")},
     "jest, another file by its folder": (_own_script("jest src"), ["a.test.js"], (), 0, "PASS src/__tests__/b.js\n\nTests:       1 passed, 1 total\n", "inconclusive", {"a.test.js": _NOTHING}),
@@ -492,6 +490,15 @@ _SHOWN = {
     "dotnet, one line with a failure and exit code 0": (_CS, ["T/ATests.cs"], (), 0, _NET_OK.replace("Passed!", "Failed!").replace("Failed:     0", "Failed:     1"), "failed", {}),
     "O2 src/bin": (_CRATE, ["src/bin/tool.rs"], (), 0, "test t1 ... ok\n" + _CARGO_TOTAL, "passed", {}),
 }
+
+
+@pytest.mark.parametrize("script, weaker", [
+    ("mocha src", True), ("mocha -c src", True), ("mocha -u src", True), ("mocha", False), ("mocha -c a.json", False), ("mocha -r src", False)])
+def test_a_pending_test_beside_a_folder_of_the_script_makes_the_sentence_weaker(tmp_path, programs, monkeypatch, script, weaker):
+    monkeypatch.setattr(base, "run_subprocess", programs.run)
+    programs.text = "  adds\n    \u2713 works\n    - later\n\n  1 passing (5ms)\n  1 pending\n"
+    outcome = run_session_tests(_put(tmp_path, {**_own_script(script), "src/b.js": "\n", "a.json": "{}"}), ["a.test.js"])
+    assert outcome.state == "passed" and not outcome.unrun and outcome.unnamed == ({"a.test.js"} if weaker else set())
 
 
 @pytest.mark.parametrize("case", _SHOWN)

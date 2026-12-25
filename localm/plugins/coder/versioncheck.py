@@ -71,29 +71,38 @@ def _warn_once(exe: str, message: str) -> None:
 
 
 def line_map(old: list[str], new: list[str]) -> dict[int, int]:
-    """For each line of *new* that *old* has too, at a place that fits: its index in *new* and that in *old*. For more than
-    4,000 lines: the longest row of lines that both have once, and the equal lines before and behind each."""
-    if len(old) + len(new) <= 4000:
-        return {block.b + n: block.a + n for block in difflib.SequenceMatcher(None, old, new).get_matching_blocks() for n in range(block.size)}
-    was, now, at = Counter(old), Counter(new), {line: row for row, line in enumerate(old)}
+    """For each line of *new* that *old* has too, at a place that fits: its index in *new* and that in *old*. Of a changed
+    middle of more than 4,000 lines: the longest row of lines that both have once, and the equal lines before and behind each."""
+    start, end, least = 0, 0, min(len(old), len(new))
+    while start < least and old[start] == new[start]:
+        start += 1
+    while end < least - start and old[-1 - end] == new[-1 - end]:
+        end += 1
+    same = {row: row for row in range(-1, start)} | {len(new) - n: len(old) - n for n in range(end + 1)}
+    gone, came = old[start:len(old) - end], new[start:len(new) - end]
+    if len(gone) + len(came) <= 4000:
+        for block in difflib.SequenceMatcher(None, gone, came).get_matching_blocks():
+            same.update({start + block.b + n: start + block.a + n for n in range(block.size)})
+        return {row: at for row, at in same.items() if 0 <= row < len(new)}
+    was, now, at = Counter(gone), Counter(came), {line: row for row, line in enumerate(gone, start)}
     tops: list[int] = []            # of each length the row of lines that ends first in *old*, and where it ends in *new*
     ends: list[int] = []
     links: dict[int, int] = {}
-    for row, line in enumerate(new):
+    for row, line in enumerate(came, start):
         if was[line] == now[line] == 1:
             n = bisect_left(tops, at[line])
             tops[n:n + 1], ends[n:n + 1], links[row] = [at[line]], [row], ends[n - 1] if n else -1
-    same, row = {-1: -1, len(new): len(old)}, ends[-1] if ends else -1
+    row = ends[-1] if ends else -1
     while row >= 0:
         same[row], row = at[new[row]], links[row]
     taken = set(same.values())
-    for step, rows in ((1, range(len(new))), (-1, range(len(new) - 1, -1, -1))):
-        for row in rows:
+    for step in (1, -1):
+        for row in range(len(new))[::step]:
             beside = same.get(row - step, -2) + step
             if row not in same and 0 <= beside < len(old) and beside not in taken and old[beside] == new[row]:
                 same[row] = beside
                 taken.add(beside)
-    return {row: same[row] for row in same if 0 <= row < len(new)}
+    return {row: at for row, at in same.items() if 0 <= row < len(new)}
 
 
 def not_there(errors: list[tuple[int, str]], had: Iterable[tuple[int, str]], old: list[str], new: list[str],

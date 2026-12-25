@@ -26,7 +26,6 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
-from itertools import pairwise
 from pathlib import Path
 from typing import Optional
 
@@ -219,24 +218,23 @@ def _tree_sitter_errors(key: str, text: str, most: int = _NOTE_ERRORS) -> Option
 
 
 def _new_tree_errors(key: str, text: str, before: Optional[str]) -> tuple[Optional[list[_Error]], str]:
-    """:func:`_tree_sitter_errors` of *text* without those that *before* had too, by what is reported and where, and the words
-    to put before them: "" when the edit wrote something else for each old one, else that an old one can be the cause as well."""
+    """:func:`_tree_sitter_errors` of *text* without those that *before* had too, by what is reported and where, whatever the
+    indentation is, and the words to put before them when *before* had some."""
     errors = _tree_sitter_errors(key, text, _COMPARED)
     had = _tree_sitter_errors(key, before, _COMPARED) if errors and before else []
     if had is None or len(had) == _COMPARED:
         return [], ""
     if not errors or not had:
         return errors and errors[:_NOTE_ERRORS], ""
-    old, new = (before or "").split("\n"), text.split("\n")
+    texts = [(before or "").split("\n"), text.split("\n")]
+    old, new = ([line.strip() for line in lines] for lines in texts)
     same = line_map(old, new)
-    fresh = [errors[n] for n in not_there(*([(e.line, e.missing or str(e.column)) for e in found] for found in (errors, had)), old, new, same)]
-    now, moved = {was: row for row, was in same.items()}, {line: row for row, line in enumerate(new) if row not in same and re.search(r"\w", line)}
-    stands = [row + 1 for e in had if (row := now.get(e.line - 1, moved.get(old[e.line - 1], -1))) >= 0]
-    kept = [(-1, -1), *sorted(now.items()), (len(old), len(new))]
-    if not stands and not any(was < e.line - 1 < then and after == row + 1 for (was, row), (then, after) in pairwise(kept) for e in had[:_NOTE_ERRORS]):
-        return fresh[:_NOTE_ERRORS], ""
-    where = f"line {stands[0]} now" if stands else "its line is gone"
-    return fresh[:_NOTE_ERRORS], f"this file had a syntax error before this edit ({where}), and that one or this edit can be the cause: "
+    said = [[(e.line, e.missing or str(e.column - len(line) + len(line.lstrip()))) for e in found for line in [lines[e.line - 1]]]
+            for found, lines in zip((had, errors), texts, strict=True)]
+    fresh = [errors[n] for n in not_there(said[1], said[0], old, new, same)]
+    now = {was: row + 1 for row, was in same.items()}
+    line = next((f"reported at line {now[e.line - 1]} now" for e in had if e.line - 1 in now), "its line was changed")
+    return fresh[:_NOTE_ERRORS], f"this file had a syntax error before this edit ({line}); if that one is repaired, this edit is the cause: "
 
 
 def _describe_errors(errors: list[_Error], text: str) -> str:

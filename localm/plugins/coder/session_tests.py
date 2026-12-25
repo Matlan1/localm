@@ -1263,19 +1263,20 @@ def _takes_files(cwd: Path, runners: str = r"\b(?:jest|vitest|mocha|ava|jasmine)
 
 
 # An option of a JavaScript test runner whose value is no file or folder with tests.
-_ONE_VALUE = re.compile(r"-[rRcu]|--(?:require|config|ui|file|import|(?:experimental-)?loader|(?:test-)?reporter)")
+_ONE_VALUE = re.compile(r"-[rR]|--(?:require|config|file|import|(?:experimental-)?loader|(?:test-)?reporter)")
 
 
-def _others_ran(cwd: Path, file: str, text: str) -> bool:
-    """Whether the green output *text* of a JavaScript run speaks against the test *file*: it names other test files as run,
-    or it counts tests that did not run and the script runs files or folders of its own."""
+def _others_ran(cwd: Path, text: str) -> str:
+    """What the green output *text* of a JavaScript run of one file says of others: ``named`` when it names other test files as run,
+    ``some`` when it counts tests that did not run and the script runs files or folders of its own, else ""."""
     from .testresults import _ANSI
     from .tools.shell import _js_test_script, _last_command_of
     if re.search(r"^\s*(?:PASS +\S+\.[cm]?[jt]sx?\b|[\u2713\u2714\u221a] +\S+\.(?:(?:test|spec)\.\w+\b|[cm]?[jt]sx? +\(\d))", _ANSI.sub("", text), re.M):
-        return True
+        return "named"
     words = ["", *re.split(r"\b(?:jest|vitest|mocha|ava|jasmine)\b|--test\b", _last_command_of(_js_test_script(cwd) or ""), maxsplit=1)[-1].split()]
-    return shown_tests(text).left > 0 and any(
-        word not in ("run", "") and word[0] != "-" and not _ONE_VALUE.fullmatch(before) and (before[:1] != "-" or (cwd / word).exists()) for before, word in zip(words, words[1:], strict=False))
+    return "some" if shown_tests(text).left > 0 and any(
+        word not in ("run", "") and word[0] != "-" and not _ONE_VALUE.fullmatch(before) and (
+            before not in ("-c", "-u", "--ui") or (cwd / word).is_dir()) and (before[:1] != "-" or (cwd / word).exists()) for before, word in zip(words, words[1:], strict=False)) else ""
 
 
 def _run_alone(cwd: Path, kind: str, files: list[str]) -> list[list[str]]:
@@ -1363,12 +1364,14 @@ def run_session_tests(cwd: Path, files: list[str], cancel: Optional[Callable[[],
         elif state in (NONE, UNSURE) or not result.returncode and all_skipped(text):
             outputs.append(outcome.leave(members, why or "every test was skipped"))
         elif not result.returncode and state != FAILED:
+            others = _others_ran(cwd, text) if kind == "js" and len(members) == 1 and _takes_files(cwd) else ""
             named = own_run.shown_files(members, text) or (
-                members if len(members) == 1 and (kind == "python" or _takes_files(cwd) and not _others_ran(cwd, members[0], text)) and (state == RAN or verdict(text) == PASSED) and not re.search(
+                members if len(members) == 1 and (kind == "python" or _takes_files(cwd) and others != "named") and (state == RAN or verdict(text) == PASSED) and not re.search(
                     rf"\u2193.*{re.escape(Path(members[0]).name)}", text) else [])
             if left := [m for m in members if m not in named]:
                 outputs.append(outcome.leave(left, "nothing shows that it ran"))
             states += ["passed"] if named else []
+            outcome.unnamed |= set(named if others == "some" else ())
             outcome.green_runs.append((list(members), text))
         elif result.returncode and not own_run.failed(kind, text, cwd, cwd.resolve(), members, changed):
             outputs.append(outcome.leave(members, own_run.telling_line(text)))

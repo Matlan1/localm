@@ -293,23 +293,30 @@ _RUST_ROWS = "static T: &[i32] = &[\n" + "".join(f"  {n},\n" for n in range(9)) 
 _TS_ROWS = "export const T = {\n" + "".join(f"  k{n}: 'word',\n" for n in range(9)) + "];\nlet q = 1;\n"
 
 
-_EITHER = "this file had a syntax error before this edit ("
+_BEFORE = "this file had a syntax error before this edit ("
+_CAUSE = "); if that one is repaired, this edit is the cause: "
 
 
 @pytest.mark.parametrize("name, before, after, said", [
     *((name, _STRAY, _STRAY.replace(*change), "") for name in ("a.js", "a.ts", "a.tsx") for change in (
         ("1;", "5;"), ("}\n\n}", "}\nfunction two() {\n  return 2;\n}\n\n}"))),
     ("A.java", "class One {\n  int a = 1;\n}\n\n}\n", "class One {\n  int a = 5;\n}\n\n}\n", ""),
-    ("A.fs", _SUMS.format("", ""), _SUMS.format("a + b", ""), ""), ("A.fs", _SUMS.format("", "a * 2"), _SUMS.format("a + b", ""), "(line 5 now)"),
-    ("a.go", _GO.format("", "a * 2"), _GO.format("a + b", ""), "(line 5 now)"),
+    ("A.fs", _SUMS.format("", ""), _SUMS.format("a + b", ""), ""), ("A.fs", _SUMS.format("", "a * 2"), _SUMS.format("a + b", ""), "reported at line 5 now"),
+    ("a.go", _GO.format("", "a * 2"), _GO.format("a + b", ""), "reported at line 5 now"),
     ("m.rs", _RUST_ROWS, _RUST_ROWS.replace("  5,", "  55555,"), ""), ("m.rs", _RUST_ROWS, _RUST_ROWS.replace("  5,", "  5,\n  77,"), ""),
     ("w.ts", _TS_ROWS, _TS_ROWS.replace("k5:", "k55555:"), ""), ("w.ts", _TS_ROWS, _TS_ROWS.replace("  k5:", "  k77: 'word',\n  k5:"), ""),
     ("m.rs", _RUST_ROWS.partition("}")[0], _RUST_ROWS.partition("}")[0] + "  77,\n", ""),
     ("A.fsi", "module A\nval q: (int\nval b: int\n", "module A\nval q: (int\nval b: string\n", ""), ("A.fsi", "module A\nval q: int\n", "module A\nval q: (int\n", "new"),
-    ("a.js", "let q = ;\nf();\n", "f(1);\nf(2);\nlet q = ;\nf();\n", ""), ("m.rs", "fn one() -> i32 {\n  1\n}\nfn two() {\n  if a > {\n  x\n}\nfn three() {}\n", "fn two() {\n  if a > {\n  x\n}\nfn three() {}\n", "(its line is gone)")])
+    ("a.js", "let q = ;\nf();\n", "f(1);\nf(2);\nlet q = ;\nf();\n", ""), ("m.rs", "fn one() -> i32 {\n  1\n}\nfn two() {\n  if a > {\n  x\n}\nfn three() {}\n", "fn two() {\n  if a > {\n  x\n}\nfn three() {}\n", "its line was changed"),
+    ("a.js", "function a() {\n  return 1;\n}\nlet q = ;\n", "function a() {\n  return 1 +;\n}\n", "its line was changed"),
+    ("a.kt", "fun one(a: Int): Int {\n  foo(1\n  return a\n}\n", "fun one(a: Int): Int {\n  foo(1\n  return a + 1\n}\n", "its line was changed"),
+    *((name, f"{head} one() {{\n  return 1{end}\n\n{head} two() {{\n  return 2{end}\n}}\n", f"{head} one() {{\n  return 1{end}\n}}\n{head} two() {{\n  return 2 +{end}\n}}\n", f"reported at line {row} now")
+      for name, head, end, row in (("a.js", "function", ";", 6), ("a.go", "func", "", 4))),
+    ("a.js", "function a() {\n  let q = ;\n  return 1;\n}\n", "function a() {\n  if (b) {\n    let q = ;\n  }\n  return 1;\n}\n", ""),
+    ("a.js", "function a() {\n  let q = ;\n  return 1;\n}\n", "function a() {\n    let q = ;\n    return 1;\n}\n", "")])
 def test_a_note_says_when_an_old_error_can_be_the_cause(name, before, after, said):
     note = other_syntax_note(Path(name), after, before=before)
-    assert (note is None) is (not said) and (said in ("", "new") or f"{_EITHER}{said[1:]}" in note) and (said != "new" or _EITHER not in note)
+    assert (note is None) is (not said) and (said in ("", "new") or f"{_BEFORE}{said}{_CAUSE}" in note) and (said != "new" or _BEFORE not in note)
 
 
 # A function with one line between its head and its end, by language.
@@ -324,7 +331,7 @@ def test_a_right_function_behind_an_old_bracket_is_never_called_a_new_error(name
     bad = two.replace("\n", "\n  foo(1\n", 1)
     before = one + bad + three
     for after in (one + bad, three + bad + one, one + bad + more + three, before + more, more + before):
-        assert _EITHER in (other_syntax_note(Path(name), after, before=before) or _EITHER)
+        assert _BEFORE in (other_syntax_note(Path(name), after, before=before) or _BEFORE)
 
 
 @pytest.mark.parametrize("name, word, let", [("r.js", "function", "let"), ("r.ts", "function", "let"), ("r.c", "int", "int"), ("r.cc", "int", "int")])
@@ -332,7 +339,7 @@ def test_an_edit_that_repairs_the_old_error_and_writes_another_is_told(name, wor
     text = f"{word} a() {{\n  {let} z = 1;\n%s  use(z);\n}}\n{word} two() {{\n  {let} q = %s;\n}}\n"
     for repaired in ("1", ""):
         note = other_syntax_note(Path(name), text % ("  }\n", repaired), before=text % ("", "")) or ""
-        assert "at line 5 (`}`)" in note and (_EITHER in note) is (not repaired)
+        assert f"({'its line was changed' if repaired else 'reported at line 7 now'}{_CAUSE}" in note and "at line 5 (`}`)" in note
 
 
 def test_an_old_error_between_two_far_edits_is_still_old():
@@ -340,6 +347,13 @@ def test_an_old_error_between_two_far_edits_is_still_old():
     new = old.replace("one = 1", "one = 2").replace("last = 1", "last = 2")
     assert other_syntax_note(Path("a.js"), new, before=old) is None
     assert versioncheck.new_errors([(2002, "m")], new, old, lambda text: [(2002, "m")]) == []
+
+
+@pytest.mark.parametrize("rows", [150, 199, 1500, 2300])
+def test_an_edit_before_many_equal_lines_makes_none_of_their_errors_new(rows):
+    old = "let one = 1;\nlet t = [\n" + "  [1 = = 2],\n" * rows
+    had = [(n, "m") for n in range(3, rows + 3)]
+    assert versioncheck.new_errors(had, old.replace("one = 1", "one = 2"), old, lambda text: had) == []
 
 
 _THREE = "{0} one() {{\n  return 1;\n}}\n{0} two() {{\n  return 2;\n}}\n{0} three() {{\n  return 3;\n}}\n"
