@@ -382,9 +382,11 @@ WRITTEN = {
         '    inherit Base(name)\n'
         '    member this.Total() = 1\n'
         '    static member Make(n) = Cart(n)\n'
-        'exception Empty of string\n',
+        'exception Empty of string\n'
+        'type Cart with\n'
+        '    member this.More() = 2\n',
         [
-            'L1-19  namespace Shop.Core',
+            'L1-21  namespace Shop.Core',
             '  L3-10  module Prices',
             '    L5-5  let vat',
             '    L6-6  let inline total (a: int) b',
@@ -396,8 +398,10 @@ WRITTEN = {
             '    L17-17  member this.Total() = 1',
             '    L18-18  static member Make(n) = Cart(n)',
             '  L19-19  exception Empty of string',
+            '  L20-21  type Cart with',
+            '    L21-21  member this.More() = 2',
         ],
-        "Prices Kind Cart Empty vat total half Total Make"),
+        "Prices Kind Cart Empty vat total half Total Make More"),
     ".fsi": (
         'namespace Shop.Core\n'
         'module Prices =\n'
@@ -515,6 +519,9 @@ _SHAPES = {
         "cfg_rt! {\n    impl Handle {\n        pub fn spawn() {\n        }\n    }\n    pub fn free() {\n    }\n}\nfn after() {}\n",
         ["L2-5  impl Handle  [by pattern]", "  L3-5  pub fn spawn()  [by pattern]", "L6-8  pub fn free()  [by pattern]", "L9-9  fn after()"],
         "free after spawn"),
+    "what stands behind a macro": (".rs",
+        "macro_rules! read {\n    ($m:ident) => {\n        fn $m() {\n        }\n    };\n}\nmacro_rules! next {\n    () => {};\n}\nimpl<'a> A<'a> {\n}\n",
+        ["L1-6  macro_rules! read", "  L3-5  fn $m()  [by pattern]", "L7-9  macro_rules! next", "L10-11  impl<'a> A<'a>"], "read next"),
     "an impl for a type of another file": (".rs", "struct A;\nimpl Show for Vec<u8> {}\n", ["L1-1  struct A;", "L2-2  impl Show for Vec<u8>"], "A"),
     "a class without a name": (".js", "export default class extends Controller {\n  static targets = []\n  connect() {\n  }\n}\n",
         ["L1-5  export default class extends Controller", "  L3-4  connect()"], "connect"),
