@@ -755,6 +755,7 @@ def test_a_time_of_day_counts_where_the_same_sentence_wants_it_again_and_again(s
 
 
 _ENDS = "no scheduled job was set up"
+_LOOKS = '<tool_call>\n{"name": "list_dir", "args": {}}\n</tool_call>'
 
 
 @pytest.mark.parametrize("ok, replies, hints, end, finished", [
@@ -763,10 +764,11 @@ _ENDS = "no scheduled job was set up"
     (False, [_write("set_up.ps1", _SETS_UP), "My solution is complete and working correctly."], 2, f"[not finished: {_ENDS}]", False),
     (False, ["All done.", _SENDS], 1, f"[not finished: {_ENDS}]", False),
     (False, ["Collected.", "All done."], 1, f"[{_ENDS}]", True),
-    (False, ["The table has the sum.", "[no tool needed] The table has the sum of each Friday."], 1, "", True),
+    (False, [_LOOKS, "The table has the sum.", "[no tool needed] The table has the sum of each Friday."], 1, "", True),
+    (False, [_LOOKS, "The table has the sum.", "[no tool needed]"], 1, "", True),
     (False, ["The table has the sum.", "[no tool needed]"], 1, "", True),
     (False, ["At what time on Fridays?"], 0, "", True),
-    (False, [_SENDS, _job(), "It waits for you."], 1, "", True),
+    (False, [_LOOKS, _SENDS, _job(), "It waits for you."], 1, "", True),
     (True, [_CREATE, _CREATE, "It is set up."], 1, "", True)])
 def test_each_way_past_localm_brings_the_hint_once_and_the_end_says_that_there_is_no_job(
         proj, monkeypatch, ok, replies, hints, end, finished):
@@ -776,6 +778,7 @@ def test_each_way_past_localm_brings_the_hint_once_and_the_end_says_that_there_i
     result, agent, read = _run(proj, "Look at the TODO comments every Friday at 18:00.", replies)
     assert read.count("Call schedule_job") == hints
     assert (end in result if end else _ENDS not in result) and "[no tool needed]" not in result, result
+    assert "[no tool needed]" not in replies or result.startswith("The table has the sum."), result
     assert (agent.last_run_ok, agent._run_end.tests()["no_job"]) == (finished, bool(end))
 
 

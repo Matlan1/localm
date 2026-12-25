@@ -3325,7 +3325,9 @@ class _LoopMixin:
         schedules = getattr(self, "schedules", None)
         hint = schedules.after_answer(response, _asks_a_question(response)) if schedules is not None else ""
         if hint:
-            st.job_asked, st.nocall_response = True, response
+            st.job_asked = True
+            if not _RE_NO_TOOL_NEEDED.fullmatch(response.strip()):
+                st.nocall_response = response
             self._audit.notice("not_scheduled", "regular work was asked for and no job is set up")
         return hint or ""
 
