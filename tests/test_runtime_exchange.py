@@ -77,7 +77,18 @@ def test_loaded_files_are_replaced_and_only_workers_end(loaded, monkeypatch):
     live, start = loaded
     worker, server, foreign = start(), start(), start()
     _named(monkeypatch, worker=worker.pid, command=server.pid)
+    ended_first, move_in = [], steps.move_in
+
+    def move(*a, **k):
+        try:
+            worker.wait(5)
+            ended_first.append(True)
+        except subprocess.TimeoutExpired:
+            ended_first.append(False)
+        return move_in(*a, **k)
+    monkeypatch.setattr(steps, "move_in", move)
     sl.put_in_place(live, _new(live))
+    assert ended_first == [True]
     assert (live / sl._lib_name()).read_bytes() == b"new build"
     assert steps.unsettled(live.parent) is None
     assert worker.wait(10) is not None
