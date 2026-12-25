@@ -565,6 +565,13 @@ test("what LocaLM learned by itself a moment ago is shown instead of the questio
   assert.ok(p.row("Moves to Lisbon.").querySelector(".fresh"));
 });
 
+test("without a loaded model the window says to load one", async () => {
+  const p = page({ refuse: { "POST /api/memory/consolidate": [{ detail: "x", no_model: true }, 503] } });
+  await p.open();
+  await p.press("Learn from conversations now");
+  assert.equal(p.note(), "Load a model first, then LocaLM can learn from your conversations.");
+});
+
 test("a memory somebody typed elsewhere is not called learned", async () => {
   const p = page({ answers: [async () => { p.s.items.push(item("x", "From another window.")); return { status: "ask", added: 0 }; }] });
   await p.open();
@@ -703,7 +710,7 @@ test("the search model: a download that runs already is found, a stopped one is 
 test("the search model: without the Knowledge plugin the window says what is needed", async () => {
   const p = page({ more: { can_download_embedder: false, embedder_missing: "bge-small-en-v1.5" } });
   await p.open();
-  assert.match(p.doc.getElementById("mem-embed-setup-hint").textContent, /bge-small-en-v1\.5[^]*Install or enable the Knowledge plugin/);
+  assert.match(p.doc.getElementById("mem-embed-setup-hint").textContent, /With the Knowledge plugin LocaLM can also search by meaning/);
   const without = page();
   await without.open();
   assert.equal(without.doc.getElementById("mem-embed-setup-hint"), null);

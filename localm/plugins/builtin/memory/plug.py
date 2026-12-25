@@ -1037,7 +1037,7 @@ async def memory_consolidate(req: MemoryConsolidate | None = None,
     def _do_consolidate():
         eng = _live_engine()
         if eng is None or not getattr(eng, "loaded", False):
-            raise HTTPException(503, "Load a model first to consolidate memory")
+            return None
 
         def complete(prompt: str) -> str:
             # strip_think: memory must never ingest the reasoning channel.
@@ -1091,7 +1091,12 @@ async def memory_consolidate(req: MemoryConsolidate | None = None,
         with _one_pass(principal):
             return _do_consolidate()
 
-    return await _off_loop(_one_consolidate)
+    res = await _off_loop(_one_consolidate)
+    if res is None:
+        from starlette.responses import JSONResponse
+        return JSONResponse({"detail": "Load a model first, then LocaLM can learn from your conversations.",
+                             "no_model": True}, status_code=503)
+    return res
 
 
 async def _reload_if_unloaded() -> None:
