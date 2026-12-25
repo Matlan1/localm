@@ -460,7 +460,10 @@ def separate_cards(det: Detection) -> list:
     inside_only = bool(det.gpu_archs) and all(a in AMD_INTEGRATED_ARCHS for a in det.gpu_archs)
     named = [label for label in det.gpu_labels if not in_processor(label) and not (
         inside_only and label_vendor(label) == "amd" and not _names_amd_card(label))]
-    return named or [maker.upper() for maker in separate_card_vendors(det)]
+    if named:
+        return named
+    makers = separate_card_vendors(det) or [v for v in det.vendors if v == "nvidia"]
+    return [maker.upper() for maker in makers]
 
 
 def _names_amd_card(label: str) -> bool:
