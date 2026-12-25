@@ -136,12 +136,6 @@ def move_all(store: Path) -> None:
             logger.warning("memory: what to read from the saved chats could not be cleared: %s", e)
 
 
-def passed_over(store: Path, source: str) -> Callable[[float], bool]:
-    """Tells of a time whether what was said then was left out of learning."""
-    spans = (_load(store) or {}).get(source, {}).get("left_out", [])
-    return lambda t: any(a < t <= b for a, b in spans)
-
-
 def _noted_file(store: Path) -> Path:
     return store.with_name(store.stem + ".chats.json")
 

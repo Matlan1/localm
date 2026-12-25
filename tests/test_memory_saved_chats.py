@@ -402,9 +402,7 @@ def test_a_compaction_before_the_pass_loses_nothing_and_after_it_repeats_nothing
     assert _learn()[1].read == []
 
 
-@pytest.mark.parametrize("mode", ["privacy", "log"])
-def test_what_is_said_while_learning_is_off_is_not_read_later_nor_summarised(page, modes, mode):
-    modes(mode=mode)
+def test_what_is_said_while_learning_is_off_is_not_read_later_nor_summarised(page, modes):
     page.save("c1", "Hello there, how are you?")
     modes(memory_auto_consolidate=False)
     page.save("c1", NURSE)

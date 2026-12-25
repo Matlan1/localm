@@ -1627,11 +1627,10 @@ def _write_episodic_watermark(store, mtime: float, stems=(), failures=None, chat
                        "checked again next run: %s", e)
 
 
-def _session_text(path: Path, max_chars: int = 6000, left_out=lambda t: False) -> str:
+def _session_text(path: Path, max_chars: int = 6000) -> str:
     """User+assistant content of ONE session file, chronological, capped (keeping the
     most recent turns). Assistant reasoning (<think>) is stripped so a summary never
-    ingests scratchpad. Empty when the file has no usable turns. A user turn from a time
-    that is *left_out* is not in it, nor is the reply to it."""
+    ingests scratchpad. Empty when the file has no usable turns."""
     try:
         raw = path.read_text(encoding="utf-8")
     except OSError as e:
@@ -1649,12 +1648,8 @@ def _session_text(path: Path, max_chars: int = 6000, left_out=lambda t: False) -
             continue
         data = rec.get("data") or {}
         content = data.get("content", "") if isinstance(data, dict) else ""
-        by_user = rec["type"] == "user"
-        if by_user and isinstance(t := rec.get("t"), (int, float)) and left_out(t):
-            while rows and not rows[-1][0]:
-                rows.pop()
-        elif isinstance(content, str):
-            rows.append((by_user, content))
+        if isinstance(content, str):
+            rows.append((rec["type"] == "user", content))
     return _newest_text(rows, max_chars)
 
 
@@ -1709,10 +1704,9 @@ class _Talk(NamedTuple):
     text: Callable[[], str]
 
 
-def _logged_talks(store) -> list[_Talk]:
-    from localm.memory import position
-    logs, left_out = _home() / "sessions", position.passed_over(store.path, "logs")
-    return [_Talk(f.stem, lambda f=f: f.stat().st_mtime, lambda f=f: _session_text(f, left_out=left_out))
+def _logged_talks() -> list[_Talk]:
+    logs = _home() / "sessions"
+    return [_Talk(f.stem, lambda f=f: f.stat().st_mtime, lambda f=f: _session_text(f))
             for f in (logs.glob("*.jsonl") if logs.is_dir() else ())]
 
 
@@ -1854,7 +1848,7 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
         # watermark mtime but its stem was not yet summarised. Sorted by (mtime, stem)
         # for a total, stable oldest-first order even when mtimes tie.
         new_files = sorted(
-            (f for f in (_saved_talks(store, watermark) if chats else _logged_talks(store))
+            (f for f in (_saved_talks(store, watermark) if chats else _logged_talks())
              if f.last() > watermark
              or (f.last() == watermark and f.stem not in wm_stems)),
             key=lambda p: (p.last(), p.stem))
