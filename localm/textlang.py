@@ -59,94 +59,96 @@ SMALL_WORDS: dict[str, frozenset[str]] = {
 #: is about. Small words are not repeated here.
 ASKING_WORDS: dict[str, frozenset[str]] = {
     "en": frozenset("""
-        able actually ain allowed also am anybody anyone anywhere appear appeared appears aren ask asked
-        asking asks bit bye came cheers come comes coming compare compared comparing concerning cost costs
-        couldn cover covered covers d deal deals described describes detail details didn document documents
-        doesn don everything exactly explained explaining explains file files find finding finds found gave
-        get gets getting give given gives giving go goes going gone good got gotten great hadn happen
-        happened happening happens hasn haven hear help helped helping helps here idea ideas info
-        information involve involves involving isn kept kindly knew knowing known knows lasts let lets
-        letting like ll look looked looking looks m made make makes making maybe means mention mentioned
-        mentioning mentions might more must mustn name necessary need needed needing needs nice note noted
-        notes now page pages paragraph part parts passage possible question re really regarding related
-        remember remind s said saw say saying says search section sections see seeing seen sees shall
-        shouldn show showed showing shown shows somebody someone somewhere sorry stated summarise
-        summarising summarize summarizing summary supposed sure t take taken takes taking talk talks telling
-        tells text today told took topic tried tries try trying use used uses using ve versus wanted wanting
-        wants wasn went weren whether whom whose wonder wondered wondering wonders wouldn written yeah yes""".split()),
+        able actually allowed also am anybody anyone anywhere appear appeared appears ask asked asking asks
+        bit bye came cheers come comes coming compare compared comparing concerning cost costs cover covered
+        covers d deal deals described describes detail details document documents everything exactly
+        explained explaining explains file files find finding finds found gave get gets getting give given
+        gives giving go goes going gone good got gotten great happen happened happening happens hear help
+        helped helping helps here idea ideas info information involve involves involving kept kindly knew
+        knowing known knows lasts let lets letting like ll look looked looking looks m made make makes
+        making maybe means mention mentioned mentioning mentions might more must name necessary need needed
+        needing needs nice noted notes now page pages paragraph part parts passage possible question re
+        really regarding related remember remind s said saw say saying says search section sections see
+        seeing seen sees shall show showed showing shown shows somebody someone somewhere sorry stated
+        summarise summarising summarize summarizing summary supposed sure t take taken takes taking talk
+        talks telling tells text today told took topic tried tries try trying use used uses using ve versus
+        wanted wanting wants went whether whom whose wonder wondered wondering wonders written yeah yes""".split()),
     "de": frozenset("""
         ab absatz abschnitt angabe angaben auftaucht auskunft aussage aussagen bald beachte beachten
         beachtet bedeuten bedeutet bekam bekomm bekomme bekommen bekommst bekommt benutz benutze benutzen
-        benutzt beschreib beschreibe beschreiben beschreibt beschrieben betragen betreff betrifft betrug
-        beträgt bisschen bleib bleibe bleiben bleibst bleibt blieb brauch brauche brauchen brauchst braucht
-        brauchte bräuchte ciao cool dank danke dankeschön datei dateien dauern dauert dauerte davor denke
-        details dokument dokumente dokumenten dokuments dran drauf drin drunter dürfen dürft dürfte eben
-        echt eigentlich einzelheiten entschuldigung erinnere erklär erkläre erklären erklärst erklärt
-        erklärung erlaubt erwähnt erzähl erzähle erzählen erzählst erzählt fand fanden fass fasse find finde
-        finden findest findet frag frage fragen fragst funktionieren funktioniert gab gaben galt ganz gebe
-        geben gebraucht gebt gefunden gegangen gegeben geh gehe gehen gehst geht gehören gekommen gelassen
-        gelegt gelten gemacht gemeint genannt genau genauer genommen gesagt geschrieben gesehen gestanden
-        gestellt gesucht getan gezeigt gezogen gib gibst gilt ging gingen guck gucke gucken guckt gut gute
-        guten hallo halte halten heiße heißen heißt helfen heraus herein hieß hilf hilft hinaus hinein hält
-        hältst info information informationen infos irgendwas irgendwie irgendwo kam kamen kapitel kenn
-        kenne kennen kennst kennt klar komm komme kommen kommst kommt kostet kosteten kriege kriegen kriegst
+        benutzt beschreib beschreibe beschreiben beschreibt beschrieben betragen betreff betrifft beträgt
+        bisschen bleib bleibe bleiben bleibst bleibt blieb brauch brauche brauchen brauchst braucht brauchte
+        bräuchte ciao cool dank danke dankeschön datei dateien dauern dauert dauerte davor denke details
+        dokument dokumente dokumenten dokuments dran drauf drin drunter dürfen dürft dürfte eben echt
+        eigentlich einzelheiten entschuldigung erinnere erklär erkläre erklären erklärst erklärt erklärung
+        erlaubt erwähnt erzähl erzähle erzählen erzählst erzählt fand fanden fass fasse find finde finden
+        findest findet frag frage fragen fragst funktionieren funktioniert gab gaben galt ganz gebe geben
+        gebraucht gebt gefunden gegangen gegeben geh gehe gehen gehst geht gehören gekommen gelassen gelegt
+        gelten gemacht gemeint genannt genau genauer genommen gesagt geschrieben gesehen gestanden gestellt
+        gesucht getan gezeigt gezogen gib gibst gilt ging gingen guck gucke gucken guckt gut gute guten
+        hallo halte halten heiße heißen heißt helfen heraus herein hieß hilf hilft hinaus hinein hält hältst
+        info information informationen infos irgendwas irgendwie irgendwo kam kamen kapitel kenn kenne
+        kennen kennst kennt klar komm komme kommen kommst kommt kostet kosteten kriege kriegen kriegst
         kriegt kurz könnt lag lasse lassen laufe laufen lauten lautet lautete leg lege legen legst liegen
         liegt lies los lässt läuft mache machst macht machte machten meinst meint meld melde melden meldest
         moin musste möchtest möglich müsst müsste nahm nehm nehme nehmen nehmt nein nenn nenne nennen nennst
         nennt nett nimm nimmst nimmt nochmal notiert notizen notwendig nötig oft passieren passiert
         passierte perfekt prima rauf raus rausfinden rein runter rüber sag sage sagen sagst sagt sagte schau
-        schaue schauen schaut schreib schreibe schreiben schreibst schreibt seh sehe sehen seht seite seiten
-        servus siehst sieht sollst sorry später standen steh stehe stehen stehst steht stell stelle stellen
-        stellst stellt stichwort stimmt suche suchen suchst sucht super taucht text texte texten thema
-        themen toll tschüss tu tue tun tust tut unterlage unterlagen vergleich vergleiche vergleichen
-        verwende verwenden verwendet vielen vielleicht vorkommt weg wegen weiter weiß weißt weshalb wieso
-        wieviele willst wirklich wissen wisst wofür womöglich woran worauf worum worüber wovon wozu wusste
-        wärst wüsste zeig zeige zeigen zeigst zeigt zieh ziehe ziehen ziehst zieht zurück zusammen
-        zusammenfassen zusammenfassung zusammengefasst überhaupt übrigens""".split()),
+        schaue schauen schaut schreib schreibe schreibst schreibt seh sehe sehen seht seite seiten servus
+        siehst sieht sollst sorry später standen steh stehe stehen stehst steht stell stelle stellen stellst
+        stellt stichwort stimmt suche suchen suchst sucht super taucht text texte texten thema themen toll
+        tschüss tu tue tun tust tut unterlage unterlagen vergleich vergleiche vergleichen verwende verwenden
+        verwendet vielen vielleicht vorkommt wegen weiter weiß weißt weshalb wieso wieviele willst wirklich
+        wissen wisst wofür womöglich woran worauf worum worüber wovon wozu wusste wärst wüsste zeig zeige
+        zeigen zeigst zeigt zieh ziehe ziehen ziehst zieht zurück zusammen zusammenfassen zusammenfassung
+        zusammengefasst überhaupt übrigens""".split()),
     "fr": frozenset("""
-        abord aide aider aides aidez aimerais aller allez allons alors apparaît apprends arrive arrivent
-        arriver aurais auriez autorisé autorisée besoin bientôt bon bonjour bonsoir bravo chapitre cherche
-        chercher cherches cherchez chose choses cite combien comparer comprendre concernant concerne connais
-        connaissez connaître contient cool coucou coûte coûtent coûter dedans demande demander demandes
-        demandez devez devoir devons devra devrais devrait dire dis disait disent dit dites document
-        documents doivent donne donner donnes donnez donné dure durent durer déjà désolé détail détails
-        exactement existe existent explication explications explique expliquer expliques expliquez expliqué
-        faisait faisons faites fallait faudra faudrait fera ferai feront fichier fichiers génial indique
-        indiquer indiques indiquez indiqué info information informations infos ira laisse laisser laissez
-        laquelle lequel lesquelles lesquels lire lis mention mentionne mentionnent mentionner mentionné
-        mentionnée merci mets mettent mettez mettre mis montre montrer montres montrez note noter notes noté
-        nécessaire obligatoire obligé ouais oui page pages paragraphe pardon parfait parle parlent parler
-        parles parlez partie passage passent passer permis peuvent plait plaît possible pourra pourrai
-        pourriez pouvoir pouvons prend prendre prends prenez prennent pris propos précise préciser précisez
-        précision précisions précisément puisse quelqu question questions raconte rappelle rappelles
-        recherche regarde relatif reste rester retrouve retrouver revoir récapitule résume résumer résumé
-        sait salut saurais savent savez savoir section signifie signifient souhaite souhaiterais stp sujet
-        super svp texte textes traite trouve trouver trouves trouvez trouvé utilise utilisent utiliser
-        utilises utilisez utilisé venez venir veulent veut viennent viens vient voient voir vois voit
-        voudrait voulais voulez vouloir voyez vrai vraiment écrire écris écrit écrite écrivez énumère""".split()),
+        abord aider aidez aimerais aller allez allons alors apparaît apprends arrive arrivent arriver aurais
+        auriez autorisé autorisée besoin bientôt bon bonjour bonsoir bravo chapitre cherche chercher
+        cherches cherchez chose choses cite combien comparer comprendre concernant concerne connais
+        connaissez connaître contient cool coucou coûte coûtent coûter dedans demander demandez devez devoir
+        devons devra devrais devrait dire dis disait disent dit dites document documents doivent donne
+        donner donnes donnez donné dure durent durer déjà désolé détail détails exactement existe existent
+        explication explications explique expliquer expliques expliquez expliqué faisait faisons faites
+        fallait faudra faudrait fera ferai feront fichier fichiers génial indique indiquer indiques indiquez
+        indiqué info information informations infos ira laisse laisser laissez laquelle lequel lesquelles
+        lesquels lire lis mention mentionne mentionnent mentionner mentionné mentionnée merci mets mettent
+        mettez mettre mis montre montrer montres montrez noter noté nécessaire obligatoire obligé ouais oui
+        page pages paragraphe pardon parfait parle parlent parler parles parlez passage passent passer
+        peuvent plait plaît possible pourra pourrai pourriez pouvoir pouvons prend prendre prends prenez
+        prennent pris propos précise préciser précisez précision précisions précisément puisse quelqu
+        question questions raconte rappelle rappelles recherche regarde relatif rester retrouve retrouver
+        revoir récapitule résume résumer résumé sait salut saurais savent savez savoir section signifie
+        signifient souhaite souhaiterais stp sujet super svp texte textes traite trouve trouver trouves
+        trouvez trouvé utilise utilisent utiliser utilises utilisez utilisé venez venir veulent veut
+        viennent viens vient voient voir vois voit voudrait voulais voulez vouloir voyez vrai vraiment
+        écrire écris écrit écrite écrivez énumère""".split()),
     "es": frozenset("""
         acerca adiós adónde aparece aparecen apartado apuntado apuntes archivo archivos artículo averiguar
         ayudar ayudas ayudo ayúdame buenas bueno buenos busca buscan buscar buscas busco búscame capítulo
-        claro comentan comparar concierne conoces contar contarme cosa cosas costar cuesta cuestan cuestión
-        cuánta cuántas cuántos cuentas cuéntame cuéntanos da dado dame dan dar das dato datos debemos deben deber
-        debería deberíamos deberían debes decir decirme deja dejan dejar dejas dejo dice dicen dices dicho
-        digo dime dinos disculpa disculpe documento documentos doy dura durante durar dígame encontrado
-        encontrar encuentra encuentran encuentras encuentro enseñar enséñame entender entendido enumera
-        escribe escribir escribo escrita escrito estupendo exactamente explica explican explicar explicarme
-        explicas explico explícame favor fichero ficheros funciona funcionan genial gracias gustaría habla
-        hablan hablar hablas hablo hacen haces haga hagan haz hazme hecho hola háblame indica indican
-        indicar indicarme indico info información ir lee leer menciona mencionado mencionan mencionar
-        mostrar muchas muchísimas muestra muestran muestras muéstrame necesario necesita necesitan necesitar
-        necesitaría necesitas necesito nombra nombran obligatorio oiga oye parte partes pasa pasaje pasan
-        pasar pasas pasó perdona perdón perfecto permitido podemos poder podrá podría podríais podrías pone
-        ponen poner pones pongo porfa posible pregunta preguntaba preguntar pueda pueden puesto página
+        claro comentan comparar concierne conoces contar contarme cosa cosas costar cuentas cuesta cuestan
+        cuestión cuánta cuántas cuántos cuéntame cuéntanos da dame dan dar das dato datos debemos deben
+        deber debería deberíamos deberían debes decir decirme deja dejan dejar dejas dejo dice dicen dices
+        dicho digo dime dinos disculpa disculpe documento documentos doy dura durante durar dígame
+        encontrado encontrar encuentra encuentran encuentras encuentro enseñar enséñame entender entendido
+        enumera escribe escribir escribo escrita escrito estupendo exactamente explica explican explicar
+        explicarme explicas explico explícame favor fichero ficheros funciona funcionan genial gracias
+        gustaría habla hablan hablar hablas hablo hacen haces haga hagan haz hazme hecho hola háblame indica
+        indican indicar indicarme indico info información ir lee leer menciona mencionado mencionan
+        mencionar mostrar muchas muchísimas muestra muestran muestras muéstrame necesario necesita necesitan
+        necesitar necesitaría necesitas necesito nombra nombran obligatorio oiga oye parte partes pasa
+        pasaje pasan pasar pasas pasó perdona perdón perfecto permitido podemos poder podrá podría podríais
+        podrías pone ponen poner pones pongo porfa posible pregunta preguntaba preguntar pueda pueden página
         páginas párrafo queda quedan quedar quedo querer querría quería quiere quieren quieres quisiera
         quiénes recuérdame referente relacionada relacionado relación relativo relativos respecto resume
         resumen resumir resumirme resúmeme sabe saben saber sabes sabrías saludos sección según significa
-        significan sirve sirven sitio sobre sé tema temas texto textos toca tocan trata tratan usa usado
-        usan usar usas utiliza utilizar utilizo van vas ve ven vengo venir veo ver ves viene vienen visto""".split()),
+        significan sirve sirven sitio sobre sé tema temas texto textos toca tocan trata tratan usado usan
+        usar usas utiliza utilizar utilizo van vas ve ven vengo venir veo ver ves viene vienen visto""".split()),
 }
 
+#: What stands before "'t" ("isn't").
+BEFORE_NOT = frozenset("ain aren couldn didn doesn don hadn hasn haven isn mustn "
+                       "shouldn wasn weren wouldn".split())
 #: The words for how, and what they ask for when it follows them ("how often", "wie lange", "à quelle
 #: heure"), and greetings ("good morning"): there these are asking words, elsewhere a topic ("hot water").
 _ASKED_HOW: dict[str, tuple[frozenset[str], frozenset[str]]] = {

@@ -207,11 +207,11 @@ It is used as soon as it is installed. With several rerankers, choose one in the
 3. If a reranker is installed, it scores the best pieces again.
 4. Pieces that do not fit the question well enough are dropped. Up to four go to the model. A piece fits when its meaning is
    close to the question, or when it holds enough of the question's words. When a question is about one word ("What does it say
-   about treacle?"), every piece with that word fits. A reranker with a minimum score decides this by its score instead.
+   about treacle?"), every piece with that word fits, but a number alone is not enough. A reranker with a minimum score decides this by its score instead.
 
 Without an embedding model, a question has to use words of the document, in every language. The two small embedding models know
-only English. With them, too, a question in German, French or Spanish has to use words of the document: it is looked up by its
-words first, and by meaning only when no piece fits.
+only English. A question in German, French or Spanish is looked up by its words first, and by meaning only when no piece fits,
+which finds little. So use words of the document there, too.
 
 The search on the Knowledge page and `localm rag query` skip step 4 and show the best matches however weak they are.
 `localm rag query --relevant-only` applies it.

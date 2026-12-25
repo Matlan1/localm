@@ -189,6 +189,7 @@ def test_a_small_word_of_the_texts_counts_when_a_text_holds_it():
 @pytest.mark.parametrize("question, subject", [
     ("What does the document say about treacle?", {"treacle"}), ("Was steht auf welcher Seite zum Sauerteig?", {"sauerteig"}),
     ("Montre-moi les passages sur la mouture", {"mouture"}), ("¿Qué dice el documento sobre la tesorera?", {"tesorera"}),
+    ("Wie lange gilt die Kaution?", {"kaution"}), ("How hot should the oven be?", {"oven"}), ("Is there hot water?", {"hot", "water"}),
     ("Danke schön, super, bis später!", {"schön"}), ("Merci beaucoup pour tout", set())])
 def test_the_subject_of_a_question_is_without_the_asking_words(question, subject):
     texts = [p["text"] for lang in LANGS for p in LANGS[lang]["passages"]]
@@ -214,6 +215,12 @@ def test_a_question_finds_another_form_of_its_word_in_its_language_only(tmp_path
     ("de", "Guten Morgen!", "morgen", "Kommt morgen jemand?")])
 def test_what_follows_a_word_for_how_is_no_topic_there(lang, question, asked, topic):
     assert asked in asking_words(question, lang) and asked not in asking_words(topic, lang)
+
+
+def test_two_forms_of_a_word_in_a_question_count_once():
+    index = BM25([GERMAN + " Eine Katze ist erlaubt.", GERMAN + " Zwei Katzen sind erlaubt."], stop_words=ENGLISH_STOP_WORDS, languages=True)
+    assert index.scores("Was ist mit der Katze und den Katzen?") == index.scores("Was ist mit der Katze?")
+    assert all(index.scores("Was ist mit der Katze?"))
 
 
 def test_two_of_three_words_are_enough_in_a_collection_of_any_size(tmp_path):
@@ -266,6 +273,8 @@ SAFETY = ["The AI model must be audited before release.", "Road safety: wear a h
     ("AI", ["AI EU summary table", "Another page"], [0]), ("MIT license", ["The MIT license allows reuse.", "A fishing license costs 10.", GERMAN], [0]),
     ("What is on page 3?", ["Invoice 3 was paid late.", "The garden has 3 apple trees."], []),
     ("What is on page 2.1?", ["Buy 1 get 2 free.", "Nothing."], []), ("What isn't covered?", ["The pump isn't here today.", "Other"], []),
+    ("section 5", ["Section 5: Termination of the contract.", "Section 7: Costs."], [0]), ("page 12", ["Page 12 lists the parts.", "Page 9."], [0]),
+    ("Was passiert bei Betrug im Verein?", [GERMAN, "Der Verein trifft sich im Haus, und wir sind immer da.", "Bei Betrug wird das Mitglied sofort von der Liste des Vereins gestrichen."], [2]),
     ("Wie geht's?", ["Anna's bike is red.", "Tom's house is old.", GERMAN], []),
     ("tax filing", ["Tax rates for 2024", "Tax filing ends in May"], [1]),
     ("car insurance", ["Car insurance covers theft.", "Home insurance covers fire.", FRENCH], [0]),
@@ -300,10 +309,11 @@ def test_words_fill_the_places_the_similarity_leaves_free(tmp_path, monkeypatch)
     assert len(found) == 4 and {2, 3, 4} < set(found)
 
 
-def test_an_english_model_is_asked_second_about_a_german_question(tmp_path, monkeypatch):
+@pytest.mark.parametrize("model", ["bge-small-en-v1.5", "nomic-embed-text-v1.5"])
+def test_an_english_model_is_asked_second_about_a_german_question(tmp_path, monkeypatch, model):
     texts = [GERMAN, "Der Garten ist im Sommer für alle offen, und wir freuen uns.", ENGLISH]
     question = "Was steht zur Kündigung?"
-    coll, embed = _embedded(tmp_path, monkeypatch, texts, [0.1, 0.9, 0.8])
+    coll, embed = _embedded(tmp_path, monkeypatch, texts, [0.1, 0.9, 0.8], model)
     hits = coll.query(question, k=4, relevant_only=True, embed_fn=embed)
     assert [h["source"] for h in hits] == [0] and hits[0]["score"] == 1.0
     assert _found(coll, "Was kostet das Klavier?", embed_fn=embed) == [1, 2]

@@ -15,6 +15,8 @@ from typing import Callable, Optional
 from localm.debuglog import logger as _log
 from localm.rag import store as _st
 
+from localm.textlang import BEFORE_NOT
+
 from ..bm25 import BM25, ENGLISH_STOP_WORDS, tokenize
 from .cache import _COLLECTION_CACHE
 from .types import EmbedFn, RerankFn
@@ -83,8 +85,8 @@ def _blend(lexical: list[float], cosines: Optional[list[float]]) -> list[float]:
 
 
 def _is_word(term: str) -> bool:
-    """Whether *term* is more than a number or a single Latin letter."""
-    return not (term.isdigit() or len(term) == 1 and term.isascii())
+    """Whether *term* is more than a number, a single Latin letter or a piece of "isn't"."""
+    return not (term.isdigit() or len(term) == 1 and term.isascii() or term in BEFORE_NOT)
 
 
 def _best_first(scores: list[float]) -> list[int]:
@@ -411,7 +413,7 @@ class _CollectionSearch:
                 return False
             if named and about[rank][1] >= LEXICAL_RELEVANCE_MIN_TERMS and about[rank][0] >= wanted:
                 return True
-            if not (words[rank] >= LEXICAL_RELEVANCE_MIN_TERMS or single_word):
+            if not (terms >= LEXICAL_RELEVANCE_MIN_TERMS and words[rank] or single_word):
                 return False
             return cov >= wanted or (
                 terms == held and index.shares_phrase(text, self._chunks[i]["text"]))

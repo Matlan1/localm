@@ -15,7 +15,7 @@ from collections import Counter
 from typing import Optional
 
 from localm.textlang import (
-    ORDINARY_IN_ENGLISH, SMALL_WORDS, asking_words, language_of, left_out, tells_no_language)
+    BEFORE_NOT, ORDINARY_IN_ENGLISH, SMALL_WORDS, asking_words, language_of, left_out, tells_no_language)
 
 _K1 = 1.5
 _B = 0.75
@@ -248,10 +248,12 @@ class BM25:
             return out
         lengths = self._lengths if self._langs is None else self._counting
         lang = self._read_as(query)
+        seen = set()
         for term in self._terms(query):
             forms = self._variants(term, lang) if lang else [term] if self._texts_with(term) else []
-            if not forms:
+            if not forms or lang and tuple(forms) in seen:
                 continue
+            seen.add(tuple(forms))
             idf = max(map(self._idf_of, forms))
             postings: Counter[int] = Counter()
             for form in forms:
@@ -292,7 +294,8 @@ class BM25:
         lang = self._read_as(query) or "en"
         asking, small = asking_words(query, lang), SMALL_WORDS[lang]
         return {t for t in self.counted(query)
-                if t not in small and t not in asking and t.removesuffix("s") not in asking}
+                if t not in small and t not in asking and t.removesuffix("s") not in asking
+                and t not in BEFORE_NOT}
 
     def language_of(self, doc: int) -> Optional[str]:
         """"de", "fr" or "es" for an indexed text known to be in it, else None."""
@@ -305,7 +308,7 @@ class BM25:
 
         Words in ``QUERY_FILLER`` are not counted; *terms* are the terms to count
         instead of all others. A query term matches any indexed term with the same
-        ``stem`` and weighs as the rarest of them; a term with no indexed match
+        ``stem``, or ``root`` in the language of the query, and weighs as the rarest of them; a term with no indexed match
         weighs as much as one in a single text (without *languages* more than that). Every value is 0.0 when there are
         no counted terms or the index is empty; otherwise each lies in [0, 1]."""
         total, weight, _ = self._match(query, docs, terms)
