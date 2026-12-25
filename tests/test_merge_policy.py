@@ -696,7 +696,8 @@ def test_a_shard_the_plan_asks_for_and_that_did_not_arrive_is_red(gate, runner, 
     for path in (gate.shards / runner).glob(gone):
         path.unlink()
     status, lines = gate()
-    assert status == 1 and any(f"{runner}: " in line and "shard" in line for line in lines[:4])
+    arrived = "[1]" if gone == "*-2.*" else "[]"
+    assert status == 1 and f"- {runner}: expected shards 1..2, got {arrived}" in lines
 
 
 @pytest.mark.parametrize("text", [None, "", "{", "[]", '{"mode": "nothing", "paths": [], "count": 1}'],
