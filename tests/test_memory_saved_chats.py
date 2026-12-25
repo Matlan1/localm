@@ -467,6 +467,16 @@ def test_a_failed_pass_is_tried_again_and_given_up_after_three(page, caplog):
     assert _learn()[1].read == ["Assistant: I see.\nUser: " + TENNIS]
 
 
+def test_a_note_that_fails_does_not_keep_the_pass_from_starting(page, monkeypatch, caplog):
+    started = []
+    monkeypatch.setattr(plug, "_maybe_auto_consolidate", started.append)
+    monkeypatch.setattr(plug, "_only_chats_are_kept", lambda: 1 / 0)
+    monkeypatch.setattr(plug, "_begin_to_read", lambda principal: None)
+    page.answered(page.said(NURSE))
+    assert started == [None]
+    assert sum("could not note where a message" in r.getMessage() for r in caplog.records) == 2
+
+
 def test_clearing_the_memory_forgets_what_was_to_be_read(page):
     page.save("c1", NURSE)
     position.move_all(plug._chat_store(None).path)

@@ -2183,11 +2183,18 @@ def _note_said(messages, ctx, *, at_the_end: bool = False) -> None:
     learned from: when the message comes, and once more *at_the_end* of its answer, when the
     server's log is written. Whether the memory learned by itself is said in the message
     (``learn``), as it was when it came."""
+    try:
+        if getattr(ctx, "state", None) is not None and _ctx_principal(ctx) is None \
+                and ctx.state.get("client_id") != "coder" and _persist_enabled():
+            _note_where(messages, ctx, at_the_end)
+    except Exception as e:
+        from localm.debuglog import logger
+        logger.warning("memory: could not note where a message is learned from: %s", e)
+
+
+def _note_where(messages, ctx, at_the_end: bool) -> None:
     from localm.inference.protocol import is_user_written
     from localm.memory import position
-    if ctx is None or _ctx_principal(ctx) is not None or ctx.state.get("client_id") == "coder" \
-            or not _persist_enabled():
-        return
     if at_the_end:
         names, learned, before = ctx.state.get("said") or ((), True, None)
     else:
@@ -2786,11 +2793,7 @@ async def _memory_inlet_hook(messages, ctx):
             loop.call_soon_threadsafe(on_status, status)
 
     def run():
-        try:
-            _note_said(messages, ctx)
-        except Exception as e:
-            from localm.debuglog import logger
-            logger.warning("memory: could not note where a message is learned from: %s", e)
+        _note_said(messages, ctx)
         return _memory_inlet(messages, ctx, announce=announce)
     return await _off_loop(run)
 
