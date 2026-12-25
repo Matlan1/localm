@@ -207,7 +207,7 @@ def adapt_folder(folder: Path, system: str) -> list:
         try:
             changed, renamed = adapt(data, opened)
             other = [n for n in elf_deps.needed_libraries(path) if opened
-                     and any(folder.glob(n.split(".so")[0] + ".so*")) and not OPENED.fullmatch(n)]
+                     and re.match(r"lib(?:llama|mtmd)\b", n) and not OPENED.fullmatch(n)]
             if other:
                 raise Unknown(f"it opens {other[0]}")
         except Unknown as e:
