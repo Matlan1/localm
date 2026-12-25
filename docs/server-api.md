@@ -370,6 +370,7 @@ While a reply is prepared, a stream sends chunks whose `delta` has `status` (a t
 | `load_degraded` | It runs partly on the processor or from disk, so it is slow | `model`, `offloaded`, `total` |
 | `compacting` | Older messages are being summarised | |
 | `growing_context` | The context window is being made larger | |
+| `replacing_runtime` | The llama.cpp runtime is being updated or switched; the request waits and is answered afterwards, so keep the connection open | |
 | `window_short` | The context window could not grow as far as asked | `have`, `wanted` |
 | `kv_in_ram` | The conversation no longer fits in video memory, so replies are slower | `tokens` |
 | `vram_taken` | Another program took video memory, so part of the model moved to system memory | `mib` |
