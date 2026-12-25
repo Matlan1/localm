@@ -515,11 +515,18 @@ def _clear_target(target: Path) -> list[Path]:
 _OWN_PROBE_RETRY_S = 15.0
 
 
+def _updater_runtime():
+    """``localm.updater_runtime``, imported when first needed."""
+    from localm import updater_runtime
+    return updater_runtime
+
+
 def _stop_own_probes(target: Path) -> Optional[int]:
     """Stop the runtime probe daemons of this install that hold *target*
     (``updater_runtime.stop_own_probe_daemons``). None when *target* is not this
     install's runtime or a holder is anything else."""
-    from localm import updater, updater_runtime
+    from localm import updater
+    updater_runtime = _updater_runtime()
     root = updater.repo_root()
     try:
         if updater_runtime.runtime_lib(root).resolve() != Path(target).resolve():
@@ -658,8 +665,8 @@ def staged_runtime(live: Path, into: Optional[Path] = None):
 def engine_workers(folder: Path) -> list:
     """The pids of the model workers and card readers of this install that have a file of the
     runtime in *folder* loaded. Raises OSError."""
-    from localm import procs, updater_runtime
-    held = {h["pid"] for h in updater_runtime.holders(folder)}
+    from localm import procs
+    held = {h["pid"] for h in _updater_runtime().holders(folder)}
     return [e.pid for e in procs.list() if e.pid in held and (
         e.purpose == "worker" or e.purpose.endswith("._vram_probe"))] if held else []
 

@@ -374,7 +374,7 @@ def _wait_for_go() -> None:
     "go". Exits when the program that asked ended instead."""
     import json
 
-    from localm.model_manager import PROGRESS_SENTINEL
+    from localm.selfcmd import PROGRESS_SENTINEL
     print(PROGRESS_SENTINEL + json.dumps({"type": "ready"}), flush=True)
     if sys.stdin.readline().strip() != "go":
         console.print("[yellow]Stopped before the installed runtime was touched.[/yellow]")
