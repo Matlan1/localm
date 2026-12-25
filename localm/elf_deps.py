@@ -8,6 +8,8 @@ guaranteed present on every Linux distribution localm runs on."""
 
 from __future__ import annotations
 
+import ctypes
+import json
 import re
 import struct
 from pathlib import Path
@@ -21,6 +23,10 @@ _DT_NEEDED = 1
 #: Debian's C++ library beside the engine, under a name no file asks for, and the newest
 #: GLIBCXX version it has.
 LIBSTDCXX, LIBSTDCXX_HAS = "libstdc++.so.6.0.30", (3, 4, 30)
+#: The record ``setup_llama.older_glibc`` leaves beside the libraries it adapted.
+ADAPTED = ".localm-adapted"
+#: What ``std::ios_base::Init`` wrote; the C++ library may read it until the program ends.
+_streams: list = []
 _SYSTEM_FOLDERS = ("/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/usr/lib")
 
 
@@ -40,6 +46,19 @@ def glibcxx(path: Path) -> tuple:
 def system_glibcxx() -> tuple:
     """:func:`glibcxx` of the system's libstdc++, () when it is not in the usual folders."""
     return next((v for d in _SYSTEM_FOLDERS if (v := glibcxx(Path(d) / "libstdc++.so.6"))), ())
+
+
+def set_up_streams(folder: Path) -> None:
+    """Set up std::cout and its like in this process, once, when the record in *folder* says a
+    library there takes them to be. To be called after the C++ library is chosen and before a
+    library of *folder* is opened. Raises OSError without a C++ library."""
+    try:
+        needed = json.loads((folder / ADAPTED).read_text(encoding="utf-8"))["streams"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return
+    if needed is True and not _streams:
+        _streams.append(ctypes.create_string_buffer(64))
+        ctypes.CDLL("libstdc++.so.6", mode=ctypes.RTLD_GLOBAL)._ZNSt8ios_base4InitC1Ev(_streams[0])
 
 
 def _dynamic_tables(data: bytes) -> Optional[tuple]:

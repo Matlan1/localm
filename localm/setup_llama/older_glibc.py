@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Makes the libraries of a Linux x64 CUDA build load on a system with an older glibc.
+"""Makes the libraries of a Linux build load on a system with an older glibc.
 
 The builds take a few functions under the names glibc 2.38 gave them. Older systems have the
 same functions under older names: :func:`adapt` writes those into the library, in place and
@@ -19,22 +19,31 @@ from localm import elf_deps
 from localm.setup_llama.download import ArtifactError
 from localm.setup_llama.pins import _CUDA_LINUX_GLIBC_ADAPTED
 
-RECORD = ".localm-adapted"
+RECORD = elf_deps.ADAPTED
 
-_BASE, _C99 = "GLIBC_2.2.5", "GLIBC_2.7"
-#: Name in the library -> the older name and its version.
-_OLDER = {**{f"__isoc23_{n}": (n, _BASE) for n in ("strtol", "strtoll", "strtoul", "strtoull")},
-          **{f"__isoc23_{n}": (f"__isoc99_{n}", _C99) for n in ("sscanf", "fscanf")},
-          "fmod": ("fmod", _BASE)}
+_C99 = "GLIBC_2.7"
+
+
+def _older(base: str, c99: str) -> dict:
+    """Name in the library -> the older name and its version. Both ends of the last pair end
+    the program."""
+    return {**{f"__isoc23_{n}": (n, base) for n in ("strtol", "strtoll", "strtoul", "strtoull")},
+            **{f"__isoc23_{n}": (f"__isoc99_{n}", c99) for n in ("sscanf", "fscanf")},
+            "fmod": ("fmod", base), "__cxa_call_terminate": ("_ZSt9terminatev", "GLIBCXX_3.4")}
+
+
+#: ELF machine number (x86-64, ARM64) -> its older names.
+_OLDER = {62: _older("GLIBC_2.2.5", _C99), 183: _older("GLIBC_2.17", "GLIBC_2.17")}
 #: Asks for a C++ library that sets up std::cout and its like by itself. Nothing calls it. A
-#: library that also uses one of these streams ends with a crash on an older C++ library.
+#: library that also uses one of these streams needs ``elf_deps.set_up_streams`` before it is
+#: opened with an older C++ library.
 _STREAMS_SET_UP, _STREAMS_SET_UP_IN = "_ZSt21ios_base_library_initv", "GLIBCXX_3.4"
 _STREAM = re.compile(r"_ZSt[345]w?(?:cout|cerr|clog|cin)")
 _NEWEST = {"GLIBC": _CUDA_LINUX_GLIBC_ADAPTED, "GLIBCXX": elf_deps.LIBSTDCXX_HAS,
            "CXXABI": (1, 3, 13)}
 _VERSION = re.compile(rb"(GLIBC|GLIBCXX|CXXABI)_(\d+(?:\.\d+)+)")
 #: The libraries localm opens. The others belong to llama.cpp's own programs.
-OPENED = re.compile(r"lib(?:ggml[\w.-]*|llama|mtmd)\.so[\d.]*")
+OPENED = re.compile(r"lib(?:ggml[\w.-]*|llama|mtmd|stable-diffusion)\.so[\d.]*")
 
 _SECTION, _SYMBOL, _RELOCATION = "IIQQQQIIQQ", 24, 24
 _DYNSYM, _RELA, _VERNEED, _VERSYM = 11, 4, 0x6FFFFFFE, 0x6FFFFFFF
@@ -63,8 +72,9 @@ def _elf_hash(name: str) -> int:
 class _Library:
     def __init__(self, data: bytes):
         self.data = bytearray(data)
-        if data[:6] != b"\x7fELF\x02\x01" or self.read("H", 18)[0] != 62:
-            raise Unknown("it is no library for x86-64")
+        self.older = _OLDER.get(self.read("H", 18)[0]) if data[:6] == b"\x7fELF\x02\x01" else None
+        if self.older is None:
+            raise Unknown("it is no library for x86-64 or ARM64")
         at, = self.read("Q", 40)
         size, count = self.read("HH", 58)
         self.sections = [self.read(_SECTION, at + i * size) for i in range(count)]
@@ -119,8 +129,14 @@ class _Library:
         if len(older) == len(name):
             start = self.names[4] + at
             self.data[start:start + len(name)] = older.encode()
-        else:                                  # the older name is the end of the newer one
+        elif name.endswith(older):
             self.write("I", place, at + len(name) - len(older))
+        else:                                  # the library has the older name already
+            start, size = self.names[4:6]
+            there = self.data.find(b"\0" + older.encode() + b"\0", start, start + size)
+            if there < 0:
+                raise Unknown(f"it does not know {older}")
+            self.write("I", place, there + 1 - start)
 
     def ask_for(self, number: int, wanted: dict) -> None:
         """Make version *number* the one its functions are *wanted* in (``{version: [index of a
@@ -155,27 +171,28 @@ class _Library:
             self.write("I", n.entry + 8, at)
 
 
-def adapt(data: bytes, opened: bool = True) -> tuple[bytes, list]:
-    """*data*, a library, with the older names, and the functions renamed; *data* itself and []
-    when it needs none. *opened*: localm opens it (:data:`OPENED`). Raises :class:`Unknown`."""
+def adapt(data: bytes) -> tuple[bytes, list, bool]:
+    """*data*, a library, with the older names, the functions renamed, and whether it takes the
+    C++ streams to be set up; *data* itself, [] and False when it needs none of it. Raises
+    :class:`Unknown`."""
     try:
         lib = _Library(data)
         new = {number for number, n in lib.needs.items() if _too_new(n.version)}
         if not new:
-            return data, []
+            return data, [], False
         used, imports = lib.used(), list(lib.imports())
         wanted: dict = {number: {} for number in new}
-        renamed = []
+        renamed, streams = [], False
         for i, place, name, number in imports:
             if number not in new:
                 continue
-            if name in _OLDER:
-                older, version = _OLDER[name]
+            if name in lib.older:
+                older, version = lib.older[name]
                 lib.rename(place, name, older)
                 renamed.append(name)
-            elif name == _STREAMS_SET_UP and i not in used and not (
-                    opened and any(_STREAM.fullmatch(other) for _, _, other, _ in imports)):
+            elif name == _STREAMS_SET_UP and i not in used:
                 version = _STREAMS_SET_UP_IN
+                streams = any(_STREAM.fullmatch(other) for _, _, other, _ in imports)
             else:
                 raise Unknown(f"it needs {name} of {lib.needs[number].version}")
             wanted[number].setdefault(version, []).append(i)
@@ -190,14 +207,15 @@ def adapt(data: bytes, opened: bool = True) -> tuple[bytes, list]:
         raise Unknown(f"it cannot be read ({e})") from e
     if left:
         raise Unknown(f"it still names {left}")
-    return bytes(lib.data), renamed
+    return bytes(lib.data), renamed, streams
 
 
 def adapt_folder(folder: Path, system: str) -> list:
     """:func:`adapt` every library in *folder* for a Linux with glibc *system*, and record the
-    sha256 of each changed file before and after in :data:`RECORD` (none changed: no record). Returns the functions
+    sha256 of each changed file before and after in :data:`RECORD` (none changed: no record), with "streams": whether
+    one that localm opens takes the C++ streams to be set up. Returns the functions
     renamed. Raises :class:`Unknown`, naming the file; the folder is then to be thrown away."""
-    files, functions = {}, set()
+    files, functions, streams = {}, set(), False
     for path in sorted(p for p in folder.iterdir()
                        if p.is_file() and not p.is_symlink() and ".so" in p.name):
         data = path.read_bytes()
@@ -205,22 +223,23 @@ def adapt_folder(folder: Path, system: str) -> list:
             continue
         opened = bool(OPENED.fullmatch(path.name))
         try:
-            changed, renamed = adapt(data, opened)
+            changed, renamed, sets_up = adapt(data)
             other = [n for n in elf_deps.needed_libraries(path) if opened
                      and re.match(r"lib(?:llama|mtmd)\b", n) and not OPENED.fullmatch(n)]
             if other:
                 raise Unknown(f"it opens {other[0]}")
         except Unknown as e:
-            raise Unknown(f"{path.name} of the CUDA build cannot be adapted to this Linux (glibc "
+            raise Unknown(f"{path.name} of the engine cannot be adapted to this Linux (glibc "
                           f"{system}): {e}") from e
         if changed is data:
             continue
         path.write_bytes(changed)
         files[path.name] = [hashlib.sha256(d).hexdigest() for d in (data, changed)]
         functions.update(renamed)
+        streams |= sets_up and opened
     if files:
         (folder / RECORD).write_text(json.dumps(
-            {"glibc": system, "functions": sorted(functions), "files": files}, indent=1),
+            {"glibc": system, "functions": sorted(functions), "streams": streams, "files": files}, indent=1),
             encoding="utf-8")
     return sorted(functions)
 
