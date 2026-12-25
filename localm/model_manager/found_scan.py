@@ -11,6 +11,7 @@ Nothing is blocked, moved or taken off the list for being unchecked."""
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import threading
 import time
@@ -18,7 +19,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 import localm.model_manager as _mm
-from localm import install_manifest, models_folder
+from localm import install_manifest, instances, models_folder
 
 from ..debuglog import logger
 from ..storekit import ConfigLockTimeout, atomic_write, retry_refused, store_lock
@@ -27,6 +28,8 @@ JOB_KIND = "found-model-scan"
 # On a registry entry: found in a folder and not checked since.
 FOUND_KEY = "found"
 _LET_GO_S = 10.0
+# Seconds without a load or an answer before a check starts.
+_QUIET_S = 10.0
 _LOOK_EVERY_S = 0.2
 
 
@@ -61,11 +64,16 @@ def waiting(registry: dict, but: Iterable[str] = ()) -> dict[str, str]:
 
 
 def _reading() -> Optional[dict]:
-    """The record of the model that is read now, or None."""
-    from .pull import _record_holder_is_gone
+    """The record of the model that is read now by another process of this system, or None.
+    The process is the one that wrote the record: its pid still has the same start identity."""
+    from .pull import _same_pid_space
     try:
         rec = json.loads(retry_refused(lambda: _record().read_text(encoding="utf-8")))
-        return rec if not _record_holder_is_gone(rec["owner"], _record().parent) else None
+        owner = rec["owner"]
+        pid, start = int(owner["pid"]), owner["start"]
+        same = (start and pid != os.getpid() and _same_pid_space(owner, _record().parent)
+                and instances.process_start_identity(pid) == start)
+        return rec if same else None
     except (OSError, ValueError, RecursionError, KeyError, TypeError):
         return None
 
@@ -91,11 +99,12 @@ def check_one(name: str) -> None:
         logger.info("another check of new models is running")
 
 
-def _end_tree(pid: int) -> None:
-    """End the process *pid* and every process below it."""
+def _end_tree(pid: int) -> bool:
+    """End the process *pid* and every process below it. False when one still runs."""
     rows = {row[0]: row for row in install_manifest.list_processes() or ()}
-    install_manifest.stop_tree(install_manifest.descendants(rows, pid) if pid in rows else [pid],
-                               time.monotonic() + _LET_GO_S, {p: row[3] for p, row in rows.items()})
+    return not install_manifest.stop_tree(
+        install_manifest.descendants(rows, pid) if pid in rows else [pid],
+        time.monotonic() + _LET_GO_S, {p: row[3] for p, row in rows.items()})
 
 
 def let_go(path: Path) -> bool:
@@ -108,8 +117,7 @@ def let_go(path: Path) -> bool:
     at, held = Path(path), Path(str(rec.get("path")))
     if held not in at.parents and at not in held.parents and at not in (held, *_gguf_parts(held)):
         return False
-    _end_tree(int(rec["owner"]["pid"]))
-    return not being_checked(held)
+    return _end_tree(int(rec["owner"]["pid"]))
 
 
 def in_use_by_the_check(path: Path, change: Callable, *args) -> Any:
@@ -163,18 +171,24 @@ class Checker:
                                                 label="Check of new models")
 
     def _work(self, job, names: list) -> bool:
-        for done, name in enumerate(names):
-            job.progress(done=done, total=len(names), unit="models", name=name)
-            while not self._check(job, name):
-                pass
+        total = len(names)
+        while names:
+            job.progress(done=total - len(names), total=total, unit="models", name=names[0])
+            name = names.pop(0)
+            if not self._check(job, name):
+                names.append(name)
         return True
 
     def _check(self, job, name: str) -> bool:
-        """Check the model *name* once no chat model loads or answers. False when one did
-        before the check was through. Raises JobCancelled when *job* was stopped."""
-        while self._busy() and not job.cancel_requested:
+        """Check the model *name* once no chat model has loaded or answered for some seconds.
+        False when one did before the check was through. Raises JobCancelled when *job* was
+        stopped."""
+        quiet = time.monotonic()
+        while time.monotonic() - quiet < _QUIET_S:
+            job.raise_if_cancelled()
+            if self._busy():
+                quiet = time.monotonic()
             time.sleep(_LOOK_EVERY_S)
-        job.raise_if_cancelled()
         proc = job._proc = _start(name)
         while proc.poll() is None:
             if job.cancel_requested or self._busy():
@@ -184,5 +198,5 @@ class Checker:
                 return False
             time.sleep(_LOOK_EVERY_S)
         if proc.returncode and not job.cancel_requested:
-            logger.warning("the check of the new model %s ended with code %s", name, proc.returncode)
+            logger.warning("the check of the new model %s was not finished (code %s)", name, proc.returncode)
         return True

@@ -125,6 +125,11 @@ def test_the_server_is_busy_while_a_model_loads_or_answers(monkeypatch):
     monkeypatch.setattr(hs, "_engine", None)
     monkeypatch.setattr(hs, "_loads_in_flight", {"m": 1})
     assert hs._loads_or_answers() is True
+    monkeypatch.setattr(hs, "_loads_in_flight", {})
+    assert hs._loads_or_answers() is False
+    from localm import vram
+    monkeypatch.setattr(vram, "PROCESS_ENDING", SimpleNamespace(is_set=lambda: True))
+    assert hs._loads_or_answers() is True
 
 
 def _until(what, seconds=15.0):
@@ -163,6 +168,7 @@ def reading(folder, monkeypatch):
         opened.append((name, proc))
         return proc
     monkeypatch.setattr(found_scan, "_start", start)
+    monkeypatch.setattr(found_scan, "_QUIET_S", 0.6)
     checker = found_scan.Checker(jobs, lambda: bool(busy))
 
     def go(*names):
@@ -231,6 +237,15 @@ def test_a_busy_server_ends_the_check_and_it_starts_again_after_that(reading):
     assert found_scan.being_checked(path)
 
 
+def test_a_check_that_was_ended_lets_the_others_go_first(reading):
+    reading("a", "b")
+    reading.busy.append(1)
+    assert reading.opened[0][1].wait(20) is not None
+    reading.busy.clear()
+    _until(lambda: len(reading.opened) == 2, 60)
+    assert [name for name, _proc in reading.opened] == ["a", "b"]
+
+
 def test_stopping_the_job_ends_the_check_and_starts_no_other_model(reading):
     a, _b = reading("a", "b")
     reading.job().cancel()
@@ -262,13 +277,27 @@ def test_a_file_replaced_during_its_check_stays_to_be_checked(folder, monkeypatc
     assert list(found_scan.waiting(load_registry()).values()) == ["new"]
 
 
-def test_the_record_of_a_process_that_is_gone_holds_nothing_up(folder):
+@pytest.mark.parametrize("change", [
+    {"start": "another"}, {"start": None}, {"space": "another", "host": "another"}, {"pid": os.getpid()}, {"pid": "x"}])
+def test_only_the_process_that_wrote_the_record_is_ended(folder, change):
+    """The number of a process that ended goes to another program."""
+    from localm.instances import process_start_identity
+    from localm.model_manager.pending_pulls import _owner_record
     path = _drop(folder)
     _sync(folder)
-    gone = subprocess.Popen([sys.executable, "-c", "pass"])
-    gone.wait()
-    found_scan._record().write_text(json.dumps({"path": str(path), "owner": {"pid": gone.pid}}), encoding="utf-8")
-    assert found_scan.let_go(path) is False and found_scan.being_checked(path) is False
+    other = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        owner = {**_owner_record(), "pid": other.pid, "start": process_start_identity(other.pid)}
+
+        def write(**kw):
+            found_scan._record().write_text(json.dumps({"path": str(path), "owner": {**owner, **kw}}), encoding="utf-8")
+        write(**change)
+        assert found_scan.let_go(path) is False and found_scan.being_checked(path) is False
+        assert other.poll() is None
+        write()
+        assert found_scan.let_go(path) is True and other.wait(10) is not None
+    finally:
+        other.kill()
 
 
 @pytest.mark.parametrize("lets_go", [True, False])

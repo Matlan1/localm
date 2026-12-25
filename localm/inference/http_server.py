@@ -4835,8 +4835,9 @@ def offer_found_models(app, registry: dict) -> None:
 
 
 def _loads_or_answers() -> bool:
+    """Whether a chat model loads or answers, or this server is ending."""
     engines = [*_engines.values(), *([_engine] if _engine is not None else [])]
-    return bool(_loads_in_flight) or any(
+    return _stopping() or bool(_loads_in_flight) or any(
         getattr(e, "loading", False) or getattr(e, "active_requests", 0) > 0 for e in engines)
 
 
