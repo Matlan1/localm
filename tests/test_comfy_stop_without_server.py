@@ -192,7 +192,7 @@ def test_a_launch_that_exits_at_once_leaves_no_record(monkeypatch, sleeper, tmp_
     _fake_launch(monkeypatch, sleeper.pid, exits_at_once=True)
     ok, msg = cc.ensure_comfy(LAUNCH_URL, launch_cmd="echo hi", workdir=str(tmp_path))
     assert ok is False, msg
-    assert "exited immediately" in msg
+    assert "exited with code" in msg
     assert not rec.record_path(LAUNCH_URL).exists()
 
 

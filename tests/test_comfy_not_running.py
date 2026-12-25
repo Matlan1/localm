@@ -49,6 +49,17 @@ def test_a_start_file_that_ends_with_an_error_names_its_code_and_output(tmp_path
     assert not ok and said.facts == {"reason": "ended", "api_url": URL, "code": 3, "detail": "no module named torchsde"}
 
 
+def test_a_start_that_dies_while_localm_waits_is_told_at_once(tmp_path):
+    _script(tmp_path, "echo loading torch", "ping -n 4 127.0.0.1 >nul" if os.name == "nt" else "sleep 3",
+            "echo no module named torchsde", "exit 3")
+    began = time.monotonic()
+    ok, said = comfy_client.ensure_comfy(URL, workdir=str(tmp_path), wait_seconds=120)
+    assert not ok and said.facts["reason"] == "ended" and said.facts["code"] == 3
+    assert said.facts["detail"].splitlines() == ["loading torch", "no module named torchsde"]
+    assert 2 < time.monotonic() - began < 60
+    assert comfy_client.spawned_pid(URL) is None
+
+
 def test_localms_own_comfyui_is_told_from_the_persons(tmp_path, monkeypatch):
     from localm.media import managed_comfy
     script = _script(tmp_path, "exit 3")

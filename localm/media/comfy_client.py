@@ -2612,15 +2612,22 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
         _proc_pid = getattr(proc, "pid", None)
         _record_outcomes[api_url] = (
             _proc_pid, *comfy_launch_record.write_record(api_url, _proc_pid))
-        _t.sleep(0.5)
-        if proc.poll() is not None and proc.returncode != 0:
+        def _ended() -> Optional[ComfyNotRunning]:
+            """Why ComfyUI cannot come up when its start file has stopped with an error, else None.
+            Code 0 says nothing: a start file may leave ComfyUI running on its own."""
+            if proc.poll() is None or proc.returncode == 0:
+                return None
             _take_spawned(api_url)         # it died; drop the dead handle
             comfy_launch_record.drop_pid(api_url, _proc_pid)
             detail = _launch_log_tail(launch_log_path)
-            return False, ComfyNotRunning(
-                f"ComfyUI launcher exited immediately with code {proc.returncode}."
+            return ComfyNotRunning(
+                f"ComfyUI launcher exited with code {proc.returncode}."
                 + (f" Its captured output:\n{detail}" if detail else ""),
                 "ended", api_url, code=proc.returncode, detail=detail, own=launch_cmd == managed_launch_cmd)
+
+        _t.sleep(0.5)
+        if ended := _ended():
+            return False, ended
     except Exception as e:
         return False, ComfyNotRunning(f"Could not launch ComfyUI ({launch_cmd}): {e}", "cannotStart", api_url,
                                       command=str(launch_cmd), detail=str(e), own=launch_cmd == managed_launch_cmd)
@@ -2638,6 +2645,8 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
         if _comfy_alive(api_url):
             mark_comfy_alive(api_url)
             return True, "ComfyUI is up."
+        if ended := _ended():
+            return False, ended
         elapsed = wait_seconds - (deadline - _t.monotonic())
         if elapsed - last_said >= 15:
             _say(f"Waiting for ComfyUI… ({int(elapsed)}s)")
