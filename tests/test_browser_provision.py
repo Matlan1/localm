@@ -564,3 +564,114 @@ def test_setup_browser_cli_force_flag_forwarded(cli_runner, monkeypatch):
 
     assert result.exit_code == 0, result.output
     assert seen["force"] is True
+
+
+# --------------------------------------------------------------------------- #
+#  An update brings the browser of the new version                            #
+# --------------------------------------------------------------------------- #
+
+@pytest.fixture
+def update(monkeypatch, tmp_path):
+    """The installed version's browser is there, the new version's is not; the stand-in
+    installer notes each run and, when `delivers`, leaves the new browser."""
+    old, new = ({name: tmp_path / f"{name}-{n}" for name in bprovision._LAUNCH_BUILDS} for n in (1259, 1260))
+
+    def put(builds):
+        for folder in builds.values():
+            folder.mkdir(exist_ok=True)
+            (folder / "program").write_bytes(b"x" * 1000)
+            (folder / bprovision._INSTALL_MARKER).write_text("")
+
+    put(old)
+    at = types.SimpleNamespace(old=old, new=new, put=put, runs=[], said=[], code=0, delivers=True, left=3000.0)
+
+    def run(cmd, *, on_progress, timeout, env=None, **_kw):
+        mine = cmd[0] != "old-python"
+        at.runs.append(("new" if mine else "old", timeout, (env or {}).get("PLAYWRIGHT_SKIP_BROWSER_GC")))
+        if mine and at.delivers:
+            put(new)
+        return (at.code if mine else 0), ["getaddrinfo ENOTFOUND cdn", ""] if at.code and mine else []
+
+    monkeypatch.setattr(bprovision, "launch_build_locations", lambda python="": old if python else new)
+    monkeypatch.setattr(bprovision, "_stream_install", run)
+    monkeypatch.setattr(bprovision, "download_allowed", lambda: True)
+    monkeypatch.delenv("PLAYWRIGHT_SKIP_BROWSER_GC", raising=False)
+    at.go = lambda: bprovision.bring_along("old-python", time_left=at.left, say=at.said.append)
+    return at
+
+
+def test_an_update_fetches_the_new_browser_beside_the_installed_one(update):
+    assert update.go() == ""
+    # First the installed playwright cleans up what is older; the download then deletes nothing.
+    assert update.runs == [("old", 60, None), ("new", 1200, "1")]
+    assert bprovision._all_finished(update.old) and bprovision._all_finished(update.new)
+    assert len(update.said) == 1 and "2.0 KB" in update.said[0]
+
+
+def test_an_update_keeps_its_download_inside_the_time_that_is_left(update):
+    update.left = 400.0
+    assert update.go() == "" and update.runs[-1][1] == 340
+    update.runs.clear()
+    update.left = 119.0
+    for folder in update.new.values():
+        (folder / bprovision._INSTALL_MARKER).unlink()
+    assert "no time left" in update.go() and update.runs == []
+
+
+def test_an_update_downloads_no_browser_nobody_has_or_that_is_there(update):
+    update.put(update.new)
+    assert update.go() == "" and update.runs == []
+    for builds in (update.new, update.old):
+        for folder in builds.values():
+            (folder / bprovision._INSTALL_MARKER).unlink()
+    assert update.go() == "" and update.runs == []
+
+
+def test_an_update_says_why_the_new_browser_is_missing(update, monkeypatch):
+    update.code, update.delivers = 1, False
+    assert update.go() == "getaddrinfo ENOTFOUND cdn"
+    update.code = 0
+    assert update.go() == "the installer ended with 0"
+    monkeypatch.setattr(bprovision.shutil, "disk_usage", lambda path: types.SimpleNamespace(free=2999))
+    update.runs.clear()
+    assert "are free" in update.go() and [r[0] for r in update.runs] == ["old"]
+    monkeypatch.setattr(bprovision, "download_allowed", lambda: False)
+    assert update.go() == "network access is off"
+    assert bprovision._all_finished(update.old)
+
+
+def test_the_installed_playwright_is_asked_through_its_own_interpreter(monkeypatch):
+    seen = []
+    monkeypatch.setattr(bprovision.subprocess, "run", lambda cmd, **kw: seen.append(cmd[0]) or
+                        types.SimpleNamespace(returncode=1, stdout="", stderr=""))
+    _REAL_LAUNCH_BUILD_LOCATIONS("other-python")
+    _REAL_LAUNCH_BUILD_LOCATIONS()
+    assert seen == ["other-python", sys.executable]
+
+
+@pytest.mark.parametrize("engine, why, note", [("bundled", "", False), ("bundled", "no line", True), ("system", "no line", False)])
+def test_an_update_goes_on_without_the_browser_and_says_so(monkeypatch, tmp_path, engine, why, note):
+    from localm import config
+    from localm.cli import update_prepare
+    from localm.update_mechanism import mover
+    python = tmp_path / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    python.parent.mkdir(parents=True)
+    python.write_text("")
+    (mover.work_folder(tmp_path, "one") / "applier").mkdir(parents=True)
+    asked = []
+    monkeypatch.setattr(config, "load_config", lambda: {"browser_engine": engine})
+    monkeypatch.setattr(bprovision, "bring_along",
+                        lambda installed, *, time_left, say: asked.append((installed, time_left)) or why)
+    said = update_prepare._prepare_browser(tmp_path, "one", print)
+    assert bool(said) is note and (not note or ("no line" in said and "Download browser button" in said))
+    assert len(asked) == (engine == "bundled")
+    if asked:
+        assert asked[0][0] == str(python) and 3000 < asked[0][1] <= 3480
+
+
+def test_a_fault_while_fetching_the_browser_does_not_stop_the_update(monkeypatch, tmp_path):
+    from localm.cli import update_prepare
+    python = tmp_path / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    python.parent.mkdir(parents=True)
+    python.write_text("")
+    assert "FileNotFoundError" in update_prepare._prepare_browser(tmp_path, "gone", print)

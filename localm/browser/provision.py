@@ -14,7 +14,9 @@ verified.
 from __future__ import annotations
 
 import logging
+import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -120,14 +122,14 @@ def parse_install_locations(text: str) -> dict:
     return out
 
 
-def launch_build_locations() -> Optional[dict]:
-    """The install location of each Chromium build a launch uses, as
-    playwright's own ``install --dry-run chromium`` reports it, keyed by
+def launch_build_locations(python: str = "") -> Optional[dict]:
+    """The install location of each Chromium build a launch uses, as the
+    playwright of the interpreter *python* (this one by default) in its own ``install --dry-run chromium`` reports it, keyed by
     registry name. None, with a warning logged, when the dry run fails or
     lists none of them."""
     try:
         run = subprocess.run(
-            selfcmd.module_argv("playwright", "install", "--dry-run", "chromium"),
+            selfcmd.module_argv("playwright", "install", "--dry-run", "chromium", python=python),
             capture_output=True, text=True, encoding="utf-8", errors="replace",
             timeout=60)
     except (OSError, subprocess.TimeoutExpired) as e:
@@ -146,6 +148,10 @@ def launch_build_locations() -> Optional[dict]:
     return found
 
 
+def _all_finished(locations: dict) -> bool:
+    return all((folder / _INSTALL_MARKER).is_file() for folder in locations.values())
+
+
 def is_chromium_installed() -> bool:
     """Whether the Chromium builds this playwright version launches are on
     disk and finished installing, and no executable a launch reported missing
@@ -160,10 +166,8 @@ def is_chromium_installed() -> bool:
     if path is None or not path.exists():
         return False
     locations = launch_build_locations()
-    if locations is not None:
-        for directory in locations.values():
-            if not (directory / _INSTALL_MARKER).is_file():
-                return False
+    if locations is not None and not _all_finished(locations):
+        return False
     with _missing_lock:
         for reported in list(_missing_executables):
             if Path(reported).exists():
@@ -182,8 +186,8 @@ def download_allowed() -> bool:
 def _stream_install(cmd: list, *, on_progress: ProgressCb, timeout: int,
                     should_cancel: Optional[Callable[[], bool]] = None,
                     kill: Callable[[subprocess.Popen], None] = subprocess.Popen.kill,
-                    ) -> tuple[Optional[int], list]:
-    """Run *cmd*, streaming its combined output to *on_progress* as each line
+                    env: Optional[dict] = None) -> tuple[Optional[int], list]:
+    """Run *cmd* in the environment *env*, streaming its combined output to *on_progress* as each line
     arrives. Returns ``(returncode, lines)``; returncode is None only when the
     process was killed, with *kill*, after *timeout* or because *should_cancel*
     returned True (the reason is then the last entry in *lines*).
@@ -194,7 +198,7 @@ def _stream_install(cmd: list, *, on_progress: ProgressCb, timeout: int,
     block forever."""
     proc = subprocess.Popen(
         cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, encoding="utf-8", errors="replace", bufsize=1)
+        text=True, encoding="utf-8", errors="replace", bufsize=1, env=env)
 
     lines: list = []
 
@@ -324,3 +328,40 @@ def install_chromium(*, force: bool = False,
 
     return ProvisionResult(
         ok=True, message=f"Chromium installed at {chromium_executable_path()}.")
+
+def bring_along(installed_python: str, *, time_left: float, say: Callable[[str], None]) -> str:
+    """For an update, run by the new version's interpreter: when the browser that the
+    playwright of *installed_python* drives is there, fetch the one this interpreter's
+    playwright drives, beside it, in at most *time_left* seconds. The installed one stays;
+    builds older than it are removed first, as playwright's installer does. Returns why
+    the new one is not there, "" when it is or none is wanted."""
+    installed = launch_build_locations(installed_python)
+    if not installed or not _all_finished(installed):
+        return ""
+    wanted = launch_build_locations()
+    if not wanted or _all_finished(wanted):
+        return ""
+    if not download_allowed():
+        return "network access is off"
+    from localm.install_manifest import _tree_size, human_size
+    from localm.jobmanager import _terminate_process_tree as kill
+    size = sum(_tree_size(folder)[0] for folder in installed.values())
+    install = ("playwright", "install", "chromium")
+    if time_left < 120:
+        return "the update had no time left for the download"
+    try:
+        _stream_install(selfcmd.module_argv(*install, python=installed_python), on_progress=None, timeout=60,
+                        kill=kill)
+        free = shutil.disk_usage(next(iter(installed.values())).parent).free
+        if free < size * 1.5:
+            return f"it needs about {human_size(int(size * 1.5))} and {human_size(free)} are free"
+        say(f"Fetching the browser that belongs to the new version (about {human_size(size)} on the disk)...")
+        code, lines = _stream_install(selfcmd.module_argv(*install), timeout=int(min(time_left - 60, _INSTALL_TIMEOUT_S)),
+                                      on_progress=lambda line: say(line) if line.strip() else None, kill=kill,
+                                      env={**os.environ, "PLAYWRIGHT_SKIP_BROWSER_GC": "1"})
+    except OSError as e:
+        return str(e)
+    if code == 0 and _all_finished(wanted):
+        return ""
+    logger.warning("the browser for the new version was not fetched: %s", "\n".join(lines[-15:]))
+    return next((line.strip() for line in reversed(lines) if line.strip()), f"the installer ended with {code}")

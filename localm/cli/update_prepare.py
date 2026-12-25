@@ -71,6 +71,9 @@ def _prepare(root: Path, update_id: str, uv: str, say: Say) -> dict:
                 out["parts"].append(part)
     if plans["comfyui"]["update"]:
         out["parts"].append(_prepare_comfyui(root, update_id, plans["comfyui"], say))
+    note = _prepare_browser(root, update_id, say)
+    if note:
+        out["notes"].append(note)
     return out
 
 
@@ -283,6 +286,29 @@ def _prepare_comfyui(root: Path, update_id: str, plan: dict, say: Say) -> dict:
     return {"kind": "comfyui", "label": plan["label"], "root": _located(root, folder),
             "removed": prepared.removed, "packages": prepared.packages,
             "indexes": mcu.package_indexes()}
+
+
+def _prepare_browser(root: Path, update_id: str, say: Say) -> str:
+    """Fetch the browser the new version's Browser plugin drives, when the install at
+    *root* has the one of its own version and uses it. Returns the note for the user when
+    it could not be fetched: the update goes on without it."""
+    import time
+    from localm import updater_handoff
+    from localm.browser import provision
+    from localm.config import load_config
+    from localm.update_mechanism import mover
+    python = root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    try:
+        if (load_config().get("browser_engine") or "bundled") != "bundled" or not python.is_file():
+            return ""
+        begun = (mover.work_folder(root, update_id) / "applier").stat().st_ctime
+        left = updater_handoff.CHECK_S - (time.time() - begun) - 120
+        why = provision.bring_along(str(python), time_left=left, say=say)
+    except Exception as e:  # noqa: BLE001 - the update goes on without the browser
+        logger.warning("could not prepare the browser of the new version", exc_info=True)
+        why = f"{type(e).__name__}: {e}"
+    return why and (f"The browser that belongs to the new version could not be downloaded: {why}. Download it with the "
+                    "Download browser button in Settings > Server & network or on the Browser tab.")
 
 
 # ------------------------------------------------------------------- record
