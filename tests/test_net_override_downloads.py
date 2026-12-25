@@ -623,7 +623,6 @@ class TestEmbeddingRoutes:
 
     def test_a_second_press_gets_the_running_download_and_a_late_stop_leaves_it_done(
             self, rag_client, monkeypatch):
-        import threading
         go_on = threading.Event()
 
         def _slow_hf_download(_repo, fname, local_dir=None, **kw):
