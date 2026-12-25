@@ -353,12 +353,13 @@ def test_load_reconcile_picks_up_an_edit_made_after_caching(tmp_path):
 def test_load_reconcile_picks_up_a_deletion_made_after_caching(tmp_path):
     f = tmp_path / "a.py"
     f.write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "stays.py").write_text("x = 1\n", encoding="utf-8")
     cache = tmp_path / ".cache" / "cache.json"
     ProjectMap.build(tmp_path).save_cache(cache)
 
     f.unlink()
     loaded = ProjectMap.load_cached_and_reconcile(tmp_path, cache)
-    assert loaded.file_count() == 0
+    assert loaded.file_count() == 1 and loaded.files[0].path.name == "stays.py"
 
 
 def test_load_reconcile_discovers_a_new_file_when_not_capped(tmp_path):
