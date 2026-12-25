@@ -1822,9 +1822,12 @@ class LlamaCpp:
         pin_check: bool = False,
         pin_host_bytes: Optional[int] = None,
         metadata_only: bool = False,
+        n_ubatch: int = 0,
         **_ignored,
     ) -> None:
         self._n_ctx       = n_ctx
+        # Most tokens of one micro batch of the main context; 0 = its n_batch.
+        self._n_ubatch    = int(n_ubatch or 0)
         # Element type of every KV cache this model's contexts hold: a
         # localm.kv_cache.KV_CACHE_TYPES value, None for llama.cpp's default (f16).
         if kv_cache_type is not None:
@@ -2228,7 +2231,7 @@ class LlamaCpp:
         cp = api.llama_context_default_params()
         cp.n_ctx             = n_ctx
         cp.n_batch           = min(n_ctx, 2048)
-        cp.n_ubatch          = cp.n_batch   # match micro-batch to batch
+        cp.n_ubatch          = min(cp.n_batch, self._n_ubatch or cp.n_batch)
         cp.offload_kqv       = True
         self._apply_parallel_params(cp)
         # Speculation writes a draft token into the cache and takes it back out
@@ -4553,7 +4556,7 @@ class LlamaCpp:
             return 1, reason
         if not self._memory_api_available():
             return 1, "this llama.cpp runtime cannot manage separate sequences"
-        n_ubatch = min(n_ctx, 2048)
+        n_ubatch = min(n_ctx, getattr(self, "_n_ubatch", 0) or 2048)
         slots = want
         while slots > 1 and n_ubatch % slots:
             slots -= 1
@@ -4685,14 +4688,15 @@ class LlamaCpp:
 
     def _main_context_params(self, target: int, offload_kqv: bool, rollback: bool = False):
         """The ``llama_context_params`` of the main context of *target* cells:
-        one micro-batch holds a whole prefill batch, *offload_kqv* False puts
+        one micro-batch holds a whole prefill batch unless the load was given a
+        smaller ``n_ubatch``, *offload_kqv* False puts
         the KV cache in system RAM, plus the parallel-slot, KV cache type, MoE
         cache and thread settings of this load, and with *rollback* the
         recurrent-state snapshots the configured draft source keeps."""
         cp = api.llama_context_default_params()
         cp.n_ctx = target
         cp.n_batch = min(target, 2048)
-        cp.n_ubatch = cp.n_batch
+        cp.n_ubatch = min(cp.n_batch, getattr(self, "_n_ubatch", 0) or cp.n_batch)
         cp.offload_kqv = offload_kqv
         apply_kv_cache_type(cp, self._kv_cache_type)
         self._apply_moe_cache(cp)
