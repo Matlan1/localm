@@ -81,17 +81,18 @@ def test_a_held_file_says_why_and_goes_in_only_when_the_program_keeps_it(call, s
     assert error is False and dest.is_file() and pending_pulls.list_interrupted() == []
 
 
-def test_a_file_another_download_left_out_is_not_named(call, monkeypatch):
+def test_a_file_another_download_left_out_is_not_named(call, site, tmp_path, monkeypatch):  # noqa: F811
     from localm.model_manager import pull
+    site(_ckpt(tmp_path, RUNS_CODE))
+    real = pull.pull_model
 
-    def other(spec, **k):
-        with pending_pulls.tracking({"spec": "civitai:8:80"}) as outcome:
-            pending_pulls.note_held(["another file"])
-            outcome["ok"] = False
+    def beside(spec, **k):
+        assert real("civitai:7:70", legacy_formats=True) is False
         return False
-    monkeypatch.setattr(pull, "pull_model", other)
+    monkeypatch.setattr(pull, "pull_model", beside)
     error, text = call("pull_model", repo="civitai:7", name="mine")
-    assert error and "another file" not in text and "keep_anyway" not in text
+    assert len(pending_pulls.list_interrupted()) == 1
+    assert error and "os.system" not in text and "keep_anyway" not in text
 
 
 @pytest.mark.parametrize("bad", [{"limit": "abc"}, {"limit": 2.5}, {"query": ["x"]}])
