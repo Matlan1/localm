@@ -512,7 +512,7 @@ PLACES = {
     "keepChats": ("settings.title", "settings.group.privacy", "settings.field.mode.label", "settings.option.log", "settings.option.full"),
     "addImageModel": ("nav.models", "models.pull.title", "settings.group.media"),
     "keyLetters": (),
-    "emptyKeyFile": ("settings.title", "settings.keys.title", "settings.keys.createButton",),
+    "emptyKeyFile": ("settings.title", "settings.group.security", "settings.keys.title", "settings.keys.createButton",),
     "downloadBrowser": ("browser.setup.download", "settings.title", "settings.group.server",),
     "noReportSaved": ("settings.title", "settings.group.system", "settings.bug.title", "settings.field.keepDiagnostics.label",),
     "sendReport": ("settings.title", "settings.group.system", "settings.bug.title", "settings.bug.sendButton",),

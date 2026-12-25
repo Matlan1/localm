@@ -257,6 +257,7 @@ export const REMEDIES = {
     { "to": "remedy.keylessNetwork", "says": [
       "No API key is set and this server is reachable from the network, so it refuses requests. On the server, set a key (localm key generate), or restart it bound to 127.0.0.1"] },
     { "to": "remedy.musicModels", "says": [
+      "Native music generation is not available: the default ACE-Step {name} not downloaded ({any}): run 'localm setup-music', or generate from the Music page, which offers the download",
       "the default ACE-Step {name} not downloaded ({any}): run 'localm setup-music', or generate from the Music page, which offers the download"] },
     { "to": "remedy.musicVariant", "says": [
       "the music diffusion model '{name}' is ACE-Step 1.5 without a config.json: {any}. Choose it in the Variant field on the Music page, with --variant on localm music, as native_models.variant in the API, or in Settings > Media > Music"] },
@@ -301,9 +302,9 @@ export const REMEDIES = {
     { "to": "remedy.coderNoServer", "says": [
       "A coder job runs through a localm server and none answered. Start one for this folder ('localm serve' or 'localm gui') and run the job again"] },
     { "to": "remedy.videoModel", "says": [
-      "No native video model is set up. The recommended one is {name} ({any}): localm pull {rest}. Or set Settings > Media > Video > Native model and its text encoder and VAE",
-      "No native video model is set up. The recommended one is {name} ({any}): localm pull {rest}; localm pull {path}. Or set Settings > Media > Video > Native model and its text encoder and VAE",
-      "No native video model is set up. The recommended one is {name} ({any}): localm pull {rest}; localm pull {path}; localm pull {why}. Or set Settings > Media > Video > Native model and its text encoder and VAE"] },
+      "No native video model is set up. The recommended one is {name} ({any}): localm pull {any}. Or set Settings > Media > Video > Native model and its text encoder and VAE",
+      "No native video model is set up. The recommended one is {name} ({any}): localm pull {any}; localm pull {path}. Or set Settings > Media > Video > Native model and its text encoder and VAE",
+      "No native video model is set up. The recommended one is {name} ({any}): localm pull {any}; localm pull {path}; localm pull {why}. Or set Settings > Media > Video > Native model and its text encoder and VAE"] },
     { "to": "remedy.serverKey", "says": [
       "This server requires an API key. Run `localm key show --reveal` to view the current key (or `localm key generate` to mint one), then pass it with `--api-key <key>` or set the LOCALM_API_KEY environment variable",
       "Pass the key this server expects with `--api-key <key>` or set the LOCALM_API_KEY environment variable. For a localm server, `localm key show --reveal` shows its key"] },

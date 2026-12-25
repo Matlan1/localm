@@ -457,6 +457,11 @@ test("whole sentences of the server are said whole in the language of the page",
       "remedy.nothingSynced", { name: "alt" }],
     ["'alt' has nothing to re-sync: no indexed folders and no documents. Index a folder first (localm rag add alt <folder>).", "remedy.nothingToSync", { name: "alt" }],
     ["This task used all 50 turns of its turn limit, so localm ended it. Split it into smaller jobs.", "remedy.turnsUsed", { count: 50 }],
+    ["No native video model is set up. The recommended one is wan2.1 (6.3 GB in 3 files): " + ["diffusion-unet", "vae", "text-encoder"].map((type) =>
+      `localm pull Comfy-Org/Wan-2.1:split_files/${type}/a_long_name_1.3B_fp16.safetensors --type ${type} --sha256 ${"be531024".repeat(8)}`).join("; ")
+      + ". Or set Settings > Media > Video > Native model and its text encoder and VAE.", "remedy.videoModel", { name: "wan2.1" }],
+    ["Native music generation is not available: the default ACE-Step text encoder, diffusion, VAE and planner models are not downloaded (3.1 GB): run 'localm setup-music', "
+      + "or generate from the Music page, which offers the download", "remedy.musicModels", { any: "3.1 GB" }],
     ["Embedding dimension changed (384 -> 768): collection 'kb' was built with a and its stored vectors cannot be mixed with a different model's. Re-embed it in place "
       + "from the text already stored (no source files needed, nothing deleted):\n    localm rag reembed kb\nor use 'Re-embed' on the Knowledge page. To keep the existing "
       + "index instead, switch the embedding model back with a.", "remedy.searchAnew"]])

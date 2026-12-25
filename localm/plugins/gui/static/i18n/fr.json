@@ -5142,7 +5142,7 @@
   "remedy.netOnUpdates": "Activez-le dans Paramètres > Serveur et réseau > Accès réseau, ou activez « Mises à jour même sans accès réseau » dans Paramètres > Système > Mises à jour.",
   "remedy.gatedRepo": "Pour un dépôt privé ou à accès restreint, renseignez « Token API Hugging Face » dans Paramètres > Modèle et acceptez les conditions du dépôt sur huggingface.co.",
   "remedy.keyLetters": "Une clé API ne peut contenir que des lettres sans accents, des chiffres, - et _.",
-  "remedy.emptyKeyFile": "Le fichier de votre clé, {any}, est vide, LocaLM fonctionne donc sans clé. Créez-en une dans Paramètres > Clés et appareils avec « Créer et afficher le QR », ou supprimez le fichier.",
+  "remedy.emptyKeyFile": "Le fichier de votre clé, {any}, est vide, LocaLM fonctionne donc sans clé. Créez-en une dans Paramètres > Sécurité, sous « Clés et appareils », avec « Créer et afficher le QR », ou supprimez le fichier.",
   "remedy.downloadBrowser": "Téléchargez-le avec « Télécharger le navigateur » dans Paramètres > Serveur et réseau ou sur la page « Navigateur ».",
   "remedy.noReportSaved": "Aucun rapport de bug n'a été enregistré. Vous pouvez en écrire un dans Paramètres > Système, sous « Signaler un bug », ou activer « Garder les diagnostics pour les rapports de bug » pour qu'ils soient enregistrés.",
   "remedy.sendReport": "Vous pouvez envoyer un rapport dans Paramètres > Système, sous « Signaler un bug », avec « Envoyer le rapport ».",

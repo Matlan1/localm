@@ -5538,7 +5538,7 @@ export const I18N_EN = {
   "remedy.netOnUpdates": "Turn it on in Settings > Server & network > Network access, or turn on \"Check for updates even when network access is off\" in Settings > System > Updates.",
   "remedy.gatedRepo": "For a private or gated repository, set \"Hugging Face API token\" in Settings > Model and accept the terms of the repository on huggingface.co.",
   "remedy.keyLetters": "An API key may hold only letters without accents, digits, - and _.",
-  "remedy.emptyKeyFile": "The file for your key, {any}, is empty, so LocaLM runs without a key. Create one in Settings > Keys & devices with \"Create & show QR\", or delete the file.",
+  "remedy.emptyKeyFile": "The file for your key, {any}, is empty, so LocaLM runs without a key. Create one in Settings > Security, under \"Keys & devices\", with \"Create & show QR\", or delete the file.",
   "remedy.downloadBrowser": "Download it with \"Download browser\" in Settings > Server & network or on the Browser page.",
   "remedy.noReportSaved": "No bug report was saved. You can write one in Settings > System under \"Report a bug\", or turn on \"Keep diagnostics for bug reports\" to have them saved.",
   "remedy.sendReport": "You can send a report in Settings > System under \"Report a bug\" with \"Send to maintainer\".",
