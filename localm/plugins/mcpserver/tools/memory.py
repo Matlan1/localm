@@ -69,7 +69,7 @@ def build(*, enable_memory_write: bool) -> dict[str, dict]:
         query = (args.get("query") or "").strip()
         if not query:
             return _text_result("'query' is required", is_error=True)
-        from localm.memory import render_memories
+        from localm.memory import SMALL_CHARS, fit_facts
         from localm.memory.store import K_CAP, MAX_TEXT_LEN
         try:
             k = int(args.get("limit") or _MEMORY_RECALL_DEFAULT_K)
@@ -81,24 +81,26 @@ def build(*, enable_memory_write: bool) -> dict[str, dict]:
         # last_used/uses. That is a write, and it would let a client's query
         # pattern reshape which of the owner's facts survive prune().
         with _quiet_stdout():
+            found: dict = {}
             records = store.recall(query, k=k, embed_fn=_srv._memory_embed_fn(),
-                                   reinforce=False)
+                                   reinforce=False, diagnostics=found)
         if not records:
             return _text_result(
                 f"No remembered facts matched {query!r}. localm has "
                 f"{len(store.all())} fact(s) stored.")
-        # render_memories neutralises every line and fences the block as
+        # fit_facts neutralises every line and fences the block as
         # data-not-instructions, so an instruction-shaped memory cannot become an
-        # instruction in the calling client's prompt. Its default max_chars is the
+        # instruction in the calling client's prompt. Its default size is the
         # CHAT prompt-injection budget, far below what an explicit request for k
         # facts needs, so the budget is sized to the request here and the block is
         # still bounded (K_CAP * MAX_TEXT_LEN plus fence/bullet overhead).
-        block = render_memories(records, max_chars=k * (MAX_TEXT_LEN + 4) + 128)
-        rendered = sum(1 for ln in block.splitlines() if ln.startswith("- "))
-        if rendered < len(records):
+        size = max(SMALL_CHARS, k * (MAX_TEXT_LEN + 4) + 128)
+        block, sent = fit_facts(records, [query], found.get("matches"),
+                                common=found.get("common", frozenset()), room=size, small=size)
+        if len(sent) < len(records):
             # Never let the block cap drop facts silently: a short answer would
             # otherwise read as "that is all localm remembers".
-            block += (f"\n\n[{len(records) - rendered} more matching fact(s) were "
+            block += (f"\n\n[{len(records) - len(sent)} more matching fact(s) were "
                       f"not shown: the block size limit was reached.]")
         return _text_result(block)
 

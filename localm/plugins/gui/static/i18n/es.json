@@ -3067,6 +3067,8 @@
   "chat.memoryChip.used.one": "{count} recuerdo usado en esta respuesta",
   "chat.memoryChip.used.other": "{count} recuerdos usados en esta respuesta",
   "chat.memoryChip.aria": "Memoria usada: {count} - abrir la memoria",
+  "chat.memoryPart.one": "El modelo solo recibió una parte de {count} recuerdo: {given} de {total} caracteres.",
+  "chat.memoryPart.other": "El modelo solo recibió una parte de {count} recuerdos: {given} de {total} caracteres.",
   "chat.edit.replaceDraft.body": "El cuadro de mensaje contiene texto o adjuntos que no has enviado. Se sustituyen por el mensaje elegido.",
   "chat.edit.replaceDraft.confirm": "Sustituir",
   "chat.edit.replaceDraft.title": "¿Sustituir el contenido del cuadro de mensaje?",

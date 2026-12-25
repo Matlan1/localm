@@ -92,9 +92,13 @@ To stop the automatic part, turn off **Grow memory automatically** in **Settings
 
 ## How it picks facts for a reply
 
-Before each reply, LocaLM compares your last messages with the stored facts. Up to 6 facts are injected into the prompt, in a
-1,200-character block. If nothing fits, nothing is added. Without the model for meanings, a question about yourself, such as "What is
+Before each reply, LocaLM compares your last messages with the stored facts, also the end of a long message. Up to 6 facts are
+injected into the prompt. If nothing fits, nothing is added. Without the model for meanings, a question about yourself, such as "What is
 my name?", can still add up to 2 facts you typed.
+
+Together the facts can take at least 1,200 characters, and more when your message clearly matches them and the context window is
+large enough. Of a longer fact that does not fit, the model gets its beginning and the sentences that match your message. A line
+under the reply then says how much it got: something important, such as an exception, can be in the rest.
 
 A closer match counts most, then a newer fact, then a more important one. The facts are given to the model as information, not as
 instructions. The coding agent does not get them.

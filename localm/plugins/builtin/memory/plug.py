@@ -1869,6 +1869,20 @@ def _recall_query(messages, *, max_chars: int = 400, max_user_turns: int = 3) ->
     return "\n".join(texts)[:max_chars].strip()      # texts[0] is the newest turn
 
 
+def _message_end(messages, *, max_chars: int = 400) -> str:
+    """The last *max_chars* characters of the newest message the user wrote, for one that is
+    longer than that, else "". ``_recall_query`` searches for its beginning."""
+    from localm.inference.protocol import is_user_written, user_written_text
+    newest = next((m for m in reversed(messages) if is_user_written(m)
+                   and user_written_text(m).strip()), None)
+    text = user_written_text(newest).strip() if newest else ""
+    if len(text) <= max_chars:
+        return ""
+    end = text[-max_chars:]
+    cut = re.search(r"\s", end[:40])
+    return end[cut.end():] if cut else end
+
+
 def _ctx_outcome(ctx) -> str:
     """The turn's terminal outcome from a chat-pipeline ctx ("success" when the
     ctx carries none, so a pipeline-less caller counts as a completed turn)."""
@@ -1912,9 +1926,9 @@ def _degrade_reason(reason):
     return "embedder_failed" if configured_model_path() else reason
 
 
-def _stash_memory_used(ctx, records, diag) -> None:
-    """Record, in the per-request ``ctx.state``, WHICH memories the inlet injected
-    and WHY recall degraded, so the chat route can surface a
+def _stash_memory_used(ctx, sent, diag) -> None:
+    """Record, in the per-request ``ctx.state``, *sent* (WHICH memories the inlet injected,
+    ``fit_facts``' list) and WHY recall degraded, so the chat route can surface a
     "used N memories" affordance + the degrade reason in a response header. Only
     metadata + the already-injected memory text is stashed (in-memory, per request,
     returned to the same authenticated user) - never written to any log; the debug
@@ -1924,30 +1938,12 @@ def _stash_memory_used(ctx, records, diag) -> None:
     if ctx is None:
         return
     try:
-        from localm.memory import INJECT_LINE_CHARS
-        items = []
-        for r in records:
-            if isinstance(r, dict):
-                rid, text = r.get("id"), r.get("text", "")
-                source, kind = r.get("source"), r.get("kind")
-            else:
-                rid = getattr(r, "id", None)
-                text = getattr(r, "text", "") or ""
-                source, kind = getattr(r, "source", None), getattr(r, "kind", None)
-            item = {"text": (text or "").strip()[:INJECT_LINE_CHARS]}
-            if rid:
-                item["id"] = rid
-            if source:
-                item["source"] = source
-            if kind:
-                item["kind"] = kind
-            items.append(item)
         reason = _degrade_reason(diag.get("degrade_reason"))
-        ctx.state["memory_used"] = items
+        ctx.state["memory_used"] = sent
         ctx.state["memory_degrade_reason"] = reason
         from localm.debuglog import logger
         logger.debug("memory recall: injected %d record(s), degrade=%s",
-                     len(items), reason)
+                     len(sent), reason)
     except Exception as e:
         from localm.debuglog import logger
         logger.debug("memory stash skipped: %s", e)
@@ -2166,7 +2162,8 @@ def _memory_inlet(messages, ctx, announce=None):
             if announce is not None and downloading:
                 announce(RECALLING_MEMORY_STATUS)
         diag: dict = {}
-        block_records = store.recall(query, k=_mem.MAX_INJECT,
+        end = _message_end(messages)
+        block_records = store.recall(query, also=end, k=_mem.MAX_INJECT,
                                      embed_fn=embed_fn, reinforce=writes_ok,
                                      diagnostics=diag)
         if not block_records and not writes_ok:
@@ -2174,12 +2171,19 @@ def _memory_inlet(messages, ctx, announce=None):
             # file, strictly read-only (no migration, no write).
             block_records = [{"text": b}
                              for b in _legacy_bullets(store)[:_mem.MAX_INJECT]]
-        # Stash what recall selected and why it degraded BEFORE the empty-block early
+
+        def fitted(room):
+            return _mem.fit_facts(block_records, [t for t in (query, end) if t], diag.get("matches"),
+                                  common=diag.get("common", frozenset()), room=room)
+        fit = fitted(_mem.room_for(ctx.state.get("window") if ctx is not None else None))
+        # Stash what the model gets and why recall degraded BEFORE the empty-block early
         # return, so a zero-recall or degraded turn is still visible to the client.
-        _stash_memory_used(ctx, block_records, diag)
-        block = _mem.render_memories(block_records)
+        block: str = fit.block
+        _stash_memory_used(ctx, fit.sent, diag)
         if not block:
             return None
+        if ctx is not None and len(block) > _mem.SMALL_CHARS:
+            ctx.state["less_memory"] = _swap_block(ctx, block, lambda: fitted(_mem.SMALL_CHARS), diag)
         from localm.textguard import compose
         for m in messages:
             if m.get("role") == "system" and isinstance(m.get("content"), str):
@@ -2191,6 +2195,23 @@ def _memory_inlet(messages, ctx, announce=None):
         from localm.debuglog import logger
         logger.debug("memory inlet skipped: %s", e)
         return None
+
+
+def _swap_block(ctx, block, smaller, diag):
+    """A function of the prompt's messages that puts the block of *smaller* in the place of
+    *block* and says so in the mark. False when *block* is not in them."""
+    def swap(messages) -> bool:
+        from localm.textguard import compose, slice_guarded
+        for m in messages:
+            text = m.get("content") if isinstance(m, dict) else None
+            if isinstance(text, str) and (at := text.find(block)) >= 0:
+                less, sent = smaller()
+                m["content"] = compose(slice_guarded(text, 0, at), less,
+                                       slice_guarded(text, at + len(block), len(text)))
+                _stash_memory_used(ctx, sent, diag)
+                return True
+        return False
+    return swap
 
 
 async def _memory_inlet_hook(messages, ctx):

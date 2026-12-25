@@ -2806,6 +2806,8 @@ export const I18N_EN = {
   "chat.memoryChip.used.one": "{count} memory used for this reply",
   "chat.memoryChip.used.other": "{count} memories used for this reply",
   "chat.memoryChip.aria": "Memory used: {count} - open memory",
+  "chat.memoryPart.one": "The model got only part of {count} memory: {given} of {total} characters.",
+  "chat.memoryPart.other": "The model got only part of {count} memories: {given} of {total} characters.",
   "chat.edit.replaceDraft.body": "The message box holds text or attachments you have not sent. They are replaced by the message you picked.",
   "chat.edit.replaceDraft.confirm": "Replace",
   "chat.edit.replaceDraft.title": "Replace what is in the message box?",
