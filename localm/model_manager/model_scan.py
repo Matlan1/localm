@@ -893,7 +893,8 @@ def _store(names: Iterable[str], seen: dict, record: dict) -> None:
             entry = reg.get(name)
             if isinstance(entry, dict) and _entry_path(entry) and _entry_path(entry) == _entry_path(seen.get(name)):
                 entry[INTEGRITY_KEY] = record
-                if record.get("verdict") != VERDICT_PENDING and stamp_current(Path(_entry_path(entry)), record.get("stamp")):
+                at = _entry_path(entry)
+                if at and record.get("verdict") != VERDICT_PENDING and stamp_current(Path(at), record.get("stamp")):
                     entry.pop(FOUND_KEY, None)
     update_registry(_apply)
 
