@@ -16,14 +16,14 @@ If you do not see a setting named here, choose **Advanced** at the top of the Se
    localm plugin install memory
    ```
 
-2. Set **Settings > Privacy & data > Session persistence** to **Keep a log** or **Keep everything**. Or in a terminal:
+2. Set **Settings > Privacy & data > What is kept** to **Keep a log** or **Keep everything**. Or in a terminal:
 
    ```bash
    localm config mode full
    ```
 
    This also saves your chats and a log of requests from other programs. [Privacy](privacy.md#1-session-modes) explains the modes.
-   With only **Chat persistence override** set, `/remember` works, but LocaLM does not learn from chats on the page by itself.
+   With only **Saved from chats** set, `/remember` works, but LocaLM does not learn from chats on the page by itself.
 
 3. Recommended: install the small model that compares meanings. Without it, memory mostly finds a fact only if your message shares
    a word with it. This model understands English only. Facts in German, French or Spanish are found by a shared word. A long
@@ -133,7 +133,7 @@ Facts you stored earlier are prepared for the new model in the background.
 | Session mode | Uses facts | Learns facts |
 |---|---|---|
 | **Keep nothing** (`privacy`, default) | No, unless you turn on **Allow memory recall in privacy mode** | No |
-| **Keep a log** (`log`), **Keep everything** (`full`) | Yes, while **Memory** is on | Yes, while **Memory** and **Grow memory automatically** are on. From chats on the page only if **Session persistence** keeps a log or everything. |
+| **Keep a log** (`log`), **Keep everything** (`full`) | Yes, while **Memory** is on | Yes, while **Memory** and **Grow memory automatically** are on. From chats on the page only if **What is kept** keeps a log or everything. |
 
 With **Allow memory recall in privacy mode**, facts are only read. Nothing is stored or updated. The setting covers your chats and
 the coding agent's lessons. Turn off **Privacy-mode recall: chat** or **Privacy-mode recall: coder** to leave one out.
