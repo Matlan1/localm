@@ -23,7 +23,7 @@ _JSX = Lexer(squote="string", backtick="template", regex=True, jsx=True)
 JAVASCRIPT = Language(
     name="javascript", shown="JavaScript", endings=(".js", ".mjs", ".cjs", ".jsx"),
     aliases=("js", "node", "nodejs"),
-    not_in={**left_out((".mjs", ".cjs"), "map", "reminded"), "named": (".cjs",)},
+    not_in={**left_out((".mjs", ".cjs"), "text", "reminded"), "named": (".cjs",)},
     grammar="javascript", lexer=_LEXER, lexers={".jsx": _JSX},
     project_files=("package.json",), helping_files=(".nvmrc", ".node-version"),
     version_program=_VERSION, outline=_OUTLINE, definition_line=_DEFINITION,
@@ -33,7 +33,7 @@ JAVASCRIPT = Language(
 TYPESCRIPT = Language(
     name="typescript", shown="TypeScript", endings=(".ts", ".tsx", ".mts", ".cts"),
     aliases=("ts",),
-    not_in=left_out((".mts", ".cts"), "counted", "map", "outline", "reminded", *NO_TESTS),
+    not_in=left_out((".mts", ".cts"), "counted", "text", "outline", "reminded", *NO_TESTS),
     grammar="typescript", grammars={".tsx": "tsx"},
     grammar_shown={"tsx": "TypeScript (TSX)"},
     lexer=_LEXER, lexers={".tsx": _JSX},

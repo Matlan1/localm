@@ -29,7 +29,7 @@ _RUBY_FILES = (".rb", ".rake", ".gemspec")
 RUBY = Language(
     name="ruby", shown="Ruby", endings=_RUBY_FILES, partly=True,
     not_in={**_none_in(_RUBY_FILES, "cut_off"),
-            **dict.fromkeys(("map", "outline", "reminded"), (".rake", ".gemspec"))},
+            **dict.fromkeys(("text", "outline", "reminded"), (".rake", ".gemspec"))},
     grammar="ruby",
     outline=(("class", rf"^(\s*)(?:class|module)\s+({IDENT}(?:::{IDENT})*)"),
              ("function", rf"^(\s*)def\s+(?:self\.)?({IDENT}[?!=]?)")),
@@ -47,7 +47,7 @@ SWIFT = Language(
 
 SCALA = Language(
     name="scala", shown="Scala", endings=(".scala",), partly=True,
-    not_in=_none_in((".scala",), "map", "outline", "cut_off", "reminded"),
+    not_in=_none_in((".scala",), "text", "outline", "cut_off", "reminded"),
     grammar="scala", without={**_NO_TOOLS, "lexer": _NOT_YET, "outline": _NOT_YET},
 )
 
