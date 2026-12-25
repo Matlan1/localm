@@ -42,7 +42,7 @@ permissions:
 jobs:
   build:
     name: Build site (mkdocs --strict)
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     permissions:
       contents: read

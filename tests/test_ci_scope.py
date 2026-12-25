@@ -16,6 +16,9 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _SCRIPT = REPO_ROOT / "scripts" / "ci_scope.py"
 WINDOWS, LINUX = "windows-latest", "ubuntu-latest"
+# A Linux job of a branch of this repository runs on the runner the repository variable names, else at GitHub.
+OWN_LINUX = ("${{ github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER"
+             " || 'ubuntu-latest' }}")
 GUI = "localm/plugins/gui/static/app/chat.js"
 GGUF = "localm/inference/backends/gguf.py"
 REAL_UPDATE = {("real-update", WINDOWS), ("real-update", LINUX)}
@@ -276,5 +279,5 @@ def test_every_job_in_the_table_is_the_one_in_the_workflow(cs):
                 f"${{{{ fromJSON(github.event_name == 'pull_request' && needs.mutation-scope.outputs.{output} || "
                 f"'{json.dumps(list(entry.systems))}') }}}}")
         else:
-            assert job["runs-on"] == LINUX
+            assert job["runs-on"] in (LINUX, OWN_LINUX)
         assert not any("scope" in str(s.get("if", "")) for s in job["steps"])
