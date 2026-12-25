@@ -110,7 +110,7 @@ def test_a_child_that_ends_later_starts_no_program_of_git(tmp_path, monkeypatch,
     committed = []
     monkeypatch.setattr("localm.plugins.coder.tools.git.git_commit_all_in", lambda *_a: committed.append(1) or ("no", False))
     monkeypatch.setattr("localm.plugins.coder.tools.git.git_worktree_remove", lambda *_a: ("", True))
-    monkeypatch.setattr("localm.plugins.coder.tools.git.git_prune_child_worktrees", lambda *_a: None)
+    monkeypatch.setattr("localm.plugins.coder.tools.git.git_prune_child_worktrees", lambda *_a: ("", True))
     agent = _agent(tmp_path, _Backend([]), auto_approve=not approved)
     info = {"worktree": tmp_path, "repo": tmp_path, "base": "HEAD", "branch": "b", "name": "n", "run_id": "r"}
     agent.set_run_nothing(True)
