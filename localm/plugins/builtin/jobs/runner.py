@@ -273,12 +273,13 @@ def _skip_memory_before_loading() -> None:
     left to _run_memory, which reports it."""
     from localm.plugins.lookup import plugin_api
     try:
-        reason = plugin_api("memory", "plug").synthesis_skip_reason()
+        memory = plugin_api("memory", "plug")
+        reason = memory.synthesis_skip_reason()
     except Exception as e:
         logger.debug("jobs: memory pre-check skipped: %s", e)
         return
     if reason:
-        raise _Skipped(f"memory synthesis skipped ({reason})")
+        raise _Skipped(memory.skipped_because(reason))
 
 
 def _log_failure(job: Job, err: BaseException) -> None:
@@ -792,8 +793,7 @@ def _run_memory(job: Job, *, engine=None) -> str:
         return ("memory synthesis stopped: a chat request was waiting for the model. "
                 "It will run again at the next scheduled time.")
     if result.get("status") == "skipped":
-        raise _Skipped(result.get("warning")
-                       or f"memory synthesis skipped ({result.get('reason')})")
+        raise _Skipped(result.get("warning") or memory.skipped_because(result.get("reason")))
     if result.get("status") == "error":
         raise JobError("Memory synthesis failed: "
                        + memory._model_failed_detail(result))

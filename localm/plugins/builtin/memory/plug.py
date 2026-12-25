@@ -576,6 +576,7 @@ async def memory_get(request: Request = None):
         # touching the sidecar.
         return {"text": _rendered_text(store), "writable": writable,
                 "recall": _recall_enabled() and (writable or _recall_in_privacy("chat")),
+                "learning": learning_from(_request_principal(request)),
                 "items": [_item(r) for r in store.all()],
                 "corrections": _corrections_payload(store) if writable else [],
                 "path": _path_formatter(request)(store.path),
@@ -1407,6 +1408,15 @@ def synthesis_skip_reason() -> str | None:
     return None if _persist_enabled() else "privacy"
 
 
+def skipped_because(reason: str | None) -> str:
+    """The sentence for a pass that did nothing for *reason*."""
+    if reason == "privacy":
+        return "Nothing was learned: in privacy mode LocaLM keeps no chats to learn from."
+    if reason == "no_sessions":
+        return "Nothing was learned: nothing is saved that this job may read."
+    return f"Nothing was learned ({reason})."
+
+
 _PASS_LOCKS: dict[str, _threading.RLock] = {}
 
 
@@ -2097,16 +2107,40 @@ def _auto_consolidate_bg(principal: str | None = None) -> None:
             _auto_running = False
 
 
+def learning_from(principal: str | None) -> str:
+    """What the memory of *principal* learns from by itself: "logs" (all that is said to this
+    server) or "saved" (the owner's saved chats, the terminal and the coder); or why it does
+    not: "privacy", "recall_off", "grow_off", "not_kept" (what this key says is not kept)."""
+    if not _persist_enabled():
+        return "privacy"
+    from localm.config import load_config
+    cfg = load_config()
+    if not cfg.get("memory_enabled", True):
+        return "recall_off"
+    if not cfg.get("memory_auto_consolidate", True):
+        return "grow_off"
+    if not _only_chats_are_kept():
+        return "logs"
+    return "saved" if principal is None else "not_kept"
+
+
+# What the log last said a memory learns from, by its file.
+_LEARNING_LOGGED: dict[str, str] = {}
+
+
 def _follow_learning(principal: str | None) -> None:
     """Keep for the memory of *principal* from when on it learns: what is said while
     ``memory_enabled`` or ``memory_auto_consolidate`` is off is not read by itself later."""
-    if not _persist_enabled():
+    source = learning_from(principal)
+    if source == "privacy":
         return
-    from localm.config import load_config
+    from localm.debuglog import logger
     from localm.memory import position
-    cfg = load_config()
-    position.follow(_chat_store(principal).path, _sources(principal), _LOADED_MS,
-                    bool(cfg.get("memory_auto_consolidate", True) and cfg.get("memory_enabled", True)))
+    path = _chat_store(principal).path
+    if _LEARNING_LOGGED.get(str(path)) != source:
+        _LEARNING_LOGGED[str(path)] = source
+        logger.info("memory: what is learned from by itself: %s", source)
+    position.follow(path, _sources(principal), _LOADED_MS, source not in ("recall_off", "grow_off"))
 
 
 def _maybe_auto_consolidate(principal: str | None = None) -> None:

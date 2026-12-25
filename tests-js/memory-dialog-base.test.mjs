@@ -65,3 +65,21 @@ test("Save says that a damaged file of suggestions was deleted", async () => {
   await flush();
   assert.match(window.document.getElementById("toast").textContent, /suggested changes was damaged/);
 });
+
+test("the dialog says what LocaLM learns from, or why it learns nothing by itself", async () => {
+  const lines = {};
+  for (const learning of ["logs", "saved", "recall_off", "grow_off", "not_kept", "privacy", undefined]) {
+    const { window } = loadAppWithPages({ fetchImpl: async (url) => ({ ok: true, status: 200, text: async () => "",
+      json: async () => (String(url) === "/api/memory"
+        ? { text: "", writable: learning !== "privacy", items: [], corrections: [], learning } : {}) }) });
+    await window.openMemoryModal();
+    const line = window.document.getElementById("mem-learning");
+    lines[learning] = line && line.textContent;
+  }
+  assert.match(lines.logs, /what other programs send/);
+  assert.match(lines.saved, /saved chats.*It does not save what other programs send/);
+  assert.match(lines.recall_off, /"Memory recall" is off/);
+  assert.match(lines.grow_off, /"Grow memory automatically" is off/);
+  assert.match(lines.not_kept, /with this key/);
+  assert.deepEqual([lines.privacy, lines.undefined], [null, null]);
+});

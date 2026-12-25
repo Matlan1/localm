@@ -118,10 +118,10 @@ def test_the_servers_own_log_stays_empty(server, tmp_path):
     assert not list((tmp_path / "sessions").glob("*"))
 
 
-def test_a_page_turn_starts_no_pass_over_the_logs(server):
+def test_a_page_turn_starts_the_pass_when_only_chats_are_kept(server):
     c = server(mode="privacy", chat_mode="log")
     _say(c, ASK, PAGE)
-    assert c.passes == []
+    assert c.passes == [None]
 
 
 def test_with_a_server_log_a_page_turn_starts_the_pass(server):

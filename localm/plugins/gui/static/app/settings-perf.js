@@ -2801,6 +2801,7 @@ export async function refreshMemory(isCurrent = () => true) {
     if (!isCurrent()) return;
     memory.text = data.text || "";
     memory.writable = !!data.writable;
+    memory.learning = data.learning || "";
     // Pending supersede proposals: the system spotted a later statement that
     // contradicts a saved fact but never auto-overwrites it (memory-audit [9]).
     memory.corrections = Array.isArray(data.corrections) ? data.corrections : [];
@@ -2980,6 +2981,12 @@ export async function openMemoryModal() {
   openModal(t("memory.modal.title"), (body) => {
     body.appendChild(el("div", "sub",
       t(memory.writable ? "memory.modal.writable" : "memory.modal.readOnly")));
+    if (memory.learning && memory.learning !== "privacy") {
+      const line = el("div", "sub", t("memory.learning." + memory.learning));
+      line.id = "mem-learning";
+      line.style.marginTop = "6px";
+      body.appendChild(line);
+    }
     if (memory.canDownloadEmbedder) {
       const hint = el("div", "sub", t("memory.embedder.hint", { model: memory.embedderModel }));
       hint.style.marginTop = "6px";

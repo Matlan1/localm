@@ -383,7 +383,7 @@ def test_a_file_that_cannot_be_opened_or_written_loses_no_place(tmp_path, monkey
         assert "could not write up to where it has read" in caplog.text
     monkeypatch.setattr(position, "atomic_write", refuse)
     position.move(store, "logs", 20.0)
-    position.follow(store, "logs", 7.0, False)
+    position.follow(store, ("logs",), 7.0, False)
     assert position._file(store).read_bytes() == before and position.read_up_to(store, "logs", 7.0) == 9.0
 
 
