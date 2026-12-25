@@ -255,7 +255,7 @@ ask first:
 | `has_lora_api()` | LoRA adapters |
 | `has_lazy_grammar()` | A grammar that starts at a trigger |
 | `has_rejection_sampling()` | Checking a grammar beside the sampler chain |
-| `has_penalties_sampler()`, `supported_samplers()` | Penalties and the optional samplers |
+| `has_penalties_sampler()`, `supported_samplers()` | Penalties for speech output, and the optional samplers |
 | `has_backend_sampling()` | Sampling inside `llama_decode` |
 | `mtp_hidden_state_available()` | Draft heads |
 | `has_model_meta_api()`, `has_kv_head_api()`, `has_hybrid_api()` | Facts about the model |
@@ -307,17 +307,18 @@ earlier requests, even at temperature 0.
 ### Sampler chain
 
 ```
-[penalties] > [DRY] > [top-n-sigma] > top-k > [typical] > top-p > min-p > [XTC] > temperature > pick
+[DRY] > [top-n-sigma] > top-k > [typical] > top-p > min-p > [XTC] > temperature > pick
 ```
 
 The stages in brackets are added only when a request uses them. The last stage is a random pick or adaptive-p. At temperature 0,
-greedy sampling replaces everything after DRY. With mirostat, the chain is penalties, DRY, temperature, mirostat.
+greedy sampling replaces everything after DRY. With mirostat, the chain is DRY, temperature, mirostat.
 
-- Penalties look at the last 64 tokens.
+- Penalties look at the last 64 tokens. LocaLM applies them itself, in front of the chain: it changes the logits of these tokens for
+  the pick and puts them back. The stage of llama.cpp looks up every token of the vocabulary.
 - `llama_sampler_sample()` already accepts the token. Do not call `llama_sampler_accept()` after it: the grammar would advance
   twice, which ends the process.
 - The arguments of DRY changed within ggml 0.18.1. For that version, and for a build of the user's own, a DRY request is refused.
-- A request that needs a missing sampler is refused. Only a repeat penalty is left out with a warning.
+- A request that needs a missing sampler is refused.
 
 ### Grammar
 

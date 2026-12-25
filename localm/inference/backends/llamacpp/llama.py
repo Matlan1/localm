@@ -1354,7 +1354,7 @@ class _PenalizedSampler:
 
     def __init__(self, inner: Any, repeat: float, freq: float, present: float) -> None:
         self.inner = inner
-        self._repeat, self._freq, self._present = map(_f32, (repeat, freq, present))
+        self._repeat, self._freq, self._present = _f32(repeat) or 1e-45, _f32(freq), _f32(present)
         self._last: collections.deque = collections.deque()
         self._counts: collections.Counter = collections.Counter()
 

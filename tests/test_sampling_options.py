@@ -72,6 +72,11 @@ def test_the_penalties_count_the_last_64_words_and_put_the_row_back():
     assert row == [2.0, -2.0, 1.0, 0.0]
 
 
+def test_a_penalty_too_small_for_llama_cpp_does_not_fail():
+    seen = _penalized([2.0, -2.0, 0.0], [0, 1, 2, 0], repeat=1e-50)
+    assert seen[-1][0] == float("inf") and seen[-1][1:] == pytest.approx([0.0, 0.0], abs=1e-40)
+
+
 def test_a_failing_pick_leaves_the_row_as_it_was():
     row, api = [2.0, 1.0], MagicMock()
     api.llama_get_logits_ith.return_value = row

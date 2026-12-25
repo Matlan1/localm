@@ -1347,8 +1347,8 @@ def test_set_use_mmap_on_v2_never_touches_the_v1_boolean_block():
 # --------------------------------------------------------------------------- #
 #  Per-request cost and log volume
 #
-#  has_penalties_sampler() / penalties_arity() run inside _build_sampler, once
-#  per GENERATION REQUEST, so anything unbounded there scales with request rate.
+#  has_penalties_sampler() / penalties_arity() run once
+#  per SPEECH REQUEST, so anything unbounded there scales with request rate.
 # --------------------------------------------------------------------------- #
 
 def test_penalties_arity_is_cached_not_re_probed_per_call():

@@ -207,6 +207,60 @@ def ran(tmp_path_factory):
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
+_DECODED = r"""
+import json, sys
+from localm.inference.backends.llamacpp import _api as api, llama as L
+
+api.llama_backend_init()
+params = api.llama_model_default_params()
+params.n_gpu_layers = 0
+model = api.llama_model_load_from_file(sys.argv[1], params)
+vocab = api.llama_model_get_vocab(model)
+
+
+def reply(temperature, ours, **penalties):
+    params = api.llama_context_default_params()
+    params.n_ctx = 512
+    ctx = api.llama_init_from_model(model, params)
+    sampler = L._build_sampler(vocab, temperature=temperature, seed=7, **(penalties if ours else {}))
+    if penalties and not ours:
+        whole = api.llama_sampler_chain_init(api.llama_sampler_chain_default_params())
+        api.llama_sampler_chain_add(whole, api.llama_sampler_init_penalties(
+            64, *penalties.values(), n_vocab=api.llama_vocab_n_tokens(vocab)))
+        api.llama_sampler_chain_add(whole, sampler)
+        sampler = whole
+    said, tokens = [], [1, 5, 9]
+    for turn in range(40):
+        batch = L.LlamaCpp._create_batch(None, tokens, 3 * turn, logits_at_last_only=False)
+        assert api.llama_decode(ctx, batch) == 0
+        api.llama_batch_free(batch)
+        tokens = [L._sample_token(sampler, ctx, row) for row in (0, 1, 2)]
+        said += tokens
+    L._free_sampler(sampler)
+    api.llama_free(ctx)
+    return said
+
+
+print(json.dumps([[reply(t, ours, **p) for ours, p in (
+    (True, dict(repeat_penalty=1.5, penalty_freq=0.1, penalty_present=0.3)),
+    (False, dict(repeat_penalty=1.5, penalty_freq=0.1, penalty_present=0.3)), (True, {}))] for t in (0.0, 0.8)]))
+"""
+
+
+def test_a_decoded_reply_has_the_words_of_llama_cpps_own_penalties(tmp_path):
+    """A model of a few kilobytes on the processor, three outputs per step."""
+    from localm.setup_llama import tiny_model
+    from tests._real_gguf import require_native_runtime
+    require_native_runtime()
+    proc = subprocess.run(
+        [sys.executable, "-c", _DECODED, str(tiny_model.write(tmp_path / "tiny.gguf"))], capture_output=True,
+        text=True, encoding="utf-8", errors="replace", env=_oracle_env(), timeout=300,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert proc.returncode == 0, proc.stderr[-3000:]
+    for ours, theirs, without in json.loads(proc.stdout.strip().splitlines()[-1]):
+        assert ours == theirs and ours != without
+
+
 def _close(got: dict, expected: list):
     """*got* ({token: share}) holds the shares *expected*, in any order."""
     assert sorted(got.values()) == pytest.approx(sorted(expected), abs=1e-4)
