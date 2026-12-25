@@ -19,8 +19,9 @@ import zipfile
 from pathlib import Path
 
 from .ckpt_tensors import PickleFacts, open_capped_zip, pickle_facts, read_member_capped
+from .folder_code import listed
 from .gguf import _fmt_bytes, _sniff_trailing
-from .template_lint import SEVERITY_HIGH, SEVERITY_MEDIUM, Finding, ScanReport
+from .template_lint import SEVERITY_HIGH, SEVERITY_MEDIUM, Finding, ScanReport, from_file
 
 SAFETENSORS_SUFFIXES = (".safetensors", ".sft")
 PICKLE_SUFFIXES = (".pth", ".pt", ".ckpt")
@@ -149,7 +150,7 @@ def scan_safetensors(path: Path) -> ScanReport:
                 report.findings.append(Finding(
                     "safetensors-header-payload", SEVERITY_MEDIUM,
                     f"{path.name}: {len(extra)} tensor entr(ies) carry more than a dtype, "
-                    f"shape and byte range, for example {extra[0]!r}"))
+                    f"shape and byte range, for example {from_file(extra[0], True)}"))
             _check_st_names(report, path, entries, size - 8 - n)
             data_end = 8 + n + max((e[1] for e in entries), default=0)
             if size > data_end:
@@ -206,13 +207,13 @@ def _check_st_entries(report: ScanReport, path: Path, entries: list, data_len: i
         if count * bits != (end - begin) * 8:
             wrong.append(name)
     if unknown:
-        report.incomplete.append(f"{path.name}: tensor dtype(s) {', '.join(sorted(set(unknown)))} "
+        report.incomplete.append(f"{path.name}: tensor dtype(s) {listed(sorted(set(unknown)))} "
                                  "are not known to this localm, so their sizes were not checked")
     if wrong:
         report.findings.append(Finding(
             "safetensors-size-mismatch", SEVERITY_HIGH,
             f"{path.name}: {len(wrong)} tensor(s) take a different number of bytes than their "
-            f"dtype and shape give, for example {wrong[0]!r}"))
+            f"dtype and shape give, for example {from_file(wrong[0], True)}"))
     if gap:
         report.findings.append(Finding(
             "safetensors-unreferenced-data", SEVERITY_HIGH,
@@ -322,12 +323,12 @@ def _report_globals(report: ScanReport, path: Path, names: set) -> None:
     if runs:
         report.findings.append(Finding(
             "pickle-runs-code", SEVERITY_HIGH,
-            f"{path.name}: unpickling it would call {', '.join(runs[:5])}"))
+            f"{path.name}: unpickling it would call {', '.join(from_file(run, True) for run in runs[:5])}"))
     elif unsafe:
         report.findings.append(Finding(
             "pickle-unknown-global", SEVERITY_MEDIUM,
             f"{path.name}: it refers to more than tensors and plain values "
-            f"({', '.join(f'{m}.{n}' for m, n in unsafe[:5])})"))
+            f"({', '.join(from_file(f'{m}.{n}', True) for m, n in unsafe[:5])})"))
 
 
 def _scan_legacy(report: ScanReport, path: Path) -> None:
@@ -378,12 +379,12 @@ def _check_members(report: ScanReport, path: Path, zf, infos: list, facts: dict)
         report.findings.append(Finding(
             "checkpoint-extra-files", SEVERITY_MEDIUM,
             f"{path.name}: the archive holds {len(strangers)} file(s) its pickles do not use "
-            f"and no checkpoint has, for example {strangers[0]!r}"))
+            f"and no checkpoint has, for example {from_file(strangers[0], True)}"))
     if wrong:
         report.findings.append(Finding(
             "checkpoint-member-payload", SEVERITY_HIGH,
             f"{path.name}: {len(wrong)} member(s) hold something other than what the "
-            f"checkpoint declares, for example {wrong[0]!r}"))
+            f"checkpoint declares, for example {from_file(wrong[0], True)}"))
 
 
 def scan_checkpoint(path: Path) -> ScanReport:
@@ -406,20 +407,20 @@ def scan_checkpoint(path: Path) -> ScanReport:
                 try:
                     data = read_member_capped(zf, info, _PICKLE_MAX_BYTES)
                 except Exception as exc:  # noqa: BLE001 - the other pickles are still read.
-                    report.incomplete.append(f"{path.name}: {info.filename} could not be "
+                    report.incomplete.append(f"{path.name}: {from_file(info.filename)} could not be "
                                              f"read ({type(exc).__name__}: {exc})")
                     continue
                 fact = pickle_facts(data, _PICKLE_MAX_OPS)
                 facts[_inner_name(info.filename)] = fact
                 names |= fact.globals
                 if fact.error is not None:
-                    report.incomplete.append(f"{path.name}: {info.filename} could not be read "
+                    report.incomplete.append(f"{path.name}: {from_file(info.filename)} could not be read "
                                              f"to its end ({fact.error})")
                 elif fact.end is not None and fact.end < len(data):
                     report.findings.append(Finding(
                         "pickle-trailing-data", SEVERITY_HIGH,
                         f"{path.name}: {_fmt_bytes(len(data) - fact.end)} of data follow the "
-                        f"end of {info.filename}"))
+                        f"end of {from_file(info.filename)}"))
             _report_globals(report, path, names)
             stray = _stray_bytes(path, infos, zf.start_dir) + _after_archive(path, zf.start_dir)
             _check_members(report, path, zf, infos, facts)

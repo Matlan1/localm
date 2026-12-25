@@ -8,6 +8,7 @@ import os
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Optional, Sequence
@@ -3159,8 +3160,7 @@ class _LoopMixin:
                     files_changed=[c["path"] for c in task_files],
                     verify_status=self._last_verify_state,
                     ctx_ratio=self._fill_ratio(),
-                    last_test_run=(describe_test_run(self._last_test_run)
-                                   if self._last_test_run else None),
+                    last_test_run=self._last_run_said() or None,
                 )
         elif not interactive and self.on_event is None:
             print_assistant_response(final_text, name=self.name)
@@ -3575,11 +3575,20 @@ class _LoopMixin:
             text += notes + "".join(f"\n\n[{line}]" for line in left if line)
         return text
 
-    def goal_met(self) -> None:
-        """The command that decides this run (``--until``) ended well: the run is
-        finished, whatever else the record holds."""
-        self._run_end = RunEnd(FINISHED, self._run_end.facts if self._run_end else Facts())
+    def goal_met(self, response: str, command: str) -> str:
+        """The *command* that decides this run (``--until``) ended well: the run is
+        finished, whatever else the record holds. Returns *response* without the failures
+        that *command* had and has no more."""
+        old = self._run_end or RunEnd(FINISHED, Facts())
+        facts = old.facts
+        if self._session_tests.ended_well(command):
+            still = tuple(red.label() for red in self._session_tests.open_reds())
+            facts = replace(facts, red=tuple(red for red in facts.red if red.startswith(still)), not_tested="")
+            if old.notes():
+                response = response.replace(old.notes(), decide(facts).notes())
+        self._run_end = RunEnd(FINISHED, facts)
         self._last_run_ok = True
+        return response
 
     def goal_missed(self, response: str, said: str, tests: bool) -> str:
         """The command that decides this run (``--until``) did not end well: *said*
@@ -3664,7 +3673,8 @@ class _LoopMixin:
         later = tests.moved(tests.last_began, code=True) if last == "passed" else []
         if later == ["?"]:
             return reason("unknown change")
-        return (self._verify_unproven or self._tests_not_begun
+        unclear = [reason(why, command[:60]) for command, why in tests.unclear.items()]
+        return (self._verify_unproven or (unclear[-1] if unclear else self._tests_not_begun)
                 or (reason("unread") if last == "unknown" else "")
                 or (reason("changed", *later) if later else "")
                 or (reason("uncovered", *tests.uncovered) if tests.uncovered else "")
@@ -3748,8 +3758,8 @@ class _LoopMixin:
         gone = self.created_and_deleted_files()
         if gone:
             parts.append(f"created and deleted again: {', '.join(gone)}")
-        if self._last_test_run:
-            parts.append(f"last test run: {describe_test_run(self._last_test_run)}")
+        if self._last_test_run or self._session_tests.unclear:
+            parts.append(f"last test run: {self._last_run_said()}")
         parts += self._session_tests_record()
         verify_reported = self.verify_cmd is not None and self._last_verify_state
         untested = self.untested_files()
@@ -3765,6 +3775,12 @@ class _LoopMixin:
             parts.append(f"{len(jobs)} background job(s) still running: "
                          f"{', '.join(jobs)}")
         return "\n\n[session record: " + "; ".join(parts) + "]"
+
+    def _last_run_said(self) -> str:
+        """The newest test run in one short phrase, "" when there was none."""
+        unclear = list(self._session_tests.unclear)
+        return f"unknown (`{unclear[-1][:60]}`)" if unclear else describe_test_run(
+            self._last_test_run) if self._last_test_run else ""
 
     def _session_tests_record(self) -> list[str]:
         """The session-record entries for the run's own tests: the result of the
@@ -4103,20 +4119,24 @@ class _LoopMixin:
 
     def _note_check_run(self, cmd, outcome, began: dict) -> bool:
         """Take the run of the session's check *cmd* with its *outcome*, *began* being
-        the files before it, into the run's own tests when it runs tests. Returns whether it does."""
+        the files before it, into the run's own tests when it runs tests, also when only
+        its output shows failed ones. Returns whether it does."""
         import shlex
-        from ..testcalls import runner_call
+        from ..testcalls import RED, runner_call, shows_failure, unknown_run
         from ..verify import stopped, unproven
         code, output = outcome
         command = cmd if isinstance(cmd, str) else shlex.join(cmd)
         call = runner_call(command)
-        if call is None or code == 125:
+        if call is None and code == 0 and not shows_failure(output) and self._session_tests.ended_well(command):
+            self._last_test_run, self._last_test_run_at = {"state": "unknown", "detail": ""}, time.time()
+        if code == 125 or call is None and (stopped(outcome) or unknown_run(command, str(code), output) != RED):
             return call is not None
         state = "did not finish" if stopped(outcome) else "failed" if code else (
             "unknown" if unproven(cmd, code, output)[0] else "passed")
+        self._last_test_run, self._last_test_run_at = {"state": state, "detail": f"exit {code}" if code else ""}, time.time()
         self._session_tests.record(
             "run_shell", {"command": command}, {"state": state, "detail": f"exit {code}"},
-            output, runner=call.runner, began=began)
+            output, runner=call.runner if call else "", began=began)
         return True
 
     def _work_done(self) -> tuple:

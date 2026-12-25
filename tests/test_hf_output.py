@@ -12,7 +12,7 @@ from __future__ import annotations
 import io
 import logging
 
-import httpx
+import httpx2
 import pytest
 from huggingface_hub.utils import _http
 from huggingface_hub.utils.tqdm import tqdm as hf_tqdm
@@ -43,7 +43,7 @@ def hub_log(monkeypatch):
 
 
 def _server_says(*warnings: str) -> None:
-    response = httpx.Response(200, headers=[("X-HF-Warning", w) for w in warnings])
+    response = httpx2.Response(200, headers=[("X-HF-Warning", w) for w in warnings])
     _http._warn_on_warning_headers(response)
 
 

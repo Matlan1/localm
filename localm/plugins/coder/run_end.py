@@ -43,6 +43,8 @@ REASONS = {
     "late": ("late", "no test ran after the last change"),
     "partial": ("unsure", "the last test run is not known to cover {}"),
     "unread": ("unsure", "the result of the last test run could not be read"),
+    "not known": ("unsure", "`{}` ended with an error or showed a failure; whether tests failed is not known"),
+    "cut off": ("unsure", "`{}` was stopped before its end; whether tests failed is not known"),
     "unknown change": ("unsure", "it is not known whether a file changed since the last test run began"),
     "large": ("unsure", "the folder is too large to see whether a file changed since the last test run"),
 }

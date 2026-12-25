@@ -660,6 +660,7 @@ def test_nothing_affected_passes_the_plan_with_no_shard_to_run(rat, repo, monkey
     run_pytest.assert_not_called()
     assert outputs == {"run": "false", "count": "1", "shards": "[1]", "systems": "[]"}
     assert (plan["mode"], plan["paths"], plan["count"]) == ("nothing", [], 1)
+    assert plan["reason"] == "no test file reaches a changed file"
     assert "No test file is affected" in text
 
 
@@ -706,7 +707,7 @@ def _write_plan(path, mode, paths, count, parts=None):
     platform (default: the paths dealt in turn)."""
     parts = [paths[i::count] for i in range(count)] if parts is None else parts
     path.write_text(json.dumps({"mode": mode, "depth": 1, "paths": paths, "count": count,
-                                "parts": {"linux": parts, "win32": parts},
+                                "parts": {"linux": parts, "win32": parts}, "reason": "WHY NOTHING",
                                 "summary": "### Affected tests (python-pr-gate)\n\nTHE SELECTION\n"}),
                     encoding="utf-8")
     return path
@@ -876,7 +877,7 @@ def test_a_shard_gives_pytest_the_reading_tests(rat, repo, monkeypatch, scans, p
     assert run_pytest.call_args.args[0] == given
 
 
-def test_the_gate_accepts_what_pytest_really_ran_for_a_plan_with_scans(rat, repo, monkeypatch, scans, capsys):
+def test_the_gate_accepts_what_pytest_really_ran_for_a_plan_with_scans(rat, repo, monkeypatch, scans):
     """Plan, shard and verdict in a row, with the real pytest and the real shard plugin."""
     real = rat._run_pytest
     (repo / "pytest.ini").write_text("[pytest]\nmarkers =\n    integration: x\n", encoding="utf-8")
@@ -895,11 +896,11 @@ def test_the_gate_accepts_what_pytest_really_ran_for_a_plan_with_scans(rat, repo
     results = (out / "results-1.jsonl").read_text(encoding="utf-8")
     assert rat.tests_since.outcomes(results) == (set(ran), set())
     (out / "status-1.txt").write_text("success\n", encoding="utf-8")
-    verdict = rat.main(["--collect", str(out), "--plan", str(plan), "--plan-result", "success"])
-    assert verdict == 0, capsys.readouterr().out
+    problems, _ = rat.collect(out, plan, "windows-latest" if sys.platform == "win32" else "ubuntu-latest")
+    assert problems == []
 
 
-def test_a_tool_change_runs_on_linux_only_and_starts_no_windows_shard(rat, repo, monkeypatch, scans, capsys):
+def test_a_tool_change_runs_on_linux_only_and_starts_no_windows_shard(rat, repo, monkeypatch, scans):
     lines = _why("tests/test_a.py  # [linux] names tool.py", "tests/test_scan.py  # [linux] [scan] walks scripts/*.py")
     status, _, text, plan, outputs = _plan(rat, monkeypatch, repo, _cp(0, lines, "2 of 9"))
     assert status == 0 and outputs["systems"] == '["ubuntu-latest"]' and outputs["shards"] == "[1]"
@@ -910,12 +911,10 @@ def test_a_tool_change_runs_on_linux_only_and_starts_no_windows_shard(rat, repo,
     path, none = repo / "plan" / "plan.json", repo / "none"
     none.mkdir()
 
-    def verdict(system):
-        return rat.main(["--collect", str(none), "--plan", str(path), "--plan-result", "success", "--system", system])
-    assert verdict("windows-latest") == 0
-    assert verdict("ubuntu-latest") == 1, capsys.readouterr().out
+    assert rat.collect(none, path, "windows-latest") == ([], ["no test file is selected for this system"])
+    assert rat.collect(none, path, "ubuntu-latest")[0]
     (none / "status-1.txt").write_text("success\n", encoding="utf-8")
-    assert verdict("windows-latest") == 1
+    assert rat.collect(none, path, "windows-latest")[0]
 
 
 _OWED = "tests/test_scan.py"
@@ -1021,7 +1020,7 @@ def test_a_shard_left_without_a_file_on_one_platform_runs_nothing_and_passes(rat
     assert "No test file of the plan is left for this shard" in text
     (repo / "shard-out" / "status-1.txt").write_text("success\n", encoding="utf-8")
     monkeypatch.setattr(rat, "_verify_shards", lambda directory, count: (0, "fine"))
-    assert rat.main(["--collect", str(repo / "shard-out"), "--plan", str(plan), "--plan-result", "success"]) == 0
+    assert rat.collect(repo / "shard-out", plan, "ubuntu-latest") == ([], ["fine"])
 
 
 # --- the whole suite, dealt by file ---------------------------------------------
@@ -1075,19 +1074,17 @@ def _ids(index, count, selected, files=None, platform="linux"):
                        "platform": platform, "files": files})
 
 
-def _collect(rat, monkeypatch, tmp_path, plan, files, plan_result="success"):
-    """main() --collect over *files* (name: text) written to a shard-out
-    directory, against *plan* (mode, paths, count); the real tests._shard
-    verify runs. Returns (exit status, the step summary, stdout)."""
+def _collect(rat, monkeypatch, tmp_path, plan, files):
+    """collect() over *files* (name: text) written to a folder, against *plan*
+    (mode, paths, count); the real tests._shard verify runs. Returns (1 with
+    a problem, else 0; the problems and notes as text)."""
     plan_path = _write_plan(tmp_path / "plan.json", *plan)
     out = tmp_path / "shard-out"
     out.mkdir()
     for name, text in files.items():
         (out / name).write_text(text, encoding="utf-8")
-    summary = tmp_path / "summary.md"
-    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
-    status = rat.main(["--collect", str(out), "--plan", str(plan_path), "--plan-result", plan_result])
-    return status, summary.read_text(encoding="utf-8")
+    problems, notes = rat.collect(out, plan_path, "ubuntu-latest")
+    return int(bool(problems)), "\n".join(problems + notes)
 
 
 def _two_shards():
@@ -1104,8 +1101,7 @@ def test_the_verdict_passes_when_every_selected_test_ran_in_exactly_one_shard(
         "ids-1.json": _ids(1, 2, nodes[::2]), "status-1.txt": "success\n",
         "ids-2.json": _ids(2, 2, nodes[1::2]), "status-2.txt": "success\n"})
     assert status == 0, text
-    assert "THE SELECTION" in text, "the verdict repeats the plan's summary"
-    assert "The gate passes" in text and "2 shards ran 76 tests, each exactly once" in text
+    assert "2 shards ran 76 tests, each exactly once" in text
 
 
 def test_a_shard_that_selects_nothing_is_fine(rat, monkeypatch, tmp_path):
@@ -1135,7 +1131,7 @@ def test_the_verdict_fails_on_a_missing_shard(rat, monkeypatch, tmp_path):
     status, text = _collect(rat, monkeypatch, tmp_path, plan, {
         "ids-1.json": _ids(1, 2, nodes[::2]), "status-1.txt": "success\n"})
     assert status == 1
-    assert "The gate fails" in text and "shard 2 recorded no result" in text
+    assert "shard 2 recorded no result" in text
 
 
 def test_the_verdict_fails_on_a_failed_shard(rat, monkeypatch, tmp_path):
@@ -1166,23 +1162,18 @@ def test_the_verdict_fails_on_a_test_outside_the_plan(rat, monkeypatch, tmp_path
     assert f"ran tests outside its part: {_REAL_FILES[100]}" in text
 
 
-@pytest.mark.parametrize("plan_result", ["failure", "skipped", "cancelled", ""])
-def test_the_verdict_fails_when_the_plan_job_did_not_succeed(rat, monkeypatch, tmp_path, plan_result):
-    verify = MagicMock(return_value=(0, "fine"))
-    monkeypatch.setattr(rat, "_verify_shards", verify)
-    status, text = _collect(rat, monkeypatch, tmp_path, ("wide", [], 1), {}, plan_result=plan_result)
-    assert status == 1
-    verify.assert_not_called()
-    assert f"the plan job ended {plan_result!r}" in text
+def test_the_verdict_fails_without_a_plan(rat, tmp_path):
+    problems, _ = rat.collect(tmp_path, tmp_path / "absent.json", "ubuntu-latest")
+    assert len(problems) == 1 and "no plan at" in problems[0]
 
 
-def test_the_verdict_fails_without_a_plan(rat, monkeypatch, tmp_path):
-    out = tmp_path / "shard-out"
-    out.mkdir()
-    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(tmp_path / "summary.md"))
-    assert rat.main(["--collect", str(out), "--plan", str(tmp_path / "absent.json"),
-                     "--plan-result", "success"]) == 1
-    assert "no plan at" in (tmp_path / "summary.md").read_text(encoding="utf-8")
+@pytest.mark.parametrize("reason", [None, "", "  ", 1])
+def test_a_plan_that_selects_nothing_has_to_say_why(rat, tmp_path, reason):
+    path = _write_plan(tmp_path / "plan.json", "nothing", [], 1)
+    assert rat.collect(tmp_path / "none", path, "ubuntu-latest") == ([], ["no test file is selected: WHY NOTHING"])
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "reason": reason}), encoding="utf-8")
+    problems, _ = rat.collect(tmp_path / "none", path, "ubuntu-latest")
+    assert len(problems) == 1 and "does not say why" in problems[0]
 
 
 def test_nothing_affected_passes_the_verdict_only_with_no_shard_result(rat, monkeypatch, tmp_path):
@@ -1190,7 +1181,7 @@ def test_nothing_affected_passes_the_verdict_only_with_no_shard_result(rat, monk
     (tmp_path / "stray").mkdir()
     status, text = _collect(rat, monkeypatch, tmp_path / "none", ("nothing", [], 1), {})
     assert status == 0, text
-    assert "no test file is affected and no shard ran" in text
+    assert "no test file is selected: WHY NOTHING" in text
     status, text = _collect(rat, monkeypatch, tmp_path / "stray", ("nothing", [], 1),
                             {"status-1.txt": "success\n"})
     assert status == 1
@@ -1232,7 +1223,6 @@ def _norm(expr):
 _GATE_IF = _norm("""
     github.event_name == 'pull_request' &&
     !contains(github.event.pull_request.labels.*.name, 'full-ci')""")
-_VERDICTS = (("python-pr-gate", "ubuntu-latest"), ("python-pr-gate-windows", "windows-latest"))
 
 
 def _by_name(job, name):
@@ -1277,7 +1267,7 @@ def test_the_plan_job_runs_the_checks_once_and_the_selection_on_every_unlabelled
     assert "--wide" not in plan_step["run"] and "pytest tests" not in plan_step["run"], (
         "the gate runs the selection only, never the whole suite")
     assert '"$RUNNER_TEMP/pr-gate-plan/plan.json"' in plan_step["run"]
-    assert upload["if"] == "always()", "a refused plan still reaches the verdict jobs"
+    assert upload["if"] == "always()", "a refused plan still reaches merge-policy"
     assert upload["with"]["name"] == "pr-gate-plan"
     assert upload["with"]["path"] == "${{ runner.temp }}/pr-gate-plan/plan.json"
 
@@ -1321,42 +1311,22 @@ def test_every_shard_runs_its_slice_of_the_one_plan():
     assert upload["with"]["overwrite"] is True, "re-running one failed shard must replace its artifact"
 
 
-def test_the_gate_verdict_cannot_pass_over_a_missing_or_failed_shard():
+def test_merge_policy_gets_the_plan_and_the_shard_results_of_each_system():
     ci = _load_workflow(_CI)
-    upload = _by_name(ci["jobs"]["python-pr-gate-shard"], "Upload this shard's results")
+    shard, job = ci["jobs"]["python-pr-gate-shard"], ci["jobs"]["merge-policy"]
+    assert {"python-pr-gate-plan", "python-pr-gate-shard"} <= set(job["needs"])
+    assert _by_name(job, "Download the plan")["with"] == _by_name(shard, "Download the plan")["with"]
+    uploaded = _by_name(shard, "Upload this shard's results")["with"]["name"]
+    downloads = {s["with"]["path"]: s["with"] for s in job["steps"] if "shard" in s.get("with", {}).get("pattern", "")}
     oses = [runner for runner, _ in _load().PLATFORMS.values()]
-    assert sorted(oses) == sorted(os_ for _, os_ in _VERDICTS), "one verdict per shard OS"
-    steps_without_pattern = []
-    for name, os_ in _VERDICTS:
-        job = ci["jobs"][name]
-        assert sorted(job["needs"]) == ["python-pr-gate-plan", "python-pr-gate-shard"]
-        assert _norm(job["if"]) == "!cancelled() && " + _GATE_IF, (
-            "without a status function a skipped or failed shard skips the verdict, which "
-            "merge-policy would read as a skipped gate instead of a red one")
-        assert isinstance(job.get("timeout-minutes"), int)
-        assert "strategy" not in job
-        for step in job["steps"]:
-            assert not step.get("continue-on-error"), f"{step.get('name')} must be able to fail the job"
-            assert step.get("if") is None, f"{step.get('name')} must run unconditionally"
-        download = _by_name(job, "Download this platform's shard results")
-        pattern = download["with"]["pattern"]
-        assert pattern == f"pr-gate-shard-{os_}-*"
-        own = upload["with"]["name"].replace("${{ matrix.os }}", os_).replace("${{ matrix.shard }}", "3")
-        other = upload["with"]["name"].replace("${{ matrix.os }}", [o for o in oses if o != os_][0])
-        assert fnmatch.fnmatchcase(own, pattern) and not fnmatch.fnmatchcase(other, pattern)
-        assert download["with"]["merge-multiple"] is True and download["with"]["path"] == "shard-out"
-        plan = _by_name(job, "Download the plan")
-        assert plan["with"] == _by_name(ci["jobs"]["python-pr-gate-shard"], "Download the plan")["with"]
-        verify = _by_name(job, "Every selected test ran in exactly one shard")
-        assert verify["env"] == {"PLAN_RESULT": "${{ needs.python-pr-gate-plan.result }}"}
-        assert _norm(verify["run"]) == (
-            'python scripts/run_affected_tests.py --collect shard-out '
-            f'--plan "$RUNNER_TEMP/pr-gate-plan/plan.json" --plan-result "$PLAN_RESULT" --system {os_}')
-        steps_without_pattern.append([{**s, "with": {**s.get("with", {}), "pattern": None}}
-                                      if s is download else {**s, "run": s["run"].replace(os_, "OS")}
-                                      if s is verify else s for s in job["steps"]])
-    assert steps_without_pattern[0] == steps_without_pattern[1], (
-        "the two verdicts differ only in the platform whose shards they read")
+    assert sorted(downloads) == sorted(f"shard-out/{os_}" for os_ in oses), "one folder for each runner"
+    for os_ in oses:
+        given = downloads[f"shard-out/{os_}"]
+        names = {o: uploaded.replace("${{ matrix.os }}", o).replace("${{ matrix.shard }}", "3") for o in oses}
+        assert [o for o in oses if fnmatch.fnmatchcase(names[o], given["pattern"])] == [os_]
+        assert given["merge-multiple"] is True
+    command = _norm(next(s["run"] for s in job["steps"] if "merge_policy.py" in s.get("run", "")))
+    assert '--plan "$RUNNER_TEMP/pr-gate-plan/plan.json" --shards shard-out' in command
 
 
 def test_the_windows_gate_runs_the_linux_gate_selection_on_windows():
@@ -1368,7 +1338,6 @@ def test_the_windows_gate_runs_the_linux_gate_selection_on_windows():
     assert shard["strategy"]["matrix"]["os"] == "${{ fromJSON(needs.python-pr-gate-plan.outputs.systems) }}"
     assert plan["outputs"]["systems"] == "${{ steps.plan.outputs.systems }}"
     assert shard["runs-on"] == "${{ matrix.os }}"
-    assert ci["jobs"]["python-pr-gate-windows"]["name"] == "Python PR gate, Windows (affected tests)"
     for name in ("Create the project venv", "Install", "Download the plan", "Affected tests (this shard)"):
         assert _by_name(shard, name).get("if") is None, f"{name!r} runs the same on both platforms"
     for name in ("Create the project venv", "Install"):
