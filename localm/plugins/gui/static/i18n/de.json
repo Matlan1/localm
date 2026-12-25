@@ -1582,6 +1582,7 @@
   "knowledge.reason.keyInArchive": "Schlüsseldatei in einem Archiv, es konnte kein Text gelesen werden",
   "knowledge.reason.noText": "kein lesbarer Text",
   "knowledge.reason.outsideAllowed": "Verknüpfung zu einer Datei außerhalb der erlaubten Ordner",
+  "knowledge.reason.pictureNotRead": "Bild, hier nicht gelesen (braucht ein Modell, das Bilder liest)",
   "knowledge.reason.runtimeFolder": "Ordner mit Programmteilen, nicht durchsucht: {path}",
   "knowledge.reason.scannedPdf": "eingescanntes PDF ohne Text (braucht ein Modell, das Bilder lesen kann)",
   "knowledge.reason.skippedFolder": "Ordner {name} (nicht durchsucht)",

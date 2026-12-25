@@ -20,7 +20,8 @@ from localm.setup_llama.versions import _tag_for, machine_release_tag, tracks_la
 from localm.setup_llama.cuda import _CUDA_LINE, glibc_to_adapt_to
 from localm.setup_llama.older_glibc import adapt_folder, Unknown
 from localm.setup_llama.pins import _CUDA_UPSTREAM
-from localm.setup_llama.load_probe import _is_abi_rejection, _name_missing_shared_lib
+from localm.setup_llama.load_probe import (_ONLY_INTEGRATED, _is_abi_rejection,
+                                           _name_missing_shared_lib)
 import localm.setup_llama as _sl
 
 def adapt_to_this_linux(folder: Path, say=lambda text: console.print(f"[dim]{text}[/dim]")) -> None:
@@ -526,9 +527,16 @@ def _provision_with_fallback(chosen: str, target: Path, sha256: Optional[str],
 
 def _note_vulkan_without_gpu() -> None:
     """After a vulkan build loaded: when it registered no GPU device, say that
-    models run on the CPU until a Vulkan driver is present."""
+    models run on the CPU until a Vulkan driver is present; when it found only the
+    graphics inside the processor, name the card it did not find."""
     gpu_ok, detail = _sl._native_gpu_loads_ok()
     if gpu_ok or _is_abi_rejection(detail):
+        return
+    _, only_integrated, card = detail.partition(_ONLY_INTEGRATED)
+    if only_integrated:
+        console.print(f"[yellow]Vulkan does not find {escape(card)}; models run on the graphics "
+                      "inside the processor until the card's driver works. Check with: "
+                      "localm doctor[/yellow]")
         return
     console.print(f"[yellow]No Vulkan GPU device was found ({detail or 'none'}); models "
                   "run on the CPU until a Vulkan driver is present. Check with: "

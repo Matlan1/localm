@@ -270,8 +270,10 @@ def build(engines: EngineCache) -> dict[str, dict]:
                     "embedding model setting was not changed.", is_error=True)
         if model:
             set_global_config_key("embedding_model", model, is_owner=True)
+        from localm.inference.embedding_entry import register_embedding_download
+        register_embedding_download(path, spec)
         return _text_result(
-            f"Embedding model ready: {path} ({dim}-dim). Memory uses it for new "
+            f"Embedding model ready: {path} ({dim}-dim). The embed tool and memory use it for new "
             "items; a RAG collection built with another model, or without one, "
             "stays lexical until re-embedded ('localm rag reembed <name>').")
 

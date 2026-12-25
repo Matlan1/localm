@@ -81,7 +81,7 @@ These `options` are applied:
 | `temperature`, `top_p`, `top_k`, `min_p`, `seed` | Sampling |
 | `typical_p`, `mirostat`, `mirostat_tau`, `mirostat_eta` | [Optional samplers](server-api.md#optional-samplers) |
 | `repeat_penalty` | Without it the setting applies: 1.1, or 1.0 for a request with tools or a code model |
-| `num_predict` | The most tokens to write. Without it, or with -1 or -2, the setting `max_tokens` applies (4096; if you set it to 0, there is no limit). |
+| `num_predict` | The most tokens to write. With -1 or -2 there is no limit: the reply ends when the model stops or its context is full. Without it, the setting `max_tokens` applies (4096; 0 is no limit). |
 | `stop` | A string or a list. The reply is cut before the first match. |
 
 Every other option is ignored, `num_ctx` included. LocaLM sizes the context window itself, see

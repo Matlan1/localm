@@ -220,13 +220,12 @@ def _is_file(path: Path) -> bool:
         return False
 
 
-def _bare_name_target(raw: str, home: Path, may_use: Optional[MayUse]) -> str:
-    """The path of the file named *raw* (a bare file name) in the uploads folder
-    or a generated-media gallery, or of the held file of that name the caller may
+def _bare_name_target(raw: str, roots: list[Path], may_use: Optional[MayUse]) -> str:
+    """The path of the file named *raw* (a bare file name) directly in one of *roots*, or of the held file of that name the caller may
     use, or *raw* unchanged when there is none. Raises InputImageRefused when there
     is more than one."""
     held = [d.resolve() / raw for d in map(_held.current_folder, _held.KINDS) if d is not None]
-    hits = ([root / raw for root in _home_input_roots(home) if _is_file(root / raw)]
+    hits = ([root / raw for root in roots if _is_file(root / raw)]
             + [p for p in held if _is_file(p) and _held_input(p, may_use)])
     if len(hits) > 1:
         raise InputImageRefused(
@@ -235,8 +234,10 @@ def _bare_name_target(raw: str, home: Path, may_use: Optional[MayUse]) -> str:
     return str(hits[0]) if hits else raw
 
 
-def check_input_image(raw: str, may_use: Optional[MayUse] = None) -> Path:
+def check_input_image(raw: str, may_use: Optional[MayUse] = None, *,
+                      extra_dirs: tuple[str, ...] = ()) -> Path:
     """Resolve and confine an ``input_image`` to an allowed root, or raise.
+    *extra_dirs* names further folders of the data dir this caller may read from.
 
     The transport-independent policy. Raises InputImageRefused when the path
     escapes every allowed root or does not point at an existing file, and
@@ -253,8 +254,8 @@ def check_input_image(raw: str, may_use: Optional[MayUse] = None) -> Path:
     contains the OS username, and every caller of this is reachable by a
     principal that is not the owner.
 
-    An unresolvable data dir FAILS CLOSED. Because the allowed roots are exactly
-    four subdirectories OF the data dir, "no data dir" really does mean "nothing
+    An unresolvable data dir FAILS CLOSED. Because every allowed root is a
+    subdirectory OF the data dir, "no data dir" really does mean "nothing
     is permitted" - there is no wider root left to fall back to.
     """
     home = _resolved_home()
@@ -262,9 +263,10 @@ def check_input_image(raw: str, may_use: Optional[MayUse] = None) -> Path:
         raise InputImageUnavailable(
             "Cannot resolve the localm data directory, so no input image can be "
             "authorised. See the server log for the cause.")
+    roots = _home_input_roots(home) + [home / name for name in extra_dirs]
     target = _expand_data_dir_label(raw, home)
     if _is_bare_name(target):
-        target = _bare_name_target(target, home, may_use)
+        target = _bare_name_target(target, roots, may_use)
     # BEFORE any syscall on the caller's string: a UNC path would be refused
     # below anyway (it cannot be under a local data dir), but only AFTER
     # .resolve() had already dialled SMB and stalled the event loop for minutes.
@@ -278,11 +280,12 @@ def check_input_image(raw: str, may_use: Optional[MayUse] = None) -> Path:
         resolved = Path(target).expanduser().resolve()
     except (OSError, ValueError, RuntimeError) as e:
         raise InputImageRefused("Invalid input image path") from e
-    if not (any(_under(resolved, h) for h in _home_input_roots(home))
+    if not (any(_under(resolved, h) for h in roots)
             or _held_input(resolved, may_use)):
         raise InputImageRefused(
             "Input image must be a file you uploaded (the Settings page's "
-            "uploads folder) or one of the generated-media galleries. Other "
+            "uploads folder) or one of the generated-media galleries"
+            + "".join(f" or {name}" for name in extra_dirs) + ". Other "
             "locations, including the localm data directory itself and the "
             "localm install directory, are not readable here.")
     if not _is_file(resolved):

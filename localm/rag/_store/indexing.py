@@ -645,13 +645,18 @@ class _CollectionIndexing(_CollectionLeftOut):
     def _note_cut_short(text: str, key: str, name: str, truncated: list,
                         say) -> None:
         """Add document *key* to *truncated* and say so when its *text* names
-        parts a model's output limit cut short (``ExtractedText.cut_short``)."""
+        parts a model's output limit cut short (``ExtractedText.cut_short``). Say how
+        many pictures of an archive were not read."""
         cut = list(getattr(text, "cut_short", ()))
         if cut:
             truncated.append({"path": key, "parts": cut})
             say(f"note {name}: the description of {', '.join(cut[:5])}"
                 + (f" and {len(cut) - 5} more" if len(cut) > 5 else "")
                 + " was cut short by the vision model's output limit")
+        pictures = getattr(text, "pictures_left", 0)
+        if pictures:
+            say(f"note {name}: {count_noun(pictures, 'image')} in it not read (needs a "
+                "model that reads images)")
 
     def _prepare_model_reads(self, paths: list, *, describe_image_fn=None,
                              transcribe_audio_fn=None,

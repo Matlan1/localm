@@ -96,10 +96,14 @@ def check_completion_request(req: CompletionRequest) -> str:
     return prompt
 
 
-def max_tokens_of(req: ChatRequest) -> Optional[int]:
+def max_tokens_of(req: ChatRequest | CompletionRequest) -> Optional[int]:
     """The reply cap *req* asks for, from ``max_completion_tokens`` or
-    ``max_tokens``."""
-    return req.max_completion_tokens if req.max_completion_tokens is not None else req.max_tokens
+    ``max_tokens``; without one, 0 (no limit) for ``no_reply_limit`` and None (the
+    configured default) otherwise."""
+    cap = req.max_tokens
+    if isinstance(req, ChatRequest) and req.max_completion_tokens is not None:
+        cap = req.max_completion_tokens
+    return 0 if cap is None and req.no_reply_limit else cap
 
 
 def logprobs_of(req: ChatRequest | CompletionRequest) -> Optional[int]:

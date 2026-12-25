@@ -526,7 +526,6 @@ def test_embed_tool_refetches_an_engine_evicted_before_its_pin(monkeypatch):
         return engine
 
     monkeypatch.setattr(cache, "get", _get)
-    monkeypatch.setattr(server, "_backend_can_embed", lambda engines: True)
     tool = server.build_tools(cache, enable_images=False, enable_coder=False,
                               enable_memory=False)["embed"]["handler"]
     result = tool({"texts": ["a", "b"]})

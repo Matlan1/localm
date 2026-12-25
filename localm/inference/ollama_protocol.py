@@ -158,8 +158,9 @@ def options_to_fields(options: Optional[dict[str, Any]]
     Returns ``(fields, stop, ignored)``: *fields* are the OpenAI-shaped request
     fields, *stop* the stop sequences (sent as the request's ``stop``), and
     *ignored* the option names that have no localm equivalent. ``num_predict``
-    maps to ``max_tokens`` only when it is 1 or more (-1 and -2 mean "no cap" and
-    "fill the context" in Ollama, which an omitted cap already is)."""
+    maps to ``max_tokens`` when it is 1 or more and to ``no_reply_limit`` when it
+    is negative (-1 "no cap", -2 "fill the context"); 0 leaves the configured
+    default."""
     fields: dict[str, Any] = {}
     stop: list[str] = []
     ignored: list[str] = []
@@ -171,6 +172,8 @@ def options_to_fields(options: Optional[dict[str, Any]]
         elif key == "num_predict":
             if _finite_number(value) and value >= 1:
                 fields["max_tokens"] = int(value)
+            elif _finite_number(value) and value < 0:
+                fields["no_reply_limit"] = True
         elif key == "stop":
             if isinstance(value, str):
                 stop = [value]

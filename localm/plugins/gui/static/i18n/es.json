@@ -1600,6 +1600,7 @@
   "knowledge.reason.keyInArchive": "archivo de claves dentro de un archivo comprimido, no se pudo leer texto",
   "knowledge.reason.noText": "sin texto legible",
   "knowledge.reason.outsideAllowed": "enlace a un archivo fuera de las carpetas permitidas",
+  "knowledge.reason.pictureNotRead": "imagen, no leída aquí (necesita un modelo que lea imágenes)",
   "knowledge.reason.runtimeFolder": "carpeta de componentes de programas, no revisada: {path}",
   "knowledge.reason.scannedPdf": "PDF escaneado sin texto (necesita un modelo que pueda ver imágenes)",
   "knowledge.reason.skippedFolder": "carpeta {name} (no revisada)",
