@@ -1303,8 +1303,9 @@ def test_kill_reports_descendants_that_outlived_the_direct_child(
         pid = 4242
 
         def kill(self):
-            pass                        # ignores the kill, like the real case
+            seen.append(job.left)       # ignores the kill, like the real case
 
+    seen: list = []
     monkeypatch.setattr(ShellJob, "_surviving_descendants",
                         lambda self: [_Zombie()])
 
@@ -1315,6 +1316,7 @@ def test_kill_reports_descendants_that_outlived_the_direct_child(
         f"a surviving descendant went unreported; warnings: {job.warnings}")
     assert job.status()["left"] == 1
     assert "still running" in job.kill(), "a second stop did not go after what was left"
+    assert seen == [0, 1], "a stop says for a moment that nothing is left, and nobody follows it any more"
 
     monkeypatch.setattr(ShellJob, "_surviving_descendants", lambda self: [])
     assert _wait_for(lambda: job.status()["left"] == 0), "what has ended meanwhile still counts as running"

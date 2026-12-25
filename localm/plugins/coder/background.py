@@ -818,7 +818,6 @@ class ShellJob(BackgroundJob):
         return None if alive is None else len(alive) + (self._poll() is None)
 
     def _verify_tree_gone(self) -> Optional[str]:
-        self.left = 0
         survivors = self._surviving_descendants()
         if survivors is None:
             self.left = None
@@ -829,6 +828,7 @@ class ShellJob(BackgroundJob):
                 "would go unnoticed here")
             return f"its descendants could not be checked ({reason})"
         if not survivors:
+            self.left = 0
             return None
         # Every entry is pinned by (pid, create_time) to a process seen as our
         # own descendant, so this cannot signal a recycled pid.
@@ -845,6 +845,7 @@ class ShellJob(BackgroundJob):
             time.sleep(_POLL_INTERVAL)
             remaining = self._surviving_descendants()
             if not remaining:
+                self.left = 0
                 return None
         if remaining:
             self.left = len(remaining)
