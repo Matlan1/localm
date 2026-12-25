@@ -1007,7 +1007,7 @@ async def memory_consolidate(req: MemoryConsolidate | None = None,
         # model in a gap between candidates.
         from localm.inference.http_server import driving_engine
         requested = _add_requested_facts(principal, [
-            {"role": "user", "content": "\n\n".join(t.parts)} for t in taken])
+            {"role": "user", "content": t.text} for t in taken])
         with driving_engine(eng):
             res = synthesize_memory(complete, principal=principal,
                                     conversation=conversation, again=req.again)
@@ -1016,8 +1016,9 @@ async def memory_consolidate(req: MemoryConsolidate | None = None,
         if taken and res.get("status") == "ok":
             # The session logs hold the same words: the next pass does not read them again.
             from localm.memory import position
-            position.add_marks(_chat_store(principal).path, "logs", [t.text for t in taken])
-            res.update(read=[position.mark(t.text) for t in taken], more=len(taken) < len(left))
+            read = list(dict.fromkeys(m for t in taken for m in (t.mark, t.joined)))
+            position.add_marks(_chat_store(principal).path, "logs", read)
+            res.update(read=read, more=len(taken) < len(left))
         if requested:
             res["added"] = res.get("added", 0) + len(requested)
             res["facts"] = requested + (res.get("facts") or [])
@@ -1093,23 +1094,31 @@ def _turn(who: str, text: str) -> str:
     return f"{who}: " + "\n".join(re.sub(r"^(?=(?:User|Assistant): )", " ", line) for line in text.splitlines())
 
 
+_MARKED_CHARS = 1900
+
+
+def _said_mark(text: str, reply: str) -> str:
+    """The mark of a user message with *text* that came after *reply*. A very short one, like
+    "Yes, please.", is told from others by the beginning of the reply, too. The session log
+    holds the first 2,000 characters of both, and gives the same mark."""
+    from localm.memory.position import mark
+    from localm.textnorm import strip_think
+    text = " ".join(text.strip()[:_MARKED_CHARS].split())
+    if len(text) < 40 and len(text.split()) < 5:
+        text += "\n" + " ".join(strip_think(reply[:_MARKED_CHARS]).split())[:200]
+    return mark(text)
+
+
 class _Said(NamedTuple):
-    """What the user said in one go, in one or more messages, and the reply before it."""
+    """One message of the user, the reply right before it, and its mark. The session log
+    holds messages that no reply separates as one: ``joined`` is the mark of those up to
+    this one, ``run`` counts them, and ``inside`` says that they end within the log's cut."""
+    text: str
     reply: str
-    parts: tuple
-
-    @property
-    def text(self) -> str:
-        return "\n\n".join(self.parts)[:_CONVERSATION_USER_CHARS]
-
-    @property
-    def short(self) -> bool:
-        """Too short to tell a chat by, like "Yes, please."."""
-        return len(self.text) < 40 and len(self.text.split()) < 5
-
-    def among(self, marks) -> bool:
-        from localm.memory.position import mark
-        return mark(self.text) in marks or all(mark(p[:_CONVERSATION_USER_CHARS]) in marks for p in self.parts)
+    mark: str
+    joined: str
+    run: int
+    inside: bool
 
 
 def _user_turns(messages) -> list[_Said]:
@@ -1117,47 +1126,46 @@ def _user_turns(messages) -> list[_Said]:
     results, notes) is not the user's words and is left out."""
     from localm.inference.protocol import is_user_written, user_written_text
     turns: list[_Said] = []
-    reply, goes_on = "", False
+    reply, together = "", []
     for m in messages or []:
         if not isinstance(m, dict):
             continue
         if m.get("role") == "assistant":
-            reply, goes_on = _message_text(m), False
+            reply, together = _message_text(m), []
         elif m.get("role") == "user" and is_user_written(m) and (text := user_written_text(m).strip()):
-            if goes_on:
-                turns[-1] = turns[-1]._replace(parts=(*turns[-1].parts, text))
-            else:
-                turns.append(_Said(reply, (text,)))
-            reply, goes_on = "", True
+            before = "" if together else reply
+            together.append(text)
+            joined = "\n\n".join(together)
+            turns.append(_Said(text, before, _said_mark(text, before), _said_mark(joined, reply),
+                               len(together), len(joined) <= _MARKED_CHARS))
     return turns
 
 
 def _unread(store, turns: list[_Said], read: set, again: bool) -> list[_Said]:
-    """Those of *turns* that are not among the marks *read* and, unless *again*, that the
-    memory has not learned from: neither the button nor a pass over the session logs. A
-    short one counts as read there only together with the one before it."""
+    """Those of *turns* whose marks are not in *read* and, unless *again*, that the memory
+    has not learned from: neither the button nor a pass over the session logs."""
     from localm.memory import position
-    if again:
-        return [t for t in turns if not t.among(read)]
-    wanted = {position.mark(p[:_CONVERSATION_USER_CHARS]) for t in turns for p in (t.text, *t.parts)}
-    logs, pressed = _read_in_logs(store, wanted), position.marks(store.path, "logs")
-    left, before = [], None
-    for t in turns:
-        if not (t.among(read) or (not t.short and t.among(pressed)) or any(
-                t.among(log) and (not t.short or before is None or before.among(log)) for log in logs)):
-            left.append(t)
-        before = t
+    if not again:
+        read = read | position.marks(store.path, "logs") | _read_in_logs(store)
+    left: list[_Said] = []
+    for n, turn in enumerate(turns):
+        ends = n + 1
+        while ends < len(turns) and turns[ends].run > 1:
+            ends += 1
+        if turn.mark not in read and not ((turn.inside or turn.run == 1) and any(
+                t.joined in read for t in turns[n:ends])):
+            left.append(turn)
     return left
 
 
-def _read_in_logs(store, wanted: set) -> list[set]:
-    """For each session log, those of the marks *wanted* that belong to user turns which the
-    automatic pass has read. A log that cannot be read now counts as not read."""
+def _read_in_logs(store) -> set:
+    """The marks of the user turns in the session logs which the automatic pass has read. A
+    log that cannot be read now counts as not read."""
     from localm.jsonl import split_jsonl
     from localm.memory import position
     position.read_up_to(store.path, "logs", _LOADED_MS)
     start, was_read = position.begun(store.path, "logs"), position.was_read(store.path, "logs")
-    found: list[set] = []
+    marks: set = set()
     logs = _home() / "sessions"
     for path in logs.glob("*.jsonl") if logs.is_dir() else ():
         try:
@@ -1168,17 +1176,20 @@ def _read_in_logs(store, wanted: set) -> list[set]:
             from localm.debuglog import logger
             logger.debug("memory: session %s cannot be read now: %s", path, e)
             continue
-        marks = set()
+        reply = ""
         for line in lines:
             try:
                 rec = json.loads(line)
-                if rec["type"] == "user" and was_read(rec["t"]):
-                    marks.add(position.mark(rec["data"]["content"]))
+                kind, text = rec["type"], rec["data"]["content"]
+                if kind == "llm":
+                    reply = text
+                elif kind == "user":
+                    if was_read(rec["t"]):
+                        marks.add(_said_mark(text, reply))
+                    reply = ""
             except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
                 continue
-        if marks & wanted:
-            found.append(marks & wanted)
-    return found
+    return marks
 
 
 def _portion(turns: list[_Said], max_chars: int = 8000) -> tuple:
@@ -1189,7 +1200,7 @@ def _portion(turns: list[_Said], max_chars: int = 8000) -> tuple:
     size = 0
     for turn in turns:
         said = strip_think(turn.reply[:_CONVERSATION_ROW_CHARS]).strip()[-_BEFORE_A_TURN_CHARS:]
-        piece = (_turn("Assistant", said) + "\n" if said else "") + _turn("User", turn.text)
+        piece = (_turn("Assistant", said) + "\n" if said else "") + _turn("User", turn.text[:_CONVERSATION_USER_CHARS])
         if pieces and size + len(piece) + 1 > max_chars:
             break
         pieces.append(piece)
@@ -1264,10 +1275,9 @@ def _unread_sessions_text(after: float, max_chars: int = 8000, known: frozenset 
     *after* (ms since 1970) and not in the future, each with the end of the reply right before
     it, at most *max_chars* together, the turns of a log beside each other; the time up to which
     that is everything; and whether more is left. The text is "" when the user said nothing new.
-    A user turn is cut to ``_CONVERSATION_USER_CHARS``; one whose ``position.mark`` is in *known*
+    A user turn is cut to ``_CONVERSATION_USER_CHARS``; one whose ``_said_mark`` is in *known*
     is left out."""
     from localm.jsonl import split_jsonl
-    from localm.memory.position import mark
     from localm.textnorm import strip_think
     rows: list = []
     logs, now, seen = _home() / "sessions", _time.time() * 1000, after
@@ -1282,7 +1292,7 @@ def _unread_sessions_text(after: float, max_chars: int = 8000, known: frozenset 
             if now - changed < _UNREADABLE_WAIT_MS:
                 return "", after, False              # its turns would be skipped over
             continue
-        reply = None
+        reply, before = None, ""
         for n, line in enumerate(lines):
             try:
                 rec = json.loads(line)
@@ -1293,13 +1303,16 @@ def _unread_sessions_text(after: float, max_chars: int = 8000, known: frozenset 
             t, data = rec.get("t"), rec.get("data")
             at = float(t) if isinstance(t, (int, float)) and not isinstance(t, bool) else min(changed, now)
             text = data.get("content") if isinstance(data, dict) else None
-            if not isinstance(text, str) or not after < at <= now:
+            if not isinstance(text, str):
+                continue
+            answered, before = before, text if rec["type"] == "llm" else ""
+            if not after < at <= now:
                 continue
             if rec["type"] == "llm":
                 reply = (at, path.name, n, None, text)
                 continue
             seen = max(seen, at)
-            if mark(text) not in known and (text := text[:_CONVERSATION_USER_CHARS].strip()):
+            if _said_mark(text, answered) not in known and (text := text[:_CONVERSATION_USER_CHARS].strip()):
                 rows += [reply] if reply else []
                 rows.append((at, path.name, n, _turn("User", text)))
             reply = None
@@ -2364,7 +2377,7 @@ def _remember_explicit(messages, ctx, before_embed=None) -> None:
     if not rest and set(statuses) <= {"saved", "exists"}:
         # All of the message is stored: a pass does not learn it a second time.
         from localm.memory import position
-        position.add_marks(store.path, "logs", [user_written_text(last)[:_CONVERSATION_USER_CHARS]])
+        position.add_marks(store.path, "logs", [t.mark for t in _user_turns(messages)[-1:]])
     status = ctx.state["memory_saved"]["status"]
     from localm.debuglog import logger
     logger.debug("memory: explicit remember request handled (%s)", status)

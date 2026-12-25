@@ -137,10 +137,10 @@ def marks(store: Path, source: str) -> frozenset:
     return frozenset((_load(store) or {}).get(source, {}).get("marks", ()))
 
 
-def add_marks(store: Path, source: str, texts: Iterable[str]) -> None:
-    """The turns with *texts* were read out of order: a pass does not read them again."""
+def add_marks(store: Path, source: str, new: Iterable[str]) -> None:
+    """The turns with the marks *new* were read out of order: a pass does not read them again."""
     known = (_load(store) or {}).get(source, {}).get("marks", [])
-    _change(store, source, marks=list(dict.fromkeys([*known, *map(mark, texts)]))[-_MAX_MARKS:])
+    _change(store, source, marks=list(dict.fromkeys([*known, *new]))[-_MAX_MARKS:])
 
 
 def follow(store: Path, source: str, start: float, learning: bool) -> None:

@@ -55,10 +55,10 @@ def read(monkeypatch):
     return seen
 
 
-def _log(home, name, at, text):
+def _log(home, name, at, text, kind="user"):
     path = home / "sessions" / f"{name}.jsonl"
     with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps({"t": NOW + at, "type": "user", "data": {"content": text}}) + "\n")
+        f.write(json.dumps({"t": NOW + at, "type": kind, "data": {"content": text[:2000]}}) + "\n")
     os.utime(path, ((NOW + at) / 1000,) * 2)
 
 
@@ -139,20 +139,41 @@ def test_two_messages_without_a_reply_are_known_from_the_log(home, read):
     assert _press([NURSE[0], {"role": "user", "content": "What do I cook today?"}])["status"] == "ask"
 
 
-@pytest.mark.parametrize("same_chat", [True, False])
-def test_a_short_answer_counts_as_read_only_in_its_own_chat(home, read, same_chat):
-    first = "I want to talk about what I eat, all right?"
-    _log(home, "s1", 1, first if same_chat else "Shall we begin with the garden, then?")
-    _log(home, "s1", 2, "Yes.")
-    if not same_chat:
-        _log(home, "s2", 3, first)
+@pytest.mark.parametrize("before", ["Are you a vegetarian?", "<think>Hm.</think>Are you a vegetarian? " + "Tell me. " * 900])
+def test_a_short_answer_is_left_out_after_the_same_question_only(home, read, before):
+    _log(home, "s1", 1, "Shall we begin with the garden, then?")
+    _log(home, "s1", 2, before, "llm")
+    _log(home, "s1", 3, "Yes.")
     _automatic_pass()
-    chat = [{"role": "user", "content": first}, {"role": "assistant", "content": "Are you a vegetarian?"}, {"role": "user", "content": "Yes."}]
-    answer = _press(chat)
-    if same_chat:
-        assert answer["status"] == "ask"
-    else:
-        assert read[-1] == "Assistant: Are you a vegetarian?\nUser: Yes."
+    asked = [{"role": "assistant", "content": before}, {"role": "user", "content": "Yes."}]
+    other = [{"role": "assistant", "content": "Do you live in Leeds?"}, {"role": "user", "content": "Yes."}]
+    assert _press(asked)["status"] == "ask"
+    known = _press(other)
+    assert known["status"] == "ok" and read[-1] == "Assistant: Do you live in Leeds?\nUser: Yes."
+    _log(home, "s2", 4, "Do you like tennis?", "llm")
+    _log(home, "s2", 5, "Yes.")
+    _automatic_pass()
+    assert read[-1] == "Assistant: Do you like tennis?\nUser: Yes."
+
+
+def test_a_long_message_is_known_from_the_log_that_holds_its_beginning(home, read):
+    long = "  I'm a nurse in Leeds.\n\n" + "The garden   is wide.\n" * 300
+    _log(home, "s1", 1, long)
+    _automatic_pass()
+    _delete_all()
+    chat = [{"role": "user", "content": long}]
+    assert _press(chat)["status"] == "ask" and _items() == []
+    after = [*chat, {"role": "user", "content": TENNIS[0]["content"]}]
+    assert _press(after)["read"][0] == _marks(TENNIS[0])[0] and "nurse" not in read[-1]
+
+
+def test_a_pass_does_not_read_what_the_button_has_read(home, read):
+    chat = [NURSE[0], {"role": "user", "content": "What do I cook today?"}]
+    _press(chat)
+    _delete_all()
+    _log(home, "s1", 1, "I'm a nurse in Leeds.\n\nWhat do I cook today?")
+    _automatic_pass()
+    assert len(read) == 1 and _items() == []
 
 
 def test_a_fact_asked_for_and_deleted_does_not_come_back_without_a_question(home, read):
