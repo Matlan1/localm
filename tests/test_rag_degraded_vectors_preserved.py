@@ -239,22 +239,19 @@ def test_the_scheduled_job_output_states_the_degrade(base, docs):
 #  An unmounted mount point is not an available root                          #
 # --------------------------------------------------------------------------- #
 
-def test_an_empty_mount_point_with_indexed_docs_is_skipped_whole(base, docs,
-                                                                monkeypatch):
+def test_an_empty_folder_with_indexed_docs_is_skipped_whole(base, docs):
     """A POSIX unmount leaves the mount point as a real, existing, EMPTY dir, so
     is_dir() calls it available, every document under it fails exists(), and an
     explicit --prune-missing run wipes the folder's whole index - the opposite of
     the documented "an unplugged drive cannot destroy the index".
 
-    Windows has no unmounted-but-present mount point to create for real, so
-    os.path.ismount is the ONE thing faked here; the empty folder, the vanished
-    files, the prune request and the index are all real.
+    Nothing tells that folder from one somebody emptied: os.path.ismount is False
+    for both. tests/test_rag_gone.py takes a real drive away.
     """
     coll = _indexed(base, docs)
     root = str(docs.resolve())
     for f in docs.iterdir():
         f.unlink()
-    monkeypatch.setattr(os.path, "ismount", lambda p: str(p) == root)
 
     result = coll.resync(embed_fn=None, policy=None, prune_missing=True)
 
@@ -265,12 +262,13 @@ def test_an_empty_mount_point_with_indexed_docs_is_skipped_whole(base, docs,
     assert coll.stats()["n_docs"] == 2, "the index was modified anyway"
 
 
-def test_an_ordinary_empty_folder_still_prunes(base, docs):
-    """The control that keeps the guard narrow: same empty folder, same vanished
-    files, but NOT a mount point, so an explicit prune still works."""
+def test_a_folder_with_anything_left_in_it_still_prunes(base, docs):
+    """The control that keeps the guard narrow: the same vanished files, but the
+    folder is not empty, so an explicit prune still works."""
     coll = _indexed(base, docs)
     for f in docs.iterdir():
         f.unlink()
+    (docs / "sub").mkdir()
 
     result = coll.resync(embed_fn=None, policy=None, prune_missing=True)
 

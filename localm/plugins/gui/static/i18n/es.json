@@ -1535,6 +1535,8 @@
   "knowledge.gone.kept.one": "Se conserva {count} entrada, porque vuelve a estar o no se pudo comprobar.",
   "knowledge.gone.kept.other": "Se conservan {count} entradas, porque vuelven a estar o no se pudieron comprobar.",
   "knowledge.gone.unsure": "LocaLM no ha podido acceder ahora a la carpeta {folder}, así que sus documentos no cuentan como perdidos.",
+  "knowledge.gone.empty.one": "La carpeta {folder} está vacía. En ella había {count} documento. ¿Quizá solo es que la unidad no está conectada?",
+  "knowledge.gone.empty.other": "La carpeta {folder} está vacía. En ella había {count} documentos. ¿Quizá solo es que la unidad no está conectada?",
   "knowledge.info.documents": "Documentos",
   "knowledge.info.keyFile": "archivo de claves, solo tú puedes buscar en él",
   "knowledge.info.keysInside": "contiene archivos de claves, solo tú puedes buscar en él",

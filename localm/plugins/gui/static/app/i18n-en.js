@@ -1613,6 +1613,8 @@ export const I18N_EN = {
   "knowledge.gone.kept.one": "{count} entry stays, because it is there again or could not be looked at.",
   "knowledge.gone.kept.other": "{count} entries stay, because they are there again or could not be looked at.",
   "knowledge.gone.unsure": "The folder {folder} did not answer just now, so its documents do not count as gone.",
+  "knowledge.gone.empty.one": "The folder {folder} is empty. {count} document came from it. Is its drive perhaps not connected?",
+  "knowledge.gone.empty.other": "The folder {folder} is empty. {count} documents came from it. Is its drive perhaps not connected?",
   "knowledge.info.documents": "Documents",
   "knowledge.info.keyFile": "key file, only you can search it",
   "knowledge.info.keysInside": "key files inside, only you can search it",

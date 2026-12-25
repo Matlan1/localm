@@ -1535,6 +1535,8 @@
   "knowledge.gone.kept.one": "{count} entrée reste, car elle est de nouveau là ou n'a pas pu être vérifiée.",
   "knowledge.gone.kept.other": "{count} entrées restent, car elles sont de nouveau là ou n'ont pas pu être vérifiées.",
   "knowledge.gone.unsure": "LocaLM n'a pas pu accéder au dossier {folder} à l'instant, ses documents ne comptent donc pas comme manquants.",
+  "knowledge.gone.empty.one": "Le dossier {folder} est vide. {count} document s'y trouvait. Le lecteur n'est peut-être pas connecté ?",
+  "knowledge.gone.empty.other": "Le dossier {folder} est vide. {count} documents s'y trouvaient. Le lecteur n'est peut-être pas connecté ?",
   "knowledge.info.documents": "Documents",
   "knowledge.info.keyFile": "fichier de clés, vous seul pouvez y chercher",
   "knowledge.info.keysInside": "contient des fichiers de clés, vous seul pouvez y chercher",
