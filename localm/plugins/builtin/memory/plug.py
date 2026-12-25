@@ -145,9 +145,13 @@ def _persist_enabled() -> bool:
     rest of the app, memory treats privacy as FULLY off: this gates recall too, so
     no past facts are injected in privacy mode (not just "no new traces"). A
     request that carries privacy mode to a server in another mode
-    (``audit.request_is_privacy``) counts as privacy mode."""
-    from localm.audit import SessionMode, effective_mode, request_is_privacy
-    return not request_is_privacy() and effective_mode("chat") != SessionMode.PRIVACY
+    (``audit.request_is_privacy``) counts as privacy mode, unless it is a chat of
+    the owner that its own mode keeps (``audit.request_chat_is_kept``)."""
+    from localm.audit import (SessionMode, effective_mode, request_chat_is_kept,
+                              request_is_privacy)
+    if request_is_privacy() and not request_chat_is_kept():
+        return False
+    return effective_mode("chat") != SessionMode.PRIVACY
 
 
 def _recall_enabled() -> bool:
@@ -1870,7 +1874,10 @@ def _memory_outlet(text, messages, ctx):
         # Owner (ADMIN scope) collapses to the shared "owner" namespace, matching
         # memory_principal on the request-based paths and the recall inlet. Shared with
         # _memory_inlet via _ctx_principal, so reads and writes use one namespace.
-        _maybe_auto_consolidate(_ctx_principal(ctx))
+        # A pass reads the session logs, and the server writes none for a private request.
+        from localm.audit import request_is_privacy
+        if not request_is_privacy():
+            _maybe_auto_consolidate(_ctx_principal(ctx))
     except Exception as e:
         from localm.debuglog import logger
         logger.debug("memory outlet skipped: %s", e)
