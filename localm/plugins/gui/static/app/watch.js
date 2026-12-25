@@ -17,7 +17,7 @@ const LASTING_GET = /^\/api\/(models\/packages\/install|plugins\/[^/]+\/install-
 const LASTING_POST = new RegExp("^/(v1/chat/completions|api/(web/(lookups|search|fetch)|models/(load|unload)|media/runtimes/unload" +
   "|jobs/[^/]+/run|voice/transcribe|memory/consolidate|coder/(episodes/consolidate|sessions(/[^/]+/(compact|estimate|model|cwd))?)))$");
 
-const watchLocks = () => (typeof navigator === "undefined" ? undefined : navigator.locks);
+let watchLocks = null;       // navigator.locks; missing on a page over plain http from another device
 const placeNumbers = [...Array(WATCH_PLACES).keys()];
 const aborted = () => new DOMException("The request was aborted.", "AbortError");
 
@@ -26,7 +26,7 @@ const aborted = () => new DOMException("The request was aborted.", "AbortError")
 function takePlace(i, options, lost) {
   return new Promise((resolve) => {
     let free = null;
-    watchLocks().request(`localm-place-${i}`, options, (lock) => {
+    watchLocks.request(`localm-place-${i}`, options, (lock) => {
       if (!lock) { resolve(null); return null; }
       return new Promise((done) => { free = done; resolve(done); });
     }).catch(() => (free ? lost?.() : resolve(null)));
@@ -46,7 +46,7 @@ async function freePlace(lost) {
 async function lastingPlace(signal) {
   const got = await freePlace();
   if (got) return got.free;
-  const { held } = await watchLocks().query();
+  const { held } = await watchLocks.query();
   const i = placeNumbers.find((n) => held.some((lock) => lock.name === `localm-watching-${n}`));
   const taken = i === undefined ? null : await takePlace(i, { steal: true });
   if (taken) return taken;
@@ -67,16 +67,16 @@ let lastingHere = 0;
  *  is given back when its event stream has ended, or with the answer when it is none.
  *  Without navigator.locks this window's own stream makes room. */
 async function onPlace(start, signal) {
-  const free = watchLocks() ? await lastingPlace(signal) : () => {};
+  const free = watchLocks ? await lastingPlace(signal) : () => {};
   lastingHere += 1;
-  if (!watchLocks()) reopen();
+  if (!watchLocks) reopen();
   let over = false;
   const done = () => {
     if (over) return;
     over = true;
     lastingHere -= 1;
     free();
-    if (!watchLocks()) reopen();
+    if (!watchLocks) reopen();
   };
   try {
     const r = await start();
@@ -140,16 +140,16 @@ async function connect() {
   if (!sources.length) return;
   const wanted = !document.hidden || atWork();
   let place = null;
-  if (watchLocks() && wanted) {
+  if (watchLocks && wanted) {
     place = await freePlace(() => { if (watching === me) reopen(0); });
     if (watching !== me) { place?.free(); return; }
     if (place) {
-      watchLocks().request(`localm-watching-${place.i}`, () => new Promise((end) => {
+      watchLocks.request(`localm-watching-${place.i}`, () => new Promise((end) => {
         if (me.signal.aborted) end(); else me.signal.addEventListener("abort", end);
       }));
     }
   }
-  const hold = watchLocks() ? !!place : wanted && !lastingHere;
+  const hold = watchLocks ? !!place : wanted && !lastingHere;
   try {
     const query = new URLSearchParams(sources.map((s) => ["s", s.name === "live" ? s.name : `${s.name}:${s.at}`]));
     if (!hold) query.set("hold", "0");
@@ -189,7 +189,7 @@ async function readFrames(reader, sources, hold, me) {
       else for (const s of followed) if (s.started) s.out.enqueue(bytes.encode(frame + "\n\n"));
     }
     // A hidden window gives its place back once nothing is at work in it.
-    if (hold && watchLocks() && document.hidden && !atWork()) { watching = null; reopen(0); return; }
+    if (hold && watchLocks && document.hidden && !atWork()) { watching = null; reopen(0); return; }
   }
 }
 
@@ -219,6 +219,7 @@ let rawFetch = null;
 export function boundedFetch(raw) {
   rawFetch = raw;
   if (typeof ReadableStream === "undefined" || typeof Response === "undefined") return raw;
+  watchLocks = navigator.locks;
   document.addEventListener("visibilitychange", () => { if (followed.length) reopen(); });
   window.addEventListener("pagehide", () => { pageLeft = true; clearTimeout(watchTimer); watching?.abort(); watching = null; });
   window.addEventListener("pageshow", () => { if (pageLeft) { pageLeft = false; reopen(); } });
