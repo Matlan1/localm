@@ -9,6 +9,7 @@ import { MIB, $, authHeaders, checkModelsBeforeGenerate, createJobPreview, creat
 import { t } from "../app/i18n.js";
 import { bindReloadToggle, createGallery, createJobFollower, playerDetail, reportMediaLoadFailure, videoPreview, refreshReloadToggle } from "../app/media-gallery.js";
 import { createNativeGenControls, createNativeModelPicker, mountEnhanceButton } from "../app/native-models.js";
+import { createComfyCard, resumeComfySetup } from "../app/comfy-card.js";
 import { createNativeWorkflowCard, nwfNumber, nwfSetField, nwfSetSelect } from "../app/native-workflows.js";
 import { chatPageModelChoice } from "../app/slash.js";
 import { hideStop, showStop } from "./images.js";
@@ -36,7 +37,8 @@ const videoGallery = createGallery({
   beforeRefresh: () => {
     refreshVideoBackend();
     refreshReloadToggle("video", "video-reload-llm");
-    videoJobs.adopt("video", (jobId) => runVideoJob(async () => jobId));
+    videoJobs.adopt("video", (jobId) => runVideoJob(async () => jobId, false));
+    if (!videoJobs.busy) resumeComfySetup("video", $("video-log"));
   },
 
   buildPreview: videoPreview,
@@ -341,7 +343,7 @@ chatPageModelChoice.video = videoPageModelChoice;
 /* Run one video job on this page: *start(log)* resolves to the job id to
    follow (null when nothing was started); its log lines, live preview and
    result fill the page, and the end status is toasted. */
-async function runVideoJob(start) {
+async function runVideoJob(start, mayRepeat = true) {
   $("video-generate").disabled = true;
   videoLivePreview.clear();
   const log = $("video-log");
@@ -353,11 +355,12 @@ async function runVideoJob(start) {
     if (!jobId) return;
     showStop("video-stop", jobId);
     const missing = createMissingModelOffer(log);
-    const end = await streamJob(jobId, (line) => {
-      if (!missing.show(line)) return;
+    const comfy = createComfyCard("video", log, mayRepeat && (() => videoJobs.run(() => runVideoJob(start))));
+    const end = await streamJob(jobId, (line, raw) => {
+      if (!missing.show(line) || !comfy.show(raw)) return;
       log.textContent += line + "\n";
       log.scrollTop = log.scrollHeight;
-    }, undefined, videoLivePreview.show, missing.onEvent);
+    }, undefined, videoLivePreview.show, (ev) => { missing.onEvent(ev); comfy.onEvent(ev); });
     videoLivePreview.clear();
     if (end.status === "done" && end.result) {
       toast(t("video.generatedToast"));
@@ -373,6 +376,7 @@ async function runVideoJob(start) {
     } else {
       toast(t("video.generationStatus", { status: jobStatusWord(end.status) }), end.status !== "cancelled");
       await missing.offer();
+      await comfy.offer();
     }
   } catch (e) {
     toast(t("video.generationFailed", { message: e.message }), true);
