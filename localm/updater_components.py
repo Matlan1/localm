@@ -44,6 +44,7 @@ import json
 import os
 import posixpath
 import re
+import sys
 import shlex
 import shutil
 import subprocess
@@ -521,6 +522,30 @@ def amd_libraries_left(installed, built: str) -> list:
     return [n for n in installed if own and n.startswith(_AMD_LIBRARIES) and n not in own]
 
 
+def amd_builds(venv: Path, wanted: list, locked: dict) -> tuple:
+    """``(index, packages)``: those of *wanted*, ``(name, version)``, that AMD builds for each
+    family of cards under one version (none beside AMD's packages per chip), and the index of
+    the family that PyTorch in *venv* is for, which its package ``rocm`` or else its only
+    library package names; "" when neither does. One that *locked* (``{(name, version): url}``)
+    has from that index is left out on Windows, whose files a lock names."""
+    from localm import hwdetect
+    site = site_packages(venv) or venv
+    names = [_canon(n) for n, _v in wanted]
+    there = {*names, *dists(site)}
+    if any(n.startswith("rocm-sdk-device-") for n in there):
+        return "", []
+    versions = {(dists(site).get("rocm") or {}).get("version"), *(v for n, v in wanted if _canon(n) == "rocm")}
+    amd = [(w, url) for n, w in zip(names, wanted, strict=True) for url in [locked.get((n, w[1]), "")]
+           if n == "rocm" or n.startswith("rocm-sdk-") or (n in hwdetect.TORCH_PIN_PACKAGES and (
+               url.startswith(hwdetect._AMD_WHEELS) or w[1].partition("+rocm")[2] in versions - {None, ""}))]
+    built = hwdetect.amd_torch_built_for(site)
+    found = {hwdetect.amd_rocm_index(f) for f in ([built] if built else hwdetect.AMD_ROCM_FAMILIES)
+             if built or any(n.startswith(_AMD_LIBRARIES) and not amd_libraries_left([n], f)
+                             for n in there)} - {""}
+    index = found.pop() if len(found) == 1 else ""
+    return index, [w for w, url in amd if not index or sys.platform != "win32" or not url.startswith(index)]
+
+
 def _requirements_in(args) -> list:
     """The requirement strings among pip install *args* (not options or their
     values)."""
@@ -853,15 +878,17 @@ def _plan_torch(tree: Path, installed_root: Path, deep: bool, new_maker: bool = 
     installed when its build label is one either tree's setup installs from
     its wheel sources (:func:`torch_labels`), or, against an exact pin, a build
     of the pin's family; any other build is the user's and is kept, and so is one for
-    another maker's cards unless *new_maker*."""
+    another maker's cards unless *new_maker*, with which a missing one is installed too: every
+    setup installs it with the runtime of a card and leaves it out for the processor."""
     out = _new("pytorch")
     site = site_packages(Path(installed_root) / ".venv")
     if site is None:
         return out
     installed = dists(site)
-    if "torch" not in installed:
+    there = "torch" in installed
+    if not there and not new_maker:
         return out
-    out.update(installed=True, current=_describe_torch(installed))
+    out.update(installed=there, current=_describe_torch(installed) if there else None)
     if not deep:
         out["check"] = True
         return out
@@ -876,11 +903,11 @@ def _plan_torch(tree: Path, installed_root: Path, deep: bool, new_maker: bool = 
     if not spec:
         return out
     reqs, commands, line = torch_step(tree, spec)
-    have = installed["torch"]["version"]
+    have = installed["torch"]["version"] if there else ""
     label = _local_label(have)
     wanted = out["wanted"] = line or _torch_req_label(reqs)
     known = torch_labels(tree) | torch_labels(Path(installed_root))
-    ours = label is not None and (label in known or (
+    ours = not there or label is not None and (label in known or (
         line is None and wanted is not None and _family(label) == _family(wanted)))
     if not ours or (not new_maker and wanted and _family(label) != _family(wanted)):
         if wanted and label != wanted:
@@ -889,7 +916,7 @@ def _plan_torch(tree: Path, installed_root: Path, deep: bool, new_maker: bool = 
                            f"{wanted} build for the {backend} runtime")
         return out
     problems = unsatisfied(reqs, installed) + other_amd_family(reqs, site)
-    if line and label != line and not _newer_cuda_line_works(label, line):
+    if there and line and label != line and not _newer_cuda_line_works(label, line):
         problems.append(f"torch {have} (wants the {line} build)")
     if not problems:
         return out

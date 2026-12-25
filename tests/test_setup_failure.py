@@ -173,7 +173,7 @@ def _package(root, name, version="1.0", files=None, record=None):
     site = root / ".venv" / "Lib" / "site-packages"
     info = site / f"{name}-{version}.dist-info"
     info.mkdir(parents=True)
-    (info / "METADATA").write_text("Name: x", encoding="utf-8")
+    (info / "METADATA").write_text(f"Name: {name}\nVersion: {version}\n", encoding="utf-8")
     rows = []
     for file, (content, listed) in (files or {}).items():
         if content is not None:
@@ -213,6 +213,17 @@ def test_a_package_without_record_is_reinstalled_and_removed_only_beside_a_whole
         "--reinstall-package=alone", "--reinstall-package=zeroed"]
     assert (site / "alone-1.0.dist-info").exists()
     assert not (site / "twice-1.0.dist-info").exists() and (site / "twice-2.0.dist-info").exists()
+
+
+def test_a_description_or_a_list_that_says_nothing_is_a_broken_package(tmp_path):
+    site = tmp_path / ".venv" / "Lib" / "site-packages"
+    for name, file, content in [("empty", "METADATA", b""), ("zeroed", "METADATA", b"\0" * 64),
+                                ("nameless", "METADATA", b"Metadata-Version: 2.1\nVersion: 1.0\n"),
+                                ("garbled", "RECORD", b"\xff\xfe\x00garbled.py,,3\n")]:
+        _package(tmp_path, name, files={f"{name}.py": (b"abc", 3)})
+        (site / f"{name}-1.0.dist-info" / file).write_bytes(content)
+    assert sf.repair_args(["uv", "sync"], tmp_path) == ["--reinstall-package=garbled"]
+    assert [p.name for p in site.glob("*.dist-info")] == ["garbled-1.0.dist-info"]
 
 
 def test_a_record_that_cannot_be_read_now_changes_nothing(tmp_path):

@@ -17,7 +17,7 @@ import ast
 import types
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
 from huggingface_hub.errors import (
     HfHubHTTPError, LocalEntryNotFoundError, XetDownloadError)
@@ -125,7 +125,7 @@ def test_require_loads_once_when_present(monkeypatch, tmp_path):
 # --------------------------------------------------------------------------- #
 
 def _http_error(status: int) -> HfHubHTTPError:
-    resp = httpx.Response(status, request=httpx.Request("GET", "https://hub.invalid/x"))
+    resp = httpx2.Response(status, request=httpx2.Request("GET", "https://hub.invalid/x"))
     return HfHubHTTPError(f"HTTP {status}", response=resp)
 
 
@@ -133,8 +133,8 @@ def _http_error(status: int) -> HfHubHTTPError:
     LocalEntryNotFoundError("offline and not in the cache"),
     _http_error(404),
     _http_error(503),
-    httpx.ConnectError("name resolution failed"),
-    httpx.ReadTimeout("read timed out"),
+    httpx2.ConnectError("name resolution failed"),
+    httpx2.ReadTimeout("read timed out"),
     XetDownloadError("xet transfer failed"),
 ], ids=["offline", "http404", "http503", "connect", "timeout", "xet"])
 def test_fetch_skips_on_network_and_hub_conditions(monkeypatch, exc):
@@ -184,7 +184,7 @@ def test_fetch_returns_the_path_and_forwards_kwargs(monkeypatch):
 @pytest.mark.parametrize("outcome", ["returns", "raises"], ids=["ok", "failing"])
 def test_fetch_disables_xet_for_the_call(monkeypatch, outcome):
     """During the download the xet transport is off, so a failed transfer is
-    one of the typed httpx errors and never hf_xet's own RuntimeError; the
+    one of the typed httpx2 errors and never hf_xet's own RuntimeError; the
     switch is restored afterwards whether the fetch returned or raised."""
     import huggingface_hub
     from huggingface_hub import constants

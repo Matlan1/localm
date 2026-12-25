@@ -203,6 +203,8 @@ export const REMEDIES = {
       "Retry with a different -n name, or 'localm alias' it in"] },
     { "to": "remedy.interrupted", "may": "models", "says": [
       "Delete its saved data with localm pull --delete-interrupted {any} and pull the model again to download the current version"] },
+    { "to": "remedy.setupRepairs", "says": [
+      "Run localm's setup again, which repairs that"] },
     { "to": "remedy.tryChat", "says": [
       "Try it: localm run <model>"] },
     { "to": "remedy.noRollback", "may": "settings", "says": [
@@ -274,6 +276,8 @@ export const REMEDIES = {
   "starts": [
     { "to": "said.latestNotRocm", "says": [
       "Note: '--tag latest' does not apply to the amd-rocm backend - it ships from lemonade-sdk's own release numbering ({any}), a different tag series, fixed by the localm release you are running. The setting stays and applies to every other backend"] },
+    { "to": "said.packageBroken", "says": [
+      "the package {name} is not complete ({any}), so it cannot be replaced safely"] },
     { "to": "said.runtimeCardAway", "says": [
       "kept the {backend} runtime {name}: no graphics card it can use is in this PC now"] },
     { "to": "said.netNoDownload", "says": [
@@ -549,6 +553,7 @@ export const REMEDIES = {
       "The package {package}: files of it are lost or changed ({any}). Install {name} {version} again"] },
     { "to": "load.notComplete", "says": [".; These Python packages are not complete", "; These Python packages are not complete", "These Python packages are not complete"] },
     { "to": "load.notAgain", "says": ["{package} {version} could not be installed again"] },
+    { "to": "load.amdUnknown", "says": ["AMD's PyTorch cannot be fetched again: what is left of it does not say which AMD cards it was made for"] },
     { "to": "load.noNetwork", "says": ["They could not be fetched, because localm may not use the network"] },
     { "to": "load.needsNetwork", "says": ["It needs the network"] },
     { "to": "load.notFinished", "says": ["these are no packages", "{program} is not a Python environment any more"] },
@@ -622,7 +627,7 @@ export const REMEDIES = {
     { "to": "scan.unreadEnd", "of": "not checked", "says": ["{name} could not be read to its end ({why})"] },
     { "to": "scan.tplMore", "of": "not checked", "says": ["{count} file(s) in additional_chat_templates were not read: at most {any} chat templates are checked per model"] },
     { "to": "scan.codeUnread", "of": "not checked", "says": ["{name} could not be read for the code check"] },
-    { "to": "scan.shardGone", "of": "not checked", "says": ["the weight file {name} named by {any} is missing"] },
+    { "to": "scan.shardGone", "of": "not checked", "list": "name", "says": ["weight files named by {any} are missing: {name}", "the weight file {name} named by {any} is missing"] },
     { "to": "scan.notJson", "of": "not checked", "says": ["{name} is not valid JSON ({why})"] },
     { "to": "scan.partGone", "of": "not checked", "says": ["split part {name} is missing"] },
     { "to": "scan.changed", "of": "not checked", "says": ["the file changed while it was scanned; scan it again"] },
@@ -1179,6 +1184,7 @@ const _cut = (list) => list.flatMap((remedy) => remedy.says.map((says) => ({ rem
 const _SCAN = _cut(REMEDIES.scan);
 const _SCAN_PARTS = _cut(REMEDIES.scanParts);
 
+const _digits = (count) => Number(String(count).replace(/,/g, "")).toLocaleString(currentLanguage());
 const _camel = (key) => key.replace(/_(\w)/g, (_whole, c) => c.toUpperCase());
 
 function _sentence(remedy, gaps) {
@@ -1249,7 +1255,8 @@ function _whole(line, entries, kind) {
     const why = gaps.why && _whole(gaps.why, _SCAN_PARTS, kind);
     if (!why && remedy.known) continue;
     if (/^\d+ bytes$/.test(gaps.path)) gaps.path = t("scanPart.bytes", { count: parseInt(gaps.path, 10) });
-    const more = (_all, count) => ` ${t("scanPart.more", { count })}`;
+    for (const [name, held] of Object.entries(gaps)) gaps[name] = held.replace(/\.\.\. \(([\d,]+) characters\)/g, (_all, count) => t("scanPart.length", { count: _digits(count) }));
+    const more = (_all, count) => ` ${t("scanPart.more", { count: _digits(count) })}`;
     if (remedy.list) gaps[remedy.list] = gaps[remedy.list].replace(/ and (\d+) more$/, more);
     return _sentence(remedy, why ? { ...gaps, why } : gaps);
   }

@@ -26,17 +26,18 @@ from localm.textguard import compose, compose_join, neutralise, untrusted_span
 from .consolidate import (ConsolidationModelError, ConsolidationReplyError, extract, judge_episode,
                           run_consolidation, summarize_session)
 from .corrections import PendingCorrection
-from .explicit import explicit_fact, explicit_facts
+from .explicit import explicit_fact, explicit_facts, explicit_request
 from .gating import writes_allowed
 from .record import MemoryRecord
 from .store import (K_CAP, MAX_TEXT_LEN, N_MAX, TRUSTED_SOURCES, DeferredEmbed,
-                    EmbedderUnavailable, MemoryStore, namespace_file, namespace_hash)
+                    EmbedderUnavailable, FactTooLong, MemoryStore, check_length, namespace_file,
+                    namespace_hash)
 
 __all__ = [
     "MemoryRecord", "MemoryStore", "PendingCorrection", "open_store",
     "render_memories", "run_consolidation", "extract", "summarize_session", "judge_episode",
     "ConsolidationModelError", "ConsolidationReplyError", "explicit_fact", "explicit_facts",
-    "writes_allowed", "principal_of",
+    "explicit_request", "FactTooLong", "check_length", "writes_allowed", "principal_of",
     "namespace_hash", "namespace_file", "MAX_TEXT_LEN", "N_MAX", "K_CAP",
     "TRUSTED_SOURCES", "DeferredEmbed", "EmbedderUnavailable", "MAX_INJECT", "INJECT_BLOCK_CHARS", "INJECT_LINE_CHARS",
 ]

@@ -1146,6 +1146,7 @@ function integrityDescribe(m) {
   if (res.verdict === "partial") return d("partial", "models.integrity.partial", (res.not_judged || []).map((line) => scanText(line, "left out")), "models.integrity.partialHint");
   if (res.verdict !== "findings") return d("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint");
   const lines = (res.findings || []).map((line, i) => scanText(line, (res.finding_codes || [])[i]));
+  if (res.finding_count > lines.length) lines.push(t("scanPart.more", { count: (res.finding_count - lines.length).toLocaleString(document.documentElement.lang) }));
   if (res.acknowledged) return d("kept", "models.integrity.kept", lines, "models.integrity.keptHint");
   return res.severity !== "medium"
     ? d("unsafe", "models.integrity.findings", lines, "models.integrity.findingsHint")

@@ -5604,7 +5604,10 @@ def _valid_session(token):
     rather than each calling ``sessions.lookup()`` and re-deciding: a bare lookup
     returns a record that this function would REJECT (a key's session whose key has
     since been revoked or expired), so a second reader written against ``lookup``
-    would honour a session that auth already refuses everywhere else."""
+    would honour a session that auth already refuses everywhere else.
+
+    The ``scopes`` of a named key's session are the ones the key holds now, not the
+    ones recorded at sign-in."""
     if not token:
         return None
     from localm import sessions
@@ -5616,9 +5619,11 @@ def _valid_session(token):
         # owning key against the live keystore every request, so revoking or
         # expiring it cuts the session off (parity with the bearer path's
         # per-request verify()).
-        from localm.auth import key_hash_live
-        if not key_hash_live(rec.get("key_hash")):
+        from localm.auth import scopes_for_key_hash
+        held = scopes_for_key_hash(rec.get("key_hash"))
+        if held is None:
             return None
+        rec = {**rec, "scopes": sorted(held)}
     return rec
 
 
@@ -5661,8 +5666,8 @@ def _principal_from_token(token, source):
 
     A ``header`` token is a raw API key -> ``auth.key_grant()``. A ``cookie`` token is
     now an OPAQUE SESSION ID -> the server-side session store (``localm.sessions``),
-    which returns the scope / owning-key / fs-access / rag-roots SNAPSHOT taken at
-    login. So a cookie session stays valid across an owner-key roll (the reported
+    which returns the owning-key / fs-access / rag-roots SNAPSHOT taken at login; the
+    scopes are the ones a named key holds now (``_valid_session``). So a cookie session stays valid across an owner-key roll (the reported
     bug), and the durable key never has to live in the cookie. ``key_hash`` is the
     sha256 of the key that minted the session, so ``principal_id`` over a cookie
     matches the same key presented as a bearer (job ownership parity). ``rag_roots``
@@ -10312,7 +10317,9 @@ def _memory_used_header(ctx) -> dict:
     compact ASCII JSON, header-safe: ``{"n":<int>,"degrade":<reason|null>,"items":
     [{"id","text","source","kind"}...],"saved":{"text","status"}}`` (``saved`` only
     when the message asked to remember something; with several facts it holds
-    ``"facts":[{"text","status"}...]`` in place of ``text``) -
+    ``"facts":[{"text","status"}...]`` in place of ``text``; status "too_long" comes with
+    ``chars`` and ``limit``, and ``"rest":{"text"}`` is what the request goes on with and
+    was not saved) -
     json.dumps(ensure_ascii=True) escapes newlines and non-ASCII, so the blob is a
     single header-legal line. Each text is cut (``_cut_for_header``) so that the
     whole value stays under MEMORY_HEADER_BYTES."""

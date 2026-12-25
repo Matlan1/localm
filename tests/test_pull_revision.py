@@ -16,7 +16,7 @@ from unittest.mock import MagicMock
 import hashlib
 import os
 
-import httpx
+import httpx2
 import pytest
 
 from localm import model_manager as mm
@@ -29,8 +29,8 @@ OTHER_COMMIT = "b" * 40
 BODY = b"weights" * 100
 
 
-def _response(status: int) -> httpx.Response:
-    return httpx.Response(status, request=httpx.Request("GET", "https://huggingface.co/api"))
+def _response(status: int) -> httpx2.Response:
+    return httpx2.Response(status, request=httpx2.Request("GET", "https://huggingface.co/api"))
 
 
 class TestSplitHfRevision:
@@ -194,7 +194,7 @@ class TestResolveHfRevision:
             "denied", response=_response(401)), "denied"),
         (lambda: __import__("huggingface_hub.errors", fromlist=["x"]).HfHubHTTPError(
             "boom", response=_response(503)), "unreachable"),
-        (lambda: httpx.ConnectError("no route"), "unreachable"),
+        (lambda: httpx2.ConnectError("no route"), "unreachable"),
         (lambda: OSError("offline"), "unreachable"),
     ])
     def test_a_failure_that_is_not_a_missing_revision_is_never_called_one(
@@ -253,7 +253,7 @@ class TestPullAtARevision:
         assert hub.snapshots == [] and hub.downloads == []
 
     def test_an_unreachable_hub_is_not_reported_as_a_missing_revision(self, hub, capsys):
-        hub.info_error = httpx.ConnectError("no route")
+        hub.info_error = httpx2.ConnectError("no route")
         assert mm.pull_model("o/r@4.0bpw:w.safetensors", name="m", model_type="llm") is False
         out = " ".join(capsys.readouterr().out.split())
         assert "could not reach Hugging Face" in out and "no branch, tag or commit" not in out
@@ -337,7 +337,7 @@ class TestFullRepoAtARevision:
 
         def listing_fails(self, repo_id, revision=None, files_metadata=False, **kw):
             if files_metadata:
-                raise httpx.ConnectError("dropped")
+                raise httpx2.ConnectError("dropped")
             return real(self, repo_id, revision, files_metadata, **kw)
 
         monkeypatch.setattr(_FakeApi, "model_info", listing_fails)
