@@ -129,14 +129,14 @@ def test_a_file_that_cannot_be_read_is_not_shown_as_new(live, monkeypatch):
     s, _ = live
     call = _call("write_file", path="release.sh", content="x\n")
     assert "-one\n" in s._diff_preview(call)
-    real = Path.read_text
+    real = Path.read_bytes
 
     def locked(self, *a, **k):
         if self.name == "release.sh":
             raise PermissionError("locked")
         return real(self, *a, **k)
 
-    monkeypatch.setattr(Path, "read_text", locked)
+    monkeypatch.setattr(Path, "read_bytes", locked)
     assert s._diff_preview(call) is None
 
 

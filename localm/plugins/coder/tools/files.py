@@ -788,12 +788,12 @@ def _plan_write(cwd: Path, path: str, content: str):
     if old is not None and like is None:
         return f"write_file was NOT run: {_not_text(rel)}."
     before = "" if like is None else textfile.line_feeds(like.text)
-    unfit = like and textfile.unwritable(like, content.removeprefix("\ufeff") if like.bom else content)
-    if unfit:
-        return f"write_file was NOT run and {rel} is unchanged: it would hold {unfit}."
     broken = _refusal_reason(p, before if existed else None, content, whole=True)
     if broken:
         return _write_refusal(rel, existed, broken, content)
+    unfit = like and textfile.unwritable(like, content.removeprefix("\ufeff") if like.bom else content)
+    if unfit:
+        return f"write_file was NOT run and {rel} is unchanged: it would hold {unfit}."
     data = _written_bytes(content, like)
     if existed and data == old:
         return f"{rel} already holds exactly this content: nothing changed"
@@ -2998,10 +2998,6 @@ def tool_search_replace(
         if like is None:
             binary.append(str(rel))
             continue
-        unfit = textfile.unwritable(like, new_text)
-        if unfit:
-            return ToolResult.error(
-                f"search_replace {_NO_FILE_CHANGED}{rel} would hold {unfit}.")
         if _restricted and (
                 unwritable_component(rel.parts) is not None
                 or unwritable_file_name(fp.name)
@@ -3016,6 +3012,10 @@ def tool_search_replace(
                 f"search_replace {_NO_FILE_CHANGED}{rel} would "
                 f"have a {cut}. Make `replacement` close every bracket, brace and "
                 "string it opens.")
+        unfit = textfile.unwritable(like, new_text)
+        if unfit:
+            return ToolResult.error(
+                f"search_replace {_NO_FILE_CHANGED}{rel} would hold {unfit}.")
         changes.append((fp, rel, new_text, len(matches), old_bytes))
         note = _joined_lines_note(rel, text, new_text, joined)
         if note:

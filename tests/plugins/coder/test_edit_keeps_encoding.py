@@ -216,6 +216,7 @@ def test_undo_gives_back_the_file_byte_for_byte_and_the_diff_shows_its_character
     data = TEXT.encode("cp1252")
     (tmp_path / name).write_bytes(data)
     agent = _agent(tmp_path, auto_approve=True)
+    agent._shown_messages = [{"role": "user", "content": TEXT}]
     agent._execute_tools([call], interactive=False)
     assert (tmp_path / name).read_bytes() == data.replace(b"int a = 1;", b"int a = 9;")
     assert "// ma\u00f1ana" in agent.session_diff() and "\ufffd" not in agent.session_diff()
