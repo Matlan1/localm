@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from typing import Iterable
 
+from localm.textlang import as_one
+
 LEX_MIN_OVERLAP = 2
 GENERIC_DF = 0.30
 GENERIC_MIN_CORPUS = 8
@@ -33,12 +35,14 @@ def generic_tokens(corpus: list[set]) -> frozenset:
 
 
 def lexical_match(query_tokens: Iterable[str], record_tokens: Iterable[str],
-                  generic: frozenset = frozenset()) -> bool:
-    """True when the record shares enough distinctive words with the query.
+                  generic: frozenset = frozenset(), query: str = "") -> bool:
+    """True when the record shares enough distinctive words with the query. The pieces of a
+    word that the text *query* writes with a hyphen or an apostrophe are one word, which the
+    record shares when it has them all.
 
     A query made only of generic words, or sharing none, never matches."""
     q = set(query_tokens) - generic
     if not q:
         return False
-    shared = q & set(record_tokens)
-    return len(shared) >= max(1, min(LEX_MIN_OVERLAP, len(q)))
+    words, held = as_one(q, query), set(record_tokens)
+    return sum(word <= held for word in words) >= max(1, min(LEX_MIN_OVERLAP, len(words)))

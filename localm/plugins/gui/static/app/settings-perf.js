@@ -2887,7 +2887,7 @@ export async function rememberFact(fact) {
     });
     const data = await r.json();
     if (!r.ok) throw memoryRefusal(data, r);
-    toast(data.status === "exists" ? t("chat.memory.exists", { text: fact }) : t("memory.remembered"));
+    toast(data.status === "exists" ? t("chat.memory.exists", { text: fact.length > 200 ? fact.slice(0, 200) + "..." : fact }) : t("memory.remembered"));
     refreshMemory();
   } catch (e) {
     returnComposer(conv || currentConv() || { id: "" }, { text: "/remember " + fact, attachments: [], docs: [], clips: [] });

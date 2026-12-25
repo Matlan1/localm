@@ -52,10 +52,10 @@ def _whole(folder):
     return tr.AutoModelForCausalLM.from_pretrained(folder, device_map="cpu", dtype=torch.float32)
 
 
-def _on_demand(folder, capacity):
+def _on_demand(folder, capacity, margin=10 ** 9):
     od.prepare()
     model = tr.AutoModelForCausalLM.from_pretrained(folder, device_map={"": "cpu"}, dtype=torch.float32)
-    store = od.attach(model, str(folder), "cpu", capacity)
+    store = od.attach(model, str(folder), "cpu", capacity, margin)
     return model, store
 
 
@@ -122,6 +122,27 @@ def test_the_store_drops_the_least_recently_used_expert_first(tmp_path, restored
     assert list(store._held) == [(1, 0), (1, 2)] and store.held_bytes == size * 2
 
 
+def test_a_dropped_expert_leaves_its_memory_to_the_next_one(tmp_path):
+    folder = _checkpoint(tmp_path / "m")
+    state = load_file(str(folder / "model.safetensors"))
+
+    def parts(expert):
+        w = [state[f"model.layers.2.block_sparse_moe.experts.{expert}.w{i}.weight"] for i in (1, 3, 2)]
+        return torch.cat(w[:2]), w[2]
+    size = sum(t.numel() for t in parts(0)) * 4
+    store = od.ExpertStore(folder, od._weight_map(folder), "cpu", torch.float32, size * 3 - 1)
+    memory = set()
+    for expert in [*range(EXPERTS), 0, 3, *range(EXPERTS)]:
+        store.expert(2, expert)
+        assert store.held_bytes == size * 2
+        for (_, held), (*pair, _slot) in store._held.items():
+            assert all(torch.equal(a, b) for a, b in zip(pair, parts(held), strict=True))
+            memory |= {t.untyped_storage().data_ptr() for t in pair}
+    assert len(memory) == 1 and len(store._held) == 2
+    store.close()
+    assert store._held == {} and store._free == [] and store.held_bytes == 0
+
+
 def test_an_expert_is_gate_and_up_on_the_first_axis_and_down(tmp_path):
     folder = _checkpoint(tmp_path / "m")
     state = load_file(str(folder / "model.safetensors"))
@@ -155,20 +176,41 @@ def test_a_weight_file_shorter_than_its_header_is_refused(tmp_path):
     store.close()
 
 
-def test_the_budget_reads_the_gpu_the_load_uses():
+@pytest.mark.parametrize("free, kept, left", [
+    (od._HEADROOM_BYTES + 5, 5, od._HEADROOM_BYTES), (5, 0, od._HEADROOM_BYTES), (48 * 10 ** 9, 40 * 10 ** 9, 8 * 10 ** 9)])
+def test_the_budget_reads_the_gpu_the_load_uses(free, kept, left):
     asked = []
 
     class Cuda:
         @staticmethod
         def mem_get_info(index):
             asked.append(index)
-            return (od._HEADROOM_BYTES + 5, 0)
+            return (free, 0)
 
     class Stub:
         cuda = Cuda
 
-    assert od.free_bytes("cuda", Stub, gpu=1) == 5
+    assert od.free_bytes("cuda", Stub, gpu=1) == (kept, left)
     assert asked == [1]
+
+
+@pytest.mark.parametrize("margin, tokens", [(8 * 10 ** 9, 1216), (int(1.5e9), 256), (0, 256)])
+def test_a_long_prompt_is_read_in_steps_that_fit_the_memory_left(margin, tokens):
+    config = _config()
+    config.linear_num_heads, config.linear_head_dim = 32, 128          # those of the 48B model
+    assert od.tokens_at_once(config, margin) == tokens
+
+
+def test_reading_in_steps_gives_the_same_answer(tmp_path, restored_class):
+    folder = _checkpoint(tmp_path / "m")
+    ids = torch.randint(3, 64, (1, 600))
+    ask = dict(input_ids=ids, attention_mask=torch.ones_like(ids), max_new_tokens=8, do_sample=False, pad_token_id=0)
+    whole = _whole(folder).generate(**ask)
+    model, _ = _on_demand(folder, 10 ** 9, margin=0)
+    seen, forward = [], model.model.forward
+    model.model.forward = lambda *a, **k: seen.append(k["input_ids"].shape[1]) or forward(*a, **k)
+    assert torch.equal(model.generate(**ask), whole)
+    assert seen[:3] == [256, 256, 88] and set(seen[3:]) == {1}
 
 
 def test_it_is_used_only_for_a_kimi_linear_checkpoint_that_does_not_fit(tmp_path):

@@ -521,7 +521,7 @@ class Schedules:
     def new_task(self, request: str, created=()) -> None:
         """A task with the user's words *request* begins; *created* are the files the
         session created before it. *asked* is the last call that set nothing up (:meth:`fill`)."""
-        self._told, self.asked, self._judged = set(), None, set()
+        self._told, self.asked, self._judged, self.said_more = set(), None, set(), False
         self._stopped, self._passed = "", ""
         self._request, self._before = request or "", frozenset(created)
         self._set_up_before = len(self.set_up)
@@ -582,13 +582,20 @@ class Schedules:
         model turned to the system's scheduler, "none" is no job at all, and "" is nothing."""
         return "" if "answer" not in self._told or not self._wished() else "other" if len(self._told) > 1 else "none"
 
-    def not_needed(self, agent) -> list[str]:
+    def leftovers(self, agent) -> list[str]:
+        """The scripts this task created that the job it set up does not need. None when the user asked for
+        anything else too or said more during the task, no job was set up, or a command used the system's scheduler."""
+        if self.said_more or not 0 <= self._set_up_before < len(self.set_up) or not schedule_rights.only_regular(self._request):
+            return []
+        return self.not_needed(agent, every=True)
+
+    def not_needed(self, agent, every: bool = False) -> list[str]:
         """The scripts this task created only for the system's own scheduler, now that a
         job does the work: those that set something up with it and those they or a stopped
         command start. A script that the request, a job or another file of the session names
         is not among them, and there are none at all when that cannot be told: one of them is
         too large or unreadable, a command that uses the scheduler ran, or a script is asked
-        for without its name."""
+        for without its name. With *every* it is any script the task created."""
         jobs = "\n".join(self.set_up)
         if _SCHEDULER_NAMES.search(self._request) or _SOME_SCRIPT.search(
                 f"{self._request}\n{jobs}"):
@@ -606,8 +613,11 @@ class Schedules:
         mine = {p for p in agent._created_files()
                 if p in texts and p not in self._before and p.lower().endswith((*_BATCH, *_SCRIPTS))}
         found = {p for p in mine if _SCHEDULING_FILE.search(texts[p])}
-        if _SYSTEMS_SCHEDULER.search(self._passed) or any(_may_mean(self._passed, p) for p in found):
+        if _SYSTEMS_SCHEDULER.search(self._passed) or found and any(
+                _may_mean(self._passed, p) for p in (mine if every else found)):
             return []
+        if every:
+            found = set(mine)
         found |= {p for p in mine if _names(self._stopped, p)}
         while more := {p for p in mine - found if any(_names(texts[f], p) for f in found)}:
             found |= more

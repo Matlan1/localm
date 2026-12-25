@@ -1380,6 +1380,8 @@ class _LoopMixin:
             self._note_typed_request(queued)
             self._record_typed_request(queued)
             self._typed_now = queued
+            if self.schedules:
+                self.schedules.said_more = True
             self._no_run_order = order_after(queued, self._no_run_order)
             self._add_user(
                 "[user steering note - read this before continuing, it "
@@ -3720,7 +3722,8 @@ class _LoopMixin:
                      answer, delivered, acted,
                      in_short(left), any(map(self._was_asked, left)), unnamed=tests.unnamed, touched=tests.touched(),
                      named=in_short([p for p in self._old_names(NAMES).places if p.key not in self._not_needed]),
-                     no_job=self.schedules.missing() if getattr(st, "job_asked", False) and not st.nocall_declined else "")
+                     no_job=self.schedules.missing() if getattr(st, "job_asked", False) and not st.nocall_declined else "",
+                     unneeded=tuple(self.schedules.leftovers(self)) if self.schedules else ())
 
     def _why_not_tested(self, changed: list[str]) -> str:
         """Why the tests are not known to pass, "" when none of the *changed* files
@@ -3833,6 +3836,8 @@ class _LoopMixin:
         gone = self.created_and_deleted_files()
         if gone:
             parts.append(f"created and deleted again: {', '.join(gone)}")
+        if unneeded := self.schedules.leftovers(self) if self.schedules else []:
+            parts.append(f"not needed by the job: {', '.join(unneeded)}")
         if self._last_test_run or self._session_tests.unclear:
             parts.append(f"last test run: {self._last_run_said()}")
         parts += self._session_tests_record()

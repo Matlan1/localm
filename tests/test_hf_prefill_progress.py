@@ -70,6 +70,23 @@ def test_the_prompt_pass_reports_layers_once_per_interval_and_decode_reports_not
     progress.close()
 
 
+@pytest.mark.parametrize("tokens, passes", [(256, 1), (257, 2), (600, 3)])
+def test_a_prompt_read_in_steps_reports_until_its_last_step(tokens, passes):
+    layers = [_Layer() for _ in range(4)]
+    clock = _Clock()
+    seen = []
+    worker_mod._PrefillLayerProgress(seen.append, layers, 0.0, clock=clock, tokens=tokens, at_once=256)
+    for _ in range(passes):
+        _pass(layers, clock, 1.0)
+    assert len(seen) == passes * 4 - 1
+    if passes > 1:
+        done = [int(s.args["done"]) for s in seen]
+        assert done == sorted(done) and done[3] == tokens // passes and done[-1] < tokens
+        assert {s.code for s in seen} == {"processing_progress"} and {s.args["total"] for s in seen} == {str(tokens)}
+    _pass(layers, clock, 1.0)
+    assert len(seen) == passes * 4 - 1, "the words of the answer are not prompt progress"
+
+
 def test_close_before_the_prompt_ends_stops_the_reports():
     layers = [_Layer() for _ in range(4)]
     clock = _Clock()
