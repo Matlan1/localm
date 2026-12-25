@@ -1615,6 +1615,9 @@ is refused (`403`).
 - An item has `id`, `text`, `importance`, `source`, `kind`, `uses`, `created` and `updated`. A correction has `id`, `action`,
   `proposed_text`, `target_id`, `target_text`, `confidence`, `created` and `target_updated`.
 - `recall` says whether chats get the facts. That is a setting, and privacy mode has one of its own.
+- `learning` in the list says what this memory learns from by itself: `logs` (all that is said to this server) or `saved` (the owner's
+  saved chats, the terminal and the coder). Or why it does not: `not_kept` (what this key says is not kept for it), `recall_off`,
+  `grow_off` or `privacy`.
 - `embedder_missing` in the list names an embedding model that is not installed. `embedder_partial` is how many bytes of it a stopped
   download has left.
 - `POST /consolidate` with `messages` leaves out what LocaLM has already learned from. When nothing is left, `status` is `ask`. Send
