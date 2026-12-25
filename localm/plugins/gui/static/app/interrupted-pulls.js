@@ -94,7 +94,7 @@ export async function deleteInterrupted(id) {
 export async function startResume(view, keep = false) {
   const id = encodeURIComponent(view.id);
   let data = await _json(await fetch(`/api/models/pulls/interrupted/${id}/resume`,
-    _post({ fresh: false, keep_anyway: keep })));
+    _post(keep ? { fresh: false, keep_anyway: true } : { fresh: false })));
   if (data.status === "changed") {
     const why = data.compared === false ? "unsure" : "changed";
     const again = await confirmDangerAsync(

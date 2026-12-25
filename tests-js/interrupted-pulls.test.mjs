@@ -220,3 +220,20 @@ test("Resume on the Models card says it is resuming and drops the entry while th
   assert.equal(card.querySelectorAll(".interrupted-row").length, 0,
     "the entry leaves the list while its download is still running");
 });
+
+test("a download the check kept out shows why and offers to keep it instead of resuming", async () => {
+  const held = { ...DL, spec: "civitai:7:70", held: ["old.ckpt runs os.system"] };
+  const { fetchImpl, posts } = makeFetch(() => ({ downloads: [held], orphans: [] }),
+    () => ({ ok: true, body: { status: "started", job_id: "j", spec: held.spec, note: "" } }));
+  const { window: win } = loadApp({ fetchImpl });
+  await win.loadInterrupted();
+  win.showActivityDetails();
+  const row = win.document.querySelector("#modal-body .interrupted-row");
+  assert.match(row.textContent, /stays outside your models/);
+  assert.match(row.textContent, /old\.ckpt runs os\.system/);
+  const buttons = [...row.querySelectorAll("button")];
+  assert.deepEqual(buttons.map((b) => b.textContent), ["Keep anyway", "Delete", "Dismiss"]);
+  buttons[0].click();
+  await tick(); await tick(); await tick();
+  assert.deepEqual(posts[0].body, { fresh: false, keep_anyway: true });
+});
