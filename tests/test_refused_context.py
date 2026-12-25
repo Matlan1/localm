@@ -326,6 +326,24 @@ def test_the_refusal_names_where_the_cache_would_be(cpu_only, no_gpu, where):
         "system RAM; the 108,544-token context is kept.")
 
 
+@pytest.mark.parametrize("no_gpu", [True, False])
+def test_the_worker_tells_the_model_whether_the_runtime_has_a_gpu_backend(no_gpu):
+    from localm.inference.backends import llamacpp
+    from localm.inference.backends.llamacpp._worker import GgufWorker
+
+    class _Model:
+        supports_images = False
+
+        def __init__(self, **kwargs):
+            pass
+    worker = GgufWorker(model_path="m.gguf", mmproj_path=None, n_ctx=512, n_gpu_layers=99,
+                        n_ctx_max=None, n_ctx_grow=4096, runtime_has_no_gpu=no_gpu)
+    with patch("localm.inference.backends.llamacpp._loader.load_lib"), \
+            patch.object(llamacpp, "LlamaCpp", _Model):
+        worker.load()
+    assert worker._llm.runtime_has_no_gpu is no_gpu
+
+
 # ------------------------------------------------------------------ pictures
 
 
