@@ -432,7 +432,7 @@ def music_options(reg: Optional[dict] = None, st15: Optional[list] = None) -> di
             if arch == want:
                 row = {"name": name, "file": _file_name(str(entry.get("path") or ""))}
                 if comp == "dit":
-                    row["turbo"] = _gguf_is_turbo(name)
+                    row["turbo"] = _is_turbo(name)
                 out[comp].append(row)
     for name, path, reason, extra in (_safetensors_15(reg) if st15 is None else st15):
         if reason is None:
@@ -441,10 +441,22 @@ def music_options(reg: Optional[dict] = None, st15: Optional[list] = None) -> di
     return out
 
 
-def _gguf_is_turbo(value: str) -> Optional[bool]:
-    """``sampling.is_turbo`` of the ACE-Step 1.5 GGUF *value* (a registered name or a path);
-    None when it is no file, and for a network path, which is not read."""
-    from localm.media.koboldcpp import models, sampling
+def _is_turbo(value: str, variant: str = "") -> Optional[bool]:
+    """Whether the ACE-Step 1.5 model *value* (a registered name or a path) is a turbo model:
+    a GGUF by ``sampling.is_turbo``, a ``.safetensors`` one by its config.json or the
+    *variant* chosen for it. None when nothing says, and for a network path, which is not
+    read."""
+    from localm.media.koboldcpp import convert15, models, sampling
+    source = models.safetensors_dit(value)
+    if source is not None:
+        try:
+            tensors, prefix = convert15.plan(source)
+            cfg, _where = convert15.config_for(
+                source, value, {prefix + k: v for k, v in tensors.items()}, prefix,
+                variant or None)
+            return bool(cfg.get("is_turbo"))
+        except convert15.ConvertError:
+            return None
     path = models.resolve_path(value)
     return None if path is None else sampling.is_turbo(path, value)
 
@@ -543,9 +555,8 @@ def make_music_router(plugin_backend) -> APIRouter:
             from localm.media.koboldcpp import sampling
             out["values"] = {"turbo": sampling.values_for(True), "base": sampling.values_for(False)}
             if not kind:
-                rows = {row["name"]: row for row in out["components"]["dit"]}
-                out["current_turbo"] = (True if not dit else rows[dit].get("turbo") if dit in rows
-                                        else _gguf_is_turbo(dit))
+                out["current_turbo"] = (True if not dit
+                                        else _is_turbo(dit, str(blk.get("variant") or "")))
             if str(blk.get("variant") or "") in MUSIC_VARIANTS:
                 out["current_variant"] = str(blk["variant"])
             if kind == "parts":

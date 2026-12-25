@@ -8,7 +8,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from localm.config import REGISTRY_FILE
 from localm.media import native_models
 from localm.media.koboldcpp import music, sampling, server
 from localm.plugins.builtin.music.backends import native
@@ -98,10 +97,28 @@ def test_a_damaged_file_goes_by_its_name(tmp_path):
     assert sampling.is_turbo(tmp_path / "missing.gguf") is None
 
 
+@pytest.mark.parametrize("variant,config,turbo", [
+    ("base", None, False), ("turbo", None, True), ("", False, False), ("", True, True), ("", None, None)])
+@pytest.mark.parametrize("as_folder", [False, True])
+def test_a_safetensors_model_given_as_a_path_shows_its_kind(tmp_path, variant, config, turbo,
+                                                            as_folder):
+    from tests.test_acestep15_convert import _official
+    folder = tmp_path / "song-model"
+    _official(folder)
+    (folder / "config.json").unlink(missing_ok=True)
+    if config is not None:
+        (folder / "config.json").write_text(json.dumps(
+            {"model_type": "acestep", "hidden_size": 2048, "is_turbo": config}), encoding="utf-8")
+    value = folder if as_folder else next(folder.glob("*.safetensors"))
+    assert native_models._is_turbo(str(value), variant) is turbo
+
+
 @pytest.mark.parametrize("dit,turbo", [("", True), ("mybase", False), ("myturbo", True)])
 def test_the_page_gets_the_values_and_the_kind_of_each_model(tmp_path, dit, turbo):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+
+    from localm.config import REGISTRY_FILE
     reg = {name: {"path": str(_gguf(tmp_path / f"{name}.gguf", **{"acestep.is_turbo": kind})),
                   "model_type": "diffusion-unet", "architecture": "acestep-dit"}
            for name, kind in (("mybase", False), ("myturbo", True))}
