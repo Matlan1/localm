@@ -139,8 +139,10 @@ when, and with which models.
 
 LocaLM does not control what ComfyUI and its custom nodes print, so `comfy-launch-*.log` can contain parts of a prompt. In privacy
 mode LocaLM therefore keeps no such file, unless **Keep diagnostics** is on: the output goes to a file without a name, and the system
-frees it when ComfyUI and LocaLM have ended. When LocaLM next starts ComfyUI or sends it a picture, song or video in privacy mode, it
-deletes the files from earlier starts. Outside privacy mode the next start of that ComfyUI overwrites the file.
+frees it when ComfyUI and LocaLM have ended.
+
+When LocaLM next starts ComfyUI or sends it a picture, song or video in privacy mode, it deletes the files from earlier starts. Outside
+privacy mode the next start of that ComfyUI overwrites the file.
 
 The browser plugin uses a temporary browser profile in the system's temp folder. LocaLM deletes it when the browser closes. After a
 crash, a folder named `localm-browser-*` can stay there.

@@ -1977,7 +1977,9 @@ def comfy_console_tail_start(api_url: str) -> Optional[ComfyConsoleTail]:
     if not diagnostics_allowed():
         _take_log_names_away(api_url)
     pid = spawned_pid(api_url)
-    log = None if pid is None else _read_launch_log(api_url)
+    if pid is None:
+        return None
+    log = _read_launch_log(api_url)
     return None if log is None else ComfyConsoleTail(offset=len(log), pid=pid)
 
 

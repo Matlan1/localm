@@ -112,7 +112,7 @@ def of_project(cwd: Path, *, root: Optional[Path] = None) -> list[Path]:
             if writer and pid_alive(int(writer[1])):
                 continue
         try:
-            if not isinstance(project, str) or _key_for(project) == key:
+            if not isinstance(project, str) or _key_for(Path(project)) == key:
                 found.append(base / name)
         except OSError:
             continue
