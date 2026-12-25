@@ -593,8 +593,8 @@ def _hand_over(root, update_id: str, result: Result, ask: Optional[disk.Ask] = N
                     moved.append(op.path)
             if moved:
                 more = f", plus {len(moved) - 3} more" if len(moved) > 3 else ""
-                result.notes.append(f"{len(moved)} file(s) that were your own are in {a.kept} "
-                                    f"({', '.join(sorted(moved)[:3])}{more}).")
+                result.notes.append(f"{len(moved)} file(s) that were your own "
+                                    f"({', '.join(sorted(moved)[:3])}{more}) are in {a.kept}.")
     except (Unreadable, Unsafe, Held, OSError) as e:
         result.note(f"What the update replaced stays in {mover.update_folder(root) / update_id}", e)
         return False

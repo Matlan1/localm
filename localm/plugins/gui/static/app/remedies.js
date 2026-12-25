@@ -1017,7 +1017,7 @@ export const REMEDIES = {
     { "to": "parts.failedUndone", "says": ["The update to {any} failed and was undone"] },
     { "to": "parts.undone", "says": ["The update to {any} was undone"] },
     { "to": "parts.runs", "says": ["localm {any} runs", "localm {any} is in place"] },
-    { "to": "parts.ownFilesNamed", "says": ["{count} file(s) that were your own are in {path} ({why})"] },
+    { "to": "parts.ownFilesNamed", "says": ["{count} file(s) that were your own ({why}) are in {path}"] },
     { "to": "parts.ownFiles", "says": ["{count} file(s) that were your own are in {path}"] },
     { "to": "parts.replacedStays", "says": ["What the update replaced stays in {path}"] },
     { "to": "parts.notTidied", "says": [
