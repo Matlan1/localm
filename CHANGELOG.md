@@ -37,6 +37,8 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - **LocaLM tells you when your NVIDIA card can use CUDA now.** If it had to use Vulkan until now, one button sets it up.
 - **Settings says when an update brings the runtime your graphics card needs.** If the card was not in the PC during an update, Installed parts says that its runtime was not updated, and **Update the runtime** does it once the card is back.
 - **PCs with several graphics cards: LocaLM stays with the card you chose.** When cards change places, it finds the card again and tells you. You can keep the number instead, in Settings below "Main GPU".
+- **Coder: "run nothing".** With this switch under the message box the coder reads and changes files, but starts no command and no test, whatever you approved before, until you turn it off. In the terminal: `/run-nothing`, or `localm coder --run-nothing "TASK"`.
+- **Coder: "Run the tests".** When your task says not to run the tests, one click on its last line runs them afterwards, without the model. If they fail, **Keep fixing** comes next.
 
 ### Changed
 
@@ -94,6 +96,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - The small search model downloads with a progress bar, and you can stop and continue it.
 - A memory that LocaLM learned and you changed counts as yours.
 - API: `PATCH /api/memory/{id}` takes `base` and answers `409` when the memory was changed meanwhile.
+- The coder reads files with a real parser for the outline and for the map of the project, in every language except shell and Lua: exact line ranges, many more names, and F# files are understood too.
 
 ### Fixed
 
@@ -133,7 +136,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - Coder: a lesson is saved also when another program, such as a virus scanner, holds its file for a moment.
 - **Coder: if a stop left programs of a server running, you see how many,** and a second Stop ends them. Before, it did nothing.
 - **Coder: a server whose start script has ended keeps its line,** with its address, Keep running and Stop. Before, the page said that it had ended, nothing could stop it, and it stayed on after you closed LocaLM.
-- Setup's second try after a certificate error works with uv 0.14 on Windows and macOS, and the graphical setup has one too.
+- Setup's second try after a certificate error also works on Windows and macOS when the PC has a uv 0.14 of its own, and the graphical setup has one too.
 - Packages that LocaLM installs from inside the app also install behind a company network whose certificate only your system knows.
 - A key that may only chat works on the page and in other programs. It sees the model in use and chats with it; before, the page said that no model was loaded, and programs that ask for the list of models could not start. It does not see your other models.
 - A wrong model name in a request no longer tells a key without the right to list models which models you have.
@@ -142,6 +145,7 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - Coder page: a cut answer is no longer shown twice.
 - If ComfyUI stops with an error while it starts, LocaLM says so at once, with the end of ComfyUI's own output, instead of waiting until the start time is over.
 - **Memory also learns from your chats on the page when only your chats are kept.** Before, it learned nothing from them in this setting. It learns from what you say after the update, not from older chats. Keys of other people never have your chats read.
+- Memory: a chat that is saved late gets its summary line, and what you said while learning was off stays out of it when you have the answer made anew.
 - Long runs of the same character, for example thousands of digits or line breaks, are no longer refused with any model, and EXAONE-MoE models load now. With ROCm on Linux LocaLM still refuses both.
 - When the first load of a model takes longer because the NVIDIA driver prepares the engine for your card, the page says so.
 - **Coder: when one of several changes does not fit and nothing is changed, the model is told so.** Before, it corrected the one place and could report all of them as done. It now reads first that no file was changed, which edits do not fit, and that all have to be sent again. The same for patches and for search and replace.
@@ -182,6 +186,13 @@ permanent public record of what shipped and are never rewritten; the in-progress
 - The notice about an unused graphics card stayed until the next start after the runtime had been changed in Settings.
 - **LocaLM says when PyTorch does not fit your NVIDIA card.** If the installed PyTorch was made for another NVIDIA card, for example after a change to an RTX 50, the notice about the graphics card names it and offers the setup.
 - **The offer to set LocaLM up for a new graphics card always appears.** Now and then it only came after the page was loaded again.
+- More messages name the button on the page instead of a switch for the terminal, in English, German, Spanish and French: when a ComfyUI workflow lacks a file, when a model file is already there or its SHA256 value does not match, when no add-on for images and audio was found, and when a project's hooks are not trusted yet. A model file with an umlaut or a blank in its name is named correctly when it has to be converted first.
+- Setup, Settings, `localm doctor` and the problem report agree on whether CUDA runs on your NVIDIA card, and say what is missing: a newer driver, a newer Linux, or a card CUDA supports. The CUDA container images start with older drivers than before (CUDA 12.0 for `cuda`, 13.0 for `cuda13`) and say when they do not support the card. With the nouveau driver, pictures, video and music use the card.
+- Pictures and video with LocaLM's own engine work on older Linux systems such as Ubuntu 22.04, Debian 12 and Rocky 9. On ARM computers with these systems the text engine starts as well.
+- The ROCm picture engine starts on Linux.
+- LocaLM says before a download when a Linux, an NVIDIA driver or a card is too old for an engine, and takes the one that runs. When NVIDIA's Vulkan driver lacks packages on Linux, it names them.
+- On Linux, LocaLM with PyTorch and the packages for Hugging Face models can be updated again, and can go back to an older version. It stopped with "top_level.txt was not staged completely".
+- Setup installs PyTorch for AMD cards when the PC has a uv 0.14 of its own. That version refuses one of AMD's packages, so setup now uses LocaLM's own uv for it.
 
 ## [0.3.7b2] - 2026-12-24
 
