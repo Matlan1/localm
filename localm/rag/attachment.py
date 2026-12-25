@@ -5,7 +5,6 @@ entirely in memory. Nothing is written to disk."""
 from __future__ import annotations
 
 import base64
-import os
 from typing import Optional
 
 from . import extract as _extract
@@ -23,15 +22,13 @@ class AttachmentError(Exception):
         self.status = status
 
 
-def refusal_text(message: str, filename: str) -> str:
-    """*message* from an extraction refusal of *filename*, with the advice to
-    load a vision model replaced for an image: attachment extraction never
-    describes images."""
-    if os.path.splitext(filename)[1].lower() in _extract._IMAGE_SUFFIXES \
-            and "vision" in message:
+def refusal_text(error: Exception, filename: str) -> str:
+    """The words for the extraction refusal *error* of *filename*. For a picture
+    they name the way in for pictures: attachment extraction never reads them."""
+    if isinstance(error, _extract.PictureNotRead):
         return (f"No extractable text in {filename}. Images are not converted to "
                 "text here; attach them in Chat with a vision model.")
-    return message
+    return str(error)
 
 
 def extract_attachment(filename: str, content_b64: str,
@@ -51,7 +48,7 @@ def extract_attachment(filename: str, content_b64: str,
     try:
         text = _extract.extract_bytes(data, filename)
     except _extract.ExtractError as exc:
-        raise AttachmentError(422, refusal_text(str(exc), filename)) from exc
+        raise AttachmentError(422, refusal_text(exc, filename)) from exc
     if max_chars is None:
         return {"filename": filename, "text": text,
                 "chars": len(text), "truncated": False}

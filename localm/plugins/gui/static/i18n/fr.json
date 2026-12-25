@@ -1595,6 +1595,7 @@
   "knowledge.reason.keyInArchive": "fichier de clés dans une archive, aucun texte n'a pu être lu",
   "knowledge.reason.noText": "aucun texte lisible",
   "knowledge.reason.outsideAllowed": "lien vers un fichier hors des dossiers autorisés",
+  "knowledge.reason.pictureNotRead": "image, non lue ici (nécessite un modèle qui lit les images)",
   "knowledge.reason.runtimeFolder": "dossier de composants de programmes, non parcouru : {path}",
   "knowledge.reason.scannedPdf": "PDF numérisé, sans texte (nécessite un modèle capable de lire les images)",
   "knowledge.reason.skippedFolder": "dossier {name} (non parcouru)",

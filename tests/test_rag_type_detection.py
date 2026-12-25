@@ -3,7 +3,7 @@ import zipfile
 import io
 import pytest
 from localm.rag import extract_text, ExtractError
-from localm.rag.extract import sniff_format, _EXT_CLASSIFICATION_CACHE
+from localm.rag.extract import PictureNotRead, sniff_format, _EXT_CLASSIFICATION_CACHE
 from tests.test_rag import _tiny_pdf
 
 def _docx_bytes():
@@ -136,8 +136,8 @@ def test_image_ocr_description(tmp_path):
     f = tmp_path / "photo.png"
     f.write_bytes(b"\x89PNG\r\n\x1a\nimage_payload_here")
     
-    # Without describe_image_fn, it should raise ExtractError
-    with pytest.raises(ExtractError, match="To index images, load a vision-capable"):
+    # Without describe_image_fn it is skipped as an image
+    with pytest.raises(PictureNotRead):
         extract_text(f)
         
     # With describe_image_fn

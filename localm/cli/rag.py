@@ -133,6 +133,10 @@ def _report_not_indexed(console, result):
     console.print(f"[dim]{n} skipped (nothing to index):[/dim]")
     for line in lines:
         console.print(f"  [dim]{escape(line)}[/dim]")
+    from localm.rag.extract import PICTURE_NOT_READ_REASON
+    if any(item.get("reason") == PICTURE_NOT_READ_REASON for item in left):
+        console.print("  [dim]The Knowledge page reads images when a model that reads "
+                      "images is installed.[/dim]")
 
 
 def _print_left_out_keys(console, keys, how, more=""):

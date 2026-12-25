@@ -1673,6 +1673,7 @@ export const I18N_EN = {
   "knowledge.reason.keyInArchive": "key file in an archive, no text could be read",
   "knowledge.reason.noText": "no extractable text",
   "knowledge.reason.outsideAllowed": "link to a file outside the allowed folders",
+  "knowledge.reason.pictureNotRead": "image, not read here (needs a model that reads images)",
   "knowledge.reason.runtimeFolder": "runtime folder not searched: {path}",
   "knowledge.reason.scannedPdf": "scanned PDF, no text layer (needs a vision model)",
   "knowledge.reason.skippedFolder": "{name} folder (not searched)",
