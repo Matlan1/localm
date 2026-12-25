@@ -230,7 +230,7 @@ def _live_exit_steps(tmp_path, monkeypatch, client, app):
     manager = SimpleNamespace(_lock=threading.RLock(), _jobs={"j": job})
     monkeypatch.setattr(jobmanager, "_MANAGERS", [manager])
     monkeypatch.setattr(background, "_registry",
-                        SimpleNamespace(running=lambda: [object()]))
+                        SimpleNamespace(active=lambda: [object()]))
     monkeypatch.setattr(comfy_client, "_spawned_procs", {"http://x": object()})
     busy = _Busy("busy-model", [])
     monkeypatch.setattr(hs, "_engines", {"busy-model": busy})
