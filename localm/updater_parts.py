@@ -32,6 +32,8 @@ REPAIR_SNAPSHOT = "repair-venv"
 REPAIR_UV = "repair-uv"
 #: The file there with what a repair has to say after the restart (:func:`_last_steps`).
 REPAIR_STATUS = "repair-status.json"
+#: In the copy of the venv: what a repair took away before it installed a package again.
+_CLEARED = "cleared"
 # Which localm versions run on which install record because an update kept the
 # dependencies and so did not rewrite it: {version: record version}.
 KEPT_RECORD_FILE = "kept-install-record.json"
@@ -169,18 +171,21 @@ def damaged(root: Path, uc, *, kept: bool = False) -> dict:
     with _LOOK:
         if kept and root in _FOUND:
             return _FOUND[root]
-        out: dict = {k: [] for k in ("packages", "partial", "clear", "names", "foreign")}
+        out: dict = {k: [] for k in ("packages", "folders", "partial", "clear", "names", "foreign")}
         script, site = root / "scripts" / "setup_failure.py", uc.site_packages(root / ".venv")
         if site is not None and script.is_file():
-            done = subprocess.run([sys.executable, "-I", "-S", str(script), "packages", "--site", str(site)],
+            done = subprocess.run([sys.executable, "-I", "-S", "-X", "utf8", str(script), "packages",
+                                   "--site", str(site)],
                                   stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False)
             if done.returncode:
                 raise OSError(done.stderr.strip().rpartition("\n")[2])
-            found = [(site / folder, *rest) for folder, *rest in json.loads(done.stdout)]
-            whole = {name for _i, name, _v, state in found if state == "whole"}
+            found = [line.split("\t") for line in done.stdout.splitlines()]
             locked = steps_packages._locked(root)
-            for info, name, version, state in found:
+            real = {name: folder for folder, name, _v, _s in sorted(
+                found, key=lambda f: (f[3] == "whole", (uc._canon(f[1]), f[2]) in locked))}
+            for folder, name, version, state in found:
+                info = site / folder
                 if not name or state == "whole":
                     continue
                 source = (locked.get((uc._canon(name), version)) or {}).get("source") or {}
@@ -191,14 +196,15 @@ def damaged(root: Path, uc, *, kept: bool = False) -> dict:
                     out["foreign"].append(name)
                     continue
                 out["names"].append(name)
-                if name in whole:
-                    out["clear"].append(info.name)
+                if real[name] != folder:
+                    out["clear"].append(folder)
                     continue
                 out["packages"].append((name, version))
+                out["folders"].append(folder)
                 if state == "partial":
                     out["partial"].append((name, version))
                 elif state == "no-record" and (info / "RECORD").exists():
-                    out["clear"].append(f"{info.name}/RECORD")
+                    out["clear"].append(f"{folder}/RECORD")
         _FOUND[root] = out
         return out
 
@@ -482,20 +488,61 @@ def _uv_outside(cmd: list, venv: Path, say: Callable):
         _drop_uv_copy(say)
 
 
-def _fetch_again(root: Path, uv: str, found: dict, env: dict, uc) -> None:
+def _differing(venv: Path, names, uc):
+    """Each file (its path from *venv*) of the packages *names* in *venv* that is not the one
+    its package lists, a missing one too, those an installer writes itself aside; the folder
+    of a package without a usable list."""
+    from localm.update_mechanism import disk, mover, packages
+    site = uc.site_packages(venv)
+    for name, folder in packages._infos(site, {uc._canon(n) for n, _v in names}):
+        try:
+            listed = packages._records(site, venv, folder, name)
+        except mover.Refused:
+            yield folder
+            continue
+        for rel, row in listed.items():
+            stated = packages._stated(row)
+            if stated and not mover.by_installer(rel) and not disk.same(uc._long(venv / rel), stated):
+                yield rel
+
+
+def _fetch_again(root: Path, uv: str, found: dict, env: dict, copy: Path, say: Callable, uc) -> None:
     """Install the packages *found* (:func:`damaged`) again in the version they have, and
-    nothing else. Raises ``steps.STEP_ERRORS``."""
-    from localm.update_mechanism import mover, steps_packages
-    site = uc.site_packages(root / ".venv")
+    nothing else: from uv's store, and those that are not whole then past it, since a file
+    of the venv changed in place is the same file in the store. They leave the store. What is
+    taken away first goes to *copy*. Raises ``steps.STEP_ERRORS``."""
+    from localm.update_mechanism import mover, packages, steps, steps_packages
+    venv = root / ".venv"
+    site, was = uc.site_packages(venv), uc.site_packages(copy)
     for name in found["clear"]:
-        shutil.rmtree(site / name) if (site / name).is_dir() else (site / name).unlink()
-    if not found["packages"]:
-        return
-    uc.move_replaced_aside(root / ".venv", [(uc._canon(n), v, "") for n, v in found["partial"]])
-    work = mover.work_folder(root, "0" * 32)
+        (copy / _CLEARED / name).parent.mkdir(parents=True, exist_ok=True)
+        os.replace(site / name, copy / _CLEARED / name)
+        shutil.rmtree(was / name) if (was / name).is_dir() else (was / name).unlink()
+    uc.move_replaced_aside(venv, [(uc._canon(n), v, "") for n, v in found["partial"]])
+    work, left = mover.work_folder(root, "0" * 32), found["packages"]
     work.mkdir(parents=True, exist_ok=True)
     try:
-        steps_packages.reinstall(root, work.name, mover.PACKAGES, found["packages"], uv, env=env)
+        for store in (env, {**env, "UV_CACHE_DIR": str(work / "store")}) if left else ():
+            failed, wanted = None, left
+            try:
+                steps_packages.reinstall(root, work.name, mover.PACKAGES, wanted, uv, env=store,
+                                         network=store is not env)
+            except steps.STEP_ERRORS as e:
+                failed = e
+            left = [w for w in wanted if any(_differing(venv, [w], uc))
+                    or not packages._infos(site, {uc._canon(w[0])})]
+            if store is env and left:
+                say(f"uv's own copy of {_few([n for n, _v in left])} is damaged too or not there; "
+                    "fetching from the network...")
+            elif store is env:
+                break
+            elif failed:
+                raise failed
+            else:
+                code, said = packages.run_hidden([uv, "cache", "clean", *(n for n, _v in wanted)],
+                                                 str(root), env)
+                if code:
+                    logging.getLogger("localm").warning("uv's copy of %s stays damaged: %s", wanted, said)
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
@@ -504,32 +551,33 @@ def _keep_different(venv: Path, copy: Path, found: dict, uc) -> str:
     """Copy the files of the packages *found* that differ in *copy* from the ones their
     package lists, emptied ones aside, into *venv*'s folder for kept files: the user or the
     damage changed them. Returns the line that names them, "" for none."""
-    from localm.update_mechanism import disk, mover, packages
-    site, kept, names = uc.site_packages(copy), venv / mover.VENV_KEPT / uuid.uuid4().hex, []
-    for name, folder in packages._infos(site, {uc._canon(n) for n, _v in found["partial"]}):
-        for rel, row in packages._listed(site, copy, folder, name).items():
-            path, stated = uc._long(copy / rel), packages._stated(row)
-            if (stated and not mover.by_installer(rel) and path.is_file() and path.stat().st_size
-                    and not disk.same(path, stated)):
-                uc._long(kept / rel).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(path, uc._long(kept / rel))
-                names.append(rel.rpartition("site-packages/")[2])
+    from localm.update_mechanism import mover
+    kept, names = venv / mover.VENV_KEPT / uuid.uuid4().hex, []
+    for rel in _differing(copy, found["partial"], uc):
+        path = uc._long(copy / rel)
+        if path.is_file() and path.stat().st_size:
+            uc._long(kept / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path, uc._long(kept / rel))
+            names.append(rel.rpartition("site-packages/")[2])
     return (f"{', '.join(names[:5] + ['...'] * (len(names) > 5))}: not as in the package. "
             f"If you changed these files, your copies are in {kept}") if names else ""
 
 
 def _put_back(venv: Path, copy: Path, found: dict, uc) -> list:
-    """Bring the packages *found* back as they are in *copy* after :func:`_fetch_again` failed.
-    Returns the failures."""
+    """Bring the packages *found* back as they were before :func:`_fetch_again` failed, from
+    *copy*. Returns the failures."""
     errors = uc._restore_venv(copy, venv, own=True, force=True,
                               only=[n for n, _v in found["partial"]])
     site, was = uc.site_packages(venv), uc.site_packages(copy)
-    for name in found["clear"]:
+    lost = [(was / rel, site / rel) for folder in found["folders"] for rel in dict.fromkeys(
+        [*uc._record(was, folder), *(f"{folder}/{p.name}" for p in (was / folder).iterdir())])]
+    for kept, path in [*lost, *((copy / _CLEARED / name, site / name) for name in found["clear"])]:
         try:
-            if not (site / name).exists():
-                (shutil.copytree if (was / name).is_dir() else shutil.copy2)(was / name, site / name)
+            if kept.exists() and not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(kept, path)
         except OSError as e:
-            errors.append(f"restore {name}: {e}")
+            errors.append(f"restore {path.name}: {e}")
     return errors
 
 
@@ -588,7 +636,7 @@ def _swap_deps(root: Path, cmd: list, uc, *, runner: Optional[Callable], say: Ca
                 uc.aside_note(venv, copy, snap)
                 rc = 0
                 if found:
-                    _fetch_again(root, cmd[0], found, env, uc)
+                    _fetch_again(root, cmd[0], found, env, copy, say, uc)
                     different = _keep_different(venv, copy, found, uc)
                 else:
                     _move_loaded_aside(root, cmd, env, say, uc)

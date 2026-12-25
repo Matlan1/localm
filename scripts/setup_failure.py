@@ -23,7 +23,6 @@ from __future__ import annotations
 import argparse
 import csv
 import datetime
-import json
 import os
 import re
 import shutil
@@ -707,8 +706,8 @@ def main(argv: list | None = None) -> int:
     if args.what == "probe":
         return 0
     if args.what == "packages":
-        print(json.dumps([[info.name, *_package_name(info), _state(info)]
-                          for info in sorted(Path(args.site).glob("*.dist-info"))]))
+        for info in sorted(Path(args.site).glob("*.dist-info")):
+            print(info.name, *_package_name(info), _state(info), sep="\t")
         return 0
     if not command:
         parser.error("run needs a command after --")

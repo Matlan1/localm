@@ -7,6 +7,7 @@ from __future__ import annotations
 import importlib
 import os
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -24,13 +25,15 @@ INFO = "alpha-1.0.dist-info"
 
 @pytest.fixture
 def install(world, tmp_path, monkeypatch):
-    """An install with alpha, beta and extra of its lock and the user's own ``mine``, whose
-    file is gone."""
+    """An install with alpha, beta and extra of its lock, whose files are the ones in uv's
+    store, and the user's own ``mine``, whose file is gone."""
+    world.env["UV_LINK_MODE"] = "hardlink"
     root = steps_world._install(world, tmp_path)
     shutil.rmtree(root / ".localm-update")
     (root / "scripts").mkdir()
     shutil.copy2(REPO / "scripts" / "setup_failure.py", root / "scripts")
     site = updater_components.site_packages(root / ".venv")
+    assert (site / "alpha/v1.py").stat().st_nlink > 1
     _leftover(site, "mine-1.0", "mine", "1.0")
     monkeypatch.setenv("LOCALM_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(updater, "_uv_for_deps", lambda target: world.uv)
@@ -50,6 +53,8 @@ def _leftover(site: Path, folder: str, name: str, version: str) -> None:
 DAMAGE = {
     "a file is gone": lambda s: (s / "alpha/v1.py").unlink(),
     "a file is emptied": lambda s: (s / "alpha/v1.py").write_bytes(b""),
+    "one is emptied, one cut": lambda s: ((s / "alpha/v1.py").write_bytes(b""),
+                                          (s / "alpha/__init__.py").write_bytes(b"V = ")),
     "RECORD is gone": lambda s: (s / INFO / "RECORD").unlink(),
     "RECORD is empty": lambda s: (s / INFO / "RECORD").write_bytes(b""),
     "RECORD is zeros": lambda s: (s / INFO / "RECORD").write_bytes(b"\0" * 300),
@@ -70,18 +75,54 @@ def _content(site: Path) -> dict:
 
 
 @pytest.mark.parametrize("damage", DAMAGE)
-def test_a_damaged_package_is_found_and_whole_again_after_the_repair(install, damage):
+def test_a_damaged_package_is_found_and_whole_again_after_the_repair(install, world, damage):
     root, site = install
     good, mine = (site / "alpha/v1.py").read_bytes(), _content(site / "mine-1.0.dist-info")
+    init = (site / "alpha/__init__.py").read_bytes()
     DAMAGE[damage](site)
     found = updater_parts.damaged(root, updater_components)
     assert (found["names"], found["foreign"]) == (["alpha"], ["mine"])
     assert _again(root, found) == "reinstalled alpha"
     assert updater_parts.damaged(root, updater_components)["names"] == []
-    assert (site / "alpha/v1.py").read_bytes() == good
+    assert (site / "alpha/v1.py").read_bytes() == good and (site / "alpha/__init__.py").read_bytes() == init
+    world.run(root, "venv", "--python", sys.executable, "another")
+    world.run(root, "pip", "install", "--python", "another", "--index-url", world.index.url, "alpha==1.0")
+    new = updater_components.site_packages(root / "another") / "alpha"
+    assert ((new / "v1.py").read_bytes(), (new / "__init__.py").read_bytes()) == (good, init)
     assert [p.name for p in site.glob("alpha-*.dist-info")] == [INFO]
     assert _content(site / "mine-1.0.dist-info") == mine
     assert not list(root.glob(".venv?*")) and not (root / ".localm-update/job.json").exists()
+
+
+@pytest.mark.parametrize("damage", ["a file is gone", "RECORD is zeros"])   # uv writes a RECORD of its own
+def test_a_whole_package_in_uvs_store_is_not_fetched_from_the_network(install, world, damage):
+    root, site = install
+    world.index.stop()
+    DAMAGE[damage](site)
+    assert _again(root, updater_parts.damaged(root, updater_components)) == "reinstalled alpha"
+
+
+@pytest.mark.parametrize("damage", ["a file is emptied", "METADATA is empty"])
+def test_without_network_a_package_damaged_in_uvs_store_stays_as_it_was(install, world, damage):
+    root, site = install
+    DAMAGE[damage](site)
+    world.index.stop()
+    before, found, said = tree(root), updater_parts.damaged(root, updater_components), []
+    with pytest.raises(LocalmError, match="previous ones were put back"):
+        updater_parts._reinstall_deps(root, runner=None, say=said.append, found=found)
+    assert "uv's own copy of alpha is damaged too or not there; fetching from the network..." in said
+    assert tree(root) == before
+
+
+@pytest.mark.parametrize("other", ["0.9", "9.0"])
+def test_of_two_damaged_folders_the_version_of_the_lock_is_fetched(install, other):
+    root, site = install
+    _leftover(site, f"alpha-{other}", "alpha", other)
+    DAMAGE["a file is gone"](site)
+    found = updater_parts.damaged(root, updater_components)
+    assert (found["packages"], found["clear"]) == ([("alpha", "1.0")], [f"alpha-{other}.dist-info"])
+    _again(root, found)
+    assert [p.name for p in site.glob("alpha-*.dist-info")] == [INFO]
 
 
 @pytest.mark.parametrize("damage, moved", [*((d, True) for d in DAMAGE), ("a file is gone", False)])
