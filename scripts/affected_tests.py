@@ -259,7 +259,8 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
         "builds its install from the update mechanism and reads every launch script"),
     "tests/test_filetimes.py": (
         ("localm/update_mechanism/*.py", "localm/_apply_update.py", "localm/update_package.py",
-         "localm/updater_components.py", "localm/procs.py", "localm/_home_cfg.py", "localm/filetimes.py"),
+         "localm/locked_set.py", "localm/updater_components.py", "localm/procs.py", "localm/_home_cfg.py",
+         "localm/filetimes.py"),
         "copies the update program with the modules it takes along and starts the copy"),
     "tests/plugins/coder/test_child_environment.py": (
         ("localm/plugins/coder/*.py",),
@@ -322,7 +323,7 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
     "tests/test_merge_policy.py": (("*",), "checks every merge-policy pattern against the tracked files"),
     "tests/test_update_mechanism.py": (
         ("localm/update_mechanism/*", "localm/_apply_update.py", "localm/update_package.py",
-         "localm/updater_components.py"),
+         "localm/locked_set.py", "localm/updater_components.py"),
         "runs a copy of the update mechanism and of the modules it loads by file path"),
     "tests/test_update_launchers.py": (("*",), "reads the git mode of every tracked file for the executable list"),
     "tests/test_native_stderr_redirect_scope.py": (_LOCALM_PY, "walks the AST of every localm .py for stderr redirects"),
