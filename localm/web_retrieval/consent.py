@@ -19,7 +19,7 @@ ALL_NO_ACCOUNT = (*NO_ACCOUNT, WIKIPEDIA)
 OFFER_LINES = (
     "Your search words leave this computer and go to Parallel. If it does not "
     "answer: Keenable, Exa or You.com, last Wikipedia.",
-    "These companies keep them and may use them to train AI. Keenable is for "
+    "These companies keep your search words and may use them to train AI. Keenable is for "
     "personal use only. To leave one out: localm config "
     "web_search_services parallel,exa,you,wikipedia",
     "Your choice is kept, also for scheduled jobs and connected apps. Change it "

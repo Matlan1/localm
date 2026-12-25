@@ -684,7 +684,7 @@ test("Runtime: the Backend list speaks about the card of this machine", () => {
     "For other hardware > cuda - needs an NVIDIA card",
     "For other hardware > sycl - needs Intel graphics",
   ]);
-  assert.equal(doc.getElementById("runtime-card").textContent, "Your graphics card: AMD Radeon RX 9070 XT");
+  assert.equal(doc.getElementById("runtime-card").textContent, "My graphics card: AMD Radeon RX 9070 XT");
   assert.equal(doc.getElementById("runtime-card").hidden, false);
   assert.equal(doc.getElementById("runtime-backend").value, "hip", "the selection stays");
 });
@@ -699,9 +699,9 @@ test("Runtime: an earlier choice, a card without a name and an installed older s
       { key: "vulkan", verdict: "runs", reason: "driver-only-beside", card: "RTX 4060", found: "", maker: "" },
       { key: "hip", verdict: "needs", reason: "hip-needs-rocm", card: "", found: "", maker: "AMD" }] } }));
   assert.equal(doc.getElementById("runtime-card").textContent,
-    "Your graphics cards: NVIDIA GeForce RTX 4060, AMD graphics chip");
+    "My graphics cards: NVIDIA GeForce RTX 4060, AMD graphics chip");
   const lines = listed(doc);
-  assert.ok(lines.includes("Runs on this PC > cuda - for NVIDIA cards, everything included (your earlier choice, recommended)"), lines);
+  assert.ok(lines.includes("Runs on this PC > cuda - for NVIDIA cards, everything included (my earlier choice, recommended)"), lines);
   assert.ok(lines.includes("Runs on this PC > hip - runs on your AMD graphics chip once AMD's ROCm 7 or newer is installed"), lines);
   window.dispatchEvent(new window.CustomEvent("localm:backend-info", { detail: {
     installed: "sycl", requested: null, gpu_state: "found", cards: ["Intel UHD Graphics 620"], builds: [

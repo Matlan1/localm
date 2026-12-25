@@ -4,8 +4,8 @@
 // "words" lists what a thing is, its word in each language and the words not used
 // for it (whole words; * stands for any beginning or ending). "quoted" lists what
 // may stand in quotation marks without being a name on the page, and "except" the
-// keys that may use such a word or the name of a setting in a sentence, each with
-// its reason.
+// keys that may use such a word, the name of a setting in a sentence, or "your" in
+// a name, each with its reason.
 //
 // page-words-open.json lists the findings in older texts: key, language, finding.
 // A finding that is not listed is red. A listed one that is gone is no error;
@@ -104,10 +104,19 @@ const wrongPlaces = (text, lang) => {
     .map((step) => ({ id: `place ${step.trim()}`, say: `"${step.trim()}" is no place in the settings, write it as the page shows it` }));
 };
 
+const YOURS = { en: /^your\b/i, de: /^Ihre?[mnrs]?(?!\p{L})/u, es: /^tus?(?!\p{L})/iu, fr: /^(?:votre|vos)(?!\p{L})/iu };
+const MINE = { en: "My", de: "Mein/Meine", es: "Mi/Mis", fr: "Mon/Ma/Mes" };
+/** The label of a setting, or up to four words before a bracket or colon that are no sentence. */
+const isName = (key, text) => /^settings\.field\..*\.label$/.test(key)
+  || !/[.!?;]\s*$/.test(text) && text.replace(/ ?\(.*$| ?: .*$/su, "").split(/\s+/).length <= 4;
+/** A name of something that belongs to the person says "my"; a sentence says "your". */
+const yourName = (key, text, lang) => (YOURS[lang].test(text) && isName(key, text)
+  ? [{ id: "yours", say: `"${text}" is a name, begin it with ${MINE[lang]}; "${YOURS[lang].exec(text)[0]}" is for sentences` }] : []);
+
 const wrongProduct = (text, lang) => (/(?<![\w/.-])localm(?!\w|\/|-[a-z]|\.\w)/.test(said(text, lang))
   ? [{ id: "localm", say: '"localm" stands only in commands and paths, write "LocaLM"' }] : []);
 
-const findings = (key, text, lang) => [...(key in except ? [] : [...oldWords(text, lang), ...bareLabels(text, lang)]),
+const findings = (key, text, lang) => [...(key in except ? [] : [...oldWords(text, lang), ...bareLabels(text, lang), ...yourName(key, text, lang)]),
   ...wrongForm(text, lang), ...wrongQuotes(text, lang), ...unknownNames(text, lang),
   ...wrongPlaces(text, lang), ...wrongProduct(text, lang)];
 
@@ -165,6 +174,10 @@ const EXAMPLES = [
   ["fr", "Générer un morceau.", null], ["fr", "La portée de la clé.", null],
   ["fr", "Choisissez votre modèle.", null], ["fr", "Le runtime ne démarre pas.", /moteur/],
   ["en", "Session persistence is off.", /kept/],
+  ["en", "Your models", /begin it with My/], ["en", "Your key is saved.", null], ["en", "Your {card} is not used", null], ["en", "My models", null],
+  ["de", "Ihre Grafikkarte: {card}", /begin it with Mein/], ["de", "Ihre {card} wird nicht genutzt", null], ["de", "Meine Grafikkarte: {card}", null],
+  ["es", "Tus datos", /begin it with Mi/], ["es", "Tu {card} no se usa", null], ["fr", "Vos modèles", /begin it with Mon/],
+  ["fr", "Votre {card} n'est pas utilisée", null],
 ];
 for (const [lang, text, wrong] of EXAMPLES) {
   test(`${lang} "${text}" ${wrong ? "is found" : "is fine"}`, () => {

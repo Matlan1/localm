@@ -470,7 +470,7 @@ LocaLM does not delete session logs, transcripts or job results on its own.
 | What | How |
 |---|---|
 | One chat | **Delete conversation** in the sidebar |
-| All chats of your key | **Settings > Privacy & data > Your data > Delete all conversations** |
+| All chats of your key | **Settings > Privacy & data > My data > Delete all conversations** |
 | Session logs and transcripts | Delete the files in `sessions/`. The coding agent's transcripts are in `.localcoder/sessions/` of each project. |
 | A coding session | The delete button in its entry on the Coder page. The log in `sessions/` and the transcript in the project stay. |
 | Lessons of the coding agent | `localm coder --forget-episodes` in the project folder. Delete files in `coder/pending_lessons/` by hand. |

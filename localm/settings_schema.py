@@ -619,7 +619,7 @@ CORE_FIELDS: list = [
                  group="Chat", owner="chat", applies=Applies.LIVE, tier=Tier.CONFIG_WRITE),
     # HIDDEN: the Settings > Model > Avatars panel renders these with its own
     # upload/emoji picker, not a generic text box - see settings.js.
-    SettingField("user_avatar", Widget.HIDDEN, "Your icon",
+    SettingField("user_avatar", Widget.HIDDEN, "My icon",
                  "An emoji or a small uploaded image shown next to your own "
                  "messages. Blank shows nothing.",
                  group="Chat", owner="chat", applies=Applies.LIVE, tier=Tier.CONFIG_WRITE),
@@ -627,7 +627,7 @@ CORE_FIELDS: list = [
     # generic text box - see settings.js buildAvatarsSection. A general display
     # name (not avatar-specific): it also doubles as the future per-user name
     # once multi-user support lands.
-    SettingField("user_name", Widget.HIDDEN, "Your name",
+    SettingField("user_name", Widget.HIDDEN, "My name",
                  "Shown next to your messages instead of \"You\". Blank keeps "
                  "the default.",
                  group="Chat", owner="chat", applies=Applies.LIVE, tier=Tier.CONFIG_WRITE),
