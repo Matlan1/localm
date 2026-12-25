@@ -30,9 +30,9 @@ _FSHARP_FILES = (".fs", ".fsi", ".fsx")
 _LET = r"(?:(?:inline|mutable|rec|private|internal|public|static|member|abstract|override|default|val)\s+)*"
 FSHARP = Language(
     name="fsharp", shown="F#", endings=_FSHARP_FILES, aliases=("f#", "fs"),
-    not_in=left_out(_FSHARP_FILES, "text", "syntax", "cut_off", *NO_TESTS),
+    not_in=left_out(_FSHARP_FILES, "text", "cut_off", *NO_TESTS),
     grammar="fsharp", grammars={".fsi": "fsharp_signature"},
-    grammar_shown={"fsharp_signature": "F# (signature files)"},
+    grammar_shown={"fsharp_signature": "F# (signature files)"}, only_changes=True,
     project_endings=(".fsproj",), version_program=_VERSION, test_tools=("dotnet",),
     outline=(("class", rf"^(\s*)(?:type|module|namespace|exception)\s+{_LET}(?:{IDENT}\.)*({IDENT})"),
              ("function", rf"^(\s{{0,4}})(?:let|val|member|abstract|override|default|static)\s+{_LET}(?:{IDENT}\.)?({IDENT})")),

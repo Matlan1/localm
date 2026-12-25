@@ -118,7 +118,8 @@ class Language:
     that holds tests, ``asserts`` a line that asserts something, ``switches_off`` one that switches a test off. ``test_tools`` names those that run its tests
     (:class:`TestTool`), the one asked first in front. ``partly`` marks a language only some parts of the
     coder know: it is no language of a project and cannot be set.
-    ``without`` gives the reason for each point the entry leaves empty."""
+    ``only_changes`` is True when the grammar does not know all of the language: a file without a text before its edit gets no
+    note. ``without`` gives the reason for each point the entry leaves empty."""
     name: str
     shown: str
     endings: tuple[str, ...]
@@ -143,6 +144,7 @@ class Language:
     switches_off: str = ""
     test_tools: tuple[str, ...] = ()
     partly: bool = False
+    only_changes: bool = False
     without: Mapping[str, str] = field(default_factory=dict)
 
     def used_in(self, use: str) -> tuple[str, ...]:

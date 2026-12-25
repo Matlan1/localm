@@ -62,6 +62,7 @@ _BLOCKS = {
     "A.java": ("class Q {{ int q = {}; }}\n", "class A {\n  int a() { return 1; }\n}\n", "class B {\n  int b() { return 2; }\n}\n"),
     "a.kt": ("val q = {}\n", "fun a(): Int {\n  return 1\n}\n", "fun b(): Int {\n  return 2\n}\n"),
     "P.cs": ("class Q {{ int q = {}; }}\n", "class A {\n  int a() { return 1; }\n}\n", "class B {\n  int b() { return 2; }\n}\n"),
+    "A.fs": ("let q = {}\n", "let a =\n  (1 + 1)\n", "let b =\n  (2 + 2)\n"),
     "a.ts": ("let q = {};\n", "function a(): number {\n  return 1;\n}\n", "function b(): number {\n  return 2;\n}\n"),
     "a.js": ("let q = {};\n", "function a() {\n  return 1;\n}\n", "function b() {\n  return 2;\n}\n"),
     "a.go": ("var q = {}\n", "func a() int {\n  return 1\n}\n", "func b() int {\n  return 2\n}\n"),
@@ -74,7 +75,7 @@ _BLOCKS = {
 def test_an_edit_that_repairs_one_error_and_drops_a_brace_is_told(name):
     line, one, two = _BLOCKS[name]
     before = line.format("") + one + two
-    assert other_syntax_note(Path(name), line.format("1") + one.removesuffix("}\n") + two, before=before)
+    assert other_syntax_note(Path(name), line.format("1") + one[:-2].rstrip() + "\n" + two, before=before)
     assert other_syntax_note(Path(name), line.format("1") + one + two, before=before) is None
 
 
@@ -82,7 +83,8 @@ def test_an_edit_that_repairs_one_error_and_drops_a_brace_is_told(name):
     ("a.c", "FOO(a, int b) BAR\nint a(void) { return 1; }\n", "int z(void) { f(1) g(2); }"), ("A.java", "class Q { int q = ;\n}\n", "class Z { void f() { g(1) h(2); } }"),
     ("a.js", "let q = ;\n", "function z() { f(1) g(2); }"), ("a.ts", "let q = ;\n", "function z() { f(1) g(2); }"),
     ("P.cs", "class Q { int q = ; }\n", "class Z { void F() { G(1) H(2); } }"), ("a.go", "var q = \n", "func z() { f(1) g(2) }"),
-    ("a.rs", "const Q: i32 = ;\n", "fn z() { f(1) g(2); }"), ("a.kt", "fun q( { return 1 }\n", "fun z(a: Int { return 1 }")])
+    ("a.rs", "const Q: i32 = ;\n", "fn z() { f(1) g(2); }"), ("a.kt", "fun q( { return 1 }\n", "fun z(a: Int { return 1 }"),
+    ("A.fs", "let q = \n", "let z = f (1"), ("A.fsi", "module A\nval q: (int\n", "val z: (int -> int"), ("a.fsx", "let q = 1\n", 'printfn "%d" (1 + 2')])
 def test_a_new_line_with_an_error_is_told_whatever_stood_before(name, before, line):
     assert line in (other_syntax_note(Path(name), before + line + "\n", before=before) or "")
 

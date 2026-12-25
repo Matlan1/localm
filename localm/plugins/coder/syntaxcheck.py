@@ -233,9 +233,10 @@ def _new_tree_errors(key: str, text: str, before: Optional[str]) -> Optional[lis
             return [(e.line, e.missing or f"{e.column} {shown(e, at)}") for e in errors]
         new = new_errors(said(found, source), source, there, lambda _: said(other, there))
         return [(e, shown(e, source)) for e, one in zip(found, said(found, source), strict=True) if one in new]
+    stood, stands = ({"", *map(str.strip, source.split("\n"))} for source in (before, text))
     new, gone = only_in(errors, text, had, before), only_in(had, before, errors, text)
-    written = [e for e, line in new if line not in before]
-    if written or len(new) > sum(line in text and all(line != other for _, other in new) for _, line in gone):
+    written = [e for e, line in new if line not in stood]
+    if written or len(new) > sum(line in stands and all(line != other for _, other in new) for _, line in gone):
         return written or [e for e, _ in new]
 
     def unread(source: str) -> list[tuple[int, str]]:
@@ -247,14 +248,14 @@ def _new_tree_errors(key: str, text: str, before: Optional[str]) -> Optional[lis
         return errors
     lines_now = {line: text.split("\n")[line - 1].strip() for line, _ in new_errors(now, text, before, lambda _: was)}
     old = {before.split("\n")[line - 1].strip() for line, _ in was}
-    lines = [line for line, said in lines_now.items() if said not in before] or [
+    lines = [line for line, said in lines_now.items() if said not in stood] or [
         line for line, said in lines_now.items() if said not in old and len(now) > len(was)]
     if lines:
         return [e for e in errors if e.line in lines] or [_Error(line, 0, "") for line in lines[:_NOTE_ERRORS]]
     # Without the lines that had an error before, which can hide one behind them.
     old |= {shown(e, before) for e in had}
     rest = "\n".join("" if line.strip() in old else line for line in text.split("\n"))
-    return [e for e in _tree_sitter_errors(key, rest) or [] if shown(e, rest) not in before]
+    return [e for e in _tree_sitter_errors(key, rest) or [] if shown(e, rest) not in stood]
 
 
 def _describe_errors(errors: list[_Error], text: str) -> str:
@@ -347,7 +348,7 @@ def other_syntax_note(path: Path, text: str,
     the extension is not one checked, or no checker is available). Never raises; never refuses anything."""
     suffix = path.suffix.lower()
     entry = _GRAMMARS.get(suffix)
-    if entry is None or suffix == ".py":
+    if entry is None or suffix == ".py" or not before and (lang := languages.of_file(path.name)) and lang.only_changes:
         return None
     key, language = entry
     ctx = ctx if ctx is not None else active_context()
