@@ -94,8 +94,7 @@ ARRIVE_S = 120.0
 RESTART_S = 30.0
 #: Seconds a process of localm has to end when asked before it is ended harder.
 END_S = 20.0
-#: Seconds below which the end of a waiting ``localm update`` is the person's: without a
-#: terminal to read from it gives up by itself after an hour (``localm._WAIT_S``).
+#: Below this many seconds a waiting ``localm update`` that ends was ended (``_WAIT_S``).
 GIVES_UP_S = 3500.0
 #: Seconds preparing may take where there is no window and no terminal to stop it from.
 UNSEEN_S = 6 * 3600.0
@@ -467,9 +466,8 @@ class Applier:
         return bool(self.h.get("ask")) or time.monotonic() - begun < GIVES_UP_S
 
     def _end_preparing(self) -> None:
-        """End every process below this one but its window and the console hosts, whose
-        end would end their programs, this one among them; one that cannot be ended now
-        is tried again at the next call."""
+        """End every process below this one but its window and the console hosts; one
+        that cannot be ended now is tried again at the next call."""
         procs = _procs()
         try:
             table = procs._table()
