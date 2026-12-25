@@ -1595,10 +1595,10 @@ is refused (`403`).
 | `PUT` | Saves an edited list: `{"text", "base"}` | `status`, `count`, `kept_newer` |
 | `POST /append` | Adds one: `{"text"}` | `status` (`appended` or `exists`), `id` |
 | `PATCH /{id}` | Changes its `text` or `importance` | `status`, `item` |
-| `DELETE /{id}` | Deletes it. Works in privacy mode. | `status` (`deleted` or `absent`), `id` |
-| `POST /back` | Undoes a delete: the item as `GET` returned it | `status` (`back` or `exists`), `item` |
+| `DELETE /{id}` | Deletes it. Works in privacy mode. | `status` (`deleted` or `absent`), `id`, `item`, `next` |
+| `POST /back` | Undoes a delete. Send the fields of the `item` that `DELETE` returned, and its `next`. | `status` (`back` or `exists`), `item` |
 | `POST /corrections/{id}/accept`, `.../reject` | Applies or drops a suggestion | `status`, `id`, `target_id`, `action` |
-| `POST /consolidate` | Finds new facts in what is new in `messages`, or in the saved chats. Needs a loaded model. | `status`, `added`, `updated`, `deleted`, `proposed`, `read` and others |
+| `POST /consolidate` | Finds new facts in what is new in `messages`, or in the saved chats. Needs a loaded model. | `status`, `added`, `updated`, `deleted`, `proposed`, `read`, `more` and others |
 | `GET /forgotten` | Facts that were archived. Works in privacy mode. | `items` |
 | `POST /forgotten/{id}/restore` | Brings one back | `status`, `item` |
 
@@ -1606,12 +1606,13 @@ is refused (`403`).
   facts you did not change are not touched. A line that begins with two spaces belongs to the fact above it.
 - An item has `id`, `text`, `importance`, `source`, `kind`, `uses`, `created` and `updated`. A correction has `id`, `action`,
   `proposed_text`, `target_id`, `target_text`, `confidence`, `created` and `target_updated`.
-- `recall` says whether chats get the facts. In privacy mode that is a setting.
+- `recall` says whether chats get the facts. That is a setting, and privacy mode has one of its own.
 - `embedder_missing` in the list names an embedding model that is not installed. `embedder_partial` is how many bytes of it a stopped
   download has left.
-- `POST /consolidate` does not read twice by itself. With `messages`, it takes the user messages after the first `read` ones that LocaLM
-  has not learned from yet. When nothing is new, `status` is `ask`, and nothing was read. Send `again: true` to have everything read
-  once more; facts that were deleted can come back then. The `read` in the answer is the number to send the next time.
+- `POST /consolidate` with `messages` leaves out what LocaLM has already learned from. When nothing is left, `status` is `ask`. Send
+  `again: true` to have it read once more; facts that were deleted can come back then.
+- One request reads up to about 8,000 characters. `more` in the answer says that some is left. `read` holds a mark for each user message
+  that was read. Send all marks you got for this chat as `read` with the next request, and those messages are not read again.
 - Deleting a fact, with `DELETE` or `PUT`, deletes the suggestions about it, too. If a file of the suggestions was damaged, what could
   not be read in it is deleted, and the answer has `suggestions_lost: true`.
 - `POST /consolidate` also returns `evicted_user`, how many facts you entered went to the archive because the memory was full. If the

@@ -134,7 +134,7 @@ def test_consolidate_route_follows_a_model_switch(home, monkeypatch):
     # User switches models: a brand-new Engine object replaces the old one.
     eng_b = _StubEngine(_facts_reply())
     host.current = eng_b
-    r2 = client.post("/api/memory/consolidate")
+    r2 = client.post("/api/memory/consolidate", json={"again": True})
     assert r2.status_code == 200, r2.text
     assert eng_b.calls > 0, (
         "consolidation after a model switch never reached the NEW engine - it is "

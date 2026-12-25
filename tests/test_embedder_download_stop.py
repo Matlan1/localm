@@ -109,6 +109,33 @@ def test_the_second_of_two_downloads_finds_the_file(hub):
     assert asked == [0]
 
 
+def test_an_installed_file_that_cannot_be_read_is_fetched_again(hub, monkeypatch):
+    folder, asked = hub
+    dest = folder / "model.gguf"
+    dest.write_bytes(b"old")
+    real = embedder.file_sha256
+
+    def unreadable(path):
+        if path == dest and path.read_bytes() == b"old":
+            raise PermissionError("no")
+        return real(path)
+    monkeypatch.setattr(embedder, "file_sha256", unreadable)
+    assert embedder._download_known("m", "org/repo", "model.gguf", dest, True) == str(dest)
+    assert asked == [0] and dest.read_bytes() == BODY
+
+
+def test_a_file_that_another_program_finished_meanwhile_is_taken(hub, monkeypatch):
+    dest = hub[0] / "model.gguf"
+
+    def lost(_src, _dst):
+        dest.write_bytes(BODY)
+        raise PermissionError("in use")
+    monkeypatch.setattr("os.replace", lost)
+    extra = {"tqdm_class": embedder._download_progress_class("m", lambda _t: None)}
+    pin = embedder._EMBEDDING_PINS[("org/repo", "model.gguf")]
+    assert embedder._download_pinned("m", "org/repo", "model.gguf", dest, pin, extra) == str(dest)
+
+
 def test_a_cancelled_job_ends_its_download_and_shows_its_figures(hub):
     from localm.jobmanager import Job, JobCancelled
     from localm.plugins.builtin.rag.plug import _download_reports

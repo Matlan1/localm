@@ -38,7 +38,7 @@ import threading as _threading
 import time as _time
 from collections import Counter
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -124,23 +124,28 @@ class MemoryAppend(BaseModel):
 class MemoryConsolidate(BaseModel):
     """Body of POST /api/memory/consolidate: the conversation the client holds,
     as ``{role, content}`` rows. Optional: without it the pass reads the session
-    logs on disk. The first *read* user turns were read before. With *again* what was
-    read before is read once more."""
+    logs on disk. *read* are the marks of the user turns that were read, from the answers
+    before. With *again* only these are left out, and what LocaLM read by itself is read
+    once more."""
     messages: list[dict] | None = None
-    read: int = 0
+    read: list[str] = Field(default_factory=list, max_length=20_000)
     again: bool = False
 
 
 class MemoryBack(BaseModel):
-    """A deleted fact with the fields ``GET /api/memory`` gave for it."""
+    """A deleted fact with the fields ``DELETE /api/memory/{id}`` gave for it, and the id of
+    the fact that stood after it."""
     id: str = Field(pattern=r"^[0-9a-f]{16}$")
-    text: str = Field(min_length=1, max_length=20_000)
+    text: str = Field(pattern=r"\S", max_length=200_000)
     source: Literal["user", "synth", "import"] = "user"
     kind: Literal["semantic", "episodic"] = "semantic"
     importance: float = Field(0.8, ge=0, le=1)
     uses: int = Field(0, ge=0)
     created: float = Field(0, ge=0, allow_inf_nan=False)
     updated: float = Field(0, ge=0, allow_inf_nan=False)
+    last_used: float = Field(0, ge=0, allow_inf_nan=False)
+    meta: dict[str, str | bool | float | None] = Field(default_factory=dict, max_length=20)
+    next: str | None = None
 
 
 class MemoryPatch(BaseModel):
@@ -568,7 +573,7 @@ async def memory_get(request: Request = None):
         # must never run in privacy mode. Privacy mode returns an empty list without
         # touching the sidecar.
         return {"text": _rendered_text(store), "writable": writable,
-                "recall": writable or _recall_in_privacy("chat"),
+                "recall": _recall_enabled() and (writable or _recall_in_privacy("chat")),
                 "items": [_item(r) for r in store.all()],
                 "corrections": _corrections_payload(store) if writable else [],
                 "path": _path_formatter(request)(store.path),
@@ -848,8 +853,9 @@ async def memory_back(req: MemoryBack, request: Request = None):
                 return "exists", same
             if len(records) >= N_MAX:
                 return "full", None
-            back = MemoryRecord(**req.model_dump(), last_used=req.updated)
-            place = next((i for i, r in enumerate(records) if r.created > back.created), len(records))
+            back = MemoryRecord(**req.model_dump(exclude={"next"}))
+            place = next((i for i, r in enumerate(records) if r.id == req.next), len(records))
+            store.add(back, any_length=True)
             store.replace([*records[:place], back, *records[place:]])
         _fill_vectors_later(store)
         return "back", back
@@ -862,17 +868,25 @@ async def memory_back(req: MemoryBack, request: Request = None):
 
 @_router.delete("/api/memory/{mem_id}")
 async def memory_delete(mem_id: str, request: Request = None):
-    """Delete one fact. Works in privacy mode, too: nothing new is kept by it."""
+    """Delete one fact. Works in privacy mode, too: nothing new is kept by it. The answer
+    holds the whole fact and the id of the one after it, for ``/api/memory/back``."""
     # Off the loop like every other mutating route here: the write waits on a
     # cross-process lock, which must not be awaited on the event-loop thread.
     # store.delete never resolves the embedder, so it is not embedder_bound -
     # it must not queue behind an unrelated embedder load.
     def _do_delete():
         store = _request_store(request)
-        return store.delete(mem_id), store.suggestions_lost
+        with store.lock():
+            store._load()
+            ids = [r.id for r in store.all()]
+            after = ids[ids.index(mem_id) + 1:] if mem_id in ids else []
+            gone = store.get(mem_id)
+            item = gone.to_dict() if gone else None
+            return item if store.delete(mem_id) else None, after, store.suggestions_lost
 
-    deleted, lost = await _off_loop(_do_delete, embedder_bound=False)
-    return {"status": "deleted" if deleted else "absent", "id": mem_id,
+    item, after, lost = await _off_loop(_do_delete, embedder_bound=False)
+    return {"status": "deleted" if item else "absent", "id": mem_id,
+            **({"item": item, "next": after[0] if after else None} if item else {}),
             **({"suggestions_lost": True} if lost else {})}
 
 
@@ -946,21 +960,23 @@ async def memory_consolidate(req: MemoryConsolidate | None = None,
                              request: Request = None):
     """Manually distil durable facts into the store (the opt-in consolidation
     trigger). Reads what is new in the conversation in *req* when it holds one, else
-    in the session logs on disk; when nothing is new, the status is ``ask`` and the
-    caller repeats the request with ``again`` to have the old read once more. ``read``
-    in the answer is how many user turns of the conversation are read now. Gated on
-    privacy; needs a loaded model, which is reloaded first when it is selected but its
-    worker died. A reply the model gave that holds no fact list answers 500, never
-    "no new facts"."""
+    in the session logs on disk, the oldest first and at most about 8,000 characters:
+    ``more`` in the answer says that some is left, and ``read`` holds the marks of the user
+    turns that were read now. When nothing is new, the status is ``ask`` and the caller
+    repeats the request with ``again`` to have the old read once more. Gated on privacy;
+    needs a loaded model, which is reloaded first when it is selected but its worker died.
+    A reply the model gave that holds no fact list answers 500, never "no new facts"."""
     _require_writable()
     principal = _request_principal(request)
     req = req or MemoryConsolidate()
     said = _user_turns(req.messages)
-    rows = req.messages if req.again or not said else await _off_loop(
-        lambda: _new_turns(_chat_store(principal), req.messages, req.read), embedder_bound=False)
-    if said and not rows:
-        return {"status": "ask", "reason": "already_read", "added": 0, "read": len(said)}
-    conversation = _conversation_text(rows)
+    if req.messages and not said:
+        return {"status": "skipped", "reason": "nothing_new", "added": 0}
+    left = await _off_loop(lambda: _unread(_chat_store(principal), said, set(req.read), req.again),
+                           embedder_bound=False) if said else []
+    if said and not left:
+        return {"status": "ask", "reason": "already_read", "added": 0}
+    conversation, taken = _portion(left)
     await _reload_if_unloaded()
 
     # Off the loop: synthesize_memory drives a full blocking LLM generation per
@@ -990,19 +1006,18 @@ async def memory_consolidate(req: MemoryConsolidate | None = None,
         # WHOLE synthesis pass, not per-completion, so idle-unload cannot evict the
         # model in a gap between candidates.
         from localm.inference.http_server import driving_engine
-        requested = _add_requested_facts(principal, rows)
+        requested = _add_requested_facts(principal, [
+            {"role": "user", "content": "\n\n".join(t.parts)} for t in taken])
         with driving_engine(eng):
             res = synthesize_memory(complete, principal=principal,
                                     conversation=conversation, again=req.again)
-        if res.get("reason") == "nothing_new" and not requested:
+        if res.get("reason") == "nothing_new":
             return {**res, "status": "ask", "reason": "already_read"}
-        res["read"] = len(said)
-        if rows and conversation and res.get("status") == "ok":
+        if taken and res.get("status") == "ok":
             # The session logs hold the same words: the next pass does not read them again.
-            from localm.inference.protocol import user_written_text
             from localm.memory import position
-            position.add_marks(_chat_store(principal).path, "logs",
-                               [user_written_text(m)[:2000] for m in rows if isinstance(m, dict)])
+            position.add_marks(_chat_store(principal).path, "logs", [t.text for t in taken])
+            res.update(read=[position.mark(t.text) for t in taken], more=len(taken) < len(left))
         if requested:
             res["added"] = res.get("added", 0) + len(requested)
             res["facts"] = requested + (res.get("facts") or [])
@@ -1055,7 +1070,6 @@ def _model_failed_detail(res: dict) -> str:
 # _persist_enabled().
 
 _CONVERSATION_ASSISTANT_CHARS = 600
-_CONVERSATION_MAX_ROWS = 200
 _CONVERSATION_ROW_CHARS = 50_000
 _CONVERSATION_USER_CHARS = 2000
 
@@ -1079,76 +1093,73 @@ def _turn(who: str, text: str) -> str:
     return f"{who}: " + "\n".join(re.sub(r"^(?=(?:User|Assistant): )", " ", line) for line in text.splitlines())
 
 
-def _conversation_text(messages, max_chars: int = 8000) -> str:
-    """The ``User:`` / ``Assistant:`` transcript of a conversation as the client
-    holds it, newest turns kept within *max_chars*, oldest first. Only the last
-    ``_CONVERSATION_MAX_ROWS`` rows are read. A user row the client marked with an
-    ``origin`` (web results, notes) is skipped: it is not the user's words. The
-    assistant's reasoning is removed and each assistant row is cut to
-    ``_CONVERSATION_ASSISTANT_CHARS`` and each user row to
-    ``_CONVERSATION_USER_CHARS``, so one long reply or paste cannot crowd out the
-    rest of what the user said; an assistant row is read up to
-    ``_CONVERSATION_ROW_CHARS`` before its reasoning is removed. "" when there is no usable turn."""
+class _Said(NamedTuple):
+    """What the user said in one go, in one or more messages, and the reply before it."""
+    reply: str
+    parts: tuple
+
+    @property
+    def text(self) -> str:
+        return "\n\n".join(self.parts)[:_CONVERSATION_USER_CHARS]
+
+    @property
+    def short(self) -> bool:
+        """Too short to tell a chat by, like "Yes, please."."""
+        return len(self.text) < 40 and len(self.text.split()) < 5
+
+    def among(self, marks) -> bool:
+        from localm.memory.position import mark
+        return mark(self.text) in marks or all(mark(p[:_CONVERSATION_USER_CHARS]) in marks for p in self.parts)
+
+
+def _user_turns(messages) -> list[_Said]:
+    """What the user said in *messages*. A row the client marked with an ``origin`` (web
+    results, notes) is not the user's words and is left out."""
     from localm.inference.protocol import is_user_written, user_written_text
-    from localm.textnorm import strip_think
-    rows = [m for m in (messages or []) if isinstance(m, dict)][-_CONVERSATION_MAX_ROWS:]
-    pieces: list[str] = []
-    total = 0
-    for m in reversed(rows):
-        role = m.get("role")
-        if role == "user":
-            if not is_user_written(m):
-                continue
-            who, text = "User", user_written_text(m)[:_CONVERSATION_USER_CHARS]
-        elif role == "assistant":
-            who = "Assistant"
-            text = strip_think(_message_text(m)[:_CONVERSATION_ROW_CHARS])[:_CONVERSATION_ASSISTANT_CHARS]
-        else:
+    turns: list[_Said] = []
+    reply, goes_on = "", False
+    for m in messages or []:
+        if not isinstance(m, dict):
             continue
-        text = text.strip()
-        if not text:
-            continue
-        piece = _turn(who, text)
-        if total + len(piece) + 1 > max_chars:
-            break
-        pieces.insert(0, piece)
-        total += len(piece) + 1
-    return "\n".join(pieces)
+        if m.get("role") == "assistant":
+            reply, goes_on = _message_text(m), False
+        elif m.get("role") == "user" and is_user_written(m) and (text := user_written_text(m).strip()):
+            if goes_on:
+                turns[-1] = turns[-1]._replace(parts=(*turns[-1].parts, text))
+            else:
+                turns.append(_Said(reply, (text,)))
+            reply, goes_on = "", True
+    return turns
 
 
-def _user_turns(messages) -> list:
-    """The indexes in *messages* of the rows with words of the user."""
-    from localm.inference.protocol import is_user_written, user_written_text
-    return [i for i, m in enumerate(messages or []) if isinstance(m, dict) and m.get("role") == "user"
-            and is_user_written(m) and user_written_text(m).strip()]
-
-
-def _new_turns(store, messages: list, read: int) -> list:
-    """The rows of *messages* the memory has not read: the user turns behind the first *read*
-    ones that no pass has taken from the session logs, each with the reply right before it."""
-    from localm.inference.protocol import user_written_text
+def _unread(store, turns: list[_Said], read: set, again: bool) -> list[_Said]:
+    """Those of *turns* that are not among the marks *read* and, unless *again*, that the
+    memory has not learned from: neither the button nor a pass over the session logs. A
+    short one counts as read there only together with the one before it."""
     from localm.memory import position
-    turns = {i: position.mark(user_written_text(messages[i])[:_CONVERSATION_USER_CHARS])
-             for i in _user_turns(messages)[max(read, 0):]}
-    known = position.marks(store.path, "logs") | _read_in_logs(store, set(turns.values()))
-    rows: list = []
-    for i, turn in turns.items():
-        if turn not in known:
-            before = messages[i - 1] if i else None
-            rows += [before] if isinstance(before, dict) and before.get("role") == "assistant" else []
-            rows.append(messages[i])
-    return rows
+    if again:
+        return [t for t in turns if not t.among(read)]
+    wanted = {position.mark(p[:_CONVERSATION_USER_CHARS]) for t in turns for p in (t.text, *t.parts)}
+    logs, pressed = _read_in_logs(store, wanted), position.marks(store.path, "logs")
+    left, before = [], None
+    for t in turns:
+        if not (t.among(read) or (not t.short and t.among(pressed)) or any(
+                t.among(log) and (not t.short or before is None or before.among(log)) for log in logs)):
+            left.append(t)
+        before = t
+    return left
 
 
-def _read_in_logs(store, wanted: set) -> set:
-    """Those of the marks *wanted* that belong to user turns of the session logs which the
+def _read_in_logs(store, wanted: set) -> list[set]:
+    """For each session log, those of the marks *wanted* that belong to user turns which the
     automatic pass has read. A log that cannot be read now counts as not read."""
     from localm.jsonl import split_jsonl
     from localm.memory import position
-    start, at = position.begun(store.path, "logs"), position.read_up_to(store.path, "logs", _LOADED_MS)
-    found: set = set()
+    position.read_up_to(store.path, "logs", _LOADED_MS)
+    start, was_read = position.begun(store.path, "logs"), position.was_read(store.path, "logs")
+    found: list[set] = []
     logs = _home() / "sessions"
-    for path in logs.glob("*.jsonl") if wanted and logs.is_dir() else ():
+    for path in logs.glob("*.jsonl") if logs.is_dir() else ():
         try:
             if path.stat().st_mtime * 1000 <= start:
                 continue
@@ -1157,16 +1168,33 @@ def _read_in_logs(store, wanted: set) -> set:
             from localm.debuglog import logger
             logger.debug("memory: session %s cannot be read now: %s", path, e)
             continue
+        marks = set()
         for line in lines:
             try:
                 rec = json.loads(line)
-                if rec["type"] == "user" and start < rec["t"] <= at:
-                    found.add(position.mark(rec["data"]["content"]))
+                if rec["type"] == "user" and was_read(rec["t"]):
+                    marks.add(position.mark(rec["data"]["content"]))
             except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
                 continue
-        if wanted <= found:
+        if marks & wanted:
+            found.append(marks & wanted)
+    return found
+
+
+def _portion(turns: list[_Said], max_chars: int = 8000) -> tuple:
+    """``(transcript, turns in it)``: the first of *turns* that fit into *max_chars*, each
+    with the end of the reply before it, without its reasoning."""
+    from localm.textnorm import strip_think
+    pieces: list[str] = []
+    size = 0
+    for turn in turns:
+        said = strip_think(turn.reply[:_CONVERSATION_ROW_CHARS]).strip()[-_BEFORE_A_TURN_CHARS:]
+        piece = (_turn("Assistant", said) + "\n" if said else "") + _turn("User", turn.text)
+        if pieces and size + len(piece) + 1 > max_chars:
             break
-    return found & wanted
+        pieces.append(piece)
+        size += len(piece) + 1
+    return "\n".join(pieces), turns[:len(pieces)]
 
 
 def _recent_sessions_text(max_chars: int = 8000) -> str:
@@ -1236,7 +1264,7 @@ def _unread_sessions_text(after: float, max_chars: int = 8000, known: frozenset 
     *after* (ms since 1970) and not in the future, each with the end of the reply right before
     it, at most *max_chars* together, the turns of a log beside each other; the time up to which
     that is everything; and whether more is left. The text is "" when the user said nothing new.
-    A user turn is cut like in ``_conversation_text``; one whose ``position.mark`` is in *known*
+    A user turn is cut to ``_CONVERSATION_USER_CHARS``; one whose ``position.mark`` is in *known*
     is left out."""
     from localm.jsonl import split_jsonl
     from localm.memory.position import mark
@@ -1308,7 +1336,7 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
     store.
 
     *conversation* is the transcript of the chat the caller holds (see
-    ``_conversation_text``); it is read in place of the session logs, which exist
+    ``_portion``); it is read in place of the session logs, which exist
     only in log/full mode and can lag what the user sees. Without one the session logs
     are read on from where the last pass ended (``localm.memory.position``), with *again*
     the newest ones whether they were read before or not. A pass whose model call or reply
@@ -1370,7 +1398,7 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
         elif position.failed(store.path, "logs"):
             logger.warning("memory synthesis: %d characters of the session logs are left out, the model "
                            "gave no readable answer to them in %d passes", len(sessions), position.MAX_TRIES)
-            position.move(store.path, "logs", read_to, keep_marks=more)
+            position.move(store.path, "logs", read_to, keep_marks=more, left_out=True)
     episodic = _store_episodes(store, complete, embed_fn=embed_fn, errors=model_errors,
                                model_answered=bool(sessions) and (
                                    res.get("status") != "error"
@@ -1395,7 +1423,8 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
            # TOTAL pending corrections awaiting review, not just this run's new ones,
            # so outstanding earlier suggestions are still reported.
            "pending": len(store.corrections()),
-           "episodic": episodic, "pruned": pruned, "facts": new_facts, **notes}
+           "episodic": episodic, "pruned": pruned, "facts": new_facts, **notes,
+           **({"more": True} if more else {})}
     if model_errors:
         reason = res.get("reason") if res.get("status") == "error" else None
         out.update(status="error", reason=reason or "model_failed", error=model_errors[0])
@@ -2332,6 +2361,10 @@ def _remember_explicit(messages, ctx, before_embed=None) -> None:
     embed_fn = _embed_fn()
     statuses = [_add_explicit_fact(store, fact, embed_fn) for fact in facts]
     ctx.state["memory_saved"] = _saved_header(facts, statuses, rest)
+    if not rest and set(statuses) <= {"saved", "exists"}:
+        # All of the message is stored: a pass does not learn it a second time.
+        from localm.memory import position
+        position.add_marks(store.path, "logs", [user_written_text(last)[:_CONVERSATION_USER_CHARS]])
     status = ctx.state["memory_saved"]["status"]
     from localm.debuglog import logger
     logger.debug("memory: explicit remember request handled (%s)", status)

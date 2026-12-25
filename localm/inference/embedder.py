@@ -872,7 +872,7 @@ def _download_pinned(name: str, repo: str, filename: str, dest: Path,
     from localm.model_manager.pull import _ensure_hf_resumable_download
     from localm.model_source_credentials import get_hf_token
     with _PINNED_DOWNLOAD_LOCK:
-        if dest.is_file() and file_sha256(dest) == pin[1].lower():
+        if dest.is_file() and _pin_mismatch(dest, pin) is None:
             return str(dest)
         scratch = _scratch_folder(dest)
         scratch.mkdir(parents=True, exist_ok=True)
@@ -889,6 +889,11 @@ def _download_pinned(name: str, repo: str, filename: str, dest: Path,
                     f"pinned {pin[1]}; it was not kept")
             os.replace(got, dest)
             return str(dest)
+        except (OSError, RuntimeError):
+            # Another program downloaded the same file meanwhile.
+            if dest.is_file() and _pin_mismatch(dest, pin) is None:
+                return str(dest)
+            raise
         finally:
             if not _partials(scratch):
                 shutil.rmtree(scratch, ignore_errors=True)
