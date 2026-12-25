@@ -254,10 +254,18 @@ def test_a_linux_too_old_for_the_engines_is_not_offered_the_download(monkeypatch
     from localm import hwdetect
     monkeypatch.setattr(hwdetect, "platform_key", lambda: "linux")
     monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
-    monkeypatch.setattr(hwdetect, "system_too_old", lambda: "This one has glibc 2.31.")
+    monkeypatch.setattr(hwdetect, "detect", lambda: type("Card", (), {"vendors": ["nvidia"]})())
     entry = catalog.get("exllama")
-    assert not catalog.runnable_here(entry)
-    assert catalog.not_runnable_reason(entry) == "This one has glibc 2.31."
+    catalog._nvidia_linux.cache_clear()
+    try:
+        monkeypatch.setattr(hwdetect, "system_too_old", lambda: "")
+        assert catalog.runnable_here(entry)
+        catalog._nvidia_linux.cache_clear()
+        monkeypatch.setattr(hwdetect, "system_too_old", lambda: "This one has glibc 2.31.")
+        assert not catalog.runnable_here(entry)
+        assert catalog.not_runnable_reason(entry) == "This one has glibc 2.31."
+    finally:
+        catalog._nvidia_linux.cache_clear()
 
 
 def test_an_arm_computer_is_told_why(monkeypatch):
