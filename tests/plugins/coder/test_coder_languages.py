@@ -1529,7 +1529,7 @@ def test_the_tree_sitter_requirements_take_patch_releases_of_the_locked_version(
             tomllib.loads((root / "uv.lock").read_text(encoding="utf-8"))["package"]}
     reqs = [Requirement(d) for d in deps["project"]["dependencies"]
             if d.startswith("tree-sitter")]
-    assert len(reqs) == 15
+    assert len(reqs) == 16
     for req in reqs:
         locked = Version(lock[req.name])
         patch = f"{locked.major}.{locked.minor}.{locked.micro + 1}"

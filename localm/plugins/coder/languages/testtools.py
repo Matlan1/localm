@@ -69,7 +69,7 @@ _GRADLE = TestTool(
 )
 
 _DOTNET = TestTool(
-    name="dotnet", labels="dotnet", covers=(".cs", ".fs", ".vb"), programs={"dotnet": "dotnet"},
+    name="dotnet", labels="dotnet", covers=(".cs", ".fs", ".fsi", ".vb"), programs={"dotnet": "dotnet"},
     asks="word", hint="extra_args=\"--filter FullyQualifiedName~Name\"", picks=r"--filter[\w-]*",
     by_class=("--filter ", "FullyQualifiedName~{}", "|"), offline=("--no-restore",), hides_passed=True,
     without={"project_files": _OWN_CHECK, "module_files": _NO_MODULES},

@@ -17,7 +17,8 @@ const ALL = { owner: true, settings: true, models: true, plugins: true };
 const NONE = { owner: false, settings: false, models: false, plugins: false };
 const COMMAND = /localm (?:[a-z]+-)?(?:setup|pull|add|config|plugin|rerank|list|set|llama|embeddings)\b|pip install|(?:^|\s)--[a-z]/;
 const SAMPLE = { version: "0.3.8", backend: "cuda", tag: "latest", plugin: "voice", spec: "owner/repo:file.gguf", name: "my model",
-  type: "embedding", any: "x", system: "Linux", count: "12", files: "a.dll, b.dll", path: "D:\\a b\\c.txt", package: "docs", why: "", line: " a (1 lines); b", key: "net_mode", rest: "Send the clip as WAV" };
+  type: "embedding", any: "x", system: "Linux", count: "12", files: "a.dll, b.dll", path: "D:\\a b\\c.txt", package: "docs", why: "", line: " a (1 lines); b", key: "net_mode", rest: "Send the clip as WAV",
+  file: "M\u00fcller 1.gguf" };
 
 async function page(lang = "en", may = ALL, network_bind = false, load = loadApp) {
   const { window } = load();
@@ -37,7 +38,7 @@ for (const lang of Object.keys(LANGS)) {
       for (const { to, says } of p.REMEDIES.list) {
         for (const ending of says) {
           const written = ending.replace(/\{(\w+)\}/g, (_w, gap) => SAMPLE[gap]);
-          const said = p.pageText(`It broke${/^\W/.test(written) ? "" : ". "}${written}.`);
+          const said = p.pageText(`It broke${/^[^\w-]/.test(written) ? "" : ". "}${written}.`).trim();
           assert.ok(!COMMAND.test(said), `${ending} -> ${said}`);
           assert.ok(said.startsWith("It broke"), said);
           assert.ok(!/[{}]|\.\.|undefined/.test(said), said);
@@ -176,7 +177,7 @@ const NOTES = [
   ["the components were not updated: close python.exe (pid 12), then start localm again",
     "Es wurde nichts aktualisiert. Schließen Sie python.exe (pid 12) und starten Sie LocaLM dann neu."],
   ["a note in words the page does not know", "a note in words the page does not know"],
-  ["The update to 0.3.8 failed and was undone: x. localm 0.3.7 runs.", "Die Aktualisierung auf 0.3.8 ist fehlgeschlagen, und LocaLM hat sie rückgängig gemacht: x. LocaLM 0.3.7 ist da wie vorher."],
+  ["The update to 0.3.8 failed and was undone: x. localm 0.3.7 runs.", "Die Aktualisierung auf 0.3.8 ist fehlgeschlagen, und LocaLM hat sie rückgängig gemacht: x. LocaLM 0.3.7 ist unverändert installiert."],
   ["3 file(s) that were your own are in D:\\LocaLM\\kept. What the update replaced stays in D:\\LocaLM\\old: [Errno 13] x",
     "Eigene Dateien von Ihnen liegen jetzt in D:\\LocaLM\\kept (3). Die Dateien, die die Aktualisierung ersetzt hat, liegen noch in D:\\LocaLM\\old: [Errno 13] x"],
 ];
@@ -298,9 +299,9 @@ test("what the test of a runtime found is said on both cards", async () => {
   assert.ok(p.partsText("kept the vulkan runtime b1: this release's b2 did not work here (the runtime loaded but could not run a model: x)")
     .endsWith("funktionierte hier nicht (die Engine startet, kann aber kein Modell ausführen: x)."));
   assert.equal(p.partsText("the PyTorch stack was not updated (it still differs: updates the PyTorch stack: torch 2.4 (wants the cu124 build)); the previous versions were put back"),
-    "PyTorch wurde nicht aktualisiert (es passt noch nicht: torch 2.4 (nötig: cu124)). Die frühere Version ist wieder da.");
+    "PyTorch wurde nicht aktualisiert (es passt noch nicht: torch 2.4 (nötig: cu124)). Die frühere Version wurde wiederhergestellt.");
   assert.equal(p.partsText("the managed ComfyUI was not updated (localm comfy exited 1); the previous versions were put back"),
-    "ComfyUI wurde nicht aktualisiert (LocaLM konnte das nicht abschließen: localm comfy exited 1). Die frühere Version ist wieder da.");
+    "ComfyUI wurde nicht aktualisiert (LocaLM konnte das nicht abschließen: localm comfy exited 1). Die frühere Version wurde wiederhergestellt.");
   const broken = "The package torch: files of it are lost or changed (a/x.py, b/y.py, c/z.py and 7 more). Install torch 2.11.0+cu130 again.; "
     + "These Python packages are not complete: torch 2.11.0+cu130.";
   const said = "Dateien des Pakets torch fehlen oder sind verändert (a/x.py, b/y.py, c/z.py und 7 weitere). "
@@ -322,7 +323,7 @@ const SAID = [
   ["Chat persistence is off (privacy mode). Set mode/chat_mode to 'log' or 'full' to enable it.",
     "Chat persistence is off (privacy mode). The person who runs LocaLM can choose \"Keep a log\" or \"Keep everything\" for \"What is kept\" in Settings > Privacy & data."],
   ["No installed model can. Pull one, for example 'localm pull owner/repo'.",
-    "LocaLM found no model among yours that can listen to audio. Add one that can on the Models page, under \"Add a model\", for example owner/repo."],
+    "LocaLM found no model among yours that can listen to audio. Add a model that supports this on the Models page, under \"Add a model\", for example owner/repo."],
   ["This model cannot accept image input (it is text-only), so the attached image would be ignored. A vision-capable model is already in your library: a-1.5, b. Switch to it (e.g. `localm run a-1.5`, or pick it in the GUI) and attach the image again.",
     "This model cannot look at pictures. You have one that can: a-1.5, b. Switch to it and attach the picture again."],
   ["LLAMA_CPP_LIB=x does not contain llama.dll; ignoring it and falling back to no runtime (none found - run 'localm setup-llama').",
@@ -416,7 +417,7 @@ test("a damaged engine for pictures is told in the language of the page", async 
   const files = "ggml-vulkan.dll, stable-diffusion.dll";
   const what = `The native image and video runtime is damaged (missing or incomplete: ${files})`;
   assert.equal(p.pageText(`${what}; localm downloads it again.`),
-    `Die Engine für Bilder und Videos ist beschädigt. Es fehlen oder sind unvollständig: ${files}. LocaLM lädt sie noch einmal herunter.`);
+    `Die Engine für Bilder und Videos ist beschädigt. Fehlend oder unvollständig: ${files}. LocaLM lädt die Engine noch einmal herunter.`);
   assert.equal(p.pageText(`The native image runtime is not available: ${what} and in use, so localm cannot replace it now. Start this job again when the other one has ended.`),
     `${LANGS.de["said.engineMissing"].slice(0, -1)}: ${LANGS.de["said.engineBusy"]}`);
   assert.equal(p.pageText(`The native video runtime is not available: The native image and video runtime is damaged again (missing or incomplete: ${files}), `
@@ -471,6 +472,31 @@ test("whole sentences of the server are said whole in the language of the page",
     `${p.t("said.undoneFiles", { count: 0 })} ${p.t("said.undoneNot", { any: "FAILED to restore a: locked" })}`);
   assert.equal(p.pageText("RuntimeError: m.gguf stores its weights in a format llama.cpp cannot read. Convert it first, either in place or as a copy beside it: "
     + "click Convert on the model's card on the Models page, or run: localm convert m"), `RuntimeError: ${p.t("remedy.convertFirst", { package: "m.gguf" })}`);
+  for (const file of ["M\u00fcller.gguf", "My Model.gguf", "\u00e4\u00f6\u00fc", "D\u00e9j\u00e0 vu 1.0.gguf"]) for (const before of ["", "400: ", "a line\n", "It broke. "])
+    assert.equal(p.pageText(`${before}${file} stores its weights in a format llama.cpp cannot read. Convert it first, either in place or as a copy beside it: `
+      + "click Convert on the model's card on the Models page, or run: localm convert m"), before + p.t("remedy.convertFirst", { package: file }));
+  const trust = "Review them and trust them with /hooks trust or --trust-hooks";
+  for (const [said, key, gaps, before = ""] of [
+    ["This workflow needs a file for: Load Image, Bild 2. Give one in the field of that name on the media page, as \"images\" in the API request, or with --input on the command line.",
+      "said.needsFile", { any: "Load Image, Bild 2" }],
+    ["SHA256 mismatch (before download): --sha256 be531024be531024\u2026 does not match HuggingFace's metadata for a b\u00fc.gguf (0123456789abcdef\u2026). Refusing to download.",
+      "said.shaOther", { any: "HuggingFace", name: "a b\u00fc.gguf" }],
+    ["SHA256 mismatch! The file already at b\u00fc.gguf (0123456789abcdef\u2026) does not match --sha256 (be531024be531024\u2026). It was left as it is.", "said.shaWrong", { any: "b\u00fc.gguf" }],
+    ["--sha256 is not supported for a local directory (D:\\a b): a folder has many files and no single digest to verify. Drop --sha256, or point at a single .gguf file.", "said.shaMany"],
+    ["Pull again with --redownload to replace it. To keep it, move it out of this folder first, then pull again.", "said.nameTaken"],
+    [`The project settings and files in D:\\p\\.localcoder are not trusted, so they are not used: ${"a long file name; ".repeat(40)}b. ${trust}.`, "said.notTrusted"],
+    [`MCP servers 'a', 'b' in D:\\p\\mcp.json are not trusted, so none were started. ${trust} (or the coder's hooks button in the GUI), or remove them from the file.`, "said.notTrusted"],
+    ["run_shell was not run: the project's pre_tool_use hooks in D:\\p\\hooks.toml would check it, and they are not trusted, so the check cannot run. The user can tr", "said.notTrustedTool"],
+    ["Project memory D:\\p\\LOCALCODER.md is not used: the project is not trusted (/hooks to review and trust it).", "said.notTrusted"],
+    ["Note: this looks like a vision-language model, but no vision projector (mmproj) file was found in owner/repo-GGUF. It may not be able to see images - if the projector lives in a "
+      + "different repo, pull it explicitly with --mmproj <repo>:<file>.", "said.noAddOn", { name: "owner/repo-GGUF" }],
+    ["Note: mmproj 1.gguf came along but is not attached: localm could not tell whether it is M\u00fcller 1.gguf's vision projector. To use it, pass --mmproj D:\\a b\\mmproj 1.gguf when you run the model.",
+      "said.noAddOn", { name: "M\u00fcller 1.gguf" }],
+    ["memory_file in the project config is not used: the project is not trusted (/hooks to review and trust it); using the default memory file.", "said.notTrusted"],
+    ["It broke. a b\u00fc.gguf has changed on Hugging Face. This release of localm pins it at sha256 be53, and the hub now serves 0123. Refusing to download it. Update localm, or accept "
+      + "the file the hub serves now with --sha256 0123.", "said.starterChanged", { name: "a b\u00fc.gguf", any: "0123" }, "It broke. "],
+    ["--language python@3.13 was given, but C:\\py\\python.exe reports 3.12.4; the coder uses 3.12.4, read from the binary.", "said.versionOther", { any: "python@3.13", version: "3.12.4" }]])
+    assert.equal(p.pageText(said), before + p.t(key, gaps), said);
   assert.equal(p.pageText("job_1 kept running; it runs until the localm server stops; stop it sooner with: localm coder jobs stop job_1."), p.t("remedy.stopJob"));
   for (const lang of ["de", "es", "fr"]) assert.notEqual(LANGS[lang]["said.comfyLaunch"], LANGS[lang]["said.comfyStarts"]);
   assert.equal(p.pageText("The native image runtime is not available: the download was refused: Network access is off (net_mode=off)."),

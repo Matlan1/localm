@@ -128,11 +128,13 @@ def test_a_parse_ends_when_it_is_told_to():
     assert len(asked) < 20
 
 
-def test_doctor_names_a_language_whose_uses_are_not_seen(monkeypatch, caplog):
-    broken = Queries("(no_such_node) @name", "", "")
+@pytest.mark.parametrize("which, tools", [
+    ("definitions", ["find_references", "outline_file"]), ("calls", ["find_references"]), ("listed", ["outline_file"])])
+def test_doctor_names_the_tools_that_miss_names_of_a_language(monkeypatch, caplog, which, tools):
+    broken = Queries(**{"definitions": "", "values": "", "calls": "", which: "(no_such_node) @name"})
     monkeypatch.setattr(grammars, "QUERIES", {**grammars.QUERIES, "go": broken})
     monkeypatch.setattr(grammars, "_queries", {})
     with caplog.at_level(logging.WARNING):
         check = check_syntax()
-    assert check.status == "warn" and check.detail.endswith("no declarations or calls in: go")
-    assert any("definitions in go files does not work" in r.getMessage() for r in caplog.records)
+    assert check.status == "warn" and check.detail == "; ".join(f"{tool} misses names in go files" for tool in tools)
+    assert any(f"{which} in go files does not work" in r.getMessage() for r in caplog.records)

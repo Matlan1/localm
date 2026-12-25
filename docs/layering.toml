@@ -102,7 +102,7 @@ name = "platform"
 role = "The host as localm sees it, built on the foundation alone: identity and keys, the audit and session mode, TLS and the verified HTTPS opener, network policy, DNS pinning, naming, the port multiplexer, peer routing, the self client, instance discovery, the listening-port reader, hardware and VRAM facts, native-app, shell and Windows console integration, the install ledger, the settings schema, the model metadata and rag stores, failure reporting and its log digest, replacing an installed folder, the Microsoft Visual C++ runtime check and Microsoft's installer for it on Windows, keeping native library output off the console."
 units = [
     "auth", "audit", "tls", "http_ssl", "netpolicy", "netpin", "netname", "portmux",
-    "peer_routing", "selfclient", "instances", "listeners", "gpu_usage", "hwdetect", "linux_gpus",
+    "peer_routing", "selfclient", "instances", "listeners", "gpu_usage", "gpu_choice", "hwdetect", "linux_gpus",
     "cpu_backend_select", "_torch_gpu_probe", "vram", "appface", "install_manifest", "uv_tool", "update_package", "pyinstall",
     "globalcmd", "winconsole", "settings_schema", "model_meta", "rag",
     "bugreport", "folder_swap", "vc_runtime", "native_stdio",
@@ -115,9 +115,9 @@ units = ["model_source_credentials"]
 
 [[tier]]
 name = "foundation"
-role = "Primitives that import nothing from localm at module level: configuration, the debug log, the shared console, JSONL helpers, path and text helpers, what a thread is doing from the code it stands on, ELF and PE dependency inspection, the bounded thread pool, the bind-host and listening-socket helpers, scopes, readline privacy, the version, the venv guard, the localm update that waits for an update it handed over, the spawn fix, the standard-stream setup, the multipart upload parser, the transcription output formats, WAV reading, the KV cache element type, the status-bar sampler that tabs subscribe to, the streaming response every route returns, the list of the native runtime's files, localm's wording for the Hugging Face Hub server's warnings, the bug report's log digest (which names the debug log's content logger), the rule for credentials on redirects, the base of the exceptions that end cancelled work."
+role = "Primitives that import nothing from localm at module level: configuration, the debug log, the shared console, JSONL helpers, path and text helpers, what a thread is doing from the code it stands on, ELF and PE dependency inspection, the bounded thread pool, the bind-host and listening-socket helpers, scopes, readline privacy, the version, the venv guard, the localm update that waits for an update it handed over, the spawn fix, the standard-stream setup, the multipart upload parser, the transcription output formats, WAV reading, the KV cache element type, the status-bar sampler that tabs subscribe to, the streaming response every route returns, the list of the native runtime's files, localm's wording for the Hugging Face Hub server's warnings, the bug report's log digest (which names the debug log's content logger), the rule for credentials on redirects, the base of the exceptions that end cancelled work, which CUDA build runs on which NVIDIA card, driver and system."
 units = [
-    "config", "debuglog", "console", "hip_sdk", "rocm_paths", "jsonl", "jsonreply", "storeformat", "pathsafe", "pathscrub", "thread_places",
+    "config", "debuglog", "console", "cuda_fit", "hip_sdk", "rocm_paths", "jsonl", "jsonreply", "storeformat", "pathsafe", "pathscrub", "thread_places",
     "textguard", "textlang", "textnorm", "elf_deps", "pe_deps", "executor", "bindhost", "netlisten", "scopes",
     "readline_privacy", "_version", "_venvguard", "_update_parent", "_mp_spawn", "stdio", "kv_cache",
     "multipartform", "voice_formats", "wav_audio", "livefeed", "loopback_http",

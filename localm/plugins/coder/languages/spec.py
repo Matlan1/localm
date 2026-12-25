@@ -11,12 +11,11 @@ from typing import Mapping, Optional
 #   counted   counted to order the languages of a mixed project
 #   file      known as a file of its language
 #   text      read by grep without a look for binary data first
-#   outline   shown by outline_file
-#   syntax    read by the language's grammar after an edit
+#   syntax    checked with the language's grammar after an edit
 #   cut_off   scanned for a text that stops in the middle
 #   reminded  the model is asked to test it after a change; where test files are known, those that cover it run before "done"
 #   lint      given to the project's linters
-USES = ("counted", "file", "text", "outline", "syntax", "cut_off", "reminded", "lint")
+USES = ("counted", "file", "text", "syntax", "cut_off", "reminded", "lint")
 NO_TESTS = ("lint",)
 
 

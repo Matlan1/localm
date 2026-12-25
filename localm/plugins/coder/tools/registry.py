@@ -382,9 +382,8 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
             "List the classes, functions and methods a source file declares, "
             "each with its exact line span (L<first>-<last>). Use it on a large "
             "file before read_file, then read only the span you need with "
-            "read_file(path, offset, limit). Python is parsed exactly; other "
-            "languages are scanned by pattern and the result is labelled "
-            "approximate."
+            "read_file(path, offset, limit). What the parser cannot read is "
+            "scanned by pattern and marked, its end line is an estimate."
         ),
         params={
             "path": {"type": "string", "description": "Source file path (relative to cwd)", "required": True},
@@ -783,8 +782,8 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         params={
             "name": {"type": "string", "description": "Short name of the job", "required": True},
             "when": {"type": "string", "description": "Like: every day at 09:00; monday, friday at 18:30; day 1 of every month at 07:00; every 30 minutes. A cron line works too", "required": True},
-            "task": {"type": "string", "description": "What to do each time, in words and complete: the run knows nothing of this conversation", "required": True},
-            "programs": {"type": "bool", "description": "true when the task has to run anything: tests, a script, a command", "required": True},
+            "task": {"type": "string", "description": "What to do each time, in words of the user's language and complete: the run knows nothing of this conversation", "required": True},
+            "programs": {"type": "bool", "description": "true when the task has to run anything: tests, a script, a command; false to list, read and change files", "required": True},
         },
     ),
     # The interaction tools (tools/interact.py) are not destructive: they write

@@ -1489,6 +1489,7 @@ dependencies = [
     { name = "tree-sitter-c" },
     { name = "tree-sitter-c-sharp" },
     { name = "tree-sitter-cpp" },
+    { name = "tree-sitter-fsharp" },
     { name = "tree-sitter-go" },
     { name = "tree-sitter-java" },
     { name = "tree-sitter-javascript" },
@@ -1770,6 +1771,7 @@ requires-dist = [
     { name = "tree-sitter-c", specifier = "~=0.24.2" },
     { name = "tree-sitter-c-sharp", specifier = "~=0.25.0" },
     { name = "tree-sitter-cpp", specifier = "~=0.23.4" },
+    { name = "tree-sitter-fsharp", specifier = "~=0.3.13" },
     { name = "tree-sitter-go", specifier = "~=0.25.0" },
     { name = "tree-sitter-java", specifier = "~=0.23.5" },
     { name = "tree-sitter-javascript", specifier = "~=0.25.0" },
@@ -2542,21 +2544,21 @@ wheels = [
 
 [[package]]
 name = "playwright"
-version = "1.66.0"
+version = "1.66.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "greenlet" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/5c/30/826d4521a7ec7b0466d1d340ba279e2c4847303274f1caaf33d58ef34a65/playwright-1.66.0.tar.gz", hash = "sha256:fcc49836e79b31e96d8b91e7bd4059d56f74e16640a146f818a10e623a1185ee", size = 10315011, upload-time = "2026-12-10T22:30:48.691Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0f/a8/a59cea22dfb51f0d57fe3c346a01838787bf1ea4be2e7c7aa469e4cc5478/playwright-1.66.1.tar.gz", hash = "sha256:c9a5b33627171be1ad3c917b3712d6fa6d0a8bc18b43159c362da115ee79c231", size = 10316818, upload-time = "2026-12-18T15:23:22.429Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7d/3a/98f7c75ee7e250c181f5450ddceccf12f6e3651c197a51d95711a0009749/playwright-1.66.0-py3-none-macosx_10_13_x86_64.whl", hash = "sha256:a4e42c37b75ba20e0944d1256b80a6e7157a409aa7bd6d9c43c82d7d8c9e255c", size = 50410227, upload-time = "2026-12-10T22:30:12.889Z" },
-    { url = "https://files.pythonhosted.org/packages/8d/61/7c70264114d9a465261ad6c8d2ec9d57084e9ed102483e0b427c0b51a5ab/playwright-1.66.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:b54c2f7908be95aa443ff74fd1c0f842ca87b0bef008652c339e5ae27e48bf9d", size = 48852668, upload-time = "2026-12-10T22:30:17.325Z" },
-    { url = "https://files.pythonhosted.org/packages/36/7e/4eee7678222104cddbc09582ac639675edac6247537554a8356ca52a08e3/playwright-1.66.0-py3-none-macosx_11_0_universal2.whl", hash = "sha256:48746d5da5a39902c83afb07e0cb800ce056cfcfeccf184f828114202f0e0594", size = 50410233, upload-time = "2026-12-10T22:30:22.804Z" },
-    { url = "https://files.pythonhosted.org/packages/ac/30/4b038b65230a3a1775469c45b8329fff12edd1732b31a3af5af4a38ca6ab/playwright-1.66.0-py3-none-manylinux1_x86_64.whl", hash = "sha256:1c761e39d5b665e38d99abf939781ea41d4d23a18c161683816c353d9726a143", size = 54498368, upload-time = "2026-12-10T22:30:27.606Z" },
-    { url = "https://files.pythonhosted.org/packages/60/19/1c6a627dfb336669a05bf7aab6ffb381befeae6fd15ce3520ed9c872469e/playwright-1.66.0-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:105f31249b7033963135601b312c7433389845bd2cabbd73e2f5fd6e2b3e67f3", size = 53710333, upload-time = "2026-12-10T22:30:32.635Z" },
-    { url = "https://files.pythonhosted.org/packages/38/ec/ab87ba1ff5dd0bf89e7cebe2dc5e4d42f65ed51a2b847ccf5c0922dc5267/playwright-1.66.0-py3-none-win32.whl", hash = "sha256:0b773e958dd5361820a4743b6f045ba7ac5c5fa2f18319170a7f2c72bae5ac8c", size = 42725279, upload-time = "2026-12-10T22:30:37.049Z" },
-    { url = "https://files.pythonhosted.org/packages/f6/8c/5432c73bf7e2226ec91a2abbe326ac9a626c3191ed9b8eb960f75a110b3b/playwright-1.66.0-py3-none-win_amd64.whl", hash = "sha256:7e5dc3ecbe73242f85dc0379dcb18f39938a9ab2463cc960662bd7cd3becaf7d", size = 42725282, upload-time = "2026-12-10T22:30:41.468Z" },
-    { url = "https://files.pythonhosted.org/packages/e8/6a/b9e28b6b32c1da2afa48fceee664e811de69652920af9e81246de13b6d63/playwright-1.66.0-py3-none-win_arm64.whl", hash = "sha256:1a1a3616a0212d5bba360e695d46d26364c1d02c972169cf2efd268dd83e5431", size = 38234815, upload-time = "2026-12-10T22:30:45.773Z" },
+    { url = "https://files.pythonhosted.org/packages/5e/95/68843e42572d0ff91cec511cde39a33c164abca3c74d25f7e6e1346c017d/playwright-1.66.1-py3-none-macosx_10_13_x86_64.whl", hash = "sha256:eaa9ede6f1b3f2c8382717284e5380d0cca778bce853f2226f797a69fc48d1e1", size = 50556292, upload-time = "2026-12-18T15:22:54.444Z" },
+    { url = "https://files.pythonhosted.org/packages/83/95/b4dcab5f199128fe8fadd86e9c28bffdd4125f81a380d1e6da8a9f422980/playwright-1.66.1-py3-none-macosx_11_0_arm64.whl", hash = "sha256:b39d82771387f78de4e8af24663dfe2f521951c0438e2d99288e0a4d4c7585a3", size = 48985742, upload-time = "2026-12-18T15:22:58.442Z" },
+    { url = "https://files.pythonhosted.org/packages/72/57/2ae47f1c7b450c7adba8bb8211c60a191b3f37b32aa78f5c60692350ff81/playwright-1.66.1-py3-none-macosx_11_0_universal2.whl", hash = "sha256:2d92ed205953b6b32005e1a75a1dd73c3a29963ae319bd110e0222bf91c787a5", size = 50556292, upload-time = "2026-12-18T15:23:01.647Z" },
+    { url = "https://files.pythonhosted.org/packages/0b/55/27d1c79fe0f0b9d4049fa74913ae5f27cf5ffddb71d2416b17f532aed987/playwright-1.66.1-py3-none-manylinux1_x86_64.whl", hash = "sha256:e7914239af3b60589b8f6c19ee6fb04a9d65ee094d1be30e7e839f5e71440aa7", size = 54767847, upload-time = "2026-12-18T15:23:05.302Z" },
+    { url = "https://files.pythonhosted.org/packages/8d/32/e331728501b29e696e158c7c98b252c552acbd6080dc504da9f8412207a8/playwright-1.66.1-py3-none-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:097918a80904f811c6a7c1f192b6e43c08a9dbd1aa9e9a1c47c0e281659ddc46", size = 53951834, upload-time = "2026-12-18T15:23:08.921Z" },
+    { url = "https://files.pythonhosted.org/packages/b6/72/cbe01c48985b1a22719509b02fbda244f20b0c58412f8b5b63a08caf9c0c/playwright-1.66.1-py3-none-win32.whl", hash = "sha256:19f094b84d1fd6f111e388112013211113a30033a77805d5041663f476f78785", size = 42943587, upload-time = "2026-12-18T15:23:12.303Z" },
+    { url = "https://files.pythonhosted.org/packages/87/ce/8e0ad92509795caa7114e1111afeb4b50ed78d3fbf7481b83c38044663a3/playwright-1.66.1-py3-none-win_amd64.whl", hash = "sha256:da81808829484d9986f571d8cf85781d12e9d747e44a77c2bc2abd5ae13e31db", size = 42943590, upload-time = "2026-12-18T15:23:16.421Z" },
+    { url = "https://files.pythonhosted.org/packages/3c/fb/2a3140b761b0705684b0d7132bd515acfd5ffc206ae0abc71a8ed34af6f3/playwright-1.66.1-py3-none-win_arm64.whl", hash = "sha256:5946c85d1bc1181fc87098c03314e75cb0db9039938f7b2bd10df3146f36ad8e", size = 38398343, upload-time = "2026-12-18T15:23:19.489Z" },
 ]
 
 [[package]]
@@ -3705,6 +3707,22 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/32/c7/b94a7e0e803af9d3bd4608fb4f0cfb2e9e233abaf0a38c928bfb0b1a025d/tree_sitter_cpp-0.23.4-cp39-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:247d127f0eb6574b0f6b30c0151e0bd0774e2e7acf9c558bdf9fbb8adc2e80c0", size = 308242, upload-time = "2024-11-11T06:59:21.466Z" },
     { url = "https://files.pythonhosted.org/packages/37/7e/909e52b3dec09c475140b0e175511e275d0d00ba2dbd7c68102d377ae0f6/tree_sitter_cpp-0.23.4-cp39-abi3-win_amd64.whl", hash = "sha256:68606a45bea92669d155399e1239f771a7767d8683cd8f8e30e7d813107030ca", size = 290997, upload-time = "2024-11-11T06:59:22.432Z" },
     { url = "https://files.pythonhosted.org/packages/d4/6a/65435d4d1f4c735be7ffe52d7c2e7b8a7f7c2790343a2719c60c548611c8/tree_sitter_cpp-0.23.4-cp39-abi3-win_arm64.whl", hash = "sha256:712f84f18be94cbe2a148fa4fdf40fcf4a8c25a8f7670efb9f8a47ddec2fc281", size = 288203, upload-time = "2024-11-11T06:59:23.404Z" },
+]
+
+[[package]]
+name = "tree-sitter-fsharp"
+version = "0.3.13"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/8b/bb/92c3167faebff735406baa126a7b3d67e98e79c26a3f80be12721d1ae8cf/tree_sitter_fsharp-0.3.13.tar.gz", hash = "sha256:a606c11b805e764290ab829dc7b1338ccc89d1f7b4a381349854893afe543ed1", size = 4034524, upload-time = "2026-11-18T17:00:31.252Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/10/e5/ef399ef9cfea0837b3d554a32f14a902fbfc9aeb70640001eac3816f53a0/tree_sitter_fsharp-0.3.13-cp310-abi3-macosx_10_9_x86_64.whl", hash = "sha256:c7c900e3b32088c590fc4a668a8e4c87bd63ffd0ba4d0de08aaf4e541875bab0", size = 1288940, upload-time = "2026-11-18T17:00:18.59Z" },
+    { url = "https://files.pythonhosted.org/packages/2a/10/e11d5f5ce277ec094d045614b2bd01a520cc5e69e2a5ee5abc4af5bd5aa0/tree_sitter_fsharp-0.3.13-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:459836011da8cf4efe65521790a8c162921c7fffdd669dcdaa12978d9cc88d53", size = 1395902, upload-time = "2026-11-18T17:00:20.049Z" },
+    { url = "https://files.pythonhosted.org/packages/10/fb/dc5d1f5142ca533a05e7901a77121846bcbbbc9dca5ec52d93cb80ffb193/tree_sitter_fsharp-0.3.13-cp310-abi3-manylinux1_x86_64.manylinux_2_28_x86_64.manylinux_2_5_x86_64.whl", hash = "sha256:45de20848792d54cb9bab444568d9010f00a57fe728de4d09986f166fa0679de", size = 1414623, upload-time = "2026-11-18T17:00:21.392Z" },
+    { url = "https://files.pythonhosted.org/packages/94/c9/0e23683a8ddf1b03bfb6af41956de0141d410e5381e313a1e13b07dec70d/tree_sitter_fsharp-0.3.13-cp310-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl", hash = "sha256:43fd85b12cc745134f928c797eeee42c9101a8b193e3fc981b5d4906cadb1481", size = 1416763, upload-time = "2026-11-18T17:00:23.322Z" },
+    { url = "https://files.pythonhosted.org/packages/86/79/d5f14648cff0370db61f5f5b263b518e2fd1453a19d893f14a904a374c50/tree_sitter_fsharp-0.3.13-cp310-abi3-musllinux_1_2_aarch64.whl", hash = "sha256:8db2b5a5d09aec45defa26a03a3e9853ede831cf920a335fba0293a819ae0b98", size = 1409120, upload-time = "2026-11-18T17:00:25.288Z" },
+    { url = "https://files.pythonhosted.org/packages/f3/02/5f5e0f93b7330ed679a50e368cc9ddc96ca3c2924fbfedfe4eed6188a882/tree_sitter_fsharp-0.3.13-cp310-abi3-musllinux_1_2_x86_64.whl", hash = "sha256:9a82f89eb9d9475639a49c928c6e3fa7659781b5ac529a0b9cbfe6f65b1db037", size = 1408499, upload-time = "2026-11-18T17:00:26.672Z" },
+    { url = "https://files.pythonhosted.org/packages/b9/26/c56af5cbbb3add1a3ee05866b5eccfec61ff7387559889a5103e9211c9db/tree_sitter_fsharp-0.3.13-cp310-abi3-win_amd64.whl", hash = "sha256:079090ff6244eb5b0bd4018b7f5d108cb93e3e18fc8f5879bb1f57811a6b9bd7", size = 1286525, upload-time = "2026-11-18T17:00:28.116Z" },
+    { url = "https://files.pythonhosted.org/packages/95/c4/612f8452fde627437db03b28b2023793c704a456dd8e4e1f83e169168027/tree_sitter_fsharp-0.3.13-cp310-abi3-win_arm64.whl", hash = "sha256:407d875b5d9f13e7cd5f152a071c31f595581bc3b18681a041b6008b75e4d683", size = 1270858, upload-time = "2026-11-18T17:00:30.021Z" },
 ]
 
 [[package]]

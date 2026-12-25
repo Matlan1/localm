@@ -7,7 +7,7 @@
 
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
 import { iconEl } from "./icons.js";
-import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, currentConv, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedText, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
+import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatNotAllowedText, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, connectStore, currentConv, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedText, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConvId, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshCtxLimit, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
 import { $, GIB, TOOL_CALL_DELIM, authHeaders, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
 import { fitTable } from "./table-fit.js";
 import { currentLanguage, hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
@@ -17,7 +17,7 @@ import { openServicesWindow, searchWordsLines } from "./search-services.js";
 import { chatSamplers, parseSamplerHeader, unreportedSamplers } from "./samplers.js";
 import { execChatCommand, handleSlashSubmit } from "./slash.js";
 import { CORE_VIEWS, VIEWS, _applyActiveClasses, closeNav, showView } from "./tabs.js";
-import { pageText, setRights } from "./remedies.js";
+import { mayDo, pageText, setRights } from "./remedies.js";
 
 /* ================================================================ */
 /*  Settings: performance sliders (GPU layers + context) + VRAM est  */
@@ -307,7 +307,7 @@ const BACKEND_HINT_DISMISSED_KEY = "localm.backendHintDismissed";
  *  Informational only - this never changes what backend is actually
  *  installed; only `localm setup-llama` (a user-run command) does that. */
 export function shouldShowBackendHint(data, dismissed) {
-  return !dismissed && !!data && data.vendor === "nvidia" && data.installed === "vulkan"
+  return !dismissed && !!data && data.recommended === "cuda" && data.installed === "vulkan"
     && !data.requested;
 }
 
@@ -481,6 +481,7 @@ export async function refreshMainGpuSelector() {
     const current = typeof data.main_gpu_index === "number" ? data.main_gpu_index : 0;
     sel.value = String(current);
     sel.disabled = data.index_space === "nvidia-smi" || data.index_space === "driver";
+    $("perf-gpu-follows").value = data.gpu_choice_follows || "card";
     row.hidden = false;
     syncIndexSpaceHint(data.index_space ?? null);   // after row.hidden - it reads it
   } catch {
@@ -493,15 +494,15 @@ export async function refreshMainGpuSelector() {
  *  saves on its own instead of waiting for the shared Apply button), then
  *  populate it. */
 export function setupMainGpuSelector() {
-  const sel = $("perf-main-gpu");
+  const sel = $("perf-main-gpu"), follows = $("perf-gpu-follows");
   if (!sel) return;
-  sel.onchange = async () => {
-    const idx = Number(sel.value);
-    if (!Number.isInteger(idx) || idx < 0) return;   // options are always valid indices
+  sel.onchange = follows.onchange = async (e) => {
+    const idx = Number(sel.value), main = e.target === sel;
+    if (main && (!Number.isInteger(idx) || idx < 0)) return;   // options are always valid indices
     try {
       const r = await fetch("/v1/config", {
         method: "PATCH", headers: authHeaders(),
-        body: JSON.stringify({ main_gpu_index: idx }),
+        body: JSON.stringify(main ? { main_gpu_index: idx } : { gpu_choice_follows: follows.value }),
       });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
       toast(t("settings.perf.savedNextLoad"));
@@ -2655,10 +2656,42 @@ function _pluginNavButton(p, cls) {
     p.builtin && hasKey(key) ? key : "");
 }
 
-/** Rebuild the plugin portion of the nav rail from the active-with-a-tab
- *  plugins, then re-derive VIEWS and re-assert the active tab. */
+const CHAT_RIGHT_POLL_MS = 30000;
+let _chatRightTimer = null;
+
+/** In place of the message box, the page of a key that may not chat says so and who can
+ *  allow it, and asks again until it is allowed. Then the box is back and the page
+ *  reads what a chat needs. */
+export function syncChatAllowed(allowed) {
+  const note = $("chat-not-allowed");
+  if (!note) return;
+  const changed = chat.allowed !== allowed;
+  chat.allowed = allowed;
+  note.hidden = allowed;
+  note.textContent = allowed ? "" : chatNotAllowedText();
+  for (const row of document.querySelectorAll("#view-chat .composer, #view-chat .composer-row")) {
+    row.style.display = allowed ? "" : "none";
+  }
+  if (!allowed) _askChatRightLater();
+  if (!changed) return;
+  if (!chatBusy()) renderChat();
+  renderConvList();
+  refreshModels();
+  if (allowed) refreshCtxLimit().then(connectStore);
+}
+
+/** Reads the rights again after a while, for as long as the key may not chat. */
+function _askChatRightLater() {
+  clearTimeout(_chatRightTimer);
+  _chatRightTimer = setTimeout(async () => {
+    await refreshPluginCommands();
+    if (!chat.allowed) _askChatRightLater();
+  }, CHAT_RIGHT_POLL_MS);
+}
+onLanguageReload(() => { if (!chat.allowed) syncChatAllowed(false); });
+
 /* Show only the core tabs the current key's scopes grant. chat is the baseline
- * anchor and is NEVER hidden (chatting needs no scope); models/plugins/settings
+ * anchor and is NEVER hidden (syncChatAllowed says when the key may not chat); models/plugins/settings
  * render only when the key holds models:read / plugins:read / config:read. A tab
  * the key lacks is not shown at all (no show-then-"no access"). Driven by
  * /api/capabilities .core. If the active view becomes hidden (e.g. a remembered
@@ -2666,6 +2699,7 @@ function _pluginNavButton(p, cls) {
  * never parked on an inaccessible view. */
 export function applyCoreTabVisibility(core) {
   if (!core) return;
+  syncChatAllowed(core.chat !== false);
   const activeView = (document.querySelector(".view.active") || {}).id;
   let activeHidden = false;
   for (const view of ["models", "plugins", "settings"]) {
@@ -2795,72 +2829,45 @@ export function reconcileActiveView() {
 
 /* ---- assistant memory ---- */
 
-export const memory = { text: "", writable: false, corrections: [],
-                         canDownloadEmbedder: false, embedderModel: null,
-                         embedderMissing: null };
+export const memory = { items: [], writable: false, recall: false, learning: "", limit: 500, corrections: [],
+                         canDownloadEmbedder: false, embedderMissing: null,
+                         embedderPartial: 0, embedderBytes: 0 };
 
 /** Read /api/memory into ``memory``. *isCurrent* is checked after each read;
- *  once it returns false nothing is written. */
+ *  once it returns false nothing is written. Returns whether it was read. */
 export async function refreshMemory(isCurrent = () => true) {
   try {
-    const r = await fetch("/api/memory", { headers: authHeaders() });
-    if (!r.ok || !isCurrent()) return;
+    const r = await fetch("/api/memory", { headers: authHeaders(privateChatHeader()) });
+    if (!r.ok || !isCurrent()) return false;
     const data = await r.json();
-    if (!isCurrent()) return;
-    memory.text = data.text || "";
+    if (!isCurrent()) return false;
+    memory.items = Array.isArray(data.items) ? data.items : [];
     memory.writable = !!data.writable;
+    // Whether the model gets memories that fit.
+    memory.recall = !!data.recall;
+    // The characters one memory can have.
+    memory.limit = data.limit || 500;
+    memory.learning = data.learning || "";
     // Pending supersede proposals: the system spotted a later statement that
-    // contradicts a saved fact but never auto-overwrites it (memory-audit [9]).
+    // contradicts a saved fact but never auto-overwrites it.
     memory.corrections = Array.isArray(data.corrections) ? data.corrections : [];
     // Semantic recall degraded to lexical-only for lack of an installed
     // embedding model, and this caller could fetch it in one click.
     memory.canDownloadEmbedder = !!data.can_download_embedder;
-    memory.embedderModel = data.embedder_model || null;
     memory.embedderMissing = data.embedder_missing || null;
-  } catch { /* server unreachable */ }
-}
-
-function _relAge(tsSeconds) {
-  // A short "last confirmed N ago" for the staleness affordance. Empty when the
-  // timestamp is missing or in the future (clock skew).
-  if (!tsSeconds) return "";
-  const secs = Date.now() / 1000 - Number(tsSeconds);
-  if (!(secs > 0)) return t("memory.age.justNow");
-  const day = 86400;
-  if (secs < 3600) return t("memory.age.minutes", { count: Math.max(1, Math.round(secs / 60)) });
-  if (secs < day) return t("memory.age.hours", { count: Math.round(secs / 3600) });
-  if (secs < 30 * day) return tn("memory.age.days", Math.round(secs / day));
-  return tn("memory.age.months", Math.round(secs / (30 * day)));
-}
-
-export async function resolveCorrection(cid, accept) {
-  // Accept (apply the update/delete, old value archived + recoverable) or reject
-  // (keep the fact, reset its staleness). The user decides; a distilled candidate
-  // never silently overwrites a user-typed fact (memory-audit 2026-07-02 [9]).
-  try {
-    const r = await fetch(
-      "/api/memory/corrections/" + encodeURIComponent(cid) +
-        (accept ? "/accept" : "/reject"),
-      { method: "POST", headers: authHeaders() });
-    const data = await r.json();
-    if (!r.ok) throw memoryRefusal(data, r);
-    await refreshMemory();
-    toast(t(accept ? "memory.correctionApplied" : "memory.suggestionDismissed"));
-    return data;
-  } catch (e) {
-    toast(t("memory.updateFailed", { message: e.message }), true);
-  }
+    // Bytes of the search model, and how many a stopped download left.
+    memory.embedderBytes = data.embedder_bytes || 0;
+    memory.embedderPartial = data.embedder_partial || 0;
+    return true;
+  } catch { return false; /* server unreachable */ }
 }
 
 /** The error for the refused memory request *data* answers, in the page's language when
- *  a fact is too long: *key* is the sentence, it gets `count`, `limit` and `begins`. */
-function memoryRefusal(data, r, key = "memory.tooLong") {
+ *  a memory is too long. */
+export function memoryRefusal(data, r) {
   const long = data.too_long;
-  const e = new Error(long ? t(key, { count: long.chars, limit: long.limit, begins: long.begins })
+  return new Error(long ? t("memory.tooLong", { count: long.chars, limit: long.limit })
     : data.detail || r.statusText);
-  e.recorded = long ? t("memory.couldNotSave",
-    { message: t("memory.tooLong", { count: long.chars, limit: long.limit }) }) : "";
-  return e;
 }
 
 /** Saves *fact* for `/remember`. One that was not saved goes back into the message box
@@ -2889,7 +2896,7 @@ export async function rememberFact(fact) {
 }
 
 /** Asks the server to handle a request as private while this page is in privacy mode. */
-function privateChatHeader() {
+export function privateChatHeader() {
   return chat.privacy ? { "X-Localm-Session-Mode": "privacy" } : {};
 }
 
@@ -2909,206 +2916,6 @@ export function memoryConversation(conv = currentConv()) {
     }
   }
   return rows;
-}
-
-export async function synthesizeMemoryNow(statusEl) {
-  // Manual trigger of the same consolidation the background pass runs, for
-  // immediate feedback (a tester can chat, then click this and watch facts
-  // appear). Reads the conversation on screen; needs a loaded model (the route
-  // 503s otherwise). A chat held in this tab only is not sent.
-  const conv = currentConv();
-  if (conv && conv.tabOnly) {
-    if (statusEl) statusEl.textContent = t("memory.tabOnly");
-    toast(t("memory.tabOnly"));
-    return;
-  }
-  if (statusEl) statusEl.textContent = t("memory.synth.running");
-  try {
-    const r = await fetch("/api/memory/consolidate", {
-      method: "POST", headers: authHeaders(privateChatHeader()),
-      body: JSON.stringify({ messages: memoryConversation() }),
-    });
-    const data = await r.json();
-    if (!r.ok) throw new Error(data.detail || r.statusText);
-    await refreshMemory();
-    const n = data.added || 0;
-    const msg = data.status === "skipped"
-      ? t(data.reason === "privacy" ? "memory.synth.privacy" : "memory.synth.nothingNew")
-      : (n ? tn("memory.synth.added", n) : t("memory.synth.noFacts"));
-    const note = data.archive_failed ? t("memory.synth.archiveFailed")
-      : data.evicted_user ? tn("memory.synth.evicted", data.evicted_user) : "";
-    const shown = data.reason === "archive" ? note : [msg, note].filter(Boolean).join(" ");
-    if (statusEl) statusEl.textContent = shown;
-    toast(shown, !!data.archive_failed);
-    return data;
-  } catch (e) {
-    const msg = t("memory.synth.failed", { message: e.message });
-    if (statusEl) statusEl.textContent = msg;
-    toast(msg, true);
-  }
-}
-
-export async function downloadMemoryEmbedder(btn) {
-  // One-time fetch of the configured embedding model via the SAME route the
-  // Knowledge page's "Download now" button uses (POST /api/rag/embedding/download).
-  // Writes nothing: no model switch, no config change.
-  const label = t("memory.embedder.downloadButton", { model: memory.embedderModel });
-  if (btn) { btn.disabled = true; btn.textContent = t("memory.embedder.downloading"); }
-  let success = false;
-  try {
-    const r = await fetch("/api/rag/embedding/download",
-                          { method: "POST", headers: authHeaders() });
-    const data = await r.json();
-    if (!r.ok) throw new Error(data.detail || r.statusText);
-    if (data.job_id) {
-      const end = await streamJob(data.job_id, (text) => {
-        const line = String(text || "").trim();
-        if (btn && line) btn.textContent = line;
-      });
-      success = end.status === "done";
-      toast(t(success ? "memory.embedder.ready" : "memory.embedder.incomplete"), !success);
-    } else {
-      success = true;                    // already installed
-      toast(t("memory.embedder.alreadyInstalled"));
-    }
-    await refreshMemory();
-  } catch (e) {
-    toast(t("memory.embedder.downloadFailed", { message: e.message }), true);
-  } finally {
-    if (btn && !success) { btn.disabled = false; btn.textContent = label; }
-  }
-  return success;
-}
-
-/** Open the memory dialog on a fresh copy of memory. Save sends the text the
- *  dialog showed as its base, so a fact added meanwhile is never deleted. */
-export async function openMemoryModal() {
-  await refreshMemory();
-  let base = memory.text;
-  openModal(t("memory.modal.title"), (body) => {
-    body.appendChild(el("div", "sub",
-      t(memory.writable ? "memory.modal.writable" : "memory.modal.readOnly")));
-    if (memory.canDownloadEmbedder) {
-      const hint = el("div", "sub", t("memory.embedder.hint", { model: memory.embedderModel }));
-      hint.style.marginTop = "6px";
-      body.appendChild(hint);
-      const dlBtn = el("button", "btn-secondary",
-        t("memory.embedder.downloadButton", { model: memory.embedderModel }));
-      dlBtn.id = "mem-embed-download";
-      dlBtn.style.marginTop = "6px";
-      dlBtn.onclick = async () => {
-        if (await downloadMemoryEmbedder(dlBtn)) { hint.remove(); dlBtn.remove(); }
-      };
-      body.appendChild(dlBtn);
-    } else if (memory.embedderMissing) {
-      const hint = el("div", "sub",
-        t("memory.embedder.setupHint", { model: memory.embedderMissing }));
-      hint.id = "mem-embed-setup-hint";
-      hint.style.marginTop = "6px";
-      body.appendChild(hint);
-    }
-    const ta = document.createElement("textarea");
-    ta.value = memory.text;
-    ta.rows = 14;
-    ta.style.width = "100%";
-    ta.readOnly = !memory.writable;
-    body.appendChild(ta);
-    if (memory.writable) {
-      const status = el("div", "sub", "");
-      status.style.marginTop = "8px";
-      const row = el("div");
-      row.style.cssText = "margin-top:10px;display:flex;gap:8px;align-items:center";
-      const save = el("button", "btn-primary", t("settings.save"));
-      save.onclick = async () => {
-        try {
-          const r = await fetch("/api/memory", {
-            method: "PUT", headers: authHeaders(),
-            body: JSON.stringify({ text: ta.value, base }),
-          });
-          const data = await r.json();
-          if (!r.ok) throw memoryRefusal(data, r, "memory.tooLongInList");
-          await refreshMemory();
-          const saved = data.kept_newer
-            ? t("memory.savedKeptNewer", { count: data.kept_newer })
-            : t("memory.saved");
-          toast(data.suggestions_lost ? saved + " " + t("memory.suggestionsLost") : saved);
-          $("modal").style.display = "none";
-        } catch (e) {
-          const why = e.recorded ? e.message : t("memory.saveFailed", { message: e.message });
-          status.textContent = why;
-          toast(why, true, false, e.recorded);
-        }
-      };
-      // btn-secondary: `.btn` has no rule in style.css and rendered native.
-      const synth = el("button", "btn-secondary", t("memory.synth.button"));
-      synth.title = t("memory.synth.title");
-      synth.onclick = async () => {
-        synth.disabled = true;
-        await synthesizeMemoryNow(status);
-        ta.value = memory.text;              // reflect any newly-added facts
-        base = memory.text;
-        synth.disabled = false;
-      };
-      row.appendChild(save);
-      row.appendChild(synth);
-      body.appendChild(row);
-      body.appendChild(status);
-
-      // Suggested corrections: the system found a later statement contradicting a
-      // saved (user-typed) fact. It never auto-overwrites - you accept or reject
-      // each one (memory-audit 2026-07-02 [9]).
-      const corrWrap = el("div");
-      corrWrap.style.marginTop = "16px";
-      body.appendChild(corrWrap);
-      const renderCorrections = () => {
-        corrWrap.textContent = "";
-        const list = memory.corrections || [];
-        if (!list.length) return;
-        corrWrap.appendChild(el("div", "sub", t("memory.corrections.head", { count: list.length })));
-        for (const c of list) {
-          const card = el("div");
-          card.style.cssText =
-            "margin-top:8px;padding:8px 10px;border:1px solid var(--border,#3a3a3a);" +
-            "border-radius:6px";
-          const was = el("div", undefined, c.target_text || "");
-          was.style.cssText = "text-decoration:line-through;opacity:.65";
-          card.appendChild(was);
-          card.appendChild(el("div", undefined, c.action === "delete"
-            ? t("memory.corrections.noLongerTrue")
-            : "→ " + (c.proposed_text || "")));
-          const age = _relAge(c.target_updated);
-          if (age) card.appendChild(el("div", "sub", t("memory.corrections.lastConfirmed", { age })));
-          const btns = el("div");
-          btns.style.cssText = "margin-top:6px;display:flex;gap:8px";
-          const acc = el("button", "btn-primary",
-            t(c.action === "delete" ? "memory.corrections.forget" : "memory.corrections.apply"));
-          acc.onclick = async () => {
-            acc.disabled = true;
-            await resolveCorrection(c.id, true);
-            ta.value = memory.text;              // an applied update changes the list
-            renderCorrections();
-          };
-          // btn-secondary: the decline half of the primary/secondary pair. With
-          // the old `.btn` (no rule in style.css) this rendered as a native OS
-          // button directly beside the accent-filled primary above it.
-          const rej = el("button", "btn-secondary", t("memory.corrections.keep"));
-          rej.onclick = async () => {
-            rej.disabled = true;
-            await resolveCorrection(c.id, false);
-            renderCorrections();
-          };
-          btns.appendChild(acc);
-          btns.appendChild(rej);
-          card.appendChild(btns);
-          corrWrap.appendChild(card);
-        }
-      };
-      renderCorrections();
-      // Reflect any corrections a fresh synthesis surfaced.
-      const origSynth = synth.onclick;
-      synth.onclick = async () => { await origSynth(); renderCorrections(); };
-    }
-  });
 }
 
 /* ---- prompt library (personas) ---- */
@@ -3253,15 +3060,20 @@ const LIVE_RENDER_MS = 50;
  *  conversation again, with offer.why (why the server did not switch) shown
  *  beside it when present. Returns the row, or null when there is no chat to
  *  show it in. The row is not saved with the chat; a later re-render or
- *  another send removes it. */
+ *  another send removes it. With offer.grammar the button installs the grammar package first. */
 function showMediaOffer(conv, offer) {
   const box = $("chat-messages");
   if (!box) return null;
   const row = el("div", "media-offer");
   const btn = el("button", "btn-secondary routed-chip routed-suggest");
-  btn.appendChild(iconEl("models", "btn-ic"));
-  btn.appendChild(document.createTextNode(t("chat.routed.answerWith", { model: offer.suggest })));
-  btn.onclick = () => {
+  if (!offer.grammar) btn.appendChild(iconEl("models", "btn-ic"));
+  btn.appendChild(document.createTextNode(offer.grammar ? t("chat.grammar.install") : t("chat.routed.answerWith", { model: offer.suggest })));
+  btn.onclick = offer.grammar ? async () => {
+    if (!(await window.installModelPackages(t("chat.grammar").split(" (")[0], btn, true))) return;
+    if (!btn.isConnected || chat.busy) { toast(t("plugins.done.install", { name: "xgrammar" })); return; }
+    renderChat();
+    runCompletion(conv);
+  } : () => {
     row.remove();
     if (currentConv() !== conv || chat.busy) return;
     if ([...modelSelect.options].some((o) => o.value === offer.suggest)) {
@@ -3517,6 +3329,11 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     const sent = messages.findLast((m) => m.role === "user" && !m.origin && (m.own === undefined || m.own.length));
     if (sent) sent.again = true;
   }
+  // The names of the messages this request answers.
+  const answered = conv.messages.slice(0, lastOwn + 1).findLastIndex((m) => m.role === "assistant") + 1;
+  const turns = conv.messages.slice(answered, lastOwn + 1).filter((m) => m.turn && !m.refused).map((m) => m.turn);
+  const asks = messages.findLast((m) => m.role === "user" && !m.origin && (m.own === undefined || m.own.length));
+  if (asks && turns.length && !conv.tabOnly) asks.turns = turns.slice(-20);
   // Spans go on the wire in Unicode code points, which is how the server
   // indexes content, not in UTF-16 units.
   for (const m of messages) {
@@ -3792,6 +3609,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     readOk = true;
   } catch (e) {
     removeStatusIndicator(liveBody);
+    if (e.status === 403) refreshPluginCommands();   // the owner may have stopped this key's chat
     if (e.name === "AbortError" && cutAtCall && !signal.aborted) {
       // The stream was cut at its first tool call: the reply is complete.
       readOk = true;
@@ -3878,6 +3696,9 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
         : t("chat.requestFailed", { message: e.message }), true);
       const suggest = !pinnedModel && e.routing && e.routing.suggested;
       if (suggest) mediaOffer = { suggest, why: askReasonText(e.routing) };
+      else if (/xgrammar, is not installed/.test(e.detail) && mayDo("packages") && !modelCache.peer_routes?.[modelName]) {
+        mediaOffer = { grammar: true, why: `${pageText(e.detail)} ${t("chat.grammar.why")}` };
+      }
     }
   } finally {
     signal.removeEventListener("abort", forwardAbort);
@@ -4601,8 +4422,9 @@ export async function dispatchChatTurn(conv, text, attachments = [], docs = [], 
   }
   const continues = typeof content === "string" && !(docs && docs.length) &&
     isContinueRequest(text) && lastReplyIndex(conv) >= 0;
+  // turn: the name of this message, by which the memory finds it in the saved chat.
   conv.messages.push(continues ? { role: "user", content, continues: true }
-                               : { role: "user", content });
+                               : { role: "user", content, turn: newConvId() });
 
   if (isFirstMessage && titleIsAutomatic(conv)) {
     conv.title = titleFromText(text) ||

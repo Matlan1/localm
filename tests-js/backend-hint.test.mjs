@@ -47,16 +47,17 @@ function makeFetch(calls, { installed = null, vendor = null, recommended = null,
   };
 }
 
-test("shouldShowBackendHint: true only for NVIDIA + vulkan + not-dismissed", () => {
+test("shouldShowBackendHint: true only where cuda runs, with vulkan installed and not dismissed", () => {
   const { window } = loadApp({ fetchImpl: makeFetch([]) });
   const cases = [
-    [{ vendor: "nvidia", installed: "vulkan" }, false, true],
-    [{ vendor: "nvidia", installed: "cuda" }, false, false],    // already on cuda
+    [{ vendor: "nvidia", installed: "vulkan", recommended: "cuda" }, false, true],
+    [{ vendor: "nvidia", installed: "vulkan", recommended: "vulkan" }, false, false],   // cuda cannot run here
+    [{ vendor: "nvidia", installed: "cuda", recommended: "cuda" }, false, false],    // already on cuda
     [{ vendor: "amd", installed: "vulkan" }, false, false],     // not nvidia
     [{ vendor: "intel", installed: "vulkan" }, false, false],   // not nvidia
     [{ vendor: null, installed: "vulkan" }, false, false],      // no vendor detected
-    [{ vendor: "nvidia", installed: null }, false, false],      // nothing installed yet
-    [{ vendor: "nvidia", installed: "vulkan" }, true, false],   // dismissed
+    [{ vendor: "nvidia", installed: null, recommended: "cuda" }, false, false],      // nothing installed yet
+    [{ vendor: "nvidia", installed: "vulkan", recommended: "cuda" }, true, false],   // dismissed
   ];
   for (const [data, dismissed, expected] of cases) {
     runScript(window, `window.__r = shouldShowBackendHint(${JSON.stringify(data)}, ${dismissed});`);

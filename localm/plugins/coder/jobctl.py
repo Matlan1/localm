@@ -230,7 +230,7 @@ def end_key_jobs(key_hash: Optional[str]) -> list[tuple[str, str]]:
     for job_id in reg.ids(kind="shell"):
         job = reg.get(job_id)
         held = getattr(job, "key_hash", None)
-        if (job is None or job.state != "running" or held is None
+        if (job is None or not job.active or held is None
                 or (key_hash is not None and held != key_hash)):
             continue
         try:
@@ -282,7 +282,7 @@ class KeyWatch:
         for job_id in reg.ids(kind="shell"):
             job = reg.get(job_id)
             held = getattr(job, "key_hash", None)
-            if job is not None and job.state == "running" and held:
+            if job is not None and job.active and held:
                 hashes.add(held)
         stopped: list[tuple[str, str]] = []
         for key_hash in sorted(hashes):
@@ -305,11 +305,11 @@ class KeyWatch:
     def _carried(self) -> bool:
         reg = bg.get_registry()
         return any(getattr(reg.get(i), "key_hash", None)
-                   and getattr(reg.get(i), "state", "") == "running"
+                   and getattr(reg.get(i), "active", False)
                    for i in reg.ids(kind="shell"))
 
     def ensure(self) -> None:
-        """Start the watch thread unless it runs; it ends when no running job
+        """Start the watch thread unless it runs; it ends when no active job
         carries a key."""
         with self._lock:
             if self._running:
@@ -410,8 +410,7 @@ class LocalJobs:
         """The job *job_id* of any kind, or None. With *sample_ports* a
         running shell job's ports are sampled first."""
         job = get(job_id)
-        if job is not None and sample_ports and job.kind == "shell" \
-                and job.state == "running":
+        if job is not None and sample_ports and job.kind == "shell" and job.active:
             try:
                 ports(job)
             except Exception:

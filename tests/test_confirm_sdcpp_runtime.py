@@ -33,6 +33,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from localm.hwdetect import Detection
 from localm.media.sdcpp._binding import ABI_MISMATCH_TEXT
 
 _ROOT = Path(__file__).resolve().parent.parent
@@ -1233,8 +1234,8 @@ def test_the_environment_for_children_stays_inside_the_run_directory(cf, tmp_pat
 #  A whole run, with the network and the per-backend child replaced            #
 # --------------------------------------------------------------------------- #
 
-_NOGPU = SimpleNamespace(gpu_state="none", vendors=[], gpu_names="", driverless=[])
-_GPU = SimpleNamespace(gpu_state="found", vendors=["amd"], gpu_names="gpu", gpu_archs=[])
+_NOGPU = Detection()
+_GPU = Detection(vendors=["amd"], gpu_names="gpu")
 
 
 class _Api:

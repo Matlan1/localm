@@ -1591,7 +1591,7 @@ class CoderSession:
             if not gone:
                 try:
                     job = _get_job(job_id)
-                    gone = (job is None or getattr(job, "state", "") != "running"
+                    gone = (job is None or not job.active
                             or getattr(job, "disposition", "") == "keep")
                 except Exception:               # noqa: BLE001
                     from localm.debuglog import logger

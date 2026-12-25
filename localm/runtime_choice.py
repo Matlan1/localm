@@ -27,14 +27,16 @@ ORDER = ("amd-rocm", "hip", "cuda", "sycl", "metal", "vulkan", "cpu")
 #: is here, it has no code for the card, or the libraries it links do not load.
 CANNOT_RUN = frozenset({"needs-amd-rx6000", "needs-amd", "needs-nvidia", "needs-intel",
                         "amd-no-build", "hip-no-support", "hip-needs-rocm", "nvidia-arm",
+                        "nvidia-no-code", "nvidia-nouveau",
                         "needs-card", "needs-driver"})
 
 
 class Build(NamedTuple):
     """One build for this machine. ``reason`` is a code, ``card`` the short name of
     the graphics card the row is about ("RX 9070 XT", "" when it has none to show),
-    ``params`` further values: ``found``, the installed ROCm version, and ``maker``,
-    the maker ("AMD") of a card that has no name to show."""
+    ``params`` further values: ``found``, the installed version of what is too old,
+    ``needs``, the oldest one that would do, and ``maker``, the maker ("AMD") of a card that
+    has no name to show."""
     key: str
     verdict: str
     reason: str
@@ -116,10 +118,17 @@ def _hip(det, best: str) -> tuple:
     return RUNS, "hip-beside-amd-rocm" if best == "amd-rocm" else "hip-downloads"
 
 
+#: What to say of each ``cuda_fit.Obstacle``.
+_CUDA_OFF = {"arm": (OTHER, "nvidia-arm"), "code": (OTHER, "nvidia-no-code"),
+             "driver": (NEEDS, "nvidia-driver"), "system": (NEEDS, "nvidia-old-linux")}
+
+
 def _cuda(det, best: str) -> tuple:
     if "nvidia" not in det.vendors:
-        return OTHER, "needs-nvidia"
-    return (RUNS, "nvidia-build") if best == "cuda" else (OTHER, "nvidia-arm")
+        return OTHER, "nvidia-nouveau" if hwdetect.on_nouveau(det) == "nvidia" else "needs-nvidia"
+    off = hwdetect.cuda_obstacle(det)
+    return (*_CUDA_OFF[off.reason], {"needs": off.needs, "found": off.has}) if off else (
+        RUNS, "nvidia-build")
 
 
 def _sycl(det, best: str) -> tuple:

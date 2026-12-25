@@ -117,8 +117,9 @@ def _runtime(lib: Path, backend: str, det, cards: list, record: dict, key: list)
                 return fits
             card_family.write_cards(lib, {**record, "idle": key})
         return card, MADE_FOR[maker], _SLOW, foreign
-    if backend == "vulkan" and best == "cuda" and cards == ["nvidia"] and not record["table"]:
-        new = set(cuda.new_to_cuda(sl.nvidia_preflight()))
+    if backend == "vulkan" and best == "cuda" and cards == ["nvidia"] and (
+            record["waits"] or not record["table"]):
+        new = {_name(det, "nvidia")} if record["waits"] else set(cuda.new_to_cuda(sl.nvidia_preflight()))
         if new:
             return runtime_choice.short_card(new.pop()) if len(new) == 1 else "graphics card", VULKAN, "", best
     had = record["cards"]
@@ -218,13 +219,14 @@ def notice() -> list:
 
 
 class Look:
-    """A look for a misfit while a terminal command runs. Its lines go to *say* when
-    :meth:`say_found` or :meth:`end` is called."""
+    """A look for a misfit while a terminal command runs, and for what *more* return. Its
+    lines go to *say* when :meth:`say_found` or :meth:`end` is called."""
 
-    def __init__(self, say: Callable[[str], None]) -> None:
+    def __init__(self, say: Callable[[str], None], *more: Callable[[], list]) -> None:
         self._say, self._lines = say, []
-        self._thread = threading.Thread(target=lambda: self._lines.extend(notice()),
-                                        daemon=True, name="card-fit")
+        self._thread = threading.Thread(
+            target=lambda: [self._lines.extend(lines()) for lines in (notice, *more)],
+            daemon=True, name="card-fit")
         self._thread.start()
 
     def say_found(self) -> None:
@@ -243,10 +245,10 @@ class Look:
 _look: Optional[Look] = None
 
 
-def look(say: Callable[[str], None]) -> Callable[[], None]:
+def look(say: Callable[[str], None], *more: Callable[[], list]) -> Callable[[], None]:
     """Start the :class:`Look` of this command; returns its :meth:`Look.end`."""
     global _look
-    _look = Look(say)
+    _look = Look(say, *more)
     return _look.end
 
 

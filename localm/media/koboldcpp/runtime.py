@@ -108,7 +108,7 @@ def recommended_backend(det=None) -> str:
         return "metal"
     from localm import hwdetect
     d = det if det is not None else hwdetect.detect()
-    if d.gpu_state == "none":
+    if d.gpu_state == "none" and not hwdetect.on_nouveau(d):
         return "cpu"
     if "nvidia" in d.vendors and (plat, "cuda") in pins.ASSETS:
         return "cuda"

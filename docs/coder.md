@@ -212,6 +212,14 @@ The agent can start long-running commands such as a development server. They sto
 job opens a network port, a line in the conversation shows its address, with **Keep running** and **Stop**. Your answer counts for this
 job, for this session or always in this project. The line also tells you when the server has ended or could not be fully stopped.
 
+A start script that starts a server and ends leaves that server running. It counts as the job: it has its line, and **Stop** or the
+end of the session ends it.
+
+- The same holds for a build server that a build leaves behind, such as the one of Gradle. **Keep running** spares it.
+- A browser window that opened for you stays.
+- LocaLM cannot find a program that runs under another service (`docker run -d`) or with more rights than LocaLM. Nor one that
+  drops the environment variable `STARTED_BY_LOCALM` once the script that started it has ended.
+
 In a session, use the **bg** button or `/bg`. From any terminal:
 
 ```bash
@@ -430,6 +438,10 @@ classes in them as far as there is room.
   folder of the project.
 - **Left out everywhere:** hidden folders, installed packages and build output such as `node_modules` and `build`.
 - **The map says what is left out:** the folders, and how many files are of a kind LocaLM does not know.
+- **Names beside a file** are its types and functions first, then the members of its classes.
+- **The outline of a file** (`outline_file`) lists what it declares, with first and last lines. Where the parser could not read the
+  file, a line is marked `[by pattern]` and its last line is an estimate. Shell and Lua are listed by pattern as a whole.
+- **F# files** (`.fs`, `.fsi`, `.fsx`) are in the map, the outline and the search for uses. An edit in them gets no syntax check.
 
 ### Language and version
 
@@ -634,7 +646,7 @@ someone who uses your server with a key that has the `coder` scope but not `code
 | `tree` | Folder tree with file sizes | no | yes |
 | `search_files` | Find files by name pattern | no | yes |
 | `grep` | Search file contents with a regular expression | no | yes |
-| `outline_file` | List the classes and functions of a file | no | yes |
+| `outline_file` | List the classes and functions of a file, with their lines | no | yes |
 | `find_references` | Find every place that calls or uses a function, method or class | no | yes |
 | `read_output` | Read back a tool result that was too long to show | no | yes |
 | `git_status` | Git status | no | yes |

@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 from click.testing import CliRunner
 
-from localm import card_fit, hwdetect, updater, updater_components, updater_runtime
+from localm import card_fit, discover, hwdetect, updater, updater_components, updater_runtime
 from localm import setup_llama as sl
 from localm.cli import chat, main, maintenance, setup_card, update_prepare
 from localm.media import managed_comfy_fresh, managed_comfy_packages
@@ -303,9 +303,9 @@ def test_an_update_keeps_the_record_and_a_choice_renews_it(install):
     install.set("cpu b1", RTX)
     _record(install.lib, [], [["x"]])
     card_family.note_cards(install.lib, "cpu", chosen=False)
-    assert card_family.read_cards(install.lib) == {"cards": [], "later": [["x"]], "idle": None, "table": False}
+    assert card_family.read_cards(install.lib) == {"cards": [], "later": [["x"]], "idle": None, "table": False, "waits": False}
     card_family.note_cards(install.lib, "cpu", chosen=True)
-    assert card_family.read_cards(install.lib) == {"cards": ["nvidia"], "later": [], "idle": None, "table": True}
+    assert card_family.read_cards(install.lib) == {"cards": ["nvidia"], "later": [], "idle": None, "table": True, "waits": False}
 
 
 def test_an_update_while_the_card_is_out_keeps_that_it_was_there(install):
@@ -320,9 +320,9 @@ def test_a_new_runtime_takes_the_record_along(tmp_path):
     live.mkdir()
     _record(live, [])
     with runtime_dir.staged_runtime(live, tmp_path / "new") as staged:
-        assert card_family.read_cards(staged) == {"cards": [], "later": [], "idle": None, "table": False}
+        assert card_family.read_cards(staged) == {"cards": [], "later": [], "idle": None, "table": False, "waits": False}
     runtime_dir._clear_target(live)
-    assert card_family.read_cards(live) == {"cards": [], "later": [], "idle": None, "table": False}
+    assert card_family.read_cards(live) == {"cards": [], "later": [], "idle": None, "table": False, "waits": False}
     assert runtime_dir._files_to_replace(live) == [live / ".localm-backend-cards"]
 
 
@@ -450,6 +450,14 @@ def test_a_command_says_it_once_when_asked_for_what_was_found(unused, caplog):
     assert said == LINES
 
 
+def test_a_command_also_says_what_others_found(unused):
+    said = []
+    end = card_fit.look(said.append, lambda: ["one", "two"])
+    card_fit._look._thread.join(20)
+    end()
+    assert said == [*LINES, "one", "two"]
+
+
 @pytest.mark.parametrize("trying", [False, True])
 def test_only_the_trial_of_the_runtime_holds_a_command(unused, monkeypatch, trying):
     go, said, waits = threading.Event(), [], []
@@ -477,31 +485,36 @@ def test_run_and_the_coder_look_and_say_it_before_a_question(unused, monkeypatch
     class Reached(BaseException):
         pass
 
+    more = []
+
     def reached(*a):
+        more.extend(a[1:])
         raise Reached
     monkeypatch.setattr(card_fit, "look", reached)
     monkeypatch.setattr(card_fit, "say_found", reached)
     for command, args in ((main, ["run", "m", "-p", "x"]), (coder.main, ["a task"])):
         with pytest.raises(Reached):
             command.main(args, standalone_mode=False)
+    assert more == [discover.gpu_choice_lines] * 2
     with pytest.raises(Reached):
         chat._interactive(SimpleNamespace(display_name="m"), None, {}, router=object())
     with pytest.raises(Reached):
         repl._read_input()
 
 
-def test_a_server_says_it_at_every_start_once_it_answers(unused, caplog):
+def test_a_server_says_it_at_every_start_once_it_answers(unused, caplog, monkeypatch):
     caplog.set_level(logging.INFO, logger="localm")
+    monkeypatch.setattr(discover, "gpu_choice_lines", lambda: ["GPU 0 is another card now"])
     said, done = [], threading.Event()
     console = SimpleNamespace(print=lambda text, **kw: (said.append(text),
-                                                        len(said) == 2 and done.set()))
+                                                        len(said) == 3 and done.set()))
     with socket.socket() as server:
         server.bind(("127.0.0.1", 0))
         gui._say_unused_card(console, "127.0.0.1", server.getsockname()[1], threading.Event())
         assert not done.wait(0.4) and not said
         server.listen()
         assert done.wait(20)
-    assert said == LINES and LINES[0] in caplog.text
+    assert said == [*LINES, "GPU 0 is another card now"] and LINES[0] in caplog.text
 
 
 def test_a_console_that_is_gone_ends_the_look_of_a_server(unused, monkeypatch):

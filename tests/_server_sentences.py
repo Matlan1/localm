@@ -16,13 +16,19 @@ _PULL = "localm pull a/b:c.gguf --type vae --sha256 " + "ab12" * 16
 _MODELS = ("localm rm my B\u00fccher and localm rm b", "localm rm b")
 #: What stands in a gap, by the expression the server puts there.
 VALUES = {
-    "Path(path).name": ("m-1.gguf",), "escape(dest.name)": ("mmproj-1.gguf",), "model_name": ("phi-3",), "path.name": ("bge.gguf",),
+    "Path(path).name": ("M\u00fcller 1.gguf",), "escape(dest.name)": ("mmproj M\u00fcller.gguf",), "model_name": ("phi-3",), "path.name": ("bge.gguf",),
     "len(still_gone)": ("12",), "limit": ("50",), "len(recs)": ("3",), "len(parts)": ("2",), "len(group)": ("3",), "int(elapsed)": ("45",),
     "' and '.join(('localm rm ' + escape(n) for n, _ in taken))": _MODELS, "removals": _MODELS, "repo_id": ("owner/repo",),
     "tool": ("edit_file",), "parts[0]": ("restored D:\\my b\u00fccher\\a.py (12 lines)", "deleted D:\\my b\u00fccher\\a.py (file was new)"),
     "'; '.join(parts)": ("restored a (1 lines); restored b (2 lines)",), "'; '.join(failures)": ("FAILED to restore c: locked",),
     "mode": ("ask", "off"), "size": ("3.1",), "job.id": ("job_1",), "kept_stop_hint(job.id)": ("{kept_stop_hint}",), "command": ("localm bug-report",),
     "pulls": (_PULL, f"{_PULL}; {_PULL}", f"{_PULL}; {_PULL}; {_PULL}"),
+    "escape(want[:16])": ("be531024be531024",), "escape(expected[:16])": ("0123456789abcdef",), "escape(actual[:16])": ("0123456789abcdef",),
+    "escape(resolved.sha256[:16])": ("0123456789abcdef",), "escape(on_disk[:16])": ("0123456789abcdef",), "escape(why)": ("",),
+    "escape(expected)": ("be531024" * 8, "--sha256 (be531024be531024\u2026)"), "tool.version": ("3.12.4",), "VERSION_TIMEOUT": ("30",),
+    "len(raw)": ("41000",), "len(kept)": ("32000",), "omitted": ("9000",), "step": ("Pull again with --redownload to replace it.",),
+    "_gap_sentence(plat, backend)": (" stable-diffusion.cpp publishes no SYCL (Intel) build; the Vulkan build (--backend vulkan) runs on that GPU.",),
+    "problem": (OTHER, "memory_file in the project config is not used: the project is not trusted (/hooks to review and trust it)"),
     "why": ("D:\\my b\u00fccher: the indexed folder is not available (deleted, unmounted, or unreadable)",),
 }
 _AT_MOST = 12

@@ -44,7 +44,7 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _OWN = f"{sys.version_info[0]}.{sys.version_info[1]}"
 
 # Extension -> (tree-sitter grammar key, language name).
-_GRAMMARS = languages.grammars()
+_GRAMMARS = languages.grammars("syntax")
 
 # The extensions :func:`other_syntax_note` and the Python checks look at.
 CHECKED_SUFFIXES = frozenset(_GRAMMARS)

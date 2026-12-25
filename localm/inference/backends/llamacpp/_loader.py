@@ -32,6 +32,8 @@ from localm.debuglog import logger
 from localm.rocm_paths import rocm_runtime_dirs
 
 _loaded_lib: Optional[ctypes.CDLL] = None
+# The build recorded beside the library when this process loaded it, None when none was.
+_loaded_build: Optional[str] = None
 # Whether load_lib() saw at least one ggml COMPUTE BACKEND registered. None until
 # load_lib() has run. A build can load cleanly yet register zero backends, so this
 # is tracked separately from _loaded_lib and read by setup-llama's load-test,
@@ -55,6 +57,15 @@ def native_lib_loaded() -> bool:
     consumer: once this is True it skips the torch attempt entirely.
     gpu_memory_isolated() is a torch-free substitute."""
     return _loaded_lib is not None
+
+
+def build_in_use() -> Optional[str]:
+    """The recorded build of the library this process has loaded, else of the one it would
+    load now; None when the folder records none."""
+    if _loaded_lib is not None:
+        return _loaded_build
+    from ._sizing import loaded_runtime_build
+    return loaded_runtime_build()
 
 
 def lib_filename() -> str:
@@ -645,7 +656,7 @@ def load_lib() -> ctypes.CDLL:
     Idempotent: subsequent calls return the already-loaded handle.
     Raises RuntimeError if the library cannot be found or loaded.
     """
-    global _loaded_lib
+    global _loaded_lib, _loaded_build
     if _loaded_lib is not None:
         return _loaded_lib
 
@@ -657,7 +668,8 @@ def load_lib() -> ctypes.CDLL:
     lib_path = binary_dir / name
     _warn_if_not_bundled(binary_dir)
     from localm import card_code, comgr_temp
-    from localm.setup_llama import card_family
+    from localm.setup_llama import _provisioned_build, card_family
+    _loaded_build = _provisioned_build(binary_dir)
     comgr_temp.register_if_hip(binary_dir)
     # Before any library of the engine: hide the cards it has no code for.
     card_code.hide_unfit_cards(card_family.engine(binary_dir))

@@ -183,6 +183,7 @@
           </details>
         </div>
         <div id="attach-chips"></div>
+        <div id="chat-not-allowed" class="chat-not-allowed" role="status" hidden></div>
         <div class="composer">
           <button class="attach" id="chat-attach" data-icon="attach"
                   title="Attach images, audio or documents (pdf, docx, txt, md, …)"
@@ -963,6 +964,12 @@
                 <label for="perf-main-gpu" data-i18n="settings.perf.mainGpuLabel">Main GPU</label>
                 <select id="perf-main-gpu"></select>
                 <div class="sub" data-i18n="settings.perf.mainGpuHelp">GPU for HuggingFace models, the embedder, the vision projector, LocaLM's own ComfyUI and native music; a GGUF chat model spreads over every GPU unless Split across GPUs names some. With none chosen each of these picks its own. Saves immediately; applies on the next model load.</div>
+                <label for="perf-gpu-follows" data-i18n="settings.perf.followsLabel">When graphics cards change places</label>
+                <select id="perf-gpu-follows">
+                  <option value="card" data-i18n="settings.perf.followsCard">Keep the chosen card</option>
+                  <option value="number" data-i18n="settings.perf.followsNumber">Keep the number</option>
+                </select>
+                <div class="sub" data-i18n="settings.perf.followsHelp">For Main GPU and Split across GPUs. Cards can get other numbers when you move or replace one. LocaLM tells you when that happens. Saves immediately.</div>
               </div>
               <div id="perf-gpu-split-row" data-view-item="r:perf-gpu-split" hidden>
                 <label data-i18n="settings.perf.splitLabel">Split across GPUs</label>
@@ -1108,6 +1115,7 @@
               <label class="key-owner-keys"><input type="checkbox" id="key-owner-keys">
                 <span data-i18n="settings.keys.ownerKeysLabel">May use my Claude and OpenAI keys</span></label>
               <div class="sub" data-i18n="settings.keys.ownerKeysHelp">For keys that use the coder. Off: the holder types or saves their own Claude or OpenAI key. On: it may also spend yours, when it has none saved. A key with coder (full) or admin can read your saved keys either way.</div>
+              <div class="sub" id="key-chat-line" role="status"></div>
               <div class="actions">
                 <button class="btn-secondary" id="key-create" data-i18n="settings.keys.createButton">Create &amp; show QR</button>
               </div>

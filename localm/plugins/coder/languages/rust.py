@@ -5,9 +5,6 @@ import re
 
 from .spec import IDENT, NEVER, NO_TESTS, Language, Lexer, left_out
 
-# A function up to its name, within one line (blanks and tabs, never \s).
-FUNCTION = (r"(?:pub(?:\([^)\n]*\))?[ \t]+)?"
-            r"(?:(?:const|async|unsafe|extern(?:[ \t]+\"[^\"\n]*\")?)[ \t]+)*fn[ \t]+")
 _PUB = r"^(\s*)(?:pub(?:\([^)]*\))?\s+)?"
 
 RUST = Language(

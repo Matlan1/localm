@@ -44,7 +44,7 @@ _MAX_TEST_BYTES = 400_000
 _SKIPPED_DIRS = languages.folders("session_tests", ".localcoder")
 # The code, test and configuration files whose change outdates a test run.
 _COUNTED = re.compile(
-    r"\.(?:pyi?|[mc]?[jt]sx?|vue|svelte|go|rs|java|kts?|scala|groovy|gradle|cs|fs|vb|cc?|c(?:pp|xx)|hh?|h(?:pp|xx)|rb|php"
+    r"\.(?:pyi?|[mc]?[jt]sx?|vue|svelte|go|rs|java|kts?|scala|groovy|gradle|cs|fs[ix]?|vb|cc?|c(?:pp|xx)|hh?|h(?:pp|xx)|rb|php"
     r"|swift|sh|toml|json|ya?ml|ini|cfg|sql|html?|css)$|(?:^|/)(?:g?makefile|justfile|dockerfile"
     r"|cmakelists\.txt|requirements[\w-]*\.txt|go\.(?:mod|sum)|pom\.xml|\.env)$", re.IGNORECASE)
 _NO_DOCUMENT = re.compile(r"^(?!.*\.(?:md|rst|adoc|log)$)", re.IGNORECASE)

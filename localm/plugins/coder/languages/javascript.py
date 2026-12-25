@@ -37,7 +37,7 @@ JAVASCRIPT = Language(
 TYPESCRIPT = Language(
     name="typescript", shown="TypeScript", endings=(".ts", ".tsx", ".mts", ".cts"),
     aliases=("ts",),
-    not_in=left_out((".mts", ".cts"), "counted", "text", "outline", *NO_TESTS),
+    not_in=left_out((".mts", ".cts"), "counted", "text", *NO_TESTS),
     grammar="typescript", grammars={".tsx": "tsx"},
     grammar_shown={"tsx": "TypeScript (TSX)"},
     lexer=_LEXER, lexers={".tsx": _JSX},

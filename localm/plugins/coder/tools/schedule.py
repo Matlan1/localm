@@ -7,13 +7,13 @@ from pathlib import Path
 
 from .base import ToolResult
 
-_DONE = ("Nothing more to do for it, no script and no trial run. Tell the user that it waits; "
-         "do not say that it is running or active.")
+_DONE = ("Nothing more to do for it, no script and no trial run. Tell the user that it waits "
+         "on the card here, not in the system's scheduler; do not say that it is running or active.")
 _STARTED = ("Nothing more to do for it, no script and no trial run. Tell the user that it is on and when "
             "it runs.")
 _WHICH = ("Not set up yet: 'programs' is missing. Call this again with 'programs' alone, the rest stays as you gave "
-          "it: true when the task has to run anything (tests, a script, a command), false when its runs only read "
-          "and change files.")
+          "it: true when the task has to run anything (tests, a script, a command), false when its runs only "
+          "list, read and change files.")
 _TIMES = ("Not set up yet: you first gave the time as '{}' and now as '{}'. Call this again with 'when' alone, as the "
           "user asked for it.")
 _FILES_ONLY = (" Its runs can read and change files but start nothing: no tests, no script, no "

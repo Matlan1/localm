@@ -6,7 +6,7 @@ from .spec import IDENT, USES, Language, left_out
 PYTHON = Language(
     name="python", shown="Python", endings=(".py", ".pyi"),
     aliases=("py", "python3", "python2"),
-    not_in=left_out((".pyi",), *(use for use in USES if use != "outline")),
+    not_in=left_out((".pyi",), *USES),
     grammar="python",
     project_files=("pyproject.toml", "setup.py", "setup.cfg"),
     helping_files=(".python-version", "requirements.txt"),

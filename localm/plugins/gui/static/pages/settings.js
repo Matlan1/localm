@@ -1002,12 +1002,12 @@ export function showBindFallbackNote(reason) {
 // forever (the EMBED_LABELS trap). Resolved fresh per render in
 // refreshKeysPanel via t().
 export const KEY_SCOPES = [
+  ["chat", "settings.keyScopes.chat"],
   ["coder", "settings.keyScopes.coder"],
   ["coder:full", "settings.keyScopes.coderFull"],
   ["models:read", "settings.keyScopes.modelsRead"],
   ["models:write", "settings.keyScopes.modelsWrite"],
   ["rag", "settings.keyScopes.rag"],
-  ["chat", "settings.keyScopes.chat"],
   ["image", "settings.keyScopes.image"],
   ["music", "settings.keyScopes.music"],
   ["video", "settings.keyScopes.video"],
@@ -1077,6 +1077,30 @@ export function applyKeyPreset(want) {
     cb.checked = !cb.disabled && set.has(cb.value);   // never check a disabled (owner-only) scope
   }
   showPresetSkipped(skipped);
+  syncKeyChatLine();
+}
+
+/** Above the create button: whether a key with the ticked scopes can chat. */
+export function syncKeyChatLine() {
+  const line = $("key-chat-line");
+  if (!line) return;
+  const can = [...document.querySelectorAll("#key-scopes .key-scope-cb")]
+    .some((c) => c.checked && (c.value === "chat" || c.value === "admin"));
+  line.textContent = t(can ? "settings.keys.newCanChat" : "settings.keys.newCannotChat");
+}
+
+/** Lets the key *k* chat, or stops it, and shows the list again. */
+async function setKeyChat(k, chat) {
+  try {
+    const r = await fetch(`/v1/keys/${encodeURIComponent(k.id)}`, {
+      method: "PATCH", headers: authHeaders(), body: JSON.stringify({ chat }) });
+    const done = await r.json().catch(() => ({}));
+    if (!r.ok) toast((typeof done.detail === "string" && done.detail) || r.statusText, true);
+    for (const warning of done.warnings || []) toast(warning, true);
+  } catch (e) {
+    toast(e.message, true);
+  }
+  refreshKeysPanel();
 }
 
 /** Under the preset buttons: a line naming the owner-only scopes of the pressed
@@ -1117,7 +1141,7 @@ export function applyOwnerGate(isOwner, openMode) {
   if (!note) {
     note = el("div", "sub key-owner-note");
     note.id = "key-owner-note";
-    ($("key-scope-note-short") || box).insertAdjacentElement("afterend", note);
+    box.insertAdjacentElement("afterend", note);
   }
   note.textContent = t(openMode ? "settings.keys.ownerOnlyOpenNote" : "settings.keys.ownerOnlyNote");
 }
@@ -1216,16 +1240,16 @@ export async function refreshKeysPanel() {
       const lab = el("label", "key-scope" + (danger ? " key-scope-danger" : ""));
       const cb = document.createElement("input");
       cb.type = "checkbox"; cb.value = scope; cb.className = "key-scope-cb";
+      cb.checked = scope === "chat";
+      cb.addEventListener("change", syncKeyChatLine);
       lab.appendChild(cb);
       lab.appendChild(document.createTextNode(" " + t(labelKey)));
       scopesBox.appendChild(lab);
     }
-    // Chat is the baseline: a key needs NO scope to chat (the "chat" scope above
-    // only gates server-saved history/personas). Scopes add EXTRA capabilities.
     if (!$("key-scope-note")) {
       const note = el("div", "sub", t("settings.keys.scopeNote"));
       note.id = "key-scope-note";
-      scopesBox.insertAdjacentElement("afterend", note);
+      scopesBox.insertAdjacentElement("beforebegin", note);
       const short = shortHelpFor(note, t("settings.keys.scopeNote.short"));
       short.id = "key-scope-note-short";
       note.after(short);
@@ -1256,6 +1280,7 @@ export async function refreshKeysPanel() {
   ownerKeys.disabled = !mayGrantOwnerKeys;
   if (ownerKeys.disabled) ownerKeys.checked = false;
   buildKeyPresets(presets, isOwner);
+  syncKeyChatLine();
 
   list.replaceChildren();
   if (!keys.length) {
@@ -1266,6 +1291,8 @@ export async function refreshKeysPanel() {
     const row = el("div", "key-row");
     row.appendChild(el("span", "name", k.name || k.id));
     row.appendChild(el("span", "mono key-scope-tags", (k.scopes || []).join(", ")));
+    row.appendChild(el("span", "sub key-expiry-tag",
+      t(k.can_chat ? "settings.keys.canChat" : "settings.keys.cannotChat")));
     if (k.owner_provider_keys) {
       row.appendChild(el("span", "sub key-expiry-tag", t("settings.keys.ownerKeysTag")));
     }
@@ -1299,6 +1326,12 @@ export async function refreshKeysPanel() {
     }
     row.appendChild(el("span", "sub key-expiry-tag", keyExpiryLabel(k.expires)));
     row.appendChild(el("span", "sub key-lastused-tag", keyLastUsedLabel(k.last_used)));
+    if (isOwner && !(k.scopes || []).includes("admin")) {
+      const chat = el("button", "btn-secondary",
+        t(k.can_chat ? "settings.keys.stopChat" : "settings.keys.allowChat"));
+      chat.onclick = () => { chat.disabled = true; return setKeyChat(k, !k.can_chat); };
+      row.appendChild(chat);
+    }
     const rm = el("button", "btn-secondary", t("settings.keys.revokeButton"));
     rm.onclick = () => {
       confirmDanger(t("settings.keys.revokeConfirmTitle", { name: k.name || k.id }),
@@ -1333,14 +1366,14 @@ export async function refreshKeysPanel() {
     if (!name) { toast(t("settings.keys.enterNameToast"), true); return; }
     const scopes = [...scopesBox.querySelectorAll(".key-scope-cb")]
       .filter((c) => c.checked).map((c) => c.value);
-    // A zero-scope key is valid: it can still chat (chat is baseline). Confirm so
-    // an empty pick is intentional rather than a forgotten checkbox. The in-page
+    // A zero-scope key is valid for embeddings and reranking. Confirm so an empty
+    // pick is intentional rather than a forgotten checkbox. The in-page
     // modal, not window.confirm(): a native dialog blocks the page (and any
     // automation driving it) until dismissed, with no on-page affordance to
     // reach it - confirmDanger/-Async exists for exactly this reason.
     if (!scopes.length && !(await confirmDangerAsync(
-        t("settings.keys.chatOnlyConfirmTitle"), t("settings.keys.chatOnlyConfirmBody"),
-        t("settings.keys.chatOnlyConfirmButton")))) return;
+        t("settings.keys.noRightsConfirmTitle"), t("settings.keys.noRightsConfirmBody"),
+        t("settings.keys.noRightsConfirmButton")))) return;
     const body = { name, scopes };
     const ttl = Number(($("key-expiry") || {}).value || 0);
     if (ttl > 0) body.expires_in = ttl;   // server computes the deadline (its own clock)
@@ -1370,7 +1403,7 @@ export async function refreshKeysPanel() {
     const madeScopes = made.scopes || [];
     box.appendChild(el("div", "sub", madeScopes.length
       ? t("settings.keys.newKeyIntro", { name: made.name, scopes: madeScopes.join(", ") })
-      : t("settings.keys.newKeyIntroChatOnly", { name: made.name })));
+      : t("settings.keys.newKeyIntroNoRights", { name: made.name })));
     for (const w of made.warnings || []) box.appendChild(el("div", "key-warn", w));
     if (made.owner_key_created === true) box.appendChild(el("div", "sub", t("settings.keys.ownerKeySeeded")));
     const secret = document.createElement("input");
@@ -1389,7 +1422,7 @@ export async function refreshKeysPanel() {
     await renderKeyQR(box, made.key);
     box.style.display = "";
     $("key-name").value = "";
-    scopesBox.querySelectorAll(".key-scope-cb").forEach((c) => { c.checked = false; });
+    scopesBox.querySelectorAll(".key-scope-cb").forEach((c) => { c.checked = c.value === "chat"; });
     showPresetSkipped([]);
     refreshKeysPanel();
     // The reply carries owner_key_created when it also signed this browser in as owner.

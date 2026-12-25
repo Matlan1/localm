@@ -21,7 +21,7 @@ const read = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url), "
 const { words, quoted, except } = read("page-words.json");
 const open = read("page-words-open.json");
 // Entries of page-words-open.json. The number only gets smaller.
-const OPEN_AT_MOST = 35;
+const OPEN_AT_MOST = 0;
 const LANGS = ["en", "de", "es", "fr"];
 const CATALOGS = { en: I18N_EN, ...Object.fromEntries(LANGS.slice(1).map((lang) =>
   [lang, read(`../localm/plugins/gui/static/i18n/${lang}.json`)])) };
@@ -68,7 +68,7 @@ const FORM = {
     new RegExp(START + "(?:Choisis|Saisis|Mets|Fais|Clique|Attends|Essaie|Réessaie|Écris|Reviens)(?=[ ,.!])", "iu")],
 };
 const ADDRESS = { de: "Sie", es: "tú", fr: "vous" };
-const wrongForm = (text, lang) => (FORM[lang] || []).map((re) => re.exec(plain(text))?.[0].trim())
+const wrongForm = (text, lang) => (FORM[lang] || []).map((re) => re.exec(said(text, lang))?.[0].trim())
   .filter(Boolean).map((said) => ({ id: "address", say: `"${said}" is the wrong form of address, write ${ADDRESS[lang]}` }));
 
 const QUOTES = { en: /"([^"]+)"/g, de: /„([^“]+)“/g, es: /«([^»]+)»/g, fr: /«\s([^»]+)\s»/g };
