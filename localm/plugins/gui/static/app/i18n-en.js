@@ -2828,7 +2828,7 @@ export const I18N_EN = {
   "memory.window.notNowFailed": "Your choice could not be saved: {message}",
   "memory.learning.logs": "LocaLM learns from your chats, your coder sessions and what other programs send.",
   "memory.learning.saved": "LocaLM learns from your saved chats and coder sessions.",
-  "memory.learning.grow_off": "LocaLM learns nothing by itself now, that is off in the settings.",
+  "memory.learning.grow_off": "LocaLM learns nothing by itself now. That is turned off in the settings.",
   "memory.learning.not_kept": "With this key LocaLM learns nothing by itself.",
   "memory.window.recallOff": "\"Memory recall\" is off in the settings.",
   "memory.window.stopped": "Reading was stopped. The rest is read the next time.",

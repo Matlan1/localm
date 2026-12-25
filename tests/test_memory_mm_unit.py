@@ -375,7 +375,7 @@ def plug_home(tmp_path, monkeypatch):
     monkeypatch.setattr(plug, "_fill_pending", False)
     monkeypatch.setattr(plug, "_fill_stores", {})
     monkeypatch.setattr(plug, "_request_store", lambda request: plug._chat_store(None))
-    monkeypatch.setattr(plug, "_embedder_download_status", lambda request: {})
+    monkeypatch.setattr(plug, "_embedder_download_status", lambda request, texts: {})
     yield plug
     _join_fill()
 
@@ -579,6 +579,10 @@ def test_without_the_knowledge_plugin_the_answer_says_what_the_owner_can_do(monk
         state=types.SimpleNamespace(plugin_manager=types.SimpleNamespace(is_installed=lambda name: installed))))
     offered = plug._embedder_download_status(request)
     assert (offered["can_download_embedder"], offered["knowledge"]) == (False, says)
+    german = ["Ich bin gegen Nüsse allergisch.", "Ich mag Tee.", "J'aime le thé.", "Mi perro se llama Rex."]
+    assert plug._embedder_download_status(request, german)["knowledge"] == ""
+    for other in ("I live in La Paz.", "Works as a nurse.", "Mia"):
+        assert plug._embedder_download_status(request, [*german, other])["knowledge"] == says, other
     stored["memory_search_offer"] = False              # "Not now" was pressed
     assert plug._embedder_download_status(request) == {
         "can_download_embedder": False, "embedder_partial": 0, "embedder_bytes": 0,

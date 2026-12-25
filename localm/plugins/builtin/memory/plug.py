@@ -260,7 +260,16 @@ def _ensure_embedder(embed_fn) -> None:
         embed_fn.ensure()
 
 
-def _embedder_download_status(request: Request | None) -> dict:
+def _foreign(text: str) -> bool:
+    """Whether *text* is told as German, French or Spanish: by several of their small words, or
+    by one and no English one."""
+    from localm.textlang import SMALL_WORDS, foreign_language, has_foreign_word, telling_words
+    if foreign_language(telling_words(text)):
+        return True
+    return has_foreign_word(text) and not SMALL_WORDS["en"] & set(re.findall(r"\w+", text.lower()))
+
+
+def _embedder_download_status(request: Request | None, texts: list[str] | None = None) -> dict:
     """Whether semantic (vector) recall is degraded to lexical-only for lack of
     an installed embedding model, and whether THIS caller could fetch it with
     one click via the SAME one-time action the Knowledge page offers (POST
@@ -281,14 +290,15 @@ def _embedder_download_status(request: Request | None) -> dict:
     model for whoever gets the button and for the owner even when the button
     cannot be offered (the owner can run ``localm setup-embeddings``); None
     otherwise. ``knowledge`` says what the owner can do about a missing button:
-    "install" or "enable" the Knowledge plugin, "" when it is there. With
-    ``memory_search_offer`` off nothing is offered."""
+    "install" or "enable" the Knowledge plugin, "" when it is there. Nothing is offered with
+    ``memory_search_offer`` off, nor when every one of *texts*, the memories, is in a language
+    the model does not understand."""
     try:
         from localm import scopes
         from localm.config import load_config
         from localm.inference.embedder import (
             DEFAULT_EMBEDDING_MODEL, EMBEDDING_FILE_BYTES, KNOWN_EMBEDDING_MODELS,
-            configured_model_path, embedding_download_refusal, partial_download_bytes)
+            configured_model_path, embedding_download_refusal, is_english_only, partial_download_bytes)
         import localm.inference.http_server as _hs
         rag_mounted = False
         if request is not None:
@@ -304,6 +314,7 @@ def _embedder_download_status(request: Request | None) -> dict:
             model = str(load_config().get("embedding_model") or DEFAULT_EMBEDDING_MODEL)
             if (load_config().get("memory_search_offer", True)
                     and model in KNOWN_EMBEDDING_MODELS and not configured_model_path()
+                    and not (texts and is_english_only(model) and all(map(_foreign, texts)))
                     and embedding_download_refusal() is None):
                 manager = None if rag_mounted else getattr(request.app.state, "plugin_manager", None)
                 knowledge = "" if manager is None else "enable" if manager.is_installed("rag") else "install"
@@ -598,7 +609,7 @@ async def memory_get(request: Request = None):
                 "items": [_item(r) for r in store.all()], "limit": MAX_TEXT_LEN,
                 "corrections": _corrections_payload(store) if writable else [],
                 "path": _path_formatter(request)(store.path),
-                **_embedder_download_status(request)}
+                **_embedder_download_status(request, [r.text for r in store.all()])}
 
     return await _off_loop(_read, embedder_bound=False)
 

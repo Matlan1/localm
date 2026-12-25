@@ -3089,7 +3089,7 @@
   "memory.window.notNowFailed": "No se ha podido guardar tu elección: {message}",
   "memory.learning.logs": "LocaLM aprende de tus conversaciones, de tus sesiones de código y de lo que envían otros programas.",
   "memory.learning.saved": "LocaLM aprende de tus conversaciones y sesiones de código guardadas.",
-  "memory.learning.grow_off": "Ahora LocaLM no aprende nada por sí solo: está desactivado en los ajustes.",
+  "memory.learning.grow_off": "Ahora LocaLM no aprende nada por sí solo. Eso está desactivado en los ajustes.",
   "memory.learning.not_kept": "Con esta clave LocaLM no aprende nada por sí solo.",
   "memory.window.recallOff": "«Usar los recuerdos» está desactivado en los ajustes.",
   "memory.window.stopped": "La lectura se ha detenido. El resto se leerá la próxima vez.",
