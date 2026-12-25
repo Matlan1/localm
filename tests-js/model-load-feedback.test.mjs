@@ -47,7 +47,7 @@ test("a switch: the outgoing model is not shown as the answer, loading is", asyn
   assert.equal(banner(win).hidden, false);
 });
 
-for (const [prepares, said] of [[true, /first start after an installation or an update takes longer/], [false, /Loading new\. A large/]]) {
+for (const [prepares, said] of [[true, /first load after an installation or an update takes longer/], [false, /Loading new\. A large/]]) {
   test(`a load that runs long says that the driver is at work only where it is: ${prepares}`, async () => {
     const win = await boot({ models: [{ name: "old", active: true }], active: "old" });
     const late = [], real = win.setTimeout.bind(win);

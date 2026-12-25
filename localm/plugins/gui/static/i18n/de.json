@@ -5483,7 +5483,7 @@
   "comfyCard.asked": "LocaLM hat unter {url} gefragt und keine Antwort erhalten.",
   "comfyCard.files": "LocaLM sucht im ComfyUI-Ordner nach diesen Dateien: {files}. Eine andere Startdatei tragen Sie unter Einstellungen > Medien bei „ComfyUI: Startbefehl“ ein.",
   "comfyCard.elsewhere": "Wenn ComfyUI auf einem anderen Computer läuft, tragen Sie dessen Adresse unter Einstellungen > Medien bei „ComfyUI: Adresse“ ein.",
-  "chat.modelPreparingBanner": "{model} wird geladen. Mit dieser Karte dauert der erste Start nach einer Installation oder einem Update länger: Der NVIDIA-Treiber bereitet die Engine vor.",
+  "chat.modelPreparingBanner": "{model} wird geladen. Auf dieser Karte dauert das erste Laden nach einer Installation oder einem Update länger, weil der NVIDIA-Treiber die Engine dafür vorbereitet.",
   "chat.modelLoadingBanner": "{model} wird geladen. Ein großes Modell kann etwas dauern.",
   "chat.modelConvertingBanner": "{model} wird umgewandelt ({pct}%), denn die Engine kann diese Datei nicht lesen. An den Werten des Modells ändert sich nichts.",
   "chat.usage.firstToken": "erstes Wort nach {ms} ms",
