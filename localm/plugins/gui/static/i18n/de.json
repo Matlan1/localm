@@ -5320,7 +5320,7 @@
   "comfyCard.download": "Die Einrichtung des eigenen ComfyUI von LocaLM lädt mehrere GB herunter. Sie läuft weiter, wenn Sie diese Seite verlassen.",
   "comfyCard.settingUp": "Das eigene ComfyUI von LocaLM wird eingerichtet",
   "comfyCard.ready": "Das eigene ComfyUI von LocaLM ist bereit",
-  "comfyCard.pressGenerate": "Starten Sie den Auftrag noch einmal.",
+  "comfyCard.pressGenerate": "Starten Sie den Job noch einmal.",
   "comfyCard.folderEmpty": "{folder} enthält kein ComfyUI, das LocaLM starten kann. Es wurde nichts gespeichert. Wählen Sie den Ordner, der eine dieser Dateien enthält: {files}, oder main.py zusammen mit einem Ordner venv.",
   "comfyCard.asked": "LocaLM hat unter {url} gefragt und keine Antwort erhalten.",
   "comfyCard.files": "LocaLM sucht im ComfyUI-Ordner nach diesen Dateien: {files}. Eine andere Startdatei tragen Sie unter Einstellungen > Medien bei „ComfyUI-Startbefehl“ ein.",
