@@ -3800,9 +3800,13 @@ export const I18N_EN = {
   "settings.comfy.setupFailed": "Setup failed",
 
   // ---- Settings > Owner key ----
+  "settings.ownerKey.signOutButton": "New key, sign out all other browsers",
+  "settings.ownerKey.signOutBody": "LocaLM makes a new owner key, shows it here and signs out all other browsers at once. They have to sign in again; this one stays signed in. Your other keys keep working. This helps when a device is lost or somebody else knows the key.",
+  "settings.ownerKey.signedOut": "All other browsers are signed out.",
+  "settings.ownerKey.signOutFailed": "The browsers were not signed out. Try again.",
   "settings.ownerKey.title": "Owner key",
   "settings.ownerKey.intro":
-    "The one key that grants full access to this server - the named keys below are limited slices of it. Roll it if it may have leaked, or set one you already use. Other devices need the new key to sign in again; browsers already signed in stay signed in. To sign every browser out, run localm key recover on this machine.",
+    "The one key that grants full access to this server - the named keys below are limited slices of it. Roll it if it may have leaked, or set one you already use. Other devices need the new key to sign in again; browsers already signed in stay signed in.",
   "settings.ownerKey.intro.short": "The key with full access; change it if it may have leaked.",
   "settings.ownerKey.generateButton": "Generate new key",
   "settings.ownerKey.pastePlaceholder": "or paste a key to use instead",
