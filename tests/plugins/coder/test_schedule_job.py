@@ -558,7 +558,7 @@ def _write(name, text):
 def test_a_file_for_the_systems_scheduler_brings_one_hint(proj, wish, text):
     _result, agent, read = _run(proj, wish, [_write("a.bat", "echo x\n"), _write("set_up.txt", text),
                                              _write("again.txt", text), "Done."])
-    assert read.count("[hint] The file is written.") == 1 == read.count("[not scheduled]") and "ot needed then" not in read
+    assert read.count("[hint] The file is written.") == 1 == read.count("[not scheduled]") and "ot needed" not in read
     assert [(proj / name).read_text(encoding="utf-8") for name in ("set_up.txt", "again.txt")] == [text] * 2
 
 
@@ -744,6 +744,10 @@ def test_the_hint_after_an_answer_needs_a_wish_without_a_job(proj, wish, answer,
     ("Jeden Freitag um 18 Uhr die TODOs sammeln.", True), ("Jeden Montag 8:30 die Links prüfen.", True),
     ("Lance les tests chaque matin à 9h30.", True), ("Lance les tests chaque jour à 9 h.", True),
     ("Ejecuta las pruebas cada día a las 9.", True), ("Ejecuta las pruebas cada día, 8 de la mañana.", True),
+    ("Jeden Tag um 18.30 Uhr die Tests starten.", True), ("Every Friday at 6.30 run the tests.", True),
+    ("Run the tests every night at midnight.", True), ("Chaque lundi, 18h30, lance les tests.", True),
+    ("Every day: at 9:00 run the tests.", True), ("Run the tests every day:\nat 9:00.", True), ("Every day at 9 tidy up.", True),
+    ("Every week look at 3 files.", False), ("Every day, count the errors at 12 places.", False),
     ("Every 30 minutes, write the file list.", False), ("Run the tests every night.", False),
     ("Every hour look at 10.5 percent of the files.", False), ("Fix it at 9:00. Every week, check the links.", False)])
 def test_a_time_of_day_counts_where_the_same_sentence_wants_it_again_and_again(sentence, named):
@@ -811,12 +815,30 @@ def test_what_the_first_call_said_stays_and_another_time_is_asked_about_once(pro
     ([{**_FIRST, "when": "daily at 7:04", "programs": True}], "4 7 * * *", ""),
     ([{**_FIRST, "when": "every day at 08:00", "programs": True}] * 2, "0 8 * * *", ""),
     ([{"when": "every day at 08:00"}, {"programs": True}], "4 7 * * *", "name, task, when"),
+    ([{**_FIRST, "name": "Bad", "task": "Bad", "when": "every morning"}, {"name": "Bad", "when": "every day at 08:00"},
+      {"programs": True}], "0 8 * * *", "name, task, when"),
     ([{"name": "Tests", "task": "Run the tests", "when": "every day at 09:00", "programs": True}], "0 9 * * *", "")])
 def test_the_second_call_may_leave_out_what_the_first_said(proj, calls, schedule, taken):
     agent = _agent(proj, Schedules())
     said = [_call(agent, **call) for call in [_FIRST, *calls]][-1]
     (job,) = JobStore().list()
     assert job.schedule == schedule and said.partition("before: ")[2].partition(".")[0] == taken
+
+
+def test_another_jobs_call_takes_nothing_from_the_one_before(proj):
+    agent = _agent(proj, Schedules())
+    _call(agent, **_FIRST)
+    assert "what the job should do" in _call(agent, name="Tests", when="every day at 09:00", programs=True)
+    assert JobStore().list() == []
+
+
+@pytest.mark.parametrize("command, asked", [("schtasks /create /tn T /tr x", False), ("schtasks /create /?", True),
+                                            ("crontab --help", True), ("dir", True)])
+def test_only_a_command_that_sets_something_up_settles_the_wish(command, asked):
+    schedules = Schedules()
+    schedules.new_task("Run the tests every day at 9.")
+    schedules.ran(command)
+    assert bool(schedules.after_answer("Done.")) is asked
 
 
 def test_a_new_task_forgets_the_call_before(proj):

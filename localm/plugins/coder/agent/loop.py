@@ -118,7 +118,7 @@ _MAX_RUN_REQUEST = 400
 # A tag this harness puts at the start of its own re-prompts.
 _RE_HARNESS_TAG = re.compile(
     r"\s*\[(?:no tool call|nothing written|code not written|tool-call format"
-    r"|unfinished|self-verification|unverified code|plan not submitted"
+    r"|unfinished|not scheduled|self-verification|unverified code|plan not submitted"
     r"|not verified|code review)\]", re.IGNORECASE)
 
 

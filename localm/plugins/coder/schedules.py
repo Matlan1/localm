@@ -118,9 +118,13 @@ _MAKES = re.compile(
     r"|quelque chose|tarea|trabajo|recordatorio|comprobación|algo)\b")
 _CLOCK = re.compile(r"(?i)[\s,]*(?:(?:at|um|à|a las?) )?[\d:.]*\s*(?:uhr|h|[ap]\.?m\b\.?)?[\s,]*")
 # A time of day in a request, in the same languages.
+_HOUR = r"(?:[01]?\d|2[0-3])"
 _TIME_OF_DAY = re.compile(
-    r"(?i)\b(?:[01]?\d|2[0-3])(?::[0-5]\d| ?(?:uhr|[ap]\.?m)\b| (?:in the|de la) (?:morning|afternoon|evening|mañana|tarde|noche))"
-    r"|\b(?:at|um|à|a las?) (?:[01]?\d|2[0-3])(?:h|\b(?![%.,:]?\d))")
+    rf"(?i)\b{_HOUR}(?:[:h][0-5]\d|(?:\.[0-5]\d)? ?(?:uhr|[ap]\.?m)\b"
+    r"| (?:in the|de la) (?:morning|afternoon|evening|mañana|tarde|noche))"
+    rf"|\bat {_HOUR}(?:\.[0-5]\d\b|\b(?![%.,:]?\d| \w+s\b))"      # not "at 3 places"
+    rf"|\b(?:um|à|a las?) {_HOUR}(?:h|\.[0-5]\d\b|\b(?![%.,:]?\d))"
+    r"|\b(?:at (?:noon|midnight)|mittags|um mitternacht|à (?:midi|minuit)|a (?:mediodía|medianoche))\b")
 # An answer that has the user set something up, and one that says it is not needed.
 _SET_UP = re.compile(
     r"(?i)\b(?:open|create|add|sets? up|configure|register|schedule|import|use|enter|öffnen?|erstellen?|legen?"
@@ -151,9 +155,11 @@ def _only_asks(sentence: str, before: str) -> bool:
 def _asks_again(request: str, at_a_time: bool = False) -> bool:
     """Whether *request* wants something done again and again, and does not only ask or tell
     about a thing that happens so ("the daily report", "the job that runs every night"). With
-    *at_a_time* only where the same sentence names a time of day."""
-    for sentence in _SENTENCE.split(request):
-        sentence = sentence[:_LONGEST] if not at_a_time or _TIME_OF_DAY.search(sentence[:_LONGEST]) else ""
+    *at_a_time* only where the same sentence or the part after it names a time of day."""
+    parts = [part[:_LONGEST] for part in _SENTENCE.split(request)]
+    for sentence, after in zip(parts, [*parts[1:], ""], strict=True):
+        if at_a_time and not _TIME_OF_DAY.search(f"{sentence} {after}"):
+            continue
         for again in itertools.islice(_AGAIN.finditer(sentence), _MOST_TIMES):
             before = sentence[:again.start()].strip()
             begins = before or _CLOCK.sub("", sentence[again.end():], count=1)
@@ -280,12 +286,12 @@ def _cron_line(line: str) -> tuple:
                        {(d + 6) % 7 for d in sets[4]})
 
 
-def _differ(first, second) -> bool:
-    """Whether both are times a job can have and not the same ones."""
+def _line(times) -> Optional[tuple]:
+    """:func:`time_line`, None for a time no job can have."""
     try:
-        return time_line(first) != time_line(second)
+        return time_line(times)
     except Refused:
-        return False
+        return None
 
 
 def first_run(job) -> str:
@@ -437,12 +443,13 @@ class Schedules:
         """*call* with what it leaves out *taken* from the call before it for the same job that set nothing
         up, and both times when they differ, which is asked about once: ``(call, taken, times)``."""
         before = self.asked or {}
-        if call["name"] not in (None, before.get("name")) and call["task"] not in (None, before.get("task")):
+        given = [key for key in ("name", "task") if call[key] is not None]
+        if given and not any(call[key] == before.get(key) for key in given):
             before = {}
         taken = [key for key, value in call.items() if value is None and before.get(key) is not None]
         call = {**call, **{key: before[key] for key in taken}}
-        first, times = before.get("when"), None
-        if first and call["programs"] is not None and _differ(first, call["when"]):
+        first, times = before.get("when") if _line(before.get("when")) else None, None
+        if first and call["programs"] is not None and _line(call["when"]) not in (None, _line(first)):
             times, first = (first, call["when"]), None
             call = {**call, "when": None}
         self.asked = {**call, "when": first or call["when"]}
@@ -515,7 +522,7 @@ class Schedules:
 
     def ran(self, command) -> None:
         """*command* ran: after one that uses the system's scheduler this task wants no job any more."""
-        if _SYSTEMS_SCHEDULER.search(str(command)):
+        if _SYSTEMS_SCHEDULER.search(str(command)) and not re.search(r"/\?|\s--?h(?:elp)?\b", str(command)):
             self._set_up_before = -1
 
     def beside_file(self, text: str) -> Optional[str]:
