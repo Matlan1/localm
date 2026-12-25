@@ -8,7 +8,7 @@
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
 import { $, applyChatBackground, authHeaders, autoGrow, CHAT_SURFACE_HEADERS, confirmDanger, copyImageBlob, copyTextWithFeedback, el, fetchImageURL, fileNameFromURL, INSTANCE_ID_KEY, INSTANCE_SCOPED_KEYS, promptText, readStoredJSON, reconcileInstanceId, renderMarkdown, revealFilledAdvanced, safeAvatarImageSrc, scrubMarkers, splitThink, stripAsrPrefix, stripThink, toast, updateAdvancedCount } from "./helpers.js";
 import { restoreRecentGuiErrors, setRecentGuiErrorStore } from "./client-log.js";
-import { t, tn, tOr } from "./i18n.js";
+import { currentLanguage, t, tn, tOr } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
 import { modelCache, modelSelect, warnOnModelPick } from "./models-sidebar.js";
 import { askReasonText, openMemoryModal, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, stripInferenceError, toolEventPrompt, webNameList } from "./settings-perf.js";
@@ -3825,12 +3825,24 @@ export function buildMemoryChip(mem) {
   const reason = MEMORY_DEGRADE_LABELS[mem.degrade] ? t(MEMORY_DEGRADE_LABELS[mem.degrade]) : "";
   chip.title = [
     tn("chat.memoryChip.used", n),
+    memoryPartText(mem),
     facts.length ? facts.map((t) => "- " + t).join("\n") : "",
     reason ? "(" + reason + ")" : "",
   ].filter(Boolean).join("\n");
   chip.setAttribute("aria-label", t("chat.memoryChip.aria", { count: n }));
   chip.onclick = () => openMemoryModal();
   return chip;
+}
+
+/** The sentence that says how much of the memories given to the model only in part it got,
+ *  "" when all were given whole. */
+export function memoryPartText(mem) {
+  const cut = (mem.items || []).filter((it) => it && it.of && Array.isArray(it.parts));
+  if (!cut.length) return "";
+  const given = cut.reduce((sum, it) => sum + it.parts.filter(Array.isArray).reduce((s, [a, b]) => s + b - a, 0), 0);
+  const total = cut.reduce((sum, it) => sum + it.of, 0);
+  return tn("chat.memoryPart", cut.length,
+    { given: given.toLocaleString(currentLanguage()), total: total.toLocaleString(currentLanguage()) });
 }
 
 /** The sentence for the outcome of a "remember ..." request the server handled
@@ -4099,7 +4111,11 @@ export function addMessageRow(container, role, text, opts = {}) {
     meta.appendChild(btn);
   }
   if (opts.memory && opts.memory.saved) meta.appendChild(buildMemorySavedNote(opts.memory.saved));
-  if (opts.memory && opts.memory.n > 0) meta.appendChild(buildMemoryChip(opts.memory));
+  if (opts.memory && opts.memory.n > 0) {
+    meta.appendChild(buildMemoryChip(opts.memory));
+    const part = memoryPartText(opts.memory);
+    if (part) meta.appendChild(el("span", "mem-part", part));
+  }
   if (opts.routed) meta.appendChild(buildRoutedChip(opts.routed));
   row.appendChild(meta);
   container.appendChild(row);

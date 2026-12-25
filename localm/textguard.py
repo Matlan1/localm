@@ -55,7 +55,7 @@ from typing import Any, Optional
 # ({0,200}?) because it matches a token whose length is genuinely bounded, which
 # is a different situation.
 _FRAME_RE = re.compile(
-    r"<((?:\s*/)?\s*(?:tool_result|untrusted_content))",
+    r"<((?:\s*/)?\s*(?:tool_result|untrusted_content|remembered_facts))",
     re.IGNORECASE,
 )
 

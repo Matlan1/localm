@@ -9273,14 +9273,19 @@ COMPACTION_DISCONNECT_DETAIL = (
 def _needs_compaction(capacity, prompt_tokens, messages,
                       encoder_decoder: bool = False,
                       reply_reserve: Optional[int] = None) -> bool:
+    """:func:`_reply_room_short` for a conversation of more than three messages."""
+    return len(messages) > 3 and _reply_room_short(capacity, prompt_tokens, encoder_decoder, reply_reserve)
+
+
+def _reply_room_short(capacity, prompt_tokens, encoder_decoder: bool = False,
+                      reply_reserve: Optional[int] = None) -> bool:
     """True when *prompt_tokens* leaves less than the reply buffer (2048 tokens
-    or 10% of *capacity*, whichever is larger) free in *capacity*, for a
-    conversation of more than three messages. With *encoder_decoder* the reply
+    or 10% of *capacity*, whichever is larger) free in *capacity*. With *encoder_decoder* the reply
     does not occupy *capacity*, so it is True only when the prompt itself is
     larger than *capacity*. *reply_reserve*, when given, is the reply buffer
     instead (a diffusion model's whole reply canvas)."""
     if not (isinstance(capacity, int) and capacity > 0
-            and isinstance(prompt_tokens, int) and len(messages) > 3):
+            and isinstance(prompt_tokens, int)):
         return False
     if encoder_decoder:
         return prompt_tokens > capacity
@@ -10321,7 +10326,10 @@ def _memory_used_header(ctx) -> dict:
     "remember ..." request in the turn's message. Empty when memory did not run
     for this turn (plugin disabled, privacy mode, recall off). The value is
     compact ASCII JSON, header-safe: ``{"n":<int>,"degrade":<reason|null>,"items":
-    [{"id","text","source","kind"}...],"saved":{"text","status"}}`` (``saved`` only
+    [{"id","text","source","kind","fp"}...],"saved":{"text","status"}}``. The items are the
+    memories in the prompt, ``fp`` is a fingerprint of the stored text, and one that was
+    given in part has ``of`` (its characters) and ``parts`` (the ranges given; when these do
+    not fit, one range from 0 with their characters) (``saved`` only
     when the message asked to remember something; with several facts it holds
     ``"facts":[{"text","status"}...]`` in place of ``text``; status "too_long" comes with
     ``chars`` and ``limit``, and ``"rest":{"text"}`` is what the request goes on with and
@@ -10348,6 +10356,13 @@ def _memory_used_header(ctx) -> dict:
                               separators=(",", ":"))
             if len(blob) < MEMORY_HEADER_BYTES:
                 return {"X-Localm-Memory": blob}
+        payload["items"] = [
+            {**item, "parts": [[0, sum(b - a for a, b in item["parts"])]]} if "parts" in item else item
+            for item in used]
+        blob = json.dumps(_cut_texts(payload, _MEMORY_HEADER_TEXT_BYTES[-1]), ensure_ascii=True,
+                          separators=(",", ":"))
+        if len(blob) < MEMORY_HEADER_BYTES:
+            return {"X-Localm-Memory": blob}
         blob = json.dumps(_cut_texts({**payload, "items": []}, 0), ensure_ascii=True,
                           separators=(",", ":"))
     except (TypeError, ValueError):
