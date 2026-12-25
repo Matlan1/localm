@@ -24,6 +24,7 @@ def _nothing_runs(request, monkeypatch, tmp_path):
     if "plugin" in request.fixturenames:
         return
     monkeypatch.setenv("LOCALM_HOME", str(tmp_path))
+    monkeypatch.setenv("LOCALM_MODE", "log")   # the output file has a name, a sign of the start
     monkeypatch.setattr(comfy_client, "_comfy_alive", lambda *a, **k: False)
     monkeypatch.setattr("localm.config.load_config", lambda: {})
     monkeypatch.setattr("localm.media.managed_comfy.is_managed_comfy_installed", lambda: False)

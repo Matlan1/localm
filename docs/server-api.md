@@ -1762,7 +1762,7 @@ routes take their values as a JSON body.
 | `GET /episodes?cwd=PATH`, `GET /episodes/archive?cwd=PATH` | The lessons of a project, and the archived ones |
 | `POST /episodes/{id}/forget`, `.../restore` | Archives a lesson, or brings it back: `cwd` |
 | `POST /episodes/consolidate` | Lets the model merge related lessons: `cwd`. The old ones are archived. Needs the web page, like sessions. |
-| `DELETE /episodes` | Deletes all lessons of a project, the archived ones too: `cwd` |
+| `DELETE /episodes` | Deletes all lessons of a project, the archived and the unfinished ones too: `cwd` |
 
 What a `DELETE` route removed cannot be restored.
 

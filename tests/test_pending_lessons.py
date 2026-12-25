@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import subprocess
 import sys
 import threading
@@ -19,7 +20,7 @@ from localm.inference import http_server as hs
 from localm.plugins.coder import pending_lessons
 from localm.plugins.coder.agent import core as agent_core
 from localm.plugins.coder.agent import session as agent_session
-from localm.plugins.coder.episodes import EpisodeStore
+from localm.plugins.coder.episodes import Episode, EpisodeStore
 from localm.vram import MEDIA_CLOSING, PROCESS_ENDING
 from tests.test_coder_sessions_closed_on_exit import _coder_app, _open_session
 from tests.test_lessons_shutdown import _LESSON, _Backend, _lessons, _session
@@ -349,3 +350,125 @@ def test_a_stop_waits_for_the_recovery_like_any_other_lesson(tmp_path, home):
 
     assert len(_pending()) == 1, "an abandoned recovery lost the lesson"
     assert json.loads(_pending()[0].read_text(encoding="utf-8"))["attempts"] == 1
+
+
+# --- erasing all lessons of a project ---
+
+
+def _files_with(text: str) -> list:
+    base = pending_lessons.pending_root().parent
+    return [p.name for p in base.rglob("*")
+            if p.is_file() and text in p.read_text(encoding="utf-8", errors="replace")]
+
+
+def test_erasing_takes_the_unfinished_lessons_of_this_project_only(tmp_path, home):
+    _put(tmp_path, "0000000000001-a.json", task="SECRET task")
+    _put(tmp_path, "0000000000002-b.json.bad", task="SECRET set aside")
+    other = _put(tmp_path, "0000000000003-c.json", cwd=str(tmp_path / "other"))
+    torn = pending_lessons.pending_root() / "0000000000004-d.json.bad"
+    torn.write_text('{"task": "SECRET torn', encoding="utf-8")
+
+    left = _put(tmp_path, "0000000000005-e.json.999999999.1.tmp", task="SECRET half written")
+    busy = _put(tmp_path, f"0000000000006-f.json.{os.getpid()}.1.tmp")
+    busy.write_text('{"task": "another project, being written', encoding="utf-8")
+    store = EpisodeStore(tmp_path / "proj")
+    store.path.parent.mkdir(parents=True, exist_ok=True)
+    store.path.with_name(store.path.name + ".999999999.1.tmp").write_text("SECRET", encoding="utf-8")
+
+    store.clear()
+
+    assert _files_with("SECRET") == [] and not left.exists()
+    assert _pending() == [other] and _bad() == [] and busy.exists()
+
+
+def test_a_folder_that_cannot_be_listed_is_not_an_empty_one(tmp_path, home, monkeypatch):
+    _put(tmp_path, "0000000000001-a.json")
+
+    def refused(_path):
+        raise PermissionError(13, "Access is denied")
+    monkeypatch.setattr(pending_lessons.os, "listdir", refused)
+    with pytest.raises(PermissionError):
+        pending_lessons.of_project(tmp_path / "proj")
+
+
+def test_a_search_does_not_bring_vectors_of_erased_lessons_back(tmp_path, home):
+    store = EpisodeStore(tmp_path / "proj")
+    store.add(Episode(task="t", lesson="erased while it is read"))
+
+    def embed(texts):
+        store.clear()
+        return [[1.0] for _ in texts]
+    assert store._vectors(["erased while it is read"], embed) == [[1.0]]
+    assert not store.path.with_suffix(".vec.json").exists()
+
+
+def test_a_lesson_still_being_made_is_not_stored_after_the_erase(tmp_path, home):
+    gate = threading.Event()
+    backend = _Backend(gate=gate)
+    with TestClient(home) as client:
+        sess, store = _session(client, home, tmp_path, backend)
+        sess.close()
+        assert backend.started.wait(10)
+
+        store.clear()
+        gate.set()
+        _wait_reflections()
+
+        assert _lessons(store) == [] and _pending() == []
+
+
+def test_the_next_start_does_not_bring_an_erased_lesson_back(tmp_path, home):
+    ended = time.time()
+    store = EpisodeStore(tmp_path / "proj")
+    store.clear()
+    path = _put(tmp_path, "0000000000001-a.json", ts=ended)
+    asked = []
+
+    assert pending_lessons.recover(lambda prompt: asked.append(prompt) or _LESSON) == 0
+    assert not asked and not path.exists() and store.all() == []
+    assert pending_lessons.write(cwd=tmp_path / "proj", task="t", diff="d", outcome="ok",
+                                 files=[], turns=1, errors="", ts=ended) is None
+    assert _pending() == []
+
+
+def test_a_session_after_the_erase_leaves_its_lesson(tmp_path, home):
+    store = EpisodeStore(tmp_path / "proj")
+    store.clear()
+    _put(tmp_path, "0000000000001-a.json", ts=time.time() + 1)
+    assert pending_lessons.recover(lambda _prompt: _LESSON) == 1
+    assert len(store.all()) == 1
+
+
+def test_an_erase_time_in_the_future_drops_nothing(tmp_path, home):
+    store = EpisodeStore(tmp_path / "proj")
+    store.clear()
+    store._erased.write_text(repr(time.time() + 9999), encoding="utf-8")
+    _put(tmp_path, "0000000000001-a.json")
+    assert pending_lessons.recover(lambda _prompt: _LESSON) == 1
+
+
+def test_an_unfinished_lesson_that_stays_is_never_reported_as_erased(
+        tmp_path, home, monkeypatch):
+    from pathlib import Path
+
+    from click.testing import CliRunner
+
+    from localm.plugins.coder.cli import main
+    from localm.plugins.engine import PluginManager
+    monkeypatch.setattr(PluginManager, "is_active", lambda self, name: True)
+    project = _mk(tmp_path / "proj")
+    kept = _put(tmp_path, "0000000000001-a.json")
+    real = Path.unlink
+
+    def held(self, *args, **kwargs):
+        if self == kept:
+            raise PermissionError(13, "in use")
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(Path, "unlink", held)
+    result = CliRunner().invoke(main, ["--cwd", str(project), "--forget-episodes"])
+    assert result.exit_code == 3 and "Erased all" not in result.output
+    assert "in use.\nClose other windows of LocaLM and try again." in result.output
+
+    monkeypatch.setattr(Path, "unlink", real)
+    result = CliRunner().invoke(main, ["--cwd", str(project), "--forget-episodes"])
+    assert result.exit_code == 0 and "Erased all" in result.output and not kept.exists()
