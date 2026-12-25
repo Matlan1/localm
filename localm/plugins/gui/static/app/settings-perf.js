@@ -2859,6 +2859,11 @@ function memoryRefusal(data, r, key = "memory.tooLong") {
 export async function rememberFact(fact) {
   if (!fact) { toast(t("memory.rememberUsage"), true); return; }
   const conv = currentConv();
+  if (conv && conv.tabOnly) {
+    returnComposer(conv, { text: "/remember " + fact, attachments: [], docs: [], clips: [] });
+    toast(t("memory.tabOnly"), true);
+    return;
+  }
   try {
     const r = await fetch("/api/memory/append", {
       method: "POST", headers: authHeaders(),
@@ -2896,7 +2901,13 @@ export async function synthesizeMemoryNow(statusEl) {
   // Manual trigger of the same consolidation the background pass runs, for
   // immediate feedback (a tester can chat, then click this and watch facts
   // appear). Reads the conversation on screen; needs a loaded model (the route
-  // 503s otherwise).
+  // 503s otherwise). A chat held in this tab only is not sent.
+  const conv = currentConv();
+  if (conv && conv.tabOnly) {
+    if (statusEl) statusEl.textContent = t("memory.tabOnly");
+    toast(t("memory.tabOnly"));
+    return;
+  }
   if (statusEl) statusEl.textContent = t("memory.synth.running");
   try {
     const r = await fetch("/api/memory/consolidate", {
