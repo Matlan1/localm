@@ -24,6 +24,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from typing import Optional
 
+from localm.debuglog import logger
+
 # Base for first-party plugin repos; blank, so a first-party plugin is always
 # sourced from the bundled store. A set repo URL is not fetched.
 GITHUB_BASE = ""
@@ -163,9 +165,10 @@ def card_obstacle(entry: CatalogEntry) -> str:
         return (f"The ExLlama plugin needs NVIDIA driver {entry.needs_driver} or newer. "
                 f"This PC has {driver}.")
     if entry.needs_capability and capability and capability < entry.needs_capability:
-        have = ".".join(str(part) for part in capability)
+        logger.debug("%s: the newest card has compute capability %s, older than %s",
+                     entry.name, ".".join(map(str, capability)), ".".join(map(str, entry.needs_capability)))
         return ("The ExLlama plugin needs an NVIDIA card from the GTX 16 or RTX 20 series or "
-                f"newer. This PC has an older one (compute capability {have}).")
+                "newer. The card in this PC is older.")
     return ""
 
 

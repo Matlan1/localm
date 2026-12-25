@@ -316,6 +316,8 @@ class ExllamaWorker:
         runtime = self._runtime
         job = runtime.job(input_ids, max_new, sampling, seed, self._stop_ids)
         generator = runtime.generator
+        if generator is None:
+            raise RuntimeError("Model not loaded - call load() first")
         generator.enqueue(job)
         finished = False
         try:

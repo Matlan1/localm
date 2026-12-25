@@ -490,7 +490,7 @@ export const REMEDIES = {
     { "to": "said.noExl2", "says": [
       "This version of LocaLM cannot run EXL2 models. Use the same model as EXL3 or GGUF"] },
     { "to": "said.cardTooOld", "says": [
-      "The ExLlama plugin needs an NVIDIA card from the GTX 16 or RTX 20 series or newer. This PC has an older one (compute capability {have})"] },
+      "The ExLlama plugin needs an NVIDIA card from the GTX 16 or RTX 20 series or newer. The card in this PC is older"] },
     { "to": "said.driverTooOld", "says": [
       "The ExLlama plugin needs NVIDIA driver {need} or newer. This PC has {have}"] },
     { "to": "said.latestNotRocm", "says": [

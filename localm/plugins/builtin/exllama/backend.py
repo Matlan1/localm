@@ -100,7 +100,8 @@ def _runtime_refusal() -> Optional[str]:
     plugin's own packages are not installed, or None."""
     from localm.hwdetect import system_too_old
     from localm.plugins import catalog
-    too_old = system_too_old() or catalog.card_obstacle(catalog.get("exllama"))
+    entry = catalog.get("exllama")
+    too_old = system_too_old() or (catalog.card_obstacle(entry) if entry is not None else "")
     if too_old:
         return too_old
     if packages_folder() is not None:

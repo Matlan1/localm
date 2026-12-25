@@ -100,8 +100,8 @@ def _older_than(version: str, limit: tuple) -> bool:
 
 
 def finish(folder: Path, say) -> None:
-    """Adapt the freshly installed *folder* to this system and check that torch and both
-    ExLlama libraries import from it. Raises RuntimeError with the reason."""
+    """Adapt the freshly installed *folder* to this system and check that torch and ExLlamaV3
+    import from it. Raises RuntimeError with the reason."""
     from localm.setup_llama import native_deps, older_glibc
     libraries = sorted(folder.glob("exllamav3_ext*.so"))
     if len(libraries) != 1:

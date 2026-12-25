@@ -5814,7 +5814,7 @@ export const I18N_EN = {
   "said.videoPackage": "The package that writes the video file is not installed.",
   "said.exllamaPackages": "The ExLlama plugin cannot load this model: its own packages are not installed.",
   "said.noExl2": "This version of LocaLM cannot run EXL2 models. Use the same model as EXL3 or GGUF.",
-  "said.cardTooOld": "The ExLlama plugin needs an NVIDIA card from the GTX 16 or RTX 20 series or newer. This PC has an older one (compute capability {have}).",
+  "said.cardTooOld": "The ExLlama plugin needs an NVIDIA card from the GTX 16 or RTX 20 series or newer. The card in this PC is older.",
   "said.driverTooOld": "The ExLlama plugin needs NVIDIA driver {need} or newer. This PC has {have}.",
   "said.customCode": "{name} needs to run program code that comes with the model. That code could do anything on this computer that you can, so LocaLM does not run it unless you allow it.",
   "said.notEmbedding": "LocaLM does not take {name} for an embedding model. Choose another one.",

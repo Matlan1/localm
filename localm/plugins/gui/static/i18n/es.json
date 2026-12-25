@@ -5402,7 +5402,7 @@
   "said.videoPackage": "El paquete que escribe el archivo de vídeo no está instalado.",
   "said.exllamaPackages": "El plugin ExLlama no puede cargar este modelo: sus propios paquetes no están instalados.",
   "said.noExl2": "Esta versión de LocaLM no puede ejecutar modelos EXL2. Usa el mismo modelo en EXL3 o GGUF.",
-  "said.cardTooOld": "El plugin ExLlama necesita una tarjeta NVIDIA de la serie GTX 16, RTX 20 o posterior. La de este equipo es más antigua (compute capability {have}).",
+  "said.cardTooOld": "El plugin ExLlama necesita una tarjeta NVIDIA de la serie GTX 16, RTX 20 o posterior. La de este equipo es más antigua.",
   "said.driverTooOld": "El plugin ExLlama necesita el controlador NVIDIA {need} o posterior. Este equipo tiene el {have}.",
   "said.customCode": "{name} necesita ejecutar código de programa que viene con el modelo. Ese código podría hacer en este equipo todo lo que puedes hacer tú, así que LocaLM solo lo ejecuta si lo permites.",
   "said.notEmbedding": "LocaLM no considera {name} un modelo de embeddings. Elige otro.",

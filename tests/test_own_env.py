@@ -134,7 +134,7 @@ def test_the_shipped_list_pins_every_package_by_hash():
     sources = (" @ https://github.com/turboderp-org/", " @ https://download.pytorch.org/whl/")
     assert all("==" in e or any(source in e for source in sources) for e in entries)
     named = {e.split("==")[0].split(" @ ")[0].strip() for e in entries}
-    assert {"torch", "exllamav3", "triton", "ziglang", "transformers"} <= named and "exllamav2" not in named
+    assert {"torch", "exllamav3", "triton", "ziglang", "transformers"} <= named and not {"exllamav2", "pillow"} & named
     assert spec.finish == "envsetup.py" and (PLUGIN / spec.finish).is_file()
 
 
