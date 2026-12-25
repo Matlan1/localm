@@ -165,9 +165,11 @@ class TestWhereTheRuleDoesNotApply:
     def test_without_the_minimum_score_the_floor_decides(self, coll):
         fn, _ = _scores(coll, gpu=0.06)
 
+        question = "How do I clean the GPU fans?"
+
         def floored(cos_gpu):
             return _names(coll.query(
-                UNKNOWN_WORD, k=4, embed_fn=_embedder({UNKNOWN_WORD: _vec(cos_gpu)}), relevant_only=True,
+                question, k=4, embed_fn=_embedder({question: _vec(cos_gpu)}), relevant_only=True,
                 rerank_fn=fn, rerank_candidates=10, rerank_lean_score=LEAN))
 
         assert floored(BGE_WEAK + 0.01) == []

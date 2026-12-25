@@ -310,11 +310,12 @@ class BM25:
         instead of all others. A query term matches any indexed term with the same
         ``stem``, or ``root`` in the language of the query, and weighs as the rarest of them; a term with no indexed match
         weighs as much as one in a single text (without *languages* more than that). Every value is 0.0 when there are
-        no counted terms or the index is empty; otherwise each lies in [0, 1]."""
+        no counted terms or the index is empty; otherwise each lies in [0, 1], rounded to
+        nine places."""
         total, weight, _ = self._match(query, docs, terms)
         if not total:
             return [0.0] * len(docs)
-        return [weight[d] / total for d in docs]
+        return [round(weight[d] / total, 9) for d in docs]
 
     def matched_terms(self, query: str, docs: list[int],
                       terms: Optional[set[str]] = None) -> list[int]:
