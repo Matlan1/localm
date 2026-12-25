@@ -1457,7 +1457,7 @@ function _watchForPreparing(model) {
   if (!model) return;
   mine.timer = setTimeout(async () => {
     try {
-      const r = await fetch("/api/backend", { headers: authHeaders() });
+      const r = await fetch("/api/backend?loading=" + encodeURIComponent(model), { headers: authHeaders() });
       mine.says = r.ok && (await r.json()).driver_prepares_engine === true;
     } catch { return; }
     if (mine.says && mine === _preparing) _renderLoadBanner();

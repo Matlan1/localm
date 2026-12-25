@@ -411,21 +411,23 @@ def refused_runs(kind: str, limit: int, text: str) -> Iterator[RefusedRun]:
             yield RefusedRun(start, end, size)
 
 
-#: Per ``sys.platform``, the llama.cpp builds on which no name of :data:`UNSAFE_PRE_TYPES`
-#: threw or took longer than seconds, with runs of every kind of 65536 and of 1000000
-#: characters.
-CLEAN_BUILDS: dict[str, frozenset] = {
-    "win32": frozenset({"b13576", "b13683"}),
-    "linux": frozenset({"b13683"}),
+#: Per ``sys.platform`` and ``hwdetect.machine_arch()``, the llama.cpp builds on which no name
+#: of :data:`UNSAFE_PRE_TYPES` threw or took longer than seconds, with runs of every kind of
+#: 65536 and of 1000000 characters.
+CLEAN_BUILDS: dict[tuple[str, str], frozenset] = {
+    ("win32", "x64"): frozenset({"b13576", "b13683"}),
+    ("linux", "x64"): frozenset({"b13683"}),
+    ("linux", "arm64"): frozenset({"b13683"}),
 }
 
 
 def _clean_runtime() -> bool:
-    """Whether the installed runtime is one of :data:`CLEAN_BUILDS`; False for one without a
-    recorded build and for one of the user's own."""
-    from localm.inference.backends.llamacpp._sizing import loaded_runtime_build
+    """Whether the runtime this process has loaded, or would load, is one of
+    :data:`CLEAN_BUILDS`; False for one without a recorded build."""
+    from localm import hwdetect
+    from localm.inference.backends.llamacpp._loader import build_in_use
     try:
-        return loaded_runtime_build() in CLEAN_BUILDS.get(sys.platform, ())
+        return build_in_use() in CLEAN_BUILDS.get((sys.platform, hwdetect.machine_arch()), ())
     except Exception:  # noqa: BLE001 - a build that cannot be read is guarded
         return False
 

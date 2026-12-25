@@ -56,7 +56,7 @@ for (const [prepares, said] of [[true, /first load after an installation or an u
     const models = modelsFetch({ models: [{ name: "old", active: true }, { name: "new", active: false }],
                                  active: "old", loading: "new" });
     win.fetch = async (url, opts) => {
-      if (!String(url).endsWith("/api/backend")) return models(url, opts);
+      if (!String(url).endsWith("/api/backend?loading=new")) return models(url, opts);
       asked.push(url);
       return { ok: true, status: 200, json: async () => ({ driver_prepares_engine: prepares }) };
     };
