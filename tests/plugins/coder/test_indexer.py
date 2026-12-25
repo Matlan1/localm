@@ -71,7 +71,7 @@ def test_deadline_truncates_and_stops_walking(tmp_path, monkeypatch):
     (sub / "b.py").write_text("y = 2\n", encoding="utf-8")
 
     import localm.plugins.coder.indexer as idx
-    seq = iter([0.0, 0.0, 5.0])   # start, root-iter, sub-iter (over the 1s deadline)
+    seq = iter([0.0, 0.0, 0.0, 5.0])   # start, start of the walk, root-iter, sub-iter (over the deadline)
     monkeypatch.setattr(idx.time, "monotonic", lambda: next(seq, 5.0))
 
     pm = ProjectMap.build(tmp_path, deadline_s=1.0)

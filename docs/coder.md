@@ -411,8 +411,9 @@ tool it also gets `ok`, `output` and `output_truncated`. The variables `LOCALM_C
 ### Which files it knows
 
 At the start the agent gets a map of the project of up to 3,000 characters: the source and text files, and the functions and classes
-in them as far as there is room. In a git project git says which files belong to it, so what `.gitignore` names is left out.
-Hidden folders, installed packages and build output such as `node_modules` and `build` are left out everywhere, and the map says so.
+in them as far as there is room. If the folder is the top folder of a git project, git says which files belong to it: those already
+in git, and new ones that `.gitignore` does not name. Hidden folders, installed packages and build output such as `node_modules` and
+`build` are left out everywhere. The map says what is left out.
 
 ### Language and version
 

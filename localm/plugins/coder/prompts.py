@@ -512,7 +512,9 @@ def build_system_prompt(
     family = detect_model_family(model_name) if model_name else "default"
 
     map_section = ""
-    if project_map is not None and (project_map.file_count() > 0 or getattr(project_map, "others", None)):
+    if project_map is not None and (project_map.file_count() > 0 or any(
+            isinstance(there, (dict, set)) and there for there in (
+                getattr(project_map, name, None) for name in ("others", "left_out", "unindexed_paths")))):
         map_section = f"\n{project_map.to_context_string()}\n"
 
     memory_section = ""
