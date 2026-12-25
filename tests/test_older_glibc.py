@@ -354,7 +354,7 @@ def _picture_engine(monkeypatch, tmp_path, *functions, called=None):
     monkeypatch.setattr(_binding, "lib_filename", lambda: "libstable-diffusion.so")
     monkeypatch.setattr(runtime, "_fetch_into", lambda name, sha, staging, tmp, say: (
         staging / "libstable-diffusion.so").write_bytes(library(*functions, called=called)))
-    monkeypatch.setattr(native_deps, "_bundle_missing_native_deps", lambda d: tried.append("libraries added"))
+    monkeypatch.setattr(sl, "_bundle_missing_native_deps", lambda d: tried.append("libraries added"))
     tried: list = []
 
     def probe(rt):

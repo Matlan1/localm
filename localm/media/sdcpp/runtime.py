@@ -464,15 +464,22 @@ https://docs.nvidia.com/cuda/eula/index.html
 NVIDIA_CUDA_LICENSE = "LICENSE.nvidia-cuda"
 
 
+def _setup():
+    """The setup of the text engine, whose steps for archives and for an older Linux are used
+    here too."""
+    from localm import setup_llama
+    return setup_llama
+
+
 def _fetch_into(name: str, sha256: str, staging: Path, tmp: Path,
                 on_progress: Progress) -> None:
-    from localm.setup_llama.download import ArtifactError, _extract_archive, _validate_archive
+    setup = _setup()
     arc = tmp / name
     _download(pins.asset_url(name), arc, on_progress, name)
     try:
-        _validate_archive(arc, expected_sha256=sha256)
-        _extract_archive(arc, staging)
-    except ArtifactError as e:
+        setup._validate_archive(arc, expected_sha256=sha256)
+        setup._extract_archive(arc, staging)
+    except setup.ArtifactError as e:
         raise DownloadError(f"{name}: {e}") from e
     finally:
         try:
@@ -500,13 +507,11 @@ def _fit_to_linux(staging: Path, say: Progress) -> None:
     this system lacks (libgomp, a newer libstdc++). Raises :class:`ProvisionError`."""
     if not sys.platform.startswith("linux"):
         return
-    from localm import setup_llama
-    from localm.setup_llama.download import ArtifactError
-    from localm.setup_llama.native_deps import _bundle_missing_native_deps
+    setup = _setup()
     try:
-        setup_llama.adapt_to_this_linux(staging, say)
-        _bundle_missing_native_deps(staging)
-    except ArtifactError as e:
+        setup.adapt_to_this_linux(staging, say)
+        setup._bundle_missing_native_deps(staging)
+    except setup.ArtifactError as e:
         raise ProvisionError(f"the {RUNTIME_LABEL} cannot be installed: {e}") from e
 
 
