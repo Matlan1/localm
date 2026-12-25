@@ -411,6 +411,19 @@ test("a toast, a line under a card, a live log and a sentence with a gap all say
   assert.deepEqual(lines, [said]);
 });
 
+test("a damaged engine for pictures is told in the language of the page", async () => {
+  const { __p: p } = await page("de");
+  const files = "ggml-vulkan.dll, stable-diffusion.dll";
+  const what = `The native image and video runtime is damaged (missing or incomplete: ${files})`;
+  assert.equal(p.pageText(`${what}; localm downloads it again.`),
+    `Die Engine für Bilder und Videos ist beschädigt. Es fehlen oder sind unvollständig: ${files}. LocaLM lädt sie noch einmal herunter.`);
+  assert.equal(p.pageText(`The native image runtime is not available: ${what} and in use, so localm cannot replace it now. Start this job again when the other one has ended.`),
+    LANGS.de["said.engineBusy"]);
+  assert.equal(p.pageText(`The native video runtime is not available: The native image and video runtime is damaged again (missing or incomplete: ${files}), `
+    + "although localm had downloaded it again. A virus scanner may have removed the files. After a restart localm tries once more."),
+  LANGS.de["said.engineGone"].replace("{files}", files));
+});
+
 test("what the model wrote and what a person typed keep their commands", async () => {
   const window = await page();
   const { __p: p } = window;

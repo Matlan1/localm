@@ -12,6 +12,7 @@ import os
 import shutil
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,11 +20,15 @@ from localm import hwdetect
 from localm.media.sdcpp import _binding, pins, runtime
 
 
+PART = "ggml-part" + Path(_binding.lib_filename()).suffix
+
+
 def _make_zip(path: Path, *, nested: str = "") -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     prefix = f"{nested}/" if nested else ""
     with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as zf:
         zf.writestr(prefix + _binding.lib_filename(), os.urandom(300 * 1024))
+        zf.writestr(prefix + PART, os.urandom(20 * 1024))
         zf.writestr(prefix + "ggml.txt", "license")
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -473,3 +478,115 @@ def test_ensure_with_nothing_installed_provisions_the_recommended_runtime(fake_r
     monkeypatch.setattr(runtime, "recommended_backend", lambda det=None: "rocm")
     assert runtime.ensure("auto", probe=_ok_probe).backend == "rocm"
     assert fake_release == ["fake-rocm.zip"]
+
+
+@pytest.fixture
+def engine(fake_release, monkeypatch):
+    """An installed vulkan runtime that generations use: ``use()`` is what a job does before it
+    loads a model, ``said`` its lines, ``loads`` the downloads."""
+    monkeypatch.setattr(runtime, "_repaired", {})
+    path = runtime.install("vulkan", probe=_ok_probe).path
+    fake_release.clear()
+    said = []
+
+    def use(probe=_ok_probe):
+        said.clear()
+        return runtime.ensure("vulkan", on_progress=said.append, probe=probe)
+
+    return SimpleNamespace(path=path, use=use, said=said, loads=fake_release,
+                           lib=path / _binding.lib_filename(), part=path / PART)
+
+
+def _cut(path: Path, size: int) -> None:
+    path.write_bytes(path.read_bytes()[:size])
+
+
+@pytest.mark.parametrize("name, harm", [
+    (PART, lambda p: p.unlink()), (_binding.lib_filename(), lambda p: p.unlink()),
+    (PART, lambda p: _cut(p, 10_000)), (_binding.lib_filename(), lambda p: _cut(p, 100))])
+def test_a_library_that_is_gone_or_cut_short_is_fetched_again(engine, name, harm):
+    whole = {p.name: p.read_bytes() for p in (engine.lib, engine.part)}
+    engine.use()
+    assert engine.loads == [] and engine.said == []
+    harm(engine.path / name)
+    assert runtime.installed("vulkan") is None and runtime.damaged("vulkan") == (name,)
+    engine.use()
+    assert {p.name: p.read_bytes() for p in (engine.lib, engine.part)} == whole
+    assert engine.loads == ["fake-vulkan.zip"]
+    assert engine.said[0] == ("The native image and video runtime is damaged (missing or incomplete: "
+                              f"{name}); localm downloads it again.")
+
+
+@pytest.mark.parametrize("size", [9_000, 20 * 1024, 30_000])
+def test_a_library_of_the_users_own_is_never_replaced(engine, size):
+    own = os.urandom(size)
+    engine.part.write_bytes(own)
+    assert engine.use().path == engine.path
+    (engine.path / "ggml.txt").unlink()
+    engine.use()
+    assert engine.loads == [] and engine.part.read_bytes() == own and engine.said == []
+
+
+def test_a_runtime_that_does_not_start_with_whole_files_is_not_fetched_again(engine):
+    def bad_probe(rt):
+        raise RuntimeError("no driver")
+
+    assert engine.use(bad_probe).path == engine.path and engine.loads == []
+    (engine.path / runtime.MARKER).write_text(json.dumps(
+        {**json.loads((engine.path / runtime.MARKER).read_text(encoding="utf-8")), "libraries": None}), encoding="utf-8")
+    engine.part.unlink()
+    assert engine.use().path == engine.path and engine.loads == []      # installed before localm kept a list
+
+
+def test_what_goes_missing_again_is_not_fetched_a_third_time(engine):
+    engine.part.unlink()
+    engine.use()
+    engine.part.unlink()
+    for _ in range(2):
+        with pytest.raises(runtime.ProvisionError, match="A virus scanner may have removed the files") as e:
+            engine.use()
+        assert PART in str(e.value) and engine.said == []
+    assert engine.loads == ["fake-vulkan.zip"]
+    engine.lib.unlink()                                                  # the files changed
+    assert engine.use().path == engine.path and len(engine.loads) == 2
+
+
+def test_a_repair_that_does_not_load_is_made_once_and_not_kept_for_good(engine, monkeypatch):
+    monkeypatch.setattr("localm.media.runtime_files.RETRY_S", 0)
+
+    def bad_probe(rt):
+        raise RuntimeError("no driver")
+
+    engine.part.unlink()
+    for _ in range(2):
+        with pytest.raises(runtime.ProvisionError, match="no driver"):
+            engine.use(bad_probe)
+    assert engine.loads == ["fake-vulkan.zip"] and runtime.load_test_failed("vulkan") is None
+    monkeypatch.setattr(runtime, "_repaired", {})                        # a restart
+    engine.use()
+    assert engine.part.is_file()
+
+
+def test_a_repair_that_cannot_download_is_tried_at_the_next_job(engine, monkeypatch):
+    engine.part.unlink()
+    served = runtime._download
+
+    def refuse(*args):
+        raise runtime.DownloadError("no network")
+
+    monkeypatch.setattr(runtime, "_download", refuse)
+    with pytest.raises(runtime.DownloadError):
+        engine.use()
+    monkeypatch.setattr(runtime, "_download", served)
+    engine.use()
+    assert engine.part.is_file()
+
+
+def test_a_damaged_runtime_that_a_job_uses_is_left_alone(engine):
+    from localm.media.sdcpp import shared
+    engine.part.unlink()
+    with shared.lock, pytest.raises(runtime.ProvisionError, match="in use, so localm cannot replace it now"):
+        engine.use()
+    assert engine.loads == []
+    engine.use()
+    assert engine.part.is_file()

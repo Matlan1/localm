@@ -9,6 +9,7 @@ failed carries ``FAILED_MARKER`` instead and is skipped by ``auto``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import site
@@ -286,10 +287,47 @@ def _has_backend_device(backend: str, devices: list) -> bool:
                for d in devices)
 
 
+#: How much of the beginning of a library is compared to tell a cut file from another one.
+_HEAD = 4096
+
+
+def _libraries(folder: Path) -> dict:
+    """``{name: [size, sha256 of the first _HEAD bytes]}`` of the libraries in *folder*."""
+    out = {}
+    for path in sorted(folder.iterdir()):
+        if path.is_file() and (path.suffix in (".dll", ".dylib") or ".so" in path.suffixes):
+            with open(path, "rb") as f:
+                out[path.name] = [path.stat().st_size, hashlib.sha256(f.read(_HEAD)).hexdigest()]
+    return out
+
+
+def damaged(backend: str) -> tuple[str, ...]:
+    """The libraries of the runtime for *backend* that are missing or cut short since localm
+    installed it. () when none is, when the install recorded no list, or when one of them is
+    another file than the installed one (one of the user's own)."""
+    d = runtime_dir(backend)
+    meta = _read_json(d / MARKER) or {}
+    listed = meta.get("libraries")
+    if meta.get("tag") != pins.TAG or not isinstance(listed, dict):
+        return ()
+    lost = []
+    try:
+        here = _libraries(d)
+        for name, (size, head) in listed.items():
+            have = here.get(name)
+            if have is None or have[0] < size and (have[0] < _HEAD or have[1] == head):
+                lost.append(name)
+            elif have != [size, head]:
+                return ()
+    except (OSError, TypeError, ValueError):
+        return ()
+    return tuple(lost)
+
+
 def installed(backend: str) -> Optional[Runtime]:
     """The installed, load-tested runtime for *backend* at the pinned tag, or
-    None, also while the files in :func:`runtimes_root` are incomplete. A GPU runtime
-    whose load test found only the CPU is not installed."""
+    None, also while the files in :func:`runtimes_root` are incomplete or some are
+    :func:`damaged`. A GPU runtime whose load test found only the CPU is not installed."""
     from localm.update_mechanism import steps
     if steps.unsettled(runtimes_root()):
         return None
@@ -299,7 +337,7 @@ def installed(backend: str) -> Optional[Runtime]:
         return None
     try:
         from ._binding import lib_filename
-        if not (d / lib_filename()).is_file():
+        if not (d / lib_filename()).is_file() or damaged(backend):
             return None
     except OSError:
         return None
@@ -479,6 +517,10 @@ def _forget_vc_missing(marker: Path) -> None:
 
 RUNTIME_LABEL = "native image and video runtime"
 
+#: backend: the files its last repair was for, and why it is not repaired again for the
+#: same files while this process runs.
+_repaired: dict[str, tuple[tuple[str, ...], str]] = {}
+
 
 def install(backend: str, *, force: bool = False,
             on_progress: Optional[Progress] = None,
@@ -504,11 +546,29 @@ def install(backend: str, *, force: bool = False,
     from localm.debuglog import logger
     from localm.media.runtime_files import logged
     say = logged(on_progress, "sdcpp runtime")
+    lost = () if force or into is not None else damaged(backend)
+    names = ", ".join(lost)
+    if lost:
+        before = _repaired.get(backend)
+        if before is not None and before[0] == lost:
+            raise ProvisionError(before[1])
+        from . import shared
+        if shared.free_if_idle() is None:   # its files cannot be replaced while a job uses them
+            raise ProvisionError(f"The {RUNTIME_LABEL} is damaged (missing or incomplete: {names}) and in use, so "
+                                 "localm cannot replace it now. Start this job again when the other one has ended.")
+        say(f"The {RUNTIME_LABEL} is damaged (missing or incomplete: {names}); localm downloads it again.")
     try:
-        return _install(backend, force=force, say=say, probe=probe, ask=ask, into=into)
+        rt = _install(backend, force=force, say=say, probe=probe, ask=ask, into=into)
     except ProvisionError as e:
         logger.info("sdcpp runtime: installing the %s runtime failed: %s", backend, e)
+        if lost and isinstance(e, LoadTestError):
+            _repaired[backend] = (lost, str(e))
         raise
+    if lost:
+        _repaired[backend] = (lost, f"The {RUNTIME_LABEL} is damaged again (missing or incomplete: {names}), although "
+                              "localm had downloaded it again. A virus scanner may have removed the files. After a "
+                              "restart localm tries once more.")
+    return rt
 
 
 def _install(backend: str, *, force: bool, say: Progress,
@@ -557,7 +617,7 @@ def _install(backend: str, *, force: bool, say: Progress,
         try:
             devices = twice(lambda: _tested_devices(new, probe or _probe), LoadTestError)
         except LoadTestError as e:
-            if into is None and installed(backend) is None:
+            if into is None and installed(backend) is None and not damaged(backend):
                 dest.mkdir(exist_ok=True)
                 (dest / FAILED_MARKER).write_text(json.dumps(
                     {"tag": pins.TAG, "backend": backend, "reason": str(e.__cause__ or e)}),
@@ -565,7 +625,7 @@ def _install(backend: str, *, force: bool, say: Progress,
             raise
         (staging / MARKER).write_text(json.dumps(
             {"tag": pins.TAG, "commit": pins.COMMIT, "backend": backend,
-             "devices": devices}, indent=2), encoding="utf-8")
+             "devices": devices, "libraries": _libraries(staging)}, indent=2), encoding="utf-8")
         put_runtime(into if into is not None else root, dest.name, staging,
                     record=into is None, error=ProvisionError,
                     busy="stop any image or video generation that is using it and retry")
