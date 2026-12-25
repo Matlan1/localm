@@ -57,6 +57,36 @@ def test_a_new_error_is_told_and_the_old_one_is_not(tmp_path, name):
     assert bad.format("Three").strip() in note and bad.format("Old").strip() not in note
 
 
+# The same with an error that is repaired, and with functions over several lines.
+_BLOCKS = {
+    "A.java": ("class Q {{ int q = {}; }}\n", "class A {\n  int a() { return 1; }\n}\n", "class B {\n  int b() { return 2; }\n}\n"),
+    "a.kt": ("val q = {}\n", "fun a(): Int {\n  return 1\n}\n", "fun b(): Int {\n  return 2\n}\n"),
+    "P.cs": ("class Q {{ int q = {}; }}\n", "class A {\n  int a() { return 1; }\n}\n", "class B {\n  int b() { return 2; }\n}\n"),
+    "a.ts": ("let q = {};\n", "function a(): number {\n  return 1;\n}\n", "function b(): number {\n  return 2;\n}\n"),
+    "a.js": ("let q = {};\n", "function a() {\n  return 1;\n}\n", "function b() {\n  return 2;\n}\n"),
+    "a.go": ("var q = {}\n", "func a() int {\n  return 1\n}\n", "func b() int {\n  return 2\n}\n"),
+    "a.rs": ("const Q: i32 = {};\n", "fn a() -> i32 {\n  1\n}\n", "fn b() -> i32 {\n  2\n}\n"),
+    "a.c": ("int q = {};\n", "int a(void) {\n  return 1;\n}\n", "int b(void) {\n  return 2;\n}\n"),
+}
+
+
+@pytest.mark.parametrize("name", _BLOCKS)
+def test_an_edit_that_repairs_one_error_and_drops_a_brace_is_told(name):
+    line, one, two = _BLOCKS[name]
+    before = line.format("") + one + two
+    assert other_syntax_note(Path(name), line.format("1") + one.removesuffix("}\n") + two, before=before)
+    assert other_syntax_note(Path(name), line.format("1") + one + two, before=before) is None
+
+
+@pytest.mark.parametrize("name, before, line", [
+    ("a.c", "FOO(a, int b) BAR\nint a(void) { return 1; }\n", "int z(void) { f(1) g(2); }"), ("A.java", "class Q { int q = ;\n}\n", "class Z { void f() { g(1) h(2); } }"),
+    ("a.js", "let q = ;\n", "function z() { f(1) g(2); }"), ("a.ts", "let q = ;\n", "function z() { f(1) g(2); }"),
+    ("P.cs", "class Q { int q = ; }\n", "class Z { void F() { G(1) H(2); } }"), ("a.go", "var q = \n", "func z() { f(1) g(2) }"),
+    ("a.rs", "const Q: i32 = ;\n", "fn z() { f(1) g(2); }"), ("a.kt", "fun q( { return 1 }\n", "fun z(a: Int { return 1 }")])
+def test_a_new_line_with_an_error_is_told_whatever_stood_before(name, before, line):
+    assert line in (other_syntax_note(Path(name), before + line + "\n", before=before) or "")
+
+
 _WRITES = {
     "write_file": lambda cwd, start, old, new: tool_write_file(cwd, "a.c", start.replace(old, new)),
     "edit_file": lambda cwd, start, old, new: tool_edit_file(cwd, "a.c", old, new),
@@ -199,6 +229,50 @@ def test_ruff_tells_only_what_is_new(tmp_path, monkeypatch):
     assert "[ruff" not in done.output and "ruff" not in done.summary
     done = tool_edit_file(tmp_path, "pkg/m.py", "return nope\n", "return nope, nope\n", _restricted=False)
     assert "Undefined name `nope`" in done.output
+
+
+@pytest.fixture
+def ruff(monkeypatch):
+    """Stands for ruff: ``nope`` in a line is a finding. Returns what it was started with on stdin."""
+    asked = []
+
+    def run(argv, **kwargs):
+        text, files = kwargs.get("input"), argv[argv.index("--") + 1:] if "--" in argv else [argv[-2]]
+        if text is not None:
+            asked.append(text)
+        said = "".join(f"{file}:{n}:1: F821 Undefined name `nope`\n" for file in files for n, line in enumerate(
+            (Path(kwargs["cwd"]) / file).read_text(encoding="utf-8").split("\n") if text is None else text.split("\n"), 1) if "nope" in line)
+        return SimpleNamespace(returncode=1 if said else 0, stdout=said, stderr="")
+    monkeypatch.setattr(diagnostics, "find_ruff", lambda: "/bin/ruff")
+    monkeypatch.setattr(diagnostics, "_failures", {})
+    monkeypatch.setattr(diagnostics.subprocess, "run", run)
+    return asked
+
+
+def test_line_ends_of_windows_do_not_make_an_old_finding_new(tmp_path, ruff):
+    (tmp_path / "m.py").write_bytes(b"x = 1\r\ny = 2\r\n\r\nz = nope\r\n")
+    done = tool_edit_files(tmp_path, [{"path": "m.py", "old": "x = 1", "new": "x = 3"}], _restricted=False)
+    assert done.ok and "[ruff" not in done.output and len(ruff) == 1 and "\r" not in ruff[0]
+
+
+def test_only_a_file_with_a_finding_is_looked_at_again(tmp_path, ruff):
+    before = {}
+    for n in range(5):
+        (tmp_path / f"m{n}.py").write_text("import os\n" + ("nope\n" if n == 3 else ""), encoding="utf-8")
+        before[tmp_path / f"m{n}.py"] = "import os\nnope\n"
+    assert diagnostics.run_diagnostics(tmp_path, list(before), before) is None and len(ruff) == 1
+
+
+def test_a_second_look_that_takes_too_long_keeps_the_findings(tmp_path, ruff, monkeypatch):
+    real = diagnostics.subprocess.run
+
+    def slow(argv, **kwargs):
+        if "input" in kwargs:
+            raise subprocess.TimeoutExpired(argv, 5)
+        return real(argv, **kwargs)
+    monkeypatch.setattr(diagnostics.subprocess, "run", slow)
+    (tmp_path / "m.py").write_text("nope\n", encoding="utf-8")
+    assert "1 issue(s)" in (diagnostics.run_diagnostics(tmp_path, [tmp_path / "m.py"], {tmp_path / "m.py": "nope\n"}) or "")
 
 
 def test_a_python_file_that_cannot_be_judged_gets_no_note_about_an_old_error(tmp_path):

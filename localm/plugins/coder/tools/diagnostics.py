@@ -12,11 +12,13 @@ pass stops for that project until the process restarts."""
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Callable, Mapping, Optional, Sequence
 
@@ -178,12 +180,15 @@ def run_diagnostics(cwd: Path, paths: Sequence[Path], before: Mapping[Path, Opti
         now = _without_place(_finding_lines(proc.stdout), lambda path: (cwd / path).read_text(
             encoding="utf-8", errors="replace")) if proc.returncode == 1 and before else []
         had: list[tuple[str, str, str]] = []
+        until = time.monotonic() + TIMEOUT_SECONDS
         for p in py if now else ():
-            if (old := (before or {}).get(p)) and any(shown in old for *_, shown in now):
-                was = subprocess.run(
-                    [*argv[:argv.index("--")], "--stdin-filename", _target_arg(p, cwd), "-"], cwd=str(cwd), input=old,
-                    capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TIMEOUT_SECONDS, **kwargs)
-                had += _without_place(_finding_lines(was.stdout), lambda _path, old=old: old)
+            old, found = (before or {}).get(p), {shown for path, _, shown in now if (cwd / path).resolve() == p.resolve()}
+            if old and any(shown in old for shown in found) and time.monotonic() < until:
+                with contextlib.suppress(subprocess.TimeoutExpired):       # all its findings are told then
+                    was = subprocess.run(
+                        [*argv[:argv.index("--")], "--stdin-filename", _target_arg(p, cwd), "-"], cwd=str(cwd), input=old,
+                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TIMEOUT_SECONDS, **kwargs)
+                    had += _without_place(_finding_lines(was.stdout), lambda _path, old=old: old)
     except subprocess.TimeoutExpired:
         return _note_failure(
             cwd, f"[ruff] diagnostics skipped: timed out after {TIMEOUT_SECONDS:g}s")

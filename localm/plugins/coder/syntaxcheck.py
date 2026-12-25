@@ -218,11 +218,25 @@ def _tree_sitter_errors(key: str, text: str) -> Optional[list[_Error]]:
 
 
 def _new_tree_errors(key: str, text: str, before: Optional[str]) -> Optional[list[_Error]]:
-    """:func:`_tree_sitter_errors` in the lines of *text* that the grammar could read in *before*, else those lines: the
+    """:func:`_tree_sitter_errors` of *text* that *before* did not have: those in a line the edit wrote and, when there are
+    more than of the old ones that are left, all that are new. Without one, the lines that the grammar reads no more: the
     ones the edit wrote or, when more are unread than before, those with a text that was read everywhere."""
     errors = _tree_sitter_errors(key, text)
-    if not errors or not before or not _tree_sitter_errors(key, before):
+    if not errors or not before or not (had := _tree_sitter_errors(key, before)):
         return errors
+
+    def shown(e: _Error, source: str) -> str:
+        return source.split("\n")[e.line - 1].strip()
+
+    def only_in(found: list[_Error], source: str, other: list[_Error], there: str) -> list[tuple[_Error, str]]:
+        def said(errors: list[_Error], at: str) -> list[tuple[int, str]]:      # only what is missing can be so at the end
+            return [(e.line, e.missing or f"{e.column} {shown(e, at)}") for e in errors]
+        new = new_errors(said(found, source), source, there, lambda _: said(other, there))
+        return [(e, shown(e, source)) for e, one in zip(found, said(found, source), strict=True) if one in new]
+    new, gone = only_in(errors, text, had, before), only_in(had, before, errors, text)
+    written = [e for e, line in new if line not in before]
+    if written or len(new) > sum(line in text and all(line != other for _, other in new) for _, line in gone):
+        return written or [e for e, _ in new]
 
     def unread(source: str) -> list[tuple[int, str]]:
         tree = grammars.parse(key, source.encode("utf-8", "replace"))
@@ -231,11 +245,16 @@ def _new_tree_errors(key: str, text: str, before: Optional[str]) -> Optional[lis
         now, was = unread(text), unread(before)
     except TimeoutError:
         return errors
-    shown = {line: text.split("\n")[line - 1].strip() for line, _ in new_errors(now, text, before, lambda _: was)}
+    lines_now = {line: text.split("\n")[line - 1].strip() for line, _ in new_errors(now, text, before, lambda _: was)}
     old = {before.split("\n")[line - 1].strip() for line, _ in was}
-    lines = [line for line in shown if shown[line] not in before] or [
-        line for line in shown if shown[line] not in old and len(now) > len(was)]
-    return [e for e in errors if e.line in lines] or [_Error(line, 0, "") for line in lines[:_NOTE_ERRORS]]
+    lines = [line for line, said in lines_now.items() if said not in before] or [
+        line for line, said in lines_now.items() if said not in old and len(now) > len(was)]
+    if lines:
+        return [e for e in errors if e.line in lines] or [_Error(line, 0, "") for line in lines[:_NOTE_ERRORS]]
+    # Without the lines that had an error before, which can hide one behind them.
+    old |= {shown(e, before) for e in had}
+    rest = "\n".join("" if line.strip() in old else line for line in text.split("\n"))
+    return [e for e in _tree_sitter_errors(key, rest) or [] if shown(e, rest) not in before]
 
 
 def _describe_errors(errors: list[_Error], text: str) -> str:

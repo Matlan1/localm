@@ -483,6 +483,7 @@ def _with_diagnostics(result: ToolResult, cwd: Path, written: dict[Path, Optiona
 
     The ruff block is left out for a restricted session (no process may be
     spawned). Unchanged when there is nothing to report."""
+    written = {p: before and _EOL_RE.sub("\n", before) for p, before in written.items()}
     notes = _syntax_notes(written)
     if notes:
         result = result.noted("\n\n" + "\n".join(notes), "syntax note", because("syntax_note"))
@@ -512,7 +513,6 @@ def _syntax_notes(written: dict[Path, Optional[str]]) -> list[str]:
             text = _EOL_RE.sub("\n", p.read_text(encoding="utf-8", errors="replace"))
         except OSError:
             continue
-        before = before and _EOL_RE.sub("\n", before)
         if p.suffix.lower() == ".py":
             judge = current_python_judge(path=p)
             note = None if judge.refuses else python_fallback_note(p, text, judge, before)
