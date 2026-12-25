@@ -5305,7 +5305,7 @@
   "said.onlyTrusted": "Tun Sie das nur bei einem Modell aus einer Quelle, der Sie vertrauen.",
   "said.needsFile": "Dieser Workflow braucht noch eine Datei für: {any}. Wählen Sie die Datei in dem Feld mit diesem Namen aus.",
   "said.musicSlow": "Die Engine für Musik hat beim Ausprobieren {count} Sekunden lang nicht geantwortet.",
-  "said.comfyDeps": "Diese Version von ComfyUI braucht andere Python-Pakete. Wenn ComfyUI nicht richtig funktioniert, setzen Sie den Haken bei „Auch die Abhängigkeiten von ComfyUI“ und klicken Sie noch einmal auf „Aktualisieren“.",
+  "said.comfyDeps": "Diese Version von ComfyUI braucht andere Python-Pakete. Wenn ComfyUI nicht richtig funktioniert, setzen Sie den Haken bei den Abhängigkeiten von ComfyUI und klicken Sie noch einmal auf „Aktualisieren“.",
   "said.nameTaken": "Im Modellordner liegt schon eine andere Datei mit diesem Namen. Löschen oder verschieben Sie diese Datei und klicken Sie dann noch einmal auf „Hinzufügen“.",
   "said.orSha": "Oder tragen Sie neben „Hinzufügen“ den SHA256-Wert ein, den die Datei haben soll: Dann prüft LocaLM die Datei, die schon da ist.",
   "said.shaOther": "Es wurde nichts heruntergeladen: Der eingetragene SHA256-Wert ist nicht der, den {any} für {name} angibt.",

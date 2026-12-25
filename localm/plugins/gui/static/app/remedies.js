@@ -34,7 +34,7 @@ export const REMEDIES = {
     "rest": "[^\\n]{1,300}?",
     "program": "(?<![^\\s();])[^\\s();]{1,300}(?: [^\\s();]{1,300}){0,2}",
     "files": "(?<![\\w.+-])[\\w.+-]{1,100}(?:, [\\w.+-]{1,100}){0,40}",
-    "file": "(?:(?<=:\\s)|(?<![^\\n]))[^\\n:]{1,200}",
+    "file": "(?:(?<=[:.!?]\\s)|(?<![^\\n]))(?:(?![.!?]\\s)[^\\n:]){1,200}",
     "package": "(?<![\\w.-])[\\w.-]{1,100}",
     "version": "\\d[\\w.+!-]{0,99}",
     "path": "[^\\n]{1,300}?",
@@ -376,7 +376,7 @@ export const REMEDIES = {
     { "to": "said.alreadyThere", "says": [
       "Non-interactive session - skipping. Use --redownload to force"] },
     { "to": "said.starterChanged", "says": [
-      "{name} has changed on Hugging Face. This release of localm pins it at sha256 {any}, and the hub now serves {any}. Refusing to download it. Update localm, or accept the file the hub serves now with --sha256 {package}"] },
+      "{file} has changed on Hugging Face. This release of localm pins it at sha256 {any}, and the hub now serves {any}. Refusing to download it. Update localm, or accept the file the hub serves now with --sha256 {package}"] },
     { "to": "said.janInPlace", "says": [
       "Cannot {name} models out of the Jan model store ({any}): every file in it is named model.gguf and the names would collide in the models folder. Register them in place (leave out --store, and do not answer a duplicate with copy or move)"] },
     { "to": "said.builtInOnly", "says": [
@@ -399,7 +399,7 @@ export const REMEDIES = {
       "Note: {any} came along but none is attached: localm could not tell which one is {name}'s vision projector. To use one, pass its path with --mmproj when you run the model",
       "Note: this looks like a vision-language model, but no vision projector (mmproj) file was found in {name}. It may not be able to see images - if the projector lives in a different repo, pull it explicitly with --mmproj <repo>:<file>"] },
     { "to": "said.notTrustedTool", "says": [
-      "{name} was not run: the project's pre_tool_use hooks in {line}"] },
+      "{file} was not run: the project's pre_tool_use hooks in {line}"] },
     { "to": "said.customLong", "says": [
       "The --system instructions are {count} characters; only the first {count} are injected into the system prompt ({count} omitted). Shorten the --system text so all of it is followed"] },
     { "to": "said.gitPrograms", "says": [
@@ -1451,7 +1451,7 @@ function _swap(text, patterns) {
       const stop = found[0].endsWith(".") ? "." : "";
       // Nothing is left of a sentence of its own; of the end of another one, its full stop.
       if (!remedy.to) return /(^|[.!?\n])\s*$/.test(found.at(-1).slice(0, found.at(-2))) ? "" : stop;
-      let said = (/^[^\w'{-]/.test(says) ? ". " : "") + _sentence(remedy, { ...gaps, package: gaps.package ?? gaps.file, said: found[0].replace(/\.$/, "") })
+      let said = (/^[^\w'{-]/.test(says) ? ". " : "") + _sentence(remedy, { ...gaps, name: gaps.name ?? gaps.file, package: gaps.package ?? gaps.file, said: found[0].replace(/\.$/, "") })
         + (rest && ` ${rest[0].toUpperCase()}${rest.slice(1)}.`);
       if (_opens(remedy, found.at(-1).slice(0, found.at(-2)))) said = said[0].toUpperCase() + said.slice(1);
       return !stop && /[,;:)]/.test(after) ? said.replace(/\.$/, "") : said;
