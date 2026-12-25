@@ -13,6 +13,7 @@ from typing import Any, Callable, Optional
 
 from localm.debuglog import logger
 
+from . import languages
 from .languages.queries import QUERIES
 
 # Seconds one parse may take.
@@ -56,8 +57,8 @@ _LOST = {
 
 def lost(key: str) -> str:
     """What stops working without the grammar *key*."""
-    return _LOST.get(key, f"{key} files get no syntax note after an edit, find_references "
-                     "searches them as text and their outline is made by pattern")
+    note = f"{key} files get no syntax note after an edit, " if key in dict(languages.grammars("syntax").values()) else ""
+    return _LOST.get(key, f"{note}find_references searches {key} files as text and their outline is made by pattern")
 
 
 def language(key: str) -> Any:
