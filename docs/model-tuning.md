@@ -199,7 +199,9 @@ cards.
 In the page, both are under **Settings > Model > Live tuning (apply now)** (Advanced view) as **Main GPU** and **Split across
 GPUs**. They appear when the computer has more than one card.
 
-- With the `vulkan` and `sycl` builds, use the numbers the page shows. Those of `localm gpus` can differ.
+- Use the numbers the page or `localm gpus` shows. Both show those of the installed build.
+- Cards can get other numbers when you move or replace one. LocaLM keeps the card you chose, changes its number and tells you. To
+  keep the number instead: `localm config gpu_choice_follows number`, or **When graphics cards change places** on the page.
 - `gpu_split_indices` counts for Hugging Face models too, and goes before `main_gpu_index`.
 - A main GPU can be changed to another card, but neither the page nor `localm config` sets it back to automatic.
 - If a card in the list is gone, LocaLM leaves it out and writes a warning to the log.

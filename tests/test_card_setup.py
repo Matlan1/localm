@@ -525,6 +525,20 @@ def test_only_the_owner_starts_a_setup_and_only_with_a_known_body(page):
     assert state["owner"] is False and state["ends"] is None
 
 
+def test_only_the_owner_reads_the_news_about_gpu_numbers(page, monkeypatch):
+    from localm import discover, gpu_choice
+    monkeypatch.setattr(gpu_choice, "_settled", None)
+    monkeypatch.setattr(discover, "_cards_by_number", lambda: {0: "RTX 3060", 1: "RTX 4090"})
+    monkeypatch.setattr(gpu_choice, "_VISIBILITY", ())
+    update_config(lambda cfg: cfg.update(main_gpu_index=1, gpu_choice={"names": {"1": "RTX 3060"}}))
+    assert page.judged()["moved"] == [{"number": 0, "card": "RTX 3060", "before": 1}]
+    page.owner = False
+    assert page.get()["moved"] == [] and page.post({"moved": True}).status_code == 403
+    page.owner = True
+    assert page.post({"moved": True}).json() == {"status": "saved"} and page.started == []
+    assert page.get()["moved"] == [] and load_config()["main_gpu_index"] == 0
+
+
 def test_the_restart_needs_something_ready(page, pc):
     assert page.post({"restart": True}).json() == {"status": "nothing"} and page.restarts == []
     _prepare(pc, torch=False)

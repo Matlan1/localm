@@ -6,6 +6,7 @@
   POST /api/setup-card   ``{}`` makes the new parts ready beside the installed ones, as a job;
                          ``{"restart": true}`` exchanges them during a restart;
                          ``{"later": true}`` is "Not now"
+                         ``{"moved": true}``: the news of ``localm.gpu_choice`` was read
 
 Everything stays usable while the parts are made ready (``localm.card_setup``). Only the
 restart asked for here exchanges them.
@@ -22,7 +23,7 @@ import threading
 from fastapi import Depends, FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
-from localm import card_setup, scopes, selfcmd
+from localm import card_setup, discover, gpu_choice, scopes, selfcmd
 from localm.config import home_dir
 from localm.debuglog import logger
 from localm.executor import get_plugin_executor
@@ -33,6 +34,7 @@ class _Body(BaseModel):
     model_config = ConfigDict(extra="forbid")
     restart: bool = False
     later: bool = False
+    moved: bool = False
 
 
 def _command(*args: str) -> str:
@@ -99,6 +101,7 @@ def register(app: FastAPI, ctx) -> None:
 
     def look() -> None:
         try:
+            discover.settle_gpu_choice()
             state["look"] = _state()
             card_setup.hold()
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -127,7 +130,7 @@ def register(app: FastAPI, ctx) -> None:
 
     @app.get("/api/setup-card", dependencies=[Depends(hs.require_scope(scopes.MODELS_READ))])
     async def setup_card_state(request: Request):
-        """``{owner, judged, card, later, needed, running, ready, exchanging, ends, last}``.
+        """``{owner, judged, card, later, needed, running, ready, exchanging, ends, last, moved}``.
         ``judged`` is False until the cards and parts were looked at, in the background;
         ``ends`` (what a restart would end) is the owner's only."""
         def answer() -> dict:
@@ -140,7 +143,7 @@ def register(app: FastAPI, ctx) -> None:
             needed, owner = seen.get("needed"), hs.caller_is_operator(request)
             return {"owner": owner, "judged": state["look"] is not None,
                     "card": seen.get("card"), "later": state["later"] or seen.get("later", False), "needed": needed,
-                    "driver": seen.get("driver", ""),
+                    "driver": seen.get("driver", ""), "moved": gpu_choice.unseen() if owner else [],
                     "running": {**{k: progress.get(k) for k in ("part", "number", "of")},
                                 "log": show(_log(job)) if owner else ""} if job else None,
                     "ready": card_setup.ready() if needed and not job else [],
@@ -151,13 +154,16 @@ def register(app: FastAPI, ctx) -> None:
     @app.post("/api/setup-card", dependencies=[Depends(hs.require_scope(scopes.CONFIG_WRITE))])
     async def setup_card_go(request: Request, body: _Body):
         """``{"status": ...}``: "started" and "running" (also with ``job_id``), "ready",
-        "restarting", "later" or "nothing". Only the owner (403)."""
+        "restarting", "later", "saved" or "nothing". Only the owner (403)."""
         if not hs.caller_is_operator(request):
             raise HTTPException(403, "Setting localm up for another graphics card requires an "
                                      "owner (admin) key: it replaces its runtime and PyTorch.")
         owner = hs.principal_id(request)
 
         def go() -> dict:
+            if body.moved:
+                gpu_choice.answer()
+                return {"status": "saved"}
             state["later"] = body.later
             if body.later:
                 if not card_setup.ready():
