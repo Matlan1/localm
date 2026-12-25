@@ -2185,7 +2185,7 @@ export async function startCoderSession(opts = {}) {
     const started = coder.sessions.get(info.id);
     for (const note of info.notes || []) {
       toast(note);
-      if (started) feedAppend(started, el("div", "feed-info", note));
+      if (started) feedAppend(started, el("div", "feed-info", pageText(note)));
     }
     if (info.resumed) toast(t("coder.session.resumedToast"));
     else if (resume) toast(t("coder.session.noSavedResume"));
@@ -3751,7 +3751,7 @@ export function openSessionControls() {
  *  the running session; these routes reload it, which is the whole point.
  *
  *  NAMED openCoderMemoryModal, not openMemoryModal, and it must stay that way:
- *  settings-perf.js already exports openMemoryModal for the CHAT memory (facts
+ *  memory-window.js already exports openMemoryModal for the CHAT memory (facts
  *  remembered about the user), and these scripts share ONE global lexical
  *  environment - so the shorter name silently shadowed it and the chat memory
  *  chip stopped opening anything. Two different memories, two different names. */

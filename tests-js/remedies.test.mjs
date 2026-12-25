@@ -17,7 +17,8 @@ const ALL = { owner: true, settings: true, models: true, plugins: true };
 const NONE = { owner: false, settings: false, models: false, plugins: false };
 const COMMAND = /localm (?:[a-z]+-)?(?:setup|pull|add|config|plugin|rerank|list|set|llama|embeddings)\b|pip install|(?:^|\s)--[a-z]/;
 const SAMPLE = { version: "0.3.8", backend: "cuda", tag: "latest", plugin: "voice", spec: "owner/repo:file.gguf", name: "my model",
-  type: "embedding", any: "x", system: "Linux", count: "12", files: "a.dll, b.dll", path: "D:\\a b\\c.txt", package: "docs", why: "", line: " a (1 lines); b", key: "net_mode", rest: "Send the clip as WAV" };
+  type: "embedding", any: "x", system: "Linux", count: "12", files: "a.dll, b.dll", path: "D:\\a b\\c.txt", package: "docs", why: "", line: " a (1 lines); b", key: "net_mode", rest: "Send the clip as WAV",
+  file: "M\u00fcller 1.gguf" };
 
 async function page(lang = "en", may = ALL, network_bind = false, load = loadApp) {
   const { window } = load();
@@ -37,7 +38,7 @@ for (const lang of Object.keys(LANGS)) {
       for (const { to, says } of p.REMEDIES.list) {
         for (const ending of says) {
           const written = ending.replace(/\{(\w+)\}/g, (_w, gap) => SAMPLE[gap]);
-          const said = p.pageText(`It broke${/^\W/.test(written) ? "" : ". "}${written}.`);
+          const said = p.pageText(`It broke${/^[^\w-]/.test(written) ? "" : ". "}${written}.`).trim();
           assert.ok(!COMMAND.test(said), `${ending} -> ${said}`);
           assert.ok(said.startsWith("It broke"), said);
           assert.ok(!/[{}]|\.\.|undefined/.test(said), said);
@@ -471,6 +472,31 @@ test("whole sentences of the server are said whole in the language of the page",
     `${p.t("said.undoneFiles", { count: 0 })} ${p.t("said.undoneNot", { any: "FAILED to restore a: locked" })}`);
   assert.equal(p.pageText("RuntimeError: m.gguf stores its weights in a format llama.cpp cannot read. Convert it first, either in place or as a copy beside it: "
     + "click Convert on the model's card on the Models page, or run: localm convert m"), `RuntimeError: ${p.t("remedy.convertFirst", { package: "m.gguf" })}`);
+  for (const file of ["M\u00fcller.gguf", "My Model.gguf", "\u00e4\u00f6\u00fc", "D\u00e9j\u00e0 vu 1.0.gguf"]) for (const before of ["", "400: ", "a line\n", "It broke. "])
+    assert.equal(p.pageText(`${before}${file} stores its weights in a format llama.cpp cannot read. Convert it first, either in place or as a copy beside it: `
+      + "click Convert on the model's card on the Models page, or run: localm convert m"), before + p.t("remedy.convertFirst", { package: file }));
+  const trust = "Review them and trust them with /hooks trust or --trust-hooks";
+  for (const [said, key, gaps, before = ""] of [
+    ["This workflow needs a file for: Load Image, Bild 2. Give one in the field of that name on the media page, as \"images\" in the API request, or with --input on the command line.",
+      "said.needsFile", { any: "Load Image, Bild 2" }],
+    ["SHA256 mismatch (before download): --sha256 be531024be531024\u2026 does not match HuggingFace's metadata for a b\u00fc.gguf (0123456789abcdef\u2026). Refusing to download.",
+      "said.shaOther", { any: "HuggingFace", name: "a b\u00fc.gguf" }],
+    ["SHA256 mismatch! The file already at b\u00fc.gguf (0123456789abcdef\u2026) does not match --sha256 (be531024be531024\u2026). It was left as it is.", "said.shaWrong", { any: "b\u00fc.gguf" }],
+    ["--sha256 is not supported for a local directory (D:\\a b): a folder has many files and no single digest to verify. Drop --sha256, or point at a single .gguf file.", "said.shaMany"],
+    ["Pull again with --redownload to replace it. To keep it, move it out of this folder first, then pull again.", "said.nameTaken"],
+    [`The project settings and files in D:\\p\\.localcoder are not trusted, so they are not used: ${"a long file name; ".repeat(40)}b. ${trust}.`, "said.notTrusted"],
+    [`MCP servers 'a', 'b' in D:\\p\\mcp.json are not trusted, so none were started. ${trust} (or the coder's hooks button in the GUI), or remove them from the file.`, "said.notTrusted"],
+    ["run_shell was not run: the project's pre_tool_use hooks in D:\\p\\hooks.toml would check it, and they are not trusted, so the check cannot run. The user can tr", "said.notTrustedTool"],
+    ["Project memory D:\\p\\LOCALCODER.md is not used: the project is not trusted (/hooks to review and trust it).", "said.notTrusted"],
+    ["Note: this looks like a vision-language model, but no vision projector (mmproj) file was found in owner/repo-GGUF. It may not be able to see images - if the projector lives in a "
+      + "different repo, pull it explicitly with --mmproj <repo>:<file>.", "said.noAddOn", { name: "owner/repo-GGUF" }],
+    ["Note: mmproj 1.gguf came along but is not attached: localm could not tell whether it is M\u00fcller 1.gguf's vision projector. To use it, pass --mmproj D:\\a b\\mmproj 1.gguf when you run the model.",
+      "said.noAddOn", { name: "M\u00fcller 1.gguf" }],
+    ["memory_file in the project config is not used: the project is not trusted (/hooks to review and trust it); using the default memory file.", "said.notTrusted"],
+    ["It broke. a b\u00fc.gguf has changed on Hugging Face. This release of localm pins it at sha256 be53, and the hub now serves 0123. Refusing to download it. Update localm, or accept "
+      + "the file the hub serves now with --sha256 0123.", "said.starterChanged", { name: "a b\u00fc.gguf", any: "0123" }, "It broke. "],
+    ["--language python@3.13 was given, but C:\\py\\python.exe reports 3.12.4; the coder uses 3.12.4, read from the binary.", "said.versionOther", { any: "python@3.13", version: "3.12.4" }]])
+    assert.equal(p.pageText(said), before + p.t(key, gaps), said);
   assert.equal(p.pageText("job_1 kept running; it runs until the localm server stops; stop it sooner with: localm coder jobs stop job_1."), p.t("remedy.stopJob"));
   for (const lang of ["de", "es", "fr"]) assert.notEqual(LANGS[lang]["said.comfyLaunch"], LANGS[lang]["said.comfyStarts"]);
   assert.equal(p.pageText("The native image runtime is not available: the download was refused: Network access is off (net_mode=off)."),

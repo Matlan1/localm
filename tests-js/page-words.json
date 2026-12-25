@@ -404,9 +404,9 @@
   }
 ],
 "quoted": {
-  "en": ["mean", "last", "admin", "browser", "coder:full", "Stop LocaLM", "More precise", "More creative", "(copy)", "continue", "I", "*", "*.example.com", "remember that", "not secure", "Trust this CA to identify websites", "trust for websites", "Trusted Root Certification Authorities", "Privacy & Security", "Repair or reinstall"],
+  "en": ["mean", "last", "admin", "browser", "coder:full", "Stop LocaLM", "More precise", "More creative", "(copy)", "continue", "I", "*", "*.example.com", "remember that", "not secure", "Trust this CA to identify websites", "trust for websites", "Trusted Root Certification Authorities", "Privacy & Security", "Repair or reinstall", "Remember that I am allergic to nuts."],
   "de": ["*", "*.example.com", "admin", "coder (full)", "coder:full", "de", "en", "nur Besitzer", "Stop LocaLM", "Genauer", "Kreativer", "(Kopie)", "weiter", "ich", "nicht sicher", "Dieser CA vertrauen, um Websites zu identifizieren",
-    "Vertrauenswürdige Stammzertifizierungsstellen", "Datenschutz & Sicherheit", "Repair or reinstall"],
+    "Vertrauenswürdige Stammzertifizierungsstellen", "Datenschutz & Sicherheit", "Repair or reinstall", "Merk dir, dass ich gegen Nüsse allergisch bin."],
   "es": ["*", "*.example.com", "admin", "browser", "Coder completo", "coder:full", "es", "solo propietario", "Stop LocaLM", "Más preciso", "Más creativo", "(copia)", "continúa", "yo", "no seguro", "Confiar en esta CA para identificar sitios web",
     "Entidades de certificación raíz de confianza", "en", "de", "Privacidad y seguridad", "Repair or reinstall"],
   "fr": ["*", "*.example.com", "admin", "browser", "Coder complet", "coder:full", "de", "en", "propriétaire uniquement", "Stop LocaLM", "Plus précis", "Plus créatif", "(copie)", "continue", "je", "non sécurisé", "Confirmer cette AC pour identifier des sites web",

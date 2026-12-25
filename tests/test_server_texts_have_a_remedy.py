@@ -70,7 +70,8 @@ def pattern(says, to="remedy"):
     src = re.sub(r"\\\{(\w+)\\\}", gap, src)
     end = r"(?:\.(?!\w)|(?=[,;)\]]|:(?![\\/\d])|\s*(?:\n|\Z)))" if to else r"\.?(?!\w)"
     src = re.sub(r"\s+", lambda _: r"\s+", src)
-    return re.compile((src if to else re.sub(r"^\\s\+", lambda _: r"\s*", src)) + end)
+    # Letters and digits count as in JavaScript, where an umlaut is no letter.
+    return re.compile((src if to else re.sub(r"^\\s\+", lambda _: r"\s*", src)) + end, re.ASCII)
 
 
 PATTERNS = sorted(((says, pattern(says, remedy["to"])) for remedy in REMEDIES["list"] for says in remedy["says"]),
@@ -181,7 +182,7 @@ def test_every_ending_and_every_start_is_one_the_server_writes():
     said = {v for path in (ROOT / "localm").rglob("*.py")
             for _, versions in texts(path.read_text(encoding="utf-8")) for v in versions}
     said |= server_sentences()
-    written = {v for v in said if re.search(r"localm|pip install|_mode to |[ (]--[a-z]", v)}
+    written = {v for v in said if re.search(r"localm|pip install|_mode to |(?:^|[ (])--[a-z]|/hooks |pre_tool_use", v)}
     unused = [says for says, ending in PATTERNS if not any(ending.search(v) for v in written)]
     assert not unused, f"no text of the server ends like this any more: {unused}"
     said |= {swapped(v) for v in written} | {net_off_lead(v) for v in said if re.search(r"\bnot?\b|nothing", v)}
