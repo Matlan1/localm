@@ -67,6 +67,24 @@ test("every other case has its own words", async () => {
   assert.match(await words({ ...torch, parts: [{ part: "comfyui", gb: 2 }] }), /not used by ComfyUI/);
 });
 
+test("a card that ran with Vulkan and can have CUDA now", async () => {
+  const s = state({ card: "RTX 3060", needed: { ...NEEDED, made_for: "Vulkan", effect: "", back_to_automatic: [],
+    parts: [{ part: "runtime", gb: 0.8, backend: "cuda" }] } });
+  const p = await page(s);
+  assert.match(p.box().textContent, /^LocaLM can now use your RTX 3060 with CUDAIt then usually reads long texts.*ran with Vulkan\.Setting it up downloads the runtime for models \(about 0\.8 GB\)/);
+  assert.doesNotMatch(p.box().textContent, /not used|set up for Vulkan/);
+  assert.deepEqual(buttons(p.box()), ["Set up for this card", "Not now"]);
+  for (const [lang, words] of [["de", /^LocaLM kann Ihre RTX 3060 jetzt mit CUDA nutzenDamit liest es/],
+    ["es", /^LocaLM ya puede usar tu RTX 3060 con CUDAAsí suele leer/],
+    ["fr", /^LocaLM peut maintenant utiliser votre RTX 3060 avec CUDAIl lit alors/]]) {
+    const texts = JSON.parse(readFileSync(new URL(`../localm/plugins/gui/static/i18n/${lang}.json`, import.meta.url), "utf8"));
+    const q = await page(s, undefined, { [`/i18n/${lang}.json`]: texts, [`i18n/${lang}.json`]: texts });
+    runScript(q.w, "setLanguageReloadOpen(true);");
+    await q.w.applyLanguage(lang);
+    assert.match(q.box().textContent, words);
+  }
+});
+
 test("every reason the server can give has words on the page", async () => {
   const { w } = await page(state());
   const src = readFileSync(new URL("../localm/card_fit.py", import.meta.url), "utf8");

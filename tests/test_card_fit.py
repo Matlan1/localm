@@ -70,7 +70,7 @@ def install(pc, tmp_path, monkeypatch):  # noqa: F811
         monkeypatch.setattr(sl, "nvidia_preflight", lambda: SimpleNamespace(
             present="nvidia" in det.vendors, cuda_line=line, compute_capability=cap,
             caps=[tuple(map(int, cap.split(".")))] if cap else [],
-            driver_runs=lambda needs: True))
+            driver_runs=lambda needs: True, cuda_capability="", pick=None))
         monkeypatch.setattr(hwdetect, "_cuda_compute_capabilities",
                             lambda: [tuple(map(int, cap.split(".")))] if cap else [])
         return out
@@ -303,9 +303,9 @@ def test_an_update_keeps_the_record_and_a_choice_renews_it(install):
     install.set("cpu b1", RTX)
     _record(install.lib, [], [["x"]])
     card_family.note_cards(install.lib, "cpu", chosen=False)
-    assert card_family.read_cards(install.lib) == {"cards": [], "later": [["x"]], "idle": None}
+    assert card_family.read_cards(install.lib) == {"cards": [], "later": [["x"]], "idle": None, "table": False}
     card_family.note_cards(install.lib, "cpu", chosen=True)
-    assert card_family.read_cards(install.lib) == {"cards": ["nvidia"], "later": [], "idle": None}
+    assert card_family.read_cards(install.lib) == {"cards": ["nvidia"], "later": [], "idle": None, "table": True}
 
 
 def test_an_update_while_the_card_is_out_keeps_that_it_was_there(install):
@@ -320,9 +320,9 @@ def test_a_new_runtime_takes_the_record_along(tmp_path):
     live.mkdir()
     _record(live, [])
     with runtime_dir.staged_runtime(live, tmp_path / "new") as staged:
-        assert card_family.read_cards(staged) == {"cards": [], "later": [], "idle": None}
+        assert card_family.read_cards(staged) == {"cards": [], "later": [], "idle": None, "table": False}
     runtime_dir._clear_target(live)
-    assert card_family.read_cards(live) == {"cards": [], "later": [], "idle": None}
+    assert card_family.read_cards(live) == {"cards": [], "later": [], "idle": None, "table": False}
     assert runtime_dir._files_to_replace(live) == [live / ".localm-backend-cards"]
 
 
@@ -1147,6 +1147,60 @@ def test_a_card_without_its_driver_is_told_until_not_now(install, marker, names,
     assert "only after a restart" in card_fit.notice()[0]
     det.driver_restart, det.driverless_chips = False, ["nvidia:2c02"]   # another card of the same maker
     assert card_fit.notice()[0].startswith(NO_DRIVER)
+
+
+@pytest.fixture
+def vulkan(install, monkeypatch):
+    """``vulkan(driver, caps, names)``: an install with Vulkan, chosen before the table of CUDA
+    builds, on a Windows PC whose nvidia-smi lists these cards."""
+    monkeypatch.setattr(sl, "_platform_key", lambda: "win32")
+
+    def set_(driver, caps=("8.9",), names=("NVIDIA GeForce RTX 4070",)):
+        install.set("vulkan b1", *names)
+        _record(install.lib, ["nvidia"])
+        info = sl.NvidiaInfo(present=True, gpu_name=names[0], cuda_capability=driver,
+                             compute_capability=max(caps, key=lambda c: tuple(map(int, c.split(".")))),
+                             capabilities=list(caps), gpus=[{"index": i, "name": n} for i, n in enumerate(names)])
+        monkeypatch.setattr(sl, "nvidia_preflight", lambda: info)
+        return install
+    return set_
+
+
+def test_a_card_that_had_to_take_vulkan_is_told_once_that_cuda_works(vulkan):
+    lib = vulkan("12.3").lib
+    fit = card_fit.misfit()
+    assert (fit.card, fit.made_for, fit.effect, fit.backend) == ("RTX 4070", "Vulkan", "", "cuda")
+    assert card_fit.notice() == [
+        "LocaLM can now use your RTX 4070 with CUDA. It then usually reads long texts and conversations "
+        "faster and writes answers at about the same speed. Until now the card ran with Vulkan.",
+        "Set it up for this card: localm setup-card"]
+    card_fit.not_now(fit)
+    assert card_fit.misfit() is None and card_fit.misfit(asked=True) == fit
+    card_family.note_cards(lib, "vulkan", chosen=False)   # an update
+    assert card_fit.misfit() is None and card_fit.misfit(asked=True) == fit
+
+
+@pytest.mark.parametrize("driver", ["12.4", "11.8", ""])
+def test_vulkan_that_was_picked_or_is_still_needed_is_no_notice(vulkan, driver):
+    """CUDA was offered already, does not run with this driver, or the driver says nothing."""
+    vulkan(driver)
+    assert card_fit.misfit(asked=True) is None
+
+
+def test_after_a_choice_from_now_on_nothing_is_said_about_vulkan(vulkan):
+    """Also when CUDA was tried and did not work, so that Vulkan was installed again."""
+    lib = vulkan("12.3").lib
+    card_family.note_cards(lib, "vulkan", chosen=True)
+    assert card_fit.misfit(asked=True) is None
+
+
+@pytest.mark.parametrize("caps, names, said", [
+    (("12.0", "3.5"), ("NVIDIA GeForce RTX 5090", "NVIDIA GeForce GTX 780"), "RTX 5090"),
+    (("3.5", "12.0"), ("NVIDIA GeForce GTX 780", "NVIDIA GeForce RTX 5090"), "RTX 5090"),
+    (("12.0", "6.1"), ("NVIDIA GeForce RTX 5090", "NVIDIA GeForce GTX 1080"), "graphics card")])
+def test_of_two_cards_the_one_that_gets_cuda_is_named(vulkan, caps, names, said):
+    vulkan("13.4", caps, names)
+    assert card_fit.misfit().card == said
 
 
 def test_nothing_is_said_beside_a_card_that_works(install):

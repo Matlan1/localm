@@ -5671,6 +5671,8 @@ export const I18N_EN = {
   "setupCard.ends.jobs.other": "{count} jobs",
   "setupCard.done": "LocaLM is set up for your {card}.",
   "setupCard.notStarted": "The setup did not start: {message}",
+  "setupCard.title.cuda": "LocaLM can now use your {card} with CUDA",
+  "setupCard.why.cuda": "It then usually reads long texts and conversations faster. It writes answers at about the same speed. Until now the card ran with Vulkan.",
   "setupCard.noAnswer": "No answer: your {card} is not used. LocaLM was set up for {made}, and models stop at the first answer.",
   "loadNotice.title": "{model} was not loaded",
   "loadNotice.dismiss": "Dismiss",

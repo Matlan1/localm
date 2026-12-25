@@ -205,6 +205,25 @@ class NvidiaInfo:
         return bool(needs) and (parsed is None or _ver_at_least(parsed, needs))
 
 
+def new_to_cuda(info: NvidiaInfo) -> list:
+    """The names of the cards that :attr:`NvidiaInfo.pick` runs on, when the rule before
+    ``pins._CUDA_BUILDS`` installed Vulkan for them: with a driver below CUDA 12.4, below 13.5
+    for a newest card of :data:`_BLACKWELL_MIN_CAP` or newer, and on Linux x64 with a newest
+    card below compute capability 7.5. [] for all others, and when a figure is not known."""
+    cap, driver, pick = _ver_tuple(info.compute_capability), _ver_tuple(info.cuda_capability), info.pick
+    if not (info.present and cap and driver and info.driver_ok) or _old_glibc():
+        return []
+    needed = (13, 5) if _ver_at_least(cap, _BLACKWELL_MIN_CAP) else (12, 4)
+    linux = (_sl._platform_key(), _sl._machine_arch()) == ("linux", "x64")
+    if _ver_at_least(driver, needed) and not (linux and not _ver_at_least(cap, (7, 5))):
+        return []
+    if len(info.caps) != len(info.gpus):
+        return [info.gpu_name]
+    runs = [(gpu["name"], cuda_build_on(pick.line, [c]))
+            for gpu, c in zip(info.gpus, info.caps, strict=True)]
+    return [name for name, on in runs if on and info.driver_runs(on.needs)] or [info.gpu_name]
+
+
 def _nvidia_smi(*args: str) -> str:
     """Combined nvidia-smi output, or "" if it is not present/usable."""
     from localm import sysprog

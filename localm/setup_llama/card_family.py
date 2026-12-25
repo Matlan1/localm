@@ -217,10 +217,10 @@ def _runs_here(line: str) -> bool:
 # ------------------------------------------------------------------ the record of the cards
 
 def read_cards(lib: Path) -> dict:
-    """``{"cards", "later", "idle"}`` of the runtime in *lib*. *cards*: the makers of the
+    """``{"cards", "later", "idle", "table"}`` of the runtime in *lib*. *cards*: the makers of the
     separate graphics cards there when its build was chosen (None: not known); *later*: the
     notices answered with "Not now"; *idle*: the parts and cards with which it was tried
-    and found no device."""
+    and found no device; *table*: whether its build was chosen by ``pins._CUDA_BUILDS``."""
     data = None
     try:
         data = json.loads((lib / _CARDS_RECORD).read_text(encoding="utf-8"))
@@ -229,7 +229,8 @@ def read_cards(lib: Path) -> dict:
     data = data if isinstance(data, dict) else {}
     cards, later = data.get("cards"), data.get("later")
     return {"cards": cards if isinstance(cards, list) else None,
-            "later": later if isinstance(later, list) else [], "idle": data.get("idle")}
+            "later": later if isinstance(later, list) else [], "idle": data.get("idle"),
+            "table": data.get("table") is True}
 
 
 def write_cards(lib: Path, record: dict) -> None:
@@ -252,7 +253,7 @@ def note_cards(lib: Path, backend: str, *, chosen: bool) -> None:
     nothing is recorded while a separate card is idle. A failure is logged."""
     from localm import hwdetect
     try:
-        was = {"later": [], "idle": None} if chosen else read_cards(lib)
+        was = {"later": [], "idle": None, "table": True} if chosen else read_cards(lib)
         if was.get("cards") is not None:
             return
         det = hwdetect.detect()
