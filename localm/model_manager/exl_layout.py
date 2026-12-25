@@ -17,6 +17,8 @@ from pathlib import Path
 PARTS = {"exl3": ("trellis", "su", "suh", "sv", "svh", "signs", "mcg", "mul1"),
          "exl2": ("q_weight", "q_scale", "q_scale_max", "q_groups", "q_perm", "q_invperm", "q_group_map")}
 METHODS = tuple(PARTS)
+# The tensors an EXL3 n-gram table holds beside its ``trellis``, under the table's own name.
+TABLE_PARTS = ("head_bias", "head_offsets", "head_vocab_sizes", "layer_multipliers")
 # The longest safetensors header read, in bytes.
 _MAX_HEADER = 100 << 20
 # A tensor name of a numbered layer: what stands before the number, and the number.
@@ -37,18 +39,23 @@ def quant_method(config) -> str:
 
 
 def tensor_names(folder: Path) -> set:
-    """The tensor names of every safetensors header under *folder*. Raises ValueError for
-    a file whose header cannot be read."""
+    """The tensor names of the weight files ExLlama reads: every safetensors header directly
+    in *folder*, adapter files left out. Raises ValueError for a file whose header cannot
+    be read."""
     names: set = set()
-    for path in sorted(Path(folder).rglob("*.safetensors")):
+    for path in sorted(Path(folder).glob("*.safetensors")):
+        if path.name.startswith("adapter_"):
+            continue
         try:
             with open(path, "rb") as file:
                 length = struct.unpack("<Q", file.read(8))[0]
                 if length > _MAX_HEADER:
                     raise ValueError("its header is too long")
                 header = json.loads(file.read(length))
+            if not isinstance(header, dict):
+                raise ValueError("its header is not a table")
             names.update(name for name in header if name != "__metadata__")
-        except (ValueError, TypeError, RecursionError, struct.error) as exc:
+        except (OSError, ValueError, RecursionError, struct.error) as exc:
             raise ValueError(f"{path.name} has no readable safetensors header ({type(exc).__name__})") from exc
     return names
 
@@ -80,13 +87,26 @@ def _missing_parts(method: str, has) -> list:
     return lacks + [one for one, other in (("suh", "su"), ("svh", "sv")) if not (has(one) or has(other))]
 
 
+def _numbered(names) -> set:
+    """``(list, number)`` of every numbered layer the tensor *names* name."""
+    return {(match[1], int(match[2])) for name in names if (match := _LAYER.match(name)) is not None}
+
+
+def covers(present: set, indexed) -> bool:
+    """Whether the tensors *present* hold every numbered layer the tensor names *indexed*
+    name; with no numbered layer among them, every module they name."""
+    wanted = _numbered(indexed)
+    if wanted:
+        return wanted <= _numbered(present)
+    return {name.rpartition(".")[0] for name in indexed} <= {name.rpartition(".")[0] for name in present}
+
+
 def missing_layers(names: set) -> list:
     """One line per run of layer numbers missing between 0 and the highest number the tensor
     *names* give the layers of one list (``<list>.layers.<number>.``)."""
     lists: dict = {}
-    for name in names:
-        if (match := _LAYER.match(name)) is not None:
-            lists.setdefault(match[1], set()).add(int(match[2]))
+    for stem, number in _numbered(names):
+        lists.setdefault(stem, set()).add(number)
     lines = []
     for stem, have in sorted(lists.items()):
         below = -1
@@ -112,6 +132,9 @@ def incomplete_layers(folder: Path, method: str) -> list:
             layers.setdefault(layer, set()).add(part)
     lines = missing_layers(names)
     for layer in sorted(layers):
+        table, _, last = layer.rpartition(".")
+        if f"{layer}.head_offsets" in names or (last.startswith("shard_") and f"{table}.head_offsets" in names):
+            continue
         lacks = _missing_parts(method, layers[layer].__contains__)
         if lacks:
             lines.append(f"{layer} lacks {', '.join(lacks)}")

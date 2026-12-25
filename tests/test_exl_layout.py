@@ -75,7 +75,6 @@ def test_the_parts_transformers_does_not_know_are_not_unused_weights(tmp_path, m
     report = _check(_folder(tmp_path, method), monkeypatch, answer)
     assert report.findings == [] and report.incomplete == []
     assert any("beside the compressed layers" in line for line in report.checked)
-    assert report.loader.endswith(unread_tensors.EXL_VIEW)
 
 
 def test_a_stray_weight_of_an_exl_folder_is_still_named(tmp_path, monkeypatch):
@@ -98,8 +97,12 @@ def test_the_same_names_in_another_kind_of_folder_are_unused_weights(tmp_path, m
     assert [f.code for f in report.findings] == ["hf-unread-tensors"]
 
 
-def _shard_report(folder, index_names):
-    (folder / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {n: n for n in index_names}}))
+_INDEXED = "model.layers.0.self_attn.q_proj.weight"
+
+
+def _shard_report(folder, index_names, tensors=(_INDEXED,)):
+    weight_map = {f"{t}.{i}": n for i, n in enumerate(index_names) for t in tensors}
+    (folder / "model.safetensors.index.json").write_text(json.dumps({"weight_map": weight_map}))
     report = ScanReport(path=str(folder))
     model_scan._missing_shards(folder, report)
     return report.incomplete
@@ -150,21 +153,72 @@ def test_a_folder_of_plain_weights_is_not_taken_for_exl(tmp_path):
     assert unread_tensors.quantization_method(tmp_path) == ""
 
 
-def _stored(folder, code, loader):
+def _stored(folder, old, code=None, incomplete=None):
     report = ScanReport(path=str(folder))
-    report.findings.append(Finding(code, "medium", "the weight files hold 2 weights the model has no place for"))
-    report.loader = loader
-    return {model_scan.INTEGRITY_KEY: model_scan.result_record(report, model_scan.file_stamp(folder))}
+    if code:
+        report.findings.append(Finding(code, "medium", "the weight files hold 2 weights the model has no place for"))
+    if incomplete:
+        report.incomplete.append(incomplete)
+    record = model_scan.result_record(report, model_scan.file_stamp(folder))
+    if old:
+        del record["exl_view"]
+    return {model_scan.INTEGRITY_KEY: record}
 
 
-@pytest.mark.parametrize("method,code,old_view,state", [
-    ("exl3", "hf-unread-tensors", True, "stale"),
-    ("exl2", "hf-unread-tensors", True, "stale"),
-    ("exl3", "hf-unread-tensors", False, "fresh"),
-    ("exl3", "hf-bundled-code", True, "fresh"),
-    ("gptq", "hf-unread-tensors", True, "fresh"),
+_NAMED = "weight files named by model.safetensors.index.json are missing: a"
+
+
+@pytest.mark.parametrize("method,old,code,incomplete,state", [
+    ("exl3", True, "hf-unread-tensors", None, "stale"),
+    ("exl2", True, "hf-unread-tensors", None, "stale"),
+    ("exl2", True, None, _NAMED, "stale"),
+    ("exl2", True, None, "m: transformers could not build this model (OSError)", "stale"),
+    ("exl3", False, "hf-unread-tensors", None, "fresh"),
+    ("exl3", False, None, _NAMED, "fresh"),
+    ("exl3", True, "hf-bundled-code", None, "fresh"),
+    ("exl3", True, None, "split part a is missing", "fresh"),
+    ("gptq", True, "hf-unread-tensors", None, "fresh"),
 ])
-def test_only_a_warning_from_before_exl_folders_were_understood_is_dropped(tmp_path, method, code, old_view, state):
+def test_only_a_warning_from_before_exl_folders_were_understood_is_dropped(tmp_path, method, old, code, incomplete,
+                                                                           state):
     folder = _folder(tmp_path / "model", method)
-    loader = unread_tensors.transformers_identity() + ("" if old_view else unread_tensors.EXL_VIEW)
-    assert model_scan.integrity_state(_stored(folder, code, loader), folder)[0] == state
+    assert model_scan.integrity_state(_stored(folder, old, code, incomplete), folder)[0] == state
+
+
+def test_an_ngram_table_is_whole_and_its_parts_are_not_unused_weights(tmp_path, monkeypatch):
+    names = ["a.ngram_embedding.shard_0.trellis", "a.ngram_embedding.shard_1.trellis",
+             "a.ngram_embedding.head_bias", "a.ngram_embedding.head_offsets", "b.table.trellis",
+             "b.table.head_offsets"]
+    folder = _folder(tmp_path, "exl3", names)
+    assert exl_layout.incomplete_layers(folder, "exl3") == []
+    report = _check(folder, monkeypatch, unread_tensors.FolderAnswer("answered", tuple(names)))
+    assert report.findings == []
+
+
+def test_an_adapter_and_a_side_folder_are_not_the_models_layers(tmp_path):
+    folder = _folder(tmp_path, "exl3", ["model.layers.0.norm.weight", "model.layers.1.norm.weight"])
+    _write(folder / "adapter_model.safetensors", ["base.layers.7.norm.weight"])
+    (folder / "drafter").mkdir()
+    _write(folder / "drafter" / "model.safetensors", ["other.layers.9.norm.weight"])
+    assert exl_layout.incomplete_layers(folder, "exl3") == []
+
+
+def test_another_file_beside_missing_weights_does_not_hide_them(tmp_path):
+    folder = _folder(tmp_path, "exl3", ["visual.blocks.0.norm.weight"], files=("vision.safetensors",))
+    assert any("model-00001-of-00002.safetensors" in line for line in _shard_report(folder, _OLD_INDEX))
+
+
+@pytest.mark.parametrize("header", [b"[1]", b"{", b"1"])
+def test_a_hostile_header_is_reported_not_raised(tmp_path, header):
+    (tmp_path / "config.json").write_text("{}")
+    (tmp_path / "model.safetensors").write_bytes(struct.pack("<Q", len(header)) + header)
+    assert unread_tensors.quantization_method(tmp_path) == ""
+    with pytest.raises(ValueError):
+        exl_layout.tensor_names(tmp_path)
+
+
+def test_a_series_that_claims_a_huge_count_names_only_a_few(tmp_path):
+    folder = _folder(tmp_path, "exl2", files=tuple(f"a{i}-1-of-99999.safetensors" for i in range(3)))
+    report = ScanReport(path=str(folder))
+    assert model_scan._missing_parts_of_a_series(folder, report) is False
+    assert len(report.incomplete[0]) < 2000

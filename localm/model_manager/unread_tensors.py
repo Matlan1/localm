@@ -218,10 +218,6 @@ def loader_identity() -> str:
     return "llama.cpp " + "/".join("-" if p is None else str(p) for p in parts)
 
 
-# Ends the loader of a record about an EXL folder whose compressed layers were read as such.
-EXL_VIEW = " exl-view"
-
-
 def transformers_identity() -> str:
     """The installed transformers version, which the answers about a model folder depend on."""
     from importlib import metadata
@@ -378,6 +374,8 @@ def _check_compressed_layers(folder, method: str, report, Finding, severity: str
 def _unused_names(names: Sequence[str], method: str) -> tuple:
     """*names* without the tensors that make up a compressed layer of an EXL *method*."""
     parts = exl_layout.PARTS.get(method, ())
+    if method == "exl3":
+        parts += exl_layout.TABLE_PARTS
     return tuple(name for name in names if name.rpartition(".")[2] not in parts)
 
 
@@ -400,7 +398,7 @@ def check_hf_folder(folder, runs_folder_code: bool, report, Finding, severity: s
         report.skip(SKIP_UNUSED, f"{name}: its loader is the folder's own code, which the scan does not run, "
                     "so the weights it uses cannot be named")
         return
-    report.loader = transformers_identity() + (EXL_VIEW if exl else "")
+    report.loader = transformers_identity()
     answer = ask_transformers(folder)
     if exl:
         answer = answer._replace(unexpected=_unused_names(answer.unexpected, method),

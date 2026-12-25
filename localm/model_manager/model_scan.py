@@ -20,6 +20,7 @@ import re
 import struct
 import time
 from datetime import datetime, UTC
+from itertools import islice
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
@@ -46,7 +47,7 @@ _VERDICTS = frozenset({VERDICT_CLEAN, VERDICT_FINDINGS, VERDICT_INCOMPLETE,
                        VERDICT_PARTIAL, VERDICT_PENDING})
 
 # The findings a loader's answer makes, and the ``skipped`` codes for a loader that gave none.
-_LOADER_FINDINGS = frozenset({"gguf-unread-tensors", "hf-unread-tensors", "hf-incomplete-layers"})
+_LOADER_FINDINGS = frozenset({"gguf-unread-tensors", "hf-unread-tensors"})
 _LOADER_NOT_ASKED = frozenset({SKIP_NO_LLAMA, SKIP_BAD_LLAMA, SKIP_OLD_LLAMA, SKIP_OLD_TRANSFORMERS,
                                SKIP_NO_TRANSFORMERS})
 
@@ -293,6 +294,8 @@ def _scan_folder_code(folder: Path, report: ScanReport, unread: tuple = ()) -> N
         report.checked.append("folder code: none found")
 
 
+# The most missing files of a series a scan names.
+_MOST_MISSING = 20
 _NUMBERED = re.compile(r"(.+)-(\d{1,5})-of-(\d{1,5})\.safetensors")
 
 
@@ -303,12 +306,24 @@ def _missing_parts_of_a_series(folder: Path, report: ScanReport) -> bool:
     for path in folder.rglob("*.safetensors"):
         if (match := _NUMBERED.fullmatch(path.name)) is not None:
             series.setdefault((path.parent, match[1], len(match[2]), match[3]), set()).add(int(match[2]))
-    missing = [f"{stem}-{n:0{width}d}-of-{total}.safetensors"
-               for (_parent, stem, width, total), have in sorted(series.items())
-               for n in range(1, int(total) + 1) if n not in have]
+    missing = list(islice(
+        (f"{stem}-{n:0{width}d}-of-{total}.safetensors"
+         for (_parent, stem, width, total), have in sorted(series.items())
+         for n in range(1, int(total) + 1) if n not in have), _MOST_MISSING))
     if missing:
         report.incomplete.append(f"weight files are missing: {folder_code.listed(missing)}")
     return not missing
+
+
+def _holds(folder: Path, indexed: list) -> bool:
+    """Whether the weight files in *folder* hold the layers the tensor names *indexed* name
+    (:func:`.exl_layout.covers`). False when a header cannot be read."""
+    from . import exl_layout
+    try:
+        present = exl_layout.tensor_names(folder)
+    except ValueError:
+        return False
+    return bool(present) and exl_layout.covers(present, indexed)
 
 
 def _missing_shards(folder: Path, report: ScanReport) -> None:
@@ -324,12 +339,13 @@ def _missing_shards(folder: Path, report: ScanReport) -> None:
         try:
             weight_map = json.loads(index.read_text(encoding="utf-8"))["weight_map"]
             names = sorted(set(weight_map.values()))
+            indexed = list(weight_map)
             missing = [n for n in names if not (index.parent / n).is_file()]
         except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError,
                 RecursionError) as exc:
             report.incomplete.append(f"{index.name} could not be read ({type(exc).__name__})")
             continue
-        if complete and missing and len(missing) == len(names) and any(index.parent.glob("*.safetensors")):
+        if complete and missing and len(missing) == len(names) and _holds(index.parent, indexed):
             continue
         if missing:
             report.incomplete.append(f"weight files named by {index.name} are missing: {folder_code.listed(missing)}")
@@ -533,6 +549,7 @@ def result_record(report: ScanReport, stamp: Optional[list]) -> dict:
     report.findings.sort(key=lambda f: f.severity != SEVERITY_HIGH)
     return _for_people({
         "scanner": SCANNER_VERSION,
+        "exl_view": True,
         "hf_trust": _trust_setting(),
         "verdict": report.verdict,
         "severity": report.severity,
@@ -622,8 +639,7 @@ def _loader_now(recorded: Optional[str]) -> Optional[str]:
     try:
         if not recorded.startswith("transformers"):
             return unread_tensors.loader_identity()
-        view = unread_tensors.EXL_VIEW if recorded.endswith(unread_tensors.EXL_VIEW) else ""
-        return unread_tensors.transformers_identity() + view
+        return unread_tensors.transformers_identity()
     except Exception as exc:  # noqa: BLE001 - a runtime that cannot be read makes the record old.
         logger.debug("scan: could not read the loader identity: %s", exc)
         return "unreadable"
@@ -637,15 +653,21 @@ def _keeps_a_problem(rec: dict, path: Optional[Path]) -> bool:
 
 
 def _judged_by_plain_names(rec: dict, path: Path) -> bool:
-    """Whether *rec* holds nothing but ``hf-unread-tensors`` findings about an EXL2 or EXL3
-    folder *path* from a check that did not know how those store a weight."""
+    """Whether *rec*, written without ``exl_view``, reports about an EXL2 or EXL3 folder
+    *path* only what a check that did not know how those store their weights says:
+    ``hf-unread-tensors`` findings, files an index names that are missing, or a model
+    transformers could not build."""
     from . import exl_layout, unread_tensors
-    findings = rec.get("findings")
-    if not isinstance(findings, list) or not findings or not all(
-            isinstance(f, dict) and f.get("code") == "hf-unread-tensors" for f in findings):
+    findings, incomplete = rec.get("findings"), rec.get("incomplete")
+    if rec.get("exl_view") or not isinstance(findings, list) or not isinstance(incomplete, list):
         return False
-    loader = rec.get("loader")
-    if isinstance(loader, str) and loader.endswith(unread_tensors.EXL_VIEW):
+    if not (findings or incomplete):
+        return False
+    if not all(isinstance(f, dict) and f.get("code") == "hf-unread-tensors" for f in findings):
+        return False
+    if not all(isinstance(line, str) and (line.startswith("weight files named by ")
+                                          or ": transformers could not build this model" in line)
+               for line in incomplete):
         return False
     return path.is_dir() and unread_tensors.quantization_method(path) in exl_layout.METHODS
 
