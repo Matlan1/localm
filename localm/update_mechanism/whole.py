@@ -275,11 +275,27 @@ def ask(entry, home, method, path, body=None, t=60):
 
 def others(root, known):
     """What of LocaLM runs beside the servers that can be asked (*known*, pids): a chat, a download,
-    a coder task in a terminal, a server with another data folder. An MCP server is not one: its
-    client keeps it for days and starts it again."""
+    a coder task in a terminal, a server with another data folder, an MCP server in the middle of a
+    call (:func:`call_of`; an idle one is started again by its client)."""
     procs = applier._procs(); table = procs.list(disk.short_path(disk.real_folder(root))); above = {e.parent[0] for e in table if e.pid in known and e.parent}
     return [e for e in table if e.recorded and e.pid != os.getpid() and e.pid not in known and e.pid not in above
-            and not (e.parent and e.parent[0] in known) and e.purpose in (procs.COMMANDS | {"command"}) - {"mcp"}]
+            and not (e.parent and e.parent[0] in known) and e.purpose in procs.COMMANDS | {"command"} and (e.purpose != "mcp" or call_of(root, e))]
+
+
+def call_of(root, e):
+    """What the MCP server *e* is doing, as far as it shows outside its process."""
+    procs, home = applier._procs(), Path(os.environ["LOCALM_HOME"]); since = max(procs.started_at(e.pid) or 0, time.time() - 86400)   # one left by a crash is not work
+    for folder in (home / "mcp-images", home / "gui_images", *(home / "run" / "private-media").glob(f"{e.pid}-*")):
+        for f in folder.rglob("*") if folder.is_dir() else ():
+            if f.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp") and (s := disk.lstat(f)) and s.st_size == 0 and s.st_mtime >= since: return "a picture"
+    table = procs._table(); children = procs._children(table); todo = list(children.get(e.pid, ()))
+    while todo:
+        pid = todo.pop(); image = procs._win_image(pid) if NT else os.path.realpath(f"/proc/{pid}/exe")
+        if image and not procs._within(image, str(root)) and os.path.basename(image).lower() not in procs._CONSOLE_HOSTS: return f"a program: {os.path.basename(image)}"
+        todo += children.get(pid, ())
+    for f in (home / "sessions").glob(f"*_{e.pid}_*.jsonl"):
+        if any(h.get("pid") == e.pid for h in disk.holders_of(f)): return "a coder task"
+    return ""
 
 
 def busy(entry, home):
