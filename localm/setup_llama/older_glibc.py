@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import struct
 from pathlib import Path
+from types import SimpleNamespace
 
 from localm import elf_deps
 from localm.setup_llama.download import ArtifactError
@@ -60,13 +60,6 @@ def _elf_hash(name: str) -> int:
     return h
 
 
-class _Need:
-    """One version a library asks of another: an entry of its version table."""
-
-    def __init__(self, library: str, version: str, entry: int, text: int):
-        self.library, self.version, self.entry, self.text = library, version, entry, text
-
-
 class _Library:
     def __init__(self, data: bytes):
         self.data = bytearray(data)
@@ -76,7 +69,7 @@ class _Library:
         size, count = self.read("HH", 58)
         self.sections = [self.read(_SECTION, at + i * size) for i in range(count)]
         self.symbols, needs, self.ids = map(self.section, (_DYNSYM, _VERNEED, _VERSYM))
-        self.needs: dict[int, _Need] = {}
+        self.needs: dict[int, SimpleNamespace] = {}     # what it asks of other libraries
         if self.symbols and needs and self.ids:
             self.names, self.texts = (self.sections[s[6]] for s in (self.symbols, needs))
             self._read_needs(needs[4])
@@ -100,8 +93,9 @@ class _Library:
             entry = at + first
             for _ in range(count):
                 _, _, number, version, step = self.read("IHHII", entry)
-                self.needs[number] = _Need(self.text(self.texts, library),
-                                           self.text(self.texts, version), entry, version)
+                self.needs[number] = SimpleNamespace(
+                    library=self.text(self.texts, library), entry=entry,
+                    version=self.text(self.texts, version), text=version)
                 entry += step
             if not following:
                 return
@@ -221,10 +215,7 @@ def adapt_folder(folder: Path, system: str) -> list:
                           f"{system}): {e}") from e
         if changed is data:
             continue
-        temporary = path.with_name(path.name + ".new")
-        temporary.write_bytes(changed)
-        temporary.chmod(path.stat().st_mode)
-        os.replace(temporary, path)
+        path.write_bytes(changed)
         files[path.name] = [hashlib.sha256(d).hexdigest() for d in (data, changed)]
         functions.update(renamed)
     if files:

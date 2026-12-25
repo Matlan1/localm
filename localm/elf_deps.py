@@ -13,9 +13,7 @@ import struct
 from pathlib import Path
 from typing import Optional
 
-_ELF_MAGIC = b"\x7fELF"
-_ELFCLASS64 = 2
-_ELFDATA2LSB = 1
+_ELF64_LSB = b"\x7fELF\x02\x01"
 _SHT_DYNAMIC = 6
 _DT_NULL = 0
 _DT_NEEDED = 1
@@ -34,10 +32,8 @@ def glibcxx(path: Path) -> tuple:
         data = path.read_bytes()
     except OSError:
         return ()
-    tables = _dynamic_tables(data)
-    if tables:
-        data = data[tables[2]:tables[2] + tables[3]]
-    found = re.findall(rb"GLIBCXX_(\d+(?:\.\d+)+)", data)
+    _, _, start, size = _dynamic_tables(data) or (0, 0, 0, len(data))
+    found = re.findall(rb"GLIBCXX_(\d+(?:\.\d+)+)", data[start:start + size])
     return max((tuple(map(int, v.split(b"."))) for v in found), default=())
 
 
@@ -47,34 +43,19 @@ def system_glibcxx() -> tuple:
 
 
 def _dynamic_tables(data: bytes) -> Optional[tuple]:
-    """``(offset, size)`` of the dynamic section of the 64-bit little-endian ELF file *data*
-    and of the string table it links to, as one tuple of four; None for any other file."""
-    if len(data) < 64 or data[:4] != _ELF_MAGIC:
+    """``(offset, size, offset, size)`` of the dynamic section of the 64-bit little-endian ELF
+    file *data* and of the string table it links to; None for any other file."""
+    if len(data) < 64 or data[:6] != _ELF64_LSB:
         return None
-    if data[4] != _ELFCLASS64 or data[5] != _ELFDATA2LSB:
+    start, = struct.unpack_from("<Q", data, 0x28)
+    size, count = struct.unpack_from("<HH", data, 0x3A)
+    sections = (struct.unpack_from("<IIQQQQI", data, start + i * size) for i in range(count))
+    try:
+        dynamic = next(s for s in sections if s[1] == _SHT_DYNAMIC)
+        strings = struct.unpack_from("<IIQQQQI", data, start + dynamic[6] * size)
+        return (*dynamic[4:6], *strings[4:6])
+    except (struct.error, StopIteration):
         return None
-    e_shoff, = struct.unpack_from("<Q", data, 0x28)
-    e_shentsize, e_shnum = struct.unpack_from("<HH", data, 0x3A)
-    if not e_shoff or not e_shnum or not e_shentsize:
-        return None
-
-    def section(i: int):
-        off = e_shoff + i * e_shentsize
-        if off + 0x40 > len(data):
-            return None
-        sh_type, = struct.unpack_from("<I", data, off + 0x04)
-        sh_offset, sh_size = struct.unpack_from("<QQ", data, off + 0x18)
-        sh_link, = struct.unpack_from("<I", data, off + 0x28)
-        return sh_type, sh_offset, sh_size, sh_link
-
-    for i in range(e_shnum):
-        s = section(i)
-        if s is None:
-            return None
-        if s[0] == _SHT_DYNAMIC:
-            strings = section(s[3])
-            return strings and (s[1], s[2], strings[1], strings[2])
-    return None
 
 
 def needed_libraries(path: Path) -> list[str]:

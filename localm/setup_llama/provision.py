@@ -416,8 +416,7 @@ def _provision_with_fallback(chosen: str, target: Path, sha256: Optional[str],
     }
     console.print(f"[dim]Backend:[/dim] [bold]{chosen}[/bold]  ({notes.get(chosen, chosen)})")
 
-    provisioned = True
-    unusable = False
+    provisioned, unusable = True, False
     provision_error = ""
     try:
         _try(chosen, with_cudart)
