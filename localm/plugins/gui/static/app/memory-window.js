@@ -654,7 +654,7 @@ function draw(w) {
   w.root.replaceChildren(...(w.read ? [
     w.leaving && aside([el("div", "", t("memory.window.unsaved"))], [
       main(t("memory.window.keepWriting"), () => { w.leaving = false; draw(w); }, "stay"),
-      other(t("memory.window.discard"), close, "discard")], "mem-unsaved"),
+      other(t("memory.window.discard"), closeWindow, "discard")], "mem-unsaved"),
     el("p", "mem-intro", t("memory.window.intro")),
     !memory.writable && el("p", "mem-privacy", t(memory.recall ? "memory.window.privacyGiven" : "memory.window.privacyNotGiven")),
     memory.writable && !memory.recall && el("p", "mem-privacy", t("memory.window.recallOff")),
@@ -672,14 +672,14 @@ function draw(w) {
 
 const unsaved = (w) => [...w.boxes.values()].some((b) => b.changed());
 
-function close() {
+function closeWindow() {
   win.closed = true;
   $("modal").style.display = "none";
 }
 
 /** Closes the window; asks first while something typed is not saved. */
 function leave(w) {
-  if (!unsaved(w)) { close(); return; }
+  if (!unsaved(w)) { closeWindow(); return; }
   w.leaving = true;
   draw(w);
   w.body.scrollTop = 0;
