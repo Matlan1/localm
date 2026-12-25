@@ -18,6 +18,10 @@ from localm.plugins.coder.tools.base import SubprocessResult, ToolResult
 from tests.plugins.coder.test_run_end import _PY, _PYTEST, _RIGHT, _go, _put, _write, _xml
 
 
+_NODE_RED = ("\u2716 adds (1.2ms)\n\u2139 tests 1\n\u2139 pass 0\n\u2139 fail 1\n\n\u2716 failing tests:\n\ntest at calc.test.js:4:1\n"
+             "\u2716 adds (1.2ms)\n  AssertionError [ERR_ASSERTION]: 2 !== 3\n")
+
+
 def _package(folder, script):
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "package.json").write_text(json.dumps({"scripts": {"test": script}} if script else {}), encoding="utf-8")
@@ -97,7 +101,7 @@ def test_a_package_that_passes_now_is_red_no_more(tmp_path, monkeypatch):
     def _run(_cmd, cwd, **_kwargs):
         bad = cwd.relative_to(tmp_path).as_posix() in red
         return SubprocessResult(ok=not bad, returncode=int(bad), stderr="",
-                                stdout="\u2716 adds (1ms)\n\u2139 pass 0\n\u2139 fail 1" if bad else "calc.test.js\n\u2139 pass 1\n\u2139 fail 0")
+                                stdout=_NODE_RED if bad else "calc.test.js\n\u2139 pass 1\n\u2139 fail 0")
     monkeypatch.setattr(shell, "_launch_form", lambda cmd: cmd)
     monkeypatch.setattr("localm.plugins.coder.tools.base.run_subprocess", _run)
     store = SessionTests(tmp_path)
