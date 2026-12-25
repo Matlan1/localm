@@ -1289,8 +1289,8 @@ def has_penalties_sampler() -> bool:
         return False
     from ._abi import penalties_arity
     if penalties_arity() == 0:
-        # WARN ONCE. This function runs inside _build_sampler, i.e. once per
-        # GENERATION REQUEST, so an unconditional warning would emit a line per
+        # WARN ONCE. This function runs once per
+        # SPEECH REQUEST, so an unconditional warning would emit a line per
         # request for the life of the server. The condition is a property of the
         # loaded library and cannot change while the process holds it.
         global _warned_penalties_arity
@@ -1306,12 +1306,6 @@ def has_penalties_sampler() -> bool:
                 "--force' to move to a build localm can bind exactly.")
         return False
     return True
-
-
-def penalties_needs_n_vocab() -> bool:
-    """True when this build's penalties sampler takes the leading n_vocab."""
-    from ._abi import penalties_arity
-    return penalties_arity() == 5
 
 
 def llama_sampler_init_penalties(

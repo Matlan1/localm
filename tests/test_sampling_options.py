@@ -18,39 +18,75 @@ _CFG = {"max_tokens": 512, "temperature": 0.7, "top_p": 0.9, "top_k": 40,
         "repeat_penalty": 1.1}
 
 
-def _api(has_penalties=True, needs_vocab=False, n_vocab=32000):
+def _api():
     api = MagicMock()
     api.llama_sampler_chain_init.return_value = 500
-    api.has_penalties_sampler.return_value = has_penalties
-    api.penalties_needs_n_vocab.return_value = needs_vocab
-    api.llama_vocab_n_tokens.return_value = n_vocab
     return api
 
 
 # ------------------------------------------------------------------ native chain
 
 
-def test_openai_penalties_add_the_penalties_stage_with_no_repeat_penalty():
+@pytest.mark.parametrize("grammar", [None, 'root ::= "x"'])
+@pytest.mark.parametrize("asked, applied", [
+    ((1.0, 0.4, 0.6), (1.0, 0.4, 0.6)), ((1.2, 0.1, 0.2), (1.2, 0.1, 0.2)), ((1.1, 0, 0), (1.1, 0, 0)),
+    ((None, 0, 0.5), (1.0, 0, 0.5)), ((1.0, 0, 0), None), ((None, 0, 0), None), ((0, 0, 0), None)])
+@pytest.mark.parametrize("temperature", [0.0, 0.7])
+def test_the_penalties_stand_in_front_of_the_whole_sampler(asked, applied, grammar, temperature):
     api = _api()
     with patch.object(L, "api", api):
-        L._build_sampler(vocab=1, temperature=0.7, repeat_penalty=1.0,
-                         penalty_freq=0.4, penalty_present=0.6)
-    api.llama_sampler_init_penalties.assert_called_once_with(64, 1.0, 0.4, 0.6, n_vocab=32000)
+        built = L._build_sampler(vocab=1, temperature=temperature, repeat_penalty=asked[0],
+                                 penalty_freq=asked[1], penalty_present=asked[2], grammar=grammar)
+        api.llama_sampler_init_penalties.assert_not_called()
+        assert isinstance(built, L._PenalizedSampler) is (applied is not None)
+        if applied:
+            assert (built._repeat, built._freq, built._present) == pytest.approx(applied)
+            inner = built.inner
+            assert isinstance(inner, L._GrammarSampler) if grammar else inner == 500
+        L._free_sampler(built)
+    assert api.llama_sampler_free.call_count == (2 if grammar else 1)
 
 
-def test_all_three_penalties_share_one_stage():
-    api = _api()
+def _penalized(row, picks, **penalties):
+    """The logits each pick saw, on one row, with the sampler picking *picks* in turn."""
+    seen, api, turn = [], MagicMock(), iter(picks)
+    api.llama_get_logits_ith.return_value = row
+    api.llama_sampler_sample.side_effect = lambda *a: (seen.append(list(row)), next(turn))[1]
     with patch.object(L, "api", api):
-        L._build_sampler(vocab=1, temperature=0.7, repeat_penalty=1.2,
-                         penalty_freq=0.1, penalty_present=0.2)
-    api.llama_sampler_init_penalties.assert_called_once_with(64, 1.2, 0.1, 0.2, n_vocab=32000)
+        s = L._PenalizedSampler(500, *(penalties.get(k, d) for k, d in
+                                       (("repeat", 1.0), ("freq", 0.0), ("present", 0.0))))
+        for _ in picks:
+            L._sample_token(s, 1, -1)
+    return seen
 
 
-def test_no_penalty_adds_no_penalties_stage():
-    api = _api()
+def test_the_penalties_count_the_last_64_words_and_put_the_row_back():
+    row = [2.0, -2.0, 1.0, 0.0]
+    seen = _penalized(row, [0, 1, 0] + [2] * 63 + [3], repeat=2.0, freq=0.25, present=0.5)
+    assert seen[0] == [2.0, -2.0, 1.0, 0.0]
+    assert seen[1] == [0.25, -2.0, 1.0, 0.0]
+    assert seen[3] == [0.0, -4.75, 1.0, 0.0]
+    assert seen[64][:2] == [0.0, -4.75]
+    assert seen[65][:2] == [0.25, -4.75]
+    assert seen[66][:2] == [0.25, -2.0]
+    assert row == [2.0, -2.0, 1.0, 0.0]
+
+
+def test_a_penalty_too_small_for_llama_cpp_does_not_fail():
+    seen = _penalized([2.0, -2.0, 0.0], [0, 1, 2, 0], repeat=1e-50)
+    assert seen[-1][0] == float("inf") and seen[-1][1:] == pytest.approx([0.0, 0.0], abs=1e-40)
+
+
+def test_a_failing_pick_leaves_the_row_as_it_was():
+    row, api = [2.0, 1.0], MagicMock()
+    api.llama_get_logits_ith.return_value = row
+    api.llama_sampler_sample.side_effect = [0, OSError("native fault")]
     with patch.object(L, "api", api):
-        L._build_sampler(vocab=1, temperature=0.7, repeat_penalty=1.0)
-    api.llama_sampler_init_penalties.assert_not_called()
+        s = L._PenalizedSampler(500, 2.0, 0.0, 0.0)
+        L._sample_token(s, 1, -1)
+        with pytest.raises(OSError):
+            L._sample_token(s, 1, -1)
+    assert row == [2.0, 1.0]
 
 
 def test_min_p_reaches_the_min_p_stage():
@@ -58,25 +94,6 @@ def test_min_p_reaches_the_min_p_stage():
     with patch.object(L, "api", api):
         L._build_sampler(vocab=1, temperature=0.7, min_p=0.2)
     api.llama_sampler_init_min_p.assert_called_once_with(0.2, 1)
-
-
-@pytest.mark.parametrize("has_penalties, needs_vocab, n_vocab",
-                         [(False, False, 32000), (True, True, 0)])
-def test_openai_penalties_are_refused_when_the_runtime_cannot_apply_them(
-        has_penalties, needs_vocab, n_vocab):
-    api = _api(has_penalties, needs_vocab, n_vocab)
-    with patch.object(L, "api", api):
-        with pytest.raises(UnsupportedInputError, match="presence_penalty"):
-            L._build_sampler(vocab=1, temperature=0.7, penalty_present=0.5)
-    api.llama_sampler_free.assert_called_once_with(500)
-
-
-def test_a_repeat_penalty_alone_is_still_skipped_quietly_without_the_stage():
-    api = _api(has_penalties=False)
-    with patch.object(L, "api", api):
-        L._build_sampler(vocab=1, temperature=0.7, repeat_penalty=1.3)
-    api.llama_sampler_free.assert_not_called()
-    api.llama_sampler_init_penalties.assert_not_called()
 
 
 # ------------------------------------------------------------------ create_chat_completion

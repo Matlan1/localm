@@ -1130,11 +1130,6 @@ def newest_checkpoint(checkpoints: Iterable[_StateCheckpoint], prompt: list[int]
     return best
 
 
-_PENALTIES_UNSUPPORTED_MSG = (
-    "presence_penalty and frequency_penalty cannot be applied: this llama runtime "
-    "has no penalties sampler")
-
-
 # A min_p that takes out only tokens whose probability is 0 or next to it, after an
 # earlier stage ruled them out or a low temperature: typical and mirostat 1 compute
 # the logarithm of every token's probability. See
@@ -1161,9 +1156,9 @@ def _build_sampler(
 ) -> Any:
     """
     Construct a sampler chain:
-        [penalties] → [DRY] → [top_n_sigma] → top_k → [typical] → top_p → min_p
+        [DRY] → [top_n_sigma] → top_k → [typical] → top_p → min_p
         → [XTC] → temperature (plain or dynamic) → dist (or adaptive-p)
-    With mirostat it is [penalties] → [DRY] → temperature → mirostat. Tokens with
+    With mirostat it is [DRY] → temperature → mirostat. Tokens with
     no chance at all are taken out ahead of typical and of mirostat.
 
     With *grammar* the result is a :class:`_GrammarSampler` holding that chain
@@ -1172,11 +1167,9 @@ def _build_sampler(
     On a runtime without :func:`_api.has_rejection_sampling`, and with
     adaptive-p, the grammar sampler is the chain's first stage instead and the
     bare chain is returned.
-    The penalties stage is added when
-    ``repeat_penalty != 1.0`` or *penalty_freq* / *penalty_present* is non-zero
-    and the DLL exports it - without it models prone to looping repeat the same
-    marker lines until max_tokens. All three penalties look at the last 64
-    sampled tokens. For temperature ≤ 0 greedy sampling replaces the
+    With a penalty (``repeat_penalty != 1.0``, *penalty_freq*, *penalty_present*) it comes
+    inside a :class:`_PenalizedSampler`: without one, models prone to looping repeat the
+    same marker lines until max_tokens. For temperature ≤ 0 greedy sampling replaces the
     stochastic stages; penalties and DRY stay.
 
     Parameters
@@ -1302,31 +1295,8 @@ def _build_sampler(
         if missing:
             raise _refuse(UnsupportedInputError(sampler_table.runtime_refusal(missing)))
 
-    # Repetition penalty applies to greedy and stochastic sampling alike.
-    # Newer builds take the vocabulary size as a leading argument; _api dispatches
-    # on the build, but it needs the real n_vocab to pass - a 0 there would
-    # under-allocate the sampler's frequency counters.
     repeat_active = bool(repeat_penalty) and repeat_penalty != 1.0
-    openai_active = penalty_freq != 0.0 or penalty_present != 0.0
-    if (repeat_active or openai_active) and not api.has_penalties_sampler():
-        if openai_active:
-            raise _refuse(UnsupportedInputError(_PENALTIES_UNSUPPORTED_MSG))
-    elif repeat_active or openai_active:
-        n_vocab = api.llama_vocab_n_tokens(vocab) if vocab else 0
-        if not n_vocab and api.penalties_needs_n_vocab():
-            if openai_active:
-                raise _refuse(UnsupportedInputError(_PENALTIES_UNSUPPORTED_MSG))
-            from localm.debuglog import logger
-            logger.warning(
-                "skipping the repetition-penalty sampler: this llama build "
-                "needs the vocabulary size and no vocab pointer was available.")
-        else:
-            api.llama_sampler_chain_add(
-                chain,
-                api.llama_sampler_init_penalties(
-                    64, repeat_penalty if repeat_active else 1.0,
-                    penalty_freq, penalty_present, n_vocab=n_vocab),
-            )
+    penalized = repeat_active or penalty_freq != 0.0 or penalty_present != 0.0
 
     if "dry_multiplier" in extra:
         api.llama_sampler_chain_add(
@@ -1365,9 +1335,57 @@ def _build_sampler(
                                               extra["adaptive_decay"], seed)
             if "adaptive_target" in extra else api.llama_sampler_init_dist(seed)))
 
-    if beside:
-        return _GrammarSampler(chain, gsampler)
-    return chain
+    sampler = _GrammarSampler(chain, gsampler) if beside else chain
+    if penalized:
+        return _PenalizedSampler(sampler, repeat_penalty if repeat_active else 1.0,
+                                 penalty_freq, penalty_present)
+    return sampler
+
+
+class _PenalizedSampler:
+    """The repetition, frequency and presence penalty in front of *inner*, a sampler chain or
+    a :class:`_GrammarSampler`, on the last ``LAST`` tokens it picked. Gives the numbers of
+    llama.cpp's own penalties stage, which looks up every token of the vocabulary: only the
+    entries of the counted tokens in the logits row are changed for the pick, and put back
+    after it. Owns *inner*; free with :func:`_free_sampler`. Not thread-safe."""
+
+    __slots__ = ("inner", "_repeat", "_freq", "_present", "_last", "_counts")
+    LAST = 64
+
+    def __init__(self, inner: Any, repeat: float, freq: float, present: float) -> None:
+        self.inner = inner
+        self._repeat, self._freq, self._present = _f32(repeat) or 1e-45, _f32(freq), _f32(present)
+        self._last: collections.deque = collections.deque()
+        self._counts: collections.Counter = collections.Counter()
+
+    def _penalized(self, logit: float, count: int) -> float:
+        logit = _f32(logit * self._repeat if logit <= 0 else logit / self._repeat)
+        return logit - _f32(_f32(count * self._freq) + self._present)
+
+    def sample(self, ctx: Any, idx: int) -> int:
+        """Sample and accept the next token from logits row *idx* of *ctx*."""
+        row = api.llama_get_logits_ith(ctx, idx)
+        before = [(token, row[token]) for token in self._counts]
+        try:
+            for token, logit in before:
+                row[token] = self._penalized(logit, self._counts[token])
+            picked = _sample_token(self.inner, ctx, idx)
+        finally:
+            for token, logit in before:
+                row[token] = logit
+        self._last.append(picked)
+        self._counts[picked] += 1
+        if len(self._last) > self.LAST:
+            oldest = self._last.popleft()
+            self._counts[oldest] -= 1
+            if not self._counts[oldest]:
+                del self._counts[oldest]
+        return picked
+
+
+def _f32(value: float) -> float:
+    """*value* rounded to the 32-bit number llama.cpp computes with."""
+    return ctypes.c_float(value).value
 
 
 def _dry_sampler(vocab: Any, values: dict[str, Any], history: Sequence[int],
@@ -1511,13 +1529,15 @@ def _other_processes_vram(unsettled=min) -> Optional[int]:
 
 def _sample_token(sampler: Any, ctx: Any, idx: int) -> int:
     """Sample and accept the next token with a :func:`_build_sampler` result."""
-    if isinstance(sampler, _GrammarSampler):
+    if isinstance(sampler, (_GrammarSampler, _PenalizedSampler)):
         return sampler.sample(ctx, idx)
     return api.llama_sampler_sample(sampler, ctx, idx)
 
 
 def _free_sampler(sampler: Any) -> None:
     """Free a :func:`_build_sampler` result."""
+    if isinstance(sampler, _PenalizedSampler):
+        sampler = sampler.inner
     if isinstance(sampler, _GrammarSampler):
         sampler.free()
     else:
