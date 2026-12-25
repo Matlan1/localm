@@ -196,6 +196,15 @@ def test_update_switches_backend_when_one_is_named(app, runtime_dir, no_subproce
         "setup-llama", "--backend", "cuda", "--force", "--yes", "--ask", "--only"]
 
 
+def test_auto_with_a_runtime_installed_tries_no_other_backend(app, runtime_dir, no_subprocess):
+    sl._record_provisioned_backend(runtime_dir, "vulkan", build="b10300")
+    with TestClient(app) as client:
+        r = client.post("/api/runtime/update", json={"backend": "auto"})
+    assert r.status_code == 200, r.text
+    assert no_subprocess[0]["args"] == [
+        "setup-llama", "--backend", "auto", "--force", "--yes", "--ask", "--only"]
+
+
 def test_update_refuses_a_user_supplied_build_with_no_backend_named(
         app, runtime_dir, no_subprocess):
     """A runtime from `setup-llama --from` / `--url` records the marker

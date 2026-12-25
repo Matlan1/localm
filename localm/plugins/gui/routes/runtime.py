@@ -253,7 +253,7 @@ def register(app: FastAPI, ctx) -> None:
         elif tag:
             args += ["--tag", tag]
         args += ["--force", "--yes", "--ask"]
-        if installed and backend != "auto":
+        if installed:
             args.append("--only")
         if wanted is None:
             args.append("--keep-choice")

@@ -8,7 +8,6 @@ import asyncio
 import contextlib
 import threading
 import time
-from typing import Optional
 
 #: Seconds running replies get before they are stopped.
 WAIT_S = 600.0
@@ -22,7 +21,6 @@ class Exchange:
 
     def __init__(self) -> None:
         self.finish_now = threading.Event()
-        self._model: Optional[str] = None
         self._held = contextlib.ExitStack()
 
     def ready(self, job) -> None:
@@ -32,7 +30,8 @@ class Exchange:
         from localm.inference import http_server as hs
         from localm.inference.backends.llamacpp._loader import probe_daemon_held
         active = hs._engines.get(hs._active_model_name or "")
-        self._model = hs._active_model_name if active is not None and active.loaded else None
+        hs._reload_after = (hs._active_model_name
+                            if active is not None and active.loaded else None)
 
         async def hold() -> None:
             hs._runtime_hold = asyncio.Event()
@@ -70,20 +69,20 @@ class Exchange:
         job.push({"type": "runtime", "state": "replacing"})
 
     def after(self, job, ok: bool) -> bool:
-        """Let new replies go on and load the chat model that was loaded, unless another one
-        became active meanwhile. Returns *ok*: the runtime is the new one even when that model
-        does not load with it, which the page is told."""
+        """Let new replies go on and load the chat model that was loaded, or the one switched
+        to meanwhile; none when it was unloaded meanwhile. Returns *ok*: the runtime is the
+        new one even when that model does not load with it, which the page is told."""
         from localm.inference import http_server as hs
+        model, hs._reload_after = hs._reload_after, None
         self._held.close()
-        if self._model and hs._active_model_name in (None, self._model):
-            job.push({"type": "runtime", "state": "loading", "model": self._model})
+        if model:
+            job.push({"type": "runtime", "state": "loading", "model": model})
             try:
-                self._on_loop(hs.switch_engine(self._model, None, preempt=False))
+                self._on_loop(hs.switch_engine(model, None, preempt=False))
             except Exception as e:
                 from localm.debuglog import logger
-                logger.warning("%s did not load after the runtime was replaced: %s",
-                               self._model, e)
-                job.push({"type": "runtime", "state": "not_loaded", "model": self._model,
+                logger.warning("%s did not load after the runtime was replaced: %s", model, e)
+                job.push({"type": "runtime", "state": "not_loaded", "model": model,
                           "error": str(getattr(e, "detail", None) or e)})
         return ok
 

@@ -1595,12 +1595,15 @@ class JobManager:
                     announcer.record_line(f"job error: {e}")
             finally:
                 if after:
+                    # The job counts as running until *after* returned.
+                    outcome, job.status = job.status, "running"
                     try:
-                        if not after(job, job.status == "done") and job.status == "done":
-                            job.status = "failed"
+                        if not after(job, outcome == "done") and outcome == "done":
+                            outcome = "failed"
                     except Exception as e:
-                        job.status = "failed"
+                        outcome = "failed"
                         job.push({"type": "line", "text": f"job error: {e}"})
+                    job.status = outcome
                 # Stamp BEFORE the end event goes out, so a subscriber that lists
                 # jobs on "end" never sees this one still in flight.
                 job.mark_finished()

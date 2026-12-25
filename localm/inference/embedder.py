@@ -1718,6 +1718,8 @@ class IsolatedEmbedder(VramSizingMixin):
             params["gpu_split_ratios"] = placement.mapping
         if main_gpu is not None:
             params["main_gpu"] = main_gpu
+        from localm.setup_llama import installed_runtime_identity
+        self._runtime = installed_runtime_identity()
         self._runner = EmbedderRunner()
         meta = self._runner.spawn_and_load(params)
         self.dim = meta["dim"]
@@ -1921,6 +1923,11 @@ class IsolatedEmbedder(VramSizingMixin):
                 logger.info("embedder %s: a request in flight was stopped by an "
                             "unload", name)
                 raise RuntimeError(self._stopped_message()) from exc
+            from localm.inference.backends.llamacpp._loader import runtime_replaced_since
+            if runtime_replaced_since(self._runtime):
+                self._reload()
+                self._close_if_stopped()
+                return call(self._runner)
             # A crash while GPU-offloaded falls back to CPU ONCE per
             # embedder instance, retries THIS call inline, and warns.
             # In-memory only: the user's n_gpu_layers setting still
@@ -2388,6 +2395,8 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
                             return _EMBEDDER
                         _LOAD_FAILED_SPEC = None
                         _LAST_ERROR = None
+                    from localm.setup_llama import installed_runtime_identity
+                    before = installed_runtime_identity()
                     try:
                         # The stated bound is the deadline this stage runs under:
                         # _embedder_runner.LOAD_TIMEOUT_DEFAULT (300s), since
@@ -2424,6 +2433,10 @@ def get_embedder(*, on_progress: Optional[Callable[[str], None]] = None
                         _livefeed.kick("embedding model loaded")
                         return new
                     except Exception as e:
+                        from localm.inference.backends.llamacpp._loader import (
+                            runtime_replaced_since)
+                        if runtime_replaced_since(before):
+                            return _EMBEDDER
                         # Latch by SPEC: what just failed to load is whatever
                         # embedding_model names right now, and a later call compares
                         # against that identity.

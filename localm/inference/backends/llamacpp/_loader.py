@@ -590,6 +590,14 @@ def _register_compute_backends(binary_dir, lib) -> bool:
         return False
 
 
+def runtime_replaced_since(identity: list) -> bool:
+    """Whether the runtime was replaced since ``installed_runtime_identity()`` answered
+    *identity*. Waits for a replacement that runs."""
+    from localm.setup_llama import installed_runtime_identity
+    wait_for_runtime_files()
+    return installed_runtime_identity() != identity
+
+
 def wait_for_runtime_files() -> None:
     """Return once no replacement of the bundled runtime's files runs. Never raises."""
     from localm import runtime_location

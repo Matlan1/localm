@@ -655,17 +655,24 @@ def staged_runtime(live: Path, into: Optional[Path] = None):
             shutil.rmtree(folder, ignore_errors=True)
 
 
+def engine_workers(folder: Path) -> list:
+    """The pids of the model workers and card readers of this install that have a file of the
+    runtime in *folder* loaded. Raises OSError."""
+    from localm import procs, updater_runtime
+    held = {h["pid"] for h in updater_runtime.holders(folder)}
+    return [e.pid for e in procs.list() if e.pid in held and (
+        e.purpose == "worker" or e.purpose.endswith("._vram_probe"))] if held else []
+
+
 def end_engine_workers(folder: Path) -> None:
     """End the model workers and card readers of this install that have a file of the runtime
     in *folder* loaded, for up to :data:`_OWN_PROBE_RETRY_S` seconds. The localm that started
     one goes on and starts another when it needs it. Any other program is left alone."""
-    from localm import install_manifest, procs, updater_runtime
+    from localm import install_manifest
     deadline = time.monotonic() + _OWN_PROBE_RETRY_S
     while time.monotonic() < deadline:
-        held = {h["pid"] for h in updater_runtime.holders(folder)}
         try:
-            own = [e.pid for e in procs.list() if e.pid in held and (
-                e.purpose == "worker" or e.purpose.endswith("._vram_probe"))] if held else []
+            own = engine_workers(folder)
         except OSError as e:
             logger.warning("could not tell which workers use the runtime in %s: %s", folder, e)
             return

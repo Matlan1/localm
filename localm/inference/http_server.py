@@ -195,6 +195,8 @@ _server_loop: asyncio.AbstractEventLoop | None = None
 
 # Set when the runtime has been replaced; None while nobody replaces it (runtime_exchange).
 _runtime_hold: asyncio.Event | None = None
+# The chat model loaded again once the runtime is replaced.
+_reload_after: str | None = None
 # True in the context of a request that has pinned a model; _runtime_hold does not stop it.
 _answering_here: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "localm_answering_here", default=False)
@@ -879,12 +881,17 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
         if caller_status is not None:
             caller_status(status)
     try:
-        return await _switch_engine_leased(
+        global _reload_after
+        result = await _switch_engine_leased(
             name, make_engine, lease, on_active=on_active, preempt=preempt,
             force=force, activate=activate, skip_if_latched=skip_if_latched, routed=routed,
             on_status=_note_stage, allow_embedding=allow_embedding,
             reserve_ctx=reserve_ctx, keep_others=keep_others, own_pins=own_pins,
             claim=claim, ram_ok=ram_ok, spare_busy=spare_busy)
+        if (preempt and _runtime_hold is not None
+                and result.get("status") in ("loaded", "already_active")):
+            _reload_after = name
+        return result
     except SwitchRefused as exc:
         if not routed:
             from localm.inference.backends.base import ModelRefusedError
@@ -3823,6 +3830,14 @@ def _unload_busy_confirm_detail(name: str, engine) -> str:
     *engine* still has requests in flight."""
     return (f"'{name}' is in use ({_in_use_description(name, engine)}); "
             "unloading it anyway stops it and cuts off the reply it is writing")
+
+
+def user_unloads(model: str | None) -> None:
+    """A request unloads *model*, or every model (None): it is not loaded again after a
+    replacement of the runtime."""
+    global _reload_after
+    if model is None or model == _reload_after:
+        _reload_after = None
 
 
 async def unload_all_models(*, force: bool = False, media: bool = False) -> dict:

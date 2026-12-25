@@ -163,9 +163,10 @@ def _fails(job):
     (lambda job: None, "read 'go'", True), (_fails, "read ''", False),
     (lambda job: (job.cancel(), job.raise_if_cancelled()), None, False)])
 def test_the_command_goes_on_only_when_the_server_is_ready(monkeypatch, ready, line, ok):
-    ended = []
-    job, lines = _run(monkeypatch, ready, lambda job, good: ended.append(good) or good)
-    assert ended == [ok]
+    ended, running = [], []
+    job, lines = _run(monkeypatch, ready, lambda job, good: (
+        running.append(job.status), ended.append(good), good)[-1])
+    assert ended == [ok] and running == ["running"]
     assert job.status == ("done" if ok else "failed" if line else "cancelled")
     assert line is None or line in lines
 
@@ -215,6 +216,7 @@ def server(monkeypatch):
             raise state.fail
     monkeypatch.setattr(hs, "_server_loop", loop)
     monkeypatch.setattr(hs, "_runtime_hold", None)
+    monkeypatch.setattr(hs, "_reload_after", None)
     monkeypatch.setattr(hs, "_active_model_name", "chat-model")
     state.engine = types.SimpleNamespace(loaded=True, display_name="chat-model")
     monkeypatch.setattr(hs, "_engines", {"chat-model": state.engine})
@@ -329,20 +331,57 @@ def test_a_reply_that_already_holds_a_model_is_not_held_back(server):
     assert new.result(10) is server.engine
 
 
-def test_the_users_newer_model_stays(server, monkeypatch):
+@pytest.mark.parametrize("unloaded, loads", [(None, ["chat-model"]), ("other", ["chat-model"]),
+                                             ("chat-model", []), ("*", [])])
+def test_a_model_unloaded_during_the_wait_stays_unloaded(server, unloaded, loads):
     server.busy = False
     exchange, job = runtime_exchange.Exchange(), _Job()
     exchange.ready(job)
-    monkeypatch.setattr(hs, "_active_model_name", "another")
-    assert exchange.after(job, True) is True and server.loads == []
+    if unloaded:
+        hs.user_unloads(None if unloaded == "*" else unloaded)
+    assert exchange.after(job, True) is True
+    assert [name for name, _hold in server.loads] == loads
 
 
-@pytest.mark.parametrize("held, warned", [([{"pid": 1, "name": "python"}], True), ([], False)])
+def test_a_switch_during_the_wait_is_what_is_loaded_afterwards(monkeypatch):
+    async def switched(name, *a, **k):
+        return {"status": "confirm_required" if name == "asks" else "loaded"}
+    monkeypatch.setattr(hs, "_switch_engine_leased", switched)
+    monkeypatch.setattr(hs, "_runtime_hold", asyncio.Event())
+    monkeypatch.setattr(hs, "_reload_after", "old")
+    asyncio.run(hs.switch_engine("asks", None))
+    asyncio.run(hs.switch_engine("routed", None, preempt=False))
+    assert hs._reload_after == "old"
+    asyncio.run(hs.switch_engine("new", None))
+    assert hs._reload_after == "new"
+
+
+@pytest.mark.parametrize("replaced", [True, False])
+def test_an_embedding_worker_ended_by_the_replacement_is_started_again(monkeypatch, replaced):
+    from localm.inference import embedder
+    monkeypatch.setattr(_loader, "runtime_replaced_since", lambda identity: replaced)
+    emb = object.__new__(embedder.IsolatedEmbedder)
+    emb.__dict__.update(_runner=None, _runtime=["old"], _stopped=False, n_gpu_layers=99,
+                        gpu_fallback_reason=None, model_path="e.gguf")
+    monkeypatch.setattr(emb, "_reload", lambda: emb.__dict__.update(_runner="new"))
+    monkeypatch.setattr(emb, "_close_if_stopped", lambda: None)
+    calls = []
+
+    def call(runner):
+        calls.append(runner)
+        if len(calls) == 1:
+            raise RuntimeError("the worker ended")
+        return "vector"
+    assert emb._call_locked(call) == "vector" and calls == [None, "new"]
+    assert (emb.n_gpu_layers, emb.gpu_fallback_reason is None) == ((99, True) if replaced
+                                                                  else (0, False))
+
+
+@pytest.mark.parametrize("held, warned", [([1], True), ([], False)])
 def test_the_terminal_says_that_a_running_reply_breaks_off(monkeypatch, capsys, tmp_path,
                                                            held, warned):
-    from localm import updater_runtime
-    from localm.setup_llama import cli
-    monkeypatch.setattr(updater_runtime, "holders", lambda lib: held)
+    from localm.setup_llama import cli, runtime_dir
+    monkeypatch.setattr(runtime_dir, "engine_workers", lambda folder: held)
     cli._warn_of_cut_replies(tmp_path)
     assert ("breaks off" in " ".join(capsys.readouterr().out.split())) is warned
 

@@ -382,9 +382,14 @@ def _wait_for_go() -> None:
 
 
 def _warn_of_cut_replies(target: Path) -> None:
-    """Say so when a process has the runtime in *target* loaded."""
-    from localm import updater_runtime
-    if updater_runtime.holders(target):
+    """Say so when a running LocaLM has the runtime in *target* loaded."""
+    from localm.setup_llama.runtime_dir import engine_workers
+    try:
+        running = engine_workers(target)
+    except OSError as e:
+        logger.warning("could not tell whether a LocaLM uses the runtime: %s", e)
+        running = []
+    if running:
         console.print("[yellow]A running LocaLM has the runtime loaded: a reply it is writing "
                       "now breaks off.[/yellow]")
 

@@ -1771,9 +1771,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         except ModelLoadCancelled:
             raise
         except Exception as e:
-            from .llamacpp._loader import wait_for_runtime_files
-            wait_for_runtime_files()
-            if installed_runtime_identity() == before:
+            from .llamacpp._loader import runtime_replaced_since
+            if not runtime_replaced_since(before):
                 raise
             from localm.debuglog import logger as _dbg
             _dbg.info("the runtime was replaced during this load (%s); loading again", e)
