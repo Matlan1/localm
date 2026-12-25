@@ -149,7 +149,7 @@ def _kinds(found: list[uses.Use]) -> list[tuple[int, str]]:
 def test_every_place_in_a_text_of_each_grammar(ending):
     text = "".join(line + "\n" for _said, line in WRITTEN[ending])
     found = _find(text, ending, "Total" if ending == ".tsx" else "total")
-    said = [" ".join(use.word.replace(" ", "_") or use.kind for use in found if use.line == at)
+    said = [" ".join(use.word.replace(" ", "_") if use.kind == "other" else use.kind for use in found if use.line == at)
             for at in range(1, len(WRITTEN[ending]) + 1)]
     assert said == [said_there for said_there, _line in WRITTEN[ending]]
 
@@ -237,6 +237,11 @@ def test_a_declaration_says_what_it_belongs_to(ending, text, owners):
     (".kt", "fun f(x: Any) = when (x) { is Cart -> total(); else -> 1 }\n", ""), (".kt", "val a = cart?.total()\n", "cart")])
 def test_what_stands_before_the_name(ending, text, before):
     assert [use.before for use in _find(text, ending)] == [before]
+
+
+def test_a_declaration_without_a_body_and_a_value_are_told_apart():
+    found = _find("int total(void);\nint total(void) { return 1; }\n", ".c") + _find("class A { int total; }\n", ".java")
+    assert [use.word for use in found] == ["no body", "", "value"]
 
 
 # --- texts made to hold it up ------------------------------------------------

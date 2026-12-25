@@ -15,6 +15,7 @@ from itertools import islice
 from typing import Any, Callable, Iterator, Optional
 
 from . import grammars, languages
+from .languages.queries import QUERIES
 
 # The kinds of a place, in the order an answer shows them.
 DECLARED, CALLED, OTHER, TEXT, UNREAD, COMMENT = "declared", "called", "other", "text", "unread", "comment"
@@ -46,8 +47,8 @@ _WORDS = (
 )
 # Places find() returns at most.
 MOST = 20_000
-# A declaration that only announces a function has this word.
-NO_BODY = "no body"
+# The word of a declaration that only announces a function, and of one that is no function.
+NO_BODY, VALUE = "no body", "value"
 _ANNOUNCED = frozenset({"declaration", "field_declaration", "function_signature", "method_signature",
                         "abstract_method_signature", "function_signature_item"})
 # Endings whose names count in capital and small letters alike.
@@ -96,6 +97,22 @@ def pattern(name: str, ending: str = "") -> re.Pattern[bytes]:
         end = b"(?!" + letter + (rb"|[!?](?!=)" if ending == ".rb" else b"") + b")"
     words = b"|".join(re.escape(word.encode("utf-8")) for word in (whole, short) if word)
     return re.compile(b"(?<!" + letter + b")(?:" + words + b")" + end, re.I if _ANY_CASE.search(ending) else 0)
+
+
+def other_spellings(name: str, ending: str, declared: Optional[str]) -> list[str]:
+    """How another file may write *name* that :func:`find` does not look for, when a file
+    with *ending* declares it with the word *declared* (None: no declaration was found)."""
+    key = _GRAMMARS.get(ending, ("",))[0]
+    big, humps = name[:1].upper() + name[1:], re.split(r"(?<=[a-z0-9])(?=[A-Z])", name)
+    value, kind = declared in (None, VALUE), len(humps) > 1 and name[0].isupper()
+    prop = re.sub(r"^(?:get|set|is)(?=[A-Z])", "", name)
+    ways = {"getter": [f"get{big}", f"set{big}"] if value else [], "setter": [f"{name}_="] if name[0].islower() else [],
+            "setter call": [f"set{big}"] if value else [],
+            "property": [prop[0].lower() + prop[1:]] if prop != name else [],
+            "tag": ["-".join(humps).lower()] if kind else [], "file": ["_".join(humps).lower()] if kind else [],
+            "attribute": [f"{name}Attribute"] if declared is None and name[0].isupper() else [],
+            "private": [f"_ClassName{name}"] if name.startswith("__") and not name.endswith("__") else []}
+    return [way for which in (QUERIES[key].also if key else ()) for way in ways[which]]
 
 
 def last_name(node: Any) -> Any:
@@ -219,7 +236,7 @@ def _places(key: str, data: bytes, hits: list[tuple[int, int]], late: Callable[[
         for node, declaration in _named(key, which, root, late):
             announced = which == "definitions" and declaration.type in _ANNOUNCED
             if which != "owners":
-                mark(node, DECLARED, NO_BODY if announced else "")
+                mark(node, DECLARED, VALUE if which == "values" else NO_BODY if announced else "")
             if which != "values":
                 name = last_name(node) if which == "definitions" else None
                 around.append((declaration.start_byte, declaration.end_byte, name.start_byte if name is not None else -1,

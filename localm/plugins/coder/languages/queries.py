@@ -13,11 +13,13 @@ from dataclasses import dataclass
 class Queries:
     """The queries of one grammar: *definitions* of functions, classes and the like,
     *values* (constants, fields, members of an enum), *calls*, and *owners*: what a
-    definition belongs to when that is not written around it as one of its own."""
+    definition belongs to when that is not written around it as one of its own. *also*
+    names the ways another file may spell a name declared here (``uses.other_spellings``)."""
     definitions: str
     values: str
     calls: str
     owners: str = ""
+    also: tuple[str, ...] = ()
 
 
 def _named(*nodes: str) -> str:
@@ -88,7 +90,7 @@ QUERIES = {
 (field_declaration (variable_declaration (variable_declarator name:(_) @name))) @t
 (event_field_declaration (variable_declaration (variable_declarator name:(_) @name))) @t
 (enum_member_declaration name:(_) @name) @t
-""", "(invocation_expression function:(_) @f) (object_creation_expression type:(_) @f)"),
+""", "(invocation_expression function:(_) @f) (object_creation_expression type:(_) @f)", also=("attribute",)),
     "go": Queries(_named(
         "function_declaration", "method_declaration", "type_spec", "type_alias", "method_elem"), """
 (source_file (const_declaration (const_spec name:(identifier) @name) @t))
@@ -106,10 +108,10 @@ QUERIES = {
         "compact_constructor_declaration", "annotation_type_element_declaration"), """
 (field_declaration declarator:(variable_declarator name:(_) @name)) @t
 (enum_constant name:(_) @name) @t
-""", "(method_invocation name:(_) @f) (object_creation_expression type:(_) @f)"),
+""", "(method_invocation name:(_) @f) (object_creation_expression type:(_) @f)", also=("getter", "property")),
     "javascript": Queries(_JS + """
 (field_definition property:(_) @name value:[(arrow_function)(function_expression)]) @t
-""", _JS_VALUES, _JS_CALLS),
+""", _JS_VALUES, _JS_CALLS, also=("tag",)),
     "kotlin": Queries(_named("class_declaration", "object_declaration", "function_declaration") + """
 (type_alias . _* "typealias" . (_) @name) @t
 (companion_object name:(_) @name) @t
@@ -125,7 +127,7 @@ QUERIES = {
 (infix_expression . (_) . (identifier) @f)
 (binary_expression left:(binary_expression left:(_) @f operator:"<") operator:">"
   right:(parenthesized_expression))
-"""),
+""", also=("getter", "property")),
     "php": Queries(_named(
         "class_declaration", "interface_declaration", "trait_declaration", "enum_declaration",
         "function_definition", "method_declaration"), """
@@ -142,14 +144,14 @@ QUERIES = {
     "python": Queries(_named("function_definition", "class_definition"), """
 (module (expression_statement (assignment left:(identifier) @name) @t))
 (class_definition body:(block (expression_statement (assignment left:(identifier) @name) @t)))
-""", "(call function:(_) @f)"),
+""", "(call function:(_) @f)", also=("private",)),
     "ruby": Queries(_named("class", "module", "method", "singleton_method", "alias") + """
 (assignment left:(constant) @name right:(call method:(identifier) @m) (#eq? @m "new")) @t
 (call method:(identifier) @m arguments:(argument_list (simple_symbol) @name)
   (#any-of? @m "attr_reader" "attr_writer" "attr_accessor")) @t
 (call method:(identifier) @m arguments:(argument_list . (simple_symbol) @name)
   (#any-of? @m "define_method" "alias_method")) @t
-""", "(assignment left:(constant) @name) @t", "(call method:(_) @f)"),
+""", "(assignment left:(constant) @name) @t", "(call method:(_) @f)", also=("file",)),
     "rust": Queries(_named(
         "function_item", "function_signature_item", "struct_item", "enum_item", "union_item", "trait_item",
         "type_item", "associated_type", "macro_definition") + """
@@ -172,7 +174,7 @@ QUERIES = {
 (instance_expression (_) @f . (arguments))
 (extends_clause type:(_) @f arguments:(_))
 (infix_expression operator:(_) @f)
-"""),
+""", also=("getter", "setter")),
     "swift": Queries(_named("class_declaration", "protocol_declaration") + """
 (function_declaration "func" . name:_ @name) @t
 (protocol_function_declaration "func" . name:_ @name) @t
@@ -191,9 +193,9 @@ QUERIES = {
 (call_expression . (_) @f)
 (constructor_expression constructed_type:(_) @f)
 (comparison_expression lhs:(_) @f op:"<" rhs:(comparison_expression op:">" rhs:(tuple_expression)))
-"""),
+""", also=("setter call",)),
     "tsx": Queries(_TS, _JS_VALUES, _JS_CALLS + """
 (jsx_opening_element name:(_) @f) (jsx_self_closing_element name:(_) @f)
-"""),
-    "typescript": Queries(_TS, _JS_VALUES, _JS_CALLS),
+""", also=("tag",)),
+    "typescript": Queries(_TS, _JS_VALUES, _JS_CALLS, also=("tag",)),
 }

@@ -359,6 +359,7 @@ class _Found:
     others:   dict[str, int] = field(default_factory=dict)   # ending ("" for an odd one) -> files not known
     unknown:  list[str] = field(default_factory=list)        # the files counted in others, by name
     left_out: set[str] = field(default_factory=set)          # names of folders not entered
+    passed:   set[str] = field(default_factory=set)          # names of hidden and ignored files and all folders not entered
     capped:   bool = False             # stopped early
     by_git:   bool = False             # git listed the files
     unopened: list[str] = field(default_factory=list)        # folders that could not be opened
@@ -376,6 +377,9 @@ class _Found:
             self.others[kind] = self.others.get(kind, 0) + 1
             self.unknown.append(name)
         return True
+
+
+_GIT_FILES = frozenset({".git", ".gitignore", ".gitattributes", ".gitmodules", ".gitkeep"})
 
 
 def _enters(name: str) -> bool:
@@ -400,6 +404,7 @@ def _walk(found: _Found, git: Optional[_Git], level: int = logging.DEBUG, on_pro
                 continue
             last = name.rpartition("/")[2]
             if name in ignored or (patterns and _is_ignored(last, patterns)):
+                found.passed.add(last)
                 if is_folder and patterns:
                     found.left_out.add(last)
             elif is_folder:
@@ -435,6 +440,8 @@ def _walk(found: _Found, git: Optional[_Git], level: int = logging.DEBUG, on_pro
                         found.others["links"] = found.others.get("links", 0) + 1
                     continue
                 is_folder = entry.is_dir(follow_symlinks=False)
+                if not _enters(entry.name) and (is_folder or entry.name.startswith(".")):
+                    found.passed.update({entry.name} - _HISTORY_DIRS - _GIT_FILES)
                 if is_folder and not _enters(entry.name):
                     found.left_out.update({entry.name} - _HISTORY_DIRS)
                 elif is_folder or not entry.name.startswith("."):

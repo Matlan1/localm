@@ -5,12 +5,13 @@
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from localm.plugins.coder import grammars
+from localm.plugins.coder import grammars, languages
 from localm.plugins.coder.audit import SessionMode
 from localm.plugins.coder.parser import ToolCall
 from localm.plugins.coder.patch_overlay import PatchOverlay
@@ -85,13 +86,70 @@ def test_every_kind_of_place_stands_in_its_group(tmp_path):
     assert result.ok and not result.truncated and not result.warnings and result.summary == "4 use(s) of 'total'"
 
 
-@pytest.mark.parametrize("name, found", [
-    ("half", "Only its declaration was found, no use of it."), ("nowhere", "No use of it was found.")])
-def test_no_use_never_reads_like_safe_to_delete(tmp_path, name, found):
-    text = tool_find_references(_project(tmp_path, **_SHOP), name).output
-    assert (f"{found} This does not mean that it can be deleted: settings, templates and names put "
-            "together at run time are not seen. grep for it first.") in text
-    assert "ignored and hidden files, folders such as node_modules" in text
+# Ending -> a declaration of a function, one of a value and one of a class (``None``: the
+# language has none, or it is no declaration of its own), and the other spellings of each.
+_DECLARED = {
+    ".c": (("int total(void) { return 1; }", []), ("int total = 1;", []), ("struct UserCard { int a; };", [])),
+    ".cpp": (("int total() { return 1; }", []), ("int total = 1;", []), ("class UserCard { int a; };", [])),
+    ".cs": (("class A { int total() => 1; }", []), ("class A { int total; }", []), ("class UserCard { }", [])),
+    ".go": (("func total() {}", []), ("var total = 1", []), ("type UserCard struct {}", [])),
+    ".java": (("class A { int total() { return 1; } }", []), ("class A { int total; }", ["getTotal", "setTotal"]), ("class UserCard { }", [])),
+    ".js": (("function total() {}", []), ("const total = 1;", []), ("class UserCard {}", ["user-card"])),
+    ".kt": (("fun total() = 1", []), ("class A { val total = 1 }", ["getTotal", "setTotal"]), ("class UserCard", [])),
+    ".php": (("<?php function total() {}", []), ("<?php const total = 1;", []), ("<?php class UserCard {}", [])),
+    ".py": (("def total(): pass", []), ("total = 1", []), ("class UserCard: pass", [])),
+    ".rb": (("def total; end", []), None, ("class UserCard; end", ["user_card"])),
+    ".rs": (("fn total() {}", []), ("const total: i32 = 1;", []), ("struct UserCard;", [])),
+    ".scala": (("object A { def total = 1 }", ["total_="]), ("class A { var total = 1 }", ["getTotal", "setTotal", "total_="]), ("class UserCard", [])),
+    ".swift": (("func total() {}", []), ("class A { var total = 1 }", ["setTotal"]), ("class UserCard {}", [])),
+    ".ts": (("function total() {}", []), ("const total = 1;", []), ("interface UserCard {}", ["user-card"])),
+    ".tsx": (("function total() {}", []), ("const total = 1;", []), ("function UserCard() {}", ["user-card"])),
+}
+# What can keep the search from knowing: files beside the declaration, arguments, and the
+# words the answer has for it.
+_DOUBTS = {
+    "": ({}, {}, ""),
+    "hidden": ({"_dot_github__w_dot_yml": "a"}, {}, "were not searched: .github"),
+    "installed": ({"node_modules__x_dot_js": "a"}, {}, "were not searched: node_modules"),
+    "ignored": ({"_dot_gitignore": "gen\n", "gen__a_dot_txt": "a"}, {}, "were not searched: gen"),
+    "binary": ({"a_dot_bin": "\0 total UserCard"}, {}, "binary files that hold it or are too large: a.bin"),
+    "large": ({"a_dot_txt": "x" * 3000 + " total UserCard"}, {}, "the search is not complete"),
+    "part": ({}, {"path": "src"}, "only src was searched"),
+    "scope": ({}, {"_allowed": lambda name: True}, "only the files of this session's scope were searched"),
+}
+
+
+def test_every_language_has_its_declarations_here():
+    known = languages.grammars()
+    assert {known[ending][0] for ending in _DECLARED} == set(languages.grammar_names())
+
+
+@pytest.mark.parametrize("doubt", _DOUBTS)
+@pytest.mark.parametrize("ending", _DECLARED)
+def test_no_use_was_found_is_said_only_when_that_is_known(tmp_path, monkeypatch, ending, doubt):
+    monkeypatch.setattr(references, "MAX_TREE_SITTER_BYTES", 2000)
+    files, args, words = _DOUBTS[doubt]
+    for at, declared in enumerate(_DECLARED[ending]):
+        if declared is None:
+            continue
+        root = tmp_path / str(at)
+        _project(root, **{f"src__a_dot_{ending[1:]}": declared[0] + "\n"}, **files)
+        text = tool_find_references(root, "UserCard" if at == 2 else "total", **args).output
+        assert "1 declaration(s)" in text and "Only its declaration was found." in text
+        assert ("No use of it was found." in text) == (not doubt and not declared[1]), text
+        assert ("It is not known whether it is used:" in text) == bool(doubt or declared[1])
+        assert words in text and (not declared[1] or f"also be written {', '.join(declared[1])}, ask" in text)
+        assert "This does not mean that it can be deleted:" in text and "grep for it first." in text
+
+
+@pytest.mark.parametrize("ending, text, name, spelled", [
+    (".kt", "class A { fun getTotal() = 1 }", "getTotal", "total"), (".java", "class A { boolean isOpen() { return true; } }", "isOpen", "open"),
+    (".py", "class A:\n    def __x(self): pass", "__x", "_ClassName__x"), (".cs", "class A { }", "Audit", "AuditAttribute"),
+    (".kt", "class A { val total = 1; fun f() = total }", "total", "getTotal, setTotal")])
+def test_another_spelling_is_named_and_can_be_asked_for(tmp_path, ending, text, name, spelled):
+    _project(tmp_path, **{f"a_dot_{ending[1:]}": text + "\n"})
+    assert f"may also be written {spelled}" in tool_find_references(tmp_path, name).output
+    assert all(_name_of(one)[0] for one in spelled.split(", "))
 
 
 def test_a_name_the_map_has_no_room_for_is_found(tmp_path):
@@ -102,9 +160,9 @@ def test_a_name_the_map_has_no_room_for_is_found(tmp_path):
 def test_too_many_places_are_summed_up(tmp_path):
     _project(tmp_path, a__many_dot_py="cart.add(1)\n" * 250, b__few_dot_py="shop.add(1)\nadd(2)\n")
     result = tool_find_references(tmp_path, "add")
-    assert "252 places are too many to list them all" in result.output and result.truncated
+    assert "252 call(s)" in result.output and result.truncated and len(result.output) <= 8000
     assert "Before the name in calls: cart 250, shop 1, nothing 1" in result.output
-    assert "By folder: a 250, b 2" in result.output and result.output.count("a/many.py:") == 50
+    assert "By folder: a 250, b 2" in result.output
 
 
 @pytest.mark.parametrize("symbol, name", [
@@ -112,7 +170,7 @@ def test_too_many_places_are_summed_up(tmp_path):
     ("router.Handle", ("Handle", "router")), (" save! ", ("save!", "")), ("a?.b", ("b", "a")), ("Cart#total", ("total", "Cart")), ("()", ("", "")),
     ("$format", ("$format", "")), ("Apply<Order>", ("Apply", "")), ("R.Apply<List<T>>()", ("Apply", "R")), ("Box<T>.Put", ("Put", "Box")),
     ("`total`", ("total", "")), ("'total'", ("total", "")), ("Cart.total=", ("total", "Cart")), ("~Cart", ("Cart", "")), ("@total", ("total", "")),
-    ("V::operator+", ("", "")), ("operator()", ("", "")), ("operator/", ("", "")), ("operators", ("operators", ""))])
+    ("V::operator+", ("", "")), ("operator()", ("", "")), ("operator/", ("", "")), ("operators", ("operators", "")), ("user-card", ("user-card", "")), ("total_=", ("total_", ""))])
 def test_a_symbol_is_understood_as_it_is_written(symbol, name):
     assert _name_of(symbol) == name
 
@@ -141,9 +199,13 @@ def test_several_things_of_one_name_are_told(tmp_path, files, named):
 
 def test_a_long_answer_fits_the_room_and_the_rest_can_be_read(tmp_path):
     _project(tmp_path, **{f"m{n}_dot_py": f"total({n}, '{'long ' * 20}')\n" * 10 for n in range(20)})
-    result = _call(_agent(tmp_path), symbol="total")
-    assert len(result.output) < 9000 and result.truncated and "read_output(id=" in result.output
-    assert "200 call(s)" in result.output[:100]
+    agent = _agent(tmp_path)
+    result = _call(agent, symbol="total")
+    shown = result.output.count(": total(")
+    assert len(result.output) <= 8000 and result.truncated and 20 < shown < 200
+    assert "200 call(s)" in result.output[:100] and f"... and {200 - shown} more" in result.output
+    kept = re.search(r'read_output\(id="(\w+)", offset', result.output)[1]
+    assert agent._spill_store.get(kept).text.count(": total(") == 200
 
 
 # --- what was not searched ----------------------------------------------------
@@ -159,7 +221,7 @@ def test_when_the_time_is_over_the_answer_says_so(tmp_path, monkeypatch):
     _project(tmp_path, **{f"m{n}_dot_txt": "nothing\n" for n in range(9)})
     result = tool_find_references(tmp_path, "total")
     assert "NOT COMPLETE: 6 file(s) were left when the time was over." in result.output
-    assert "No use of it was found so far." in result.output
+    assert "It is not known whether it is used: the search is not complete." in result.output
     assert result.truncated and [w["code"] for w in result.warnings] == ["search_cut"]
 
 
@@ -170,6 +232,7 @@ def test_a_large_file_is_named_only_when_it_holds_the_name(tmp_path, monkeypatch
     result = tool_find_references(tmp_path, "total")
     assert "hold the name and are too large: with.js." in result.output and "ok.js:1" in result.output
     assert "without.js" not in result.output and "wasm" not in result.output
+    assert "binary files that hold it or are too large: big.wasm." in tool_find_references(tmp_path, "asm").output
 
 
 def test_a_file_that_never_ends_is_named_and_the_others_stay(tmp_path, monkeypatch):
@@ -228,7 +291,7 @@ def test_a_folder_that_is_left_out_is_searched_when_it_is_named(tmp_path, folder
     name = folder.replace("_dot_", ".")
     assert f"{name}/a.py:1" not in tool_find_references(tmp_path, "total").output
     assert f"{name}/a.py:1" in tool_find_references(tmp_path, "total", path=name).output
-    assert "No file was searched, so this says nothing about uses." in tool_find_references(tmp_path, "total", path="empty").output
+    assert "no file was searched, use grep or another `path`" in tool_find_references(tmp_path, "total", path="empty").output
 
 
 def test_a_link_is_not_followed_and_that_is_said(tmp_path):
@@ -238,7 +301,7 @@ def test_a_link_is_not_followed_and_that_is_said(tmp_path):
     except OSError:
         pytest.skip("this account may not make links")
     text = tool_find_references(tmp_path / "p", "total").output
-    assert "Not followed: 1 link(s) in the project." in text and "b.py" not in text
+    assert "1 link(s) were not followed" in text and "b.py" not in text
 
 
 def test_a_file_that_takes_too_long_to_read_as_code_is_text(tmp_path, monkeypatch):
