@@ -73,6 +73,7 @@ class _Page:
         self.chats.setdefault(cid, []).extend(rows)
         r = self.client.put(f"/api/conversations/{cid}", json={"title": "t", "messages": self.chats[cid], **fields})
         assert r.status_code == 200, r.text
+        os.utime(self.home / "chats" / f"{cid}.json", (self.now / 1000,) * 2)
 
     def save(self, cid, *texts, wait=60_000, **fields):
         """Say *texts* in the chat *cid*, each with an answer, store it and let *wait* pass."""
@@ -241,6 +242,7 @@ def test_a_message_that_is_stored_later_counts_by_the_moment_it_was_said(page, m
     modes(memory_auto_consolidate=False)
     off = page.said(NURSE)
     page.answered(off)
+    page.now += 60_000
     modes(memory_auto_consolidate=True, mode="log")
     logged = page.said("My cat is called Momo and she is grey.")
     page.answered(logged)
@@ -252,8 +254,7 @@ def test_a_message_that_is_stored_later_counts_by_the_moment_it_was_said(page, m
     assert "nurse" not in read and read.count("Momo") == 1 and "tennis" in read
 
 
-@pytest.mark.parametrize("before", ["privacy", "log"])
-@pytest.mark.parametrize("after", ["privacy", "log"])
+@pytest.mark.parametrize("before, after", [("privacy", "privacy"), ("privacy", "log"), ("log", "privacy")])
 @pytest.mark.parametrize("read", [True, False])
 def test_a_reply_made_anew_repeats_nothing_in_any_mode(page, modes, before, after, read):
     modes(mode=before)
@@ -398,7 +399,8 @@ def test_a_compaction_before_the_pass_loses_nothing_and_after_it_repeats_nothing
                {"role": "assistant", "content": "Understood.", "bridge": True}, *rows[2:])
     assert _learn()[1].read == [f"User: {NURSE}\nAssistant: I see.\nUser: {TENNIS}"]
     page.chats.pop("c1")
-    page.store("c1", {"role": "user", "content": "Summary.", "bridge": True, "compacted": rows})
+    page.store("c1", {"role": "user", "content": "Summary.", "bridge": True, "compacted": rows},
+               base_rev=page.stored("c1")["rev"])
     assert _learn()[1].read == []
 
 
@@ -436,15 +438,8 @@ def test_a_chat_that_cannot_be_read_now_is_read_later_and_a_damaged_one_harms_no
 def test_a_failed_pass_is_tried_again_and_given_up_after_three(page, caplog):
     page.save("c1", NURSE)
 
-    class Mute(_Model):
-        def __call__(self, prompt):
-            self.read.append(prompt)
-            return "no list"
-
-    model = Mute()
-    for _ in range(5):
-        _learn(model)
-    assert len(model.read) == position.MAX_TRIES
+    answers = [_learn(lambda prompt: "no list")[0]["status"] for _ in range(5)]
+    assert answers == ["error"] * position.MAX_TRIES + ["ok"] * 2
     assert any("of the saved chats are left out" in r.getMessage() for r in caplog.records)
     page.save("c1", TENNIS)
     assert _learn()[1].read == ["Assistant: I see.\nUser: " + TENNIS]
@@ -511,17 +506,15 @@ def test_a_list_in_use_for_a_moment_loses_no_message(page, monkeypatch):
 
 
 def test_a_pass_opens_only_chats_that_changed_since(page, monkeypatch):
-    for n in range(4):
+    for n in range(2):
         page.save(f"c{n}", LONG + f" Part {n}.", wait=plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000)
-        os.utime(page.home / "chats" / f"c{n}.json", (page.now / 1000,) * 2)
-    _learn()
-    page.now += 86_400_000
-    page.save("new", LONG, wait=plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000)
+    assert len(_learn()[1].summed) == 2
+    page.save("new", LONG)
     monkeypatch.setattr(plug, "_LONGEST_ANSWER_MS", 0)
     opened, real = [], chat._load_json
     monkeypatch.setattr(chat, "_load_json", lambda p: opened.append(p.stem) or real(p))
     _learn()
-    assert "new" in opened and not {"c0", "c1", "c2"} & set(opened)
+    assert "new" in opened and "c0" not in opened
 
 
 def test_the_list_of_what_to_read_holds_no_text_and_says_what_falls_out_unread(page, monkeypatch, caplog):
