@@ -499,7 +499,28 @@ class MissingModelSlot:
     available_options: list
 
 
-def _format_missing(missing: list) -> str:
+class ComfyModelsMissing(str):
+    """The text about the model files ComfyUI does not have; ``files`` are their names."""
+
+    files: list
+
+    def __new__(cls, text: str, files: Optional[list] = None):
+        said = super().__new__(cls, text)
+        said.files = files or []
+        return said
+
+
+def push_missing_models(job, kind: str, said: str, **ask) -> None:
+    """Push the ``MISSING_MODEL_EVENT`` of a ``ComfyModelsMissing`` *said* onto *job* ahead of its
+    text line. *ask* is what the page repeats its check for missing *kind* models with. Does
+    nothing for any other text."""
+    if isinstance(said, ComfyModelsMissing):
+        from localm.media.native_offer import MISSING_MODEL_EVENT
+        job.push({"type": MISSING_MODEL_EVENT, "comfy": kind, "files": said.files, "text": str(said),
+                  "ask": {k: v for k, v in ask.items() if v}})
+
+
+def _format_missing(missing: list) -> ComfyModelsMissing:
     lines = ["ComfyUI is missing model files this workflow needs:"]
     for cls, field, name, options in missing:
         shown = ", ".join(options[:8]) + (", ..." if len(options) > 8 else "")
@@ -516,7 +537,7 @@ def _format_missing(missing: list) -> str:
         "Install the file(s) into ComfyUI's models folder, or pick a workflow whose "
         "models you have on the Workflow panel of the Images, Music or Video page, then "
         "run again.")
-    return "\n".join(lines)
+    return ComfyModelsMissing("\n".join(lines), [name for _cls, _field, name, _options in missing])
 
 
 def workflow_model_slots(workflow: dict, api_url: str, *,
@@ -3685,7 +3706,9 @@ def cancel_comfy_prompt(api_url: str, prompt_id: str) -> bool:
 
 
 def _with_warning(message: str, warning: str) -> str:
-    """Append a containment warning to a success message when present."""
+    """Append a containment warning to a message when present."""
+    if warning and isinstance(message, ComfyModelsMissing):
+        return ComfyModelsMissing(f"{message}\n{warning}", message.files)
     return f"{message}\n{warning}" if warning else message
 
 

@@ -267,7 +267,7 @@ def _make_generate(req, *, input_image, lora_name, out_path, owner, self_url,
             from localm.media import native_offer
             from .backends import native
             native_offer.push_missing(job, native_offer.job_missing("image", native, s), msg)
-        from localm.media.comfy_client import push_not_running
+        from localm.media.comfy_client import push_missing_models, push_not_running
         push_not_running(job, msg)
         job.push({"type": "line", "outcome": not ok, "text": msg})
         if not ok:
@@ -385,6 +385,7 @@ def _make_generate(req, *, input_image, lora_name, out_path, owner, self_url,
                 leave_nothing=lambda: not kept(peek=True),
                 settle=_settle,
             )
+            push_missing_models(job, "image", message, model_overrides=req.model_overrides, lora_name=lora_name)
             job.push({"type": "line", "outcome": True, "text": message})
             if in_gallery and held_names:
                 gallery.push_held(job)

@@ -179,3 +179,33 @@ def test_the_job_of_each_page_sends_the_reason_ahead_of_its_line(tmp_path, monke
     sent = [e for e in job._history if e.get("type") == "comfy_missing" or e.get("text") == "the text"]
     assert [e["type"] for e in sent] == ["comfy_missing", "line"]
     assert sent[0]["reason"] == "noStart" and sent[0]["starters"] == ["run.sh"] and sent[0]["text"] == "the text"
+
+
+@pytest.mark.parametrize("plugin, route, body", [("image", "/api/imagine", {"prompt": "a boat", "lora_name": "ink.safetensors"}),
+                                                ("music", "/api/music", {"tags": "piano"}), ("video", "/api/video", {"prompt": "a boat"})])
+def test_the_job_of_each_page_says_which_model_files_are_missing(tmp_path, monkeypatch, plugin, route, body):
+    from localm.config import load_config, save_config
+    app, _home = _media_app(tmp_path, monkeypatch, plugin)
+    cfg = load_config()
+    cfg.setdefault("plugins", {}).setdefault(plugin, {})["backend"] = "comfy"
+    save_config(cfg)
+    backend = __import__(f"localm.plugins.builtin.{plugin}.backend", fromlist=["backend"])
+    generator = __import__(f"localm.{plugin}_gen.comfy", fromlist=["comfy"])
+    said = comfy_client._with_warning(comfy_client._format_missing([("VAELoader", "vae_name", "ae.safetensors", [])]), "a note")
+    picks = {"4": {"vae_name": "ae.safetensors"}}
+    monkeypatch.setattr(backend, "ensure_available", lambda s, *a, **k: (True, "ComfyUI is up."))
+    monkeypatch.setattr(generator, "ensure_comfy", lambda *a, **k: (True, "ComfyUI is up."))
+    monkeypatch.setattr(generator, "preflight_models", lambda *a, **k: (False, said))
+    with TestClient(app) as client:
+        started = client.post(route, json={**body, "model_overrides": picks})
+        assert started.status_code == 200, started.text
+        job = app.state.jobs.get(started.json()["job_id"])
+        until = time.monotonic() + 20
+        while job.status == "running" and time.monotonic() < until:
+            time.sleep(0.05)
+    sent = [e for e in job._history if str(e.get("text")).startswith(said)]
+    assert [e["type"] for e in sent] == ["missing_model", "line"], job._history
+    lora = {"lora_name": body["lora_name"]} if "lora_name" in body else {}
+    assert sent[0] == {**sent[0], "comfy": plugin, "files": ["ae.safetensors"], "ask": {"model_overrides": picks, **lora}}
+    assert sent[0]["text"] == sent[1]["text"]
+    assert said.endswith("a note")
