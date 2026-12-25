@@ -413,7 +413,7 @@ _GATE_PROBES = {
     "scope:config:read": ("GET", "/v1/config/schema", None),
     "scope:config:write": ("PATCH", "/v1/config", []),
     "scope:keys:admin": ("GET", "/v1/keys", None),
-    "scope:models:read": ("GET", "/api/ps", None),
+    "scope:models:read": ("GET", "/v1/models/{model_id}/peer-offer", None),
     "scope:models:write": ("DELETE", "/v1/models/{model_id}/peer-route", None),
     "scope:plugins:admin": ("POST", "/api/plugins/{name}/enable", None),
     "scope:plugins:read": ("GET", "/api/plugins", None),
