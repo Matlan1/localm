@@ -1,0 +1,61 @@
+name: uv installs AMD's packages
+
+# uv checks the packages it installs, and a newer uv can refuse one that an older uv
+# took: uv 0.14 refuses rocm-sdk-core for Windows. This installs that package from AMD's
+# server with each uv that LocaLM pins, when a pull request changes one of these pins.
+
+on:
+  pull_request:
+    paths:
+      - setup.bat
+      - uv.lock
+      - localm/hwdetect.py
+      - .github/workflows/uv-installs-amd.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uv-installs-amd-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    name: uv installs AMD's packages (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      BASE: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install rocm-sdk-core with every pinned uv
+        run: |
+          uvs() {
+            git show "$1:uv.lock" | tr -d '\r' | grep -A1 -x 'name = "uv"' | sed -n 's/^version = "\(.*\)"$/\1/p'
+            git show "$1:setup.bat" | tr -d '\r' | sed -n 's/^set "UV_INSTALLER_VERSION=\(.*\)"$/\1/p'
+          }
+          sdk() { git show "$1:localm/hwdetect.py" | sed -n 's/^_AMD_ROCM_WIN_SDK = "\(.*\)"$/\1/p'; }
+          test "$(uvs HEAD | wc -l)" -eq 2 && test -n "$(sdk HEAD)"
+          from="$(git merge-base "$BASE" HEAD)"
+          if [ "$(uvs HEAD; sdk HEAD)" = "$(uvs "$from"; sdk "$from")" ] \
+              && git diff --quiet "$from" HEAD -- .github/workflows/uv-installs-amd.yml; then
+            echo "The pins of uv and of AMD's packages are unchanged."
+            exit 0
+          fi
+          for version in $(uvs HEAD | sort -u); do
+            pip install --quiet --only-binary :all: --target "$RUNNER_TEMP/uv-$version" "uv==$version"
+            uv="$RUNNER_TEMP/uv-$version/bin/uv.exe"
+            "$uv" --version
+            "$uv" venv --python 3.12 "$RUNNER_TEMP/venv-$version"
+            "$uv" pip install --no-config --no-deps -p "$RUNNER_TEMP/venv-$version" \
+              "rocm-sdk-core==$(sdk HEAD)" --index-url https://repo.amd.com/rocm/whl/gfx120X-all/
+          done

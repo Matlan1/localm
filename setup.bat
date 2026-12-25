@@ -281,8 +281,9 @@ if "%CONTAINED%"=="1" (
     set "UVDIR=!CD!\.uv"
     echo  Portable: installing uv itself under .\.uv
 )
-set "UV_INSTALLER_VERSION=0.14.0"
-set "UV_INSTALLER_SHA256=e4ab7a4097f3b735d0b4bf472ef1887a25a383c5b244d966f090ac35530b1535"
+rem  0.13.17, not 0.14: uv 0.14 refuses AMD's rocm-sdk-core for Windows (its command "amdclang++").
+set "UV_INSTALLER_VERSION=0.13.17"
+set "UV_INSTALLER_SHA256=41a22c3abfb499b2b8ab2949343e2cf06e8f6788f304490a7268909be5b51642"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; $f=$null; $t=$null; $w=$null; try { $d=$env:STMP; if ($d) { $d=[IO.Path]::GetFullPath($d); if (-not [IO.Directory]::Exists($d)) { exit 63 }; if ($d.IndexOfAny([char[]]'[]') -ge 0) { $w=Join-Path ([IO.Path]::GetTempPath()) ('localm-uv-'+[guid]::NewGuid()); try { $null=[IO.Directory]::CreateDirectory($w) } catch { $w=$null; exit 63 }; $d=$w } } else { $d=[IO.Path]::GetTempPath() }; $f=Join-Path $d ('uv-installer-'+[guid]::NewGuid()+'.ps1'); try { Invoke-WebRequest -UseBasicParsing -Uri ('https://github.com/astral-sh/uv/releases/download/'+$env:UV_INSTALLER_VERSION+'/uv-installer.ps1') -OutFile $f -ErrorAction Stop } catch { try { [IO.File]::WriteAllText('.localm-setup-tmp\uv-download-error.txt', $_.Exception.Message) } catch { }; exit 61 }; $h=$null; $fs=$null; try { $fs=[IO.File]::Open($f,'Open','Read','Read'); $h=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($fs)).Replace('-','') } catch { }; if ($h -ne $env:UV_INSTALLER_SHA256) { exit 62 }; $t=Join-Path $d ('uv-tmp-'+[guid]::NewGuid()); try { $null=[IO.Directory]::CreateDirectory($t) } catch { $t=$null; exit 63 }; $env:TEMP=$t; $env:TMP=$t; $env:PSModulePath=$null; & powershell -NoProfile -ExecutionPolicy Bypass -File $f; exit $LASTEXITCODE } finally { if ($fs) { $fs.Dispose() }; if ($f) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }; if ($t) { Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue }; if ($w) { Remove-Item -LiteralPath $w -Recurse -Force -ErrorAction SilentlyContinue } }"
 set "UVRC=%errorlevel%"
 if "%UVRC%"=="61" echo  [^^!] Could not download the uv %UV_INSTALLER_VERSION% installer.
@@ -701,6 +702,7 @@ set "INSARGS="
 if "!errorlevel!"=="0" if exist "%STMP%\localm_install.txt" for /f "usebackq delims=" %%a in ("%STMP%\localm_install.txt") do set "INSARGS=%%a"
 del "%STMP%\localm_install.txt" 2>nul
 if not defined INSARGS echo  [^^!] Installing the newest versions the project allows instead of the locked set.
+set "UVRUN=uv"
 set "UVNAME=Installing localm"
 set "UVHOW=offer"
 if defined INSARGS set "UVARGS=%INSARGS%"
@@ -825,6 +827,8 @@ set "TORCHSPEC="
 if exist "%STMP%\localm_torch.txt" for /f "usebackq delims=" %%a in ("%STMP%\localm_torch.txt") do set "TORCHSPEC=%%a"
 del "%STMP%\localm_torch.txt" 2>nul
 echo.
+rem  The uv of LocaLM's own list, whatever uv this PC has.
+if exist ".venv\Scripts\uv.exe" set "UVRUN=.venv\Scripts\uv.exe"
 rem  NO heartbeat around the installs below, deliberately - see the base install
 rem  above for the mechanism. uv's output goes straight to the console here, so it
 rem  already shows live per-package byte progress (which is exactly what a
@@ -1525,7 +1529,7 @@ call :ask_halt 2>nul
 ()
 
 rem ===========================================================================
-rem  :uv_step - runs `uv %UVARGS%`; exit 0 when it worked, 1 when not.
+rem  :uv_step - runs `%UVRUN% %UVARGS%`; exit 0 when it worked, 1 when not.
 rem  UVNAME names the step. UVHOW is "offer" when setup offers the report next,
 rem  else "no-offer". After a failure scripts\setup_failure.py names the cause; the
 rem  step is tried again when it says so or when the person answers yes.
@@ -1533,16 +1537,17 @@ rem ===========================================================================
 :uv_step
 set "UVFLAGS="
 if "%UVHOW%"=="no-offer" set "UVFLAGS=--no-offer"
+if not defined UVRUN set "UVRUN=uv"
 set "UVAGAIN="
 set "UVASKED=0"
 :uv_step_try
 .venv\Scripts\python -I -S scripts\setup_failure.py probe >nul 2>nul
 if not "!errorlevel!"=="0" goto uv_step_plain
-.venv\Scripts\python -I -S scripts\setup_failure.py run --log "%FAILLOG%" --step "%UVNAME%" %UVAGAIN% %UVFLAGS% -- uv %UVARGS%
+.venv\Scripts\python -I -S scripts\setup_failure.py run --log "%FAILLOG%" --step "%UVNAME%" %UVAGAIN% %UVFLAGS% -- %UVRUN% %UVARGS%
 set "UVRC=!errorlevel!"
 goto uv_step_after
 :uv_step_plain
-uv %UVARGS%
+%UVRUN% %UVARGS%
 set "UVRC=!errorlevel!"
 if "!UVRC!"=="0" exit /b 0
 >"%STMP%\uv-step-note.txt" echo This step's output could not be recorded.

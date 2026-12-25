@@ -131,8 +131,9 @@ set "UV_INSTALL_DIR=%CD%\.uv"
 set "UV_UNMANAGED_INSTALL=%CD%\.uv"
 set "STMP=.localm-setup-tmp"
 if not exist "%STMP%" mkdir "%STMP%" >nul 2>nul
-set "UV_INSTALLER_VERSION=0.14.0"
-set "UV_INSTALLER_SHA256=e4ab7a4097f3b735d0b4bf472ef1887a25a383c5b244d966f090ac35530b1535"
+rem  0.13.17, not 0.14: uv 0.14 refuses AMD's rocm-sdk-core for Windows (its command "amdclang++").
+set "UV_INSTALLER_VERSION=0.13.17"
+set "UV_INSTALLER_SHA256=41a22c3abfb499b2b8ab2949343e2cf06e8f6788f304490a7268909be5b51642"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; $f=$null; $t=$null; $w=$null; try { $d=$env:STMP; if ($d) { $d=[IO.Path]::GetFullPath($d); if (-not [IO.Directory]::Exists($d)) { exit 63 }; if ($d.IndexOfAny([char[]]'[]') -ge 0) { $w=Join-Path ([IO.Path]::GetTempPath()) ('localm-uv-'+[guid]::NewGuid()); try { $null=[IO.Directory]::CreateDirectory($w) } catch { $w=$null; exit 63 }; $d=$w } } else { $d=[IO.Path]::GetTempPath() }; $f=Join-Path $d ('uv-installer-'+[guid]::NewGuid()+'.ps1'); try { Invoke-WebRequest -UseBasicParsing -Uri ('https://github.com/astral-sh/uv/releases/download/'+$env:UV_INSTALLER_VERSION+'/uv-installer.ps1') -OutFile $f -ErrorAction Stop } catch { try { [IO.File]::WriteAllText('.localm-setup-tmp\uv-download-error.txt', $_.Exception.Message) } catch { }; exit 61 }; $h=$null; $fs=$null; try { $fs=[IO.File]::Open($f,'Open','Read','Read'); $h=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($fs)).Replace('-','') } catch { }; if ($h -ne $env:UV_INSTALLER_SHA256) { exit 62 }; $t=Join-Path $d ('uv-tmp-'+[guid]::NewGuid()); try { $null=[IO.Directory]::CreateDirectory($t) } catch { $t=$null; exit 63 }; $env:TEMP=$t; $env:TMP=$t; $env:PSModulePath=$null; & powershell -NoProfile -ExecutionPolicy Bypass -File $f; exit $LASTEXITCODE } finally { if ($fs) { $fs.Dispose() }; if ($f) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }; if ($t) { Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue }; if ($w) { Remove-Item -LiteralPath $w -Recurse -Force -ErrorAction SilentlyContinue } }"
 set "UVRC=%errorlevel%"
 set "UV_INSTALL_DIR="
