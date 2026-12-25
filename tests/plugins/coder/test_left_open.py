@@ -299,12 +299,14 @@ CHAIN = [("v = 1", "v = 2"), ("v = 2", "v = 3")]
     (CART, [TOTALS], [], [2, 4]),
     (CART, [TOTALS], [("assert(t() == 0);", "assert(s() == 0);")], [4]),
     (CART, [TOTALS], [(BLOCK, BLOCK.replace("t()", "s()"))], []),
+    (CART, [TOTALS], [(BLOCK, BLOCK.replace("t()", "s()", 1))], [4]),
     ("v = 1\n", CHAIN, [], [1]), ("v = 1\n", CHAIN, CHAIN[:1], [1]), ("v = 1\n", CHAIN, CHAIN, []),
     ("t = 30\n", [("t = 30", "t = 60")], [("= 30", "= 30  # seconds")], [1]),
+    ("let t = 30\n", [("let t = 30", "let t = 60")], [("= 30", "= 30;")], [1]),
     ('{"a": 1,\n "b": 2\n}\n', [('"b": 2', '"b": 3')], [("2\n}", '2,\n "c": 4\n}')], [2]),
 ], ids=["a line of another place", "a line of the next block", "kept as context", "the nearest line", "one of two equal edits",
-        "both equal edits", "lines apart", "one line apart", "a block around them", "chain", "half a chain", "a whole chain",
-        "a comment behind", "a comma behind"])
+        "both equal edits", "lines apart", "one line apart", "a block around them", "half a block", "chain", "half a chain", "a whole chain",
+        "a comment behind", "a semicolon behind", "a comma behind"])
 def test_what_is_open_after_other_edits(tmp_path, text, edits, made, lines):
     (tmp_path / "m.py").write_text(text, encoding="utf-8", newline="\n")
     kept = refused_edits(tmp_path, [*({"path": "m.py", "old": old, "new": new} for old, new in edits), X])
