@@ -246,7 +246,7 @@ If `uv` reports a missing or empty package, there is no PyTorch build for your c
 Windows. For these cards, and for computers without a graphics card, install the one for the processor:
 
 ```bash
-uv pip install -p .venv torch torchvision --torch-backend=cpu
+uv pip install -p .venv torch==2.14.1 torchvision==0.29.1 --torch-backend=cpu
 ```
 
 ### Step 2: the other packages
