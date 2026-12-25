@@ -175,7 +175,7 @@ test("filter matches by config KEY and by HELP text", async () => {
   // Case-insensitive, and multi-term is AND across the field's text.
   type("ALLOWED DOMAINS");
   assert.ok(shown("net_allow"), "matching is case-insensitive");
-  type("domains reach");
+  type("allowed subdomains");
   assert.ok(shown("net_allow"), "all terms may come from label + help together");
   type("domains temperature");
   assert.equal(shown("net_allow"), false, "terms are ANDed, not ORed");
