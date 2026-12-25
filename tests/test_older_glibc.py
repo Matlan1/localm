@@ -70,6 +70,9 @@ def asks_for(data):
             for _, _, name, n in lib.imports() if n in lib.needs}
 
 
+FAR = library(with_old=False)[:40] + b"\xff" * 8 + library(with_old=False)[48:]      # where its tables are
+
+
 def test_the_hash_is_the_one_of_the_loader():
     assert (og._elf_hash("GLIBC_2.2.5"), og._elf_hash("GLIBC_2.7")) == (0x09691A75, 0x0D696917)
 
@@ -130,6 +133,11 @@ def test_anything_else_newer_is_refused_by_name(functions, called, said):
         og.adapt(library(*functions, called=called))
 
 
+def test_a_damaged_library_opens_nothing_and_names_no_version(tmp_path):
+    (tmp_path / "x.so").write_bytes(FAR)
+    assert og.elf_deps.needed_libraries(tmp_path / "x.so") == [] == list(og.elf_deps.glibcxx(tmp_path / "x.so"))
+
+
 def test_a_need_without_a_function_is_refused_by_name():
     with pytest.raises(og.Unknown, match="it needs GLIBC_ABI_DT_RELR"):
         og.adapt(library(only_asked=[(LIBC, "GLIBC_ABI_DT_RELR")]))
@@ -151,8 +159,8 @@ def test_a_library_of_a_program_may_use_the_streams():
     library(("__isoc23_strtol", LIBC, "GLIBC_2.38"), machine=183),
     library(("__isoc23_strtol", LIBC, "GLIBC_2.38"), bits=1),
     library(("__isoc23_strtol", LIBC, "GLIBC_2.38"))[:-70],
-    library(("__isoc23_strtol", LIBC, "GLIBC_2.38"), with_old=False), b"\x7fELF"],
-    ids=["ARM", "32 bit", "cut off", "no older version in it", "only a start"])
+    library(("__isoc23_strtol", LIBC, "GLIBC_2.38"), with_old=False), b"\x7fELF", FAR],
+    ids=["ARM", "32 bit", "cut off", "no older version in it", "only a start", "tables far outside"])
 def test_a_file_that_cannot_be_read_or_has_no_room_is_refused(data):
     with pytest.raises(og.Unknown):
         og.adapt(data)
@@ -187,8 +195,8 @@ def test_a_library_localm_opens_may_not_use_the_streams(tmp_path, name):
 
 
 def test_a_library_that_opens_one_of_the_programs_is_refused(tmp_path):
-    (tmp_path / "libllama-common.so").write_bytes(library())
-    (tmp_path / "libllama.so").write_bytes(library(opens=["libllama-common.so"]))
+    (tmp_path / "libllama-common.so.1.1.1").write_bytes(library())
+    (tmp_path / "libllama.so").write_bytes(library(opens=["libllama-common.so.1"]))
     with pytest.raises(og.Unknown, match="libllama-common.so"):
         og.adapt_folder(tmp_path, "2.35")
 
@@ -341,7 +349,7 @@ def test_an_engine_carried_to_an_older_linux_says_why_it_does_not_start(monkeypa
                  "missing_dll_clause", "_vc_runtime_short"):
         monkeypatch.setattr(_loader, name, lambda *a: None)
     monkeypatch.setattr(_loader.ctypes, "CDLL", refuse)
-    with pytest.raises(RuntimeError, match="older system library than the installed runtime needs") as e:
+    with pytest.raises(RuntimeError, match="older system library than this build needs. With glibc 2.34 or newer on x64") as e:
         _loader.load_lib()
     assert error in str(e.value) and "setup-llama --force" in str(e.value)
 

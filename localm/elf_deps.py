@@ -54,7 +54,7 @@ def _dynamic_tables(data: bytes) -> Optional[tuple]:
         dynamic = next(s for s in sections if s[1] == _SHT_DYNAMIC)
         strings = struct.unpack_from("<IIQQQQI", data, start + dynamic[6] * size)
         return (*dynamic[4:6], *strings[4:6])
-    except (struct.error, StopIteration):
+    except (struct.error, OverflowError, StopIteration):
         return None
 
 

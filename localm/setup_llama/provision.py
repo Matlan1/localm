@@ -26,8 +26,7 @@ import localm.setup_llama as _sl
 def _adapt_cuda_build(folder: Path) -> None:
     """Adapt the CUDA build just placed in *folder* to a Linux with an older glibc, where this is
     one. Raises ``older_glibc.Unknown`` when it cannot be adapted."""
-    if system := glibc_to_adapt_to():
-        adapt_folder(folder, system)
+    if (system := glibc_to_adapt_to()) and adapt_folder(folder, system):
         console.print(f"[dim]This Linux has glibc {system}, older than the one the CUDA build was "
                       "made for: LocaLM gave a few system functions in its files their older "
                       "names.[/dim]")

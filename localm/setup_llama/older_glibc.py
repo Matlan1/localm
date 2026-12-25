@@ -186,7 +186,7 @@ def adapt(data: bytes, opened: bool = True) -> tuple[bytes, list]:
         lib.write_needs([lib.needs[number] for number in new])
         left = next((v[0].decode() for v in _VERSION.finditer(
             lib.data, lib.texts[4], lib.texts[4] + lib.texts[5]) if _too_new(v[0].decode())), None)
-    except (struct.error, ValueError, IndexError) as e:
+    except (struct.error, OverflowError, ValueError, IndexError) as e:
         raise Unknown(f"it cannot be read ({e})") from e
     if left:
         raise Unknown(f"it still names {left}")
@@ -207,7 +207,7 @@ def adapt_folder(folder: Path, system: str) -> list:
         try:
             changed, renamed = adapt(data, opened)
             other = [n for n in elf_deps.needed_libraries(path) if opened
-                     and (folder / n).exists() and not OPENED.fullmatch(n)]
+                     and any(folder.glob(n.split(".so")[0] + ".so*")) and not OPENED.fullmatch(n)]
             if other:
                 raise Unknown(f"it opens {other[0]}")
         except Unknown as e:
