@@ -17,7 +17,7 @@ const ALL = { owner: true, settings: true, models: true, plugins: true };
 const NONE = { owner: false, settings: false, models: false, plugins: false };
 const COMMAND = /localm (?:[a-z]+-)?(?:setup|pull|add|config|plugin|rerank|list|set|llama|embeddings)\b|pip install|(?:^|\s)--[a-z]/;
 const SAMPLE = { version: "0.3.8", backend: "cuda", tag: "latest", plugin: "voice", spec: "owner/repo:file.gguf", name: "my model",
-  type: "embedding", any: "x", count: "12", files: "a.dll, b.dll", key: "net_mode", rest: "Send the clip as WAV" };
+  type: "embedding", any: "x", system: "Linux", count: "12", files: "a.dll, b.dll", key: "net_mode", rest: "Send the clip as WAV" };
 
 async function page(lang = "en", may = ALL, network_bind = false, load = loadApp) {
   const { window } = load();

@@ -1121,11 +1121,11 @@ def test_no_update_installs_a_missing_pytorch(without_torch):
 
 # --------------------------------------------------------------- a card without its driver
 
-NO_DRIVER = hwdetect.driver_missing(hwdetect.Detection(driverless=["nvidia"])).partition(" Install")[0]
+NO_DRIVER = "There is an NVIDIA card in this PC, but Windows has no working driver for it."
 
 
 def _bare(install, marker, *names, chip="nvidia:2786", **kw):
-    """:func:`install` with a card the system has no driver for beside the cards *names*."""
+    """:func:`install` with a card Windows has no driver for beside the cards *names*."""
     install.set(marker, *names, **kw)
     det = hwdetect.detect()
     det.driverless, det.driverless_chips = [chip.partition(":")[0]], [chip]

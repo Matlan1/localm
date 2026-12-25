@@ -290,7 +290,7 @@ RTX, RX, ARC = (0x10de, 0x2786), (0x1002, 0x7550), (0x8086, 0xe20b)
 def _bus(root, *cards):
     """/sys/bus/pci/devices with *cards*, each ``(ids, driver)``, and a sound card without a driver."""
     for n, ((maker, chip), driver, *kind) in enumerate([*cards, ((0x10de, 0x22bc), None, 0x040300)]):
-        device = root / f"0000:0{n + 1}:00.0"
+        device = root / f"0{n + 1}-00.0"
         device.mkdir()
         for name, value in (("vendor", maker), ("device", chip), ("class", *(kind or [0x030000]))):
             (device / name).write_text(f"{value:#x}\n", encoding="ascii")
@@ -340,8 +340,8 @@ def test_a_linux_card_without_a_kernel_driver_is_there_and_not_found(linux, lspc
 
 def test_a_device_linux_says_nothing_readable_about_is_left_out(tmp_path):
     bus = _bus(tmp_path, (RTX, None), (RX, None), (ARC, None))
-    (bus / "0000:01:00.0/uevent").unlink()
-    (bus / "0000:02:00.0/device").write_text("?", encoding="ascii")
+    (bus / "01-00.0/uevent").unlink()
+    (bus / "02-00.0/device").write_text("?", encoding="ascii")
     assert hwdetect._linux_cards(bus) == [("intel", "intel:e20b", "")]
     assert hwdetect._linux_cards(bus / "gone") == []
 

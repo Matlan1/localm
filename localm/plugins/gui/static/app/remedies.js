@@ -20,7 +20,7 @@ import { currentLanguage, hasKey, t } from "./i18n.js";
 export const REMEDIES = {
   "gaps": {
     "backend": "(?:amd-rocm|vulkan|cuda|hip|sycl|metal|cpu|auto)",
-    "system": "(?:Windows|Linux)",
+    "system": "\\w{1,20}",
     "tag": "(?:latest|default|b\\d{3,7})",
     "plugin": "[a-z][a-z0-9_-]*",
     "spec": "[\\w.-]+/[\\w./@:-]*\\w",
