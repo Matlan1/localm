@@ -12,9 +12,9 @@ The installed version extracts the release into ``<id>/new``, copies this packag
   record in phase ENDING and prints ``ready`` on standard output. Then it waits, without
   a time limit, until the process that handed the update over has ended; in mode
   ``command`` also until the waiting ``localm update`` reports at the gate of
-  ``localm/__init__.py``. It ends every other process of localm that was confirmed (in
-  mode ``server`` also what that server re-executed into, waiting at the gate or not),
-  prepares the steps (:func:`.steps_update.prepare`, unless ``<id>`` already holds them)
+  ``localm/__init__.py``. It prepares the steps (:func:`.steps_update.prepare`, unless
+  ``<id>`` already holds them), ends every other process of localm that was confirmed (in
+  mode ``server`` also what that server re-executed into, waiting at the gate or not)
   and goes through MOVING, STEPS, STARTING and DONE; in mode ``server`` it starts the
   new version itself with the server's command line and waits, without a time limit
   while it runs, until it answers. Any failure puts the old version back
@@ -22,9 +22,9 @@ The installed version extracts the release into ``<id>/new``, copies this packag
   outcome is written to
   :data:`RESULT` in the data folder's ``updates`` folder. Exit status 0 when the new
   version runs, 1 when the old one does or the install could not be put back, 3 when
-  another process is updating the install. Until the first file of the install is moved
-the update can be stopped: by closing the window, or by ending the waiting ``localm
-update`` (Ctrl+C) at a terminal; the old version then stays.
+  another process is updating the install. While it prepares, the update can be stopped:
+  by closing the window, or by ending the waiting ``localm update`` (Ctrl+C) at a
+  terminal; the old version then stays.
 
 In mode ``server`` the progress shows in a small window (:mod:`.window`), which also asks
 "Try again" or "Cancel" about a held file or a process that does not end; where no window
