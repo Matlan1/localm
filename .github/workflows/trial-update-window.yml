@@ -1,0 +1,44 @@
+name: Updates from earlier releases to this build
+on:
+  push:
+    branches: ["trial/update-window-real"]
+permissions:
+  contents: read
+jobs:
+  update:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest]
+        case: [from-0.3.6]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - name: Install what the check itself needs
+        run: |
+          pip install --require-hashes --no-deps -r .github/requirements/editable.txt
+          uv export --quiet --locked --no-emit-project -o "$RUNNER_TEMP/requirements.txt"
+          pip install --require-hashes --no-deps --no-build-isolation -r "$RUNNER_TEMP/requirements.txt"
+          pip install pillow psutil cryptography certifi huggingface-hub
+      - name: Update, and where the case says so go back
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONUTF8: "1"
+        run: python scripts/trial_update.py ${{ matrix.case }} --work "$RUNNER_TEMP/trial" --pictures "$RUNNER_TEMP/pictures"
+      - name: Keep the pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: pictures-${{ matrix.os }}-${{ matrix.case }}
+          path: ${{ runner.temp }}/pictures
+          if-no-files-found: ignore
