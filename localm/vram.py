@@ -216,12 +216,12 @@ def media_single_device_shortfall(settings: dict, *,
     gpus, status = list_gpus(return_status=True)
     if status != GPU_PROBE_OK:
         return None
-    if not split:
-        from localm.discover import _discrete_gpus_sum
-        if _discrete_gpus_sum(gpus) is None:
-            return None
+    from localm.discover import _discrete_gpus_sum, picture_cards
+    every, gpus = gpus, picture_cards(gpus, settings)
+    if not split and _discrete_gpus_sum(every) is None:
+        return None
     idx = resolve_preferred_device(cfg, gpus=gpus)
-    if idx is None and not split:
+    if idx is None and (not split or len(gpus) < len(every)):
         # Nothing chosen: the media backend loads on the first GPU.
         from localm.discover import _llama_visible_torch_devices
         firsts = sorted(g.get("index") for g in _llama_visible_torch_devices(gpus)

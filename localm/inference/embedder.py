@@ -1564,7 +1564,9 @@ class IsolatedEmbedder(VramSizingMixin):
         be individually short while the aggregate passes. The single-GPU case
         uses _check_vram()."""
         from localm.config import load_config
-        from localm.discover import applied_split_device_count, gpu_split_shortfall
+        from localm.discover import applied_split_device_count, gpu_split_shortfall, left_out_note
+        if self.gpu_fallback_reason is None and self.n_gpu_layers != 0:
+            left_out_note()
         cfg = load_config()
         # applied_split_device_count (loader truth), NOT split_device_count: on
         # the vulkan build list_gpus() is blind to the real split devices, so
