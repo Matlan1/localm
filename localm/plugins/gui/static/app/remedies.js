@@ -463,8 +463,10 @@ export const REMEDIES = {
   "starts": [
     { "to": "said.noExl2", "says": [
       "This version of LocaLM cannot run EXL2 models. Use the same model as EXL3 or GGUF"] },
-    { "to": "said.cudaTooOld", "says": [
-      "LocaLM cannot run ExLlama here: it needs an NVIDIA driver with CUDA {need} or newer, and this computer's driver has CUDA {have}. Update the NVIDIA driver"] },
+    { "to": "said.cardTooOld", "says": [
+      "The ExLlama plugin needs an NVIDIA card from the GTX 16 or RTX 20 series or newer. This PC has an older one (compute capability {have})"] },
+    { "to": "said.driverTooOld", "says": [
+      "The ExLlama plugin needs NVIDIA driver {need} or newer. This PC has {have}"] },
     { "to": "said.latestNotRocm", "says": [
       "Note: '--tag latest' does not apply to the amd-rocm backend - it ships from lemonade-sdk's own release numbering ({any}), a different tag series, fixed by the localm release you are running. The setting stays and applies to every other backend"] },
     { "to": "said.undone", "says": [
@@ -1444,7 +1446,7 @@ function _sentence(remedy, gaps) {
  *  content or what a person typed. */
 export function pageText(text) {
   const out = String(text ?? "");
-  return /localm|LocaLM c|ComfyUI|^Undid |^Resumed |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted/.test(out) ? _swap(out, _PATTERNS) : out;
+  return /localm|LocaLM c|ComfyUI|ExLlama plugin needs |^Undid |^Resumed |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted/.test(out) ? _swap(out, _PATTERNS) : out;
 }
 
 /** A line of the self-checks or of the model scan as the page says it. */

@@ -110,7 +110,7 @@ class TestClaims:
 class _Detection:
     def __init__(self, vendors, state):
         self.vendors, self.gpu_state, self.driverless = vendors, state, []
-        self.cuda_driver = ""
+        self.cuda_caps = []
 
 
 @pytest.fixture

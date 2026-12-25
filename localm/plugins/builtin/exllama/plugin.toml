@@ -14,5 +14,5 @@ finish = "envsetup.py"
 # What the page calls the download.
 download_name = "PyTorch, ExLlama"
 abi = 1
-download_bytes = 4657676512
-disk_bytes = 8476105047
+download_bytes = 3090080506
+disk_bytes = 5621586159

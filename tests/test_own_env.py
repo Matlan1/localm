@@ -148,8 +148,8 @@ def test_missing_packages_are_named_only_where_they_can_be_built(monkeypatch):
     manager = PluginManager(None)
     monkeypatch.setattr(own_env, "supported", lambda env: True)
     monkeypatch.setattr(catalog, "_nvidia_linux", lambda: True)
-    assert manager.plugin_missing_deps("exllama") == ["PyTorch, ExLlama (4.7 GB)"]
-    assert manager.plugin_environment("exllama") == {"download": "4.7 GB", "disk": "8.5 GB"}
+    assert manager.plugin_missing_deps("exllama") == ["PyTorch, ExLlama (3.1 GB)"]
+    assert manager.plugin_environment("exllama") == {"download": "3.1 GB", "disk": "5.6 GB"}
     monkeypatch.setattr(catalog, "_nvidia_linux", lambda: False)
     assert manager.plugin_missing_deps("exllama") == []
 
@@ -220,7 +220,7 @@ def test_a_changed_list_is_offered_again(monkeypatch):
     folder.mkdir(parents=True)
     stamp = {"abi": _shipped_spec().abi, "python": own_env._python_tag(), "requirements": "0" * 64}
     (folder / own_env.STAMP).write_text(json.dumps(stamp), encoding="utf-8")
-    assert manager.plugin_missing_deps("exllama") == ["PyTorch, ExLlama (4.7 GB)"]
+    assert manager.plugin_missing_deps("exllama") == ["PyTorch, ExLlama (3.1 GB)"]
     stamp["requirements"] = own_env._digest(PLUGIN / _shipped_spec().requirements)
     (folder / own_env.STAMP).write_text(json.dumps(stamp), encoding="utf-8")
     assert manager.plugin_missing_deps("exllama") == []
@@ -254,7 +254,7 @@ def test_a_linux_too_old_for_the_engines_is_not_offered_the_download(monkeypatch
     from localm import hwdetect
     monkeypatch.setattr(hwdetect, "platform_key", lambda: "linux")
     monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
-    monkeypatch.setattr(hwdetect, "detect", lambda: type("Card", (), {"vendors": ["nvidia"], "cuda_driver": "13.2"})())
+    monkeypatch.setattr(hwdetect, "detect", lambda: type("Card", (), {"vendors": ["nvidia"], "cuda_caps": [(8, 9)]})())
     entry = catalog.get("exllama")
     catalog._card.cache_clear()
     try:
@@ -283,21 +283,22 @@ def test_the_mcp_tool_names_the_size_instead_of_downloading(monkeypatch):
     monkeypatch.setattr(own_env, "install", lambda *a, **k: pytest.fail("downloaded"))
     reply = plugin_admin.build()["install_plugin"]["handler"]({"plugin": "exllama"})
     text = " ".join(part["text"] for part in reply["content"])
-    assert "4.7 GB" in text and "with_deps=true" in text
+    assert "3.1 GB" in text and "with_deps=true" in text
 
 
-@pytest.mark.parametrize("driver,said", [("12.8", True), ("13.0", False), ("13.2", False), ("", False)])
-def test_a_driver_without_cuda_13_is_not_offered_the_download(monkeypatch, driver, said):
+@pytest.mark.parametrize("driver,said", [("550.54", True), ("580.65.06", False), ("595.112.13", False), ("", False)])
+def test_an_older_driver_is_not_offered_the_download(monkeypatch, driver, said):
     from localm import hwdetect
     monkeypatch.setattr(hwdetect, "platform_key", lambda: "linux")
     monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
     monkeypatch.setattr(hwdetect, "system_too_old", lambda: "")
-    monkeypatch.setattr(hwdetect, "detect", lambda: type("Card", (), {"vendors": ["nvidia"], "cuda_driver": driver})())
+    monkeypatch.setattr(hwdetect, "detect", lambda: type("Card", (), {"vendors": ["nvidia"], "cuda_caps": [(8, 9)]})())
+    monkeypatch.setattr(hwdetect, "nvidia_driver_version", lambda: driver)
     entry = catalog.get("exllama")
     catalog._card.cache_clear()
     try:
         assert catalog.runnable_here(entry) is not said
-        assert ("CUDA 13.0 or newer" in catalog.not_runnable_reason(entry)) is said
+        assert (f"needs NVIDIA driver 580 or newer. This PC has {driver}." in catalog.not_runnable_reason(entry)) is said
     finally:
         catalog._card.cache_clear()
 
@@ -309,3 +310,20 @@ def test_triton_links_the_driver_library_under_either_name(tmp_path, monkeypatch
                         lambda command, **kw: seen.append(command) or subprocess.CompletedProcess(command, 0, "", ""))
     envsetup._triton_build("/envs/x")("stub", "a.c", str(tmp_path), [], [], ["libcuda.so.1"])
     assert "/usr/lib/libcuda.so.1" in seen[0] and "-llibcuda.so.1" not in seen[0]
+
+
+@pytest.mark.parametrize("caps,said", [([(6, 1)], True), ([(7, 0)], True), ([(7, 5)], False), ([(6, 1), (8, 6)], False), ([], False)])
+def test_an_older_card_is_not_offered_the_download(monkeypatch, caps, said):
+    from localm import hwdetect
+    monkeypatch.setattr(hwdetect, "platform_key", lambda: "linux")
+    monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
+    monkeypatch.setattr(hwdetect, "system_too_old", lambda: "")
+    monkeypatch.setattr(hwdetect, "detect", lambda: type("Card", (), {"vendors": ["nvidia"], "cuda_caps": caps})())
+    monkeypatch.setattr(hwdetect, "nvidia_driver_version", lambda: "595.112.13")
+    entry = catalog.get("exllama")
+    catalog._card.cache_clear()
+    try:
+        assert catalog.runnable_here(entry) is not said
+        assert ("GTX 16 or RTX 20" in catalog.not_runnable_reason(entry)) is said
+    finally:
+        catalog._card.cache_clear()

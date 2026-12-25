@@ -96,11 +96,11 @@ def packages_folder() -> Optional[Path]:
 
 
 def _runtime_refusal() -> Optional[str]:
-    """The sentence refusing a load when this Linux or the NVIDIA driver is too old, or the
+    """The sentence refusing a load when this Linux, the NVIDIA driver or the card is too old, or the
     plugin's own packages are not installed, or None."""
     from localm.hwdetect import system_too_old
     from localm.plugins import catalog
-    too_old = system_too_old() or catalog.driver_too_old(catalog.get("exllama"))
+    too_old = system_too_old() or catalog.card_obstacle(catalog.get("exllama"))
     if too_old:
         return too_old
     if packages_folder() is not None:
