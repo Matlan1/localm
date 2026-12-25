@@ -34,10 +34,10 @@ for (const [name, end, tests, expected] of [
     "warning | Task finished, not tested: pytest is not installed"],
   ["green, a changed test", "finished", { passed: true, weaker: ["test_calc.py"] },
     "warning | Task finished, tests pass, but test_calc.py was changed after it failed"],
-  ["green, a failed test with changes", "finished", { passed: true, touched: ["a.c:3"] },
-    "check | Task finished, tests pass, with changes in a.c:3, where a test had failed: check that they are what you asked for"],
-  ["green without a name, a failed test with changes", "finished", { passed: true, unnamed: true, touched: ["a.c:3"] },
-    "check | Task finished, the tests ran and none failed, with changes in a.c:3, where a test had failed: check that they are what you asked for"],
+  ["green, changes after a failed test", "finished", { passed: true, touched: ["a.c:3"] },
+    "check | Task finished, tests pass, with changes in a.c:3 after a test had failed: check that they are what you asked for"],
+  ["green without a name, changes after a failed test", "finished", { passed: true, unnamed: true, touched: ["a.c:3"] },
+    "check | Task finished, the tests ran and none failed, with changes in a.c:3 after a test had failed: check that they are what you asked for"],
   ["green, a failed test with fewer assertions", "finished", { passed: true, weaker: ["test_calc.py"], touched: ["test_calc.py:3"] },
     "warning | Task finished, tests pass, but test_calc.py was changed after it failed: check that the changes in test_calc.py:3 are what you asked for"],
   ["green, two changed tests", "finished", { passed: true, weaker: ["test_a.py", "test_b.py"] },
@@ -109,6 +109,19 @@ for (const [code, expected] of [
     const words = readFileSync(new URL(`../localm/plugins/gui/static/i18n/${code}.json`, import.meta.url), "utf-8");
     runScript(win, `_catalog = ${words};`);
     assert.ok(line("tests fail", { red: [red(["test_add"], { old: true, stale: true })] }, ["calc.py"], win).startsWith(`close | ${expected}`));
+  });
+}
+
+for (const [code, expected] of [
+  ["de", "mit Änderungen in a.c:3, nachdem ein Test fehlgeschlagen war: prüfen Sie, ob sie das sind, was Sie wollten"],
+  ["es", "con cambios en a.c:3 después de que fallara una prueba: comprueba que sean lo que pediste"],
+  ["fr", "avec des modifications dans a.c:3 après l'échec d'un test : vérifiez que ce sont celles que vous avez demandées"],
+]) {
+  test(`changes after a failed test in ${code}`, () => {
+    const { window: win } = loadApp();
+    const words = readFileSync(new URL(`../localm/plugins/gui/static/i18n/${code}.json`, import.meta.url), "utf-8");
+    runScript(win, `_catalog = ${words};`);
+    assert.ok(line("finished", { passed: true, touched: ["a.c:3"] }, [], win).includes(`, ${expected} | `));
   });
 }
 

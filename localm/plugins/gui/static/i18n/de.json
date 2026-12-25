@@ -694,7 +694,7 @@
   "coder.final.gone": "fehlgeschlagen und nicht mehr da: {files}",
   "coder.final.testsPass": "Tests bestanden",
   "coder.final.checkChanges": "{said}: prüfen Sie, ob die Änderungen in {files} das sind, was Sie wollten",
-  "coder.final.touched": "mit Änderungen in {files}, wo ein Test fehlgeschlagen war: prüfen Sie, ob sie das sind, was Sie wollten",
+  "coder.final.touched": "mit Änderungen in {files}, nachdem ein Test fehlgeschlagen war: prüfen Sie, ob sie das sind, was Sie wollten",
   "coder.final.noneFailed": "die Tests liefen und keiner schlug fehl",
   "coder.final.notTested": "nicht getestet: {why}",
   "coder.final.weaker.one": "aber {files} wurde nach dem Fehlschlag geändert",

@@ -799,7 +799,7 @@ def test_a_test_the_task_makes_wrong_follows_the_task(tmp_path, monkeypatch, fil
     asked = _said(backend, 2)
     assert "comes from LocaLM, not from the person" in asked and "What the person asked for goes first" in asked
     assert len(backend.calls) == 4 and "[tests weakened]" not in _said(backend, 3) and agent.last_run_ok
-    assert f"[tests pass, with changes in {at}, where a test had failed: check that they are what you asked for]" in answer
+    assert f"[tests pass, with changes in {at} after a test had failed: check that they are what you asked for]" in answer
     assert "was changed after it failed" not in answer and agent._run_end.tests()["touched"] == [at]
 
 
@@ -829,7 +829,7 @@ def _became(folder: Path, path: str, before: str, after: str, coded: bool = True
     """Whether the model is asked about the failed test *path* that was *before* and is *after*, and the lines the end names."""
     tests = SessionTests(_put(folder, {path: before, "src/x.c": "\n"}))
     tests.begin()
-    tests.baseline[path] = before
+    tests.settle(SessionRun("failed", [path], failed_runs=[([path], 1, "")]))
     _put(folder, {path: after, **({"src/x.c": "int x;\n"} if coded else {})})
     tests.look()
     return bool(tests.weakened()), "".join(tests.touched()).removeprefix(path)
@@ -840,7 +840,7 @@ def test_every_change_is_named_and_fewer_assertions_are_asked_about(tmp_path, pa
     check, other, always = _CHECK[path]
     sign = "#" if path.endswith(".py") else "//"
     for after, asked, named in (
-            (check, False, ""), (f"\n  {check}  \n", False, ""), (f"{check}\n{other}", False, ":2"), (other, False, ":1"),
+            (check, False, ""), (f"\n{check}  \n", False, ""), (f"  {check}", False, ":1"), (f"{check}\n{other}", False, ":2"), (other, False, ":1"),
             ("", True, ":1"), (always, True, ":1"), (f"{sign} {check}", True, ":1")):
         assert _became(tmp_path, path, check + "\n", after + "\n") == (asked, named), after
     assert _became(tmp_path, path, check + "\n", other + "\n", coded=False) == (True, ":1")
@@ -884,6 +884,104 @@ def test_the_end_names_only_the_lines_that_were_changed(tmp_path):
     assert tests.touched() == ("test_a.py:2",) and not tests.weakened()
     _put(tmp_path, {"test_a.py": before})
     assert not tests.touched()
+
+
+_SUM = "import unittest\nfrom calc import add\nclass TestCalc(unittest.TestCase):\n    def test_add(self):\n        self.assertEqual(add(1, 2), 4)\n"
+_TEXT = "def test_text():\n    assert text() == 'a, b'\n"
+_ALL_OK = ("passed", "Ran 1 test in 0.001s\n\nOK\n")
+_ONE_RED = ("failed", "F\nFAIL: test_add (test_calc.TestCalc.test_add)\nTraceback (most recent call last):\n  File \"/w/test_calc.py\", line 5, in test_add\nAssertionError: -1 != 4\n\n"
+            "Ran 1 test in 0.001s\n\nFAILED (failures=1)\n")
+_THREE = ("test_calc.py", _SUM.replace(", 4)", ", -1)"))
+
+
+def _named(folder: Path, *steps) -> tuple[SessionTests, tuple[str, ...]]:
+    """The record of a task with the runs and changes *steps*, and what its last line names: a change is ``(file, text)`` by a write tool,
+    with True after it by a command; ``began`` is where a run in the background begins that is read as ``late``."""
+    tests, began = SessionTests(_put(folder, {"calc.py": "def add(a, b):\n    return a - b\n", "test_calc.py": _SUM, "test_text.py": _TEXT})), None
+    tests.begin()
+    for step in steps:
+        if step == "began":
+            began = tests.look()
+        elif step == "late" or step[0] in ("passed", "failed"):
+            state, output = _ONE_RED if step == "late" else step
+            tests.record("run_shell", {"command": "python -m unittest"}, {"state": state, "detail": ""}, output, **({"began": began} if step == "late" else {}))
+        else:
+            if len(step) == 2:
+                tests.keep(step[0])
+            _put(folder, {step[0]: step[1]})
+    tests.look()
+    return tests, tests.touched()
+
+
+@pytest.mark.parametrize("steps, named", [
+    ([_THREE, _ONE_RED, _ALL_OK], ()), ([("test_new.py", _TEXT), _ONE_RED, ("test_new.py", _TEXT + "\n\n"), _ALL_OK], ()),
+    ([("test_new.py", _TEXT), _ONE_RED, ("test_new.py", _TEXT.replace("a, b", "a")), _ALL_OK], ("test_new.py:2",)),
+    ([_ONE_RED, _THREE, _ALL_OK], ("test_calc.py:5",)), ([_ONE_RED, _THREE, ("test_calc.py", _SUM), _ALL_OK], ()), ([_ONE_RED, _THREE, ("test_calc.py", _SUM, True), _ALL_OK], ()),
+    ([_ONE_RED, ("test_new.py", _TEXT), ("test_new.py", _TEXT + "\n# more\n"), _ALL_OK], ()), ([_ONE_RED, ("calc.py", "def add(a, b):\n    return a + b\n"), _ALL_OK], ()),
+    ([_ONE_RED, (*_THREE, True), _ALL_OK], ("test_calc.py",)), ([_ONE_RED, (*_THREE, True), ("test_calc.py", _SUM + "# more\n"), _ALL_OK], ("test_calc.py",)),
+    ([_ONE_RED, ("test_calc.py", _SUM + "# more\n"), (*_THREE, True), _ALL_OK], ("test_calc.py:5",)),
+    ([_ONE_RED, _ALL_OK, _THREE, _ALL_OK], ("test_calc.py:5",)), ([_ONE_RED, ("passed", "Ran 1 test in 0.001s\n\nOK (skipped=1)\n"), _THREE, _ALL_OK], ("test_calc.py:5",)),
+    ([_ONE_RED, ("test_text.py", _TEXT.replace("a, b", "a,b")), _ALL_OK], ("test_text.py:2",)), ([_ONE_RED, ("test_text.py", _TEXT.replace("\n", " \n") + "\n"), _ALL_OK], ()),
+    (["began", _THREE, "late", _ALL_OK], ("test_calc.py:5",)), ([_THREE, _ALL_OK], ())],
+    ids=["changed before the first red run", "added before it", "added before it, changed after it", "changed", "put back", "put back by a command", "a new file", "only code", "changed by a command",
+         "changed by a command, then by a tool", "changed by a tool, then by a command", "a green run between", "a skipped one between", "blanks in a text, nothing failed there", "blanks at the end",
+         "changed during a run in the background", "no red run"])
+def test_every_test_file_changed_since_the_first_red_run_is_named(tmp_path, steps, named):
+    assert _named(tmp_path, *steps)[1] == named
+
+
+def test_what_each_of_two_failed_runs_names_is_known_by_its_lines(tmp_path):
+    files = {"test_a.py": _TEXT, "tests/b_test.go": "package x\n\nfunc TestB(t *testing.T) {\n\tcheck(t, 7)\n}\n"}
+    tests = SessionTests(_put(tmp_path, files))
+    tests.begin()
+    tests.settle(SessionRun("failed", list(files), failed_runs=[([name], 1, "") for name in files]))
+    _put(tmp_path, {"test_a.py": _TEXT.replace("a, b", "a"), "tests/b_test.go": files["tests/b_test.go"].replace("7", "8.5")})
+    tests.look()
+    assert tests.touched() == ("test_a.py:2", "tests/b_test.go:4")
+
+
+def test_a_folder_that_became_too_large_names_no_file_it_did_not_see(tmp_path, monkeypatch):
+    tests, _ = _named(tmp_path, _ONE_RED)
+    monkeypatch.setattr("localm.plugins.coder.session_tests.files_state", lambda cwd: None)
+    tests.look()
+    assert tests.touched() == ()
+
+
+def test_a_sub_agent_and_the_task_name_the_changes_of_each_other(tmp_path):
+    for folder, first in ((tmp_path / "a", "task"), (tmp_path / "b", "agent")):
+        task, _ = _named(folder, *([_ONE_RED] if first == "task" else []))
+        agent = SessionTests(folder)
+        agent.begin()
+        if first == "agent":
+            agent.record("run_shell", {"command": "python -m unittest"}, {"state": "failed", "detail": ""}, _ONE_RED[1])
+        agent.keep("test_calc.py")
+        _put(folder, dict([_THREE]))
+        task.take_over(agent)
+        task.look()
+        assert task.touched() == ("test_calc.py:5",)
+
+
+def test_a_test_that_did_not_run_again_stays_watched_and_the_others_are_not(tmp_path):
+    before = "def test_x():\n    assert f(1) == 2\n"
+    tests = SessionTests(_put(tmp_path, {"a.py": "\n", "test_a.py": before, "test_b.py": before}))
+    tests.begin()
+    for state, output in (("failed", "test_b.py:4: PytestUnknownMarkWarning: x\nFAILED test_a.py::test_x - assert 1 == 2\n=== 1 failed, 1 passed, 1 warning in 0.01s ===\n"),
+                          ("passed", "=== 1 passed, 1 skipped in 0.01s ===\n")):
+        tests.record("run_shell", {"command": "pytest"}, {"state": state, "detail": ""}, output)
+        assert list(tests.baseline) == ["test_a.py"]
+    _put(tmp_path, {"test_a.py": "def test_x():\n    f(1)\n"})
+    assert tests.weakened() == {"test_a.py": ["assert f(1) == 2"]}
+
+
+@pytest.mark.parametrize("tool, args", [("edit_file", {"path": "./b_test.go", "old": "t, 7", "new": "t, 8"}), ("edit_files", {"edits": [{"path": "b_test.go", "old": "t, 7", "new": "t, 8"}]}),
+                                        ("search_replace", {"pattern": "t, 7", "replacement": "t, 8", "glob": "*_test.go"})])
+def test_a_change_of_a_test_that_did_not_fail_is_named_whichever_tool_makes_it(tmp_path, monkeypatch, tool, args):
+    _put(tmp_path, {"go.mod": "module x\n", "a.go": _GO_F["a.go"], "a_test.go": _GO["a_test.go"], "b_test.go": "package x\n\nfunc TestB(t *testing.T) {\n\tcheck(t, 7)\n}\n"})
+    code = [_xml("edit_file", path="a.go", old=f"return {old}", new=f"return {new}") for old, new in ((1, 2), (2, 1))]
+    change = '<tool_call>\n' + json.dumps({"name": tool, "args": args}) + '\n</tool_call>'
+    agent, answer, _backend, _events = _session(tmp_path, monkeypatch, [code[0], "Done.", code[1], change, "Done."], [
+        (1, "--- FAIL: TestA (0.00s)\n    a_test.go:5: 1\nFAIL\nFAIL\tx\t0.1s\nFAIL\n"), (0, "--- PASS: TestA (0.00s)\n--- PASS: TestB (0.00s)\nok  \tx\t0.1s\n")])
+    assert "[tests pass, with changes in b_test.go:4 after a test had failed: check that they are what you asked for]" in answer
 
 
 def _changed_after_red(folder: Path, path: str, before: str, after: str) -> SessionTests:

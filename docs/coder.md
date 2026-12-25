@@ -279,7 +279,9 @@ On the page, the last line of a task says what the tests say:
 - `Task finished · tests pass · changed: calc.py`
 - `Task finished · the tests ran and none failed · changed: Calc.kt`. Gradle and .NET do not print which tests passed,
   and with CTest and Meson no test that passed may be named for the file.
-- `Task finished · tests pass, with changes in test_calc.py:4, where a test had failed: check that they are what you asked for`
+- `Task finished · tests pass, with changes in test_calc.py:4 after a test had failed: check that they are what you asked for`.
+  After the first failed test run, LocaLM names every test file that existed then and reads differently at the end, whether a test
+  in it failed or not. Without a line number, a command changed the file.
 - `Tests fail: test_add, test_sub · changed: calc.py`
 - `Task finished · not tested: pytest is not installed · changed: calc.py`
 - `Task ended, the answer broke off`, for a question. When work was done all the same, the task counts as finished and the line says both.

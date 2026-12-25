@@ -294,9 +294,9 @@ def lines_only_in(text: str, other: str, rel: str, what: str) -> list[str]:
 
 def changed_lines(text: str, before: str, rel: str) -> list[int]:
     """The numbers of the lines of *text*, that of the test file *rel*, that are not in *before*, and of the one that stands where
-    lines were only taken out, the last one at the end. Blanks and empty lines do not count."""
+    lines were only taken out, the last one at the end. Blanks at the end of a line and empty lines do not count."""
     from .versioncheck import line_map
-    old, new = ([("".join(line.split()), n) for n, line in enumerate(_test_lines(one, rel), 1) if line.strip()] for one in (before, text))
+    old, new = ([(line.rstrip(), n) for n, line in enumerate(_test_lines(one, rel), 1) if line.strip()] for one in (before, text))
     same = line_map([line for line, _ in old], [line for line, _ in new])
     rows = {row for row in range(len(new)) if row not in same}
     for (row, was), (after, then) in pairwise([(-1, -1), *sorted(same.items()), (len(new), len(old))]):
@@ -394,6 +394,8 @@ class SessionTests:
         self.runs: dict[str, TestRun] = {}       # the newest of each key, oldest first
         self.job_starts: list[tuple[float, dict]] = []
         self.baseline: dict[str, str] = {}
+        self.red: Optional[dict] = None    # the files as they were when the first run that failed began
+        self.kept: dict[tuple, bytes] = {}       # what a file held, by its path and its size and time then
         self.result: Optional[dict] = None
         self.uncovered: list[str] = []
         self.unproven: list[str] = []      # what the green runs are not known to cover
@@ -434,6 +436,28 @@ class SessionTests:
             _add_file(found, self.cwd, rel, _NO_DOCUMENT)
         self.now = found
         return found
+
+    def keep(self, rel: str, held: Optional[bytes] = None, was: Optional[dict] = None) -> None:
+        """Keep what the file *rel* holds, *held* when it is read already, with its size and time: those in *was*, else the
+        present ones. The write tools call it before they change a file."""
+        path, state = Path(os.path.normpath(self.cwd / rel)), {} if was is None else was
+        with contextlib.suppress(OSError, ValueError):       # it is not there, or not in the project
+            rel = path.relative_to(os.path.normpath(self.cwd)).as_posix()
+            if was is None:
+                _add_file(state, self.cwd, rel, _NO_DOCUMENT)
+            if rel in state:
+                self.kept.setdefault((rel, state[rel]), path.read_bytes() if held is None else held)
+
+    def _failed(self, began: Optional[dict], named: Iterable[str]) -> None:
+        """Keep what the test files hold that a failed run *named*, at the first one also those the task changed and the files *began* it began with."""
+        files, first = set(named), self.red is None
+        if self.red is None:
+            self.red = dict(self.now if began is None else began)
+            files.update(f for f in self.changed() if test_file_kind(f, self.cwd))
+        for rel in files:
+            self.keep(rel)
+            if first and rel not in self.now:                # one that git ignores
+                _add_file(self.red, self.cwd, rel, _NO_DOCUMENT)
 
     def moved(self, since: Optional[dict], code: bool = False) -> list[str]:
         """The files that differ between *since* and the last ``look``, with
@@ -632,11 +656,13 @@ class SessionTests:
             new.failing = {f for f in in_names if (self.cwd / f).is_file()} or shown or set(new.files)
             if not any(map(is_code, self.changed())):
                 self.failed_before |= new.names or new.failing
-            for rel in sorted(new.files | shown or self._files_of(new)):
+            named = {f for f in in_names if (self.cwd / f).is_file()} or new.files | shown or self._files_of(new)
+            self._failed(began, named)
+            for rel in sorted(named):
                 self.baseline.setdefault(rel, self._text(rel))
         new.early = bool(early)
         self._take(new)
-        for rel in list(self.baseline) if new.state == "passed" and not new.part else ():
+        for rel in list(self.baseline) if new.state == "passed" and not (new.part or self.left) else ():
             if self._covers(new, rel) and not changed_lines(self._text(rel), self.baseline[rel], rel):
                 self.baseline.pop(rel)
 
@@ -689,7 +715,10 @@ class SessionTests:
     def take_over(self, other: SessionTests) -> None:
         """Take in the test runs of *other*, the record of a sub-agent that worked in the
         same folder, as if they had run here just now."""
-        if other.cwd.resolve() != self.cwd.resolve() or not (other.last_run or other.unclear):
+        if other.cwd.resolve() != self.cwd.resolve():
+            return
+        self.kept = {**other.kept, **self.kept}
+        if not (other.last_run or other.unclear):
             return
         self.look()
         for run in list(other.runs.values()):
@@ -698,6 +727,7 @@ class SessionTests:
         self.lost |= other.lost
         for rel, text in other.baseline.items():
             self.baseline.setdefault(rel, text)
+        self.red = other.red if self.red is None else self.red
         self.cut = other.cut or self.cut
         self.unclear = dict(other.unclear)
         if other.last_run:
@@ -852,10 +882,17 @@ class SessionTests:
         return {rel: lost for rel in sorted(self.baseline) if (lost := self._lost(rel))}
 
     def touched(self) -> tuple[str, ...]:
-        """``file:lines`` of what is changed in every test file that is there and failed in this run."""
+        """``file:lines`` of what is changed in every test file that was there when the first run that failed began and still
+        is, the file alone when it is not known what it held then."""
         from .left_open import Place, in_short
-        return in_short([Place(rel, number) for rel, before in sorted(self.baseline.items()) if (self.cwd / rel).is_file()
-                         for number in changed_lines(self._text(rel), before, rel)])
+        places: list[Place] = []
+        for rel, was in sorted((self.red or {}).items()):
+            held, lang = self.kept.get((rel, was)), languages.of_file(rel)
+            if held is None and self.now.get(rel, was) == was or not (test_file_kind(rel) or lang and lang.test_inside) or not (self.cwd / rel).is_file():
+                continue
+            places += [Place(rel, line) for line in (changed_lines(self._text(rel), held.decode("utf-8", "replace"), rel) if held is not None
+                                                     else [0] if test_file_kind(rel, self.cwd) else [])]
+        return in_short(places)
 
     def _green(self, rel: str, named: bool = False) -> bool:
         """Whether a run of the whole test file *rel* passed and no code changed
@@ -947,15 +984,17 @@ class SessionTests:
         for members, code, text in runs:
             names = set(failing_ids(text)) if code else set()
             hit = {n.split("::", 1)[0] for n in names} & set(members) or set(members)
-            for rel in hit:
-                if code:
-                    self.baseline.setdefault(rel, self._text(rel))
-                elif not changed_lines(self._text(rel), self.baseline.get(rel, ""), rel):
-                    self.baseline.pop(rel, None)
+            if code:
+                self._failed(began, hit)
+            for rel in hit if code else ():
+                self.baseline.setdefault(rel, self._text(rel))
             new = TestRun("", {}, "", outcome.state, f"own {members}", self.cwd, set(members), unnamed=not code and set(members) <= outcome.unnamed,
                           failing=hit if code else set(), detail=f"exit {code}", text=text, began=began, ended=ended)
             self._count(new)
             self._take(new)
+            for rel in () if code or self.left else hit:
+                if not changed_lines(self._text(rel), self.baseline.get(rel, ""), rel):
+                    self.baseline.pop(rel, None)
 
 
 def cut_short(last_run: Optional[tuple]) -> str:

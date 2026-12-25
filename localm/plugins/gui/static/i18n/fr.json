@@ -707,7 +707,7 @@
   "coder.final.gone": "en échec et disparu : {files}",
   "coder.final.testsPass": "les tests passent",
   "coder.final.checkChanges": "{said} : vérifiez que les modifications dans {files} sont celles que vous avez demandées",
-  "coder.final.touched": "avec des modifications dans {files}, où un test avait échoué : vérifiez que ce sont celles que vous avez demandées",
+  "coder.final.touched": "avec des modifications dans {files} après l'échec d’un test : vérifiez que ce sont celles que vous avez demandées",
   "coder.final.noneFailed": "les tests ont tourné et aucun n'a échoué",
   "coder.final.notTested": "non testé : {why}",
   "coder.final.weaker.one": "mais {files} a été modifié après son échec",
