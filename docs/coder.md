@@ -153,7 +153,7 @@ type `/plan`. The agent can then only read, until you answer its plan:
 | Page | Terminal | What happens |
 |---|---|---|
 | **Approve plan** | `y` | The agent starts work and asks as usual |
-| **Approve and auto-run** | `a` | It works without asking for this task, then runs the project's check |
+| **Approve and auto-run** | `a` | It changes files and runs commands for this task without asking, then runs the project's check, if there is one |
 | **Send back** | `n`, or your changes as text | It stays in plan mode and revises the plan |
 
 ### Change direction or stop
@@ -430,7 +430,7 @@ syntax with another version and says so.
 ### Lessons from earlier sessions
 
 After a session the agent notes what it learned about the project, and uses it the next time. In privacy mode nothing is noted.
-These notes are in LocaLM's data folder, not in your project. Turn them off with **Coder episodic memory** in Settings > Plugins >
+These notes are in LocaLM's data folder, not in your project. Turn them off with **Coder learns from earlier sessions** in Settings > Plugins >
 Coder.
 
 On the page, **lessons** in the setup form lists them; you can forget, restore, merge and erase them. In a terminal:

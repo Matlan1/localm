@@ -288,9 +288,9 @@ def _resolve_languages(work_dir: Path, languages, toolchains, ci: bool,
                   "project is trusted (see --trust-hooks)."
               ))
 @click.option("--episodes", "show_episodes", is_flag=True, default=False,
-              help="List the episodic-memory lessons stored for this project and exit.")
+              help="List the lessons stored for this project and exit.")
 @click.option("--forget-episodes", "forget_episodes", is_flag=True, default=False,
-              help="Erase ALL episodic memory for this project, archive included, "
+              help="Erase ALL lessons stored for this project, archive included, "
                    "and exit.")
 @click.option("--forget-episode", "forget_episode_id", default=None, metavar="ID",
               help="Drop ONE lesson by id (see --episodes) from recall and exit. It "
@@ -866,7 +866,7 @@ def _handle_episode_flags(work_dir: Path, show_episodes: bool,
 
     if forget_episodes:
         store.clear()
-        click.echo(f"Cleared episodic memory for {work_dir} (archive included).")
+        click.echo(f"Erased all lessons for {work_dir} (archive included).")
         return True
 
     if forget_episode_id or restore_episode_id:
@@ -895,7 +895,7 @@ def _handle_episode_flags(work_dir: Path, show_episodes: bool,
 
     eps = store.all()
     if not eps:
-        click.echo("No episodic-memory lessons stored for this project yet.")
+        click.echo("No lessons stored for this project yet.")
         return True
     click.echo(f"{len(eps)} episode(s) for {work_dir}:")
     for e in eps:

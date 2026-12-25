@@ -318,7 +318,7 @@ const SAID = [
   ["the native runtime is in use (x). To repair it: close the program that uses it, then run: localm integrity --repair",
     "the native runtime is in use (x). To repair it: close the program that uses it. Then press \"Repair\" in Settings > System > Updates, under \"Integrity\"."],
   ["No managed ComfyUI is installed. Run 'localm comfy setup' first.",
-    "No managed ComfyUI is installed. Press \"Set up localm's own ComfyUI\" in Settings > Media."],
+    "No managed ComfyUI is installed. Press \"Set up LocaLM's own ComfyUI\" in Settings > Media."],
   ["Chat persistence is off (privacy mode). Set mode/chat_mode to 'log' or 'full' to enable it.",
     "Chat persistence is off (privacy mode). The person who runs LocaLM can choose \"Keep a log\" or \"Keep everything\" for \"What is kept\" in Settings > Privacy & data."],
   ["No installed model can. Pull one, for example 'localm pull owner/repo'.",
@@ -376,16 +376,16 @@ test("somebody who may not press the button reads the sentence without it", asyn
   const runtime = "It broke. Repair it with:  localm setup-llama --force";
   const packages = "It needs a package. Install it with: pip install \"localm[voice]\"";
   const none = (await page("en", NONE)).__p;
-  assert.equal(none.pageText(runtime), "It broke. Only the person who runs this localm can fix this.");
-  assert.equal(none.pageText(packages), "It needs a package. Only the person who runs this localm can fix this.");
+  assert.equal(none.pageText(runtime), "It broke. Only the person who runs this LocaLM can fix this.");
+  assert.equal(none.pageText(packages), "It needs a package. Only the person who runs this LocaLM can fix this.");
   const scoped = (await page("en", { ...NONE, settings: true })).__p;
   assert.match(scoped.pageText(runtime), /Reinstall the runtime in Settings/);
   assert.match(scoped.pageText("Network access is off. Turn it on in Settings > Server & network > Network access, "
-    + "or run: localm config net_mode ask."), /off\. Only the person who runs this localm can fix this\.$/);
+    + "or run: localm config net_mode ask."), /off\. Only the person who runs this LocaLM can fix this\.$/);
   const shared = (await page("en", ALL, true)).__p;
   assert.match(shared.pageText(packages), /While other devices can reach LocaLM, it installs no packages\..*"Install dependencies" beside voice/);
   const scopedAndShared = (await page("en", { ...NONE, plugins: true }, true)).__p;
-  assert.match(scopedAndShared.pageText(packages), /Only the person who runs this localm can fix this\.$/);
+  assert.match(scopedAndShared.pageText(packages), /Only the person who runs this LocaLM can fix this\.$/);
 });
 
 test("a toast, a line under a card, a live log and a sentence with a gap all say it", async () => {

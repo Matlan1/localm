@@ -403,6 +403,14 @@ def default_mode(surface: str) -> SessionMode:
     return _OWN_DEFAULT_MODE.get(surface, SessionMode.PRIVACY)
 
 
+def limited_chat_mode(server_mode: SessionMode) -> SessionMode:
+    """The mode a limited key's chats are kept under, *server_mode* being the running
+    server's: the chat store goes by the chat mode for every caller, but the server
+    logs such a key's chats by its own mode, so they are private only when both are."""
+    mode = effective_mode("chat")
+    return server_mode if mode == SessionMode.PRIVACY else mode
+
+
 def automatic_write_allowed(surface: str, cwd=None) -> bool:
     """
     True when localm may write conversation-derived data to disk on its own for
