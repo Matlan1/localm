@@ -436,6 +436,27 @@ test("a card the installed engine cannot use says so beside its name, in both pl
   }
 });
 
+test("ticking a card the engine cannot use claims no load on it", async () => {
+  const gpus = [{ index: 0, name: "New", total: 12 * GIB }, { index: 1, name: "Old", total: 8 * GIB, left_out: "code" }];
+  const { window } = loadApp({ fetchImpl: makeFetch([], { gpus, gpuSplitIndices: [1] }) });
+  const $ = (id) => window.document.getElementById(id);
+  assert.ok(await waitFor(() => $("perf-gpu-split-list").children.length === 2));
+  assert.equal($("perf-gpu-single-hint").hidden, true);
+  const [first, old] = $("perf-gpu-split-list").querySelectorAll("input");
+  first.checked = true;
+  first.onchange();
+  assert.ok(await waitFor(() => $("perf-gpu-ratio-list").children.length === 2));
+  assert.equal($("perf-gpu-split-order").hidden, true, "one card is left for a GGUF load");
+  first.checked = false;
+  first.onchange();
+  assert.ok(await waitFor(() => /Saved/.test(window.document.body.textContent)));
+  assert.doesNotMatch(window.document.body.textContent, /loads on GPU 1 only/);
+  first.checked = true;
+  old.checked = false;
+  old.onchange();
+  assert.ok(await waitFor(() => /loads on GPU 0/.test($("perf-gpu-single-hint").textContent)));
+});
+
 test("estimate shows 'free VRAM unknown' and no fit verdict when free is withheld", async () => {
   // free:null + fits:null is what the backend returns when the VRAM reading is
   // stale or process-blind: an untrustworthy free must not drive a fit verdict.

@@ -1279,8 +1279,9 @@ def _say_unused_card(console, self_host: str, port: int, stopped: threading.Even
                 socket.create_connection((self_host, port), 0.5).close()
             except OSError:
                 continue
-            for line in [*card_fit.notice(), *left_out_sentences()]:
-                console.print(line, style="yellow", markup=False)
+            for lines in (card_fit.notice, left_out_sentences):
+                for line in lines():
+                    console.print(line, style="yellow", markup=False)
             return
     threading.Thread(target=look, daemon=True, name="card-fit").start()
 

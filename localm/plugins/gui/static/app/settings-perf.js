@@ -514,6 +514,7 @@ export function setupMainGpuSelector() {
 // checkbox toggle can re-render the ratio row (device names) without a
 // second network round trip.
 let _lastSplitGpus = [];
+const _isLeftOut = (index) => _lastSplitGpus.some((g) => g.index === index && g.left_out);
 
 // The checked GPUs in load order: the stored gpu_split_indices order, then
 // each newly checked GPU at the end.
@@ -535,6 +536,7 @@ function _checkedInOrder(list) {
 function renderGpuSplitOrder(order) {
   const line = $("perf-gpu-split-order");
   if (!line) return;
+  order = order.filter((i) => !_isLeftOut(i));
   if (order.length < 2) { line.hidden = true; return; }
   line.textContent = t("settings.perf.splitOrder",
     { order: order.map((i) => t("settings.perf.splitOrderGpu", { index: i })).join(", ") });
@@ -609,7 +611,7 @@ function renderGpuSplitRatioRow(gpus, checkedIndices, presetRatios) {
 function renderGpuSingleHint(gpus, checkedIndices) {
   const hint = $("perf-gpu-single-hint");
   if (!hint) return;
-  if (checkedIndices.length !== 1) { hint.hidden = true; return; }
+  if (checkedIndices.length !== 1 || _isLeftOut(checkedIndices[0])) { hint.hidden = true; return; }
   const idx = checkedIndices[0];
   const gpu = gpus.find((g) => g.index === idx);
   hint.textContent = t("settings.perf.singleGpuHint",
@@ -711,7 +713,7 @@ async function _saveGpuSplit() {
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
     toast(ratioWarning ? ratioWarning
         : !value ? t("settings.perf.splitDisabledToast")
-        : value.length === 1 ? t("settings.perf.singleGpuToast", { index: value[0] })
+        : value.length === 1 && !_isLeftOut(value[0]) ? t("settings.perf.singleGpuToast", { index: value[0] })
                 : t("settings.perf.savedNextLoad"),
           !!ratioWarning);
   } catch (e) {

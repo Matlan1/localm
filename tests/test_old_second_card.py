@@ -750,7 +750,9 @@ def two(pc, monkeypatch):
 page = test_discover_route.gui_app
 
 
-def _get(page, path):
+def _get(page, path, known=True):
+    if known:
+        discover.left_out_note()            # as the start of the server or a load does
     with TestClient(page[0]) as client:
         r = client.get(path, headers=test_discover_route._hdr())
     assert r.status_code == 200, r.text
@@ -781,12 +783,18 @@ def test_the_estimate_without_a_model_counts_every_card(two, page):
         assert _get(page, "/api/vram-estimate?model=gone")["total"] == 48 * GIB
 
 
-def test_the_card_list_of_the_page_says_what_is_known_and_never_asks(two, page):
-    assert ["left_out" in g for g in _get(page, "/api/gpus")["gpus"]] == [False, False]
-    assert not two.asked
-    discover.left_out_note()
+def test_the_card_list_of_the_page_names_the_old_card(two, page):
     assert [g.get("left_out") for g in _get(page, "/api/gpus")["gpus"]] == [None, "code"]
-    assert len(two.asked) == 1
+
+
+@pytest.mark.parametrize("path", ["gpus", "discover/files?repo=o/r", "discover/search?q=x&formats=gguf",
+                                  "vram-estimate?model=m"])
+def test_the_page_never_starts_the_question(two, page, monkeypatch, tmp_path, path):
+    monkeypatch.setattr(discover, "hf_search", lambda *a, **kw: [])
+    with mock.patch("localm.config.load_registry", return_value={
+            "m": {"path": str(tmp_path / "m.gguf"), "source": "local"}}):
+        found = _get(page, "/api/" + path, known=False)
+    assert not two.asked and "left_out" not in str(found)
 
 
 def test_the_mcp_file_list_grades_against_the_card_with_code(two):
@@ -816,13 +824,16 @@ def test_the_terminal_names_the_old_card(two, cards, said):
     from localm.cli import main
     two(*cards)
     readings = _readings(*cards)
-    with _box(readings, _registry(readings, [0])):
+    with _box(readings, _registry(readings, [0])), \
+            mock.patch("localm.config.load_config", return_value=_config(
+                gpu_split_indices=[0, 1], gpu_split_ratios=None, main_gpu_index=None)):
         shown = CliRunner().invoke(main, ["gpus"])
         files = CliRunner().invoke(main, ["search", "--files", "o/r"])
     assert shown.exit_code == files.exit_code == 0, shown.output + files.output
     assert (NO_CODE in " ".join(shown.output.split())) is said
     listed = " ".join(files.output.split())
-    assert ("needs partial CPU offload" in listed) is said and ("24 GB" in listed) is said
+    assert ("needs partial CPU offload" in listed) is said
+    assert ("your main GPU's 24 GB" if said else "48 GB combined across your 2-GPU split") in listed
 
 
 @pytest.mark.parametrize("cards, said", [((NEW, OLD), [NO_CODE]), ((NEW, NEWER), [])])
@@ -847,6 +858,27 @@ def test_doctor_and_the_start_of_the_server_name_the_old_card(pc, monkeypatch, c
     for thread in set(threading.enumerate()) - before:
         thread.join(20)
     assert printed == ["first", *said]
+
+
+def test_cards_that_cannot_be_told_apart_are_named_with_the_reason(pc, monkeypatch):
+    pc(NEW, OLD)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
+    said, = discover.left_out_sentences()
+    assert "GTX 1080" in said and "CUDA_VISIBLE_DEVICES" in said
+
+
+@pytest.mark.parametrize("left_out, status, said", [
+    (["gfx1031"], "ok", "has kernels for your GPU (gfx1201)"),
+    ([], "fail", "no GPU kernels for your GPU (gfx1031)")])
+def test_doctor_reports_no_fault_for_an_old_amd_card_that_is_left_out(monkeypatch, tmp_path, left_out, status, said):
+    from localm import diagnostics
+    cards = [SimpleNamespace(arch=arch, integrated=False) for arch in ("gfx1201", "gfx1031")]
+    monkeypatch.setattr(_gpu_targets, "cards_and_kernels", lambda folder: (cards, {"gfx1201"}))
+    monkeypatch.setattr(card_code, "unfit_cards", lambda engine, ask=False: [
+        card_code.Unfit("Old", chip, 0x20, "code", "GGUF models") for chip in left_out if ask])
+    found = diagnostics.check_gpu_kernels(lambda: tmp_path)
+    assert found.status == getattr(diagnostics, status.upper())
+    assert said in found.findings[0].message
 
 
 # ------------------------------------------------------------------ nothing changes

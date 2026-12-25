@@ -771,7 +771,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         loop = asyncio.get_running_loop()
         info, status = await loop.run_in_executor(
             get_plugin_executor(),
-            lambda: vram_capacity_joined(llama=epath is not None and _is_gguf(str(epath))))
+            lambda: vram_capacity_joined(llama=epath is not None and _is_gguf(str(epath)), ask=False))
         total = info.get("total")
         free = info.get("free") if _vram_reading_trusted(info, status) else None
         if isinstance(free, int) and isinstance(total, int):

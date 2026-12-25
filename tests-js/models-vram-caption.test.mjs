@@ -52,6 +52,35 @@ for (const [formats, said] of [[["gguf"], "your 16 GB VRAM"], [["gguf", "hf"], "
   });
 }
 
+test("the settings of a GGUF load name no card the engine cannot use", () => {
+  const { window } = loadAppWithPages({ fetchImpl: okFetch });
+  const gpus = [{ index: 0, total: 16 * GIB }, { index: 1, total: 8 * GIB, left_out: "code" }, { index: 2, total: 16 * GIB }];
+  const seen = (gpu_split_indices, main_gpu_index = null) => {
+    const info = window.ggufGpuInfo({ gpus, gpu_split_indices, main_gpu_index });
+    assert.deepEqual([...info.gpus].map((g) => g.index), [0, 2]);
+    return [[...info.gpu_split_indices], info.main_gpu_index];
+  };
+  assert.deepEqual(seen([1]), [[], null]);
+  assert.deepEqual(seen([1, 2], 1), [[2], 0]);
+  assert.deepEqual(seen([0, 2], 2), [[0, 2], 2]);
+});
+
+test("the files of a repo say which memory their badges mean when a card is left out", async () => {
+  const gpus = [{ index: 0, total: 16 * GIB }, { index: 1, total: 16 * GIB, left_out: "code" }];
+  const { window } = loadAppWithPages({ fetchImpl: async (url) => ({ ok: true, status: 200, text: async () => "",
+    json: async () => (String(url).includes("/api/gpus") ? { gpus, gpu_split_indices: [] }
+      : { files: [{ file: "m.gguf", size_bytes: 20 * GIB, fit: "too-big" }], vram: { total: 16 * GIB } }) }) });
+  const open = async (cards) => {
+    const box = window.document.createElement("div");
+    await window.discoverFiles("o/r", box, window.document.createElement("button"), cards, "llm");
+    return box.textContent;
+  };
+  const text = await open(gpus);
+  assert.match(text, /your 16 GB VRAM/);
+  assert.doesNotMatch(text, /split/i, "no hint to split over the card that is left out");
+  assert.doesNotMatch(await open([gpus[0]]), /your 16 GB VRAM/);
+});
+
 test("vramBasisCaption: no split but a main GPU chosen -> that GPU, not combined", () => {
   const cap = caption();
   // vram_capacity() answers for the chosen main GPU then (an HF load runs on it).
