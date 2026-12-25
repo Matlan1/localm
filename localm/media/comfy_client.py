@@ -2292,6 +2292,33 @@ def comfy_launch_wait_seconds(cfg: Optional[dict] = None) -> int:
     return max(30, wait_seconds)
 
 
+class ComfyNotRunning(str):
+    """The text of a refused ``ensure_comfy``, and why ComfyUI is not running for a page that
+    says it in its own words. ``facts`` holds ``reason``: ``held`` (the port is taken),
+    ``unsettled`` (localm's own ComfyUI is not whole), ``redirect``, ``noStart`` (nothing to
+    start it with; ``folder`` is the one that was searched, ``starters`` the file names looked
+    for), ``ended`` (the start file stopped at once with ``code``), ``cannotStart`` (``command``)
+    or ``tooSlow`` (no answer after ``seconds``). It also has ``api_url``, and ``detail`` with
+    the error or the end of ComfyUI's output where there is one."""
+
+    facts: dict
+
+    def __new__(cls, text: str, reason: str = "", api_url: str = "", **facts):
+        said = super().__new__(cls, text)
+        said.facts = {"reason": reason, "api_url": api_url, **{k: v for k, v in facts.items() if v}}
+        return said
+
+
+COMFY_MISSING_EVENT = "comfy_missing"
+
+
+def push_not_running(job, said: str) -> None:
+    """Push the ``COMFY_MISSING_EVENT`` of a ``ComfyNotRunning`` *said* onto *job* ahead of
+    its text line. Does nothing for any other text."""
+    if isinstance(said, ComfyNotRunning):
+        job.push({"type": COMFY_MISSING_EVENT, **said.facts, "text": str(said)})
+
+
 def ensure_comfy(api_url: Optional[str] = None, on_progress=None,
                  wait_seconds: Optional[int] = None,
                  launch_cmd: Optional[str] = None,
@@ -2309,7 +2336,7 @@ def ensure_comfy(api_url: Optional[str] = None, on_progress=None,
     keys (kept for callers not yet migrated to per-plugin config).
 
     Returns (ok, message); the message explains what to configure when
-    nothing could be launched.
+    nothing could be launched, and is a ``ComfyNotRunning`` whenever ok is False.
 
     The whole decide-then-launch sequence is serialized per api_url via
     _launch_lock_for() - see that lock's own module-level comment. The cheap
@@ -2374,7 +2401,7 @@ def _stop_own_comfy_for_relaunch(api_url: str) -> tuple[bool, str]:
     recorded handle, keep its console log as ``<log>.prev``, and wait for the
     port to be released. Caller must hold ``_launch_lock_for(api_url)``.
 
-    Returns ``(True, "")`` once the port is free, or ``(False, message)`` naming
+    Returns ``(True, "")`` once the port is free, or ``(False, ComfyNotRunning)`` naming
     the holder when the port is still held after the wait."""
     proc = _take_spawned(api_url)
     mark_comfy_dead(api_url)
@@ -2384,13 +2411,14 @@ def _stop_own_comfy_for_relaunch(api_url: str) -> tuple[bool, str]:
             if proc.poll() is None:
                 _kill_process_tree(proc)
         except Exception as e:
-            return False, f"Could not stop the ComfyUI localm launched: {e}"
+            return False, ComfyNotRunning(f"Could not stop the ComfyUI localm launched: {e}", "held", api_url, detail=str(e))
         from localm.media import comfy_launch_record
         comfy_launch_record.drop_pid(api_url, getattr(proc, "pid", None))
     if not _wait_for_port_release(api_url):
         holder = comfy_port_holder(api_url)
         if holder is not None:
-            return False, comfy_port_held_message(api_url, holder)
+            return False, ComfyNotRunning(comfy_port_held_message(api_url, holder), "held", api_url,
+                                          holder=holder.get("name"), pid=holder.get("pid"))
     try:
         log_path = comfy_launch_log_path(api_url)
         if log_path.is_file():
@@ -2450,7 +2478,8 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
     if workdir and Path(workdir) == managed_comfy_paths().root:
         unsettled = why_managed_comfy_is_unsettled()
         if unsettled:
-            return False, f"The managed ComfyUI cannot be started now: {unsettled}"
+            return False, ComfyNotRunning(f"The managed ComfyUI cannot be started now: {unsettled}",
+                                          "unsettled", api_url, detail=unsettled)
 
     # Resolve the ComfyUI folder (working dir): explicit arg / managed, then
     # config. It anchors both launcher discovery and the cwd a relative
@@ -2474,11 +2503,11 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
     if not launch_cmd:
         redirect = _redirect_detail(api_url)
         if redirect:
-            return False, (
+            return False, ComfyNotRunning(
                 f"The server at {api_url} is not answering as ComfyUI: {redirect}. "
                 "Point localm at the address ComfyUI itself serves, without a proxy "
-                "that redirects.")
-        return False, (
+                "that redirects.", "redirect", api_url, detail=redirect)
+        return False, ComfyNotRunning(
             f"ComfyUI is not reachable at {api_url}.\n"
             "Point localm at your ComfyUI install so it can start it for you:\n"
             '  localm config comfy_workdir "<path-to-your-ComfyUI-folder>"\n'
@@ -2487,8 +2516,9 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
             "To name a specific launcher instead of auto-detecting:\n"
             '  localm config comfy_launch_cmd "<path>\\launch-comfyui.bat"\n'
             "Or start ComfyUI yourself first (default http://127.0.0.1:8188), or "
-            "set the FLUX_API_URL environment variable if it runs elsewhere."
-        )
+            "set the FLUX_API_URL environment variable if it runs elsewhere.",
+            "noStart", api_url, folder=str(workdir or ""),
+            starters=list(_LAUNCHER_NAMES_WIN if os.name == "nt" else _LAUNCHER_NAMES_POSIX))
 
     # Honour the configurable timeout when the caller did not pin one (see
     # comfy_launch_wait_seconds). The 30s floor applies unconditionally, even
@@ -2586,11 +2616,13 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
             _take_spawned(api_url)         # it died; drop the dead handle
             comfy_launch_record.drop_pid(api_url, _proc_pid)
             detail = _launch_log_tail(launch_log_path)
-            return False, (
+            return False, ComfyNotRunning(
                 f"ComfyUI launcher exited immediately with code {proc.returncode}."
-                + (f" Its captured output:\n{detail}" if detail else ""))
+                + (f" Its captured output:\n{detail}" if detail else ""),
+                "ended", api_url, code=proc.returncode, detail=detail)
     except Exception as e:
-        return False, f"Could not launch ComfyUI ({launch_cmd}): {e}"
+        return False, ComfyNotRunning(f"Could not launch ComfyUI ({launch_cmd}): {e}", "cannotStart", api_url,
+                                      command=str(launch_cmd), detail=str(e))
     finally:
         # Close the PARENT's copy of the log handle on every path: the child
         # inherited its own dup'd descriptor, so leaving this open would leak a
@@ -2622,12 +2654,11 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
     redirect = _redirect_detail(api_url)
     if redirect:
         log_hint = f" The server at {api_url} {redirect}.{log_hint}"
-    return False, (
+    return False, ComfyNotRunning(
         f"ComfyUI did not come up within {launch_wait_text(wait_seconds)}. If it is "
         "just a slow first (ZLUDA / ROCm) start, raise 'ComfyUI launch timeout (s)' in "
         "Settings > Media (or run: localm config comfy_launch_timeout 600)."
-        f"{log_hint}"
-    )
+        f"{log_hint}", "tooSlow", api_url, seconds=int(wait_seconds), detail=redirect or tail)
 
 
 def launch_wait_text(seconds: float) -> str:
