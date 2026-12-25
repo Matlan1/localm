@@ -389,16 +389,10 @@ def test_main_threads_detection_from_warn_off_profile_into_cuda_dialogue(monkeyp
 
 def test_main_threads_cuda_line_detection_on_linux(monkeypatch, tmp_path):
     """nvidia_preflight()/_cuda_setup_dialogue() must be reached on Linux, not
-    only win32. Without it a cuda-13-line GPU gets the cuda-12 line - a build
-    with no kernels for that architecture - and no with_cudart, skipping the
-    PyPI cudart runtime fetch. That runtime still LOADS (a valid cuda-12
-    binary, so the ABI check passes) and registers zero usable GPU devices.
-    _resolve_backend_asset/_fetch_cuda_runtime_libs already handle cuda-13 on
-    Linux (test_linux_cuda_runtime_provisioning.py); this covers main()
-    detecting and passing it through."""
+    only win32, so that the build picked for the card is the one fetched, with
+    its CUDA libraries."""
     monkeypatch.setattr(sl.sys, "platform", "linux")
-    # A real Blackwell compute capability; NvidiaInfo.cuda_line resolves it to
-    # "cuda-13".
+    monkeypatch.setattr(sl.cuda.platform, "libc_ver", lambda: ("glibc", "2.39"))
     monkeypatch.setattr(sl, "nvidia_preflight", lambda: sl.NvidiaInfo(
         present=True, gpu_name="NVIDIA RTX PRO 4000 Blackwell",
         driver_version="580.65", cuda_capability=CUDA13,
@@ -422,9 +416,7 @@ def test_main_threads_cuda_line_detection_on_linux(monkeypatch, tmp_path):
     runner = CliRunner()
     result = runner.invoke(sl.main, ["--backend", "cuda", "--yes"])
     assert result.exit_code == 0, result.output
-    assert calls == [("cuda", True, "cuda-13")], (
-        "on Linux, a real Blackwell GPU must reach _provision_backend with "
-        "with_cudart=True and cuda_line='cuda-13', not the module default")
+    assert calls == [("cuda", True, "cuda-12-upstream")]
 
 
 # ---------------- real click.confirm: reprompt + stray-input handling ------ #

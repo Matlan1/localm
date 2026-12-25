@@ -16,7 +16,7 @@ If you chose "Straight to the GUI" during setup, the page opens without the laun
 
 ## 2. Get a model
 
-With no model installed, the page opens on **Models**. Under **Add a model**, pick a name from **Curated shortcuts** and press
+With no model installed, the page opens on **Models**. Under **Add a model**, pick a name from **Recommended models** and press
 **Add**:
 
 | Name | Download | Good for |

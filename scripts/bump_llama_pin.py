@@ -30,6 +30,8 @@ WHAT IT CHECKS BEFORE WRITING:
     PASS set (a dry run only warns about a mismatch; ``--write`` refuses);
   * the release has a sha256 digest for every asset and at least
     ``MIN_ASSETS`` of them;
+  * with ``--write``: the CUDA builds of the target tag have code for the GPU chips
+    localm's table states (``cuda_builds.check``, downloads about 1.1 GB);
   * every ``tokenizer.ggml.pre`` string the target tag accepts is covered by the
     pre-tokenizer guard (``check_pretokenizer_redos.check_names``);
   * each edited region is found exactly once.
@@ -73,6 +75,7 @@ SETUP_PATH = REPO / "localm" / "setup_llama" / "pins.py"
 API_PATH = REPO / "localm" / "inference" / "backends" / "llamacpp" / "_api.py"
 MTP_SCRIPT = REPO / "scripts" / "check_mtp_arch_allowlist.py"
 REDOS_SCRIPT = REPO / "scripts" / "check_pretokenizer_redos.py"
+CUDA_SCRIPT = REPO / "scripts" / "cuda_builds.py"
 
 UPSTREAM_REPO = "ggml-org/llama.cpp"
 CUDA_LINUX_REPO = "hybridgroup/llama-cpp-builder"
@@ -219,6 +222,22 @@ def check_pretokenizer_names(tag: str) -> None:
     if problems:
         raise Refused(f"the pre-tokenizer guard does not cover llama.cpp {tag}:\n  "
                       + "\n  ".join(problems))
+
+
+def check_cuda_builds(tag: str, names) -> None:
+    """Raise Refused when the CUDA archives of *tag* have code for other GPU chips than
+    ``pins._CUDA_BUILDS`` states, or need another glibc (scripts/cuda_builds.py). *names*:
+    the asset names of upstream's release."""
+    spec = importlib.util.spec_from_file_location("cuda_builds", CUDA_SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    try:
+        found = mod.check(tag, names=names)
+    except Exception as e:
+        raise Refused(f"could not read the CUDA archives of {tag}: {type(e).__name__}: {e}") from e
+    if found:
+        raise Refused("localm/setup_llama/pins.py does not describe the CUDA builds of "
+                      f"{tag}; correct the table first:\n  " + "\n  ".join(found))
 
 
 # --------------------------------------------------------------------------- #
@@ -456,6 +475,10 @@ def main(argv=None) -> int:
         print(f"reading the {tag} Linux CUDA assets of {CUDA_LINUX_REPO} ...")
         cuda_linux = fetch_cuda_linux_digests(tag)
         print(f"  {len(cuda_linux)} assets with sha256 digests")
+
+        if args.write:
+            print(f"reading the GPU chips of the {tag} CUDA archives ...")
+            check_cuda_builds(tag, digests)
 
         new_setup, new_api = rewrite(setup_text, api_text, tag, digests, archs, cuda_linux)
     except Refused as e:

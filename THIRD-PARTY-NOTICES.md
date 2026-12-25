@@ -87,6 +87,7 @@ the license texts too:
 | AMD ROCm runtime libraries (GPU builds) | Permissive (MIT / BSD-style); see AMD's distribution |
 | LLVM OpenMP runtime (`libomp`, upstream Windows builds) | Apache-2.0 WITH LLVM-exception; kept beside it as `LICENSE.llvm-openmp` |
 | libgomp (GCC's OpenMP runtime, Linux; from Debian's `libgomp1` package) | GPL-3.0-or-later WITH GCC Runtime Library Exception 3.1; `setup-llama` writes the notice beside it as `LICENSE.libgomp` |
+| libstdc++ (GCC's C++ library, only on a Linux with an older one; from Debian's `libstdc++6` package) | GPL-3.0-or-later WITH GCC Runtime Library Exception 3.1; `setup-llama` writes the notice beside it as `LICENSE.libstdcxx` |
 
 Two more native runtimes are downloaded from their upstream releases at the user's request. This repository does not redistribute
 them, and localm adds or removes no license file:
@@ -103,7 +104,7 @@ NVIDIA's CUDA license terms apply to them. They are downloaded only when the use
 - On Linux from NVIDIA's own PyPI packages: `nvidia-cuda-runtime`, `nvidia-cublas` and their `-cu12` variants, which declare
   `LicenseRef-NVIDIA-Proprietary`. Each package's license file stays beside the libraries as `LICENSE.<package>`, for example
   `LICENSE.nvidia-cublas-cu12`.
-- On Windows, and for llama.cpp on Linux ARM64, from the `cudart` bundle of the upstream llama.cpp or stable-diffusion.cpp release.
+- On Windows, and for llama.cpp on Linux ARM64 and for some cards on Linux x64, from the `cudart` bundle of the upstream llama.cpp or stable-diffusion.cpp release.
   These bundles carry no license file, so localm writes `LICENSE.nvidia-cuda` beside the libraries. It names
   [NVIDIA's CUDA license](https://docs.nvidia.com/cuda/eula/index.html).
 

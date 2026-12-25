@@ -81,7 +81,7 @@ test("a keyed peer asks for its key and sends it", async () => {
   const input = doc.querySelector("#modal input[type=password]");
   assert.ok(input, "a key field for a peer that needs its key");
   input.value = "peer-key";
-  modalButton(doc, "Route").click();
+  modalButton(doc, "Send them there").click();
   await pending;
   const accept = calls.find((c) => c.url === "/v1/models/shared/peer-route");
   assert.equal(accept.body.api_key, "peer-key");

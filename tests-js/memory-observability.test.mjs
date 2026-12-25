@@ -40,9 +40,9 @@ test("F11: buildMemoryChip shows count + facts + degrade reason and opens the mo
   });
   assert.equal(chip.textContent, "2");
   assert.ok(chip.querySelector('[data-icon-name="memory"]'), "shows the memory icon");
-  assert.match(chip.title, /2 remembered facts/);
+  assert.match(chip.title, /2 memories used/);
   assert.match(chip.title, /User prefers metric units/);
-  assert.match(chip.title, /keyword match only/);   // degrade label surfaced
+  assert.match(chip.title, /searched by keywords only/);   // degrade label surfaced
 
   // Clicking opens the memory modal.
   const modal = window.document.getElementById("modal");

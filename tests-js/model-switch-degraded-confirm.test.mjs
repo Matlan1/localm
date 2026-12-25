@@ -64,8 +64,8 @@ test("the question is German when the GUI is", async () => {
   await window.__p;
   window.__data = MOE;
   runScript(window, "window.__text = confirmLoadText(window.__data);");
-  assert.match(window.__text, /^'coder' passt nicht: Selbst mit seinen Experten im System-RAM/);
-  assert.match(window.__text, /nach dem Entladen wären etwa 3000 MB frei \(entladen würden: 'chat-model', die gemeinsamen Modelle/);
+  assert.match(window.__text, /^„coder“ passt nicht: Auch wenn ein Teil davon \(die Experten\) im Arbeitsspeicher liegt/);
+  assert.match(window.__text, /nach dem Entladen wären etwa 3000 MB frei \(entladen würden: „chat-model“, die gemeinsam benutzten Modelle/);
 });
 
 test("the sidebar switch dialog shows the worded question", async () => {
@@ -151,8 +151,8 @@ test("the ask policy's question names what it unloads and what it frees", () => 
                     peers: ["'big' (port 9000)"], freed_mb: 4000 };
   runScript(window, "window.__text = confirmLoadText(window.__data);");
   assert.equal(window.__text,
-    "Loading 'coder' unloads 'chat-model', 'big' (port 9000) of another localm "
-    + "instance, which frees about 4000 MB of VRAM.");
+    "Loading 'coder' unloads 'chat-model', 'big' (port 9000) of another LocaLM, "
+    + "which frees about 4000 MB of VRAM.");
 });
 
 const RAM = {

@@ -656,7 +656,7 @@ def test_cli_show_full_definition(home):
     assert f"Job {job_id}" in r.output and "auditme" in r.output
     assert "kind:        coder" in r.output
     assert "state:       enabled" in r.output
-    assert "schedule:    every 1800s" in r.output
+    assert "schedule:    Every 30 minutes  (1800 s)\n" in r.output
     assert f"cwd:         {home}" in r.output
     assert "scope:       tests/**" in r.output
     assert "allow_shell: yes" in r.output
@@ -684,7 +684,7 @@ def test_cli_show_defaults_for_non_coder_job(home):
     r = cli.invoke(main, ["show", job_id])
     assert r.exit_code == 0, r.output
     assert "kind:        chat" in r.output
-    assert "schedule:    cron '0 9 * * 1-5'" in r.output
+    assert "schedule:    Monday to Friday at 09:00  (cron '0 9 * * 1-5')\n" in r.output
     assert "cwd:         -" in r.output
     assert "scope:       -" in r.output
     assert "collection:  -" in r.output

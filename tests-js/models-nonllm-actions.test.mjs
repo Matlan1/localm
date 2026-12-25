@@ -57,7 +57,7 @@ for (const type of TYPES) {
     const model = { name: "m-" + type, model_type: type, active: false, loaded: false, size_bytes: 10 };
     const { window } = loadAppWithPages({ fetchImpl: makeFetch([model], []) });
     const labels = (await rowButtons(window, model.name)).map((b) => b.textContent);
-    for (const want of ["info", "alias", "rename", "remove"]) {
+    for (const want of ["info", "other name", "rename", "remove"]) {
       assert.ok(labels.includes(want), `${type} row must offer ${want}, got ${JSON.stringify(labels)}`);
     }
     if (type === "llm") {
@@ -78,7 +78,7 @@ test("models actions: alias, rename and remove on a diffusion row post to the ex
     await buttons.find((b) => b.textContent === label).onclick();
     await tick(3);
   };
-  await click("alias");
+  await click("other name");
   await click("rename");
   buttons.find((b) => b.textContent === "remove").onclick();
   await tick(3);

@@ -880,11 +880,11 @@ for (const lang of ["en", "de"]) {
   test(`history sent to the model holds no UI tool markers or UI-language text (${lang})`, async () => {
     const { window, messages } = await historySent(lang);
     const display = window.formatToolCalls('<tool_call>{"name": "web_search", "args": {"query": "x"}}</tool_call>');
-    assert.match(display, lang === "de" ? /Web-Suche/ : /web search/,
+    assert.match(display, lang === "de" ? /Websuche/ : /web search/,
       "control: the DISPLAY transform is localized in this locale");
     const sent = JSON.stringify(messages.filter((m) => m.role !== "system"));
     assert.doesNotMatch(sent, /\u{1F310}/u, "no globe marker");
-    assert.doesNotMatch(sent, /web search:|read page:|web request:|Web-Suche:|Seite lesen:|Web-Anfrage:/i,
+    assert.doesNotMatch(sent, /web search:|read page:|web request:|Websuche:|Seite lesen:|Web-Anfrage:/i,
       "no UI-language tool text");
     const asst = messages.filter((m) => m.role === "assistant").map((m) => m.content);
     assert.deepEqual(asst, [

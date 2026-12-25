@@ -207,20 +207,44 @@ def test_a_failed_optional_check_still_fails_the_run(cf):
     assert cf.finalize(r) == 1
 
 
-def test_a_failed_advisory_check_is_reported_but_does_not_decide_the_verdict(cf):
-    r = _all_pass(cf, music_gpu=("FAIL", False))
-    assert cf.finalize(r) == 0 and r["verdict"] == "PASS"
-    assert "advisory check failed" in r["why"] and "music_gpu" in r["why"]
+class _Models:
+    COMPONENTS = ("dit",)
+    DEFAULT_FILES = {"dit": "d.gguf"}
+    DEFAULT_REPO = "someone/music"
 
 
-def test_a_failed_advisory_check_never_hides_a_real_failure(cf):
-    r = _all_pass(cf, music_gpu=("FAIL", False), music_plan=("FAIL", True))
-    assert cf.finalize(r) == 1 and "music_plan" in r["why"]
+def _music(cf, monkeypatch, tmp_path, backend):
+    """Run the music checks for *backend* with the model file and the generation
+    replaced. Returns the receipt and the (planner, backend) of each track."""
+    made = []
+    monkeypatch.setitem(cf.MODELS, "music", {
+        "repo": "someone/music", "revision": "r", "files": {"d.gguf": (1, "0" * 64)}})
+    monkeypatch.setattr(cf, "ensure_model", lambda *a: tmp_path / "d.gguf")
+    monkeypatch.setattr(cf, "model_record", lambda *a: {})
+    monkeypatch.setattr(cf, "run_music", lambda ctx, plan, cfg, used: (
+        made.append((plan, used)) or (True, "ok")))
+    ctx = cf.Ctx("v9.9", False, tmp_path, tmp_path / "cache", None, None)
+    ctx.backend = backend
+    receipt = cf.new_receipt("v9.9", False)
+    cf._music_checks(ctx, receipt, _Models)
+    return receipt, made
 
 
-def test_only_music_on_the_gpu_is_advisory(cf):
-    assert cf.ADVISORY_CHECKS == ("music_gpu",)
-    assert not set(cf.ADVISORY_CHECKS) & set(cf.ALWAYS_REQUIRED)
+def test_both_tracks_are_made_on_the_backend_under_test(cf, monkeypatch, tmp_path):
+    receipt, made = _music(cf, monkeypatch, tmp_path, "vulkan")
+    assert made == [(False, "vulkan"), (True, "vulkan")]
+    for name in ("music_generate", "music_plan"):
+        assert receipt["checks"][name]["status"] == "PASS"
+        assert receipt["checks"][name]["required"] is True
+
+
+def test_no_track_is_made_on_the_processor(cf, monkeypatch, tmp_path):
+    receipt, made = _music(cf, monkeypatch, tmp_path, "cpu")
+    assert made == []
+    for name in ("music_generate", "music_plan"):
+        assert receipt["checks"][name]["status"] == "SKIP"
+        assert receipt["checks"][name]["required"] is True
+        assert "graphics card" in receipt["checks"][name]["detail"]
 
 
 def test_a_skipped_optional_check_does_not_block_PASS(cf):

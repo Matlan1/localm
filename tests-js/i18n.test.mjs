@@ -128,8 +128,8 @@ test("tn() selects the one/other form from Intl.PluralRules in both languages", 
   assert.equal(evalIn(en, 'tn("chat.share.imagesIn", 1)'), "1 image shared into chat");
   assert.equal(evalIn(en, 'tn("chat.share.imagesIn", 3)'), "3 images shared into chat");
   const de = (await loadIn("de")).window;
-  assert.equal(evalIn(de, 'tn("chat.share.imagesIn", 1)'), "1 Bild in den Chat geteilt");
-  assert.equal(evalIn(de, 'tn("chat.share.imagesIn", 3)'), "3 Bilder in den Chat geteilt");
+  assert.equal(evalIn(de, 'tn("chat.share.imagesIn", 1)'), "1 geteiltes Bild an die Unterhaltung angehängt");
+  assert.equal(evalIn(de, 'tn("chat.share.imagesIn", 3)'), "3 geteilte Bilder an die Unterhaltung angehängt");
 });
 
 test("tn() falls back to the .other form when the selected category is absent", async () => {
@@ -384,7 +384,7 @@ test("text painted by JS is redrawn when the language changes", async () => {
     `expected the English empty state, got ${JSON.stringify(blurb().slice(0, 120))}`);
   runScript(window, 'window.__p = applyLanguage("de");');
   await window.__p;
-  assert.ok(blurb().includes("Alles bleibt auf diesem Rechner"),
+  assert.ok(blurb().includes("Alles bleibt auf diesem Computer"),
     `the chat empty state must be rebuilt in German, got ${JSON.stringify(blurb().slice(0, 120))}`);
 });
 
@@ -499,7 +499,7 @@ test("the privacy hint the app itself paints follows a later language change", a
   runScript(window, 'window.__q = applyLanguage("de");');
   await window.__q;
   assert.equal(hint().textContent, "Privatmodus - nur diese Sitzung");
-  assert.ok(hint().getAttribute("title").startsWith("Der Chat l"),
+  assert.ok(hint().getAttribute("title").startsWith("Privatmodus: Unterhaltungen werden nicht gespeichert"),
     `the hint's tooltip must follow too, got ${hint().getAttribute("title")}`);
 });
 
@@ -637,20 +637,20 @@ test("the models page redraws its table headers and row badges when the language
     const activeTag = () => window.document.querySelector("#models-table .active-tag");
     const visionPill = () => window.document.querySelector("#models-table .cap-badge.cap-vision");
 
-    assert.equal(roleHeader() && roleHeader().textContent, "Role", "starts in English");
+    assert.equal(roleHeader() && roleHeader().textContent, "Type", "starts in English");
     assert.equal(activeTag() && activeTag().textContent, "active");
-    assert.equal(visionPill() && visionPill().textContent, "vision");
+    assert.equal(visionPill() && visionPill().textContent, "reads images");
 
     runScript(window, 'window.__p = applyLanguage("de");');
     await window.__p;
-    assert.ok(await waitFor(() => roleHeader() && roleHeader().textContent === "Rolle"),
+    assert.ok(await waitFor(() => roleHeader() && roleHeader().textContent === "Typ"),
       "the table must be redrawn after the language change");
 
-    assert.equal(roleHeader() && roleHeader().textContent, "Rolle",
+    assert.equal(roleHeader() && roleHeader().textContent, "Typ",
       "the table header must be rebuilt in German");
     assert.equal(activeTag() && activeTag().textContent, "aktiv",
       "the active tag must be rebuilt in German");
-    assert.equal(visionPill() && visionPill().textContent, "Vision",
+    assert.equal(visionPill() && visionPill().textContent, "liest Bilder",
       "the vision capability pill must be rebuilt in German too");
   });
 
@@ -919,7 +919,7 @@ test("the chat drawer's Max tokens field says what blank or 0 does, in every lan
     const { window } = await loadIn("en");
     const box = window.document.getElementById("p-max-tokens");
     const en = evalIn(window, 'I18N_EN["chat.maxTokens.title"]');
-    assert.match(en, /Blank or 0 uses Max tokens per reply/);
+    assert.match(en, /Blank or 0 uses "Max tokens per reply"/);
     assert.equal(box.getAttribute("title"), en);
     assert.equal(box.getAttribute("min"), "0", "0 is a value the field accepts");
     for (const [id, cat] of Object.entries(CATALOGS)) {
