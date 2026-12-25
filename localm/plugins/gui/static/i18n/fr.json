@@ -5349,6 +5349,7 @@
   "comfyCard.why.ownStopped": "Le ComfyUI propre à LocaLM s'est arrêté avec une erreur au lancement. Si un nouvel essai n'aide pas, supprimez-le dans Paramètres > Médias et installez-le de nouveau.",
   "comfyCard.why.noFile": "Le dossier {folder} ne contient aucun fichier qui lance ComfyUI.",
   "comfyCard.why.ended": "Le fichier de lancement de ComfyUI s'est arrêté avec une erreur (code {code}).",
+  "comfyCard.why.stopped": "ComfyUI a été arrêté avant la fin de son démarrage.",
   "comfyCard.why.cannotStart": "La commande qui lance ComfyUI n'a pas pu être exécutée : {command}. Corrigez « ComfyUI : commande de lancement ».",
   "comfyCard.why.tooSlow": "ComfyUI n'a pas répondu en {count} secondes. Le premier lancement peut durer plus longtemps, ou ComfyUI s'est arrêté avec une erreur.",
   "comfyCard.folder": "Choisir le dossier de ComfyUI",

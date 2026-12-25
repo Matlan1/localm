@@ -3,12 +3,13 @@
 import copy
 import json
 import os
+import threading
 import time
 
 import pytest
 from fastapi.testclient import TestClient
 
-from localm.media import comfy_client
+from localm.media import comfy_client, comfy_launch_record
 from tests.test_media_paths import _media_app
 
 URL = "http://127.0.0.1:18188"
@@ -57,7 +58,29 @@ def test_a_start_that_dies_while_localm_waits_is_told_at_once(tmp_path):
     assert not ok and said.facts["reason"] == "ended" and said.facts["code"] == 3
     assert said.facts["detail"].splitlines() == ["loading torch", "no module named torchsde"]
     assert 2 < time.monotonic() - began < 60
-    assert comfy_client.spawned_pid(URL) is None
+    assert URL not in comfy_client._spawned_procs
+    assert not comfy_launch_record.record_path(URL).exists()
+
+
+def test_a_start_that_localm_stops_is_not_told_as_an_error(tmp_path):
+    _script(tmp_path, "ping -n 40 127.0.0.1 >nul" if os.name == "nt" else "sleep 39")
+    stopper = threading.Timer(2, comfy_client.stop_comfy, [URL])
+    stopper.start()
+    ok, said = comfy_client.ensure_comfy(URL, workdir=str(tmp_path), wait_seconds=30)
+    stopper.join()
+    assert not ok and said.facts == {"reason": "stopped", "api_url": URL}
+
+
+def test_a_start_file_that_leaves_comfyui_running_is_waited_for(tmp_path, monkeypatch):
+    leave = 'start "" /b ping -n 7 127.0.0.1 >nul' if os.name == "nt" else "sleep 6 &"
+    _script(tmp_path, leave, "exit 3")
+    began = time.monotonic()
+    monkeypatch.setattr(comfy_client, "_comfy_alive", lambda *a, **k: time.monotonic() - began > 3)
+    assert comfy_client.ensure_comfy(URL, workdir=str(tmp_path)) == (True, "ComfyUI is up.")
+    monkeypatch.setattr(comfy_client, "_comfy_alive", lambda *a, **k: False)
+    began = time.monotonic()
+    ok, said = comfy_client.ensure_comfy(URL, workdir=str(tmp_path), wait_seconds=60)
+    assert not ok and said.facts["reason"] == "ended" and 4 < time.monotonic() - began < 40
 
 
 def test_localms_own_comfyui_is_told_from_the_persons(tmp_path, monkeypatch):
@@ -66,7 +89,9 @@ def test_localms_own_comfyui_is_told_from_the_persons(tmp_path, monkeypatch):
     monkeypatch.setattr(managed_comfy, "is_managed_comfy_installed", lambda: True)
     monkeypatch.setattr(managed_comfy, "managed_comfy_workdir", lambda *a: str(tmp_path))
     monkeypatch.setattr(managed_comfy, "managed_comfy_launch_cmd", lambda *a: f'"{script}"')
-    assert comfy_client.ensure_comfy(URL)[1].facts == {"reason": "ended", "api_url": URL, "code": 3, "own": True}
+    for cfg in ({}, {"comfy_disable_auto_launch": True}):
+        monkeypatch.setattr("localm.config.load_config", lambda: cfg)
+        assert comfy_client.ensure_comfy(URL)[1].facts == {"reason": "ended", "api_url": URL, "code": 3, "own": True}
     monkeypatch.setattr(managed_comfy, "managed_comfy_launch_cmd", lambda *a: f'"{tmp_path / "gone" / "python"}" main.py')
     said = comfy_client.ensure_comfy(URL)[1]
     assert said.facts["reason"] == "cannotStart" and said.facts["own"] is True

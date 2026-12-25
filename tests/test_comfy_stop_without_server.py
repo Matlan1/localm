@@ -152,6 +152,7 @@ def _fake_launch(monkeypatch, pid: int, *, exits_at_once: bool = False):
         return calls["n"] > 2
 
     monkeypatch.setattr(cc, "_comfy_alive", _comfy_up)
+    monkeypatch.setattr(cc, "_left_running", lambda pid: False)
     monkeypatch.setattr(time, "sleep", lambda s: None)
 
     class _Proc:
