@@ -95,6 +95,10 @@ def test_into_a_release_without_the_gate_its_gate_files_go_in_a_plan_of_their_ow
     mover.write_plan(update.root, ID, files)
     rest = mover.plan_gate(update.root, ID, 0, um.stated(new), old["files"], protect=[])
     assert rest.number == files.number + 1
+    another = {rel: {"sha256": "0" * 64, "size": 1} for rel in old["files"]}   # of another version
+    for checked in (True, False):
+        plan = mover.plan_gate(update.root, ID, 0, um.stated(new), another, protect=[], checked=checked)
+        assert any(op.edited for op in plan.ops) == checked
     order = [op.path for op in rest.ops]
     assert len(order) > 2 and order[-1] == "localm/procs.py"
     assert order[:-1] == [p for p in mover.GATE_FILES_LAST if p in order[:-1]]
