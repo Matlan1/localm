@@ -132,7 +132,7 @@ _SET_UP = re.compile(
     r"|agreg\w+|program[ae]\w*)\b")
 _NOT = re.compile(r"(?i)\b(?:no|not|never|already|kein\w*|nicht|bereits|pas|déjà|ya)\b|n't\b")
 _HINT = ("LocaLM does regular work itself. Call schedule_job with when, and with the whole task in "
-         "words: a coder does it each time, so it needs no script. The user sees it on a card. ")
+         "words: a coder does it each time, so it needs no script. The user sees it here in the conversation. ")
 # Words of a request or a job's task that may mean a script without naming it.
 _SOME_SCRIPT = re.compile(r"(?i)s[ck]ript|guion|program|batch|脚本")
 _READ_AT_MOST = 1_000_000

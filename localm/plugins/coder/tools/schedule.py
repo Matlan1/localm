@@ -7,8 +7,8 @@ from pathlib import Path
 
 from .base import ToolResult
 
-_DONE = ("Nothing more to do for it, no script and no trial run. Tell the user that it waits "
-         "on the card here, not in the system's scheduler; do not say that it is running or active.")
+_DONE = ("Nothing more to do for it, no script and no trial run. Tell the user that it waits here in the "
+         "conversation until they turn it on, not in the system's scheduler; do not say that it is running or active.")
 _STARTED = ("Nothing more to do for it, no script and no trial run. Tell the user that it is on and when "
             "it runs.")
 _WHICH = ("Not set up yet: 'programs' is missing. Call this again with 'programs' alone, the rest stays as you gave "
@@ -48,13 +48,13 @@ def tool_schedule_job(cwd: Path, name=None, task=None, when=None, programs=None,
             else "It is the user's own and it is off: they turn it on on the Jobs page."), shown="")
     from localm.audit import mode_writes
     if not mode_writes(job.session_mode):
-        said = (f"Set up: {runs} The user sees a card; the job is saved only when they turn "
+        said = (f"Set up: {runs} The user sees it here; the job is saved only when they turn "
                 "it on. " + _DONE)
     elif job.enabled:
         said = (f"Set up and turned on, as the user chose for such jobs: {runs} First run: {first_run(job)}, not "
                 "now. " + _STARTED)
     else:
-        said = (f"Set up and saved, switched off: {runs} The user sees a card and turns it on. "
+        said = (f"Set up and saved, switched off: {runs} The user sees it here and turns it on. "
                 + _DONE)
     if taken:
         said += f" Taken from your call before: {', '.join(taken)}."
