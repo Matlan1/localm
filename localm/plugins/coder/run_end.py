@@ -45,6 +45,7 @@ REASONS = {
     "unread": ("unsure", "the result of the last test run could not be read"),
     "not again": ("again", "{} failed before and did not run again"),
     "gone": ("gone", "{} failed before and could not be found again"),
+    "unsure again": ("counted", "not known whether {} ran again (tests are skipped or missing)"),
     "passed again": ("alone", "{} failed, then passed alone; the whole test run was not repeated"),
     "only checks": ("checks", "{} only checks the code and runs no tests"),
     "not known": ("unsure", "`{}` ended with an error or showed a failure; whether tests failed is not known"),
@@ -63,7 +64,7 @@ def changed_after_failing(files) -> str:
 def reason(kind: str, *names: str) -> Said:
     """The reason *kind* of :data:`REASONS` about *names*, with its parts *group* and *names*."""
     group, sentence = REASONS[kind]
-    more = f" and {len(names) - 3} more" if len(names) > 3 and group in ("again", "gone", "alone") else ""
+    more = f" and {len(names) - 3} more" if len(names) > 3 and group in ("again", "gone", "counted", "alone") else ""
     return Said(sentence.format(", ".join(names[:3]) + more), group=group, names=names)
 
 

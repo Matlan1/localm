@@ -846,6 +846,7 @@ export const I18N_EN = {
   "coder.why.unsure": "the last test run may not cover the change",
   "coder.why.again": "{names} failed before and did not run again",
   "coder.why.gone": "{names} failed before and could not be found again",
+  "coder.why.counted": "not known whether {names} ran again (tests are skipped or missing)",
   "coder.why.alone": "{names} failed, then passed alone; the whole test run was not repeated",
   "coder.why.checks": "{names} only checks the code and runs no tests",
   "coder.history.emptyHint": "Start a session with Session persistence on \"Keep a log\" or \"Keep everything\" to find it here later.",

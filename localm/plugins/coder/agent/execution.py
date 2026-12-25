@@ -2969,8 +2969,7 @@ class _ExecutionMixin:
 
     def _newest_run(self) -> tuple:
         """What the newest test run left behind, for ``_note_only_checks``."""
-        tests = self._session_tests
-        return (tests.last_run, tests.last_began, dict(tests.unclear)), (self._last_test_run, self._last_test_run_at)
+        return self._session_tests.standing(), (self._last_test_run, self._last_test_run_at)
 
     def _note_only_checks(self, command: str, before: tuple) -> None:
         """When the run of *command* that was just recorded as passed runs a script that

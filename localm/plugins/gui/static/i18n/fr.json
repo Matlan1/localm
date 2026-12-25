@@ -709,6 +709,7 @@
   "coder.why.unsure": "la dernière exécution des tests ne couvre peut-être pas la modification",
   "coder.why.again": "{names} : échec auparavant, pas relancé depuis",
   "coder.why.gone": "{names} : échec auparavant, introuvable depuis",
+  "coder.why.counted": "relance incertaine : {names} (des tests sont ignorés ou manquants)",
   "coder.why.alone": "{names} : d'abord en échec, puis réussi seul ; l'exécution complète des tests n'a pas été répétée",
   "coder.why.checks": "{names} vérifie seulement le code et ne lance aucun test",
   "coder.history.emptyHint": "Démarrez une session avec Persistance des sessions sur « Garder un journal » ou « Tout garder » pour la retrouver ici plus tard.",

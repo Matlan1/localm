@@ -694,9 +694,13 @@ def only_checks(command: str, cwd: Path) -> bool:
         for part in _split(script)[0] if isinstance(script, str) else [""]:
             words = [w for w in part.split() if not _ASSIGNMENT.match(w)]
             words = words[1:] if words[:1] in (["npx"], ["cross-env"]) else words
-            if words[:1] and words[0] in ("npm", "pnpm", "yarn", "bun") and len(words) == 3 and words[1] == "run" and (
-                    words[2] in scripts):
-                todo.append(words[2])
+            named = [w for w in words[1:words.index("--") if "--" in words else None] if not w.startswith("-")]
+            if words[:1] and words[0] in ("npm", "pnpm", "yarn", "bun") and (
+                    named[:1] == ["run"] and named[1:2] or words[0] in ("yarn", "pnpm") and named[:1]) and (
+                    called := named[1] if named[0] == "run" else named[0]) in scripts:
+                todo.append(called)
+            elif words[:2] == ["next", "lint"]:
+                checks = True
             elif words and _name(words[0]) in _CHECKS:
                 checks = checks or words[0] != "echo"
             else:

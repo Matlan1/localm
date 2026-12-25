@@ -32,7 +32,7 @@ _FILE_NAME = re.compile(
     r"(?<![\w/.\\-])((?:[\w.-]+[/\\])*[\w.-]+\.(?:py|mjs|cjs|jsx|tsx|js|ts))\b")
 # A line of a runner's output that reports a failure or shows where one happened.
 _FAILURE_LINE = re.compile(
-    r"\bFAILED\b|\bERROR\b|Error\b|Traceback|\.(?:py|js|ts|mjs|cjs|jsx|tsx):\d+|^E ")
+    r"\bFAILED\b|\bERROR\b|^\s*FAIL\s|Error\b|Traceback|\.(?:py|js|ts|mjs|cjs|jsx|tsx):\d+|^E ")
 # A line that switches a test off: a skip or expected-failure marker, a skipped
 # JavaScript test, or a block that can never run.
 _DISABLER = re.compile(
@@ -91,8 +91,9 @@ class TestRun:
     it was not repeated. *early* is True when it stopped at its first failures, *more* when
     its output counts more failures than it names, *whole* when it lists every test.
     *passed* and *skipped* are tests it names, a name that did both in both, *single* the
-    failing names that are one test, *counted* and *left_out* how many tests it counts in
-    all and as skipped. *place* are the words that say where it ran, None when they do not
+    failing names that are one test, *counted*, *left_out* and *ran* how many tests it counts
+    in all, as skipped and as run, over *parts* total lines, *empty* the Go packages without
+    a test. *place* are the words that say where it ran, None when they do not
     tell, and *picked* those that pick tests. *again* are the failing tests that passed in later
     runs of a part, the newest of which began with the files *again_at*."""
     __test__ = False
@@ -124,6 +125,9 @@ class TestRun:
     single: set = field(default_factory=set)
     counted: int = 0
     left_out: int = 0
+    ran: int = 0
+    parts: int = 0
+    empty: frozenset = frozenset()
     place: Optional[tuple] = None
     picked: set = field(default_factory=set)
     again: set = field(default_factory=set)
@@ -151,19 +155,18 @@ class TestRun:
 
 
 class NotAgain(NamedTuple):
-    """A failed test that the run *key* in the folder *base*, green or red without it, did
-    not run again: *why* is a kind of ``run_end.REASONS``, *counted* and *left_out* are the
-    numbers of the run in which it failed, *began* the files before the run *key*."""
+    """A failed test that the run *key*, green or red without it, is not known to have run
+    again: *why* is a kind of ``run_end.REASONS``, *began* are the files before that run
+    and *red* is the run in which the test failed."""
     why: str
     key: str
-    base: Path
-    counted: int
-    left_out: int
     began: Optional[dict]
+    red: TestRun
 
 
-# Failing names of unittest that are no test: a file that does not load, the set-up of a class or module.
-_NO_TEST = re.compile(r"_FailedTest|^(?:setUp|tearDown)(?:Class|Module) ")
+# Failing names that are no test: a file that does not load and the set-up of a class or module
+# in unittest, a program that is not built in CTest.
+_NO_TEST = re.compile(r"_FailedTest|^(?:setUp|tearDown)(?:Class|Module) |_NOT_BUILT(?:-\w+)?$")
 _GO_TEST = re.compile(r"(?:Test|Fuzz|Example)\w*")
 # The options in _PICKS and those of go test and CTest that pick tests by name.
 # Options whose value names tests that do not run.
@@ -193,7 +196,7 @@ def _is_picked(word: str, name: str) -> bool:
     value of a .NET filter."""
     word = word.strip("\"'")
     if "::" in word:
-        return name == word or name.startswith(word + "[")
+        return name == word
     if inside := _CLASS.search(name):                                  # unittest
         full = inside.group(0).strip(" ()")
         return word in (full, f"{full}.{name.split(' ')[0]}") and word.endswith("." + name.split(" ")[0])
@@ -452,7 +455,7 @@ class SessionTests:
         none failed before: a test that passed again alone, was skipped or is gone."""
         from .run_end import reason
         alone = {name for red in self.reds() if self.passed_again(red) for name in self._tests_of(red)}
-        for kind in ("not again", "gone"):
+        for kind in ("not again", "gone", "unsure again"):
             if names := sorted(name for name, entry in self.left.items() if entry.why == kind):
                 return reason(kind, *map(_said, names))
         return reason("passed again", *map(_said, sorted(alone))) if alone else ""
@@ -579,7 +582,8 @@ class SessionTests:
         def here(names) -> set[str]:
             return {(within / n).as_posix() if _IN_FILE.match(n) else n for n in names}
         new.passed, new.skipped = here(listed.passed), here(listed.skipped)
-        new.counted, new.left_out = listed.all, listed.left
+        new.counted, new.left_out, new.parts, new.empty = listed.all, listed.left, listed.parts, listed.empty
+        new.ran = listed.all - listed.left
         new.whole = listed.whole and "|" not in command
         early = new.state == "failed" and (_STOPS_EARLY.search(command) or re.search(
             r"!+ (?:Interrupted|stopping after)|INTERNALERROR", text))
@@ -591,6 +595,7 @@ class SessionTests:
             new.names = here(names)
             new.single = {n for n in new.names if ("::" in n or n in here(listed.failed)) and not _NO_TEST.search(n)}
             new.more = listed.red > max(len(names), named_failures(text))
+            new.ran -= 0 if new.more else max(0, listed.red - len(names))         # one that failed twice
             in_names = {n.split("::", 1)[0] for n in new.names if _IN_FILE.match(n)}
             new.failing = {f for f in in_names if (self.cwd / f).is_file()} or shown or set(new.files)
             if not any(map(is_code, self.changed())):
@@ -630,29 +635,52 @@ class SessionTests:
         if other.last_run:
             self.last_run, self.last_began = other.last_run, other.last_began
 
+    def _tried(self, red: TestRun) -> bool:
+        """Whether a code file that was made after the task began and was there when *red*
+        ended is gone now, such as a test written only to try something."""
+        return any(f not in self.now and f not in (self.start or {}) and Path(f).suffix in red.languages() for f in red.ended or ())
+
+    def _by_numbers(self, new: TestRun, red: TestRun) -> str:
+        """What the totals of the green run *new* say about the tests of *red*: ``all`` when
+        it ran no fewer and skipped no more, ``doubt`` when it did, "" when they do not tell:
+        without totals, with more or fewer parts (cargo and Maven stop at the first that
+        fails), or when *new* also ran tests that *red* did not."""
+        if new.state != "passed":
+            return ""
+        if red.names & new.empty and not self._tried(red):
+            return "doubt"
+        if not (new.counted and red.counted) or new.parts < red.parts:
+            return ""
+        more, fewer = new.left_out > red.left_out, new.ran < red.ran
+        if not (more or fewer):
+            return "all"
+        same = new.key == red.key
+        inside = red.place is not None and red.place == new.place and red.picked <= new.picked
+        return "doubt" if new.parts == red.parts and (
+            more and (same or inside) or fewer and same and not self._tried(red)) else ""
+
     def _prove(self, names: set[str], new: TestRun, red: Optional[TestRun] = None) -> None:
         """Forget which of the failed tests *names* did not run again as far as *new*, a
-        run of the same tests, shows them, and keep those it skipped or no longer has.
-        *red* is the run they failed in, None for tests kept from an earlier one."""
+        run of the same tests, shows them, and keep those it skipped, no longer has or may
+        have left out. *red* is the run they failed in, None for tests kept from an earlier one."""
         stems, passed = set(map(_stem, new.passed | new.skipped | new.names)), self._passed_in(new)
         for name in names:
             before = self.left.pop(name, None)
-            counted, left_out = (red.counted, red.left_out) if red else (before.counted, before.left_out)
-            entry = NotAgain("not again", new.key, new.base, counted, left_out, new.began)
+            run = red or before.red
+            numbers, entry = self._by_numbers(new, run), NotAgain("not again", new.key, new.began, run)
             if name in new.skipped:
                 # In two places at once, and skipped in one of them before: the other one failed and passes.
-                if not (red and name in red.skipped and name in passed):
+                if not (name in run.skipped and name in passed):
                     self.left[name] = entry
-            elif name in passed:
+            elif name in passed and not (name in run.passed and numbers == "doubt") or _IN_FILE.match(name) and not (
+                    self.cwd / name.split("::", 1)[0]).is_file():
                 continue
-            elif new.whole:
-                if _stem(name) not in stems and (before or name in red.single) and (
-                        ".go" not in new.languages() or _GO_TEST.match(name)) and not (
-                        _IN_FILE.match(name) and not (self.cwd / name.split("::", 1)[0]).is_file()):
+            elif new.whole and _stem(name) not in stems:
+                if name in run.single and (".go" not in new.languages() or _GO_TEST.match(name)) and not self._tried(run):
                     self.left[name] = entry._replace(why="gone") if new.state == "passed" else entry
-            elif new.state == "passed" and new.counted == counted and new.left_out > left_out:
-                self.left[name] = entry
-            elif before and not self.moved(before.began, code=True):
+            elif numbers == "doubt":
+                self.left[name] = before or entry._replace(why="unsure again")
+            elif not numbers and before and not self.moved(before.began, code=True):
                 self.left[name] = before
 
     def _passed_in(self, new: TestRun) -> set[str]:
@@ -673,13 +701,19 @@ class SessionTests:
                 and (bool(_IN_FILE.match(name)) or red.picked <= new.picked and all(
                     word in name or _is_picked(word, name) for word in more)))
 
+    def standing(self) -> tuple:
+        """What ``ran_only_checks`` puts back."""
+        return self.last_run, self.last_began, dict(self.unclear), dict(self.runs)
+
     def ran_only_checks(self, command: str, before: tuple) -> bool:
-        """Say of the newest run, which passed, that its *command* runs no tests. When the
-        newest run before it (*before*: ``last_run``, ``last_began``, ``unclear``) had
-        passed, that one stays the newest instead; True then."""
-        self.runs.popitem()
+        """Say of the newest run, which passed, that its *command* runs no tests; a failed
+        test the same command had is open again. When the newest run before it (*before*:
+        ``standing``) had passed, that one stays the newest instead; True then."""
+        key, _run = self.runs.popitem()
+        if (red := before[3].get(key)) and red.state == "failed" and red.names:
+            self.runs[key] = red
         if before[0] and before[0][0] == "passed":
-            self.last_run, self.last_began, self.unclear = before
+            self.last_run, self.last_began, self.unclear = before[:3]
             return True
         self.unclear[command] = "only checks"
         return False
@@ -699,30 +733,35 @@ class SessionTests:
                 or not (cut.part or cut.folders or new.part or new.files or new.folders)
                 and (cut.runner, cut.base) == (new.runner, new.base))):
             self.cut = None
-        above = new.base.resolve()
+        above, whole = new.base.resolve(), new.state == "passed" and not (new.part or early)
         for name, entry in list(self.left.items()):
-            file = name.split("::", 1)[0] if _IN_FILE.match(name) else ""
-            if name in new.names or name in new.passed - new.skipped and (file or above in (
-                    entry.base.resolve(), *entry.base.resolve().parents)) or (
-                    file and new.state == "passed" and not (new.part or early) and entry.key != new.key
-                    and name not in new.skipped and self._covers(new, file)):
+            red, file = entry.red, name.split("::", 1)[0] if _IN_FILE.match(name) else ""
+            numbers, over = self._by_numbers(new, red), above in (red.base.resolve(), *red.base.resolve().parents)
+            if name in new.names or name in new.passed - new.skipped and (file or over) or (
+                    whole and entry.key != new.key and name not in new.skipped and (
+                        numbers == "all" and over and red.place == new.place and red.languages() == new.languages() != []
+                        and (not (new.files or new.folders) or bool(red.failing) and all(self._covers(new, f) for f in red.failing))
+                        or file and self._covers(new, file) and numbers != "doubt" and (
+                            new.left_out <= red.left_out or bool(self.moved(entry.began, code=True))))):
                 del self.left[name]
         self._prove({name for name, entry in self.left.items() if entry.key == new.key}, new)
         if known and known.state == "failed":
-            self._prove(known.names - new.names, new, known)
+            self._prove(self._tests_of(known) - new.names, new, known)
         for red in self.reds():
             found = {name for name in red.names & self._passed_in(new) - new.skipped if self._runs_a_part_of(new, red, name)}
             if found and self.moved(red.again_at, code=True):
                 red.again = set()
             red.again = (red.again | found) - new.names
             red.again_at = new.began if found else red.again_at
+            if found >= self._tests_of(red) and red.picked > new.picked and not (early or red.more):       # *new* ran more
+                del self.runs[red.key]
         for key, red in list(self.runs.items()) if not (new.part or early) else ():
             wide = not red.more or bool(red.files) and red.files <= new.files or not (
                 new.files or new.folders) and above in (red.base.resolve(), *red.base.resolve().parents)
             gone = {f for f in red.failing if wide and not red.exact and self._covers(new, f)}
             if red.state == "failed":
-                self._prove({n for n in red.names & new.skipped
-                             if gone and gone == red.failing or n.split("::", 1)[0] in gone}, new, red)
+                shown = red.names if self._by_numbers(new, red) == "doubt" else red.names & new.skipped
+                self._prove({n for n in shown if gone and gone == red.failing or n.split("::", 1)[0] in gone}, new, red)
             red.failing -= gone
             red.names = {n for n in red.names if n.split("::", 1)[0] not in gone}
             if gone and not red.failing:

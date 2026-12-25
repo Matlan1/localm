@@ -5,6 +5,7 @@ skipped it, no longer has it, or ran it alone."""
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -204,7 +205,9 @@ def test_a_test_script_that_only_checks_the_code_proves_nothing(tmp_path, monkey
 
 
 @pytest.mark.parametrize("scripts, only", [
-    ({"test": "eslint . && tsc --noEmit"}, True), ({"test": "npx prettier --check ."}, True), ({"test": "eslint . && jest"}, False),
+    ({"test": "eslint . && tsc --noEmit"}, True), ({"test": "npx prettier --check ."}, True), *(
+        ({"test": script, "lint": "eslint ."}, True) for script in ("yarn lint", "npm run -s lint", "npm run lint -- --max-warnings=0", "next lint")),
+    ({"test": "npm lint", "lint": "eslint ."}, False), ({"test": "yarn build", "lint": "eslint ."}, False), ({"test": "eslint . && jest"}, False),
     ({"test": "eslint .", "posttest": "mocha"}, False), ({"test": "echo done"}, False), ({"test": "npm run all"}, False), ({}, False)])
 def test_which_scripts_only_check_the_code(tmp_path, scripts, only):
     _package(tmp_path, **scripts)
@@ -250,6 +253,7 @@ _V = "==== {} in 0.1s ====\n"
 _RED_V = "test_a.py::test_x FAILED\ntest_a.py::test_y PASSED\nFAILED test_a.py::test_x - a\n" + _V.format("1 failed, 1 passed")
 _LOADER = "=" * 70 + "\nERROR: test_a (unittest.loader._FailedTest.test_a)\n" + "-" * 70 + "\nx\n\n" + "-" * 70 + "\nRan 1 test in 0.0s\n\nFAILED (errors=1)\n"
 _MAVEN = "[ERROR] ATest.bad -- Time elapsed: 0.021 s <<< FAILURE!\nx\n[ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0\n"
+_SKIPPED_V = "test_a.py::test_x SKIPPED (l)\ntest_a.py::test_y PASSED\n" + _V.format("1 passed, 1 skipped")
 _ANY = {   # a run that is good in the end, or the words of the reason
     "a file that did not load": ("a.py", "", ("pytest -v", 1, "ERROR test_a.py\n" + _V.format("1 error")),
                                  ("pytest -v", 0, "test_a.py::test_x PASSED\n" + _V.format("1 passed"))),
@@ -277,8 +281,48 @@ _ANY = {   # a run that is good in the end, or the words of the reason
     "a skipped test and then a short output": (
         "a.rs", "did not run again", ("cargo test", 101, _CARGO_RED), ("cargo test", 0, _cargo("tests::adds ignored", "tests::subs ok")),
         ("cargo test 2>&1 | tail -3", 0, _cargo("tests::adds ignored", "tests::subs ok").splitlines()[-1])),
-    "a skipped test without a name": ("A.java", "did not run again", ("mvn test", 1, _MAVEN),
+    "a skipped test without a name": ("A.java", "not known whether ATest.bad ran again", ("mvn test", 1, _MAVEN),
                                       ("mvn test", 0, "[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 1\n[INFO] BUILD SUCCESS\n")),
+    "renamed, short output": ("a.py", "not known whether test_x in test_a.py ran again", ("pytest", 1, _RED), "edit",
+                              ("pytest", 0, _V.format("4 passed"))),
+    "one skipped and another one added": ("A.java", "not known whether", ("mvn test", 1, _MAVEN),
+                                          ("mvn test", 0, "[INFO] Tests run: 3, Failures: 0, Errors: 0, Skipped: 1\n[INFO] BUILD SUCCESS\n")),
+    "a package without tests": ("a.go", "not known whether TestBad", ("go test ./...", 1, "--- FAIL: TestBad (0.00s)\nFAIL\nFAIL\tm/x\t0.016s\nFAIL\n"),
+                                ("go test ./...", 0, "?   \tm/x\t[no test files]\nok  \tm/y\t(cached)\n")),
+    "deleted in one of two crates": ("a.rs", "not known whether t::w", ("cargo test --workspace", 101, _cargo("t::w ok") + _cargo("t::w FAILED")),
+                                     ("cargo test --workspace", 0, _cargo("t::w ok") + _cargo())),
+    "test.only": ("a.js", "not known whether adds", ("npx jest", 1, "FAIL ./a.test.js\n  \u25cf adds\n\n    x (a.test.js:3:20)\n\n"
+                                                     "Tests:       1 failed, 4 passed, 5 total\n"),
+                  ("npx jest a.test.js", 0, "PASS ./a.test.js\nTests:       1 skipped, 1 passed, 2 total\n")),
+    "a skipped test, then its file": ("a.py", "did not run again", ("pytest -v", 1, _RED_V), ("pytest -v", 0, _SKIPPED_V),
+                                      ("pytest test_a.py", 0, _V.format("1 passed, 1 skipped"))),
+    "a skipped test, then one more": ("a.py", "did not run again", ("pytest -v", 1, _RED_V), ("pytest -v", 0, _SKIPPED_V), "edit",
+                                      ("pytest", 0, _V.format("2 passed, 1 skipped"))),
+    "gone, then a short output": ("a.py", "could not be found again", ("pytest -v", 1, _RED_V),
+                                  ("pytest -v", 0, "test_a.py::test_y PASSED\n" + _V.format("1 passed")), "edit", ("pytest", 0, _V.format("1 passed"))),
+    "two failed, one skipped": ("a.py", "not known whether test_x in test_a.py, test_z in test_a.py ran again", (
+        "pytest", 1, "FAILED test_a.py::test_x - a\nFAILED test_a.py::test_z - a\n" + _V.format("2 failed, 3 passed")),
+        ("pytest", 0, _V.format("4 passed, 1 skipped"))),
+    "a program that was not built": ("a.cpp", "", ("ctest", 8, "1/2 Test #1: Bar.One ....   Passed    0.01 sec\n2/2 Test #2: foo_NOT_BUILT ...***Not Run   0.00 sec\n\n"
+                                                   "50% tests passed, 1 tests failed out of 2\n"),
+                                     ("ctest", 0, "1/2 Test #1: Bar.One ....   Passed    0.01 sec\n2/2 Test #2: Foo.Adds ....   Passed    0.01 sec\n\n"
+                                                  "100% tests passed, 0 tests failed out of 2\n")),
+    "skipped once, then all ran": ("a.py", "", ("pytest", 1, _RED), ("pytest", 0, _V.format("4 passed, 1 skipped")), ("pytest", 0, _GREEN)),
+    "restored, by another command": ("a.js", "", ("npx jest", 1, "  \u25cf adds\n\n    x (a.test.js:3:20)\n\nTests:       1 failed, 4 passed, 5 total\n"),
+                                     ("npx jest", 0, "Tests:       1 skipped, 4 passed, 5 total\n"), "edit",
+                                     ("npm test", 0, "Tests:       5 passed, 5 total\n")),
+    "a file of cargo written to try something": ("a.rs", "", "try", ("cargo test", 101, _cargo("tries FAILED") + _cargo("t::a ok")), "drop",
+                                                 ("cargo test", 0, _cargo("t::a ok"))),
+    "a test written to try something beside a real failure": (
+        "a.py", "", "try", ("pytest", 1, _RED + "FAILED tried.py::test_t - a\n"), "drop", ("pytest", 0, _V.format("4 passed"))),
+    "the whole after a part": ("a.py", "", ("pytest -v -k x", 1, "test_a.py::test_x FAILED\nFAILED test_a.py::test_x - a\n" + _V.format("1 failed, 1 deselected")),
+                               "edit", ("pytest -v", 0, "test_a.py::test_x PASSED\ntest_a.py::test_y PASSED\n" + _V.format("2 passed"))),
+    "tests that are always skipped elsewhere": ("a.py", "", ("pytest test_a.py", 1, "FAILED test_a.py::test_x - a\n" + _V.format("1 failed, 1 passed")),
+                                                "edit", ("pytest", 0, _V.format("8 passed, 3 skipped"))),
+    "a module Maven did not reach": ("A.java", "", ("mvn test", 1, _MAVEN), ("mvn test", 0, (
+        "[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0\n[WARNING] Tests run: 9, Failures: 0, Errors: 0, Skipped: 3\n[INFO] BUILD SUCCESS\n"))),
+    "a test that failed and broke in its end": ("a.py", "", ("pytest", 1, "FAILED test_a.py::test_x - a\nERROR test_a.py::test_x - b\n"
+                                                             + _V.format("1 failed, 4 passed, 1 error")), "edit", ("pytest", 0, _GREEN)),
     "go alone": ("a.go", "passed alone", ("go test -v ./...", 1, "=== RUN   TestBad\n--- FAIL: TestBad (0.00s)\nFAIL\nFAIL\tx/pkg\t0.016s\nFAIL\n"),
                  ("go test -v -run TestBad ./...", 0, "=== RUN   TestBad\n--- PASS: TestBad (0.00s)\nPASS\nok  \tx/pkg\t0.01s\n")),
 }
@@ -289,8 +333,13 @@ def test_what_is_said_in_the_end(tmp_path, monkeypatch, case):
     file, words, *runs = _ANY[case]
     (tmp_path / "t").mkdir()
     project = _Project(tmp_path, monkeypatch, file, **{"test_a.py": "x", "t/test_c.py": "x"})
-    for command, code, output in runs:
-        project.run(output, code=code, command=command)
+    tried = tmp_path / ("tried" + Path(file).suffix)
+    steps = {"edit": project.change, "try": lambda: tried.write_text("x"), "drop": tried.unlink}
+    for run in runs:
+        if isinstance(run, str):
+            steps[run]()
+        else:
+            project.run(run[2], code=run[1], command=run[0])
     project.tests.look()
     assert not project.tests.open_reds()
     assert words in project.tests.not_again() if words else not project.tests.not_again()
@@ -324,6 +373,29 @@ def test_a_green_run_in_a_folder_below_does_not_take_back_ten_failures(tmp_path,
     project.run("FAILED api/test_a.py::test_x - a\n" + _V.format("10 failed, 4 passed"), code=1, command="pytest | tail -2")
     project.run(_GREEN, command="cd api && pytest")
     assert project.tests.open_reds()
+
+
+def test_a_file_that_jest_names_as_failing_stays_open(tmp_path, monkeypatch):
+    project = _Project(tmp_path, monkeypatch, "a.js", **{"a.test.js": "x", "b.test.js": "x"})
+    project.run("FAIL ./b.test.js\n  \u25cf Test suite failed to run\n\n    must contain at least one test.\n\nFAIL ./a.test.js\n  \u25cf adds\n\n"
+                "    x (a.test.js:3:20)\n\nTests:       1 failed, 1 passed, 2 total\n", code=1, command="npx jest")
+    project.run("PASS ./a.test.js\nTests:       2 passed, 2 total\n", command="npx jest a.test.js")
+    assert [red.failing for red in project.tests.open_reds()] == [{"b.test.js"}]
+
+
+def test_other_values_of_a_test_say_nothing_about_the_one_that_failed(tmp_path, monkeypatch):
+    project = _Project(tmp_path, monkeypatch, "a.py", **{"test_a.py": "x"})
+    project.run("FAILED test_a.py::test_x[3] - a\n" + _V.format("1 failed, 4 passed"), code=1, command="pytest")
+    project.run(_V.format("2 passed"), command="pytest test_a.py::test_x")
+    assert project.tests.open_reds()
+
+
+def test_a_script_that_became_a_check_does_not_take_back_a_failed_test(tmp_path, monkeypatch):
+    project = _Project(tmp_path, monkeypatch, "a.js")
+    project.run("  \u25cf adds\n\n    x\n\nTests:       1 failed, 4 passed, 5 total\n", code=1, command="npm test")
+    _package(tmp_path, test="eslint .")
+    project.run("> eslint .\n", command="npm test")
+    assert [red.names for red in project.tests.open_reds()] == [{"adds"}]
 
 
 def test_an_exact_filter_names_one_test_only(tmp_path, monkeypatch):

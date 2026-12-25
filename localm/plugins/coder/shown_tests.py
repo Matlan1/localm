@@ -12,7 +12,8 @@ from .failure_report import _ANSI, _LINE_MAX, _name
 class Shown(NamedTuple):
     """*passed*, *skipped* and *failed* are names of single tests as ``failure_report.failing_ids`` gives them. *red*, *green* and
     *left* are the failed, passed and skipped tests the total lines count, all of them together, *all* is
-    their sum. *whole* is True when every test has a line with its name and none was
+    the number they give for all tests or that sum, *parts* how many such lines there are (one for each project or program).
+    *empty* are Go packages in which no test ran. *whole* is True when every test has a line with its name and none was
     deselected or expected to fail."""
     passed: frozenset
     skipped: frozenset
@@ -20,11 +21,10 @@ class Shown(NamedTuple):
     red: int
     green: int
     left: int
+    all: int
     whole: bool
-
-    @property
-    def all(self) -> int:
-        return self.red + self.green + self.left
+    parts: int
+    empty: frozenset
 
 
 # The line of one test: its name and how it ended.
@@ -42,6 +42,7 @@ _ONE_TEST = re.compile("|".join((
     r"^  (?P<dotnet_end>Passed|Skipped|Failed) (?P<dotnet>\S.*) \[(?:< )?[\d.,]+ (?:ms|s|m|h)\b.*\]$",
     r"^(?!> )(?P<gradle>\S[^>]* > .*\S) (?P<gradle_end>PASSED|SKIPPED|FAILED)$",
     r"^\s*(?P<node_end>\u2714|\ufe63) (?P<node>.+?)(?: \([\d.]+ms\))?(?: # (?:SKIP|TODO).*)?$")))
+_NO_GO_TEST = re.compile(r"^(?:\?|ok) +\t(\S+)\t.*\[no test(?: files|s to run)\]$")
 _NOT_LISTED = re.compile(r"\b[1-9]\d* (?:deselected|xfailed|xpassed)\b")
 _ENDED_WELL = ("PASS", "ok", "OK", "FLAKY", "Passed", "\u2714")
 _LEFT_OUT = ("SKIP", "skipped", "ignored", "Skipped", "Not Run (Disabled)", "\ufe63")
@@ -49,15 +50,17 @@ _LEFT_OUT = ("SKIP", "skipped", "ignored", "Skipped", "Not Run (Disabled)", "\uf
 # A line with the numbers of a whole run or of one of its parts.
 _TOTAL = re.compile(
     r"^(?:=+ )?\d+ (?:passed|failed|skipped|errors?|deselected|xfailed|xpassed)\b.* in [\d.:]+ ?s\b"   # pytest
-    r"|^Ran \d+ tests? in |^(?:OK|FAILED) \(.*=\d+\)$"                                  # unittest
+    r"|^Ran \d+ tests? in |^(?:OK|FAILED) \(.*=\d+\)$|^OK \(\d+ tests?, "               # unittest, PHPUnit
     r"|^test result: |^ +Summary \[|^\d+% tests passed\b|^(?:Ok|Fail|Skipped|Timeout): +\d+ *$"
     r"|^(?:\[\w+\] )?Tests run: \d+, (?!.*Time elapsed)|^\S+!\s+[-:] +\S+: +\d+, "      # Maven, .NET
     r"|^\d+ tests? completed, |^Tests: +\d+|^ +Tests +\d+ |^ +\d+ (?:passing|failing|pending)\b"
     r"|^\d+ examples?, |^(?:\u2139|#) (?:pass|fail|skipped|todo) \d+$")
-_ALL = re.compile(r"\bRan (\d+) tests? in|Tests run: (\d+)|out of (\d+)|^(\d+) (?:examples?|tests? completed),|^Tests: (\d+), Assertions")
+# Further lines about the same run.
+_SAME_PART = re.compile(r"^(?:OK|FAILED) \(.*=|^(?:Fail|Skipped|Timeout): |^ +\d+ (?:failing|pending)\b|^(?:\u2139|#) (?:fail|skipped|todo) ")
+_ALL = re.compile(r"^OK \((\d+) tests?, |\bRan (\d+) tests? in|Tests run: (\d+)|out of (\d+)|^(\d+) (?:examples?|tests? completed),|^Tests: (\d+), Assertions")
 _WORDS = {
     "red": "failed|failing|failures?|errors?|fail|timeout",
-    "green": "passed|passing|pass|ok",
+    "green": "passed|passing|pass|ok|xfailed|xpassed",
     "left": "skipped|ignored|pending|todo"}
 _NUMBERS = {
     what: re.compile(rf"(?<![\w.])(\d+) +(?:tests? +)?(?:{words})\b|(?<![\w])(?:{words})(?:[:=] *| )(\d+)\b", re.IGNORECASE)
@@ -67,7 +70,7 @@ _NUMBERS = {
 def shown_tests(text: str) -> Shown:
     """Read the output *text* of a test run."""
     passed, skipped, failed = set(), set(), set()
-    sums, counted, listed, hidden = dict.fromkeys(_NUMBERS, 0), 0, 0, False
+    sums, counted, listed, hidden, parts = dict.fromkeys(_NUMBERS, 0), 0, 0, False, 0
     for line in _ANSI.sub("", text or "").splitlines():
         line = line.rstrip()
         if len(line) > _LINE_MAX:
@@ -82,12 +85,14 @@ def shown_tests(text: str) -> Shown:
         elif _TOTAL.match(line):
             line = line.replace("expected failures=", "expected=")
             hidden = hidden or bool(_NOT_LISTED.search(line))
+            parts += not _SAME_PART.match(line)
             for what, pattern in _NUMBERS.items():
                 sums[what] += sum(int(a or b) for a, b in pattern.findall(line))
             counted += sum(int(next(filter(None, found))) for found in _ALL.findall(line))
     green = max(sums["green"], counted - sums["red"] - sums["left"])
-    total = sums["red"] + green + sums["left"]
+    total = counted or sums["red"] + green + sums["left"]
     if not total and "=== RUN " in (text or ""):          # go test -v has no total line
         total = len(re.findall(r"^=== RUN ", text, re.MULTILINE))
-    return Shown(frozenset(passed), frozenset(skipped), frozenset(failed), sums["red"], green, sums["left"],
-                 bool(total) and total == listed and not hidden)
+    return Shown(frozenset(passed), frozenset(skipped), frozenset(failed), sums["red"], green, sums["left"], total,
+                 bool(total) and total == listed and not hidden, parts,
+                 frozenset(found.group(1) for line in (text or "").splitlines() if (found := _NO_GO_TEST.match(line.rstrip()))))

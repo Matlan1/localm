@@ -696,6 +696,7 @@
   "coder.why.unsure": "der letzte Testlauf deckt die Änderung vielleicht nicht ab",
   "coder.why.again": "{names}: vorher fehlgeschlagen und nicht noch einmal gelaufen",
   "coder.why.gone": "{names}: vorher fehlgeschlagen und nicht mehr zu finden",
+  "coder.why.counted": "unklar, ob erneut gelaufen: {names} (Tests werden übersprungen oder fehlen)",
   "coder.why.alone": "{names}: erst fehlgeschlagen, dann allein bestanden; der ganze Testlauf wurde nicht wiederholt",
   "coder.why.checks": "{names} prüft nur den Code und startet keine Tests",
   "coder.history.emptyHint": "Starten Sie eine Sitzung mit Sitzungspersistenz auf „Ein Protokoll behalten“ oder „Alles behalten“, um sie hier später zu finden.",
