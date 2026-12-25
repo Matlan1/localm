@@ -1189,7 +1189,7 @@ def test_a_site_refused_now_is_not_shown_from_its_own_store(browser, site, engin
                        and "STORED PAGE" in b.read_text()), "its worker never answered"
     assert b.navigate(page.base + "/")["ok"]
     _set(net_deny=["localhost"])
-    assert _wait_until(lambda: b._call(b._proxy.look) or True)
+    b._call(b._proxy.look)
     b.click("a")
     assert _wait_until(lambda: address + "/x" in [x["url"] for x in b.blocked_requests()])
     assert "STORED PAGE" not in b.read_text()
