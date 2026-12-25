@@ -21,7 +21,8 @@ from torch import nn
 
 from localm.inference.backends._hf_expert_files import _EXPERT_KEY, _safetensors_header, _weight_map, worth_using
 
-__all__ = ["ExpertStore", "OnDemandExperts", "_EXPERT_KEY", "_weight_map", "attach", "free_bytes", "prepare", "worth_using"]
+__all__ = ["ExpertStore", "OnDemandExperts", "_EXPERT_KEY", "_weight_map", "attach", "free_bytes", "prepare",
+           "tokens_at_once", "worth_using"]
 
 logger = logging.getLogger("localm")
 
@@ -174,10 +175,21 @@ def attach(model, model_path: str, device, available_bytes: int) -> ExpertStore:
     return store
 
 
-def free_bytes(device: str, torch_module=torch, gpu: int = 0) -> int:
-    """Bytes the store may keep on *device*: free video memory of GPU *gpu* less a margin for the
-    generation's own tensors, or half the available RAM on the CPU."""
+def free_bytes(device: str, torch_module=torch, gpu: int = 0) -> tuple[int, int]:
+    """Bytes the store may keep on *device*, and those left for the generation's own tensors: a
+    sixth of the free video memory of GPU *gpu*, or half the available RAM on the CPU."""
     if device == "cuda":
-        return max(0, int(torch_module.cuda.mem_get_info(gpu)[0]) - _HEADROOM_BYTES)
+        free = int(torch_module.cuda.mem_get_info(gpu)[0])
+        margin = max(_HEADROOM_BYTES, free // 6)
+        return max(0, free - margin), margin
     import psutil
-    return int(psutil.virtual_memory().available) // 2
+    half = int(psutil.virtual_memory().available) // 2
+    return half, half
+
+
+def tokens_at_once(config, margin: int) -> int:
+    """How many tokens of a prompt to read in one step, so that the linear attention of the model
+    takes at most half of *margin*: transformers' own kernels hold three tensors with 64 numbers
+    per token and per channel. A multiple of 64, at least 256."""
+    per_token = 3 * 64 * 4 * config.linear_num_heads * config.linear_head_dim
+    return max(256, margin // 2 // per_token // 64 * 64)

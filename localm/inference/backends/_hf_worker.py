@@ -2288,8 +2288,10 @@ class HFWorker:
         if on_demand_device is not None:
             from localm.inference.backends import _hf_on_demand_experts
             target = "cpu" if device == "cpu" else f"cuda:{on_demand_device}"
-            budget = _hf_on_demand_experts.free_bytes(device, gpu=on_demand_device if isinstance(on_demand_device, int) else 0)
+            budget, margin = _hf_on_demand_experts.free_bytes(device, gpu=on_demand_device if isinstance(on_demand_device, int) else 0)
             self._expert_store = _hf_on_demand_experts.attach(self._model, self.model_path, target, budget)
+            self._model.generation_config.prefill_chunk_size = _hf_on_demand_experts.tokens_at_once(
+                self._model.config, margin)
             self.load_notes.append(
                 f"larger than this machine's memory: the routed experts stay on disk and are read as needed, so "
                 f"replies are slow; up to {budget / 1024 ** 3:.1f} GB of them stay in "

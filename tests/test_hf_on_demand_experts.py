@@ -176,20 +176,40 @@ def test_a_weight_file_shorter_than_its_header_is_refused(tmp_path):
     store.close()
 
 
-def test_the_budget_reads_the_gpu_the_load_uses():
+@pytest.mark.parametrize("free, kept, left", [
+    (od._HEADROOM_BYTES + 5, 5, od._HEADROOM_BYTES), (5, 0, od._HEADROOM_BYTES), (48 * 10 ** 9, 40 * 10 ** 9, 8 * 10 ** 9)])
+def test_the_budget_reads_the_gpu_the_load_uses(free, kept, left):
     asked = []
 
     class Cuda:
         @staticmethod
         def mem_get_info(index):
             asked.append(index)
-            return (od._HEADROOM_BYTES + 5, 0)
+            return (free, 0)
 
     class Stub:
         cuda = Cuda
 
-    assert od.free_bytes("cuda", Stub, gpu=1) == 5
+    assert od.free_bytes("cuda", Stub, gpu=1) == (kept, left)
     assert asked == [1]
+
+
+@pytest.mark.parametrize("margin, tokens", [(8 * 10 ** 9, 1216), (int(1.5e9), 256), (0, 256)])
+def test_a_long_prompt_is_read_in_steps_that_fit_the_memory_left(margin, tokens):
+    config = _config()
+    config.linear_num_heads, config.linear_head_dim = 32, 128          # those of the 48B model
+    assert od.tokens_at_once(config, margin) == tokens
+
+
+def test_reading_in_steps_gives_the_same_answer(tmp_path, restored_class):
+    model, _ = _on_demand(_checkpoint(tmp_path / "m"), 10 ** 9)
+    ids = torch.randint(3, 64, (1, 200))
+    ask = dict(input_ids=ids, attention_mask=torch.ones_like(ids), max_new_tokens=8, do_sample=False, pad_token_id=0)
+    whole = model.generate(**ask)
+    seen, forward = [], model.model.forward
+    model.model.forward = lambda *a, **k: seen.append(k["input_ids"].shape[1]) or forward(*a, **k)
+    model.generation_config.prefill_chunk_size = 64
+    assert torch.equal(model.generate(**ask), whole) and max(seen) == 64
 
 
 def test_it_is_used_only_for_a_kimi_linear_checkpoint_that_does_not_fit(tmp_path):
