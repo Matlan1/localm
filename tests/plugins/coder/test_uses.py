@@ -206,7 +206,9 @@ def test_a_line_has_the_number_read_file_gives_it(text, line):
     ("r.save!\nr.save\n", ".rb", "save!", [1]), ("r.empty?\nempty = 1\n", ".rb", "empty?", [1]),
     ("f($a);\nf(a);\nf(a$);\n", ".js", "a", [2]),
     ("<?php\nclass A { private $prices;\nfunction f() { return $this->prices; } }\n", ".php", "prices", [2, 3]),
-    ("subtotal(1)\ntotal_of(1)\ntotal(1)\n", ".py", "total", [3])])
+    ("subtotal(1)\ntotal_of(1)\ntotal(1)\n", ".py", "total", [3]),
+    ("$format(1);\nformat(1);\n", ".js", "$format", [1]), ("r.save!\nr.save\nr.save!=1\n", ".rb", "save", [2, 3]),
+    ("<?php\n$c->gettotal();\n$c->getTotals();\n", ".php", "getTotal", [2]), ("getTotal(1)\ngettotal(1)\n", ".py", "getTotal", [1])])
 def test_only_the_whole_name_counts(text, ending, name, lines):
     assert [use.line for use in _find(text, ending, name)] == lines
 
@@ -214,6 +216,27 @@ def test_only_the_whole_name_counts(text, ending, name, lines):
 def test_a_file_without_a_grammar_gives_text():
     found, code = uses.find(b"<li><?= total(1) ?></li>\n", ".phtml", "total", lambda: False, 5)
     assert not code and [(use.kind, use.line_text) for use in found] == [("text", "<li><?= total(1) ?></li>")]
+
+
+def test_an_attribute_of_csharp_is_found_in_its_short_form():
+    found = _find("[Audit]\nclass A { [Audit(1), Other] int x;\n  void f() { var Audit = 1; } }\n[AuditAttribute] class B { }\n", ".cs", "AuditAttribute")
+    assert [(use.line, use.word) for use in found] == [(1, "attribute"), (2, "attribute"), (4, "attribute")]
+
+
+@pytest.mark.parametrize("ending, text, owners", [
+    (".go", "package a\nfunc (c *Cart) total() int { return 0 }\nfunc (b *Bill[T]) total() int { return 0 }\n", ["Cart", "Bill"]),
+    (".rs", "impl Cart { fn total(&self) {} }\nimpl<T> Sum for Bill<T> { fn total(&self) {} }\n", ["Cart", "Bill"]),
+    (".java", "class Out { int total;\nclass In { int total; } }\n", ["Out", "Out.In"]),
+    (".py", "class Cart:\n    total = 1\ntotal = 2\n", ["Cart", ""])])
+def test_a_declaration_says_what_it_belongs_to(ending, text, owners):
+    assert [use.where for use in _find(text, ending) if use.kind == "declared"] == owners
+
+
+@pytest.mark.parametrize("ending, text, before", [
+    (".php", "<?php\n$cart->total();\n", "cart"), (".cpp", "int Cart<T>::total() { return 0; }\n", "Cart"),
+    (".kt", "fun f(x: Any) = when (x) { is Cart -> total(); else -> 1 }\n", ""), (".kt", "val a = cart?.total()\n", "cart")])
+def test_what_stands_before_the_name(ending, text, before):
+    assert [use.before for use in _find(text, ending)] == [before]
 
 
 # --- texts made to hold it up ------------------------------------------------
@@ -227,6 +250,19 @@ def test_deeply_nested_brackets_do_not_hold_it_up():
         except TimeoutError:
             pass
         assert time.monotonic() - start < 10
+
+
+@pytest.mark.parametrize("ending, text", [
+    (".js", "function a(){" * 20_000 + "total(1)" + "}" * 20_000),
+    (".json", "\u00e9" + "total(1);" + ("x" * 50 + ";total(1);") * 15_000)])
+def test_the_clock_is_asked_all_the_time(ending, text):
+    asked = [time.monotonic()]
+    uses.find(text.encode(), ending, "total", lambda: bool(asked.append(time.monotonic())), 60)
+    assert len(asked) > 10_000
+
+
+def test_of_too_many_places_one_more_than_the_most_comes_back():
+    assert len(_find("total\n" * (uses.MOST + 500), ".py")) == uses.MOST + 1
 
 
 def test_of_a_very_long_line_only_the_place_is_shown():

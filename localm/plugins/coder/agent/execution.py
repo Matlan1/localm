@@ -1916,6 +1916,9 @@ class _ExecutionMixin:
         # it they get None.
         if call.name in _PATCH_OVERLAY_READ_TOOLS:
             args["_overlay"] = self._patch_overlay if self.patch_mode else None
+        # A restricted session searches only the files of its scope.
+        if call.name == "find_references":
+            args["_allowed"] = self._scope_allows if self.scope else None
         # The interaction tools prompt this session's user (tools/interact.py).
         # Injected after the copy, so a model-supplied "_session" or
         # "_interactive" cannot win.

@@ -12,10 +12,12 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class Queries:
     """The queries of one grammar: *definitions* of functions, classes and the like,
-    *values* (constants, fields, members of an enum) and *calls*."""
+    *values* (constants, fields, members of an enum), *calls*, and *owners*: what a
+    definition belongs to when that is not written around it as one of its own."""
     definitions: str
     values: str
     calls: str
+    owners: str = ""
 
 
 def _named(*nodes: str) -> str:
@@ -97,7 +99,7 @@ QUERIES = {
 (call_expression function:(_) @f)
 (type_conversion_expression type:(generic_type type:(_) @f))
 (composite_literal type:(_) @f)
-"""),
+""", "(method_declaration receiver:(parameter_list (parameter_declaration type:(_) @name))) @t"),
     "java": Queries(_named(
         "class_declaration", "interface_declaration", "enum_declaration", "record_declaration",
         "annotation_type_declaration", "method_declaration", "constructor_declaration",
@@ -159,7 +161,7 @@ QUERIES = {
 (struct_expression name:(_) @f)
 ((token_tree (identifier) @f . (token_tree) @a) (#match? @a "^\\("))
 (token_tree (identifier) @f . "::" . "<")
-"""),
+""", "(impl_item type:(_) @name) @t"),
     "scala": Queries(_named(
         "class_definition", "object_definition", "trait_definition", "enum_definition", "type_definition",
         "function_definition", "function_declaration", "given_definition"), """

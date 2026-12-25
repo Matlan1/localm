@@ -11,6 +11,7 @@ import re
 import time
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
+from itertools import islice
 from typing import Any, Callable, Iterator, Optional
 
 from . import grammars, languages
@@ -36,12 +37,21 @@ _COMMENT = re.compile(r"comment|xml_doc")
 _STRING = re.compile(r"string|char_lit|regex|heredoc|nowdoc|encapsed|^text$|jsx_text")
 # What another use is called, by the node around it; the first that fits.
 _WORDS = (
+    ("attribute", re.compile(r"^attribute$")),
     ("import", re.compile(r"import|use_|using|include|package|require")),
     ("base", re.compile(r"base_list|base_class|superclass|super_interfaces|extends|heritage|inheritance|delegation")),
     ("macro", re.compile(r"preproc|macro|token_tree")),
     ("type", re.compile(r"type|generic")),
     ("passed on", re.compile(r"argument")),
 )
+# Places find() returns at most.
+MOST = 20_000
+# A declaration that only announces a function has this word.
+NO_BODY = "no body"
+_ANNOUNCED = frozenset({"declaration", "field_declaration", "function_signature", "method_signature",
+                        "abstract_method_signature", "function_signature_item"})
+# Endings whose names count in capital and small letters alike.
+_ANY_CASE = re.compile(r"\.ph(?:p\d?|tml)$")
 # A string or comment longer than this in a file with errors is taken for unread code.
 _RUNAWAY_LINES = 40
 
@@ -59,12 +69,33 @@ class Use:
     before: str
 
 
+def _written(name: str, ending: str) -> tuple[str, str]:
+    """*name* as files with *ending* write it, and the short form C# allows for an
+    attribute class ("" elsewhere)."""
+    if ending not in _DOLLAR:
+        name = name.lstrip("$") or name
+    return name, name.removesuffix("Attribute") if ending == ".cs" and name.endswith("Attribute") else ""
+
+
+def needle(name: str, ending: str) -> tuple[str, bool]:
+    """A text every file with *ending* that uses *name* holds, and whether capital and
+    small letters count alike in it (it is in small letters then)."""
+    whole, short = _written(name, ending)
+    alike = bool(_ANY_CASE.search(ending))
+    return (short or whole).lower() if alike else (short or whole), alike
+
+
 def pattern(name: str, ending: str = "") -> re.Pattern[bytes]:
     """The whole word *name* in UTF-8 text; ``save!`` and ``empty?`` end where they are
-    written. ``$`` is a letter of a name in JavaScript and TypeScript (*ending*)."""
+    written, and are other names than ``save`` in Ruby. ``$`` is a letter of a name in
+    JavaScript and TypeScript."""
+    whole, short = _written(name, ending)
     letter = rb"[\w\x80-\xff" + (b"$" if ending in _DOLLAR else b"") + b"]"
-    end = b"(?!" + letter + b")" if name[-1].isalnum() or name[-1] == "_" else b""
-    return re.compile(b"(?<!" + letter + b")" + re.escape(name.encode("utf-8")) + end)
+    end = b""
+    if whole[-1].isalnum() or whole[-1] in "_$":
+        end = b"(?!" + letter + (rb"|[!?](?!=)" if ending == ".rb" else b"") + b")"
+    words = b"|".join(re.escape(word.encode("utf-8")) for word in (whole, short) if word)
+    return re.compile(b"(?<!" + letter + b")(?:" + words + b")" + end, re.I if _ANY_CASE.search(ending) else 0)
 
 
 def last_name(node: Any) -> Any:
@@ -92,6 +123,8 @@ def _named(key: str, which: str, root: Any, late: Callable[[], bool]) -> Iterato
     if query is None:
         return
     for _pattern, found in QueryCursor(query).matches(root, progress_callback=lambda *_at: late()):
+        if late():
+            break
         for node in found.get("name") or found.get("f") or ():
             yield node, (found["t"][0] if "t" in found else node)
     if late():
@@ -152,6 +185,11 @@ def _place(root: Any, start: int, end: int, rows: set[int]) -> tuple[str, str]:
     return OTHER, _word(node)
 
 
+def _owner(text: str) -> str:
+    """The name in *text* without type arguments, parameters and pointer marks."""
+    return re.sub(r"<[^<>]*>|\[[^\[\]]*\]", "", text).split("(")[0].strip("*& \t\r\n")
+
+
 def _places(key: str, data: bytes, hits: list[tuple[int, int]], late: Callable[[], bool],
             seconds: float) -> Optional[list[tuple[str, str, str]]]:
     """Kind, word and the definitions around it for each of *hits* (start and end in
@@ -164,47 +202,61 @@ def _places(key: str, data: bytes, hits: list[tuple[int, int]], late: Callable[[
     if root is None:
         return None
     starts = [start for start, _end in hits]
-    kinds: dict[int, str] = {}
-    around: list[tuple[int, int, str]] = []
+    kinds: dict[int, tuple[str, str]] = {}
+    around: list[tuple[int, int, int, str]] = []       # start, end, start of the name, name
 
-    def mark(node: Any, kind: str) -> None:
+    def mark(node: Any, kind: str, word: str = "") -> None:
         if bisect_left(starts, node.start_byte) < bisect_right(starts, node.end_byte):
             name = last_name(node)
             if name is not None:
                 at = bisect_left(starts, name.start_byte)
                 if at < len(hits) and hits[at][1] <= name.end_byte:
-                    kinds[starts[at]] = kind
+                    kinds[starts[at]] = kind, word
 
     for node, _call in _named(key, "calls", root, late):
         mark(node, CALLED)
-    for which in ("values", "definitions"):
+    for which in ("owners", "values", "definitions"):
         for node, declaration in _named(key, which, root, late):
-            mark(node, DECLARED)
-            if which == "definitions":
-                around.append((declaration.start_byte, declaration.end_byte,
-                               data[node.start_byte:min(node.end_byte, node.start_byte + 60)].decode("utf-8", "replace")))
+            announced = which == "definitions" and declaration.type in _ANNOUNCED
+            if which != "owners":
+                mark(node, DECLARED, NO_BODY if announced else "")
+            if which != "values":
+                name = last_name(node) if which == "definitions" else None
+                around.append((declaration.start_byte, declaration.end_byte, name.start_byte if name is not None else -1,
+                               data[node.start_byte:min(node.end_byte, node.start_byte + 120)].decode("utf-8", "replace")))
     around.sort(key=lambda d: (d[0], -d[1]))
-    found, inside, at = [], [], 0
+    found: list[tuple[str, str, str]] = []
+    inside: list[tuple[int, int, int, str]] = []       # the definitions open at this place, the outer first
+    at = 0
     for start, end in hits:
         if late():
             raise TimeoutError("the search took too long")
         while at < len(around) and around[at][0] <= start:
-            inside = [d for d in inside if d[1] > around[at][0]] + [around[at]]
+            if late():
+                raise TimeoutError("the search took too long")
+            while inside and inside[-1][1] <= around[at][0]:
+                inside.pop()
+            inside.append(around[at])
             at += 1
-        inside = [d for d in inside if d[1] > start]
-        kind, word = (kinds[start], "") if start in kinds else _place(root, start, end, rows)
-        names = [d[2].split("(")[0].strip() for d in inside if not (kind == DECLARED and d is inside[-1])]
+        while inside and inside[-1][1] <= start:
+            inside.pop()
+        kind, word = kinds.get(start) or _place(root, start, end, rows)
+        names = [_owner(d[3]) for d in inside[-3:] if d[2] != start]
         found.append((kind, word, ".".join(n for n in names[-2:] if n)))
     return found
 
 
-_BEFORE = re.compile(r"([\w$]+)\s*(?:\(\s*\))?\s*(?:\?\.|!\.|\.|->|::|\\)\s*$")
+# The name before the one that was found: ``cart`` in ``cart->``, ``cart().`` or ``Cart<T>::``.
+_BEFORE = re.compile(r"([\w$]+)\s*(?:\(\s*\)|<[^<>]*>)?\s*(?:\?\.|!\.|\.|(->)|\?->|::|\\)\s*$")
+_ARROWS = frozenset({"", "c", "cpp", "php"})
 
 
-def find(data: bytes, ending: str, name: str, late: Callable[[], bool], seconds: float) -> tuple[list[Use], bool]:
+def find(data: bytes, ending: str, name: str, late: Callable[[], bool], seconds: float,
+         as_code: bool = True) -> tuple[list[Use], bool]:
     """The places where the file text *data* (its name ends in *ending*) has the word
-    *name*, and whether it was read as code; without that all are ``TEXT``. Raises
-    TimeoutError when *late* or after *seconds*."""
+    *name*, and whether it was read as code; without that (or *as_code*) all are ``TEXT``. Raises
+    TimeoutError when *late* or after *seconds*. Of more than ``MOST`` places one more
+    than that is returned."""
     end = time.monotonic() + seconds
 
     def over() -> bool:
@@ -212,26 +264,31 @@ def find(data: bytes, ending: str, name: str, late: Callable[[], bool], seconds:
 
     text = data.decode("utf-8", "replace").removeprefix("\ufeff")
     data = text.encode("utf-8")
-    hits = [(m.start(), m.end()) for m in pattern(name, ending).finditer(data)]
+    hits = [(m.start(), m.end()) for m in islice(pattern(name, ending).finditer(data), MOST + 1)]
     if not hits:
         return [], True
-    key = _GRAMMARS.get(ending, ("",))[0]
+    key = _GRAMMARS.get(ending, ("",))[0] if as_code else ""
     places = _places(key, data, hits, over, seconds) if key else None
-    lines = text.splitlines(keepends=True)
+    short = _written(name, ending)[1].encode("utf-8")
     ends, total = [], 0
-    for line in lines:
+    for line in text.splitlines(keepends=True):
         total += len(line.encode("utf-8"))
         ends.append(total)
     uses = []
-    for i, (start, _end) in enumerate(hits):
+    for i, (start, stop) in enumerate(hits):
         if over():
             raise TimeoutError("the search took too long")
         at = bisect_right(ends, start)
         begin = ends[at - 1] if at else 0
         prefix = data[max(begin, start - 120):start].decode("utf-8", "replace")
-        before = _BEFORE.search(prefix)
+        before = _BEFORE.search(prefix) if prefix.rstrip().endswith((".", ">", ":", "\\")) else None
+        if before and before.group(2) and key not in _ARROWS:
+            before = None
         kind, word, where = places[i] if places else (TEXT, "", "")
-        uses.append(Use(at + 1, kind, word, where, _around(lines[at], start - begin), before.group(1) if before else ""))
+        if short and data[start:stop] == short and word != "attribute":
+            continue
+        uses.append(Use(at + 1, kind, word, where, _shown_part(data, begin, ends[at], start),
+                        before.group(1).lstrip("$") if before else ""))
     return uses, places is not None
 
 
@@ -239,11 +296,14 @@ def find(data: bytes, ending: str, name: str, late: Callable[[], bool], seconds:
 _LINE_CHARS = 160
 
 
-def _around(line: str, at: int) -> str:
-    """*line* without its margins, of a long one the part around byte *at*."""
-    if len(line) <= _LINE_CHARS:
-        return line.strip()
-    middle = len(line.encode("utf-8")[:at].decode("utf-8", "ignore"))
-    begin = max(0, min(middle - 50, len(line) - _LINE_CHARS))
-    part = line[begin:begin + _LINE_CHARS].strip()
-    return ("... " if begin else "") + part + (" ..." if begin + _LINE_CHARS < len(line) else "")
+def _shown_part(data: bytes, begin: int, end: int, at: int) -> str:
+    """The line from *begin* to *end* of *data* without its margins, of a long one the
+    part around *at*."""
+    if end - begin <= 4 * _LINE_CHARS:
+        line = data[begin:end].decode("utf-8", "replace")
+        if len(line) <= _LINE_CHARS:
+            return line.strip()
+    first = max(begin, at - 50)
+    text = data[first:min(end, first + 4 * _LINE_CHARS)].decode("utf-8", "ignore")
+    more = len(text) > _LINE_CHARS or first + 4 * _LINE_CHARS < end
+    return ("... " if first > begin else "") + text[:_LINE_CHARS].strip() + (" ..." if more else "")

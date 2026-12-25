@@ -78,7 +78,7 @@ _TEXT_EXTS: frozenset[str] = frozenset({
 })
 
 _MAX_MAP_CHARS  = 3_000   # cap on the whole map string
-_MAX_FILE_COUNT = 300     # files indexed in detail (symbols, line counts, call sites)
+_MAX_FILE_COUNT = 300     # files indexed in detail (symbols, line counts)
 _MAX_WALK_FILES = 20_000  # files the directory walk counts before it stops
 _MAX_SYMBOLS    = 12      # max symbol names kept per file
 _MAX_NAMES      = 8       # max symbol names shown per file
@@ -247,7 +247,6 @@ class FileSummary:
     # run_shell command. Defaulted, so callers that predate the field still work.
     mtime:   float = 0.0
     size:    int = 0
-    # Best-effort call sites found in this file: (identifier, 1-based line).
 
     def one_line(self, names: int = _MAX_NAMES) -> str:
         """Compact one-liner for the map, with up to *names* symbol names."""
@@ -586,16 +585,17 @@ class _Git:
 
 
 def _find_files(root: Path, cap: int, limit_s: Optional[float], on_progress=None, *,
-                again: bool = False, level: int = logging.WARNING) -> _Found:
+                again: bool = False, level: int = logging.WARNING,
+                stop: Optional[Callable[[], bool]] = None) -> _Found:
     """The files of the project at *root*, at most *cap* of them, looked for no
-    longer than *limit_s* seconds (None: no limit). git says what is ignored when
+    longer than *limit_s* seconds (None: no limit) and until *stop* says so. git says what is ignored when
     *root* is the top folder of a git project. When git gives no answer the folders
     are walked without it; a git that is only too slow for a second look (*again*)
     gives no files, with ``capped`` set."""
     start = time.monotonic()
 
     def late() -> bool:
-        return limit_s is not None and time.monotonic() - start > limit_s
+        return (limit_s is not None and time.monotonic() - start > limit_s) or (stop is not None and stop())
 
     top = os.path.realpath(root)
     if os.path.lexists(os.path.join(top, ".git")):
