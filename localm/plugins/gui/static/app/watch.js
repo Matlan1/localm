@@ -247,11 +247,13 @@ export function boundedFetch(raw) {
   return (input, init) => {
     const path = typeof input === "string" ? input : "";
     const method = (init?.method || "GET").toUpperCase();
-    const m = method === "GET" && followed.length < WATCH_MOST && FOLLOWED.exec(path);
-    if (m) {
+    const m = method === "GET" && FOLLOWED.exec(path);
+    if (m && followed.length < WATCH_MOST) {
       const [name, at] = m[1] ? [`coder:${m[1]}`, m[2] ?? "replay"] : m[3] ? [`job:${m[3]}`, m[4] ?? "0"] : ["live", "0"];
       return followSource(name, at, init?.signal);
     }
+    // A stream goes past the browser's cache, as the shared connection does.
+    if (m || method === "GET" && LASTING_GET.test(path)) init = { ...init, cache: "no-store" };
     if (method === "POST" ? LASTING_POST.test(path) : method === "GET" && LASTING_GET.test(path)) {
       return onPlace(() => raw(input, init), init?.signal);
     }

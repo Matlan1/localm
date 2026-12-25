@@ -18,7 +18,7 @@ const frame = (i, ev) => `event: ${i}\ndata: ${JSON.stringify(ev)}\n\n`;
  *  answers; a window without a place gets what `news` says and the end. */
 function server({ news = () => [] } = {}) {
   const held = new Set();
-  const s = { held, asked: [], most: 0, lasting: [], refuse: null };
+  const s = { held, asked: [], most: 0, lasting: [], refuse: null, plain: [] };
   const answer = (sources, signal, start) => {
     const c = { sources, open: true };
     const body = new ReadableStream({ start(out) {
@@ -50,6 +50,7 @@ function server({ news = () => [] } = {}) {
     if (u.pathname === "/v1/chat/completions" && opts.method === "POST") {
       return answer([], opts.signal, (c) => { held.add(c); s.lasting.push(c); s.most = Math.max(s.most, held.size); });
     }
+    s.plain.push([u.pathname, opts.cache]);
     return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
   };
   return s;
@@ -148,6 +149,24 @@ test("two windows that ask for the same address do not wait for each other in th
   await until(() => all.every((r) => r.status === 200));
   assert.ok(s.asked.length >= 2);
   assert.deepEqual([...new Set(s.asked.map((x) => x.cache))], ["no-store"]);
+});
+
+test("a stream with a connection of its own goes past the browser's cache too", LIMIT, async () => {
+  const s = server();
+  const w = page(s, someLocks());
+  await until(() => s.held.size === 1);
+  s.plain.length = 0;
+  await w.fetch("/api/plugins/voice/install-deps/events", { headers: { a: "b" } });
+  await w.fetch("/api/models/packages/install/events");
+  await w.fetch("/api/models");
+  w.eval("followed = new Array(WATCH_MOST).fill({ name: 'live', at: '0' })");
+  await w.fetch(session("a"));
+  w.eval("followed = []");
+  const cache = Object.fromEntries(s.plain);
+  assert.equal(cache["/api/plugins/voice/install-deps/events"], "no-store");
+  assert.equal(cache["/api/models/packages/install/events"], "no-store");
+  assert.equal(cache["/api/coder/sessions/a/events"], "no-store");
+  assert.equal(cache["/api/models"], undefined, "an ordinary request is left as it is");
 });
 
 test("a history that is cut off comes again from its start", LIMIT, async () => {
