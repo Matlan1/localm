@@ -703,7 +703,7 @@ test("the coder state pill, usage line and remote badge redraw when the language
 
     assert.equal(state(), "läuft…", "the state pill must be rebuilt in German");
     assert.equal(usage(), "12 Tok. · Runde 2", "the usage line must be rebuilt in German");
-    assert.equal(remote(), "arbeitet mit api.anthropic.com", "the remote badge must be rebuilt in German");
+    assert.equal(remote(), "sendet an api.anthropic.com", "the remote badge must be rebuilt in German");
   });
 
 test("the Settings > Other running instances empty state redraws when the language changes",
