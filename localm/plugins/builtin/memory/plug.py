@@ -38,6 +38,7 @@ import re
 import threading as _threading
 import time as _time
 from collections import Counter
+from collections.abc import Callable, Set as AbstractSet
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -838,7 +839,7 @@ async def memory_patch(mem_id: str, req: MemoryPatch, request: Request = None):
 
 
 @_router.post("/api/memory/back")
-async def memory_back(req: MemoryBack, request: Request = None):
+async def memory_back(req: MemoryBack, request: Request):
     """Put a fact back that was just deleted, as it was and in its place."""
     _require_writable()
     from localm.memory import MemoryRecord
@@ -1241,8 +1242,8 @@ _UNREADABLE_WAIT_MS = 3_600_000
 _BEFORE_A_TURN_CHARS = 300
 
 
-def _unread_sessions_text(after: float, max_chars: int = 8000, known: frozenset = frozenset(),
-                          earlier=set) -> tuple:
+def _unread_sessions_text(after: float, max_chars: int = 8000, known: AbstractSet = frozenset(),
+                          earlier: Callable[[], AbstractSet] = frozenset) -> tuple:
     """``(text, at, more)``: the oldest user turns of the session logs that were written after
     *after* (ms since 1970) and not in the future, each with the end of the reply right before
     it, at most *max_chars* together, the turns of a log beside each other; the time up to which
@@ -1253,7 +1254,8 @@ def _unread_sessions_text(after: float, max_chars: int = 8000, known: frozenset 
     from localm.memory.position import mark
     from localm.textnorm import strip_think
     rows: list = []
-    logs, now, seen, before = _home() / "sessions", _time.time() * 1000, after, None
+    logs, now, seen = _home() / "sessions", _time.time() * 1000, after
+    before: AbstractSet | None = None
     for path in logs.glob("*.jsonl") if logs.is_dir() else ():
         changed = now
         try:
@@ -1275,8 +1277,7 @@ def _unread_sessions_text(after: float, max_chars: int = 8000, known: frozenset 
                 continue
             t, data = rec.get("t"), rec.get("data")
             at = float(t) if isinstance(t, (int, float)) and not isinstance(t, bool) else min(changed, now)
-            text = data.get("content") if isinstance(data, dict) else None
-            if not isinstance(text, str):
+            if not isinstance(data, dict) or not isinstance(text := data.get("content"), str):
                 continue
             if not after < at <= now:
                 continue
@@ -1284,9 +1285,10 @@ def _unread_sessions_text(after: float, max_chars: int = 8000, known: frozenset 
                 reply = (at, path.name, n, None, text)
                 continue
             seen = max(seen, at)
-            if data.get("again") and before is None:
-                before = earlier()
-            if (data.get("mark") or mark(text)) not in (before if data.get("again") else known) and (text := text[:_CONVERSATION_USER_CHARS].strip()):
+            left_out = known
+            if data.get("again"):
+                left_out = before = earlier() if before is None else before
+            if (data.get("mark") or mark(text)) not in left_out and (text := text[:_CONVERSATION_USER_CHARS].strip()):
                 rows += [reply] if reply else []
                 rows.append((at, path.name, n, _turn("User", text)))
             reply = None

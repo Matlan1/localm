@@ -897,7 +897,8 @@ def _put_in_place(name: str, got: Path, dest: Path, pin: tuple) -> str:
     same file can hold it or be first; that is waited for, up to 5 seconds. Raises
     RuntimeError on a mismatch and OSError when the file cannot be moved."""
     import os
-    for tries_left in range(20, -1, -1):
+    tries_left = 20
+    while True:
         try:
             if dest.is_file() and _pin_mismatch(dest, pin) is None:
                 return str(dest)
@@ -906,14 +907,14 @@ def _put_in_place(name: str, got: Path, dest: Path, pin: tuple) -> str:
                 os.replace(got, dest)
                 return str(dest)
             got.unlink(missing_ok=True)
-            break
+            raise RuntimeError(
+                f"the downloaded embedding model {name!r} has sha256 {actual}, not the "
+                f"pinned {pin[1]}; it was not kept")
         except OSError:
             if not tries_left:
                 raise
+            tries_left -= 1
             time.sleep(0.25)
-    raise RuntimeError(
-        f"the downloaded embedding model {name!r} has sha256 {actual}, not the "
-        f"pinned {pin[1]}; it was not kept")
 
 
 _PINNED_DOWNLOAD_LOCK = threading.Lock()
