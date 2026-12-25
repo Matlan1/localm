@@ -43,7 +43,7 @@ from localm.storekit import NamespaceLockRegistry, atomic_write as _storekit_ato
 from localm.textlang import (MIN_COMPOUND_CHARS, foreign_language, has_foreign_word, one_in_other,
                              small_words, telling_words, without_accents)
 
-from . import position
+from . import longrecall, position
 from .corrections import PendingCorrection
 from .longtext import FULL, SHORT_TEXT_LEN, join_line, line_key, split_line
 from .record import MemoryRecord
@@ -215,6 +215,8 @@ VEC_COVERAGE = 0.8         # blend cosine only when >= this fraction have vector
 # regardless.
 # Absolute cosine floor for the semantic gate, matching the coder episode gate.
 REL_COS_MIN = 0.55
+# The same floor when a word of the query hits another record.
+REL_COS_COMPANION = 0.75
 # Stopwords stripped from the LEXICAL gate: a query and a fact sharing only "the"
 # must NOT clear it. Mirrors the coder episode store's _STOPWORDS.
 _STOPWORDS = frozenset(
@@ -616,7 +618,7 @@ class MemoryStore:
     def vectorless_count(self) -> int:
         """How many records still have no vector. The honest denominator for a
         backfill that reports what it did NOT finish."""
-        return sum(1 for r in self._records if r.id not in self._vectors)
+        return sum(not self._has_vector(r) for r in self._records)
 
     @property
     def path(self) -> Path:
@@ -723,6 +725,8 @@ class MemoryStore:
                 "written back on save", self._file, len(self._carried))
         self._vectors = {}
         self._vec_fp = {}
+        self._parts: dict[str, dict] = {}     # id of a long record -> {"fp", "n", "q"}
+        self._parts_model = ""
         self._dim = None
         vf = self._vec_file()
         self._vec_saved = {}
@@ -742,6 +746,12 @@ class MemoryStore:
                 if isinstance(fps, dict):
                     self._vec_fp = {k: fps[k] for k in self._vectors if fps.get(k)}
                     self._vec_saved = {k: fps.get(k) for k in vecs}
+                parts = data.get("parts") if isinstance(data, dict) else None
+                if isinstance(parts, dict):
+                    self._parts = {k: p for k, p in parts.items() if isinstance(p, dict)}
+                    self._parts_model = str(data.get("parts_model") or "")
+                    if self._vec_saved is not None:
+                        self._vec_saved.update({(k,): p.get("fp") for k, p in parts.items() if isinstance(p, dict)})
                 self._drop_stale_vectors()
                 self._dim = data.get("dim") or _first_dim(self._vectors)
             except (json.JSONDecodeError, OSError, ValueError, RecursionError) as exc:
@@ -752,6 +762,7 @@ class MemoryStore:
                 # operator should see. The next _save() rewrites a clean file.
                 self._vectors = {}
                 self._vec_fp = {}
+                self._parts = {}
                 self._dim = None
                 from localm.debuglog import logger as _dbg
                 _dbg.warning(
@@ -780,7 +791,7 @@ class MemoryStore:
                                errors="surrogateescape")
         self._replaced = replaced
         self._drop_stale_vectors()
-        if self._vec_saved != self._vec_fp:
+        if self._vec_saved != self._vectors_state():
             self._save_vectors()
         self._bm25 = None
 
@@ -788,26 +799,36 @@ class MemoryStore:
         """Write the vector file, or delete it when there is no vector."""
         vf = self._vec_file()
         self._vec_saved = None
-        if self._vectors:
+        if self._vectors or self._parts:
             self._atomic_write(vf, json.dumps({
-                "dim": self._dim, "vectors": self._vectors, "fp": self._vec_fp}))
+                "dim": self._dim, "vectors": self._vectors, "fp": self._vec_fp,
+                **({"parts_model": self._parts_model, "parts": self._parts} if self._parts else {})}))
         else:
             vf.unlink(missing_ok=True)
-        self._vec_saved = dict(self._vec_fp)
+        self._vec_saved = self._vectors_state()
+
+    def _vectors_state(self) -> dict:
+        """The fingerprint of the text behind each vector, those of long records under ``(id,)``."""
+        return {**self._vec_fp, **{(k,): p["fp"] for k, p in self._parts.items()}}
 
     def _drop_stale_vectors(self) -> None:
         """Keep only the vectors whose fingerprint is that of their record's text,
         so a vector of an earlier text is neither used nor saved beside the new one.
         A vector without a fingerprint (an older sidecar) is taken as current."""
-        texts = {r.id: _text_fp(r.text) for r in self._records}
+        texts = {r.id: _text_fp(r.text) for r in self._short()}
+        long = {r.id: _text_fp(r.text) for r in self._long()} if self._parts else {}
+        self._parts = {k: p for k, p in self._parts.items()
+                       if k in long and p.get("fp") == long[k] and isinstance(p.get("q"), str) and p.get("n")}
         self._vectors = {k: v for k, v in self._vectors.items()
                          if k in texts and self._vec_fp.get(k, texts[k]) == texts[k]}
         self._vec_fp = {k: texts[k] for k in self._vectors}
 
     def _put_vector(self, record: MemoryRecord, embed_fn: Optional[EmbedFn]) -> bool:
         """Give *record* the vector *embed_fn* (an ``embed_ahead`` result or None)
-        holds for its text. False, leaving it without one, when there is none or its
-        dimension is not the store's."""
+        holds for its text. False, leaving it without one, when there is none, its
+        dimension is not the store's, or the record is a long one."""
+        if len(record.text) > SHORT_TEXT_LEN:
+            return False
         vec = self._embed_one(record.text, embed_fn)
         if vec is None:
             return False
@@ -819,6 +840,7 @@ class MemoryStore:
     def _drop_vector(self, mem_id: str) -> None:
         self._vectors.pop(mem_id, None)
         self._vec_fp.pop(mem_id, None)
+        self._parts.pop(mem_id, None)
 
     @staticmethod
     def _atomic_write(path: Path, content: str, *, errors: str = "strict") -> None:
@@ -832,6 +854,17 @@ class MemoryStore:
     # ------------------------------------------------------------- basics -- #
     def all(self) -> list[MemoryRecord]:
         return list(self._records)
+
+    def _short(self) -> list[MemoryRecord]:
+        """The records whose text is short: they are searched among themselves, so that a long
+        one changes nothing about which of them come."""
+        return [r for r in self._records if len(r.text) <= SHORT_TEXT_LEN]
+
+    def _long(self) -> list[MemoryRecord]:
+        return [r for r in self._records if len(r.text) > SHORT_TEXT_LEN]
+
+    def _has_vector(self, record: MemoryRecord) -> bool:
+        return record.id in (self._vectors if len(record.text) <= SHORT_TEXT_LEN else self._parts)
 
     def __len__(self) -> int:
         return len(self._records)
@@ -987,6 +1020,7 @@ class MemoryStore:
             self._replaced = []
             self._carried = []
             self._vectors = {}
+            self._parts = {}
             self._vec_fp = {}
             self._dim = None
             self._save()
@@ -1073,8 +1107,7 @@ class MemoryStore:
     def lacks_vector(self, records=None) -> bool:
         """Whether any of *records* (default: every record in the store) has no
         vector yet. Side-effect free; reads the in-memory state without a reload."""
-        return any(r.id not in self._vectors
-                   for r in (self._records if records is None else records))
+        return any(not self._has_vector(r) for r in (self._records if records is None else records))
 
     def backfill_vectors(self, embed_fn: EmbedFn, *, limit: int = 64,
                          allowed: Optional[Callable[[], bool]] = None,
@@ -1185,8 +1218,8 @@ class MemoryStore:
     def texts_to_embed(self, records, changed_ids=()) -> list[str]:
         """The texts of *records* that a ``replace`` with them will need a vector
         for: those without one here, with another text than here, or in
-        *changed_ids*."""
-        return [r.text for r in records
+        *changed_ids*. A long one gets its vectors by ``backfill_vectors`` alone."""
+        return [r.text for r in records if len(r.text) <= SHORT_TEXT_LEN
                 if r.id not in self._vectors or r.id in (changed_ids or ())
                 or self._vec_fp.get(r.id) != _text_fp(r.text)]
 
@@ -1208,7 +1241,7 @@ class MemoryStore:
             return False, "no_embedder"
         if not self._vectors:
             return False, "no_vectors"
-        n = len(self._records)
+        n = len(self._short())
         if n == 0 or len(self._vectors) / n < VEC_COVERAGE:
             return False, "low_coverage"
         if len({len(v) for v in self._vectors.values()}) != 1:
@@ -1225,7 +1258,7 @@ class MemoryStore:
         return [_cosine(qvec, self._vectors[r.id])
                 if r.id in self._vectors
                 and not (asked is not None and foreign_language(asked | self._telling(r))) else 0.0
-                for r in self._records]
+                for r in self._short()]
 
     def _opens_profile(self, query: str, embed_fn: Optional[EmbedFn]) -> bool:
         """Whether *query* is about the asker and cannot be judged by meaning. In a language
@@ -1246,7 +1279,7 @@ class MemoryStore:
             from localm.debuglog import logger as _dbg
             _dbg.debug("memory query embed failed: %s", e)
             return []
-        near = [(_cosine(qvec, self._vectors[r.id]), i) for i, r in enumerate(self._records)
+        near = [(_cosine(qvec, self._vectors[r.id]), i) for i, r in enumerate(self._short())
                 if qvec and len(self._vectors.get(r.id, ())) == len(qvec)
                 and not has_foreign_word(r.text)]
         return [i for cos, i in sorted(near, reverse=True)[:TRUST_FALLBACK_K] if cos >= REL_COS_MIN]
@@ -1260,7 +1293,7 @@ class MemoryStore:
 
     def _relevance(self, query: str, embed_fn: Optional[EmbedFn],
                    diagnostics: Optional[dict] = None) -> list[float]:
-        n = len(self._records)
+        n = len(self._short())
         vec_rel = self._vector_relevance(query, embed_fn, diagnostics=diagnostics)
         if n < TINY_CORPUS:
             # BM25 idf is unstable on a handful of records, so the LEXICAL signal
@@ -1270,7 +1303,7 @@ class MemoryStore:
             # callers).
             return vec_rel if vec_rel is not None else [0.0] * n
         if self._bm25 is None:
-            self._bm25 = BM25([r.text for r in self._records])
+            self._bm25 = BM25([r.text for r in self._short()])
         rel = _maxnorm(self._bm25.scores(query))
         if vec_rel is not None:
             rel = [REL_LEX_SHARE * a + (1.0 - REL_LEX_SHARE) * b
@@ -1321,6 +1354,7 @@ class MemoryStore:
         embedded once here - a single short-string embed against the cached embedder
         singleton, negligible next to the turn's own inference. A record is told by what
         let it in, "meaning" or "word", one that is not eligible by ""."""
+        short = self._short()
         q_tokens = _content_tokens(query)
         usable, _reason = self._vector_status(embed_fn, query)
         cos = None
@@ -1342,11 +1376,11 @@ class MemoryStore:
         # query (see relevance.lexical_match), so a generic word ("model", "local")
         # does not pull the same summaries into every turn. Trusted facts and
         # semantic records keep the single-word hit.
-        rec_tokens = [self._held(r) for r in self._records]
+        rec_tokens = [self._held(r) for r in short]
         asked = telling_words(query)
-        telling = [asked | self._telling(r) for r in self._records]
+        telling = [asked | self._telling(r) for r in short]
         is_episode = [r.kind == "episodic" and r.source not in TRUSTED_SOURCES
-                      for r in self._records]
+                      for r in short]
         generic = generic_tokens([t for t, e in zip(rec_tokens, is_episode, strict=True) if e])
         # A word present in many of the store's records says nothing about which one
         # a query means, so it alone does not make a fact eligible - unless the
@@ -1357,17 +1391,63 @@ class MemoryStore:
                                   rec_tokens[i], generic) if is_episode[i]
                     else bool(shared_words(fact_tokens, rec_tokens[i] - (frequent - fact_tokens),
                                            telling[i]))
-                    for i in range(len(self._records))]
+                    for i in range(len(short))]
         # A LEXICAL HIT RAISES THE BAR FOR EVERYTHING ELSE. When the query shares a
         # content word with some record, that word says what the query is about, so
         # a cosine-only record riding in behind it must be strongly similar, not
         # merely over the floor. A cosine-only record is still eligible on a
         # strong paraphrase, so a semantic-only record can out-rank a
         # lexical-only one.
-        REL_COS_COMPANION = 0.75
         bar = REL_COS_COMPANION if any(lex_hits) else REL_COS_MIN
         return ["meaning" if cos is not None and cos[i] >= bar else "word" if lex_hits[i] else ""
-                for i in range(len(self._records))]
+                for i in range(len(short))]
+
+    def _with_long(self, hits: list, texts: list[str], embed_fn: Optional[EmbedFn], now: float,
+                   k: int, diagnostics: Optional[dict]) -> tuple[list, dict]:
+        """*hits*, the ``(score, record)`` of the short records, with the long ones that one of
+        *texts* means among them, the best *k*, and ``(how, places)`` of the long ones by id."""
+        long = self._long()
+        whole = [r.text for r in long]
+        best: dict = {}
+        for text in texts:
+            words = longrecall.by_words(whole, text)
+            near = self._long_cosines(text, long, embed_fn, diagnostics)
+            meant = longrecall.by_meaning(whole, near, REL_COS_COMPANION if words else REL_COS_MIN)
+            for n in words.keys() | meant.keys():
+                found = [f for f in (meant.get(n), words.get(n), best.get(n)) if f]
+                best[n] = longrecall.Found(max(f.score for f in found), min(f.how for f in found),
+                                           tuple(sorted({p for f in found for p in f.places})))
+        scored = list(hits)
+        for n, found in sorted(best.items()):
+            r = long[n]
+            recency = 1.0 if r.source in TRUSTED_SOURCES else math.exp(-((now - r.last_used) / _DAY) / TAU_DAYS)
+            scored.append((W_REL * found.score + W_REC * recency + W_IMP * r.importance, r))
+        scored.sort(key=lambda t: -t[0])
+        return scored[:k], {long[n].id: (found.how, found.places) for n, found in best.items()}
+
+    def _long_cosines(self, text: str, long: list[MemoryRecord], embed_fn: Optional[EmbedFn],
+                      diagnostics: Optional[dict] = None) -> list[Optional[list[float]]]:
+        """Per record of *long* the cosines of its parts to *text*, None for one without vectors
+        of the model behind *embed_fn* or in a language that model does not know. Without a
+        short record the outcome is the ``degrade_reason``."""
+        reason, vector = "no_vectors", None
+        if embed_fn is None or getattr(embed_fn, "unavailable", False):
+            reason = "no_embedder"
+        elif self._parts and self._parts_model == longrecall.model_of(embed_fn):
+            try:
+                vector, reason = embed_fn([text])[0], None
+            except Exception as e:
+                from localm.debuglog import logger as _dbg
+                _dbg.debug("memory query embed failed: %s", e)
+                reason = "query_embed_failed"
+        if diagnostics is not None and len(long) == len(self._records):
+            diagnostics["degrade_reason"] = reason
+        if not vector:
+            return [None] * len(long)
+        only_english = english_only(embed_fn)
+        return [longrecall.nearness(self._parts[r.id]["q"], self._parts[r.id]["n"], vector)
+                if r.id in self._parts and not (only_english and not longrecall.same_language(text, r.text)) else None
+                for r in long]
 
     def recall(self, query: str, *, also: str = "", k: int = 6, embed_fn: Optional[EmbedFn] = None,
                reinforce: bool = False, now: Optional[float] = None,
@@ -1389,7 +1469,7 @@ class MemoryStore:
             if diagnostics is not None:
                 diagnostics.update({"degrade_reason": None,
                                     "n_records": len(self._records),
-                                    "n_vectors": len(self._vectors),
+                                    "n_vectors": len(self._vectors) + len(self._parts),
                                     "n_recalled": 0})
             return []
         k = max(1, min(int(k), K_CAP))
@@ -1397,6 +1477,7 @@ class MemoryStore:
         texts = [query, also] if also.strip() and also != query else [query]
         if embed_fn is not None:
             embed_fn = _AskedTogether(embed_fn, texts)
+        short = self._short()
         rel = self._relevance(query, embed_fn, diagnostics=diagnostics)
         if len(texts) > 1:
             rel = [max(pair) for pair in zip(rel, self._relevance(also, embed_fn), strict=True)]
@@ -1412,10 +1493,10 @@ class MemoryStore:
         rec = [
             1.0 if r.source in ("user", "import")
             else math.exp(-((now - r.last_used) / _DAY) / TAU_DAYS)
-            for r in self._records
+            for r in short
         ]
         scored = []
-        for i, r in enumerate(self._records):
+        for i, r in enumerate(short):
             score = W_REL * rel[i] + W_REC * rec[i] + W_IMP * r.importance
             scored.append((score, i, r))
         # Sort by score desc; ties keep insertion order (index asc) for determinism.
@@ -1467,6 +1548,9 @@ class MemoryStore:
                     promoted += 1
             if promoted:
                 hits = [(s, r) for s, i, r in scored if s > FLOOR and eligible[i]][:k]
+        places: dict = {}
+        if len(short) < len(self._records):
+            hits, places = self._with_long(hits, texts, embed_fn, now, k, diagnostics)
         results = [r for _s, r in hits]
         if reinforce and results:
             # recall() is called with reinforce=True on every chat turn
@@ -1515,12 +1599,13 @@ class MemoryStore:
             # degrade_reason was set by _vector_relevance during _relevance above.
             diagnostics.setdefault("degrade_reason", None)
             diagnostics["n_records"] = len(self._records)
-            diagnostics["n_vectors"] = len(self._vectors)
+            diagnostics["n_vectors"] = len(self._vectors) + len(self._parts)
             diagnostics["n_recalled"] = len(results)
             from .passages import Match
             how = {r.id: eligible[i] for _s, i, r in scored}
-            diagnostics["matches"] = {r.id: Match(how[r.id]) for _s, r in hits}
-            diagnostics["common"] = generic_tokens([self._held(r) for r in self._records])
+            diagnostics["matches"] = {r.id: Match(*places[r.id]) if r.id in places else Match(how[r.id])
+                                      for _s, r in hits}
+            diagnostics["common"] = generic_tokens([self._held(r) for r in short])
             # How many facts only made it in through the trust fallback, i.e.
             # because the semantic signal was unavailable. The caller already
             # surfaces degrade_reason ("keyword-only matching") alongside it.

@@ -322,6 +322,10 @@ class BM25:
             return [0.0] * len(docs)
         return [round(weight[d] / total, 9) for d in docs]
 
+    def weight_of(self, query: str, term: str) -> float:
+        """What *term* of *query* weighs in ``coverage``."""
+        return self._match(query, [], {term})[0]
+
     def matched_terms(self, query: str, docs: list[int],
                       terms: Optional[set[str]] = None) -> list[int]:
         """How many of *query*'s distinct counted terms (see ``coverage``) occur
