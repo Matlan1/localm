@@ -110,6 +110,15 @@ def test_a_run_that_met_its_goal_names_them_without_calling_it_unfinished():
                              "\n\n[the answer is cut off]")
 
 
+@pytest.mark.parametrize("command", ["make docs", "pytest"])
+def test_a_met_goal_with_a_cut_answer_is_not_called_unfinished(tmp_path, command):
+    agent = _agent(tmp_path, _FinishBackend([], []), on_event=lambda e: None)
+    end = agent._run_end = decide(Facts(answer="cut"))
+    assert "not finished" in end.notes()
+    assert agent.goal_met("It is" + end.notes(), command) == "It is\n\n[the answer is cut off]"
+    assert agent._run_end.end == FINISHED
+
+
 def test_a_refusal_of_an_openai_model_is_an_answer_held_back():
     reply = read_reply({"status": "completed", "output": [{"type": "message", "content": [
         {"type": "refusal", "refusal": "I can't help with that."}]}]})

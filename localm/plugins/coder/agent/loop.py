@@ -3577,16 +3577,16 @@ class _LoopMixin:
 
     def goal_met(self, response: str, command: str) -> str:
         """The *command* that decides this run (``--until``) ended well: the run is
-        finished, whatever else the record holds. Returns *response* without the failures
-        that *command* had and has no more."""
+        finished, whatever else the record holds. Returns *response* with the notes of that
+        end, without the failures that *command* had and has no more."""
         old = self._run_end or RunEnd(FINISHED, Facts())
         facts = old.facts
         if self._session_tests.ended_well(command):
             still = tuple(red.label() for red in self._session_tests.open_reds())
             facts = replace(facts, red=tuple(red for red in facts.red if red.startswith(still)), not_tested="")
-            if old.notes():
-                response = response.replace(old.notes(), decide(facts).notes())
         self._run_end = RunEnd(FINISHED, facts)
+        if old.notes():
+            response = response.replace(old.notes(), self._run_end.notes())
         self._last_run_ok = True
         return response
 
