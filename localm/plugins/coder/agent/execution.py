@@ -44,8 +44,8 @@ from ..parser import ToolCall
 from ..run_end import reason
 from ..testresults import FAILED, NONE, NOT_BUILT, RAN, UNSURE, _by_any_tool
 from ..testcalls import (
-    PASSED, RED, RunnerCall, cut_off_before, all_skipped, may_run_tests, never_started, not_begun, only_tests,
-    runner_call, shows_failure, unknown_run, verdict)
+    PASSED, RED, RunnerCall, cut_off_before, all_skipped, may_run_tests, never_started, not_begun, only_checks,
+    only_tests, runner_call, shows_failure, unknown_run, verdict)
 from ..tools import ToolResult
 from ..tools.base import (
     CAPTURED, DECLINED, DONE, FAILED as CALL_FAILED, NOT_RUN, NOTHING, because,
@@ -2962,6 +2962,9 @@ class _ExecutionMixin:
         tests.record("run_shell" if job else call.name, args, run, result.output or "", text,
                      runner=runner, took=took, began=began)
         self._tests_not_begun = ""
+        started = command or (runner if str(args.get("path") or ".") == "." and not args.get("extra_args") else "")
+        if run["state"] == "passed" and only_checks(started, self.cwd):
+            tests.ran_only_checks(started)
 
     def _post_tool_success(self, call: ToolCall, result: ToolResult,
                            snapshots: dict[str, bytes | None]) -> None:

@@ -10,6 +10,7 @@ prints, and :func:`never_started` tells a run that began no test.
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 import sys
@@ -131,6 +132,14 @@ class RunnerCall:
     asks_only: bool = False
     lead: str = ""
     before: tuple[str, ...] = ()
+
+
+_SPACES = re.compile(r"\"[^\"]*\"|'[^']*'|[ \t]{2,}")
+
+
+def _closer(command: str) -> str:
+    """*command* with each run of spaces outside quotes as one."""
+    return _SPACES.sub(lambda found: found.group(0) if found.group(0)[0] in "\"'" else " ", command)
 
 
 def _split(command: str) -> tuple[list[str], list[str]]:
@@ -350,6 +359,7 @@ def runner_call(command: str) -> Optional[RunnerCall]:
     command = str(command or "").strip()
     if len(command) > _COMMAND_MAX:
         return None
+    command = _closer(command)
     parts, separators = _split(command)
     found = [(i, call) for i, part in enumerate(parts) if (call := _part_call(part))]
     if not found:
@@ -614,7 +624,7 @@ def _working_parts(command: str) -> list[str]:
     a folder, without the text in their quotes and the file their output goes to. For a
     shell the parts of the command it is given."""
     found = []
-    for part in _split(str(command or "")[:_COMMAND_MAX])[0]:
+    for part in _split(_closer(str(command or "")[:_COMMAND_MAX]))[0]:
         words = _WORD.findall(_without_redirect(part))
         while words and _ASSIGNMENT.match(words[0]):
             words = words[1:]
@@ -632,11 +642,18 @@ def _working_parts(command: str) -> list[str]:
 _TEST_WORD = re.compile(r"(?<![A-Za-z])(?:[Tt]ests?|TESTS?|[Ss]pecs?)(?![a-z])|(?<=[a-z])(?:Tests?|Specs?)(?![a-z])")
 
 
+# A value that may be called "test": of a variable and of an option for a database, a profile and the like.
+_A_VALUE = re.compile(
+    r"(?<!\S)(?:--(?:database|db|env|environment|name|schema|branch|tag|user|host|profile|mode|namespace|message|title|label"
+    r"|output|out)(?: |=)|\w+=)\S+")
+
+
 # Programs that look at a folder of tests, build it or clear it, and run none.
 _RUNS_NONE = re.compile(
     r"(?:(?:if|then|while|!)\s+)*(?:(?:npx|bunx|uvx|uv run|poetry run|pipenv run|pnpm exec|yarn|python[\d.]*(?:\.exe)? -m|py -m)\s+(?:-\S+\s+)*)?"
     r"(?:\S*[/\\])?(?:test|\[\[?|test-(?:path|connection|json)|ruff|black|isort|mypy|pyright|flake8|pylint|bandit|eslint|prettier|stylelint|biome"
-    r"|tsc|py_compile|compileall|cargo (?:clippy|fmt|check|build)|diff|cmp|fc|wc|sort|stat|file|du|tar|zip|unzip|rimraf|code|createdb|dropdb"
+    r"|tsc|py_compile|compileall|cargo (?:clippy|fmt|check|build)|diff|cmp|fc|wc|sort|stat|file|du|tar|zip|unzip|rimraf|createdb|dropdb"
+    r"|code|subl|vim?|nvim|nano|emacs|notepad(?:\+\+)?|open|xdg-open|explorer"
     r"|(?:docker|podman)(?:[\s-]compose)?(?:\s+-\S+(?:\s+\S+\.ya?ml)?)*\s+(?:up|down|build|pull|push|ps|stop|rm|images))(?:\.exe|\.cmd)?(?=\s|$)",
     re.IGNORECASE)
 
@@ -646,7 +663,45 @@ def speaks_of_tests(command: str) -> bool:
     it that does more than print, fetch or move something has "test" or "spec" as a word
     of its own (``make test-integration``, ``bash run_tests.sh``)."""
     return may_run_tests(command) or any(
-        _TEST_WORD.search(part) and not _RUNS_NONE.match(part) for part in _working_parts(command))
+        _TEST_WORD.search(_A_VALUE.sub(" ", part)) and not _RUNS_NONE.match(part) for part in _working_parts(command))
+
+
+# The programs of a package script that check the code and run no tests.
+_CHECKS = frozenset({"eslint", "oxlint", "tslint", "jshint", "standard", "xo", "prettier", "biome", "stylelint", "tsc",
+                     "vue-tsc", "svelte-check", "publint", "knip", "madge", "echo"})
+_PACKAGE_TEST = re.compile(r"(npm|pnpm|yarn|bun)(?: run)? (?:test|t)")
+
+
+def only_checks(command: str, cwd: Path) -> bool:
+    """Whether *command* starts the test script of the package in its folder and every
+    program of that script, of the ones it calls and of ``pretest`` and ``posttest``
+    is known to check code and to run no tests."""
+    folder, rest = entered_folder(command, cwd)
+    found = _PACKAGE_TEST.fullmatch(_closer(rest.strip()))
+    if folder is None or not found:
+        return False
+    try:
+        scripts = json.loads((folder / "package.json").read_text(encoding="utf-8-sig")).get("scripts")
+    except (OSError, ValueError, RecursionError, AttributeError):
+        return False
+    todo, seen, checks = ["pretest", "test", "posttest"], set(), False
+    while todo:
+        name = todo.pop()
+        script = scripts.get(name) if isinstance(scripts, dict) else None
+        if name in seen or script is None and name != "test":
+            continue
+        seen.add(name)
+        for part in _split(script)[0] if isinstance(script, str) else [""]:
+            words = [w for w in part.split() if not _ASSIGNMENT.match(w)]
+            words = words[1:] if words[:1] in (["npx"], ["cross-env"]) else words
+            if words[:1] and words[0] in ("npm", "pnpm", "yarn", "bun") and len(words) == 3 and words[1] == "run" and (
+                    words[2] in scripts):
+                todo.append(words[2])
+            elif words and _name(words[0]) in _CHECKS:
+                checks = checks or words[0] != "echo"
+            else:
+                return False
+    return checks
 
 
 def shows_failure(text: str) -> bool:

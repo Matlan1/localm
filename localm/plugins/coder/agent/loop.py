@@ -3627,6 +3627,8 @@ class _LoopMixin:
         """Why the tests are not known to pass, "" when none of the *changed* files
         is code or the session's check passed and is no test run."""
         tests = self._session_tests
+        if again := tests.not_again():
+            return again
         if not any(map(is_code, changed)):
             known = self._verify_unproven or (reason("order", self._no_run_order.words) if self._no_run_order
                                               else reason("checks") if self._checks_refused else "")
