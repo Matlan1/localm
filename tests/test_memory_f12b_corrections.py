@@ -232,11 +232,11 @@ def test_resolve_unknown_id_returns_none(tmp_path, allow_writes):
 
 
 def test_resolve_target_gone_clears_stale_entry(tmp_path, allow_writes):
-    # Accepting a correction whose target was deleted/evicted after it was proposed
+    # Accepting a correction whose target was evicted after it was proposed
     # must not raise; it drops the stale pending entry and archives nothing.
     s, target = _seed_pending(tmp_path)
     cid = s.corrections()[0].id
-    s.delete(target.id)                                # target vanishes
+    s.replace([r for r in s.all() if r.id != target.id])   # target vanishes
     out = s.resolve_correction(cid, accept=True)
     assert out["status"] == "target_gone"
     fresh = MemoryStore("owner", "chat", root=tmp_path)

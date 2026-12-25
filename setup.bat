@@ -281,8 +281,8 @@ if "%CONTAINED%"=="1" (
     set "UVDIR=!CD!\.uv"
     echo  Portable: installing uv itself under .\.uv
 )
-set "UV_INSTALLER_VERSION=0.13.17"
-set "UV_INSTALLER_SHA256=41a22c3abfb499b2b8ab2949343e2cf06e8f6788f304490a7268909be5b51642"
+set "UV_INSTALLER_VERSION=0.14.0"
+set "UV_INSTALLER_SHA256=e4ab7a4097f3b735d0b4bf472ef1887a25a383c5b244d966f090ac35530b1535"
 powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference='SilentlyContinue'; [Net.ServicePointManager]::SecurityProtocol=[Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; $f=$null; $t=$null; $w=$null; try { $d=$env:STMP; if ($d) { $d=[IO.Path]::GetFullPath($d); if (-not [IO.Directory]::Exists($d)) { exit 63 }; if ($d.IndexOfAny([char[]]'[]') -ge 0) { $w=Join-Path ([IO.Path]::GetTempPath()) ('localm-uv-'+[guid]::NewGuid()); try { $null=[IO.Directory]::CreateDirectory($w) } catch { $w=$null; exit 63 }; $d=$w } } else { $d=[IO.Path]::GetTempPath() }; $f=Join-Path $d ('uv-installer-'+[guid]::NewGuid()+'.ps1'); try { Invoke-WebRequest -UseBasicParsing -Uri ('https://github.com/astral-sh/uv/releases/download/'+$env:UV_INSTALLER_VERSION+'/uv-installer.ps1') -OutFile $f -ErrorAction Stop } catch { try { [IO.File]::WriteAllText('.localm-setup-tmp\uv-download-error.txt', $_.Exception.Message) } catch { }; exit 61 }; $h=$null; $fs=$null; try { $fs=[IO.File]::Open($f,'Open','Read','Read'); $h=[BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($fs)).Replace('-','') } catch { }; if ($h -ne $env:UV_INSTALLER_SHA256) { exit 62 }; $t=Join-Path $d ('uv-tmp-'+[guid]::NewGuid()); try { $null=[IO.Directory]::CreateDirectory($t) } catch { $t=$null; exit 63 }; $env:TEMP=$t; $env:TMP=$t; $env:PSModulePath=$null; & powershell -NoProfile -ExecutionPolicy Bypass -File $f; exit $LASTEXITCODE } finally { if ($fs) { $fs.Dispose() }; if ($f) { Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue }; if ($t) { Remove-Item -LiteralPath $t -Recurse -Force -ErrorAction SilentlyContinue }; if ($w) { Remove-Item -LiteralPath $w -Recurse -Force -ErrorAction SilentlyContinue } }"
 set "UVRC=%errorlevel%"
 if "%UVRC%"=="61" echo  [^^!] Could not download the uv %UV_INSTALLER_VERSION% installer.
@@ -389,7 +389,7 @@ rem  store) - the same trust a browser, or an IT-provisioned corporate/security-
 rem  product proxy's injected root, already has, so a managed machine behind one
 rem  verifies on the very first attempt with nothing ever shown (verified live:
 rem  uv's own bundled-only default fails such a network with "invalid peer
-rem  certificate: UnknownIssuer"; --system-certs does not). Falls back to empty
+rem  certificate: UnknownIssuer"; --system-certs does not). Falls back to false
 rem  (uv's own bundled Mozilla root list) below ONLY on a certificate error - the
 rem  one case native-store-first misses: a freshly-imaged Windows box whose ROOT
 rem  store has not yet cached a legitimate CA chain (Windows updates that store
@@ -456,9 +456,9 @@ if "!errorlevel!"=="0" (
 call :heartbeat_stop
 
 rem  Failed silently so far. Only ever falls back once: if UV_SYSTEM_CERTS is
-rem  already empty, the fallback was already tried - show it for real below
+rem  already false, the fallback was already tried - show it for real below
 rem  instead of guessing again.
-if not defined UV_SYSTEM_CERTS goto venv_show_failure
+if "%UV_SYSTEM_CERTS%"=="false" goto venv_show_failure
 findstr /i "certificate" "%STMP%\localm_uv_err.txt" >nul 2>nul
 if errorlevel 1 goto venv_show_failure
 del "%STMP%\localm_uv_err.txt" 2>nul
@@ -466,7 +466,7 @@ echo  [i] Your system's certificate store did not verify a required download
 echo      ^(possibly a freshly-installed Windows that has not cached the real
 echo      certificate yet^). Falling back to uv's own verified certificate
 echo      bundle ...
-set "UV_SYSTEM_CERTS="
+set "UV_SYSTEM_CERTS=false"
 goto venv_retry
 
 :venv_show_failure
@@ -1553,7 +1553,7 @@ if "!UVRC!"=="0" exit /b 0
 set "STEPFAILED=1"
 if "!UVRC!"=="13" goto uv_step_gave_up
 if "!UVRC!"=="10" set "UVAGAIN=--again" & goto uv_step_try
-if "!UVRC!"=="14" set "UV_SYSTEM_CERTS=" & set "UVAGAIN=--again" & goto uv_step_try
+if "!UVRC!"=="14" set "UV_SYSTEM_CERTS=false" & set "UVAGAIN=--again" & goto uv_step_try
 rem  Input that has ended reads as Enter: stop asking after 10 answers.
 set /a UVASKED+=1
 if !UVASKED! GTR 10 goto uv_step_gave_up

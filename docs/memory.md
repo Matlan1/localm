@@ -23,7 +23,8 @@ If you do not see a setting named here, choose **Advanced** at the top of the Se
    ```
 
    This also saves your chats and a log of requests from other programs. [Privacy](privacy.md#1-session-modes) explains the modes.
-   With only **Chat persistence override** set, `/remember` works, but LocaLM does not learn from chats on the page by itself.
+   With only **Chat persistence override** set, LocaLM uses facts and saves what you ask it to remember, but it does not learn
+   from chats on the page by itself.
 
 3. Recommended: install the small model that compares meanings. Without it, memory mostly finds a fact only if your message shares
    a word with it. This model understands English only. Facts in German, French or Spanish are found by a shared word. A long
@@ -155,8 +156,15 @@ the coding agent's lessons. Turn off **Privacy-mode recall: chat** or **Privacy-
 In privacy mode, `list`, `show`, `forgotten`, `forget` and `clear` still work in a terminal. `add`, `restore`, `accept` and `reject`
 refuse, and `corrections` shows nothing. If you switch to privacy mode while memory is learning, it stops before the next step.
 
-A private chat of the owner counts as private even on a server that runs in `log` or `full`. With a [limited key](security.md), only
-the server's own modes count.
+Which choice counts:
+
+- Your own chats on the page and in `localm run`: **Chat persistence override** if it is set, otherwise **Session persistence**.
+- The chat page with a [limited key](security.md): the more private of the two. `/remember` and the memory window follow the same
+  choice as your own chats.
+- Other programs, with your key or a limited one: the same as your own chats.
+
+A private chat of yours counts as private even on a server that runs in `log` or `full`. So does a chat of yours that is kept in one
+tab only. With a limited key, only the server's own choices count.
 
 An [MCP](mcp.md) program can read your memory with `memory_recall`, and write to it if you start the server with `--memory-write`. Both
 are refused in privacy mode, even with recall allowed. `localm mcp --no-memory` hides them. If that program uses a cloud model, the
