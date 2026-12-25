@@ -21,7 +21,7 @@ import uuid
 import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from localm.audit import SessionMode
 from localm.pathsafe import is_unc_or_device_path
@@ -406,6 +406,8 @@ class CoderSession:
         self._events_lock = threading.Lock()
         # Bounded replay buffer so a reloaded page can rebuild the feed.
         self.history: list = []
+        self._history_cut = False
+        self._change_later: dict[str, list] = {}
         self.busy = False
         self.closed = False
         self._close_claim_lock = threading.Lock()
@@ -506,6 +508,7 @@ class CoderSession:
             verify_max_retries=verify_max_retries,
             **gen_kwargs,
         )
+        self.agent.__dict__["page"] = self
         self.agent.turn_limit_asker = self._ask_turn_limit
         self.agent.turn_limit_reader = FOR_PAGE
         self.agent.checks_asker = self._ask_project_checks
@@ -585,10 +588,39 @@ class CoderSession:
                 self.history[-1] = joined
             else:
                 self.history.append(event)
+            if event.get("type") == "confirm_resolved":
+                for change in self._change_later.pop(event["confirm_id"], ()):
+                    self.history[:] = [change(e) if e.get("confirm_id") == event["confirm_id"]
+                                       else e for e in self.history]
             if len(self.history) > _QUEUE_MAX:
                 del self.history[: _QUEUE_MAX // 10]
+                self._history_cut = True
             for q in (self._subscribers or [self.events]):
                 _put_dropping_oldest(q, event)
+
+    def kept_events(self) -> list[dict]:
+        """What the page showed, as it is saved beside the conversation."""
+        from .kept_page import kept
+        with self._events_lock:
+            events, cut = list(self.history), self._history_cut
+        return kept(events, cut=cut)
+
+    def rewrite_shown(self, change: Callable[[str], str]) -> None:
+        """Apply *change* to every text of what the page showed so far. A question
+        that waits keeps saying what will run; its text changes with its answer."""
+        from .kept_page import joined, rewritten
+        def changed(event: dict) -> dict:
+            return {k: v if k in ("type", "tool", "call_id", "confirm_id", "outcome", "end", "role")
+                    else rewritten(v, change) for k, v in event.items()}
+        with self._events_lock:
+            waiting = {e["confirm_id"] for e in self.history if e.get("type") == "confirm_request"}
+            waiting -= {e["confirm_id"] for e in self.history if e.get("type") == "confirm_resolved"}
+            for i, event in enumerate(events := joined(self.history)):
+                if event.get("type") == "confirm_request" and event["confirm_id"] in waiting:
+                    self._change_later.setdefault(event["confirm_id"], []).append(changed)
+                else:
+                    events[i] = changed(event)
+            self.history[:] = events
 
     def subscribe(self, replay: bool = False) -> tuple[list, queue.Queue]:
         """A queue of its own for one events stream, which receives every event
@@ -1328,10 +1360,10 @@ class CoderSession:
         return self.agent._checkpoint_id
 
     def resume_from_checkpoint(self, checkpoint_id: Optional[str] = None) -> bool:
-        """Load a saved conversation back into the agent and replay a readable
-        recap into the feed. The model gets the FULL restored history; the feed
-        rows are a visual summary built by :func:`recap_rows`. True when
-        something was restored.
+        """Load a saved conversation back into the agent and show it in the feed:
+        what the page showed of it (``kept_page``), or for one saved without that a
+        summary built by :func:`recap_rows`. The model gets the FULL restored
+        history. True when something was restored.
 
         *checkpoint_id* is None, the default, to restore this cwd's MOST RECENT
         conversation. Pass an id from ``list_checkpoints()`` to continue one
@@ -1361,8 +1393,15 @@ class CoderSession:
         # agent package lazily, at the point of use.
         import localm.plugins.coder.agent as _agent
         tool_names = set(_agent.TOOL_REGISTRY) - self.agent.disabled_tools
-        for row in recap_rows(self.agent._messages, tool_names, self.agent._call_schemas()):
-            self._push({"type": "history", **row})
+        from .kept_page import played
+        shown = played(data.get("page"))
+        if not shown:
+            shown = [{"type": "history", **row, "kept": True}
+                     for row in recap_rows(self.agent._messages, tool_names,
+                                           self.agent._call_schemas())]
+            shown.append({"type": "earlier", "kept": True})
+        for event in [*shown, {"type": "kept_end"}]:
+            self._push(event)
         return True
 
     def info(self) -> dict:

@@ -385,7 +385,7 @@ def put_back(lock: job.Lock, *, uv, env: Mapping, say: Say, network: bool = True
 
     reinstall = steps_packages.reinstaller(lock.root, uv, env=env, options=options, say=say,
                                            network=network, wait_s=wait_s, ask=ask)
-    repair = "Run localm's setup again, which repairs that."
+    repair = mover.SETUP_REPAIRS
     if not network:
         repair = ("They could not be fetched, because localm may not use the network. " + repair
                   + " It needs the network.")

@@ -116,6 +116,46 @@ def test_nothing_installed_changes_until_the_restart_exchanges_it(pc):
     assert card_setup.ready() == [] and pc.left() == []
 
 
+def _free(monkeypatch, gb):
+    """The disk has *gb* GB for the parts."""
+    def ask(folder, need, what):
+        if need > gb * 1024 ** 3:
+            raise mover.Refused(f"{what} needs more")
+    monkeypatch.setattr(steps, "require_space", ask)
+
+
+@pytest.mark.parametrize("room, why, code", [(8, None, "space"), (50, "No connection.", "other")])
+def test_a_first_pytorch_that_fails_leaves_the_runtime(pc, monkeypatch, room, why, code):
+    """It is told, the runtime is used after the restart, and the next try brings the rest."""
+    _free(monkeypatch, room)
+    pc.torch, pc.why = None, why
+    assert _prepare(pc, backend="cuda", pictures=True)[:2] == ["runtime", "pytorch"]
+    left = card_setup.read()["last"]
+    assert card_setup.ready() == ["runtime"] and pc.commands[-1][0] == "setup-sdcpp"
+    assert (left["status"], left["part"], left["code"], left["backend"]) == ("left", "pytorch", code, "cuda")
+    assert left["detail"] == (why or "the setup for your graphics card needs more")
+    card_setup.finish()
+    assert pc.marker() == "cuda b2" and pc.exchanged == [] and pc.left() == []
+    assert card_setup.read()["last"] == {**left, "status": "failed"}
+
+
+@pytest.mark.parametrize("room, why", [(8, None), (50, "No connection.")])
+def test_a_pytorch_that_replaces_another_goes_with_the_runtime_or_not_at_all(pc, monkeypatch, room, why):
+    _free(monkeypatch, room)
+    pc.why = why
+    with pytest.raises(card_setup.Failed) as e:
+        _prepare(pc, backend="cuda")
+    assert e.value.part == "pytorch" and card_setup.ready() == [] and pc.left() == []
+
+
+def test_no_room_for_the_runtime_alone_fetches_nothing(pc, monkeypatch):
+    _free(monkeypatch, 1)
+    pc.torch = None
+    with pytest.raises(card_setup.Failed) as e:
+        _prepare(pc, backend="cuda")
+    assert e.value.part == "runtime" and pc.commands == []
+
+
 def test_a_gpu_setting_changed_meanwhile_stays(pc):
     update_config(lambda c: c.update(main_gpu_index=1))
     _prepare(pc, torch=False, settings={"main_gpu_index": 1})
@@ -419,7 +459,7 @@ def page(app, pc, monkeypatch):  # noqa: F811
     """The routes behind a real server: ``.get()``, ``.post()``, ``.started`` with the jobs,
     ``.restarts``, ``.answer`` with what the command says."""
     out = SimpleNamespace(started=[], restarts=[], asked=[], owner=True, answer={
-        "card": "RX 9070 XT", "later": False, "comfy": None,
+        "card": "RX 9070 XT", "later": False, "comfy": None, "driver": "",
         "needed": {"made_for": "cuda", "effect": "cpu", "back_to_automatic": [],
                    "parts": [{"part": "runtime", "gb": 0.6}]}})
 
@@ -514,9 +554,37 @@ def test_no_update_begins_during_the_exchange(page, monkeypatch):
     assert whole.post("/api/update/apply").status_code == 200 and len(begun) == 1
 
 
+def test_the_page_reads_the_sentence_about_a_driver(page):
+    page.answer.update(needed=None, driver="There is an NVIDIA card in this PC.")
+    now = page.judged()
+    assert (now["driver"], now["needed"]) == ("There is an NVIDIA card in this PC.", None)
+
+
 def test_nothing_to_set_up_starts_nothing(page):
     page.answer["needed"] = None
     assert page.post().json() == {"status": "nothing"} and page.started == []
+
+
+def test_not_now_ends_a_failed_try_for_good(page):
+    failed = {"last": {"status": "failed", "when": "exchange", "part": "pytorch"}}
+    card_setup._write(failed)
+    page.post()
+    page.post({"later": True})
+    assert card_setup.read() == failed   # a setup is running, nothing of it is dropped
+    page.job.finished_at = 1.0
+    assert page.post({"later": True}).json() == {"status": "later"} and card_setup.read() == {}
+
+
+def test_only_a_failed_try_with_nothing_ready_is_forgotten(pc):
+    failed, done = ({"last": {"status": s, "when": "exchange", "part": "pytorch"}} for s in ("failed", "done"))
+    card_setup._write(failed)
+    card_setup.forget_failure()
+    assert card_setup.read() == {}
+    _prepare(pc, torch=False)
+    for record in ({**card_setup.read(), **failed}, done):   # something is ready; nothing failed
+        card_setup._write(record)
+        card_setup.forget_failure()
+        assert card_setup.read() == record
 
 
 def test_not_now_goes_to_the_command(page):

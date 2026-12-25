@@ -259,7 +259,7 @@ def main(argv: list[str]) -> int:
 
         transformers.PreTrainedModel._adjust_missing_and_unexpected_keys = _keep_unfiltered
         model: Any = _model_class(transformers, config).from_pretrained(
-            str(folder), device_map="meta", trust_remote_code=False)
+            str(folder), device_map="meta", trust_remote_code=False, use_kernels=False)
         if "unexpected" not in seen:
             raise RuntimeError("this transformers does not report the weight names before filtering them")
         unread, auxiliary, unused = _sort_leftovers(torch, transformers, model, folder, seen["unexpected"])

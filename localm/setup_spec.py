@@ -260,6 +260,7 @@ REASONS = {
                                 "installed; try it if {first} has problems",
     "any-card": "uses your graphics card if its driver supports Vulkan, otherwise the processor",
     "needs-card": "needs a graphics card",
+    "needs-driver": "needs a graphics card with a working driver",
     "apple": "for Apple Silicon",
     "processor": "runs on the processor only",
     "no-card": "no graphics card found; runs on the processor",
@@ -395,6 +396,8 @@ def backend_rows(det, cpu_only: bool = False, installed: tuple = (),
         rows.append(MenuRow(UNREAD_LINE))
     else:
         cards = card_names(det)
+        if _hw().waits_for_driver(det):
+            rows.append(MenuRow(_hw().driver_missing(det)))
         if cards:
             line = CARDS_LINE if len(cards) > 1 else CARD_LINE
             rows.append(MenuRow(line.format(card=", ".join(cards))))

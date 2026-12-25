@@ -3488,14 +3488,86 @@ def single_gpu_index(configured_indices, *, gpus: Optional[list] = None,
     return idx
 
 
-def _lone_discrete_gpu_index(readings) -> Optional[int]:
+def _llama_engine():
+    """The llama.cpp build a load uses now (``card_family.engine``), or None."""
+    from localm.setup_llama import card_family, runtime_in_use
+    folder = runtime_in_use()["dir"]
+    return card_family.engine(folder) if folder else None
+
+
+def left_out_cards(devices) -> dict:
+    """``{index: card_code.Unfit}`` of the cards of GPU reading *devices* the installed llama.cpp
+    cannot compute on, by PCI bus, as the last load found them (:func:`left_out_note`)."""
+    buses = {g.get("pci_bus_id"): g.get("index") for g in devices or [] if isinstance(g, dict)}
+    if len(buses) < 2:
+        return {}
+    from localm.card_code import unfit_cards
+    return {buses[c.bus]: c for c in unfit_cards(_llama_engine()) if c.bus in buses}
+
+
+def left_out_note() -> str:
+    """At the start of a llama.cpp load: ask which cards the engine cannot compute on (blocks);
+    the sentences about those the saved split or main GPU names, or ""."""
+    from localm import card_code, config
+    found = card_code.answer(_llama_engine(), ask=True, kept=False)
+    if not found.get("unfit"):
+        return found.get("note", "")
+    cfg, readings = config.load_config(), _placement_reading(None, True)
+    if llama_settings(cfg, readings) is cfg:
+        return ""
+    named = [*(cfg.get("gpu_split_indices") or []), cfg.get("main_gpu_index")]
+    return " ".join(c.sentence() for i, c in left_out_cards(readings).items() if i in named)
+
+
+def llama_settings(config: Optional[dict] = None, gpus: Optional[list] = None, ask: bool = False) -> dict:
+    """The settings a llama.cpp load is planned with: *config* (the saved ones when None)
+    without the :func:`left_out_cards` of reading *gpus* (else :func:`last_gpu_reading`): off
+    gpu_split_indices with their shares, and as main_gpu_index the first other card. *config*
+    itself when it names none, or the reading numbers the cards its own way. With *ask* the cards
+    are asked first when no load did so yet (blocks)."""
+    from localm.card_code import answer
+    from localm.config import load_config
+    cfg = config if config is not None else load_config()
+    if ask and answer(_llama_engine(), ask=True).get("unfit"):
+        gpus = _placement_reading(gpus, True)
+    split, main = cfg.get("gpu_split_indices"), cfg.get("main_gpu_index")
+    if not split and main is None:
+        return cfg
+    readings = gpus or last_gpu_reading() or []
+    out = {} if any(_own_numbering(g) for g in readings) else left_out_cards(readings)
+    chosen = list(split) if isinstance(split, (list, tuple)) else []
+    if not out.keys() & {*chosen, main}:
+        return cfg
+    stay, shares = [p for p, i in enumerate(chosen) if i not in out], cfg.get("gpu_split_ratios")
+    cfg = dict(cfg, gpu_split_indices=[chosen[p] for p in stay] or None)
+    if main in out:
+        cfg["main_gpu_index"] = _engine_devices(readings)[0].get("index")
+    if isinstance(shares, (list, tuple)) and len(shares) == len(chosen):
+        cfg["gpu_split_ratios"] = [shares[p] for p in stay] or None
+    return cfg
+
+
+def picture_cards(devices: list, settings: dict) -> list:
+    """*devices* (a GPU reading) without the cards the installed stable-diffusion.cpp cannot
+    compute on, when it is the ``native_engine`` of media *settings*; else *devices*."""
+    if settings.get("native_engine") != "sdcpp":
+        return devices
+    from localm.card_code import unfit_cards
+    from localm.media.sdcpp import runtime
+    found = runtime.resolve((settings.get("native") or {}).get("runtime") or "auto")
+    out = {c.bus for c in unfit_cards(runtime.card_engine(found.path), ask=True)} if found else {}
+    return [g for g in devices if g.get("pci_bus_id") not in out] or devices
+
+
+def _lone_discrete_gpu_index(readings, as_saved: bool = False) -> Optional[int]:
     """The ``index`` of the only discrete GPU in a torch reading of 2+ GPUs
     whose other entries are integrated GPUs llama.cpp leaves out
-    (:func:`_llama_visible_torch_devices`), else ``None``."""
+    (:func:`_llama_visible_torch_devices`), or the first GPU beside
+    :func:`left_out_cards` (unless *as_saved*), else ``None``."""
     if not isinstance(readings, list) or len(readings) < 2:
         return None
-    kept = _llama_visible_torch_devices(readings)
-    if len(kept) != 1:
+    kept = (_llama_visible_torch_devices if as_saved else _engine_devices)(readings)
+    if len(kept) != 1 and (as_saved or not left_out_cards(readings)):
         return None
     idx = kept[0].get("index") if isinstance(kept[0], dict) else None
     return idx if isinstance(idx, int) else None
@@ -3508,17 +3580,17 @@ def load_spans_several_gpus(config: dict, torch_device_count: int) -> bool:
     ones :func:`_llama_visible_torch_devices` keeps of the last completed
     :func:`list_gpus` reading, or, with no reading, the *torch_device_count*
     devices torch sees. Never probes."""
-    configured = config.get("gpu_split_indices")
+    configured = llama_settings(config).get("gpu_split_indices")
     if configured:
         return not (isinstance(configured, (list, tuple)) and len(configured) == 1)
     readings = [g for g in (last_gpu_reading() or []) if isinstance(g, dict)]
     if readings:
-        return len(_llama_visible_torch_devices(readings)) >= 2
+        return len(_engine_devices(readings)) >= 2
     return torch_device_count >= 2
 
 
 def resolve_load_gpu_index(config: Optional[dict] = None, *,
-                           gpus: Optional[list] = None, quiet: bool = False) -> int:
+                           gpus: Optional[list] = None, quiet: bool = False, as_saved: bool = False) -> int:
     """The device a GGUF load's single-device VRAM readings are taken from, in
     the numbering of :func:`list_gpus`:
 
@@ -3536,16 +3608,17 @@ def resolve_load_gpu_index(config: Optional[dict] = None, *,
     device number of torch or llama.cpp, so it is never taken from a reading
     numbered by the Linux driver files (:data:`GPU_NUMBERING_DRIVER`): step 2 skips
     such a reading, and a configured number comes back unchanged. To pick the
-    entry of a reading, use :func:`load_gpu_entry`."""
-    from localm.config import load_config
-    cfg = config if config is not None else load_config()
+    entry of a reading, use :func:`load_gpu_entry`. *as_saved* takes *config* as it is, with
+    the cards llama.cpp leaves out (:func:`left_out_cards`)."""
+    cfg = config if as_saved and config else llama_settings(config, gpus)
     configured = cfg.get("gpu_split_indices")
     single = single_gpu_index(configured, gpus=gpus, quiet=quiet)
     if single is not None:
         return single
     if not configured and cfg.get("main_gpu_index") is None:
         own = gpus if gpus is not None else last_gpu_reading()
-        lone = None if _driver_numbered(own) else _lone_discrete_gpu_index(own)
+        lone = None if _driver_numbered(own) else (
+            _lone_discrete_gpu_index(own, True) if as_saved else _lone_discrete_gpu_index(own))
         if lone is not None and not _native_gpu_index_space_is_opaque():
             return lone
     return resolve_main_gpu_index(cfg.get("main_gpu_index"), gpus=gpus, quiet=quiet)
@@ -3595,8 +3668,13 @@ def _torch_llama_numbering(readings: list) -> tuple[Optional[dict], str]:
     device. A numbering is proven when the reading passes
     :func:`_torch_split_slots`'s checks and the registry's GPU-type devices
     match it in count and per-position total memory
-    (:func:`_totals_mismatch`)."""
-    kept = _llama_visible_torch_devices(readings)
+    (:func:`_totals_mismatch`). Beside :func:`left_out_cards`, :func:`_llama_slots` matches them."""
+    kept = _engine_devices(readings)
+    if len(kept) < len(_llama_visible_torch_devices(readings)):
+        if any(_own_numbering(g) for g in readings):
+            return None, _own_numbering_text(readings)
+        slots, reason = _llama_slots(kept, readings)
+        return slots and {i: s[0] for i, s in slots.items()}, reason
     out, reason = _torch_split_slots(kept, readings, check_runtime=False,
                                      check_free_scope=False)
     if out is None:
@@ -3693,10 +3771,9 @@ def single_gpu_placement(config: Optional[dict] = None, *,
     Raises :class:`GpuSplitConfigError` when the numbering is proven and the
     device is an integrated GPU llama.cpp leaves out. Never raises
     otherwise."""
-    from localm.config import load_config
     configured = None
     try:
-        cfg = config if config is not None else load_config()
+        cfg = llama_settings(config)
         configured = cfg.get("gpu_split_indices")
         if not isinstance(configured, (list, tuple)) or len(configured) != 1:
             return None
@@ -3715,6 +3792,7 @@ def single_gpu_placement(config: Optional[dict] = None, *,
             if not readings:
                 reason = f"no GPU reading (probe status {status})"
             else:
+                configured = llama_settings(cfg, readings).get("gpu_split_indices")
                 idx = single_gpu_index(configured, gpus=readings)
                 if idx is None:
                     return None
@@ -3769,8 +3847,7 @@ def load_device_memory_isolated(config: Optional[dict] = None) -> Optional[tuple
     ``None``. Never raises."""
     from localm.inference.backends.llamacpp import _loader
     try:
-        from localm.config import load_config
-        cfg = config if config is not None else load_config()
+        cfg = llama_settings(config)
         configured = cfg.get("gpu_split_indices")
         if configured and not (isinstance(configured, (list, tuple))
                                and len(configured) == 1):
@@ -3840,8 +3917,7 @@ def configured_split_placement(config: Optional[dict] = None, *,
 
     Raises :class:`GpuSplitConfigError` when the numbering is proven and the
     split names an integrated GPU llama.cpp leaves out."""
-    from localm.config import load_config
-    cfg = config if config is not None else load_config()
+    cfg = llama_settings(config, gpus)
     indices = cfg.get("gpu_split_indices")
     if not isinstance(indices, (list, tuple)) or len(indices) < 2:
         return None
@@ -3864,7 +3940,7 @@ def configured_split_placement(config: Optional[dict] = None, *,
                            list(indices), status)
             return SplitPlacement({}, 0)
         return None
-    if len(_llama_visible_torch_devices(readings)) == len(readings):
+    if len(_engine_devices(readings)) == len(readings):
         return None
     try:
         slot_of, reason = _torch_llama_numbering(readings)
@@ -3878,7 +3954,8 @@ def configured_split_placement(config: Optional[dict] = None, *,
     if _is_identity(slot_of, readings):
         return None
     by_index = {g.get("index"): g for g in readings}
-    integrated = next((i for i in raw if i in by_index and i not in slot_of), None)
+    integrated = next((i for i in raw if i in by_index and i not in slot_of
+                       and i not in left_out_cards(readings)), None)
     if integrated is not None:
         raise _integrated_gpu_refusal(integrated, by_index.get(integrated))
     pairs = resolve_gpu_split(raw, ratios if ratios else cfg.get("gpu_split_ratios"),
@@ -3908,14 +3985,13 @@ def default_split_main_gpu(config: Optional[dict] = None, *,
     Otherwise the reading (:func:`_placement_reading`) is numbered by
     :func:`_torch_llama_numbering` and the answer is :func:`_primary_slot` over
     every llama.cpp device; unproven, a WARNING and 0."""
-    from localm.config import load_config
-    cfg = config if config is not None else load_config()
+    cfg = llama_settings(config, gpus)
     if cfg.get("main_gpu_index") is None or cfg.get("gpu_split_indices"):
         return None
     if _native_gpu_index_space_is_opaque():
         return None
     readings = _placement_reading(gpus, wait_for_inflight)
-    if not readings or len(_llama_visible_torch_devices(readings)) == len(readings):
+    if not readings or len(_engine_devices(readings)) == len(readings):
         return None
     try:
         slot_of, reason = _torch_llama_numbering(readings)
@@ -3942,8 +4018,7 @@ def fit_main_gpu(config: Optional[dict] = None, *, source_index: dict,
     :func:`_primary_slot`, validated against :func:`last_gpu_reading`."""
     if not used or all(s == t for s, t in source_index.items()):
         return None
-    from localm.config import load_config
-    cfg = config if config is not None else load_config()
+    cfg = llama_settings(config)
     slot_of = {t: s for s, t in source_index.items()}
     return _primary_slot(cfg, last_gpu_reading() or [], slot_of, list(used))
 
@@ -4032,8 +4107,7 @@ def resolve_auto_split_ratios(config: Optional[dict] = None, *,
 
     The successful distribution, and a fallback on a configured-but-
     unmeasurable split, are logged at INFO."""
-    from localm.config import load_config
-    cfg = config if config is not None else load_config()
+    cfg = llama_settings(config, gpus)
     indices = cfg.get("gpu_split_indices")
     if not indices or cfg.get("gpu_split_ratios"):
         return None
@@ -4429,7 +4503,7 @@ def _vram_info_from(gpus: list, status, config: Optional[dict] = None) -> dict:
         return _ret(out)
     if gpus:
         idx = resolve_load_gpu_index(config if config is not None else load_config(),
-                                     gpus=gpus, quiet=True)
+                                     gpus=gpus, quiet=True, as_saved=True)
         # Look up by the "index" field, not list position (list_gpus() can
         # have a gap when one device fails to report - see
         # resolve_main_gpu_index); gpus[0] is a defensive fallback that should
@@ -4501,7 +4575,7 @@ def _vram_info_from(gpus: list, status, config: Optional[dict] = None) -> dict:
 
 def vram_capacity(config: Optional[dict] = None, *, return_status: bool = False,
                   deadline: Optional[float] = None, wait_for_inflight: bool = False,
-                  combined_only: bool = False):
+                  combined_only: bool = False, llama: bool = False):
     """{"total": bytes, "free"?: bytes} to weigh a model's fit against - the
     right ceiling for any "will this model fit" decision (a pre-load refusal
     gate, a fit badge, a VRAM-estimate readout).
@@ -4562,9 +4636,11 @@ def vram_capacity(config: Optional[dict] = None, *, return_status: bool = False,
     detected devices, or - visible via ``return_status`` - a non-OK probe served
     stale data). The classic (default) shape is unchanged; the ``"devices"``
     key is added ONLY under ``combined_only``.
+    ``llama``: for a llama.cpp load, the same figures without :func:`left_out_cards`.
     """
     from localm.config import load_config
     cfg = config if config is not None else load_config()
+    cfg = llama_settings(cfg, ask=True) if llama or combined_only else cfg
 
     def _vi():
         # Forward ONLY the opt-in kwargs the caller supplied, so the call stays
@@ -4577,7 +4653,11 @@ def vram_capacity(config: Optional[dict] = None, *, return_status: bool = False,
             kw["deadline"] = deadline
         if wait_for_inflight:
             kw["wait_for_inflight"] = True
-        return vram_info(**kw)
+        got = vram_info(**kw)
+        if llama and left_out_cards(gpus := getattr(_vram_info_reading, "gpus", None) or []):
+            info = _vram_info_from(_engine_devices(gpus), GPU_PROBE_OK, cfg)
+            return (info, got[1]) if return_status else info
+        return got
 
     # Cheap short-circuit for the common (no split configured) case, mirroring
     # resolve_gpu_split's own early return - skips a real hardware probe
@@ -4595,7 +4675,7 @@ def vram_capacity(config: Optional[dict] = None, *, return_status: bool = False,
         _vram_info_reading.gpus = None
         summed = None
         if cfg.get("main_gpu_index") is None and gpus is not None:
-            summed = _discrete_gpus_sum(gpus)
+            summed = _discrete_gpus_sum(_engine_devices(gpus) if llama else gpus)
             if summed is None and _native_gpu_index_space_is_opaque():
                 summed = _native_gpus_sum()
         if summed is None:
@@ -4766,8 +4846,7 @@ def implicit_split_capacity(config: Optional[dict] = None, *,
     receives the layers. Same branch as :func:`resolve_auto_split_ratios`.
 
     Never raises."""
-    from localm.config import load_config
-    cfg = config if config is not None else load_config()
+    cfg = llama_settings(config)
     devices = _implicit_split_readings(cfg, wait_for_inflight)
     if devices is None:
         return {}
@@ -4810,14 +4889,13 @@ def implicit_split_gpus(config: Optional[dict] = None, *,
     sycl). A single discrete GPU left beside integrated ones is answered
     alone. The reading is *gpus*, else :func:`last_gpu_reading`, so this
     never probes."""
-    from localm.config import load_config
-    cfg = config if config is not None else load_config()
+    cfg = llama_settings(config, gpus)
     if cfg.get("gpu_split_indices"):
         return None
     readings = gpus if gpus is not None else last_gpu_reading()
     if not isinstance(readings, list) or len(readings) < 2:
         return None
-    kept = _llama_visible_torch_devices(readings)
+    kept = _engine_devices(readings)
     if len(kept) < 2 and not (len(kept) == 1 and len(readings) > 1):
         return None
     if not all(isinstance(d, dict) and isinstance(d.get("free"), int)
@@ -4857,6 +4935,14 @@ def _llama_visible_torch_devices(devices: list) -> list:
         return list(devices)
     discrete = [d for d, f in zip(devices, flags, strict=True) if not f]
     return discrete if discrete else list(devices)
+
+
+def _engine_devices(devices: list) -> list:
+    """The entries of a GPU reading a llama.cpp load uses: those of
+    :func:`_llama_visible_torch_devices` without :func:`left_out_cards`."""
+    out = left_out_cards(devices)
+    kept = _llama_visible_torch_devices(devices)
+    return [d for d in kept if d.get("index") not in out] or kept if out else kept
 
 
 def _implicit_split_readings(cfg: dict, wait_for_inflight: bool, *,
@@ -4909,7 +4995,7 @@ def _implicit_split_readings(cfg: dict, wait_for_inflight: bool, *,
         if status != GPU_PROBE_OK or not devices:
             return None
         every = list(devices)
-        devices = _llama_visible_torch_devices(devices)
+        devices = _engine_devices(devices)
     lone_discrete = every is not None and len(devices) == 1 and len(every) > 1
     if len(devices) < 2 and not lone_discrete:
         return None
@@ -5084,14 +5170,13 @@ def implicit_split_devices(config: Optional[dict] = None, *,
     ``"source_index"``: the device's index in the reading it came from (the
     torch index, or the native one on an opaque build). Same probe and
     freshness rules as :func:`implicit_split_capacity`. Never raises."""
-    from localm.config import load_config
     try:
-        cfg = config if config is not None else load_config()
+        cfg = llama_settings(config)
         readings = _implicit_split_readings(cfg, wait_for_inflight, with_every=True)
         if readings is None:
             return None
         devices, every = readings
-        if len(devices) < 2:
+        if len(devices) < 2 or (every and left_out_cards(every)):
             return None
         if every is not None:
             out, reason = _torch_split_slots(devices, every,
@@ -5219,9 +5304,8 @@ def gguf_split_devices(config: Optional[dict] = None, *, gpus: Optional[list] = 
     ``main_gpu_index`` is set. Raises
     :class:`GpuSplitConfigError` when a configured index names an integrated
     GPU the runtime leaves out. Never raises otherwise."""
-    from localm.config import load_config
     try:
-        cfg = config if config is not None else load_config()
+        cfg = llama_settings(config, gpus)
         configured = cfg.get("gpu_split_indices")
         chosen = None
         if isinstance(configured, (list, tuple)) and configured:
@@ -5259,12 +5343,12 @@ def gguf_split_devices(config: Optional[dict] = None, *, gpus: Optional[list] = 
                 return None, ("the GPU numbers in the settings cannot be matched to "
                               "the cards right now: torch did not answer, and "
                               + _own_numbering_text(readings))
-            kept = _llama_visible_torch_devices(readings)
+            kept = _engine_devices(readings)
             if chosen:
                 by_index = {g.get("index"): g for g in readings}
                 kept_ids = {g.get("index") for g in kept}
                 for i in chosen:
-                    if i in by_index and i not in kept_ids:
+                    if i in by_index and i not in kept_ids and i not in left_out_cards(readings):
                         raise _integrated_gpu_refusal(i, by_index[i])
             if len(kept) < 2:
                 return None, "fewer than two discrete GPUs"
@@ -5441,8 +5525,8 @@ def _list_gpus_reading(deadline: Optional[float] = None, *,
     return list_gpus(), GPU_PROBE_OK
 
 
-def vram_capacity_joined() -> tuple:
-    """``(info, status)`` from :func:`vram_capacity` for a caller deciding a
+def vram_capacity_joined(*, llama: bool = False) -> tuple:
+    """``(info, status)`` from :func:`vram_capacity`, with its *llama*, for a caller deciding a
     model's placement off the event loop. It joins a probe already in flight
     (``wait_for_inflight``) instead of answering :data:`GPU_PROBE_BUSY` with
     the last reading, so it can block up to :func:`list_gpus`' default
@@ -5458,6 +5542,8 @@ def vram_capacity_joined() -> tuple:
         kw["return_status"] = True
         if all(_takes_kwarg(f, "wait_for_inflight") for f in chain):
             kw["wait_for_inflight"] = True
+    if llama and _takes_kwarg(vram_capacity, "llama"):
+        kw["llama"] = True
     result = vram_capacity(**kw)
     if isinstance(result, tuple) and len(result) == 2:
         return result
@@ -5664,6 +5750,7 @@ def gpu_split_shortfall(vram_required: int, config: Optional[dict] = None,
     # a refuse-vs-defer caller (switch_engine) can tell a genuine adaptive
     # all-short result from the pre-feature static-share hazard (see the
     # docstring: the invariant above holds ONLY for adaptive shares).
+    cfg = llama_settings(cfg, gpus)
     cfg_ratios = cfg.get("gpu_split_ratios")
     shares_adaptive = False
     if not cfg_ratios:

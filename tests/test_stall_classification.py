@@ -580,10 +580,10 @@ def test_each_stall_class_has_its_own_notice_and_log_wording():
     import re
     en = open("localm/plugins/gui/static/app/i18n-en.js", encoding="utf-8").read()
     for key, must, must_not in (
-            ("activity.stall.native", "native code", "Python was busy"),
-            ("activity.stall.unproven", "most likely", "Python was busy"),
-            ("activity.stall.system", "whole process", "nothing in Python"),
-            ("activity.stall.idle", "no thread was running Python", "the PC"),
+            ("activity.stall.native", "code library", "was busy"),
+            ("activity.stall.unproven", "most likely", "was busy"),
+            ("activity.stall.system", "did not let LocaLM run", "own code"),
+            ("activity.stall.idle", "none of LocaLM's own code ran", "the computer"),
             ("activity.stall.unseen", "could not be seen", "most likely")):
         line = next(row for row in en.splitlines() if f'"{key}"' in row)
         assert must in line and must_not not in line, line

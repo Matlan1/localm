@@ -6,7 +6,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { loadAppWithPages } from "./harness.mjs";
+import { loadAppWithPages, runScript } from "./harness.mjs";
 
 const NEEDED = { made_for: "an NVIDIA card", effect: "runs on the processor", torch_for: "",
   parts: [{ part: "runtime", gb: 0.6, backend: "amd-rocm" }, { part: "pytorch", gb: 2 }],
@@ -111,14 +111,29 @@ test("a restart names what it ends and asks first", async () => {
   assert.equal(waits.length, 1);
 });
 
+test("a runtime that is ready without PyTorch is used, and the rest offered again", async () => {
+  const last = { status: "left", when: "prepare", part: "pytorch", code: "space", backend: "cuda",
+    detail: "the setup needs 10 GB, and 8 GB are free" };
+  const p = await page(state({ last, ready: ["runtime"] }));
+  assert.match(p.box().textContent, /The runtime for your RX 9070 XT is downloaded, PyTorch for HuggingFace models is not\./);
+  assert.match(p.box().textContent, /8 GB are free/);
+  assert.deepEqual(buttons(p.box()), ["Restart now", "Later"]);
+  p.s = state({ needed: { ...NEEDED, made_for: "", parts: [NEEDED.parts[1]] }, last: { ...last, status: "failed" } });
+  await p.w.pollSetupCard();
+  assert.match(p.box().textContent, /could not be downloaded\. The runtime for models is done and uses your card\..*8 GB are free/);
+  assert.deepEqual(buttons(p.box()), ["Try again", "Not now"]);
+});
+
 test("a failure says what was changed, the reason and offers another try", async () => {
   const last = { status: "failed", when: "prepare", part: "pytorch", code: "other", detail: "No connection to repo.amd.com." };
   const p = await page(state({ last }));
   assert.match(p.box().textContent, /PyTorch for HuggingFace models could not be downloaded\. Nothing was changed.*No connection to repo\.amd\.com\./);
   assert.deepEqual(buttons(p.box()), ["Try again", "Not now"]);
-  p.s = state({ last: { ...last, when: "exchange", backend: "amd-rocm" } });
+  p.s = state({ last: { ...last, when: "exchange", backend: "amd-rocm", detail: "AMD's PyTorch cannot be fetched again: what is left of it "
+    + "does not say which AMD cards it was made for; These Python packages are not complete: rocm 7.13.0. Run localm's setup again, which repairs that." } });
   await p.w.pollSetupCard();
   assert.match(p.box().textContent, /could not be exchanged\. The runtime for models is done/);
+  assert.match(p.box().textContent, /AMD's PyTorch cannot be downloaded again: .* These packages are not complete: rocm 7\.13\.0\. Run the setup in LocaLM's folder again/);
   p.s = state({ last: { ...last, when: "exchange", backend: "" } });
   await p.w.pollSetupCard();
   assert.match(p.box().textContent, /PyTorch for HuggingFace models could not be exchanged\. Everything is as it was/);
@@ -304,4 +319,69 @@ test("the page says once that the setup is done", async () => {
   await p.w.pollSetupCard();
   await p.w.pollSetupCard();
   assert.equal(toasts(), 1);
+});
+
+// ---------------------------------------------------------------- a card without its driver
+const DRIVER = "There is an NVIDIA card in this PC, but Windows has no working driver for it. "
+  + "Install its driver and start LocaLM again, then LocaLM can use the card.";
+const RESTART = "There is an AMD card in this PC, but Windows uses its driver only after a restart. "
+  + "Restart the PC, then LocaLM can use the card.";
+const bare = (extra) => state({ card: "graphics card", needed: null, driver: DRIVER, ...extra });
+
+test("a card without its driver is named, and no setup is offered", async () => {
+  const p = await page(bare(), { status: "later" });
+  for (const id of ["chat-load-notice", "models-load-notice"]) {
+    assert.equal(p.box(id).querySelector("h4").textContent, "A graphics card is not used yet");
+    assert.equal(p.box(id).querySelector(".load-notice-reason").textContent, DRIVER);
+    assert.deepEqual(buttons(p.box(id)), ["Not now"]);
+  }
+  assert.equal(p.box("runtime-setup-card").textContent, `A graphics card is not used yet: ${DRIVER}`);
+  p.onPost = () => { p.s = bare({ later: true }); };
+  await p.press("Not now");
+  assert.deepEqual(p.posts, [{ later: true }]);
+  assert.equal(p.box().hidden, true);
+  assert.equal(p.box("runtime-setup-card").hidden, false);
+});
+
+test("somebody who is not the owner reads it without a button", async () => {
+  const p = await page(bare({ owner: false }));
+  assert.deepEqual(buttons(p.box()), []);
+  assert.equal(p.box().querySelector("p.sub"), null);
+});
+
+test("a card that can be set up comes first", async () => {
+  assert.match((await page(state({ driver: DRIVER }))).box().textContent, /Your RX 9070 XT is not used/);
+});
+
+test("both sentences are in the language of the page", async () => {
+  const p = await page(bare());
+  assert.equal(p.w.pageText(RESTART), RESTART);
+  for (const [lang, missing, restart] of [
+    ["de", /Grafikkarte von NVIDIA.*keinen funktionierenden Treiber/, /Grafikkarte von AMD.*erst nach einem Neustart/],
+    ["es", /tarjeta gráfica de NVIDIA.*controlador/, /tarjeta gráfica de AMD.*hasta reiniciar/],
+    ["fr", /carte graphique NVIDIA.*pilote/, /carte graphique AMD.*redémarrage/]]) {
+    const words = JSON.parse(readFileSync(new URL(`../localm/plugins/gui/static/i18n/${lang}.json`, import.meta.url), "utf8"));
+    const q = await page(bare(), undefined, { [`/i18n/${lang}.json`]: words, [`i18n/${lang}.json`]: words });
+    runScript(q.w, "setLanguageReloadOpen(true);");
+    await q.w.applyLanguage(lang);
+    assert.match(q.w.pageText(DRIVER), missing);
+    assert.match(q.w.pageText(RESTART), restart);
+    assert.match(q.box().textContent, missing);
+  }
+});
+
+test("a runtime kept because the driver was missing says that", async () => {
+  const note = "kept the cuda runtime b1: Windows has no working driver for its graphics card. "
+    + "Once it has one: localm setup-llama --backend cuda --force";
+  const kept = "The runtime for models (cuda, b1) was not updated: Windows had no working driver for its graphics card. "
+    + "Once the driver is installed, update it here.";
+  const answer = (steps, driver) => ({ consistent: true, problems: [], last_steps: steps,
+    runtime_to_update: driver ? { backend: "cuda", build: "b1", driver } : null });
+  const also = { "/api/update/parts": answer([{ part: "update", state: "", note }], false) };
+  const p = await page(state(), undefined, also);
+  await p.w.updatePartsCheck();
+  assert.equal(p.box("update-parts-steps").textContent, kept);
+  also["/api/update/parts"] = answer([], true);
+  await p.w.updatePartsCheck();
+  assert.equal(p.box("update-parts-steps").textContent, `${kept}Update the runtime`);
 });

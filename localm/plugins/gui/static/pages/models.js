@@ -1146,6 +1146,7 @@ function integrityDescribe(m) {
   if (res.verdict === "partial") return d("partial", "models.integrity.partial", (res.not_judged || []).map((line) => scanText(line, "left out")), "models.integrity.partialHint");
   if (res.verdict !== "findings") return d("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint");
   const lines = (res.findings || []).map((line, i) => scanText(line, (res.finding_codes || [])[i]));
+  if (res.finding_count > lines.length) lines.push(t("scanPart.more", { count: (res.finding_count - lines.length).toLocaleString(document.documentElement.lang) }));
   if (res.acknowledged) return d("kept", "models.integrity.kept", lines, "models.integrity.keptHint");
   return res.severity !== "medium"
     ? d("unsafe", "models.integrity.findings", lines, "models.integrity.findingsHint")
@@ -3104,8 +3105,8 @@ export async function updatePartsCheck() {
     }
     if (list) list.replaceChildren(...(differs ? d.problems || [] : []).map((p) => item(partsText(p))));
     const notes = steps.map((s) => partsText(s.note));
-    const away = kept && t("said.runtimeCardAway", { backend: kept.backend, name: kept.build });
-    if (away && !notes.some((note) => note.includes(away))) notes.push(`${away} ${t("said.runtimeCardBack")}`);
+    const away = kept && t(kept.driver ? "said.runtimeNoDriver" : "said.runtimeCardAway", { backend: kept.backend, name: kept.build });
+    if (away && !notes.some((note) => note.includes(away))) notes.push(`${away} ${t(kept.driver ? "said.runtimeDriverBack" : "said.runtimeCardBack")}`);
     if ($("update-parts-steps-head")) $("update-parts-steps-head").hidden = !notes.length;
     if ($("update-parts-steps")) $("update-parts-steps").replaceChildren(...notes.map(item));
     if (kept && mayDo("settings")) $("update-parts-steps")?.appendChild(_updateKeptRuntime());

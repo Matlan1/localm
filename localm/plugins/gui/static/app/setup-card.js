@@ -10,7 +10,7 @@
 // --- ES module imports ---
 import { $, authHeaders, confirmDangerAsync, el, okToQuit, toast } from "./helpers.js";
 import { currentLanguage, hasKey, onLanguageReload, t, tn } from "./i18n.js";
-import { pageText } from "./remedies.js";
+import { partsText } from "./remedies.js";
 
 const POLL_MS = 2000;
 // The mark of this tab that a setup was asked for here and its end was not told yet.
@@ -68,15 +68,15 @@ export function setupCardUpdateLine() {
   return _setup?.needed?.update_brings ? t("setupCard.updateBrings", { card: _card() }) : "";
 }
 
-/** What there is to show: "running", "ready", "failed", "offer" or "" for nothing. */
+/** What there is to show: "running", "ready", "failed", "offer", "driver" (a card has none,
+ *  which no setup changes) or "" for nothing. */
 export function setupCardKind() {
   const s = _setup;
   if (!s || !s.judged || s.exchanging) return "";
   if (s.running) return "running";
   if (s.last?.status === "failed" && (s.needed || s.ready.length)) return "failed";
   if (s.ready.length) return "ready";
-  if (!s.needed) return "";
-  return s.needed.made_for || s.needed.torch_for ? "offer" : "";
+  return s.needed?.made_for || s.needed?.torch_for ? "offer" : s.driver ? "driver" : "";
 }
 
 const _card = () => (_setup.card === "graphics card" ? t("setupCard.graphicsCard") : _setup.card);
@@ -125,20 +125,25 @@ function _cost() {
 function _words(kind) {
   const { running, ready, last } = _setup;
   if (kind === "offer") return [_title(), _why(), _cost()];
+  if (kind === "driver") return [t("setupCard.title.driver"), pageText(_setup.driver), ""];
   if (kind === "running") {
     const step = running.part ? `${t("setupCard.running.step",
       { number: running.number, of: running.of, part: _part(running.part) })} ` : "";
     return [t("setupCard.title.running", { card: _card() }),
       step + t("setupCard.running.goOn"), ""];
   }
+  if (kind === "ready" && last?.status === "left") {
+    return [t("setupCard.title.ready"), t("setupCard.ready.left", { card: _card(), part: _part(last.part) }),
+      partsText(last.detail)];
+  }
   if (kind === "ready") {
     return [t("setupCard.title.ready"), t(ready.includes("pytorch") ? "setupCard.ready.minutes"
       : "setupCard.ready.seconds", { card: _card() }), ""];
   }
   // ComfyUI comes after all other parts.
-  const key = last.part === "comfyui" ? "comfyui" : last.when === "prepare" ? "prepare" : last.backend && last.part !== "runtime" ? "exchangeRest" : "exchange";
+  const key = last.part === "comfyui" ? "comfyui" : last.when === "prepare" ? (last.backend ? "prepareRest" : "prepare") : last.backend && last.part !== "runtime" ? "exchangeRest" : "exchange";
   return [t("setupCard.title.failed", { card: _card() }), t(`setupCard.failed.${key}`,
-    { part: _upper(last.part ? _part(last.part) : t("setupCard.part.runtime")) }), pageText(last.detail)];
+    { part: _upper(last.part ? _part(last.part) : t("setupCard.part.runtime")) }), partsText(last.detail)];
 }
 
 async function _postSetup(body) {
@@ -192,7 +197,7 @@ function _button(action, label, cls) {
 /** The main button of what there is to show, null for none and for who may not press it. */
 export function setupCardButton() {
   const kind = setupCardKind();
-  if (!_setup?.owner || !kind || kind === "running") return null;
+  if (!_setup?.owner || !kind || kind === "running" || kind === "driver") return null;
   return _button(_setup.ready.length ? "restart" : "setUp", t(kind === "failed"
     ? "loadNotice.action.tryAgain" : kind === "ready" ? "setupCard.action.restart"
       : "setupCard.action.setUp"), "btn-primary");
@@ -213,12 +218,12 @@ export function setupCardNode() {
     card.appendChild(log);
   }
   const main = setupCardButton();
-  if (main) {
+  if (main || (kind === "driver" && _setup.owner)) {
     const actions = el("div", "actions");
-    actions.append(main, _button("later", t(kind === "ready" ? "setupCard.action.later"
+    actions.append(...(main ? [main] : []), _button("later", t(kind === "ready" ? "setupCard.action.later"
       : "setupCard.action.notNow"), "btn-secondary"));
     card.appendChild(actions);
-  } else if (kind !== "running") card.appendChild(el("p", "sub", t("loadNotice.askOwner")));
+  } else if (kind !== "running" && kind !== "driver") card.appendChild(el("p", "sub", t("loadNotice.askOwner")));
   return card;
 }
 
@@ -243,7 +248,7 @@ function _drawSettings() {
   const actions = el("div", "actions");
   const main = setupCardButton();
   if (main) actions.appendChild(main);
-  else if (kind !== "running") actions.appendChild(el("p", "sub", t("loadNotice.askOwner")));
+  else if (kind !== "running" && kind !== "driver") actions.appendChild(el("p", "sub", t("loadNotice.askOwner")));
   box.replaceChildren(el("div", "key-warn", `${title}: ${slow
     ? t("setupCard.why.line", { made: _madeFor(_setup.needed.made_for) }) : text}`), actions);
 }

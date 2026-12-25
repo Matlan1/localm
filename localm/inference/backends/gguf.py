@@ -891,6 +891,10 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         self.preflight()
         self._reading_failed = False
         self._use_repaired_copy()
+        from localm.discover import (GpuSplitConfigError, end_shared_gpu_reading,
+                                     left_out_note, start_shared_gpu_reading)
+        if self.n_gpu_layers != 0 and (note := left_out_note()):
+            console.print(f"[yellow]  gpu:[/yellow] {note}", highlight=False)
         # Place the draft model before the target's GPU layers are sized.
         if (getattr(self, "spec_source", None) == "draft"
                 and not self._decide_draft_placement()):
@@ -902,8 +906,6 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                 _dbg.warning("draft model %s does not fit in VRAM beside %s; it runs "
                              "on the CPU", Path(str(self.spec_draft_model)).name,
                              Path(self.model_path).name)
-        from localm.discover import (GpuSplitConfigError, end_shared_gpu_reading,
-                                     start_shared_gpu_reading)
         # The sizing below reads the GPUs through one list_gpus probe;
         # _load_native ends the shared reading before it spawns the worker.
         start_shared_gpu_reading()
@@ -1267,10 +1269,10 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # wait_for_inflight=True requires running off the event loop.
         from localm.config import load_config
         from localm.discover import (configured_split_placement,
-                                     default_split_main_gpu, fit_main_gpu,
+                                     default_split_main_gpu, fit_main_gpu, llama_settings,
                                      resolve_auto_split_ratios, resolve_gpu_split,
                                      load_gpu_total as load_gpu_total_of,
-                                     single_gpu_placement)
+                                     single_gpu_index, single_gpu_placement)
         self._split_fit_note = ""
         self._fit_source_index = {}
         self.load_gpu_index = None
@@ -1294,7 +1296,9 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                               if d.device.index == chosen_main), None)
             if main_slot is None:
                 main_slot = max(placed, key=lambda d: d.device.free - d.need).device.slot
-        configured = load_config().get("gpu_split_indices")
+        saved = load_config()
+        planned = llama_settings(saved, vram_before)
+        configured = planned.get("gpu_split_indices")
         keep_default = (gpu_layers != 0 and gpu_devices is None
                         and bool(getattr(self, "_gpu_placement_unmatched", False))
                         and isinstance(configured, (list, tuple)) and len(configured) >= 2)
@@ -1319,9 +1323,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         elif placement is not None:
             worker_split, main_gpu = placement.mapping, placement.main_gpu
             if len(placement.mapping) == 1:
-                from localm.discover import single_gpu_index
-                self.load_gpu_index = single_gpu_index(
-                    load_config().get("gpu_split_indices"), gpus=[], quiet=True)
+                self.load_gpu_index = single_gpu_index(configured, gpus=[], quiet=True)
         elif not auto_ratios and not keep_default:
             plan = self._implicit_split_fit(gpu_layers)
             if plan is not None and plan.tensor_split:
@@ -1337,6 +1339,10 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         if (gpu_layers != 0 and gpu_devices is None and placement is None
                 and not keep_default and not isinstance(worker_split, dict)):
             main_gpu = default_split_main_gpu(gpus=vram_before, wait_for_inflight=True)
+        if planned is not saved:
+            # The worker reads the saved settings: it gets a split and a main GPU of its own.
+            worker_split = {} if worker_split is None else worker_split
+            main_gpu = main_gpu or 0
 
         # The context ceiling is sized from the devices this load uses: a fit
         # that leaves devices out bounds it by the devices it keeps, and a
@@ -1369,7 +1375,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         # the same resolve_gpu_split validation, normalized to shares. Display data
         # only, never fed back into the load. An invalid pinned config shows its
         # actual fallback (equal) shares under the pinned label.
-        cfg = load_config()
+        cfg = llama_settings(None, vram_before)
         _display_ratios = auto_ratios if auto_ratios else cfg.get("gpu_split_ratios")
         _pairs = resolve_gpu_split(cfg.get("gpu_split_indices"), _display_ratios)
         if gpu_devices is not None:

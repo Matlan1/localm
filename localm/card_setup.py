@@ -175,6 +175,13 @@ def discard(**keep) -> None:
         _write(keep)
 
 
+def forget_failure() -> None:
+    """:func:`discard` the record of a try that failed when nothing of it is prepared. A try
+    that runs has none: it starts by deleting it."""
+    if (read().get("last") or {}).get("status") == "failed" and not ready():
+        discard()
+
+
 def note_end(when: str, part: str, why: str) -> None:
     """Record that a program of the setup ended at *part* in *when* (:meth:`Failed.last`),
     unless it recorded that itself."""
@@ -192,18 +199,23 @@ def prepare(backend: str, torch: bool, pictures: bool, *, run: Callable[..., tup
     the installed ones, then write the record with *keep*. *run* runs a localm command and
     returns its exit code and last line; *step* is called with each part. Raises
     :class:`Failed`, with nothing left behind. Like setup, it takes Vulkan where the build
-    for the card does not work."""
+    for the card does not work, and goes on without a PyTorch that the install has none of yet:
+    ``last`` then says why, with the status "left"."""
     from localm import setup_llama as sl
     from localm.setup_spec import VC_RUNTIME_ABSENT_EXIT
     from localm.update_mechanism import mover, steps
     discard()
-    room = (_ROOM_GB["runtime"] * bool(backend)
-            + _ROOM_GB["pytorch"] * (2 if backend == "cuda" else 1) * torch)
-    try:
-        steps.require_space(_lib(), room * 1024 ** 3, "the setup for your graphics card")
-    except (mover.Refused, OSError) as e:
-        raise Failed("pytorch" if torch else "runtime", str(e), "space") from e
     data: dict = {"now": _installed(), "cards": _cards(), **keep}
+    first = torch and bool(backend) and data["now"][-1] is None
+
+    def need(part: str, runtime: bool, pytorch: bool) -> None:
+        room = (_ROOM_GB["runtime"] * runtime
+                + _ROOM_GB["pytorch"] * (2 if backend == "cuda" else 1) * pytorch)
+        try:
+            steps.require_space(_lib(), room * 1024 ** 3, "the setup for your graphics card")
+        except (mover.Refused, OSError) as e:
+            raise Failed(part, str(e), "space") from e
+    need("pytorch" if torch and not first else "runtime", bool(backend), torch and not first)
     part = ""
     try:
         if backend:
@@ -221,7 +233,16 @@ def prepare(backend: str, torch: bool, pictures: bool, *, run: Callable[..., tup
             data["backend"] = backend
         if torch:
             step(part := "pytorch")
-            data["torch"] = _stage_pytorch(backend, say)
+            try:
+                if first:
+                    need(part, False, True)
+                data["torch"] = _stage_pytorch(backend, say)
+            except Exception as e:
+                if not first:
+                    raise
+                failed = e if isinstance(e, Failed) else Failed(part, str(e))
+                data["last"] = {**failed.last("prepare"), "status": "left", "backend": backend}
+                say(f"PyTorch is left out: {failed}")
         if pictures:
             step(part := "pictures")
             code, last = run("setup-sdcpp", "--yes")
@@ -284,6 +305,8 @@ def finish() -> None:
                            failed.code, exc_info=True)
             if failed.code == "held":
                 return _write({**data, "last": last})
+        if last["status"] == "done" and (data.get("last") or {}).get("status") == "left":
+            last = {**data["last"], "status": "failed"}
         discard(last=last, **{k: data.get(k) for k in ("comfy", "home", "owner")})
     except Exception:
         logger.warning("setup for the graphics card: not finished", exc_info=True)

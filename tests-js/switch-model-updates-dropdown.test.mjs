@@ -116,7 +116,7 @@ test("a pinned chat says so before sending when another model is loaded", async 
   await switchTo(win, "coder");
 
   assert.equal(note.hidden, false);
-  assert.match(note.textContent, /pinned to gemma/);
+  assert.match(note.textContent, /always uses gemma/);
   assert.match(note.textContent, /coder is loaded/);
 });
 
