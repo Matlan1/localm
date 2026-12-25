@@ -2078,7 +2078,8 @@ async def rag_gone(name: str, request: Request):
     looked: dict = {}
 
     def look_at_docs() -> None:
-        drives.extend(a for a in sorted({Path(p).anchor for p in [*folders, *flagged]}) if is_gone(a))
+        drives.extend(a for a in sorted({Path(p).anchor for p in [*folders, *flagged]})
+                      if not a.startswith("\\\\") and is_gone(a))
         for d in flagged:
             looked[d] = is_gone(d)
 

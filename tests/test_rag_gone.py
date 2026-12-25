@@ -269,3 +269,15 @@ def test_another_key_sees_no_folder_that_holds_none_of_its_documents(tmp_path, m
     with TestClient(app) as client:
         gone = client.get("/api/rag/collections/kb/gone", headers=key).json()
     assert [os.path.basename(f["folder"]) for f in gone["folders"]] == ["full"] and gone["unsure"] == []
+
+
+def test_a_file_that_is_back_keeps_only_the_record_of_its_own_folder(kb):
+    client, boats, rivers = kb
+    docs = sorted(d for d in Collection("kb")._meta["docs"])
+    shutil.rmtree(boats)
+    shutil.rmtree(rivers)
+    rivers.mkdir()
+    (rivers / NAMES[0]).write_text("back", encoding="utf-8")
+    answer = _remove(client, docs=docs, folders=[str(boats), str(rivers)])
+    assert answer == {"removed": 11, "kept": [str(rivers / NAMES[0]), str(rivers)]}
+    assert Collection("kb").roots() == [str(rivers)]

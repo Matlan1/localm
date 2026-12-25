@@ -643,7 +643,7 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
         mount point without its drive too."""
         state = is_gone(folder)
         if state is False:
-            return None if self._unmounted_reason(Path(folder)) else not os.path.isdir(folder)
+            return None if self._unmounted_reason(Path(folder)) else os.path.isfile(folder)
         return state
 
     def gone_folders(self, states: dict) -> tuple[dict, list, list]:
@@ -667,8 +667,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
     def remove_gone(self, docs: list, folders: list) -> dict:
         """Take *docs* and the records of *folders* out, each only when it is gone now. Returns
         ``{"removed": number of documents, "kept": what is there, could not be looked at in time or
-        was uploaded}``; the records stay when anything is kept. Raises :class:`CollectionLockedError`
-        when another run of this process holds the collection for longer than _GONE_WAIT_S."""
+        was uploaded}``; the record of a folder with something kept in it stays. Raises
+        :class:`CollectionLockedError` when another run of this process holds the collection for longer than _GONE_WAIT_S."""
         lock = _collection_lock(self.name)
         if not lock.acquire(timeout=_GONE_WAIT_S):
             raise CollectionLockedError(self.name, None, _GONE_WAIT_S, same_process=True)
@@ -685,7 +685,8 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
                         if p.startswith("upload:") or time.monotonic() > end or not look(p)]
                 gone = set(here).difference(kept)
                 self._drop_docs(gone)
-                inside = [r for r in self.roots() if not kept and any(_under(r, f) for f in away)]
+                inside = [r for r in self.roots() if any(_under(r, f) for f in away)
+                          and not any(_under(k, r) for k in kept)]
                 for root in inside:
                     del self._meta["roots"][root]
                 if gone or inside:
