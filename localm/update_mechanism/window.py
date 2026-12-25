@@ -49,7 +49,7 @@ _AS_IS = re.compile(r"(Replacing (?!the uv )|Checking that |Starting localm |Upd
                     r"Restoring |Stopping the update|Fetching the PyTorch |Fetching the browser |"
                     r"Waiting until localm \S+ answers|The update to |localm \S+ is installed|"
                     r"localm could not be started|The .+ was not updated|Waiting for another install|Files in a linked)")
-_CLOSING = re.compile(r"(?:Waiting until|Ending what) localm (\S+) "
+_CLOSING = re.compile(r"(?:Waiting until|Ending what) localm (?P<version>\S+) "
                       r"(?:has stopped|left running|restarted into)")
 _ENDING = re.compile(r"Ending (.+?)\.\.\.$")
 _STUCK = re.compile(r"These (?:processes|servers) of localm did not")
@@ -57,7 +57,7 @@ _PACKAGES = re.compile(r"Fetching Python packages: (.+?)(?: and (\d+) more)? \.\
 _RUNTIME = re.compile(r"Fetching the (.+ runtime) \S+\.\.\.$")
 _PERCENT = re.compile(r"\s*(\d+)%\s+\(([^)]*)\)$")
 _COUNTED = re.compile(r"(?:Downloading .+|Converting): \d+%")
-_STILL_RUNS = re.compile(r"these processes of localm run and nobody agreed to end them: "
+_STILL_RUNS = re.compile(r"these processes of localm\s+run and nobody agreed to end them: "
                          r"(?P<who>.+?)(?:\. Close them, then try again; cancel leaves localm "
                          r"(?P<old>\S+) as it is\.)?$")
 
@@ -191,7 +191,7 @@ class Window:
         elif _COUNTED.match(text):
             self._show(text, "count")
         elif found := _CLOSING.match(text):
-            self._show(f"Closing localm {found[1]}...")
+            self._show(f"Closing localm {found['version']}...")
         elif found := _ENDING.match(text):
             self._show(f"Closing {found[1]}...")
         elif _STUCK.match(text):
