@@ -98,3 +98,4 @@ def test_the_pinned_build_is_one_that_was_shown_clean():
     """After the pin moves: run every guarded name with long runs on it, then enter it."""
     for builds in REAL.values():
         assert pins._PINNED_TAG in builds
+    assert {pins._ROCM_TAG, pins._ROCM_BUILD} <= REAL["win32", "x64"]
