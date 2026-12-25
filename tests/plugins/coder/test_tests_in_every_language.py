@@ -958,11 +958,13 @@ _BELOW = {"package.json": '{"scripts": {"test": "jest"}}', "calc.js": "exports.v
     (_DJANGO, "python manage.py test", [("polls/models.py", "return 1", "return 2"), ("polls/tests.py", ", 3)", ", 2)")], [_UNITTEST, (0, ".\nRan 1 test in 0.002s\n\nOK\n")], "polls/tests.py:4"),
     (_DJANGO, "pytest", [("polls/models.py", "return 1", "return 2"), ("polls/tests.py", ", 3)", ", 2)")],
      [(1, "FAILED polls/tests.py::T::test_v - AssertionError: 1 != 3\n=== 1 failed in 0.01s ===\n"), (0, "=== 1 passed in 0.01s ===\n")], "polls/tests.py:4"),
+    ({"calc.py": "a = 1\n", "check_calc.py": "import calc\ndef check_a():\n    assert calc.a == 3\n"}, "pytest", [("calc.py", "= 1", "= 2"), ("check_calc.py", "== 3", "== 2")],
+     [(1, "FAILED check_calc.py::check_a - assert 1 == 3\n=== 1 failed in 0.01s ===\n"), (0, "=== 1 passed in 0.01s ===\n")], "check_calc.py:3"),
     (_BELOW, "npx jest", [("calc.js", "= 1", "= 2"), ("__tests__/calc.js", "(3)", "(2)")],
      [(1, "FAIL __tests__/calc.js\n  \u25cf v\n\n    x\n\nTests:       1 failed, 1 total\n"), (0, "PASS __tests__/calc.js\nTests:       1 passed, 1 total\n")], "__tests__/calc.js:2"),
     (_GO_F, "go test ./...", [("a.go", "return 1", "return q"), None, ("a.go", "return q", "return 1"), ("a_test.go", "\t}\n}\n", "\t}\n}\n\nfunc TestG(t *testing.T) {\n\tg(t)\n}\n")],
      [(1, "# x [x.test]\n./a.go:3:25: undefined: q\nFAIL\tx [build failed]\nFAIL\n"), (0, "ok  \tx\t0.1s\n")], "a_test.go:9,10,11")],
-    ids=["tests.py of Django", "tests.py with pytest", "__tests__ of jest", "a build that failed"])
+    ids=["tests.py of Django", "tests.py with pytest", "a name that only the run knows", "__tests__ of jest", "a build that failed"])
 def test_a_test_file_with_another_name_and_a_test_added_after_a_failed_build_are_named(tmp_path, monkeypatch, files, command, edits, outputs, named):
     _put(tmp_path, files)
     run = _xml("run_shell", command=command)
@@ -984,12 +986,19 @@ def test_which_changed_files_are_named_as_tests(tmp_path, path, test):
     assert tests.touched() == ((f"{path}:1",) if test else ())
 
 
-@pytest.mark.parametrize("second", [[("n_test.go", "t, 1", "t, 20"), ("m.go", "return 5", "return 7")], [("m.go", "return 5", "return 8")]], ids=["the red run of the goal", "a change of the round before"])
-def test_the_rounds_of_a_goal_know_what_failed_before(tmp_path, monkeypatch, second):
+_IF_M = "\tif M() != 7 {\n\t\tt.Fatal(1)\n\t}\n"
+
+
+@pytest.mark.parametrize("first, second, named, asked", [
+    ([], [("n_test.go", "t, 1", "t, 20"), ("m.go", "return 5", "return 7")], "tests pass, with changes in n_test.go:4 after a failed test run: check that they are", 0),
+    ([("m_test.go", "!= 7", "!= 80")], [("m.go", "return 5", "return 8")], "tests pass, with changes in m_test.go:4 after a failed test run: check that they are", 1),
+    ([("m_test.go", _IF_M, "\tM()\n")], [("m.go", "return 5", "return 8")], "tests pass, but m_test.go was changed after it failed: check that the changes in m_test.go:4 are", 1)],
+    ids=["the red run of the goal", "a change of the round before", "an assertion lost in the round before"])
+def test_the_rounds_of_a_goal_know_what_failed_before(tmp_path, monkeypatch, first, second, named, asked):
     from localm.plugins.coder.cli.goal import _run_goal_loop
-    _put(tmp_path, {"go.mod": "module x\n", "m.go": "package x\n\nfunc M() int { return 5 }\n", "m_test.go": "package x\n\nfunc TestM(t *testing.T) {\n\tif M() != 7 {\n\t\tt.Fatal(1)\n\t}\n}\n",
+    _put(tmp_path, {"go.mod": "module x\n", "m.go": "package x\n\nfunc M() int { return 5 }\n", "m_test.go": "package x\n\nfunc TestM(t *testing.T) {\n" + _IF_M + "}\n",
                     "n_test.go": "package x\n\nfunc TestN(t *testing.T) {\n\tcheck(t, 1)\n}\n"})
-    rounds, seen = [[("m_test.go", "!= 7", "!= 80")] if len(second) == 1 else [], list(second)], []
+    rounds, seen = [list(first), list(second)], []
 
     def run(*_args, **_options):
         good = "return 5" not in (tmp_path / "m.go").read_text(encoding="utf-8")
@@ -1012,13 +1021,24 @@ def test_the_rounds_of_a_goal_know_what_failed_before(tmp_path, monkeypatch, sec
         monkeypatch.setattr(place, "run_subprocess", run)
     monkeypatch.setattr(shell, "resolve_tool", lambda name, project=None: f"/bin/{name}")
     monkeypatch.setattr("localm.plugins.coder.cli._run_verify", check)
-    agent = _agent(tmp_path, Model([]))
+    model = Model([])
+    agent = _agent(tmp_path, model)
     agent._verify_refusal = lambda *_args, **_options: None
     met, answer = _run_goal_loop(agent, "make M right", "go test ./...", 3, tmp_path)
-    assert met and seen == [1, 0] and " after a failed test run: check that they are what you asked for]" in answer
-    assert agent._run_end.tests()["touched"] == ["n_test.go:4" if len(second) == 2 else "m_test.go:4"]
+    assert met and seen == [1, 0] and f"[{named} what you asked for]" in answer
+    assert sum("[tests weakened]" in _said(model, n) for n in range(len(model.calls))) == asked
     agent._session_tests.reset()
     assert agent._session_tests.red is None and not agent._session_tests.kept and not agent._session_tests.baseline
+
+
+def test_a_further_round_knows_which_tests_are_gone_and_which_failed_before(tmp_path):
+    tests, _ = _named(tmp_path)
+    tests.record("run_shell", {"command": "pytest"}, {"state": "failed", "detail": ""}, "FAILED test_calc.py::test_add - x\n=== 1 failed in 0.01s ===\n")
+    (tmp_path / "test_calc.py").unlink()
+    tests.reset(same=True)
+    assert tests.deleted() == {"test_calc.py"} and tests.failed_before == {"test_calc.py::test_add"} and not tests.runs
+    tests.reset()
+    assert not tests.deleted() and not tests.failed_before
 
 
 def test_the_first_tests_in_a_file_of_rust_are_new_tests(tmp_path):
