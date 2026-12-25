@@ -26,7 +26,7 @@ ALLOWED = {
 }
 
 #: Running text in which a command's name follows the word localm.
-PROSE = re.compile(r"\bthis LocaLM key\b|\ba localm image\b|\blet localm run its\b")
+PROSE = re.compile(r"\bthis LocaLM key\b|\ba LocaLM image\b|\blet localm run its\b")
 
 COMMANDS = sorted(name for name in main.commands if not name.startswith("_"))
 _COMMAND = re.compile(
@@ -64,7 +64,7 @@ def test_a_command_is_recognised(text):
 
 
 @pytest.mark.parametrize("text", [
-    "a localm image", "This localm could not reach it.", "An update of localm may support it.",
+    "a LocaLM image", "This localm could not reach it.", "An update of localm may support it.",
     "The localm data folder", "a long - and wide -- list", "The terminal coder", "this LocaLM key",
     "Add it to .localcoder/config.toml", "let localm run its own ComfyUI"])
 def test_running_text_is_not_a_command(text):
