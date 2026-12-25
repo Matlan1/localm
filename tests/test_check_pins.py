@@ -1427,8 +1427,8 @@ def test_a_held_package_is_stale_once_no_holder_limits_it(monkeypatch, tmp_path)
     row = _held_row(monkeypatch, tmp_path, "huggingface-hub", "2.8.0", {
         "huggingface-hub": ("3.0.0", {}),
         "transformers": ("5.30.0", {"requires_dist": ["huggingface-hub<4.0,>=2.4.0"]}),
-        "tokenizers": ("1.1.0", {"requires_dist": ["huggingface_hub<4.0,>=0.16.4",
-                                                   'huggingface-hub<3; extra == "dev"']})})
+        "tokenizers": ("1.1.0", {"requires_dist": ['huggingface-hub<3; extra == "dev"',
+                                                   "huggingface_hub<4.0,>=0.16.4"]})})
     assert row.status == cp.STALE and "transformers, tokenizers" in row.detail
     assert cp.exit_code([row]) == cp.EXIT_STALE
 
