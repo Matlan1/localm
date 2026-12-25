@@ -90,7 +90,7 @@ def test_localms_own_comfyui_is_told_from_the_persons(tmp_path, monkeypatch):
     monkeypatch.setattr(managed_comfy, "managed_comfy_workdir", lambda *a: str(tmp_path))
     monkeypatch.setattr(managed_comfy, "managed_comfy_launch_cmd", lambda *a: f'"{script}"')
     for cfg in ({}, {"comfy_disable_auto_launch": True}):
-        monkeypatch.setattr("localm.config.load_config", lambda: cfg)
+        monkeypatch.setattr("localm.config.load_config", lambda cfg=cfg: cfg)
         assert comfy_client.ensure_comfy(URL)[1].facts == {"reason": "ended", "api_url": URL, "code": 3, "own": True}
     monkeypatch.setattr(managed_comfy, "managed_comfy_launch_cmd", lambda *a: f'"{tmp_path / "gone" / "python"}" main.py')
     said = comfy_client.ensure_comfy(URL)[1]
