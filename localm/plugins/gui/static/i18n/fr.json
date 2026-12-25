@@ -3391,7 +3391,7 @@
   "settings.field.media.nativeMoeBoundary.short": "Niveau de bruit (0 à 1) auquel l'autre modèle prend le relais.",
   "settings.field.media.nativeDit.help": "Le modèle ACE-Step. Nom dans votre liste de modèles ou chemin d'un fichier. Vide = celui par défaut, à télécharger sur la page « Musique ».",
   "settings.field.media.nativeDit.short": "Vide = celui par défaut.",
-  "settings.field.media.nativeDit.label": "Intégré : modèle musical",
+  "settings.field.media.nativeDit.label": "Intégré : musique (modèle)",
   "settings.field.media.nativeEmbedParams.help": "Activé : le prompt, la graine et les réglages sont dans chaque PNG du générateur intégré et peuvent être réimportés. Qui reçoit l'image peut les lire. Jamais en mode privé (le mode par défaut).",
   "settings.field.media.nativeEmbedParams.short": "Activé : le prompt est dans chaque image ; jamais en mode privé.",
   "settings.field.media.nativeEmbedParams.label": "Intégré : enregistrer le prompt et les réglages dans l'image",
