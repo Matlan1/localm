@@ -55,14 +55,46 @@ function server({ news = () => [] } = {}) {
   return s;
 }
 
-let locksOf = 0;
-/** navigator.locks with names of their own per test: node has one for the process. */
+/** A navigator.locks as the Web Locks standard describes it, for the windows of one test. */
 function someLocks() {
-  const mark = `t${++locksOf}-`;
+  let held = [];
+  let waiting = [];
+  const lost = () => new DOMException("The lock was taken or given up.", "AbortError");
+  const fits = (r) => !held.some((h) => h.name === r.name && (h.mode === "exclusive" || r.mode === "exclusive"));
+  const give = (r) => {
+    held.push(r);
+    Promise.resolve().then(() => r.run({ name: r.name, mode: r.mode }))
+      .then((v) => { back(r); r.resolve(v); }, (e) => { back(r); r.reject(e); });
+  };
+  const back = (r) => {
+    held = held.filter((h) => h !== r);
+    for (const next of waiting.filter((w) => w.name === r.name)) {
+      if (!fits(next)) break;
+      waiting = waiting.filter((w) => w !== next);
+      give(next);
+    }
+  };
   return {
-    request: (name, ...rest) => navigator.locks.request(mark + name, ...rest),
-    query: async () => ({ held: (await navigator.locks.query()).held.filter((l) => l.name.startsWith(mark))
-      .map((l) => ({ ...l, name: l.name.slice(mark.length) })) }),
+    request: (name, ...rest) => new Promise((resolve, reject) => {
+      const run = rest.pop();
+      const { mode = "exclusive", ifAvailable, steal, signal } = rest[0] || {};
+      const r = { name, mode, run, resolve, reject };
+      if (signal?.aborted) { reject(lost()); return; }
+      if (steal) {
+        const robbed = held.filter((h) => h.name === name);
+        held = held.filter((h) => h.name !== name);
+        give(r);
+        for (const h of robbed) h.reject(lost());
+      } else if (fits(r) && !waiting.some((w) => w.name === name)) give(r);
+      else if (ifAvailable) Promise.resolve(run(null)).then(resolve, reject);
+      else {
+        waiting.push(r);
+        signal?.addEventListener("abort", () => {
+          if (waiting.includes(r)) { waiting = waiting.filter((w) => w !== r); reject(lost()); }
+        });
+      }
+    }),
+    query: async () => ({ held: held.map(({ name, mode }) => ({ name, mode })) }),
   };
 }
 
