@@ -4689,7 +4689,7 @@ export const I18N_EN = {
   "images.inputImageLabel": "Input image (optional)",
   "images.inputImagePlaceholder": "a generated image or an uploaded file",
   "images.intro":
-    "Generates images with the built-in generator on this computer, or with your ComfyUI (Settings > Media > Images). If your ComfyUI runs on another computer, the prompt and images go there. When the image model needs the graphics memory, the chat model is unloaded for that time.",
+    "Generates images with the built-in generator on this computer, or with your ComfyUI (Settings > Media > Image). If your ComfyUI runs on another computer, the prompt and images go there. When the image model needs the graphics memory, the chat model is unloaded for that time.",
   "images.item.one": "image",
   "images.item.other": "images",
   "images.loraLabel": "LoRA",
