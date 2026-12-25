@@ -148,7 +148,7 @@ test("index_space nvidia-smi: the GPU choices are locked and the hint says why",
   assert.ok([...list.querySelectorAll("input[type=checkbox]")].every((cb) => cb.disabled),
             "every split checkbox is locked");
   assert.ok(await waitFor(() => hintVisible(doc)), "the shared hint is visible");
-  assert.match(hint(doc).textContent, /torch did not answer/);
+  assert.match(hint(doc).textContent, /which number each card has/);
 });
 
 test("index_space driver: the GPU choices are locked and the hint names the driver files", async () => {
