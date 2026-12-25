@@ -345,7 +345,7 @@ def test_the_put_back_question_cannot_be_answered_by_closing_the_window(tmp_path
     update.close_window("Done.")
     asks = [m for m in _sent(log) if "ask" in m]
     assert [m["closing"] for m in asks] == ["cancel", None], asks
-    assert "Cancel leaves localm 1 not put back completely" in asks[1]["ask"]
+    assert "Cancel leaves LocaLM 1 not put back completely" in asks[1]["ask"]
     with allow_window():
         root = _tk_root()
         answers: list = []

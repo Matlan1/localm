@@ -148,7 +148,7 @@ def test_closing_the_window_while_it_prepares_stops_the_update(tmp_path, monkeyp
     assert update.is_old(), err
     assert update.result()["note"] == f"The update to 2 was not started: {applier.STOPPED}"
     sent = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
-    assert [m["stoppable"] for m in sent if "stoppable" in m] == [True, False], sent
+    assert [m["stoppable"] for m in sent if "stoppable" in m] == [True], sent
     child = next(int(m["say"].split()[-1]) for m in sent if m.get("say", "").startswith("Updating the CHILD "))
     assert procs.started_at(child) is None, "the child of preparing still runs"
     assert [s["VERSION"] for s in _started(update)] == ["1"]
