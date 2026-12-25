@@ -124,6 +124,7 @@ result of the matching `scripts/confirm_*_runtime.py`. For llama.cpp, see
 | `lint` | ruff, basedpyright, and zizmor for the workflow files |
 | `gui-tests` | `npm test`, if the change touches the web page, its tests or a file they read |
 | `proxy-tests`, `voice-stack`, `optional-stacks` | The update proxy, the speech tests, and the tests that need PyTorch or another optional package, each if the change touches its files |
+| `real-update` | Installs the last release with its own setup, runs `localm update` to this build, starts it, asks a small model something, and goes back. On Windows and on Linux, if the change touches the packages, setup or the updater |
 | `mutation-test` | Mutation tests of the security modules, only with the label `mutation-test` |
 | `merge-policy` | The summary of the checks above. If a test job failed, its first line names the system, the job and the failed tests |
 

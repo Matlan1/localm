@@ -34,18 +34,19 @@ _CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 GREEN_UNLABELLED = {"python-pr-gate-plan": "success", "python-pr-gate-shard": "success",
                     "lint": "success",
                     "gui-tests": "skipped", "test": "skipped", "proxy-tests": "skipped",
-                    "voice-stack": "skipped", "optional-stacks": "skipped",
+                    "voice-stack": "skipped", "optional-stacks": "skipped", "real-update": "skipped",
                     "mutation-scope": "success", "mutation-test": "skipped"}
 GREEN_LABELLED = {"python-pr-gate-plan": "skipped", "python-pr-gate-shard": "skipped",
                   "lint": "success",
                   "gui-tests": "success", "test": "success", "proxy-tests": "skipped",
-                  "voice-stack": "skipped", "optional-stacks": "success",
+                  "voice-stack": "skipped", "optional-stacks": "success", "real-update": "skipped",
                   "mutation-scope": "success", "mutation-test": "skipped"}
 #: What mutation-scope decided about a change that needs lint alone.
 SCOPE = {"lint": {"ubuntu-latest": "run"},
          "gui-tests": {"windows-latest": "not needed", "ubuntu-latest": "green at " + "a" * 40},
          "proxy-tests": {"ubuntu-latest": "not needed"}, "voice-stack": {"ubuntu-latest": "not needed"},
-         "optional-stacks": {"ubuntu-latest": "not needed"}, "native-decode": {"windows-latest": "run"}}
+         "optional-stacks": {"ubuntu-latest": "not needed"}, "native-decode": {"windows-latest": "run"},
+         "real-update": {"windows-latest": "not needed", "ubuntu-latest": "not needed"}}
 
 
 def _load(path=_SCRIPT, name="merge_policy"):

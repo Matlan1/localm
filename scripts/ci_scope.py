@@ -105,6 +105,16 @@ JOBS: dict[str, Job] = {
         re.compile(r"tools/bugreport-proxy/|tests-js/bugreport-proxy-worker\.test\.mjs|localm/bugreport/assembly\.py"
                    r"|scripts/report_issue\.(py|ps1)|report-issue\.sh|tests/fixtures/bugreport_contract/"
                    r"|\.github/workflows/ci\.yml|scripts/ci_scope\.py")),
+    "real-update": Job(
+        "real update ({os}, the last release to this build and back)",
+        "Update the last release to this build, start it, go back",
+        re.compile(r"pyproject\.toml|uv\.lock|hatch_build\.py|runtime/|installer/|setup\.(bat|sh)$|launcher\.pyw|VERSION"
+                   r"|localm/(update_mechanism|setup_llama)/|localm/(updater\w*|update_package|_apply_update|_finish_update"
+                   r"|_update_parent|_version|locked_set|hwdetect|pyinstall|setup_spec|install_manifest|uv_tool)\.py"
+                   r"|localm/cli/(update_prepare|maintenance)\.py|localm/media/(sdcpp|koboldcpp)/pins\.py"
+                   r"|localm/media/managed_comfy_fresh\.py|scripts/real_update\.py|\.github/workflows/ci\.yml"
+                   r"|scripts/ci_scope\.py"),
+        systems=(WINDOWS, LINUX)),
     "voice-stack": Job(
         "voice stack (real decode, newest allowed PyAV and faster-whisper)",
         "Real decode tests (nothing may be skipped)",

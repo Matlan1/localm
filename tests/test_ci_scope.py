@@ -18,6 +18,7 @@ _SCRIPT = REPO_ROOT / "scripts" / "ci_scope.py"
 WINDOWS, LINUX = "windows-latest", "ubuntu-latest"
 GUI = "localm/plugins/gui/static/app/chat.js"
 GGUF = "localm/inference/backends/gguf.py"
+REAL_UPDATE = {("real-update", WINDOWS), ("real-update", LINUX)}
 EVENT = {"pull_request": {"head": {"sha": "h" * 40, "ref": "topic"}, "labels": []}}
 
 
@@ -53,7 +54,10 @@ def _systems(decisions, answer="run"):
     (["localm/bugreport/assembly.py"], {("proxy-tests", LINUX)}), (["scripts/report_issue.ps1"], {("proxy-tests", LINUX)}),
     (["tests/fixtures/bugreport_contract/a.json"], {("proxy-tests", LINUX)}),
     (["uv.lock"], {("native-decode", WINDOWS), ("native-decode", LINUX), ("voice-stack", LINUX),
-                   ("optional-stacks", LINUX)}),
+                   ("optional-stacks", LINUX), *REAL_UPDATE}),
+    (["localm/update_mechanism/packages.py"], REAL_UPDATE), (["localm/updater_components.py"], REAL_UPDATE),
+    (["localm/cli/update_prepare.py"], REAL_UPDATE), (["setup.bat"], REAL_UPDATE), (["installer/gui.py"], REAL_UPDATE),
+    (["localm/media/sdcpp/pins.py"], REAL_UPDATE), (["scripts/real_update.py"], REAL_UPDATE),
 ])
 def test_a_job_is_needed_for_the_files_it_looks_at(cs, changed, expected):
     decisions = cs.decide(changed, False, lambda wanted: {})
@@ -222,7 +226,7 @@ def test_the_outputs_name_the_systems_of_every_job_and_the_decisions(cs, monkeyp
     decisions = json.loads(out.pop("decisions"))
     assert {k: json.loads(v) for k, v in out.items()} == {
         "gui_tests": [WINDOWS, LINUX], "lint": [LINUX], "native_decode": [], "optional_stacks": [],
-        "proxy_tests": [], "voice_stack": []}
+        "proxy_tests": [], "real_update": [], "voice_stack": []}
     assert decisions["gui-tests"] == {WINDOWS: "run", LINUX: "run"} and decisions["voice-stack"] == {LINUX: "not needed"}
 
 
