@@ -262,7 +262,7 @@ A picture or link in an answer can carry data to a website in its address. Both 
 
 - **Show remote images in replies**: **Ask first** asks once per site and conversation, **On** always loads. The picture is fetched by this
   computer, so the site does not see your browser.
-- **Let canvas artifacts open other pages**: lets a page the model wrote load other websites.
+- **Let the preview open other pages**: lets a page the model wrote load other websites.
 
 ## Redirects
 

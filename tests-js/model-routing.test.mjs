@@ -144,7 +144,7 @@ test("a routed reply from a model with MoE experts in system RAM names them on i
                    { gpu: 48, total: 48, moe: 18 });
   const chip = doc.querySelector(".routed-chip");
   assert.match(chip.textContent, /partly on CPU/);
-  assert.match(chip.title, /routed experts of 18 of its 48 layers in system RAM/);
+  assert.match(chip.title, /18 of 48 layers, a part is in system RAM/);
   assert.doesNotMatch(chip.title, /48 of 48 layers on the GPU/);
 });
 
@@ -741,7 +741,7 @@ test("a pinned chat's image refusal never offers another model", async () => {
   assert.equal(doc.querySelector(".media-offer"), null);
 });
 
-const IMAGES_KEPT = /images stay in this conversation but are not sent to plain again/;
+const IMAGES_KEPT = /images stay in this c(?:onversation|hat) but are not sent to plain again/;
 
 for (const [name, opts] of [
   ["suggested model", { routing: ASK_ROUTING }],

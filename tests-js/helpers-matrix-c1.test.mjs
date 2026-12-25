@@ -453,7 +453,7 @@ for (const [name, open] of [
 
 test("a lost connection and a failed download are worded, never the raw status", async () => {
   for (const [status, want] of [
-    ["gone", "Download interrupted: flux-vae.safetensors. The connection to localm was lost; the download may still be running."],
+    ["gone", "Download interrupted: flux-vae.safetensors. The connection to LocaLM was lost; the download may still be running."],
     ["failed", "Download failed: flux-vae.safetensors"],
     ["error", "Download error: flux-vae.safetensors"],
   ]) {
@@ -466,8 +466,8 @@ test("a lost connection and a failed download are worded, never the raw status",
   }
 });
 
-const WORKFLOW_NOTE = "The workflow file names this download; localm does not list it, so check the repository before you download it. The file's sha256 is checked after the download.";
-const WORKFLOW_NO_SHA_NOTE = "The workflow file names this download; localm does not list it and the workflow gives no sha256 to check it against, so check the repository before you download it.";
+const WORKFLOW_NOTE = "This source comes from the workflow file, not from LocaLM's catalog; look at the repository before you download. After the download the checksum (sha256) is compared.";
+const WORKFLOW_NO_SHA_NOTE = "This source comes from the workflow file, not from LocaLM's catalog, and there is no checksum (sha256) to compare; look at the repository before you download.";
 
 test("the native download box warns about a source named by a workflow file", async () => {
   for (const [source, want] of [
