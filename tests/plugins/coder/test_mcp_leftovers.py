@@ -144,6 +144,14 @@ def _gone(key, seconds=10.0):
     return False
 
 
+def _wait_until_unlisted(pid, seconds=30):
+    """Wait until the system no longer lists the ended process *pid*."""
+    deadline = time.monotonic() + seconds
+    while pid in procs._table():
+        assert time.monotonic() < deadline, f"the ended process {pid} is still listed"
+        time.sleep(0.02)
+
+
 def _kill(key):
     if key and procs.key_of(key[0]) == key:
         try:
@@ -178,6 +186,7 @@ class _Orphan:
         finally:
             go.stdin.close()
             go.wait(timeout=30)
+        _wait_until_unlisted(go.pid)
         assert self.root and self.key
 
 
@@ -488,15 +497,17 @@ def test_an_exit_reads_once_for_all_servers(tmp_path, monkeypatch):
 
 def test_stop_names_what_it_could_not_read_and_the_log_does_not(tmp_path, monkeypatch,
                                                                 capsys, caplog):
-    # The server's processes are not recorded while the reply is awaited: what is left
-    # stays unknown to its tree however long the call takes.
-    monkeypatch.setattr(mcp_mod, "_RECORD_EVERY", float("inf"))
     server = MCPServer.from_spec("s", _spec(tmp_path), tmp_path)
     server.start()
+    # The server's processes are not recorded during and after the call, and its
+    # go-between is gone before stop() looks: what is left stays unknown to its tree.
+    monkeypatch.setattr(server, "_record_descendants", lambda: None)
     left = None
     try:
         assert server.call_tool("go", {}).ok
         left = _left(tmp_path)
+        if sys.platform == "win32":
+            _wait_until_unlisted(procs._table()[left[0]][0])
         monkeypatch.setattr(procs, "SCAN_LIMIT_S", 0.0)
         monkeypatch.setattr(sys.stderr, "isatty", lambda: True, raising=False)
         with caplog.at_level("DEBUG", logger="localm"):
