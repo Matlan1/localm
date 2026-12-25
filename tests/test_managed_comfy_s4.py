@@ -1115,6 +1115,7 @@ def test_an_update_compares_with_the_old_source_only_for_the_users_folders(home,
     result = upd.update_managed_comfy(comfyui_repo=repo, target_commit=c2)
     assert result.ok, result.message
     assert [url.rpartition("/")[2] for url in hub.requested] == [c2]
+    assert "your own" not in result.message + result.log
 
 
 def test_an_update_that_fails_puts_the_users_folder_back(home, tmp_path, monkeypatch):

@@ -306,9 +306,9 @@ def test_a_package_whose_own_labels_are_wrong_is_updated_and_put_back(template, 
     assert undo(root).state == "old" and tree(root) == before
 
 
-def test_only_what_a_person_changed_counts_as_theirs(template, tmp_path):
-    """The side files of a package (top_level.txt, DELVEWHEEL, a licence) are its own, also
-    one that a tool put there."""
+def test_no_file_of_a_package_counts_as_the_persons(template, tmp_path):
+    """Neither its side files (top_level.txt, DELVEWHEEL, a licence), nor what a tool put
+    there, nor a changed one: LocaLM's own check does not look at packages."""
     own = World(tmp_path / "own")
     root = tmp_path / "root"
     for v in ("1.0", "2.0"):
@@ -324,7 +324,7 @@ def test_only_what_a_person_changed_counts_as_theirs(template, tmp_path):
                "--python", str(root / ".venv"), "alpha==2.0"]
     assert packages.stage_packages(root, ID, command, env=own.env)
     made = packages.plan_packages(root, ID)
-    assert [op.path.rpartition("site-packages/")[2] for op in made.ops if op.edited] == ["alpha/more.py"]
+    assert not [op.path for op in made.ops if op.edited]
 
 
 def test_the_way_back_needs_no_uv_no_cache_and_no_wheel(template, tmp_path):
@@ -635,7 +635,7 @@ def test_a_file_of_the_user_in_the_place_of_a_new_one_is_kept(tmp_path):
     assert result.state == "new" and len(result.notes) == 1 and ID in result.notes[0]
 
 
-def test_an_edited_file_of_a_package_is_kept(root, world):
+def test_a_changed_file_of_a_package_is_replaced_and_comes_back(root, world):
     edited = site(root) / "alpha" / "old.py"
     time.sleep(0.05)
     edited.write_bytes(b"x = 9\n")
@@ -643,15 +643,11 @@ def test_an_edited_file_of_a_package_is_kept(root, world):
     same_size.write_bytes(b"ONE\n")
     before = tree(root)
     made = plan(root, world)
-    assert {op.path.rpartition("/")[2] for op in made.ops if op.edited} == {"old.py", "data.txt"}
     forward(root, world, made)
     assert undo(root).state == "old" and tree(root) == before
     forward(root, world, plan(root, world))
     result = end(root)
-    kept = root / ".venv" / mover.VENV_KEPT / ID / site(root).relative_to(root / ".venv") / "alpha"
-    assert (kept / "old.py").read_bytes() == b"x = 9\n"
-    assert (kept / "data.txt").read_bytes() == b"ONE\n"
-    assert "2 file(s)" in result.notes[0]
+    assert result.notes == [] and not (root / ".venv" / mover.VENV_KEPT / ID).exists()
 
 
 def everything(root: Path) -> set:

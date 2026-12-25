@@ -191,7 +191,7 @@ def test_an_update_whose_end_cannot_be_written_ends_at_the_next_try(root, tmp_pa
 
 # ------------------------------------------------------------- files of the user
 
-def test_without_an_installed_statement_every_file_that_differs_is_kept(root):
+def test_without_an_installed_statement_no_file_is_called_the_persons(root):
     (root / "localm" / "changed.py").write_bytes(b"my version")
     (root / "localm" / "added.py").write_bytes(b"my own file")
     new = {rel: t for rel, t in um.NEW.items() if not rel.startswith(("localm/o", "localm/t"))}
@@ -200,11 +200,16 @@ def test_without_an_installed_statement_every_file_that_differs_is_kept(root):
     to_starting(root)
     result = finish(root)
     assert (root / "localm" / "added.py").read_bytes() == b"added"
-    kept = root / ".localm-update" / "kept" / ID
-    assert (kept / "localm" / "changed.py").read_bytes() == b"my version"
-    assert (kept / "localm" / "added.py").read_bytes() == b"my own file"
-    assert (kept / "VERSION").read_bytes() == b"1"
-    assert len(result.notes) == 1 and str(ID) in result.notes[0]
+    assert result.notes == [] and not (root / ".localm-update" / "kept").exists()
+
+
+def test_a_file_an_earlier_version_left_is_not_called_the_persons(root):
+    (root / "localm" / "added.py").write_bytes(b"left there by an earlier version")
+    before = um.tree(root)
+    plan = planned(root)
+    assert not [op.path for op in plan.ops if op.edited]
+    mover.forward(root, ID, plan)
+    assert undo(root).state == "old" and um.tree(root) == before
 
 
 def test_a_lost_old_file_is_never_called_restored(root):

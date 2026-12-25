@@ -1200,12 +1200,9 @@ _PACKAGES_REPAIR = (
         '            found[rel] = states if (own != f"{inner}/{folder}" or file in _READ\n'
         '                                    or _as_listed(site / folder / file, states)) else None\n'),
     (
-        '    def edited(rel: str, old: dict) -> bool:\n'
         '        return rel not in said or (\n'
         '            "link" not in old and not {None, old["copy"]} & {s and s["sha256"] for s in said[rel]})\n',
-        '    def edited(_rel: str, _old: dict) -> bool:\n'
-        '        """LocaLM\'s own check does not look at packages, so none of their files is the person\'s."""\n'
-        '        return False\n'),
+        '        return rel not in said\n'),
     (
         '        if removed or installed:\n'
         '            raise Refused("uv would still change packages: "\n'
