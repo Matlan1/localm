@@ -14,6 +14,7 @@ import pytest
 import localm.plugins.coder.agent as agent_pkg
 from localm.audit import SessionMode
 from localm.plugins.coder import textfile
+from localm.plugins.coder.agent.execution import _CaptureRefused
 from localm.plugins.coder.parser import ToolCall
 from localm.plugins.coder.patch_overlay import PatchOverlay
 from localm.plugins.coder.tools import (
@@ -296,13 +297,11 @@ def test_new_text_that_starts_with_the_mark_does_not_double_it_in_a_patch(tmp_pa
 def test_patch_mode_refuses_a_file_it_cannot_read(tmp_path, monkeypatch):
     (tmp_path / "t.c").write_bytes(b"int a = 1;\n")
     agent = _agent(tmp_path, auto_approve=True, patch_mode=True)
-    real = Path.read_bytes
 
     def locked(self):
-        if self.name == "t.c":
-            raise OSError("locked")
-        return real(self)
+        raise OSError("locked")
 
     monkeypatch.setattr(Path, "read_bytes", locked)
-    agent._execute_tools([CALLS["write_file"][1]], interactive=False)
+    with pytest.raises(_CaptureRefused, match="could not be read"):
+        agent._capture_changes([("t.c", "int a = 9;\n")])
     assert agent.current_patch() == ""
