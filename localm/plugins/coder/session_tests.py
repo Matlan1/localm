@@ -15,7 +15,7 @@ import contextlib
 import os
 import re
 from collections import Counter
-from functools import lru_cache
+from itertools import pairwise
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Iterable, NamedTuple, Optional
@@ -255,88 +255,52 @@ def _squash(line: str) -> str:
     return " ".join(line.split())
 
 
-# What starts a text in every language, or is one; ``Language.no_code`` adds the rest.
-_TEXTS = r"""|\"{3}|`|[@$]*@[@$]*"|\br#+"|\bR"\w*\(|"(?:\\.|[^"\\\n])*"|'(?:\\.[^'\n]{0,8}|[^'\\\n])'"""
-_CLOSES = {"/*": "*/", "(*": "*)", "`": "`", '"""': '"""', "'''": "'''"}
-_LITERAL = re.compile(r"(?i)[\"'`][^\"'`]*[\"'`]|\b(?:\d[\w.]*|true|false|none|null|nil|nullptr|undefined)\b|(?<=\()t(?=,)")
+# An assertion that holds whatever the code does.
+_ALWAYS_TRUE = re.compile(r"(?:assert[ (]*(?:[Tt]rue|1)|(?:self\.|Assert\.|Assertions\.)?assertTrue\([Tt]rue|Assert\.True\(true|expect\(true\)\.toBe\(true"
+                          r"|assert!\(true|assert_eq!\(1, 1|(?:EXPECT|ASSERT)_TRUE\(true|assert\.ok\(true|assert\.True\(t, true)\)*;?")
 
 
-def _code_lines(text: str, rel: str, lang: languages.Language) -> tuple[list[str], list[str]]:
-    """The lines of *text*, that of the file *rel* in *lang*, without its comments, and the same with ``_`` for what stands in
-    a text. Of a file of code only the tests are left (``Language.test_part``)."""
-    opens, shown, code, at, missing = re.compile(lang.no_code + _TEXTS), [], [], 0, set()
-    while found := opens.search(text, at):
-        word, end = found.group(0), found.end()
-        close = _CLOSES.get(word) or (f'){word[2:-1]}"' if word.startswith("R") else '"' + "#" * word.count("#") if word[0] in "r@$" else "")
-        if close and (close in missing or (end := text.find(close, end)) < 0):
-            missing.add(close)                    # it is never closed, so it opens nothing
-            shown.append(text[at:found.end()])
-            code.append(text[at:found.end()])
-            at = found.end()
-            continue
-        piece, before = text[found.start():end + len(close)], text[at:found.start()]
-        comment = word.startswith(("//", "/*", "(*", "#"))
-        shown.append(before + (re.sub(r".", " ", piece) if comment else piece))
-        code.append(before + re.sub(r"." if comment else r"[^\n\"'`]", " " if comment else "_", piece))
-        at = found.start() + len(piece)
-    bare = "".join([*code, text[at:]])
-    lines = ["".join([*shown, text[at:]]).split("\n"), bare.split("\n")]
-    if lang.test_part and not test_file_kind(rel):
-        inside, at = [False] * len(lines[0]), 0
-        for part in re.finditer(lang.test_part, bare, re.M):
-            depth = 0
-            for brace in re.compile(r"[{}]").finditer(bare, part.end() - 1) if part.start() >= at else ():
-                depth, at = depth + (1 if brace.group(0) == "{" else -1), brace.end()
-                if depth <= 0:
-                    first, last = (bare.count("\n", 0, place) for place in (part.start(), at))
-                    while first and lines[1][first - 1].lstrip().startswith("#["):       # what is written above a test belongs to it
-                        first -= 1
-                    inside[first:last + 1] = [True] * (last + 1 - first)
-                    break
-        lines = [[line if kept else "" for line, kept in zip(one, inside, strict=True)] for one in lines]
-    return lines[0], lines[1]
+def _test_lines(text: str, rel: str) -> list[str]:
+    """The lines of *text*, that of the file *rel*; in a file of code those above its first test are empty."""
+    lines, lang = text.splitlines(), languages.of_file(rel)
+    if lang and lang.test_inside and not test_file_kind(rel):
+        first = next((n for n, line in enumerate(lines) if re.match(lang.test_inside, line)), len(lines))
+        lines[:first] = [""] * first
+    return lines
 
 
-@lru_cache(maxsize=16)
-def _checks(text: str, rel: str, what: str) -> list[tuple[int, str]]:
-    """The assertions of *text*, or the lines that switch a test off (*what*: ``asserts``, ``switches_off``), each with the number
-    of the line it begins in. One over several lines counts once, one that holds only literals not at all."""
+def _matching(text: str, rel: str, what: str) -> list[str]:
+    """The lines of *text* that match the pattern *what* (``asserts`` or ``switches_off``) of the language of the file *rel*. A
+    comment line counts only when the pattern matches from its start, an assertion that always holds not at all."""
     lang = languages.of_file(rel)
     if lang is None or not getattr(lang, what):
         return []
-    pattern, found = re.compile(getattr(lang, what)), []
-    shown, code = _code_lines(text, rel, lang)
-    if what == "switches_off":
-        return [(row, _squash(raw)) for row, (raw, line) in enumerate(zip(text.split("\n"), code, strict=True), 1)
-                if pattern.search(line) or raw.startswith("//go:") and pattern.search(raw)]
-    for row, line in enumerate(code):
-        at = 0
-        for part in [line] if re.match(r"\s*(?:\} else )?(?:if|for)\b", line) else re.findall(r"[^;]*;?", line):
-            if check := pattern.search(part):
-                said, bare, last = shown[row][at:at + len(part)], part[check.start():], row
-                depth = len(re.findall(r"[(\[]", bare)) - len(re.findall(r"[)\]]", bare))
-                while last + 1 < min(len(code), row + 20) and (depth > 0 or code[last + 1].lstrip().startswith(".")):
-                    last += 1
-                    said, bare = f"{said} {shown[last]}", f"{bare} {code[last]}"
-                    depth += len(re.findall(r"[(\[]", code[last])) - len(re.findall(r"[)\]]", code[last]))
-                name = re.match(r"(?i)(?!\w*fail|[\w.]*\.fail)[\w.]*(?:assert|expect|require|check)[\w.]*!?", bare)
-                if not name or re.search(r"\w", _LITERAL.sub("", re.sub(r"(?<=\))\s*\.[\w.]+", "", bare[name.end():]))):
-                    found.append((row + 1, _squash(said)))
-            at += len(part)
-    return found
+    pattern = re.compile(getattr(lang, what))
+    comment = re.compile(rf"\s*(?:{'|'.join(map(re.escape, lang.lexer.line_comments if lang.lexer else ('#', '//')))}|/\*|\*[\s/])")
+    return [_squash(line) for line in _test_lines(text, rel) if pattern.search(line) and (
+        not comment.match(line) or pattern.match(line)) and not _ALWAYS_TRUE.fullmatch(line.strip())]
 
 
-def lines_only_in(text: str, other: str, rel: str, what: str) -> list[tuple[int, str]]:
-    """Those of :func:`_checks` of *text* that *other* does not have, one for each time it stands there."""
-    from .versioncheck import line_map
-    mine, there = _checks(text, rel, what), _checks(other, rel, what)
-    same, stood = line_map(*(list(map(_squash, one.split("\n"))) for one in (other, text))), set(there)
-    new = [(number, line) for number, line in mine if (same.get(number - 1, -1) + 1, line) not in stood]
-    left, found = Counter(line for _, line in there) - (Counter(line for _, line in mine) - Counter(line for _, line in new)), []
-    for number, line in new:
+def lines_only_in(text: str, other: str, rel: str, what: str) -> list[str]:
+    """Those of :func:`_matching` of *text* that *other* does not have, in order, one for each time it stands there."""
+    left, found = Counter(_matching(other, rel, what)), []
+    for line in _matching(text, rel, what):
         left[line] -= 1
-        found += [(number, line)] if left[line] < 0 else []
+        found += [line] if left[line] < 0 else []
     return found
+
+
+def changed_lines(text: str, before: str, rel: str) -> list[int]:
+    """The numbers of the lines of *text*, that of the test file *rel*, that are not in *before*, and of the one that stands where
+    lines were only taken out, the last one at the end. Blanks and empty lines do not count."""
+    from .versioncheck import line_map
+    old, new = ([("".join(line.split()), n) for n, line in enumerate(_test_lines(one, rel), 1) if line.strip()] for one in (before, text))
+    same = line_map([line for line, _ in old], [line for line, _ in new])
+    rows = {row for row in range(len(new)) if row not in same}
+    for (row, was), (after, then) in pairwise([(-1, -1), *sorted(same.items()), (len(new), len(old))]):
+        if after == row + 1 and then > was + 1:
+            rows.add(min(after, len(new) - 1))
+    return [new[row][1] if new else 1 for row in sorted(rows)]
 
 
 def test_file_kind(path: str, cwd: Optional[Path] = None) -> Optional[str]:
@@ -670,8 +634,8 @@ class SessionTests:
                 self.baseline.setdefault(rel, self._text(rel))
         new.early = bool(early)
         self._take(new)
-        for rel in list(self.baseline) if new.state == "passed" and not (new.part or self.left) else ():
-            if self._covers(new, rel) and not any(self._checks_since(rel)):
+        for rel in list(self.baseline) if new.state == "passed" and not new.part else ():
+            if self._covers(new, rel) and not changed_lines(self._text(rel), self.baseline[rel], rel):
                 self.baseline.pop(rel)
 
     def _count(self, new: TestRun) -> Shown:
@@ -776,8 +740,6 @@ class SessionTests:
                 # In two places at once, and skipped in one of them before: the other one failed and passes.
                 if not (name in run.skipped and name in passed):
                     self.left[name] = entry
-            elif new.state == "passed" and name not in passed and self._unmarked(name):
-                self.left[name] = entry._replace(why="gone")
             elif name in passed and not (name in run.passed and numbers == "doubt") or _IN_FILE.match(name) and not (
                     self.cwd / name.split("::", 1)[0]).is_file():
                 continue
@@ -788,16 +750,6 @@ class SessionTests:
                 self.left[name] = before or entry._replace(why="unsure again")
             elif not numbers and before and not self.moved(before.began, code=True):
                 self.left[name] = before
-
-    def _unmarked(self, name: str) -> bool:
-        """Whether the failed test *name* was marked as a test in a test file when it failed (``Language.test_mark``) and is not now."""
-        last = re.escape(re.split(r"::|\.| > ", re.sub(r"[(\[].*", "", name))[-1])
-        for rel, before in self.baseline.items():
-            if (lang := languages.of_file(rel)) and lang.test_mark:
-                marked = re.compile(rf"^[ \t]*{lang.test_mark}[^;{{}}]*?(?<!\w){last}(?!\w)", re.M)
-                if marked.search(before) and not marked.search(self._text(rel)):
-                    return True
-        return False
 
     def _passed_in(self, new: TestRun) -> set[str]:
         """The tests that passed in *new*: those its output names, and a failed one that
@@ -883,29 +835,25 @@ class SessionTests:
                 del self.runs[key]
         self.runs[new.key] = new
 
-    def _checks_since(self, rel: str) -> tuple[list[str], list[int]]:
-        """What became of the assertions the test file *rel* had when it failed: those that are gone when there are fewer now or
-        the task changed no code, with ``switched off by: <line>``, and the lines of the new ones that stand for a changed one."""
-        before = self.baseline.get(rel)
-        if before is None:
-            return [], []
-        text = self._text(rel)
-        gone, came = (lines_only_in(one, two, rel, "asserts") for one, two in ((before, text), (text, before)))
-        coded = any(is_code(p) and not test_file_kind(p) for p in self.changed())
-        fewer = len(_checks(text, rel, "asserts")) < len(_checks(before, rel, "asserts"))
-        off = [f"switched off by: {line}" for _, line in lines_only_in(text, before, rel, "switches_off")]
-        return [line for _, line in gone if fewer or not coded] + off, [number for number, _ in came] if gone else []
+    def _lost(self, rel: str) -> list[str]:
+        """The assertions that the test file *rel* had when it failed and has no more, when there are fewer now or the task
+        changed no code, and ``switched off by: <line>`` for each line that does so since."""
+        before, text = self.baseline[rel], self._text(rel)
+        fewer = len(_matching(text, rel, "asserts")) < len(_matching(before, rel, "asserts"))
+        gone = lines_only_in(before, text, rel, "asserts") if fewer or not any(is_code(p) and not test_file_kind(p) for p in self.changed()) else []
+        return gone + [f"switched off by: {line}" for line in lines_only_in(text, before, rel, "switches_off")]
 
     def weakened(self) -> dict[str, list[str]]:
         """``{file: lines}`` for every test that failed in this run and now lacks
         an assertion it had when it failed (the removed lines) or was switched
         off since (``switched off by: <line>``)."""
-        return {rel: lost for rel in sorted(self.baseline) if (lost := self._checks_since(rel)[0])}
+        return {rel: lost for rel in sorted(self.baseline) if (lost := self._lost(rel))}
 
-    def expects(self) -> tuple[str, ...]:
-        """``file:lines`` of the new assertions of every test that failed in this run and checks something else now."""
+    def touched(self) -> tuple[str, ...]:
+        """``file:lines`` of what is changed in every test file that is there and failed in this run."""
         from .left_open import Place, in_short
-        return in_short([Place(rel, number) for rel in sorted(self.baseline) for number in self._checks_since(rel)[1]])
+        return in_short([Place(rel, number) for rel, before in sorted(self.baseline.items()) if (self.cwd / rel).is_file()
+                         for number in changed_lines(self._text(rel), before, rel)])
 
     def _green(self, rel: str, named: bool = False) -> bool:
         """Whether a run of the whole test file *rel* passed and no code changed
@@ -997,15 +945,15 @@ class SessionTests:
         for members, code, text in runs:
             names = set(failing_ids(text)) if code else set()
             hit = {n.split("::", 1)[0] for n in names} & set(members) or set(members)
-            for rel in hit if code else ():
-                self.baseline.setdefault(rel, self._text(rel))
+            for rel in hit:
+                if code:
+                    self.baseline.setdefault(rel, self._text(rel))
+                elif not changed_lines(self._text(rel), self.baseline.get(rel, ""), rel):
+                    self.baseline.pop(rel, None)
             new = TestRun("", {}, "", outcome.state, f"own {members}", self.cwd, set(members), unnamed=not code and set(members) <= outcome.unnamed,
                           failing=hit if code else set(), detail=f"exit {code}", text=text, began=began, ended=ended)
             self._count(new)
             self._take(new)
-            for rel in () if code or self.left else hit:
-                if not any(self._checks_since(rel)):
-                    self.baseline.pop(rel, None)
 
 
 def cut_short(last_run: Optional[tuple]) -> str:

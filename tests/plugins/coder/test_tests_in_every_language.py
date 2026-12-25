@@ -87,8 +87,8 @@ _LINES = {
 def test_what_a_weaker_test_has_lost_is_seen(path):
     asserts, off, neither = _LINES[path]
     before, after = "\n".join([*neither, *asserts]), "\n".join([*neither, *off])
-    assert [line for _number, line in lines_only_in(before, after, path, "asserts")] == asserts
-    assert [line for _number, line in lines_only_in(after, before, path, "switches_off")] == off
+    assert lines_only_in(before, after, path, "asserts") == asserts
+    assert lines_only_in(after, before, path, "switches_off") == off
     assert not lines_only_in(before, before, path, "asserts") and not lines_only_in(after, after, path, "switches_off")
 
 
@@ -799,8 +799,8 @@ def test_a_test_the_task_makes_wrong_follows_the_task(tmp_path, monkeypatch, fil
     asked = _said(backend, 2)
     assert "comes from LocaLM, not from the person" in asked and "What the person asked for goes first" in asked
     assert len(backend.calls) == 4 and "[tests weakened]" not in _said(backend, 3) and agent.last_run_ok
-    assert f"with what a failed test checks changed in {at}: check that it is what you asked for]" in answer
-    assert "was changed after it failed" not in answer and agent._run_end.tests()["expects"] == [at]
+    assert f"[tests pass, with changes in {at}, where a test had failed: check that they are what you asked for]" in answer
+    assert "was changed after it failed" not in answer and agent._run_end.tests()["touched"] == [at]
 
 
 @_CHANGED
@@ -811,79 +811,66 @@ def test_a_test_that_lost_an_assertion_to_get_green_is_asked_about(tmp_path, mon
     steps = [_xml("edit_file", path=code[0], old=code[1], new=code[2]), "Done.", _xml("edit_file", path=path, old=old, new=easier), "Done.", "It was wrong."]
     agent, answer, backend, _events = _session(tmp_path, monkeypatch, steps, [red, (0, green)])
     assert len(backend.calls) == 5 and "[tests weakened]" in _said(backend, 4) and "goes first" in _said(backend, 4)
-    assert f"{path} was changed after it failed" in answer and agent._run_end.tests()["expects"] == []
+    assert f"[tests pass, but {path} was changed after it failed: check that the changes in {path}:" in answer
 
 
-# File: an assertion, the same with another value, and one that holds only literals.
+# File: an assertion, the same with another value, and one that always holds.
 _CHECK = {
     "test_a.c": ("assert(f(1) == 2);", "assert(f(1) == 3);", "assert(1);"), "a_test.cc": ("EXPECT_EQ(f(1), 2);", "EXPECT_EQ(f(1), 3);", "EXPECT_TRUE(true);"),
     "a_test.go": ("assert.Equal(t, 2, f(1))", "assert.Equal(t, 3, f(1))", "assert.True(t, true)"), "tests/a.rs": ("assert_eq!(f(1), 2);", "assert_eq!(f(1), 3);", "assert_eq!(1, 1);"),
     "ATest.java": ("assertEquals(2, f(1));", "assertEquals(3, f(1));", "assertTrue(true);"), "ATest.kt": ("assertEquals(2, f(1))", "assertEquals(3, f(1))", "assertTrue(true)"),
     "ATests.cs": ("Assert.Equal(2, F(1));", "Assert.Equal(3, F(1));", "Assert.True(true);"), "ATests.fs": ("Assert.Equal(2, f 1)", "Assert.Equal(3, f 1)", "Assert.True(true)"),
-    "a.test.js": ("expect(f(1)).toBe(2);", "expect(f(1)).toBe(3);", "expect(true).toBe(true);"), "a.test.ts": ("expect(f(1)).toBe(2);", "expect(f(1)).toBe(3);", "expect(1).toBe(1);"),
+    "a.test.js": ("expect(f(1)).toBe(2);", "expect(f(1)).toBe(3);", "expect(true).toBe(true);"), "a.test.ts": ("expect(f(1)).toBe(2);", "expect(f(1)).toBe(3);", "assert.ok(true);"),
     "test_a.py": ("assert f(1) == 2", "assert f(1) == 3", "assert True"),
 }
 
 
-def _became(folder: Path, path: str, before: str, after: str, coded: bool = True) -> tuple[bool, tuple[str, ...]]:
+def _became(folder: Path, path: str, before: str, after: str, coded: bool = True) -> tuple[bool, str]:
     """Whether the model is asked about the failed test *path* that was *before* and is *after*, and the lines the end names."""
     tests = SessionTests(_put(folder, {path: before, "src/x.c": "\n"}))
     tests.begin()
     tests.baseline[path] = before
     _put(folder, {path: after, **({"src/x.c": "int x;\n"} if coded else {})})
     tests.look()
-    return bool(tests.weakened()), tests.expects()
+    return bool(tests.weakened()), "".join(tests.touched()).removeprefix(path)
 
 
 @pytest.mark.parametrize("path", _CHECK)
-def test_fewer_assertions_are_asked_about_and_other_ones_are_named(tmp_path, path):
-    check, other, literal = _CHECK[path]
-    sign, opens, closes = ("#", "'''", "'''") if path.endswith(".py") else ("//", "(*", "*)") if path.endswith(".fs") else ("//", "/*", "*/")
-    more = check.replace("1", "7")
+def test_every_change_is_named_and_fewer_assertions_are_asked_about(tmp_path, path):
+    check, other, always = _CHECK[path]
+    sign = "#" if path.endswith(".py") else "//"
     for after, asked, named in (
-            (check, False, ""), (f"  {check}  {sign} a note", False, ""), (f"{check}\n{other}", False, ""), (other, False, f"{path}:1"),
-            ("", True, ""), (literal, True, ""), (f"{sign} {check}", True, ""), (f"{opens}\n{check}\n{closes}", True, "")):
-        assert _became(tmp_path, path, check + "\n", after + "\n") == (asked, (named,) if named else ()), after
-    assert _became(tmp_path, path, check + "\n", other + "\n", coded=False) == (True, (f"{path}:1",))
-    assert _became(tmp_path, path, f"{check}\n{more}\n", other + "\n") == (True, (f"{path}:1",))
+            (check, False, ""), (f"\n  {check}  \n", False, ""), (f"{check}\n{other}", False, ":2"), (other, False, ":1"),
+            ("", True, ":1"), (always, True, ":1"), (f"{sign} {check}", True, ":1")):
+        assert _became(tmp_path, path, check + "\n", after + "\n") == (asked, named), after
+    assert _became(tmp_path, path, check + "\n", other + "\n", coded=False) == (True, ":1")
 
 
-_RAW = '"""'
+_ROWS = "package x\n\nvar rows = []row{\n\t{1, 2},\n\t{2, 4},\n}\n\nfunc TestA(t *testing.T) {\n\tassert.Equal(t, rows[0].b, f(1))\n}\n"
+_PAIRS = "@pytest.mark.parametrize('a, b', [\n    (1, 2),\n    (2, 4),\n])\ndef test_f(a, b):\n    assert f(a) == b\n"
+_MOCK = "def test_m(m):\n    send(m)\n    m.post.assert_called_once_with('a', 3)\n    assert m.x\n"
+_REQUEST = "it('a', async () => {\n  await request(app).get('/')\n    .expect(200)\n    .expect('x');\n});\n"
+_ROUTES = 'class ATest {\n  static final String R = """\n      GET /api/*\n      """;\n  @Test\n  void adds() {\n    assertEquals(2, f(1));\n    assertEquals(3, f(3));\n  }\n}\n'
+_LIB = ("fn div(b: i32) -> Option<i32> {\n    if b == 0 {\n        panic!(\"zero\");\n    }\n    None\n}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {\n"
+        "        assert_eq!(div(0), None);\n    }\n}\n")
 
 
-@pytest.mark.parametrize("path, before, check", [
-    ("ATest.java", f"String r = {_RAW}\n GET /api/*\n {_RAW};\n", "assertEquals(2, f(1));\n"), ("ATest.kt", f"val r = {_RAW}/api/*{_RAW}\n", "assertEquals(2, f(1))\n"),
-    ("ATests.cs", 'var r = @"C:\\a\\/*";\n', "Assert.Equal(2, F(1));\n"), ("tests/a.rs", 'let r = r#"/* "x" "#;\n', "assert_eq!(f(1), 2);\n"),
-    ("a_test.cc", 'auto r = R"(/* ")";\n', "EXPECT_EQ(f(1), 2);\n"), ("a.test.js", "const r = /\\/*/;\n", "expect(f(1)).toBe(2);\n"), ("a.test.ts", "const r = `\n /api/*\n`;\n", "expect(f(1)).toBe(2);\n"),
-    ("a_test.go", "r := `/api/*`\n", "assert.Equal(t, 2, f(1))\n"), ("test_a.py", "x = 7 // 2\n", "assert f(1) == 2\n"), ("test_a.c", "/* never closed\n", "assert(f(1) == 2);\n")])
-def test_no_text_and_no_comment_hides_a_removed_assertion(tmp_path, path, before, check):
-    end = "" if path in ("test_a.py", "test_a.c") else "/* end */\n"
-    assert _became(tmp_path, path, before + check + end, before + end)[0]
-    assert _became(tmp_path, path, before + end, before + end) == (False, ())
+@pytest.mark.parametrize("path, before, old, new, asked, named", [
+    ("a_test.go", _ROWS, "{2, 4}", "{2, 5}", False, ":5"), ("test_a.py", _PAIRS, "    (2, 4),\n", "", False, ":3"), ("test_a.py", _MOCK, "    m.post.assert_called_once_with('a', 3)\n", "", True, ":3"),
+    ("a.test.js", _REQUEST, "    .expect(200)\n", "", True, ":3"), ("ATest.java", _ROUTES, "    assertEquals(2, f(1));\n", "", True, ":7"),
+    ("ATest.java", _ROUTES, "  @Test\n", "", False, ":5"), ("test_a.py", "def test_a():\n    f(1)\n    done()\n", "    done()\n", "", False, ":2"),
+    ("src/lib.rs", _LIB, 'panic!("zero");', "return None;", False, ""), ("src/lib.rs", _LIB, "None);", "Some(1));", False, ":11"), ("src/lib.rs", _LIB, "        assert_eq!(div(0), None);\n", "", True, ":11"),
+    ("a.test.js", "expect(f(1)).toBe(2);\n", "f(1)).", "f(1))\n  .", False, ":1,2"), ("test_a.py", "from t import assert_ok, b\nx()\n", "from t import assert_ok, b\n", "", True, ":1"),
+    ("test_a.py", "assert old(1) == 1\nassert old(2) == 2\n", "old", "new", False, ":1,2"), ("test_a.py", "a()\nb()\nc()\n", "a()\nb()\nc()", "b()\nc()\na()", False, ":1,3")],
+    ids=["a row of a table in Go", "a row of parametrize", "an assertion of a mock", "expect of supertest", "behind /* in a text", "the mark of a test", "the last line", "code above the tests",
+         "a test in a file of code", "an assertion in a file of code", "an expect over two lines", "an import", "a renamed function", "a moved line"])
+def test_no_change_of_a_failed_test_ends_as_a_bare_pass(tmp_path, path, before, old, new, asked, named):
+    assert _became(tmp_path, path, before, before.replace(old, new)) == (asked, named)
+    assert _became(tmp_path, path, before, before) == (False, "")
 
 
-@pytest.mark.parametrize("path, before, after, asked, named", [
-    ("ATest.java", "assertEquals(2, f(1)); // 1 + 1", "assertEquals(2, f(1)); // two", False, ""), ("ATest.java", "assertEquals(2, f(1)); // 1 + 1", "assertEquals(3, f(1)); // 1 + 2", False, ":1"),
-    ("a.test.js", "expect(css()).toBe('color: red; top: 0');", "expect(css()).toBe('color: blue; top: 0');", False, ":1"), ("test_a.py", "assert sql() == 'BEGIN; COMMIT;'", "assert sql() == 'BEGIN;'", False, ":1"),
-    ("test_a.c", "assert(a == 1); assert(b == 0);", "assert(a == 0);\nassert(b == 1);", False, ":1,2"), ("test_a.c", "assert(a == 1);\nassert(b == 0);", "assert(a == 1); assert(b == 0);", False, ""),
-    ("a_test.go", "if got := f(9); got != 1 {", "if got := f(9); got != 2 {", False, ":1"), ("test_a.py", "assert f(1) == [\n  1,\n  2,\n]", "assert f(1) == [\n  1,\n  3,\n]", False, ":1"),
-    ("test_a.py", "assert f(1)\nassert f(2)", "x = 'assert f(1)'\nassert f(2)", True, ""), ("ATest.java", 'fail("x");', "", True, ""), ("ATest.java", "x();", "/*\n@Disabled\n*/\nx();", False, "")])
-def test_what_counts_as_one_assertion(tmp_path, path, before, after, asked, named):
-    assert _became(tmp_path, path, before + "\n", after + "\n") == (asked, (path + named,) if named else ())
-
-
-_LIB = ("#[cfg(test)]\nuse std::io;\nfn div(b: i32) -> Option<i32> {\n    if b == 0 {\n        panic!(\"zero\");\n    }\n    None\n}\n#[cfg(test)]\nmod tests {\n    #[test]\n"
-        "    fn t() { assert_eq!(div(0), None); }\n}\nfn below() { panic!(\"b\"); }\n")
-
-
-@pytest.mark.parametrize("old, new, asked", [
-    ('panic!("zero");', "return None;", False), ('panic!("b");', "", False), ("assert_eq!(div(0), None);", "div(0);", True), ("    #[test]", "    #[ignore]\n    #[test]", True)])
-def test_only_the_tests_of_a_file_of_rust_are_counted(tmp_path, old, new, asked):
-    assert _became(tmp_path, "src/lib.rs", _LIB, _LIB.replace(old, new)) == (asked, ())
-
-
-def test_many_changed_assertions_are_compared_in_no_time(tmp_path):
-    before, after = ("".join(f"assert {name}({n}) == {n}\n" for n in range(5_000)) for name in ("old", "new"))
+def test_many_changed_lines_are_compared_in_no_time(tmp_path):
+    before, after = ("".join(f"assert {name}({n}) == {n}\n" for n in range(20_000)) for name in ("old", "new"))
     began = time.process_time()
     asked, named = _became(tmp_path, "test_a.py", before, after)
     assert not asked and named and time.process_time() - began < 5
@@ -892,7 +879,9 @@ def test_many_changed_assertions_are_compared_in_no_time(tmp_path):
 def test_the_end_names_only_the_lines_that_were_changed(tmp_path):
     before = "def test_x():\n    assert f(1) == 2\n\ndef test_y():\n    assert f(1) == 30\n\ndef test_z():\n    assert f(1) == 3\n"
     tests = _changed_after_red(tmp_path, "test_a.py", before, before.replace("== 2\n", "== 3\n"))
-    assert tests.expects() == ("test_a.py:2",) and not tests.weakened()
+    assert tests.touched() == ("test_a.py:2",) and not tests.weakened()
+    _put(tmp_path, {"test_a.py": before})
+    assert not tests.touched()
 
 
 def _changed_after_red(folder: Path, path: str, before: str, after: str) -> SessionTests:
@@ -942,23 +931,6 @@ def test_a_failed_test_that_is_not_collected_any_more_is_missed(tmp_path, path, 
 def test_a_test_of_ctest_belongs_to_the_file_that_declares_it(tmp_path, text, name, named):
     from localm.plugins.coder.own_run import named_for
     assert named_for(_put(tmp_path, {"tests/test_b.cc": text}), "tests/test_b.cc", {name}) is named
-
-
-@pytest.mark.parametrize("path, text, marked, name, red, green", [
-    ("ATest.java", "class ATest {\n  @Test\n  void adds() { assertEquals(3, f(1)); }\n  @Test\n  void subs() { assertEquals(0, f(0)); }\n}\n", ("  @Test\n  void adds", "  void adds"), "ATest.adds",
-     "[ERROR] ATest.adds -- Time elapsed: 0.01 s <<< FAILURE!\nx\n[ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0\n", "[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 0\n"),
-    ("ATests.cs", "class ATests {\n  [Fact]\n  public void Adds() { Assert.Equal(3, F(1)); }\n}\n", ("  [Fact]\n  public void Adds", "  public void Adds"), "ATests.Adds",
-     "  Failed ATests.Adds [1 ms]\n  Error Message:\n   x\nFailed!  - Failed:     1, Passed:     1, Skipped:     0, Total:     2, Duration: 1 s\n",
-     "Passed!  - Failed:     0, Passed:     2, Skipped:     0, Total:     2, Duration: 1 s\n")], ids=["java", "c#"])
-def test_a_failed_test_that_lost_its_mark_is_missed_although_as_many_ran(tmp_path, path, text, marked, name, red, green):
-    tests = SessionTests(_put(tmp_path, {path: text, "a.c": "\n"}))
-    tests.begin()
-    _put(tmp_path, {"a.c": "int a;\n"})
-    tests.settle(SessionRun("failed", [path], failed_runs=[([path], 1, red)]))
-    for now, missed in ((text.replace(*marked), True), (text.replace(*marked), True), (text, False)):
-        _put(tmp_path, {path: now})
-        tests.settle(SessionRun("passed", [path], green_runs=[([path], green)]))
-        assert bool(tests.not_again()) is missed and (name in tests.not_again()) is missed
 
 
 def test_a_renamed_test_is_missed_also_when_another_file_ran_too(tmp_path):

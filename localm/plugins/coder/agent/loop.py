@@ -3718,7 +3718,7 @@ class _LoopMixin:
                      tuple(f for f in tests.weakened() if (self.cwd / f).is_file()),
                      tuple(f for f in self._never_written() if Place(f).key not in self._not_needed),
                      answer, delivered, acted,
-                     in_short(left), any(map(self._was_asked, left)), unnamed=tests.unnamed, expects=tests.expects(),
+                     in_short(left), any(map(self._was_asked, left)), unnamed=tests.unnamed, touched=tests.touched(),
                      named=in_short([p for p in self._old_names(NAMES).places if p.key not in self._not_needed]),
                      no_job=self.schedules.missing() if getattr(st, "job_asked", False) and not st.nocall_declined else "")
 

@@ -898,7 +898,7 @@ function fewNames(names, marks = []) {
 /** The last line of a task from its *final* event: the name of its icon (or ""), how it
  *  ended and what about the tests, and the details. */
 export function finalLine(ev) {
-  const { red = [], cut, gone = [], weaker = [], expects = [], passed, unnamed, why, answer, left = [], named = [], no_job: noJob } = ev.tests || {};
+  const { red = [], cut, gone = [], weaker = [], touched = [], passed, unnamed, why, answer, left = [], named = [], no_job: noJob } = ev.tests || {};
   const parts = [];
   if (red.length) {
     const marks = red.flatMap((r) => {
@@ -915,9 +915,9 @@ export function finalLine(ev) {
       why: hasKey(key) ? t(key, { names: fewNames(why.names || []) }) : why.text }));
   }
   if (ev.ok && parts.length && weaker.length) {
-    parts.push(`${parts.pop()}, ${tn("coder.final.weaker", weaker.length, { files: weaker.length > 3 ? fewNames(weaker) : new Intl.ListFormat(currentLanguage()).format(weaker) })}`);
-  }
-  if (ev.ok && parts.length && expects.length) parts.push(t("coder.final.expects", { files: fewNames(expects) }));
+    const said = `${parts.pop()}, ${tn("coder.final.weaker", weaker.length, { files: weaker.length > 3 ? fewNames(weaker) : new Intl.ListFormat(currentLanguage()).format(weaker) })}`;
+    parts.push(touched.length ? t("coder.final.checkChanges", { said, files: fewNames(touched) }) : said);
+  } else if (ev.ok && parts.length && touched.length) parts.push(t("coder.final.touched", { files: fewNames(touched) }));
   if (left.length) parts.push(t("coder.final.left", { places: fewNames(left) }));
   if (noJob) parts.push(t("coder.final.noJob"));
   if (named.length) parts.push(t("coder.final.named", { places: fewNames(named) }));

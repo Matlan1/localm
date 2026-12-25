@@ -3,8 +3,6 @@
 
 from .spec import DENO_FILES, IDENT, NEVER, NO_TESTS, Language, Lexer, left_out
 
-# Comments, texts in single quotes and regular expressions.
-_NO_CODE = r"//[^\n]*|/\*|'(?:\\.|[^'\\\n])*'|(?<=[(,=:!&|?{;\n])[ \t]*/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\n\[])+/"
 _MODS = r"(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?"
 _OUTLINE = (
     ("class", rf"^(\s*){_MODS}class\s+({IDENT})"),
@@ -33,7 +31,7 @@ JAVASCRIPT = Language(
     project_files=("package.json",), helping_files=(".nvmrc", ".node-version"),
     version_program=_VERSION, outline=_OUTLINE,
     folders=("node_modules", ".next", ".nuxt"), test_family="js", test_tools=("js", "deno"),
-    test_files=_TESTS, no_code=_NO_CODE, asserts=_ASSERTS, switches_off=_OFF,
+    test_files=_TESTS, asserts=_ASSERTS, switches_off=_OFF,
 )
 
 TYPESCRIPT = Language(
@@ -46,7 +44,7 @@ TYPESCRIPT = Language(
     project_files=DENO_FILES, helping_files=("tsconfig.json",),
     version_program=_VERSION, outline=_OUTLINE,
     test_family="js", test_tools=("js", "deno"),
-    test_files=_TESTS, no_code=_NO_CODE, asserts=_ASSERTS, switches_off=_OFF,
+    test_files=_TESTS, asserts=_ASSERTS, switches_off=_OFF,
 )
 
 LANGUAGES = (JAVASCRIPT, TYPESCRIPT)

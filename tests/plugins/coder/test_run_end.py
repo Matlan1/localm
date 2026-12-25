@@ -53,10 +53,12 @@ _SCRIPT = ("import sys\nfrom calc import add\nif add(1, 2) != 3:\n    print('1 f
     (Facts(tests_pass=True, weaker=("a", "b")), FINISHED, "[tests pass, but a and b were changed after they failed]"),
     (Facts(tests_pass=True, weaker=("a", "b", "c", "d", "e")), FINISHED,
      "[tests pass, but a, b, c and 2 more were changed after they failed]"),
-    (Facts(tests_pass=True, expects=("a.c:3,4",)), FINISHED,
-     "[tests pass, with what a failed test checks changed in a.c:3,4: check that it is what you asked for]"),
-    (Facts(tests_pass=True, weaker=("a.c",), expects=("a.c:3",)), FINISHED,
-     "[tests pass, but a.c was changed after it failed, with what a failed test checks changed in a.c:3: check that it is what you asked for]"),
+    (Facts(tests_pass=True, touched=("a.c:3,4",)), FINISHED,
+     "[tests pass, with changes in a.c:3,4, where a test had failed: check that they are what you asked for]"),
+    (Facts(tests_pass=True, unnamed=True, touched=("a.c:3",)), FINISHED,
+     "[the tests ran and none failed, with changes in a.c:3, where a test had failed: check that they are what you asked for]"),
+    (Facts(tests_pass=True, weaker=("a.c",), touched=("a.c:3",)), FINISHED,
+     "[tests pass, but a.c was changed after it failed: check that the changes in a.c:3 are what you asked for]"),
     (Facts(), FINISHED, ""),
 ])
 def test_the_end_and_what_it_says(facts, end, notes):
@@ -849,7 +851,7 @@ def test_the_parts_a_page_gets():
     red = Said("a in t.py (was already failing before this task)", tests=["a"], old=True, stale=False)
     ended = decide(Facts(red=(red,), cut="stopped", deleted=("t.py",), named=("u.py:2",), not_tested=reason("uncovered", "a", "b", "c", "d")))
     assert ended.tests() == {
-        "red": [{"tests": ["a"], "old": True, "stale": False}], "cut": True, "gone": ["t.py"], "weaker": [], "expects": [],
+        "red": [{"tests": ["a"], "old": True, "stale": False}], "cut": True, "gone": ["t.py"], "weaker": [], "touched": [],
         "passed": False, "unnamed": False, "answer": "", "left": [], "named": ["u.py:2"], "no_job": False, "why": {"text": "no test found for a, b, c", "group": "uncovered", "names": ("a", "b", "c", "d")}}
     assert decide(Facts()).tests()["why"] is None
 
@@ -869,7 +871,8 @@ _OTHER = "def test_two():\n    assert True\n"
 
 @pytest.mark.parametrize("replies, task, gone, weaker, note", [
     ([_RUN, _write(_TEST.replace("assert add(1, 2) == 3", "add(1, 2)"), "test_calc.py"), _RUN, "Done.", "It was wrong.", "Done."],
-     "make the tests pass", [], ["test_calc.py"], "[tests pass, but test_calc.py was changed after it failed]"),
+     "make the tests pass", [], ["test_calc.py"],
+     "[tests pass, but test_calc.py was changed after it failed: check that the changes in test_calc.py:"),
     ([_RUN, _sh(_REMOVE), _write(_RIGHT), "Removed."],
      "remove test_calc.py and fix add", ["test_calc.py"], [], "[failed and is no longer there: test_calc.py]"),
     ([_RUN, _sh(_REMOVE), _write(_RIGHT), _RUN, "Removed."],
