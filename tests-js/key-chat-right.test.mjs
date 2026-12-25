@@ -90,7 +90,11 @@ test("who is not the owner sees the state without the button", async () => {
 });
 
 test("the page of a key that may not chat says who can allow it, and has its box back once allowed", async () => {
-  const { window, el, asked } = await open();
+  const { window, el } = await open();
+  const read = [];
+  window.__read__ = (what) => read.push(what);
+  runScript(window, "refreshModels = async () => __read__('models'); refreshCtxLimit = async () => __read__('config'); "
+    + "connectStore = async () => __read__('saved chats');");
   const composer = window.document.querySelector("#view-chat .composer");
   const coder = window.document.querySelector("#coder-composer .composer");
   window.applyCoreTabVisibility({ chat: false });
@@ -98,15 +102,17 @@ test("the page of a key that may not chat says who can allow it, and has its box
     + "Settings > Security > Keys & devices. You do not have to pair this device again.");
   assert.deepEqual([el("chat-not-allowed").hidden, composer.style.display, coder.style.display], [false, "none", ""]);
   el("chat-input").value = "typed before";
-  asked.length = 0;
+  read.length = 0;
   window.applyCoreTabVisibility({ chat: true });
   assert.deepEqual([el("chat-not-allowed").hidden, composer.style.display, el("chat-input").value], [true, "", "typed before"]);
   await new Promise((r) => setTimeout(r, 0));
-  assert.ok(asked.some((u) => u.startsWith("/api/models")) && asked.includes("/v1/config"));
+  assert.deepEqual(read, ["models", "config", "saved chats"]);
+  window.applyCoreTabVisibility({ chat: true });
+  assert.equal(read.length, 3);
 });
 
 test("an empty chat of such a key shows the sentence instead of the invitation", async () => {
-  const { window, el } = await open({ models: 403 });
+  const { window } = await open();
   runScript(window, "chat.conversations = []; chat.activeId = null; renderChat(); renderConvList();");
   const middle = () => window.document.querySelector("#chat-messages .empty-hint").textContent;
   const side = () => window.document.querySelector("#conversations").textContent;
@@ -117,6 +123,14 @@ test("an empty chat of such a key shows the sentence instead of the invitation",
   assert.match(middle(), /This key may not chat\./);
   assert.doesNotMatch(middle(), /Type \/|Chat with/);
   assert.doesNotMatch(side(), /Start one with/);
+});
+
+test("that such a key cannot list models is not said beside the sentence", async () => {
+  const { window, el } = await open({ models: 403 });
+  await window.refreshModels();
+  assert.equal(el("model-status").hidden, false);
+  window.applyCoreTabVisibility({ chat: false });
+  await window.refreshModels();
   assert.equal(el("model-status").hidden, true);
 });
 
