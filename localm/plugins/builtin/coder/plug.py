@@ -2701,7 +2701,8 @@ async def coder_hooks(request: Request, cwd: str = ""):
     ``line`` is the one-line description the REPL shows. ``project`` lists
     the other settings and files the trust covers (auto_approve, verify, model,
     a widening mode, .localcoder/system.md, memory.md, skills), one display
-    line each. Each hook's
+    line each. ``own`` lists the items asked about by themselves (hook_trust.own_items) in
+    use, ``waiting`` the others; ``rest``: ``trusted`` is about anything else. Each hook's
     ``matcher``, ``command`` and ``error`` come escaped by
     ``hooks.display_safe`` (non-ASCII as ``\\uXXXX``)."""
     if not _is_owner(request):
@@ -2712,14 +2713,16 @@ async def coder_hooks(request: Request, cwd: str = ""):
         from localm.plugins.coder.hooks import display_safe
         from localm.plugins.coder.mcp import mcp_argv
         hooks = _load_hooks(root)
-        if hooks is None or not hooks.needs_trust():
+        if hooks is None or not (hooks.needs_trust() or hooks.own):
             return {"configured": False, "cwd": str(root),
                     "warnings": list(hooks.warnings) if hooks else []}
         return {
             "configured": True, "cwd": str(root),
-            "config_path": str(hooks.config_path),
+            "config_path": str(hooks.config_path) if hooks.config_path.is_file() else "",
             "project": [display_safe(line) for line in hooks.describe_project()],
-            "trusted": hooks.trusted, "digest": hooks.digest,
+            "own": hooks.describe_own(False), "waiting": hooks.describe_own(True),
+            "rest": hooks.needs_trust(),
+            "trusted": hooks.trusted, "digest": hooks.shown_digest(),
             "warnings": list(hooks.warnings),
             "hooks": [
                 {"event": s.event, "index": s.index, "label": s.label,
@@ -2758,10 +2761,10 @@ async def coder_hooks_trust(request: Request, req: HooksTrustRequest):
     def _trust():
         from localm.plugins.coder.hook_trust import TrustStoreUnreadable
         hooks = _load_hooks(root)
-        if hooks is None or not hooks.needs_trust():
+        if hooks is None or not (hooks.needs_trust() or hooks.own):
             raise HTTPException(
                 404, "No tool hooks or MCP servers are configured for this project.")
-        if req.digest != hooks.digest:
+        if req.digest != hooks.shown_digest():
             raise HTTPException(
                 409, "The tool hooks or MCP servers changed since they were shown. "
                      "Review them again before trusting them.")
@@ -2769,7 +2772,7 @@ async def coder_hooks_trust(request: Request, req: HooksTrustRequest):
             hooks.remember_trust()
         except TrustStoreUnreadable as e:
             raise HTTPException(500, f"The hook trust record could not be read: {e}") from e
-        return {"trusted": True, "digest": hooks.digest}
+        return {"trusted": True, "digest": hooks.shown_digest()}
 
     return await _hooks_op(_trust)
 
@@ -2785,11 +2788,12 @@ async def coder_hooks_forget(request: Request, req: EpisodeTargetRequest):
 
     def _forget():
         from localm.plugins.coder.hook_trust import (
-            TrustStoreUnreadable, clear_session_decision, forget_trust, project_folder,
-            trust_path)
+            TrustStoreUnreadable, clear_session_decision, forget_trust, notes_link_target,
+            project_folder, trust_path)
         from localm.plugins.coder.project_config import find_project_config
         config = find_project_config(root)
-        if config is None and not project_folder(root).is_dir():
+        if (config is None and not project_folder(root).is_dir()
+                and notes_link_target(root) is None):
             raise HTTPException(404, "No project config found for this folder.")
         path = trust_path(root)
         try:

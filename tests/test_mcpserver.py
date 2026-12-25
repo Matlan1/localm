@@ -2437,8 +2437,10 @@ class TestRunCoderTaskInProcess:
         (project / ".localcoder" / "config.toml").write_text(
             f'[toolchains]\npython = "{Path(sys.executable).as_posix()}"\n',
             encoding="utf-8")
-        monkeypatch.setattr("localm.plugins.coder.hook_trust.project_trusted",
-                            lambda cwd: True)
+        from localm.plugins.coder.hooks import ToolHooks
+        hooks = ToolHooks.load(project)
+        assert hooks is not None
+        hooks.remember_trust()
         ran = []
         monkeypatch.setattr(toolchains, "probe_version",
                             lambda name, path: ran.append(path) or "3.12.1")

@@ -25,10 +25,18 @@ def _noun(hooks) -> str:
     return "Tool hooks and MCP servers"
 
 
-def _show_hooks(hooks) -> None:
+def _show_hooks(hooks, new_only: bool = False) -> None:
     where = hooks.config_path if hooks.has_commands() else hooks.trust_path.parent
-    console.print(f"[bold]{_noun(hooks)}[/bold] in {markup_safe(str(where))}:")
-    for line in (*hooks.describe(), *hooks.describe_mcp(), *hooks.describe_project()):
+    noun = "Project settings" if new_only else _noun(hooks)
+    console.print(f"[bold]{noun}[/bold] in {markup_safe(str(where))}:")
+    lines = [] if new_only else [*hooks.describe(), *hooks.describe_mcp(),
+                                 *hooks.describe_project(), *hooks.describe_own(False)]
+    waiting = hooks.describe_own(True)
+    for line in lines:
+        console.print(f"  {markup_safe(line)}")
+    if lines and waiting and not hooks.untrusted():
+        console.print("  [dim]New here and not used until you trust it:[/dim]")
+    for line in waiting:
         console.print(f"  {markup_safe(line)}")
 
 
@@ -106,12 +114,19 @@ def _checks_to_list(hooks, work_dir, typed_verify) -> list[str]:
 def ask_trust(hooks, checks: Sequence[str] = ()) -> str:
     """Ask whether to run *hooks* and start its MCP servers, and with them the
     project's own *checks*. Returns "session", "always" or "no"; an interrupted
-    prompt counts as "no"."""
-    _show_hooks(hooks)
+    prompt counts as "no". When the rest of the project is trusted or needs no trust, the
+    question is about the own items alone."""
+    rest = hooks.needs_trust() and not hooks.trusted
+    _show_hooks(hooks, new_only=not rest)
     if checks:
         console.print("This project's own checks, run after tasks that change files: "
                       + markup_safe(", ".join(checks)))
-    if not hooks.has_commands():
+    if not rest:
+        console.print("These come from the project folder and are not used yet. "
+                      + ("What you trusted before stays as it is. " if hooks.trusted else "")
+                      + "Only trust a project you know.")
+        refused = "none of them is used"
+    elif not hooks.has_commands():
         console.print("These settings and files come from the project folder and "
                       "change what the agent does and what it may do without asking. "
                       "Only trust a project you know.")
@@ -129,9 +144,9 @@ def ask_trust(hooks, checks: Sequence[str] = ()) -> str:
         refused = "no MCP server is started"
         if hooks.has_hooks():
             refused += "; calls a pre_tool_use hook checks are refused"
-    if hooks.has_commands() and hooks.has_project_items():
+    if rest and hooks.has_commands() and (hooks.has_project_items() or hooks.own):
         refused += "; the project settings and files listed are not used"
-    verb = "Run them?" if hooks.has_commands() else "Use them?"
+    verb = "Run them?" if rest and hooks.has_commands() else "Use them?"
     try:
         answer = console.input(
             f"[yellow]{verb} \\[y] this session, \\[a] always (until they "
@@ -184,7 +199,7 @@ def settle_project_trust(work_dir, *, trust_flag: bool, can_prompt: bool,
         hooks = ToolHooks.load(work_dir)
     except ProjectConfigUnreadable:
         return None
-    if hooks is None or not hooks.needs_trust() or hooks.trusted:
+    if hooks is None or not hooks.unanswered():
         return None
     if trust_flag:
         if _remember(hooks):
@@ -201,9 +216,7 @@ def settle_project_trust(work_dir, *, trust_flag: bool, can_prompt: bool,
         hooks.trust_for_session()
         print_info(f"{_noun(hooks)} trusted for this session.")
     else:
-        from ..hook_trust import set_session_decision
-        hooks.revoke()
-        set_session_decision(hooks.trust_path, hooks.digest, False)
+        hooks.refuse()
     return (choice != "no", choice == "always") if checks else None
 
 
@@ -216,7 +229,7 @@ def resolve_hook_trust(agent, *, trust_flag: bool, can_prompt: bool) -> None:
     interactive terminal is asked; without one they stay untrusted and that is
     reported once. MCP servers held back start as soon as they are trusted."""
     hooks = getattr(agent, "_tool_hooks", None)
-    if hooks is None or not hooks.needs_trust() or hooks.trusted:
+    if hooks is None or not hooks.unanswered():
         return
     if hooks.revoked and not trust_flag:
         if hooks.claim_untrusted_report():
@@ -229,7 +242,7 @@ def resolve_hook_trust(agent, *, trust_flag: bool, can_prompt: bool) -> None:
         _start_mcp(agent, remembered=remembered)
         return
     if not can_prompt:
-        if hooks.claim_untrusted_report():
+        if hooks.needs_trust() and not hooks.trusted and hooks.claim_untrusted_report():
             print_warning(hooks.untrusted_message(), to_stderr=True)
         return
     checks = []
@@ -248,9 +261,11 @@ def resolve_hook_trust(agent, *, trust_flag: bool, can_prompt: bool) -> None:
         print_info(f"{_noun(hooks)} trusted for this session.")
         _start_mcp(agent, remembered=False)
     else:
-        hooks.revoke()
-        hooks.claim_untrusted_report()
-        print_warning(_declined_message(hooks))
+        rest = hooks.needs_trust() and not hooks.trusted
+        hooks.refuse()
+        if rest:
+            hooks.claim_untrusted_report()
+            print_warning(_declined_message(hooks))
 
 
 def handle_hooks_command(arg: str, agent) -> None:
@@ -260,7 +275,7 @@ def handle_hooks_command(arg: str, agent) -> None:
     and stops the hooks for this session (MCP servers it already started keep
     running until it ends)."""
     hooks = getattr(agent, "_tool_hooks", None)
-    if hooks is None or not hooks.needs_trust():
+    if hooks is None or not (hooks.needs_trust() or hooks.own):
         if getattr(agent, "restricted", False):
             print_info("Tool hooks never run and MCP servers never start in a "
                        "restricted session.")
@@ -285,7 +300,9 @@ def handle_hooks_command(arg: str, agent) -> None:
             print_warning(f"Could not update the trust record ({e}); the hooks "
                           "are stopped for this session only.")
             return
-        if not hooks.has_mcp():
+        if not hooks.has_commands():
+            print_info("This project is no longer trusted: its settings and files are not used.")
+        elif not hooks.has_mcp():
             print_info("Tool hooks are no longer trusted: none of them run, and a tool "
                        "call a pre_tool_use hook would check is refused.")
         else:
@@ -302,7 +319,7 @@ def handle_hooks_command(arg: str, agent) -> None:
         return
     _show_hooks(hooks)
     if not hooks.has_commands():
-        state = ("trusted: they are used" if hooks.trusted else
+        state = ("trusted: they are used" if not hooks.untrusted() else
                  "NOT trusted: none of them is used")
     elif not hooks.has_mcp():
         state = ("trusted: they run" if hooks.trusted else
