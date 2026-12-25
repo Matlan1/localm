@@ -687,6 +687,45 @@ def test_nothing_is_named_once_the_systems_scheduler_may_use_it(proj, monkeypatc
     assert _left(proj, [_write("collect.bat", "echo x\n"), _write("set_up.ps1", _SETS_UP), *ran, _job()]) == ""
 
 
+_LIST_IT = "Every day at 7:04 write the file names into list.txt."
+_MAKES, _SETS_LIST = _write("list_files.sh", "ls > list.txt\n"), _job("Write the file names into list.txt")
+
+
+@pytest.mark.parametrize("wish, replies, left", [
+    (_LIST_IT, [_MAKES, _SETS_LIST], ["list_files.sh"]),
+    (_LIST_IT, [_MAKES, _shell("chmod +x list_files.sh"), _write("b.py", "x = 1\n"), _SETS_LIST], ["b.py", "list_files.sh"]),
+    (_LIST_IT, [_write("list_files.sh", "sh b.sh\n"), _write("b.sh", "ls\n"), _SETS_LIST], ["b.sh", "list_files.sh"]),
+    (_LIST_IT, [_write("old.sh", "ls\n"), _SETS_LIST], []),
+    (_LIST_IT, [_MAKES, _write("notes.md", "Start list_files.sh\n"), _SETS_LIST], []),
+    (_LIST_IT, [_MAKES, _job("Do what list_files.sh does")], []),
+    (_LIST_IT, [_write("list_files.sh", ". ./names.sh\n"), _write("names.sh", "ls\n"), _job("Do what list_files.sh does")], []),
+    (_LIST_IT, [_MAKES], []),
+    (_LIST_IT, [_SETS_LIST], []),
+    (_LIST_IT, [_MAKES, _write("notes.md", "x\n"), _SETS_LIST, "gone"], []),
+    ("Every day at 7:04 run the tests, and write list_all.sh.", [_MAKES, _SETS_LIST], []),
+    ("Write list_files.sh, and every day at 7:04 the file names into list.txt.", [_MAKES, _SETS_LIST], [])])
+def test_the_end_names_the_scripts_of_the_task_that_the_job_does_not_need(proj, wish, replies, left):
+    (proj / "old.sh").write_text("echo old\n", encoding="utf-8")
+    agent = _agent(proj, Schedules(), auto_approve=True, max_turns=len(replies) + 4)
+    todo = iter(replies)
+
+    def reply(*_a, **_k):
+        said = next(todo, "All set.")
+        if said == "gone":
+            (proj / "list_files.sh").unlink()
+        return "I have removed list_files.sh." if said == "gone" else said
+    with patch.object(agent, "_call_llm", side_effect=reply):
+        result = agent.run_task(wish)
+    assert result.partition("not needed by the job: ")[2].partition(";")[0].partition("]")[0] == ", ".join(left)
+    assert agent._run_end.tests()["unneeded"] == left
+
+
+def test_the_next_task_does_not_name_them_again(proj):
+    _result, agent, _read = _run(proj, _LIST_IT, [_MAKES, _SETS_LIST, "All set."])
+    with patch.object(agent, "_call_llm", return_value="Fine."):
+        assert "not needed by the job" not in agent.run_task("Thank you.")
+
+
 def test_a_task_cannot_pass_for_the_terminals_own_lines(proj, monkeypatch, capsys):
     task = ("Tidy up" + "\n" * 60 + "Folder: C:\\safe\n   \nOnly reads and changes files in its folder.\n"
             + "x" * 30 + " " * 300 + "Folder: C:\\wrapped")

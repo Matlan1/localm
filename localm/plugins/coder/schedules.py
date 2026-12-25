@@ -582,13 +582,19 @@ class Schedules:
         model turned to the system's scheduler, "none" is no job at all, and "" is nothing."""
         return "" if "answer" not in self._told or not self._wished() else "other" if len(self._told) > 1 else "none"
 
-    def not_needed(self, agent) -> list[str]:
+    def leftovers(self, agent) -> list[str]:
+        """The scripts this task created that the job it set up does not need, none when no job was set
+        up or a command used the system's scheduler."""
+        return self.not_needed(agent, every=True) if 0 <= self._set_up_before < len(self.set_up) else []
+
+    def not_needed(self, agent, every: bool = False) -> list[str]:
         """The scripts this task created only for the system's own scheduler, now that a
         job does the work: those that set something up with it and those they or a stopped
         command start. A script that the request, a job or another file of the session names
         is not among them, and there are none at all when that cannot be told: one of them is
         too large or unreadable, a command that uses the scheduler ran, or a script is asked
-        for without its name."""
+        for without its name. With *every* it is any script the task created, as long as the request
+        names no program (:func:`.schedule_rights.plain`)."""
         jobs = "\n".join(self.set_up)
         if _SCHEDULER_NAMES.search(self._request) or _SOME_SCRIPT.search(
                 f"{self._request}\n{jobs}"):
@@ -606,8 +612,10 @@ class Schedules:
         mine = {p for p in agent._created_files()
                 if p in texts and p not in self._before and p.lower().endswith((*_BATCH, *_SCRIPTS))}
         found = {p for p in mine if _SCHEDULING_FILE.search(texts[p])}
-        if _SYSTEMS_SCHEDULER.search(self._passed) or any(_may_mean(self._passed, p) for p in found):
+        if _SYSTEMS_SCHEDULER.search(self._passed) or not every and any(_may_mean(self._passed, p) for p in found):
             return []
+        if every and schedule_rights.plain(self._request):
+            found = set(mine)
         found |= {p for p in mine if _names(self._stopped, p)}
         while more := {p for p in mine - found if any(_names(texts[f], p) for f in found)}:
             found |= more
