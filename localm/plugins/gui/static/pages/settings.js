@@ -1457,7 +1457,7 @@ export async function refreshOwnerKeyPanel() {
     } catch { toast(t(failedKey), true); return; }
     if (!r.ok) {
       const e = await r.json().catch(() => ({}));
-      toast(e.detail || t(failedKey), true);
+      toast((!body.sign_out && e.detail) || t(failedKey), true);
       return;
     }
     const out = await r.json();
@@ -1475,6 +1475,7 @@ export async function refreshOwnerKeyPanel() {
       for (const w of out.warnings || []) box.appendChild(el("div", "key-warn", w));
       box.appendChild(el("div", "sub", t("settings.ownerKey.writtenNotEffectiveIntro")));
     }
+    if (body.sign_out) toast(t(Number.isInteger(out.signed_out) ? "settings.ownerKey.signedOut" : "settings.ownerKey.signOutFailed"), !Number.isInteger(out.signed_out));
     const secret = document.createElement("input");
     secret.type = "text"; secret.readOnly = true; secret.value = out.key;
     secret.className = "key-secret-value";
@@ -1561,6 +1562,10 @@ export async function refreshOwnerKeyPanel() {
       () => remove("ask"));
   };
 
+  if ($("owner-key-signout")) $("owner-key-signout").onclick = () => {
+    const label = t("settings.ownerKey.signOutButton");
+    confirmDanger(label, t("settings.ownerKey.signOutBody"), label, () => rotate({ sign_out: true }, "settings.ownerKey.generateFailedToast"));
+  };
   $("owner-key-roll").onclick = () => {
     confirmDanger(t("settings.ownerKey.generateConfirmTitle"), WARN, t("settings.ownerKey.generateConfirm"),
                   () => rotate({}, "settings.ownerKey.generateFailedToast"));

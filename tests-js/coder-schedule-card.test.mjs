@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The card of a scheduled job the coder set up: its lines and buttons in every state,
+// The line of a scheduled job the coder set up: its texts and buttons in every state,
 // what a click sends, that it follows the server, and its texts in every language.
 
 import { test } from "node:test";
@@ -35,7 +35,8 @@ async function cardFor(answer) {
   return { window, card, calls };
 }
 const seen = (card, cls) => card.querySelector(cls).textContent;
-const buttons = (card) => [...card.querySelectorAll(".buttons button[data-action]")].map((b) => b.dataset.action);
+const allButtons = (card) => [...card.querySelectorAll(".buttons button[data-action]")].map((b) => b.dataset.action);
+const buttons = (card) => allButtons(card).filter((action) => action !== "details");
 const click = async (card, action) => {
   card.querySelector(`button[data-action="${action}"]`).click();
   await settle();
@@ -44,10 +45,10 @@ const click = async (card, action) => {
 const STATES = [
   ["new", {}, /^Off until you turn it on\.$/, ["on", "remove"]],
   ["private", { stored: false, private: true }, /^Off until .* saved only when you turn it on\.$/, ["on", "remove"]],
-  ["on, never ran", { on: true, next_run: NEXT }, /^On\. First run: .*28/, ["off", "run", "remove"]],
-  ["on, has run", { on: true, next_run: NEXT, ran_at: 5 }, /^On\. Next run: .*28/, ["off", "run", "remove"]],
+  ["on, never ran", { on: true, next_run: NEXT }, /^On\. First run: .*28/, ["run", "off", "remove"]],
+  ["on, has run", { on: true, next_run: NEXT, ran_at: 5 }, /^On\. Next run: .*28/, ["run", "off", "remove"]],
   ["on without asking", { on: true, next_run: NEXT, started: true }, /^Started without asking\. First run: .*28/,
-    ["off", "run", "remove"]],
+    ["run", "off", "remove"]],
   ["waiting for a reason", { why: "outside" }, /^Off until .* may have read a web page .*so it asks\.$/, ["on", "remove"]],
   ["in place of another", { replaces: "Small" }, /^Off until .* takes the place of the job "Small"/, ["on", "remove"]],
   ["running", { on: true, next_run: NEXT, running: 185 }, /running, 3 min$/, ["off", "remove"]],
@@ -55,17 +56,19 @@ const STATES = [
 for (const [name, change, state, actions] of STATES) {
   test(`the card of a job that is ${name}`, async () => {
     const { card } = await cardFor(() => ({ ...JOB, ...change }));
-    assert.equal(seen(card, ".title"), "New scheduled job: Morning tests");
+    assert.equal(seen(card, "b"), change.on ? "Morning tests" : "New scheduled job: Morning tests");
     assert.match(seen(card, ".sched-what"), /^Every day at 0?9:00.*\. Can run programs\.$/);
     assert.match(seen(card, ".sched-state"), state);
     assert.deepEqual(buttons(card), actions);
     assert.equal(seen(card, ".sched-next summary"), "When the coder schedules work: Ask me first (all folders)");
-    const details = seen(card, "details div");
+    const details = seen(card, ".sched-details");
     for (const part of ["Task: Run the tests", "Folder: D:\\shop", "local model", "only while LocaLM is open"]) {
       assert.ok(details.includes(part), part);
     }
     assert.equal(details.includes("Keeps no record"), !!change.private);
-    assert.equal(card.querySelector("details").open, false);
+    assert.ok(card.querySelector(".sched-details").hidden);
+    assert.equal(allButtons(card).at(-1), "details");
+    assert.equal(card.querySelector(".btn-primary"), null, "no loud button in a line");
   });
 }
 
@@ -73,7 +76,7 @@ test("rights, money and a file limit are said", async () => {
   const { card } = await cardFor(() => ({ ...JOB, programs: false, paid: "OpenAI", scope: "src/**" }));
   assert.match(seen(card, ".sched-what"),
     /Only reads and changes files in its folder\. Can cost money: OpenAI checks its changes\.$/);
-  assert.ok(seen(card, "details div").includes("D:\\shop (src/**)"));
+  assert.ok(seen(card, ".sched-details").includes("D:\\shop (src/**)"));
 });
 
 test("every kind of time line reads as a sentence", () => {
@@ -110,7 +113,9 @@ test("a click sends one request and the card shows what the server answers", asy
   await click(card, "remove");
   assert.equal(seen(card, ".sched-state"), "This job was removed.");
   assert.deepEqual(buttons(card), []);
-  assert.ok(card.classList.contains("answered") && card.querySelector("details").hidden);
+  assert.ok(card.classList.contains("answered") && card.querySelector(".sched-details").hidden);
+  assert.deepEqual(allButtons(card), []);
+  assert.equal(seen(card, "b"), "Morning tests");
 });
 
 test("removing a job that has results asks first", async () => {
@@ -151,7 +156,7 @@ test("Run now starts the job once by the Jobs page's own way and comes back when
   const before = calls.length;
   await finish(200, { status: "ok" });
   assert.equal(calls.length, before + 1, "the card reads the job again");
-  assert.deepEqual(buttons(card), ["off", "run", "remove"]);
+  assert.deepEqual(buttons(card), ["run", "off", "remove"]);
   assert.match(toasts(), /Job "Morning tests" ran \(ok\)/);
 });
 
@@ -166,7 +171,7 @@ for (const [name, status, body, said] of [
     await click(card, "run");
     await finish(status, body);
     assert.match(toasts(), said);
-    assert.deepEqual(buttons(card), ["off", "run", "remove"]);
+    assert.deepEqual(buttons(card), ["run", "off", "remove"]);
   });
 }
 
@@ -211,11 +216,10 @@ test("a change that fails is said and leaves the card as it was", async () => {
 
 test("a card that cannot be read keeps its name and offers nothing", async () => {
   const { card } = await cardFor(() => ({ status: 409, detail: "The Jobs plugin is switched off." }));
-  assert.equal(seen(card, ".title"), "New scheduled job: Morning tests");
+  assert.equal(seen(card, "b"), "New scheduled job: Morning tests");
   assert.equal(seen(card, ".sched-problem"), "The job could not be read: The Jobs plugin is switched off.");
   assert.match(seen(card, ".sched-what"), /^Every day at/);
-  assert.deepEqual(buttons(card), []);
-  assert.ok(card.querySelector("details").hidden);
+  assert.deepEqual(allButtons(card), []);
 });
 
 test("a card that could be read once loses its buttons while it cannot, and gets them back", async () => {
@@ -224,8 +228,7 @@ test("a card that could be read once loses its buttons while it cannot, and gets
   answer = { status: 409, detail: "off" };
   window.dispatchEvent(new window.Event("focus"));
   await settle();
-  assert.deepEqual(buttons(card), []);
-  assert.equal(card.querySelector("details").hidden, false);
+  assert.deepEqual(allButtons(card), ["details"]);
   answer = JOB;
   window.dispatchEvent(new window.Event("focus"));
   await settle();
@@ -240,7 +243,7 @@ test("the card follows a change made elsewhere when the window gets the focus", 
   window.dispatchEvent(new window.Event("focus"));
   await settle();
   assert.match(seen(card, ".sched-state"), /^On\./);
-  assert.equal(seen(card, ".name"), "Renamed");
+  assert.equal(seen(card, "b"), "Renamed");
   card.remove();
   const before = calls.length;
   window.dispatchEvent(new window.Event("focus"));
@@ -252,7 +255,7 @@ test("name, task and folder stay text", async () => {
   const evil = "<img src=x onerror=alert(1)>";
   const { card } = await cardFor(() => ({ ...JOB, name: evil, task: evil, folder: evil, scope: evil }));
   assert.equal(card.querySelector("img"), null);
-  assert.equal(seen(card, ".name"), evil);
+  assert.equal(seen(card, "b"), "New scheduled job: " + evil);
 });
 
 test("a feed that is read again draws its cards again", async () => {
@@ -300,9 +303,45 @@ test("the beginning of the task stands above the buttons, without Details", asyn
   const { card } = await cardFor(() => ({ ...JOB, task }));
   const shown = card.querySelector(".sched-task");
   assert.match(shown.textContent, /^Task: Run the tests and write the result to a file x x/);
-  assert.equal(shown.closest("details"), null);
+  assert.equal(shown.closest(".sched-details"), null);
   assert.ok(shown.compareDocumentPosition(card.querySelector(".buttons")) & 4, "it stands before the buttons");
-  assert.ok(card.querySelector("details").textContent.includes(task), "the whole text stays in Details");
+  assert.ok(seen(card, ".sched-details").includes(task), "the whole text stays in Details");
+});
+
+test("Details unfolds below the line and stays open when the job is read again", async () => {
+  const { window, card } = await cardFor(() => ON);
+  const button = () => card.querySelector('[data-action="details"]');
+  const more = card.querySelector(".sched-details");
+  assert.equal(button().getAttribute("aria-expanded"), "false");
+  button().focus();
+  button().click();
+  assert.deepEqual([more.hidden, button().getAttribute("aria-expanded")], [false, "true"]);
+  assert.ok(button().compareDocumentPosition(more) & 4, "it stands below the buttons");
+  window.dispatchEvent(new window.Event("focus"));
+  await settle();
+  assert.deepEqual([more.hidden, button().getAttribute("aria-expanded")], [false, "true"]);
+  assert.equal(window.document.activeElement, button());
+  button().click();
+  assert.deepEqual([more.hidden, button().getAttribute("aria-expanded")], [true, "false"]);
+});
+
+test("a job that is removed while its Details are open leaves no empty place", async () => {
+  const { card } = await cardFor((method) => (method === "DELETE" ? { gone: true } : JOB));
+  await click(card, "details");
+  assert.equal(card.querySelector(".sched-details").hidden, false);
+  await click(card, "remove");
+  assert.equal(card.querySelector(".sched-details").hidden, true);
+});
+
+test("the question for the next jobs stands below the line and goes with the job", async () => {
+  const { card } = await cardFor((method) => (method === "DELETE" ? { gone: true }
+    : { ...JOB, answer: { choice: "ask", of: "all", chosen: false } }));
+  const question = card.querySelector(".sched-next");
+  assert.deepEqual([question.hidden, question.open], [false, true]);
+  assert.ok(card.querySelector(".sched-details").compareDocumentPosition(question) & 4, "it stands below Details");
+  assert.equal(card.querySelector(".notice-row").contains(question), false);
+  await click(card, "remove");
+  assert.equal(question.hidden, true);
 });
 
 test("a card is read again when its session or the Coder is shown", async () => {

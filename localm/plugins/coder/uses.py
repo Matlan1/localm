@@ -62,7 +62,7 @@ _DESCRIBES = re.compile(r"staticmethod|classmethod|(?:cached_)?property|setter|g
                         r"|available|discardableresult|mainactor|flags|safevarargs|functionalinterface", re.I)
 _CLASS_LIKE = re.compile(r"^(?:class|struct|impl|object|interface|enum|trait|protocol|record)\w*(?<!body)(?<!list)$")
 # A header that is C++ and no C.
-_CPP = re.compile(rb"^\s*(?:class|namespace|template|public|private|protected|using)\b[^=\n]*[{<:;]|^\s*(?:class|namespace)\s+\w+", re.M)
+_CPP = re.compile(rb"^[ \t]*(?:class|namespace|template|public|private|protected|using)\b[^=\n]*[{<:;]|^[ \t]*(?:class|namespace)[ \t]+\w+", re.M)
 # A declaration that only its own body can use.
 _FUNCTION = re.compile(r"function|method|constructor|arrow|lambda|^init_declaration$|^func")
 # What gives a value to the name that stands first in it.
@@ -73,11 +73,11 @@ _GIVES = re.compile(r"parameter|declarator$|variable_declaration|let_declaration
 _GIVES_ALL = re.compile(r"^(?:implicit_parameter|parenthesized_variable_designation|catch_declaration|inferred_parameters|resource|value_argument_label"
                         r"|case_class_pattern|typed_pattern|enumerator|exception_variable|keyword_pattern|field_designator|as_pattern_target"
                         r"|case_pattern|jsx_attribute|property_signature|pair_pattern|enum_body|pattern|list_pattern|tuple_pattern)$")
-_FIELDS = ("name", "pattern", "left", "declarator", "bound_identifier", "parameter", "parameters", "key")
+_FIRST = ("name", "pattern", "left", "declarator", "bound_identifier", "parameter", "parameters", "key")
 # What a C or C++ function cannot be declared in.
 _INSIDE = re.compile(r"_statement$|^else_clause$")
 # A module of Ruby or a trait of PHP that a class takes in, looked for in the first bytes of its body.
-_MIXED = re.compile(rb"^\s*(?:include|extend|prepend|use)[ \t]+([A-Z\\][\w:\\, ]*)\s*[;\n{]", re.M)
+_MIXED = re.compile(rb"^[ \t]*(?:include|extend|prepend|use)[ \t]+([A-Z\\][\w:\\, ]*)\s*[;\n{]", re.M)
 _BODY = 20_000
 _NO_BASE = frozenset({"extends", "implements", "public", "private", "virtual", "object", "ABC", "Protocol"})
 # A string or comment longer than this in a file with errors is taken for unread code.
@@ -282,7 +282,7 @@ def _binds(node: Any) -> str:
                 return ""
             if _GIVES_ALL.search(around.type) and around == node.parent:
                 return around.type
-            first = next((c for field in _FIELDS if (c := around.child_by_field_name(field)) is not None), around.named_children[0])
+            first = next((c for field in _FIRST if (c := around.child_by_field_name(field)) is not None), around.named_children[0])
             if first.start_byte <= node.start_byte < first.end_byte:
                 return around.type
     return ""
