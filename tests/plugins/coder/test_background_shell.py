@@ -1317,7 +1317,7 @@ def test_kill_reports_descendants_that_outlived_the_direct_child(
     assert "still running" in job.kill(), "a second stop did not go after what was left"
 
     monkeypatch.setattr(ShellJob, "_surviving_descendants", lambda self: [])
-    assert job.status()["left"] == 0, "what has ended meanwhile still counts as running"
+    assert _wait_for(lambda: job.status()["left"] == 0), "what has ended meanwhile still counts as running"
     assert job.kill() == "already killed"
 
 
@@ -1538,13 +1538,14 @@ class _TearingJob:
     id = "job_tearing"
     kind = "shell"
     label = "flaky"
-    # The registry sweeps its table on teardown (running() reads .state, pruning
+    # The registry sweeps its table on teardown (active() reads .active, pruning
     # reads .drained), and this stand-in gets inserted straight into it. Without
-    # these two attributes the fixture's shutdown_all() raises AttributeError
+    # these attributes the fixture's shutdown_all() raises AttributeError
     # DURING teardown, which also skips the atexit unregister and leaves the
     # registry armed to raise again at interpreter exit.
     state = "done"
     drained = False
+    active = False
 
     def __init__(self):
         self.calls = 0
