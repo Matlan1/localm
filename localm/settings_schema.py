@@ -874,9 +874,9 @@ CORE_FIELDS: list = [
                  group="Memory", owner="memory", tier=Tier.CONFIG_WRITE),
     SettingField("memory_recall_in_privacy", Widget.TOGGLE,
                  "Allow memory recall in privacy mode",
-                 "Uses what LocaLM already knows in privacy mode too; nothing new is saved. In "
-                 "chats, \"Memory recall\" must be on too. The two settings below choose chat and "
-                 "coder.",
+                 "Memory is otherwise fully off in privacy mode. On: LocaLM uses what it already "
+                 "remembers and saves nothing new; in chats, only when \"Memory recall\" is on "
+                 "too.",
                  group="Memory", owner="memory", tier=Tier.OWNER),
     # These two labels must read on their own: a settings SEARCH match renders
     # outside its section, with no parent label to complete the sentence.

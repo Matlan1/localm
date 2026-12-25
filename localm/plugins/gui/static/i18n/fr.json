@@ -3450,7 +3450,7 @@
   "settings.field.memoryEnabled.help": "Donne au modèle, à chaque message, les souvenirs de LocaLM sur vous qui s'y rapportent. Désactivé : les souvenirs restent, mais ne servent pas, et LocaLM n'en ajoute pas de lui-même.",
   "settings.field.memoryEnabled.short": "Utilise ce que LocaLM sait de vous ; en mode privé, seulement si permis.",
   "settings.field.memoryEnabled.label": "Utiliser la mémoire",
-  "settings.field.memoryRecallInPrivacy.help": "En mode privé, utilise aussi les souvenirs existants, sans rien enregistrer. Dans le chat, « Utiliser la mémoire » doit être activé. Les deux réglages ci-dessous : chat et Coder.",
+  "settings.field.memoryRecallInPrivacy.help": "En mode privé, la mémoire est sinon désactivée. Activé : LocaLM utilise les souvenirs existants et n'en ajoute pas ; dans le chat, seulement si « Utiliser la mémoire » est aussi activé.",
   "settings.field.memoryRecallInPrivacy.short": "Activé : le mode privé utilise les souvenirs, sans rien retenir.",
   "settings.field.memoryRecallInPrivacy.label": "Mémoire aussi en mode privé",
   "settings.field.memoryRecallInPrivacyChat.help": "Ne vaut que si « Mémoire aussi en mode privé » est activé : le chat utilise alors les souvenirs existants, mais n'enregistre rien.",

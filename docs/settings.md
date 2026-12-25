@@ -406,7 +406,7 @@ See [memory](memory.md).
 |---|---|---|---|
 | **Memory recall**<br>`memory_enabled` | Gives the model what LocaLM has learned about you that fits your message. Off: the memories are kept, but not used, and LocaLM learns none by itself. | `on` | at once |
 | **Grow memory automatically**<br>`memory_auto_consolidate` | Learns facts about you from your chats by itself, at most about every 15 minutes. Needs "Memory recall". Never in privacy mode. Off: only when you ask. | `on` | at once |
-| **Allow memory recall in privacy mode**<br>`memory_recall_in_privacy`<br>*admin* | Uses what LocaLM already knows in privacy mode too; nothing new is saved. In chats, "Memory recall" must be on too. The two settings below choose chat and coder. | `off` | at once |
+| **Allow memory recall in privacy mode**<br>`memory_recall_in_privacy`<br>*admin* | Memory is otherwise fully off in privacy mode. On: LocaLM uses what it already remembers and saves nothing new; in chats, only when "Memory recall" is on too. | `off` | at once |
 | **Privacy-mode recall: chat**<br>`memory_recall_in_privacy_chat`<br>*admin* | With "Allow memory recall in privacy mode" on: use memories in privacy-mode chats. Nothing new is saved. | `on` | at once |
 | **Privacy-mode recall: coder**<br>`memory_recall_in_privacy_coder`<br>*admin* | With "Allow memory recall in privacy mode" on: the coder uses lessons from earlier sessions in privacy mode. Nothing new is saved. | `on` | next session |
 

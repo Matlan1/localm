@@ -3140,7 +3140,7 @@ export const I18N_EN = {
   "settings.field.memoryAutoConsolidate.help": "Learns facts about you from your chats by itself, at most about every 15 minutes. Needs \"Memory recall\". Never in privacy mode. Off: only when you ask.",
   "settings.field.memoryAutoConsolidate.short": "Learns about you from your chats; never in privacy mode.",
   "settings.field.memoryRecallInPrivacy.label": "Allow memory recall in privacy mode",
-  "settings.field.memoryRecallInPrivacy.help": "Uses what LocaLM already knows in privacy mode too; nothing new is saved. In chats, \"Memory recall\" must be on too. The two settings below choose chat and coder.",
+  "settings.field.memoryRecallInPrivacy.help": "Memory is otherwise fully off in privacy mode. On: LocaLM uses what it already remembers and saves nothing new; in chats, only when \"Memory recall\" is on too.",
   "settings.field.memoryRecallInPrivacy.short": "On: privacy mode uses memories but adds nothing.",
   "settings.field.memoryRecallInPrivacyChat.label": "Privacy-mode recall: chat",
   "settings.field.memoryRecallInPrivacyChat.help": "With \"Allow memory recall in privacy mode\" on: use memories in privacy-mode chats. Nothing new is saved.",
