@@ -1705,7 +1705,7 @@ export function handleCoderEvent(s, ev) {
         _applyPendingModel(s);
         if (s.info.id === coder.activeId) setCoderState("error");
       }
-      feedAppend(s, el("div", "feed-final feed-error", t("coder.event.agentError") + ev.text));
+      feedAppend(s, el("div", "feed-final feed-error", t("coder.event.agentError") + pageText(ev.text)));
       if (!ev.kept) toast(t("coder.event.agentError") + ev.text, true);
       break;
     }

@@ -78,7 +78,7 @@ AUDIO_TOO_LARGE_REASON = ("audio over 25 MB (reading it in parts needs the voice
 AUDIO_NO_SPEECH_REASON = "audio with no speech"
 AUDIO_NO_SPEECH_MODEL_REASON = "audio (no speech model installed)"
 AUDIO_DECODER_BROKEN_REASON = ("audio (PyAV, which reads sound files, is installed but does "
-                               "not start: run setup again and pick install again / repair)")
+                               "not start: start setup-gui in LocaLM's folder and choose \"Repair or reinstall\")")
 AUDIO_SPEECH_MODEL_NOT_DOWNLOADED_REASON = (
     "audio (the speech model is not downloaded: download it in Settings under Voice)")
 DESCRIPTION_CUT_NOTE = "[description cut short: the vision model's output limit was reached]"
