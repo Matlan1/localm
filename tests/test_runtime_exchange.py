@@ -216,7 +216,13 @@ def server(monkeypatch):
     monkeypatch.setattr(hs, "_server_loop", loop)
     monkeypatch.setattr(hs, "_runtime_hold", None)
     monkeypatch.setattr(hs, "_active_model_name", "chat-model")
-    monkeypatch.setattr(hs, "_engines", {"chat-model": types.SimpleNamespace(loaded=True)})
+    state.engine = types.SimpleNamespace(loaded=True, display_name="chat-model")
+    monkeypatch.setattr(hs, "_engines", {"chat-model": state.engine})
+    monkeypatch.setattr(hs, "_engine", None)
+    monkeypatch.setattr(hs, "_inference_sem", None)
+    monkeypatch.setattr(hs, "_inference_sems", {})
+    monkeypatch.setattr(hs, "_engines_lru", [])
+    monkeypatch.setattr("localm.config.load_registry", lambda: {})
     monkeypatch.setattr(hs, "unload_all_models", unload)
     monkeypatch.setattr(hs, "switch_engine", switch)
     monkeypatch.setattr(hs, "_loads_in_flight", {})
@@ -249,8 +255,7 @@ def test_a_running_reply_finishes_first_and_a_new_one_waits(server):
     assert not waiting.done()
     assert exchange.after(job, True) is True
     assert server.loads == [("chat-model", None)]
-    with pytest.raises(hs.HTTPException):
-        waiting.result(10)
+    assert waiting.result(10) is server.engine
 
 
 @pytest.mark.parametrize("how", ["button", "time"])
@@ -318,10 +323,10 @@ def test_a_reply_that_already_holds_a_model_is_not_held_back(server):
     exchange.ready(job)
     inside = asyncio.run_coroutine_threadsafe(second_model(True), server.loop)
     new = asyncio.run_coroutine_threadsafe(second_model(False), server.loop)
-    with pytest.raises(hs.HTTPException):
-        inside.result(10)
+    assert inside.result(10) is server.engine
     assert not new.done()
     exchange.after(job, True)
+    assert new.result(10) is server.engine
 
 
 def test_the_users_newer_model_stays(server, monkeypatch):
