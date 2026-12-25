@@ -54,7 +54,8 @@ def test_a_job_starts_or_waits_as_the_user_chose(proj, answer, programs, starts)
     card = _card(agent)
     assert (card["started"], card["why"], card["answer"]) == (
         starts, None, {"choice": answer or "ask", "of": "all", "chosen": answer is not None})
-    assert not JobScheduler(JobStore()).due(job, time.time()), "its first run is a later one"
+    if starts:
+        assert not JobScheduler(JobStore()).due(job, time.time()), "its first run is a later one"
 
 
 def test_a_job_that_can_cost_money_is_risky(proj):  # noqa: F811

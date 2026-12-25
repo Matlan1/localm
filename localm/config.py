@@ -2313,6 +2313,14 @@ def load_config_checked() -> tuple:
     return _loop_safe_read("config.json", _load_config_checked_now)
 
 
+def config_is_current() -> bool:
+    """Whether load_config() answers what was saved last: config.json can be read, or
+    nothing was saved yet. False when it answers the ``.bak`` copy or the defaults."""
+    if CONFIG_FILE.is_file():
+        return read_json_state(CONFIG_FILE, {})[1] == READ_CURRENT
+    return not CONFIG_FILE.with_name(CONFIG_FILE.name + ".bak").is_file()
+
+
 def _load_config_checked_now() -> tuple:
     """``load_config_checked()`` read on the calling thread."""
     from localm import model_ids

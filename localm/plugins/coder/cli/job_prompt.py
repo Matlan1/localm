@@ -126,7 +126,7 @@ def _say_if_closed() -> None:
 
 def _ask_next_time(folder: str) -> None:
     """Whether the coder asks before its next jobs, for *folder* or for all folders."""
-    from localm.config import update_config
+    from localm.config_write import set_global_config_key
 
     from .. import schedule_choices
     answers = {"y": "ask", "r": "risky", "s": "start"}
@@ -140,7 +140,7 @@ def _ask_next_time(folder: str) -> None:
     if where == "f":
         schedule_choices.choose(folder, answers[raw])
     elif where == "a":
-        update_config(lambda c: c.update({schedule_choices.SETTING: answers[raw]}))
+        set_global_config_key(schedule_choices.SETTING, answers[raw], is_owner=True)
     else:
         return
     print_info("  Saved. It counts from the next job on. See and change it with: localm job answers")

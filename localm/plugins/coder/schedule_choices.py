@@ -45,12 +45,8 @@ def general() -> Optional[str]:
     was changed since."""
     from localm import config
     from localm.debuglog import logger
-    from localm.storekit import READ_CURRENT, read_json_state
     try:
-        file = Path(config.CONFIG_FILE)
-        backup = file.with_name(file.name + ".bak")
-        if file.is_file() and read_json_state(file, {})[1] != READ_CURRENT or (
-                backup.is_file() and not file.is_file()):
+        if not config.config_is_current():
             raise ValueError("config.json is damaged or missing")
         value = config.load_config().get(SETTING, CHOICES[0])
     except Exception as e:                                  # noqa: BLE001
