@@ -208,24 +208,25 @@ class Proxy:
                 target = await self._greeting(sock)
             if target is None:
                 return
-            if target[0] == self.probe_host:
+            host, port = target
+            if host == self.probe_host:
                 self.probed = True
                 await self._answer_probe(sock)
                 return
             before = self._rules.settings()
-            opened = await self._unless_gone(sock, self._open(*target))
+            opened = await self._unless_gone(sock, self._open(host, port))
             if not isinstance(opened, tuple):
                 if opened is not None:
                     await self._send(sock, opened)
                 return
             up, address = opened
-            self._live[task] = (*target, address)
-            pair = (target[0], address)
+            self._live[task] = (host, port, address)
+            pair = (host, address)
             if self._rules.settings() != before and (reason := (await self._again({pair}))[pair]):
-                self._events.refused(*target, reason)
+                self._events.refused(host, port, reason)
                 await self._send(sock, _REFUSED)
                 return
-            self._events.connected(*target)
+            self._events.connected(host, port)
             await self._send(sock, _DONE)
             if not await self._relay(sock, up):
                 self._broken.add(task)

@@ -392,8 +392,8 @@ class BrowserSession:
         self._listing = _Listing(self.state, self._refuse)
         self._proxy = proxy.Proxy(
             proxy.Rules(at_once=lambda host: netgate.addresses(host, look_up=False),
-                        look_up=netgate.addresses, again=netgate.still_allowed,
-                        settings=netgate.settings_now),
+                        look_up=lambda host: netgate.addresses(host) or ([], None),
+                        again=netgate.still_allowed, settings=netgate.settings_now),
             proxy.Events(refused=self._listing.refused, connected=self._listing.connected,
                          failed=self._listing.unreached, cut=self._listing.cut,
                          settings_changed=self._forget_answers))
@@ -501,6 +501,7 @@ class BrowserSession:
             self._browser = outer.browser
         else:
             self._browser = await self._launch_bundled()
+        assert self._browser is not None
         self._ctx = await self._browser.new_context(
             proxy={"server": f"socks5://{self._proxy.name}:{self._proxy.port}"})
         self._ctx.on("page", lambda page: page.on("websocket", self._on_websocket))
@@ -1049,7 +1050,7 @@ class BrowserSession:
     async def _clear_cache(self) -> None:
         """Empty the cache on disk and, by switching the cache off and on, the one the
         pages hold in memory."""
-        assert self._ctx is not None
+        assert self._ctx is not None and self._page is not None
         cdp = await self._ctx.new_cdp_session(self._page)
         try:
             await cdp.send("Network.clearBrowserCache")
