@@ -14,6 +14,7 @@ import pytest
 from localm.plugins.coder import grammars, indexer, languages, outline, uses
 from localm.plugins.coder.indexer import ProjectMap
 from localm.plugins.coder.languages.queries import Queries
+from localm.plugins.coder.left_behind import MAY, NAMES, LeftBehind, gone
 from localm.plugins.coder.outline import format_outline, names, outline_source
 from localm.plugins.coder.syntaxcheck import CHECKED_SUFFIXES, other_syntax_note
 from localm.plugins.coder.tools.base import _MAX_OUTPUT
@@ -607,3 +608,46 @@ def test_a_header_is_read_as_the_language_it_is_written_in(text, key):
 def test_every_ending_of_a_language_has_an_outline():
     assert {".hxx", ".mts", ".cts", ".kts", ".rake", ".gemspec", ".scala", ".fs", ".fsi", ".fsx"} <= set(outline.supported_suffixes())
     assert set(outline.supported_suffixes()) == set(indexer._SYMBOL_LANGS)
+
+
+_PRICES = "namespace Shop.Core\nmodule Prices =\n    let applyTax x = x\n    let half c = applyTax c / 2\n"
+_TOP = "module Shop.Prices\nlet applyTax x = x\nlet half c = applyTax c / 2\n"
+_SIGNATURE = "namespace Shop.Core\nmodule Prices =\n    val applyTax : int -> int\n"
+_BILL = "namespace Shop.Core\nmodule Bill =\n    let one = Prices.applyTax 1\n"
+_CART = "namespace Shop\ntype Cart() =\n    member this.TotalSum() = 1\n    member this.Twice() = this.TotalSum() * 2\n"
+_RUN = "module Shop.Run\nlet typed (x: Cart) = x.TotalSum()\nlet all (carts: Cart list) = carts |> List.map (fun c -> c.TotalSum())\n"
+_RULE = "type Rule =\n    abstract ApplyAll: unit -> int\n"
+_HEIRS = ("type Half() =\n    interface Rule with\n        member this.ApplyAll() = 1\ntype Third() =\n    inherit Rule()\n"
+          "    override this.ApplyAll() = 3\ntype Other() =\n    member this.ApplyAll() = 2\n")
+
+
+@pytest.mark.parametrize("files, edit, surely, maybe", [
+    ({"Prices.fs": _PRICES, "Bill.fs": _BILL, "App.fs": "module Shop.App\nopen Shop.Core.Prices\nlet two = applyTax 2\n"},
+     {"Prices.fs": _PRICES.replace("let applyTax", "let addTax")}, [("Bill.fs", 3), ("Prices.fs", 4)], [("App.fs", 3)]),
+    ({"Prices.fs": _TOP, "Bill.fs": _BILL}, {"Prices.fs": _TOP.replace("applyTax", "addTax")}, [("Bill.fs", 3)], []),
+    ({"Prices.fs": _PRICES, "Menu.fs": "module Shop.Menu\nlet applyTax x = x + 1\nlet four = applyTax 4\n"},
+     {"Prices.fs": _PRICES.replace("applyTax", "addTax")}, [], []),
+    ({"Prices.fs": _PRICES, "Prices.fsi": _SIGNATURE}, {"Prices.fs": _PRICES.replace("applyTax", "addTax")}, [("Prices.fsi", 3)], []),
+    ({"Cart.fs": _CART, "Cart.fsi": "namespace Shop\ntype Cart =\n    member TotalSum : unit -> int\n", "Run.fs": _RUN},
+     {"Cart.fs": _CART.replace("this.TotalSum() =", "this.Sum() =")}, [("Cart.fs", 4), ("Cart.fsi", 3), ("Run.fs", 2)], [("Run.fs", 3)]),
+    ({"Rule.fs": _RULE, "Users.fs": _HEIRS}, {"Rule.fs": _RULE.replace("ApplyAll", "RunAll")}, [], [("Users.fs", 3), ("Users.fs", 6)]),
+], ids=["a nested module", "a module of its own", "another function", "a signature file", "a member", "types that take it over"])
+def test_what_an_edit_of_fsharp_leaves_behind(tmp_path, files, edit, surely, maybe):
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8", newline="\n")
+    left = LeftBehind()
+    for name, text in edit.items():
+        (tmp_path / name).write_text(text, encoding="utf-8", newline="\n")
+    assert "[left behind]" in left.after(tmp_path, [(name, files[name], text) for name, text in edit.items()], None, lambda: False)
+    assert [sorted((spot.path, spot.line) for spot in left.places(tmp_path, means, None)) for means in (NAMES, MAY)] == [surely, maybe]
+
+
+@pytest.mark.parametrize("before, after, names_gone", [
+    ("let lowPrice = 1\nlet highPrice = 2\n", "let lowPrice, highPrice = 1, 2\n", []),
+    ("type Kind =\n    | EvenNumber\n    | OddNumber\n", "let (|EvenNumber|OddNumber|) n = if n % 2 = 0 then EvenNumber else OddNumber\n", ["Kind"]),
+    ("type Cart() =\n    member _.Size = 1\n", "type Cart() =\n    [<DefaultValue>] val mutable Size : int\n", []),
+    ("let beep x = x\n", "extern int beep(int x)\n", []),
+    ("let lowPrice = 1\n", "let cost lowPrice = lowPrice\n", ["lowPrice"])])
+def test_a_name_fsharp_gives_in_another_form_is_not_gone(before, after, names_gone):
+    found, _came = gone("a.fs", "module A\n" + before, "module A\n" + after, lambda: False)
+    assert [one.name for one in found] == names_gone
