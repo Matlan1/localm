@@ -5343,6 +5343,8 @@
   "said.runtimeNoDriver": "El motor para los modelos ({backend}, {name}) no se actualizó: su tarjeta gráfica no tenía un controlador que funcionara.",
   "said.runtimeCardAway": "El motor para los modelos ({backend}, {name}) no se actualizó: LocaLM no detectó su tarjeta gráfica.",
   "said.runtimeDriverBack": "Cuando el controlador esté instalado, actualízalo aquí.",
+  "said.modelNotChecked": "Se carga el modelo {name}, aunque todavía no se ha comprobado si tiene contenido oculto; más detalles: el botón de información de la página Modelos.",
+  "said.modelInCheck": "Se carga el modelo {name}, aunque ahora mismo se está comprobando si tiene contenido oculto; más detalles: el botón de información de la página Modelos.",
   "said.runtimeCardBack": "Cuando LocaLM vuelva a detectar la tarjeta, actualiza el motor aquí.",
   "said.newerModel": "El modelo no se ha cargado: es más nuevo que el motor instalado, que en sí funciona.",
   "said.partsMissing": "Faltan archivos de este modelo: {any}.",

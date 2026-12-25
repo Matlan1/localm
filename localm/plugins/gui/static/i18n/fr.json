@@ -5343,6 +5343,8 @@
   "said.runtimeNoDriver": "Le moteur des modèles ({backend}, {name}) n'a pas été mis à jour : sa carte graphique n'avait pas de pilote qui fonctionne.",
   "said.runtimeCardAway": "Le moteur des modèles ({backend}, {name}) n'a pas été mis à jour : LocaLM n'a pas détecté sa carte graphique.",
   "said.runtimeDriverBack": "Quand le pilote sera installé, mettez-le à jour ici.",
+  "said.modelNotChecked": "Le modèle {name} est chargé alors que son contenu caché n'a pas encore été vérifié ; détails : le bouton d'information de la page Modèles.",
+  "said.modelInCheck": "Le modèle {name} est chargé alors que son contenu caché est en cours de vérification ; détails : le bouton d'information de la page Modèles.",
   "said.runtimeCardBack": "Quand LocaLM détectera de nouveau la carte, mettez le moteur à jour ici.",
   "said.newerModel": "Le modèle n'a pas été chargé : il est plus récent que le moteur installé, qui fonctionne par ailleurs.",
   "said.partsMissing": "Il manque des fichiers de ce modèle : {any}.",

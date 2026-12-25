@@ -47,6 +47,10 @@ export const REMEDIES = {
       "Install the runtime for your card with: localm setup-llama --backend {backend} --force",
       "Retry with localm setup-llama --backend {backend} --force",
       "localm setup-llama --backend {backend} --force"] },
+    { "to": "said.modelNotChecked", "says": [
+      "loading model {name} although it has not been checked for hidden content yet; details: the info button on the Models page"] },
+    { "to": "said.modelInCheck", "says": [
+      "loading model {name} although it is being checked for hidden content right now; details: the info button on the Models page"] },
     { "to": "said.runtimeCardBack", "may": "settings", "says": [
       "When the card is back: localm setup-llama --backend {backend} --force"] },
     { "to": "said.runtimeDriverBack", "may": "settings", "says": [

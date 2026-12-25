@@ -48,6 +48,8 @@ def test_a_dropped_model_is_marked_checked_once_and_its_finding_shown(folder):
     reg = _sync(folder)
     assert found_scan.waiting(reg) == {str(path): "new"}
     assert "not been checked for hidden content yet" in model_scan.load_warning_for(reg["new"], path, "new")
+    page = model_scan.load_warning_for(reg["new"], path, "new", page=True)
+    assert "not been checked for hidden content yet" in page and "localm scan" not in page
     assert found_scan._start("new").wait(100) == 0
     reg = load_registry()
     assert reg["new"]["integrity"]["verdict"] == "findings" and found_scan.FOUND_KEY not in reg["new"]
@@ -321,3 +323,12 @@ def test_a_change_of_a_file_in_use_is_tried_again_only_when_it_was_let_go(tmp_pa
         with pytest.raises(PermissionError):
             placing.move_new(src, dest)
         assert src.exists() and len(calls) == 1
+
+
+def test_a_restart_does_not_count_the_check_as_work_it_ends(monkeypatch):
+    from localm.inference import http_server as hs
+    from localm.plugins.gui.routes.setup_card import _ends
+    monkeypatch.setattr(hs, "_coder_session_manager", None)
+    monkeypatch.setattr(hs, "_engines", {})
+    rows = [{"id": "1", "kind": found_scan.JOB_KIND, "status": "running"}, {"id": "2", "kind": "pull", "status": "running"}]
+    assert _ends(SimpleNamespace(snapshot=lambda visible: rows), None)["jobs"] == 1

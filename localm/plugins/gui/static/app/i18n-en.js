@@ -5755,6 +5755,8 @@ export const I18N_EN = {
   "said.runtimeNoDriver": "The runtime for models ({backend}, {name}) was not updated: its graphics card had no working driver.",
   "said.runtimeCardAway": "The runtime for models ({backend}, {name}) was not updated: LocaLM did not find its graphics card.",
   "said.runtimeDriverBack": "Once the driver is installed, update it here.",
+  "said.modelNotChecked": "Loading model {name} although it has not been checked for hidden content yet; details: the info button on the Models page.",
+  "said.modelInCheck": "Loading model {name} although it is being checked for hidden content right now; details: the info button on the Models page.",
   "said.runtimeCardBack": "Once the card is back, update it here.",
   "said.newerModel": "The model was not loaded: it is newer than the installed runtime, which itself works.",
   "said.partsMissing": "Files of this model are missing: {any}.",

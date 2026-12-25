@@ -507,3 +507,18 @@ test("whole sentences of the server are said whole in the language of the page",
   assert.equal(p.pageText("The native image runtime is not available: the download was refused: Network access is off (net_mode=off)."),
     `${p.t("said.engineMissing").slice(0, -1)}: ${p.t("said.netNoDownload")}`);
 });
+
+test("the warning of a model that was not checked yet is in the page's language", async () => {
+  const end = "; details: the info button on the Models page";
+  for (const [lang, not_yet, now] of [["en", /although it has not been checked/, /although it is being checked/],
+    ["de", /noch nicht auf versteckte Inhalte/, /gerade auf versteckte Inhalte/],
+    ["es", /todav\u00eda no se ha comprobado/, /ahora mismo se est\u00e1 comprobando/],
+    ["fr", /pas encore \u00e9t\u00e9 v\u00e9rifi\u00e9/, /en cours de v\u00e9rification/]]) {
+    const { __p: p } = await page(lang);
+    for (const [why, says] of [["it has not been checked for hidden content yet", not_yet], ["it is being checked for hidden content right now", now]]) {
+      const said = p.pageText(`loading model my.model-Q4 although ${why}${end}`);
+      assert.match(said, says);
+      assert.ok(said.includes("my.model-Q4") && (lang === "en" || !said.includes("although")), said);
+    }
+  }
+});

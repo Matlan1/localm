@@ -5343,6 +5343,8 @@
   "said.runtimeNoDriver": "Die Engine für Modelle ({backend}, {name}) wurde nicht aktualisiert: Die Grafikkarte dafür hatte keinen funktionierenden Treiber.",
   "said.runtimeCardAway": "Die Engine für Modelle ({backend}, {name}) wurde nicht aktualisiert: LocaLM hat die Grafikkarte dafür nicht erkannt.",
   "said.runtimeDriverBack": "Sobald der Treiber installiert ist, aktualisieren Sie die Engine hier.",
+  "said.modelNotChecked": "Modell {name} wird geladen, obwohl es noch nicht auf versteckte Inhalte geprüft wurde; Näheres: die Info-Schaltfläche auf der Seite Modelle.",
+  "said.modelInCheck": "Modell {name} wird geladen, obwohl es gerade auf versteckte Inhalte geprüft wird; Näheres: die Info-Schaltfläche auf der Seite Modelle.",
   "said.runtimeCardBack": "Sobald LocaLM die Karte wieder erkennt, aktualisieren Sie die Engine hier.",
   "said.newerModel": "Das Modell wurde nicht geladen: Es ist neuer als die installierte Engine, die selbst funktioniert.",
   "said.partsMissing": "Von diesem Modell fehlen Dateien: {any}.",

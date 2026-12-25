@@ -1215,7 +1215,12 @@ def load_warning_for(entry: dict, path: Path, name: str, page: bool = False) -> 
         why = None
         from . import found_scan
         if state in (STATE_PENDING, STATE_MISSING) and entry.get(found_scan.FOUND_KEY):
-            why = ("it is being checked for hidden content right now" if found_scan.being_checked(path)
+            now = found_scan.being_checked(path)
+            if page:
+                return (f"loading model {name} although it is being checked for hidden content right now; details: the info button on the Models page"
+                        if now else
+                        f"loading model {name} although it has not been checked for hidden content yet; details: the info button on the Models page")
+            why = ("it is being checked for hidden content right now" if now
                    else "it has not been checked for hidden content yet")
         elif state == STATE_PENDING:
             why = "its integrity scan did not finish"
