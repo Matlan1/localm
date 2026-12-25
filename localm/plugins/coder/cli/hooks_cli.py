@@ -261,9 +261,8 @@ def resolve_hook_trust(agent, *, trust_flag: bool, can_prompt: bool) -> None:
         print_info(f"{_noun(hooks)} trusted for this session.")
         _start_mcp(agent, remembered=False)
     else:
-        rest = hooks.needs_trust() and not hooks.trusted
-        hooks.refuse()
-        if rest:
+        if hooks.needs_trust() and not hooks.trusted:
+            hooks.revoke()
             hooks.claim_untrusted_report()
             print_warning(_declined_message(hooks))
 

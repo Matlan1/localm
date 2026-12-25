@@ -337,6 +337,20 @@ def test_own_notes_stay_plain_in_a_project_with_nothing_but_programs(project):
     assert memory.load_memory(project) == "OWN NOTES" and not memory.notes_untrusted(project)
 
 
+def test_after_a_no_the_question_comes_again_in_another_folder_of_the_project(project, monkeypatch):
+    from localm.plugins.coder.cli import hooks_cli
+    _config(project, _table(project))
+    (project / "src").mkdir()
+    agent = _agent(project)
+    answers = iter(["n", "y"])
+    monkeypatch.setattr(hooks_cli.console, "input", lambda _question: next(answers))
+    hooks_cli.resolve_hook_trust(agent, trust_flag=False, can_prompt=True)
+    assert agent.language_context.user_toolchains == {}
+    agent.set_cwd(project / "src")
+    hooks_cli.resolve_hook_trust(agent, trust_flag=False, can_prompt=True)
+    assert next(answers, None) is None and agent.language_context.user_toolchains
+
+
 def test_a_program_exchanged_after_the_question_is_not_started(project):
     _config(project, "[toolchains]\npython = 'tools/shown'\n")
     agent = _agent(project)
