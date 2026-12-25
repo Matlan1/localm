@@ -8,6 +8,7 @@ import asyncio
 import contextlib
 import json
 import os
+import threading
 import time
 import types
 
@@ -267,6 +268,34 @@ def test_a_new_memory_that_begins_with_a_request_does_not_read_older_logs(home, 
     plug._remember_explicit([_said("Remember that I like tea.")], types.SimpleNamespace(state={}, principal=None, scopes=()))
     _automatic_pass()
     assert read == [] and [i["text"] for i in _items()] == ["I like tea"]
+
+
+@pytest.mark.parametrize("first", ["pass", "button"])
+def test_the_button_and_the_automatic_pass_learn_a_fact_once(home, monkeypatch, first):
+    _log(home, "s1", 1, NURSE[0], reply="Nice.")
+    asked, answers, begun, go_on = [], [], threading.Event(), threading.Event()
+
+    def model(_engine, prompt, **_kw):
+        if '"facts"' not in prompt:
+            return "{}"
+        asked.append(threading.current_thread().name)
+        begun.set()
+        assert go_on.wait(20)
+        return json.dumps({"facts": [{"fact": f"{FACTS['nurse'][:-1]}, number {len(asked)}.", "confidence": 0.9}]})
+    monkeypatch.setattr("localm.inference.background_generation.background_complete", model)
+    runs = {"pass": _automatic_pass, "button": lambda: answers.append(_press(NURSE))}
+    threads = [threading.Thread(target=runs[name]) for name in sorted(runs, key=lambda n: n != first)]
+    threads[0].start()
+    assert begun.wait(20)
+    threads[1].start()
+    threads[1].join(0.5)
+    assert threads[1].is_alive() and len(asked) == 1
+    go_on.set()
+    for thread in threads:
+        thread.join(20)
+    assert len(asked) == 1 and len(_items()) == 1
+    assert answers[0]["status"] == ("ask" if first == "pass" else "ok")
+    assert _press(NURSE)["status"] == "ask"
 
 
 def test_a_part_the_model_cannot_answer_does_not_block_the_rest(home, monkeypatch):

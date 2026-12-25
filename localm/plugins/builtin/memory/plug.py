@@ -32,6 +32,7 @@ scope_key) isolation, exercised by the coder and the library tests.
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import re
 import threading as _threading
@@ -976,12 +977,14 @@ async def memory_consolidate(req: MemoryConsolidate | None = None,
     said = user_turns(req.messages)
     if req.messages and not said:
         return {"status": "skipped", "reason": "nothing_new", "added": 0}
-    left = await _off_loop(lambda: _unread(_chat_store(principal), said, set(req.read), req.again),
-                           embedder_bound=False) if said else []
-    if said and not left:
-        return {"status": "ask", "reason": "already_read", "added": 0}
-    conversation, n = _portion([turn for _mark, turn in left])
-    taken = left[:n]
+    nothing_new = {"status": "ask", "reason": "already_read", "added": 0}
+
+    def _look() -> list:
+        with _one_pass(principal):
+            return _unread(_chat_store(principal), said, set(req.read), req.again)
+
+    if said and not await _off_loop(_look, embedder_bound=False):
+        return nothing_new
     await _reload_if_unloaded()
 
     # Off the loop: synthesize_memory drives a full blocking LLM generation per
@@ -1012,6 +1015,11 @@ async def memory_consolidate(req: MemoryConsolidate | None = None,
         # model in a gap between candidates.
         from localm.inference.http_server import driving_engine
         from localm.memory import position
+        left = _look()
+        if said and not left:
+            return nothing_new
+        conversation, n = _portion([turn for _mark, turn in left])
+        taken = left[:n]
         requested = _add_requested_facts(principal, [
             {"role": "user", "content": p} for _mark, turn in taken for p in turn.parts])
         with driving_engine(eng):
@@ -1038,7 +1046,11 @@ async def memory_consolidate(req: MemoryConsolidate | None = None,
             raise HTTPException(500, _model_failed_detail(res))
         return res
 
-    return await _off_loop(_do_consolidate)
+    def _one_consolidate():
+        with _one_pass(principal):
+            return _do_consolidate()
+
+    return await _off_loop(_one_consolidate)
 
 
 async def _reload_if_unloaded() -> None:
@@ -1304,6 +1316,24 @@ def synthesis_skip_reason() -> str | None:
     return None if _persist_enabled() else "privacy"
 
 
+_PASS_LOCKS: dict[str, _threading.RLock] = {}
+
+
+def _one_pass(principal: str | None) -> _threading.RLock:
+    """Held by whoever reads conversations for the memory of *principal*, from the look at
+    what is new until it is kept as read: the button, the automatic pass and a job."""
+    return _PASS_LOCKS.setdefault(str(_chat_store(principal).path), _threading.RLock())
+
+
+def _one_at_a_time(run):
+    @functools.wraps(run)
+    def waiting(complete, *, principal: str | None = None, **more) -> dict:
+        with _one_pass(principal):
+            return run(complete, principal=principal, **more)
+    return waiting
+
+
+@_one_at_a_time
 def synthesize_memory(complete, *, principal: str | None = None, max_facts: int = 12,
                       max_chars: int = 8000, conversation: str = "",
                       again: bool = False) -> dict:
