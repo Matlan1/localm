@@ -73,6 +73,10 @@ The project has not tested the `hip` build on a Linux computer with an AMD card.
 
 An Intel card can also use the `sycl` build, which needs Intel's oneAPI runtime on the system.
 
+Pictures and video on an NVIDIA card use NVIDIA's Vulkan driver. On a system without a desktop it needs `libvulkan1`, `libgl1`,
+`libegl1` and `libxext6` (Debian, Ubuntu), or `vulkan-loader`, `libglvnd-glx`, `libglvnd-egl` and `libXext` (Fedora, Rocky).
+Without them LocaLM makes pictures on the processor and names the missing ones.
+
 On ARM64 there are `cpu`, `vulkan` and `cuda` builds. The `cuda` one is only for NVIDIA cards of the Blackwell generation or
 newer.
 

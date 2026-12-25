@@ -126,3 +126,47 @@ def test_a_failure_recorded_without_the_machine_gives_one_new_try(monkeypatch, t
     folder.mkdir()
     (folder / sdcpp.FAILED_MARKER).write_text(json.dumps({"tag": sdcpp.pins.TAG, "reason": "x"}), encoding="utf-8")
     assert sdcpp.load_test_failed("cpu") is None
+
+
+@pytest.mark.parametrize("system, names", [
+    ({"ID": "ubuntu", "ID_LIKE": "debian"}, "libgl1, libxext6"), ({"ID": "debian"}, "libgl1, libxext6"),
+    ({"ID": "rocky", "ID_LIKE": "rhel centos fedora"}, "libglvnd-glx, libXext"), ({"ID": "fedora"}, "libglvnd-glx, libXext"),
+    ({"ID": "arch"}, "libGL.so.1, libXext.so.6"), (None, "libGL.so.1, libXext.so.6")])
+def test_packages_missing_for_nvidias_vulkan_are_named_and_once_there_it_is_tried_again(
+        monkeypatch, tmp_path, system, names):
+    import ctypes
+    import platform
+    there = {"libvulkan.so.1", "libEGL.so.1"}
+
+    def opens(name):
+        if name not in there:
+            raise OSError(name)
+
+    def release():
+        if system is None:
+            raise OSError("no os-release")
+        return system
+    monkeypatch.setattr(ctypes, "CDLL", opens)
+    monkeypatch.setattr(platform, "freedesktop_os_release", release, raising=False)
+    monkeypatch.setattr(sdcpp, "platform_key", lambda: "linux")
+    monkeypatch.setattr(sdcpp, "runtimes_root", lambda: tmp_path)
+    monkeypatch.setattr(sdcpp, "_detected", lambda: _nvidia([(8, 6)], "13.2"))
+    monkeypatch.setattr(sdcpp, "system_too_old", lambda: "")
+    monkeypatch.setattr(sdcpp, "_fit_to_linux", lambda *a: None)
+    monkeypatch.setattr(sdcpp, "_fetch_into", lambda name, sha, staging, tmp, say: None)
+    said = []
+    rt = sdcpp.provision("auto", on_progress=said.append, probe=lambda rt: {"devices": [["CPU", "a processor"]]})
+    assert rt.backend == "cpu"
+    advice = (f"NVIDIA's Vulkan driver needs system packages that are not installed: {names}. Install them "
+              "with your system's package manager; LocaLM then uses the card.")
+    assert advice in said and "localm " not in advice
+    assert any(line.endswith("only the CPU); trying the next one.") for line in said)
+    assert advice in sdcpp.load_test_failed("vulkan")
+    there |= {"libGL.so.1", "libXext.so.6"}
+    assert sdcpp.load_test_failed("vulkan") is None
+
+
+@pytest.mark.parametrize("system, vendor", [("windows", "nvidia"), ("linux", "amd")])
+def test_no_package_is_named_for_another_system_or_card(monkeypatch, system, vendor):
+    monkeypatch.setattr(sdcpp, "platform_key", lambda: system)
+    assert sdcpp.missing_driver_libraries(Detection(vendors=[vendor])) == []

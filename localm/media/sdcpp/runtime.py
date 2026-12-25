@@ -390,17 +390,52 @@ def installed(backend: str) -> Optional[Runtime]:
                    devices=devices)
 
 
+# The libraries NVIDIA's Vulkan driver opens on Linux, and their packages on Debian and its
+# kind and on Fedora and its kind.
+_DRIVER_LIBRARIES = {"libvulkan.so.1": ("libvulkan1", "vulkan-loader"), "libGL.so.1": ("libgl1", "libglvnd-glx"),
+                     "libEGL.so.1": ("libegl1", "libglvnd-egl"), "libXext.so.6": ("libxext6", "libXext")}
+
+
+def missing_driver_libraries(det) -> list[str]:
+    """Those of :data:`_DRIVER_LIBRARIES` that do not open on this Linux with an NVIDIA card."""
+    import ctypes
+    missing = []
+    for name in _DRIVER_LIBRARIES if platform_key() == "linux" and "nvidia" in det.vendors else ():
+        try:
+            ctypes.CDLL(name)
+        except OSError:
+            missing.append(name)
+    return missing
+
+
+def _driver_packages(missing: list[str]) -> str:
+    """The sentence naming the packages of the libraries *missing*, "" for none."""
+    import platform
+    if not missing:
+        return ""
+    try:
+        system = platform.freedesktop_os_release()
+    except OSError:
+        system = {}
+    kinds = f"{system.get('ID', '')} {system.get('ID_LIKE', '')}".split()
+    kind = 0 if {"debian", "ubuntu"} & set(kinds) else 1 if {"fedora", "rhel", "centos"} & set(kinds) else None
+    names = ", ".join(lib if kind is None else _DRIVER_LIBRARIES[lib][kind] for lib in missing)
+    return (f"NVIDIA's Vulkan driver needs system packages that are not installed: {names}. Install "
+            "them with your system's package manager; LocaLM then uses the card.")
+
+
 def machine_now() -> list[str]:
-    """The cards, the drivers and the system of this machine, as a failed load test records them;
-    "" for what was not read."""
+    """The cards, the drivers, the system and the driver's missing libraries of this machine, as a
+    failed load test records them; "" for what was not read."""
     import platform
     d = _detected()
-    return ["\n".join(sorted(d.gpu_names.splitlines())), d.cuda_driver, d.rocm_version, platform.libc_ver()[1]]
+    return ["\n".join(sorted(d.gpu_names.splitlines())), d.cuda_driver, d.rocm_version,
+            platform.libc_ver()[1], " ".join(missing_driver_libraries(d)) or "none"]
 
 
 def load_test_failed(backend: str) -> Optional[str]:
     """The recorded load-test failure for *backend* at the pinned tag, or None; None also once
-    the cards, a driver or the system are others than at the test, or when it did not record them."""
+    the cards, a driver, its libraries or the system are others than at the test, or when it did not record them."""
     meta = _read_json(runtime_dir(backend) / FAILED_MARKER)
     if not meta or meta.get("tag") != pins.TAG or not isinstance(meta.get("machine"), list):
         return None
@@ -716,14 +751,24 @@ def _tested_devices(rt: Runtime, probe: Callable[[Runtime], dict]) -> list:
     if not devices:
         raise LoadTestError(f"the {rt.backend} runtime loaded but found no compute device")
     if not _has_backend_device(rt.backend, devices):
+        packages = _driver_packages(missing_driver_libraries(_detected())) if rt.backend == "vulkan" else ""
         raise LoadTestError(f"the {rt.backend} runtime loaded but found no {rt.backend} device, "
-                            "only the CPU")
+                            "only the CPU" + (f"\n{packages}" if packages else ""))
     return devices
 
 
 def _probe(rt: Runtime) -> dict:
     from .runner import SdRunner
     return SdRunner().probe(rt.path, rt.extra_dirs)
+
+
+def _say_next(backend: str, error: Exception, say: Progress) -> None:
+    """Say that *backend* did not work and the next one is tried; what the user can do about it,
+    the second line of *error*, is a line of its own."""
+    reason, _, advice = str(error).partition("\n")
+    say(f"The {backend} runtime did not work here ({reason}); trying the next one.")
+    if advice:
+        say(advice)
 
 
 def provision(choice: str = "auto", *, force: bool = False,
@@ -770,7 +815,7 @@ def provision(choice: str = "auto", *, force: bool = False,
             raise
         except ProvisionError as e:
             errors.append(f"{b}: {e}")
-            say(f"The {b} runtime did not work here ({e}); trying the next one.")
+            _say_next(b, e, say)
     raise ProvisionError("no stable-diffusion.cpp runtime works on this machine: "
                          + "; ".join(errors))
 
@@ -852,5 +897,5 @@ def ensure(choice: str = "auto", *, on_progress: Optional[Progress] = None,
                 "cpu runtime.")
             return rt
         except ProvisionError as e:
-            say(f"The {b} runtime did not work here ({e}); trying the next one.")
+            _say_next(b, e, say)
     return rt
