@@ -723,8 +723,6 @@
   "settings.server.help.short": {"en":["localm"],"de":["localm"],"es":["localm"],"fr":["localm"]},
   "settings.simple.mtp.help": {"de":["Vorausrat*"]},
   "settings.simple.mtp.ngram": {"de":["vorausgeraten*"]},
-  "settings.suggestion.help": {"en":["localm"],"de":["localm"],"es":["localm"],"fr":["localm"]},
-  "settings.suggestion.help.short": {"en":["localm"],"de":["localm"],"es":["localm"],"fr":["localm"]},
   "settings.toast.savedDiagnostics": {"de":["*-Log"]},
   "settings.toast.savedPort": {"en":["localm"],"de":["localm"],"es":["localm"],"fr":["localm"]},
   "settings.toast.savedRestart": {"en":["localm"],"de":["localm"],"es":["localm"],"fr":["localm"]},
