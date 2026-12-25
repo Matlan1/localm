@@ -817,10 +817,11 @@ test("Runtime: a finished provision keeps 'Runtime provisioned.' in front of the
 });
 
 /** Press the button; the job sends *events* and ends with *end*. Returns the document. */
-async function pressed(events, end, { wanted = "", after = INSTALLED_VULKAN, posts = [] } = {}) {
+async function pressed(events, end,
+  { wanted = "", before = INSTALLED_VULKAN, after = before, posts = [] } = {}) {
   let checks = 0;
   const { window } = loadAppWithPages({ fetchImpl: makeFetch([
-    ["/api/runtime/check", () => (checks++ ? after : INSTALLED_VULKAN)],
+    ["/api/runtime/check", () => (checks++ ? after : before)],
     ["/api/runtime/finish", () => { posts.push("finish"); return {}; }],
     ["/api/runtime/update", (opts) => { posts.push(opts.body); return { job_id: "j1" }; }],
   ]) });
@@ -878,7 +879,7 @@ test("Runtime: a running update is followed after a reload", async () => {
 
 test("Runtime: a build that does not work here offers Vulkan", async () => {
   const page = await pressed([], { status: "failed", returncode: 79 },
-    { wanted: "cuda", after: { ...INSTALLED_VULKAN, backend: "cpu" } });
+    { wanted: "cuda", before: { ...INSTALLED_VULKAN, backend: "cpu" } });
   await page.goOn();
   assert.equal(page.action.hidden, false);
 });
