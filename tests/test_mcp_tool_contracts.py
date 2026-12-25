@@ -76,13 +76,14 @@ CONTRACTS = {
     "list_models": ({}, None, _READ_ONLY),
     "system_stats": ({}, None, _READ_ONLY),
     "search_models": (
-        {"query": _STR, "limit": _INT},
+        {"query": _STR, "limit": _INT, "source": _STR, "nsfw": _BOOL},
         None, _READ_ONLY),
     "list_model_files": (
         {"repo": _STR},
         ("repo",), _READ_ONLY),
     "pull_model": (
-        {"repo": _STR, "file": _STR, "name": _STR, "load": _BOOL, "keep_anyway": _BOOL},
+        {"repo": _STR, "file": _STR, "name": _STR, "load": _BOOL, "keep_anyway": _BOOL,
+         "legacy_formats": _BOOL},
         ("repo", "name"), None),
     "setup_embeddings": (
         {"model": _STR},
@@ -448,6 +449,8 @@ _SIDE_EFFECTS = {
     ("install_plugin", "with_deps"): "localm.plugins.engine.PluginManager.set_installed_state",
     ("pull_model", "keep_anyway"): "localm.model_manager.pull.pull_model",
     ("pull_model", "load"): "localm.model_manager.pull.pull_model",
+    ("pull_model", "legacy_formats"): "localm.model_manager.pull.pull_model",
+    ("search_models", "nsfw"): "localm.model_manager.sources.civitai_search",
     ("remove_model", "delete_file"): "localm.model_manager.remove_models",
     ("run_coder_task", "yes"): "localm.plugins.coder.runner.resolve_task_config",
     ("run_doctor", "scan_models"): "subprocess.run",
@@ -604,25 +607,6 @@ class TestClientSuppliedStringsAreGuarded:
         assert "UNC or device" in _text(reply)
         assert _UNC not in _text(reply)
         pull.assert_not_called()
-
-    def test_pull_model_refuses_a_repo_that_is_neither_known_nor_registered(self, all_tools):
-        with patch("localm.config.load_registry", return_value={}), \
-             patch("localm.model_manager.pull.pull_model") as pull:
-            reply = _call(all_tools, "pull_model", {"repo": "nobody/unknown", "name": "m"})
-        assert reply["isError"] is True
-        assert "Refusing to pull" in _text(reply)
-        assert "localm pull" in _text(reply)
-        pull.assert_not_called()
-
-    def test_pull_model_accepts_a_repo_matching_a_registered_source(self, all_tools):
-        reg = {"m": {"path": "x", "source": "hf:nobody/registered"}}
-        with patch("localm.config.load_registry", return_value=reg), \
-             patch("localm.model_manager.pull.pull_model", return_value=True) as pull:
-            reply = _call(all_tools, "pull_model",
-                          {"repo": "nobody/registered", "name": "m", "load": False})
-        assert reply["isError"] is False
-        pull.assert_called_once_with("nobody/registered", name="m")
-        assert "not loaded" in _text(reply)
 
     def _pull_registers(self, monkeypatch, tmp_path, *, template, tensors=None):
         import localm.model_manager.pull as pull

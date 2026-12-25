@@ -1862,20 +1862,16 @@ class TestModelDiscoveryTools:
         assert "localm add" in r["result"]["content"][0]["text"]
         assert str(tmp_path) in exists_spy
 
-    def test_pull_model_nonexistent_local_path_falls_through_to_unknown_repo_refusal(
-            self, exists_spy, tmp_path):
-        """Control: an ordinary NON-existent local path is not UNC/device
-        syntax either, so it still falls through past the local-add check -
-        to the known-repo gate, which refuses it (it is not a HuggingFace
-        repo id, so it cannot be a known or registered one either)."""
+    def test_pull_model_nonexistent_local_path_is_no_source(self, exists_spy, tmp_path):
+        """An ordinary path that does not exist is not UNC/device syntax and no path on
+        this machine, and is still not handed to a download."""
         server, _ = _server()
         missing = str(tmp_path / "does-not-exist")
-        with patch("localm.config.load_registry", return_value={}), \
-             patch("localm.model_manager.pull.pull_model", return_value=True) as mock_pull:
+        with patch("localm.model_manager.pull.pull_model", return_value=True) as mock_pull:
             r = self._call(server, "pull_model", {"repo": missing, "name": "m"})
         assert r["result"]["isError"] is True
         assert "is a path on this machine" not in r["result"]["content"][0]["text"]
-        assert "Refusing to pull" in r["result"]["content"][0]["text"]
+        assert "must be a HuggingFace repository" in r["result"]["content"][0]["text"]
         mock_pull.assert_not_called()
         assert missing in exists_spy
 
@@ -1887,7 +1883,8 @@ class TestModelDiscoveryTools:
                            {"repo": repo, "file": "m.Q4_K_M.gguf", "name": "m"})
         assert r["result"]["isError"] is False
         assert "loaded" in r["result"]["content"][0]["text"]
-        mock_pull.assert_called_once_with(f"{repo}:m.Q4_K_M.gguf", name="m")
+        mock_pull.assert_called_once_with(f"{repo}:m.Q4_K_M.gguf", name="m", allow_local=False,
+                                          keep_anyway=False, legacy_formats=False)
         assert engines._loaded_name == "m"
         # "loaded ... ready to use" must mean an actual backend load, not just
         # cache registration - engines.get() alone leaves the engine
@@ -1957,32 +1954,6 @@ class TestModelDiscoveryTools:
         assert "no GPU memory" in r["result"]["content"][0]["text"]
         built["m"].load.assert_called_once()
         assert "m" not in engines.resident
-
-    def test_pull_model_rejects_repo_not_known_or_registered(self):
-        server, _ = _server()
-        with patch("localm.config.load_registry", return_value={}), \
-             patch("localm.model_manager.pull.pull_model", return_value=True) as mock_pull:
-            r = self._call(server, "pull_model",
-                           {"repo": "some-unvetted-org/some-unvetted-model-gguf",
-                            "name": "m"})
-        assert r["result"]["isError"] is True
-        assert "Refusing to pull" in r["result"]["content"][0]["text"]
-        assert "some-unvetted-org/some-unvetted-model-gguf" in r["result"]["content"][0]["text"]
-        mock_pull.assert_not_called()
-
-    def test_pull_model_accepts_repo_matching_registered_model_source(self):
-        """A repo outside KNOWN_PULL_REPOS is still accepted once the operator
-        has registered a model whose source is that same repo (via the CLI or
-        GUI, not this MCP surface)."""
-        server, _ = _server()
-        repo = "some-operator-vetted-org/some-operator-vetted-model-gguf"
-        reg = {"existing": {"source": f"hf:{repo}", "path": "x"}}
-        with patch("localm.config.load_registry", return_value=reg), \
-             patch("localm.model_manager.pull.pull_model", return_value=True) as mock_pull:
-            r = self._call(server, "pull_model",
-                           {"repo": repo, "name": "m", "load": False})
-        assert r["result"]["isError"] is False
-        mock_pull.assert_called_once_with(repo, name="m")
 
 
 class TestRunCoderTask:
@@ -3130,8 +3101,9 @@ _PATH_LIKE = __import__("re").compile(
     r"(^|_)(cwd|path|paths|file|files|source|repo|dir|folder|image|output)($|_)")
 
 _PATH_ARG_GUARDS = {
-    ("list_model_files", "repo"): "hf-repo-id",
-    ("pull_model", "repo"): "hf-repo-id",
+    ("search_models", "source"): "one-of-two-names",
+    ("list_model_files", "repo"): "hf-repo-id-or-civitai-number",
+    ("pull_model", "repo"): "hf-repo-id-or-civitai-number",
     ("pull_model", "file"): "hf-repo-file",
     ("generate_image", "output_path"): "new-image-in-media-folders",
     ("generate_image", "input_image"): "input-image-allowlist",

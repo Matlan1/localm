@@ -925,19 +925,18 @@ class TestOtherConsumersOfASpec:
         assert pull_mod._mmproj_for_registration(*args, None) == Path("p.gguf")
 
 
-class TestMcpPullStaysOnTheDefaultBranch:
+class TestMcpPull:
     def _handler(self):
         from localm.plugins.mcpserver.tools import models as tools
         return tools.build(SimpleNamespace(get_loaded=lambda n: None))["pull_model"]["handler"]
 
-    def test_a_registered_repo_is_not_pullable_at_a_revision_over_mcp(self, hub, monkeypatch):
-        mm.pull_model("o/r:w.safetensors", name="first", model_type="llm")
+    def test_a_repo_is_pullable_at_a_revision_over_mcp(self, hub, monkeypatch):
         pulled = []
         monkeypatch.setattr(pull_mod, "pull_model", lambda spec, **k: pulled.append(spec) or True)
         result = self._handler()({"repo": "o/r@refs/pr/3", "file": "w.safetensors",
                                   "name": "second", "load": False})
-        assert result["isError"] is True and "Refusing to pull" in str(result)
-        assert pulled == []
+        assert not result["isError"], result
+        assert pulled == ["o/r@refs/pr/3:w.safetensors"]
 
     def test_a_registered_repo_is_still_pullable_over_mcp(self, hub, monkeypatch):
         mm.pull_model("o/r:w.safetensors", name="first", model_type="llm")
