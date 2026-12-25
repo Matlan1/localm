@@ -416,7 +416,7 @@ See [privacy](privacy.md) for what these files contain.
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Keep diagnostics for bug reports**<br>`keep_diagnostics`<br>*admin* | Writes crash and hang diagnostics (stack traces, a debug log) even in privacy mode, never chat content. Debug log, crash guard and stall watchdog change from the next server start, the rest at once. | `off` | restart |
+| **Keep diagnostics for bug reports**<br>`keep_diagnostics`<br>*admin* | Writes crash and freeze diagnostics (stack traces, a debug log) even in privacy mode, there never with chat content; outside it the debug log can hold some. Partly from the next server start. | `off` | restart |
 
 ## System
 
@@ -441,10 +441,10 @@ See [update, roll back, uninstall](updating.md).
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Offer prerelease updates**<br>`update_allow_prerelease`<br>*admin* | Also offer release-candidate builds when checking for updates. A prerelease is signed and verified like a stable release but is less field-tested. Turn on only to help test rc builds. | `off` | at once |
-| **Check for updates even when network access is off**<br>`update_ignore_net_policy`<br>*admin* | The update check normally obeys Network access, so setting that to Off also turns off update checks. Turn this on to let the update channel through regardless. | `off` | at once |
+| **Offer prerelease updates**<br>`update_allow_prerelease`<br>*admin* | Also offer prereleases (dev, alpha, beta, rc) when checking for updates. A prerelease is signed and verified like a stable release but is less field-tested. Turn on only to help test. | `off` | at once |
+| **Check for updates even when network access is off**<br>`update_ignore_net_policy`<br>*admin* | The update check normally obeys Network access, so setting that to Off also turns off updates. Turn this on to look for updates and download them regardless. | `off` | at once |
 | **Check integrity at startup**<br>`integrity_check_at_start` | Compares localm's files with the list of the installed release each time localm starts. Off: nothing is read at startup; the check still runs when you ask for it. | `on` | next start |
-| **Show a notice when files differ**<br>`integrity_notice` | When the check at startup finds files that differ from the release, localm shows a notice. Off: the check still runs and its result is still listed under Updates. | `on` | next start |
+| **Show a notice when files differ**<br>`integrity_notice` | When the check finds files that differ from the release, LocaLM shows a notice. Off: the check still runs and its result is still listed under Updates. | `on` | next start |
 
 ## Settings with their own controls
 

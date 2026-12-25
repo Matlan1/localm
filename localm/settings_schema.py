@@ -903,9 +903,9 @@ CORE_FIELDS: list = [
     # This toggle is the opt-in that writes them anyway.
     SettingField("keep_diagnostics", Widget.TOGGLE,
                  "Keep diagnostics for bug reports",
-                 "Writes crash and hang diagnostics (stack traces, a debug log) even in "
-                 "privacy mode, never chat content. Debug log, crash guard and stall "
-                 "watchdog change from the next server start, the rest at once.",
+                 "Writes crash and freeze diagnostics (stack traces, a debug log) even in privacy "
+                 "mode, there never with chat content; outside it the debug log can hold some. "
+                 "Partly from the next server start.",
                  group="Diagnostics", tier=Tier.OWNER, applies=Applies.RESTART),
     # ---- Models ----
     # A small on-device model, loaded separately from the chat model. The known
@@ -1065,9 +1065,9 @@ CORE_FIELDS: list = [
     # default MUST be False: this is an OPT-IN channel.
     SettingField("update_allow_prerelease", Widget.TOGGLE,
                  "Offer prerelease updates",
-                 "Also offer release-candidate builds when checking for updates. "
-                 "A prerelease is signed and verified like a stable release but is "
-                 "less field-tested. Turn on only to help test rc builds.",
+                 "Also offer prereleases (dev, alpha, beta, rc) when checking for updates. A "
+                 "prerelease is signed and verified like a stable release but is less "
+                 "field-tested. Turn on only to help test.",
                  group="Updates", tier=Tier.OWNER),
     # admin_only: this EXEMPTS the update channel from net_mode - the same
     # "widens network reach" reasoning as update_url/update_token/
@@ -1080,9 +1080,9 @@ CORE_FIELDS: list = [
                  "Check for updates even when network access is off",
                  # Network access sits in a different NAV GROUP (Server &
                  # network), so the help names it rather than placing it.
-                 "The update check normally obeys Network access, so setting that "
-                 "to Off also turns off update checks. Turn this on to let the "
-                 "update channel through regardless.",
+                 "The update check normally obeys Network access, so setting that to Off also "
+                 "turns off updates. Turn this on to look for updates and download them "
+                 "regardless.",
                  group="Updates", tier=Tier.OWNER),
     SettingField("integrity_check_at_start", Widget.TOGGLE,
                  "Check integrity at startup",
@@ -1092,9 +1092,8 @@ CORE_FIELDS: list = [
                  group="Updates", tier=Tier.CONFIG_WRITE),
     SettingField("integrity_notice", Widget.TOGGLE,
                  "Show a notice when files differ",
-                 "When the check at startup finds files that differ from the release, "
-                 "localm shows a notice. Off: the check still runs and its result is "
-                 "still listed under Updates.",
+                 "When the check finds files that differ from the release, LocaLM shows a notice. "
+                 "Off: the check still runs and its result is still listed under Updates.",
                  group="Updates", tier=Tier.CONFIG_WRITE),
     SettingField("plugins", Widget.HIDDEN, "Per-plugin config",
                  "Per-plugin settings (e.g. media output dirs). Managed by the "

@@ -37,7 +37,7 @@ nothing from the coding agent either, set **Coder persistence override** to **Ke
 | Model names and search words, and your token for that site if there is one. For downloads from Hugging Face this can be a login you made there with another program, such as `hf auth login`. | You look for a model or download one. If the vision file of a downloaded model is missing, LocaLM fetches it without asking. | Hugging Face, CivitAI, or the address you gave |
 | Your LocaLM version | [Update checks](#4-update-checks-network-policy-not-a-persistence-mode), while the page is open | LocaLM's update server |
 | The report you wrote and reviewed | You [send a bug report or feedback](#3-bug-reports-and-feedback) | LocaLM's bug-report server. It becomes a public GitHub issue. |
-| The numbers of reports you sent | You press **Refresh** in **Settings > System > Issues**, or run `localm issues` | LocaLM's bug-report server |
+| The numbers of reports you sent | You press **Refresh** in **Settings > System > Sent reports**, or run `localm issues` | LocaLM's bug-report server |
 | Plain downloads | LocaLM fetches a part it needs, such as the llama.cpp build. On Windows, setup asks before it downloads Microsoft's Visual C++ installer. | Mostly GitHub, PyPI, Hugging Face, and the servers of PyTorch, AMD and Microsoft |
 
 Each server also sees your IP address and the time.
@@ -423,7 +423,7 @@ bug report, and the text becomes a public issue too.
 
 LocaLM remembers the numbers and titles of the last 100 reports you sent in `bug-reports/filed-issues.json`, in privacy mode only
 until it stops.
-**Refresh** in **Settings > System > Issues** and `localm issues` ask the bug-report server for the state of each one. If Network
+**Refresh** in **Settings > System > Sent reports** and `localm issues` ask the bug-report server for the state of each one. If Network
 access is off, they do not ask.
 
 ## 4. Update checks (network policy, not a persistence mode)
