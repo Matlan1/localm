@@ -63,7 +63,8 @@ function someLocks() {
   const fits = (r) => !held.some((h) => h.name === r.name && (h.mode === "exclusive" || r.mode === "exclusive"));
   const give = (r) => {
     held.push(r);
-    Promise.resolve().then(() => r.run({ name: r.name, mode: r.mode }))
+    // A window hears a little later that it was given a lock.
+    wait(1).then(() => r.run({ name: r.name, mode: r.mode }))
       .then((v) => { back(r); r.resolve(v); }, (e) => { back(r); r.reject(e); });
   };
   const back = (r) => {
@@ -360,16 +361,85 @@ test("a window that does not answer holds up no request, and its place is not ta
   assert.deepEqual(lasting.sort(), ["localm-lasting-0", "localm-lasting-1"]);
 });
 
+test("a stream that loses its place closes at once, however slow the timers of its window are", LIMIT, async () => {
+  const s = server();
+  const locks = someLocks();
+  const pages = Array.from({ length: 5 }, () => page(s, locks));
+  await until(() => s.held.size === 5);
+  await wait(60);
+  for (const w of pages) {
+    const real = w.setTimeout;
+    w.setTimeout = (fn, ms, ...rest) => real.call(w, fn, Math.max(ms || 0, 300), ...rest);
+  }
+  pages[0].fetch("/v1/chat/completions", { method: "POST", body: "{}" });
+  await until(() => s.lasting.length === 1);
+  assert.equal(s.most, 5);
+});
+
+test("a request sees a stream that is just taking its place", LIMIT, async () => {
+  const s = server();
+  const locks = someLocks();
+  const never = () => new Promise(() => {});
+  for (const n of [1, 2, 3, 4]) locks.request(`localm-place-${n}`, () => locks.request(`localm-lasting-${n}`, { mode: "shared" }, never));
+  const b = page(s, locks);
+  await until(() => s.held.size === 1);
+  b.eval("_closeLive()");
+  await until(() => s.held.size === 0);
+  await wait(60);
+  const { request } = locks;
+  let sent = false;
+  locks.request = (name, ...rest) => {
+    if (name !== "localm-place-0" || sent) return request(name, ...rest);
+    sent = true;
+    const run = rest.pop();
+    const got = request(name, ...rest, async (lock) => { await wait(50); return run(lock); });
+    b.fetch("/v1/chat/completions", { method: "POST", body: "{}" });
+    return got;
+  };
+  page(s, locks);
+  await until(() => s.lasting.length === 1, "the request takes the stream's place");
+});
+
+test("a request that is stopped while it waits to choose takes no place over", LIMIT, async () => {
+  const s = server();
+  const locks = someLocks();
+  const pages = Array.from({ length: 5 }, () => page(s, locks));
+  await until(() => s.held.size === 5);
+  await wait(60);
+  let go;
+  locks.request("localm-choosing", () => new Promise((r) => { go = r; }));
+  await until(() => go);
+  const stop = new AbortController();
+  let said = null;
+  pages[0].fetch("/v1/chat/completions", { method: "POST", signal: stop.signal }).catch((e) => { said = e.name; });
+  await wait(30);
+  s.asked.length = 0;
+  stop.abort();
+  go();
+  await until(() => said !== null);
+  await wait(100);
+  assert.equal(said, "AbortError");
+  assert.deepEqual(s.asked, [], "every window keeps its connection");
+  assert.equal(s.held.size, 5);
+});
+
 test("a window keeps its place when it follows one source more", LIMIT, async () => {
   const s = server();
   const locks = someLocks();
   const pages = Array.from({ length: 6 }, () => page(s, locks));
   const all = pages.map((w) => reading(w, session("a")));
   await until(() => all.every((r) => r.status === 200) && s.held.size === 5);
+  for (const w of pages) w.eval("WATCH_ASK_MS = 60000");
+  await wait(150);
   s.asked.length = 0;
-  reading(pages[0], session("b"));
+  const { request } = locks;
+  const wanted = [];
+  locks.request = (name, ...rest) => { wanted.push(name); return request(name, ...rest); };
+  const holds = pages[all.findIndex((_, i) => !pages[i].eval("asking"))];
+  reading(holds, session("b"));
   await until(() => s.asked.some((x) => x.sources.includes("coder:b:0")));
   assert.ok(s.asked.find((x) => x.sources.includes("coder:b:0")).hold);
+  assert.deepEqual(wanted, [], "it asks for no place anew");
 });
 
 test("a window that follows nothing any more holds no place", LIMIT, async () => {
