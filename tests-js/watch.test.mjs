@@ -384,4 +384,12 @@ test("a window that follows nothing any more holds no place", LIMIT, async () =>
   await until(() => s.held.size === 0);
   await wait(60);
   assert.equal((await locks.query()).held.length, 0);
+  const b = reading(w, session("b"));
+  await until(() => b.status === 200);
+  const [c] = s.held;
+  c.send([0, { type: "ended", status: 200 }]);
+  c.end();
+  await until(() => b.ended === "end");
+  await wait(60);
+  assert.equal((await locks.query()).held.length, 0, "the server ended what it followed");
 });
