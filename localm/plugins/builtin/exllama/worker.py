@@ -114,6 +114,8 @@ class _V2Runtime:
         self.config = ExLlamaV2Config(model_path)
         self.config.arch_compat_overrides()
         self.config.max_seq_len = cache_tokens
+        # ExLlamaV2 gives wrong answers through PyTorch's attention (SDPA) with these versions.
+        self.config.no_sdpa = True
         self.model = ExLlamaV2(self.config)
         self.cache = ExLlamaV2Cache(self.model, max_seq_len=cache_tokens, lazy=True)
         self.model.load_autosplit(self.cache)

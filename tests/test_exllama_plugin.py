@@ -555,6 +555,7 @@ class TestWorkerInProcess:
         assert job["sampling"]["token_repetition_penalty"] == 1.1
         assert job["sampling"]["token_presence_penalty"] == 0.0
         assert w._runtime.generator.kw["paged"] is False
+        assert w._runtime.config.no_sdpa is True
 
     def test_the_token_budget_ends_with_length(self, tmp_path, fakes):
         w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT), "exl3")
