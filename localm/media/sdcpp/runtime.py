@@ -207,8 +207,8 @@ def route(det=None) -> Route:
     if plat == "macos-arm64":
         return Route("metal", "")
     d = det if det is not None else _detected()
-    if d.gpu_state == "none":
-        from localm.hwdetect import driver_missing
+    from localm.hwdetect import driver_missing, on_nouveau
+    if d.gpu_state == "none" and not on_nouveau(d):
         return Route("cpu", driver_missing(d))
     fallback = "vulkan" if (plat, "vulkan") in pins.ASSETS else "cpu"
     reasons = []

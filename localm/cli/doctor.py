@@ -532,6 +532,11 @@ def _check_backend_choice() -> None:
                       f"{escape(choice['requested'])} --force  -  keep "
                       f"{escape(choice['installed'])}: localm setup-llama --backend "
                       f"{escape(choice['installed'])}[/dim]")
+    if use["backend"] == "vulkan":
+        from localm import setup_spec
+        off = setup_spec.what_keeps_cuda_off()
+        if off:
+            console.print(f"     [dim]{escape(off)}[/dim]")
 
 
 def _probe_gpu_devices() -> Optional[dict]:

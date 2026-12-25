@@ -92,7 +92,7 @@ def _environment_lines(diag: dict) -> list:
         "nvidia_gpu": "NVIDIA GPU", "nvidia_driver": "NVIDIA driver",
         "nvidia_cuda_capability": "Driver CUDA capability",
         "nvidia_compute_capability": "GPU compute capability",
-        "nvidia_cuda_line": "Selected CUDA line",
+        "nvidia_cuda_line": "Selected CUDA line", "nvidia_cuda_kept_off": "CUDA kept off by",
         "nvidia_gpus": "NVIDIA GPUs (nvidia-smi order)",
         "gpus": "GPUs",
         "native_runtime_provisioned": "Native runtime provisioned",

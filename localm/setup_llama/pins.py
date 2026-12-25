@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import re
 
+from localm.cuda_fit import (  # noqa: F401
+    BUILDS as _CUDA_BUILDS, LINUX_GLIBC as _CUDA_LINUX_GLIBC,
+    LINUX_GLIBC_ADAPTED as _CUDA_LINUX_GLIBC_ADAPTED, UPSTREAM as _CUDA_UPSTREAM)
 from localm.hip_sdk import _HIP_SDK_INDEX, _HIP_SDK_WHEELS  # noqa: F401
 from localm.hwdetect import AMD_ROCM_FAMILIES
 
@@ -281,33 +284,6 @@ def _pinned_cuda_toolkit(os_fragment: str, major: str) -> str:
 _CUDA_TOOLKIT = {os_fragment: {f"cuda-{major}": _pinned_cuda_toolkit(os_fragment, major)
                                for major in ("12", "13")}
                  for os_fragment in ("win", "ubuntu")}
-
-
-# Upstream's own CUDA 12 build for Linux x64, beside the one of _CUDA_LINUX_REPO.
-_CUDA_UPSTREAM = "cuda-12-upstream"
-
-# The oldest glibc the Linux CUDA builds load with; the same for x64 once older_glibc.py adapted them.
-_CUDA_LINUX_GLIBC = (2, 38)
-_CUDA_LINUX_GLIBC_ADAPTED = (2, 34)
-
-# The CUDA builds of _PINNED_TAG per (platform, architecture): the CUDA toolkit each was
-# made with, the GPU chips (compute capability) it has machine code for, and those it has
-# PTX for, which the driver compiles on the user's PC for any chip as new or newer.
-# cuda.pick_cuda_build takes the first one listed that fits. "cuda-13" on Linux x64 is the
-# one of the cuda13 container image. scripts/cuda_builds.py reads chips and glibc out of
-# the files; scripts/bump_llama_pin.py refuses a table that differs.
-_CUDA_BUILDS = {
-    ("win32", "x64"): {
-        "cuda-12": (_CUDA_TOOLKIT["win"]["cuda-12"], "8.6 8.9", "5.0 6.1 7.0 7.5 8.0 9.0"),
-        "cuda-13": (_CUDA_TOOLKIT["win"]["cuda-13"], "8.6 8.9 10.3 12.0 12.1", "7.5 8.0 9.0"),
-    },
-    ("linux", "x64"): {
-        "cuda-12": ("12.9", "7.5 8.0 8.6 8.9 9.0", "7.5 8.0 8.6 8.9 9.0"),
-        _CUDA_UPSTREAM: (_CUDA_TOOLKIT["ubuntu"]["cuda-12"], "8.6 8.9 12.0",
-                         "5.0 6.1 7.0 7.5 8.0 9.0"),
-        "cuda-13": ("13.0", "7.5 8.0 8.6 8.9 9.0", "7.5 8.0 8.6 8.9 9.0"),
-    },
-}
 
 
 # Per-backend asset matcher: substrings that must appear in the release asset

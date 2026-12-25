@@ -113,6 +113,9 @@ def collect_diagnostics(context: Optional[dict] = None) -> dict:
         # what the installer would actually provision.
         diag["recommended_backend"] = hwdetect.recommended_install_backend(det)
         diag["detect_source"] = det.source
+        off = hwdetect.cuda_obstacle(det)
+        if off:
+            diag["nvidia_cuda_kept_off"] = " ".join(filter(None, off))
     except Exception as e:
         diag["gpu_vendors"] = f"detection failed ({type(e).__name__})"
 
@@ -127,7 +130,7 @@ def collect_diagnostics(context: Optional[dict] = None) -> dict:
                 diag["nvidia_driver"] = nv.driver_version or _NOT_DETECTED
                 diag["nvidia_cuda_capability"] = nv.cuda_capability or _NOT_DETECTED
                 diag["nvidia_compute_capability"] = nv.compute_capability or _NOT_DETECTED
-                diag["nvidia_cuda_line"] = nv.cuda_line
+                diag["nvidia_cuda_line"] = nv.cuda_line if nv.pick.needs else "none"
                 diag["nvidia_gpus"] = [
                     f"{g['index']}: {g['name'] or _NOT_DETECTED} "
                     f"({g['free_mib'] / 1024:.1f} of {g['total_mib'] / 1024:.1f} GB free)"

@@ -117,8 +117,9 @@ def _runtime(lib: Path, backend: str, det, cards: list, record: dict, key: list)
                 return fits
             card_family.write_cards(lib, {**record, "idle": key})
         return card, MADE_FOR[maker], _SLOW, foreign
-    if backend == "vulkan" and best == "cuda" and cards == ["nvidia"] and not record["table"]:
-        new = set(cuda.new_to_cuda(sl.nvidia_preflight()))
+    if backend == "vulkan" and best == "cuda" and cards == ["nvidia"] and (
+            record["driver"] or not record["table"]):
+        new = {_name(det, "nvidia")} if record["driver"] else set(cuda.new_to_cuda(sl.nvidia_preflight()))
         if new:
             return runtime_choice.short_card(new.pop()) if len(new) == 1 else "graphics card", VULKAN, "", best
     had = record["cards"]

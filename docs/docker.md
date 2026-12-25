@@ -61,7 +61,7 @@ Images are at `ghcr.io/matlan1/localm`, for `linux/amd64`.
 |---|---|
 | `<version>`, `<version>-cpu`, `latest`, `cpu` | The processor |
 | `<version>-vulkan`, `vulkan` | AMD and Intel cards |
-| `<version>-cuda`, `cuda` | NVIDIA cards before Blackwell |
+| `<version>-cuda`, `cuda` | NVIDIA cards from the GTX 16 and RTX 20 series to the RTX 40 series |
 | `<version>-cuda13`, `cuda13` | NVIDIA Blackwell cards (RTX 50 series and newer) |
 
 `latest`, `cpu`, `vulkan`, `cuda` and `cuda13` move only with a stable release.
@@ -140,7 +140,8 @@ Toolkit is not needed.
 docker run -d --name localm --gpus all -v localm-data:/data -p 8642:8642 ghcr.io/matlan1/localm:cuda
 ```
 
-The driver must support CUDA 12.4 or newer for `cuda`, and CUDA 13.5 or newer for `cuda13`. `nvidia-smi` shows what yours supports.
+The driver must support CUDA 12.0 or newer for `cuda`, and CUDA 13.0 or newer for `cuda13`. `nvidia-smi` shows what yours supports.
+Neither image supports the GTX 10 series or older cards.
 
 The server checks the card when it starts. If it cannot use the card, the container prints the reason and exits. With `gui` this
 check does not run, so look yourself:
