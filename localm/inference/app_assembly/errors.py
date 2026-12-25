@@ -96,12 +96,13 @@ def add_config_read_slow_answer(app: FastAPI) -> None:
 
 
 def register_exception_handlers(app: FastAPI) -> None:
-    """Install the seven handlers. The response of each is pinned by
+    """Install the eight handlers. The response of each is pinned by
     tests/test_create_app_characterization.py, the load-busy 503 by
     tests/test_load_lease.py, and the slow-read 503 by
     tests/test_config_reads_off_the_loop.py."""
     from localm.config import ConfigLockTimeout, ConfigReadSlow
     from localm.inference.load_lease import LoadBusyError
+    from localm.memory import FactTooLong
     from localm.storekit import StoreFileBusy
 
     @app.exception_handler(ConfigReadSlow)
@@ -137,6 +138,12 @@ def register_exception_handlers(app: FastAPI) -> None:
             status_code=503,
             content=error_body(request.url.path, 503, exc.strerror),
             headers={"Retry-After": "5"})
+
+    @app.exception_handler(FactTooLong)
+    async def _fact_too_long(request, exc):  # noqa: ANN001 - framework signature
+        return JSONResponse(status_code=413, content={
+            **error_body(request.url.path, 413, f"Not saved: {exc}"),
+            "too_long": {"chars": exc.chars, "limit": exc.limit, "begins": exc.begins}})
 
     # One backstop so an unexpected error in ANY route returns a consistent
     # JSON 500 and is logged, instead of leaking a traceback or bare body. This

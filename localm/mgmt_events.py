@@ -31,6 +31,7 @@ logger = logging.getLogger("localm")
 KINDS = frozenset({
     "key_minted",
     "key_revoked",
+    "key_changed",
     "config_saved",
     "login_failed",
     "update_applied",
