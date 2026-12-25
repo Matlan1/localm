@@ -20,7 +20,6 @@ STATIC = ROOT / "localm" / "plugins" / "gui" / "static"
 
 #: key: why its text may name a command, a switch or a program of the terminal.
 ALLOWED = {
-    "settings.field.comfyDisableAutoLaunch.help": "names the switch ComfyUI's own start file has to pass on",
     "coder.memory.addPlaceholder": "an example of a note about a project's own tests",
     "settings.ownerKey.intro": "TODO: needs a button that signs out every browser",
 }

@@ -367,10 +367,10 @@ class TestRenameMigratesEveryStoredName:
 
     def test_every_registered_name_media_field_is_migrated(self):
         from localm import model_ids
-        from localm.settings_schema import MEDIA_PLUGIN_FIELDS
+        from localm.settings_schema import MEDIA_PLUGIN_FIELDS, NAME_OR_PATH_KEYS
         named = {f.block_path[1] for f in MEDIA_PLUGIN_FIELDS
-                 if f.block_path[0] == "native" and "registered name" in f.help.lower()}
-        assert named, "the schema no longer marks any native field as a registered name"
+                 if f.block_path[0] == "native" and f.key in NAME_OR_PATH_KEYS}
+        assert len(named) > 8, named
         assert named <= set(model_ids.NATIVE_NAME_KEYS)
 
     def test_saved_chats_pinned_to_it_follow(self, real_home, tmp_path):
