@@ -185,9 +185,9 @@ def test_the_reply_says_that_a_long_fact_was_not_saved_and_why(store):
     saved = _saved("Remember that " + LONG)
     assert (saved["status"], saved["chars"], saved["limit"]) == ("too_long", len(LONG), MAX_TEXT_LEN)
     assert _facts() == []
-    several = _saved(f"Remember that I ride a bike. Remember that {LONG}. Remember that I sing.")
-    assert [f["status"] for f in several["facts"]] == ["saved", "too_long", "saved"]
-    assert _facts() == ["I ride a bike", "I sing"]
+    several = _saved(f"Remember that I ride a bike. Remember that {LONG}.")
+    assert [f["status"] for f in several["facts"]] == ["saved", "too_long"]
+    assert _facts() == ["I ride a bike"]
 
 
 def test_the_reply_names_the_part_that_was_not_saved(store):

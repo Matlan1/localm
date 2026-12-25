@@ -351,7 +351,7 @@ def test_a_long_fact_is_found_by_its_words_with_the_place(store):
 
 
 @pytest.mark.parametrize("message", ["What is the capital of Peru?", "Write a poem about the sea and every wave.",
-                                     "Explain how a transistor works.", "Thanks, that is all for this week!"])
+                                     "Explain how a transistor works.", "Thanks, that is all!"])
 def test_a_message_about_something_else_brings_no_long_fact(store, message):
     assert not [r for r in store.recall(message) if len(r.text) > SHORT_TEXT_LEN]
 
@@ -360,7 +360,7 @@ def test_a_long_fact_is_found_by_the_meaning_of_one_part(store):
     model = Model()
     _fill(store, model)
     found = {}
-    first = store.recall("When do I get my security back?", embed_fn=model.embed, diagnostics=found)[0]
+    first = store.recall("When do I see my security again?", embed_fn=model.embed, diagnostics=found)[0]
     match = found["matches"][first.id]
     assert (first.text, match.how) == (LEASE.strip(), "meaning")
     assert all("deposit" in first.text[a:b] for a, b in match.places)
@@ -506,7 +506,8 @@ def _learn(store, facts, decision="UPDATE", embed_fn=None):
         if "CANDIDATE:" in prompt:
             return json.dumps({"decision": decision, "confidence": 0.99})
         return json.dumps({"facts": [{"fact": f, "confidence": 0.9} for f in facts]})
-    out = run_consolidation(store, "User: " + " ".join(facts), complete, embed_fn=embed_fn)
+    said = " ".join(f.replace("The user's ", "My ").replace("The user ", "I ") for f in facts)
+    out = run_consolidation(store, "User: " + said, complete, embed_fn=embed_fn)
     return out, asked
 
 
@@ -563,8 +564,8 @@ def test_a_fact_that_became_long_meanwhile_is_left_alone(open_store, learns):
         if "CANDIDATE:" in prompt:
             open_store().update(fact.id, text=LEASE)
             return json.dumps({"decision": "UPDATE", "confidence": 0.99})
-        return json.dumps({"facts": [{"fact": "The user lives in Bern.", "confidence": 0.9}]})
-    run_consolidation(store, "User: I live in Bern. The user lives in Bern.", complete)
+        return json.dumps({"facts": [{"fact": "The user now lives in Munich.", "confidence": 0.9}]})
+    run_consolidation(store, "User: I now live in Munich.", complete)
     assert _texts(open_store())[0] == LEASE.strip()
 
 
