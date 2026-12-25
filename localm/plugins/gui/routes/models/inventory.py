@@ -897,7 +897,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         out = {"gpus": gpus,
                "probe_status": probe_status,
                "main_gpu_index": cfg.get("main_gpu_index"),
-               "gpu_split_indices": cfg.get("gpu_split_indices")}
+               "gpu_split_indices": cfg.get("gpu_split_indices"),
+               "gpu_split_ratios": cfg.get("gpu_split_ratios")}
         if index_space:
             out["index_space"] = index_space
         return out

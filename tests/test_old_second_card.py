@@ -33,7 +33,7 @@ GIB = 1024 ** 3
 NEW, OLD, NEWER = ("NVIDIA GeForce RTX 4070", "8.9"), ("NVIDIA GeForce GTX 1080", "6.1"), (
     "NVIDIA GeForce RTX 4090", "8.9")
 MAXWELL = ("NVIDIA GeForce GTX 980 Ti", "5.2")
-NO_CODE = "GTX 1080 is not used for GGUF models: the installed engine has no code for it."
+NO_CODE = "GTX 1080 is not used for GGUF models: the installed engine does not support it."
 
 
 def _cards(*cards):
@@ -783,6 +783,13 @@ def test_the_estimate_without_a_model_counts_every_card(two, page):
         assert _get(page, "/api/vram-estimate?model=gone")["total"] == 48 * GIB
 
 
+def test_the_card_list_of_the_page_brings_the_saved_shares(two, page):
+    with mock.patch("localm.config.load_config", return_value=_config(
+            gpu_split_indices=[0, 1], gpu_split_ratios=[3, 1], main_gpu_index=None)):
+        found = _get(page, "/api/gpus")
+    assert (found["gpu_split_indices"], found["gpu_split_ratios"]) == ([0, 1], [3, 1])
+
+
 def test_the_card_list_of_the_page_names_the_old_card(two, page):
     assert [g.get("left_out") for g in _get(page, "/api/gpus")["gpus"]] == [None, "code"]
 
@@ -1044,7 +1051,7 @@ def pictures(pc, monkeypatch, tmp_path):
 def test_pictures_start_with_the_card_without_code_hidden(pictures):
     (card,) = card_code.unfit_cards(runtime.card_engine(pictures), ask=True)
     assert card.sentence() == (
-        "GTX 980 Ti is not used for pictures: the installed engine has no code for it.")
+        "GTX 980 Ti is not used for pictures: the installed engine does not support it.")
     _child._prepare_environment(pictures)
     assert os.environ["CUDA_VISIBLE_DEVICES"] == "GPU-b1"
 

@@ -431,7 +431,7 @@ test("a card the installed engine cannot use says so beside its name, in both pl
   for (const rows of [[...list.children], [...select.options]]) {
     assert.deepEqual(rows.map((r) => r.textContent.trim()), [
       "0: New (12.0 GB)",
-      "1: Old (8.0 GB): not used for GGUF models, the installed engine has no code for it",
+      "1: Old (8.0 GB): not used for GGUF models, the installed engine does not support it",
       "2: Older (8.0 GB): not used for GGUF models, the installed engine needs a newer NVIDIA driver for it"]);
   }
 });
