@@ -494,7 +494,7 @@ test("whole sentences of the server are said whole in the language of the page",
       "said.noAddOn", { name: "M\u00fcller 1.gguf" }],
     ["memory_file in the project config is not used: the project is not trusted (/hooks to review and trust it); using the default memory file.", "said.notTrusted"],
     ["It broke. a b\u00fc.gguf has changed on Hugging Face. This release of localm pins it at sha256 be53, and the hub now serves 0123. Refusing to download it. Update localm, or accept "
-      + "the file the hub serves now with --sha256 0123.", "said.starterChanged", { name: "a b\u00fc.gguf", package: "0123" }, "It broke. "],
+      + "the file the hub serves now with --sha256 0123.", "said.starterChanged", { name: "a b\u00fc.gguf", any: "0123" }, "It broke. "],
     ["--language python@3.13 was given, but C:\\py\\python.exe reports 3.12.4; the coder uses 3.12.4, read from the binary.", "said.versionOther", { any: "python@3.13", version: "3.12.4" }]])
     assert.equal(p.pageText(said), before + p.t(key, gaps), said);
   assert.equal(p.pageText("job_1 kept running; it runs until the localm server stops; stop it sooner with: localm coder jobs stop job_1."), p.t("remedy.stopJob"));

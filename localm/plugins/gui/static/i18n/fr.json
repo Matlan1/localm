@@ -5312,7 +5312,7 @@
   "said.shaMany": "LocaLM ne peut vérifier une valeur SHA256 que pour un seul fichier, pas pour un dossier ni un dépôt entier. Laissez le champ vide, ou ajoutez un seul fichier .gguf.",
   "said.shaWrong": "Non ajouté : {any} a une autre valeur SHA256 que celle que vous avez saisie.",
   "said.alreadyThere": "Rien n'a été téléchargé, car ce modèle est déjà là. Pour le télécharger à nouveau, supprimez-le d'abord.",
-  "said.starterChanged": "{name} n'a pas été téléchargé, car il a été modifié sur Hugging Face après la sortie de cette version de LocaLM. Mettez LocaLM à jour, ou saisissez la nouvelle valeur SHA256 à côté de « Ajouter » : {package}",
+  "said.starterChanged": "{name} n'a pas été téléchargé, car il a été modifié sur Hugging Face après la sortie de cette version de LocaLM. Mettez LocaLM à jour, ou saisissez la nouvelle valeur SHA256 à côté de « Ajouter » : {any}",
   "said.janInPlace": "Les modèles de Jan ne peuvent être ni copiés ni déplacés. Choisissez « Laisser sur place ».",
   "said.builtInOnly": "Ce choix n'existe que pour le générateur intégré, or ComfyUI est sélectionné. Rechargez la page : elle montrera ce que vous pouvez régler.",
   "said.notTrusted": "Ce projet apporte ses propres commandes, réglages ou fichiers. Le coder ne les utilise que si vous leur faites confiance sous « hooks » au démarrage du coder.",

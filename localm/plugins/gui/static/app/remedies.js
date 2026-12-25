@@ -376,7 +376,7 @@ export const REMEDIES = {
     { "to": "said.alreadyThere", "says": [
       "Non-interactive session - skipping. Use --redownload to force"] },
     { "to": "said.starterChanged", "says": [
-      "{file} has changed on Hugging Face. This release of localm pins it at sha256 {any}, and the hub now serves {any}. Refusing to download it. Update localm, or accept the file the hub serves now with --sha256 {package}"] },
+      "{file} has changed on Hugging Face. This release of localm pins it at sha256 {line}, and the hub now serves {any}. Refusing to download it. Update localm, or accept the file the hub serves now with --sha256 {package}"] },
     { "to": "said.janInPlace", "says": [
       "Cannot {name} models out of the Jan model store ({any}): every file in it is named model.gguf and the names would collide in the models folder. Register them in place (leave out --store, and do not answer a duplicate with copy or move)"] },
     { "to": "said.builtInOnly", "says": [
@@ -1428,7 +1428,7 @@ function _sentence(remedy, gaps) {
  *  content or what a person typed. */
 export function pageText(text) {
   const out = String(text ?? "");
-  return /localm|LocaLM c|ComfyUI|^Undid |^Resumed |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use/.test(out) ? _swap(out, _PATTERNS) : out;
+  return /localm|LocaLM c|ComfyUI|^Undid |^Resumed |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted/.test(out) ? _swap(out, _PATTERNS) : out;
 }
 
 /** A line of the self-checks or of the model scan as the page says it. */

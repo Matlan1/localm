@@ -5724,7 +5724,7 @@ export const I18N_EN = {
   "said.shaMany": "LocaLM can check a SHA256 value only for a single file, not for a folder or a whole repository. Leave the field empty, or add a single .gguf file.",
   "said.shaWrong": "Not added: {any} has another SHA256 value than the one you entered.",
   "said.alreadyThere": "Nothing was downloaded, because this model is already there. To download it again, remove it first.",
-  "said.starterChanged": "{name} was not downloaded, because it was changed on Hugging Face after this version of LocaLM came out. Update LocaLM, or enter the new SHA256 value beside \"Add\": {package}",
+  "said.starterChanged": "{name} was not downloaded, because it was changed on Hugging Face after this version of LocaLM came out. Update LocaLM, or enter the new SHA256 value beside \"Add\": {any}",
   "said.janInPlace": "Models from Jan cannot be copied or moved. Choose \"Leave it in place\".",
   "said.builtInOnly": "This choice is only for the built-in generator, but ComfyUI is selected. Reload the page: it then shows what you can set.",
   "said.notTrusted": "This project brings its own commands, settings or files. The coder uses them only when you allow it under \"hooks\" when you start the coder.",
