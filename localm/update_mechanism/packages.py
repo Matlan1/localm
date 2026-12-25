@@ -40,6 +40,7 @@ _OTHER_VENV = re.compile(r"Would (?:replace|create|remove)\b.*\benvironment\b")
 # What uv reads of an installed distribution to know that it is there.
 _METADATA = ("METADATA", "WHEEL", "INSTALLER", "REQUESTED", "direct_url.json", "uv_cache.json",
              "uv_build.json")
+_READ = (*_METADATA, "RECORD", "entry_points.txt")
 
 #: Runs a command: ``(argv, cwd, env) -> (exit status, output)``.
 Runner = Callable[[list, str, dict], tuple]
@@ -139,7 +140,9 @@ def _not_complete(name: str, why: str, venv: Path) -> Refused:
 def _records(site: Path, base: Path, folder: str, name: str) -> dict:
     """``{path in the venv: (stated hash, stated size or None)}`` of the files of the
     distribution *folder* in *site*: its RECORD and everything in its own folder, None
-    for what is only there, compiled Python files and interpreters excepted. Raises :class:`Refused` without a usable RECORD,
+    for what is only there and for a file there that neither uv nor Python reads
+    (decord's RECORD states a wrong hash and size for its ``top_level.txt``), compiled
+    Python files and interpreters excepted. Raises :class:`Refused` without a usable RECORD,
     and for a path outside the venv."""
     inner = site.relative_to(base).as_posix()
     try:
@@ -163,8 +166,10 @@ def _records(site: Path, base: Path, folder: str, name: str) -> dict:
                           f"{row[0][:80]!r}") from None
         if disk.PYCACHE not in rel.split("/") and not _PYTHON.fullmatch(rel):
             size = row[2] if len(row) > 2 else ""
-            found[rel] = (row[1] if len(row) > 1 else "",
-                          int(size) if size.isdecimal() and len(size) < 19 else None)
+            own, _, file = rel.rpartition("/")
+            found[rel] = None if own == f"{inner}/{folder}" and file not in _READ else (
+                row[1] if len(row) > 1 else "",
+                int(size) if size.isdecimal() and len(size) < 19 else None)
     for entry in os.listdir(site / folder):
         st = os.lstat(site / folder / entry)
         if disk.is_link(st) or stat.S_ISREG(st.st_mode):
@@ -219,8 +224,7 @@ def stage_packages(root, update_id: str, argv: Iterable, *, env: Mapping, projec
     changed, so this can run while localm does.
 
     What is staged stays for :func:`.job.start` with this id; :func:`.job.cleanup`
-    and the start of another update delete it. An *argv* with ``--reinstall`` makes
-    :func:`forward` fail, as uv then always has something to do.
+    and the start of another update delete it.
 
     Raises :class:`Refused`, naming the package, for one without a RECORD, with a
     file outside the venv or behind a link, for localm itself without *project*, for
@@ -506,7 +510,9 @@ def forward(root, update_id: str, plan: Plan, argv: Optional[Iterable], *, env: 
             project: bool = False, run: Runner = run_hidden,
             wait_s: Optional[float] = None, ask: Optional[disk.Ask] = None) -> None:
     """Make the moves of *plan* (:func:`plan_packages`), then ask uv whether it has
-    anything left to do for *argv*, the last command staged (None: uv is not asked).
+    anything left to do for *argv*, the last command staged (None: uv is not asked). A
+    package it would only install again in the same version is done: uv does that each time
+    to one whose WHEEL names an older Python, as decord's does.
     *ask* as in :func:`.mover.forward`. Raises :class:`.mover.StepFailed`, with
     everything moved back, when any of it fails or is interrupted. Other programs' uv waits during the moves."""
     locked = contextlib.ExitStack()
@@ -520,9 +526,9 @@ def forward(root, update_id: str, plan: Plan, argv: Optional[Iterable], *, env: 
         if code != 0:
             raise Refused(f"uv cannot check the packages: {_last(output)}")
         removed, installed = changes(output)
-        if removed or installed:
-            raise Refused("uv would still change packages: "
-                          + ", ".join(sorted({e[0] for e in removed + installed})))
+        left = {e[0] for e in {*removed} ^ {*installed}} | {e[0] for e in installed if e[2]}
+        if left:
+            raise Refused("uv would still change packages: " + ", ".join(sorted(left)))
 
     def undo(*args, **kwargs) -> Outcome:
         locked.close()
