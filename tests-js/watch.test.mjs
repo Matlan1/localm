@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadApp } from "./harness.mjs";
 
+const LIMIT = { timeout: 20000 };
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function until(cond, what) {
   for (let i = 0; i < 400; i++) { if (cond()) return; await wait(10); }
@@ -86,7 +87,7 @@ function reading(window, url) {
 const session = (id, how = "after=0") => `/api/coder/sessions/${id}/events?${how}`;
 const last = (s) => s.asked[s.asked.length - 1];
 
-test("what a window follows comes on one connection, each reader gets its own", async () => {
+test("what a window follows comes on one connection, each reader gets its own", LIMIT, async () => {
   const s = server();
   const w = page(s, someLocks());
   const a = reading(w, session("a"));
@@ -106,7 +107,7 @@ test("what a window follows comes on one connection, each reader gets its own", 
   assert.equal(a.ended, null, "a new source does not end the others");
 });
 
-test("a history that is cut off comes again from its start", async () => {
+test("a history that is cut off comes again from its start", LIMIT, async () => {
   const s = server();
   const w = page(s, someLocks());
   const a = reading(w, session("a", "replay=true"));
@@ -126,7 +127,7 @@ test("a history that is cut off comes again from its start", async () => {
   assert.ok(last(s).sources.includes("coder:a:5"));
 });
 
-test("a source that ends, is refused or is given up", async () => {
+test("a source that ends, is refused or is given up", LIMIT, async () => {
   const s = server();
   const w = page(s, someLocks());
   const a = reading(w, session("a"));
@@ -144,7 +145,7 @@ test("a source that ends, is refused or is given up", async () => {
   assert.equal(gone.status, 403);
 });
 
-test("a connection that is lost fails its readers, who ask again", async () => {
+test("a connection that is lost fails its readers, who ask again", LIMIT, async () => {
   const s = server();
   const w = page(s, someLocks());
   const a = reading(w, session("a"));
@@ -154,7 +155,7 @@ test("a connection that is lost fails its readers, who ask again", async () => {
   assert.equal(a.ended, "TypeError");
 });
 
-test("seven windows hold five connections; the others ask and miss nothing", async () => {
+test("seven windows hold five connections; the others ask and miss nothing", LIMIT, async () => {
   let n = 0;
   const s = server({ news: (sources) => sources.map((x, i) => [i, { type: "token", text: "t", seq: ++n }]).filter(([i]) => sources[i].startsWith("coder")) });
   const locks = someLocks();
@@ -179,7 +180,7 @@ test("seven windows hold five connections; the others ask and miss nothing", asy
   }
 });
 
-test("a request that lasts takes a stream's place, a sixth waits, and gives it back", async () => {
+test("a request that lasts takes a stream's place, a sixth waits, and gives it back", LIMIT, async () => {
   const s = server();
   const locks = someLocks();
   const pages = Array.from({ length: 6 }, () => page(s, locks));
@@ -206,7 +207,7 @@ test("a request that lasts takes a stream's place, a sixth waits, and gives it b
   assert.ok(all.every((r) => r.ended === null), "a stream that made room goes on");
 });
 
-test("a request that lasts and answers with no event stream gives its place back at once", async () => {
+test("a request that lasts and answers with no event stream gives its place back at once", LIMIT, async () => {
   const s = server();
   const locks = someLocks();
   const w = page(s, locks);
@@ -216,7 +217,7 @@ test("a request that lasts and answers with no event stream gives its place back
   }
 });
 
-test("without navigator.locks a window's stream makes room for its own lasting request", async () => {
+test("without navigator.locks a window's stream makes room for its own lasting request", LIMIT, async () => {
   const s = server();
   const w = page(s, undefined);
   const a = reading(w, session("a"));
@@ -230,7 +231,7 @@ test("without navigator.locks a window's stream makes room for its own lasting r
   assert.equal(a.ended, null);
 });
 
-test("a page that is left holds no connection and carries on when it comes back", async () => {
+test("a page that is left holds no connection and carries on when it comes back", LIMIT, async () => {
   const s = server();
   const w = page(s, someLocks());
   const a = reading(w, session("a"));
@@ -247,7 +248,7 @@ test("a page that is left holds no connection and carries on when it comes back"
   await until(() => s.held.size === 1 && last(s).sources.includes("coder:a:3"));
 });
 
-test("a hidden window keeps its place only while a coder session works or asks", async () => {
+test("a hidden window keeps its place only while a coder session works or asks", LIMIT, async () => {
   const s = server();
   const w = page(s, someLocks());
   w.registerSession({ id: "a", cwd: "Z:/a", busy: true }, { replay: false });
@@ -261,7 +262,7 @@ test("a hidden window keeps its place only while a coder session works or asks",
   await until(() => s.held.size === 0 && !last(s).hold);
 });
 
-test("a line separator inside a text reaches its own reader only", async () => {
+test("a line separator inside a text reaches its own reader only", LIMIT, async () => {
   const s = server();
   const w = page(s, someLocks());
   const a = reading(w, session("a"));
@@ -276,7 +277,7 @@ test("a line separator inside a text reaches its own reader only", async () => {
   assert.deepEqual(b.events, []);
 });
 
-test("two requests that last and come at once take two places", async () => {
+test("two requests that last and come at once take two places", LIMIT, async () => {
   const s = server();
   const locks = someLocks();
   const pages = Array.from({ length: 5 }, () => page(s, locks));
@@ -290,7 +291,7 @@ test("two requests that last and come at once take two places", async () => {
   assert.ok(s.most <= 5, `${s.most} held at once`);
 });
 
-test("a window keeps its place when it follows one source more", async () => {
+test("a window keeps its place when it follows one source more", LIMIT, async () => {
   const s = server();
   const locks = someLocks();
   const pages = Array.from({ length: 6 }, () => page(s, locks));
@@ -302,7 +303,7 @@ test("a window keeps its place when it follows one source more", async () => {
   assert.ok(s.asked.find((x) => x.sources.includes("coder:b:0")).hold);
 });
 
-test("a window that follows nothing any more holds no place", async () => {
+test("a window that follows nothing any more holds no place", LIMIT, async () => {
   const s = server();
   const locks = someLocks();
   const w = page(s, locks);
