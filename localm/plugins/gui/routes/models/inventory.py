@@ -562,6 +562,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         (``unload_all_models(media=True)``). With `model` set, unloads only
         that one, leaving any other loaded models untouched - the GUI's
         per-row Unload button."""
+        from localm.inference.http_server import user_unloads
+        user_unloads(req.model or None)
         if req.model:
             _require_registered(req.model)
             return await unload_one_model(req.model, force=req.force)

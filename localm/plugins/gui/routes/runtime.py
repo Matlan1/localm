@@ -80,6 +80,16 @@ def _backend_refusal_here(backend: str) -> Optional[str]:
 
 def register(app: FastAPI, ctx) -> None:
     jobs = ctx.jobs
+    running: dict = {}
+
+    @app.post("/api/runtime/finish",
+              dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
+    async def runtime_finish_ep():
+        """Stop the replies a running runtime update waits for. 409 when none runs."""
+        if not jobs.has_running("runtime-update") or "exchange" not in running:
+            raise HTTPException(409, "No runtime update is running.")
+        running["exchange"].finish_now.set()
+        return {"status": "stopping"}
 
     @app.get("/api/runtime/check",
              dependencies=[Depends(require_scope(scopes.CONFIG_READ))])
@@ -105,6 +115,7 @@ def register(app: FastAPI, ctx) -> None:
             out["in_use_source"] = use["source"]
             out["backends"] = [b for b in setup_llama.BACKENDS
                                if _backend_refusal_here(b) is None]
+            out["job"] = running["job"].id if jobs.has_running("runtime-update") and running else None
             return out
         try:
             return await run_in_threadpool_bounded(_check, timeout=_CHECK_TIMEOUT_S)
@@ -166,7 +177,12 @@ def register(app: FastAPI, ctx) -> None:
         Refuses (400) a named backend `setup-llama --backend` does not accept
         on this platform and CPU architecture, with its reason.
 
-        Refuses (409) only when a runtime job is already running. A concurrent
+        Fetches and tests the build beside the installed one, waits until no reply is running
+        (``runtime_exchange.Exchange``), replaces it and loads the chat model again. A named
+        backend that does not work here leaves the installed one in place.
+
+        The same request while it runs answers with the running job; another one is refused
+        (409). A concurrent
         `localm update` re-provision or a bare terminal `setup-llama` is refused
         by the job itself, via setup-llama's own cross-process provisioning
         lock."""
@@ -231,20 +247,26 @@ def register(app: FastAPI, ctx) -> None:
             backend = wanted or installed or "auto"
             if backend == "custom":
                 raise HTTPException(400, _CUSTOM_BUILD_REFUSAL)
-        if jobs.has_running("runtime-update"):
-            raise HTTPException(409, "A runtime update is already running.")
-
         args = ["setup-llama", "--backend", backend]
         if rollback:
             args += ["--rollback"]
         elif tag:
             args += ["--tag", tag]
-        args += ["--force", "--yes"]
+        args += ["--force", "--yes", "--ask"]
+        if installed:
+            args.append("--only")
         if wanted is None:
             args.append("--keep-choice")
+        if jobs.has_running("runtime-update"):
+            if running.get("args") == args:
+                return {"job_id": running["job"].id}
+            raise HTTPException(409, "Another change of the runtime is running.")
+        from localm.inference.runtime_exchange import Exchange
+        exchange = Exchange()
         job = jobs.start_cli(
-            "runtime-update", args,
+            "runtime-update", args, ready=exchange.ready, after=exchange.after,
             host_label=("llama.cpp runtime update" if installed
                         else "llama.cpp runtime setup"),
             owner=principal_id(request))
+        running.update(args=args, exchange=exchange, job=job)
         return {"job_id": job.id}

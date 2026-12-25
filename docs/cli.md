@@ -1225,7 +1225,8 @@ localm setup-llama --rollback            # back to the build before
 
 - A build is tested before it replaces the installed one. If it does not work on your computer, you are offered another one. If
   it came from `--from` or `--url`, the installed one stays instead.
-- On Windows, unload all models first.
+- You do not have to unload anything first. Replies that are running are finished first, and after 10 minutes they are
+  stopped. A model that answers in `localm run` or `localm mcp` loads again at its next message.
 
 ### localm setup-card
 

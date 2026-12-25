@@ -200,3 +200,14 @@ test("the integrity settings show and save without an update channel", async () 
   await drain();
   assert.deepEqual(patches, [{ integrity_check_at_start: false }]);
 });
+
+test("Repair says that a reply being written stops, only when the runtime is replaced", () => {
+  const w = app([]);
+  const note = () => w.document.getElementById("integrity-repair-stops");
+  w.renderIntegrity({ result: RESULT });
+  assert.equal(note().hidden, true);
+  w.renderIntegrity({ result: { ...RESULT,
+    runtime: { present: true, listed: true, differ: ["llama.dll"], missing: [] } } });
+  assert.equal(note().hidden, false);
+  assert.equal(note().textContent, "A reply that is being written right now stops.");
+});

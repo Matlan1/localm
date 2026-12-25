@@ -123,7 +123,7 @@ from localm.setup_llama.runtime_dir import (
     installed_build, installed_runtime_identity, _repo_runtime_lib, _runtime_pkg_dir,
     _install_runtime_wheel, _PRESERVED_TARGET_FILES, RuntimeInUseError, _clearable_files, _files_in_use,
     _clear_target, _clear_target_or_refuse, _exit_runtime_in_use, _PROVISION_LOCK_OWNER,
-    _replace_target, _staging_path, put_in_place, refuse_runtime_in_use, staged_runtime,
+    _replace_target, _staging_path, put_in_place, staged_runtime,
     ProvisioningBusyError, _provision_lock_path, _provision_lock_holder_pid,
     _provisioning_lock, _exit_provisioning_busy,
 )
@@ -198,7 +198,7 @@ __all__ = [
     "offer_vc_runtime", "set_vc_unattended", "vc_runtime_blocks_load", "vc_runtime_missing",
     "KERNEL_PACKS_MARKER", "kernel_packs_missing",
     "_clear_target", "_clear_target_or_refuse", "_clearable_files", "console",
-    "_replace_target", "_staging_path", "put_in_place", "refuse_runtime_in_use",
+    "_replace_target", "_staging_path", "put_in_place",
     "staged_runtime", "LoadTestNotRun", "BUILD_UNUSABLE_EXIT", "_PROBE_MODEL_FAILED",
     "STAGED_NOTE", "IMAGE_TAG_FOR_LINE", "CUDA_CHECK_FAILED", "record_staged_cuda",
     "staged_cuda_line", "check_staged_cuda_runtime", "cuda_container_check",

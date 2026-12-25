@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextvars
 import dataclasses
 import functools
 import hashlib
@@ -68,7 +69,7 @@ from localm.inference.stop_sequences import StopFilter, apply_stop_matched
 from localm.inference.tool_calling import ToolCallStream
 from localm.inference.protocol import (
     COMPACTING_STATUS, GROWING_CONTEXT_STATUS, LOADING_MODEL_STATUS, ChatChunk, ChatResponse, ChoiceDelta,
-    FullChoice, Message, MtpUsage, PROCESSING_PROMPT_STATUS, SpeculationUsage,
+    FullChoice, Message, MtpUsage, PROCESSING_PROMPT_STATUS, REPLACING_RUNTIME_STATUS, SpeculationUsage,
     StatusText, StreamChoice, UsageInfo, WAITING_FOR_MODEL_STATUS, make_chunk_id,
     is_warn_status, status_code_of, grammar_field,
 )
@@ -191,6 +192,14 @@ _inference_sem: InferenceGate | None = None
 # lifespan runs (a bare create_app() test app / headless import never sets it), so an
 # off-loop caller detects "no loop" and degrades safely instead of racing the registry.
 _server_loop: asyncio.AbstractEventLoop | None = None
+
+# Set when the runtime has been replaced; None while nobody replaces it (runtime_exchange).
+_runtime_hold: asyncio.Event | None = None
+# The chat model loaded again once the runtime is replaced.
+_reload_after: str | None = None
+# True in the context of a request that has pinned a model; _runtime_hold does not stop it.
+_answering_here: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "localm_answering_here", default=False)
 
 # Preemptive model switching (see switch_engine). _switch_desired = most-recent
 # switch request; _switch_loading = model whose load is in flight; _switch_cancel
@@ -872,12 +881,17 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
         if caller_status is not None:
             caller_status(status)
     try:
-        return await _switch_engine_leased(
+        global _reload_after
+        result = await _switch_engine_leased(
             name, make_engine, lease, on_active=on_active, preempt=preempt,
             force=force, activate=activate, skip_if_latched=skip_if_latched, routed=routed,
             on_status=_note_stage, allow_embedding=allow_embedding,
             reserve_ctx=reserve_ctx, keep_others=keep_others, own_pins=own_pins,
             claim=claim, ram_ok=ram_ok, spare_busy=spare_busy)
+        if (preempt and _runtime_hold is not None
+                and result.get("status") in ("loaded", "already_active")):
+            _reload_after = name
+        return result
     except SwitchRefused as exc:
         if not routed:
             from localm.inference.backends.base import ModelRefusedError
@@ -3524,6 +3538,11 @@ async def get_engine(model_name: str | None, *, load: bool = True,
     """
     global _engines, _engines_lru, _active_model_name, _default_model_name, _last_active_model_name, _inference_sems, _engine, _inference_sem
 
+    if _runtime_hold is not None and not _answering_here.get():
+        if on_status is not None:
+            on_status(REPLACING_RUNTIME_STATUS)
+        await _runtime_hold.wait()
+
     # Back-compat: if a test or script set _engine directly, import it into the multi-model dicts
     if _engine is not None and _engine.display_name not in _engines:
         _engines[_engine.display_name] = _engine
@@ -3811,6 +3830,14 @@ def _unload_busy_confirm_detail(name: str, engine) -> str:
     *engine* still has requests in flight."""
     return (f"'{name}' is in use ({_in_use_description(name, engine)}); "
             "unloading it anyway stops it and cuts off the reply it is writing")
+
+
+def user_unloads(model: str | None) -> None:
+    """A request unloads *model*, or every model (None): it is not loaded again after a
+    replacement of the runtime."""
+    global _reload_after
+    if model is None or model == _reload_after:
+        _reload_after = None
 
 
 async def unload_all_models(*, force: bool = False, media: bool = False) -> dict:
@@ -8267,6 +8294,7 @@ def _pin(engine) -> None:
     engine out from under an in-flight request. The count itself lives in
     residency.pin_engine, the one guarded mutation site for active_requests."""
     residency.pin_engine(engine)
+    _answering_here.set(True)
 
 
 def _unpin(engine) -> None:
@@ -8309,9 +8337,11 @@ def driving_engine(engine):
             503, f"The model '{name}' is being unloaded and cannot run this "
             "task now; retry once it has finished unloading.")
     _touch_activity(name)
+    held = _answering_here.set(True)
     try:
         yield engine
     finally:
+        _answering_here.reset(held)
         _unpin(engine)
         _touch_activity(name)
 

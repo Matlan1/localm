@@ -169,7 +169,6 @@ export const REMEDIES = {
       "once the update has finished, run: localm integrity --repair",
       "once it has finished, run: localm integrity --repair"] },
     { "to": "remedy.repairFiles", "may": "settings", "says": [
-      ", then run: localm integrity --repair",
       "; then run: localm integrity --repair",
       "localm integrity --repair",
       "; run localm update --repair to bring every part to the installed version",
