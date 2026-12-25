@@ -31,6 +31,7 @@ class Said(str):
 # Every reason: its group and its sentence, which names at most three names.
 REASONS = {
     "order": ("order", 'your task says "{}"'),
+    "nothing": ("nothing", '"run nothing" is on'),
     "denied": ("denied", "running tests was not allowed"),
     "checks": ("denied", "running the project's checks was not allowed"),
     "missing": ("missing", "{} is not installed"),

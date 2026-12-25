@@ -9,7 +9,7 @@ import re
 import sys
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any, Callable, Optional, Union
 
 from localm.pathsafe import is_unc_or_device_path
 from .. import languages
@@ -1493,9 +1493,18 @@ _BUILD_RUNNERS = {"maven": "maven", "gradle": "gradle", "dotnet": "dotnet",
                   "ctest": "cmake", "cmake": "cmake", "meson": "meson", "make": "make"}
 
 
-def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel, variables: dict | None = None) -> ToolResult:
+SWITCHED_OFF = "running was switched off"
+
+
+def _switched_off() -> ToolResult:
+    return replace(ToolResult.error(SWITCHED_OFF), tests_state="none", shown=SWITCHED_OFF)
+
+
+def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel, variables: dict | None = None,
+              may_start: Optional[Callable[[], bool]] = None) -> ToolResult:
     """Run a build-tool ``TestPlan``: its steps in order, stopping at the first
-    that fails, with *variables* in their environment; *extra_args* go to the last (test) step. A *path* other than
+    that fails, with *variables* in their environment; *extra_args* go to the last (test) step. No
+    step starts once *may_start* says no. A *path* other than
     the whole project is refused with the runner's own way to pick tests."""
     from ..testrunners import FILTER_HINTS, run_env
     if path and path not in (".", "./"):
@@ -1521,6 +1530,8 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel, variables: di
             launch = _launch_form(cmd)
         except CommandNotRunnable as e:
             return ToolResult.error(str(e))
+        if may_start is not None and not may_start():
+            return _switched_off()
         result = run_subprocess(launch, cwd, timeout=plan.timeout, env=env, cancel=cancel)
         if result.not_found:
             return ToolResult.error(f"{label} step: {cmd[0]} was not found. Make sure "
@@ -1707,7 +1718,7 @@ def _cargo_path_args(cwd: Path, path: str) -> list[str]:
 
 
 def _run_build(cwd: Path, kind: str, path: str, extra_args: str, cancel,
-               plan=None, variables: dict | None = None) -> ToolResult:
+               plan=None, variables: dict | None = None, may_start: Optional[Callable[[], bool]] = None) -> ToolResult:
     """Run the build-tool *kind*'s tests in *cwd* (*plan* when already built).
     A *path* inside a module folder of the build (``testrunners.module_of``)
     runs only that module's tests from the root build."""
@@ -1721,7 +1732,7 @@ def _run_build(cwd: Path, kind: str, path: str, extra_args: str, cancel,
             plan = build_plan(kind, cwd)
     except NotRunnable as e:
         return ToolResult.error(str(e))
-    return _run_plan(cwd, with_build_type(plan, extra_args), path, extra_args, cancel, variables)
+    return _run_plan(cwd, with_build_type(plan, extra_args), path, extra_args, cancel, variables, may_start)
 
 
 def tool_run_tests(
@@ -1766,16 +1777,17 @@ def tool_run_tests(
 
 
 def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _changed=None,
-               variables: dict | None = None) -> ToolResult:
-    """:func:`tool_run_tests` for a *path* and *extra_args* that lie in the project, with *variables* in its environment."""
+               variables: dict | None = None, may_start: Optional[Callable[[], bool]] = None) -> ToolResult:
+    """:func:`tool_run_tests` for a *path* and *extra_args* that lie in the project, with *variables* in its environment.
+    No program starts once *may_start* says no."""
     part = _part_of(cwd, path)
     if part is not None:
         root, rel = part
-        inner = _run_tests(root, runner, rel, extra_args, _cancel, variables=variables)
+        inner = _run_tests(root, runner, rel, extra_args, _cancel, variables=variables, may_start=may_start)
         folder = root.relative_to(cwd.resolve()).as_posix()
         return replace(inner, output=f"<folder>{folder}/</folder>\n{inner.output}")
     if runner in _BUILD_RUNNERS:
-        return _run_build(cwd, _BUILD_RUNNERS[runner], path, extra_args, _cancel, variables=variables)
+        return _run_build(cwd, _BUILD_RUNNERS[runner], path, extra_args, _cancel, variables=variables, may_start=may_start)
     if runner == "auto":
         own = _path_language(cwd, path, _changed)
         if own is not None:
@@ -1786,7 +1798,7 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
             return ToolResult.error(str(value))
         if kind == "plan":
             return _run_build(cwd, _BUILD_RUNNERS[value.runner], path, extra_args,
-                              _cancel, plan=value)
+                              _cancel, plan=value, may_start=may_start)
         cmd = value
         if _is_python_pytest(cmd):
             python = find_project_python(cwd)
@@ -1856,6 +1868,8 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
     except CommandNotRunnable as e:
         return ToolResult.error(str(e))
     from ..testrunners import TEST_IDLE_TIMEOUT_S
+    if may_start is not None and not may_start():
+        return _switched_off()
     result = run_subprocess(launch, cwd, timeout=None, cancel=_cancel,
                             idle_timeout=TEST_IDLE_TIMEOUT_S, env=test_env(cmd, variables))
 

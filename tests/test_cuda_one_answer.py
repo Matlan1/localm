@@ -65,8 +65,8 @@ CASES = [
      "needs a newer Linux, with glibc 2.34 or newer; found: 2.31"),
     ((RTX_3060, ["8.6"], "13.0", LINUX, "2.36", "arm64"), "arm",
      "needs a Blackwell card or newer on this ARM PC"),
-    (("NVIDIA GB200", ["10.0"], "13.5", LINUX, "2.36", "arm64"), "system",
-     "needs a newer Linux, with glibc 2.38 or newer; found: 2.36"),
+    (("NVIDIA GB200", ["10.0"], "13.5", LINUX, "2.31", "arm64"), "system",
+     "needs a newer Linux, with glibc 2.34 or newer; found: 2.31"),
 ]
 
 
@@ -96,7 +96,7 @@ def test_where_cuda_cannot_run_every_part_says_so(pc, machine, reason, sentence)
     (RTX_3060, ["8.6"], "new", LINUX, "2.39"),
     (RTX_3060, ["8.6"], "13.0", LINUX),                    # a Linux without glibc
     (RTX_3060, ["8.6"], "13.0", LINUX, "two"),
-    ("NVIDIA GB200", ["10.0"], "13.5", LINUX, "2.39", "arm64"),
+    ("NVIDIA GB200", ["10.0"], "13.5", LINUX, "2.35", "arm64"),
 ])
 def test_what_runs_or_is_not_known_is_tried(pc, machine):
     det = pc(*machine)
@@ -108,7 +108,7 @@ def test_what_runs_or_is_not_known_is_tried(pc, machine):
 
 @pytest.mark.parametrize("arch, system, glibc", [("x64", WIN, ""), ("x64", LINUX, "2.39"), ("x64", LINUX, "2.35"),
                                                  ("x64", LINUX, "2.31"), ("arm64", LINUX, "2.39"),
-                                                 ("arm64", LINUX, "2.36")])
+                                                 ("arm64", LINUX, "2.31")])
 def test_the_list_of_setup_and_its_questions_agree(pc, monkeypatch, arch, system, glibc):
     monkeypatch.setattr(sl, "_flush_stdin", lambda: None)
     for caps in ([], ["3.5"], ["5.2"], ["6.1"], ["7.0"], ["7.5"], ["8.6"], ["8.9"], ["9.0"], ["10.3"], ["12.0"],

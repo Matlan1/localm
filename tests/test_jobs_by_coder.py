@@ -185,7 +185,22 @@ def test_the_terminal_says_the_time_in_words(kind, schedule, words, stored):
     job = JobStore().add(_job(schedule_kind=kind, schedule=schedule))
     assert f"[coder, {words}, " in _job_command("list").output
     assert _job_dict(job)["when"] == time_of(job), "what the Jobs page reads"
+
     assert f"  schedule:    {words}{stored}\n" in _job_command("show", job.id).output
+
+
+@pytest.mark.parametrize("ahead", [0, 330, -480])
+def test_the_page_and_the_card_learn_how_far_the_machines_clock_is_from_utc(monkeypatch, ahead):
+    from types import SimpleNamespace
+
+    from localm.plugins.builtin.jobs import scheduler
+    from localm.plugins.builtin.jobs.plug import _job_dict
+    from localm.plugins.coder.schedules import facts
+    monkeypatch.setattr("localm.plugins.lookup.is_available", lambda name: True)
+    monkeypatch.setattr(scheduler, "time", SimpleNamespace(
+        time=time.time, localtime=lambda *_a: SimpleNamespace(tm_gmtoff=ahead * 60)))
+    job = _job()
+    assert _job_dict(job)["utc_offset"] == ahead == facts(job, stored=True)["utc_offset"]
 
 
 def test_it_may_look_and_a_person_in_its_window_is_asked(started_by_the_coder, monkeypatch):

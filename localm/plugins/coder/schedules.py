@@ -19,7 +19,7 @@ from typing import Callable, Optional
 
 from localm.audit import mode_writes
 
-from . import schedule_choices
+from . import schedule_choices, schedule_rights
 from .mcp_launch import _BATCH, _SCRIPTS
 from .shell_guard import _INTERPRETERS
 
@@ -45,6 +45,11 @@ _SYSTEMS_SCHEDULER = re.compile(
     r"(?i)(?:^|[;&|]\s*|\bcmd(?:\.exe)? /c\s+)\W?(?:sudo )?(?:"
     r"schtasks(?:\.exe)?\b.*\s/create\b|crontab\b(?!.*\s-l\b)|Register-ScheduledTask\s+-"
     r"|(?:powershell|pwsh)\b(?!.*Get-Help).*\bRegister-ScheduledTask\s+-)")
+
+# A command about that scheduler that sets nothing up.
+_LOOKS_AT_SCHEDULER = re.compile(
+    r"(?im)(?:^|[;&|(]\s*)(?:sudo )?(?:crontab|schtasks|(?:which|where|whereis|command -v) (?:cron|at)\b"
+    r"|systemctl\b.*\b(?:timers?|crond?)\b|\w+-ScheduledTask)")
 
 
 # The same in the text of a file, a cron line or a systemd timer included.
@@ -132,7 +137,7 @@ _SET_UP = re.compile(
     r"|agreg\w+|program[ae]\w*)\b")
 _NOT = re.compile(r"(?i)\b(?:no|not|never|already|kein\w*|nicht|bereits|pas|déjà|ya)\b|n't\b")
 _HINT = ("LocaLM does regular work itself. Call schedule_job with when, and with the whole task in "
-         "words: a coder does it each time, so it needs no script. The user sees it on a card. ")
+         "words: a coder does it each time, so it needs no script. The user sees it here in the conversation. ")
 # Words of a request or a job's task that may mean a script without naming it.
 _SOME_SCRIPT = re.compile(r"(?i)s[ck]ript|guion|program|batch|脚本")
 _READ_AT_MOST = 1_000_000
@@ -336,6 +341,7 @@ def facts(job, stored: bool) -> dict:
     return {
         "id": job.id, "name": job.name, "task": job.prompt, "folder": job.cwd,
         "scope": job.scope, "programs": job.allow_shell, "when": when(job),
+        "utc_offset": _jobs("scheduler").utc_offset(),
         "paid": _paid_by(job), "private": not mode_writes(job.session_mode),
         "stored": stored, "on": job.enabled, "ran_at": store.ran_at(job),
         "next_run": _jobs("scheduler").next_run(job) if job.enabled else None,
@@ -455,6 +461,31 @@ class Schedules:
         self.asked = {**call, "when": first or call["when"]}
         return call, taken, times
 
+    def rights(self, task, programs) -> tuple:
+        """``(programs, note)`` for a job with *task*. What the model says counts, with one question back at the
+        most in a task (:mod:`.schedule_rights`): *note* "words" where the request asks for no program and the
+        task is not plain work on files, "starts" for a task that orders one without the right to, both with
+        None. A task of work on files alone gets no right to programs the first time it is given (*note*
+        "files")."""
+        task = _text(task)
+        key = " ".join(task.casefold().split())
+        if not task or programs not in (None, True, False) or key in self._judged:
+            return programs, ""
+        ask = ""
+        if schedule_rights.plain(self._request) and programs is not False:
+            if schedule_rights.only_files(task):
+                self._judged.add(key)
+                self.asked = {**(self.asked or {}), "programs": False}
+                return False, "files"
+            ask = "words"
+        elif programs is False and schedule_rights.starts(task):
+            ask = "starts"
+        if not ask or "asked" in self._judged:
+            return programs, ""
+        self._judged.add("asked")
+        self.asked = {**(self.asked or {}), "programs": None}
+        return None, ask
+
     def _check(self, job, jobs: list):
         """The job that is *job* already, or None. Raises :class:`Refused` at a limit."""
         everything = [*jobs, *self._unsaved.values()]
@@ -490,7 +521,7 @@ class Schedules:
     def new_task(self, request: str, created=()) -> None:
         """A task with the user's words *request* begins; *created* are the files the
         session created before it. *asked* is the last call that set nothing up (:meth:`fill`)."""
-        self._told, self.asked = set(), None
+        self._told, self.asked, self._judged = set(), None, set()
         self._stopped, self._passed = "", ""
         self._request, self._before = request or "", frozenset(created)
         self._set_up_before = len(self.set_up)
@@ -535,11 +566,14 @@ class Schedules:
     def after_answer(self, text: str, asks: bool = False) -> Optional[str]:
         """What the model reads after an answer while the regular work asked for has no job, or None. It
         needs a sign that the model turned to the system's scheduler, or a time of day in the request
-        and an answer that *asks* the user nothing."""
+        and an answer that *asks* the user nothing. Only without such a sign it names a way to decline."""
         if self._wished() and any(_SCHEDULER_NAMES.search(part) and _SET_UP.search(part) and not _NOT.search(part)
                                   for part in _SENTENCE.split(text)):
             self._told.add("sent away")
         hint = self._hint("answer", self._wished() and (self._told or (not asks and _asks_again(self._request, True))))
+        if self._told - {"answer"} or _LOOKS_AT_SCHEDULER.search(self._passed):
+            return hint and ("[not scheduled] The user's request stands and nothing is set up yet. " + hint + "Do it now. "
+                             "If a command was refused, that only means that it is not done that way.")
         return hint and ("[not scheduled] Nothing is set up yet. " + hint + "Only if the user wants no such job, "
                          "begin your reply with [no tool needed] and give your answer again.")
 

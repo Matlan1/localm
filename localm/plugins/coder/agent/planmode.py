@@ -111,6 +111,7 @@ class _PlanModeMixin:
         def _emit(self, event_type: str, **data) -> None: ...
         def _add_user(self, content) -> None: ...
         def _with_pending_undo_notes(self, content) -> Any: ...
+        def _run_nothing_note(self) -> str: ...
 
     _plan_mode: bool = False
     # (auto_approve, verify_cmd) as they were before an approved plan switched
@@ -162,12 +163,15 @@ class _PlanModeMixin:
         return ToolResult.error(text)
 
     def _add_user_with_plan_note(self, content) -> None:
-        """Add user message *content*, with the plan-mode reminder appended
-        while plan mode is on."""
+        """Add user message *content*, with the reminder of plan mode and of the switch
+        "run nothing" appended while each is on."""
         if self.plan_mode:
             from localm.textguard import compose
             content = compose(content, "\n\n" + plan_mode_note(
                 "ask_user" not in getattr(self, "disabled_tools", frozenset())))
+        if note := self._run_nothing_note():
+            from localm.textguard import compose
+            content = compose(content, "\n\n" + note)
         self._add_user(self._with_pending_undo_notes(content))
 
     def _begin_plan_autorun(self) -> Optional[Any]:

@@ -1235,7 +1235,7 @@ def _by_part(cwd: Path, files: list[str]) -> dict[Path, list[str]]:
 
 
 def _run_part(cwd: Path, root: Path, files: list[str], cancel: Optional[Callable], changed: set[str],
-              outcome: SessionRun) -> list[tuple[str, str]]:
+              outcome: SessionRun, may_start: Optional[Callable[[], bool]] = None) -> list[tuple[str, str]]:
     """Run the test *files*, of one language in the part *root* of the project, with the tool that part has for them and
     without a download. ``(state, output)`` of each run that says something about them; *outcome* takes in the others.
     *changed* are the files the task changed."""
@@ -1256,7 +1256,7 @@ def _run_part(cwd: Path, root: Path, files: list[str], cancel: Optional[Callable
     runs = []
     for mine, path, picks in picked(tool, root, list(inside)):
         done = shell._run_tests(root, tool, path, " ".join(filter(None, (picks, entry.names_tests, *entry.offline))), cancel,
-                                variables=dict(entry.offline_env))
+                                variables=dict(entry.offline_env), may_start=may_start)
         text, code, asked = done.test_output or done.output, (done.why or {}).get("code", ""), [inside[f] for f in mine]
         if done.tests_ran:
             left = own_run.unproven(tool, root, mine, text)
@@ -1325,11 +1325,12 @@ def runners_of(cwd: Path) -> list:
 
 
 def run_session_tests(cwd: Path, files: list[str], cancel: Optional[Callable[[], bool]] = None,
-                      changed: Iterable[str] = ()) -> SessionRun:
+                      changed: Iterable[str] = (), may_start: Optional[Callable[[], bool]] = None) -> SessionRun:
     """Run the test *files* (relative to *cwd*), each language with the
     project's own runner, stopping a run only when it prints nothing and uses no CPU for
     ``TEST_IDLE_TIMEOUT_S`` seconds. No run downloads anything, and one that ends red failed only when its output shows it
-    (``own_run``). A file of which nothing is known then is listed in ``unrun``. *changed* are the files the task changed."""
+    (``own_run``). A file of which nothing is known then is listed in ``unrun``, as is each one left once *may_start*, asked
+    before every program, says no. *changed* are the files the task changed."""
     from . import own_run
     from .testcalls import PASSED, all_skipped, verdict
     from .testresults import FAILED, NONE, RAN, UNSURE, read_failed, read_run, test_env, test_program
@@ -1348,7 +1349,7 @@ def run_session_tests(cwd: Path, files: list[str], cancel: Optional[Callable[[],
             _run_alone(cwd, name, mine) if name in _BY_FILE and mine else [mine])]:
         if kind not in _BY_FILE:
             runs = [run for root, mine in _by_part(cwd, members).items()
-                    for run in _run_part(cwd, root, mine, cancel, set(changed), outcome)]
+                    for run in _run_part(cwd, root, mine, cancel, set(changed), outcome, may_start)]
             states += [state for state, _ in runs]
             outputs += [text for _, text in runs]
             continue
@@ -1356,6 +1357,8 @@ def run_session_tests(cwd: Path, files: list[str], cancel: Optional[Callable[[],
             continue
         found, missing = _command(cwd, kind, members)
         reason = missing if found is None else own_run.cannot_start(cwd, test_program(found) or "", " ".join(found[1:]))
+        if may_start is not None and not may_start():
+            reason = shell.SWITCHED_OFF
         if found is None or reason:
             outputs.append(outcome.leave(members, reason or ""))
             continue

@@ -901,8 +901,9 @@ def failure_log() -> Path:
 
 
 def run_uv(args: list[str], emit: Callable[[str], None], plan: Plan, *, step: str,
-           allow_fail: bool = False) -> int:
-    """``uv ARGS`` for the step named *step*, as :func:`_run` runs it. Each try
+           allow_fail: bool = False, uv: Optional[Path] = None) -> int:
+    """``uv ARGS`` for the step named *step*, as :func:`_run` runs it, with the uv at *uv*
+    when that is there. Each try
     also reinstalls the packages that are only partly there. After a failure the
     cause is named in the log and recorded, and the command is tried again: by
     itself when waiting can help, else when the person says yes. Returns 0 when
@@ -910,14 +911,17 @@ def run_uv(args: list[str], emit: Callable[[str], None], plan: Plan, *, step: st
     is given up: the exit code with *allow_fail*, else raises StepFailed."""
     tools = failure_tools()
     again = False
+    def argv(*given: str) -> list[str]:
+        return [str(uv), *given] if uv is not None and uv.is_file() else uv_argv(*given)
+
     while True:
         lines: list = []
         broken_possible = _REPAIR["on"] or failure_log().is_file()
         extra = tools.repair_args(["uv", *args], ROOT) if broken_possible else []
         if extra:
             emit(tools.FETCHED_AGAIN + ", ".join(tools.forget_args(extra)[2:]))
-            _run(uv_argv(*tools.forget_args(extra)), emit, plan, allow_fail=True)
-        code = _run(uv_argv(*args, *extra), emit, plan, allow_fail=True, collect=lines)
+            _run(argv(*tools.forget_args(extra)), emit, plan, allow_fail=True)
+        code = _run(argv(*args, *extra), emit, plan, allow_fail=True, collect=lines)
         if code == 0:
             return 0
         text = tools.clean_text("\n".join(lines))
@@ -1158,8 +1162,11 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
         if not spec:
             emit("No PyTorch stack needed for this backend (GGUF chat does not use it).")
             return
+        # The uv of LocaLM's own list, whatever uv this PC has.
+        listed = venv_python(ROOT).with_name("uv.exe" if os.name == "nt" else "uv")
+
         def torch_uv(args: list[str], step: str) -> int:
-            return run_uv(args, emit, plan, step=step, allow_fail=True)
+            return run_uv(args, emit, plan, step=step, allow_fail=True, uv=listed)
 
         if spec == "-e .[gpu]":
             codes = [torch_uv(["pip", "install", "-p", ".venv", "-e", ".[gpu,audio]"],

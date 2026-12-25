@@ -555,8 +555,103 @@ def test_the_list_of_what_to_read_holds_no_text_and_says_what_falls_out_unread(p
     _learn()
     page.save("c1", *(f"Message {n} about nothing." for n in range(4)))
     body = position._noted_file(plug._chat_store(None).path).read_text(encoding="utf-8")
-    assert list(json.loads(body)) == ["t3", "t4", "t5"] and "nurse" not in body
+    assert list(json.loads(body)) == ["t3", "t4", "t5", position._MORE] and "nurse" not in body
     assert sum("too long ago" in r.getMessage() for r in caplog.records) == 1        # t2; t1 was read
+
+
+def test_a_chat_that_is_stored_after_a_newer_one_was_summarised_gets_its_summary(page):
+    settled = plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000
+    page.answered(late := page.said(LONG))
+    page.now += 60_000
+    page.save("c1", "We want to repair the old piano in the living room before Easter.", wait=settled)
+    model = _learn()[1]
+    assert len(model.summed) == 1
+    page.store("late", late)
+    _learn(model)
+    assert len(model.summed) == 2 and "Danube" in model.summed[1]
+    page.store("c1", title="renamed", pinned=True)
+    assert len(_learn(model)[1].summed) == 2
+
+
+def _as_the_build_before_reads_it(path):
+    """What ``noted`` of localm#3818 keeps of the file *path*, which that build then writes."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    return {n: e for n, e in data.items()
+            if isinstance(e, list) and len(e) == 2 and position._is_time(e[0]) and e[1] in range(4)}
+
+
+def test_an_update_from_the_build_before_and_the_way_back_repeat_and_lose_nothing(page):
+    settled = plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000
+    page.save("c1", LONG, wait=settled)
+    model = _learn()[1]
+    page.save("c1", NURSE)
+    path = position._noted_file(plug._chat_store(None).path)
+    for _build in range(2):
+        old = _as_the_build_before_reads_it(path)
+        assert list(old) == ["t1", "t2"]
+        path.write_text(json.dumps(old), encoding="utf-8")          # as that build writes it
+    page.now += settled
+    assert _learn(model)[1].read[1:] == ["Assistant: I see.\nUser: " + NURSE]
+    assert len(model.summed) == 2 and len(_facts("episodic")) == 1
+    path.write_text(json.dumps(_as_the_build_before_reads_it(path)), encoding="utf-8")
+    assert len(_learn(model)[1].summed) == 2 and len(model.read) == 2
+
+
+def test_a_summary_that_is_still_due_at_the_update_is_not_taken_for_done(page, monkeypatch):
+    page.now = time.time() * 1000 - 200_000                         # too fresh for a summary
+    page.answered(late := page.said(LONG))
+    page.now += 60_000
+    page.save("c1", "We want to repair the old piano in the living room before Easter.")
+    model = _learn()[1]
+    assert not model.summed
+    path = position._noted_file(plug._chat_store(None).path)
+    path.write_text(json.dumps(_as_the_build_before_reads_it(path)), encoding="utf-8")
+    monkeypatch.setattr(plug, "EPISODIC_SETTLE_SECONDS", 0.0)
+    assert len(_learn(model)[1].summed) == 1
+    page.store("late", late)
+    assert len(_learn(model)[1].summed) == 2 and "Danube" in model.summed[1]
+
+
+def test_a_separator_in_a_message_does_not_bring_its_reply_into_the_summary(tmp_path):
+    log = tmp_path / "s.jsonl"
+    log.write_text("".join(json.dumps({"type": kind, "data": data}, ensure_ascii=False) + "\n" for kind, data in (
+        ("user", {"content": "one\u2028two", "learn": False}), ("llm", {"content": "about one and two"}),
+        ("user", {"content": "three"}), ("llm", {"content": "about three"}))), encoding="utf-8")
+    text = plug._session_text(log, by_itself=True)
+    assert "about three" in text and "one" not in text
+
+
+def test_what_is_beside_the_messages_goes_with_them_and_is_no_message(page, monkeypatch):
+    path = position._noted_file(plug._chat_store(None).path)
+    page.save("c1", LONG, wait=plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000)
+    _learn()
+    assert json.loads(path.read_text(encoding="utf-8"))[position._MORE] == {"summed": ["t1"], "silent": []}
+    monkeypatch.setattr(position, "_MAX_NOTED", 2)
+    page.save("c1", NURSE, TENNIS)
+    assert list(position.noted(plug._chat_store(None).path)) == ["t2", "t3"]
+    page.client.delete("/api/conversations/c1")
+    assert json.loads(path.read_text(encoding="utf-8")) == {position._MORE: {"summed": [], "silent": []}}
+
+
+@pytest.mark.parametrize("answer, asked", [("fail", 3), ("", 1)])
+def test_a_chat_without_a_usable_summary_is_not_asked_for_again_and_again(page, answer, asked):
+    from localm.memory import ConsolidationModelError
+    calls = []
+
+    def model(prompt):
+        if '"facts"' in prompt:
+            return '{"facts": []}'
+        calls.append("Danube" in prompt)
+        if answer == "fail":
+            raise ConsolidationModelError("no")
+        return answer
+
+    page.save("c1", LONG, wait=plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000)
+    page.save("chatter", "Hi.", wait=plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000)
+    for n in range(5):
+        page.save("other", f"Number {n}.")                          # the model answers something each time
+        _learn(model)
+    assert calls.count(True) == asked, calls
 
 
 def test_what_is_learned_from_is_said(page, modes, monkeypatch, caplog):

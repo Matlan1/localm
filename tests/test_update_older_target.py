@@ -267,6 +267,29 @@ def test_an_older_release_chosen_by_version_gets_the_bridges_and_a_new_list(
     assert updater_handoff._ready_older(tmp_path, new, "0.3.0", None) == []
 
 
+@pytest.mark.parametrize("ending", ["\n", "\r\n"])
+def test_an_older_release_whose_program_stops_at_decord_gets_this_builds_handling(
+        tmp_path, ending):
+    """localm 0.3.4 to 0.3.7b2 chosen with ``--to``: their update program gets the lines
+    this build has, and the list of the files is made after that. This build needs none."""
+    from localm import update_package, updater, updater_components, updater_handoff
+    here = (REPO / updater._PACKAGES).read_text(encoding="utf-8")
+    older = here
+    for old, new in updater._PACKAGES_REPAIR:
+        assert older.count(new) == 1
+        older = older.replace(new, old)
+    root = tmp_path / "new"
+    um.write(root, {"VERSION": "0.3.6"})
+    path = root / updater._PACKAGES
+    path.parent.mkdir(parents=True)
+    path.write_bytes(older.replace("\n", ending).encode("utf-8"))
+    updater_handoff._list_anew(root, "0.3.6")
+    assert len(updater_handoff._ready_packages(root, "0.3.6")) == 1
+    assert path.read_text(encoding="utf-8") == here
+    update_package.check(root, "0.3.6", updater_components.stated_components)
+    assert updater_handoff._ready_packages(root, "0.3.6") == []
+
+
 @pytest.mark.parametrize("prints, stderr, ok", [
     ("localm, version 2", "a warning after it\n", True),
     ("localm, version 2", "localm, version 3\n", True),

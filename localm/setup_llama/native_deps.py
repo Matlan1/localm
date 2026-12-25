@@ -37,6 +37,11 @@ _LIBGOMP_DEB_URL = "https://snapshot.debian.org/file/855f73e203af87b85693b43b807
 _LIBGOMP_DEB_SHA256 = "4530c95aefa48e33fd8cf4acbe5c4b559dbe7bdf4c56469986c83a203982cef1"
 
 
+#: The same package for ARM64: address and sha256.
+_LIBGOMP_ARM64 = ("https://snapshot.debian.org/file/932a21ab21e4f7bf6eded7e036af30bc075f8979",
+                  "813af2e0b8ba0a7cea18c988cd843412ef6d0415700fc860d62816750e741670")
+
+
 _LIBGOMP_DEB_MIN_BYTES = 20_000  # catches an HTML/error substitute for the real file
 
 
@@ -57,6 +62,9 @@ Full GPLv3 text: https://www.gnu.org/licenses/gpl-3.0.txt
 # Hat 9 and its relatives). It runs from glibc 2.34 on.
 _LIBSTDCXX_DEB_URL = "https://snapshot.debian.org/file/c2f22d81242d5746085c52a48fd6fa1dc800df59"
 _LIBSTDCXX_DEB_SHA256 = "eff8b9a4595c03a492ed5343301b62fd3cac0f471e3445952e8d9b84e4e51db3"
+#: The same package for ARM64: address and sha256.
+_LIBSTDCXX_ARM64 = ("https://snapshot.debian.org/file/0e99e3091cac368e83a160d9d8ece0f4f7528dad",
+                    "0b22681b2c84add5f28431cdbd9fd500ea803a8a739680196dd4d690e1552ac6")
 _LIBSTDCXX_LICENSE_NOTICE = (
     _LIBGOMP_LICENSE_NOTICE
     .replace("libgomp.so.1 (GCC's OpenMP runtime)", f"{elf_deps.LIBSTDCXX} (GCC's C++ library)")
@@ -190,7 +198,9 @@ def _bundle_newer_libstdcxx(target: Path, so_files: list) -> None:
     it cannot be fetched."""
     has = elf_deps.system_glibcxx()
     needs = max((elf_deps.glibcxx(f) for f in so_files), default=())
-    if not (has and has < needs <= elf_deps.LIBSTDCXX_HAS and _sl._machine_arch() == "x64"):
+    address = {"x64": (_LIBSTDCXX_DEB_URL, _LIBSTDCXX_DEB_SHA256), "arm64": _LIBSTDCXX_ARM64}.get(
+        _sl._machine_arch())
+    if not (has and has < needs <= elf_deps.LIBSTDCXX_HAS and address):
         return
     notice = target / "LICENSE.libstdcxx"
     if (target / elf_deps.LIBSTDCXX).is_file():
@@ -205,8 +215,8 @@ def _bundle_newer_libstdcxx(target: Path, so_files: list) -> None:
     try:
         with tempfile.TemporaryDirectory() as tmp:
             deb = Path(tmp) / "libstdcxx6.deb"
-            _sl._download(_LIBSTDCXX_DEB_URL, deb)
-            if _sha256_file(deb) != _LIBSTDCXX_DEB_SHA256:
+            _sl._download(address[0], deb)
+            if _sha256_file(deb) != address[1]:
                 raise ArtifactError("the download is not the expected file (sha256)")
             shutil.copy2(_extract_libgomp_from_deb(deb, Path(tmp), elf_deps.LIBSTDCXX),
                          target / elf_deps.LIBSTDCXX)
@@ -247,20 +257,22 @@ def _bundle_missing_native_deps(target: Path) -> None:
     _bundle_newer_libstdcxx(target, so_files)
     if _LIBGOMP_SONAME not in needed or _LIBGOMP_SONAME in provided:
         return
+    url, sha256 = (_LIBGOMP_ARM64 if _sl._machine_arch() == "arm64"
+                   else (_LIBGOMP_DEB_URL, _sl._LIBGOMP_DEB_SHA256))
     console.print(f"[dim]Bundling {_LIBGOMP_SONAME} (OpenMP runtime; upstream's Linux "
                   "builds link it dynamically and ship no copy of their own)[/dim]")
     try:
         with tempfile.TemporaryDirectory() as tmp:
             deb = Path(tmp) / "libgomp1.deb"
-            _sl._download(_LIBGOMP_DEB_URL, deb)
+            _sl._download(url, deb)
             size = deb.stat().st_size
             if size < _sl._LIBGOMP_DEB_MIN_BYTES:
                 raise ArtifactError(f"libgomp1 download too small ({size} bytes)")
             got = _sha256_file(deb)
-            if got != _sl._LIBGOMP_DEB_SHA256:
+            if got != sha256:
                 raise ArtifactError(
                     f"libgomp1 download sha256 mismatch (expected "
-                    f"{_sl._LIBGOMP_DEB_SHA256}, got {got}) - refusing to bundle a "
+                    f"{sha256}, got {got}) - refusing to bundle a "
                     "possibly tampered or wrong file")
             so_path = _extract_libgomp_from_deb(deb, Path(tmp))
             shutil.copy2(so_path, target / _LIBGOMP_SONAME)

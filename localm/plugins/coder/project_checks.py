@@ -228,7 +228,7 @@ def ask_early(agent, due: bool) -> None:
     """With *due*, ask before the first check runs: only when the folder has checks
     that need an answer and there is none, and the request does not forbid to run
     anything."""
-    if not due or agent._no_run_order or agent.checks_asker is None or not agent._predone_checks_apply():
+    if not due or agent.says_no() or agent.checks_asker is None or not agent._predone_checks_apply():
         return
     if stand(agent, "tests")[0] == "open" and names(agent, agent.verify_cmd):
         stand(agent, "tests", agent.verify_cmd, may_ask=True)

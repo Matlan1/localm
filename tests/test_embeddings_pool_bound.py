@@ -231,6 +231,7 @@ class _BlockingEngine:
         self._loaded = True
         self.active_requests = 0
         self.unloading = False
+        self.unload_began = threading.Event()
         self._gate = gate
 
     @property
@@ -238,6 +239,7 @@ class _BlockingEngine:
         return self._loaded
 
     def unload(self):
+        self.unload_began.set()
         self._gate.wait(10.0)
         self._loaded = False
 
@@ -269,6 +271,18 @@ def test_cancelling_a_running_unload_keeps_its_bookkeeping(isolated, monkeypatch
     monkeypatch.setattr(vram_mod, "_EVICT_CANCEL_SETTLE_S", 1.0)
     gate = threading.Event()
     eng = _BlockingEngine("chat-model", gate)
+    submit = asyncio.run_coroutine_threadsafe
+
+    def submit_and_count_from_the_unload(coro, loop):
+        fut = submit(coro, loop)
+        result = fut.result
+
+        def counted(timeout=None):
+            eng.unload_began.wait(30.0)
+            return result(timeout)
+        fut.result = counted
+        return fut
+    monkeypatch.setattr(asyncio, "run_coroutine_threadsafe", submit_and_count_from_the_unload)
     hs._engines["chat-model"] = eng
     hs._engines_lru.append("chat-model")
     hs._inference_sems["chat-model"] = asyncio.Semaphore(1)
@@ -291,6 +305,7 @@ def test_cancelling_a_running_unload_keeps_its_bookkeeping(isolated, monkeypatch
         return status, while_running
 
     status, while_running = asyncio.run(_main())
+    assert eng.unload_began.is_set(), "the unload never began"
     assert while_running[0] is True, (
         "engine.unloading was cleared while its native unload was still running: "
         f"(unloading, loaded, in_lru) = {while_running}")
