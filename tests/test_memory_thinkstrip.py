@@ -150,6 +150,7 @@ def test_run_memory_fails_on_reasoning_only_replies(tmp_path, monkeypatch):
     monkeypatch.setattr(chat_plug, "_home", lambda: tmp_path)
     monkeypatch.setattr(chat_plug, "_memory_root", lambda: tmp_path / "memory")
     monkeypatch.setattr(chat_plug, "_embed_fn", lambda: None)
+    monkeypatch.setattr(chat_plug, "_LOADED_MS", 0.0)
     (tmp_path / "sessions").mkdir()
     rows = [{"type": "user", "data": {"content": "my name is Ada and I prefer metric"}}]
     (tmp_path / "sessions" / "s.jsonl").write_text(

@@ -51,6 +51,7 @@ from typing import Callable, Optional
 
 from localm import livefeed as _livefeed
 from localm import pathscrub
+from localm.cancellation import Cancelled
 from localm.debuglog import dedup_native_stderr, logger
 from localm.inference import load_notices, pretokenizer_guard
 from localm.inference.backends.llamacpp._sizing import VramSizingMixin
@@ -483,7 +484,7 @@ def _record_resolve_success(spec: str) -> None:
 
 
 def resolve_embedding_model_path(*, allow_download: Optional[bool] = None,
-                                  on_progress=None,
+                                  on_progress=None, on_bytes=None,
                                   spec: Optional[str] = None) -> Optional[str]:
     """Resolve the configured embedding model to a GGUF path, or None.
 
@@ -491,7 +492,10 @@ def resolve_embedding_model_path(*, allow_download: Optional[bool] = None,
     value (stripped), without reading or writing the config.
 
     ``on_progress(text)``, when given, receives a line every few seconds while
-    a known model downloads, naming the bytes received so far.
+    a known model downloads, naming the bytes received so far, and
+    ``on_bytes(done, total)`` the same as numbers (*total* None when unknown). A
+    ``Cancelled`` raised by one of them ends the download and is raised here; what was
+    received stays, and the next download goes on from there.
 
     Order: an explicit filesystem path -> a registered model name -> a known key
     (downloaded into <home>/models/embeddings if missing and the net policy allows).
@@ -617,7 +621,7 @@ def resolve_embedding_model_path(*, allow_download: Optional[bool] = None,
             return None
         logger.warning("%s; fetching it again", damaged)
     result = _download_known(spec, repo, filename, dest, allow_download,
-                             on_progress=on_progress)
+                             on_progress=on_progress, on_bytes=on_bytes)
     if result:
         from localm.model_manager.placing import note_own
         note_own(Path(result))
@@ -659,10 +663,11 @@ def _no_progress(_line: str) -> None:
     """An ``on_progress`` that shows nothing."""
 
 
-def _download_progress_class(label: str, on_progress, every: float = 2.0):
+def _download_progress_class(label: str, on_progress, every: float = 2.0, on_bytes=None):
     """A ``tqdm_class`` for ``hf_hub_download`` that draws no bar and passes
-    ``on_progress`` a line naming *label* and the bytes received, at most
-    every *every* seconds. A raising ``on_progress`` is logged and ignored."""
+    ``on_progress`` a line naming *label* and the bytes received, and ``on_bytes`` the
+    bytes received and expected, at most every *every* seconds. An error one of them
+    raises is logged and ignored, except ``Cancelled``, which ends the download."""
     import time as _time
     from huggingface_hub.utils.tqdm import tqdm as _hf_tqdm
 
@@ -685,6 +690,10 @@ def _download_progress_class(label: str, on_progress, every: float = 2.0):
                 done = min(done, int(self._report_total))
             try:
                 on_progress(download_progress_line(label, done, self._report_total))
+                if on_bytes is not None:
+                    on_bytes(done, self._report_total)
+            except Cancelled:
+                raise
             except Exception as e:
                 logger.debug("download progress callback raised: %s", e)
 
@@ -849,36 +858,89 @@ def _pin_mismatch(path: Path, pin: Optional[tuple]) -> Optional[str]:
 
 
 def _download_pinned(name: str, repo: str, filename: str, dest: Path,
-                     pin: tuple, extra: dict) -> Optional[str]:
+                     pin: tuple, extra: dict, on_bytes=None) -> Optional[str]:
     """Download the pinned file into a scratch folder beside *dest*, check its
     sha256 and only then move it to *dest*, so a file that fails the check or is
-    interrupted mid-check never sits at *dest*. Raises RuntimeError on a mismatch."""
-    import os
+    interrupted mid-check never sits at *dest*. A download that was stopped or broke off
+    stays in the scratch folder and goes on from there the next time. While another
+    download of this process runs, *on_bytes* gets how much is there, and can stop the
+    wait. Raises RuntimeError on a mismatch."""
     import shutil
-    import tempfile
 
     from huggingface_hub import hf_hub_download
 
+    from localm.model_manager.pull import _ensure_hf_resumable_download
     from localm.model_source_credentials import get_hf_token
-    scratch = Path(tempfile.mkdtemp(prefix=".download-", dir=str(dest.parent)))
+    while not _PINNED_DOWNLOAD_LOCK.acquire(timeout=0.5):
+        if on_bytes is not None:
+            on_bytes(partial_download_bytes(name), 0)
     try:
-        got = Path(hf_hub_download(repo, filename, local_dir=str(scratch),
-                                   endpoint=_HF_ENDPOINT, revision=pin[0],
-                                   token=get_hf_token(), **extra))
-        actual = file_sha256(got)
-        if actual != pin[1].lower():
+        if dest.is_file() and _pin_mismatch(dest, pin) is None:
+            return str(dest)
+        scratch = _scratch_folder(dest)
+        scratch.mkdir(parents=True, exist_ok=True)
+        _ensure_hf_resumable_download()
+        try:
+            got = Path(hf_hub_download(repo, filename, local_dir=str(scratch),
+                                       endpoint=_HF_ENDPOINT, revision=pin[0],
+                                       token=get_hf_token(), **extra))
+            return _put_in_place(name, got, dest, pin)
+        finally:
+            if not _partials(scratch):
+                shutil.rmtree(scratch, ignore_errors=True)
+    finally:
+        _PINNED_DOWNLOAD_LOCK.release()
+
+
+def _put_in_place(name: str, got: Path, dest: Path, pin: tuple) -> str:
+    """Check the sha256 of *got* and move it to *dest*. Another program that downloaded the
+    same file can hold it or be first; that is waited for, up to 5 seconds. Raises
+    RuntimeError on a mismatch and OSError when the file cannot be moved."""
+    import os
+    tries_left = 20
+    while True:
+        try:
+            if dest.is_file() and _pin_mismatch(dest, pin) is None:
+                return str(dest)
+            actual = file_sha256(got)
+            if actual == pin[1].lower():
+                os.replace(got, dest)
+                return str(dest)
+            got.unlink(missing_ok=True)
             raise RuntimeError(
                 f"the downloaded embedding model {name!r} has sha256 {actual}, not the "
                 f"pinned {pin[1]}; it was not kept")
-        os.replace(got, dest)
-        return str(dest)
-    finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+        except OSError:
+            if not tries_left:
+                raise
+            tries_left -= 1
+            time.sleep(0.25)
+
+
+_PINNED_DOWNLOAD_LOCK = threading.Lock()
+
+
+def _scratch_folder(dest: Path) -> Path:
+    return dest.with_name(f".download-{dest.name}")
+
+
+def _partials(scratch: Path) -> list[Path]:
+    return [p for p in scratch.rglob("*.incomplete") if p.is_file()] if scratch.is_dir() else []
+
+
+def partial_download_bytes(name: str) -> int:
+    """How much of the known embedding model *name* a stopped download left; 0 when
+    nothing. Never raises."""
+    try:
+        _repo, filename = KNOWN_EMBEDDING_MODELS[name]
+        return max((p.stat().st_size for p in _partials(_scratch_folder(_embeddings_dir() / filename))), default=0)
+    except (KeyError, OSError):
+        return 0
 
 
 def _download_known(name: str, repo: str, filename: str, dest: Path,
                     allow_download: Optional[bool], *,
-                    on_progress=None) -> Optional[str]:
+                    on_progress=None, on_bytes=None) -> Optional[str]:
     """Fetch a known embedding GGUF, gated by the network policy.
 
     Every failure path also records into ``last_error()``; both policy
@@ -949,10 +1011,10 @@ def _download_known(name: str, repo: str, filename: str, dest: Path,
         dest.parent.mkdir(parents=True, exist_ok=True)
         logger.info("downloading embedding model %s/%s (one-time)...", repo, filename)
         extra: dict = {"tqdm_class": _download_progress_class(
-            f"the embedding model {name}", on_progress or _no_progress)}
+            f"the embedding model {name}", on_progress or _no_progress, on_bytes=on_bytes)}
         pin = _EMBEDDING_PINS.get((repo, filename))
         if pin is not None:
-            return _download_pinned(name, repo, filename, dest, pin, extra)
+            return _download_pinned(name, repo, filename, dest, pin, extra, on_bytes)
         got = hf_hub_download(repo, filename, local_dir=str(dest.parent),
                               endpoint=_HF_ENDPOINT, token=get_hf_token(), **extra)
         # hf may nest under the repo dir; normalise to dest.
@@ -960,6 +1022,8 @@ def _download_known(name: str, repo: str, filename: str, dest: Path,
         if got_p.resolve() != dest.resolve() and got_p.is_file():
             return str(got_p)
         return str(dest) if dest.is_file() else (str(got_p) if got_p.is_file() else None)
+    except Cancelled:
+        raise
     except Exception as e:
         _record_resolve_failure(
             name, f"embedding model {name!r} download failed ({e}); lexical-only")
@@ -1564,8 +1628,11 @@ class IsolatedEmbedder(VramSizingMixin):
         be individually short while the aggregate passes. The single-GPU case
         uses _check_vram()."""
         from localm.config import load_config
-        from localm.discover import applied_split_device_count, gpu_split_shortfall
-        cfg = load_config()
+        from localm.discover import (applied_split_device_count, gpu_split_shortfall,
+                                     left_out_note, llama_settings)
+        if self.gpu_fallback_reason is None and self.n_gpu_layers != 0:
+            left_out_note()
+        cfg = llama_settings(load_config())
         # applied_split_device_count (loader truth), NOT split_device_count: on
         # the vulkan build list_gpus() is blind to the real split devices, so
         # the DETECTED count collapses a live 2-way split to < 2. On vulkan the
@@ -1610,9 +1677,10 @@ class IsolatedEmbedder(VramSizingMixin):
         # gpu_split_ratios is unset) is resolved HERE and carried into the
         # child, which must not probe for it. Skipped when this embedder is
         # CPU-bound anyway (cpu_only, or zero GPU layers).
-        from localm.discover import (configured_split_placement,
-                                     default_split_main_gpu, last_gpu_reading,
-                                     resolve_auto_split_ratios)
+        from localm.config import load_config
+        from localm.discover import (SplitPlacement, configured_split_placement,
+                                     default_split_main_gpu, last_gpu_reading, llama_settings,
+                                     resolve_auto_split_ratios, single_gpu_placement)
         cpu_only = self.gpu_fallback_reason is not None or self.n_gpu_layers == 0
         auto_ratios = None
         placement = None
@@ -1628,6 +1696,11 @@ class IsolatedEmbedder(VramSizingMixin):
             main_gpu = (placement.main_gpu if placement is not None
                         else default_split_main_gpu(gpus=reading,
                                                     wait_for_inflight=True))
+            saved = load_config()
+            if placement is None and llama_settings(saved, reading) is not saved:
+                # The worker reads the saved settings: it gets a split and a main GPU of its own.
+                placement = single_gpu_placement(wait_for_inflight=True) or SplitPlacement({}, main_gpu)
+                main_gpu = placement.main_gpu or 0
         from localm.model_manager import gguf_repack
         reason = gguf_repack.unconvertible_message(self.model_path)
         if reason:
@@ -2023,7 +2096,7 @@ def _choose_embedder_gpu_layers(path: str, cfg: dict, *,
     if read_free is None:
         def read_free() -> Optional[int]:
             from localm.discover import GPU_PROBE_OK, vram_capacity_joined
-            info, status = vram_capacity_joined()
+            info, status = vram_capacity_joined(llama=True)
             return info.get("free") if status == GPU_PROBE_OK else None
     try:
         free = read_free()

@@ -267,6 +267,7 @@ def test_memory_consolidation(capture, monkeypatch, tmp_path):
     monkeypatch.setenv("LOCALM_MODE", "log")
     monkeypatch.setattr(plug, "_stop", plug._threading.Event())
     monkeypatch.setattr(plug, "_auto_running", False)
+    monkeypatch.setattr(plug, "_LOADED_MS", 0.0)
     sessions = tmp_path / "sessions"
     sessions.mkdir()
     (sessions / "s1.jsonl").write_text("\n".join(json.dumps(row) for row in (
@@ -559,7 +560,7 @@ def test_a_phase_that_names_a_model_is_left_out_of_the_failure_line(capture):
 
     job = jobmanager.JobManager().start_fn("scan", fails)
     deadline = time.monotonic() + 5
-    while "failure cause" not in capture.log() and time.monotonic() < deadline:
+    while f"job {job.id} (scan) failed" not in capture.log() and time.monotonic() < deadline:
         time.sleep(0.01)
 
     assert f"job {job.id} (scan) failed" in capture.digest()

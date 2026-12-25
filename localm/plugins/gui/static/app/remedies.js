@@ -20,6 +20,7 @@ import { currentLanguage, hasKey, t } from "./i18n.js";
 export const REMEDIES = {
   "gaps": {
     "backend": "(?:amd-rocm|vulkan|cuda|hip|sycl|metal|cpu|auto)",
+    "system": "\\w{1,20}",
     "tag": "(?:latest|default|b\\d{3,7})",
     "plugin": "[a-z][a-z0-9_-]*",
     "spec": "[\\w.-]+/[\\w./@:-]*\\w",
@@ -46,6 +47,8 @@ export const REMEDIES = {
       "localm setup-llama --backend {backend} --force"] },
     { "to": "said.runtimeCardBack", "may": "settings", "says": [
       "When the card is back: localm setup-llama --backend {backend} --force"] },
+    { "to": "said.runtimeDriverBack", "may": "settings", "says": [
+      "Once it has one: localm setup-llama --backend {backend} --force"] },
     { "to": "", "says": [
       " For the card that is here: localm setup-llama --backend {backend} --force"] },
     { "to": "remedy.newestBuild", "may": "settings", "says": [
@@ -230,6 +233,8 @@ export const REMEDIES = {
     { "to": "remedy.setting", "key": "voice_stt_model", "group": "plugins", "may": "settings", "says": [
       ", or set a different model: localm config voice_stt_model tiny",
       ", or use a smaller model (localm config voice_stt_model tiny)"] },
+    { "to": "remedy.goneFolders", "says": [
+      "If they are gone for good, localm removes them under \"info\" in the row of the collection on the Knowledge page"] },
     { "to": "remedy.setting", "key": "comfy_workdir", "group": "media", "may": "owner", "says": [
       "Point localm at your ComfyUI install so it can start it for you: localm config comfy_workdir \"<path-to-your-ComfyUI-folder>\""] },
     { "to": "remedy.setting", "key": "comfy_launch_cmd", "group": "media", "may": "owner", "says": [
@@ -278,6 +283,12 @@ export const REMEDIES = {
       "Note: '--tag latest' does not apply to the amd-rocm backend - it ships from lemonade-sdk's own release numbering ({any}), a different tag series, fixed by the localm release you are running. The setting stays and applies to every other backend"] },
     { "to": "said.packageBroken", "says": [
       "the package {name} is not complete ({any}), so it cannot be replaced safely"] },
+    { "to": "said.driverMissing", "says": [
+      "There is an {any} card in this PC, but {system} has no working driver for it. Install its driver and start LocaLM again, then LocaLM can use the card"] },
+    { "to": "said.driverRestart", "says": [
+      "There is an {any} card in this PC, but Windows uses its driver only after a restart. Restart the PC, then LocaLM can use the card"] },
+    { "to": "said.runtimeNoDriver", "says": [
+      "kept the {backend} runtime {name}: {system} has no working driver for its graphics card"] },
     { "to": "said.runtimeCardAway", "says": [
       "kept the {backend} runtime {name}: no graphics card it can use is in this PC now"] },
     { "to": "said.netNoDownload", "says": [
@@ -341,6 +352,14 @@ export const REMEDIES = {
       "CivitAI refused {any} (HTTP {any}): it needs a CivitAI API key with access to it"] },
     { "to": "said.notAllowed", "says": [
       "'{name}' is not on the allow list (net_allow)"] },
+    { "to": "said.engineMissing", "says": [
+      "The native {type} runtime is not available"] },
+    { "to": "said.engineAgain", "says": [
+      "The native image and video runtime is damaged (missing or incomplete: {files}); localm downloads it again"] },
+    { "to": "said.engineBusy", "says": [
+      "The native image and video runtime is damaged (missing or incomplete: {files}) and in use, so localm cannot replace it now. Start this job again when the other one has ended"] },
+    { "to": "said.engineGone", "says": [
+      "The native image and video runtime is damaged again (missing or incomplete: {files}), although localm had downloaded it again. A virus scanner may have removed the files. After a restart localm tries once more"] },
     { "to": "said.noImageModel", "says": [
       "No native image model is set up"] },
     { "to": "said.noJobModel", "says": [
@@ -730,6 +749,8 @@ export const REMEDIES = {
     { "to": "parts.noRecord", "says": ["the venv has no install record of localm, so localm is not installed in it"] },
     { "to": "parts.otherRecord", "says": ["the venv's install record is localm {any}, but localm {name} is installed"] },
     { "to": "parts.packages", "says": ["the venv does not have the dependencies localm {any} needs"] },
+    { "to": "parts.different", "says": ["{any}: not as in the package. If you changed these files, your copies are in {folder}"] },
+    { "to": "parts.files", "says": ["files of these packages are missing"] },
     { "to": "parts.missing", "says": ["{package} missing (wants {any})"] },
     { "to": "parts.wrong", "says": ["{package} {version} (wants the {any} build)", "{package} {version} (wants {any})"] },
     { "to": "parts.more", "says": ["plus {count} more"] },
@@ -752,6 +773,8 @@ export const REMEDIES = {
     { "to": "parts.newNotInstalled", "says": [": this release's {any} could not be installed ({why})"] },
     { "to": "parts.nextStart", "says": ["It is tried again on the next start"] },
     { "to": "parts.cardWasAway", "says": [": its graphics card was not in the PC at the last update"] },
+    { "to": "parts.cardHadNoDriver", "says": [": its graphics card had no working driver at the last update"] },
+    { "to": "parts.driverBack", "may": "settings", "says": ["; once it has one: localm setup-llama --backend {backend} --force"] },
     { "to": "parts.cardBack", "may": "settings", "says": ["; once the card is back: localm setup-llama --backend {backend} --force"] },
     { "to": "parts.unchanged", "says": ["the {backend} runtime was left as it is (it is current or was changed since)"] },
     { "to": "parts.runtimeInUse", "says": ["the {backend} runtime is in use, so it was not changed"] },
@@ -1139,7 +1162,7 @@ export const REMEDIES = {
 };
 
 /** What this person may do from the page. Until the server has answered, everything. */
-const _rights = { owner: true, settings: true, models: true, packages: true };
+const _rights = { owner: true, settings: true, models: true, packages: true, web: true };
 
 /** Take the rights over from the /api/capabilities answer *data*: `may` names them,
  *  and packages are installed from the page only while no other device can reach it. */
@@ -1206,7 +1229,7 @@ function _sentence(remedy, gaps) {
  *  content or what a person typed. */
 export function pageText(text) {
   const out = String(text ?? "");
-  return /localm|pip install|_mode to |[ (]--[a-z]/.test(out) ? _swap(out, _PATTERNS) : out;
+  return /localm|LocaLM can use|pip install|_mode to |[ (]--[a-z]/.test(out) ? _swap(out, _PATTERNS) : out;
 }
 
 /** A line of the self-checks or of the model scan as the page says it. */
@@ -1311,9 +1334,9 @@ export function failureText(output) {
 }
 
 /** A line of the card on the installed parts: what differs from this version, or what the last
- *  update did. The line about a runtime whose graphics card was away goes to pageText() whole. */
+ *  update did. The line about a runtime whose graphics card was away or had no driver goes to pageText() whole. */
 export function partsText(text) {
-  return String(text ?? "").split("\n").map((line) => (/no graphics card it can use/.test(line) ? pageText(line)
+  return String(text ?? "").split("\n").map((line) => (/no graphics card it can use|has no working driver for its/.test(line) ? pageText(line)
     : _swap(updateText(_swap(line.replace(/ \(and (\d+ more)\)$/, ", plus $1")
       .replace(/(?:managed )?(PyTorch|stable-diffusion\.cpp|KoboldCpp|ComfyUI|llama\.cpp)(?: stack|(?: image| music)? runtime)?/g, "$1"), _PARTS)), _LOAD)
       .replace(/\.(?=[;:]|\.(?:\s|$))/g, ""))).join("\n");

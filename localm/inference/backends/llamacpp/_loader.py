@@ -656,8 +656,11 @@ def load_lib() -> ctypes.CDLL:
         raise RuntimeError(f"Cannot find {name} - {RUNTIME_MISSING_TEXT}.")
     lib_path = binary_dir / name
     _warn_if_not_bundled(binary_dir)
-    from localm import comgr_temp
+    from localm import card_code, comgr_temp
+    from localm.setup_llama import card_family
     comgr_temp.register_if_hip(binary_dir)
+    # Before any library of the engine: hide the cards it has no code for.
+    card_code.hide_unfit_cards(card_family.engine(binary_dir))
 
     # Before any other library of the engine.
     _preload_newer_libstdcxx(binary_dir)
@@ -717,6 +720,12 @@ def load_lib() -> ctypes.CDLL:
                 f"{clause + '. ' if clause else ''}{e}\n"
                 "Windows does not have the Microsoft Visual C++ runtime this build "
                 f"needs, or has an older version. {_vc_install_hint()}"
+            ) from e
+        if re.search(r"version `GLIBC(?:XX)?_[\d.]+' not found", str(e)):
+            raise RuntimeError(
+                f"Failed to load {name} from {lib_path}: {e}\n"
+                "This Linux has an older system library than this build needs. With glibc 2.34 or "
+                "newer on x64, LocaLM can install one that fits:  localm setup-llama --force"
             ) from e
         raise RuntimeError(
             f"Failed to load {name} from {lib_path}: "

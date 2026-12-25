@@ -250,7 +250,7 @@ test("the row says whether the last reply used it, and why not", async () => {
 
 for (const [reason, text] of [["mirostat", /together with Mirostat/], ["model", /this model/],
   ["runtime", /Settings > System > Updates > Inference runtime/], ["coding", /not used for code/], ["format", /bound to a format/],
-  ["dry_penalty_last_n", /Looks back \(tokens\) switches it off/]]) {
+  ["dry_penalty_last_n", /"Looks back \(tokens\)" switches it off/]]) {
   test(`the reason ${reason} is said in words`, async () => {
     const a = boot({ dry_multiplier: 0.8 });
     await a.plus();
@@ -337,7 +337,7 @@ test("0 typed as the main value stays a row that says so; over a saved one it is
   a.pick("XTC");
   a.type(a.field("xtc_probability"), "0");
   a.win.smp().config(config());
-  assert.match(a.row("xtc").textContent, /Not used: Chance switches it off/);
+  assert.match(a.row("xtc").textContent, /Not used: "Chance" switches it off/);
   const b = boot({ xtc_probability: 0.5 });
   await b.plus();
   b.field("xtc_probability").focus();

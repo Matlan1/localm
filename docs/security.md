@@ -120,7 +120,7 @@ owner can grant them, and in the terminal `localm key create` needs `--allow-pri
 
 | Scope | What its holder can do |
 |---|---|
-| `chat` | Chat and text completion, and the saved chats and personas of this key |
+| `chat` | Chat and text completion, and the saved chats and personas of this key. It sees the name of the model in use, not your other models. |
 | `models:read` | See the installed models |
 | `models:write` | Load, unload, download, rename and remove models |
 | `image`, `video`, `music` | Generate media |

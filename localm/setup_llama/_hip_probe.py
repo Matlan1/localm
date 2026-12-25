@@ -7,6 +7,8 @@ the integrated question. Run in a child interpreter by
 
     python -I _hip_probe.py <folder holding amdhip64_*.dll or libamdhip64.so*>
     python -I _hip_probe.py --driver      (the display driver's runtime, Windows)
+    python -I _hip_probe.py --cards <folder>...   (the first folder with a runtime)
+        prints ``<device number> <PCI bus, hex> <integrated> <architecture> <card name>``
 
 Exit 0 with the names (none when the runtime finds no GPU), 2 when the runtime
 does not load or the device count fails, with the reason on stderr. Imports
@@ -60,6 +62,15 @@ def integrated_flag(hip, device: int) -> str:
     return str(value.value)
 
 
+def pci_bus(hip, device: int) -> str:
+    """The PCI bus number of GPU *device* in hex ("03"), "?" when *hip* does not say."""
+    get = getattr(hip, "hipDeviceGetPCIBusId", None)
+    address = ctypes.create_string_buffer(64)    # "0000:03:00.0"
+    if get is None or get(address, ctypes.c_int(64), ctypes.c_int(device)) != 0:
+        return "?"
+    return address.value.decode("ascii").split(":")[1]
+
+
 def runtime_in(folder: Path) -> Optional[Path]:
     """The HIP runtime library in *folder*: the highest-numbered
     ``amdhip64_*.dll`` (Windows) or ``libamdhip64.so*`` (Linux), None when
@@ -87,12 +98,13 @@ def _load_driver_runtime():
 
 
 def main(argv: list) -> int:
+    cards = argv[1] == "--cards"
     if argv[1] == "--driver":
         hip = _load_driver_runtime()
         if hip is None:
             return 2
     else:
-        folder = Path(argv[1])
+        folder = next((Path(d) for d in argv[1 + cards:] if runtime_in(Path(d))), Path(argv[-1]))
         runtime = runtime_in(folder)
         if runtime is None:
             sys.stderr.write(f"no HIP runtime library in {folder}")
@@ -117,6 +129,10 @@ def main(argv: list) -> int:
         props = ctypes.create_string_buffer(_PROPS_BYTES)
         rc = get(props, ctypes.c_int(i))
         arch = arch_from_properties(props.raw) if rc == 0 else None
+        if cards:
+            name = props.raw[:_NAME_BYTES].split(b"\0")[0].decode("ascii", "ignore")
+            sys.stdout.write(f"{i} {pci_bus(hip, i)} {integrated_flag(hip, i)} {arch or '?'} {name}\n")
+            continue
         if arch is None:
             sys.stderr.write(f"device {i}: no architecture name (error {rc})\n")
             continue

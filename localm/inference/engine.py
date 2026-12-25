@@ -20,7 +20,7 @@ from localm.debuglog import logger
 from localm import livefeed as _livefeed
 from localm.inference import load_notices
 from localm.inference.backends.base import (
-    LOADING_MODEL_STATUS, RAW_PROMPT_UNSUPPORTED_MESSAGE, BaseBackend, ModelLoadCancelled)
+    LOADING_MODEL_STATUS, RAW_PROMPT_UNSUPPORTED_MESSAGE, BaseBackend, ModelLoadCancelled, without_notes)
 from localm.inference.mmap_setting import describe_mmap, resolve_use_mmap
 from localm.kv_cache import resolve_kv_cache_type
 from localm.inference.parallel_setting import resolve_parallel_slots
@@ -1207,14 +1207,14 @@ class Engine:
         Return the number of tokens in a list of structured messages,
         including chat template formatting.
         """
-        return self._backend.count_messages_tokens(messages)
+        return self._backend.count_messages_tokens(without_notes(messages))
 
     def count_messages_tokens_exact(self, messages: list[dict]) -> Optional[int]:
         """The count of ``count_messages_tokens`` when it is the model's own
         tokenizer and chat template (waiting behind a live generation for it);
         None when only an estimate is possible. Never an estimate."""
         exact = getattr(self._backend, "count_messages_tokens_exact", None)
-        n = exact(messages) if callable(exact) else None
+        n = exact(without_notes(messages)) if callable(exact) else None
         return n if isinstance(n, int) and not isinstance(n, bool) else None
 
     def refresh_context_capacity(self) -> Optional[int]:
@@ -1454,6 +1454,7 @@ class Engine:
         # backend also scrubs internally and scrub_stream is idempotent; the HF
         # backend relies on this pass alone.
         typedtext.hand_fields(messages)
+        messages = without_notes(messages)
         if raw_prompt is not None:
             typedtext.hand(raw_prompt)
         return typedtext.remembering_reply(scrub_stream(self._backend.chat_stream(

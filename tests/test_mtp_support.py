@@ -1524,7 +1524,7 @@ def test_bench_mtp_advice_names_a_speculative_drafting_setting_that_overrides_th
     out = " ".join(res.output.split())
     assert "MTP is 1.40x faster" in out
     if names_the_setting:
-        assert f"Speculative drafting is set to {spec_source}" in out
+        assert f"Drafts is set to {spec_source}" in out
         assert "takes precedence over the MTP toggle" in out
         assert "Turn it on in Settings" not in out
     else:
@@ -1536,7 +1536,7 @@ def test_the_mtp_toggle_help_says_it_applies_only_while_drafting_is_inherit():
     from localm.settings_schema import CORE_FIELDS
 
     field = next(f for f in CORE_FIELDS if f.key == "mtp_enabled")
-    assert 'only while Speculative drafting is "Like the MTP switch"' in field.help
+    assert 'only while "Drafts" is "Like the MTP switch"' in field.help
 
 
 def test_bench_mtp_names_cpu_offload_when_mtp_loses(cli_runner):

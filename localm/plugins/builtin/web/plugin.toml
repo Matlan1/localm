@@ -1,6 +1,6 @@
 [plugin]
 name = "web"
 version = "1.0.0"
-description = "Web search and page fetch for the chat surface (policy-enforced)."
+description = "Searches the web and reads pages for the chat, as far as 'Network access' allows."
 scope = "web"
 register = "plug"

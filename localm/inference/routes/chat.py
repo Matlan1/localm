@@ -316,7 +316,7 @@ def register(app: FastAPI, ctx) -> None:
                           route.resolved, describe_gpu_placement(routed_placement))
 
         if engine is None:
-            engine = await _hs.get_engine(req.model, on_status=say)
+            engine = await _hs.get_engine(req.model, on_status=say, caller=request)
         # Report the model that actually answered when the request named none
         # or was routed. Both an omitted field (None) and an explicit "" are
         # falsy and fall through to engine.display_name; an explicit "localm"
@@ -354,6 +354,9 @@ def register(app: FastAPI, ctx) -> None:
                 )
                 ctx.state["client_id"] = request.headers.get("x-client-id", "")
                 ctx.state["capacity"] = engine.context_capacity()
+                live = getattr(engine, "live_context", None)
+                ctx.state["window"] = (live.get("n_ctx") if isinstance(live, dict)
+                                       else ctx.state["capacity"])
                 ctx.state["thinking"] = asked_thinking
                 ctx.on_status = say
                 if pipeline.has("inlet"):
@@ -367,6 +370,8 @@ def register(app: FastAPI, ctx) -> None:
                     and request.headers.get("x-client-id", "") == "chat"):
                 messages = [m for m in messages
                             if not (isinstance(m, dict) and m.get("role") == "system")]
+                if ctx is not None and ctx.state.get("memory_used"):
+                    ctx.state["memory_used"] = []
 
             sem = _hs._inference_sems.setdefault(engine.display_name, InferenceGate())
 
@@ -585,10 +590,27 @@ def register(app: FastAPI, ctx) -> None:
                 raise HTTPException(400, str(e), headers=await _input_refusal_headers(
                     engine, client_messages)) from e
 
+            async def less_memory(engine, capacity, tokens):
+                """The prompt's tokens after its remembered facts gave way to the small
+                block, when the prompt leaves too little of *capacity* for the reply."""
+                state = ctx.state if ctx is not None else {}
+                if ("less_memory" not in state or not _hs._reply_room_short(
+                        capacity, tokens, _hs._engine_is_encoder_decoder(engine),
+                        _hs._engine_reply_reserve(engine))
+                        or not state.pop("less_memory")(messages)):
+                    return tokens
+                try:
+                    return await loop.run_in_executor(None, engine.count_messages_tokens, messages)
+                except PretokenizerUnsafeInputError as e:
+                    raise HTTPException(400, str(e), headers=await _input_refusal_headers(
+                        engine, client_messages)) from e
+
             from localm.inference.compact import compactable
+            prompt_tokens = await less_memory(engine, engine.context_capacity(), prompt_tokens)
             declared = max(req.min_context or 0, req.context_reserve or 0)
             engine, capacity = await _hs.fit_context_window(
                 engine, prompt_tokens, declared, messages, on_status=say)
+            prompt_tokens = await less_memory(engine, capacity, prompt_tokens)
             compacted_here = False
             compact_in_stream = False
             if (_hs._needs_compaction(capacity, prompt_tokens, messages,
@@ -939,9 +961,10 @@ def register(app: FastAPI, ctx) -> None:
         # embeds via the dedicated small embedder, so only a can_embed backend needs
         # a real load. resolved_model equals req.model when the client named one, and
         # is None otherwise.
-        engine = await _hs.get_engine(resolved_model, load=False, allow_embedding=True)
+        engine = await _hs.get_engine(resolved_model, load=False, allow_embedding=True,
+                                       caller=request)
         if getattr(getattr(engine, "_backend", None), "can_embed", True):
-            engine = await _hs.get_engine(resolved_model, allow_embedding=True)
+            engine = await _hs.get_engine(resolved_model, allow_embedding=True, caller=request)
         _touch_activity(engine.display_name)
 
         # encoding_format: "float" returns plain JSON arrays, "base64" returns each
@@ -1074,7 +1097,7 @@ def register(app: FastAPI, ctx) -> None:
         if not req.model and not (_hs._active_model_name or _hs._default_model_name):
             raise HTTPException(400, "Model parameter is required and cannot be empty")
 
-        engine = await _hs.get_engine(req.model)
+        engine = await _hs.get_engine(req.model, caller=request)
         # Report the model that actually answered, same as the chat route above.
         reported_model = req.model or engine.display_name
         # Pin synchronously the instant we own the engine; released in the finally

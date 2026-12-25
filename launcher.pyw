@@ -85,7 +85,7 @@ MODES = [
     ("coder", "Coder agent", "AI coding agent in a project folder"),
 ]
 
-# Session persistence (privacy) modes - see localm/audit.py
+# What is kept (privacy modes) - see localm/audit.py
 PRIVACY_MODES = ["privacy", "log", "full"]
 USE_GLOBAL = "(use global)"
 
@@ -871,9 +871,9 @@ class Launcher(tk.Tk):
         self.coder_opts.columnconfigure(0, weight=1)
         self.coder_opts.grid(row=5, column=0, columnspan=4, sticky="we", pady=(10, 0))
 
-        # ----- privacy / session persistence -----
+        # ----- privacy / what is kept -----
         priv_card = self._card(root)
-        ttk.Label(priv_card, text="Privacy (session persistence)",
+        ttk.Label(priv_card, text="Privacy (what is kept)",
                   style="Card.TLabel").grid(row=0, column=0, columnspan=3,
                                             sticky="w")
         ttk.Label(priv_card,
@@ -1048,7 +1048,7 @@ class Launcher(tk.Tk):
         self.model_box["values"] = values
         start = self._start_model
         self._start_note = (
-            f"{start} should load at the start, but it is not there any more. Choose another one "
+            f"{start} is set to load at start but is no longer available. Choose another one "
             "here or in Settings." if start and not start.startswith(":") and start not in names else "")
         if self.model.get() not in names:
             self.model.set(models[0] if models else NO_MODEL_LABEL)

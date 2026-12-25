@@ -128,6 +128,12 @@ def test_which_chips_a_library_serves(code, ptx, left):
     assert cuda_builds.unserved(_library(code, ptx, b""), "8.0 8.6 8.9 9.0") == left
 
 
+def test_a_linux_archive_that_cannot_be_adapted_to_an_older_glibc_is_named(made, monkeypatch):
+    monkeypatch.setattr(cuda_builds, "not_adaptable", lambda archive: [archive.name])
+    assert sorted(made.problems()) == sorted(n for n in made.asked if n.endswith(".tar.gz"))
+    assert len(made.problems()) == 3
+
+
 def test_a_chip_gained_or_lost_and_a_newer_glibc_are_named(made):
     assert made.problems({("linux", "x64", "cuda-12"): ("", "8.6 8.9", "7.5")}) == [
         "llama-b9-bin-ubuntu-cuda-x64.tar.gz: machine code for 8.6 8.9, the table says 7.5 "

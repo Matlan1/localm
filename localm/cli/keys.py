@@ -378,7 +378,7 @@ def key_list():
     table.add_column("Chat")
     table.add_column("FS access")
     table.add_column("RAG roots")
-    table.add_column("Your keys")
+    table.add_column("My keys")
     table.add_column("Age")
     table.add_column("Expires")
     table.add_column("Used")

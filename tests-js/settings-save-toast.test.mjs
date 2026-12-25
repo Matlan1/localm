@@ -62,7 +62,7 @@ async function saveWith(key, value, section, patchReply) {
 }
 
 test("a changed restart field says a restart is needed", async () => {
-  assert.match(await saveWith("mdns_name", "studio", "core-Server"), /restart localm/);
+  assert.match(await saveWith("mdns_name", "studio", "core-Server"), /restart LocaLM/);
 });
 
 test("a changed port says it needs a full stop and start, since Restart keeps the current port", async () => {

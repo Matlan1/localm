@@ -106,7 +106,7 @@ class TestClaims:
 
 class _Detection:
     def __init__(self, vendors, state):
-        self.vendors, self.gpu_state = vendors, state
+        self.vendors, self.gpu_state, self.driverless = vendors, state, []
 
 
 @pytest.fixture

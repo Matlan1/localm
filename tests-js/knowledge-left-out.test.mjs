@@ -122,7 +122,7 @@ test("the Info window lists the files with folder and button, and adds one", asy
   assert.deepEqual(rows, [".env D:\\docsAdd", "b.zip: a.pem, p.env D:\\docs\\oldAdd",
     "prod.env D:\\docskey file, only you can search itRemove",
     "k.zip D:\\docskey files inside, only you can search itRemove",
-    "notes.md D:\\docs2 chunksRemove"]);
+    "notes.md D:\\docs2 passagesRemove"]);
   assert.equal(button(body, "Add").getAttribute("aria-label"), "Add: .env, D:\\docs");
   button(body, "Add").click();
   assert.ok([...body.querySelectorAll(".kb-left button")].every((b) => b.disabled), "the buttons rest");
@@ -167,8 +167,8 @@ test("other reasons are boxes in the page's language; an unknown reason stays as
   runScript(win, 'window.__p = applyLanguage("de");');
   await win.__p;
   await info(win);
-  assert.deepEqual(boxes().map((b) => b.textContent), ["60 × binäres oder nicht unterstütztes Format (.gguf)",
-    "1 × binäres oder nicht unterstütztes Format (ohne Endung)", "1 × PNG unter dem Namen einer Textdatei (.txt)",
+  assert.deepEqual(boxes().map((b) => b.textContent), ["60 × kein Text oder unbekanntes Format (.gguf)",
+    "1 × kein Text oder unbekanntes Format (ohne Endung)", "1 × PNG unter dem Namen einer Textdatei (.txt)",
     "1 × Ordner .git (nicht durchsucht)", "1 × something new"]);
 });
 
@@ -221,7 +221,7 @@ test("a key the server sends no list to sees no word about it", async () => {
   const { win, body } = setup({ detail: { ...detail, docs: [{ path: "D:\\docs\\notes.md", chunks: 1 }] } });
   await info(win);
   assert.equal(body.querySelector(".kb-left"), null);
-  assert.ok(!/left out|key|Look/i.test(body.textContent), body.textContent);
+  assert.ok(!/left out|\bkeys?\b|Look/i.test(body.textContent), body.textContent);
 });
 
 test("an uploaded archive goes up again with its key files", async () => {

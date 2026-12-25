@@ -32,9 +32,13 @@ PENDING_FILE = "pending-runtime.json"
 STATUS_FILE = "runtime-update.json"
 
 KEPT_RECORD = au.RUNTIME_KEPT_RECORD
-#: The ``why`` of a record made because the card of the runtime was not in the machine.
+#: The ``why`` of a record made because the card of the runtime was not in the machine, or
+#: had no driver, and what is said about it at a later look.
 NO_CARD = "no graphics card it can use is in this PC now"
-NO_CARD_NOTE = "its graphics card was not in the PC at the last update; once the card is back"
+SYSTEM = "Windows" if sys.platform == "win32" else "Linux"
+NO_DRIVER = f"{SYSTEM} has no working driver for its graphics card"
+AWAY = {NO_CARD: "its graphics card was not in the PC at the last update; once the card is back",
+        NO_DRIVER: "its graphics card had no working driver at the last update; once it has one"}
 
 # Files that carried the runtime pins, newest layout first.
 _RELEASE_TREE_FILES = ("localm/setup_llama/pins.py", "localm/setup_llama/__init__.py",
@@ -307,12 +311,12 @@ def plan(staged_root, installed_root, *, updating: bool = False,
             return out
         kept = kept_runtime(lib)
         if (kept is not None and kept["backend"] == backend and kept["target"] == target
-                and kept["kept"] == current and (current != target or kept["why"] == NO_CARD)
-                and not (updating and kept["why"] == NO_CARD)):
-            why = (NO_CARD_NOTE if kept["why"] == NO_CARD else
+                and kept["kept"] == current and (current != target or kept["why"] in AWAY)
+                and not (updating and kept["why"] in AWAY)):
+            why = (AWAY[kept["why"]] if kept["why"] in AWAY else
                    f"this release's {target} did not work here ({kept['why']}); to try it again")
             out["note"] = f"kept the {backend} runtime {current}: {why}: {_manual_command(backend)}"
-            out["card_back"] = kept["why"] == NO_CARD and _card_is_back(backend, sl)
+            out["card_back"] = kept["why"] in AWAY and _card_is_back(backend, sl) and kept["why"]
             return out
         out["reprovision"] = True
         if current == target and cuda is not None:

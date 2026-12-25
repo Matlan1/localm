@@ -34,7 +34,7 @@ _kept: Optional[tuple] = None
 class Failed(Exception):
     """*part* ("runtime", "pytorch", "pictures", "comfyui", "" for none) was not made ready or not exchanged.
     *code*: "vc" (the Microsoft Visual C++ Redistributable is missing), "space", "held" (another
-    program uses the old one), "gone" (what was prepared is not there any more), else
+    program uses the old one), "gone" (what was prepared is not there any more), "unusable" (it does not work here), else
     "other". ``str()`` is the reason, "" when none is known."""
 
     def __init__(self, part: str, why: str = "", code: str = "other") -> None:
@@ -175,6 +175,13 @@ def discard(**keep) -> None:
         _write(keep)
 
 
+def forget_failure() -> None:
+    """:func:`discard` the record of a try that failed when nothing of it is prepared. A try
+    that runs has none: it starts by deleting it."""
+    if (read().get("last") or {}).get("status") == "failed" and not ready():
+        discard()
+
+
 def note_end(when: str, part: str, why: str) -> None:
     """Record that a program of the setup ended at *part* in *when* (:meth:`Failed.last`),
     unless it recorded that itself."""
@@ -192,7 +199,7 @@ def prepare(backend: str, torch: bool, pictures: bool, *, run: Callable[..., tup
     the installed ones, then write the record with *keep*. *run* runs a localm command and
     returns its exit code and last line; *step* is called with each part. Raises
     :class:`Failed`, with nothing left behind. Like setup, it takes Vulkan where the build
-    for the card does not work, and goes on without a PyTorch that the install has none of yet:
+    for the card does not work (when that is installed already, it fails), and goes on without a PyTorch that the install has none of yet:
     ``last`` then says why, with the status "left"."""
     from localm import setup_llama as sl
     from localm.setup_spec import VC_RUNTIME_ABSENT_EXIT
@@ -217,6 +224,8 @@ def prepare(backend: str, torch: bool, pictures: bool, *, run: Callable[..., tup
             folder = _place() / data["lib"]
             folder.parent.mkdir(parents=True, exist_ok=True)
             code, last = run("setup-llama", "--backend", backend, "--into", str(folder), "--yes")
+            if code == sl.BUILD_UNUSABLE_EXIT and data["now"][2] == "vulkan":
+                raise Failed(part, last, "unusable")
             if code == sl.BUILD_UNUSABLE_EXIT and backend != "vulkan":
                 shutil.rmtree(folder, ignore_errors=True)
                 backend = "vulkan"

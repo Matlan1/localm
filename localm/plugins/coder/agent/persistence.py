@@ -84,7 +84,9 @@ class _PersistenceMixin:
         cwd: Path
         mode: Any
         _audit: Any
+        _session_tests: Any
 
+        def _writes_were_tested(self) -> None: ...
         def _emit(self, event_type: str, **data) -> None: ...
         def _instruction_inputs(self) -> str: ...
         def _provider_record(self) -> Optional[ProviderRecord]: ...
@@ -253,7 +255,7 @@ class _PersistenceMixin:
             entry["last_tool"] = tool
 
     def _absorb_child_state(self, child, label: str = "") -> None:
-        """Fold a spawned child agent's changed-files, error trace and
+        """Fold a spawned child agent's changed-files, error trace, test runs and
         confirmation denials into this parent.
 
         A child from ``spawn_agent`` shares this cwd but is never ``close()``d, so
@@ -277,6 +279,13 @@ class _PersistenceMixin:
             self._error_trace.extend(child_errors)
             if len(self._error_trace) > _MAX_ERROR_TRACE:
                 self._error_trace = self._error_trace[-_MAX_ERROR_TRACE:]
+        if tests := getattr(child, "_session_tests", None):
+            self._session_tests.take_over(tests)
+            if getattr(child, "_last_test_run_at", 0) > self._last_test_run_at:
+                self._last_test_run, self._last_test_run_at = child._last_test_run, child._last_test_run_at
+                if self._session_tests.last_run and self._session_tests.last_run[0] == "passed" and not (
+                        self._session_tests.moved(self._session_tests.last_began, code=True)):
+                    self._writes_were_tested()
         self._absorb_child_denials(child, label)
 
     def _absorb_child_denials(self, child, label: str = "") -> None:

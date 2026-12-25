@@ -477,8 +477,8 @@ def _load_gpu_indices() -> set:
     opportunity (the pre-existing 503), never a wrong yank."""
     try:
         from localm.config import load_config
-        from localm.discover import resolve_gpu_split
-        cfg = load_config()
+        from localm.discover import llama_settings, resolve_gpu_split
+        cfg = llama_settings(load_config())
         pairs = resolve_gpu_split(cfg.get("gpu_split_indices"),
                                   cfg.get("gpu_split_ratios"))
         if len(pairs) >= 2:
@@ -1683,7 +1683,7 @@ def routing_vram_reading():
     discover = _discover_module()
     info, status = discover.vram_capacity(
         return_status=True, deadline=discover._GPU_PROBE_CLI_DEADLINE,
-        wait_for_inflight=True)
+        wait_for_inflight=True, llama=True)
     ok = status == discover.GPU_PROBE_OK
     free, total = info.get("free"), info.get("total")
     scoped = info.get("free_scope") == discover.FREE_SCOPE_PROCESS
@@ -1694,8 +1694,7 @@ def routing_vram_reading():
             free = implicit["free"]
             devices = int(implicit.get("devices") or 1)
             scoped = implicit.get("free_scope") == discover.FREE_SCOPE_PROCESS
-    from localm.config import load_config
-    split = load_config().get("gpu_split_indices")
+    split = discover.llama_settings().get("gpu_split_indices")
     if isinstance(split, (list, tuple)) and len(split) >= 2:
         devices = max(devices, len(split))
     present = not (ok and not total)
@@ -1767,6 +1766,10 @@ def _routed_load_fit(name: str, engine):
     return fits[name]
 
 
+class _LlamaProbe(switch_admission.VramProbe):
+    """A reading for a GGUF load: free VRAM of the cards llama.cpp uses."""
+
+
 async def _switch_probe_vram(loop, budget: switch_admission.LoadBudget, *,
                              reading: Optional[_FirstPassReading] = None
                              ) -> switch_admission.VramProbe:
@@ -1793,7 +1796,7 @@ async def _switch_probe_vram(loop, budget: switch_admission.LoadBudget, *,
     v_info, probe_status = await run(loop, reading, functools.partial(
         vram_capacity, return_status=True,
         deadline=discover._GPU_PROBE_CLI_DEADLINE,
-        wait_for_inflight=True))
+        wait_for_inflight=True, llama=budget.check_split_fit))
     free = v_info.get("free")
     process_scoped = v_info.get("free_scope") == discover.FREE_SCOPE_PROCESS
     implicit = None
@@ -1807,7 +1810,7 @@ async def _switch_probe_vram(loop, budget: switch_admission.LoadBudget, *,
             gpu_split_shortfall, budget.split_share_bytes,
             return_shares_adaptive=True))
         if budget.check_split_fit else ([], False))
-    return switch_admission.VramProbe(
+    return (_LlamaProbe if budget.check_split_fit else switch_admission.VramProbe)(
         free=free, probe_ok=probe_status == discover.GPU_PROBE_OK,
         process_scoped=process_scoped, shortfall=shortfall,
         shares_adaptive=shares_adaptive, implicit_split=implicit is not None)
@@ -1876,7 +1879,10 @@ def _probe_free_reader(probe: switch_admission.VramProbe):
     from localm import discover
 
     if not probe.implicit_split:
-        return lambda: discover.vram_capacity().get("free")
+        def _free() -> Optional[int]:
+            info = discover.vram_capacity(llama=isinstance(probe, _LlamaProbe))
+            return info.get("free") if isinstance(info, dict) else None
+        return _free
 
     def _read() -> Optional[int]:
         gpus, status = discover._list_gpus_reading()
@@ -3487,8 +3493,11 @@ async def get_engine(model_name: str | None, *, load: bool = True,
                      routed: bool = False,
                      on_status: Optional[Callable[[str], None]] = None,
                      allow_embedding: bool = False,
-                     spare_busy: bool = False) -> Engine:
-    """Resolve the engine for *model_name*, loading it if necessary. An
+                     spare_busy: bool = False,
+                     caller: Optional[Request] = None) -> Engine:
+    """Resolve the engine for *model_name*, loading it if necessary. The 404 for
+    an unknown name lists the registered ones only when *caller* is a request that
+    may list models. An
     embedding-typed *model_name* (an embedding model, a reranker, a media text
     encoder) is refused with a 422 unless *allow_embedding*, which only
     /v1/embeddings sets.
@@ -3557,7 +3566,8 @@ async def get_engine(model_name: str | None, *, load: bool = True,
     if registry:
         if (name not in registry and name != _default_model_name
                 and name != _active_model_name and name != _last_active_model_name):
-            registered = sorted(registry.keys())
+            registered = (sorted(registry.keys()) if caller is not None
+                          and caller_grants(caller, scopes.MODELS_READ) else [])
             msg = f"Model '{name}' is not registered."
             if registered:
                 msg += f" Registered models in your library: {', '.join(registered)}. Use 'localm pull' to add a new model."
@@ -5906,6 +5916,42 @@ def require_scope(scope: str):
     return dep
 
 
+def require_any_scope(*wanted: str):
+    """Like :func:`require_scope`, for a route that any one of *wanted* opens."""
+    def dep(request: Request) -> None:
+        _enforce_request(request, None)
+        if not any(caller_grants(request, scope) for scope in wanted):
+            raise HTTPException(status_code=403,
+                                detail=f"Key lacks required scope: {' or '.join(wanted)}")
+    return dep
+
+
+async def model_in_use() -> Optional[dict]:
+    """What a caller that may chat but not list models is told about the model that
+    answers it: ``name``, ``active``, ``loaded`` and, where known, ``vision`` and
+    ``audio_input``; None when no model would answer."""
+    from localm.executor import get_plugin_executor
+    from localm.model_manager import capabilities as caps
+    loop = asyncio.get_running_loop()
+    registry, read_ok = await loop.run_in_executor(get_plugin_executor(), load_registry_checked)
+    prune_removed_models(registry, read_ok)
+    name = _resolve_unnamed_model_name()
+    if not name:
+        return None
+    engine = _engines.get(name)
+    row = {"name": name, "active": name == _active_model_name,
+           "loaded": bool(engine is not None and engine.loaded)}
+
+    def _known() -> dict:
+        found = {field: caps.model_capability(name, capability, reg=registry)
+                 for field, capability in (("vision", caps.VISION), ("audio_input", caps.AUDIO))}
+        return {field: value for field, value in found.items() if value is not None}
+
+    if name in registry:
+        row.update(await loop.run_in_executor(get_plugin_executor(), _known))
+    return row
+
+
 def caller_scopes(request: Request) -> Optional[set]:
     """The scope set the presented key grants (the owner key -> {ADMIN}), or
     None in open mode / when no valid key is presented. None therefore conflates
@@ -8116,8 +8162,12 @@ def _audit_exchange(audit, transcript, messages: list, reply: str,
     if audit is None:
         return
     try:
+        from localm.inference.protocol import is_user_written, user_turns
+        from localm.memory.position import mark
         user_text = _last_user_text(messages)
-        audit.user(user_text)
+        last = next((m for m in reversed(messages) if is_user_written(m)), {})
+        audit.user(user_text, "".join(mark(t.text, t.reply) for t in user_turns(messages)[-1:]),
+                   again=bool(last.get("again")), learn=last.get("learn"))
         audit.llm(reply)
         if outcome != "success":
             audit.notice("finish_reason", outcome)
@@ -9267,14 +9317,19 @@ COMPACTION_DISCONNECT_DETAIL = (
 def _needs_compaction(capacity, prompt_tokens, messages,
                       encoder_decoder: bool = False,
                       reply_reserve: Optional[int] = None) -> bool:
+    """:func:`_reply_room_short` for a conversation of more than three messages."""
+    return len(messages) > 3 and _reply_room_short(capacity, prompt_tokens, encoder_decoder, reply_reserve)
+
+
+def _reply_room_short(capacity, prompt_tokens, encoder_decoder: bool = False,
+                      reply_reserve: Optional[int] = None) -> bool:
     """True when *prompt_tokens* leaves less than the reply buffer (2048 tokens
-    or 10% of *capacity*, whichever is larger) free in *capacity*, for a
-    conversation of more than three messages. With *encoder_decoder* the reply
+    or 10% of *capacity*, whichever is larger) free in *capacity*. With *encoder_decoder* the reply
     does not occupy *capacity*, so it is True only when the prompt itself is
     larger than *capacity*. *reply_reserve*, when given, is the reply buffer
     instead (a diffusion model's whole reply canvas)."""
     if not (isinstance(capacity, int) and capacity > 0
-            and isinstance(prompt_tokens, int) and len(messages) > 3):
+            and isinstance(prompt_tokens, int)):
         return False
     if encoder_decoder:
         return prompt_tokens > capacity
@@ -10315,7 +10370,10 @@ def _memory_used_header(ctx) -> dict:
     "remember ..." request in the turn's message. Empty when memory did not run
     for this turn (plugin disabled, privacy mode, recall off). The value is
     compact ASCII JSON, header-safe: ``{"n":<int>,"degrade":<reason|null>,"items":
-    [{"id","text","source","kind"}...],"saved":{"text","status"}}`` (``saved`` only
+    [{"id","text","source","kind","fp"}...],"saved":{"text","status"}}``. The items are the
+    memories in the prompt, ``fp`` is a fingerprint of the stored text, and one that was
+    given in part has ``of`` (its characters) and ``parts`` (the ranges given; when these do
+    not fit, one range from 0 with their characters) (``saved`` only
     when the message asked to remember something; with several facts it holds
     ``"facts":[{"text","status"}...]`` in place of ``text``; status "too_long" comes with
     ``chars`` and ``limit``, and ``"rest":{"text"}`` is what the request goes on with and
@@ -10342,6 +10400,13 @@ def _memory_used_header(ctx) -> dict:
                               separators=(",", ":"))
             if len(blob) < MEMORY_HEADER_BYTES:
                 return {"X-Localm-Memory": blob}
+        payload["items"] = [
+            {**item, "parts": [[0, sum(b - a for a, b in item["parts"])]]} if "parts" in item else item
+            for item in used]
+        blob = json.dumps(_cut_texts(payload, _MEMORY_HEADER_TEXT_BYTES[-1]), ensure_ascii=True,
+                          separators=(",", ":"))
+        if len(blob) < MEMORY_HEADER_BYTES:
+            return {"X-Localm-Memory": blob}
         blob = json.dumps(_cut_texts({**payload, "items": []}, 0), ensure_ascii=True,
                           separators=(",", ":"))
     except (TypeError, ValueError):
@@ -10770,7 +10835,8 @@ def _reply_logprobs(generated: str, records: list, top_n: int, answer: str, *,
 def _protocol_messages_to_dicts(messages: list[Message]) -> list:
     """Convert Pydantic Message objects to plain dicts for backends. A message's
     ``origin`` marker, when set, is kept as an ``"origin"`` key, and a string
-    message's ``user_spans`` as a ``"user_spans"`` key; a message without them
+    message's ``user_spans`` as a ``"user_spans"`` key; the last message of the user has
+    in ``"learn"`` whether the memory learns by itself now; a message without them
     has no such key."""
     result = []
     for msg in messages:
@@ -10807,8 +10873,15 @@ def _protocol_messages_to_dicts(messages: list[Message]) -> list:
         user_spans = getattr(msg, "user_spans", None)
         if user_spans is not None and isinstance(msg.content, str):
             result[-1]["user_spans"] = [list(s) for s in user_spans]
+        if getattr(msg, "again", None):
+            result[-1]["again"] = True
         if msg.tool_calls:
             result[-1]["tool_calls"] = msg.tool_calls
+    from localm.audit import memory_learns
+    from localm.inference.protocol import is_user_written
+    last = next((m for m in reversed(result) if is_user_written(m)), None)
+    if last is not None:
+        last["learn"] = memory_learns()
     return result
 
 

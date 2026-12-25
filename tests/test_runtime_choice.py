@@ -28,6 +28,7 @@ def on(monkeypatch):
         monkeypatch.setattr(hwdetect, "machine_arch", lambda: arch)
         monkeypatch.setattr(hwdetect, "_rocm_toolkit_present", lambda: False)
         monkeypatch.setattr(hwdetect, "_cuda_compute_capabilities", lambda: [])
+        monkeypatch.setattr(hwdetect, "_win_driverless", lambda listed: ([], False))
     _on()
     return _on
 
@@ -276,7 +277,7 @@ def test_a_card_only_nvidia_smi_knows_keeps_its_name(on, monkeypatch, said, labe
     det = hwdetect.detect()
     assert det.vendors == ["nvidia"] and det.gpu_labels == [label]
     text = _text(det)
-    assert f"Your graphics card: {label}\n" in text and f"also runs on your {card}," in text
+    assert f"My graphics card: {label}\n" in text and f"also runs on your {card}," in text
 
 
 @pytest.mark.parametrize("name, other, first", [
@@ -295,14 +296,14 @@ def test_a_graphics_chip_localm_has_no_build_for_is_not_called_missing(on, monke
     text = _text(det)
     assert f"[1] {first}   (recommended)" in text
     assert ("needs a graphics card" in text) is not bool(other)
-    assert ("Your graphics card: Qualcomm Adreno X1-85 GPU" in text) is bool(other)
+    assert ("My graphics card: Qualcomm Adreno X1-85 GPU" in text) is bool(other)
 
 
 def test_an_amd_chip_without_a_name_is_not_mistaken_for_the_other_card(on):
     system, det, _ = MACHINES["Linux, RTX 4060 beside an AMD chip without a name"]
     on(*system)
     text = _text(det)
-    assert "Your graphics cards: NVIDIA GeForce RTX 4060, AMD graphics chip\n" in text
+    assert "My graphics cards: NVIDIA GeForce RTX 4060, AMD graphics chip\n" in text
     assert "hip    - runs on your AMD graphics chip once AMD's ROCm 7 or newer is installed" in text
 
 
@@ -499,7 +500,7 @@ def _text(det, **kw) -> str:
 
 def test_the_list_for_an_rx_9070_xt_word_for_word(on):
     assert _text(MACHINES["RX 9070 XT"][1]) == """
-  Your graphics card: AMD Radeon RX 9070 XT
+  My graphics card: AMD Radeon RX 9070 XT
 
   Runs on this PC:
     [1] amd-rocm - the build for your RX 9070 XT, everything included   (recommended)
@@ -530,7 +531,7 @@ def test_an_old_rocm_is_named(on):
 
 def test_the_processor_as_the_users_choice_comes_first_without_a_recommendation(on):
     lines = [ln for ln in _text(MACHINES["RX 9070 XT"][1], cpu_only=True).splitlines() if "[" in ln]
-    assert lines[0] == "    [1] cpu      - your choice: runs on the processor only"
+    assert lines[0] == "    [1] cpu      - my choice: runs on the processor only"
     assert lines[1].startswith("    [2] amd-rocm") and lines[1].endswith("(recommended)")
     assert "try it if [2] has problems" in lines[3]
 
@@ -554,10 +555,10 @@ def _first(det, installed) -> tuple:
     ("RX 9070 XT", ("custom", ""), ("own-build", "(installed)")),
     ("card not read", ("custom", ""), ("own-build", "(installed)")),
     # A backend the user chose and did not get is offered again.
-    ("RTX 4070", ("vulkan", "", "cuda"), ("cuda", "(your earlier choice, recommended)")),
-    ("RX 9070 XT", ("vulkan", "", "hip"), ("hip", "(your earlier choice)")),
-    ("RX 580", ("cpu", "", "vulkan"), ("vulkan", "(your earlier choice, recommended)")),
-    ("card not read", ("cpu", "", "vulkan"), ("vulkan", "(your earlier choice)")),
+    ("RTX 4070", ("vulkan", "", "cuda"), ("cuda", "(my earlier choice, recommended)")),
+    ("RX 9070 XT", ("vulkan", "", "hip"), ("hip", "(my earlier choice)")),
+    ("RX 580", ("cpu", "", "vulkan"), ("vulkan", "(my earlier choice, recommended)")),
+    ("card not read", ("cpu", "", "vulkan"), ("vulkan", "(my earlier choice)")),
     # A choice that does not run here as it is leaves the first place to the recommendation.
     ("UHD 620", ("vulkan", "", "sycl"), ("vulkan", "(installed, recommended)")),
     ("Linux, Arc A770", ("vulkan", "", "sycl"), ("vulkan", "(installed, recommended)")),
@@ -716,3 +717,27 @@ def test_the_amd_rocm_refusal_names_the_card(on, monkeypatch):
         assets._resolve_amd_rocm_asset()
     assert e.value.message.startswith("amd-rocm has no build for your RX 580 (")
     assert "--backend vulkan" in e.value.message
+
+
+# --------------------------------------------------------------- a card without its driver
+
+@pytest.mark.parametrize("found, bare, best, reasons", [
+    ([], ["nvidia"], "cpu", {"cuda": "needs-driver", "vulkan": "needs-driver", "cpu": "processor",
+                             "sycl": "needs-intel"}),
+    (["intel"], ["nvidia"], "sycl", {"cuda": "needs-driver", "vulkan": "driver-only-beside",
+                                     "cpu": "processor"}),
+    ([], [], "cpu", {"cuda": "needs-nvidia", "vulkan": "needs-card", "cpu": "no-card"})])
+def test_a_card_without_its_driver_is_not_called_missing(monkeypatch, found, bare, best, reasons):
+    from localm import setup_spec
+    monkeypatch.setattr(hwdetect.sys, "platform", "win32")
+    monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
+    names = ["Intel UHD Graphics 770"] if found else []
+    det = hwdetect.Detection(vendors=found, gpu_names="\n".join(names).lower(), gpu_labels=names,
+                             driverless=bare)
+    builds = {b.key: b for b in runtime_choice.judge_builds(det)}
+    assert {k: builds[k].reason for k in reasons} == reasons
+    assert next(k for k, b in builds.items() if b.verdict == runtime_choice.BEST) == best
+    assert ("needs-driver" in runtime_choice.CANNOT_RUN
+            and (not bare or builds["cuda"].verdict == runtime_choice.OTHER))
+    first = setup_spec.backend_rows(det)[0].text
+    assert (first == hwdetect.driver_missing(det)) is bool(bare)

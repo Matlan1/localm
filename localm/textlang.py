@@ -130,6 +130,7 @@ def without_accents(word: str) -> str:
     """*word* without accents and umlauts; the marks of other scripts stay."""
     if word.isascii():
         return word
+    word = word.replace("\u0153", "oe")
     return "".join(c for c in unicodedata.normalize("NFD", word) if not "\u0300" <= c <= "\u036f")
 
 

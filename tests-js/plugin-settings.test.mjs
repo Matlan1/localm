@@ -111,7 +111,7 @@ test("a plugin field named like a core field keeps the plugin's own label and he
   assert.ok(wrap, "the mode control rendered");
   assert.match(wrap.textContent, /Plugin mode label/);
   assert.match(wrap.textContent, /Plugin mode help text/);
-  assert.doesNotMatch(wrap.textContent, /Session persistence/,
+  assert.doesNotMatch(wrap.textContent, /What is kept/,
     "the core 'mode' field's catalog label must not replace the plugin's own");
 });
 

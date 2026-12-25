@@ -100,7 +100,7 @@ def test_the_next_repair_deletes_a_copy_a_killed_run_left(own, monkeypatch):
     left.mkdir(parents=True)
     (left / "uv.exe").write_bytes(b"left over")
     monkeypatch.setattr(updater_parts, "installed_parts",
-                        lambda root: {"install_record_matches": True, "deps_problems": []})
+                        lambda root, **_k: {"install_record_matches": True, "deps_problems": [], "damaged": None})
     monkeypatch.setattr(updater, "is_site_packages_install", lambda root: False)
     from localm import updater_components, updater_runtime
     monkeypatch.setattr(updater_runtime, "plan", lambda *a, **k: {})

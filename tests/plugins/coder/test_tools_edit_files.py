@@ -20,7 +20,7 @@ import pytest
 
 from localm.storekit import replace_file
 from localm.plugins.coder.tools import files as files_module
-from localm.plugins.coder.tools import tool_edit_files
+from localm.plugins.coder.tools import tool_edit_files, tool_patch_file, tool_search_replace
 
 
 @pytest.fixture
@@ -76,6 +76,59 @@ class TestBatchApply:
         assert "value = 1" in (project / "a.py").read_text()
 
 
+_NOTHING = "NOT applied - no file was changed: "
+
+
+class TestARefusedCallSaysSo:
+    """The first line of every refusal says that no file was changed."""
+
+    @pytest.mark.parametrize("bad, why", [
+        ({"path": "b.py", "old": "nope", "new": "x"}, "edits[1]: String not found in b.py."),
+        ({"path": "gone.py", "old": "a", "new": "x"}, "edits[1]: File not found: "),
+        ({"path": ".", "old": "a", "new": "x"}, "edits[1]: Not a file: "),
+        ({"path": "../out.py", "old": "a", "new": "x"}, "edits[1]: "),
+        ({"path": "b.py", "old": "", "new": "x"}, "edits[1]: b.py: `old` is empty"),
+        ({"path": "b.py", "old": "value", "new": "value"}, "edits[1]: b.py: old and new are identical"),
+        ({"path": "b.py", "old": "value"}, "edits[1]: b.py needs both"),
+        ({"old": "a", "new": "b"}, "edits[1]: it has no `path`."),
+        ("b.py", "edits[1]: not an object"),
+        ({"path": "b.py", "old": "value = 2", "new": "value = ("}, "b.py would have a Python syntax error"),
+    ])
+    def test_each_kind_of_edit_that_does_not_fit(self, project, bad, why):
+        before = {p.name: p.read_bytes() for p in project.iterdir()}
+        r = tool_edit_files(project, [_swap("a.py"), bad, _swap("c.py")])
+        first, second = r.output.splitlines()[:2]
+        assert not r.ok and first.startswith("Edits " + _NOTHING + why)
+        assert "None of the 3 edits was made" in second and "send all 3 again, also the ones that fit" in second
+        assert not r.changes and {p.name: p.read_bytes() for p in project.iterdir()} == before
+
+    def test_all_edits_that_do_not_fit_are_named(self, project):
+        r = tool_edit_files(project, [
+            {"path": "a.py", "old": "nope", "new": "x"}, _swap("a.py"), _swap("b.py"),
+            {"path": "gone.py", "old": "a", "new": "x"}, *[{"path": "c.py", "old": "value", "new": "value"}] * 2])
+        assert "Correct edits[0], edits[3], edits[4], edits[5], then" in r.output
+        assert "Not checked, behind an edit of the same file that does not fit: edits[1]." in r.output
+        assert "\nedits[3]: File not found: " in r.output and "\nedits[5]: c.py: old and new" in r.output
+
+    def test_no_edits_and_a_single_edit(self, project):
+        assert tool_edit_files(project, []).output.startswith("Edits " + _NOTHING)
+        r = tool_edit_files(project, [{"path": "a.py", "old": "nope", "new": "x"}])
+        assert r.output.startswith("Edits " + _NOTHING + "edits[0]: String not found") and "send all" not in r.output
+
+    def test_a_missing_file_keeps_its_reason_for_the_page(self, project):
+        r = tool_edit_files(project, [_swap("a.py"), {"path": "gone.py", "old": "a", "new": "x"}])
+        assert r.why and r.why["code"] == "not_found"
+
+    def test_a_patch_with_one_hunk_that_does_not_fit(self, project):
+        before = (project / "a.py").read_bytes()
+        r = tool_patch_file(project, "a.py", "@@ -1,1 +1,1 @@\n-import old\n+import new\n@@ -2,1 +2,1 @@\n-nope\n+x\n")
+        assert r.output.startswith("Patch NOT applied - a.py is unchanged, send the whole diff again: Hunk 2")
+        assert (project / "a.py").read_bytes() == before
+
+    def test_search_replace_with_a_pattern_that_is_none(self, project):
+        assert tool_search_replace(project, "(", "x").output.startswith("search_replace " + _NOTHING + "Invalid regex")
+
+
 class TestAllOrNothing:
     """The required guarantee: edit 2 fails -> file 1 is untouched on disk."""
 
@@ -105,6 +158,7 @@ class TestAllOrNothing:
         assert (project / "a.py").read_bytes() == before_a, \
             "a.py was written and must be restored to its ORIGINAL bytes"
         assert (project / "b.py").read_bytes() == before_b
+        assert r.output.startswith("Edits " + _NOTHING + "could not write b.py: disk full")
         assert "Rolled back" in r.output
 
     def test_a_half_written_file_is_restored_too(self, project):

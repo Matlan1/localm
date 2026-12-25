@@ -1,7 +1,7 @@
 [plugin]
 name = "video"
 version = "1.0.0"
-description = "Short-video generation (built in, or ComfyUI) and a library for the chat surface."
+description = "Short-video generation (built in, or ComfyUI), with a gallery of its own."
 scope = "video"
 register = "plug"
 data_subdir = "gui_video"

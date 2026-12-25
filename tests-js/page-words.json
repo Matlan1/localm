@@ -390,15 +390,18 @@
   }
 ],
 "quoted": {
-  "en": ["(copy)", "continue", "I", "*", "*.example.com", "remember that", "not secure", "Trust this CA to identify websites", "trust for websites", "Trusted Root Certification Authorities", "Privacy & Security", "Install again / repair"],
-  "de": ["(Kopie)", "weiter", "ich", "nicht sicher", "Dieser CA vertrauen, um Websites zu identifizieren",
+  "en": ["mean", "last", "admin", "browser", "coder:full", "Stop LocaLM", "More precise", "More creative", "(copy)", "continue", "I", "*", "*.example.com", "remember that", "not secure", "Trust this CA to identify websites", "trust for websites", "Trusted Root Certification Authorities", "Privacy & Security", "Install again / repair"],
+  "de": ["*", "*.example.com", "admin", "coder (full)", "coder:full", "de", "en", "nur Besitzer", "Stop LocaLM", "Genauer", "Kreativer", "(Kopie)", "weiter", "ich", "nicht sicher", "Dieser CA vertrauen, um Websites zu identifizieren",
     "Vertrauenswürdige Stammzertifizierungsstellen", "Datenschutz & Sicherheit", "Install again / repair"],
-  "es": ["(copia)", "continúa", "yo", "no seguro", "Confiar en esta CA para identificar sitios web",
+  "es": ["*", "*.example.com", "admin", "browser", "Coder completo", "coder:full", "es", "solo propietario", "Stop LocaLM", "Más preciso", "Más creativo", "(copia)", "continúa", "yo", "no seguro", "Confiar en esta CA para identificar sitios web",
     "Entidades de certificación raíz de confianza", "en", "de", "Privacidad y seguridad", "Install again / repair"],
-  "fr": ["(copie)", "continue", "je", "non sécurisé", "Confirmer cette AC pour identifier des sites web",
+  "fr": ["*", "*.example.com", "admin", "browser", "Coder complet", "coder:full", "de", "en", "propriétaire uniquement", "Stop LocaLM", "Plus précis", "Plus créatif", "(copie)", "continue", "je", "non sécurisé", "Confirmer cette AC pour identifier des sites web",
     "Autorités de certification racines de confiance", "Vie privée et sécurité", "Install again / repair"]
 },
 "except": {
+  "chat.empty.yourModel": "The end of a sentence that greets the person.",
+  "chat.usage.mtpPaused.title": "The text is about the drafting itself, not about the setting of that name.",
+  "settings.field.mtpDraftTokens.label": "The setting beside it has the same name without (MTP).",
   "imageInputs.editorHint": "The sheet a mask is painted on is a canvas.",
   "imageInputs.extend": "The sheet a mask is painted on is a canvas.",
   "picker.thisPc": "The name Windows gives this place.",

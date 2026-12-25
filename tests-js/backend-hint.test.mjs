@@ -194,7 +194,7 @@ test("backendChoiceNotes: the chosen backend and an override are both named", ()
   assert.match(choice[0], /You chose cuda, but vulkan is installed: no GPU device/);
   const over = run({ installed: "cuda", in_use: "vulkan", in_use_source: "binary_dir" });
   assert.equal(over.length, 1);
-  assert.match(over[0], /localm loads vulkan from the llama.cpp binary folder setting/);
+  assert.match(over[0], /LocaLM loads vulkan from the "llama.cpp binary folder" setting/);
   assert.match(run({ installed: "cuda", in_use: "hip", in_use_source: "LLAMA_CPP_LIB" })[0],
     /LLAMA_CPP_LIB/);
 });

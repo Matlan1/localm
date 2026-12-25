@@ -119,9 +119,8 @@ def register(app: FastAPI, ctx) -> None:
         Baseline-gated (any valid key): a key must be able to learn its OWN
         entitlements without holding plugins:read, otherwise a narrow key could
         never see the tabs it IS allowed. In open mode (no key configured) caller
-        is None and everything is granted. chat is always present - chatting needs
-        no scope; the 'chat' scope gates the chat-HISTORY plugin, not the chat
-        turn."""
+        is None and everything is granted. chat is always present: it is the page a
+        key without the scope 'chat' reads why it cannot chat on."""
         held = caller                      # None => open mode / full access
         def granted(required: str) -> bool:
             return caller_grants(request, required)
@@ -176,6 +175,7 @@ def register(app: FastAPI, ctx) -> None:
                 "may": {"owner": caller_is_operator(request),
                         "settings": granted(scopes.CONFIG_WRITE),
                         "models": granted(scopes.MODELS_WRITE),
+                        "web": granted(scopes.WEB),
                         "plugins": granted(scopes.PLUGINS_ADMIN)},
                 "network_bind": not _web._is_loopback_host(bind_host),
                 # Whether to offer the sandboxed artifact preview canvas to this

@@ -1534,6 +1534,15 @@ function _publishActiveChange(previous) {
     { detail: { model: modelCache.active } }));
 }
 
+/** The name of the model a chat that is not pinned is meant for: the selected one. */
+export const selectedModel = () =>
+  modelSelect.value || modelCache.active || modelCache.resumable || "";
+
+/** The name such a chat is sent with. A key that is told only the model in use names
+ *  none: the server then takes the one in use, also after the owner switched, and its
+ *  reply carries that model's name. */
+export const unpinnedModel = () => modelCache.limited ? "" : selectedModel();
+
 export async function refreshModels() {
   const generation = _activeGeneration;
   try {
@@ -1690,7 +1699,10 @@ export async function refreshModels() {
     // Present only when there is something to unload - not merely a courtesy,
     // the model this targets (modelCache.active) is the ONLY thing that makes
     // its click handler well-defined.
-    if (sidebarUnloadBtn) sidebarUnloadBtn.hidden = !modelCache.active || !!peerRoute;
+    if (sidebarUnloadBtn) {
+      sidebarUnloadBtn.hidden = !modelCache.active || !!peerRoute || !!modelCache.limited;
+    }
+    modelSelect.disabled = !!modelCache.limited;
     renderModelSplitLine(data.active_gpu_split);
     refreshMediaRuntimes();
     // The active model can change from OUTSIDE this tab too - another tab,
@@ -2025,7 +2037,7 @@ async function _postLoad(model, force, asChat = false, activate = true, keepOthe
 function _unloadNames(data) {
   const busy = Array.isArray(data.busy) ? data.busy : [];
   const names = (Array.isArray(data.unloaded) ? data.unloaded : []).map(
-    (n) => (busy.includes(n) ? t("models.switch.busyModel", { model: n }) : `'${n}'`));
+    (n) => (busy.includes(n) ? t("models.switch.busyModel", { model: n }) : t("common.quotedName", { name: n })));
   if (data.unloads_shared) names.push(t("models.switch.sharedModels"));
   if (data.unloads_peers) names.push(t("models.switch.peerModels"));
   for (const p of Array.isArray(data.peers) ? data.peers : []) {

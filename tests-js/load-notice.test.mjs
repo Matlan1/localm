@@ -61,7 +61,7 @@ test("a person who may not change the setting is told who can, and gets no butto
   w.applyLoadNotices([customCode({ owner: false })]);
   const box = card(w);
   assert.deepEqual(buttons(box), ["Dismiss"]);
-  assert.match(box.textContent, /Only the person who runs this localm can allow it/);
+  assert.match(box.textContent, /Only the person who runs this LocaLM can allow it/);
 });
 
 test("another failure shows the server's reason and offers the model it unloaded", () => {
@@ -159,7 +159,7 @@ test("a stale notice for a person who may not change the setting still says who 
   const w = load();
   w.applyLoadNotices([customCode({ stale: true, owner: false })]);
   const text = card(w).textContent;
-  assert.match(text, /Only the person who runs this localm can allow it/);
+  assert.match(text, /Only the person who runs this LocaLM can allow it/);
   assert.doesNotMatch(text, /settings changed since/);
 });
 
@@ -201,7 +201,7 @@ test("an action only the owner may take is not offered to anyone else", () => {
   const w = load();
   w.applyLoadNotices([reason("runtime_missing", { owner: false })]);
   assert.deepEqual(buttons(card(w)), ["Dismiss"]);
-  assert.match(card(w).textContent, /Only the person who runs this localm can fix this/);
+  assert.match(card(w).textContent, /Only the person who runs this LocaLM can fix this/);
 });
 
 test("the runtime button starts the runtime setup", () => {
@@ -226,7 +226,7 @@ test("a start model that is gone names the one loaded instead and leads to the s
   const gone = (extra) => ({ model: "Beta", code: "start_gone", kind: "start", other: "Alpha", reason: "r",
     fix: null, at: 300, owner: true, previous: null, ...extra });
   w.applyLoadNotices([gone()]);
-  assert.match(card(w).textContent, /Beta should load at the start, but it is not there any more\. Alpha was loaded instead\./);
+  assert.match(card(w).textContent, /Beta is set to load at start but is no longer available\. Alpha was loaded instead\./);
   assert.deepEqual(buttons(card(w)), ["Open the setting", "Dismiss"]);
   card(w).querySelector("button").click();
   assert.deepEqual(opened, ["start_model"]);

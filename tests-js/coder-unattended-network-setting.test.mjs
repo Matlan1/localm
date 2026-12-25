@@ -17,8 +17,8 @@ const HELP = "settings.field.coderUnattendedNetwork.help";
 const EN_SRC = readFileSync(
   join(ROOT, "localm", "plugins", "gui", "static", "app", "i18n-en.js"), "utf-8");
 const I18N_EN = Object.fromEntries([LABEL, HELP].map((key) => {
-  const m = EN_SRC.match(new RegExp(`"${key.replaceAll(".", "\\.")}":\\s*"([^"]*)"`));
-  return [key, m ? m[1] : undefined];
+  const m = EN_SRC.match(new RegExp(`"${key.replaceAll(".", "\\.")}":\\s*("(?:[^"\\\\]|\\\\.)*")`));
+  return [key, m ? JSON.parse(m[1]) : undefined];
 }));
 
 const SCHEMA = {

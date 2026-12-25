@@ -493,7 +493,7 @@ def _load_options_given() -> list:
                    "except in privacy mode (chat content is never written there).")
 @click.option("--mode", default=None,
               type=click.Choice(["privacy", "log", "full"], case_sensitive=False),
-              help="Session persistence [default: config 'chat_mode'/'mode', else privacy]. "
+              help="What is kept [default: config 'chat_mode'/'mode', else privacy]. "
                    "privacy = nothing saved automatically; "
                    "log = JSONL audit trail to <data dir>/sessions/; "
                    "full = log + markdown transcript.")

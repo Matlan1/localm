@@ -112,7 +112,8 @@ def test_the_longer_first_start_is_said_only_for_a_card_without_ready_code(pc, c
 
 
 @pytest.mark.parametrize("libc, vulkan", [
-    (("glibc", "2.35"), True), (("glibc", "2.36"), True), (("glibc", "2.38"), False),
+    (("glibc", "2.31"), True), (("glibc", "2.33"), True), (("glibc", "2.34"), False),
+    (("glibc", "2.35"), False), (("glibc", "2.38"), False),
     (("glibc", "2.41"), False), (("", ""), False), (("musl", "1.2"), False)])
 def test_an_older_linux_gets_vulkan_before_anything_is_downloaded(pc, monkeypatch, libc, vulkan):
     info = pc("linux", "13.5", "8.9")
@@ -120,7 +121,7 @@ def test_an_older_linux_gets_vulkan_before_anything_is_downloaded(pc, monkeypatc
     backend, _, reason = sl._cuda_setup_dialogue(info, assume_yes=True)
     assert backend == (VULKAN if vulkan else "cuda")
     if vulkan:
-        assert "glibc 2.38 or newer" in reason and reason.endswith(f"this one has {libc[1]}")
+        assert "glibc 2.34 or newer" in reason and reason.endswith(f"this one has {libc[1]}")
 
 
 def test_windows_is_not_asked_for_its_glibc(pc, monkeypatch):
@@ -226,3 +227,33 @@ def test_every_build_of_the_table_has_a_file_to_install():
         assert set(builds) <= set(sl._ASSET_MATCH[system]["cuda"])
         for toolkit, code, ptx in builds.values():
             assert cuda._ver_tuple(toolkit) and code and ptx
+
+
+@pytest.mark.parametrize("system, driver, caps, told", [
+    # before the table: a driver of CUDA 12.4, of 13.5 for an RTX 50
+    ("win32", "12.3", ["8.9"], True), ("win32", "12.4", ["8.9"], False),
+    ("linux", "12.3", ["7.5"], True), ("linux", "12.4", ["7.5"], False),
+    ("win32", "13.4", ["12.0"], True), ("win32", "13.5", ["12.0"], False),
+    ("win32", "12.8", ["12.0"], True), ("linux", "12.8", ["12.0"], True),
+    # on Linux no card below 7.5, whatever its driver
+    ("linux", "12.8", ["6.1"], True), ("linux", "13.5", ["6.1"], True), ("win32", "13.5", ["6.1"], False),
+    # Vulkan is still what they get
+    ("win32", "11.8", ["8.9"], False), ("win32", "12.3", ["6.1"], False), ("win32", "12.3", ["12.0"], False),
+    ("linux", "12.7", ["6.1"], False), ("linux", "13.5", ["3.5"], False),
+    # not known
+    ("linux", "", ["6.1"], False), ("win32", "12.3", [], False),
+    # several cards: the newest one decided
+    ("win32", "13.4", ["12.0", "6.1"], True), ("linux", "12.4", ["8.9", "6.1"], False),
+])
+def test_who_had_to_take_vulkan_and_gets_cuda_now(pc, system, driver, caps, told):
+    assert cuda.new_to_cuda(pc(system, driver, *caps)) == (["Card"] if told else [])
+
+
+def test_no_cuda_is_promised_on_an_old_linux_or_without_nvidias_driver(pc, monkeypatch):
+    info = pc("linux", "12.8", "6.1")
+    assert cuda.new_to_cuda(info) == ["Card"]
+    assert cuda.new_to_cuda(sl.NvidiaInfo()) == []
+    monkeypatch.setattr(cuda.platform, "libc_ver", lambda: ("glibc", "2.35"))
+    assert cuda.new_to_cuda(info) == ["Card"]
+    monkeypatch.setattr(cuda.platform, "libc_ver", lambda: ("glibc", "2.33"))
+    assert cuda.new_to_cuda(info) == []

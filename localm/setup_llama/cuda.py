@@ -24,7 +24,7 @@ from localm.setup_llama.download import _extract_archive, _validate_archive, Art
 import localm.setup_llama as _sl
 from localm.http_ssl import read_bounded
 from localm.setup_llama.pins import (
-    _CUDA_BUILDS, _CUDA_LINUX_GLIBC, _CUDA_TOOLKIT, _CUDA_UPSTREAM)
+    _CUDA_BUILDS, _CUDA_LINUX_GLIBC, _CUDA_LINUX_GLIBC_ADAPTED, _CUDA_TOOLKIT, _CUDA_UPSTREAM)
 
 # --------------------------------------------------------------------------- #
 #  NVIDIA / CUDA preflight + self-assembly                                     #
@@ -203,6 +203,25 @@ class NvidiaInfo:
         """Whether the driver supports CUDA *needs* (empty: no version is enough)."""
         parsed = _ver_tuple(self.cuda_capability)
         return bool(needs) and (parsed is None or _ver_at_least(parsed, needs))
+
+
+def new_to_cuda(info: NvidiaInfo) -> list:
+    """The names of the cards that :attr:`NvidiaInfo.pick` runs on, when the rule before
+    ``pins._CUDA_BUILDS`` installed Vulkan for them: with a driver below CUDA 12.4, below 13.5
+    for a newest card of :data:`_BLACKWELL_MIN_CAP` or newer, and on Linux x64 with a newest
+    card below compute capability 7.5. [] for all others, and when a figure is not known."""
+    cap, driver, pick = _ver_tuple(info.compute_capability), _ver_tuple(info.cuda_capability), info.pick
+    if not (info.present and cap and driver and info.driver_ok) or _old_glibc():
+        return []
+    needed = (13, 5) if _ver_at_least(cap, _BLACKWELL_MIN_CAP) else (12, 4)
+    linux = (_sl._platform_key(), _sl._machine_arch()) == ("linux", "x64")
+    if _ver_at_least(driver, needed) and not (linux and not _ver_at_least(cap, (7, 5))):
+        return []
+    if len(info.caps) != len(info.gpus):
+        return [info.gpu_name]
+    runs = [(gpu["name"], cuda_build_on(pick.line, [c]))
+            for gpu, c in zip(info.gpus, info.caps, strict=True)]
+    return [name for name, on in runs if on and info.driver_runs(on.needs)] or [info.gpu_name]
 
 
 def _nvidia_smi(*args: str) -> str:
@@ -544,11 +563,26 @@ def _keep_choice_and_use_vulkan(reason: str, assume_yes: bool, explicit: bool = 
     return "vulkan", False, reason
 
 
-def _old_glibc() -> str:
-    """The glibc version of this Linux when the CUDA builds do not load with it, else ""."""
+def _glibc_below(limit: tuple) -> str:
+    """The glibc version of this Linux when it is older than *limit*, else ""."""
     name, version = platform.libc_ver() if _sl._platform_key() == "linux" else ("", "")
     have = _ver_tuple(version) if name == "glibc" else None
-    return version if have and not _ver_at_least(have, _CUDA_LINUX_GLIBC) else ""
+    return version if have and not _ver_at_least(have, limit) else ""
+
+
+def _oldest_glibc() -> tuple:
+    """The oldest glibc the CUDA builds can be made to load with on this processor."""
+    return _CUDA_LINUX_GLIBC_ADAPTED if _sl._machine_arch() == "x64" else _CUDA_LINUX_GLIBC
+
+
+def _old_glibc() -> str:
+    """The glibc version of this Linux when the CUDA builds do not load with it, else ""."""
+    return _glibc_below(_oldest_glibc())
+
+
+def glibc_to_adapt_to() -> str:
+    """The glibc version of this Linux when the CUDA builds have to be adapted to it, else ""."""
+    return "" if _old_glibc() else _glibc_below(_CUDA_LINUX_GLIBC)
 
 
 def _cuda_setup_dialogue(info: NvidiaInfo, assume_yes: bool, det=None,
@@ -594,6 +628,9 @@ def _cuda_setup_dialogue(info: NvidiaInfo, assume_yes: bool, det=None,
             console.print(f"  [{colour}]{mark}[/{colour}] Driver {info.driver_version} "
                           f"supports CUDA {info.cuda_capability} "
                           f"(need >= {need[0]}.{need[1]} for the {info.cuda_line} line)")
+    elif det and "nvidia" in det.driverless:
+        from localm import hwdetect
+        console.print(f"  [yellow]![/yellow] {hwdetect.driver_missing(det)}")
     elif other_vendors:
         seen = "/".join(v.upper() for v in other_vendors)
         console.print(f"  [yellow]?[/yellow] Could not run nvidia-smi - this machine "
@@ -616,8 +653,8 @@ def _cuda_setup_dialogue(info: NvidiaInfo, assume_yes: bool, det=None,
     glibc = _old_glibc()
     if glibc:
         return _keep_choice_and_use_vulkan(
-            f"the CUDA builds need a Linux with glibc {'.'.join(map(str, _CUDA_LINUX_GLIBC))} or "
-            f"newer (Ubuntu 24.04, Debian 13 and later ones), and this one has {glibc}",
+            f"the CUDA builds need a Linux with glibc {'.'.join(map(str, _oldest_glibc()))} or "
+            f"newer, and this one has {glibc}",
             assume_yes, explicit)
 
     # Driver too old: the one thing we cannot fetch for the user.

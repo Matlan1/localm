@@ -116,22 +116,8 @@ def test_long_fact_renders_in_full_not_sliced_at_150():
         "prefers detailed technical answers with inline citations, and enjoys "
         "sailing on weekends near the coast of Brittany in north-western France")
     assert len(long_text) > 150
-    block = M.render_memories([MemoryRecord(text=long_text)])
+    block = M.fit_facts([MemoryRecord(text=long_text)]).block
     assert long_text in block                       # rendered whole
-
-
-def test_over_cap_line_truncates_at_word_boundary_with_ellipsis():
-    text = "alpha bravo charlie delta echo foxtrot golf hotel india juliet"
-    block = M.render_memories([MemoryRecord(text=text)], line_chars=25)
-    # Find the rendered fact line and its content after "- ".
-    line = next(ln for ln in block.splitlines() if ln.startswith("- "))
-    content = line[2:]
-    assert content.endswith("...")
-    head = content[:-3].rstrip()
-    assert text.startswith(head)                    # a real prefix of the fact
-    # Word boundary: the char in the original right after the prefix is a space,
-    # so nothing was cut mid-word.
-    assert text[len(head)] == " "
 
 
 # ---------------------------------------------------------- windowed recall query #

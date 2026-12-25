@@ -581,7 +581,7 @@ def feedback_cmd(message: str, suggestion: bool, send: bool, send_anyway: bool,
     text = bugreport.feedback_text(message)
     if interactive and not text:
         text = bugreport.feedback_text(click.prompt(
-            "Your suggestion" if suggestion else "Your feedback", default="", show_default=False))
+            "My suggestion" if suggestion else "My feedback", default="", show_default=False))
     if not text:
         console.print("[yellow]Write something first (-m, or answer the prompt).[/yellow]")
         sys.exit(1)
@@ -794,7 +794,13 @@ def _update_repair() -> None:
     from localm import updater_parts
     from localm.bugreport import LocalmError
     from rich.markup import escape
-    parts = updater_parts.installed_parts()
+    parts = updater_parts.installed_parts(files="now")
+    if parts["damaged"] and parts["damaged"].get("failed"):
+        console.print("could not look for packages with lost files: "
+                      + escape(parts["damaged"]["failed"]))
+    if parts["damaged"] and parts["damaged"]["foreign"]:
+        console.print("[yellow]Not from LocaLM:[/yellow] files of these packages are missing: "
+                      + escape(", ".join(parts["damaged"]["foreign"])))
     if parts["consistent"]:
         console.print(f"[green]Every part of localm {escape(parts['app'])} matches.[/green]")
         return
@@ -808,7 +814,7 @@ def _update_repair() -> None:
         sys.exit(1)
     for note in res["notes"]:
         console.print(f"[dim]{escape(note)}[/dim]")
-    after = updater_parts.installed_parts()
+    after = updater_parts.installed_parts(files="now")
     if after["consistent"]:
         console.print("[green]Repaired.[/green] Restart localm to use it.")
     else:

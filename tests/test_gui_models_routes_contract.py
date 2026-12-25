@@ -180,13 +180,15 @@ class TestRouteSet:
         seen = {}
         for route in _api_routes(app):
             gates = [dep.call for dep in route.dependant.dependencies
-                     if getattr(dep.call, "__qualname__", "") == "require_scope.<locals>.dep"]
+                     if getattr(dep.call, "__qualname__", "") in (
+                         "require_scope.<locals>.dep", "require_any_scope.<locals>.dep")]
             for method in route.methods:
                 assert len(gates) == 1, (
-                    f"{method} {route.path} carries {len(gates)} require_scope "
+                    f"{method} {route.path} carries {len(gates)} scope "
                     "dependencies, expected exactly one")
-                seen[(method, route.path)] = inspect.getclosurevars(gates[0]).nonlocals["scope"]
-        assert seen == EXPECTED_ROUTES
+                held = inspect.getclosurevars(gates[0]).nonlocals
+                seen[(method, route.path)] = held.get("scope") or held["wanted"]
+        assert seen == {**EXPECTED_ROUTES, ("GET", "/api/models"): (S.MODELS_READ, S.CHAT)}
 
 
 # --------------------------------------------------------------------------- #

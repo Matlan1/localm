@@ -52,6 +52,22 @@ test("F11: buildMemoryChip shows count + facts + degrade reason and opens the mo
   assert.match(window.document.getElementById("modal-title").textContent, /Memory/);
 });
 
+test("the line under a reply says how much of a memory the model got", () => {
+  const { window } = loadApp({});
+  const long = { id: "a", text: "House rules", of: 12400, parts: [[0, 400], [9000, 12500]] };
+  const box = (memory) => {
+    const div = window.document.createElement("div");
+    window.addMessageRow(div, "assistant", "hi", { memory: { degrade: null, ...memory } });
+    return div;
+  };
+  const one = box({ n: 2, items: [long, { id: "b", text: "Tea" }] });
+  assert.equal(one.querySelector(".mem-part").textContent, "The model got only part of 1 memory: 3,900 of 12,400 characters.");
+  assert.match(one.querySelector("button.mem-chip").title, /only part of 1 memory/);
+  const two = box({ n: 2, items: [long, { ...long, of: 100, parts: [[0, 50]] }] });
+  assert.equal(two.querySelector(".mem-part").textContent, "The model got only part of 2 memories: 3,950 of 12,500 characters.");
+  assert.equal(box({ n: 1, items: [{ id: "b", text: "Tea" }] }).querySelector(".mem-part"), null);
+});
+
 test("F11: addMessageRow renders the chip only when memory.n > 0", () => {
   const { window } = loadApp({});
   const doc = window.document;

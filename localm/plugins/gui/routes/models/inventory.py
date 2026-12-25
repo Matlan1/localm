@@ -85,8 +85,27 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
     switch_model = context.switch_model
     jobs = context.jobs
 
-    @app.get("/api/models", dependencies=[Depends(require_scope(scopes.MODELS_READ))])
+    async def _short_list() -> dict:
+        """``GET /api/models`` for a caller that may chat but not list models: the
+        model that answers it, and nothing about the others."""
+        row = await _hs.model_in_use()
+        current = active_model()
+        out = {"models": [{**row, "model_type": "llm"}] if row else [],
+               "active": current, "limited": True}
+        engine = _hs._engines.get(current) if current else None
+        loading = _hs._switch_loading or (
+            current if getattr(engine, "loading", False) is True else "")
+        if loading:
+            out["loading"] = loading
+        if row and not current:
+            out["resumable"] = row["name"]
+        return out
+
+    @app.get("/api/models", dependencies=[
+        Depends(_hs.require_any_scope(scopes.MODELS_READ, scopes.CHAT))])
     async def gui_models(request: Request, type: str = ""):
+        if not _hs.caller_grants(request, scopes.MODELS_READ):
+            return await _short_list()
         # The annotation stays a builtin so FastAPI can resolve the forward-ref
         # this module's ``from __future__ import annotations`` produces. "" is the
         # no-filter sentinel, as on the sibling routes.

@@ -10,7 +10,7 @@ import { $, authHeaders } from "../app/helpers.js";
 import { refreshPerfEstimate, refreshPluginCommands } from "../app/settings-perf.js";
 import { refreshImageHistory } from "./images.js";
 import { refreshKnowledgePage } from "./knowledge.js";
-import { refreshInstancesCard, refreshModelsPage, refreshUploadsList, runtimeUpdateCheck } from "./models.js";
+import { refreshInstancesCard, refreshModelsPage, refreshUploadsList, runtimeUpdateCheck, updatePartsCheck } from "./models.js";
 import { refreshPluginsPage, renderCatalogPlugins } from "./plugins.js";
 import { refreshDiagnosticsCard, refreshSettingsPage } from "./settings.js";
 import { refreshMusicHistory } from "./music.js";
@@ -48,6 +48,7 @@ window.onViewShown = (name) => {
     // runtime update". check_runtime_update() answers from the on-disk marker
     // and only reaches the network on an install that tracks upstream.
     runtimeUpdateCheck();
+    updatePartsCheck(true);
   }
   // Only reached by a deliberate click on the Setup nav button (or the
   // generic "restore the view you were last on" boot path every core view

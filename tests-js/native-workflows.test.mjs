@@ -365,7 +365,7 @@ test("video: a workflow's start and end image inputs mark the image fields and a
   assert.equal($("video-image").placeholder, "the applied workflow takes this image: pick a file");
   assert.equal($("video-end-image").placeholder, "the applied workflow takes this image: pick a file");
   assert.match($("video-log").textContent,
-    /This workflow takes a start image, an end image\. Pick the image files in the fields below/);
+    /This workflow takes a start image, an end image\. Pick the image files in the fields above/);
   assert.deepEqual(JSON.parse(win.eval("JSON.stringify(videoModelPicker.state.loras)")),
     [{ name: "aidma-flux", strength: 1, stage: "high" }]);
   button(win, "video-native-workflows", "save").click();

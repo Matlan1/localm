@@ -248,7 +248,7 @@ test("importing a localm image fills the fields, the model and the LoRAs", async
   runScript(win, "globalThis.__c = JSON.stringify(imageModelPicker.choice());");
   assert.deepEqual(JSON.parse(win.__c), {
     native_models: { model: "fluxunchained" }, loras: [{ name: "detail", strength: 0.6 }] });
-  assert.match($("toast").textContent, /Imported parameters from a localm image\./);
+  assert.match($("toast").textContent, /Imported parameters from a LocaLM image\./);
 });
 
 test("importing a foreign image matches the model by file stem and reports what it could not apply", async () => {
@@ -308,7 +308,7 @@ test("an ACE-Step v1 checkpoint disables the other four slots and leaves them ou
   for (const slot of ["text_encoder", "vae", "lm", "vocoder"]) {
     assert.equal(mount.querySelector(`select[data-slot="${slot}"]`).disabled, true, slot);
   }
-  assert.match(mount.textContent, /inside the checkpoint/);
+  assert.match(mount.textContent, /included in the model file/);
   runScript(win, "globalThis.__c = JSON.stringify(musicModelPicker.choice());");
   assert.deepEqual(JSON.parse(win.__c), { native_models: { dit: "ace_step_v1_3.5b" } });
 });
