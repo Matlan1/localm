@@ -106,7 +106,7 @@ The two memory tools refuse in privacy mode, which is the default. Set **What is
 | `list_models` | Your models with size and source | reads |
 | `search_models` | Searches Hugging Face for GGUF models. `source: civitai` searches CivitAI for picture models and their parts. | reads |
 | `list_model_files` | The files of a repository, and whether each fits your graphics card, or the files of a CivitAI version | reads |
-| `pull_model` | Downloads a model, adds it under `name` and loads it, unless the call says `load: false` | |
+| `pull_model` | Downloads a model and adds it under `name`. A chat model is loaded too, unless the call says `load: false`. | |
 | `setup_embeddings` | Downloads the embedding model for `embed`, memory and document search, and adds it to your list. | |
 | `remove_model` | Takes a model off the list and deletes its file if it is in LocaLM's own models folder. `delete_file` also deletes one in a shared folder. | deletes |
 
