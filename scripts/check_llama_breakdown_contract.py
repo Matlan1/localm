@@ -37,6 +37,13 @@ _ROUNDING_MIB = 0.05
 # rows and so measures them on the device. See test_check_llama_breakdown_contract.py.
 _DEVICE_BLOCKS_OVER = 3
 _HOST_BLOCKS_UNDER = 1
+_ROW_INDEX_BYTES = 32
+
+
+def embedding_block(width: int, rows: int) -> int:
+    """Bytes of *rows* embedding rows of *width* floats, with the token and slot
+    numbers kept beside each row."""
+    return rows * (width * 4 + _ROW_INDEX_BYTES)
 
 
 def compute_problems(real: dict, planned: dict, block: int) -> list[str]:
@@ -80,7 +87,7 @@ def main(argv: list[str] | None = None) -> int:
         live_compute: dict[str, int] = {}
         for name, size in live_lines:
             live_compute[name] = live_compute.get(name, 0) + size
-        block = api.llama_model_n_embd_inp(llm._model_ptr) * min(n_ctx, 2048) * 4
+        block = embedding_block(api.llama_model_n_embd_inp(llm._model_ptr), min(n_ctx, 2048))
         live_model_mib = sum(b["mib"] for b in llm.weight_placement)
         read = llm.measure_breakdown(n_ctx)
         from localm.inference.backends.llamacpp import _breakdown
