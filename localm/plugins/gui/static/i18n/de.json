@@ -2888,7 +2888,7 @@
   "memory.window.readAgain": "Noch einmal lesen",
   "memory.window.stop": "Anhalten",
   "memory.window.unsaved": "Ein Teil Ihres Textes ist noch nicht gespeichert.",
-  "memory.window.keepWriting": "Weiter schreiben",
+  "memory.window.keepWriting": "Weiterschreiben",
   "memory.window.discard": "Verwerfen",
   "memory.window.offerTitle": "Nach der Bedeutung suchen",
   "memory.window.offer": "Bisher findet LocaLM eine Erinnerung nur über gleiche Wörter. Mit einem kleinen Suchmodell findet es sie auch nach der Bedeutung. Es läuft auf Ihrem Computer.",

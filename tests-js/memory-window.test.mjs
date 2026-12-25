@@ -220,6 +220,22 @@ test("a deleted memory leaves a line in its place and comes back as it was", asy
   assert.deepEqual(p.asked("/api/memory/back").map(([, , b]) => b.next), ["c", "c"]);
 });
 
+test("a second click on Undo or Delete does nothing more", async () => {
+  const p = page();
+  await p.open();
+  const twice = async (label, inside) => {
+    const b = [...inside.querySelectorAll("button")].find((x) => x.textContent === label);
+    b.click();
+    b.click();
+    await settle();
+  };
+  await twice("Delete", p.row("allergic"));
+  await p.press("Delete", p.row("Mia plays"));
+  await twice("Undo", p.row("allergic"));
+  assert.deepEqual(p.sent.map(([m, u]) => m + " " + u), ["DELETE /api/memory/a", "DELETE /api/memory/b", "POST /api/memory/back"]);
+  assert.ok(p.row("Deleted: Mia"), "the other deleted one can still come back");
+});
+
 test("the way back ends with the window, and a failed one keeps the line", async () => {
   const p = page({ refuse: { "POST /api/memory/back": [{ detail: "cap" }, 413] } });
   await p.open();

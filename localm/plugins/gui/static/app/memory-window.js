@@ -198,9 +198,17 @@ async function saveBox(w, key) {
   show(w, id);
 }
 
+/** Runs *action* unless another change of the memories in the window *w* is under way, so a
+ *  second click does nothing. */
+async function once(w, action) {
+  if (w.changing) return;
+  w.changing = true;
+  try { await action(); } finally { w.changing = false; }
+}
+
 /* ---- deleting ---- */
 
-async function remove(w, item) {
+const remove = (w, item) => once(w, async () => {
   w.deleting = "";
   try {
     const data = await send("DELETE", "/" + encodeURIComponent(item.id));
@@ -212,10 +220,10 @@ async function remove(w, item) {
   await reload(w);
   const gone = rowOf(w, item.id, "gone");
   if (gone) gone.querySelector("button").focus();
-}
+});
 
 /** Puts the deleted memory *gone* back before the next one that is still there. */
-async function putBack(w, gone) {
+const putBack = (w, gone) => once(w, async () => {
   const entries = inOrder(w);
   const after = entries.slice(entries.findIndex((e) => e.gone === gone) + 1).find((e) => e.item);
   try {
@@ -227,11 +235,11 @@ async function putBack(w, gone) {
   }
   await reload(w);
   show(w, gone.item.id);
-}
+});
 
 /* ---- suggestions ---- */
 
-async function answer(w, suggestion, accept) {
+const answer = (w, suggestion, accept) => once(w, async () => {
   try {
     await send("POST", `/corrections/${encodeURIComponent(suggestion.id)}/${accept ? "accept" : "reject"}`);
     say(w, "");
@@ -239,7 +247,7 @@ async function answer(w, suggestion, accept) {
     say(w, t("memory.updateFailed", { message: e.message }), true);
   }
   await reload(w);
-}
+});
 
 /** The sentences of the texts *before* and *after* in which they differ, with "..." where
  *  something is left out; short texts whole. */
@@ -653,7 +661,7 @@ export async function openMemoryModal() {
   const w = win = {
     root: el("div", "mem-window"), body: null, noteNode: null, note: "", bad: false, read,
     boxes: new Map(), deleted: [], whole: new Set(), fresh: new Set(), ownWords: new Set(),
-    deleting: "", learning: null, asking: "", leaving: false,
+    deleting: "", learning: null, asking: "", leaving: false, changing: false,
   };
   openModal(t("memory.modal.title"), (body) => {
     w.body = body;
