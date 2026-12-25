@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+import time
 
 import pytest
 
@@ -91,7 +92,7 @@ def test_a_change_in_a_package_is_tested_there(tmp_path, sign, end, note):
 @pytest.mark.parametrize("seconds, why", [(200.0, "it takes 3 minutes"), (5.0, "")])
 def test_a_background_run_keeps_its_own_time(tmp_path, seconds, why):
     agent, _answer, _backend = _go(tmp_path, ["Done."], "what does calc.py do?")
-    result = ToolResult(ok=False, output="[exit code: 1]\n1 failed in 0.1s", test_output="FAILED test_calc.py::test_add\n1 failed in 0.1s",
+    result = ToolResult(ok=False, output="<exit_code>1</exit_code>", test_output="FAILED test_calc.py::test_add\n1 failed in 0.1s",
                         test_command=_PYTEST, test_started=1.0, test_took=seconds)
     agent._note_test_run(ToolCall("check_shell_job", {"job_id": "j1"}, "", 0, 0), result, took=0.5)
     (run,) = agent._session_tests.runs.values()
@@ -107,9 +108,13 @@ def test_a_finished_job_tells_how_long_it_ran(tmp_path):
     agent, _answer, _backend = _go(tmp_path, ["Done."], "what does calc.py do?")
     command = f'"{_PY}" -c "import time; time.sleep(1.5)"'
     started = agent._execute_tool(ToolCall("run_shell_background", {"command": command}, "", 0, 0), False)
-    (job,) = get_registry().ids()[-1:]
+    (job,) = [j["id"] for j in get_registry().list_status(owner=agent.job_owner)]
     try:
-        assert started.ok and get_registry().get(job).wait(30)
+        assert started.ok
+        for _ in range(300):
+            if get_registry().get(job).state != "running":
+                break
+            time.sleep(0.1)
         checked = agent._execute_tool(ToolCall("check_shell_job", {"job_id": job}, "", 0, 0), False)
         assert 1.4 < checked.test_took < 30
     finally:
