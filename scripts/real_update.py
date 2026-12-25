@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Update a real install to this build, and back, as a person does it.
+
+Installs the last release with its own setup, asks a small model one question, runs
+``localm update`` to the build of ``--commit``, starts that and asks again, goes back with
+``localm update --to``, starts and asks a last time. After each step the version, the
+installed packages and PyTorch are read. Exits 1 at the first step that did not do its
+work, with what the programs said; a download that does not work is named as that.
+
+The update server is a stand-in on this machine with a certificate made for the run. The
+build is signed with a key made for the run, which the installed copy of the last release is
+told to trust; the way back is the published release with its own signature.
+
+Meant for a machine that is thrown away (the job real-update of ci.yml): it installs LocaLM into ``--work`` and starts it. Needs ``gh`` with GH_TOKEN,
+openssl, and the packages cryptography, certifi and huggingface-hub.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import http.server
+import json
+import os
+import re
+import ssl
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+import zipfile
+from pathlib import Path
+from urllib.parse import urlsplit
+
+REPO = Path(__file__).resolve().parents[1]
+WINDOWS = os.name == "nt"
+PORT, UPDATES = 9107, 9443
+MODEL = ("bartowski/SmolLM2-135M-Instruct-GGUF", "SmolLM2-135M-Instruct-Q4_K_M.gguf")
+#: What ``localm update`` exits with once the update program has taken over.
+HANDED_OFF = 75
+
+
+class Wrong(Exception):
+    """A step did not do its work; ``str()`` says which and why."""
+
+
+def fetch(what: str, get):
+    """``get()``, tried again when it fails. Raises :class:`Wrong` naming *what*."""
+    for wait in (5, 20, 60, None):
+        try:
+            return get()
+        except Exception as e:
+            tell(f"   {what}: {type(e).__name__}: {str(e)[:300]}")
+            if wait is None:
+                tell(f"::error::download failed: {what}")
+                raise Wrong(f"download failed: {what}") from e
+            time.sleep(wait)
+
+
+def tell(text: str) -> None:
+    print(text, flush=True)
+
+
+def newer_than(version: str) -> str:
+    """The version after *version* ("0.3.7" -> "0.3.8")."""
+    first, _, last = version.rpartition(".")
+    return f"{first}.{int(last) + 1}"
+
+
+def pack(commit: str, target: Path, version: str | None) -> str:
+    """Pack *commit* as a release build in *target*, as *version* when given. Returns its version."""
+    sys.path.insert(0, str(REPO))
+    from localm import update_package, updater_components
+    subprocess.run(["git", "-C", str(REPO), "-c", "core.autocrlf=false", "archive", "--format=zip", "-o", str(target), commit], check=True)
+    if version:
+        parts = {}
+        with zipfile.ZipFile(target) as z:
+            for item in z.infolist():
+                parts[item.filename] = (item, z.read(item))
+        parts["VERSION"] = (parts["VERSION"][0], f"{version}\n".encode())
+        with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as z:
+            for item, data in parts.values():
+                z.writestr(item, data)
+    with zipfile.ZipFile(target) as z:
+        version = z.read("VERSION").decode("utf-8").strip()
+    with zipfile.ZipFile(target, "a", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("localm/_build_version.py", f"VERSION = {version!r}\n")
+    update_package.stamp_zip(target, updater_components.stated_components)
+    return version
+
+
+def sign(target: Path) -> str:
+    """Sign *target* with a new key and return the public key."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    key = Ed25519PrivateKey.generate()
+    public = key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
+    Path(f"{target}.sig").write_text(json.dumps({"format": "localm-update-sig/2", "signatures": [
+        {"key": public, "sig": base64.b64encode(key.sign(target.read_bytes())).decode("ascii")}]}), encoding="utf-8")
+    return public
+
+
+class Updates(http.server.BaseHTTPRequestHandler):
+    """The update server: one release, whatever is asked for."""
+
+    version, build = "", Path()
+
+    def log_message(self, *_args) -> None:
+        pass
+
+    def do_GET(self) -> None:
+        if urlsplit(self.path).path == "/update/download":
+            body, kind = self.build.read_bytes(), "application/zip"
+        else:
+            body, kind = json.dumps({
+                "ok": True, "found": True, "version": f"v{self.version}", "name": f"v{self.version}", "notes": "",
+                "published_at": "2026-01-01T00:00:00Z", "prerelease": False,
+                "asset": {"id": 1, "name": self.build.name, "size": self.build.stat().st_size},
+                "signature": Path(f"{self.build}.sig").read_text(encoding="utf-8").strip()}).encode(), "application/json"
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def serve(work: Path) -> Path:
+    """Start :class:`Updates` over HTTPS. Returns the certificates a client has to trust."""
+    import certifi
+
+    def openssl(*args: str) -> None:
+        subprocess.run(["openssl", *args], cwd=work, check=True, capture_output=True,
+                       env={**os.environ, "MSYS_NO_PATHCONV": "1"})
+    openssl("req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "ca.key", "-out", "ca.pem", "-days", "2",
+            "-subj", "/CN=stand-in", "-addext", "basicConstraints=critical,CA:TRUE",
+            "-addext", "keyUsage=critical,keyCertSign")
+    openssl("req", "-newkey", "rsa:2048", "-nodes", "-keyout", "server.key", "-out", "server.csr",
+            "-subj", "/CN=localhost")
+    (work / "names").write_text("subjectAltName=DNS:localhost\nauthorityKeyIdentifier=keyid\n"
+                                "subjectKeyIdentifier=hash\n", encoding="ascii")
+    openssl("x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial",
+            "-out", "server.pem", "-days", "2", "-extfile", "names")
+    trusted = work / "trusted.pem"
+    trusted.write_bytes(Path(certifi.where()).read_bytes() + b"\n" + (work / "ca.pem").read_bytes())
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(work / "server.pem", work / "server.key")
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", UPDATES), Updates)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return trusted
+
+
+class Install:
+    """The install in *root*, driven from outside."""
+
+    def __init__(self, root: Path, trusted: Path) -> None:
+        self.root, self.home = root, root / "home"
+        tools = root / ".venv" / ("Scripts" if WINDOWS else "bin")
+        ending = ".exe" if WINDOWS else ""
+        self.localm, self.python, self.uv = (tools / f"{n}{ending}" for n in ("localm", "python", "uv"))
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith(("LOCALM_", "UV_")) and k.upper() not in (
+                        "GH_TOKEN", "VIRTUAL_ENV", "PYTHONPATH", "NODEFAULTCURRENTDIRECTORYINEXEPATH")}
+        self.env.update(SSL_CERT_FILE=str(trusted), NO_COLOR="1", PYTHONUTF8="1")
+
+    def run(self, *argv, ok: bool = True, stdin=subprocess.DEVNULL, limit: float = 3600) -> str:
+        done = subprocess.run([str(a) for a in argv], cwd=self.root, env=self.env, stdin=stdin, timeout=limit,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                              errors="replace")
+        if ok and done.returncode != 0:
+            raise Wrong(f"{Path(str(argv[0])).name} {' '.join(map(str, argv[1:4]))} exited with "
+                        f"{done.returncode}:\n{done.stdout[-6000:]}")
+        return done.stdout
+
+    @property
+    def version(self) -> str:
+        return (self.root / "VERSION").read_text(encoding="utf-8").strip()
+
+    def packages(self) -> dict:
+        lines = self.run(self.uv, "pip", "freeze", "-p", self.python).splitlines()
+        return dict(x.split("==", 1) for x in lines if "==" in x)
+
+    def setup(self, model: Path) -> None:
+        """Run the release's own setup as on a computer without a graphics card, take every
+        answer it proposes, and register *model*."""
+        answers = self.root.parent / "answers.txt"
+        answers.write_text("\n" * 200, encoding="ascii")
+        with open(answers, encoding="ascii") as enter:
+            said = (self.run("cmd", "/c", self.root / "setup.bat", ok=False, stdin=enter) if WINDOWS
+                    else self.run("env", f"PATH={self._no_card()}:{self.env['PATH']}", "bash", "setup.sh", "--yes",
+                                  ok=False))
+        if not self.localm.is_file() or not self.home.is_dir():
+            raise Wrong(f"setup made no install:\n{said[-6000:]}")
+        config = self.home / "config.json"
+        chosen = json.loads(config.read_text(encoding="utf-8")) if config.is_file() else {}
+        config.write_text(json.dumps({
+            **chosen, "mode": "full", "keep_diagnostics": True, "update_url": f"https://localhost:{UPDATES}",
+            "bugreport_upload_url": ""}), encoding="utf-8")
+        self.run(self.localm, "add", model)
+
+    def _no_card(self) -> Path:
+        """A folder whose ``lspci`` lists no graphics card."""
+        folder = self.root.parent / "no-card"
+        folder.mkdir()
+        (folder / "lspci").write_text("#!/bin/sh\n", encoding="ascii")
+        (folder / "lspci").chmod(0o755)
+        return folder
+
+    def update(self, *args: str) -> None:
+        """``localm update`` *args*, until the update program has ended."""
+        result = self.home / "updates" / "update-result.json"
+        result.unlink(missing_ok=True)
+        done = subprocess.run([str(self.localm), "update", *args, "--yes"], cwd=self.root, env=self.env,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                              encoding="utf-8", errors="replace", timeout=3600)
+        tell(done.stdout[-5000:])
+        end = time.monotonic() + 1800
+        while done.returncode in (0, HANDED_OFF) and not result.is_file() and time.monotonic() < end:
+            time.sleep(2)
+        if not result.is_file():
+            raise Wrong(f"localm update exited with {done.returncode} and no update was made")
+        state = json.loads(result.read_text(encoding="utf-8"))
+        if state.get("state") != "new":
+            raise Wrong(f"the update ended as {state}")
+        time.sleep(5)
+
+    def answers(self, model: Path) -> None:
+        """Start the page's server with *model*, ask it something, stop it."""
+        log = self.root.parent / "server.log"
+        with open(log, "w", encoding="utf-8") as out:
+            server = subprocess.Popen([str(self.localm), "gui", model.stem, "--no-browser", "--port", str(PORT)],
+                                      cwd=self.root, env=self.env, stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+        ask = urllib.request.Request(
+            f"http://127.0.0.1:{PORT}/v1/chat/completions", headers={"Content-Type": "application/json"},
+            data=json.dumps({"model": model.stem, "max_tokens": 12, "messages": [
+                {"role": "user", "content": "Say hello."}]}).encode())
+        said, why = "", "it did not answer"
+        end = time.monotonic() + 600
+        while not said and time.monotonic() < end and (server.poll() is None or time.monotonic() < end - 540):
+            time.sleep(3)
+            try:
+                with urllib.request.urlopen(ask, timeout=300) as reply:
+                    said = json.load(reply)["choices"][0]["message"]["content"].strip()
+            except urllib.error.HTTPError as e:
+                why = f"HTTP {e.code} {e.read()[:500]!r}"
+            except OSError as e:
+                why = str(e)
+        self.run(self.localm, "stop", ok=False, limit=180)
+        if not said:
+            raise Wrong(f"no answer from the model: {why}\n{log.read_text(encoding='utf-8', errors='replace')[-6000:]}")
+        tell(f"   the model says: {said!r}")
+
+
+def locked(root: Path) -> dict:
+    """``{name: version}`` of the packages the lock of the install in *root* names once."""
+    import tomllib
+    found: dict = {}
+    for entry in tomllib.loads((root / "uv.lock").read_text(encoding="utf-8"))["package"]:
+        found.setdefault(entry["name"], []).append(entry.get("version"))
+    return {name: versions[0] for name, versions in found.items() if len(versions) == 1}
+
+
+def look(install: Install, version: str, torch: str | None) -> None:
+    """Check what the install is now."""
+    have, lock = install.packages(), locked(install.root)
+    tell(f"   LocaLM {install.version}, {len(have)} packages, PyTorch: {have.get('torch')}")
+    if install.version != version:
+        raise Wrong(f"this is LocaLM {install.version}, not {version}")
+    if have.get("torch") != torch:
+        raise Wrong(f"PyTorch was {torch} and is {have.get('torch')}")
+    other = {n: (have.get(n), lock[n]) for n in ("fastapi", "uvicorn", "pydantic", "huggingface-hub", "opentelemetry-api")
+             if have.get(n) != lock[n]}
+    if other:
+        raise Wrong("other packages than the release names: "
+                    + ", ".join(f"{n} {a} (the lock has {b})" for n, (a, b) in other.items()))
+
+
+def main(argv: list[str]) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
+    ap.add_argument("--work", type=Path, required=True, help="an empty folder, not kept")
+    ap.add_argument("--commit", default="HEAD", help="the build to update to (default: HEAD)")
+    args = ap.parse_args(argv)
+    work = args.work.resolve()
+    (work / "last").mkdir(parents=True)
+    from huggingface_hub import hf_hub_download
+    repo = os.environ.get("GITHUB_REPOSITORY", "Matlan1/localm")
+    tag = json.loads(fetch("the last release", lambda: subprocess.run(
+        ["gh", "api", f"repos/{repo}/releases/latest"], check=True, capture_output=True, text=True)).stdout)["tag_name"]
+    last = tag.lstrip("v")
+    old, new = work / "last" / f"localm-{last}.zip", work / "new.zip"
+    fetch(old.name, lambda: subprocess.run(["gh", "release", "download", tag, "-R", repo, "-D", str(old.parent), "--clobber",
+                                            "-p", old.name, "-p", f"{old.name}.sig"], check=True))
+    root = work / "LocaLM"
+    with zipfile.ZipFile(old) as z:
+        z.extractall(root)
+    here = (REPO / "VERSION").read_text(encoding="utf-8").strip()
+    version = pack(args.commit, new, newer_than(last) if here == last else None)
+    install = Install(root, serve(work))
+    model = Path(fetch("/".join(MODEL), lambda: hf_hub_download(*MODEL, local_dir=work / "model")))
+    step = "?"
+    try:
+        step = f"{last}, installed with its own setup"
+        tell(f"== {step}")
+        install.setup(model)
+        torch = install.packages().get("torch")
+        look(install, last, torch)
+        install.answers(model)
+        step = f"updated to {version}"
+        tell(f"== {step}")
+        trust = root / "localm" / "updater.py"
+        text, count = re.subn(r'("release": \{\s*"threshold": 1,\s*"keys": \[\s*")[0-9a-f]{64}', rf"\g<1>{sign(new)}",
+                              trust.read_text(encoding="utf-8"), count=1)
+        if count != 1:
+            raise Wrong("the key of the last release was not found")
+        trust.write_text(text, encoding="utf-8")
+        Updates.version, Updates.build = version, new
+        install.update()
+        look(install, version, torch)
+        install.answers(model)
+        step = f"back to {last}"
+        tell(f"== {step}")
+        Updates.version, Updates.build = last, old
+        install.update("--to", last)
+        look(install, last, torch)
+        install.answers(model)
+    except (Wrong, subprocess.SubprocessError, OSError) as e:
+        print(f"::error::{step}: {str(e).splitlines()[0][:300]}")
+        tell(f"NOT DONE: {step}\n{e}")
+        for log in sorted(install.home.glob("logs/*.log")):
+            tell(f"--- the end of {log.name}\n{log.read_text(encoding='utf-8', errors='replace')[-3000:]}")
+        return 1
+    tell("== up, started, answered, and back")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
