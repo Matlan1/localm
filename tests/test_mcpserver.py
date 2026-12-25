@@ -2412,6 +2412,8 @@ def _project(tmp_path, name="proj"):
 
 def _coder_server(factory, default_model="stub-model", **build_kw):
     engines = EngineCache(default_model=default_model, engine_factory=factory)
+    if default_model:
+        engines.get(default_model)
     return MCPStdioServer(build_tools(engines, enable_images=False,
                                       **build_kw)), engines
 
