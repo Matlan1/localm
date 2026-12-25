@@ -21,6 +21,7 @@ from localm.plugins.builtin.jobs.store import Job
 from localm.plugins.builtin.memory import plug
 
 NURSE, TENNIS = "I'm a nurse in Leeds.", "I play tennis on Friday."
+LONG = "I plan a cycling holiday along the Danube from Passau to Vienna with my brother in August."
 
 
 class _Model:
@@ -201,24 +202,29 @@ def test_a_change_of_the_setting_makes_nothing_read_twice(page, modes):
     assert _learn()[1].read == []
 
 
-def test_what_the_logs_still_have_unread_is_unread_in_the_chats_too(page, modes):
+def test_what_a_log_holds_unread_is_read_once_after_the_change(page, modes):
     modes(mode="log")
-    _learn()
-    page.now += 60_000
-    page.log("server", NURSE)
-    page.save("c1", NURSE)
+    texts = [NURSE, *(f"{n} " + "word " * 390 for n in range(4))]
+    page.log("server", *texts)
+    page.save("c1", *texts)
     modes(mode="privacy")
-    page.home.joinpath("sessions", "server.jsonl").unlink()
     _learn()
     assert _facts() == ["User is a nurse in Leeds."]
+    _forget_all()
+    page.now += 60_000
+    res, model = _learn()
+    while res.get("more"):
+        res = _learn(model)[0]
+    assert _facts() == [] and "nurse" not in "".join(model.read)
 
 
-def test_with_a_server_log_no_saved_chat_is_opened(page, modes, monkeypatch):
-    modes(mode="log")
+def test_what_only_the_chats_hold_is_read_also_after_a_log_began(page, modes):
     page.save("c1", NURSE)
+    modes(mode="log")
     page.log("server", TENNIS)
-    monkeypatch.setattr(chat, "owner_talks", lambda *a, **kw: pytest.fail("a saved chat was opened"))
-    assert _learn()[1].read == ["User: " + TENNIS]
+    page.save("c1", TENNIS)
+    assert _learn()[1].read == [f"User: {TENNIS}\nUser: {NURSE}"]
+    assert _learn()[1].read == []
 
 
 def test_the_terminals_log_and_the_saved_chats_are_read_in_one_pass(page):
@@ -320,6 +326,20 @@ def test_what_is_said_while_learning_is_off_is_not_read_later(page, modes):
     page.save("c1", TENNIS)
     plug._follow_learning(None)
     assert _learn()[1].read == ["Assistant: I see.\nUser: " + TENNIS]
+    page.save("c1", LONG, wait=plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000)
+    model = _learn()[1]
+    assert len(model.summed) == 1 and "Danube" in model.summed[0] and "nurse" not in model.summed[0]
+
+
+def test_a_reply_that_was_stopped_while_learning_is_off_changes_nothing(page, modes):
+    modes(memory_auto_consolidate=False)
+    page.save("c1", NURSE, wait=0)
+    page.now -= 600                                      # the page stores a message after a moment
+    plug._memory_outlet("", [], types.SimpleNamespace(outcome="abort", scopes=("admin",), principal=None))
+    page.now += 60_000
+    modes(memory_auto_consolidate=True)
+    plug._follow_learning(None)
+    assert _learn()[1].read == []
 
 
 def test_a_chat_that_cannot_be_read_now_is_waited_for_and_a_damaged_one_is_not(page, monkeypatch):
@@ -339,6 +359,23 @@ def test_a_chat_that_cannot_be_read_now_is_waited_for_and_a_damaged_one_is_not(p
     assert _learn()[1].read == ["User: " + TENNIS]
 
 
+def test_a_chat_in_use_costs_nothing_the_button_has_kept(page, monkeypatch):
+    page.save("c1", NURSE)
+    _press_the_button(_Model(), page.chats["c1"], monkeypatch)
+    _forget_all()
+    page.now += 60_000
+    real = chat._load_json
+
+    def refuse(path):
+        raise PermissionError("in use")
+
+    monkeypatch.setattr(chat, "_load_json", refuse)
+    assert _learn()[1].read == []
+    assert _press_the_button(_Model(), [], monkeypatch, again=True)["added"] == 0
+    monkeypatch.setattr(chat, "_load_json", real)
+    assert _learn()[1].read == []
+
+
 def test_a_message_saved_this_moment_waits_for_the_next_pass(page):
     page.save("c1", NURSE, wait=0)
     assert _learn()[0]["reason"] == "nothing_new"
@@ -351,9 +388,6 @@ def test_a_deleted_chat_is_not_read(page):
     page.save("c2", TENNIS)
     assert page.client.delete("/api/conversations/c1").status_code == 200
     assert _learn()[1].read == ["User: " + TENNIS]
-
-
-LONG = "I plan a cycling holiday along the Danube from Passau to Vienna with my brother in August."
 
 
 def test_each_chat_gets_one_summary_and_a_pin_or_an_old_chat_none(page):

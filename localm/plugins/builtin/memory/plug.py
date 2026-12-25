@@ -1130,7 +1130,7 @@ def _unread(store, turns: list, read: set, again: bool, sources: tuple = ("logs"
     from localm.memory import position
     if not again:
         read = read.union(_read_in_logs(store), *(position.marks(store.path, s) for s in sources))
-        if "chats" in sources and _only_chats_are_kept():
+        if "chats" in sources:
             read |= _read_in_chats(store)
     left = []
     for turn in turns:
@@ -1187,9 +1187,17 @@ def _owner_talks(after: float) -> list:
     return plugin_api("chat", "plug").owner_talks(after, wait_ms=_UNREADABLE_WAIT_MS)
 
 
-def _since_first_said(rows: list) -> list:
-    """The *rows* of a saved chat from the first message on that has a time."""
-    return rows[next((n for n, row in enumerate(rows) if row[0]), len(rows)):]
+def _to_learn_from(store, rows: list) -> list:
+    """The *rows* of a saved chat without the messages that are not to be learned from, each
+    with the replies to it."""
+    from localm.memory import position
+    may, kept, out = position.learnable(store.path, "chats"), False, []
+    for row in rows:
+        if row[1] == "user":
+            kept = may(row[0])
+        if kept:
+            out.append(row)
+    return out
 
 
 def _said_in(rows: list):
@@ -1210,7 +1218,7 @@ def _read_in_chats(store) -> set:
     from localm.memory import position
     start, was_read = position.begun(store.path, "chats"), position.was_read(store.path, "chats")
     try:
-        return {mark for _name, rows in _owner_talks(start)
+        return {mark for _name, rows in (_owner_talks(start) if start > 0 else ())
                 for at, _text, _reply, mark in _said_in(rows) if was_read(at)}
     except OSError as e:
         from localm.debuglog import logger
@@ -1299,8 +1307,6 @@ _BEFORE_A_TURN_CHARS = 300
 _LONGEST_TURN_CHARS = _CONVERSATION_USER_CHARS + _BEFORE_A_TURN_CHARS + 100
 # What was said so shortly ago waits for the next pass: a save can still be on its way.
 _SETTLED_MS = 2000
-# The page saves a message up to so long after the server logged it.
-_SAVED_AFTER_LOGGED_MS = 5000
 
 
 def _unread_sessions_text(after: float, max_chars: int = 8000, known: AbstractSet = frozenset(),
@@ -1325,7 +1331,7 @@ def _unread_sessions_text(after: float, max_chars: int = 8000, known: AbstractSe
             from localm.debuglog import logger
             logger.debug("memory consolidation: session %s cannot be read now: %s", path, e)
             if now - changed < _UNREADABLE_WAIT_MS:
-                return "", after, False              # its turns would be skipped over
+                return "", after, True               # its turns would be skipped over
             continue
         reply = None
         for n, line in enumerate(lines):
@@ -1359,28 +1365,25 @@ def _unread_chats_text(after: float, max_chars: int = 8000, known: AbstractSet =
     """:func:`_unread_sessions_text` for the owner's saved chats: a message counts from when
     the chat store first held it."""
     rows: list = []
-    seen, until = after, _time.time() * 1000 - _SETTLED_MS
+    until = max(after, _time.time() * 1000 - _SETTLED_MS)
     try:
         talks = _owner_talks(after)
     except OSError as e:
         from localm.debuglog import logger
         logger.debug("memory consolidation: a saved chat cannot be read now: %s", e)
-        return "", after, False                      # its messages would be skipped over
+        return "", after, True                       # its messages would be skipped over
     for name, said in talks:
         for n, (at, text, reply, mark) in enumerate(_said_in(said)):
-            if not after < at <= until:
-                continue
-            seen = max(seen, at)
-            if mark not in known:
+            if after < at <= until and mark not in known:
                 rows += [(at, name, 2 * n, None, reply)] if reply else []
                 rows.append((at, name, 2 * n + 1, _turn("User", text[:_CONVERSATION_USER_CHARS])))
-    return _oldest(rows, seen, max_chars)
+    return _oldest(rows, until, max_chars)
 
 
 def _oldest(rows: list, seen: float, max_chars: int) -> tuple:
     """``(text, at, more)`` of :func:`_unread_sessions_text` from the *rows* ``(at, name of the
     conversation, number, turn)``; the turn of a reply is None, and its text comes after it.
-    *seen* is the time of the last row there is."""
+    *seen* is the time up to which there is nothing else."""
     from localm.textnorm import strip_think
     rows.sort(key=lambda r: r[:3])
     taken, size = 0, 0
@@ -1447,8 +1450,7 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
     are read on from where the last pass ended (``localm.memory.position``), with *again*
     the newest ones whether they were read before or not. A pass whose model call or reply
     fails is tried again at the same place, three times at most. *owner_chats* says that the
-    caller is the owner: while the server keeps no log, the owner's saved chats are read
-    after the session logs.
+    caller is the owner: after the session logs, what only the owner's saved chats hold is read.
 
     *complete* is an injected ``(prompt: str) -> str`` model call (the jobs runner
     binds it to the engine; tests pass a fake). Delegates to the memory
@@ -1470,9 +1472,8 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
     from localm.memory import position, run_consolidation
     store = _chat_store(principal)
     sessions, places, more = (conversation or "").strip()[-max_chars:], [], False
-    chats, began = owner_chats and _only_chats_are_kept(), _time.time() * 1000
     if not sessions and again:
-        sessions = _recent_chats_text(max_chars) if chats else ""
+        sessions = _recent_chats_text(store, max_chars) if owner_chats else ""
         older = _recent_sessions_text(max_chars=max_chars - len(sessions) - 1)
         sessions = "\n".join(filter(None, (older, sessions)))
     elif not sessions:
@@ -1482,15 +1483,15 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
             earlier=lambda: known | _read_in_logs(store))
         places.append(("logs", sessions, read_to, more))
         room = max_chars - len(sessions) - 1
-        if chats and not more and room > _LONGEST_TURN_CHARS:
-            said, read_to, more = _unread_chats_text(
+        if owner_chats and room > _LONGEST_TURN_CHARS:
+            said, read_to, left = _unread_chats_text(
                 position.read_up_to(store.path, "chats", _LOADED_MS), max_chars=room,
                 known=position.marks(store.path, "chats"))
-            places.append(("chats", said, read_to, more))
-            sessions = "\n".join(filter(None, (sessions, said)))
-        elif chats:
+            places.append(("chats", said, read_to, left))
+            sessions, more = "\n".join(filter(None, (sessions, said))), more or left
+        elif owner_chats:
             more = True
-    kept = [(_home() / "sessions", "*.jsonl"), *([(_home() / "chats", "*.json")] if chats else [])]
+    kept = [(_home() / "sessions", "*.jsonl"), *([(_home() / "chats", "*.json")] if owner_chats else [])]
     if not sessions.strip() and not any(d.is_dir() and any(d.glob(kind)) for d, kind in kept):
         logger.debug("memory synthesis skipped: no session history found")
         return {"status": "skipped", "reason": "no_sessions", "added": 0}
@@ -1527,9 +1528,7 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
                                        res.get("status") != "error"
                                        or res.get("reason") == "unreadable_reply"),
                                    allowed=_persist_enabled, chats=saved)
-                   for saved in ((False, True) if chats else (False,)))
-    if owner_chats and not chats and _persist_enabled():
-        _chats_follow_the_logs(store, began, more)
+                   for saved in ((False, True) if owner_chats else (False,)))
     pruned = _prune_trivial_episodes(store, complete, allowed=_persist_enabled)
     # Backfill vectors for records stored before an embedder was available, so
     # semantic recall turns on retroactively. Bounded per pass; a large store fills
@@ -1558,18 +1557,6 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
         logger.debug("memory synthesis: nothing new was said")
         out["reason"] = "nothing_new"
     return out
-
-
-def _chats_follow_the_logs(store, now: float, more: bool) -> None:
-    """While the server keeps a log: what was read or summarised from the session logs counts as read in the saved chats,
-    too, which hold the same turns: they are not read once more when only chats are kept."""
-    from localm.memory import position
-    position.read_up_to(store.path, "chats", _LOADED_MS)
-    read = position.read_up_to(store.path, "logs", _LOADED_MS)
-    position.move(store.path, "chats", min(now, read + _SAVED_AFTER_LOGGED_MS), keep_marks=more)
-    done = _read_episodic_watermark(store)
-    if done > _read_episodic_watermark(store, chats=True):
-        _write_episodic_watermark(store, done, chats=True)
 
 
 def _episodic_watermark_path(store, chats: bool = False) -> Path:
@@ -1678,9 +1665,14 @@ def _newest_text(rows, max_chars: int) -> str:
     return "\n".join(pieces)
 
 
-def _recent_chats_text(max_chars: int = 8000) -> str:
-    """The newest that was said in the owner's saved chats since they are read, read before or not."""
-    talks = [_since_first_said(rows) for _name, rows in _owner_talks(0.0)]
+def _recent_chats_text(store, max_chars: int = 8000) -> str:
+    """The newest that only the owner's saved chats hold, read before or not."""
+    try:
+        talks = [_to_learn_from(store, rows) for _name, rows in _owner_talks(0.0)]
+    except OSError as e:
+        from localm.debuglog import logger
+        logger.warning("memory: a saved chat cannot be read now, so the saved chats are left out: %s", e)
+        return ""
     talks = sorted((rows for rows in talks if rows), key=lambda rows: max(r[0] for r in rows), reverse=True)
     return _newest_text(((role == "user", text) for rows in talks for _at, role, text in reversed(rows)), max_chars)
 
@@ -1699,10 +1691,10 @@ def _logged_talks() -> list[_Talk]:
             for f in (logs.glob("*.jsonl") if logs.is_dir() else ())]
 
 
-def _saved_talks(after: float) -> list[_Talk]:
+def _saved_talks(store, after: float) -> list[_Talk]:
     talks = []
     for name, rows in _owner_talks(after * 1000):
-        if rows := _since_first_said(rows):
+        if rows := _to_learn_from(store, rows):
             last = max(at for at, _role, _text in rows) / 1000
             newest = [(role == "user", text) for _at, role, text in reversed(rows)]
             talks.append(_Talk("chat:" + name, lambda last=last: last,
@@ -1843,7 +1835,7 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
         # watermark mtime but its stem was not yet summarised. Sorted by (mtime, stem)
         # for a total, stable oldest-first order even when mtimes tie.
         new_files = sorted(
-            (f for f in (_saved_talks(watermark) if chats else _logged_talks())
+            (f for f in (_saved_talks(store, watermark) if chats else _logged_talks())
              if f.last() > watermark
              or (f.last() == watermark and f.stem not in wm_stems)),
             key=lambda p: (p.last(), p.stem))
@@ -2365,9 +2357,9 @@ def _memory_outlet(text, messages, ctx):
     """After a completed turn, opportunistically grow the memory in the background
     (debounced). Side-effect only: returns the text unchanged. Any failure is
     contained so it can never affect the reply. A turn whose generation failed
-    (ctx.outcome "error") or that never completed ("abort") triggers nothing."""
-    if _ctx_outcome(ctx) in ("error", "abort"):
-        return text
+    (ctx.outcome "error") or that never completed ("abort") starts no pass; what was said in
+    it while learning is off is not learned from later either."""
+    done = _ctx_outcome(ctx) not in ("error", "abort")
     try:
         # Owner (ADMIN scope) collapses to the shared "owner" namespace, matching
         # memory_principal on the request-based paths and the recall inlet. Shared with
@@ -2376,10 +2368,13 @@ def _memory_outlet(text, messages, ctx):
         from localm.audit import request_chat_is_kept, request_is_privacy
         if not request_is_privacy() or request_chat_is_kept():
             _follow_learning(_ctx_principal(ctx))
-            _maybe_auto_consolidate(_ctx_principal(ctx))
+            if done:
+                _maybe_auto_consolidate(_ctx_principal(ctx))
     except Exception as e:
         from localm.debuglog import logger
         logger.debug("memory outlet skipped: %s", e)
+    if not done:
+        return text
     try:
         # A separate try/except from the consolidation trigger above: the two
         # are independent capabilities, so a failure in one must not skip the

@@ -2765,7 +2765,7 @@ export const I18N_EN = {
   "memory.embedder.setupHint": "Memories are searched by keywords only until '{model}' is downloaded once. Install or enable the Knowledge plugin to download it from here. With \"Network access\" set to \"Allow\", LocaLM downloads it by itself when it is needed, unless it is only the default and another embedding model is registered.",
   "memory.modal.title": "Memory - what the model knows about you",
   "memory.learning.logs": "LocaLM learns from your chats here and in the terminal, from your coding sessions and from what other programs send.",
-  "memory.learning.saved": "LocaLM learns from your saved chats here and in the terminal and from your coding sessions. It does not save what other programs send, so it learns nothing from that.",
+  "memory.learning.saved": "LocaLM learns from what is saved: your chats here and in the terminal, and your coding sessions. What other programs send is not saved, so it learns nothing from that.",
   "memory.learning.recall_off": "LocaLM learns nothing by itself now: \"Memory recall\" is off in the settings.",
   "memory.learning.grow_off": "LocaLM learns nothing by itself now: \"Grow memory automatically\" is off in the settings.",
   "memory.learning.not_kept": "LocaLM learns nothing by itself from what you say with this key.",

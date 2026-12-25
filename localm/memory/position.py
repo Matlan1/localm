@@ -18,6 +18,8 @@ from localm.storekit import atomic_write
 
 #: After this many failed passes at one place the text there is given up.
 MAX_TRIES = 3
+#: A message of the page is stored up to so long after its answer.
+_STORED_LATER_MS = 2000
 _MAX_MARKS = 400
 
 
@@ -102,6 +104,14 @@ def was_read(store: Path, source: str) -> Callable[[float], bool]:
     return lambda t: start < t <= at and not any(a < t <= b for a, b in left_out)
 
 
+def learnable(store: Path, source: str) -> Callable[[float], bool]:
+    """Tells of a time whether what was said then may be learned from: not what was said
+    before *source* was first read, nor what was passed over."""
+    known = (_load(store) or {}).get(source, {})
+    start, left_out = known.get("from", -math.inf), known.get("left_out", [])
+    return lambda t: t > start and not any(a < t <= b for a, b in left_out)
+
+
 def move(store: Path, source: str, at: float, *, keep_marks: bool = False, left_out: bool = False) -> None:
     """Everything of *source* up to *at* is read, or, with *left_out*, is passed over; a
     later place stays. The marks go unless *keep_marks* says that there is more to read."""
@@ -163,7 +173,8 @@ def follow(store: Path, sources: Iterable[str], start: float, learning: bool) ->
             off = data.pop("off")
             _save(store, data)
             for source in sources:
-                move(store, source, off, keep_marks=True, left_out=True)
+                move(store, source, off + (_STORED_LATER_MS if source == "chats" else 0),
+                     keep_marks=True, left_out=True)
     except OSError as e:
         from localm.debuglog import logger
         logger.debug("memory: could not keep that learning is off: %s", e)

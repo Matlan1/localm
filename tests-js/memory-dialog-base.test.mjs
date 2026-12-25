@@ -77,7 +77,7 @@ test("the dialog says what LocaLM learns from, or why it learns nothing by itsel
     lines[learning] = line && line.textContent;
   }
   assert.match(lines.logs, /what other programs send/);
-  assert.match(lines.saved, /saved chats.*It does not save what other programs send/);
+  assert.match(lines.saved, /what is saved: your chats.*other programs send is not saved/);
   assert.match(lines.recall_off, /"Memory recall" is off/);
   assert.match(lines.grow_off, /"Grow memory automatically" is off/);
   assert.match(lines.not_kept, /with this key/);

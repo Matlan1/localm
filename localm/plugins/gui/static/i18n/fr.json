@@ -3028,7 +3028,7 @@
   "memory.embedder.setupHint": "Les souvenirs ne sont cherchés que par mots-clés tant que « {model} » n'a pas été téléchargé une fois. Pour le télécharger ici, il vous faut le plugin « Connaissances ». Si « Accès réseau » est sur « Autoriser », LocaLM le télécharge de lui-même dès qu'il en a besoin, sauf s'il n'est que le modèle par défaut et qu'un autre modèle d'embeddings figure dans votre liste.",
   "memory.modal.title": "Mémoire - ce que LocaLM sait de vous",
   "memory.learning.logs": "LocaLM apprend de vos conversations ici et dans le terminal, de vos sessions de code et de ce qu'envoient d'autres programmes.",
-  "memory.learning.saved": "LocaLM apprend de vos conversations enregistrées ici et dans le terminal et de vos sessions de code. Il n'enregistre pas ce qu'envoient d'autres programmes et n'en apprend donc rien.",
+  "memory.learning.saved": "LocaLM apprend de ce qui est enregistré : vos conversations ici et dans le terminal, et vos sessions de code. Ce qu'envoient d'autres programmes n'est pas enregistré, il n'en apprend donc rien.",
   "memory.learning.recall_off": "LocaLM n'apprend rien de lui-même en ce moment : « Utiliser la mémoire » est désactivé dans les paramètres.",
   "memory.learning.grow_off": "LocaLM n'apprend rien de lui-même en ce moment : « Apprendre automatiquement à partir des conversations » est désactivé dans les paramètres.",
   "memory.learning.not_kept": "LocaLM n'apprend rien de lui-même de ce que vous dites avec cette clé.",

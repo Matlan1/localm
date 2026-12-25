@@ -2815,7 +2815,7 @@
   "memory.embedder.setupHint": "Erinnerungen werden nur nach Stichwörtern gesucht, bis „{model}“ einmal heruntergeladen ist. Hier ist dafür das Plugin „Wissen“ nötig: Installieren Sie es, oder schalten Sie es ein. Steht „Netzwerkzugriff“ auf „Erlauben“, lädt LocaLM es von selbst, sobald es gebraucht wird; nur nicht, wenn Sie selbst keines gewählt haben und in Ihrer Modellliste schon ein anderes Embedding-Modell steht.",
   "memory.modal.title": "Gedächtnis - was LocaLM über Sie weiß",
   "memory.learning.logs": "LocaLM lernt aus Ihren Unterhaltungen hier und im Terminal, aus Ihren Coder-Sitzungen und aus dem, was andere Programme senden.",
-  "memory.learning.saved": "LocaLM lernt aus Ihren gespeicherten Unterhaltungen hier und im Terminal und aus Ihren Coder-Sitzungen. Was andere Programme senden, speichert es nicht und lernt daraus nichts.",
+  "memory.learning.saved": "LocaLM lernt aus dem, was gespeichert wird: aus Ihren Unterhaltungen hier und im Terminal und aus Ihren Coder-Sitzungen. Was andere Programme senden, wird nicht gespeichert, daraus lernt es also nichts.",
   "memory.learning.recall_off": "LocaLM lernt gerade nichts von selbst: „Gedächtnis benutzen“ ist in den Einstellungen aus.",
   "memory.learning.grow_off": "LocaLM lernt gerade nichts von selbst: „Von selbst aus Unterhaltungen lernen“ ist in den Einstellungen aus.",
   "memory.learning.not_kept": "Aus dem, was Sie mit diesem Schlüssel sagen, lernt LocaLM nichts von selbst.",
