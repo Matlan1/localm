@@ -236,7 +236,7 @@ default a session can run 4 jobs and a server 12.
 | Keep the file tools inside part of the project | `--scope "src/**/*.py"` | **Scope** |
 
 Commands and tests still run in patch mode and can change files. A scope does not limit them either, nor `git_diff` and `git_log`.
-Searches and folder lists leave out what is outside the scope and say how many entries that were.
+Searches and folder lists leave out what is outside the scope and say so.
 
 ## Make it check its work
 

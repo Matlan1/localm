@@ -71,7 +71,7 @@ from .constants import (
     HOOK_RUN_TOOL, confirm_forced,
 )
 from .planmode import INTERACTION_TOOLS, plan_mode_refusal
-from .scope import _scope_pattern
+from .scope import _leads_to_scope, _scope_pattern
 
 # The file tools whose result carries the language note of the project part a
 # file sits in.
@@ -806,14 +806,12 @@ class _ExecutionMixin:
 
     def _scope_allows(self, value: str, folder: bool = False) -> bool:
         """True if *value* (a path or glob arg) is within the active scope. With
-        *folder* also if it is a folder that files of the scope may lie under."""
+        *folder* also if it is a folder or glob that may hold files of the scope."""
         rel = self._scope_rel(value)
         if rel is None:
             return False
-        if _scope_pattern(self.scope).match(rel) is not None:
-            return True
-        fixed = itertools.takewhile(lambda part: not {"*", "?"} & set(part), self.scope.split("/"))
-        return folder and all(a == b for a, b in zip(filter(None, rel.split("/")), fixed, strict=False))
+        return (_scope_pattern(self.scope).match(rel) is not None
+                or folder and _leads_to_scope(self.scope, rel))
 
     def _scope_filter(self) -> Optional[Callable[..., bool]]:
         """The check a tool that gathers files gets as ``_allowed``, None without a scope."""
@@ -869,12 +867,15 @@ class _ExecutionMixin:
         Defaults to checking the ``path`` arg; ``_SCOPE_PATH_ARGS`` overrides
         this for tools whose primary target is a ``glob`` or ``output_path``
         arg (and may add ``path`` alongside it). An arg not given counts with its
-        default. A tool in ``_SCOPE_FILTERING_TOOLS`` is refused only for a
-        ``path`` that can hold nothing of the scope.
+        default. A tool in ``_SCOPE_FILTERING_TOOLS`` is refused only for a path
+        or glob that can hold nothing of the scope.
         """
         if call.name in _SCOPE_FILTERING_TOOLS:
-            value = str(call.args.get("path") or ".")
-            return None if self._scope_allows(value, folder=True) else value
+            base = str(call.args.get("path") or ".")
+            globs = [str(call.args[name]) for name in _SCOPE_PATH_ARGS.get(call.name, ())
+                     if name != "path" and call.args.get(name)]
+            return next((value for value in (base, *globs) if not self._scope_allows(
+                value if value is base else os.path.join(base, value), folder=True)), None)
         defaults: dict[str, Any] = {}
         # MCP and PLUGIN tools are registered dynamically with unknown arg schemas,
         # so an owner's --scope confines their file ops via a broad set of common

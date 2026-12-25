@@ -2,7 +2,6 @@
 """A session with a scope: the tools that gather files themselves, and the tools
 that are called without the path they could be given."""
 
-import inspect
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -10,7 +9,7 @@ import pytest
 
 from localm.plugins.coder.agent import TOOL_REGISTRY, Agent
 from localm.plugins.coder.agent.constants import (
-    _SCOPE_FILTERING_TOOLS, _SCOPE_PATH_ARGS, _SCOPED_TOOLS,
+    _MCP_SCOPE_PATH_ARGS, _SCOPE_FILTERING_TOOLS, _SCOPE_PATH_ARGS, _SCOPED_TOOLS,
 )
 from localm.plugins.coder.parser import ToolCall
 
@@ -64,7 +63,8 @@ def test_a_search_shows_what_the_scope_holds_and_nothing_else(project, tool, arg
 
 
 @pytest.mark.parametrize("tool,args,left", [
-    ("grep", {"pattern": "old"}, 2), ("grep", {"pattern": "SECRET", "glob": "private/*"}, 1), ("search_files", {"pattern": "*.py"}, 1),
+    ("grep", {"pattern": "old"}, 2), ("grep", {"pattern": "old", "glob": "**/*.py"}, 1), ("search_files", {"pattern": "*.py"}, 1),
+    ("search_files", {"pattern": "**/*"}, 3),
     ("tree", {}, 2), ("list_dir", {}, 2), ("search_replace", {"pattern": "old", "replacement": "new"}, 2)])
 def test_what_the_scope_leaves_out_is_said_by_number(project, tool, args, left):
     assert f"[{left} outside this session's scope, left out]" in _run(_agent(project), tool, **args).output
@@ -79,14 +79,32 @@ def test_a_path_that_holds_nothing_of_the_scope_is_refused(project, tool, path):
     assert not result.ok and "outside the active scope" in result.output
 
 
-@pytest.mark.parametrize("scope,folders,files", [
-    ("src/**", ["", ".", "src", "src/deep"], ["src/a.py"]), ("src/deep/*.py", ["", "src", "src/deep"], ["src/deep/d.py"]),
-    ("**/*.py", ["", "src", "private"], ["src/a.py"]), ("src/a.py", ["", "src"], ["src/a.py"])])
-def test_which_folders_lead_to_the_scope(project, scope, folders, files):
+@pytest.mark.parametrize("tool,name", [("grep", "glob"), ("search_files", "pattern"), ("search_replace", "glob")])
+@pytest.mark.parametrize("glob", ["../*", "../hidden*", "private/*", "src/../private/*", "//host/share/*", "ABSOLUTE"])
+def test_a_glob_that_leaves_the_scope_is_refused_before_a_look(project, tool, name, glob):
+    glob = str(project.parent / "*") if glob == "ABSOLUTE" else glob
+    args = {"pattern": "old", "replacement": "new"} if tool == "search_replace" else {"pattern": "old"}
+    with patch("glob.glob", side_effect=OSError("looked")) as looked, patch("pathlib.Path.glob", side_effect=OSError("looked")) as walked:
+        result = _run(_agent(project), tool, **{**args, name: glob})
+    assert not looked.called and not walked.called
+    assert not result.ok and "outside the active scope" in result.output and _texts(project) == FILES
+
+
+def test_a_glob_counts_from_the_path_it_is_given_with(project):
+    assert "d.py" in _run(_agent(project), "grep", pattern="old", path="src", glob="deep/*.py").output
+    assert "d.py" in _run(_agent(project), "search_files", pattern="deep/*", path=str(project / "src")).output
+
+
+@pytest.mark.parametrize("scope,folders,files,not_these", [
+    ("src/**", ["", ".", "src", "src/deep"], ["src/a.py"], ["private", "srcs"]),
+    ("src/deep/*.py", ["", "src", "src/deep"], ["src/deep/d.py"], ["private", "src/deeper", "src/deep/more"]),
+    ("**/*.py", ["", "src", "private"], ["src/a.py"], ["../x"]), ("src/a.py", ["", "src"], ["src/a.py"], ["private", "src/b.py"]),
+    ("*.py", ["", "."], ["a.py"], ["private", "src"]), ("a/b/a", ["a", "a/b"], ["a/b/a"], ["a/a", "b"]), ("*/deep/*.py", ["src", "private", "src/deep"], ["src/deep/d.py"], ["src/other"])])
+def test_which_folders_lead_to_the_scope(project, scope, folders, files, not_these):
     agent = _agent(project, scope=scope)
     assert all(agent._scope_allows(name, folder=True) for name in folders + files)
     assert not any(agent._scope_allows(name) for name in folders)
-    assert agent._scope_allows("private", folder=True) == (scope == "**/*.py")
+    assert not any(agent._scope_allows(name, folder=True) for name in not_these)
 
 
 @pytest.mark.parametrize("args", [{}, {"glob": "**/*"}, {"glob": "**/*.*"}])
@@ -96,11 +114,6 @@ def test_search_and_replace_changes_and_counts_only_files_of_the_scope(project, 
     assert _texts(project) == {**FILES, "src/a.py": "new = 1\n", "src/deep/d.py": "new = 3\n"}
     assert "Replaced 2 match(es) in 2 file(s)" in result.output and len(result.changes) == 2
     assert agent.undo() and _texts(project) == FILES
-
-
-def test_search_and_replace_outside_of_the_scope_only_changes_nothing(project):
-    result = _run(_agent(project), "search_replace", pattern="old", replacement="new", glob="private/*")
-    assert _texts(project) == FILES and "No matches" in result.output and "[1 outside" in result.output
 
 
 def test_patch_mode_and_the_approval_show_only_files_of_the_scope(project):
@@ -113,24 +126,42 @@ def test_patch_mode_and_the_approval_show_only_files_of_the_scope(project):
         assert "+new = 1" in diff and "+new = 3" in diff and not [word for word in OUTSIDE if word in diff]
 
 
-def test_a_env_file_outside_of_the_scope_is_named_and_not_read(project, monkeypatch):
+def test_a_captured_file_outside_of_a_later_scope_is_not_searched(project):
+    agent = _agent(project, scope=None, patch_mode=True)
+    for name in ("private/hidden_new.py", "src/new.py"):
+        _run(agent, "write_file", path=name, content="old = 9\n")
+    assert "hidden_new" in _run(agent, "grep", pattern="old").output
+    agent.scope = "src/**"
+    text = _run(agent, "grep", pattern="old").output
+    assert "new.py" in text and "hidden_new" not in text
+
+
+def test_an_env_file_outside_of_the_scope_is_named_and_not_read(project, monkeypatch):
     (project / ".env").write_text("COLOR=blue\n", encoding="utf-8")
+    (project / "src/x.env").write_text("SIZE=9\n", encoding="utf-8")
     monkeypatch.setenv("SHAPE_OF_TEST", "round")
     text = _run(_agent(project), "read_env").output
-    assert "COLOR" not in text and "outside this session's scope" in text and "SHAPE_OF_TEST=round" in text
+    assert "COLOR=blue" not in text and "outside this session's scope" in text and "SHAPE_OF_TEST=round" in text
+    assert "SIZE=9" in _run(_agent(project), "read_env", path="src/x.env").output
     assert "COLOR=blue" in _run(_agent(project, scope="**"), "read_env").output
     assert "COLOR=blue" in _run(_agent(project, scope=None), "read_env").output
 
 
-@pytest.mark.parametrize("tool", sorted(_SCOPED_TOOLS))
-def test_a_tool_called_without_its_path_takes_the_scope_or_is_refused(project, tool):
-    """Every tool of the scope whose path may be left out filters by the scope's
-    check, or the path it takes then is checked like a given one."""
+# Without this argument the tool reads and writes no file for it.
+NO_FILE_WITHOUT = {("generate_image", "input_image")}
+
+
+@pytest.mark.parametrize("tool", sorted(_SCOPED_TOOLS - _SCOPE_FILTERING_TOOLS - {"read_env"}))
+def test_a_tool_called_without_its_path_has_the_path_it_takes_checked(project, tool):
+    """A new tool of the scope whose path may be left out fails here unless the
+    path it takes then is checked, or it is one that filters by the scope."""
     params = TOOL_REGISTRY[tool].params
-    takes = inspect.signature(TOOL_REGISTRY[tool].fn).parameters
-    optional = [name for name in _SCOPE_PATH_ARGS.get(tool, ("path",)) if name in params and not params[name].get("required")]
-    if tool in _SCOPE_FILTERING_TOOLS or tool == "read_env":
-        assert "_allowed" in takes
-    elif any(takes[name].default is not None for name in optional):
-        assert _agent(project)._scope_violation(_call(tool)) is not None
-        assert _agent(project, scope="**")._scope_violation(_call(tool)) is None
+    named = {*_MCP_SCOPE_PATH_ARGS, *_SCOPE_PATH_ARGS.get(tool, ())}
+    for name in params:
+        if name in named and not params[name].get("required") and (tool, name) not in NO_FILE_WITHOUT:
+            assert _agent(project)._scope_violation(_call(tool)) is not None, name
+            assert _agent(project, scope="**")._scope_violation(_call(tool)) is None, name
+
+
+def test_every_tool_that_filters_by_the_scope_is_tried_here():
+    assert {tool for tool, _args in SEARCHES} | {"search_replace"} == _SCOPE_FILTERING_TOOLS

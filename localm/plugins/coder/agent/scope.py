@@ -59,3 +59,14 @@ def _scope_pattern(scope: str) -> re.Pattern[str]:
         rx = _glob_to_regex(scope)
         _SCOPE_RE_CACHE[scope] = rx
     return rx
+
+
+def _leads_to_scope(scope: str, rel: str) -> bool:
+    """Whether a file of *scope* may lie under the folder *rel* or be found by the glob *rel*."""
+    steps = scope.replace("\\", "/").split("/")
+    for at, (step, part) in enumerate(zip(steps, filter(None, rel.split("/")), strict=False), 1):
+        if "**" in step or {"*", "?"} & set(part):
+            return True
+        if at == len(steps) or not _scope_pattern(step).match(part):
+            return False
+    return True

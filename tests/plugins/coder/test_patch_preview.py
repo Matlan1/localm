@@ -155,7 +155,7 @@ def test_a_sub_agents_question_shows_its_own_file(live, tmp_path, call):
     own = tmp_path / "child"
     own.mkdir()
     (own / "release.sh").write_text("child\n", encoding="utf-8")
-    asker = SimpleNamespace(cwd=own, stop_pending=False)
+    asker = SimpleNamespace(cwd=own, stop_pending=False, _scope_filter=lambda: None)
     t = threading.Thread(target=invoke_confirm, args=(s._confirm, call),
                          kwargs={"agent": "fixer", "asker": asker}, daemon=True)
     t.start()

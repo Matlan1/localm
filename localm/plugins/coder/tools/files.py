@@ -2602,9 +2602,9 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
         return ToolResult.error(str(e))
 
     # ---- Pre-filter: decide what to read BEFORE reading anything ----
-    # Checks run cheapest first: name-only checks, then one stat (regular file and
-    # size), then the cwd-confinement resolve, then the binary sniff, which is the
-    # only step that opens the file.
+    # Checks run in this order: name-only checks, one stat (regular file), the
+    # cwd-confinement resolve, the scope, the size, then the binary sniff, which is
+    # the only step that opens the file.
     #
     # Confinement gates every file that is read: a traversal glob makes base.glob()
     # climb above the project root, so the resolved path is checked back inside cwd
@@ -2638,14 +2638,14 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
             continue          # vanished or unstattable: nothing to search
         if not _stat.S_ISREG(st.st_mode):
             continue
+        real = _os_path.normcase(_os_path.realpath(fp))
+        if real != cwd_prefix and not real.startswith(cwd_prefix_sep):
+            continue
         if _outside(_allowed, cwd, fp):
             left_out += 1
             continue
         if size_cap and st.st_size > size_cap:
             skipped_large += 1
-            continue
-        real = _os_path.normcase(_os_path.realpath(fp))
-        if real != cwd_prefix and not real.startswith(cwd_prefix_sep):
             continue
         if _data_guard.protected_file(fp, targets=guard_targets):
             skipped_localm += 1
