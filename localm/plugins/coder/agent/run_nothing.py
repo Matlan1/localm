@@ -78,7 +78,6 @@ class _RunNothingMixin:
         """Turn the switch of this agent on or off."""
         self._run_nothing_ended = self._run_nothing and not on
         self._run_nothing = bool(on)
-        self._emit("info", text="run nothing on" if on else "run nothing off")
         self._emit("run_nothing", on=bool(on))
 
     def _run_nothing_note(self) -> str:
