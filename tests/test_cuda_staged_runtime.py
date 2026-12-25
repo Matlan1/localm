@@ -90,13 +90,11 @@ class TestStartCheck:
         assert "not in use" in " ".join(lines)
         assert probes["load_calls"] == 0
 
-    def test_a_blackwell_gpu_on_the_cuda_12_image_is_pointed_at_the_cuda13_tag(self, staged, probes):
+    def test_a_blackwell_gpu_on_the_cuda_12_image_starts_and_hears_of_the_longer_first_start(self, staged, probes):
         probes["info"] = _gpu(name="NVIDIA GeForce RTX 5090", compute="12.0", cuda=CUDA13)
         ok, lines = sl.check_staged_cuda_runtime(staged("cuda-12"))
-        assert ok is False
-        text = " ".join(lines)
-        assert "cuda13" in text and "RTX 5090" in text and "cuda-12" in text
-        assert probes["load_calls"] == 0
+        assert ok is True and probes["load_calls"] == 1
+        assert "RTX 5090" in lines[0] and "The first start with this card takes longer" in lines[1]
 
     def test_an_older_gpu_on_the_cuda13_image_is_pointed_at_the_cuda_tag(self, staged, probes):
         probes["info"] = _gpu()
@@ -106,11 +104,11 @@ class TestStartCheck:
         assert probes["load_calls"] == 0
 
     def test_a_driver_older_than_the_staged_line_needs_is_refused(self, staged, probes):
-        probes["info"] = _gpu(cuda="12.2", driver="535.1")
+        probes["info"] = _gpu(cuda="11.8", driver="520.1")
         ok, lines = sl.check_staged_cuda_runtime(staged("cuda-12"))
         assert ok is False
         text = " ".join(lines)
-        assert "12.2" in text and "12.4" in text and "535.1" in text
+        assert "11.8" in text and "12.0" in text and "520.1" in text
         assert probes["load_calls"] == 0
 
     def test_a_runtime_that_does_not_load_is_refused_with_the_cause(self, staged, probes):
@@ -125,7 +123,7 @@ class TestStartCheck:
         probes["info"] = _gpu()
         ok, lines = sl.check_staged_cuda_runtime(staged("cuda-12"))
         assert ok is True
-        assert "cuda-12" in " ".join(lines) and "RTX 4090" in " ".join(lines)
+        assert "cuda-12" in lines[0] and "RTX 4090" in lines[0] and len(lines) == 1
         assert probes["load_calls"] == 1
 
     def test_blackwell_passes_on_the_cuda_13_line(self, staged, probes):
