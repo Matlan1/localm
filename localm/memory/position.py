@@ -2,8 +2,8 @@
 """Up to where a memory has read what was said, so that a pass learns from new words only.
 
 One small file beside a memory holds, for every source it learns from ("logs"), a time in
-milliseconds since 1970, how often a pass failed there, and marks of the turns behind it that
-were read out of order; and the time of the last turn while learning was off. It holds no text."""
+milliseconds since 1970, how often a pass failed there, marks of the turns behind it that
+were read out of order, and the stretches before it that were passed over; and the time of the last turn while learning was off. It holds no text."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import json
 import math
 import time
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Callable, Iterable, Optional
 
 from localm.storekit import atomic_write
 
@@ -50,6 +50,11 @@ def _load(store: Path) -> Optional[dict]:
             tries, marks = entry.get("tries"), entry.get("marks")
             out[source] = {"at": entry["at"], "tries": tries if type(tries) is int else 0,
                            "marks": [m for m in marks if isinstance(m, str)] if isinstance(marks, list) else []}
+            if _is_time(entry.get("from")):
+                out[source]["from"] = entry["from"]
+            left_out = entry.get("left_out")
+            out[source]["left_out"] = [s for s in left_out if isinstance(s, list) and len(s) == 2 and all(
+                map(_is_time, s))] if isinstance(left_out, list) else []
     return out
 
 
@@ -79,18 +84,33 @@ def read_up_to(store: Path, source: str, start: float) -> float:
         return math.inf
     at, now = data.get(source, {}).get("at"), _now()
     if at is None or at > now:
-        at = min(start if at is None else now, now)
-        _change(store, source, at=at)
+        first = at is None
+        at = min(start if first else now, now)
+        _change(store, source, at=at, **({"from": at} if first else {}))
     return at
 
 
-def move(store: Path, source: str, at: float, *, keep_marks: bool = False) -> None:
-    """Everything of *source* up to *at* is read; a later place stays. The marks go unless
-    *keep_marks* says that there is more to read."""
+def begun(store: Path, source: str) -> float:
+    """The time from which on *source* is read; minus infinity when it was not kept."""
+    return (_load(store) or {}).get(source, {}).get("from", -math.inf)
+
+
+def was_read(store: Path, source: str) -> Callable[[float], bool]:
+    """Tells of a time whether a pass has read what was said then."""
+    known = (_load(store) or {}).get(source, {})
+    start, at, left_out = known.get("from", -math.inf), known.get("at", -math.inf), known.get("left_out", [])
+    return lambda t: start < t <= at and not any(a < t <= b for a, b in left_out)
+
+
+def move(store: Path, source: str, at: float, *, keep_marks: bool = False, left_out: bool = False) -> None:
+    """Everything of *source* up to *at* is read, or, with *left_out*, is passed over; a
+    later place stays. The marks go unless *keep_marks* says that there is more to read."""
     if not _is_time(at):
         return
     known = (_load(store) or {}).get(source, {})
-    _change(store, source, at=max(at, known.get("at", at)), tries=0,
+    old = known.get("at", at)
+    spans = [*known.get("left_out", []), [old, at]] if left_out and at > old else known.get("left_out", [])
+    _change(store, source, at=max(at, old), tries=0, left_out=spans[-50:],
             marks=known.get("marks", []) if keep_marks else [])
 
 
@@ -107,9 +127,14 @@ def failed(store: Path, source: str) -> bool:
     return tries >= MAX_TRIES
 
 
-def mark(text: str) -> str:
-    """What tells a turn with *text* from another one."""
-    return hashlib.sha256(" ".join(text.split())[:500].encode("utf-8", "replace")).hexdigest()[:16]
+def mark(text: str, reply: str = "") -> str:
+    """What tells a user turn with *text* from another one. A very short one, like "Yes,
+    please.", is told from others by the beginning of the *reply* before it, too."""
+    from localm.textnorm import strip_think
+    text = " ".join(text.split())
+    if len(text) < 40 and len(text.split()) < 5:
+        text += "\n" + " ".join(strip_think(reply).split())[:200]
+    return hashlib.sha256(" ".join(text.split()).encode("utf-8", "replace")).hexdigest()[:16]
 
 
 def marks(store: Path, source: str) -> frozenset:
@@ -117,10 +142,12 @@ def marks(store: Path, source: str) -> frozenset:
     return frozenset((_load(store) or {}).get(source, {}).get("marks", ()))
 
 
-def add_marks(store: Path, source: str, texts: Iterable[str]) -> None:
-    """The turns with *texts* were read out of order: a pass does not read them again."""
+def add_marks(store: Path, source: str, new: Iterable[str], start: float) -> None:
+    """The turns with the marks *new* were read out of order: a pass does not read them
+    again. *start* is as for :func:`read_up_to`."""
+    read_up_to(store, source, start)
     known = (_load(store) or {}).get(source, {}).get("marks", [])
-    _change(store, source, marks=list(dict.fromkeys([*known, *map(mark, texts)]))[-_MAX_MARKS:])
+    _change(store, source, marks=list(dict.fromkeys([*known, *new]))[-_MAX_MARKS:])
 
 
 def follow(store: Path, source: str, start: float, learning: bool) -> None:
@@ -134,7 +161,7 @@ def follow(store: Path, source: str, start: float, learning: bool) -> None:
         elif "off" in data:
             off = data.pop("off")
             _save(store, data)
-            move(store, source, off, keep_marks=True)
+            move(store, source, off, keep_marks=True, left_out=True)
     except OSError as e:
         from localm.debuglog import logger
         logger.debug("memory: could not keep that learning is off: %s", e)

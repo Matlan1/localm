@@ -51,6 +51,7 @@ from typing import Any, Callable, Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from localm.cancellation import Cancelled
 from localm.debuglog import logger
 from localm.executor import get_plugin_executor
 from localm.textguard import neutralise
@@ -1744,6 +1745,20 @@ async def rag_embedding_status(request: Request):
     }
 
 
+def _download_reports(job) -> dict:
+    """The callbacks of ``resolve_embedding_model_path`` that show a download on *job* and
+    end it once the job was cancelled."""
+    def on_progress(text: str) -> None:
+        job.raise_if_cancelled()
+        job.push({"type": "line", "text": text})
+
+    def on_bytes(done: int, total: int) -> None:
+        job.raise_if_cancelled()
+        job.progress(done=done, total=total, unit="bytes")
+
+    return {"on_progress": on_progress, "on_bytes": on_bytes}
+
+
 @_router.post("/api/rag/embedding/download")
 async def rag_embedding_download(request: Request):
     """One-time download of the CURRENTLY CONFIGURED embedding model, for when
@@ -1806,9 +1821,9 @@ async def rag_embedding_download(request: Request):
         job.push({"type": "line",
                   "text": f"Downloading embedding model '{model}' (one-time)..."})
         try:
-            path = resolve_embedding_model_path(
-                allow_download=True,
-                on_progress=lambda t: job.push({"type": "line", "text": t}))
+            path = resolve_embedding_model_path(allow_download=True, **_download_reports(job))
+        except Cancelled:
+            raise
         except Exception as e:
             job.push({"type": "line", "text": f"error: download failed ({e})"})
             return False
@@ -1819,11 +1834,16 @@ async def rag_embedding_download(request: Request):
         job.push({"type": "line",
                   "text": f"Ready: '{model}' is installed - semantic search is "
                           "on for new indexing. No settings were changed."})
+        # A stop that came after the last byte: the model is installed.
+        job.status = "done"
         return True
 
     from localm.inference.http_server import principal_id
-    job = jobs.start_fn("embedding-model-download", _run,
-                        owner=principal_id(request))
+    owner = principal_id(request)
+    for job in jobs.running("embedding-model-download"):
+        if job.owner == owner and job.label == model:
+            return {"job_id": job.id, "model": model}
+    job = jobs.start_fn("embedding-model-download", _run, owner=owner, label=model)
     return {"job_id": job.id, "model": model}
 
 
@@ -1910,7 +1930,9 @@ async def rag_embedding_set(req: EmbeddingModelRequest, request: Request):
         # one-click setup). A registered model / path already present is a no-op.
         line("Resolving (downloading if needed)…")
         try:
-            path = resolve_embedding_model_path(allow_download=True, on_progress=line)
+            path = resolve_embedding_model_path(allow_download=True, **_download_reports(job))
+        except Cancelled:
+            raise
         except Exception as e:                      # network / HF error
             line(f"error: could not fetch '{model}' ({e}). Check your network "
                  "settings, or switch to the internal default (bge-small-en-v1.5).")
@@ -1923,6 +1945,7 @@ async def rag_embedding_set(req: EmbeddingModelRequest, request: Request):
                  "network policy (net_mode). Pick a model from the list, or the "
                  "internal default (bge-small-en-v1.5).")
             return False
+        job.raise_if_cancelled()
         # Load and probe via the shared embedder, so it stays loaded for real use.
         # get_embedder records a load error rather than raising it (surfaced
         # verbatim below) and raises LoadBusyError while another load holds the GPU.

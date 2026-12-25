@@ -126,13 +126,13 @@ def test_a_marked_summarise_prompt_is_not_the_audit_user_line():
     assert _last_user_text(_summarise_request()) == ""
     audit, transcript = MagicMock(), MagicMock()
     _audit_exchange(audit, transcript, _summarise_request(), "A summary.")
-    audit.user.assert_called_once_with("")
+    assert [c.args[0] for c in audit.user.call_args_list] == [""]
     transcript.exchange.assert_called_once_with("", "A summary.")
 
     # Unmarked, the whole prompt is logged as the user's line, exactly as before.
     audit, transcript = MagicMock(), MagicMock()
     _audit_exchange(audit, transcript, _unmarked(_summarise_request()), "A summary.")
-    audit.user.assert_called_once_with(SUMMARISE)
+    assert [c.args[0] for c in audit.user.call_args_list] == [SUMMARISE]
     transcript.exchange.assert_called_once_with(SUMMARISE, "A summary.")
 
 
@@ -226,7 +226,7 @@ def test_route_does_not_audit_the_summarise_prompt_as_the_user_s_line(
     real = hs._audit_exchange
 
     def _spy(audit, transcript, messages, reply, outcome="success"):
-        spy = types.SimpleNamespace(user=recorded.append, llm=lambda *_: None,
+        spy = types.SimpleNamespace(user=lambda text, *_a, **_kw: recorded.append(text), llm=lambda *_: None,
                                     notice=lambda *_: None)
         real(spy, None, messages, reply, outcome=outcome)
 

@@ -149,13 +149,13 @@ def test_audit_user_line_skips_marked_rows():
     assert _last_user_text(messages) == QUESTION
     audit, transcript = MagicMock(), MagicMock()
     _audit_exchange(audit, transcript, messages, "It is the Oslo tower.")
-    audit.user.assert_called_once_with(QUESTION)
+    assert [c.args[0] for c in audit.user.call_args_list] == [QUESTION]
     transcript.exchange.assert_called_once_with(QUESTION, "It is the Oslo tower.")
 
     # Unmarked, the newest user-role row is logged, exactly as before.
     audit, transcript = MagicMock(), MagicMock()
     _audit_exchange(audit, transcript, _unmarked(messages), "It is the Oslo tower.")
-    audit.user.assert_called_once_with(PENDING)
+    assert [c.args[0] for c in audit.user.call_args_list] == [PENDING]
     transcript.exchange.assert_called_once_with(PENDING, "It is the Oslo tower.")
 
 
@@ -213,7 +213,7 @@ def test_route_audits_the_user_s_words_not_the_gui_note(isolated_home, monkeypat
     real = hs._audit_exchange
 
     def _spy(audit, transcript, messages, reply, outcome="success"):
-        spy = types.SimpleNamespace(user=recorded.append, llm=lambda *_: None,
+        spy = types.SimpleNamespace(user=lambda text, *_a, **_kw: recorded.append(text), llm=lambda *_: None,
                                     notice=lambda *_: None)
         real(spy, None, messages, reply, outcome=outcome)
 
@@ -291,11 +291,23 @@ def test_a_merged_row_logs_only_the_user_s_words():
     assert _recall_query([row]) == QUESTION
     audit, transcript = MagicMock(), MagicMock()
     _audit_exchange(audit, transcript, [row], "117 m.")
-    audit.user.assert_called_once_with(QUESTION)
+    assert [c.args[0] for c in audit.user.call_args_list] == [QUESTION]
     transcript.exchange.assert_called_once_with(QUESTION, "117 m.")
     # Without the field the whole merged text is the user line, as before.
     plain = {"role": "user", "content": row["content"]}
     assert _last_user_text([plain]) == row["content"]
+
+
+def test_a_message_that_was_sent_before_says_so_up_to_the_log():
+    from localm.inference.http_server import _audit_exchange
+    lines = []
+    log = types.SimpleNamespace(llm=lambda *_a: None, user=lambda text, mark, again: lines.append((text, bool(mark), again)))
+    for again in (None, True):
+        rows = _protocol_messages_to_dicts([Message(role="user", content="I'm a nurse", again=again),
+                                            Message(role="user", content="[page]", origin="tool")])
+        _audit_exchange(log, None, rows, "Nice.")
+    assert lines == [("I'm a nurse", True, False), ("I'm a nurse", True, True)]
+    assert "again" not in Message(role="user", content="x", again=True).model_dump()
 
 
 def test_user_spans_survive_the_request_model():
@@ -329,7 +341,7 @@ def test_route_audits_only_the_user_s_part_of_a_merged_row(isolated_home, monkey
     real = hs._audit_exchange
 
     def _spy(audit, transcript, messages, reply, outcome="success"):
-        spy = types.SimpleNamespace(user=recorded.append, llm=lambda *_: None,
+        spy = types.SimpleNamespace(user=lambda text, *_a, **_kw: recorded.append(text), llm=lambda *_: None,
                                     notice=lambda *_: None)
         real(spy, None, messages, reply, outcome=outcome)
 

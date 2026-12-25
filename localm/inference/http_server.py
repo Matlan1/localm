@@ -8162,8 +8162,12 @@ def _audit_exchange(audit, transcript, messages: list, reply: str,
     if audit is None:
         return
     try:
+        from localm.inference.protocol import is_user_written, user_turns
+        from localm.memory.position import mark
         user_text = _last_user_text(messages)
-        audit.user(user_text)
+        last = next((m for m in reversed(messages) if is_user_written(m)), {})
+        audit.user(user_text, "".join(mark(t.text, t.reply) for t in user_turns(messages)[-1:]),
+                   again=bool(last.get("again")))
         audit.llm(reply)
         if outcome != "success":
             audit.notice("finish_reason", outcome)
@@ -10868,6 +10872,8 @@ def _protocol_messages_to_dicts(messages: list[Message]) -> list:
         user_spans = getattr(msg, "user_spans", None)
         if user_spans is not None and isinstance(msg.content, str):
             result[-1]["user_spans"] = [list(s) for s in user_spans]
+        if getattr(msg, "again", None):
+            result[-1]["again"] = True
         if msg.tool_calls:
             result[-1]["tool_calls"] = msg.tool_calls
     return result

@@ -406,6 +406,7 @@ changed. To avoid doing this again every turn, shorten your copy when you see th
 | `untrusted_spans` | `[[start, end], ...]`: character ranges of `content` that came from elsewhere, such as a web page. Control tokens in them count as plain text. |
 | `origin` | `"tool"` or `"client"`: the user did not write this message. It is not used to look up memories, and not saved as the user's words. |
 | `user_spans` | `[[start, end], ...]`: the only parts of a mixed `user` message the user wrote. Works like `origin` for the rest. |
+| `again` | `true` on the last `user` message when it was sent before, for a reply made anew. Memory does not learn from it twice. |
 
 ### Images and audio
 
@@ -1526,7 +1527,7 @@ Scope: `rag`. These routes exist while the plugin is active. [Knowledge](rag.md)
 | `POST /extract` | The text of a file: `filename`, `content_b64`, `max_chars` |
 | `GET /embedding` | The embedding model: `model`, `status` (`ready`, `not_installed`, `unknown`), `dim`, `error`, `can_download` and others |
 | `POST /embedding` | Changes it: `model`. Without `confirm: true` it only says what would be affected. Runs as a job, one at a time (`409`). Owner. |
-| `POST /embedding/download` | Downloads the chosen one, as a job, or answers `already_installed`. Also needs `config:write`. `409` when network access is off or LocaLM has no download for this model. |
+| `POST /embedding/download` | Downloads the chosen one, as a job, or answers `already_installed`. A download that you started and that is still running is given back, and one that was stopped goes on. Also needs `config:write`. `409` when network access is off or LocaLM has no download for this model. |
 | `GET /rerank` | Whether results are reranked: `enabled`, `installed`, `model`, `candidates`, `note`, `configured`, `can_change` |
 
 Routes that run as a job return `{"job_id"}`. [Follow it](#running-operations) under that id.
@@ -1589,26 +1590,35 @@ Sometimes nothing is changed, and the answer asks you first:
 
 ## Memory (memory plugin)
 
-Scope: `memory`. These routes exist while the plugin is active. In privacy mode nothing can be changed (`403`).
+Scope: `memory`. These routes exist while the plugin is active. In privacy mode facts can be read and deleted, and every other change
+is refused (`403`).
 [Memory](memory.md) explains the terms.
 
 | Route under `/api/memory` | What it does | Returns |
 |---|---|---|
-| `GET` | All facts, and suggested corrections | `text`, `items`, `corrections`, `writable` and others |
+| `GET` | All facts, and suggested corrections | `text`, `items`, `corrections`, `writable`, `recall` and others |
 | `PUT` | Saves an edited list: `{"text", "base"}` | `status`, `count`, `kept_newer` |
 | `POST /append` | Adds one: `{"text"}` | `status` (`appended` or `exists`), `id` |
 | `PATCH /{id}` | Changes its `text` or `importance` | `status`, `item` |
-| `DELETE /{id}` | Deletes it | `status` (`deleted` or `absent`), `id` |
+| `DELETE /{id}` | Deletes it. Works in privacy mode. | `status` (`deleted` or `absent`), `id`, `item`, `next` |
+| `POST /back` | Undoes a delete. Send the fields of the `item` that `DELETE` returned, and its `next`. | `status` (`back` or `exists`), `item` |
 | `POST /corrections/{id}/accept`, `.../reject` | Applies or drops a suggestion | `status`, `id`, `target_id`, `action` |
-| `POST /consolidate` | Finds new facts in `messages`, or in recent chats. Needs a loaded model. | `status`, `added`, `updated`, `deleted`, `proposed` and others |
+| `POST /consolidate` | Finds new facts in what is new in `messages`, or in the saved chats. Needs a loaded model. | `status`, `added`, `updated`, `deleted`, `proposed`, `read`, `more` and others |
 | `GET /forgotten` | Facts that were archived. Works in privacy mode. | `items` |
 | `POST /forgotten/{id}/restore` | Brings one back | `status`, `item` |
 
 - For `PUT`, `base` is the `text` you got before editing, and it is required (`422`). Facts added in the meantime are kept, and
   facts you did not change are not touched. A line that begins with two spaces belongs to the fact above it.
-- An item has `id`, `text`, `importance`, `source`, `kind`, `uses` and `updated`. A correction has `id`, `action`,
+- An item has `id`, `text`, `importance`, `source`, `kind`, `uses`, `created` and `updated`. A correction has `id`, `action`,
   `proposed_text`, `target_id`, `target_text`, `confidence`, `created` and `target_updated`.
-- `embedder_missing` in the list names an embedding model that is not installed.
+- `recall` says whether chats get the facts. That is a setting, and privacy mode has one of its own.
+- `embedder_missing` in the list names an embedding model that is not installed. `embedder_partial` is how many bytes of it a stopped
+  download has left.
+- `POST /consolidate` with `messages` leaves out what LocaLM has already learned from. When nothing is left, `status` is `ask`. Send
+  `again: true` to have it read once more; facts that were deleted can come back then.
+- One request reads up to about 8,000 characters. `more` in the answer says that some is left. `read` holds a mark for each user message
+  that was read. Send all marks you got for this chat as `read` with the next request, and those messages are not read again. For a second
+  reading, begin with an empty `read` and `again: true`, and send both on until `more` is `false`.
 - Deleting a fact, with `DELETE` or `PUT`, deletes the suggestions about it, too. If a file of the suggestions was damaged, what could
   not be read in it is deleted, and the answer has `suggestions_lost: true`.
 - `POST /consolidate` also returns `evicted_user`, how many facts you entered went to the archive because the memory was full. If the
