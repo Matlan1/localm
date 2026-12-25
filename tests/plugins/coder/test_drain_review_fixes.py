@@ -67,6 +67,7 @@ class _Stub:
 # patch localm.plugins.coder.agent.Agent, the name _run_one_child resolves
 # lazily. Only the children are substituted.
 from localm.plugins.coder.agent import Agent as _RealAgent
+from tests._coder_agent import hold_the_real_agent
 
 
 def _agent(cwd, **kw):
@@ -314,6 +315,7 @@ class _FailingChild:
 
 def test_a_failed_child_is_reported_as_error_not_ok(repo, monkeypatch):
     import localm.plugins.coder.agent as agent_mod
+    hold_the_real_agent()
     monkeypatch.setattr(agent_mod, "Agent", _FailingChild)
 
     agent = _agent(repo)
@@ -327,6 +329,7 @@ def test_a_failed_child_is_reported_as_error_not_ok(repo, monkeypatch):
 
 def test_a_failed_childs_error_trace_reaches_the_parent(repo, monkeypatch):
     import localm.plugins.coder.agent as agent_mod
+    hold_the_real_agent()
     monkeypatch.setattr(agent_mod, "Agent", _FailingChild)
 
     agent = _agent(repo)
@@ -594,6 +597,7 @@ def slow_child(monkeypatch):
     _SlowChild.release = threading.Event()
     _SlowChild.ran = []
     import localm.plugins.coder.agent as agent_mod
+    hold_the_real_agent()
     monkeypatch.setattr(agent_mod, "Agent", _SlowChild)
     yield _SlowChild
     _SlowChild.release.set()

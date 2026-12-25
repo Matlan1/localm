@@ -18,7 +18,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from localm import _apply_update as au
-from localm import _version, updater, updater_components as uc, updater_runtime, uv_tool
+from localm import _version, hwdetect, updater, updater_components as uc, updater_runtime, uv_tool
 from localm.media import source_archive
 from tests._old_client_update import old_client_update
 from tests._source_archives import FakeGitHub
@@ -576,6 +576,24 @@ def test_a_pytorch_build_setup_does_not_install_is_the_users_and_kept(tmp_path, 
     p = _plans(staged, inst)["pytorch"]
     assert p["update"] is False and p["kept"] is True
     assert f"kept your PyTorch {have}" in p["note"]
+
+
+@pytest.mark.parametrize("have, backend, vendor", [("2.16.0+xpu", "sycl", "intel"), ("2.16.0", "metal", "apple")])
+def test_a_newer_pytorch_than_a_new_install_gets_stays_through_an_update(tmp_path, home, monkeypatch, have, backend, vendor):
+    """On an Intel card and on a Mac, up and back: the plan is the same whichever tree is the new one."""
+    inst, staged = _cuda_torch_install(tmp_path, have)
+    _dist(inst / ".venv" / "Lib" / "site-packages", "torchvision", have.replace("2.16.0", "0.29.2"),
+          {"torchvision/__init__.py": b""})
+    for tree in (staged, inst):
+        (tree / "localm" / "hwdetect.py").write_text(f"_TORCH_BACKEND = {hwdetect._TORCH_BACKEND!r}\n", encoding="utf-8")
+    card = hwdetect.Detection(vendors=[vendor], gpu_names=vendor)
+    monkeypatch.setattr(hwdetect, "recommended_torch_variant", lambda *a: {"intel": "xpu", "apple": "mps"}[vendor])
+    monkeypatch.setattr(hwdetect.platform, "mac_ver", lambda: ("15.6", ("", "", ""), "arm64"))
+    monkeypatch.setattr(uc, "torch_args", lambda _tree, _backend, venv: hwdetect.torch_pip_args(
+        backend, card, installed=hwdetect.installed_torch(venv)))
+    for tree in (staged, inst):
+        p = _plans(tree, inst)["pytorch"]
+        assert (p["installed"], p["update"], p["note"]) == (True, False, None)
 
 
 def test_an_older_exact_pin_of_the_same_build_family_is_updated(tmp_path, home, monkeypatch):

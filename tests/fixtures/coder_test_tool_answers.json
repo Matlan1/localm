@@ -2068,14 +2068,6 @@
   "rust": ["cargo", "go", "js", "deno", "maven", "gradle", "dotnet", "python", "cmake", "meson", "make"],
   "typescript": ["js", "deno", "cargo", "go", "maven", "gradle", "dotnet", "python", "cmake", "meson", "make"]
  },
- "hints": {
-  "ctest": "extra_args=\"-R <regex>\"",
-  "dotnet": "extra_args=\"--filter FullyQualifiedName~Name\"",
-  "gradle": "extra_args=\"--tests ClassName\"",
-  "make": "a target of the Makefile",
-  "maven": "extra_args=\"-Dtest=ClassName#method\"",
-  "meson": "extra_args=\"<test name>\""
- },
  "module_files": {
   "cmake": ["CMakeLists.txt"],
   "gradle": ["build.gradle", "build.gradle.kts"],

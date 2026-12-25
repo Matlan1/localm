@@ -263,6 +263,36 @@ def _config_language_context(work_dir: Path):
         return None
 
 
+def check_languages(work_dir: Path, ctx=None) -> list[Check]:
+    """One line for each language of the project: its version, what runs its tests, its linters and compile check, and what
+    is missing with where it comes from. Starts no program."""
+    from . import languages
+    from .languages.getting import comes_from
+    from .predone_checks import _BY_NAME, _start_of, configured_linters
+    from .testrunners import NotRunnable
+    from .tools.shell import runner_for
+    ctx = ctx if ctx is not None else _config_language_context(work_dir)
+    out, known = [], {one.name: one for one in languages.KNOWN}
+    places = [("", ctx.languages()), *((part.folder, part.languages) for part in ctx.parts())] if ctx is not None else []
+    for folder, lang in [(folder, lang) for folder, langs in places for lang in langs if lang.name in known]:
+        root, said, lacks = work_dir / folder, [lang.label()], []
+        try:
+            if known[lang.name].test_tools:
+                said.append(f"tests: {runner_for(root, known[lang.name])}")
+        except NotRunnable as exc:
+            lacks.append(str(exc))
+        for linter in [_BY_NAME[name] for name in configured_linters(root) if lang.name in _BY_NAME[name].languages]:
+            try:
+                if there := _start_of(root, linter):
+                    said.append(f"{'compile check' if linter.compiles else 'linter'}: {linter.name}{' (if its Python has it)' if '-m' in there else ''}")
+                else:
+                    lacks.append(f"{linter.name} is not installed." + comes_from(linter.start))
+            except NotRunnable as exc:
+                lacks.append(f"{linter.name}: {exc}")
+        out.append(Check(f"language:{lang.name}{folder and f' ({folder})'}", WARN if lacks else OK, "; ".join(part.rstrip(".") for part in said + lacks)))
+    return out
+
+
 def check_verify(work_dir: Path, verify_cmd=None, *,
                  verify_off: bool = False, language_context=None) -> Check:
     """Is there a verify command, and does its program resolve? ``verify_off``
@@ -387,6 +417,7 @@ def run_doctor(work_dir: Path, backend, *, verify_cmd=None,
     checks += _guard("verify", lambda: check_verify(work_dir, verify_cmd,
                                                  verify_off=verify_off,
                                                  language_context=language_context))
+    checks += _guard("languages", lambda: check_languages(work_dir, language_context))
     checks += _guard("syntax", check_syntax)
     checks += _guard("config", lambda: check_project_config(work_dir))
     if check_mcp_servers:

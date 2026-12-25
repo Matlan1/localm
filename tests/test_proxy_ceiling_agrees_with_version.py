@@ -81,6 +81,23 @@ def _candidate_tags(ceiling: str) -> list[str]:
     return sorted({f"{b}{s}{n}{d}" for b in bases for s in seps for n in names for d in numbers})
 
 
+def _old_client(name: str) -> str:
+    m = re.search(rf'^const OLD_CLIENT_{name} = "(v[^"]+)";$', _worker_source(), re.M)
+    assert m, f"OLD_CLIENT_{name} not found in the proxy source"
+    return m.group(1)
+
+
+@pytest.mark.parametrize("tag", _candidate_tags("v0.3.6"))
+def test_every_tag_the_proxy_offers_a_named_older_client_orders_at_or_below_its_ceiling(tag):
+    ceiling = _old_client("CEILING")
+    if _proxy_offers_legacy(tag, ceiling):
+        assert not _version.is_newer(tag, ceiling), tag
+
+
+def test_the_ceiling_of_named_older_clients_is_one_that_is_not_held_itself():
+    assert not _version.is_newer(_old_client("BEFORE"), _old_client("CEILING"))
+
+
 def test_the_worker_constants_are_found():
     assert _ceiling().startswith("v")
     assert _js_regex("PRERELEASE_SUFFIX_RE").match("rc1")

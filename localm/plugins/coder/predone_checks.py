@@ -23,18 +23,22 @@ import tomllib
 from dataclasses import dataclass, field, replace
 from fnmatch import fnmatch
 from pathlib import Path
-from typing import Callable, Iterator, Optional
+from typing import Callable, Iterable, Iterator, Optional
+from urllib.parse import unquote
 from xml.etree import ElementTree
 
 from localm.config import coder_command_mark, user_command_env
 from localm.jsonreply import loads
 
-from . import languages
-from .own_run import NOT_FETCHED, telling_line
-from .session_tests import _SKIPPED_DIRS, files_state, test_file_kind
+from . import languages, run_baseline
+from .languages.getting import comes_from
+from .own_run import NOT_FETCHED, _fetches, telling_line
+from .run_end import Said
+from .session_tests import _SKIPPED_DIRS, _by_part, _js_patterns, files_state, test_file_kind
 from .testresults import _ANSI
-from .testrunners import NotRunnable, _java_env, gradle_projects, grouped, module_of, offline_build
+from .testrunners import NotRunnable, _has_dotnet_project, _java_env, configured_cmake_dirs, gradle_projects, grouped, module_of, offline_build
 from .toolchains import active_context
+from .versioncheck import line_map, not_there
 
 _SCRATCH_SUFFIXES = frozenset({
     ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".sh", ".bat", ".ps1",
@@ -116,12 +120,15 @@ class LintRun:
     ``silent`` (one reported nothing and does not say which files it looks at), ``failed``,
     ``unavailable`` (no configured linter, or none could run) or ``unfinished``;
     *findings* are the reported problems with line and column numbers left out,
-    *output* the linters' text about them, *tools* the linters that reported them."""
+    *output* the linters' text about them, *tools* the linters that reported them. *broken* are those of the
+    *findings* with which the code does not compile."""
     state: str
     tools: list = field(default_factory=list)
     findings: frozenset = frozenset()
     output: str = ""
     notes: list = field(default_factory=list)
+    once: dict = field(default_factory=dict)        # of each linter its new lines about lines the task did not change
+    broken: frozenset = frozenset()
 
 
 # A text in quotes, or a comment of Groovy and Kotlin.
@@ -243,6 +250,7 @@ def configured_linters(cwd: Path) -> list[str]:
     modules = [cwd / folder for folder in gradle_projects(cwd.resolve()) or ()]
     return [linter.name for linter in languages.LINTERS
             if any((cwd / name).is_file() for name in linter.files)
+            or linter.name == "dotnet build" and _has_dotnet_project(cwd)
             or any(_has_section(_read(cwd / file), name) for file, name in linter.sections.items())
             or any(_has_key(_read(cwd / file), key) for file, key in linter.keys.items())
             or any(re.search(line, text, re.MULTILINE) for file, line in linter.says.items() for text in (
@@ -274,17 +282,20 @@ def _start_of(cwd: Path, linter: languages.Linter) -> Optional[list[str]]:
     return [exe] if exe else None
 
 
-def project_linters(cwd: Path) -> list[str]:
-    """The configured linters that run code of the project (``Linter.code``) and can be started."""
+def project_linters(cwd: Path, files: Iterable[str] = ()) -> list[str]:
+    """The configured linters of the project in *cwd*, of its parts and of those the *files* lie in that run code of the
+    project (``Linter.code``) and can be started."""
+    from .langdetect import find_subprojects
     cwd = Path(cwd).resolve()
     found = []
-    for name in configured_linters(cwd):
-        with contextlib.suppress(NotRunnable):
-            start, code = _start_of(cwd, _BY_NAME[name]), _BY_NAME[name].code
-            if start and (code == "always" or "-m" in start or code == "inside" and any(
-                    path.is_relative_to(cwd) for path in (Path(os.path.abspath(start[0])), Path(start[0]).resolve()))):
-                found.append(name)
-    return found
+    for root in dict.fromkeys((cwd, *(cwd / part for part in find_subprojects(cwd)), *_by_part(cwd, list(files)))):
+        for name in configured_linters(root):
+            with contextlib.suppress(NotRunnable):
+                start, code = _start_of(root, _BY_NAME[name]), _BY_NAME[name].code
+                if start and (code == "always" or "-m" in start or code == "inside" and any(
+                        path.is_relative_to(cwd) for path in (Path(os.path.abspath(start[0])), Path(start[0]).resolve()))):
+                    found.append(name)
+    return list(dict.fromkeys(found))
 
 
 def _keeps_its_toolchain(cargo: str) -> None:
@@ -342,6 +353,16 @@ def _filled(cwd: Path, argv: list[str], files: list[str]) -> list[str]:
     settings name, and the folder of ``compile_commands.json``."""
     file = files[0]
     def value(word: re.Match) -> str:
+        if word.group(1) == "refs":         # a tsconfig.json that only names other projects is checked with those
+            return "-b" if re.search(r'"references"\s*:', _read(cwd / "tsconfig.json")) else ""
+        if word.group(1) == "build":
+            if not (folders := configured_cmake_dirs(cwd)):
+                raise NotRunnable("it needs a configured build folder; run_tests makes one")
+            made = (folders[0] / "CMakeCache.txt").stat().st_mtime
+            if "ExternalProject_Add" in _read(cwd / "CMakeLists.txt") or any(
+                    path.is_file() and path.stat().st_mtime > made and _fetches(path) for path in (cwd / name for name in ("CMakeLists.txt", *files))):
+                raise NotRunnable("a build file fetches code from elsewhere")
+            return folders[0].relative_to(cwd).as_posix()
         if word.group(1) == "edition":
             crates = "\n".join(_read(folder / "Cargo.toml") for folder in (cwd / file).parents)
             named = re.search(r"^[ \t]*edition\s*=\s*[\"'](\d+)", crates, re.MULTILINE)
@@ -370,7 +391,7 @@ def _filled(cwd: Path, argv: list[str], files: list[str]) -> list[str]:
             raise NotRunnable("compile_commands.json has it write a file")
         return str(found[0].parent)
     return [part.replace("{file}", file) for arg in argv for part in re.sub(
-        r"\{(edition|execution|modules|patterns|reports|cache|database)\}", value, arg).split("\0") if part]
+        r"\{(refs|build|edition|execution|modules|patterns|reports|cache|database)\}", value, arg).split("\0") if part]
 
 
 def _pattern(name: str) -> str:
@@ -477,13 +498,49 @@ def _same(path: Path) -> str:
     return os.path.normcase(os.path.realpath(path))
 
 
-def _judged(cwd: Path, linter: languages.Linter, code: Optional[int], text: str, files: list[str]) -> tuple[dict[str, str], dict[str, str], list[str]]:
-    """What *linter*, which ended with *code* and printed *text*, reports for *files*: ``{problem: lines}``, then
+def _sets_up(linter: languages.Linter, file: str) -> bool:
+    return any(fnmatch(Path(file).name, name) for name in (*linter.files, *linter.reads))
+
+
+def _redeclared(cwd: Path, linter: languages.Linter, files: list[str], before) -> Optional[re.Pattern]:
+    """What finds a name whose declaration the change of the *files* added, took away or wrote another way, or the class
+    around it. None, for any name, when a build file changed or a text cannot be read; *before* as in :func:`run_lint`."""
+    from . import outline, uses
+    names: set[str] = set()
+    for file in files:
+        sides: list[set] = []
+        for text in (before(file) if before else None, _read(cwd / file)):
+            ending = Path(file).suffix.lower()
+            if text is None or _sets_up(linter, file) or (found := uses.declared(text.encode("utf-8"), ending, lambda: False, 2)) is None:
+                return None
+            heads = {("", entry.name, entry.text) for entry in outline.outline_source(text, ending).entries}
+            listed = {name for _, name, _ in heads}
+            sides.append(heads | {(owner, name, "" if name in listed else "\n".join(
+                line.strip() for line in text.splitlines() if re.search(rf"\b{re.escape(name)}\b", line))) for owner, name, _ in found[0]})
+        names |= {word for owner, name, _ in sides[0] ^ sides[1] for word in (owner, name) if word}
+    return re.compile(rf"\b(?:{'|'.join(map(re.escape, sorted(names)))})\b" if names else r"(?!)")
+
+
+def _breaks(cwd: Path, linter: languages.Linter, path: Path, files: list[str], uses: Optional[re.Pattern]) -> bool:
+    """Whether a problem a compile check names in *path*, no file of the *files*, counts: for a check that builds when it
+    *uses* what changed (:func:`_redeclared`)."""
+    if not path.resolve().is_relative_to(cwd.resolve()):
+        return False
+    if linter.compiles == "build":
+        return uses is None or bool(uses.search(_read(path)))
+    return not _SKIPPED_DIRS & {*path.resolve().relative_to(cwd.resolve()).parts} and any(
+        Path(file).name in linter.files or _js_patterns(file)[1].search(_read(path)) for file in files)
+
+
+def _judged(cwd: Path, linter: languages.Linter, code: Optional[int], text: str, files: list[str],
+            before=None) -> tuple[list[tuple], dict[str, str], list[str]]:
+    """What *linter*, which ended with *code* and printed *text*, reports for *files*: file, line, problem and text, then
     ``{file: reason}`` of those that are not known to be clean, then those with a problem that the settings of the project
     let pass. Raises ``NotRunnable`` with the reason when it checked none."""
     def meant(named: str, at: int) -> Path:
         """The file that *named* at the place *at* of the output is."""
-        path = Path(named)
+        named = re.sub(r"^/(?=[A-Za-z]:/)", "", named)                # Maven and Kotlin on Windows
+        path = Path(named if "%" not in named or Path(named).exists() else unquote(named))
         mark = next((m.group(1) for m in reversed(marks) if m.start() <= at), None)
         if path.root or mark is None:
             if not path.root and not (cwd / path).exists() and any(f.endswith(f"/{path.as_posix()}") for f in files):
@@ -506,7 +563,8 @@ def _judged(cwd: Path, linter: languages.Linter, code: Optional[int], text: str,
     modules = {f: _module(cwd, linter.start, f) for f in files} if linter.start in _MODULE else {}
     top = next((up for up in (cwd, *cwd.parents) if linter.start == "cargo" and re.search(       # the workspace names the files
         r"^[ \t]*\[workspace\b", _read(up / "Cargo.toml"), re.MULTILINE)), cwd)
-    mine, found, passed, elsewhere, gone = {_same(cwd / f): f for f in files}, {}, [], False, ""
+    mine, found, passed, elsewhere, gone = {_same(cwd / f): f for f in files}, {}, [], [], ""
+    changed = _redeclared(cwd, linter, files, before) if linter.compiles == "build" and code != 0 else None
     read, unread = set(), {}
     for named, problem, lines, match in _reported(linter, text):
         read.add(match.start("file") if "file" in match.groupdict() else match.start())
@@ -516,10 +574,13 @@ def _judged(cwd: Path, linter: languages.Linter, code: Optional[int], text: str,
             raise NotRunnable(f"its settings in {path.name} cannot be used: {problem}")
         if match.groupdict().get("mild") and not re.search(linter.strict, settings):
             continue
+        if file is None and linter.compiles and path.exists() and _breaks(cwd, linter, path, files, changed):
+            file = path.resolve().relative_to(cwd.resolve()).as_posix()
         if file is None:
-            elsewhere, gone = True, gone if path.exists() else named
+            elsewhere.append(f"{named}: {problem}")
+            gone = gone if path.exists() else named
         elif code != 0 or linter.warns:
-            found.setdefault(f"{file}: {problem}", {})[lines] = file
+            found[file, int(match.groupdict().get("line") or 0), problem, lines] = None
         else:
             passed.append(file)
     idle = re.search(rf"^.*(?:{linter.idle}).*$", text, re.MULTILINE) if linter.idle else None
@@ -528,18 +589,19 @@ def _judged(cwd: Path, linter: languages.Linter, code: Optional[int], text: str,
     ended = re.search(rf"^.*(?:{linter.stops}).*$", text, re.MULTILINE) if linter.stops else None
     skipped = {mine.get(_same(meant(named, match.start())), ""): f"it leaves this file out ({why})"
                for named, why, _, match in (_reported(linter, text, (linter.skips,)) if linter.skips else ())}
-    for line in () if linter.builds else _NAMED.finditer(text):                # a build prints lines of its compiler too
+    if code != 0 and linter.compiles == "build" and elsewhere and not (found or gone):
+        raise NotRunnable(f"the code does not compile, in files this task did not change: {'; '.join([*dict.fromkeys(elsewhere)][:3])}")
+    for line in () if linter.builds or linter.compiles else _NAMED.finditer(text):                # a build prints lines of its compiler too
         if line.start("file") not in read and (file := mine.get(_same(meant(line.group("file"), line.start())))):
             unread.setdefault(file, _UNREAD + line.group(0).strip()[:200])
     if code != 0 and not (found or elsewhere or skipped or ended or unread):
         raise NotRunnable(_why(text) if text.strip() else f"it ended with exit code {code} and said nothing")
     left = dict.fromkeys(files, _why(ended.group(0))) if ended else dict.fromkeys(
-        files, f"it names {gone}, and there is no such file") if gone else {
+        files, f"it names {gone}, and there is no such file") if gone else {} if linter.compiles else {
         **_not_shown(cwd, linter, text, dict.fromkeys([folder for folder, _ in modules.values()] or [top]), files, units), **skipped}
     left |= unread
-    with_problem = {*passed, *(file for lines in found.values() for file in lines.values())}
-    return ({problem: "\n".join(lines) for problem, lines in found.items()},
-            {file: why for file, why in left.items() if file in files and file not in with_problem}, sorted({*passed}))
+    with_problem = {*passed, *(file for file, *_ in found)}
+    return ([*found], {file: why for file, why in left.items() if file in files and file not in with_problem}, sorted({*passed}))
 
 
 _OUTSIDE = -2.0                          # the time of what cargo built for a crate that is no part of the workspace
@@ -623,9 +685,31 @@ def _ill_formatted(cwd: Path, linter: languages.Linter, argv: list[str], file: s
     return {problem: "\n".join([f"{problem}, - your line, + its line", *shown])}
 
 
-def _checked(cwd: Path, linter: languages.Linter, command: list[str], files: list[str], before, cancel, may_start) -> tuple[dict, list, list]:
+def _untouched(spots: list, start: str, text: str, whole: bool, last: tuple) -> tuple[tuple, list]:
+    """A look at a file that had *start* before the task and has *text*: text and problems of the first look that no compile
+    error cut short (*whole*), else of this one and those before it; *text*; the *spots* in lines the task did not change that
+    this look had too; those of them that *last* did not name. Then the other *spots*, which count."""
+    old, was, now = (re.findall(r"[^\n]*\n|[^\n]+", one.replace("\r\n", "\n")) for one in (start, last[0], text))
+    said, same, then = [(line, re.sub(r"\bline \d+", "line", problem)) for line, problem, _ in spots], line_map(old, now), line_map(was, now)
+    still = [n for n, (line, _) in enumerate(said) if line - 1 in same]
+    new = {still[n] for n in not_there([said[n] for n in still], last[1], was, now, then)}
+    left = [n for n in still if not last[2] or n not in new]
+    named = [said[n] for n in still] + [(row + 1, words) for line, words in last[1] for row, at in then.items() if at == line - 1 and (row + 1, words) not in said]
+    return ((*(last[:3] if last[2] else (text, named, whole)), text, [spots[n][1] for n in left], [spots[n][2] for n in left if n in new]), [
+        spot for n, spot in enumerate(spots) if n not in left])
+
+
+def untouched_left(cwd: Path, kept: dict) -> list[Said]:
+    """The lines of the answer about the problems of *kept* that do not count, of files that are as the last look saw them."""
+    left = {by: sorted(f"{file}: {problem}" for (name, file), look in kept.items() if name == by
+                       and look[3] == run_baseline.snapshot(cwd, {file: {}})[file] for problem in look[4]) for by, _ in kept}
+    return [Said(f"\n\n[lint] {name} names {len(said)} problem{'s'[:len(said) != 1]} in lines this task did not change: {'; '.join(said[:5])}",
+                 code="lint_left", name=name, count=len(said), problems="; ".join(said[:5])) for name, said in left.items() if said]
+
+
+def _checked(cwd: Path, linter: languages.Linter, command: list[str], files: list[str], before, cancel, may_start, task, looks) -> tuple[dict, list, list]:
     """Runs *command*, the start of *linter*, over *files*: its problems with their lines, the states of :class:`LintRun`
-    of its runs, and the notes. Raises :class:`_Stopped` when *cancel* ends it."""
+    of its runs, and the notes. Raises :class:`_Stopped` when *cancel* ends it. *looks* gets each :func:`_untouched`."""
     name, found, states, notes = linter.name, {}, [], []
     unknown: dict[str, str] = {}
     let_pass: list[str] = []
@@ -638,7 +722,14 @@ def _checked(cwd: Path, linter: languages.Linter, command: list[str], files: lis
                 here, left, passed = _ill_formatted(cwd, linter, argv, part[0], before, cancel, may_start), {}, []
             else:
                 done = _run(cwd, linter, argv, cancel, may_start)
-                here, left, passed = _judged(cwd, linter, done.returncode, f"{done.stdout or ''}\n{done.stderr or ''}", part)
+                spots, left, passed = _judged(cwd, linter, done.returncode, text := _ANSI.sub("", f"{done.stdout or ''}\n{done.stderr or ''}"), part, before)
+                here, whole = {}, not (linter.stops and re.search(linter.stops, text, re.MULTILINE))
+                for file in dict.fromkeys([*part, *(spot[0] for spot in spots)]):
+                    mine, now = [spot[1:] for spot in spots if spot[0] == file], run_baseline.snapshot(cwd, {file: {}})[file]
+                    if not linter.compiles and left.get(file, _SILENT) == _SILENT and now and (start := task[0](file)) and not re.search(r"\r(?!\n)", f"{start} {now}"):
+                        looks[name, file], mine = _untouched(mine, start, now, whole, task[1].get((name, file), ("", [], False)))
+                    for _, problem, lines in mine:
+                        here[f"{file}: {problem}"] = "\n".join(filter(None, (here.get(f"{file}: {problem}"), lines)))
             found |= here
             states += [*(["clean"] if len(left) < len(part) else []), *(["silent"] if _SILENT in left.values() else [])]
             unknown |= left
@@ -647,9 +738,9 @@ def _checked(cwd: Path, linter: languages.Linter, command: list[str], files: lis
             states += ["unfinished"] if isinstance(e, TimeoutError) else []
             unknown |= dict.fromkeys(part, str(e))
     for why, those in grouped([*unknown], unknown.__getitem__).items():
-        notes.append(f"{name} reported nothing for {', '.join(those)}; {why}" if why == _SILENT
+        notes.append(Said(f"{name} reported nothing for {', '.join(those)}; {why}", code="lint_silent", name=name, files=", ".join(those)) if why == _SILENT
                      else f"{name} names {', '.join(those)} in a line that cannot be read: {why.removeprefix(_UNREAD)}" if why.startswith(_UNREAD)
-                     else f"{name} did not check {', '.join(those)}: {why}")
+                     else Said(f"{name} did not check {', '.join(those)}: {why}", code="lint_skipped", name=name, files=", ".join(those), why=why))
     if let_pass:
         notes.append(f"{name} names problems in {', '.join(let_pass)} that the settings of the project let pass")
     return found, states, notes
@@ -693,46 +784,73 @@ class Watch:
         return stamp
 
 
+def _keep(cwd: Path, linter: languages.Linter, state: Optional[dict], watch: Watch) -> Callable[[], list[str]]:
+    """What puts back the files that *linter* writes by itself (``Linter.puts_back``), those of the *state* of the project, new
+    ones, and a fixed name in *cwd* and the folders of the workspace above it. It returns the names of those it cannot."""
+    def new_or_known(files) -> list[Path]:
+        return [cwd / file for file in files or () if any(fnmatch(Path(file).name, pattern) for pattern in linter.puts_back)]
+    held: dict[Path, Optional[bytes]] = {}
+    for path in [*new_or_known(state), *(up / name for name in linter.puts_back if "*" not in name
+                                         for up in (cwd, *cwd.parents) if up == cwd or (up / "Cargo.toml").is_file())]:
+        with contextlib.suppress(OSError):
+            held[path] = path.read_bytes() if path.is_file() else None
+
+    def put_back() -> list[str]:
+        stuck, new = [], new_or_known((watch.look(cwd) or {}).keys() - state.keys()) if linter.puts_back and state is not None else []
+        for path, was in (dict.fromkeys(new) | held).items():
+            try:
+                if was is None:
+                    path.unlink(missing_ok=True)
+                elif not path.is_file() or path.read_bytes() != was:
+                    path.write_bytes(was)
+            except OSError:
+                stuck.append(path.name)
+        return stuck
+    return put_back
+
+
 def run_lint(cwd: Path, files: list[str],
              cancel: Optional[Callable[[], bool]] = None,
              started: Optional[Callable[[str, list[str]], None]] = None,
              before: Optional[Callable[[str], Optional[str]]] = None, watch: Optional[Watch] = None,
              wrote: Optional[Callable[[str, list[str]], None]] = None,
-             may_start: Optional[Callable[[], bool]] = None) -> LintRun:
-    """Run each linter *cwd* configures over the files in *files* it reads
-    (relative to *cwd*, existing files only), for its findings in these files. A linter that is not installed
+             may_start: Optional[Callable[[], bool]] = None, compiled: bool = False,
+             only: Optional[dict[str, list[str]]] = None,
+             task: tuple[Callable[[str], Optional[str]], dict] = (lambda rel: None, {})) -> LintRun:
+    """Run each linter *cwd* configures, or those of *only* with the files of each, over the files in *files* it reads
+    (relative to *cwd*, see :func:`_concerns`), for its findings in these files. A linter that is not installed
     or that stops without naming a problem is left out with a note in *notes*,
     and never counts as a failure of the change. *started* gets each linter's
-    name and files right before it runs. No program starts once *may_start* says no. *before* gives the text of a file
+    name and files right before it runs. With *compiled* a whole green test run has built the change, and no check that
+    builds runs. No program starts once *may_start* says no. *before* gives the text of a file
     before the task, "" for a new one and None when it is not known. A stop by *cancel* ends the whole run, ``unfinished``.
+    *task* has the same for the linters that are no formatter, and what the earlier runs of the task saw (:func:`_untouched`).
 
     The files of the project are compared before and after each linter, however it ended. Those that changed, appeared
     or went are named, and *wrote* gets its name and them. What it found does not count when it was asked about one of
     them. With the same *watch* it is not started again then, and not after the second time files changed."""
     cwd, watch = Path(cwd), watch or Watch()
-    present = sorted({Path(f).as_posix() for f in files if (cwd / f).is_file()})
-    linters = configured_linters(cwd)
     run = LintRun(state="unavailable")
-    if not linters or not present:
-        return run
-    outputs, states, state = [], [], None
+    outputs, states, state, seen = [], [], None, {}
+    linters = [*(configured_linters(cwd) if only is None else only)]
     for name in linters:
         linter, stopped = _BY_NAME[name], False
-        mine = [f for f in present if (lang := languages.of_file(f)) and lang.name in linter.languages]
-        if not mine:
+        mine = sorted({Path(f).as_posix() for f in (files if only is None else only[name]) if _concerns(cwd, linter, f)})
+        if not mine or compiled and linter.compiles == "build":
             continue
         if name in watch.barred:
-            run.notes.append(f"{name} did not check {', '.join(mine)}: files changed while it ran earlier in this session, so it is not started again")
+            why = "files changed while it ran earlier in this session, so it is not started again"
+            run.notes.append(Said(f"{name} did not check {', '.join(mine)}: {why}", code="lint_skipped", name=name, files=", ".join(mine), why=why))
             continue
         if may_start is not None and not may_start():
-            run.notes.append(f"{name} was not started: running was switched off")
+            run.notes.append(Said(f"{name} was not started: running was switched off", code="lint_off", name=name))
             continue
         try:
             command = _tool_command(cwd, name, mine)
             if command is None:
-                raise NotRunnable("it is configured but not installed for this project")
+                raise NotRunnable(f"it is configured but not installed for this project.{comes_from(_BY_NAME[name].start)}".rstrip("."))
         except (NotRunnable, OSError, subprocess.SubprocessError) as e:
-            run.notes.append(f"{name} did not check {', '.join(mine)}: {e}")
+            run.notes.append(Said(f"{name} did not check {', '.join(mine)}: {e}", code="lint_skipped", name=name, files=", ".join(mine), why=str(e)))
             continue
         if started is not None:
             started(name, mine)
@@ -742,29 +860,34 @@ def run_lint(cwd: Path, files: list[str],
             run.notes.append(f"stopped before {name} ran")
             run.state = "unfinished"
             return run
-        asked = False
+        put_back, asked, looks = _keep(cwd, linter, state, watch), False, {}
         try:
-            found, said, notes = _checked(cwd, linter, command, mine, before, cancel, may_start)
+            found, said, notes = _checked(cwd, linter, command, mine, before, cancel, may_start, task, looks)
         except _Stopped:
             found, said, notes, stopped = {}, [], [f"stopped while {name} ran"], True
         finally:
+            stuck = put_back()
             now = watch.look(cwd)
+            built = configured_cmake_dirs(cwd) if linter.name == "CMake build" else []
             changed = [] if state is None or now is None else sorted(
-                file for file in state.keys() | now.keys() if state.get(file) != now.get(file))
+                file for file in state.keys() | now.keys()
+                if state.get(file) != now.get(file) and not any((cwd / file).is_relative_to(folder) for folder in built))
             if changed:
                 asked = not {*mine}.isdisjoint(changed)
                 (watch.barred if asked or name in watch.changed else watch.changed).add(name)
                 if wrote is not None:
                     wrote(name, changed)
+        if stuck:
+            notes.append(f"{name} wrote {', '.join(stuck)}, and that could not be put back")
         if state is None or now is None:
             notes.append(f"whether files changed while {name} ran is not known: the project has too many, or git did not answer")
         elif changed:
             if asked:
-                found, said, notes = {}, [], notes[:stopped]
+                found, said, notes, looks = {}, [], notes[:stopped], {}
             notes.append(f"files changed while {name} ran: {', '.join(changed[:5])}{f' and {len(changed) - 5} more' if len(changed) > 5 else ''}."
                          + (" It was asked about one of them, so what it found does not count." if asked else "")
                          + (" It is not started again in this session." if name in watch.barred else ""))
-        state = now
+        state, seen = now, seen | looks
         run.notes += notes
         states += said
         if stopped:
@@ -775,19 +898,89 @@ def run_lint(cwd: Path, files: list[str],
             states.append("failed")
             outputs.append(f"{name}:\n" + "\n".join(found.values()))
             run.findings |= frozenset(found)
+            run.broken |= frozenset(found if linter.compiles == "build" else ())
+    task[1].update(seen)
+    run.once = {name: new for name in linters if (new := [said for (by, _), look in seen.items() if by == name for said in look[5]])}
     run.output = "\n\n".join(outputs)
     run.state = next((state for state in ("failed", "unfinished", "silent", "clean") if state in states), "unavailable")
     return run
 
 
+def _concerns(cwd: Path, linter: languages.Linter, file: str) -> bool:
+    """Whether *linter* looks at a changed *file*: a file of its languages that is there, and for a compile check also
+    one that is gone and a build file."""
+    lang = languages.of_file(file)
+    return bool(lang) and lang.name in linter.languages and bool(linter.compiles or (cwd / file).is_file()) or bool(
+        linter.compiles) and _sets_up(linter, file)
+
+
+def _whole(cwd: Path, name: str, part: Path) -> Path:
+    """The folder up to *cwd* in which the check *name* builds the *part* with what uses it: that of the cargo workspace it
+    is a member of, or of the .NET solution that names its project; else the *part*."""
+    for up in [up for up in (part, *part.parents) if up.is_relative_to(cwd)]:
+        if name == "cargo check" and _has_section(text := _read(up / "Cargo.toml"), "workspace"):
+            with contextlib.suppress(tomllib.TOMLDecodeError, ValueError, NotImplementedError, RecursionError):
+                space = tomllib.loads(text)["workspace"]
+                if not any(part.is_relative_to(up / out) for out in space.get("exclude", ())) and any(
+                        part in up.glob(member) for member in space.get("members", ())):
+                    return up
+            break
+        if name == "dotnet build" and any(project.name in _read(sln) for sln in up.glob("*.sln*") for project in part.glob("*.??proj")):
+            return up
+    return part
+
+
+def check_places(cwd: Path, files: list[str]) -> dict[Path, dict[str, list[str]]]:
+    """``{folder: {linter: files relative to it}}`` for the changed *files*: a linter runs in the part of the project they
+    lie in when it is configured there, else in *cwd*, and a check that builds with all that is built together (:func:`_whole`)."""
+    cwd, places = Path(cwd).resolve(), {}
+    for root, mine in _by_part(cwd, files).items():
+        here = configured_linters(root)
+        for name in dict.fromkeys((*here, *configured_linters(cwd))):
+            at = _whole(cwd, name, root) if name in here else cwd
+            inside = mine if at == cwd else [path.relative_to(at).as_posix() for file in mine if (path := (cwd / file).resolve()).is_relative_to(at)]
+            if wanted := [file for file in inside if _concerns(at, _BY_NAME[name], file)]:
+                places.setdefault(at, {}).setdefault(name, []).extend(wanted)
+    return places
+
+
+def _of_part(note: str, at: str) -> Said:
+    """The *note* of a check in the part *at* of the project, with its files named from the project."""
+    parts = vars(note) if isinstance(note, Said) else {}
+    files = {"files": ", ".join(at + file for file in parts["files"].split(", "))} if "files" in parts else {}
+    return Said(f"{note} (in {at})", **parts | files)
+
+
+def run_checks(cwd: Path, files: list[str], **options) -> LintRun:
+    """:func:`run_lint` with its *options* in each folder of :func:`check_places`, taken together."""
+    cwd, whole = Path(cwd).resolve(), LintRun("unavailable")
+    before, wrote, (start, seen) = options.get("before"), options.get("wrote"), options.get("task") or (lambda rel: None, {})
+    for root, only in check_places(cwd, files).items():
+        at = "" if root == cwd else f"{root.relative_to(cwd).as_posix()}/"
+        options |= {"before": before and (lambda rel, at=at: before(at + rel)),
+                    "wrote": wrote and (lambda name, changed, at=at: wrote(name, [at + file for file in changed])),
+                    "task": (lambda rel, at=at: start(at + rel), known := {(name, file[len(at):]): look for (name, file), look in seen.items() if file.startswith(at)})}
+        run = run_lint(root, files, only=only, **options)
+        seen.update({(name, at + file): look for (name, file), look in known.items()})
+        whole = LintRun(max(whole.state, run.state, key=("unavailable", "silent", "clean", "unfinished", "failed").index), whole.tools + run.tools,
+                        whole.findings | {at + finding for finding in run.findings},
+                        "\n\n".join(filter(None, (whole.output, f"In {at}:\n{run.output}" if at and run.output else run.output))),
+                        whole.notes + [_of_part(note, at) if at else note for note in run.notes],
+                        whole.once | {f"{name} in {at}" if at else name: said for name, said in run.once.items()},
+                        whole.broken | {at + finding for finding in run.broken})
+    return whole
+
+
 def lint_feedback(run: LintRun) -> str:
-    """The message that hands the model the linter's findings."""
+    """The message that hands the model the linter's findings, and behind them those in lines the task did not change."""
+    once = [f"{name}, in lines this task did not change: {len(said)} problem{'s'[:len(said) != 1]}\n" + "\n".join(said[:_MAX_LINT_FINDINGS_SHOWN]) for name, said in run.once.items()]
     lines = [ln for ln in run.output.splitlines() if ln.strip()]
     shown = lines[:_MAX_LINT_FINDINGS_SHOWN * 2]
     more = len(lines) - len(shown)
+    said = "The compile check ({}) reports that the code does not compile:" if run.broken else (
+        "The project's linter ({}) reports problems in files you changed:")
     return (
-        f"[lint] The project's linter ({', '.join(run.tools)}) reports problems in files "
-        "you changed:\n" + "\n".join(shown)
-        + (f"\n... and {more} more lines" if more > 0 else "") + "\n\n"
-        "Fix them in the code. A problem that was already in the file before your change "
-        "and has nothing to do with it may be left; say so in your answer.")
+        f"[lint] {said.format(', '.join(run.tools if run.broken else dict.fromkeys([*run.tools, *run.once])))}\n" + "\n".join([*shown, *([f"... and {more} more lines"] if more > 0 else []), *once]) + "\n\n"
+        + "Fix them in the code. " * bool(run.findings) + (
+            "For those in lines this task did not change: fix one only if your change caused it, for example because you removed or "
+            "renamed something the line uses, and leave the others as they are. You are told this once." if once else "")).strip()

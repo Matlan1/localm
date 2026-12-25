@@ -15,7 +15,7 @@ import time
 
 import pytest
 
-from localm.update_mechanism import applier, mover, steps_update
+from localm.update_mechanism import applier, mover, restoring, steps, steps_update
 from tests import _update_mechanism as um
 from tests.test_update_applier import Update, _signed, _with_main
 from tests.test_update_gate import HIDDEN, ID, NEW, REPO, _statement
@@ -234,8 +234,13 @@ def test_prepare_gives_an_older_build_this_program_and_the_list_of_its_files(
         assert listed["version"] == "2" and set(listed["files"]) == set(files)
         assert listed["files"] == um.stated(files)
         assert json.loads((work / "check.json").read_text(encoding="utf-8"))["refused"] is None
-        assert prepared.notes == [steps_update.OLDER_NOTE if catches_up
-                                  else steps_update.OLDER_NOTE_AS_THEY_ARE]
+        assert prepared.notes == []
+        spec = steps_update.prepare(
+            steps.Place(update.root, prepared.id), uv=restoring.find_uv(update.root),
+            home=update.root / "home", env=restoring.environment(update.root),
+            say=lambda _t: None, older=True)
+        assert spec["notes"] == [steps_update.OLDER_NOTE if catches_up
+                                 else steps_update.OLDER_NOTE_AS_THEY_ARE]
         assert "setup-llama --force" in steps_update.OLDER_NOTE_AS_THEY_ARE
     finally:
         prepared.discard()

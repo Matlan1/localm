@@ -440,8 +440,8 @@ class EngineCache:
         name = next(iter(auto_chat_candidates(reg)), None)
         if name is None:
             raise ValueError(
-                "No chat model registered (all registered models are type 'unknown'). "
-                "Name one explicitly, or set a model's type with 'localm set-type'.")
+                "No chat model registered. Download one with pull_model, or name a "
+                "registered model of type 'unknown' explicitly.")
         return name
 
     def route(self, requested: Optional[str], messages: list, *,
@@ -1222,53 +1222,6 @@ def _quiet_stdout():
         yield
 
 
-def _backend_can_embed(engines: EngineCache) -> bool:
-    """True unless the active/default backend explicitly cannot embed.
-
-    Avoids loading the model at startup by checking the registry for GGUF suffix
-    if the engine object is not yet instantiated/cached."""
-    if getattr(engines, "_factory", None) != getattr(engines, "_build_engine", None):
-        try:
-            # A custom factory can be a real engine builder, so guard the same
-            # as chat()/embed()/pull_model() below.
-            with _quiet_stdout():
-                backend = getattr(engines.get(None), "_backend", None)
-            return getattr(backend, "can_embed", True) is not False
-        except Exception as e:
-            # Probe failed: assume embeddable rather than hide the embed tool on
-            # a transient error, and log so a real capability bug is traceable.
-            # The logger writes to the debug file/stderr, never stdout, so the
-            # JSON-RPC frame stream stays clean.
-            from localm.debuglog import logger
-            logger.debug("mcp: embed-capability probe (custom factory) failed, "
-                         "assuming embeddable: %s", e)
-            return True
-
-    if engines._engine is not None:
-        backend = getattr(engines._engine, "_backend", None)
-        return getattr(backend, "can_embed", True) is not False
-
-    try:
-        name = engines.resolve_model(None)
-        from localm.model_manager import get_model_info
-        from localm.model_manager.registry import get_operator_model_info
-        # resolve_model(None) yields the operator's own default, so a path is
-        # legitimate here; anything else is already registry-gated upstream.
-        info = (get_operator_model_info(engines.default_model)
-                if engines._operator_supplied(name) else get_model_info(name))
-        if info is not None:
-            path, _hint = info
-            if str(path).lower().endswith(".gguf"):
-                return False
-    except Exception as e:
-        # Registry probe failed: assume embeddable rather than hide the tool,
-        # and log the cause. The debug logger stays off stdout.
-        from localm.debuglog import logger
-        logger.debug("mcp: embed-capability probe (registry) failed, assuming "
-                     "embeddable: %s", e)
-    return True
-
-
 def _memory_available() -> bool:
     """True when the memory plugin is installed on disk AND enabled, the same
     check the memory CLI and routes sit behind.
@@ -1326,8 +1279,7 @@ def build_tools(engines: EngineCache, enable_images: bool = True,
     """Return {tool_name: {schema, handler}} for everything this server offers.
 
     Composes the tool families under ``localm.plugins.mcpserver.tools`` and
-    then drops the gated tools whose gate is closed: ``embed`` when the backend
-    cannot embed and no embedding model is registered, ``run_coder_task`` unless *enable_coder* and the coder plugin
+    then drops the gated tools whose gate is closed: ``run_coder_task`` unless *enable_coder* and the coder plugin
     is active, ``generate_image`` unless *enable_images*, ``memory_recall``
     unless *enable_memory* and the memory plugin is active, and
     ``memory_append`` unless additionally *enable_memory_write*. A tool name
@@ -1351,11 +1303,9 @@ def build_tools(engines: EngineCache, enable_images: bool = True,
     # Advertisement gates; each probe runs at most once. The memory handlers
     # re-check their plugin and privacy gates on every call; the other gated
     # handlers rely on this list alone.
-    can_embed = _backend_can_embed(engines) or chat._registered_embedding_model()
     coder_on = enable_coder and _coder_available()
     memory_on = enable_memory and _memory_available()
     gates = {
-        "embed": can_embed,
         "run_coder_task": coder_on,
         "start_coder_task": coder_on,
         "coder_task_status": coder_on,

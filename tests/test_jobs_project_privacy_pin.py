@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from localm.audit import SessionMode
+from tests._coder_agent import hold_the_real_agent
 
 
 @pytest.fixture
@@ -60,6 +61,7 @@ def _capture_agent(monkeypatch) -> tuple:
 
     monkeypatch.setattr(runner, "_coder_backend", lambda job: object())
     import localm.plugins.coder.agent as agent_mod
+    hold_the_real_agent()
     monkeypatch.setattr(agent_mod, "Agent", _FakeAgent)
     return runner, captured
 

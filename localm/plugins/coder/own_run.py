@@ -27,7 +27,8 @@ NOT_FETCHED = re.compile(
     r"|--offline was specified|was not found in any of the following sources|No cached version of|\berror NU1\d{3}\b"
     r"|\bNETSDK10(?:04|05|47|64)\b|\bENOTCACHED\b|Network access disabled by the environment|npx canceled due to missing packages"
     r"|; GOTOOLCHAIN=local\)|^error: toolchain '.*' is not installed|No matching distribution found for |network was disabled"
-    r"|Network connectivity is disabled|Could not find a package configuration file|\bCould NOT find |ERROR: Dependency .* not found", re.M)
+    r"|Network connectivity is disabled|Could not find a package configuration file|\bCould NOT find |ERROR: Dependency .* not found"
+    r"|missing go\.sum entry|no required module provides|Could not (?:resolve|GET) |no matching package named", re.M)
 
 # The lines with which a compiler, an interpreter or a build tool places an error in FILE.
 _PLACED = tuple(re.compile(line.replace("FILE", r"(?:file://)?(?P<file>/?(?:[A-Za-z]:)?(?=\S)[^:\n(\"'`]{1,400}?\.\w+)"), re.M) for line in (

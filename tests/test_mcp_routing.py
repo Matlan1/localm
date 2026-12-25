@@ -141,11 +141,8 @@ def _cache(lazy=False, **kw):
 
 
 def _call(engines, tool, args):
-    # build_tools probes a custom factory's engine for embedding support, which
-    # would load the default model before the call under test.
-    with patch("localm.plugins.mcpserver.server._backend_can_embed", return_value=True):
-        server = MCPStdioServer(build_tools(engines, enable_images=False,
-                                            enable_coder=False, enable_memory=False))
+    server = MCPStdioServer(build_tools(engines, enable_images=False,
+                                        enable_coder=False, enable_memory=False))
     with patch.object(EngineCache, "_make_room_for", lambda self, name: None):
         resp = server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                               "params": {"name": tool, "arguments": args}})
@@ -639,9 +636,8 @@ def coder_project(tmp_path, monkeypatch):
 
 def _run_coder_task(engines, project, **args):
     """The run_coder_task tool's result for *args* in *project*."""
-    with patch("localm.plugins.mcpserver.server._backend_can_embed", return_value=True):
-        server = MCPStdioServer(build_tools(engines, enable_images=False,
-                                            enable_memory=False))
+    server = MCPStdioServer(build_tools(engines, enable_images=False,
+                                        enable_memory=False))
     call = {"task": "do the thing", "cwd": str(project), **args}
     with patch.object(EngineCache, "_make_room_for", lambda self, name: None), \
             patch("localm.plugins.coder.agent.ProjectMap") as project_map, \

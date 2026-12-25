@@ -173,12 +173,25 @@ _LLM_GGUF_ARCHS = frozenset({
 
 @dataclass(frozen=True)
 class Defaults:
-    """Generation settings a family's models work with when none are set."""
+    """Generation settings a model works with when none are set. ``fps`` is the frame
+    rate a video model was made for, ``moe_boundary`` the noise level at which the
+    second model of a pair takes over."""
     steps: int
     cfg_scale: float
     width: int
     height: int
     flow_shift: Optional[float] = None
+    fps: Optional[int] = None
+    moe_boundary: Optional[float] = None
+
+    def shown(self) -> dict:
+        """The settings a page shows: steps, CFG and size, and for a video model the
+        flow shift and the frame rate."""
+        out = {"steps": self.steps, "cfg_scale": self.cfg_scale,
+               "width": self.width, "height": self.height}
+        if self.fps is not None:
+            out.update(flow_shift=self.flow_shift, fps=self.fps)
+        return out
 
 
 _FAMILY_DEFAULTS = {
@@ -189,14 +202,27 @@ _FAMILY_DEFAULTS = {
     "qwen-image-2.1": Defaults(40, 6.0, 1024, 1024),
     "z-image": Defaults(9, 1.0, 1024, 1024), "ovis-image": Defaults(20, 5.0, 1024, 1024),
     "anima": Defaults(30, 4.0, 1024, 1024), "ernie-image": Defaults(20, 4.0, 1024, 1024),
-    "wan2.1": Defaults(30, 6.0, 832, 480, 3.0), "wan2.2": Defaults(30, 5.0, 1280, 704, 5.0),
-    "hunyuan-video": Defaults(30, 6.0, 848, 480, 7.0),
+    "wan2.1": Defaults(30, 5.0, 832, 480, 3.0, 16), "wan2.2": Defaults(30, 5.0, 1280, 704, 5.0, 24),
+    "hunyuan-video": Defaults(30, 6.0, 848, 480, 7.0, 24),
 }
 
+# Wan 2.1 1.3B, and the two-file Wan 2.2 A14B: image to video, and text to video, whose
+# files have the shapes of Wan 2.1 14B. One CFG serves both halves.
+WAN21_SMALL = Defaults(30, 6.0, 832, 480, 3.0, 16)
+_WAN22_A14B_IMAGE = Defaults(30, 3.5, 832, 480, 5.0, 16, 0.9)
+_WAN22_A14B_TEXT = Defaults(30, 3.5, 832, 480, 3.0, 16, 0.875)
 
-def defaults_for(info: FileInfo) -> Optional[Defaults]:
-    """Settings *info*'s family works with, or None for an unknown family.
-    A FLUX.1 model without a guidance input (schnell) gets 4 steps."""
+
+def defaults_for(info: FileInfo, pair: bool = False) -> Optional[Defaults]:
+    """Settings the model *info* works with, or None for an unknown family. *pair* says
+    that it runs with a high-noise model. A FLUX.1 model without a guidance input
+    (schnell) gets 4 steps."""
+    if info.detail.get("variant") == "i2v-a14b":
+        return _WAN22_A14B_IMAGE
+    if info.family == "wan2.1" and pair:
+        return _WAN22_A14B_TEXT
+    if info.family == "wan2.1" and info.detail.get("small"):
+        return WAN21_SMALL
     d = _FAMILY_DEFAULTS.get(info.family or "")
     if d is not None and info.family == "flux" and info.detail.get("guidance") is False:
         return Defaults(4, 1.0, d.width, d.height)
@@ -486,7 +512,7 @@ def _diffusion_family(t: dict) -> Optional[tuple[str, dict]]:
             return "wan2.2", {"variant": "5b"}
         if in_ch == 36 and not i2v:
             return "wan2.2", {"variant": "i2v-a14b"}
-        return "wan2.1", {"i2v": i2v}
+        return "wan2.1", {"i2v": i2v, **({"small": True} if pe and pe[0] == 1536 else {})}
     if _has(names, p + "down_blocks.") and _has(names, p + "add_embedding."):
         return "sdxl", _unet_input_detail(t.get(p + "conv_in.weight"))
     if _has(names, p + "down_blocks."):

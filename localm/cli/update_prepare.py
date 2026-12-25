@@ -310,7 +310,7 @@ def _prepare_browser(root: Path, update_id: str, say: Say) -> str:
     *root* has the one of its own version and uses it. Returns the note for the user when
     it could not be fetched: the update goes on without it."""
     import time
-    from localm import updater_handoff
+    from localm import updater_components, updater_handoff
     from localm.browser import provision
     from localm.config import load_config
     from localm.jobmanager import _terminate_process_tree
@@ -319,6 +319,9 @@ def _prepare_browser(root: Path, update_id: str, say: Say) -> str:
     try:
         if (load_config().get("browser_engine") or "bundled") != "bundled" or not python.is_file():
             return ""
+        site = updater_components.site_packages(root / ".venv")
+        if site is None or "playwright" not in updater_components.dists(site):
+            return ""   # without the browser plugin nothing asks for playwright
         begun = (mover.work_folder(root, update_id) / "applier").stat().st_ctime
         left = updater_handoff.CHECK_S - (time.time() - begun) - 120
         why = provision.bring_along(str(python), time_left=left, say=say, kill=_terminate_process_tree)

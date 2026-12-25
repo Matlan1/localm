@@ -177,8 +177,8 @@ def run_verify(command: VerifyCommand, work_dir: Path,
     return VerifyOutcome(result.returncode, output)
 
 
-def unproven(command: VerifyCommand, code: int, output: str) -> tuple[str, str]:
-    """``(state, reason)`` for a check that ended with exit code 0 and proves
+def unproven(command: VerifyCommand, code: int, output: str, cwd: Optional[Path] = None) -> tuple[str, str]:
+    """``(state, reason)`` for a check that ended with exit code 0 in the folder *cwd* and proves
     nothing: ``testresults.NONE`` when no test ran, ``testresults.FAILED`` when
     tests failed and the project's build lets that pass, ``testresults.UNSURE``
     when the output casts doubt on it. ``("", "")`` for any other result."""
@@ -186,7 +186,7 @@ def unproven(command: VerifyCommand, code: int, output: str) -> tuple[str, str]:
     from .testresults import FAILED, NONE, UNSURE, read_run
     if code != 0:
         return "", ""
-    state, why = read_run(command, output)
+    state, why = read_run(command, output, cwd)
     if all_skipped(output) and runner_call(command if isinstance(command, str) else shlex.join(command)):
         return NONE, reason("skipped")
     return (state, why) if state in (NONE, FAILED, UNSURE) else ("", "")

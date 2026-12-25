@@ -128,16 +128,17 @@ def settings(full_config: dict) -> dict:
 
 def preview_high_noise(model: str, high_noise_model: str) -> dict:
     """The model preview's part for the high-noise model *high_noise_model* beside
-    the native model *model*: ``{"component": {"name", "auto"}, "notes": [...]}``,
-    the notes naming why the two do not pair (``native.pair_error``) or that their
-    names look swapped (``native.swap_note``)."""
+    the native model *model*: ``{"component": {"name", "auto"}, "notes": [...],
+    "defaults"}``, the notes naming why the two do not pair (``native.pair_error``) or
+    that their names look swapped (``native.swap_note``), the defaults those of the pair
+    (None when the model cannot be read)."""
     from localm.media.sdcpp.files import display_name
 
     from .backends import native
     notes = [n for n in (native.pair_error(model, high_noise_model),
                          native.swap_note(model, high_noise_model)) if n]
     return {"component": {"name": display_name(high_noise_model), "auto": False},
-            "notes": notes}
+            "notes": notes, "defaults": native.pair_defaults(model)}
 
 
 def prepare_for_job(s: dict, full_config: dict) -> dict:

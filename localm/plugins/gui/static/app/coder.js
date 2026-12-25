@@ -673,7 +673,8 @@ export function registerSession(info, { replay }) {
     inlineBrowserAttempted: false,
     inlineBrowser: null,       // {mod, img, status, abort, jobId} once attached
   };
-  s.streamReplay = !!replay;
+  s.streamReplay = !!replay;   // the next connection asks for the whole history
+  s.lastSeq = 0;               // the number of the newest event shown
   feedEl.addEventListener("scroll", () => { if (feedEl.clientHeight) s.follows = nearBottom(feedEl); });
   coder.sessions.set(info.id, s);
   if (!_deferRebalance) rebalanceStreams();
@@ -873,7 +874,9 @@ function renderLiveBlock(s) {
 
 // The bracketed lines the harness appends to a run's final text.
 const FINAL_NOTE_RE =
-  /(?<=^|\n)\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*|(?:tests fail|not finished|tool use not achieved|the tests did not finish|failed and is no longer there|your check|the reviewer only saw|cut off)[: ][^\n]*|the answer (?:is cut off|was held back|broke off)[^\]]*|there is no final answer|refused edits were never made[^\n]*|a name that was taken away still stands at[^\n]*|no scheduled job was set up|While [^\n]* ran, files changed: [^\n]*|no file changed, although the task asks for a change)\]$/;
+  /(?<=^|\n)\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*|(?:tests fail|not finished|tool use not achieved|not checked|the tests did not finish|failed and is no longer there|your check|the reviewer only saw|cut off)[: ][^\n]*|the answer (?:is cut off|was held back|broke off)[^\]]*|there is no final answer|refused edits were never made[^\n]*|a name that was taken away still stands at[^\n]*|no scheduled job was set up|While [^\n]* ran, files changed: [^\n]*|no file changed, although the task asks for a change)\]$/;
+// What an info event says: the page's sentence for its code, or its own text where the page has none.
+const infoText = (ev, key = `coder.info.${ev.code}`) => hasKey(`${key}.other`) ? tn(key, ev.count, ev) : hasKey(key) ? t(key, ev) : ev.text;
 
 /** The final text without the harness's trailing bracketed lines
  *  ("[max_turns=40 reached]", "[session record: ...]"), and those lines apart. */
@@ -898,7 +901,7 @@ function fewNames(names, marks = []) {
 /** The last line of a task from its *final* event: the name of its icon (or ""), how it
  *  ended and what about the tests, and the details. */
 export function finalLine(ev) {
-  const { red = [], cut, gone = [], weaker = [], touched = [], passed, unnamed, why, answer, left = [], named = [], no_job: noJob, unneeded = [], by_check: byCheck = [] } = ev.tests || {};
+  const { red = [], cut, gone = [], weaker = [], touched = [], passed, unnamed, why, answer, left = [], named = [], no_job: noJob, unneeded = [], by_check: byCheck = [], not_built: notBuilt, not_checked: notChecked = [] } = ev.tests || {};
   const parts = [];
   if (red.length) {
     const marks = red.flatMap((r) => {
@@ -918,10 +921,12 @@ export function finalLine(ev) {
     const said = `${parts.pop()}, ${tn("coder.final.weaker", weaker.length, { files: weaker.length > 3 ? fewNames(weaker) : new Intl.ListFormat(currentLanguage()).format(weaker) })}`;
     parts.push(touched.length ? t("coder.final.checkChanges", { said, files: fewNames(touched) }) : said);
   } else if (ev.ok && parts.length && touched.length) parts.push(t("coder.final.touched", { files: fewNames(touched) }));
+  if (notBuilt) parts.push(t("coder.final.notBuilt"));
   if (left.length) parts.push(t("coder.final.left", { places: fewNames(left) }));
   if (noJob) parts.push(t("coder.final.noJob"));
   if (named.length) parts.push(t("coder.final.named", { places: fewNames(named) }));
   if (byCheck.length) parts.push(t("coder.final.byCheck", { files: fewNames(byCheck) }));
+  if (notChecked.length) parts.push(t("coder.final.notChecked", { what: fewNames(notChecked) }));
   if (answer) parts.push(t(answer === "empty" ? "coder.final.noAnswer" : "coder.final.answerBroke"));
   if (ev.end !== "tests fail" || !parts.length) parts.unshift(t(ev.ok ? "coder.final.taskFinished" : "coder.final.taskEnded"));
   const title = parts.join(", ");
@@ -1595,7 +1600,7 @@ export function handleCoderEvent(s, ev) {
         feedAppend(s, el("div", "feed-info", t("coder.notes.info", { file: ev.file })));
       } else if (ev.code === "changed_by_build" || ev.code === "changed_by_check") {
         feedInfoOnce(s, t(ev.code === "changed_by_build" ? "coder.checks.byBuild" : "coder.checks.bySettings", { name: ev.name, files: ev.file }));
-      } else if (ev.text) feedInfoOnce(s, ev.text);
+      } else if (ev.text && feedInfoOnce(s, infoText(ev))) s.shownInfo.add(ev.text.trim());
       break;
     }
     case "episodes_recalled": {
@@ -1737,21 +1742,30 @@ export function handleCoderEvent(s, ev) {
 }
 
 export async function streamSession(s, replay) {
+  if (replay) s.streamReplay = true;
   const ctl = new AbortController();
   s.streamCtl = ctl;
   try {
-    await _streamSessionLoop(s, replay, ctl);
+    await _streamSessionLoop(s, ctl);
   } finally {
     if (s.streamCtl === ctl) s.streamCtl = null;
   }
 }
 
-async function _streamSessionLoop(s, replay, ctl) {
+/* Every event has a number (seq). A connection carries on after the newest one
+ * shown; the server answers with "reset" and the whole history when it cannot.
+ * A history that broke off before its end is asked for again from the start. */
+async function _streamSessionLoop(s, ctl) {
   const live = () => coder.sessions.has(s.info.id) && !s.closed && s.streamCtl === ctl;
   while (live()) {
     try {
+      if (s.replaying) {
+        _resetSessionView(s);
+        s.replaying = false;
+        s.streamReplay = true;
+      }
       const r = await fetch(
-        `/api/coder/sessions/${s.info.id}/events${replay ? "?replay=true" : ""}`,
+        `/api/coder/sessions/${s.info.id}/events?${s.streamReplay ? "replay=true" : "after=" + (s.lastSeq || 0)}`,
         { headers: authHeaders(), signal: ctl.signal });
       if (r.status === 404) {
         stopInlineBrowserStream(s);
@@ -1760,12 +1774,22 @@ async function _streamSessionLoop(s, replay, ctl) {
         break;
       }
       if (!r.ok) throw new Error(r.statusText);
-      s.replaying = !!replay;
-      replay = false;   // only the first connection replays
+      s.replaying = s.streamReplay;
+      s.streamReplay = false;
       await readSSE(r, (payload) => {
         let ev;
         try { ev = JSON.parse(payload); } catch { return; }
-        if (coder.sessions.has(s.info.id) && s.streamCtl === ctl) handleCoderEvent(s, ev);
+        if (!coder.sessions.has(s.info.id) || s.streamCtl !== ctl) return;
+        if (ev.type === "reset") {
+          _resetSessionView(s);
+          s.replaying = true;
+          return;
+        }
+        if (Number.isInteger(ev.seq)) {
+          if (ev.seq <= s.lastSeq && ev.type !== "closed" && ev.type !== "replay_done") return;
+          s.lastSeq = ev.seq;
+        }
+        handleCoderEvent(s, ev);
       });
     } catch {
       if (!live()) return;
@@ -1778,9 +1802,9 @@ async function _streamSessionLoop(s, replay, ctl) {
  * one open events stream per coder session starves every other request once
  * several sessions are open. Up to MAX_LIVE_STREAMS sessions keep a stream;
  * beyond that, the session on screen and the busy ones (or those waiting for
- * an approval) hold the streams and the rest are parked, then re-read in full
- * from the server (replay) when one of them is shown or becomes busy. A Run now
- * of a job holds a connection until the run ends, and takes one of them. */
+ * an approval) hold the streams and the rest are parked, and carry on where
+ * they stopped when one of them is shown or becomes busy. A Run now of a job
+ * holds a connection until the run ends, and takes one of them. */
 const MAX_LIVE_STREAMS = 3;
 let runsAwaited = 0;
 let _deferRebalance = false;
@@ -1810,6 +1834,8 @@ function _resetSessionView(s) {
   s.runs = [];
   s.follows = true;
   s.eventLog = [];
+  s.shownInfo = new Set();
+  s.lastAssistantText = "";
   s.confirmCards.clear();
   s.jobPortCards?.clear();
   s.scheduleCards?.clear();
@@ -1831,20 +1857,27 @@ export function rebalanceStreams() {
   }
   for (const s of all) {
     if (keep.has(s)) {
-      if (s.streamCtl) continue;
-      let replay = s.streamReplay;
-      if (s.streamedOnce) {
-        _resetSessionView(s);
-        replay = true;
-      }
-      s.streamedOnce = true;
-      s.streamReplay = false;
-      streamSession(s, replay);
+      if (!s.streamCtl) streamSession(s);
     } else if (s.streamCtl) {
       _closeStream(s);
     }
   }
 }
+
+// The streams of a page that is left close, and carry on when the Back button
+// shows it again.
+window.addEventListener("pagehide", () => {
+  for (const s of coder.sessions.values()) {
+    _closeStream(s);
+    stopInlineBrowserStream(s);
+  }
+});
+window.addEventListener("pageshow", (e) => {
+  if (!e.persisted) return;
+  rebalanceStreams();
+  const s = activeSession();
+  if (s) startInlineBrowserStream(s);
+});
 
 /** What `start` answers: the request that starts a job, which ends with the job's run.
  *  Until then it takes the place of one session's stream. */
@@ -2907,7 +2940,7 @@ export function coderLogToMarkdown(log, header) {
     } else if (ev.type === "assistant_text") {
       if ((ev.text || "").trim()) lines.push("", ev.text.trim(), "");
     } else if (ev.type === "info") {
-      lines.push(`> ${ev.text}`, "");
+      lines.push(`> ${infoText(ev)}`, "");
     } else if (ev.type === "estimate") {
       lines.push("", `${t("coder.export.estimateLabel")}${ev.task || ""}`, "",
         ev.text || "", "");

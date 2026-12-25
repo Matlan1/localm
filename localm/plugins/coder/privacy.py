@@ -7,20 +7,21 @@ every data-persistence point that the process can control:
 
   1. Python readline history (``~/.python_history``) - suppressed at startup.
   2. Subprocess shell history (bash/sh ``HISTFILE``) - suppressed per call.
-  3. Shell history files cleaned at exit - PSReadLine, bash, zsh history files
-     are scrubbed of lines referencing the binary name.
+  3. Shell history files cleaned at exit - the entries that start the coder are
+     removed from the PSReadLine, bash and zsh history files.
   4. External-provider warning - printed when prompts would leave the machine.
 
 Shell history coverage by shell:
   cmd.exe      No persistent history at all.  Nothing to do.
   PowerShell   PSReadLine writes incrementally to a plain-text file.  We
-               remove any localcoder-referencing lines on exit.
+               remove the coder's entries on exit on Windows. On Linux and
+               macOS the file is only searched for the task.
   bash/zsh     $HISTFILE (defaults to ~/.bash_history / ~/.zsh_history), Git
                Bash included. Cleaned on exit; also suppressed in child shells
                via env vars. The open shell writes its own list of commands when
                it closes, after localm, so the command line of this session is
                removed by the next privacy session.
-  fish         Non-interactive fish sessions never save history.  No action.
+  fish         The file is only searched for the task.
 
 Online providers (--online / --anthropic) and an off-machine --url are the
 ways prompts reach a model server that is not on this machine.  In privacy
@@ -38,12 +39,14 @@ What privacy mode CANNOT suppress:
 
 from __future__ import annotations
 
+import bisect
 import os
 import re
+import shlex
 import sys
 from pathlib import Path
 
-from .display import console, err_console
+from .display import err_console
 
 
 # ---------------------------------------------------------------------------
@@ -235,110 +238,230 @@ def _unix_history_paths() -> list[Path]:
     return paths
 
 
-def _scrub_history_file(path: Path, pattern: re.Pattern) -> bool:
-    """
-    Remove lines matching *pattern* from *path*.
+def _unparsed_history_paths() -> list[Path]:
+    """History files whose entries are only searched for the task, never changed: fish's
+    and PowerShell's on Linux and macOS."""
+    data = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share")
+    return [data / "fish" / "fish_history",
+            data / "powershell" / "PSReadLine" / "ConsoleHost_history.txt"]
 
-    Handles both plain bash/PSReadLine format and zsh extended_history format
-    (lines like ``: 1234567890:0;command``).
 
-    Returns True if any lines were removed.
-    """
+_ZSH_PREFIX = re.compile(rb"^: \d+:\d+;")
+_BASH_TIME = re.compile(rb"^#\d+\r?\n?$")
+_BETWEEN_COMMANDS = "|&;()\n"
+_HEREDOC = re.compile(rb"(?<![<\d])<<-?[ \t]*[\\'\"]?([A-Za-z_]\w*)")
+# The text of a here-document or here-string, from behind its first line to its end.
+_HERE_TEXT = re.compile(r"(?<![<\d])<<-?[ \t]*[\\'\"]?([A-Za-z_]\w*)['\"]?([^\n]*)\n(?:[^\n]*\n)*?"
+                        r"[ \t]*\1[ \t]*(?=\n|$)|@(['\"])[ \t]*\n(?:[^\n]*\n)*?\3@")
+_QUOTE = {b"": re.compile(rb"(?s)\\.|(?:^|(?<=\s))#[^\n]*|['\"]"),
+          b"'": re.compile(rb"'"), b'"': re.compile(rb'(?s)\\.|"')}
+
+
+def _history_kind(path: Path, data: bytes) -> str:
+    """``powershell``, ``zsh`` or ``bash``: how the history file *path* stores a command of
+    several lines."""
+    if path.name == "ConsoleHost_history.txt":
+        return "powershell"
+    return "zsh" if "zsh" in path.name or _ZSH_PREFIX.match(data) else "bash"
+
+
+def _quote_after(line: bytes, quote: bytes = b"") -> bytes:
+    """The quote that is open behind *line*, b"" for none, when *quote* was open before it."""
+    at = 0
+    while found := _QUOTE[quote].search(line, at):
+        at, mark = found.end(), found[0]
+        if mark == quote:
+            quote = b""
+        elif not quote and mark in _QUOTE:
+            quote = mark
+    return quote
+
+
+def _history_entries(kind: str, data: bytes, task: list[bytes]) -> list[bytes]:
+    """*data* cut into its commands, each with all its lines. bash marks a further line only
+    by the time line before the next command. Without times it counts only in a
+    here-document whose end stands below, and where it is the next line of *task*, the
+    lines of the task this run was started with. Linear in the length of *data*."""
+    lines = re.findall(rb"[^\n]*\n|[^\n]+", data)
+    if kind != "bash":
+        mark = b"`" if kind == "powershell" else b"\\"
+        ends = [n + 1 for n, line in enumerate(lines) if not line.rstrip(b"\r\n").endswith(mark)]
+        if not ends or ends[-1] < len(lines):
+            ends.append(len(lines))
+        return [b"".join(lines[a:b]) for a, b in zip([0, *ends], ends, strict=False)]
+    times = [n for n, line in enumerate(lines) if _BASH_TIME.match(line)] + [len(lines)]
+    where: dict[bytes, list[int]] = {}
+    for n, line in enumerate(lines):
+        where.setdefault(line.strip(), []).append(n)
+    entries, start = [], 0
+    while start < len(lines):
+        timed = _BASH_TIME.match(lines[start])
+        first = start + 1 if timed else start
+        limit = times[bisect.bisect_left(times, first)]
+        end = min(first + 1, limit)
+        body = _HEREDOC.search(lines[first]) if first < limit else None
+        below = where.get(body[1], []) if body else []
+        n = bisect.bisect_right(below, first)
+        if n < len(below) and below[n] < limit and not _is_coder_entry(kind, lines[first], "localcoder"):
+            end = below[n] + 1
+        elif first < limit:
+            quote = _quote_after(lines[first])
+            while quote and end < limit and (timed or _is_line_of(task, end - first, lines[end])):
+                quote = _quote_after(lines[end], quote)
+                end += 1
+        entries.append(b"".join(lines[start:end]))
+        start = end
+    return entries
+
+
+def _is_line_of(task: list[bytes], at: int, line: bytes) -> bool:
+    if at >= len(task) - 1:
+        return at == len(task) - 1 and line.startswith(task[at])
+    return line.rstrip(b"\r\n") == task[at]
+
+
+def _starts_coder(command: str, binary_name: str) -> bool:
+    """Whether one of the commands in the line *command* is ``localcoder``, ``localm ...
+    coder`` or ``python -m localm ... coder``, behind any ``sudo`` and ``NAME=value``. The
+    text of a here-document or here-string is no command."""
+    def ours(words: list[str]) -> bool:
+        while words and (words[0] == "sudo" or re.match(r"\w+=|-", words[0])):
+            words = words[1:]
+        if not words:
+            return False
+        program = re.sub(r"\.(exe|bat|cmd|sh|ps1)$", "",
+                         re.split(r"[\\/]", re.split("[<>]", words[0])[0])[-1].lower())
+        rest = words[1:]
+        python = re.fullmatch(r"python[\d.]*|py", program)
+        while python and rest and rest[0].startswith("-") and rest[0] != "-m":
+            rest = rest[1:]
+        if python and " ".join(rest[:2]) == "-m localm":
+            program, rest = "localm", rest[2:]
+        return program == binary_name.lower() or program == "localm" and next(
+            (word.lower() for word in rest if not word.startswith("-")), "") == "coder"
+
+    lexer = shlex.shlex(_HERE_TEXT.sub(lambda m: m[2] or "", command), posix=True, punctuation_chars=_BETWEEN_COMMANDS)
+    lexer.whitespace, lexer.whitespace_split = " \t\r", True
+    words: list[str] = []
     try:
-        data = path.read_bytes()
-    except (OSError, PermissionError) as exc:
-        # Surface, don't silence: an unreadable history file means we cannot
-        # know whether it holds secret-bearing command lines, so the privacy
-        # guarantee did not hold for it. Mirrors the write-failure warning below.
-        console.print(
-            f"\n[bold yellow]Warning:[/bold yellow] could not read history "
-            f"file [yellow]{path}[/yellow] ({exc}); it was not scrubbed."
-        )
+        for token in lexer:
+            if not set(token) <= set(_BETWEEN_COMMANDS):
+                words.append(token)
+            elif ours(words):
+                return True
+            else:
+                words = []
+    except ValueError:
+        pass   # an open quotation: the words before it are read
+    return ours(words)
+
+
+def _is_coder_entry(kind: str, entry: bytes, binary_name: str) -> bool:
+    if not any(name in entry.lower() for name in (b"coder", binary_name.lower().encode())):
         return False
+    text = _ZSH_PREFIX.sub(b"", entry)
+    first, _, command = text.partition(b"\n")
+    text = (command if _BASH_TIME.match(first) else text).decode("latin-1")
+    if kind == "powershell":
+        text = re.sub(r"`(.)", r"\\\1", re.sub(r"`\r?\n", "\n", text.replace("\\", "/")))
+    elif kind == "zsh":
+        text = text.replace("\\\n", "\n")
+    return _starts_coder(text, binary_name)
 
-    # Read bytes (not read_text) so the original newline style is observable:
-    # read_text() applies universal-newline translation, turning CRLF into LF
-    # before it can be detected, which would defeat the "preserve CRLF" logic
-    # below. Detect from the raw bytes and write byte-exact.
-    raw = data.decode("utf-8", errors="replace")
-    crlf = b"\r\n" in data
-    lines = raw.splitlines()
-    clean = []
-    changed = False
-    for line in lines:
-        # zsh extended_history: ": timestamp:elapsed;command"
-        # strip the prefix to check the actual command part
-        cmd_part = re.sub(r"^:\s*\d+:\d+;", "", line)
-        if pattern.search(cmd_part):
-            changed = True
-        else:
-            clean.append(line)
 
-    if not changed:
-        return False
+def _warn_if_task_stays(path: Path, kind: str, entries: list[bytes], task: str) -> None:
+    """Name *path* when a line of *task* stands in one of its *entries*, quotes and escapes
+    left out. Lines of fewer than eight characters count only when *task* has no longer
+    one, and then only at an entry's end."""
+    def plain(data: bytes) -> bytes:
+        if kind == "zsh":   # a byte zsh stores as 0x83 and itself xor 32
+            data = re.sub(rb"(?s)\x83(.)", lambda m: bytes([m[1][0] ^ 32]), data)
+        return re.sub(rb"[\s'\"`\\]+", b"", data)
+    lines = [plain(x) for x in task.encode("utf-8", "surrogateescape").split(b"\n")]
+    long = [x for x in lines if len(x) >= 8]
+    if any(any(x in e for x in long) or not long and e.endswith(tuple(filter(None, lines)))
+           for e in map(plain, entries)):
+        _say_task_stays(path)
 
-    try:
-        # Preserve the original line ending style byte-exactly (write_bytes does
-        # no OS newline translation, unlike write_text).
-        nl = "\r\n" if crlf else "\n"
-        out = (nl.join(clean) + (nl if clean else "")).encode("utf-8")
-        path.write_bytes(out)
-    except (OSError, PermissionError) as exc:
-        # Surface, don't silence: the secret-bearing lines are STILL on disk.
-        # Reporting changed=True here would tell the user a scrub happened that
-        # did not, breaking the privacy guarantee, so return False instead and
-        # warn so the unscrubbed file is discoverable.
-        console.print(
-            f"\n[bold yellow]Warning:[/bold yellow] could not scrub history "
-            f"file [yellow]{path}[/yellow] ({exc}); command lines remain on disk."
-        )
-        return False
 
+def _say_task_stays(path: Path) -> None:
+    err_console.print(
+        f"\n[bold yellow]Warning:[/bold yellow] a task you gave on the command line may still "
+        f"stand in the history file [yellow]{path}[/yellow]. Remove it there yourself.")
+
+
+def _scrub_history_file(path: Path, task: str = "", binary_name: str = "localcoder") -> bool:
+    """Remove the entries that start the coder from the history file *path*; every other
+    byte stays. *task* is the task this run was started with. When it still stands in the
+    file afterwards, or the end of a removed command is not known, a warning names the
+    file. Returns True if an entry was removed."""
+    lines_of_task = task.encode("utf-8", "surrogateescape").split(b"\n")
+    while True:
+        try:
+            data = path.read_bytes()
+        except (OSError, PermissionError) as exc:
+            # An unreadable history file may hold command lines with the task.
+            err_console.print(
+                f"\n[bold yellow]Warning:[/bold yellow] could not read history "
+                f"file [yellow]{path}[/yellow] ({exc}); it was not scrubbed."
+            )
+            return False
+        kind = _history_kind(path, data)
+        kept: list[bytes] = []
+        gone: list[bytes] = []
+        for entry in _history_entries(kind, data, lines_of_task):
+            (gone if _is_coder_entry(kind, entry, binary_name) else kept).append(entry)
+        changed = bool(gone)
+        if not changed:
+            break
+        try:
+            with path.open("r+b") as file:
+                if file.read() != data:
+                    continue   # a shell wrote meanwhile
+                file.seek(0)
+                file.write(b"".join(kept))
+                file.truncate()
+        except (OSError, PermissionError) as exc:
+            # The command lines are still on disk, so this is no success.
+            err_console.print(
+                f"\n[bold yellow]Warning:[/bold yellow] could not scrub history "
+                f"file [yellow]{path}[/yellow] ({exc}); command lines remain on disk."
+            )
+            return False
+        break
+    if kind == "bash" and any(_quote_after(e) for e in gone if not e.startswith(b"#")):
+        _say_task_stays(path)
+    else:
+        _warn_if_task_stays(path, kind, kept, task)
     return changed
 
 
-def clear_shell_history_traces(binary_name: str = "localcoder") -> int:
-    """Scrub lines referencing the coder invocation from shell history on exit.
+def clear_shell_history_traces(binary_name: str = "localcoder", *, task: str = "") -> int:
+    """Remove the entries that start the coder from the shell history on exit.
 
-    Matches BOTH spellings of the coder command:
-      * the standalone ``binary_name`` console-script (default ``localcoder``);
-      * the documented ``localm coder`` subcommand form (the real, primary
-        invocation), allowing any inter-word whitespace.
-
-    A bare ``localm`` line for some *other* subcommand (``localm gui``,
-    ``localm serve``, the chat REPL, ...) is left untouched: only the coder
-    pollutes its own history, and wiping every ``localm`` line would delete
-    unrelated history.
-
-    Cleans:
-      Windows  - PSReadLine ConsoleHost_history.txt
-      bash/zsh - $HISTFILE, ~/.bash_history, ~/.zsh_history, ~/.history
-                 (Git Bash on Windows included)
-
-    cmd.exe has no persistent history - nothing to clean there.
+    Cleaned are PowerShell's file on Windows and the files of bash and zsh, Git Bash
+    included; :func:`_starts_coder` says which commands count. Other ``localm`` commands
+    stay. cmd.exe keeps no history. In those files and in the ones of
+    :func:`_unparsed_history_paths` *task*, the task on this run's command line, is looked
+    for afterwards, and a file that still holds it is named.
 
     Returns the number of files that were modified.
     """
-    # Match either the standalone binary name or the "localm coder" subcommand,
-    # as a word at the start of the command or after common prefixes like
-    # 'sudo ', a pipe, '&&', etc.  ``\b`` after each alternative keeps the match
-    # word-bounded so substrings ("localcoderlib", "localm coderfoo") are kept.
-    invocation = (
-        r"(?:" + re.escape(binary_name) + r"\b"
-        + r"|localm\s+coder\b"
-        + r")"
-    )
-    pattern = re.compile(
-        r"(^|[|&;`]\s*|sudo\s+)" + invocation,
-        re.IGNORECASE,
-    )
-
-    candidates: list[Path] = _psreadline_history_paths() + _unix_history_paths()
     modified = 0
-    for path in candidates:
-        if path.exists() and path.is_file():
-            if _scrub_history_file(path, pattern):
-                modified += 1
+    for path in _psreadline_history_paths() + _unix_history_paths():
+        if path.is_file() and _scrub_history_file(path, task, binary_name):
+            modified += 1
+    for path in _unparsed_history_paths() if task else []:
+        try:
+            _warn_if_task_stays(path, "", path.read_bytes().split(b"\n"), task)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            err_console.print(f"\n[bold yellow]Warning:[/bold yellow] could not read history "
+                              f"file [yellow]{path}[/yellow] ({exc}).")
+    if task and sys.stdin.isatty() and Path(os.environ.get("SHELL", "")).stem in ("bash", "zsh"):
+        err_console.print("[dim]Your shell saves this command when you close the window. The "
+                          "next private session removes it.[/dim]")
     return modified
 
 

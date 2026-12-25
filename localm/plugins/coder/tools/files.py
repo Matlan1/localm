@@ -541,6 +541,10 @@ def _truncation_note(text: str, first_line: int, total_lines: int,
             f"offset={first}, limit=<lines>), or grep for what you need]")
 
 
+_NO_NUMBERS = ("\n[The lines above carry no numbers. For line numbers call outline_file(path): it gives the first and last "
+               "line of each declaration; grep gives those of a text.]")
+
+
 def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
                    _overlay=None) -> ToolResult:
     """Read a file. *offset* (1-based start line) and *limit* (max lines)
@@ -603,7 +607,7 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
         range_label = f"{start}-{end} of {total_lines}"
         return ToolResult(
             ok=True,
-            output=(f"<path>{rel}</path>\n<lines>{range_label}</lines>\n<content>\n{output}\n</content>"
+            output=(f"<path>{rel}</path>\n<lines>{range_label}</lines>\n<content>\n{output}\n</content>" + _NO_NUMBERS
                     + _read_syntax_note(p, raw, rel)),
             summary=f"{rel} - lines {range_label}",
             truncated=trunc,
@@ -615,7 +619,7 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
         output += _truncation_note(raw, 1, total_lines, budget)
     return ToolResult(
         ok=True,
-        output=(f"<path>{rel}</path>\n<lines>{total_lines}</lines>\n<content>\n{output}\n</content>"
+        output=(f"<path>{rel}</path>\n<lines>{total_lines}</lines>\n<content>\n{output}\n</content>" + _NO_NUMBERS * (total_lines > 100)
                 + _read_syntax_note(p, raw, rel)),
         summary=f"{rel} - {total_lines} lines",
         truncated=trunc,

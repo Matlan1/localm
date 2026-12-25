@@ -20,6 +20,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional
 
+from localm.media.comfy_client import adds_inbetween_frames
 from localm.media.comfy_inputs import (
     IMAGE_ROLES, TERMINAL_CONDITIONERS, media_inputs, sampler_chain, trace_text_nodes,
 )
@@ -69,6 +70,9 @@ WIDGETS = {
                                  "generate_audio_codes", "cfg_scale", "temperature", "top_p",
                                  "top_k", "min_p"),
     "CreateVideo": ("fps",),
+    "FrameInterpolate": ("multiplier",),
+    "RIFE VFI": ("ckpt_name", "clear_cache_after_n_frames", "multiplier"),
+    "FILM VFI": ("ckpt_name", "clear_cache_after_n_frames", "multiplier"),
     "SaveAnimatedWEBP": ("filename_prefix", "fps", "lossless", "quality", "method"),
     "SaveWEBM": ("filename_prefix", "codec", "fps", "crf"),
     "PrimitiveNode": ("value",),
@@ -289,6 +293,18 @@ class _Graph:
                     break
             cur = nxt
         return None
+
+    def before(self, nid: str) -> set:
+        """*nid* and every node its inputs lead back to."""
+        seen: set = set()
+        todo = [nid]
+        while todo:
+            cur = todo.pop()
+            if cur in seen or cur not in self.nodes:
+                continue
+            seen.add(cur)
+            todo += [v.node for v in self.nodes[cur]["inputs"].values() if isinstance(v, _Link)]
+        return seen
 
     def of(self, classes) -> list:
         return sorted((nid for nid, n in self.nodes.items() if n["class_type"] in classes),
@@ -800,12 +816,18 @@ def convert(data, media: str, reg: Optional[dict] = None) -> tuple[dict, dict]:
                  + "".join(f"; {ROLE_WORDS[r]} conditioning" for r in linked))
             length = _number(g.nodes[lat]["inputs"].get("length"))
             if media == "video" and length is not None:
-                fps = None
+                fps, saver = None, ""
                 for nid in g.of(("CreateVideo", "SaveAnimatedWEBP", "SaveWEBM")):
-                    fps = _number(g.value(nid, "fps", notes))
+                    fps, saver = _number(g.value(nid, "fps", notes)), nid
                     if fps:
                         break
                 if fps:
+                    for nid in sorted(g.before(saver)):
+                        if adds_inbetween_frames(g.nodes[nid]["class_type"]):
+                            fps /= _number(g.value(nid, "multiplier", notes)) or 1
+                            used.add(nid)
+                            notes.append(f"{g.label(nid)}: the frames it adds between the others "
+                                         "are not made; the clip keeps its length.")
                     fps_i = max(1, min(60, int(round(fps))))
                     _set_param("fps", fps_i, lat)
                     _set_param("seconds", round(length / fps_i, 2), lat)
