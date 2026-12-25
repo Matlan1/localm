@@ -163,7 +163,7 @@ test until you turn it off again. That also holds for the tests LocaLM runs by i
 conversation, whatever was approved before. The last line of a task then says `not tested: "run nothing" is on`.
 
 - A hook of your project still runs before a change, but not after one.
-- A tool of an MCP server or a plugin asks each time, since LocaLM cannot see what it starts.
+- A tool of an MCP server or a plugin asks each time, since LocaLM cannot see what it starts. The MCP servers themselves still start.
 - A task with a goal does not start, because the goal needs its command.
 
 Background commands that already run go on. **bg** on the page, or `/bg` on the terminal, stops them.

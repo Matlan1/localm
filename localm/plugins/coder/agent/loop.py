@@ -4335,9 +4335,11 @@ class _LoopMixin:
             if interactive:
                 print_info(f"(running the tests of this run: {', '.join(files)})")
                 with ActivitySpinner("Running the tests of this run..."):
-                    outcome = run_session_tests(self.cwd, files, cancel=self._cancel_check)
+                    outcome = run_session_tests(self.cwd, files, cancel=self._cancel_check,
+                                                may_start=lambda: not self.run_nothing)
             else:
-                outcome = run_session_tests(self.cwd, files, cancel=self._cancel_check)
+                outcome = run_session_tests(self.cwd, files, cancel=self._cancel_check,
+                                                may_start=lambda: not self.run_nothing)
             if self.stop_pending:
                 self._stop_requested = False
                 self._break_off("stopped by the user")
@@ -4579,7 +4581,7 @@ class _LoopMixin:
                 f"controls and {refusal}"))
             return None
         self._emit("info", text=f"running the project's linters over: {', '.join(written)}")
-        run = run_lint(self.cwd, written, cancel=self._cancel_check, started=(
+        run = run_lint(self.cwd, written, cancel=self._cancel_check, may_start=lambda: not self.run_nothing, started=(
             lambda name, files: print_info(
                 f"(running the project's linter: {name} over {', '.join(files)})"))
             if interactive else None)

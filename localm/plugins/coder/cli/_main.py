@@ -612,6 +612,11 @@ def main(
                 # See test_leaving_the_repl_right_after_resume_keeps_the_session.
                 print_success(f"{describe_saved_session(ckpt)} Model: {backend.model_id}.")
 
+        if until_cmd and agent.run_nothing:
+            from ..agent.run_nothing import goal_refusal
+            print_error(goal_refusal(until_cmd))
+            sys.exit(2)
+
         if task:
             # Non-interactive single-task mode (optionally a verify-until-pass loop)
             agent.report_progress = True

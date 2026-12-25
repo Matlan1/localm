@@ -48,7 +48,7 @@ def refusal(name: str, args: dict, tool_def: Any, cwd: Path, can_ask: bool) -> O
         return None
     why = "it starts a program"
     if name in MAY_RUN and not added:
-        if name.startswith("git_"):
+        if name.startswith("git_") or name in ("dispatch_parallel", "spawn_agent_background"):
             from ..tools.git import git_programs
             if not git_programs(cwd):
                 return None

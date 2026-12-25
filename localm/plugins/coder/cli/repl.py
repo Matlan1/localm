@@ -648,6 +648,8 @@ def _handle_command(raw: str, agent: Agent) -> bool:
             print_info("Usage: /run-nothing, /run-nothing on, /run-nothing off")
         else:
             agent.set_run_nothing((not agent.run_nothing) if not arg else arg == "on")
+            if agent._checkpoint_path.is_file():
+                agent.save_checkpoint()
             print_info("The coder reads and changes files, but starts no command and no test until /run-nothing off."
                        if agent.run_nothing else "The coder may run commands and tests again.")
             from ..jobs_run import running_commands

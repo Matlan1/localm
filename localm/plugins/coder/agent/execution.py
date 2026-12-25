@@ -2490,8 +2490,11 @@ class _ExecutionMixin:
         with no further question: there are none, run_shell runs without a
         question, or a person approved each of them earlier in this session.
         While files are written without a question, that approval does not
-        cover a program such a file can change (tools.git.git_program_can_change)."""
+        cover a program such a file can change (tools.git.git_program_can_change). Never
+        with "run nothing" on."""
         gate = self._hook_run_gate()
+        if programs and self.run_nothing:
+            return False
         if not programs or (self.auto_approve and gate is None):
             return True
         if not set(programs) <= self._root_agent()._approved_git_programs:
@@ -2702,7 +2705,9 @@ class _ExecutionMixin:
             return NoRunOrder(self.says_no())
         if check == "tests" and self._root_agent()._refused_tests:
             return "a test run was refused in this task"
-        return refusal(self, check, label, interactive)
+        refused = refusal(self, check, label, interactive)
+        # The switch may have been turned on while that asked.
+        return NoRunOrder(self.says_no()) if refused is None and self.run_nothing else refused
 
     def _run_refusal(self, label: str, interactive: bool) -> Optional[str]:
         """Whether *label* may run, decided by the hook-run gate exactly as for

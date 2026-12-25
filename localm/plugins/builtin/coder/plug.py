@@ -1645,6 +1645,8 @@ async def session_settings(session_id: str, req: SessionSettingsRequest,
         changed.append("plan_mode")
     if "run_nothing" in sent and req.run_nothing is not None:
         session.agent.set_run_nothing(req.run_nothing)
+        if not session.busy:     # a run saves it with the conversation
+            session.persist_checkpoint()
         session.say_offer()
         changed.append("run_nothing")
     # info() reports the EFFECTIVE state, so the caller reads back what actually

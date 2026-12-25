@@ -94,11 +94,50 @@ def test_the_switch_wins_over_a_command_that_is_always_allowed(tmp_path):
 @pytest.mark.parametrize("name, args, programs, said", [
     ("schedule_job", {"programs": True}, [], "may run programs"), ("schedule_job", {"programs": False}, [], None),
     ("git_status", {}, [], None), ("git_commit", {}, ["core.fsmonitor"], "a program that git would start"),
+    ("dispatch_parallel", {}, ["a filter"], "a program that git would start"), ("dispatch_parallel", {}, [], None),
+    ("spawn_agent_background", {}, ["a filter"], "a program that git would start"), ("spawn_agent", {}, ["a filter"], None),
     ("run_tests", {}, [], "starts a program"), ("a_tool_nobody_classed", {}, [], "starts a program")])
 def test_what_is_refused(tmp_path, monkeypatch, name, args, programs, said):
     monkeypatch.setattr("localm.plugins.coder.tools.git.git_programs", lambda _cwd: programs)
     told = refusal(name, args, TOOL_REGISTRY.get(name, object()), tmp_path, True)
     assert told is None if said is None else said in told
+
+
+@pytest.mark.parametrize("approved", [True, False])
+def test_a_child_that_ends_later_starts_no_program_of_git(tmp_path, monkeypatch, approved):
+    from localm.plugins.coder.tools import agents
+    monkeypatch.setattr("localm.plugins.coder.tools.git.git_programs", lambda _cwd: ("a filter",))
+    committed = []
+    monkeypatch.setattr("localm.plugins.coder.tools.git.git_commit_all_in", lambda *_a: committed.append(1) or ("no", False))
+    monkeypatch.setattr("localm.plugins.coder.tools.git.git_worktree_remove", lambda *_a: ("", True))
+    monkeypatch.setattr("localm.plugins.coder.tools.git.git_prune_child_worktrees", lambda *_a: None)
+    agent = _agent(tmp_path, _Backend([]), auto_approve=not approved)
+    info = {"worktree": tmp_path, "repo": tmp_path, "base": "HEAD", "branch": "b", "name": "n", "run_id": "r"}
+    agent.set_run_nothing(True)
+    assert "was not committed" in agents._finalize_isolated_child(info, agent)(None)["cleanup_warning"] and not committed
+    assert not agent.git_programs_allowed(("a filter",), tmp_path)
+    agent.set_run_nothing(False)
+    agents._finalize_isolated_child(info, agent)(None)
+    assert committed == [1]
+
+
+def test_a_yes_to_the_checks_no_longer_starts_them(tmp_path, monkeypatch):
+    agent = _agent(tmp_path, _Backend([]))
+    monkeypatch.setattr("localm.plugins.coder.project_checks.refusal", lambda *_a: agent.set_run_nothing(True))
+    assert '"run nothing" is on' in str(agent._verify_refusal("tests", False, "tests"))
+
+
+def test_no_further_language_and_no_further_linter_starts(tmp_path, monkeypatch):
+    from localm.plugins.coder import predone_checks, session_tests
+    started = []
+    monkeypatch.setattr("localm.plugins.coder.tools.base.run_subprocess", lambda *_a, **_k: started.append(1))
+    _project(tmp_path)
+    run = session_tests.run_session_tests(tmp_path, ["test_calc.py"], may_start=lambda: False)
+    assert run.unrun == ["test_calc.py"] and run.state == "inconclusive"
+    monkeypatch.setattr(predone_checks, "configured_linters", lambda _cwd: ["ruff"])
+    monkeypatch.setattr(predone_checks, "_tool_command", lambda *_a: ["ruff"])
+    lint = predone_checks.run_lint(tmp_path, ["calc.py"], may_start=lambda: False)
+    assert lint.notes == ["ruff was not started: running was switched off"] and not started
 
 
 def test_every_tool_is_classed():
@@ -190,6 +229,16 @@ def test_a_continued_conversation_keeps_the_switch(tmp_path):
     assert (later.run_nothing, older.run_nothing, started_on.run_nothing) == (True, False, True)
 
 
+def test_a_click_between_two_tasks_is_saved(tmp_path):
+    from localm.audit import SessionMode
+    agent = _agent(tmp_path, _Backend([]), mode=SessionMode.LOG)
+    agent._messages.append({"role": "user", "content": "hello"})
+    agent.finish_checkpoint()
+    repl._handle_command("/run-nothing on", agent)
+    data = agent.load_checkpoint()
+    assert data["run_nothing"] is True and data["state"] == "finished"
+
+
 def test_the_model_hears_once_that_it_is_off_again(tmp_path):
     agent, backend = _on(tmp_path)
     agent.set_run_nothing(False)
@@ -215,6 +264,12 @@ def test_the_setting_of_a_session(tmp_path, monkeypatch):
         answer = client.post(url, headers=owner, json={"run_nothing": True}).json()
         assert answer["run_nothing"] and answer["commands_running"] == 2 and agent.run_nothing
         assert client.post(url, headers=owner, json={"run_nothing": "perhaps"}).status_code == 422
+        saved = []
+        monkeypatch.setattr(app.state.coder_sessions.get(made["id"]), "persist_checkpoint", lambda *_a: saved.append(1))
+        for busy in (True, False):
+            app.state.coder_sessions.get(made["id"]).busy = busy
+            client.post(url, headers=owner, json={"run_nothing": True})
+            assert saved == [1] * (not busy)
         assert "commands_running" not in client.post(url, headers=owner, json={"plan_mode": False}).json()
         assert client.post(url, json={"run_nothing": False}).status_code == 401 and agent.run_nothing
         assert not client.post(url, headers=owner, json={"run_nothing": False}).json()["run_nothing"]
@@ -269,6 +324,24 @@ def test_the_start_option_and_a_goal_exclude_each_other(monkeypatch):
     monkeypatch.setattr(PluginManager, "is_active", lambda self, name: True)
     done = CliRunner().invoke(main, ["--run-nothing", "--until", "pytest -q", "fix it"])
     assert done.exit_code == 2 and '"run nothing" is on' in re.sub(r"\s+", " ", done.output)
+
+
+def test_a_continued_switch_refuses_the_goal_of_a_single_task(tmp_path, monkeypatch):
+    import localm.config as cfg
+    from localm.plugins.coder.agent import Agent
+    from localm.plugins.coder.cli import _main
+    from localm.plugins.engine import PluginManager
+    monkeypatch.setenv("LOCALM_HOME", str(tmp_path / "home"))
+    for name, value in (("HOME_DIR", ""), ("CONFIG_FILE", "config.json"), ("REGISTRY_FILE", "registry.json")):
+        monkeypatch.setattr(cfg, name, tmp_path / "home" / value)
+    monkeypatch.setattr(PluginManager, "is_active", lambda self, name: True)
+    monkeypatch.setattr(_main, "_build_backend", lambda *_a, **_k: _Backend(["Done."] * 3))
+    monkeypatch.setattr(Agent, "resume_session", lambda self, _id: self.set_run_nothing(True))
+    started = []
+    monkeypatch.setattr(_main, "_run_goal_loop", lambda *_a, **_k: started.append(1) or (True, ""))
+    done = CliRunner().invoke(_main.main, ["-m", "stub-model", "--cwd", str(_project(tmp_path / "p")), "--yes",
+                                           "fix add", "--until", _MARK, "--resume"])
+    assert done.exit_code == 2 and not started and '"run nothing" is on' in re.sub(r"\s+", " ", done.output)
 
 
 # --------------------------------------------------------------------------- #
