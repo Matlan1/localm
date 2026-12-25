@@ -1657,6 +1657,16 @@ def _prune_trivial_episodes(store, complete, allowed=lambda: True) -> int:
         return 0
 
 
+def _own_summary(store, record) -> bool:
+    """Whether *record* is, read anew, still a summary that LocaLM wrote. One that the user
+    changed is theirs and stays."""
+    from localm.memory import TRUSTED_SOURCES
+    with store.lock():
+        store._load()
+        now = store.get(record.id)
+        return now is not None and now.source not in TRUSTED_SOURCES
+
+
 def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
                     model_answered=False, allowed=lambda: True, by_itself=False) -> int:
     """Store one EPISODIC summary PER NEW session file (past the watermark), so N
@@ -1676,7 +1686,7 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
         re-crosses the watermark) SUPERSEDES its own earlier episode via the
         meta["session"] stem tag, instead of accumulating a second record for the
         same conversation. Net: exactly ONE episode per session stem, always the
-        fullest summary of it.
+        fullest summary of it. An episode the user changed stays beside it.
 
     *embed_fn*: reuse an already-resolved embedder (synthesize_memory calls this
     right after run_consolidation, in the same round, and passes its own
@@ -1803,7 +1813,7 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
             # earlier record rather than adding a second one. _session_text reads the
             # whole file, so the later summary is the fuller record and the earlier one
             # is the partial.
-            priors = prior_by_stem.get(f.stem) or []
+            priors = [r for r in prior_by_stem.get(f.stem) or [] if _own_summary(store, r)]
             if priors:
                 # Collapse to ONE record for this conversation, keeping the newest and
                 # deleting the rest. Only the stem being processed is collapsed, never
@@ -1825,10 +1835,12 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
                 ahead = store.embed_ahead(ef, [summ])
                 if not allowed():
                     return stored
-                store.update(keep.id, text=summ, embed_fn=ahead,
-                             meta={"session": f.stem, "session_mtime": mt,
-                                   "judged": True})
-                continue
+                with store.lock():
+                    if _own_summary(store, keep):
+                        store.update(keep.id, text=summ, embed_fn=ahead,
+                                     meta={"session": f.stem, "session_mtime": mt,
+                                           "judged": True})
+                        continue
             # Cross-stem dedup: a DIFFERENT session whose summary near-duplicates an
             # existing episode adds nothing.
             if any(r.kind == "episodic"

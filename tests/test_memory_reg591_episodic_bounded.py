@@ -22,6 +22,7 @@ active = seconds ago), so the settle window's exact value is irrelevant.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import time
@@ -231,6 +232,32 @@ def test_resumed_session_supersedes_its_episode_instead_of_duplicating(memhome):
     assert "budget" in eps[0].text, "the superseding episode must be the NEWER summary"
     assert eps[0].meta.get("session_mtime") == _SETTLED + 200_000.0, (
         "the superseded episode must re-stamp the session mtime it now reflects")
+
+
+@pytest.mark.parametrize("when", ["before", "while the model writes"])
+def test_a_summary_the_user_changed_is_not_written_over_when_the_chat_goes_on(memhome, monkeypatch, when):
+    monkeypatch.setattr(plug, "_fill_vectors_later", lambda store: None)
+    store = plug._chat_store()
+    _write_session(memhome, "mine", _SETTLED, content="rust ownership and lifetime rules please")
+    first, _ = _summaries("Worked through Rust ownership rules and lifetime errors")
+    plug._store_episodes(store, first, embed_fn=None)
+    (summary,) = _episodes(store)
+
+    def change():
+        asyncio.run(plug.memory_patch(summary.id, plug.MemoryPatch(text="Rust: always clone first."), None))
+    if when == "before":
+        change()
+    _write_session(memhome, "mine", _SETTLED + 200_000.0, content="then the whole budget and hiring plan")
+    second, _ = _summaries("Planned the quarterly budget cuts and the hiring freeze")
+
+    def model(prompt):
+        if when != "before":
+            change()
+        return second(prompt)
+    plug._store_episodes(plug._chat_store(), model, embed_fn=None)
+    texts = {r.text: r.source for r in plug._chat_store().all()}
+    assert texts == {"Rust: always clone first.": "user",
+                     "Planned the quarterly budget cuts and the hiring freeze": "synth"}
 
 
 def test_resumed_session_with_same_story_does_not_duplicate(memhome):
