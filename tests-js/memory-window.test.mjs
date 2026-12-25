@@ -166,25 +166,38 @@ test("what the server could not do is said", async () => {
   assert.match(p.note(), /suggested changes was damaged/);
 });
 
-test("the window says when the model gets no memories", async () => {
-  const p = page({ recall: false });
+/** What the window says above the list, first as it opens, then with "More" pressed. */
+async function says(state) {
+  const p = page(state);
   await p.open();
-  assert.match(p.root().textContent, /"Memory recall" is off in the settings: the model does not get these memories now, and LocaLM learns nothing/);
+  const read = () => [...p.root().querySelectorAll(".mem-intro, .mem-privacy")].map((n) => n.textContent);
+  const short = read();
+  await p.press("More");
+  const all = read();
+  await p.press("Less");
+  assert.deepEqual(read(), short);
+  return [short, all[1]];
+}
+
+test("the window says in one line what it is; the rest stands behind More", async () => {
+  const line = "What LocaLM remembers about you. More";
+  for (const [learning, learns] of [["logs", /what other programs send/], ["saved", /from your saved chats and coder sessions/],
+                                    ["grow_off", /learns nothing by itself now/], ["not_kept", /With this key LocaLM learns nothing/], [undefined, /gets it too\.$/]]) {
+    const [short, more] = await says({ more: { learning } });
+    assert.deepEqual(short, [line]);
+    assert.match(more, /^When one fits your message, the model gets it too\./);
+    assert.match(more, learns);
+  }
 });
 
-test("the window says what LocaLM learns from, or why it learns nothing by itself", async () => {
-  const lines = {};
-  for (const learning of ["logs", "saved", "recall_off", "grow_off", "not_kept", "privacy", undefined]) {
-    const p = page({ writable: learning !== "privacy", recall: learning !== "recall_off", more: { learning } });
-    await p.open();
-    const line = p.doc.getElementById("mem-learning");
-    lines[learning] = line && line.textContent;
-  }
-  assert.match(lines.logs, /what other programs send/);
-  assert.match(lines.saved, /what is saved: your chats.*other programs send is not saved/);
-  assert.match(lines.grow_off, /"Grow memory automatically" is off/);
-  assert.match(lines.not_kept, /With this key LocaLM learns nothing by itself/);
-  assert.deepEqual([lines.recall_off, lines.privacy, lines.undefined], [null, null, null]);
+test("with the memory off and in privacy mode one short sentence says so", async () => {
+  const line = "What LocaLM remembers about you. More", learning = "recall_off";
+  assert.deepEqual(await says({ recall: false, more: { learning } }), [[line, '"Memory recall" is off in the settings.'],
+    "The model does not get them now, and LocaLM learns nothing new by itself."]);
+  assert.deepEqual(await says({ recall: false, writable: false }), [[line, "In privacy mode LocaLM remembers nothing new."],
+    "The model does not get them now, and LocaLM learns nothing new by itself."]);
+  assert.deepEqual(await says({ writable: false, more: { learning: "privacy" } }), [[line, "In privacy mode LocaLM remembers nothing new."],
+    "The model still gets the ones that fit, as you have set it."]);
 });
 
 test("a memory deleted elsewhere does not take the typed text along", async () => {
@@ -262,7 +275,9 @@ test("an empty memory has the box open and no offer of a search model", async ()
   await p.open();
   assert.match(p.root().textContent, /No memories yet/);
   assert.equal(p.doc.getElementById("mem-offer"), null);
-  assert.deepEqual(p.labels(), ["Learn from conversations now", "Save"]);
+  assert.deepEqual(p.labels(), ["More", "Learn from conversations now", "Save"]);
+  assert.equal(p.root().querySelector("textarea").placeholder, "For example: I am allergic to nuts.");
+  assert.doesNotMatch(p.root().querySelector(".mem-row").textContent, /allergic|Remember that/);
   p.type("I like tea.");
   await p.press("Save");
   assert.deepEqual(p.rows(), ["I like tea."]);
@@ -340,11 +355,10 @@ test("the way back ends with the window, and a failed one keeps the line", async
 });
 
 test("privacy mode only deletes, and asks first", async () => {
-  for (const [recall, says] of [[false, /does not get these memories/], [true, /still gets the memories that fit/]]) {
+  for (const recall of [false, true]) {
     const p = page({ writable: false, recall, more: { can_download_embedder: true, embedder_bytes: 25e6 } });
     await p.open();
-    assert.match(p.root().querySelector(".mem-privacy").textContent, says);
-    assert.deepEqual(p.labels(), ["Delete", "Delete", "Delete"]);
+    assert.deepEqual(p.labels(), ["More", "Delete", "Delete", "Delete"]);
     await p.press("Delete", p.row("Mia plays"));
     assert.deepEqual(p.sent, []);
     await p.press("Cancel");
@@ -650,7 +664,7 @@ const offer = (p) => (p.doc.getElementById("mem-offer") || { textContent: "" }).
 test("the search model: offered, downloading, stopped, going on, ready", async () => {
   const p = page({ more: { ...OFFER } }), job = jobOf(p);
   await p.open();
-  await p.press("Download (25 MB)");
+  await p.press("Download the search model (25 MB)");
   job.push({ done: 12_000_000, total: 24_808_576 });
   assert.match(offer(p), /12 of 25 MB downloaded/);
   p.doc.getElementById("modal-close").click();
@@ -674,7 +688,7 @@ test("the search model: a failed download says why in plain words and can be tri
                               ["error: [Errno 28] No space left on device", /not enough space/], ["error: embedding model 'x' download failed (503 Server Error.); lexical-only", /failed: 503 Server Error\. LocaLM keeps/], ["", /The download failed\. LocaLM keeps/]]) {
     const p = page({ more: { ...OFFER } }), job = jobOf(p);
     await p.open();
-    await p.press("Download (25 MB)");
+    await p.press("Download the search model (25 MB)");
     await job.end("failed", line);
     assert.match(offer(p), says);
     await p.press("Try again");
@@ -685,7 +699,7 @@ test("the search model: a failed download says why in plain words and can be tri
 test("the search model: a reason of the server is told without its commands", async () => {
   const p = page({ more: { ...OFFER } }), job = jobOf(p);
   await p.open();
-  await p.press("Download (25 MB)");
+  await p.press("Download the search model (25 MB)");
   await job.end("failed", "error: Network access is off. Turn it on, or turn on \"Allow model downloads while network access is off\", "
     + "in Settings > Server & network; or run: localm config net_mode ask (or: localm config net_allow_model_downloads true)");
   assert.match(offer(p), /Network access is off\. Turn it on, or turn on "Allow model downloads/);
@@ -695,7 +709,7 @@ test("the search model: a reason of the server is told without its commands", as
 test("the search model: a lost connection is no failure, and only an error line is a reason", async () => {
   const p = page({ more: { ...OFFER } }), job = jobOf(p);
   await p.open();
-  await p.press("Download (25 MB)");
+  await p.press("Download the search model (25 MB)");
   p.s.jobs = [{ id: "j1", kind: "embedding-model-download", status: "running" }];
   await job.end("disconnected", "Downloading the embedding model x: 12 of 25 MB");
   assert.match(offer(p), /The download is starting|of 25 MB downloaded/);
@@ -706,7 +720,7 @@ test("the search model: a lost connection is no failure, and only an error line 
 test("the search model: opened again, what the server says counts", async () => {
   const p = page({ more: { ...OFFER } }), job = jobOf(p);
   await p.open();
-  await p.press("Download (25 MB)");
+  await p.press("Download the search model (25 MB)");
   await job.end("failed", "error: x");
   p.doc.getElementById("modal-close").click();
   p.s.more = {};
@@ -723,13 +737,27 @@ test("the search model: a download that runs already is found, a stopped one is 
   assert.match(offer(p), /Stopped at 10 of 25 MB/);
   await p.press("Not now");
   assert.equal(offer(p), "");
+  assert.deepEqual(p.asked("/v1/config").map(([m, , body]) => [m, body]), [["PATCH", { memory_search_offer: false }]]);
 });
 
-test("the search model: without the Knowledge plugin the window says what is needed", async () => {
-  const p = page({ more: { can_download_embedder: false, embedder_missing: "bge-small-en-v1.5" } });
+test("the search model: that Not now could not be kept is said", async () => {
+  const p = page({ more: { ...OFFER }, refuse: { "PATCH /v1/config": [{ detail: "no" }, 500] } });
   await p.open();
-  assert.match(p.doc.getElementById("mem-embed-setup-hint").textContent, /With the Knowledge plugin LocaLM can also search by meaning/);
+  await p.press("Not now");
+  assert.match(p.note(), /Your choice could not be saved: HTTP 500/);
+});
+
+test("the search model: without the Knowledge plugin the window installs it or turns it on, then offers the model", async () => {
+  for (const [knowledge, label] of [["install", "Install the Knowledge plugin"], ["enable", "Turn on the Knowledge plugin"]]) {
+    const p = page({ more: { can_download_embedder: false, embedder_missing: "bge-small-en-v1.5", knowledge } });
+    await p.open();
+    assert.match(offer(p), /memories in English by their meaning/);
+    p.s.more = { ...OFFER };
+    await p.press(label);
+    assert.equal(p.asked(`/api/plugins/rag/${knowledge}`).length, 1);
+    assert.ok(p.labels().includes("Download the search model (25 MB)"));
+  }
   const without = page();
   await without.open();
-  assert.equal(without.doc.getElementById("mem-embed-setup-hint"), null);
+  assert.equal(offer(without), "");
 });

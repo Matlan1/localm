@@ -2830,7 +2830,7 @@ export function reconcileActiveView() {
 /* ---- assistant memory ---- */
 
 export const memory = { items: [], writable: false, recall: false, learning: "", limit: 500, corrections: [],
-                         canDownloadEmbedder: false, embedderMissing: null,
+                         canDownloadEmbedder: false, knowledge: "",
                          embedderPartial: 0, embedderBytes: 0 };
 
 /** Read /api/memory into ``memory``. *isCurrent* is checked after each read;
@@ -2854,7 +2854,8 @@ export async function refreshMemory(isCurrent = () => true) {
     // Semantic recall degraded to lexical-only for lack of an installed
     // embedding model, and this caller could fetch it in one click.
     memory.canDownloadEmbedder = !!data.can_download_embedder;
-    memory.embedderMissing = data.embedder_missing || null;
+    // What gives the search by meaning when the Knowledge plugin is not there: "install" or "enable".
+    memory.knowledge = data.knowledge || "";
     // Bytes of the search model, and how many a stopped download left.
     memory.embedderBytes = data.embedder_bytes || 0;
     memory.embedderPartial = data.embedder_partial || 0;

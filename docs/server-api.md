@@ -1128,7 +1128,7 @@ These settings widen a trust boundary. Only the owner sees and changes them:
 | Browser | `browser_enabled`, `browser_engine`, `browser_allow`, `browser_deny`, `browser_custom_domain_rules` |
 | Knowledge | `rag_allowed_roots`, `rag_denied_roots`, `rag_indexing_mode` |
 | ComfyUI | `comfy_api_url`, `comfy_launch_cmd`, `comfy_workdir`, `comfy_output_dir` |
-| Page | `gui_preview_enabled`, `gui_preview_owner_only`, `gui_proxy_remote_images`, `canvas_allow_navigation`, `settings_view`, `settings_custom`, `settings_help` |
+| Page | `gui_preview_enabled`, `gui_preview_owner_only`, `gui_proxy_remote_images`, `canvas_allow_navigation`, `settings_view`, `settings_custom`, `settings_help`, `memory_search_offer` |
 | Updates and reports | `update_url`, `update_token`, `update_allow_prerelease`, `update_ignore_net_policy`, `bugreport_upload_url`, `bugreport_upload_token` |
 
 Two further keys, `plugins` and `plugins_enabled`, can be read by all, but only the owner can change them here. Use the plugin

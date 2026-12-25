@@ -280,7 +280,9 @@ def _embedder_download_status(request: Request | None) -> dict:
     it is not told what it is either. ``embedder_missing`` names the missing
     model for whoever gets the button and for the owner even when the button
     cannot be offered (the owner can run ``localm setup-embeddings``); None
-    otherwise."""
+    otherwise. ``knowledge`` says what the owner can do about a missing button:
+    "install" or "enable" the Knowledge plugin, "" when it is there. With
+    ``memory_search_offer`` off nothing is offered."""
     try:
         from localm import scopes
         from localm.config import load_config
@@ -300,18 +302,22 @@ def _embedder_download_status(request: Request | None) -> dict:
                   and _hs.caller_grants(request, scopes.CONFIG_WRITE))
         if button or (request is not None and _hs.caller_is_operator(request)):
             model = str(load_config().get("embedding_model") or DEFAULT_EMBEDDING_MODEL)
-            if (model in KNOWN_EMBEDDING_MODELS and not configured_model_path()
+            if (load_config().get("memory_search_offer", True)
+                    and model in KNOWN_EMBEDDING_MODELS and not configured_model_path()
                     and embedding_download_refusal() is None):
+                manager = getattr(request.app.state, "plugin_manager", None)
+                knowledge = "" if rag_mounted or manager is None else (
+                    "enable" if manager.is_installed("rag") else "install")
                 return {"can_download_embedder": button,
                         "embedder_partial": partial_download_bytes(model) if button else 0,
                         "embedder_bytes": EMBEDDING_FILE_BYTES.get(model, 0) if button else 0,
                         "embedder_model": model if button else None,
-                        "embedder_missing": model}
+                        "embedder_missing": model, "knowledge": knowledge}
     except Exception as e:
         from localm.debuglog import logger
         logger.debug("memory embedder-download hint skipped: %s", e)
     return {"can_download_embedder": False, "embedder_partial": 0, "embedder_bytes": 0,
-            "embedder_model": None, "embedder_missing": None}
+            "embedder_model": None, "embedder_missing": None, "knowledge": ""}
 
 
 async def _off_loop(fn, *, embedder_bound: bool = True):
