@@ -3197,7 +3197,7 @@
   "settings.field.comfyDeleteOutputs.help": "ComfyUI guarda su propia copia de cada resultado. Activado: LocaLM la borra, con su entrada en el historial de ComfyUI, en cuanto ha guardado la suya. En modo privado está siempre activado.",
   "settings.field.comfyDeleteOutputs.short": "Activado: se borra la copia de ComfyUI; en modo privado, siempre.",
   "settings.field.comfyDeleteOutputs.label": "ComfyUI: borrar después su copia",
-  "settings.field.comfyDisableAutoLaunch.help": "Activado: cuando LocaLM inicia ComfyUI, no se abre una pestaña con su página. LocaLM añade --disable-auto-launch al comando de inicio; si usas un script propio, tiene que pasárselo a ComfyUI.",
+  "settings.field.comfyDisableAutoLaunch.help": "Activado: cuando LocaLM inicia ComfyUI, no se abre una pestaña con su página. Si usas un script propio, tiene que pasar a ComfyUI los argumentos que recibe.",
   "settings.field.comfyDisableAutoLaunch.short": "Activado: al iniciar ComfyUI no se abre ninguna pestaña del navegador.",
   "settings.field.comfyDisableAutoLaunch.label": "ComfyUI: no abrir su propia página web",
   "settings.field.comfyFastDequant.help": "Si el flujo de trabajo pide la precisión lenta float32 para un modelo GGUF, LocaLM la cambia por la del modelo (fp16/bf16). En tarjetas pequeñas suele ser mucho más rápido.",

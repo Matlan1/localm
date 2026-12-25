@@ -2984,7 +2984,7 @@
   "settings.field.comfyDeleteOutputs.help": "ComfyUI legt eine eigene Kopie jedes Ergebnisses ab. An: LocaLM löscht sie samt Eintrag im Verlauf von ComfyUI, sobald es seine eigene gespeichert hat. Im Privatmodus ist das immer an.",
   "settings.field.comfyDeleteOutputs.short": "An: Die Kopie in ComfyUI wird gelöscht; im Privatmodus immer.",
   "settings.field.comfyDeleteOutputs.label": "ComfyUI: seine Kopie danach löschen",
-  "settings.field.comfyDisableAutoLaunch.help": "An: Startet LocaLM ComfyUI, geht kein Browser-Tab mit dessen Seite auf. LocaLM hängt dafür --disable-auto-launch an den Startbefehl; ein eigenes Startskript muss das weitergeben.",
+  "settings.field.comfyDisableAutoLaunch.help": "An: Startet LocaLM ComfyUI, geht kein Browser-Tab mit dessen Seite auf. Ein eigenes Startskript muss dafür weitergeben, was LocaLM ihm mitgibt.",
   "settings.field.comfyDisableAutoLaunch.short": "An: Beim Start von ComfyUI geht kein Browser-Tab auf.",
   "settings.field.comfyDisableAutoLaunch.label": "ComfyUI: seine eigene Webseite nicht öffnen",
   "settings.field.comfyFastDequant.help": "Verlangt der Workflow für ein GGUF-Modell das langsame float32, stellt LocaLM auf die Genauigkeit des Modells (fp16/bf16) um. Auf kleinen Karten ist das oft viel schneller.",
