@@ -352,7 +352,7 @@ def look(found: list[Gone], files: Files, came: set[tuple[str, str, str]], late:
             shadowed = any(re.search(rb"[(,]\s*[*&]?" + re.escape(word.encode()) + rb"\s*(?:[,:)=]|\s[\w*&\[])"
                                      rb"|(?<![\w.])" + re.escape(word.encode()) + rb"\s*:?=(?!=)|\bfor\s+" + re.escape(word.encode()) + rb"\b", data) for word in holders)
             keyed = path != one.path and any(use.binds == "pair" for use in places)     # an object here has a key of that name
-            held = [] if re.search(rb"[^\n]{4000}", data) else sorted({use.before for use in places if use.before and one.owner} - {"this", "self", *one.exact})[:_HELD]
+            held = [] if re.search(rb"[^\n]{4000}", data) else sorted({use.before for use in places if use.before and one.owner} - {"this", "self"})[:_HELD]
             about = _Here(near, own, code, bool(bound) or shadowed, foreign, linked, called, strange, {word: _types(data, word, path) for word in held})
             for use in places:
                 deep = not use.before and use.kind in (uses.OTHER, uses.CALLED) and not use.binds and any(

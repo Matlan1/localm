@@ -398,7 +398,7 @@ def test_a_name_with_other_letters_and_a_file_without_letters(tmp_path):
     assert at.places(NAMES) == [("u.py", 2), ("v.js", 1)]
 
 
-CART = {"cart.py": "class Cart:\n    def add_item(self, x): pass\n    k = 1\n"}
+PYCART = {"cart.py": "class Cart:\n    def add_item(self, x): pass\n    k = 1\n"}
 LESS = "class Cart:\n    k = 1\n"
 JCART = "class Cart {\n  int k;\n  void addItem(int x) { }\n}\n"
 GO = "package shop\ntype Cart struct { k int }\nfunc (c *Cart) TotalPrice() int { return 1 }\n"
@@ -406,22 +406,22 @@ GO = "package shop\ntype Cart struct { k int }\nfunc (c *Cart) TotalPrice() int 
 
 @pytest.mark.parametrize("files,edit,names,may", [
     # what a file proves
-    ({**CART, "u.py": "from cart import Cart\nc = Cart()\nc.add_item(1)\n"}, {"cart.py": LESS}, [("u.py", 3)], []),
+    ({**PYCART, "u.py": "from cart import Cart\nc = Cart()\nc.add_item(1)\n"}, {"cart.py": LESS}, [("u.py", 3)], []),
     ({"Cart.java": JCART, "U.java": "class U { void f(Cart basket) { basket.addItem(1); } }\n"}, {"Cart.java": "class Cart {\n  int k;\n}\n"}, [("U.java", 1)], []),
     ({"cart.go": GO, "u.go": "package shop\nfunc f(c *Cart) int {\n  return c.TotalPrice()\n}\n"}, {"cart.go": GO.split("func")[0]}, [("u.go", 3)], []),
     ({"c.cs": "class Cat {\n  public void Speak() { }\n}\nclass Dog {\n  public void Speak() { }\n}\n", "u.cs": "class U { void F(Cat c, Dog d) {\n  c.Speak();\n  d.Speak();\n } }\n"},
      {"c.cs": "class Cat {\n  public void Meow() { }\n}\nclass Dog {\n  public void Speak() { }\n}\n"}, [("u.cs", 2)], []),
     # a variable that is only spelled like the class
-    ({**CART, "t.py": "class FakeCart:\n    def add_item(self, x): pass\n\ncart = FakeCart()\ncart.add_item(1)\n"}, {"cart.py": LESS}, [], []),
-    ({**CART, "u.py": "def f(cart):\n    cart.add_item(1)\n"}, {"cart.py": LESS}, [], [("u.py", 2)]),
+    ({**PYCART, "t.py": "class FakeCart:\n    def add_item(self, x): pass\n\ncart = FakeCart()\ncart.add_item(1)\n"}, {"cart.py": LESS}, [], []),
+    ({**PYCART, "u.py": "def f(cart):\n    cart.add_item(1)\n"}, {"cart.py": LESS}, [], [("u.py", 2)]),
     ({"cart.h": "struct cart { int item_count; int k; };\n", "m.c": "struct basket { int item_count; };\nint f(struct basket *cart) { return cart->item_count; }\n"},
      {"cart.h": "struct cart { int k; };\n"}, [], []),
-    ({**CART, "u.py": "from cart import Cart\ndef f(cart: Cart):\n    cart.add_item(1)\ndef g(cart):\n    cart.add_item(2)\n"}, {"cart.py": LESS}, [], [("u.py", 3), ("u.py", 5)]),
+    ({**PYCART, "u.py": "from cart import Cart\ndef f(cart: Cart):\n    cart.add_item(1)\ndef g(cart):\n    cart.add_item(2)\n"}, {"cart.py": LESS}, [], [("u.py", 3), ("u.py", 5)]),
     ({"c.hpp": "class Cart {\npublic:\n  void addItem();\n  int k;\n};\n", "u.cpp": "void f(other::Cart cart) { cart.addItem(); }\n"}, {"c.hpp": "class Cart {\npublic:\n  int k;\n};\n"}, [], [("u.cpp", 1)]),
-    ({**CART, "b/cart.py": "class Cart(Base):\n    def f(self): self.add_item(1)\n"}, {"cart.py": LESS}, [], [("b/cart.py", 2)]),
-    ({**CART, "b/cart.py": "class Cart:\n    def add_item(self): pass\n", "u.py": "from cart import Cart\nCart().add_item(1)\n"}, {"cart.py": LESS}, [], [("u.py", 2)]),
+    ({**PYCART, "b/cart.py": "class Cart(Base):\n    def f(self): self.add_item(1)\n"}, {"cart.py": LESS}, [], [("b/cart.py", 2)]),
+    ({**PYCART, "b/cart.py": "class Cart:\n    def add_item(self): pass\n", "u.py": "from cart import Cart\nCart().add_item(1)\n"}, {"cart.py": LESS}, [], [("u.py", 2)]),
     # the class gets it from elsewhere now
-    ({**CART, "u.py": "from cart import Cart\nCart().add_item(1)\n"}, {"base.py": "class Base:\n    def add_item(self, x): pass\n", "cart.py": "from base import Base\nclass Cart(Base):\n    k = 1\n"}, [], []),
+    ({**PYCART, "u.py": "from cart import Cart\nCart().add_item(1)\n"}, {"base.py": "class Base:\n    def add_item(self, x): pass\n", "cart.py": "from base import Base\nclass Cart(Base):\n    k = 1\n"}, [], []),
     ({"cart.rb": "class Cart\n  def total_price; 1; end\n  def k; 1; end\nend\n", "u.rb": "Cart.new.total_price\n"},
      {"priced.rb": "module Priced\n  def total_price; 1; end\nend\n", "cart.rb": "class Cart\n  include Priced\n  def k; 1; end\nend\n"}, [], []),
     ({"cart.kt": "class Cart {\n  fun totalPrice(): Int = 1\n  fun k(): Int = 1\n}\n", "u.kt": "fun f(cart: Cart) = cart.totalPrice()\n"},
@@ -433,7 +433,7 @@ GO = "package shop\ntype Cart struct { k int }\nfunc (c *Cart) TotalPrice() int 
      {"Card.jsx": "export default function CardView() { return 1; }\n"}, [], []),
     ({"cart.rs": "pub struct Cart;\nimpl Cart { pub fn total_price(&self) {} }\n", "u.rs": "fn f(cart: &Cart) { cart.total_price(); }\n"},
      {"cart.rs": "pub struct Cart;\nmake_getter!(Cart, total_price);\n"}, [], [("u.rs", 1)]),
-    ({"cart.py": CART["cart.py"], "u.py": "from cart import Cart\nCart().add_item(1)\n"}, {"cart.py": LESS + "    def __getattr__(self, name): pass\n"}, [], [("u.py", 2)]),
+    ({"cart.py": PYCART["cart.py"], "u.py": "from cart import Cart\nCart().add_item(1)\n"}, {"cart.py": LESS + "    def __getattr__(self, name): pass\n"}, [], [("u.py", 2)]),
     # self.x is not the function x, a closure over a parameter, a lambda, a pattern
     ({"u.py": "def load_it(): pass\n", "a.py": "from u import load_it\nclass App:\n    def load_it(self): return load_it()\n    def run(self): return self.load_it()\n"},
      {"u.py": "x = 1\n"}, [("a.py", 1)], [("a.py", 3)]),
@@ -470,7 +470,7 @@ def test_after_a_rename_the_files_with_the_word_are_said_when_no_place_is_sure(t
 
 
 def test_a_changelog_is_no_place_to_change(tmp_path):
-    at = Project(tmp_path, {**CART, "CHANGELOG.md": "- Added `Cart.add_item`\n", "guide.md": "Call `Cart.add_item` first.\n"})
+    at = Project(tmp_path, {**PYCART, "CHANGELOG.md": "- Added `Cart.add_item`\n", "guide.md": "Call `Cart.add_item` first.\n"})
     at.edit(**{"cart.py": LESS})
     assert at.places(NAMES) == [] and at.places(MAY) == [("guide.md", 1)]
 
