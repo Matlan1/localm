@@ -3953,10 +3953,10 @@ export function buildMemorySavedNote(saved) {
   return note;
 }
 
-/** The beginning of that line, cut between words and marked when it is long. */
+/** The beginning of that line in one run, cut between words and marked when it is long. */
 export function memorySavedStart(saved) {
   const whole = memorySavedText(saved);
-  return whole.length <= 340 ? whole : whole.slice(0, 300).replace(/\s+\S*$/, "") + "\u2026";
+  return whole.length <= 340 ? whole : whole.replace(/\s+/g, " ").slice(0, 300).replace(/\s+\S*$/, "") + "\u2026";
 }
 
 // A stable per-label mark with no external asset and no network fetch: the

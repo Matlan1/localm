@@ -55,10 +55,10 @@ test("the reply names what was too long and what was not saved", () => {
 
 test("a long saved text shows its beginning, and the rest at a click", () => {
   const window = page(null);
-  const row = window.document.createElement("div"), text = "The plan has many parts. ".repeat(60).trim();
+  const row = window.document.createElement("div"), text = "The plan has many parts.\n\n- a part\n".repeat(60).trim();
   window.addMessageRow(row, "assistant", "ok", { memory: { n: 0, items: [], saved: { text, status: "saved" } } });
   const note = row.querySelector(".mem-saved"), more = note.querySelector("button");
-  assert.match(note.firstChild.textContent, /^Saved to memory: The plan has .*\w\.?\u2026$/);
+  assert.match(note.firstChild.textContent, /^Saved to memory: The plan has many parts\. - a part The plan .*\S\u2026$/);
   assert.ok(note.firstChild.textContent.length <= 301);
   assert.equal(more.textContent, "Show all");
   assert.equal(more.getAttribute("aria-expanded"), "false");
