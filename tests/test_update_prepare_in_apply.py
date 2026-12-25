@@ -250,3 +250,18 @@ def test_stopping_ends_what_preparing_started_but_no_window_and_no_console_host(
     update.window = SimpleNamespace(proc=SimpleNamespace(pid=14))  # type: ignore[assignment]
     update._end_preparing()
     assert sorted(ended) == [12, 13]
+
+
+def test_a_failed_preparing_never_heads_the_window_as_updating(tmp_path):
+    """The window keeps its preparing heading until the outcome when preparing fails."""
+    update = _unprepared(tmp_path, "refuse")
+    log = tmp_path / "window.log"
+    program = update.root / ".localm-update" / ID / "applier" / "update_mechanism"
+    (program / "window_tk.py").write_text(_CLOSED_BY_HAND.replace("LOG", repr(str(log))),
+                                          encoding="utf-8")
+    proc = update.apply(mode=applier.SERVER, relaunch=[sys.executable, "-m", "localm", "stay"])
+    (_, err), = _end(proc)
+    assert update.result()["note"].endswith("the disk is full"), err
+    sent = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert [m["stoppable"] for m in sent if "stoppable" in m] == [True], sent
+    _started(update)

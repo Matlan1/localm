@@ -441,7 +441,7 @@ class Applier:
             if late or self._stop_asked(begun):
                 self._end_preparing()
             thread.join(0.2)
-        if self.window is not None:
+        if self.window is not None and not failed:   # a failed one is not headed as updating
             self.window.stoppable(False)
         if self._stop_asked(begun):
             raise Abandoned(STOPPED)
