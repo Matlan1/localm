@@ -77,6 +77,7 @@ def load_spy(monkeypatch):
     ("reembed", None),
     ("repair", {"embed": False, "confirm": True}),
     ("remove-doc", {"path": "nowhere.txt"}),
+    ("remove-gone", {"docs": ["nowhere.txt"]}),
 ])
 def test_opening_a_cold_collection_runs_off_the_event_loop(client, load_spy, path, body):
     c, home = client

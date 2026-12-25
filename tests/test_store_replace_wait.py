@@ -10,6 +10,7 @@ onto it is refused with WinError 5, as with a scanner or indexer)."""
 
 import json
 import os
+import runpy
 import stat
 import subprocess
 import sys
@@ -208,9 +209,10 @@ def test_a_posix_denial_is_raised_at_once(tmp_path, monkeypatch):
 
 
 def test_the_config_route_budget_covers_the_longest_save():
+    # Run from its file: the loaded module keeps the times of its first import.
     from localm.inference.routes import config as routes
-    longest = storekit._CROSS_LOCK_TIMEOUT + 2 * storekit.REPLACE_WAIT_S
-    assert routes._CONFIG_RMW_TIMEOUT_S > longest
+    budget = runpy.run_path(routes.__file__)["_CONFIG_RMW_TIMEOUT_S"]
+    assert budget > storekit._CROSS_LOCK_TIMEOUT + 2 * storekit.REPLACE_WAIT_S
 
 
 def test_a_busy_store_file_answers_503_with_the_message():

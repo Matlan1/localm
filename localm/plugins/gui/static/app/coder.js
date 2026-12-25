@@ -10,6 +10,7 @@ import { addMessageRow, isWarnStatus, lsSetScoped, statusLabel } from "./chat.js
 import { initCoderLanguages, languageRequestFields, refreshLanguages } from "./coder-languages.js";
 import { $, authHeaders, autoGrow, chooseAsync, closeModal, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, readSSE, renderMarkdown, toast } from "./helpers.js";
 import { currentLanguage, hasKey, t, tn } from "./i18n.js";
+import { keepFolderAnswer, scheduleQuestion, showFolderAnswer } from "./schedule-answers.js";
 import { TOOLS, argRow, diffFiles, drawStep, foldSteps, newAnswer, newStep, newSteps, renderDiff, restOn, seen, slimArgs, stepWords, warnStep } from "./coder-steps.js";
 import { emptyState, iconEl } from "./icons.js";
 import { confirmLoadLoop, confirmLoadText, maybeRoutePeer, modelCache, modelOptionText, refreshModels, warnOnModelPick } from "./models-sidebar.js";
@@ -872,7 +873,7 @@ function renderLiveBlock(s) {
 
 // The bracketed lines the harness appends to a run's final text.
 const FINAL_NOTE_RE =
-  /(?<=^|\n)\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*|(?:tests fail|not finished|tool use not achieved|the tests did not finish|failed and is no longer there|your check|the reviewer only saw|cut off)[: ][^\n]*|the answer (?:is cut off|was held back|broke off)[^\]]*|there is no final answer|no file changed, although the task asks for a change)\]$/;
+  /(?<=^|\n)\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*|(?:tests fail|not finished|tool use not achieved|the tests did not finish|failed and is no longer there|your check|the reviewer only saw|cut off)[: ][^\n]*|the answer (?:is cut off|was held back|broke off)[^\]]*|there is no final answer|no scheduled job was set up|no file changed, although the task asks for a change)\]$/;
 
 /** The final text without the harness's trailing bracketed lines
  *  ("[max_turns=40 reached]", "[session record: ...]"), and those lines apart. */
@@ -897,7 +898,7 @@ function fewNames(names, marks = []) {
 /** The last line of a task from its *final* event: the name of its icon (or ""), how it
  *  ended and what about the tests, and the details. */
 export function finalLine(ev) {
-  const { red = [], cut, gone = [], weaker = [], passed, why, answer } = ev.tests || {};
+  const { red = [], cut, gone = [], weaker = [], passed, why, answer, no_job: noJob } = ev.tests || {};
   const parts = [];
   if (red.length) {
     const marks = red.flatMap((r) => {
@@ -916,12 +917,13 @@ export function finalLine(ev) {
   if (ev.ok && parts.length && weaker.length) {
     parts.push(`${parts.pop()}, ${tn("coder.final.weaker", weaker.length, { files: weaker.length > 3 ? fewNames(weaker) : new Intl.ListFormat(currentLanguage()).format(weaker) })}`);
   }
+  if (noJob) parts.push(t("coder.final.noJob"));
   if (answer) parts.push(t(answer === "empty" ? "coder.final.noAnswer" : "coder.final.answerBroke"));
   if (ev.end !== "tests fail" || !parts.length) parts.unshift(t(ev.ok ? "coder.final.taskFinished" : "coder.final.taskEnded"));
   const title = parts.join(", ");
   const details = [tn("coder.final.turnsTokens", ev.turns, { turns: ev.turns, tokens: ev.total_tokens })];
   if (ev.changed_files?.length) details.unshift(t("coder.final.changed", { files: fewNames(ev.changed_files) }));
-  const unsure = !ev.ok || cut || answer || gone.length || weaker.length || (why && !passed);
+  const unsure = !ev.ok || cut || answer || noJob || gone.length || weaker.length || (why && !passed);
   return { icon: red.length ? "close" : unsure ? "warning" : passed ? "check" : "",
            title: title[0].toUpperCase() + title.slice(1), details: details.join(" · ") };
 }
@@ -1703,7 +1705,7 @@ export function handleCoderEvent(s, ev) {
         _applyPendingModel(s);
         if (s.info.id === coder.activeId) setCoderState("error");
       }
-      feedAppend(s, el("div", "feed-final feed-error", t("coder.event.agentError") + ev.text));
+      feedAppend(s, el("div", "feed-final feed-error", t("coder.event.agentError") + pageText(ev.text)));
       if (!ev.kept) toast(t("coder.event.agentError") + ev.text, true);
       break;
     }
@@ -2034,6 +2036,7 @@ export async function startCoderSession(opts = {}) {
   if (resume) {
     const already = _liveSessionForCwd(cwd);
     if (already) {
+      keepFolderAnswer(cwd);
       if (_sameCheckpoint(already, opts.checkpointId)) {
         const wantedModel = opts.model || $("setup-model").value.trim() || null;
         if (wantedModel && already.info.model && already.info.model !== wantedModel) {
@@ -2059,6 +2062,7 @@ export async function startCoderSession(opts = {}) {
   const startLabel = startBtn.textContent;
   startBtn.disabled = true;
   startBtn.textContent = t("coder.setup.starting");
+  await keepFolderAnswer(cwd);
   try {
     const body = {
       cwd,
@@ -2206,6 +2210,7 @@ export function coderContinueButton() {
 export async function refreshResumable() {
   const btn = coderContinueButton();
   const cwd = ($("setup-cwd")?.value || "").trim();
+  showFolderAnswer(cwd);
   if (!cwd) { btn.style.display = "none"; return; }
   try {
     const r = await fetch("/api/coder/resumable?cwd=" + encodeURIComponent(cwd),
@@ -4099,7 +4104,8 @@ export function buildScheduleCard(s, ev) {
   details.appendChild(el("summary", "", t("coder.schedule.details")));
   const lines = el("div");
   details.appendChild(lines);
-  inner.append(title, what, task, state, problem, buttons, details);
+  const next = scheduleQuestion(ev.job_id, () => job.folder, readScheduleCards);
+  inner.append(title, what, task, state, problem, buttons, details, next.box);
   card.appendChild(inner);
 
   let job = null;
@@ -4121,6 +4127,7 @@ export function buildScheduleCard(s, ev) {
     buttons.textContent = "";
     lines.textContent = "";
     details.hidden = !job || !!job.gone;
+    next.show(job && !job.gone ? job.answer : null);
     card.classList.toggle("answered", !!(job && job.gone));
     task.textContent = job && !job.gone
       ? t("coder.schedule.task", { text: job.task.trim().split(/\s+/).join(" ") }) : "";
@@ -4140,10 +4147,12 @@ export function buildScheduleCard(s, ev) {
     if (job.on) {
       const time = job.next_run ? new Date(job.next_run * 1000).toLocaleString(dateLanguage(),
         { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "-";
-      state.textContent = t(job.ran_at ? "coder.schedule.next" : "coder.schedule.on", { time });
+      state.textContent = t(job.ran_at ? "coder.schedule.next"
+        : job.started ? "coder.schedule.started" : "coder.schedule.on", { time });
     } else {
-      state.textContent = t("coder.schedule.off")
-        + (job.stored ? "" : " " + t("coder.schedule.unsaved"));
+      state.textContent = [t("coder.schedule.off"), job.stored ? "" : t("coder.schedule.unsaved"),
+        job.why ? t(`coder.schedule.why.${job.why}`) : "",
+        job.replaces ? t("coder.schedule.replaces", { name: job.replaces }) : ""].filter(Boolean).join(" ");
     }
     clearTimeout(again);
     if (job.running !== null) {

@@ -409,6 +409,16 @@ tool it also gets `ok`, `output` and `output_truncated`. The variables `LOCALM_C
 - If file edits run without asking and commands do not, each hook run needs an approval. A single task without `--yes` has nobody to
   give it, so the hook is refused.
 
+### Which files it knows
+
+At the start the agent gets a map of the project of up to 3,000 characters: the source, script and text files, and the functions and
+classes in them as far as there is room.
+
+- **In a git project** it lists the files that are in git, and new ones that git does not ignore. That holds when the folder is the top
+  folder of the project.
+- **Left out everywhere:** hidden folders, installed packages and build output such as `node_modules` and `build`.
+- **The map says what is left out:** the folders, and how many files are of a kind LocaLM does not know.
+
 ### Language and version
 
 LocaLM reads the language and version from the project's own files, such as `pyproject.toml`, `package.json`, `pom.xml`, `go.mod` or
@@ -613,7 +623,7 @@ someone who uses your server with a key that has the `coder` scope but not `code
 | `search_files` | Find files by name pattern | no | yes |
 | `grep` | Search file contents with a regular expression | no | yes |
 | `outline_file` | List the classes and functions of a file | no | yes |
-| `find_references` | Find where a function is called (best effort) | no | yes |
+| `find_references` | Find every place that calls or uses a function, method or class | no | yes |
 | `read_output` | Read back a tool result that was too long to show | no | yes |
 | `git_status` | Git status | no | yes |
 | `git_diff` | Unstaged or staged changes | no | yes |
@@ -631,7 +641,7 @@ someone who uses your server with a key that has the `coder` scope but not `code
 | `run_shell_background` | Start a background job | yes | no |
 | `check_shell_job` | State, addresses and output of a background job | no | no |
 | `kill_shell_job` | Stop a background job or sub-agent | yes | no |
-| `schedule_job` | Set up a [scheduled job](jobs.md#jobs-the-coder-sets-up) that is off until you turn it on | no | no |
+| `schedule_job` | Set up a [scheduled job](jobs.md#jobs-the-coder-sets-up). It waits until you turn it on, or starts as you [chose](jobs.md#how-much-the-coder-may-schedule-on-its-own) | no | no |
 | `run_tests` | Run the project's tests | yes | no |
 | `git_commit` | Commit files, or every change including new files | yes | no |
 | `git_create_branch` | Create a branch | yes | no |

@@ -17,6 +17,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi.testclient import TestClient
 
+from localm.inference.backends.base import without_notes
 from localm.plugins.builtin.chat.plug import _ROLE_WORD_INSTRUCTION, _THINK_INSTRUCTION
 from tests.test_completions_hooks_audit import HOOK_PLUGIN, _install, _make_plugin, _sse_text
 
@@ -417,7 +418,7 @@ def test_an_api_caller_with_no_system_prompt_gets_none_inserted(env):
         r = c.post("/v1/chat/completions", json={"model": "qwen3-8b", "messages": [
             {"role": "user", "content": "What is the capital of France? One word."}]})
     assert r.status_code == 200, r.text
-    assert engine.calls[0]["messages"] == [
+    assert without_notes(engine.calls[0]["messages"]) == [
         {"role": "user", "content": "What is the capital of France? One word."}]
 
 

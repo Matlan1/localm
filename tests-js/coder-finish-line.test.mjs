@@ -51,6 +51,8 @@ for (const [name, end, tests, expected] of [
     "warning | Task finished, not tested: the moon is full"],
   ["a reason without parts", "finished", { why: { text: "the moon is full" } },
     "warning | Task finished, not tested: the moon is full"],
+  ["regular work without a job", "finished", { no_job: true }, "warning | Task finished, no scheduled job was set up"],
+  ["the same after another way was tried", "not finished", { no_job: true }, "warning | Task ended, no scheduled job was set up"],
   ["no word about tests", "finished", undefined, " | Task finished"],
 ]) {
   test(`the finish line: ${name}`, () => assert.equal(line(end, tests), `${expected} | changed: calc.py · ${END}`));

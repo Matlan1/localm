@@ -21,6 +21,7 @@ from localm.setup_llama.card_family import moved_card_note
 from localm.setup_llama.load_probe import _name_missing_dll
 from localm.updater_components import INTEL_TORCH_KEPT
 from localm.vc_runtime import describe_missing
+from tests._server_sentences import server_sentences
 from tests.test_page_texts_name_no_command import CATALOGS, COMMANDS, STATIC, command_in
 from tests.test_settings_section_placement import GROUP_PLACEMENT, MEDIA_GROUP
 
@@ -38,7 +39,8 @@ TERMINAL = ("localm/cli/", "localm/plugins/mcpserver/", "localm/plugins/coder/cl
 SHOWN_AS_JOB = ("localm/cli/models.py", "localm/cli/comfy.py")
 
 #: file: how many of its texts still name a command, "page" those a person can meet on
-#: the page and "terminal" the others. Only the first are work; a number only gets smaller.
+#: the page, "terminal" the others and "piece" the parts of a sentence that is put together
+#: (test_server_texts_are_swapped_whole.py). Only the first are work; a number only gets smaller.
 OPEN = json.loads((Path(__file__).parent / "data" / "server_texts_open.json").read_text(encoding="utf-8"))
 
 #: What a gap of an f-string may hold; one of them has to make the ending fit.
@@ -178,7 +180,8 @@ def test_a_planted_command_is_found(source, count):
 def test_every_ending_and_every_start_is_one_the_server_writes():
     said = {v for path in (ROOT / "localm").rglob("*.py")
             for _, versions in texts(path.read_text(encoding="utf-8")) for v in versions}
-    written = {v for v in said if re.search(r"localm|_mode to |[ (]--[a-z]", v)}
+    said |= server_sentences()
+    written = {v for v in said if re.search(r"localm|pip install|_mode to |[ (]--[a-z]", v)}
     unused = [says for says, ending in PATTERNS if not any(ending.search(v) for v in written)]
     assert not unused, f"no text of the server ends like this any more: {unused}"
     said |= {swapped(v) for v in written} | {net_off_lead(v) for v in said if re.search(r"\bnot?\b|nothing", v)}
@@ -511,7 +514,46 @@ PLACES = {
     "addAbleExample": ("nav.models", "models.pull.title"),
     "keepChats": ("settings.title", "settings.group.privacy", "settings.field.mode.label", "settings.option.log", "settings.option.full"),
     "addImageModel": ("nav.models", "models.pull.title", "settings.group.media"),
+    "keyLetters": (),
+    "emptyKeyFile": ("settings.title", "settings.group.security", "settings.keys.title", "settings.keys.createButton",),
+    "downloadBrowser": ("browser.setup.download", "settings.title", "settings.group.server",),
+    "noReportSaved": ("settings.title", "settings.group.system", "settings.bug.title", "settings.field.keepDiagnostics.label",),
+    "sendReport": ("settings.title", "settings.group.system", "settings.bug.title", "settings.bug.sendButton",),
+    "interruptedList": ("nav.models", "models.interrupted.title",),
+    "manageHere": (),
+    "noGrammar": (),
+    "grammarOff": (),
+    "isReranker": (),
+    "keylessNetwork": (),
+    "musicModels": ("plugins.label.music",),
+    "musicVariant": ("plugins.label.music", "nativeModels.music.variant"),
+    "otherEngine": ("settings.title", "settings.group.media", "settings.field.media.nativeRuntime.label"),
+    "speechModel": (),
+    "convertFirst": ("nav.models", "models.convert.button"),
+    "addPackages": ("nav.models", "models.action.packages"),
+    "projectorKept": (),
+    "projectorOfOther": (),
+    "projectorWhich": (),
+    "removeOther": ("nav.models", "models.action.remove"),
+    "noProjector": (),
+    "nothingToSync": ("knowledge.title", "knowledge.addDocs"),
+    "goneDocs": ("knowledge.title", "knowledge.infoButton"),
+    "searchAnew": ("knowledge.title", "knowledge.reembedButton"),
+    "coderNoServer": ("jobs.runNow",),
+    "videoModel": ("plugins.label.video",),
+    "serverKey": (),
+    "serverStopped": ("coder.session.continueLast",),
+    "stopJob": ("coder.jobs.stopBtn", "coder.jobs.heading"),
+    "trustProject": ("coder.setup.hooksBtn",),
+    "noCollections": ("knowledge.title", "knowledge.createButton"),
+    "turnsUsed": (),
+    "packagesHere": ("settings.title", "settings.group.server", "settings.field.bindHost.label", "models.action.packages"),
+    "ownBuild": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
     "embeddingModel": ("nav.models", "models.col.role"),
+    "nothingSynced": ("knowledge.title", "knowledge.infoButton"),
+    "comfyNoVersion": (),
+    "nothingAdded": ("knowledge.title", "knowledge.reembedButton"),
+    "goneFolders": ("knowledge.title", "knowledge.infoButton"),
     "setType": ("nav.models", "models.col.role"),
     "setRole": ("nav.models", "models.col.role"),
     "downloadEmbedding": ("knowledge.title",),
@@ -546,7 +588,7 @@ PLACES = {
     "roleLater": ("models.col.role", "nav.models"),
     "otherName": ("nav.models",),
     "interrupted": ("nav.models", "models.interrupted.title"),
-    "setupRepairs": (),
+    "setupRepairs": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.parts.subHead", "settings.parts.repairButton"),
     "tryChat": (),
     "noRollback": ("settings.runtime.rollbackButton",),
     "runtimePinned": ("settings.runtime.buildLabel", "settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),

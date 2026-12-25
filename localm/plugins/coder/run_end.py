@@ -81,7 +81,8 @@ class Facts:
     that are not there. *answer* is what is wrong with the final answer
     (:func:`broken_answer`), *delivered* is True when the run changed a file, and *acted*
     when it did something else for a request that is no question, or said something
-    before it ended without a word."""
+    before it ended without a word. *no_job* is not "" when regular work was asked for and
+    nothing is set up: "other" when the model turned to the system's scheduler, else "none"."""
     broke_off: str = ""
     stopped: bool = False
     denied: str = ""
@@ -96,6 +97,7 @@ class Facts:
     answer: str = ""
     delivered: bool = False
     acted: bool = False
+    no_job: str = ""
 
 
 @dataclass(frozen=True)
@@ -131,6 +133,8 @@ class RunEnd:
             kept.append(', '.join(facts.never_written)
                         + (" was cut off while it was written and does not exist" if one
                            else " were cut off while they were written and do not exist"))
+        if facts.no_job:
+            kept.append(_NO_JOB)
         if self.answer:
             kept.append(_ANSWER[self.answer])
         if kept and self.end == NOT_FINISHED:
@@ -150,8 +154,9 @@ class RunEnd:
             said[-1] += ", but " + changed_after_failing(facts.weaker)
         if self.end == FINISHED:
             said += kept
-        elif self.answer and self.end != NOT_FINISHED:
-            said.append(_ANSWER[self.answer])
+        elif self.end != NOT_FINISHED:
+            said += [_NO_JOB] if facts.no_job else []
+            said += [_ANSWER[self.answer]] if self.answer else []
         if self.end == NO_CHANGE:
             said.append("no file changed, although the task asks for a change")
         return "".join(f"\n\n[{line}]" for line in said)
@@ -166,7 +171,7 @@ class RunEnd:
                                        for name in vars(red)["tests"]]} for red in facts.red]
         return {"red": red, "cut": bool(facts.cut),
                 "gone": list(facts.deleted), "weaker": list(facts.weaker), "passed": facts.tests_pass,
-                "answer": self.answer,
+                "answer": self.answer, "no_job": bool(facts.no_job),
                 "why": {"text": str(why), **getattr(why, "__dict__", {})} if why else None}
 
 
@@ -199,6 +204,7 @@ def verdict(end: str) -> str:
                 end, "DID NOT COMPLETE its task, stopping after")
 
 
+_NO_JOB = "no scheduled job was set up"
 _ANSWER = {"cut": "the answer is cut off", "held": "the answer was held back by a content filter",
            "error": "the answer broke off with an error of the server", "empty": "there is no final answer"}
 _BROKEN = {"length": "cut", "model_context_window_exceeded": "cut", "content_filter": "held",
@@ -213,7 +219,7 @@ def broken_answer(text: str, finish: str) -> str:
 
 def decide(facts: Facts) -> RunEnd:
     """The end of a run with *facts*. The first that holds wins: stopped by the
-    person, broken off, a red or unfinished test run, a change that is owed, a
+    person, broken off, a red or unfinished test run, a job that is missing, a change that is owed, a
     broken answer when nothing else came of the run; any other run is finished."""
     if facts.stopped:
         end = STOPPED
@@ -221,6 +227,8 @@ def decide(facts: Facts) -> RunEnd:
         end = NOT_FINISHED
     elif facts.red or facts.cut:
         end = TESTS_FAIL
+    elif facts.no_job == "other":
+        end = NOT_FINISHED
     elif facts.change_owed:
         end = NO_CHANGE
     elif facts.answer and not (facts.delivered or facts.acted):

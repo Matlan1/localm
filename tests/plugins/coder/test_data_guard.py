@@ -107,6 +107,7 @@ def _shell(cmd: str, cwd: Path, home: Path):
     ("echo x > {h}/jobs/jobs.json", "scheduled jobs"),
     ("cat {h}/jobs/jobs.json", "scheduled jobs"),
     ("rm -rf {h}/jobs", "scheduled jobs"),
+    ("echo x > {h}/coder-schedule-choices.json", "answers for the coder's scheduled jobs"),
 ])
 def test_protected_shell_commands_are_named(tmp_path, cmd_t, label):
     home = tmp_path / "home"

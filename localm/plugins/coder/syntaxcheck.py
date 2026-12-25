@@ -23,15 +23,14 @@ import os
 import re
 import subprocess
 import sys
-import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Optional
 
 from localm.config import user_command_env
 from localm.debuglog import logger
 
-from . import languages
+from . import grammars, languages
 from .toolchains import LanguageContext, PythonJudge, active_context
 
 TOOL_TIMEOUT_S = 10.0
@@ -150,8 +149,8 @@ def python_fallback_note(path: Path, text: str, judge: PythonJudge) -> Optional[
             return (f"Python {target} could not be checked here ({judge.reason}). "
                     f"localm's own Python {_OWN} could not parse line {e.lineno}: "
                     f"{e.msg}. Python {target} may accept it: check that line, and do "
-                    "not rewrite code that works. The tree-sitter parser is not "
-                    "available, so this was not checked against the newest Python "
+                    "not rewrite code that works. The tree-sitter parser gave no "
+                    "answer, so this was not checked against the newest Python "
                     "grammar and the change was not refused.")
         except (ValueError, RecursionError, MemoryError):
             return None
@@ -162,107 +161,14 @@ def python_fallback_note(path: Path, text: str, judge: PythonJudge) -> Optional[
 #  tree-sitter                                                                  #
 # --------------------------------------------------------------------------- #
 
-_parsers: dict[str, Any] = {}
-_parsers_lock = threading.Lock()
-# The grammars that failed to load, with the reason.
-_load_errors: dict[str, str] = {}
-
-
-def _grammar(key: str):
-    """The tree-sitter ``Language`` for *key*; raises ImportError when the
-    package is not installed."""
-    if key == "java":
-        import tree_sitter_java as m
-        return m.language()
-    if key == "c":
-        import tree_sitter_c as m
-        return m.language()
-    if key == "cpp":
-        import tree_sitter_cpp as m
-        return m.language()
-    if key == "csharp":
-        import tree_sitter_c_sharp as m
-        return m.language()
-    if key == "typescript":
-        import tree_sitter_typescript as typescript_grammar
-        return typescript_grammar.language_typescript()
-    if key == "tsx":
-        import tree_sitter_typescript as typescript_grammar
-        return typescript_grammar.language_tsx()
-    if key == "javascript":
-        import tree_sitter_javascript as m
-        return m.language()
-    if key == "go":
-        import tree_sitter_go as m
-        return m.language()
-    if key == "rust":
-        import tree_sitter_rust as m
-        return m.language()
-    if key == "python":
-        import tree_sitter_python as m
-        return m.language()
-    if key == "kotlin":
-        import tree_sitter_kotlin as m
-        return m.language()
-    if key == "php":
-        import tree_sitter_php as m
-        return m.language_php()
-    if key == "ruby":
-        import tree_sitter_ruby as m
-        return m.language()
-    if key == "swift":
-        import tree_sitter_swift as m
-        return m.language()
-    if key == "scala":
-        import tree_sitter_scala as m
-        return m.language()
-    raise ImportError(f"no tree-sitter grammar for {key}")
-
-
-def tree_sitter_available(key: str = "python") -> bool:
-    """True when the tree-sitter grammar *key* can be loaded."""
-    return _parser(key) is not None
-
-
 def tree_sitter_problem() -> Optional[str]:
-    """Why the tree-sitter Python grammar cannot be loaded, with what stops
-    working; None when it loads."""
-    if _parser("python") is not None:
+    """Which tree-sitter grammars cannot be loaded and why, with what stops
+    working; None when all load."""
+    broken = [key for key in _DISPLAY if grammars.language(key) is None]
+    if not broken:
         return None
-    return (f"tree-sitter cannot be loaded ({_load_errors.get('python', 'unknown error')}): "
-            + _LOST["python"])
-
-
-# What stops working when a grammar cannot be loaded.
-_LOST = {
-    "python": ("a Python edit that neither an interpreter of the project's version nor "
-               "localm's own Python can parse is no longer refused when no such "
-               "interpreter is installed, and the newest-grammar note is gone"),
-}
-
-
-def _lost(key: str) -> str:
-    return _LOST.get(key, f"{key} files get no syntax note after an edit")
-
-
-def _parser(key: str):
-    """A tree-sitter parser for the grammar *key*, or None when tree-sitter or
-    the grammar cannot be loaded (logged once per grammar as a warning that
-    names what stops working)."""
-    with _parsers_lock:
-        if key in _parsers:
-            return _parsers[key]
-        try:
-            import tree_sitter
-            parser = tree_sitter.Parser(tree_sitter.Language(_grammar(key)))
-        except (ImportError, OSError, ValueError, TypeError) as e:
-            _load_errors[key] = f"{type(e).__name__}: {e}"
-            logger.warning("syntax check: the tree-sitter grammar for %s cannot be loaded "
-                           "(%s): %s. Reinstall localm to restore it.", key,
-                           _load_errors[key], _lost(key))
-            parser = None
-        _parsers[key] = parser
-        return parser
+    return "tree-sitter cannot be loaded: " + "; ".join(
+        f"{_DISPLAY[key]} ({grammars.load_error(key)}): {grammars.lost(key)}" for key in broken)
 
 
 @dataclass(frozen=True)
@@ -274,16 +180,18 @@ class _Error:
 
 def _tree_sitter_errors(key: str, text: str) -> Optional[list[_Error]]:
     """Up to ``_NOTE_ERRORS`` errors the tree-sitter grammar *key* finds in
-    *text*, in file order; [] when it parses; None when no parser is available
-    or the text is too large to check."""
+    *text*, in file order; [] when it parses; None when no parser is available,
+    the text is too large to check or reading it took too long."""
     data = text.encode("utf-8", "replace")
     if len(data) > MAX_TREE_SITTER_BYTES:
         return None
-    parser = _parser(key)
-    if parser is None:
+    try:
+        tree = grammars.parse(key, data)
+    except TimeoutError as e:
+        logger.info("syntax check: no answer from the tree-sitter %s parser: %s", key, e)
         return None
-    with _parsers_lock:
-        tree = parser.parse(data)
+    if tree is None:
+        return None
     root = tree.root_node
     if not root.has_error:
         return []

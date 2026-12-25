@@ -432,6 +432,9 @@ def _check_runtime_build(find_binary_dir) -> None:
     # escaped.
     if build:
         console.print(f"  {_OK_SYM}  llama.cpp build: {escape(build)}")
+        from localm.setup_llama.older_glibc import adapted_for
+        if system := adapted_for(find_binary_dir()):
+            console.print(f"     [dim]adapted by LocaLM for glibc {escape(system)}[/dim]")
     elif backend == "custom":
         console.print(f"  {_OK_SYM}  llama.cpp build: your own (installed with "
                       "'setup-llama --from' or '--url'); its version is not recorded")
@@ -614,6 +617,10 @@ def _check_gpu_verdict(find_binary_dir, lib_healthy: bool, smi_or_torch_gpu: boo
                           f"{tag} - used for inference")
             return True
         console.print(f"  {_WARN_SYM}  GPU: none in the loaded runtime{tag} - CPU mode only")
+        from localm import hwdetect
+        if backend == "vulkan" and any(map(hwdetect.label_vendor, hwdetect.detect().other_gpus)):
+            console.print("     Vulkan finds no card with Linux' own driver nouveau. Install NVIDIA's "
+                          "driver, then LocaLM can use the card.")
         return False
 
     # (2) No device registry (older build) or the probe could not enumerate:
@@ -981,7 +988,7 @@ def _check_installed_parts() -> None:
     from rich.markup import escape
     try:
         from localm import updater_parts
-        parts = updater_parts.installed_parts()
+        parts = updater_parts.installed_parts(files="now")
     except Exception as e:  # noqa: BLE001 - a check must not fail doctor; surface why.
         console.print(f"  {_WARN_SYM}  could not compare the parts of the install with this "
                       f"version [dim]({escape(str(e))})[/dim]")
@@ -995,6 +1002,12 @@ def _check_installed_parts() -> None:
             console.print(f"     [dim]the record names another version than {app}; it is "
                           "rewritten by the next update that changes the "
                           "dependencies[/dim]")
+    if parts["damaged"] and parts["damaged"].get("failed"):
+        console.print(f"  {_WARN_SYM}  could not look for packages with lost files: "
+                      + escape(parts["damaged"]["failed"]))
+    if parts["damaged"] and parts["damaged"]["foreign"]:
+        console.print(f"  {_WARN_SYM}  not from LocaLM: files of these packages are missing: "
+                      + escape(", ".join(parts["damaged"]["foreign"])))
     if parts["consistent"]:
         return
     console.print(f"  {_WARN_SYM}  parts of this install differ from localm {app}:")

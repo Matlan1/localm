@@ -44,7 +44,7 @@ DATA_FILES = frozenset({
     "config.json", "registry.json", "instance_id.txt", "auth.key", "auth.json",
     "auth.kdf.json", "sessions.json", "model_source_credentials.json",
     "model_meta.json", "runtime_breakdowns.json", "coder-projects.json", "coder-hook-trust.json",
-    "coder-job-choices.json", "prompts.json",
+    "coder-job-choices.json", "coder-schedule-choices.json", "prompts.json",
     "launcher.json", "chat-memory.md", "model_refs.migrated", "models-folder.json",
 })
 DATA_DIRS = frozenset({
@@ -72,6 +72,7 @@ SECRET_ENTRIES: tuple[tuple[str, str], ...] = (
     ("tls/server.key", "localm's TLS server private key"),
     ("coder-hook-trust.json", "localm's coder hook and MCP server trust store"),
     ("jobs", "localm's scheduled jobs"),
+    ("coder-schedule-choices.json", "localm's answers for the coder's scheduled jobs"),
 )
 
 # Files only a data folder localm has used holds.

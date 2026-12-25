@@ -151,7 +151,7 @@ test("a failure says what was changed, the reason and offers another try", async
     + "does not say which AMD cards it was made for; These Python packages are not complete: rocm 7.13.0. Run localm's setup again, which repairs that." } });
   await p.w.pollSetupCard();
   assert.match(p.box().textContent, /could not be exchanged\. The runtime for models is done/);
-  assert.match(p.box().textContent, /AMD's PyTorch cannot be downloaded again: .* These packages are not complete: rocm 7\.13\.0\. Run the setup in LocaLM's folder again/);
+  assert.match(p.box().textContent, /AMD's PyTorch cannot be downloaded again: .* These packages are not complete: rocm 7\.13\.0\. If LocaLM shows "Repair" in Settings/);
   p.s = state({ last: { ...last, part: "runtime", code: "unusable" } });
   await p.w.pollSetupCard();
   assert.match(p.box().textContent, /The runtime for models could not be exchanged\. Everything is as it was/);
@@ -392,9 +392,9 @@ test("both sentences are in the language of the page", async () => {
 });
 
 test("a runtime kept because the driver was missing says that", async () => {
-  const note = "kept the cuda runtime b1: Windows has no working driver for its graphics card. "
+  const note = "kept the cuda runtime b1: Linux has no working driver for its graphics card. "
     + "Once it has one: localm setup-llama --backend cuda --force";
-  const kept = "The runtime for models (cuda, b1) was not updated: Windows had no working driver for its graphics card. "
+  const kept = "The runtime for models (cuda, b1) was not updated: its graphics card had no working driver. "
     + "Once the driver is installed, update it here.";
   const answer = (steps, driver) => ({ consistent: true, problems: [], last_steps: steps,
     runtime_to_update: driver ? { backend: "cuda", build: "b1", driver } : null });

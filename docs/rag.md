@@ -76,7 +76,7 @@ no option: they use the embedding model if one is installed.
 
 | You want to | Run |
 |---|---|
-| Use a different embedding model | Choose it on the Knowledge page, then press **compute the search anew** for each collection |
+| Use a different embedding model | Choose it on the Knowledge page (it has to be a single GGUF file), then press **compute the search anew** for each collection |
 | Do that in a terminal | `localm setup-embeddings --model NAME`, then `localm rag reembed COLLECTION` |
 | Read every file again | `localm rag repair COLLECTION --embed` |
 
@@ -180,8 +180,8 @@ Files the key uploads do not come from a folder, so they are not limited by this
 
 ## Better answers: a reranker
 
-A reranker is a second small model. It reads the best matches again and puts the most useful ones first. It runs on your computer
-and makes each search take a little longer.
+A reranker is a second small model. It reads the best matches again and puts the most useful ones first. In a chat, it also
+leaves out what does not fit well enough. It runs on your computer and makes each search take a little longer.
 
 On the Knowledge page, under **Reranking**, press **Download the reranker**. In a terminal:
 

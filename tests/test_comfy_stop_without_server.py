@@ -152,6 +152,7 @@ def _fake_launch(monkeypatch, pid: int, *, exits_at_once: bool = False):
         return calls["n"] > 2
 
     monkeypatch.setattr(cc, "_comfy_alive", _comfy_up)
+    monkeypatch.setattr(cc, "_left_running", lambda *a: False)
     monkeypatch.setattr(time, "sleep", lambda s: None)
 
     class _Proc:
@@ -192,7 +193,7 @@ def test_a_launch_that_exits_at_once_leaves_no_record(monkeypatch, sleeper, tmp_
     _fake_launch(monkeypatch, sleeper.pid, exits_at_once=True)
     ok, msg = cc.ensure_comfy(LAUNCH_URL, launch_cmd="echo hi", workdir=str(tmp_path))
     assert ok is False, msg
-    assert "exited immediately" in msg
+    assert "exited with code" in msg
     assert not rec.record_path(LAUNCH_URL).exists()
 
 
@@ -303,15 +304,30 @@ def test_stop_without_a_server_ends_the_recorded_comfyui(monkeypatch, sleeper):
 @needs_psutil
 def test_a_stop_whose_process_survives_is_a_failure_and_keeps_the_record(monkeypatch, sleeper):
     """Break: drop the gone_within check in stop_recorded_comfy (exit 0), or
-    the `rec.restore(record)` (the record is gone)."""
+    the `rec.restore(record)` (the record is gone). The record is away while the
+    process is ended: break that by removing `rec.drop(record)` before stop_comfy."""
+    recorded = []
     _no_server(monkeypatch)
-    monkeypatch.setattr(cc, "_kill_process_tree", lambda proc: None)
+    monkeypatch.setattr(cc, "_kill_process_tree", lambda proc: recorded.append(rec.record_path(URL).exists()))
     monkeypatch.setattr(cc, "_ADOPTED_EXIT_WAIT_S", 0.3)
     assert rec.write_record(URL, sleeper.pid) == (True, "")
     result = _stop()
     assert _alive(sleeper)
     assert result.exit_code == 1, result.output
     assert "still running" in result.flat, result.output
+    assert _record()["pid"] == sleeper.pid and recorded == [False]
+
+
+@needs_psutil
+def test_a_stop_that_is_broken_off_keeps_the_record(monkeypatch, sleeper):
+    """Break: take the restore out of the finally in stop_recorded_comfy."""
+    def broken_off(api_url):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cc, "stop_comfy", broken_off)
+    assert rec.write_record(URL, sleeper.pid) == (True, "")
+    with pytest.raises(KeyboardInterrupt):
+        cc.stop_recorded_comfy()
     assert _record()["pid"] == sleeper.pid
 
 

@@ -249,6 +249,12 @@ test("every end of a task folds its steps, and one that never ended says so", ()
   }
 });
 
+test("the error line of a task says the server's words as the page says them", () => {
+  const a = app();
+  a.tell({ type: "error", text: "The model server stopped. Start the server again, then run `localm coder --resume` to continue this session." });
+  assert.match(a.feedEl.querySelector(".feed-error").textContent, /The model server stopped\. Start the server again, then press "Continue last session"\.$/);
+});
+
 test("one step alone does not fold", () => {
   const a = app();
   a.call("read_file", { path: "a" })();

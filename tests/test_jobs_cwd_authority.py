@@ -89,6 +89,7 @@ def _fake_agent_capture(monkeypatch):
             captured.update(kw)
 
         def run_task(self, prompt):
+            captured["reader"] = getattr(self, "turn_limit_reader", None)
             return "ran"
 
         def close(self):
@@ -236,6 +237,7 @@ def test_the_runner_confines_a_jobs_only_keys_job_to_the_project_root(
     assert captured["cwd"] == Path(resolve_root_dir()).resolve(), \
         "a jobs-only key's job ran in the directory it chose"
     assert captured["cwd"] != victim.resolve()
+    assert captured["reader"] == "job"
 
 
 def test_the_confinement_is_surfaced_not_silent(home, tmp_path, monkeypatch,

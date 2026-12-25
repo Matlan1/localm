@@ -5,12 +5,13 @@
 "use strict";
 
 // --- ES module imports ---
+import { showFolderAnswer } from "../app/schedule-answers.js";
 import { foldShownRuns, populateSetupModels, readScheduleCards, refreshDormant, revealOldestPending } from "../app/coder.js";
 import { $, authHeaders } from "../app/helpers.js";
 import { refreshPerfEstimate, refreshPluginCommands } from "../app/settings-perf.js";
 import { refreshImageHistory } from "./images.js";
 import { refreshKnowledgePage } from "./knowledge.js";
-import { refreshInstancesCard, refreshModelsPage, refreshUploadsList, runtimeUpdateCheck } from "./models.js";
+import { refreshInstancesCard, refreshModelsPage, refreshUploadsList, runtimeUpdateCheck, updatePartsCheck } from "./models.js";
 import { refreshPluginsPage, renderCatalogPlugins } from "./plugins.js";
 import { refreshDiagnosticsCard, refreshSettingsPage } from "./settings.js";
 import { refreshMusicHistory } from "./music.js";
@@ -28,7 +29,7 @@ window.onViewShown = (name) => {
   // hints pick up a plugin toggled from the CLI or another tab.
   if (name === "chat" || name === "coder") refreshPluginCommands();
   // refreshDormant runs on ARRIVAL, not only when the directory field changes.
-  if (name === "coder") { populateSetupModels(); presetCoderMode(); refreshDormant(); foldShownRuns(); revealOldestPending(false); readScheduleCards(); }
+  if (name === "coder") { populateSetupModels(); presetCoderMode(); refreshDormant(); foldShownRuns(); revealOldestPending(false); readScheduleCards(); showFolderAnswer(($("setup-cwd")?.value || "").trim()); }
   if (name === "models") refreshModelsPage();
   if (name === "images") { refreshImageHistory(); refreshWorkflowPanel("image"); warmComfyStatus(); }
   if (name === "music") { refreshMusicHistory(); refreshWorkflowPanel("music"); warmComfyStatus(); }
@@ -48,6 +49,7 @@ window.onViewShown = (name) => {
     // runtime update". check_runtime_update() answers from the on-disk marker
     // and only reaches the network on an install that tracks upstream.
     runtimeUpdateCheck();
+    updatePartsCheck(true);
   }
   // Only reached by a deliberate click on the Setup nav button (or the
   // generic "restore the view you were last on" boot path every core view

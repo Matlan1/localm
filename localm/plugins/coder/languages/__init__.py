@@ -17,7 +17,7 @@ from .testtools import STARTED, TYPED
 __all__ = ["ALL", "KNOWN", "LINTERS", "STARTED", "TEST_TOOLS", "USES", "Language", "Lexer",
            "Linter", "TestTool", "aliases", "build_files", "by_ending",
            "endings", "folders", "grammar_names", "grammars", "helping_files", "lexers", "module_roots",
-           "tools_of"]
+           "of_ending", "tools_of"]
 
 # Every entry.
 ALL: tuple[Language, ...] = (
@@ -47,6 +47,11 @@ def by_ending(use: str) -> dict[str, str]:
     if use not in USES:
         raise ValueError(f"unknown use {use!r}")
     return {ending: lang.name for lang in ALL for ending in lang.used_in(use)}
+
+
+def of_ending() -> dict[str, str]:
+    """Ending -> language name for every ending of every entry."""
+    return {ending: lang.name for lang in ALL for ending in lang.endings}
 
 
 def endings(use: str, family: str = "") -> tuple[str, ...]:

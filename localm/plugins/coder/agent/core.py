@@ -223,6 +223,10 @@ class Agent(
         # set (and taint_rearms_confirm), destructive, network and code-running
         # tools ask again. Cleared by the next user message.
         self._untrusted_in_context = False
+        # The same for the whole conversation, and also set by a shell command that
+        # reads from the network; only reset() takes it back. A job the coder
+        # schedules waits for the user while it is set.
+        self._read_outside = False
         self.taint_rearms_confirm = True
         # True lets network tools run without asking under net_mode "ask" when
         # this run has no confirm handler and is not interactive.

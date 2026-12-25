@@ -32,6 +32,9 @@ calls = home / "calls.json"
 done = json.loads(calls.read_text()) if calls.exists() else []
 done.append(sys.argv[1:])
 calls.write_text(json.dumps(done))
+if sys.argv[1] == "cache":
+    sys.exit(0)
+done = [call for call in done if call[0] != "cache"]
 plan = json.loads((home / "plan.json").read_text())
 code, message = plan[len(done) - 1] if len(done) <= len(plan) else (0, "")
 sys.stderr.write(message)
@@ -130,7 +133,9 @@ def test_sh_a_broken_download_is_tried_again_and_the_half_installed_package_rein
     clone, result = _run_sh(tmp_path, [[2, BROKE_OFF], [0, ""]])
     assert "WORKED" in result.stdout, (result.stdout, result.stderr)
     assert "The download broke off. Trying once more" in result.stdout
-    assert [call[-1] for call in _calls(tmp_path)] == ["thing", "--reinstall-package=aaa"]
+    assert [call[-1] for call in _calls(tmp_path)] == ["thing", "aaa", "--reinstall-package=aaa"]
+    assert _calls(tmp_path)[1] == ["cache", "clean", "aaa"]
+    assert "missing or damaged, so they are downloaded again: aaa" in result.stdout
     assert "cause: download_broke" in _record(clone)
 
 
@@ -141,7 +146,7 @@ def test_sh_an_unreachable_server_asks_and_enter_means_yes(tmp_path, answers, ca
     _clone_dir, result = _run_sh(tmp_path, [[2, UNREACHABLE], [0, ""]], answers=answers)
     assert outcome in result.stdout, (result.stdout, result.stderr)
     assert "Setup cannot reach 127.0.0.1." in result.stdout
-    assert len(_calls(tmp_path)) == calls
+    assert len([call for call in _calls(tmp_path) if call[0] != "cache"]) == calls
 
 
 @needs_bash
@@ -173,7 +178,9 @@ def test_sh_half_installed_packages_are_looked_for_only_when_something_can_be_br
         monkeypatch.delenv("LOCALM_SETUP_REPAIR", raising=False)
     _clone_dir, result = _run_sh(tmp_path, [[0, ""]])
     assert "WORKED" in result.stdout, result.stderr
-    assert _calls(tmp_path) == [["pip", "install", "-p", ".venv", "thing", *extra]]
+    assert _calls(tmp_path) == [*([["cache", "clean", "aaa"]] if repair else []),
+                                ["pip", "install", "-p", ".venv", "thing", *extra]]
+    assert ("downloaded again: aaa" in result.stdout) is bool(repair)
 
 
 @needs_bash
@@ -283,7 +290,9 @@ def _run_bat(tmp_path: Path, plan: list, *, answers: str = "", body: str = _BAT_
 def test_bat_a_broken_download_is_tried_again_and_the_half_installed_package_reinstalled(tmp_path):
     clone, result = _run_bat(tmp_path, [[2, BROKE_OFF], [0, ""]])
     assert "WORKED" in result.stdout, (result.stdout, result.stderr)
-    assert [call[-1] for call in _calls(tmp_path)] == ["thing", "--reinstall-package=aaa"]
+    assert [call[-1] for call in _calls(tmp_path)] == ["thing", "aaa", "--reinstall-package=aaa"]
+    assert _calls(tmp_path)[1] == ["cache", "clean", "aaa"]
+    assert "missing or damaged, so they are downloaded again: aaa" in result.stdout
     assert "cause: download_broke" in _record(clone)
 
 
@@ -292,7 +301,7 @@ def test_bat_a_broken_download_is_tried_again_and_the_half_installed_package_rei
 def test_bat_an_unreachable_server_asks(tmp_path, answers, calls, outcome):
     _clone_dir, result = _run_bat(tmp_path, [[2, UNREACHABLE], [0, ""]], answers=answers)
     assert outcome in result.stdout, (result.stdout, result.stderr)
-    assert len(_calls(tmp_path)) == calls
+    assert len([call for call in _calls(tmp_path) if call[0] != "cache"]) == calls
 
 
 @windows_only
@@ -424,7 +433,10 @@ def _gui(tmp_path, monkeypatch, plan: list, answers: list):
 
     def run(cmd, emit, plan_, *, allow_fail=False, collect=None, answers=False):
         calls.append(cmd)
-        code, message = plan[len(calls) - 1] if len(calls) <= len(plan) else (0, "")
+        if cmd[1] == "cache":
+            return 0
+        tries = len([c for c in calls if c[1] != "cache"])
+        code, message = plan[tries - 1] if tries <= len(plan) else (0, "")
         if code:
             info = tmp_path / ".venv" / "Lib" / "site-packages" / "aaa-1.0.dist-info"
             info.mkdir(parents=True, exist_ok=True)
@@ -445,8 +457,9 @@ def _gui(tmp_path, monkeypatch, plan: list, answers: list):
 def test_window_a_broken_download_is_tried_again_by_itself(tmp_path, monkeypatch):
     gui, calls, asked, shown = _gui(tmp_path, monkeypatch, [(2, BROKE_OFF), (0, "")], [])
     assert gui.run_uv(["pip", "install", "x"], shown.append, gui.Plan(), step="Installing") == 0
-    assert calls == [["uv", "pip", "install", "x"],
+    assert calls == [["uv", "pip", "install", "x"], ["uv", "cache", "clean", "aaa"],
                      ["uv", "pip", "install", "x", "--reinstall-package=aaa"]]
+    assert "Files of these packages are missing or damaged, so they are downloaded again: aaa" in shown
     assert asked == []
 
 
@@ -460,7 +473,7 @@ def test_window_an_unreachable_server_asks_and_no_ends_the_step(tmp_path, monkey
         assert "Setup cannot reach 127.0.0.1." in str(failed.value)
     else:
         assert gui.run_uv(["sync"], shown.append, gui.Plan(), step="Installing") == 0
-    assert len(calls) == calls_made
+    assert len([c for c in calls if c[1] != "cache"]) == calls_made
     assert asked[0]["id"] == "step-retry" and asked[0]["default"] == "y"
     assert "cause: server_unreachable" in _record(tmp_path)
 
