@@ -31,7 +31,6 @@ from localm.storekit import (  # noqa: F401  (re-exported: callers use config.<n
 from localm.storekit import read_json as _read_json
 from localm.storekit import read_json_checked as _read_json_checked
 from localm.storekit import read_json_state as _read_json_state
-from localm.storekit import read_json_state as _read_json_state
 from localm.storekit import (_REPLACE_RETRIES, _is_transient_permission_error,
                              _transient_backoff, retry_refused)
 from localm.storekit import replace_atomic as _replace_atomic
