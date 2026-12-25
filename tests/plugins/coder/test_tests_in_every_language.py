@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from localm.plugins.coder import languages, own_run, project_checks, verify
+from localm.plugins.coder import languages, own_run, project_checks, testrunners, verify
 from localm.plugins.coder.review_guard import classify_sensitive_changes
 from localm.plugins.coder.run_end import end_of
 from localm.plugins.coder.session_tests import (
@@ -641,9 +641,87 @@ def test_a_run_that_would_download_something_is_not_started(tmp_path, programs, 
 
 
 def test_a_wrapper_whose_tool_is_there_is_started(tmp_path, programs, monkeypatch):
-    monkeypatch.setenv("GRADLE_USER_HOME", str(_put(tmp_path / "home", {"wrapper/dists/gradle-8.5-bin/abc/gradle-8.5-bin.zip.ok": ""})))
+    monkeypatch.setenv("GRADLE_USER_HOME", str(_put(tmp_path / "home", {"wrapper/dists/gradle-8.5-bin/5t9huq95ubn472n8rpzujfbqh/gradle-8.5-bin.zip.ok": ""})))
     programs.text = "> Task :test\n"
     assert run_session_tests(_put(tmp_path / "p", {**_WRAPPER, **_reports()}), ["ATest.java"]).state == "passed" and len(programs.ran) == 1
+
+
+_GRADLE = "https\\://services.gradle.org/distributions/gradle-8.5-bin.zip"
+_MAVEN = "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.6/apache-maven-3.9.6-bin.zip"
+_BY_HASH = {"mvnw": "h=$(( ( h * 31 + $(printf %d x) ) % 4294967296 ))\n",
+            "mvnw.cmd": "$MAVEN_HOME_NAME = ([System.Security.Cryptography.MD5]::Create().ComputeHash([byte[]][char[]]$distributionUrl) | x) -join ''\n"}
+
+
+@pytest.mark.parametrize("url, folder, there", [
+    (_GRADLE, "5t9huq95ubn472n8rpzujfbqh", True), (_GRADLE, "325v1ibjerlujis0t972vsv119", True), (_GRADLE, "2n3u8oai7afe3gu3gio098m0rp", False),
+    ("https\\://mirror.example/gradle-8.5-bin.zip", "2n3u8oai7afe3gu3gio098m0rp", True), ("https\\://mirror.example/gradle-8.5-bin.zip", "5t9huq95ubn472n8rpzujfbqh", False),
+    ("https\\://me:secret@mirror.example/gradle-8.5-bin.zip", "any", True), ("https\\://mirror.example/a%20b/gradle-8.5-bin.zip", "any", True), ("gradle-8.5-bin.zip", "any", True)],
+    ids=["this address", "this address, an old wrapper", "another address", "a mirror", "a mirror, only the other is there", "a password", "a sign that is written differently", "a file"])
+def test_gradle_is_there_only_in_the_folder_of_its_address(tmp_path, monkeypatch, url, folder, there):
+    monkeypatch.setenv("GRADLE_USER_HOME", str(_put(tmp_path / "home", {f"wrapper/dists/gradle-8.5-bin/{folder}/gradle-8.5-bin.zip.ok": ""})))
+    root = _put(tmp_path / "p", {**_WRAPPER, "gradle/wrapper/gradle-wrapper.properties": f"distributionUrl={url}\n"})
+    assert bool(testrunners.wrapped_tools(root, "gradlew")) is there and (own_run.cannot_start(root, "gradle", "gradlew") == "") is there
+
+
+@pytest.mark.parametrize("system, url, scripts, folder, variables, there", [
+    ("linux", _MAVEN, _BY_HASH, "a53741d1", {}, True), ("linux", _MAVEN, _BY_HASH, "834f1afe40575b70b4b2527f4b12df8e", {}, False), ("darwin", _MAVEN, _BY_HASH, "a53741d1", {}, True),
+    ("win32", _MAVEN, _BY_HASH, "834f1afe40575b70b4b2527f4b12df8e", {}, True), ("win32", _MAVEN, _BY_HASH, "a53741d1", {}, False),
+    ("win32", _MAVEN, {"mvnw.cmd": _BY_HASH["mvnw.cmd"].replace("MD5", "SHA256")}, "0f95e7798d182e3371f3fee6d8202d3a56e6d71dfd3a2402139882ef2fbe7476", {}, True), ("win32", _MAVEN, {"mvnw.cmd": _BY_HASH["mvnw.cmd"].replace("MD5", "SHA256")}, "834f1afe40575b70b4b2527f4b12df8e", {}, False),
+    ("linux", "https://x.org/apache-maven-3.9.6-bin.zip", _BY_HASH, "a53741d1", {}, False), ("linux", "https://x.org/apache-maven-3.9.6-bin.zip", _BY_HASH, "c232d7c2", {}, True),
+    ("linux", _MAVEN, {"mvnw": "exec java -cp .mvn/wrapper/x.jar\n"}, "any", {}, True), ("win32", _MAVEN, {"mvnw.cmd": "java -cp x.jar\n"}, "any", {}, True),
+    ("linux", _MAVEN, _BY_HASH, "any", {"MVNW_REPOURL": "https://mirror.example"}, True), ("linux", "https://x.org/apache-maven-mvnd-1.0-bin.zip", _BY_HASH, "any", {}, True)],
+    ids=["Linux", "Linux, the name of Windows", "Mac", "Windows", "Windows, the name of Linux", "Windows since 3.3.3", "Windows since 3.3.3, the older name", "only another address", "another address", "another script", "another script on Windows", "a mirror for all", "mvnd"])
+def test_maven_is_there_only_in_the_folder_its_script_uses(tmp_path, monkeypatch, system, url, scripts, folder, variables, there):
+    name = url.rpartition("/")[2].removesuffix("-bin.zip")
+    for key, value in {"MAVEN_USER_HOME": str(_put(tmp_path / "home", {f"wrapper/dists/{name}/{folder}/bin/mvn": ""})), **variables}.items():
+        monkeypatch.setenv(key, value)
+    root = _put(tmp_path / "p", {**scripts, ".mvn/wrapper/maven-wrapper.properties": f"distributionUrl={url}\n"})
+    monkeypatch.setattr(testrunners.sys, "platform", system)
+    assert bool(testrunners.wrapped_tools(root, "mvnw")) is there
+
+
+_SDKS = '{"sdk": {"version": "8.0.100"}, "msbuild-sdks": {"My.Sdk": "2.0.0"}}'
+
+
+@pytest.mark.parametrize("project, more, missing", [
+    ('<Project Sdk="MSTest.Sdk/3.6.4">', {}, ""), ('<Project Sdk="MSTest.Sdk/3.7.0">', {}, "MSTest.Sdk 3.7.0"), ('<Project Sdk="Other.Sdk/2.1-Beta.1+abc">', {}, ""),
+    ('<Project Sdk="Microsoft.NET.Sdk; My.Sdk/1.0">', {}, "My.Sdk 1.0"), ('<Project><Sdk Name="My.Sdk" Version="1.0" />', {}, "My.Sdk 1.0"),
+    ('<Project><Import Project="Sdk.props" Sdk="My.Sdk" Version="1.0" />', {}, "My.Sdk 1.0"), ('<Project Sdk="My.Sdk">', {"global.json": _SDKS}, "My.Sdk 2.0.0"),
+    ('<Project Sdk="My.Sdk">', {"App.Tests/global.json": '{"msbuild-sdks": {"My.Sdk": "3.0.0"}}', "global.json": _SDKS}, "My.Sdk 3.0.0"),
+    ('<Project Sdk="My.Sdk">', {}, ""), ('<Project Sdk="Microsoft.NET.Sdk">', {}, ""), ('<Project Sdk="Microsoft.NET.Sdk/8.0.100">', {}, ""), ('<Project Sdk="$(My)/1.0">', {}, ""),
+    ('<Project><Import Project="x" Sdk="My.Sdk" Version="1.0" Condition="x" />', {}, ""), ('<Project><!-- <Sdk Name="My.Sdk" Version="1.0" /> -->', {}, ""),
+    ('<Project Sdk="My.Sdk/1.0">', {"nuget.config": '<add key="globalPackagesFolder" value="p" />'}, ""), ('<Project Sdk="My.Sdk/1.0">', {"NuGet.Config": "<fallbackPackageFolders><add/>"}, ""),
+    ('<Project Sdk="My.Sdk/1.0">', {"../home/.nuget/NuGet/NuGet.Config": '<add key="globalPackagesFolder" value="p" />'}, ""), ('<Project Sdk="MSTest.Sdk/3.06.4">', {}, ""),
+    ('<Project><ImportGroup Condition="x"><Import Project="x" Sdk="My.Sdk" Version="1.0" /></ImportGroup>', {}, "")],
+    ids=["there", "another version is there", "there, written differently", "the second of two", "an element", "an import", "global.json", "the nearest global.json", "no version", "of .NET itself",
+         "of .NET itself with a version", "a variable", "under a condition", "a comment", "another folder for packages", "a further folder for packages", "another folder for packages of the person", "a zero in front", "in a group under a condition"])
+def test_a_dotnet_project_whose_sdk_would_be_fetched_is_not_started(tmp_path, programs, monkeypatch, project, more, missing):
+    _put(tmp_path / "home/.nuget/packages", {"mstest.sdk/3.6.4/x": "", "other.sdk/2.1.0-beta.1/x": ""})
+    for name in ("HOME", "USERPROFILE", "APPDATA"):
+        monkeypatch.setenv(name, str(tmp_path / "home"))
+    monkeypatch.delenv("NUGET_PACKAGES", raising=False)
+    programs.text = _NET_OK
+    outcome = run_session_tests(_put(tmp_path / "p", {**_NET, "App.Tests/App.Tests.csproj": project + "</Project>", **more}), ["App.Tests/UserTests.cs"])
+    assert bool(programs.ran) is not bool(missing)
+    assert not missing or outcome.why == {"App.Tests/UserTests.cs": f"the package {missing} is not restored (dotnet restore does it)"}
+
+
+@pytest.mark.parametrize("address", [f"https://x.org/{'a' * 60_000}/apache-maven-3.9.6-bin.zip", f"https://x.org/{'a' * 300}-bin.zip"], ids=["a long folder", "a long name"])
+def test_addresses_and_projects_of_any_length_are_read_quickly(tmp_path, monkeypatch, address):
+    monkeypatch.setenv("MAVEN_USER_HOME", str(_put(tmp_path / "home", {"wrapper/dists/x": ""})))
+    monkeypatch.setattr(testrunners.sys, "platform", "linux")
+    root = _put(tmp_path, {**_BY_HASH, ".mvn/wrapper/maven-wrapper.properties": f"distributionUrl={address}\n", "a.csproj": "<Import " * 25_000})
+    began = time.monotonic()
+    assert testrunners.wrapped_tools(root, "mvnw") == [] and own_run.cannot_start(root, "dotnet", "dotnet") == ""
+    assert time.monotonic() - began < 10
+
+
+def test_the_folder_for_packages_that_a_variable_names_is_the_one_looked_into(tmp_path, monkeypatch):
+    root = _put(tmp_path / "p", {**_NET, "App.Tests/App.Tests.csproj": '<Project Sdk="My.Sdk/1.0"></Project>', "nuget.config": '<add key="globalPackagesFolder" value="p" />'})
+    monkeypatch.setenv("NUGET_PACKAGES", str(tmp_path / "kept"))
+    assert own_run.cannot_start(root, "dotnet", "dotnet") == "the package My.Sdk 1.0 is not restored (dotnet restore does it)"
+    _put(tmp_path / "kept", {"my.sdk/1.0.0/x": ""})
+    assert own_run.cannot_start(root, "dotnet", "dotnet") == ""
 
 
 @pytest.mark.parametrize("version, assets, stale", [("2.5", _ASSETS, False), ("2.5.0", _ASSETS, False), ("2.6", _ASSETS, True), ("2.6", "", False)])

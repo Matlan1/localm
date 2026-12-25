@@ -15,6 +15,7 @@ no ``build`` folder exists. meson does the same with its build folders.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -70,6 +71,21 @@ def _wrapper(cwd: Path, name: str) -> Optional[str]:
     return None
 
 
+def _address_names(url: str, gradle: bool, root: Path) -> Optional[set[str]]:
+    """The names a wrapper in *root* can give the folder for the archive at *url*, Gradle's or a Maven script's; None when not certain."""
+    script = "" if gradle else _read(root / ("mvnw.cmd" if sys.platform == "win32" else "mvnw"))
+    if not re.fullmatch(r"https?://[!\"$&->A-\[\]-~]{1,500}", url) or not gradle and ("maven-mvnd-" in url or os.environ.get("MVNW_REPOURL")):
+        return None
+    def digits(number: int, base: int) -> str:
+        return digits(number // base, base) + "0123456789abcdefghijklmnopqrstuvwxyz"[number % base] if number else ""
+    if gradle:
+        return {digits(int(hashlib.md5(url.encode(), usedforsecurity=False).hexdigest(), 16), base) for base in (32, 36)}
+    if sys.platform == "win32":
+        kind = re.search(r"\.(MD5|SHA256)\]::Create\(\)\.ComputeHash\(\[byte\[\]\]\[char\[\]\]\$distributionUrl\)", script)
+        return {hashlib.new(kind.group(1), url.encode(), usedforsecurity=False).hexdigest()} if kind else None
+    return {f"{sum(ord(one) * 31 ** at for at, one in enumerate(reversed(url))) % 2 ** 32:x}"} if "h * 31 +" in script else None
+
+
 def wrapped_tools(root: Path, wrapper: str) -> list[Path]:
     """The folders of the build tool that *wrapper* (``gradlew``, ``mvnw``) starts by its settings file in *root*, empty
     when it was not downloaded."""
@@ -80,12 +96,13 @@ def wrapped_tools(root: Path, wrapper: str) -> list[Path]:
     variable, folder = ("GRADLE_USER_HOME", ".gradle") if gradle else ("MAVEN_USER_HOME", ".m2")
     base = root if said.get("distributionBase") == "PROJECT" else Path(os.environ.get(variable) or Path.home() / folder)
     kept, name = base / said.get("distributionPath", "wrapper/dists"), archive.rpartition(".")[0]
-    if not name:
+    if not name or len(name) > 200:
         return []
+    names = _address_names(re.sub(r"\\(.)", r"\1", said["distributionUrl"]) if gradle else said["distributionUrl"], gradle, root)
     if gradle:
-        return [done.parent for done in (kept / name).glob(f"*/{archive}.ok")]
+        return [done.parent for done in (kept / name).glob(f"*/{archive}.ok") if names is None or done.parent.name in names]
     return [program.parent.parent for stem in sorted({name, name.removesuffix("-bin")}) for below in ("", "/*")
-            for program in (kept / stem).glob(f"*{below}/bin/mvn*")]
+            for program in (kept / stem).glob(f"*{below}/bin/mvn*") if names is None or program.relative_to(kept / stem).parts[0] in names]
 
 
 def offline_build(cwd: Path, kind: str) -> Optional[list[str]]:
