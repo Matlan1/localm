@@ -416,7 +416,7 @@ test("a damaged engine for pictures is told in the language of the page", async 
   const files = "ggml-vulkan.dll, stable-diffusion.dll";
   const what = `The native image and video runtime is damaged (missing or incomplete: ${files})`;
   assert.equal(p.pageText(`${what}; localm downloads it again.`),
-    `Die Engine für Bilder und Videos ist beschädigt. Es fehlen oder sind unvollständig: ${files}. LocaLM lädt sie noch einmal herunter.`);
+    `Die Engine für Bilder und Videos ist beschädigt. Fehlend oder unvollständig: ${files}. LocaLM lädt die Engine noch einmal herunter.`);
   assert.equal(p.pageText(`The native image runtime is not available: ${what} and in use, so localm cannot replace it now. Start this job again when the other one has ended.`),
     `${LANGS.de["said.engineMissing"].slice(0, -1)}: ${LANGS.de["said.engineBusy"]}`);
   assert.equal(p.pageText(`The native video runtime is not available: The native image and video runtime is damaged again (missing or incomplete: ${files}), `
