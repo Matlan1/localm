@@ -168,7 +168,7 @@ def resolve_models(s: dict) -> dict:
         ctx["embeddings"] = tuple((families.clip_text(e["trigger"], info.family), e["path"])
                                   for e in embeddings)
     key = tuple(sorted(ctx.items()))
-    defaults = families.defaults_for(info)
+    defaults = families.defaults_for(info, names=(main.stem, label))
     return {"key": key, "ctx": ctx, "label": label, "recommended": rec,
             "family": info.family, "components": built["components"],
             "notes": built["notes"], "defaults": defaults,
@@ -1011,6 +1011,7 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
             cfg_scale = cfg if cfg is not None else (
                 blk.get("cfg_scale") if blk.get("cfg_scale") is not None
                 else (rec.cfg_scale if rec else (defaults.cfg_scale if defaults else None)))
+            named = defaults is not None and (steps, cfg_scale) == (defaults.steps, defaults.cfg_scale)
             method = sample_method or blk.get("sample_method") or None
             sched = scheduler or blk.get("scheduler") or None
             hires_payload = None
@@ -1077,6 +1078,8 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
                 label = f"image {index + 1}/{batch}, " if batch > 1 else ""
                 say(f"Generating {label}{width}x{height}"
                     + (f", {steps} steps" if steps else "")
+                    + (f", CFG {float(cfg_scale):g}" if cfg_scale is not None else "")
+                    + (" (by the model's name)" if named and defaults.by_name else "")
                     + (f", hires x{hires['scale']:g}" if hires else "")
                     + f", seed {image_seed}...")
                 image_started = time.monotonic()

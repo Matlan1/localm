@@ -87,19 +87,21 @@ has them built in.
 |---|---|---|---|---|
 | Stable Diffusion 1.x | CLIP-L, VAE | 25 | 7 | 512x512 |
 | Stable Diffusion 2.x | OpenCLIP-H, VAE | 25 | 7 | 768x768 |
-| SDXL | CLIP-L, CLIP-G, VAE | 25 | 6 | 1024x1024 |
-| SD3 | CLIP-L, CLIP-G, T5-XXL, VAE | 28 | 4.5 | 1024x1024 |
+| SDXL | CLIP-L, CLIP-G, VAE | 25 (SDXL-Turbo: 4) | 6 (SDXL-Turbo: 1) | 1024x1024 (SDXL-Turbo: 512x512) |
+| SD3 | CLIP-L, CLIP-G, T5-XXL, VAE | 28 (3.5 Large Turbo: 4) | 4.5 (3.5 Large Turbo: 1) | 1024x1024 |
 | FLUX.1 | CLIP-L, T5-XXL, VAE | 20 (schnell: 4) | 1 | 1024x1024 |
-| FLUX.2 | LLM, VAE | 28 | 1 | 1024x1024 |
+| FLUX.2 | LLM, VAE | 28 (klein: 4, klein base: 50) | 1 (klein base: 4) | 1024x1024 |
 | Chroma | T5-XXL, VAE | 26 | 4 | 1024x1024 |
 | Qwen-Image | LLM (Qwen2.5-VL 7B), VAE | 20 | 2.5 | 1024x1024 |
 | [Qwen-Image 2.1](#qwen-image-21) | LLM (Qwen3-VL 8B), VAE | 40 | 6 | 1024x1024 |
-| Z-Image | LLM (Qwen3 4B), VAE | 9 | 1 | 1024x1024 |
+| Z-Image | LLM (Qwen3 4B), VAE | 28 (Turbo and other versions: 9) | 4 (Turbo and other versions: 1) | 1024x1024 |
 | Ovis-Image | LLM, VAE | 20 | 5 | 1024x1024 |
 | Anima | LLM, VAE | 30 | 4 | 1024x1024 |
-| ERNIE-Image | LLM, VAE | 20 | 4 | 1024x1024 |
+| ERNIE-Image | LLM, VAE | 20 (Turbo: 8) | 4 (Turbo: 1) | 1024x1024 |
 
-Steps, CFG and size are what localm uses when you set nothing.
+Steps, CFG and size are what localm uses when you set nothing. Some fast and full models can only be told apart by the name of the
+file, so keep the name you downloaded it under. A Lightning or Hyper model with a number of steps in its name gets that many steps
+at CFG 1.
 
 ### Qwen-Image 2.1
 
