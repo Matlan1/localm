@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 from pathlib import Path
 from typing import Iterable, Optional, Union
 
@@ -79,12 +80,15 @@ def tool_named(name: Optional[str]) -> Optional[languages.TestTool]:
     return next((tool for tool in languages.TEST_TOOLS if name in (tool.name, tool.called)), None) if name else None
 
 
-def offline(command: Union[list, str]) -> tuple[Union[list, str], dict]:
-    """*command* and the variables with which the test tool that its last part starts downloads nothing."""
+def offline(command: Union[list, str], root: Path) -> tuple[Union[list, str], dict]:
+    """*command* and the variables with which the test tool that its last part starts in *root* downloads nothing. The test
+    task of Deno is started as the ``deno test`` it holds, because ``deno task`` fetches the packages of the lock file first."""
     from .testresults import test_program
     tool = tool_named(test_program(command))
     if tool is None:
         return command, {}
+    if tool.name == "deno" and command[1] == "task" and (task := _deno_test(root)):
+        return [command[0], "test", *task[1], *tool.offline, *command[3:]], task[0]
     return " ".join([command, *tool.offline]) if isinstance(command, str) else [*command, *tool.offline], dict(tool.offline_env)
 
 
@@ -97,8 +101,7 @@ def cannot_start(root: Path, tool: str, program: str, changed: Iterable[str] = (
         return f"{wrapper} would download its {tool.capitalize()} first"
     if tool == "dotnet" and (package := _not_restored(root)):
         return f"the package {package} is not restored (dotnet restore does it)"
-    if tool == "deno" and "task" in program.split() and not re.fullmatch(
-            r"(?:\w+=[^\s$`(&|;]* +)*deno test(?:(?! -- )[^&|;$`(\n])*", _deno_task(root)):
+    if tool == "deno" and "task" in program.split() and not _deno_test(root):
         return "its test task does more than deno test, so it may download packages"
     if (entry := tool_named(tool)) and ".c" in entry.covers and any(_fetches(root / file) for file in changed):
         return "a changed build file fetches code from elsewhere"
@@ -156,9 +159,21 @@ def _deno_task(root: Path) -> str:
         return ""
 
 
+def _deno_test(root: Path) -> Optional[tuple[dict, list[str]]]:
+    """The variables and the arguments with which the ``test`` task in *root* starts ``deno test``, None when it does more
+    or a shell would change its words."""
+    task = _deno_task(root)
+    try:
+        words = shlex.split(task) if re.fullmatch(r"(?:\w+=[^\s$`(&|;<>*?\[{~]* +)*deno test(?:(?! -- )[^&|;$`(\n<>*?\[{~])*", task) else []
+    except ValueError:
+        return None
+    at = words.index("deno") if "deno" in words else 0
+    return (dict(word.split("=", 1) for word in words[:at]), words[at + 2:]) if words else None
+
+
 def _fetches(file: Path) -> bool:
-    """Whether the build file *file* of CMake or Meson tells the build to download code."""
-    return file.suffix == ".wrap" or (file.name in ("CMakeLists.txt", "meson.build") or file.suffix == ".cmake") and bool(re.search(
+    """Whether the build file *file* of CMake or Meson, or the list of packages it installs, tells the build to download code."""
+    return file.suffix == ".wrap" or file.name in ("vcpkg.json", "vcpkg-configuration.json", "conanfile.txt", "conanfile.py") or (file.name in ("CMakeLists.txt", "meson.build") or file.suffix == ".cmake") and bool(re.search(
         r"(?i)\bFetchContent_|\bExternalProject_Add|\bCPMAddPackage|\bfile\s*\(\s*DOWNLOAD|\bsubproject\s*\(", _read(file)))
 
 

@@ -21,7 +21,7 @@ from localm.plugins.coder.session_tests import (
 from localm.plugins.coder.testrunners import picked
 from localm.plugins.coder.tools import base, shell
 from localm.plugins.coder.tools.base import SubprocessResult
-from tests.plugins.coder.test_empty_test_runs import _session
+from tests.plugins.coder.test_empty_test_runs import _agent, _Backend, _session
 from tests.plugins.coder.test_loose_call_format import _xml
 
 _NAMED = {
@@ -596,7 +596,9 @@ _WRAPPER = {"gradle/wrapper/gradle-wrapper.properties": "distributionUrl=https\\
     ({"deno.json": '{"tasks": {"test": "deno install && deno test"}}', "a_test.ts": ""}, "a_test.ts", (),
      "its test task does more than deno test, so it may download packages"),
     ({**_C, "Makefile": "test:\n", "deps.cmake": "FetchContent_Declare(x)\n"}, "tests/b_test.cc", ("deps.cmake",),
-     "a changed build file fetches code from elsewhere")])
+     "a changed build file fetches code from elsewhere"),
+    *(({**_C, "Makefile": "test:\n", name: ""}, "tests/b_test.cc", (name,), "a changed build file fetches code from elsewhere")
+      for name in ("vcpkg.json", "vcpkg-configuration.json", "conanfile.txt", "conanfile.py"))])
 def test_a_run_that_would_download_something_is_not_started(tmp_path, programs, monkeypatch, files, test, changed, why):
     monkeypatch.setattr(base, "run_subprocess", programs.run)
     monkeypatch.setenv("GRADLE_USER_HOME", str(tmp_path / "home"))
@@ -639,7 +641,7 @@ def test_only_a_package_that_is_needed_and_not_there_keeps_dotnet_from_starting(
 @pytest.mark.parametrize("task, refused", [
     ('"deno test -A"', False), ('"DENO_ENV=test deno test -A"', False), ('{"description": "runs tests", "command": "deno test -A"}', False),
     ('"deno test --allow-read=\\"./a\\""', False), ('"deno test $(deno run npm:x)"', True), ('"deno test -A && deno lint"', True),
-    ('{"command": "deno test", "dependencies": ["b"]}', True)])
+    ('{"command": "deno test", "dependencies": ["b"]}', True), ('"deno test > out.txt"', True), ('"deno test src/*_test.ts"', True)])
 def test_a_task_of_deno_that_only_tests_is_started(tmp_path, task, refused):
     _put(tmp_path, {"deno.jsonc": '{\n  // the tasks\n  "tasks": {"dev": "deno run a.ts", "test": %s,},\n}' % task})
     assert bool(own_run.cannot_start(tmp_path, "deno", "task test a_test.ts")) is refused
@@ -852,6 +854,26 @@ def test_a_green_check_of_the_project_counts_for_the_test_files_it_ran(tmp_path,
     write = _xml("write_file", path=path, content=files[path] + "// changed\n" if not path.endswith(".py") else files[path] + "b = 2\n")
     _agent, answer, _backend, _events = _session(tmp_path, monkeypatch, [write, *["Done."] * 3], outputs, verify_cmd=command)
     assert end in answer
+
+
+@pytest.mark.parametrize("no", [False, True], ids=["no answer", "declined"])
+def test_the_files_a_typed_check_ran_are_not_asked_about_again(tmp_path, monkeypatch, no):
+    _put(tmp_path, _PRICE)
+    asked, ran = [], []
+
+    def run(argv, cwd, **_):
+        ran.append(argv)
+        return SubprocessResult(ok=True, returncode=0, stdout=_NODE_OK, stderr="")
+    for place in (shell, base, verify):
+        monkeypatch.setattr(place, "run_subprocess", run)
+    monkeypatch.setattr(shell, "resolve_tool", lambda name, project=None: f"/bin/{name}")
+    monkeypatch.setattr(verify, "_missing_program", lambda command, cwd: None)
+    monkeypatch.setattr(project_checks, "declined", lambda agent: no)
+    agent = _agent(tmp_path, _Backend([_xml("write_file", path="src/price.mjs", content="export const a = 2;\n"), "Done."]), verify_cmd="npm test")
+    agent.typed_verify = "npm test"
+    agent._verify_refusal = lambda label, interactive, check="verify": asked.append(check)
+    answer = agent.run_task("set a to 2")
+    assert asked == ["verify"] * (1 if no else 2) and len(ran) == (1 if no else 2) and ("[tests pass]" in answer) is not no
 
 
 def test_a_test_in_go_that_was_weakened_after_it_failed_is_asked_about(tmp_path, monkeypatch):

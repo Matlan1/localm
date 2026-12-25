@@ -16,6 +16,7 @@ from localm.plugins.coder.agent.execution import read_test_run
 from localm.plugins.coder.failure_report import failing_ids, failure_report
 from localm.plugins.coder.session_tests import run_session_tests
 from localm.plugins.coder.testcalls import runner_call
+from localm.plugins.coder.testrunners import TestPlan, plan_as_command
 from localm.plugins.coder.testresults import FAILED, NONE, RAN, UNREAD, read_failed, read_tests, test_env as environment_for
 from localm.plugins.coder.tools import base, shell
 from localm.plugins.coder.tools.base import SubprocessResult
@@ -177,6 +178,28 @@ def test_the_check_localm_found_downloads_nothing(tmp_path, monkeypatch, command
     assert seen[0][0] == [*command, *options] and seen[0][1].get(name) == variable
     verify.run_verify("go test ./...", tmp_path)
     assert "GOPROXY" not in seen[-1][1] or seen[-1][1]["GOPROXY"] != "off"
+
+
+_DENO_TASK = {"deno.json": '{"tasks": {"test": "MODE=a deno test -A --allow-read=\\"a b\\""}, "imports": {"chalk": "npm:chalk@5"}}', "a_test.ts": ""}
+
+
+def test_the_test_task_of_deno_is_started_as_the_test_it_holds(tmp_path, ran):
+    _put(tmp_path, _DENO_TASK)
+    verify.run_verify(verify.detect_verify_command(tmp_path), tmp_path)
+    run_session_tests(tmp_path, ["a_test.ts"])
+    inner = "deno test -A --allow-read=a b --cached-only"
+    assert [line for line, _env in ran] == [inner, f"{inner} a_test.ts"] and all(env["MODE"] == "a" for _line, env in ran)
+
+
+@pytest.mark.parametrize("folder", ["proj", "my proj", "a(b)"])
+def test_a_wrapper_in_a_quoted_path_is_known(tmp_path, monkeypatch, ran, folder):
+    plan = TestPlan("gradle", (("test", (str(tmp_path / folder / "gradlew.bat"), "test")),), env={"JAVA_HOME": "/jdk"})
+    monkeypatch.setenv("GRADLE_USER_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(verify, "_missing_program", lambda command, cwd: None)
+    _put(tmp_path / folder, {"build.gradle": "", "gradlew": "", "gradlew.bat": "", "gradle/wrapper/gradle-wrapper.properties":
+                             "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.5-bin.zip\n"})
+    outcome = verify.run_verify(verify.FoundCommand(plan_as_command(plan)), tmp_path / folder)
+    assert not ran and outcome.why == "gradlew would download its Gradle first"
 
 
 def test_the_check_of_a_cmake_project_downloads_nothing(tmp_path, monkeypatch):

@@ -152,10 +152,11 @@ def run_verify(command: VerifyCommand, work_dir: Path,
     from .testresults import test_env, test_program
     own, variables = isinstance(command, FoundCommand) or not isinstance(command, str) and bool(command), {}
     if own:
-        tool, words = test_program(command) or "", [str(part) for part in (command.rpartition(" && ")[2].split() if isinstance(command, str) else command)]
+        tool, words = test_program(command) or "", [str(part) for part in (command if isinstance(command, list) else (
+            word.strip("\"'") for word in shlex.split(str(command).rpartition(" && ")[2], posix=sys.platform != "win32")))]
         if why := own_run.cannot_start(work_dir, tool, " ".join(words[1:]) if tool == "deno" else words[0]):
             return VerifyOutcome(125, why, launch_failed=True, why=why)
-        command, variables = own_run.offline(command if isinstance(command, str) else words)
+        command, variables = own_run.offline(command if isinstance(command, str) else words, work_dir)
     result = run_subprocess(command, work_dir, timeout=None, cancel=cancel,
                             idle_timeout=CHECK_IDLE_TIMEOUT_S,
                             shell_wrap=isinstance(command, str), env=test_env(command, variables))

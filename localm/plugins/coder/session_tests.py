@@ -1310,7 +1310,7 @@ def run_session_tests(cwd: Path, files: list[str], cancel: Optional[Callable[[],
         if reason := reason or own_run.cannot_start(cwd, test_program(cmd) or "", " ".join(cmd[1:])):
             outputs.append(outcome.leave(members, reason))
             continue
-        cmd, variables = own_run.offline(cmd)
+        cmd, variables = own_run.offline(cmd, cwd)
         try:
             launch = shell._launch_form(cmd)
         except shell.CommandNotRunnable as e:
