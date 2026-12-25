@@ -2647,15 +2647,6 @@ function _pluginNavButton(p, cls) {
     p.builtin && hasKey(key) ? key : "");
 }
 
-/** Rebuild the plugin portion of the nav rail from the active-with-a-tab
- *  plugins, then re-derive VIEWS and re-assert the active tab. */
-/* Show only the core tabs the current key's scopes grant. chat is the baseline
- * anchor and is NEVER hidden (chatting needs no scope); models/plugins/settings
- * render only when the key holds models:read / plugins:read / config:read. A tab
- * the key lacks is not shown at all (no show-then-"no access"). Driven by
- * /api/capabilities .core. If the active view becomes hidden (e.g. a remembered
- * Settings tab on a key without config:read), fall back to chat so the user is
- * never parked on an inaccessible view. */
 /** In place of the message box, the page of a key that may not chat says so and who can
  *  allow it. Once it is allowed the page loads anew with all a chat needs. */
 export function syncChatAllowed(allowed) {
@@ -2676,6 +2667,15 @@ const CHAT_RIGHT_POLL_MS = 30000;
 let _chatRightTimer = null;
 onLanguageReload(() => { if (!$("chat-not-allowed")?.hidden) syncChatAllowed(false); });
 
+/** Rebuild the plugin portion of the nav rail from the active-with-a-tab
+ *  plugins, then re-derive VIEWS and re-assert the active tab. */
+/* Show only the core tabs the current key's scopes grant. chat is the baseline
+ * anchor and is NEVER hidden (chatting needs no scope); models/plugins/settings
+ * render only when the key holds models:read / plugins:read / config:read. A tab
+ * the key lacks is not shown at all (no show-then-"no access"). Driven by
+ * /api/capabilities .core. If the active view becomes hidden (e.g. a remembered
+ * Settings tab on a key without config:read), fall back to chat so the user is
+ * never parked on an inaccessible view. */
 export function applyCoreTabVisibility(core) {
   if (!core) return;
   syncChatAllowed(core.chat !== false);
