@@ -186,7 +186,7 @@ def prepare(asset_id, *, signature=None, target_version=None, allow_unverified=F
             out.notes += _ready_older(root, new_folder, new_version, target_version)
         try:
             program = shared.copy_applier(
-                Path(__file__).resolve().parent if older else new_folder / "localm",
+                Path(__file__).resolve().parent if older or out.downgrade else new_folder / "localm",
                 work.path / "applier")
         except OSError as e:
             raise LocalmError("the update was not started; nothing was changed",

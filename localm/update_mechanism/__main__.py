@@ -56,6 +56,7 @@ def main(argv) -> int:
     filetimes = importlib.import_module(f"{NAME}.shared").also("filetimes")
     if filetimes is not None:
         filetimes.install()
+    return importlib.import_module(f"{NAME}.whole").main(argv)
     if (len(argv) == 3 or (len(argv) > 3 and argv[0] == "apply")) and argv[0] in (
             "check", "apply") and len(argv[2]) == 32 and set(argv[2]) <= set("0123456789abcdef"):
         applier = importlib.import_module(f"{NAME}.applier")
