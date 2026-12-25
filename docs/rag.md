@@ -205,9 +205,9 @@ It is used as soon as it is installed. With several rerankers, choose one in the
    scores count equally. If fewer than 80% of the pieces have embeddings, only the words count. The page shows
    **keywords and meaning** or **keywords only** for each collection.
 3. If a reranker is installed, it scores the best pieces again.
-4. Pieces that do not fit the question well enough are dropped. Up to four go to the model. With a reranker, its score decides.
-   Without one, a piece fits when its meaning is close to the question, or when it holds enough of the question's words. When a
-   question is about one word ("What does it say about treacle?"), every piece with that word fits.
+4. Pieces that do not fit the question well enough are dropped. Up to four go to the model. A piece fits when its meaning is
+   close to the question, or when it holds enough of the question's words. When a question is about one word ("What does it say
+   about treacle?"), every piece with that word fits. A reranker with a minimum score decides this by its score instead.
 
 The two small embedding models know only English. A question in German, French or Spanish is therefore looked up by its words
 first, and by meaning only when no piece fits. It finds little when it uses other words than the document.

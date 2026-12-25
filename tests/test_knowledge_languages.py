@@ -139,6 +139,7 @@ def test_two_words_of_which_one_stands_nowhere_are_no_hit(alone, lang):
 # ------------------------------------------------- the index
 
 GERMAN = "Die Kündigung ist mit einer Frist von drei Monaten möglich, und sie muss schriftlich sein."
+FRENCH = "Le chien que nous avons dans la maison est très gentil avec les enfants."
 ENGLISH = "The tenancy can be ended with three months of notice, and the notice has to be in writing."
 
 
@@ -191,23 +192,24 @@ def test_the_asking_words_repeat_nothing_that_is_left_out_anyway():
 
 
 @pytest.mark.parametrize("text, lang", [
-    ("Kosten Umzug Klavier", None), ("Kündigung ohne Grund", None), ("Was kostet die Kündigung ohne Grund?", "de"),
-    ("Combien coûte la réparation de mon vélo ?", "fr"), ("¿Precio?", "es"), ("Los Angeles to Las Vegas", None),
+    ("Kosten Umzug Klavier", None), ("Kündigung ohne Grund", None), (GERMAN, "de"), (FRENCH, "fr"), (ENGLISH, None),
+    ("¿Precio?", "es"), ("Los Angeles to Las Vegas", None), ("Chez Nous serves lunch from noon.", None),
     ("What is the EU AI Act?", None), ("MIT license", None), ("", None)])
-def test_two_small_words_tell_the_language_of_a_text(text, lang):
+def test_several_small_words_tell_the_language_of_a_text(text, lang):
     assert language_of(text) == lang
 
 
-@pytest.mark.parametrize("text, expected, otherwise, lang", [
-    ("Kündigung ohne Grund", "de", None, "de"), ("Kündigung ohne Grund", "fr", None, None), ("AI safety", "fr", None, None),
-    ("EU AI rules", "fr", None, None), ("Klavier", "de", "de", "de"), ("the piano", "de", "de", None), ("mon piano", "fr", "fr", "fr")])
-def test_the_languages_of_a_collection_help_to_tell_a_question(text, expected, otherwise, lang):
-    assert language_of(text, frozenset({expected}), otherwise) == lang
+@pytest.mark.parametrize("question, german, read_as", [
+    ("Kündigung ohne Grund", 4, "de"), ("Kündigung ohne Grund", 1, None), ("Kündigung ohne Grund", 0, None),
+    ("Wie kann ich kündigen?", 1, "de"), ("Klavier", 10, "de"), ("Klavier", 4, None), ("the piano", 10, None)])
+def test_a_question_needs_the_fewer_small_words_the_more_texts_are_in_its_language(question, german, read_as):
+    index = BM25([GERMAN] * german + [ENGLISH] * (10 - german), stop_words=ENGLISH_STOP_WORDS, languages=True)
+    assert index._read_as(question) == read_as
+    assert index.language("Klavier") is None
 
 
 # ------------------------------------------------- short and awkward questions
 
-FRENCH = "Le chien que nous avons dans la maison est très gentil avec les enfants."
 SAFETY = ["The AI model must be audited before release.", "Road safety: wear a helmet and a vest.", "Fire safety rules for the kitchen."]
 
 
@@ -215,6 +217,7 @@ SAFETY = ["The AI model must be audited before release.", "Road safety: wear a h
     ("AI safety", SAFETY, []), ("AI safety", [*SAFETY, FRENCH], []), ("ai", SAFETY, [0]),
     ("AI", ["AI EU summary table", "Another page"], [0]), ("MIT license", ["The MIT license allows reuse.", "A fishing license costs 10.", GERMAN], [0]),
     ("What is on page 3?", ["Invoice 3 was paid late.", "The garden has 3 apple trees."], []),
+    ("What is on page 2.1?", ["Buy 1 get 2 free.", "Nothing."], []), ("What isn't covered?", ["The pump isn't here today.", "Other"], []),
     ("Wie geht's?", ["Anna's bike is red.", "Tom's house is old.", GERMAN], []),
     ("tax filing", ["Tax rates for 2024", "Tax filing ends in May"], [1]),
     ("car insurance", ["Car insurance covers theft.", "Home insurance covers fire.", FRENCH], [0]),
@@ -245,8 +248,8 @@ def _embedded(tmp_path, monkeypatch, texts, cosines, model="bge-small-en-v1.5"):
 def test_words_fill_the_places_the_similarity_leaves_free(tmp_path, monkeypatch):
     texts = ["Notice period of the tenancy", "Tenancy notice and period, the form"] + [f"Something near number {n}" for n in range(4)]
     coll, embed = _embedded(tmp_path, monkeypatch, texts, [0.1, 0.2, 0.9, 0.88, 0.86, 0.1])
-    assert _found(coll, "notice period tenancy", embed_fn=embed)[:3] == [2, 3, 4]
-    assert _found(coll, "notice period tenancy", embed_fn=embed)[3] in (0, 1)
+    found = _found(coll, "notice period tenancy", embed_fn=embed)
+    assert len(found) == 4 and {2, 3, 4} < set(found)
 
 
 def test_an_english_model_is_asked_second_about_a_german_question(tmp_path, monkeypatch):
@@ -256,7 +259,53 @@ def test_an_english_model_is_asked_second_about_a_german_question(tmp_path, monk
     hits = coll.query(question, k=4, relevant_only=True, embed_fn=embed)
     assert [h["source"] for h in hits] == [0] and hits[0]["score"] == 1.0
     assert _found(coll, "Was kostet das Klavier?", embed_fn=embed) == [1, 2]
-    assert coll._lexical_index().plain().scores("ich und der")[1] > 0
+
+
+def test_an_english_question_to_a_mostly_german_collection_keeps_the_similarity(tmp_path, monkeypatch):
+    texts = [p["text"] for p in LANGS["de"]["passages"][:10]] + ["Rainy vacation days are lost.", "Staff get thirty days of annual leave."]
+    coll, embed = _embedded(tmp_path, monkeypatch, texts, [0.1] * 10 + [0.2, 0.95])
+    assert _found(coll, "vacation days", embed_fn=embed) == [11, 10]
+
+
+def test_the_places_are_shown_by_score_and_a_reranker_reads_the_filled_ones_too(tmp_path, monkeypatch):
+    texts = ["Notice period of the tenancy", "Tenancy notice and period, the form"] + [f"Something near number {n}" for n in range(2)]
+    coll, embed = _embedded(tmp_path, monkeypatch, texts, [0.1, 0.2, 0.9, 0.88])
+    hits = coll.query("notice period tenancy", k=4, relevant_only=True, embed_fn=embed)
+    assert len(hits) == 4 and [h["score"] for h in hits] == sorted((h["score"] for h in hits), reverse=True)
+    read = []
+
+    def rerank(_question, given):
+        read.extend(given)
+        return [float(len(given) - n) for n in range(len(given))]
+    assert len(_found(coll, "notice period tenancy", embed_fn=embed, rerank_fn=rerank)) == 4
+    assert sorted(read) == sorted(texts)
+
+    def broken(_question, _given):
+        raise RuntimeError("gone")
+    assert len(_found(coll, "notice period tenancy", embed_fn=embed, rerank_fn=broken, rerank_min_score=0.5)) == 4
+
+
+@pytest.mark.parametrize("keep", [None, range(0, 160, 3)])
+def test_the_plain_index_is_the_one_without_languages(keep):
+    texts = [p["text"] for lang in LANGS for p in LANGS[lang]["passages"]]
+    index = BM25(texts, stop_words=ENGLISH_STOP_WORDS, languages=True)
+    if keep is not None:
+        index, texts = index.visible(list(keep)), [texts[i] for i in keep]
+    plain, old, docs = index.plain(), BM25(texts, stop_words=ENGLISH_STOP_WORDS), list(range(len(texts)))
+    for lang in LANGS:
+        for p in LANGS[lang]["passages"][::4]:
+            assert plain.scores(p["same"]) == pytest.approx(old.scores(p["same"]))
+            assert plain.coverage(p["same"], docs) == pytest.approx(old.coverage(p["same"], docs))
+
+
+def test_a_hidden_document_changes_no_hit_for_others(tmp_path, monkeypatch):
+    texts = ["How to add a comment to a font", "The comment is short."]
+    shown = _collection(tmp_path, [{"id": n, "text": t} for n, t in enumerate(texts)])
+    whole = _collection(tmp_path, [{"id": n, "text": t} for n, t in enumerate([*texts, FRENCH, FRENCH, FRENCH])])
+    monkeypatch.setattr(whole, "_closed_sources", lambda: {2, 3, 4})
+    for question in ("comment font", "comment", "add font", "avec les enfants"):
+        strip = [[(h["text"], h["score"]) for h in c.query(question, k=4, relevant_only=True)] for c in (whole.open_view(), shown)]
+        assert strip[0] == strip[1]
 
 
 # ------------------------------------------------- collections that are there already

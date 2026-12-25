@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter
-from typing import Optional
+from typing import Mapping, Optional
 
 SMALL_WORDS: dict[str, frozenset[str]] = {
     "en": frozenset("""
@@ -59,16 +59,17 @@ SMALL_WORDS: dict[str, frozenset[str]] = {
 #: is about. Small words are not repeated here.
 ASKING_WORDS: dict[str, frozenset[str]] = {
     "en": frozenset("""
-        actually also am anybody anyone anywhere appear appears ask asked asking bit bye cheers come comes
-        compare compared comparing concerning cover covered covers d deal deals described describes detail
-        details document documents don everything exactly explained explains file files find get give gives
-        good great happen happens hear help here idea ideas info information involve involves involving
-        kindly let like ll look looking looks m maybe means mention mentioned mentions might more must name
-        need nice note noted notes now page pages paragraph part parts passage question re really regarding
-        related remember remind s said say saying says search section sections see shall show showing shown
-        shows somebody someone somewhere sorry stated summarise summarising summarize summarizing summary
-        sure t talk talks telling tells text today told topic trying ve versus wants whether whom whose
-        wonder wondering written yeah yes""".split()),
+        actually ain also am anybody anyone anywhere appear appears aren ask asked asking bit bye cheers
+        come comes compare compared comparing concerning couldn cover covered covers d deal deals described
+        describes detail details didn document documents doesn don everything exactly explained explains
+        file files find get give gives good great hadn happen happens hasn haven hear help here idea ideas
+        info information involve involves involving isn kindly let like ll look looking looks m maybe means
+        mention mentioned mentions might more must mustn name need nice note noted notes now page pages
+        paragraph part parts passage question re really regarding related remember remind s said say saying
+        says search section sections see shall shouldn show showing shown shows somebody someone somewhere
+        sorry stated summarise summarising summarize summarizing summary sure t talk talks telling tells
+        text today told topic trying ve versus wants wasn weren whether whom whose wonder wondering wouldn
+        written yeah yes""".split()),
     "de": frozenset("""
         absatz abschnitt angabe angaben auftaucht auskunft aussage aussagen bald beachten bedeuten bedeutet
         beschreib beschreibe beschreiben beschrieben betreff betrifft bisschen brauch brauche brauchen
@@ -134,7 +135,7 @@ _TELLS.update({f"'{_end}": "en" for _end in _ENGLISH_ENDS} | {f"{_begin}'": "fr"
 ORDINARY_IN_ENGLISH = _ELSEWHERE_A_WORD | frozenset("""
     ai al als alles au avec bis bist bitte comment como con das del dem des dies dir dos ein el ella ellas er era
     eras eso esta este eu eux font fue gar gern han hasta hast hay hier ici im ins ist je la las lass le les lo
-    los lui ma mach mal me mes mi mis mit moi mon mucho nada ne non nun nur ob os ou par para pas pero pues puis
+    los lui ma mach mal me mes mi mis mit moi mon mucho nada ne non notre nun nur ob os ou par para pas pero pues puis
     sa sais sans sea sei ser sera ses sin solo son sont soy su sur sus tan tanto tes ti todo toi ton tout tus um
     una une uno va vas vers von vor vous voy vu wen wo ya yo zu""".split())
 _FRENCH_LEFT_OUT = SMALL_WORDS["fr"] | _FRENCH_BEGINS
@@ -197,12 +198,11 @@ _ASKING_TELLS: dict[str, str] = {
     if not any(word in ASKING_WORDS[other] | SMALL_WORDS[other] for other in SMALL_WORDS if other != lang)}
 
 
-def language_of(text: str, expected: frozenset[str] = frozenset(), otherwise: Optional[str] = None) -> Optional[str]:
+def language_of(text: str, needs: Optional[Mapping[str, int]] = None) -> Optional[str]:
     """"de", "fr" or "es" when the small words of *text* tell more of it than of any other
-    language, else None. Two words are needed, for a language of *expected* one. Two words of
-    ORDINARY_IN_ENGLISH or ASKING_WORDS count as one, "ai" and "eu" not at all; an opening Spanish question
-    or exclamation mark is enough. *otherwise* is the answer when nothing in *text* tells
-    another language."""
+    language, else None. A word gives two points; one of ORDINARY_IN_ENGLISH or
+    ASKING_WORDS one, "ai" and "eu" none. *needs* are the points a language needs, 6 where
+    it names none. An opening Spanish question or exclamation mark is enough."""
     if "\u00bf" in text or "\u00a1" in text:
         return "es"
     points: Counter[str] = Counter()
@@ -211,12 +211,15 @@ def language_of(text: str, expected: frozenset[str] = frozenset(), otherwise: Op
     for word in set(re.findall(r"\w+", text.lower())) & _ASKING_TELLS.keys():
         points[_ASKING_TELLS[word]] += 1
     leading = points.most_common(2)
-    if not leading:
-        return otherwise
-    lang, most = leading[0]
-    if lang == "en" or len(leading) > 1 and most == leading[1][1]:
+    if not leading or leading[0][0] == "en" or len(leading) > 1 and leading[0][1] == leading[1][1]:
         return None
-    return lang if most >= (2 if lang in expected else 4) or lang == otherwise else None
+    lang, most = leading[0]
+    return lang if most >= (needs or {}).get(lang, 6) else None
+
+
+def tells_no_language(text: str) -> bool:
+    """Whether *text* holds no word that tells one of the languages."""
+    return not telling_words(text) - {"ai", "eu"}
 
 
 def left_out(lang: Optional[str]) -> frozenset[str]:

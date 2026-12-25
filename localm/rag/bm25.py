@@ -15,7 +15,7 @@ from collections import Counter
 from typing import Optional
 
 from localm.textlang import (
-    ASKING_WORDS, ORDINARY_IN_ENGLISH, SMALL_WORDS, language_of, left_out)
+    ASKING_WORDS, ORDINARY_IN_ENGLISH, SMALL_WORDS, language_of, left_out, tells_no_language)
 
 _K1 = 1.5
 _B = 0.75
@@ -76,8 +76,9 @@ QUERY_FILLER = frozenset(
 #: characters of a space-free script.
 _CJK_PHRASE_CHARS = 4
 
-#: Share of the indexed texts in one language from which a query is expected in it.
-_MOSTLY = 0.8
+#: Share of the indexed texts in one language from which one small word is enough for a
+#: query in it, and from which a query that tells no language is taken to be in it.
+_OFTEN, _MOSTLY = 0.2, 0.8
 
 _STEM_SUFFIXES = ("ing", "ed", "es", "s")
 
@@ -177,8 +178,10 @@ class BM25:
         self._foreign = frozenset(filter(None, self._langs or ()))
         self._small = {word: frozenset(lang for lang in self._foreign if word in left_out(lang))
                        for word in frozenset().union(*map(left_out, self._foreign))}
-        lang, count = Counter(self._langs or ()).most_common(1)[0] if self._langs else (None, 0)
-        self._mostly = lang if count >= _MOSTLY * self._n else None
+        shares = {lang: self._langs.count(lang) / self._n for lang in self._foreign} if self._langs else {}
+        self._mostly = next((lang for lang, share in shares.items() if share >= _MOSTLY), None)
+        # Points a query needs (textlang.language_of).
+        self._needs = {lang: 2 if share >= _OFTEN else 4 for lang, share in shares.items()}
         counting = self._lengths if self._langs is None else self._counting
         self._avg_len = (sum(counting) / self._n) if self._n else 0.0
 
@@ -245,22 +248,27 @@ class BM25:
         terms = tokenize(query, self._stop_words)
         if self._langs is None:
             return terms
-        own = left_out(self.language(query))
+        own = left_out(self._read_as(query))
         gone = self._small.keys() - ORDINARY_IN_ENGLISH
         return [t for t in terms if t not in own
                 and not (t in gone and not self._texts_with(t))] or terms
 
     def language(self, query: str) -> Optional[str]:
-        """"de", "fr" or "es" when *query* is in it, else None (``textlang.language_of``):
-        a language some indexed text is in is expected, and one that nearly all are in is
-        taken when the query tells none."""
-        return language_of(query, self._foreign, self._mostly)
+        """"de", "fr" or "es" when *query* tells that it is in it, else None
+        (``textlang.language_of``). It has to tell a language the more clearly, the fewer
+        of the indexed texts are in it."""
+        return language_of(query, self._needs)
+
+    def _read_as(self, query: str) -> Optional[str]:
+        """``language``, or the language nearly all indexed texts are in for a *query*
+        that tells none."""
+        return self._mostly if self._mostly and tells_no_language(query) else self.language(query)
 
     def subject(self, query: str) -> set[str]:
         """The counted terms of *query* (see ``coverage``) without the small words and
         the ``textlang.ASKING_WORDS`` (or their plural with s) of its language, English
         when none is told: what it is about."""
-        lang = self.language(query) or "en"
+        lang = self._read_as(query) or "en"
         asking, small = ASKING_WORDS[lang], SMALL_WORDS[lang]
         return {t for t in self._counted(query)
                 if t not in small and t not in asking and t.removesuffix("s") not in asking}

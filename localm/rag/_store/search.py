@@ -206,12 +206,12 @@ class _CollectionSearch:
         (``BM25.shares_phrase``), for a chunk with no calibrated cosine. A chunk that
         holds the one word a query is about (``BM25.subject``; no number and no single
         letter) always clears it. Chunks that clear the floor for a chunk without a cosine
-        follow those that clear it by their cosine. A query in German, French or Spanish on
+        take the places among the *k* (with *rerank_fn* among its candidates) that those
+        clearing it by their cosine leave free. A query in German, French or Spanish on
         a collection whose embedding model tells only English apart is judged and ranked by
         its words alone, and as with ``BM25.plain`` when no chunk clears the floor that way.
         One that ``asks_a_document`` is no reference to the conversation without *context*.
-        A query that ``refers_to_conversation``
-        keeps only hits over the strong cosine floor, and none without one. A
+        A query that ``refers_to_conversation`` keeps only hits over the strong cosine floor, and none without one. A
         query unrelated to the collection then returns [].
 
         With *rerank_fn*, the best *rerank_candidates* chunks by the blend above
@@ -278,7 +278,8 @@ class _CollectionSearch:
                 return self._relevant(text, _best_first(blended), plain, cosines,
                                       conversational, measured=pool), blended
             near = self._relevant(text, ranked, index, cosines, conversational, measured=pool)
-            return near + [i for i in by_words if i not in near], scores
+            held = set(near)
+            return near + [i for i in by_words if i not in held], scores
 
         gate_min = None
         if relevant_only and rerank_fn is not None and not conversational:
@@ -302,6 +303,8 @@ class _CollectionSearch:
             elif gate_min is not None:
                 order, scores = judged()
         order = order[:k]
+        if not reranked:
+            order.sort(key=lambda i: scores[i], reverse=True)
         return [
             {**self._chunks[i], "score": round(scores[i], 4),
              **({"rerank_score": round(reranked[i], 4)} if reranked else {})}
@@ -353,8 +356,9 @@ class _CollectionSearch:
         ``DEEP_LEXICAL_RELEVANCE_COVERAGE`` after them, or at any rank by holding
         every query word some chunk holds and a phrase of the query. A chunk known to
         be in German, French or Spanish needs only ``FOREIGN_LEXICAL_RELEVANCE_COVERAGE``
-        among the first. Whatever its rank and its cosine, a chunk with the only word
-        of ``BM25.subject`` clears it."""
+        among the first. Unless *conversational*, a chunk with the only word of
+        ``BM25.subject`` clears it whatever its rank and its cosine, when that is no number
+        and no single letter."""
         if not order:
             return []
         floors = deep = None
@@ -376,7 +380,8 @@ class _CollectionSearch:
         about = list(zip(index.coverage(text, order, subject),
                          index.matched_terms(text, order, subject), strict=True))
         single_word = len(tokenize(text)) == 1
-        one_word = len(subject) == 1 and all(len(t) > 1 and not t.isdigit() for t in subject)
+        named = any(len(t) > 1 and not t.isdigit() for t in subject)
+        one_word = named and len(subject) == 1
         head = len(order) if measured is None else measured
 
         def passes(rank: int, i: int, cov: float, terms: int) -> bool:
@@ -395,7 +400,7 @@ class _CollectionSearch:
                       else LEXICAL_RELEVANCE_COVERAGE)
             if conversational:
                 return False
-            if about[rank][1] >= LEXICAL_RELEVANCE_MIN_TERMS and about[rank][0] >= wanted:
+            if named and about[rank][1] >= LEXICAL_RELEVANCE_MIN_TERMS and about[rank][0] >= wanted:
                 return True
             if not (terms >= LEXICAL_RELEVANCE_MIN_TERMS or single_word):
                 return False
