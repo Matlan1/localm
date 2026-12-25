@@ -22,7 +22,7 @@
  "localm/plugins/coder/display.py": 1,
  "localm/plugins/coder/doctor.py": 3,
  "localm/plugins/coder/languages/linters.py": 2,
- "localm/plugins/coder/languages/testtools.py": 4,
+ "localm/plugins/coder/languages/testtools.py": 1,
  "localm/plugins/coder/memory.py": 3,
  "localm/plugins/coder/privacy.py": 2,
  "localm/plugins/coder/project_checks.py": 2,

@@ -4167,7 +4167,7 @@ class _LoopMixin:
             # A real check just passed, so the self-verification nudge has
             # nothing left to ask for and its writes count as verified.
             st.verify_nudged = True
-            state, why = _verify.unproven(cmd, code, output)
+            state, why = _verify.unproven(cmd, code, output, self.cwd)
             if state:
                 self._report_unproven(label, state, why)
                 return None
@@ -4267,7 +4267,7 @@ class _LoopMixin:
         if code == 125 or call is None and (stopped(outcome) or unknown_run(command, str(code), output) != RED):
             return call is not None
         state = "did not finish" if stopped(outcome) else "failed" if code else (
-            "unknown" if unproven(cmd, code, output)[0] else "passed")
+            "unknown" if unproven(cmd, code, output, self.cwd)[0] else "passed")
         before = self._newest_run()
         self._last_test_run, self._last_test_run_at = {"state": state, "detail": f"exit {code}" if code else ""}, time.time()
         self._session_tests.record(

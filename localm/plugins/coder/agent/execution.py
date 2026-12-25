@@ -2022,6 +2022,7 @@ class _ExecutionMixin:
         # run_tests gets the files this run wrote, whose language picks the runner.
         if call.name == "run_tests":
             args["_changed"] = [f["path"] for f in self._written_files()]
+            args["_failed"] = self._session_tests.failed_again()
 
         # Timed around the invocation ONLY, not the bookkeeping below, so this is
         # how long the tool took - the number the GUI shows next to the card.
@@ -2057,7 +2058,8 @@ class _ExecutionMixin:
         elif call.name == "read_file" and result.ok:
             self._files_read.add(str(call.args.get("path", "")).replace("\\", "/"))
             result = self._unchanged_read(call, result)
-        self._note_test_run(call, result, duration_s, began)
+        for ran_call, ran in [(dataclasses.replace(call, args=args), run) for args, run in result.runs] or [(call, result)]:
+            self._note_test_run(ran_call, ran, duration_s, began)
 
         if call.name in _LANGUAGE_NOTE_TOOLS and result.ok:
             result = self._with_language_note(call, result)
@@ -3139,7 +3141,7 @@ class _ExecutionMixin:
                     self._record_changed_file(path_arg, snapshot_old, call.name)
                     if Path(path_arg).suffix.lower() in _CODE_EXTS:
                         self._unverified_writes.add(path_arg)
-            elif call.name == "run_tests" and result.tests_ran:
+            elif call.name == "run_tests" and result.tests_ran and not call.args.get("tests"):
                 self._writes_were_tested()
             elif call.name == "run_shell" and not result.tests_state:
                 if may_run_tests(str(call.args.get("command", ""))):

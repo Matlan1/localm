@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Mapping, Optional
+from typing import Callable, Mapping, Optional
 
 # What the coder does with a file by its ending:
 #   counted   counted to order the languages of a mixed project
@@ -51,9 +51,9 @@ class TestTool:
     ``test``, ``own`` by a rule of its own in ``testresults.py``. ``labels``
     matches the start of the names its runs carry, ``covers`` holds the endings
     of the code such a run tests. ``project_files`` show that a folder uses it,
-    ``module_files`` that a folder below is a part of the same build. ``hint``
-    tells the model how to pick one test. ``by_class`` holds the option that picks test classes: the text before them,
-    for each one and between two. With the options ``offline`` and the variables ``offline_env`` it downloads nothing;
+    ``module_files`` that a folder below is a part of the same build. ``by_name``
+    maps each runner it starts to the function (``testpicks.py``) that turns the names of tests, as this runner prints them,
+    into its arguments. With the options ``offline`` and the variables ``offline_env`` it downloads nothing;
     with ``names_tests`` its output names each test, or holds the lines of the tests alone;
     with ``hides_passed`` it does not say which tests passed. ``picks`` matches an option that
     limits a run, ``value_options`` are those whose next word is a value, None
@@ -68,8 +68,7 @@ class TestTool:
     asks: str = ""
     project_files: tuple[str, ...] = ()
     module_files: tuple[str, ...] = ()
-    hint: str = ""
-    by_class: tuple[str, ...] = ()
+    by_name: Mapping[str, Callable[[list[str]], list[str]]] = field(default_factory=dict)
     offline: tuple[str, ...] = ()
     offline_env: tuple[tuple[str, str], ...] = ()
     names_tests: str = ""

@@ -770,3 +770,12 @@ someone who uses your server with a key that has the `coder` scope but not `code
 - Tests run with the project's own virtual environment (`.venv`, `venv` or `env`) if it has pytest. Other test tools are taken from
   `PATH`, never from inside the project, except `mvnw` and `gradlew`.
 - `/cd` keeps the MCP servers of the first folder. Those of the new folder start in the next session.
+
+## Running only the failed tests
+
+After a run with failures the agent can run just these: `run_tests` with `tests="failed"`, or `tests` with the names of tests, one per
+line, as a run prints them. It works with pytest, unittest, cargo, Go, Maven, Gradle, .NET, CTest, Meson, Jest, Vitest, Mocha, node,
+Deno and Bun, not with make.
+
+A name that matches no test is reported and does not count as passed. A green run of some tests does not
+replace the run of all of them: the agent still owes that before it is done.

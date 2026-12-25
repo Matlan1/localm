@@ -20,6 +20,7 @@ import pytest
 from localm.plugins.coder import child_limit
 from localm.plugins.coder.tools import parallel as par
 from localm.plugins.coder.tools.git import git_list_child_worktrees
+from tests._coder_agent import hold_the_real_agent
 
 
 # --------------------------------------------------------------------------
@@ -92,6 +93,7 @@ def fake_agent(monkeypatch):
     FakeAgent.behaviour = {}
     import localm.plugins.coder.agent as agent_mod
     import localm.plugins.coder.runner  # noqa: F401  (binds the real Agent before the patch)
+    hold_the_real_agent()
     monkeypatch.setattr(agent_mod, "Agent", FakeAgent)
     yield FakeAgent
     FakeAgent.seen_cwds = []
