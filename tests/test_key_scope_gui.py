@@ -195,8 +195,10 @@ class TestCapabilitiesEndpoint:
         pls = auth.create_key("pread", [S.PLUGINS_READ])["key"]
         with TestClient(scoped_app) as c:
             n = self._caps(c, narrow)["core"]
-            assert n == {"chat": True, "models": False,
+            assert n == {"chat": False, "models": False,
                          "plugins": False, "settings": False}
+            talker = auth.create_key("talker", [S.CHAT])["key"]
+            assert self._caps(c, talker)["core"] == {**n, "chat": True}
             assert self._caps(c, reader)["core"]["models"] is True
             assert self._caps(c, reader)["core"]["settings"] is False
             assert self._caps(c, cfg)["core"]["settings"] is True
