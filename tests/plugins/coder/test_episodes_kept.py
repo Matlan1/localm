@@ -349,6 +349,60 @@ def test_an_append_that_fails_part_way_is_taken_back(tmp_path, monkeypatch):
     assert file.read_bytes() == b"one\n"
 
 
+@pytest.mark.parametrize("refusals, stuck, says, left", [
+    (1, False, None, b"one\ntwo two two\nthree\n"),
+    (99, False, "in use", b"one"),
+    (99, True, "could not be taken back", b"one\ntwo t"),
+])
+def test_an_append_that_is_refused_leaves_the_file_whole(tmp_path, monkeypatch, refusals, stuck, says, left):
+    """The writing itself is refused after a part of it: once, always, and always while the
+    file cannot be cut back either."""
+    import builtins
+
+    from localm import storekit
+    file = tmp_path / "a.jsonl"
+    file.write_bytes(b"one")
+    monkeypatch.setattr(storekit, "_transient_backoff", lambda _attempt: None)
+    monkeypatch.setattr(storekit, "_is_transient_permission_error", lambda _e: True)
+    real, tries = builtins.open, []
+
+    class _Refused:
+        def __init__(self, fh):
+            self.fh, self.part = fh, False
+            tries.append(1)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            self.fh.close()
+
+        def __getattr__(self, name):
+            return getattr(self.fh, name)
+
+        def write(self, data):
+            if len(tries) > refusals:
+                return self.fh.write(data)
+            if self.part:
+                raise PermissionError(13, "in use")
+            self.part = True
+            return self.fh.write(bytes(data)[:6])
+
+        def truncate(self, size):
+            if stuck:
+                raise PermissionError(13, "in use")
+            return self.fh.truncate(size)
+    with monkeypatch.context() as m:
+        m.setattr(builtins, "open", lambda *a, **kw: _Refused(real(*a, **kw)))
+        if says is None:
+            jsonl.append_lines(file, ["two two two", "three"])
+        else:
+            with pytest.raises(OSError, match=says):
+                jsonl.append_lines(file, ["two two two", "three"])
+    assert file.read_bytes() == left
+    assert len(tries) == (2 if says is None else 1 if stuck else storekit._REPLACE_RETRIES)
+
+
 def test_append_and_write_keep_undecodable_bytes(tmp_path):
     file = tmp_path / "a.jsonl"
     jsonl.append_lines(file, ["one"])
