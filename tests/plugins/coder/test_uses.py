@@ -202,9 +202,7 @@ def test_a_header_is_read_as_c_or_as_cpp_whichever_reads_more(text, kinds):
     (".h", "class S { signals: void total(int v); };\n", [(1, "declared")])])
 def test_a_macro_before_a_call_or_a_block_is_no_declaration(ending, text, kinds):
     found = _find(text, ending)
-    assert [place for place in _kinds(found) if place[1] != "called"] == [place for place in kinds if place in _kinds(found)]
-    assert all(place in _kinds(found) or (place[0], "called") in _kinds(found) for place in kinds)
-    assert [use.line for use in found if use.kind == "declared"] == [line for line, kind in kinds if kind == "declared"]
+    assert [(use.line, use.kind == "declared") for use in found] == [(line, kind == "declared") for line, kind in kinds]
 
 
 def test_a_default_export_says_so():
