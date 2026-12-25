@@ -226,6 +226,7 @@ test("a download the check kept out shows why and offers to keep it instead of r
   const { fetchImpl, posts } = makeFetch(() => ({ downloads: [held], orphans: [] }),
     () => ({ ok: true, body: { status: "started", job_id: "j", spec: held.spec, note: "" } }));
   const { window: win } = loadApp({ fetchImpl });
+  await win.pollActivity();
   await win.loadInterrupted();
   win.showActivityDetails();
   const row = win.document.querySelector("#modal-body .interrupted-row");
