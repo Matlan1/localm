@@ -2997,6 +2997,7 @@
   "memory.updateFailed": "Impossible de modifier la mémoire : {message}",
   "memory.rememberUsage": "Utilisation : /remember <ce que LocaLM doit retenir>",
   "memory.remembered": "Mémorisé",
+  "memory.tabOnly": "Cette conversation reste dans cet onglet seulement, donc cela n'a pas été envoyé à la mémoire.",
   "memory.couldNotSave": "Enregistrement impossible : {message}",
   "memory.synth.running": "Lecture de la conversation…",
   "memory.synth.privacy": "En mode privé, rien n'est écrit dans la mémoire.",

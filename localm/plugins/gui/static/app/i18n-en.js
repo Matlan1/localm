@@ -2734,6 +2734,7 @@ export const I18N_EN = {
   "memory.updateFailed": "Could not update memory: {message}",
   "memory.rememberUsage": "Usage: /remember <fact>",
   "memory.remembered": "Remembered",
+  "memory.tabOnly": "This chat is kept in this tab only, so this was not sent to the memory.",
   "memory.couldNotSave": "Could not save: {message}",
   "memory.synth.running": "Reading your chat...",
   "memory.synth.privacy": "Memory writes are off in privacy mode.",

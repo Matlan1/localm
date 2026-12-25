@@ -2784,6 +2784,7 @@
   "memory.updateFailed": "Das Gedächtnis ließ sich nicht ändern: {message}",
   "memory.rememberUsage": "Verwendung: /remember <was LocaLM sich merken soll>",
   "memory.remembered": "Gemerkt",
+  "memory.tabOnly": "Diese Unterhaltung bleibt nur in diesem Tab, deshalb wurde das nicht ins Gedächtnis übernommen.",
   "memory.couldNotSave": "Nicht gespeichert: {message}",
   "memory.synth.running": "Die Unterhaltung wird gelesen…",
   "memory.synth.privacy": "Im Privatmodus wird nichts ins Gedächtnis geschrieben.",

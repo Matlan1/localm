@@ -195,25 +195,31 @@ def any_coder_session_is_privacy() -> bool:
 
 _REQUEST_PRIVACY: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "localm_request_privacy", default=False)
+_CHAT_KEPT: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "localm_chat_kept", default=False)
 
 
 @contextlib.contextmanager
-def request_privacy(private: bool = True):
+def request_privacy(private: bool = True, *, chat_kept: bool = False):
     """Mark the work done inside this block, in this thread or task, as part of
     a request whose own session mode is privacy when *private* is true; a false
     *private* changes nothing. While such a block is open,
     :func:`request_is_privacy` is True inside it and
     :func:`any_coder_session_is_privacy` is True process-wide and in the worker
-    children that follow the count."""
+    children that follow the count. *chat_kept* says that the request is a chat
+    whose own mode keeps it, so only the server's record is private
+    (:func:`request_chat_is_kept`)."""
     if not private:
         yield
         return
     token = _REQUEST_PRIVACY.set(True)
+    kept = _CHAT_KEPT.set(chat_kept)
     register_coder_session_mode(SessionMode.PRIVACY)
     try:
         yield
     finally:
         unregister_coder_session_mode(SessionMode.PRIVACY)
+        _CHAT_KEPT.reset(kept)
         _REQUEST_PRIVACY.reset(token)
 
 
@@ -221,6 +227,12 @@ def request_is_privacy() -> bool:
     """True inside a :func:`request_privacy` block, in the thread or task that
     entered it and in work started through :func:`carry_request_privacy`."""
     return _REQUEST_PRIVACY.get()
+
+
+def request_chat_is_kept() -> bool:
+    """True inside a :func:`request_privacy` block opened with *chat_kept*, and in
+    work started from it through :func:`carry_request_privacy`."""
+    return _CHAT_KEPT.get()
 
 
 def privacy_headers(private: bool) -> dict:
@@ -244,10 +256,11 @@ def carry_request_privacy(fn):
     itself."""
     if not request_is_privacy():
         return fn
+    kept = request_chat_is_kept()
 
     @functools.wraps(fn)
     def run(*args, **kwargs):
-        with request_privacy(True):
+        with request_privacy(True, chat_kept=kept):
             return fn(*args, **kwargs)
     return run
 
