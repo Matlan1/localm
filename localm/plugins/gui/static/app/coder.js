@@ -3750,7 +3750,7 @@ export function openSessionControls() {
  *  the running session; these routes reload it, which is the whole point.
  *
  *  NAMED openCoderMemoryModal, not openMemoryModal, and it must stay that way:
- *  settings-perf.js already exports openMemoryModal for the CHAT memory (facts
+ *  memory-window.js already exports openMemoryModal for the CHAT memory (facts
  *  remembered about the user), and these scripts share ONE global lexical
  *  environment - so the shorter name silently shadowed it and the chat memory
  *  chip stopped opening anything. Two different memories, two different names. */

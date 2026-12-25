@@ -1598,10 +1598,10 @@ is refused (`403`).
 
 | Route under `/api/memory` | What it does | Returns |
 |---|---|---|
-| `GET` | All facts, and suggested corrections | `text`, `items`, `corrections`, `writable`, `recall` and others |
+| `GET` | All facts, and suggested corrections | `text`, `items`, `corrections`, `writable`, `recall`, `limit` and others |
 | `PUT` | Saves an edited list: `{"text", "base"}` | `status`, `count`, `kept_newer` |
 | `POST /append` | Adds one: `{"text"}` | `status` (`appended` or `exists`), `id` |
-| `PATCH /{id}` | Changes its `text` or `importance` | `status`, `item` |
+| `PATCH /{id}` | Changes its `text` or `importance`. A changed text counts as typed by you. With `base`, the text you started from, a fact that was changed meanwhile stays (`409`, with the fact in `changed`). | `status`, `item` |
 | `DELETE /{id}` | Deletes it. Works in privacy mode. | `status` (`deleted` or `absent`), `id`, `item`, `next` |
 | `POST /back` | Undoes a delete. Send the fields of the `item` that `DELETE` returned, and its `next`. | `status` (`back` or `exists`), `item` |
 | `POST /corrections/{id}/accept`, `.../reject` | Applies or drops a suggestion | `status`, `id`, `target_id`, `action` |
@@ -1613,9 +1613,10 @@ is refused (`403`).
   facts you did not change are not touched. A line that begins with two spaces belongs to the fact above it.
 - An item has `id`, `text`, `importance`, `source`, `kind`, `uses`, `created` and `updated`. A correction has `id`, `action`,
   `proposed_text`, `target_id`, `target_text`, `confidence`, `created` and `target_updated`.
-- `recall` says whether chats get the facts. That is a setting, and privacy mode has one of its own.
-- `embedder_missing` in the list names an embedding model that is not installed. `embedder_partial` is how many bytes of it a stopped
-  download has left.
+- `recall` says whether chats get the facts. That is a setting, and privacy mode has one of its own. `limit` is the number of characters
+  a fact can have.
+- `embedder_missing` in the list names an embedding model that is not installed. `embedder_bytes` is its size, and `embedder_partial` how
+  many bytes of it a stopped download has left.
 - `POST /consolidate` with `messages` leaves out what LocaLM has already learned from. When nothing is left, `status` is `ask`. Send
   `again: true` to have it read once more; facts that were deleted can come back then.
 - One request reads up to about 8,000 characters. `more` in the answer says that some is left. `read` holds a mark for each user message

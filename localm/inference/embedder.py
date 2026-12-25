@@ -928,6 +928,10 @@ def _partials(scratch: Path) -> list[Path]:
     return [p for p in scratch.rglob("*.incomplete") if p.is_file()] if scratch.is_dir() else []
 
 
+#: The size of the file each known embedding model is downloaded as.
+EMBEDDING_FILE_BYTES = {"bge-small-en-v1.5": 24_808_576, "nomic-embed-text-v1.5": 84_106_624}
+
+
 def partial_download_bytes(name: str) -> int:
     """How much of the known embedding model *name* a stopped download left; 0 when
     nothing. Never raises."""

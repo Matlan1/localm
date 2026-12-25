@@ -25,7 +25,7 @@ test("/remember names the length and the text goes back into the message box", a
   const window = page(TOO_LONG);
   await window.rememberFact("How we write reports");
   const said = window.document.getElementById("toast").textContent;
-  assert.match(said, /^Could not save: this text has 612 characters, and one fact can have at most 500\./);
+  assert.match(said, /^Could not save: this text has 612 characters, and one memory can have at most 500\./);
   assert.equal(window.document.getElementById("chat-input").value, "/remember How we write reports");
 });
 
@@ -34,22 +34,6 @@ test("/remember says so when the fact is already there and leaves the box empty"
   await window.rememberFact("I like tea");
   assert.match(window.document.getElementById("toast").textContent, /Already in memory: I like tea/);
   assert.equal(window.document.getElementById("chat-input").value, "");
-});
-
-test("the memory window stays open, keeps the text and says which fact is too long", async () => {
-  const window = page(TOO_LONG);
-  await window.refreshMemory();
-  await window.openMemoryModal();
-  const box = window.document.querySelector("#modal-body textarea");
-  box.value = "- old fact\n- typed";
-  [...window.document.querySelectorAll("#modal-body button")].find((b) => b.className.includes("btn-primary")).click();
-  await flush();
-  assert.notEqual(window.document.getElementById("modal").style.display, "none");
-  assert.equal(box.value, "- old fact\n- typed");
-  assert.match(window.document.getElementById("toast").textContent, /How we write reports/);
-  assert.doesNotMatch(JSON.stringify(window.recentGuiErrors()), /How we write/);
-  assert.match(window.document.getElementById("modal-body").textContent,
-    /Not saved\. The fact that begins "How we write reports: first the" has 612 characters.*Nothing was changed\./);
 });
 
 test("the reply names what was too long and what was not saved", () => {

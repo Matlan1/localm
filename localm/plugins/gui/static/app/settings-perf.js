@@ -2828,72 +2828,44 @@ export function reconcileActiveView() {
 
 /* ---- assistant memory ---- */
 
-export const memory = { text: "", writable: false, corrections: [],
-                         canDownloadEmbedder: false, embedderModel: null,
-                         embedderMissing: null };
+export const memory = { items: [], writable: false, recall: false, limit: 500, corrections: [],
+                         canDownloadEmbedder: false, embedderMissing: null,
+                         embedderPartial: 0, embedderBytes: 0 };
 
 /** Read /api/memory into ``memory``. *isCurrent* is checked after each read;
- *  once it returns false nothing is written. */
+ *  once it returns false nothing is written. Returns whether it was read. */
 export async function refreshMemory(isCurrent = () => true) {
   try {
-    const r = await fetch("/api/memory", { headers: authHeaders() });
-    if (!r.ok || !isCurrent()) return;
+    const r = await fetch("/api/memory", { headers: authHeaders(privateChatHeader()) });
+    if (!r.ok || !isCurrent()) return false;
     const data = await r.json();
-    if (!isCurrent()) return;
-    memory.text = data.text || "";
+    if (!isCurrent()) return false;
+    memory.items = Array.isArray(data.items) ? data.items : [];
     memory.writable = !!data.writable;
+    // Whether the model gets memories that fit.
+    memory.recall = !!data.recall;
+    // The characters one memory can have.
+    memory.limit = data.limit || 500;
     // Pending supersede proposals: the system spotted a later statement that
-    // contradicts a saved fact but never auto-overwrites it (memory-audit [9]).
+    // contradicts a saved fact but never auto-overwrites it.
     memory.corrections = Array.isArray(data.corrections) ? data.corrections : [];
     // Semantic recall degraded to lexical-only for lack of an installed
     // embedding model, and this caller could fetch it in one click.
     memory.canDownloadEmbedder = !!data.can_download_embedder;
-    memory.embedderModel = data.embedder_model || null;
     memory.embedderMissing = data.embedder_missing || null;
-  } catch { /* server unreachable */ }
-}
-
-function _relAge(tsSeconds) {
-  // A short "last confirmed N ago" for the staleness affordance. Empty when the
-  // timestamp is missing or in the future (clock skew).
-  if (!tsSeconds) return "";
-  const secs = Date.now() / 1000 - Number(tsSeconds);
-  if (!(secs > 0)) return t("memory.age.justNow");
-  const day = 86400;
-  if (secs < 3600) return t("memory.age.minutes", { count: Math.max(1, Math.round(secs / 60)) });
-  if (secs < day) return t("memory.age.hours", { count: Math.round(secs / 3600) });
-  if (secs < 30 * day) return tn("memory.age.days", Math.round(secs / day));
-  return tn("memory.age.months", Math.round(secs / (30 * day)));
-}
-
-export async function resolveCorrection(cid, accept) {
-  // Accept (apply the update/delete, old value archived + recoverable) or reject
-  // (keep the fact, reset its staleness). The user decides; a distilled candidate
-  // never silently overwrites a user-typed fact (memory-audit 2026-07-02 [9]).
-  try {
-    const r = await fetch(
-      "/api/memory/corrections/" + encodeURIComponent(cid) +
-        (accept ? "/accept" : "/reject"),
-      { method: "POST", headers: authHeaders() });
-    const data = await r.json();
-    if (!r.ok) throw memoryRefusal(data, r);
-    await refreshMemory();
-    toast(t(accept ? "memory.correctionApplied" : "memory.suggestionDismissed"));
-    return data;
-  } catch (e) {
-    toast(t("memory.updateFailed", { message: e.message }), true);
-  }
+    // Bytes of the search model, and how many a stopped download left.
+    memory.embedderBytes = data.embedder_bytes || 0;
+    memory.embedderPartial = data.embedder_partial || 0;
+    return true;
+  } catch { return false; /* server unreachable */ }
 }
 
 /** The error for the refused memory request *data* answers, in the page's language when
- *  a fact is too long: *key* is the sentence, it gets `count`, `limit` and `begins`. */
-function memoryRefusal(data, r, key = "memory.tooLong") {
+ *  a memory is too long. */
+export function memoryRefusal(data, r) {
   const long = data.too_long;
-  const e = new Error(long ? t(key, { count: long.chars, limit: long.limit, begins: long.begins })
+  return new Error(long ? t("memory.tooLong", { count: long.chars, limit: long.limit })
     : data.detail || r.statusText);
-  e.recorded = long ? t("memory.couldNotSave",
-    { message: t("memory.tooLong", { count: long.chars, limit: long.limit }) }) : "";
-  return e;
 }
 
 /** Saves *fact* for `/remember`. One that was not saved goes back into the message box
@@ -2922,7 +2894,7 @@ export async function rememberFact(fact) {
 }
 
 /** Asks the server to handle a request as private while this page is in privacy mode. */
-function privateChatHeader() {
+export function privateChatHeader() {
   return chat.privacy ? { "X-Localm-Session-Mode": "privacy" } : {};
 }
 
@@ -2942,206 +2914,6 @@ export function memoryConversation(conv = currentConv()) {
     }
   }
   return rows;
-}
-
-export async function synthesizeMemoryNow(statusEl) {
-  // Manual trigger of the same consolidation the background pass runs, for
-  // immediate feedback (a tester can chat, then click this and watch facts
-  // appear). Reads the conversation on screen; needs a loaded model (the route
-  // 503s otherwise). A chat held in this tab only is not sent.
-  const conv = currentConv();
-  if (conv && conv.tabOnly) {
-    if (statusEl) statusEl.textContent = t("memory.tabOnly");
-    toast(t("memory.tabOnly"));
-    return;
-  }
-  if (statusEl) statusEl.textContent = t("memory.synth.running");
-  try {
-    const r = await fetch("/api/memory/consolidate", {
-      method: "POST", headers: authHeaders(privateChatHeader()),
-      body: JSON.stringify({ messages: memoryConversation() }),
-    });
-    const data = await r.json();
-    if (!r.ok) throw new Error(data.detail || r.statusText);
-    await refreshMemory();
-    const n = data.added || 0;
-    const msg = data.status === "skipped"
-      ? t(data.reason === "privacy" ? "memory.synth.privacy" : "memory.synth.nothingNew")
-      : (n ? tn("memory.synth.added", n) : t("memory.synth.noFacts"));
-    const note = data.archive_failed ? t("memory.synth.archiveFailed")
-      : data.evicted_user ? tn("memory.synth.evicted", data.evicted_user) : "";
-    const shown = data.reason === "archive" ? note : [msg, note].filter(Boolean).join(" ");
-    if (statusEl) statusEl.textContent = shown;
-    toast(shown, !!data.archive_failed);
-    return data;
-  } catch (e) {
-    const msg = t("memory.synth.failed", { message: e.message });
-    if (statusEl) statusEl.textContent = msg;
-    toast(msg, true);
-  }
-}
-
-export async function downloadMemoryEmbedder(btn) {
-  // One-time fetch of the configured embedding model via the SAME route the
-  // Knowledge page's "Download now" button uses (POST /api/rag/embedding/download).
-  // Writes nothing: no model switch, no config change.
-  const label = t("memory.embedder.downloadButton", { model: memory.embedderModel });
-  if (btn) { btn.disabled = true; btn.textContent = t("memory.embedder.downloading"); }
-  let success = false;
-  try {
-    const r = await fetch("/api/rag/embedding/download",
-                          { method: "POST", headers: authHeaders() });
-    const data = await r.json();
-    if (!r.ok) throw new Error(data.detail || r.statusText);
-    if (data.job_id) {
-      const end = await streamJob(data.job_id, (text) => {
-        const line = String(text || "").trim();
-        if (btn && line) btn.textContent = line;
-      });
-      success = end.status === "done";
-      toast(t(success ? "memory.embedder.ready" : "memory.embedder.incomplete"), !success);
-    } else {
-      success = true;                    // already installed
-      toast(t("memory.embedder.alreadyInstalled"));
-    }
-    await refreshMemory();
-  } catch (e) {
-    toast(t("memory.embedder.downloadFailed", { message: e.message }), true);
-  } finally {
-    if (btn && !success) { btn.disabled = false; btn.textContent = label; }
-  }
-  return success;
-}
-
-/** Open the memory dialog on a fresh copy of memory. Save sends the text the
- *  dialog showed as its base, so a fact added meanwhile is never deleted. */
-export async function openMemoryModal() {
-  await refreshMemory();
-  let base = memory.text;
-  openModal(t("memory.modal.title"), (body) => {
-    body.appendChild(el("div", "sub",
-      t(memory.writable ? "memory.modal.writable" : "memory.modal.readOnly")));
-    if (memory.canDownloadEmbedder) {
-      const hint = el("div", "sub", t("memory.embedder.hint", { model: memory.embedderModel }));
-      hint.style.marginTop = "6px";
-      body.appendChild(hint);
-      const dlBtn = el("button", "btn-secondary",
-        t("memory.embedder.downloadButton", { model: memory.embedderModel }));
-      dlBtn.id = "mem-embed-download";
-      dlBtn.style.marginTop = "6px";
-      dlBtn.onclick = async () => {
-        if (await downloadMemoryEmbedder(dlBtn)) { hint.remove(); dlBtn.remove(); }
-      };
-      body.appendChild(dlBtn);
-    } else if (memory.embedderMissing) {
-      const hint = el("div", "sub",
-        t("memory.embedder.setupHint", { model: memory.embedderMissing }));
-      hint.id = "mem-embed-setup-hint";
-      hint.style.marginTop = "6px";
-      body.appendChild(hint);
-    }
-    const ta = document.createElement("textarea");
-    ta.value = memory.text;
-    ta.rows = 14;
-    ta.style.width = "100%";
-    ta.readOnly = !memory.writable;
-    body.appendChild(ta);
-    if (memory.writable) {
-      const status = el("div", "sub", "");
-      status.style.marginTop = "8px";
-      const row = el("div");
-      row.style.cssText = "margin-top:10px;display:flex;gap:8px;align-items:center";
-      const save = el("button", "btn-primary", t("settings.save"));
-      save.onclick = async () => {
-        try {
-          const r = await fetch("/api/memory", {
-            method: "PUT", headers: authHeaders(),
-            body: JSON.stringify({ text: ta.value, base }),
-          });
-          const data = await r.json();
-          if (!r.ok) throw memoryRefusal(data, r, "memory.tooLongInList");
-          await refreshMemory();
-          const saved = data.kept_newer
-            ? t("memory.savedKeptNewer", { count: data.kept_newer })
-            : t("memory.saved");
-          toast(data.suggestions_lost ? saved + " " + t("memory.suggestionsLost") : saved);
-          $("modal").style.display = "none";
-        } catch (e) {
-          const why = e.recorded ? e.message : t("memory.saveFailed", { message: e.message });
-          status.textContent = why;
-          toast(why, true, false, e.recorded);
-        }
-      };
-      // btn-secondary: `.btn` has no rule in style.css and rendered native.
-      const synth = el("button", "btn-secondary", t("memory.synth.button"));
-      synth.title = t("memory.synth.title");
-      synth.onclick = async () => {
-        synth.disabled = true;
-        await synthesizeMemoryNow(status);
-        ta.value = memory.text;              // reflect any newly-added facts
-        base = memory.text;
-        synth.disabled = false;
-      };
-      row.appendChild(save);
-      row.appendChild(synth);
-      body.appendChild(row);
-      body.appendChild(status);
-
-      // Suggested corrections: the system found a later statement contradicting a
-      // saved (user-typed) fact. It never auto-overwrites - you accept or reject
-      // each one (memory-audit 2026-07-02 [9]).
-      const corrWrap = el("div");
-      corrWrap.style.marginTop = "16px";
-      body.appendChild(corrWrap);
-      const renderCorrections = () => {
-        corrWrap.textContent = "";
-        const list = memory.corrections || [];
-        if (!list.length) return;
-        corrWrap.appendChild(el("div", "sub", t("memory.corrections.head", { count: list.length })));
-        for (const c of list) {
-          const card = el("div");
-          card.style.cssText =
-            "margin-top:8px;padding:8px 10px;border:1px solid var(--border,#3a3a3a);" +
-            "border-radius:6px";
-          const was = el("div", undefined, c.target_text || "");
-          was.style.cssText = "text-decoration:line-through;opacity:.65";
-          card.appendChild(was);
-          card.appendChild(el("div", undefined, c.action === "delete"
-            ? t("memory.corrections.noLongerTrue")
-            : "→ " + (c.proposed_text || "")));
-          const age = _relAge(c.target_updated);
-          if (age) card.appendChild(el("div", "sub", t("memory.corrections.lastConfirmed", { age })));
-          const btns = el("div");
-          btns.style.cssText = "margin-top:6px;display:flex;gap:8px";
-          const acc = el("button", "btn-primary",
-            t(c.action === "delete" ? "memory.corrections.forget" : "memory.corrections.apply"));
-          acc.onclick = async () => {
-            acc.disabled = true;
-            await resolveCorrection(c.id, true);
-            ta.value = memory.text;              // an applied update changes the list
-            renderCorrections();
-          };
-          // btn-secondary: the decline half of the primary/secondary pair. With
-          // the old `.btn` (no rule in style.css) this rendered as a native OS
-          // button directly beside the accent-filled primary above it.
-          const rej = el("button", "btn-secondary", t("memory.corrections.keep"));
-          rej.onclick = async () => {
-            rej.disabled = true;
-            await resolveCorrection(c.id, false);
-            renderCorrections();
-          };
-          btns.appendChild(acc);
-          btns.appendChild(rej);
-          card.appendChild(btns);
-          corrWrap.appendChild(card);
-        }
-      };
-      renderCorrections();
-      // Reflect any corrections a fresh synthesis surfaced.
-      const origSynth = synth.onclick;
-      synth.onclick = async () => { await origSynth(); renderCorrections(); };
-    }
-  });
 }
 
 /* ---- prompt library (personas) ---- */
