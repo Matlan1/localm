@@ -47,16 +47,17 @@ async function open(replay) {
 }
 
 test("after a lost connection the feed carries on, nothing missing and nothing twice", async () => {
-  const { conns, lines } = await open(false);
+  const { conns, s } = await open(false);
+  const word = (seq, w) => ({ type: "token", text: w, seq });
   assert.equal(conns[0].how, "after=0");
-  conns[0].send(text(1, "one"), text(2, "two"));
+  conns[0].send(word(1, "one "), word(2, "two "));
   await wait(20);
   conns[0].end();
   await wait(20);
   assert.equal(conns[1].how, "after=2");
-  conns[1].send(text(2, "two"), text(3, "three"));
+  conns[1].send(word(2, "two "), word(3, "three"));
   await wait(20);
-  assert.deepEqual(lines(), ["one", "two", "three"]);
+  assert.equal(s.liveText, "one two three");
 });
 
 test("reset draws the feed anew", async () => {
