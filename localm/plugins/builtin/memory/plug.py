@@ -1427,11 +1427,9 @@ def synthesis_skip_reason() -> str | None:
 
 def skipped_because(reason: str | None) -> str:
     """The sentence for a pass that did nothing for *reason*."""
-    if reason == "privacy":
-        return "Nothing was learned: in privacy mode LocaLM keeps no chats to learn from."
-    if reason == "no_sessions":
-        return "Nothing was learned: nothing is saved that this job may read."
-    return f"Nothing was learned ({reason})."
+    why = {"privacy": "in privacy mode LocaLM keeps no chats to learn from",
+           "no_sessions": "nothing is saved that this job may read"}.get(reason or "", reason)
+    return f"Nothing was learned: {why}."
 
 
 _PASS_LOCKS: dict[str, _threading.RLock] = {}
@@ -2152,9 +2150,9 @@ _LEARNING_LOGGED: dict[str, str] = {}
 
 def _begin_to_read(principal: str | None) -> None:
     """Keep for the memory of *principal* from when on the session logs are read."""
-    source = learning_from(principal)
-    if source == "privacy":
+    if not _persist_enabled():
         return
+    source = learning_from(principal)
     from localm.debuglog import logger
     from localm.memory import position
     path = _chat_store(principal).path
