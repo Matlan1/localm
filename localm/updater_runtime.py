@@ -35,7 +35,7 @@ KEPT_RECORD = au.RUNTIME_KEPT_RECORD
 #: The ``why`` of a record made because the card of the runtime was not in the machine, or
 #: had no driver, and what is said about it at a later look.
 NO_CARD = "no graphics card it can use is in this PC now"
-NO_DRIVER = "Windows has no working driver for its graphics card"
+NO_DRIVER = f"{'Windows' if sys.platform == 'win32' else 'Linux'} has no working driver for its graphics card"
 AWAY = {NO_CARD: "its graphics card was not in the PC at the last update; once the card is back",
         NO_DRIVER: "its graphics card had no working driver at the last update; once it has one"}
 

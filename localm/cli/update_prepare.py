@@ -146,7 +146,7 @@ def _prepare_runtime(root: Path, update_id: str, plan: dict, out: dict, say: Say
         kept = f"kept the {backend} runtime {plan['current']}: no graphics card it can use is in this PC now."
         if card_family._BACKEND_MAKER.get(backend) in hwdetect.detect().driverless:
             why, back = ur.NO_DRIVER, f"Once it has one: localm setup-llama --backend {backend} --force"
-            kept = f"kept the {backend} runtime {plan['current']}: Windows has no working driver for its graphics card."
+            kept = f"kept the {backend} runtime {plan['current']}: {ur.NO_DRIVER}."
         out["notes"].append(
             f"{kept} {back}"
             if plan["away"] == backend else

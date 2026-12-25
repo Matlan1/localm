@@ -614,6 +614,10 @@ def _check_gpu_verdict(find_binary_dir, lib_healthy: bool, smi_or_torch_gpu: boo
                           f"{tag} - used for inference")
             return True
         console.print(f"  {_WARN_SYM}  GPU: none in the loaded runtime{tag} - CPU mode only")
+        from localm import hwdetect
+        if backend == "vulkan" and any(map(hwdetect.label_vendor, hwdetect.detect().other_gpus)):
+            console.print("     Vulkan finds no card with Linux' own driver nouveau. Install NVIDIA's "
+                          "driver, then LocaLM can use the card.")
         return False
 
     # (2) No device registry (older build) or the probe could not enumerate:
