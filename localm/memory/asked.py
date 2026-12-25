@@ -127,6 +127,8 @@ char ::= [^"\\\x00-\x1F] | "\\\"" | "\\\\"
 _WORD_RE = re.compile(r"[^\W_]+")
 _SIGNED_WORD_RE = re.compile(r"[+\-]?\w+(?:[+\-](?!\w))?")
 _KEEP_RE = re.compile(r'\{\s*"wants"\s*:\s*"keep"')
+# "dass Jonas am 17.2. ..." without the word that joined it to the request.
+_THAT_RE = re.compile(r"^(?:da(?:ss|ß)\s+|que\s+|qu['\u2019]|that\s+(?=(?:i|my|we|our)\b))", re.IGNORECASE)
 _PLAIN = str.maketrans({"\u2019": "'", "\u2018": "'", "\u201c": '"', "\u201d": '"', "\u201e": '"'})
 
 
@@ -190,7 +192,7 @@ def read_answer(raw: str, text: str) -> Optional[str]:
     keep = " ".join(str(got.get("what") or "").split()).strip(" ,;:")
     piece = _piece(keep, own) if len(_WORD_RE.findall(keep)) >= 2 and not only_asks(keep) else ""
     if piece:
-        return piece
+        return _THAT_RE.sub("", piece)
     whole = without_tasks(own)
     return None if only_asks(whole) else whole if len(whole) <= MAX_KEPT_CHARS else ""
 

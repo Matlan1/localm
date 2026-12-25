@@ -186,6 +186,7 @@ def _keep(what):
 @pytest.mark.parametrize("message, what, kept", [
     ("I'm not allergic to nuts but to milk, keep in mind", "I'm allergic to nuts", "I'm not allergic to nuts but to milk, keep in mind"),
     ("We meet on Friday, not Monday, note it down", "We meet on Monday", "We meet on Friday, not Monday, note it down"),
+    ("Speicher bitte mal ab, dass Jonas am 17.2. zum Arzt muss", "dass Jonas am 17.2. zum Arzt muss", "Jonas am 17.2. zum Arzt muss"),
     ("My blood type is A-. save that", "My blood type is A", "My blood type is A-. save that"),
     ("My blood type is A-. save that", "My blood type is A-", "My blood type is A-"),
     ("my store number is 5512, hold on to that. And now write me a poem about Rome", "my store number is 5512", "my store number is 5512"),
