@@ -145,7 +145,7 @@ def test_the_offered_size_is_the_manifests():
 
 
 def test_missing_packages_are_named_only_where_they_can_be_built(monkeypatch):
-    manager = PluginManager()
+    manager = PluginManager(None)
     monkeypatch.setattr(own_env, "supported", lambda env: True)
     monkeypatch.setattr(catalog, "_nvidia_linux", lambda: True)
     assert manager.plugin_missing_deps("exllama") == ["exllama's own packages (4.7 GB download)"]
