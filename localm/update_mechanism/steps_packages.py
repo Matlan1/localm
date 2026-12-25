@@ -268,6 +268,13 @@ def _requirements(root, wanted: Iterable) -> tuple:
     return lines, indexes, other, places
 
 
+def _amd_builds(root, venv: Path, wanted: list) -> tuple:
+    """``updater_components.amd_builds`` of the packages *wanted*, less those the lock of the
+    install at *root* names. The index is "" when nothing in *venv* tells the family."""
+    urls = {k: str((e.get("source") or {}).get("url") or "") for k, e in _locked(root).items()}
+    return shared.updater_components.amd_builds(venv, wanted, urls)
+
+
 def index_args(argvs: Iterable) -> list:
     """The index options of the ``pip install`` command lines *argvs*."""
     out: list = []
@@ -312,6 +319,7 @@ def reinstall(root, update_id: str, step: str, wanted: Iterable, uv, *, env: Map
     venv = disk.real_folder(Path(root) / mover.VENVS[step])
     work = mover.work_folder(root, update_id)
     commands: list = []
+    amd_index, amd = "", []
     if disk.lstat(venv / "pyvenv.cfg") is None:
         if step != mover.PACKAGES:
             raise Refused(f"{venv} is not a Python environment any more")
@@ -327,11 +335,13 @@ def reinstall(root, update_id: str, step: str, wanted: Iterable, uv, *, env: Map
                 str(uv), "pip", "install", "--no-config", "--no-deps", "--reinstall", *offline,
                 "--python", disk.short_path(python_in(venv)), "-e", disk.short_path(
                     disk.real_folder(root))])
+        amd_index, amd = _amd_builds(root, venv, wanted)
         lines, registries, other, places = _requirements(
-            root, [w for w in wanted if canon(w[0]) != packages._OWN])
+            root, [w for w in wanted if canon(w[0]) != packages._OWN and w not in amd])
         first = [a for n, r in enumerate(registries)
                  for a in ("--extra-index-url" if n else "--index-url", r)]
-        for name, text, options in (("locked.txt", lines, ["--require-hashes", *first]),
+        for name, text, options in (("amd.txt", [f"{n}==={v}" for n, v in amd if amd_index], ["--index-url", amd_index]),
+                                    ("locked.txt", lines, ["--require-hashes", *first]),
                                     ("other.txt", other, [
                                         *indexes, *_own_indexes(other),
                                         *(a for r in places for a in ("--extra-index-url", r))])):
@@ -347,6 +357,9 @@ def reinstall(root, update_id: str, step: str, wanted: Iterable, uv, *, env: Map
         if code != 0:
             named = ", ".join(f"{n} {v}" for n, v in wanted)
             raise Refused(f"{named} could not be installed again: {packages._last(output)}")
+    if amd and not amd_index:
+        raise Refused("AMD's PyTorch cannot be fetched again: what is left of it does not "
+                      "say which AMD cards it was made for")
 
 
 def reinstaller(root, uv, *, env: Mapping, options: Callable[[str, str], Mapping],
