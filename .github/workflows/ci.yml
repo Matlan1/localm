@@ -1435,8 +1435,9 @@ jobs:
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       - name: Install what the check itself needs
         run: |
+          pip install --require-hashes --no-deps -r .github/requirements/editable.txt
           uv export --quiet --locked --no-emit-project -o "$RUNNER_TEMP/requirements.txt"
-          pip install --require-hashes --no-deps -r "$RUNNER_TEMP/requirements.txt"
+          pip install --require-hashes --no-deps --no-build-isolation -r "$RUNNER_TEMP/requirements.txt"
       - name: Update the last release to this build, start it, go back
         env:
           GH_TOKEN: ${{ github.token }}
