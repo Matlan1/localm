@@ -4072,7 +4072,7 @@
   "settings.perf.maxResidentLabel": "Máx. de modelos cargados",
   "settings.perf.maxResidentPlaceholder": "sin límite",
   "settings.perf.maxResidentRangeToast": "«Máx. de modelos cargados» debe estar en blanco o ser un número entero de 1 o más",
-  "settings.perf.numberingUnknownHint": "Los números de GPU no están disponibles ahora: la comprobación de GPU mediante torch no respondió, y nvidia-smi numera las tarjetas a su manera. Las opciones de GPU quedan bloqueadas hasta que torch responda.",
+  "settings.perf.numberingUnknownHint": "Los números de GPU no están disponibles ahora: LocaLM no pudo averiguar qué número tiene cada tarjeta. Las opciones de GPU quedan bloqueadas hasta que pueda.",
   "settings.perf.numberingDriverHint": "Los números de GPU no están disponibles ahora: la comprobación de GPU mediante torch no respondió, y las tarjetas se leen de los archivos propios del controlador gráfico, que las numera a su manera. Las opciones de GPU quedan bloqueadas hasta que torch responda.",
   "settings.perf.pinnedHelp": "Los modelos que nombres aquí nunca se liberan para hacer sitio a otro. Protege un modelo ya cargado; no carga ninguno por sí solo. Se guarda al instante.",
   "settings.perf.pinnedHelp.short": "Estos modelos nunca se liberan para hacer sitio.",

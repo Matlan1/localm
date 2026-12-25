@@ -4072,7 +4072,7 @@
   "settings.perf.maxResidentLabel": "Modèles chargés en même temps (max)",
   "settings.perf.maxResidentPlaceholder": "aucune limite",
   "settings.perf.maxResidentRangeToast": "« Modèles chargés en même temps (max) » : laissez le champ vide ou saisissez un nombre entier supérieur ou égal à 1",
-  "settings.perf.numberingUnknownHint": "Les numéros des cartes graphiques sont inconnus pour l'instant : torch n'a pas répondu, et nvidia-smi numérote les cartes autrement. Aucune carte ne peut être choisie ici tant que torch ne répond pas.",
+  "settings.perf.numberingUnknownHint": "Les numéros des cartes graphiques sont inconnus pour l'instant : LocaLM n'a pas pu les obtenir. Aucune carte ne peut être choisie ici tant qu'il ne les connaît pas.",
   "settings.perf.numberingDriverHint": "Les numéros des cartes graphiques sont inconnus pour l'instant : torch n'a pas répondu, et le pilote graphique numérote les cartes autrement. Aucune carte ne peut être choisie ici tant que torch ne répond pas.",
   "settings.perf.pinnedHelp": "Modèles jamais déchargés pour faire de la place à un autre. Protège un modèle déjà chargé, sans jamais en charger un. Enregistré immédiatement.",
   "settings.perf.pinnedHelp.short": "Ces modèles ne sont jamais déchargés pour faire de la place.",

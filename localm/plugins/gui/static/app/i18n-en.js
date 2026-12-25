@@ -3999,7 +3999,7 @@ export const I18N_EN = {
     "Optional relative weight per checked device (e.g. 3 and 1 gives the first card three times the second's share). Leave every weight blank to keep the automatic free-VRAM sizing above.",
   "settings.perf.ratioHint.short": "Optional: a larger share for one card, such as 3 and 1.",
   "settings.perf.numberingUnknownHint":
-    "GPU numbers are not available right now: the GPU check through torch did not answer, and nvidia-smi numbers the cards its own way. The GPU choices are locked until torch answers.",
+    "GPU numbers are not available right now: LocaLM could not find out which number each card has. The GPU choices are locked until it can.",
   "settings.perf.numberingDriverHint":
     "GPU numbers are not available right now: the GPU check through torch did not answer, and the cards are read from the graphics driver's own files, which number them their own way. The GPU choices are locked until torch answers.",
   "settings.perf.indexSpaceHint":

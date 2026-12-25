@@ -3850,7 +3850,7 @@
   "settings.perf.pinnedLabel": "Nie für andere Modelle entladen",
   "settings.perf.pinnedPlaceholder": "Modellnamen, mit Komma getrennt (leer = keine)",
   "settings.perf.pinsClearedToast": "Kein Modell ist mehr davor geschützt, für andere entladen zu werden",
-  "settings.perf.numberingUnknownHint": "Die Nummern der Grafikkarten sind gerade nicht bekannt: torch hat nicht geantwortet, und nvidia-smi zählt die Karten anders. Bis torch antwortet, lässt sich hier keine Karte wählen.",
+  "settings.perf.numberingUnknownHint": "Die Nummern der Grafikkarten sind gerade nicht bekannt: LocaLM konnte sie nicht abfragen. Bis das gelingt, lässt sich hier keine Karte wählen.",
   "settings.perf.numberingDriverHint": "Die Nummern der Grafikkarten sind gerade nicht bekannt: torch hat nicht geantwortet, und der Grafiktreiber zählt die Karten anders. Bis torch antwortet, lässt sich hier keine Karte wählen.",
   "settings.perf.ratioHint": "Nur wenn Sie den Anteil selbst festlegen wollen: 3 und 1 gibt der ersten Karte dreimal so viel wie der zweiten. Leer = nach freiem Grafikspeicher.",
   "settings.perf.ratioHint.short": "Optional: mehr Anteil für eine Karte, etwa 3 und 1.",
