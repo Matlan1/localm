@@ -107,7 +107,7 @@ test("Repair and Keep post to their routes and show the new result", async () =>
   assert.equal(text(w, "integrity-status"), "Every file matches localm 1.0; 1 kept as yours.");
   await w.integrityKeep();
   assert.equal(posts[1].url, "/api/integrity/keep");
-  assert.match(text(w, "integrity-action-status"), /Kept as yours: 2 file/);
+  assert.match(text(w, "integrity-action-status"), /Marked as your changes: 2 file/);
   await w.integrityRun(true);
   assert.deepEqual(posts[2], { url: "/api/integrity/check", body: { full: true } });
 });

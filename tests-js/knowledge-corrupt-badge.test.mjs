@@ -50,7 +50,7 @@ test("a corrupt collection with a known malformed-line count names it instead of
   const badge = table.querySelector(".corrupt-badge");
   assert.ok(badge);
   assert.equal(badge.textContent, "62 malformed line(s)");
-  assert.match(badge.title, /62 malformed chunk line\(s\)/);
+  assert.match(badge.title, /62 damaged line\(s\) in the index/);
   assert.ok(table.querySelector("button.corrupt-fix"));
 });
 
@@ -132,7 +132,7 @@ test("info modal names the malformed-line count when the server can give one", a
   await tick();
   await tick();
   const modal = win.document.getElementById("modal");
-  assert.match(modal.textContent, /62 malformed chunk line\(s\)/);
+  assert.match(modal.textContent, /62 damaged line\(s\) in the index/);
 });
 
 test("info modal shows no corrupt warning when the collection is healthy", async () => {

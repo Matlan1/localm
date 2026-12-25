@@ -81,7 +81,7 @@ test("BM25 row has no badge and a plain re-embed button when the embedding model
     .find((b) => b.textContent.includes("compute the search anew"));
   assert.ok(reembedBtn);
   assert.equal(reembedBtn.className, "secondary", "not highlighted - re-embedding wouldn't help right now");
-  assert.equal(reembedBtn.textContent, "re-embed");
+  assert.equal(reembedBtn.textContent, "compute the search anew");
 });
 
 test("a hybrid row (has_vectors true) never gets the badge, even when the embedding model is ready", async () => {
@@ -95,7 +95,7 @@ test("a hybrid row (has_vectors true) never gets the badge, even when the embedd
 
   const table = window.document.getElementById("kb-table");
   assert.equal(table.querySelector(".retrieval-badge"), null);
-  assert.match(table.textContent, /hybrid/);
+  assert.match(table.textContent, /keywords and meaning/);
   const reembedBtn = [...table.querySelectorAll("button")]
     .find((b) => b.textContent.includes("compute the search anew"));
   assert.equal(reembedBtn.className, "secondary");

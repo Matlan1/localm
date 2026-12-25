@@ -600,7 +600,7 @@ test("the plugins page redraws its status pills and table headers when the langu
   runScript(window, 'setLanguageReloadOpen(true); window.__p = applyLanguage("de");');
     await window.__p;
     await settled();
-    assert.equal(pill() && pill().textContent, "geschützt",
+    assert.equal(pill() && pill().textContent, "immer an",
       "the status pill must be rebuilt in German");
     assert.equal(descHeader() && descHeader().textContent, "Beschreibung",
       "the table header must be rebuilt in German");

@@ -65,7 +65,7 @@ test("the Jobs page follows a language switch and keeps what was typed", async (
   assert.deepEqual(texts(view, "thead th"),
     ["Name", "Status", "Zeitplan", "Aufgabe", "Letzter Lauf", ""]);
   assert.equal(view.querySelector('button[data-action="run"]').textContent, "Jetzt ausführen");
-  assert.match(view.querySelector("tbody").textContent, /aktiv.*ok.*Alle 2 Stunden\..*Sammlung: docs/);
+  assert.match(view.querySelector("tbody").textContent, /Digestan.*ok.*Alle 2 Stunden\..*Sammlung: docs/);
   assert.equal(view.querySelector("#jobs-add").textContent, "Job hinzufügen");
   assert.equal(view.querySelector("#jobs-name").placeholder, "Nächtliche Zusammenfassung");
   assert.equal(view.querySelector('#jobs-model option[value="m1"]').textContent, "m1 (aktiv)");

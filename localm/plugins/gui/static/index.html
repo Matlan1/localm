@@ -867,9 +867,7 @@
         <div class="card">
           <div class="card-head"><span class="ic cat-ic cat-violet" data-icon="plugins"></span>
             <div class="card-head-text"><h3 data-i18n="plugins.external">External plugins</h3></div></div>
-          <div class="sub" data-i18n-rich="plugins.externalIntro">A third-party plugin is a folder with a <code>plugin.toml</code> manifest; installing copies it
-          into the plugins folder of this installation. It can add server routes and pages and export tools to the
-          coder agent. Third-party plugins run unsandboxed in-process, so install only code you trust.</div>
+          <div class="sub" data-i18n-rich="plugins.externalIntro">A third-party plugin is a folder with a <code>plugin.toml</code> file. Installing copies it into the plugins folder of LocaLM and turns it on. It can add pages, functions of the server and tools for the coder. Third-party plugins run unsandboxed in-process, so install only code you trust.</div>
           <div class="row">
             <input type="text" id="plugin-source" placeholder="path to a plugin folder" spellcheck="false"
                    data-i18n-placeholder="plugins.sourcePlaceholder">
@@ -1098,11 +1096,7 @@
             <section class="card settings-section" id="keys-card" data-group="security" data-view-item="c:keys-card" data-sec-label="Keys &amp; devices">
               <div class="card-head"><span class="ic cat-ic cat-amber" data-icon="key"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.keys.title">Keys &amp; devices</h3></div></div>
-              <div class="sub" data-i18n-rich="settings.keys.intro">Mint a named, scope-limited key to pair another device
-                or person - each key gets only the capabilities you check, and a QR is
-                shown to scan (no typing). A <b>coder</b> key is restricted (read +
-                edit, no shell); <b>coder (full)</b> and <b>admin</b> are owner-only.
-                The secret is shown once - revoke a key to unpair that device.</div>
+              <div class="sub" data-i18n-rich="settings.keys.intro">Create a named key with limited rights to pair another device or person - each key gets only the capabilities you check, and a QR code is shown for scanning. A <b>coder</b> key is restricted (read + edit, no shell); <b>coder (full)</b> and <b>admin</b> are owner-only. The secret is shown once - revoke a key to unpair that device.</div>
               <input type="text" id="key-name" placeholder="device or person name (e.g. phone)"
                      data-i18n-placeholder="settings.keys.namePlaceholder"
                      spellcheck="false" autocomplete="off">
@@ -1147,9 +1141,7 @@
               <ul id="companion-addrs" class="companion-addrs" style="display:none"></ul>
               <div id="companion-hint" class="sub" style="display:none"></div>
               <div id="pairing" class="pairing" style="display:none">
-                <div class="sub" data-i18n-rich="settings.companion.pairingHelp">Pair a phone: open LocaLM on the phone, tap <b>Scan QR code</b> on the
-                onboarding screen, and point it at this code to copy the owner key (full access) over - no typing.
-                For a limited key, use Keys &amp; devices.</div>
+                <div class="sub" data-i18n-rich="settings.companion.pairingHelp">Pair a phone: open LocaLM on the phone, tap <b>Scan QR code</b> on the onboarding screen, and point it at this code to transfer the owner key (full access). For a limited key, use Keys & devices.</div>
                 <div id="pairing-qr" class="pairing-qr"></div>
               </div>
               <div class="actions">
@@ -1605,10 +1597,7 @@
             <section class="card settings-section" id="sec-diagnostics" data-group="system" data-view-item="c:sec-diagnostics" data-sec-label="Diagnostics">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="check"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.diagnostics.title">Diagnostics</h3></div></div>
-              <div class="sub" data-i18n-rich="settings.diagnostics.help">Run localm's active self-checks. They try the things that silently break an install:
-              loading the runtime, spawning the worker process every model load needs, and
-              creating a nested venv. Nothing is installed or changed, and a run takes about half
-              a minute.</div>
+              <div class="sub" data-i18n-rich="settings.diagnostics.help">Checks whether models can run on this computer: whether the runtime is there, fits LocaLM and starts, and whether LocaLM can set up extra programs. Nothing is installed or changed.</div>
               <div class="actions">
                 <button class="btn-secondary" id="doctor-run" data-i18n="settings.diagnostics.runButton">Run diagnostics</button>
               </div>
@@ -1648,10 +1637,7 @@
             <section class="card settings-section" id="sec-uploads" data-group="system" data-view-item="c:sec-uploads" data-sec-label="Upload files">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="attach"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.uploads.title">Upload files</h3></div></div>
-              <div class="sub" data-i18n-rich="settings.uploads.help">Send files from this device or your phone into localm's
-              <code>uploads</code> folder, so models and tools can read them. They are stored
-              on the host, separate from chat attachments. Large model weights use the model
-              downloader instead.</div>
+              <div class="sub" data-i18n-rich="settings.uploads.help">Send files from this device or your phone into LocaLM's <code>uploads</code> folder on the computer it runs on. You can use an image from there as the source of a new one, for example. They are separate from chat attachments. Large model weights use the model downloader instead.</div>
               <div class="actions">
                 <input type="file" id="upload-input" multiple style="display:none">
                 <button class="btn-secondary" id="upload-choose" data-i18n="settings.uploads.chooseFiles">Choose files…</button>

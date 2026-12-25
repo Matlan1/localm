@@ -31,7 +31,7 @@ test("a media element whose src is refused produces a user-visible toast", () =>
     assert.equal(toasts[0].isErr, true, "it is reported as an error, not a notice");
     assert.match(toasts[0].msg, /the clip/,
       "the message names what failed to play");
-    assert.match(toasts[0].msg, /refused/i,
+    assert.match(toasts[0].msg, /this browser does not play this file/,
       "code 4 is reported as a refused source, not as a generic failure");
   } finally {
     window.toast = realToast;

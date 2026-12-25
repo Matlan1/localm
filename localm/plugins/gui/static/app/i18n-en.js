@@ -2843,7 +2843,7 @@ export const I18N_EN = {
   "plugins.desc.tts": "Text-to-speech (Kokoro neural voices) for reading replies aloud.",
   "plugins.desc.video": "Short-video generation (built in, or ComfyUI), with a gallery of its own.",
   "plugins.desc.voice": "Speech-to-text (Whisper) for the chat mic button.",
-  "plugins.desc.web": "Searches the web and reads pages for the chat, as far as \"Network access\" allows.",
+  "plugins.desc.web": "Searches the web and reads pages for the chat, as far as 'Network access' allows.",
   "settings.filter.noMatch": "No settings match \"{query}\".",
   "settings.embeddingSwitch.title": "Switch embedding model to '{model}'?",
   "settings.embeddingSwitch.builtWith": "(built with {model})",
