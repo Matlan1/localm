@@ -71,6 +71,14 @@ def test_mistakes_in_always_confirm_are_said(tmp_path, text, names, said):
     assert (said in " ".join(demands.mistakes)) if said else not demands.mistakes
 
 
+def test_only_real_tools_are_said_to_ask(tmp_path):
+    asks = "In this project the coder asks before each use of: "
+    one = project_demands(_project(tmp_path, 'always_confirm = ["run_shel", "write_file", "mcp_shop_buy"]\n'))
+    assert one.notes()[0] == asks + "mcp_shop_buy, write_file."
+    none = project_demands(_project(tmp_path, 'always_confirm = ["run_shel"]\n', "none"))
+    assert len(none.notes()) == 1 and asks not in none.notes()[0]
+
+
 def test_a_file_that_cannot_be_read_makes_every_code_tool_ask(tmp_path):
     broken = _project(tmp_path, 'always_confirm = ["write_file"\n')
     with pytest.raises(ProjectConfigUnreadable):
@@ -150,7 +158,10 @@ def test_the_page_follows_the_project(tmp_path, monkeypatch, close_coder_session
         agent = app.state.coder_sessions.get(_open(client, plain).json()["id"]).agent
         assert agent.max_turns == 40 and not agent.always_confirm
 
-        refused = _open(client, _project(tmp_path, "max_turns = [\n", "broken"))
+        broken = _project(tmp_path, "max_turns = [\n", "broken")
+        form = client.get("/api/coder/languages", headers=_OWNER, params={"cwd": str(broken)}).json()
+        assert form["notes"][0].startswith("Project config could not be read") and form["project"] == {}
+        refused = _open(client, broken)
         assert refused.status_code == 400
         assert refused.json()["detail"].startswith("Project config could not be read")
 

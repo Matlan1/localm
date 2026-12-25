@@ -25,8 +25,8 @@ class Demands(NamedTuple):
 
     def notes(self) -> list[str]:
         """What the user is told at the start of a session."""
-        asks = [f"In this project the coder asks before each use of: {_names(self.always_confirm)}."
-                ] if self.always_confirm else []
+        names = [name for name in self.always_confirm if _is_tool(name)]
+        asks = [f"In this project the coder asks before each use of: {_names(names)}."] if names else []
         return [*asks, *self.mistakes]
 
 
@@ -56,6 +56,12 @@ _VALUES = {
 def _names(names) -> str:
     from .hooks import display_safe
     return ", ".join(display_safe(name) for name in sorted(names))
+
+
+def _is_tool(name: str) -> bool:
+    """Whether a tool has this *name*, or an MCP server or a plugin can have one."""
+    from .tools.registry import TOOL_REGISTRY
+    return name in TOOL_REGISTRY or name.startswith(("mcp_", "plugin_"))
 
 
 def code_tools() -> frozenset[str]:
@@ -96,7 +102,7 @@ def project_demands(cwd: Path) -> Demands:
     if EXECUTES_PROJECT_CODE in names:
         names = [name for name in names if name != EXECUTES_PROJECT_CODE] + sorted(code_tools())
     for name in names:
-        if name not in TOOL_REGISTRY and not name.startswith(("mcp_", "plugin_")):
+        if not _is_tool(name):
             near = difflib.get_close_matches(name, TOOL_REGISTRY, 1)
             mistakes.append(f"The project's always_confirm names {_names([name])}, but there is no "
                             "such tool." + (f" Did you mean {near[0]}?" if near else ""))

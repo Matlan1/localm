@@ -2599,6 +2599,7 @@ async def coder_languages(request: Request, cwd: str = ""):
         raise HTTPException(400, f"Not a directory: {cwd}")
 
     def _read():
+        from localm.plugins.coder.demands import project_demands, unreadable
         from localm.plugins.coder.project_config import ProjectConfigUnreadable
         from localm.plugins.coder.toolchains import (
             ToolchainError, installed_pythons, missing_python, python_install_refusal,
@@ -2606,14 +2607,13 @@ async def coder_languages(request: Request, cwd: str = ""):
         notes: list[str] = []
         project: dict = {}
         try:
-            from localm.plugins.coder.demands import project_demands
             project = project_demands(root).values
             ctx = session_context(root)
             notes.extend(ctx.notes)
         except (ValueError, ToolchainError, ProjectConfigUnreadable) as e:
             from localm.plugins.coder.toolchains import resolve_context
             ctx = resolve_context(root)
-            notes.append(f"Language settings: {e}")
+            notes.append(unreadable(e) if isinstance(e, ProjectConfigUnreadable) else f"Language settings: {e}")
         from localm.plugins.coder.langdetect import detect_languages, find_subprojects
 
         def _entries(langs):
