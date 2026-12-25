@@ -322,7 +322,7 @@ def session(tmp_path):
 
 @pytest.mark.parametrize("call, kw", [
     (_call("edit_files", edits=[{"path": "a.txt", "old": "on", "new": "x"}]), {"scope": "src/**"}),
-    (_call("search_replace", pattern="on", replacement="x", glob="*.txt"), {"scope": "src/**"}),
+    (_call("search_replace", pattern="on", replacement="x", glob="a.txt"), {"scope": "src/**"}),
     (_call("write_file", path="a.txt", content="x\n"), {"disabled_tools": {"write_file"}}),
 ], ids=lambda v: v.name if isinstance(v, ToolCall) else None)
 def test_a_refused_change_puts_no_file_text_on_the_page(session, call, kw):

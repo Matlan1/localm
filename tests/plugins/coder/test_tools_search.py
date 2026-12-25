@@ -62,17 +62,9 @@ class TestSearchFiles:
         r = tool_search_files(project, "*.py", path="../../..")
         assert not r.ok
 
-    def test_pattern_traversal_filtered(self, project):
-        # A pattern that after joining could escape cwd via ../
-        # Results outside cwd should be silently excluded, not returned
+    def test_pattern_traversal_refused(self, project):
         r = tool_search_files(project, "../../*.py")
-        assert r.ok
-        # Either no matches (all filtered) or only inside-cwd matches
-        if r.output.strip() and "No files matched" not in r.output:
-            for line in r.output.strip().splitlines():
-                p = Path(line.strip())
-                if p.is_absolute():
-                    assert p.is_relative_to(project)
+        assert not r.ok and "outside the working directory" in r.output
 
 
 # ---------------------------------------------------------------------------
