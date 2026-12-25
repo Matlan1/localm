@@ -20,16 +20,6 @@ files that fit; only _MAX_FILE_COUNT files are read and indexed in detail.
 Names of files come first, names of functions fill the room that is left. When
 the agent writes/edits a file, the map is refreshed for that file only (cheap incremental update).
 
-Alongside the forward index (what a file defines) each file also carries a
-best-effort reverse-reference index: call-shaped occurrences of any
-identifier, keyed by name (see _extract_call_sites, FileSummary.refs). This
-is NOT injected into the context string - it would blow the char budget on
-any real codebase - but is queryable on demand via ProjectMap.find_references
-(surfaced as the coder tool find_references), giving blast-radius awareness
-("who else calls this") without a grep round-trip. It rides the exact same
-per-file build()/refresh_file()/_rescan_if_dirty() lifecycle as the forward
-index, so it goes stale and self-heals on the same cadence.
-
 run_shell can write anything a `command` string cannot resolve to a `path`
 arg ahead of time, so it cannot get the same eager per-file refresh - see
 mark_dirty(). Instead it flags the whole map dirty, and the next read
@@ -88,7 +78,7 @@ _TEXT_EXTS: frozenset[str] = frozenset({
 })
 
 _MAX_MAP_CHARS  = 3_000   # cap on the whole map string
-_MAX_FILE_COUNT = 300     # files indexed in detail (symbols, line counts, call sites)
+_MAX_FILE_COUNT = 300     # files indexed in detail (symbols, line counts)
 _MAX_WALK_FILES = 20_000  # files the directory walk counts before it stops
 _MAX_SYMBOLS    = 12      # max symbol names kept per file
 _MAX_NAMES      = 8       # max symbol names shown per file
@@ -122,7 +112,7 @@ _REST = 10
 _MAX_CACHE_AGE_S = 7 * 24 * 3600
 
 # Version of the cached map. A map saved under another version is not used.
-_CACHE_VERSION = 3
+_CACHE_VERSION = 4
 
 
 def _lang_for_ext(ext: str) -> str:
@@ -243,74 +233,6 @@ def _extract_symbols(text: str, lang: str) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-#  Reverse-reference (call-site) extractor - regex-based, best-effort
-# ---------------------------------------------------------------------------
-
-# Definition-line patterns, used only to keep a definition's own line out of
-# the call-site scan below (so `def foo():` never registers "foo" as a call
-# to itself). Mirrors the language grouping _extract_symbols already uses;
-# a language without its own entry falls back to _GENERIC_DEF_LINE_RE, the
-# same grouping _extract_symbols_generic covers.
-_DEF_LINE_PATTERNS: dict[str, re.Pattern[str]] = {
-    lang.name: re.compile(lang.definition_line) for lang in languages.ALL if lang.definition_line}
-_GENERIC_DEF_LINE_RE = re.compile(r"^\s*(?:def|fn|func|function|class|sub|proc)\s+\w")
-
-# `identifier(` anywhere on a line. \w* and \s* range over disjoint character
-# classes (word chars vs whitespace), so there is no quantifier overlap for a
-# backtracking engine to explore - linear in the line's length regardless of
-# content (verified against a pathological long line in test_indexer.py).
-_CALL_SITE_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
-
-# Control-flow / declaration keywords that precede "(" in the languages above
-# without being a call - filtered so the reverse index is not swamped by
-# "if(", "for(", "catch(" noise. Not exhaustive (best-effort, like every other
-# extractor in this module).
-_CALL_SITE_KEYWORDS: frozenset[str] = frozenset({
-    "if", "elif", "else", "for", "foreach", "while", "switch", "case", "catch",
-    "with", "except", "return", "yield", "assert", "del", "raise", "lambda",
-    "def", "class", "async", "await", "function", "fn", "func", "new", "super",
-    "sizeof", "typeof", "instanceof", "throw", "try", "finally", "do", "using",
-})
-
-# Bound on how many call sites one file can contribute to the reverse index -
-# same purpose as _MAX_SYMBOLS above (a pathological/generated file, e.g.
-# minified JS, must not make the in-memory index grow without limit).
-_MAX_REFS_PER_FILE = 500
-
-
-def _extract_call_sites(text: str, lang: str) -> list[tuple[str, int]]:
-    """Best-effort reverse-reference scan: every `identifier(` found outside
-    its own definition line, as (name, 1-based line number).
-
-    Runs per physical line (enumerate(), no second pass to compute line
-    numbers from a byte offset) so a pathological single line costs at most
-    one line's worth of matching; _CALL_SITE_RE itself has no nested
-    quantifiers, so it is linear in the line's length regardless of content.
-
-    A whole definition line is skipped rather than just the defined name, so
-    `def foo(a, b=bar()):` also drops the "bar" call on that line - a
-    deliberate simplification (this is a best-effort, single-repo textual
-    index, not a parser) that trades a rare same-line miss for never
-    double-counting a definition as its own first call site.
-    """
-    if lang not in _SYMBOL_LANGS.values():
-        return []
-    def_re = _DEF_LINE_PATTERNS.get(lang, _GENERIC_DEF_LINE_RE)
-    hits: list[tuple[str, int]] = []
-    for lineno, line in enumerate(text.splitlines(), start=1):
-        if def_re.match(line):
-            continue
-        for m in _CALL_SITE_RE.finditer(line):
-            name = m.group(1)
-            if name in _CALL_SITE_KEYWORDS:
-                continue
-            hits.append((name, lineno))
-            if len(hits) >= _MAX_REFS_PER_FILE:
-                return hits
-    return hits
-
-
-# ---------------------------------------------------------------------------
 #  FileSummary
 # ---------------------------------------------------------------------------
 
@@ -325,13 +247,6 @@ class FileSummary:
     # run_shell command. Defaulted, so callers that predate the field still work.
     mtime:   float = 0.0
     size:    int = 0
-    # Best-effort call sites found in this file: (identifier, 1-based line).
-    # See _extract_call_sites(). Rides along with the rest of this file's data
-    # through build()/refresh_file()/_rescan_if_dirty(), so the reverse index
-    # (ProjectMap.find_references) is replaced wholesale whenever this file is,
-    # with no separate incremental bookkeeping to keep in sync. Defaulted, so
-    # callers/cache entries that predate the field still work.
-    refs:    list[tuple[str, int]] = field(default_factory=list)
 
     def one_line(self, names: int = _MAX_NAMES) -> str:
         """Compact one-liner for the map, with up to *names* symbol names."""
@@ -412,8 +327,7 @@ def _summarize(abs_path: Path, rel: Path, root_resolved: Path) -> Optional[FileS
             path=rel, lang=lang,
             lines=text.count("\n") + (1 if text and not text.endswith("\n") else 0),
             symbols=_extract_symbols(text, lang) if known else [],
-            mtime=st.st_mtime, size=st.st_size,
-            refs=_extract_call_sites(text, lang) if known else [])
+            mtime=st.st_mtime, size=st.st_size)
         summary.one_line()   # raises here when the file's line cannot be written
         return summary
     except (FileNotFoundError, NotADirectoryError):
@@ -443,7 +357,11 @@ class _Found:
     late:     Callable[[], bool]       # whether the time is up
     files:    list[str] = field(default_factory=list)        # below the root, with "/"
     others:   dict[str, int] = field(default_factory=dict)   # ending ("" for an odd one) -> files not known
+    unknown:  list[str] = field(default_factory=list)        # the files counted in others, by name
     left_out: set[str] = field(default_factory=set)          # names of folders not entered
+    passed:   list[str] = field(default_factory=list)        # hidden and ignored files, and folders not entered
+    tracked:  list[str] = field(default_factory=list)        # those of the passed that git tracks, files only
+    linked:   list[str] = field(default_factory=list)        # links of the project (with git: those it tracks)
     capped:   bool = False             # stopped early
     by_git:   bool = False             # git listed the files
     unopened: list[str] = field(default_factory=list)        # folders that could not be opened
@@ -459,6 +377,7 @@ class _Found:
         else:
             kind = ending if _ENDING_RE.fullmatch(ending) else ""
             self.others[kind] = self.others.get(kind, 0) + 1
+            self.unknown.append(name)
         return True
 
 
@@ -484,6 +403,7 @@ def _walk(found: _Found, git: Optional[_Git], level: int = logging.DEBUG, on_pro
                 continue
             last = name.rpartition("/")[2]
             if name in ignored or (patterns and _is_ignored(last, patterns)):
+                found.passed.append(name)
                 if is_folder and patterns:
                     found.left_out.add(last)
             elif is_folder:
@@ -515,10 +435,15 @@ def _walk(found: _Found, git: Optional[_Git], level: int = logging.DEBUG, on_pro
                 if entry.is_symlink() or entry.is_junction():
                     if git and entry.name == ".gitignore":
                         raise OSError("a .gitignore is a link")
+                    if git is None or f"{folder}/{entry.name}".lstrip("/") in git.tracked:
+                        found.linked.append(f"{folder}/{entry.name}".lstrip("/"))
                     if _enters(entry.name):
                         found.others["links"] = found.others.get("links", 0) + 1
                     continue
                 is_folder = entry.is_dir(follow_symlinks=False)
+                if not _enters(entry.name) and (is_folder or entry.name.startswith(".")):
+                    found.passed.append(f"{folder}/{entry.name}".lstrip("/"))
+                    found.tracked += git.below(found.passed[-1]) if git else []
                 if is_folder and not _enters(entry.name):
                     found.left_out.update({entry.name} - _HISTORY_DIRS)
                 elif is_folder or not entry.name.startswith("."):
@@ -649,6 +574,11 @@ class _Git:
             raise OSError(f"git ended with {result.returncode}")
         return out
 
+    def below(self, name: str) -> list[str]:
+        """What git tracks below the folder *name*, or *name* itself when that is a file it tracks."""
+        inside = self.in_order[bisect_left(self.in_order, f"{name}/"):bisect_left(self.in_order, f"{name}0")]
+        return inside or [one for one in (name,) if one in self.tracked]
+
     def _holds(self, folder: str) -> bool:
         """Whether git tracks a file below *folder*."""
         at = bisect_left(self.in_order, f"{folder}/")
@@ -669,16 +599,17 @@ class _Git:
 
 
 def _find_files(root: Path, cap: int, limit_s: Optional[float], on_progress=None, *,
-                again: bool = False, level: int = logging.WARNING) -> _Found:
+                again: bool = False, level: int = logging.WARNING,
+                stop: Optional[Callable[[], bool]] = None) -> _Found:
     """The files of the project at *root*, at most *cap* of them, looked for no
-    longer than *limit_s* seconds (None: no limit). git says what is ignored when
+    longer than *limit_s* seconds (None: no limit) and until *stop* says so. git says what is ignored when
     *root* is the top folder of a git project. When git gives no answer the folders
     are walked without it; a git that is only too slow for a second look (*again*)
     gives no files, with ``capped`` set."""
     start = time.monotonic()
 
     def late() -> bool:
-        return limit_s is not None and time.monotonic() - start > limit_s
+        return (limit_s is not None and time.monotonic() - start > limit_s) or (stop is not None and stop())
 
     top = os.path.realpath(root)
     if os.path.lexists(os.path.join(top, ".git")):
@@ -850,10 +781,7 @@ class ProjectMap:
                 {"path": str(f.path), "lang": f.lang, "lines": f.lines,
                  "symbols": f.symbols, "size": f.size,
                  # 0: the next session tries a file that could not be read again.
-                 "mtime": f.mtime if f.lines >= 0 else 0.0,
-                 # json.dumps renders each (name, lineno) tuple as a 2-element
-                 # array; _from_cache_dict() below reverses that on load.
-                 "refs": f.refs}
+                 "mtime": f.mtime if f.lines >= 0 else 0.0}
                 for f in self.files
             ],
             "others": self.others, "left_out": sorted(self.left_out), "by_git": self.by_git,
@@ -873,11 +801,7 @@ class ProjectMap:
             files = [
                 FileSummary(path=Path(f["path"]), lang=f["lang"], lines=f["lines"],
                             symbols=list(f.get("symbols") or []),
-                            mtime=f["mtime"], size=f["size"],
-                            # A cache written before this field existed has no
-                            # "refs" key; that reindexes as empty rather than
-                            # rejecting the whole (otherwise-usable) cache.
-                            refs=[(name, lineno) for name, lineno in (f.get("refs") or [])])
+                            mtime=f["mtime"], size=f["size"])
                 for f in data["files"]
             ]
             for f in files:
@@ -1255,26 +1179,3 @@ class ProjectMap:
     def file_count(self) -> int:
         self._rescan_if_dirty()
         return len(self.files)
-
-    # ------------------------------------------------------------------
-    #  Reverse-reference query
-    # ------------------------------------------------------------------
-
-    def find_references(self, symbol: str) -> list[tuple[Path, int]]:
-        """Call sites of *symbol* across the indexed project.
-
-        Each hit is (relative path, 1-based line number) from a best-effort
-        regex scan (_extract_call_sites) - a textual `symbol(` match outside
-        its own definition line, not a real call graph: a shadowed local of
-        the same name, or a call reached only through an alias or attribute
-        access, is not distinguished from a genuine hit. Single-repo only.
-
-        Reconciles first via _rescan_if_dirty(), exactly like
-        to_context_string()/file_count(), so a caller never reads a stale
-        answer after a run_shell write.
-        """
-        self._rescan_if_dirty()
-        hits = [(f.path, lineno) for f in self.files for name, lineno in f.refs
-                if name == symbol]
-        hits.sort(key=lambda h: (str(h[0]), h[1]))
-        return hits

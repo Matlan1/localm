@@ -108,7 +108,7 @@ class Language:
     files that mark its build's root. ``version_program`` is the arguments and
     the pattern that read an installed program's version. ``outline`` holds
     ``(kind, pattern)`` pairs: group 1 is the indentation, group 2 the name.
-    ``definition_line`` matches a line that defines something. ``folders`` hold
+    ``folders`` hold
     installed packages or build output. ``test_family`` groups the languages
     one test runner takes, ``test_tools`` names those that run its tests
     (:class:`TestTool`), the one asked first in front. ``partly`` marks a language only some parts of the
@@ -130,7 +130,6 @@ class Language:
     module_of: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     version_program: Optional[tuple[tuple[str, ...], str]] = None
     outline: tuple[tuple[str, str], ...] = ()
-    definition_line: str = ""
     folders: tuple[str, ...] = ()
     test_family: str = ""
     test_tools: tuple[str, ...] = ()

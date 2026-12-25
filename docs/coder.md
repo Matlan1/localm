@@ -623,7 +623,7 @@ someone who uses your server with a key that has the `coder` scope but not `code
 | `search_files` | Find files by name pattern | no | yes |
 | `grep` | Search file contents with a regular expression | no | yes |
 | `outline_file` | List the classes and functions of a file | no | yes |
-| `find_references` | Find where a function is called (best effort) | no | yes |
+| `find_references` | Find every place that calls or uses a function, method or class | no | yes |
 | `read_output` | Read back a tool result that was too long to show | no | yes |
 | `git_status` | Git status | no | yes |
 | `git_diff` | Unstaged or staged changes | no | yes |

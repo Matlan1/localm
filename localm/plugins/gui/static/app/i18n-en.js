@@ -1281,6 +1281,7 @@ export const I18N_EN = {
   "coder.stepWhy.would_change": "trial only, matches: {n}, files: {files}",
   "coder.stepWhy.would_lose_text": "it would have lost text of the file",
   "coder.stepWhy.wrong_arguments": "wrong arguments",
+  "coder.stepWhy.search_cut": "search not complete",
   "coder.tool.duration": " · {duration}s",
   "coder.tool.failed": "failed",
   "coder.tool.ok": "ok",

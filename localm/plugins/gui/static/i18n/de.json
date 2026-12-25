@@ -1113,6 +1113,7 @@
   "coder.stepWhy.would_change": "nur Probelauf, Treffer: {n}, Dateien: {files}",
   "coder.stepWhy.would_lose_text": "dabei wäre Text der Datei verloren gegangen",
   "coder.stepWhy.wrong_arguments": "falsche Angaben",
+  "coder.stepWhy.search_cut": "Suche unvollständig",
   "coder.tool.duration": " · {duration}s",
   "coder.tool.failed": "fehlgeschlagen",
   "coder.tool.ok": "ok",

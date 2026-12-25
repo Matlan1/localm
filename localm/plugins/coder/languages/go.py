@@ -11,7 +11,6 @@ GO = Language(
     version_program=(("version",), r"go version go(\d+\.\d+(?:\.\d+)?)"),
     outline=(("type", rf"^(\s*)type\s+({IDENT})\s+(?:struct|interface)\b"),
              ("function", rf"^(\s*)func\s+(?:\([^)]*\)\s*)?({IDENT})")),
-    definition_line=r"^\s*func\s",
     test_tools=("go",),
 )
 

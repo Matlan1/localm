@@ -1126,6 +1126,7 @@
   "coder.stepWhy.would_change": "essai seulement, correspondances : {n}, fichiers : {files}",
   "coder.stepWhy.would_lose_text": "du texte du fichier aurait été perdu",
   "coder.stepWhy.wrong_arguments": "mauvais arguments",
+  "coder.stepWhy.search_cut": "recherche incomplète",
   "coder.tool.duration": " · {duration} s",
   "coder.tool.failed": "échec",
   "coder.tool.ok": "ok",
