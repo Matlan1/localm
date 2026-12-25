@@ -697,20 +697,28 @@ function putUp(w) {
 /** Brings the window *w* back, with what was typed and deleted in it, when a question of the
  *  page that took its place has gone. */
 function comeBack(w) {
-  let free = 0;
-  const watch = setInterval(() => {
-    free = $("modal").style.display === "none" ? free + 1 : 0;
-    if (free && w.root.isConnected) w.closed = true;
-    if (w.closed || w !== win) clearInterval(watch);
-    // The second time: a question looks every 200 ms whether it was closed.
-    else if (free > 1) putUp(w);
-  }, 250);
+  let watch = 0;
+  const seen = new MutationObserver(() => {
+    if (w.closed || w !== win) { seen.disconnect(); return; }
+    if (w.root.isConnected || watch) return;
+    let free = 0;
+    watch = setInterval(() => {
+      free = $("modal").style.display === "none" ? free + 1 : 0;
+      const over = w.closed || w !== win || w.root.isConnected;
+      // The second time: a question looks every 200 ms whether it was closed.
+      if (!over && free < 2) return;
+      clearInterval(watch);
+      watch = 0;
+      if (!over) putUp(w);
+    }, 250);
+  });
+  seen.observe(w.body, { childList: true });
 }
 
 /** Opens the memory window on a fresh copy of the memories. */
 export async function openMemoryModal() {
   const read = await refreshMemory();
-  if (win && !win.closed) {
+  if (win && !win.closed && (isOpen(win) || !win.root.isConnected)) {
     win.read = read;
     putUp(win);
     return;
