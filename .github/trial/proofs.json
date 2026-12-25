@@ -1,0 +1,20 @@
+{
+ "tests": [
+  "tests/test_update_window.py"
+ ],
+ "proofs": [
+  {
+   "name": "a question in another colour is caught",
+   "edits": [
+    {
+     "file": "localm/update_mechanism/window_tk.py",
+     "old": "fg=c[\"text\"], bg=c[\"bg\"])\n        self.buttons",
+     "new": "fg=c[\"accent\"], bg=c[\"bg\"])\n        self.buttons"
+    }
+   ],
+   "tests": [
+    "tests/test_update_window.py::test_the_buttons_are_rounded_alike_change_under_the_mouse_and_take_the_keyboard"
+   ]
+  }
+ ]
+}
