@@ -67,7 +67,7 @@ LIST_MAX = 8
 # run text as code. Names are matched as written (``subprocess.run``) or by their
 # last part.
 _CALL_PREFIXES = ("subprocess.", "os.exec", "os.spawn", "socket.", "urllib.", "requests.",
-                  "httpx.", "http.client.", "ctypes.", "asyncio.create_subprocess")
+                  "httpx.", "httpx2.", "http.client.", "ctypes.", "asyncio.create_subprocess")
 _CALL_NAMES = frozenset({"os.system", "os.popen", "exec", "eval", "compile", "__import__",
                          "marshal.loads", "pickle.loads", "pickle.load", "importlib.import_module"})
 

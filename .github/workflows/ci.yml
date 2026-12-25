@@ -1579,7 +1579,7 @@ jobs:
       (github.event_name != 'pull_request' ||
       (needs.mutation-scope.result == 'success' && needs.mutation-scope.outputs.optional_stacks != '[]'))
     env:
-      LOCALM_REQUIRE_OPTIONAL: torch,transformers,tokenizers,accelerate,psutil,PIL,pypdf,numpy,soundfile,av,packaging,xgrammar
+      LOCALM_REQUIRE_OPTIONAL: torch,transformers,tokenizers,kernels,accelerate,psutil,PIL,pypdf,numpy,soundfile,av,packaging,xgrammar
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
