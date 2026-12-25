@@ -102,6 +102,7 @@ test("AUD-HIGH-17-3: reasoning events render a collapsible think-block separate 
   window.handleCoderEvent(s, { type: "reasoning", text: "reasons" });
   window.handleCoderEvent(s, { type: "token", text: "The " });
   window.handleCoderEvent(s, { type: "token", text: "answer." });
+  window.paintLiveBlock(s);
 
   const det = feedEl.querySelector("details.think-block");
   assert.ok(det, "reasoning rendered a collapsible think-block");

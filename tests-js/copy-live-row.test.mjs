@@ -151,6 +151,7 @@ test("a Coder reply copies its text while it streams and after it ends", async (
   const session = { feedEl: feed, liveBody: null, info: { id: "s1" }, busy: true };
   win.handleCoderEvent(session, { type: "token", text: "The coder " });
   win.handleCoderEvent(session, { type: "token", text: "wrote this." });
+  win.paintLiveBlock(session);
   const row = feed.querySelector(".msg-row.assistant");
   assert.deepEqual(await copyOf(row, writes), copied("The coder wrote this."));
   win.flushAssistantBlock(session);
