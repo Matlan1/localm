@@ -2345,6 +2345,7 @@
   "settings.field.openaiApiKey.label": "Clave de API de OpenAI",
   "settings.field.openaiApiKey.link.label": "Obtener una clave",
   "video.workflowImagePlaceholder": "este flujo de trabajo necesita aquí una imagen: elige un archivo",
+  "video.fpsPlaceholderWorkflow": "la del flujo de trabajo",
   "video.highNoiseStepsLabel": "Pasos de alto ruido",
   "video.highNoiseStepsPlaceholder": "como en Ajustes",
   "video.highNoiseStepsTitle": "Con modelos de dos partes (Wan 2.2 A14B): cuántos de los pasos calcula el primer modelo (alto ruido) antes de que el otro tome el relevo",

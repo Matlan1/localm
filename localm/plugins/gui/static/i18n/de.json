@@ -4809,6 +4809,7 @@
   "nativeWorkflows.input.start_image": "ein Startbild",
   "nativeWorkflows.input.end_image": "ein Endbild",
   "video.workflowImagePlaceholder": "dieser Workflow braucht hier ein Bild: Datei wählen",
+  "video.fpsPlaceholderWorkflow": "wie im Workflow",
   "video.highNoiseStepsLabel": "High-Noise-Schritte",
   "video.highNoiseStepsPlaceholder": "wie in den Einstellungen",
   "video.highNoiseStepsTitle": "Bei Modellen aus zwei Teilen (Wan 2.2 A14B): wie viele der Schritte das erste Modell (High Noise) rechnet, bevor das andere übernimmt",

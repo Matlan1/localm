@@ -1876,7 +1876,7 @@ reads the settings out of an image file.
 | | Required | Common | More |
 |---|---|---|---|
 | Image | `prompt` | `negative_prompt`, `size`, `seed`, `steps`, `cfg`, `guidance`, `batch` (1 to 16) | [Images](native-image.md) |
-| Video | `prompt` | `negative_prompt`, `seconds` (5; up to 20), `fps` (24; up to 60), `width`, `height`, `seed`, `steps`, `cfg`, `input_image`, `end_image` | [Video](video.md) |
+| Video | `prompt` | `negative_prompt`, `seconds` (5; up to 20), `fps` (the model's own; up to 60), `width`, `height`, `seed`, `steps`, `cfg`, `input_image`, `end_image` | [Video](video.md) |
 | Music | `tags` | `lyrics`, `duration_seconds` (120; up to 3600), `seed`, `steps`, `cfg`, `bpm`, `keyscale`, `language` | [Music](native-music.md) |
 
 While the plugin is active, `/openapi.json` of your LocaLM lists every field, see [API reference](api-reference.md).

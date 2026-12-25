@@ -3981,11 +3981,70 @@ _FPS_INPUTS = {"CreateVideo": "fps", "SaveWEBM": "fps", "SaveAnimatedWEBP": "fps
 
 
 def set_video_fps(workflow: dict, fps) -> None:
-    """Write *fps* into the frame rate input of every video save node that has one."""
-    for _, node in find_nodes_by_class(workflow, *_FPS_INPUTS):
+    """Write *fps* into the frame rate input of the video save nodes that have one. Where
+    in-between frames are added before only some of them, *fps* goes to the one that gets the
+    most frames and the others get their share, so every file has the same length."""
+    savers = _video_savers(workflow, None)
+    most = max((factor for _own, factor in savers.values()), default=1)
+    for nid, node in find_nodes_by_class(workflow, *_FPS_INPUTS):
         name = _FPS_INPUTS[node["class_type"]]
         if name in node.get("inputs", {}):
-            node["inputs"][name] = fps
+            node["inputs"][name] = _whole(fps * savers[nid][1] / most)
+
+
+def _whole(value: float):
+    """*value* as int when it is a whole number."""
+    return int(value) if value == int(value) else float(value)
+
+
+def adds_inbetween_frames(class_type: str) -> bool:
+    """Whether a node of this class makes frames between the ones it is given, as many
+    times more as its ``multiplier`` says: ComfyUI's own and those of
+    ComfyUI-Frame-Interpolation ("RIFE VFI", "FILM VFI")."""
+    return class_type == "FrameInterpolate" or class_type.endswith(" VFI")
+
+
+def _video_savers(workflow: dict, workflow_inputs: Optional[dict]) -> dict:
+    """``{node id: (fps, factor)}`` of the video save nodes (see :func:`video_rates`)."""
+    def given(nid, name):
+        own = (workflow_inputs or {}).get(str(nid))
+        inputs = (workflow.get(nid) or {}).get("inputs") or {}
+        return own[name] if isinstance(own, dict) and name in own else inputs.get(name)
+
+    def number(value):
+        if isinstance(value, list) and len(value) == 2:
+            value = given(str(value[0]), "value")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
+            return None
+        return _whole(value)
+
+    out = {}
+    for nid, node in find_nodes_by_class(workflow, *_FPS_INPUTS):
+        factor, seen, todo = 1, set(), [nid]
+        while todo:
+            cur = todo.pop()
+            if cur in seen or not isinstance(workflow.get(cur), dict):
+                continue
+            seen.add(cur)
+            if adds_inbetween_frames(str(workflow[cur].get("class_type"))):
+                factor *= number(given(cur, "multiplier")) or 1
+            todo += [str(v[0]) for v in (workflow[cur].get("inputs") or {}).values()
+                     if isinstance(v, list) and len(v) == 2]
+        out[nid] = (number(given(nid, _FPS_INPUTS[node["class_type"]])), factor)
+    return out
+
+
+def video_rates(workflow: dict, workflow_inputs: Optional[dict] = None) -> tuple:
+    """``(fps, factor)`` of *workflow*, with the values of *workflow_inputs*
+    (``{node_id: {input: value}}``) in place of its own: the frame rate its video save
+    node writes, whole numbers as int, and how many times more frames the nodes before
+    that save node make than are sampled. Of several save nodes the one with the highest
+    factor counts. ``fps`` is None when no save node holds a positive number, itself or in
+    the ``value`` of the node it is linked to."""
+    savers = _video_savers(workflow, workflow_inputs).values()
+    factor = max((f for _fps, f in savers), default=1)
+    known = sorted((r for r in savers if r[0] is not None), key=lambda r: r[1], reverse=True)
+    return (_whole(known[0][0] * factor / known[0][1]), factor) if known else (None, factor)
 
 
 # The values ComfyUI's UNETLoader accepts for its weight_dtype input.
