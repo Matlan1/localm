@@ -222,7 +222,7 @@ def test_nothing_uses_it_is_not_said_alone_when_a_file_has_the_word(tmp_path):
     at = Project(tmp_path, {"m.py": "def path():\n    return 1\n\n\nX = 2\n", "q.py": "import os\n# path is gone\nS = 'from m import path'\nos.path.join('a')\n",
                             "r.py": "import m\ngetattr(m, 'path')\n"})
     said = at.edit(m_dot_py="X = 2\n")
-    assert said == "[left behind] `path` is no longer in m.py; nothing in the project uses it, but 2 more file(s) have the word."
+    assert said == "[left behind] `path` is no longer in m.py. No place was found that means it, but 2 more file(s) have the word: q.py, r.py."
 
 
 @pytest.mark.parametrize("path,before,after", [
@@ -394,3 +394,66 @@ def test_a_name_with_other_letters_and_a_file_without_letters(tmp_path):
                             "_.js": "export function row() {}\n", "v.js": "import { row } from './_';\n"})
     at.edit(**{"b.py": "class Bericht:\n    def Liste(self): pass\n", "_.js": "export function line() {}\n"})
     assert at.places(NAMES) == [("u.py", 2), ("v.js", 1)]
+
+
+CART = {"cart.py": "class Cart:\n    def add_item(self, x): pass\n    k = 1\n"}
+LESS = "class Cart:\n    k = 1\n"
+JCART = "class Cart {\n  int k;\n  void addItem(int x) { }\n}\n"
+GO = "package shop\ntype Cart struct { k int }\nfunc (c *Cart) TotalPrice() int { return 1 }\n"
+
+
+@pytest.mark.parametrize("files,edit,names,may", [
+    # what a file proves
+    ({**CART, "u.py": "from cart import Cart\nc = Cart()\nc.add_item(1)\n"}, {"cart.py": LESS}, [("u.py", 3)], []),
+    ({"Cart.java": JCART, "U.java": "class U { void f(Cart basket) { basket.addItem(1); } }\n"}, {"Cart.java": "class Cart {\n  int k;\n}\n"}, [("U.java", 1)], []),
+    ({"cart.go": GO, "u.go": "package shop\nfunc f(c *Cart) int {\n  return c.TotalPrice()\n}\n"}, {"cart.go": GO.split("func")[0]}, [("u.go", 3)], []),
+    ({"c.cs": "class Cat {\n  public void Speak() { }\n}\nclass Dog {\n  public void Speak() { }\n}\n", "u.cs": "class U { void F(Cat c, Dog d) {\n  c.Speak();\n  d.Speak();\n } }\n"},
+     {"c.cs": "class Cat {\n  public void Meow() { }\n}\nclass Dog {\n  public void Speak() { }\n}\n"}, [("u.cs", 2)], []),
+    # a variable that is only spelled like the class
+    ({**CART, "t.py": "class FakeCart:\n    def add_item(self, x): pass\n\ncart = FakeCart()\ncart.add_item(1)\n"}, {"cart.py": LESS}, [], []),
+    ({**CART, "u.py": "def f(cart):\n    cart.add_item(1)\n"}, {"cart.py": LESS}, [], [("u.py", 2)]),
+    ({"cart.h": "struct cart { int item_count; int k; };\n", "m.c": "struct basket { int item_count; };\nint f(struct basket *cart) { return cart->item_count; }\n"},
+     {"cart.h": "struct cart { int k; };\n"}, [], []),
+    # the class gets it from elsewhere now
+    ({**CART, "u.py": "from cart import Cart\nCart().add_item(1)\n"}, {"base.py": "class Base:\n    def add_item(self, x): pass\n", "cart.py": "from base import Base\nclass Cart(Base):\n    k = 1\n"}, [], []),
+    ({"cart.rb": "class Cart\n  def total_price; 1; end\n  def k; 1; end\nend\n", "u.rb": "Cart.new.total_price\n"},
+     {"priced.rb": "module Priced\n  def total_price; 1; end\nend\n", "cart.rb": "class Cart\n  include Priced\n  def k; 1; end\nend\n"}, [], []),
+    ({"cart.kt": "class Cart {\n  fun totalPrice(): Int = 1\n  fun k(): Int = 1\n}\n", "u.kt": "fun f(cart: Cart) = cart.totalPrice()\n"},
+     {"ext.kt": "fun Cart.totalPrice(): Int = 1\n", "cart.kt": "class Cart {\n  fun k(): Int = 1\n}\n"}, [], [("u.kt", 1)]),
+    # the file still gives the name
+    ({"api.js": "export function fetchUser() {}\n", "u.js": "import { fetchUser } from './api';\nfetchUser();\n"},
+     {"api.js": "function fetchById() {}\nexport { fetchById as fetchUser };\n"}, [], []),
+    ({"Card.jsx": "export default function UserCard() { return 1; }\n", "u.jsx": "import UserCard from './Card';\nconst a = <UserCard />;\n"},
+     {"Card.jsx": "export default function CardView() { return 1; }\n"}, [], []),
+    ({"cart.rs": "pub struct Cart;\nimpl Cart { pub fn total_price(&self) {} }\n", "u.rs": "fn f(cart: &Cart) { cart.total_price(); }\n"},
+     {"cart.rs": "pub struct Cart;\nmake_getter!(Cart, total_price);\n"}, [], [("u.rs", 1)]),
+    ({"cart.py": CART["cart.py"], "u.py": "from cart import Cart\nCart().add_item(1)\n"}, {"cart.py": LESS + "    def __getattr__(self, name): pass\n"}, [], [("u.py", 2)]),
+    # self.x is not the function x, a closure over a parameter, a lambda, a pattern
+    ({"u.py": "def load_it(): pass\n", "a.py": "from u import load_it\nclass App:\n    def load_it(self): return load_it()\n    def run(self): return self.load_it()\n"},
+     {"u.py": "x = 1\n"}, [("a.py", 1), ("a.py", 3)], []),
+    ({"u.py": "def load_it(): pass\n", "a.py": "from u import load_it\ndef f(load_it):\n    def g(): return load_it()\n    return g\n"}, {"u.py": "x = 1\n"}, [("a.py", 1)], []),
+    ({"C.cs": "class C {\n  int itemCount;\n  int k;\n  void F(object o) { G(itemCount => itemCount); if (o is int itemCount) { } H(out var itemCount); }\n}\n"},
+     {"C.cs": "class C {\n  int k;\n  void F(object o) { G(itemCount => itemCount); if (o is int itemCount) { } H(out var itemCount); }\n}\n"}, [], []),
+    ({"u.ts": "export function formatDate() {}\n", "a.tsx": "import { formatDate } from './u';\ninterface P { formatDate: string }\nconst x = <Row formatDate={1} />;\n"}, {"u.ts": "let k = 1;\n"}, [("a.tsx", 1)], []),
+    # an import or a text that means another file
+    ({"core/logging.py": "def getLogger(): pass\n", "a.py": "import logging\nlogging.getLogger(1)\n"}, {"core/logging.py": "x = 1\n"}, [], []),
+    ({"a/utils.py": "def load_it(): pass\n", "b/conf.py": "def load_it(): pass\n", "m.py": "from a.utils import *\nfrom b.conf import load_it\nload_it()\n"}, {"a/utils.py": "x = 1\n"}, [], []),
+    ({"a/utils.py": "def load_it(): pass\n", "b/utils.py": "def load_it(): pass\n", "t.py": "S = 'b.utils.load_it'\nT = 'a.utils.load_it'\n"}, {"a/utils.py": "x = 1\n"}, [("t.py", 2)], []),
+    ({"a/Utils.java": "package a;\nclass Utils { static int loadIt() { return 1; } int k; }\n", "M.java": "import b.Utils;\nclass M { int x = Utils.loadIt(); }\n"},
+     {"a/Utils.java": "package a;\nclass Utils { int k; }\n"}, [], []),
+    # where the class is made with the name
+    ({"cart.go": "package shop\ntype Cart struct { ItemCount int; K int }\n", "u.go": "package shop\nvar c = Cart{ItemCount: 3}\n"}, {"cart.go": "package shop\ntype Cart struct { K int }\n"}, [], [("u.go", 2)]),
+    ({"r.js": "function applyIt() {}\n", "p.js": "applyIt();\n"}, {"r.js": "function useIt() {}\n"}, [], [("p.js", 1)]),
+], ids=["a variable made from the class", "a parameter with the class", "a method in Go", "two classes with the name", "a fake for a test", "a parameter without a class", "a struct with the name",
+        "a new base", "a module taken in", "an extension", "exported under the old name", "a default export", "a macro", "any name through __getattr__", "a method that is called like the function",
+        "a closure", "a lambda and a pattern", "an attribute in TSX", "a module of Python itself", "two imports", "the text for another file", "another package", "a literal in Go", "a script of the same page"])
+def test_surely_is_only_said_for_what_a_file_proves(tmp_path, files, edit, names, may):
+    at = Project(tmp_path, files)
+    at.edit(**edit)
+    assert (at.places(NAMES), at.places(MAY)) == (names, may)
+
+
+def test_a_function_that_moved_to_another_package_leaves_its_old_place(tmp_path):
+    at = Project(tmp_path, {"config/c.go": "package config\nfunc LoadAll() {}\nfunc K() {}\n", "main.go": "package main\nfunc main() {\n  config.LoadAll()\n}\n"})
+    at.edit(**{"config/c.go": "package config\nfunc K() {}\n"})
+    assert at.edit(**{"store/s.go": "package store\nfunc LoadAll() {}\n"}) == "" and at.places(NAMES) == [("main.go", 3)]

@@ -67,9 +67,18 @@ _CPP = re.compile(rb"^\s*(?:class|namespace|template|public|private|protected|us
 _FUNCTION = re.compile(r"function|method|constructor|arrow|lambda|^init_declaration$|^func")
 # What gives a value to the name that stands first in it.
 _GIVES = re.compile(r"parameter|declarator$|variable_declaration|let_declaration|short_var|^assignment|keyword_argument|name_colon"
-                    r"|^for|foreach|^enhanced_for|binding|^pair$")
+                    r"|^for|foreach|^enhanced_for|binding|^pair$|^arrow_function$|^lambda_expression$|^named_expression$|^(?:if|guard)_statement$"
+                    r"|^declaration|^instanceof_expression$|^lambda_capture_initializer$|^catch_block$|^keyed_element$|^field_initializer$|^initializer_pair$")
+# What gives one to every name that stands right in it.
+_GIVES_ALL = re.compile(r"^(?:implicit_parameter|parenthesized_variable_designation|catch_declaration|inferred_parameters|resource|value_argument_label"
+                        r"|case_class_pattern|typed_pattern|enumerator|exception_variable|keyword_pattern|field_designator|as_pattern_target"
+                        r"|case_pattern|jsx_attribute|property_signature|pair_pattern|enum_body|pattern|list_pattern|tuple_pattern)$")
+_FIELDS = ("name", "pattern", "left", "declarator", "bound_identifier", "parameter", "parameters", "key")
 # What a C or C++ function cannot be declared in.
 _INSIDE = re.compile(r"_statement$|^else_clause$")
+# A module of Ruby or a trait of PHP that a class takes in, looked for in the first bytes of its body.
+_MIXED = re.compile(rb"^\s*(?:include|extend|prepend|use)[ \t]+([A-Z\\][\w:\\, ]*)\s*[;\n{]", re.M)
+_BODY = 20_000
 _NO_BASE = frozenset({"extends", "implements", "public", "private", "virtual", "object", "ABC", "Protocol"})
 # A string or comment longer than this in a file with errors is taken for unread code.
 _RUNAWAY_LINES = 40
@@ -170,6 +179,8 @@ def _bases(node: Any, data: bytes) -> list[str]:
     bases = [node.child_by_field_name("superclasses"), node.child_by_field_name("trait"),
              *(child for child in node.children if _BASE.search(child.type))]
     named = re.findall(r"[A-Za-z_]\w*", b" ".join(data[b.start_byte:b.end_byte] for b in bases if b).decode("utf-8", "replace"))
+    for mixed in _MIXED.findall(data, node.start_byte, min(node.end_byte, node.start_byte + _BODY)):
+        named += re.findall(r"[A-Za-z_]\w*", mixed.decode("utf-8", "replace"))
     return [name for name in named if name not in _NO_BASE]
 
 
@@ -262,13 +273,16 @@ def _word(node: Any) -> str:
 
 def _binds(node: Any) -> str:
     """What gives the name *node* a value of its own: a parameter, a variable, an argument, the pair of an object."""
+    if node.type == "implicit_parameter" or node.parent and node.parent.type == "value_argument" and node.next_sibling and node.next_sibling.type == "=":
+        return node.type
     for around in (node.parent, node.parent and node.parent.parent):
-        if around is not None and _GIVES.search(around.type):
+        if around is not None and (_GIVES.search(around.type) or _GIVES_ALL.search(around.type)):
             kind = around.child_by_field_name("type")
             if kind is not None and kind.start_byte <= node.start_byte < kind.end_byte:
                 return ""
-            first = next((c for field in ("name", "pattern", "left", "declarator") if (c := around.child_by_field_name(field)) is not None),
-                         around.named_children[0])
+            if _GIVES_ALL.search(around.type) and around == node.parent:
+                return around.type
+            first = next((c for field in _FIELDS if (c := around.child_by_field_name(field)) is not None), around.named_children[0])
             if first.start_byte <= node.start_byte < first.end_byte:
                 return around.type
     return ""
@@ -372,7 +386,7 @@ def declared(data: bytes, ending: str, late: Callable[[], bool], seconds: float)
                     if _CLASS_LIKE.search(declaration.type):
                         heads.setdefault(_owner(text), set()).update(_bases(declaration, data))
                     spans.append((declaration.start_byte, declaration.end_byte, name.start_byte if name and which != "owners" else -1,
-                                  "(" if _FUNCTION.search(declaration.type) else _owner(text)))
+                                  "(" if which != "owners" and _FUNCTION.search(declaration.type) else _owner(text)))
                 if which != "owners" and name:
                     ahead = data[node.start_byte:name.start_byte].decode("utf-8", "replace").rstrip(": ")
                     names.append((name.start_byte, re.split(r"\W+", ahead)[-1], data[name.start_byte:name.end_byte].decode("utf-8", "replace"),
