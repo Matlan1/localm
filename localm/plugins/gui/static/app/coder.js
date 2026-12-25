@@ -898,7 +898,7 @@ function fewNames(names, marks = []) {
 /** The last line of a task from its *final* event: the name of its icon (or ""), how it
  *  ended and what about the tests, and the details. */
 export function finalLine(ev) {
-  const { red = [], cut, gone = [], weaker = [], passed, why, answer, left = [], named = [], no_job: noJob } = ev.tests || {};
+  const { red = [], cut, gone = [], weaker = [], passed, why, answer, left = [], named = [], no_job: noJob, unneeded = [] } = ev.tests || {};
   const parts = [];
   if (red.length) {
     const marks = red.flatMap((r) => {
@@ -925,6 +925,7 @@ export function finalLine(ev) {
   const title = parts.join(", ");
   const details = [tn("coder.final.turnsTokens", ev.turns, { turns: ev.turns, tokens: ev.total_tokens })];
   if (ev.changed_files?.length) details.unshift(t("coder.final.changed", { files: fewNames(ev.changed_files) }));
+  if (unneeded.length) details.splice(-1, 0, t("coder.final.unneeded", { files: fewNames(unneeded) }));
   const unsure = !ev.ok || cut || answer || left.length || named.length || noJob || gone.length || weaker.length || (why && !passed);
   return { icon: red.length ? "close" : unsure ? "warning" : passed ? "check" : "",
            title: title[0].toUpperCase() + title.slice(1), details: details.join(" · ") };

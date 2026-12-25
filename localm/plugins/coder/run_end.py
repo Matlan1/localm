@@ -86,7 +86,8 @@ class Facts:
     made or called not needed, *left_asked* is True when the model was asked about one of them.
     *named* is where a name that was taken away still stands, which keeps no run from finishing.
     *no_job* is not "" when regular work was asked for and nothing is set up: "other" when the
-    model turned to the system's scheduler, else "none"."""
+    model turned to the system's scheduler, else "none". *unneeded* names the scripts of the task
+    that the job it set up does not need."""
     broke_off: str = ""
     stopped: bool = False
     denied: str = ""
@@ -105,6 +106,7 @@ class Facts:
     left_asked: bool = False
     named: tuple[str, ...] = ()
     no_job: str = ""
+    unneeded: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -185,6 +187,7 @@ class RunEnd:
         return {"red": red, "cut": bool(facts.cut),
                 "gone": list(facts.deleted), "weaker": list(facts.weaker), "passed": facts.tests_pass,
                 "answer": self.answer, "left": list(facts.left), "named": list(facts.named), "no_job": bool(facts.no_job),
+                "unneeded": list(facts.unneeded),
                 "why": {"text": str(why), **getattr(why, "__dict__", {})} if why else None}
 
 
