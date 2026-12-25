@@ -1114,6 +1114,29 @@ def open_log_append(path) -> int:
     return msvcrt.open_osfhandle(handle, os.O_APPEND)
 
 
+def open_shared(path, write: bool = False):
+    """*path* opened so that it can be renamed and deleted while it is open: as an
+    unbuffered binary stream to read or, with *write*, created or emptied, as a UTF-8 text
+    stream to write. Raises OSError when it cannot be opened."""
+    fd = str(path)
+    if os.name == "nt":
+        import ctypes
+        import msvcrt
+        from ctypes import wintypes
+        create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
+        create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                           wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        create.restype = wintypes.HANDLE
+        # GENERIC_WRITE and CREATE_ALWAYS or GENERIC_READ and OPEN_EXISTING, shared for all.
+        handle = create(str(path), 0x40000000 if write else 0x80000000, 0x1 | 0x2 | 0x4, None,
+                        2 if write else 3, 0x80, None)
+        if handle == wintypes.HANDLE(-1).value:
+            raise ctypes.WinError(ctypes.get_last_error())
+        fd = msvcrt.open_osfhandle(handle, os.O_WRONLY if write else os.O_RDONLY)
+    return (open(fd, "w", encoding="utf-8", errors="replace") if write
+            else open(fd, "rb", buffering=0))
+
+
 def open_log_stream(path):
     """A line-buffered UTF-8 text stream appending to *path* through
     ``open_log_append``. Raises OSError when the file cannot be opened."""

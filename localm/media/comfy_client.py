@@ -1867,18 +1867,85 @@ def comfy_launch_log_path(api_url: str) -> Path:
     return home_dir() / f"comfy-launch-{suffix}.log"
 
 
-def _launch_log_tail(log_path: Optional[Path], limit: int = 600) -> str:
-    """The last *limit* chars of a self-launched ComfyUI's captured console
-    output at *log_path*, so a launch-failure message can show WHY instead of
-    just naming the file for the user to go open by hand. "" (nothing to add)
-    when there is no log path, the file is empty, or it cannot be read -
-    never raises: this only enriches an already-failing launch's message."""
-    if log_path is None:
-        return ""
+# api_url -> the open read end of a launch log that has no name any more.
+# Guarded by _spawned_lock.
+_nameless_logs: dict = {}
+
+
+def _close_nameless_log(api_url: str) -> None:
+    with _spawned_lock:
+        reader = _nameless_logs.pop(api_url, None)
+    if reader is not None:
+        reader.close()
+
+
+def _take_log_names_away(api_url: str) -> bool:
+    """Leave no named launch log of *api_url*, nor the one before it, and while the server's
+    mode is privacy none of any other address. A ComfyUI that still runs writes on into its
+    file, localm reads it through a handle it keeps, and the system frees it once both have
+    closed it. A name that stays is logged at WARNING; returns False when it is the one of
+    *api_url*'s log."""
+    from localm.audit import automatic_write_allowed
+    from localm.config import home_dir
+    from localm.debuglog import logger, open_shared
+    mine, gone = comfy_launch_log_path(api_url), True
+    with _spawned_lock:
+        urls = {comfy_launch_log_path(url): url for url in [*_spawned_procs, api_url]}
+    paths = [mine, mine.with_name(mine.name + ".prev")]
+    if not automatic_write_allowed("server"):
+        paths += set(home_dir().glob("comfy-launch-*.log*")) - set(paths)
+    for path in paths:
+        try:
+            reader = open_shared(path)
+        except FileNotFoundError:
+            continue
+        except OSError as e:
+            reader, failed = None, e
+        else:
+            try:
+                path.unlink(missing_ok=True)
+                failed = None
+            except OSError as e:
+                failed = e
+        if failed is None and path in urls:
+            _close_nameless_log(urls[path])
+            with _spawned_lock:
+                _nameless_logs[urls[path]] = reader
+        elif reader is not None:
+            reader.close()
+        if failed is not None:
+            logger.warning("privacy mode: the file with ComfyUI's output could not be "
+                           "deleted: %s", failed)
+            gone = gone and path != mine
+    return gone
+
+
+def launch_log_hint(api_url: str) -> str:
+    """" - see <file>" naming *api_url*'s launch log, "" when there is no such file."""
+    path = comfy_launch_log_path(api_url)
+    return f" - see {path.name}" if path.is_file() else ""
+
+
+def _read_launch_log(api_url: str, offset: int = 0) -> Optional[bytes]:
+    """What the launch log of *api_url* holds from *offset* on, or None when there is none
+    or it cannot be read."""
     try:
-        text = log_path.read_text(encoding="utf-8", errors="replace").strip()
+        with _spawned_lock:
+            reader = _nameless_logs.get(api_url)
+            if reader is not None:
+                reader.seek(offset)
+                return reader.read()
+        with open(comfy_launch_log_path(api_url), "rb") as f:
+            f.seek(offset)
+            return f.read()
     except OSError:
-        return ""
+        return None
+
+
+def _launch_log_tail(api_url: str, limit: int = 600) -> str:
+    """The last *limit* chars of what the ComfyUI localm launched for *api_url* printed, ""
+    when there is nothing or it cannot be read. Never raises."""
+    text = (_read_launch_log(api_url) or b"").decode("utf-8", errors="replace").strip()
     if not text:
         return ""
     return text if len(text) <= limit else "..." + text[-limit:]
@@ -1902,15 +1969,16 @@ def comfy_console_tail_start(api_url: str) -> Optional[ComfyConsoleTail]:
     later read only what it printed during one generation (see
     comfy_console_warnings_since). None when localm did not launch this
     ComfyUI itself, or the log does not exist - there is nothing to tail, and
-    no offset would be meaningful."""
+    no offset would be meaningful.
+
+    For work that leaves no diagnostic trace (audit.diagnostics_allowed) a log that has a
+    name loses it first, whichever localm process launched that ComfyUI."""
+    from localm.audit import diagnostics_allowed
+    if not diagnostics_allowed():
+        _take_log_names_away(api_url)
     pid = spawned_pid(api_url)
-    if pid is None:
-        return None
-    try:
-        offset = comfy_launch_log_path(api_url).stat().st_size
-    except OSError:
-        return None
-    return ComfyConsoleTail(offset=offset, pid=pid)
+    log = None if pid is None else _read_launch_log(api_url)
+    return None if log is None else ComfyConsoleTail(offset=len(log), pid=pid)
 
 
 def comfy_console_warnings_since(api_url: str,
@@ -1941,11 +2009,8 @@ def comfy_console_warnings_since(api_url: str,
         # bytes at tail.offset in whatever now exists are not attributable to
         # the generation being asked about.
         return False, []
-    try:
-        with open(comfy_launch_log_path(api_url), "rb") as f:
-            f.seek(tail.offset)
-            new_bytes = f.read()
-    except OSError:
+    new_bytes = _read_launch_log(api_url, tail.offset)
+    if new_bytes is None:
         return False, []
     lines = [line for line in new_bytes.decode("utf-8", errors="replace").splitlines()
              if not _is_benign_partial_apply_line(line)]
@@ -2069,6 +2134,7 @@ def stop_comfy(api_url: Optional[str] = None, *,
                     "request failed).")
             return True, f"Aborted the in-flight render. {vram} {left}"
         return True, "ComfyUI is not running."
+    _close_nameless_log(api_url)
     from localm.media import comfy_launch_record
     try:
         if proc.poll() is not None:
@@ -2627,12 +2693,21 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
     # given offset belongs to the currently-running process, not a stale run.
     # Scoped to api_url (comfy_launch_log_path) so a DIFFERENT self-launched
     # ComfyUI instance (image/video/music can each point at their own) never
-    # shares - and truncates - this one's log.
+    # shares - and truncates - this one's log. Without a diagnostic trace the
+    # file loses its name before the launcher starts, or is not used.
+    from localm.audit import diagnostics_allowed
+    from localm.debuglog import open_shared
     launch_log_path = comfy_launch_log_path(api_url)
+    _close_nameless_log(api_url)
+    launch_out = subprocess.DEVNULL
     try:
-        launch_out = open(launch_log_path, "w", encoding="utf-8", errors="replace")
+        launch_out = open_shared(launch_log_path, write=True)
+        if not diagnostics_allowed():
+            if not _take_log_names_away(api_url):
+                launch_out.close()
+                launch_out = subprocess.DEVNULL
+            launch_log_path = None
     except OSError:
-        launch_out = subprocess.DEVNULL
         launch_log_path = None
     # Start the launcher in its OWN process group/session so the
     # whole ComfyUI tree (the launcher + the python it spawns) can later be
@@ -2668,7 +2743,8 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
                 return ComfyNotRunning("ComfyUI was stopped before it had finished starting.", "stopped", api_url)
             _take_spawned(api_url)         # it died; drop the dead handle
             comfy_launch_record.drop_pid(api_url, _proc_pid)
-            detail = _launch_log_tail(launch_log_path)
+            detail = "" if launch_out == subprocess.DEVNULL else _launch_log_tail(api_url)
+            _close_nameless_log(api_url)
             return ComfyNotRunning(
                 f"ComfyUI launcher exited with code {proc.returncode}."
                 + (f" Its captured output:\n{detail}" if detail else ""),
@@ -2703,9 +2779,10 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
         _t.sleep(2)
     # Point the user at the captured launcher log (when we managed to open one):
     # a ComfyUI that died on startup wrote its own error there, not to the window.
-    tail = _launch_log_tail(launch_log_path)
-    if launch_log_path and tail:
-        log_hint = f" The launcher's own output ({launch_log_path}):\n{tail}"
+    tail = "" if launch_out == subprocess.DEVNULL else _launch_log_tail(api_url)
+    if tail:
+        named = f" ({launch_log_path})" if launch_log_path else ""
+        log_hint = f" The launcher's own output{named}:\n{tail}"
     elif launch_log_path:
         log_hint = f" The launcher wrote nothing to its log ({launch_log_path})."
     else:

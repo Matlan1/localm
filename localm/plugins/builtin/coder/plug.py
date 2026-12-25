@@ -2447,7 +2447,7 @@ async def coder_episode_restore(episode_id: str, request: Request,
 
 @_owner_router.delete("/api/coder/episodes", dependencies=[_owner_only(403, "Owner only")])
 async def coder_episodes_clear(request: Request, req: EpisodeTargetRequest):
-    """Erase ALL episodic memory for a project, archive included:
+    """Erase ALL episodic memory for a project, archive and unfinished lessons included:
     ``--forget-episodes``.
 
     NOT reversible, and the archive goes too: "cleared episodic memory" while the

@@ -34,6 +34,7 @@ from localm.media.comfy_client import (
     apply_model_overrides,
     comfy_console_tail_start,
     comfy_console_warnings_since,
+    launch_log_hint,
     comfy_exec_error_message,
     comfy_fetch_output,
     comfy_http_error_detail,
@@ -525,7 +526,7 @@ def _music_job(workflow: dict, prepared, input_copy, *, api_url, say, on_progres
         "WARNING: ComfyUI's own console reported: "
         + comfy_console_warning_text
         + ". The generation still completed, but the requested model weights "
-          "may not have fully applied - see comfy-launch.log."
+          "may not have fully applied" + launch_log_hint(api_url) + "."
     ) if comfy_console_warning_text else ""
 
     # status == POLL_FINISHED: the saved track, else a preview.

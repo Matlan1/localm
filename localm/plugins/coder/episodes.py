@@ -326,6 +326,8 @@ class EpisodeStore:
         self.cwd = Path(cwd)
         base = Path(root).resolve() if root is not None else _episodes_root()
         self._file = base / f"{_key_for(self.cwd)}.jsonl"
+        # The unfinished lessons belong to the store in localm's data folder only.
+        self._has_pending = root is None
         # What the LAST add() took out of the log, for the caller to report.
         self.last_evicted: list = []
         self.last_merged: list = []
@@ -442,7 +444,7 @@ class EpisodeStore:
     def add(self, ep: Episode, *, dedup: bool = True) -> Episode:
         """Store *ep*: append it to the log, then take out an earlier episode with the
         same words and, over the cap, the ones of least VALUE (not the oldest),
-        archiving each first.
+        archiving each first. An episode from before the last clear() is not stored.
 
         The append alone saves the lesson; OSError is raised when it fails. When a
         file cannot be written after that, the others stay in the log, and the next
@@ -450,6 +452,11 @@ class EpisodeStore:
         ``last_evicted``, a failure on ``last_archive_ok``. *dedup* False keeps an
         episode with the same words."""
         with self._locked():
+            if ep.ts and self.erased(ep.ts):
+                from localm.debuglog import logger
+                logger.info("episodic memory: a lesson of a session that ended before all "
+                            "lessons of its project were erased is not stored")
+                return ep
             return self._add(ep, dedup=dedup)
 
     def _add(self, ep: Episode, *, dedup: bool = True, keep: bool = False) -> Episode:
@@ -595,7 +602,9 @@ class EpisodeStore:
         if not vecs or len(vecs) != len(texts):
             return None
         try:
-            atomic_write(vf, json.dumps({"hash": h, "vectors": vecs}))
+            with self._locked():
+                if self._file.is_file():
+                    atomic_write(vf, json.dumps({"hash": h, "vectors": vecs}))
         except OSError:
             pass
         return vecs
@@ -657,13 +666,37 @@ class EpisodeStore:
         return [e for _s, _i, e in scored[:k]]
 
     def clear(self) -> None:
-        """Erase everything this project remembers, ARCHIVE INCLUDED.
-
-        The archive goes too, so no lesson text survives in a sidecar."""
+        """Erase everything this project remembers: the log, the vectors, the archive, what
+        an ended process left of them, and the unfinished lessons (pending_lessons.py). What a session that ended before now
+        still hands in, from any localm process, is refused (erased()). Raises OSError when
+        something could not be deleted."""
+        from . import pending_lessons
         with self._locked():
-            self._file.unlink(missing_ok=True)
-            self._file.with_suffix(".vec.json").unlink(missing_ok=True)
-            self.archive_path.unlink(missing_ok=True)
+            atomic_write(self._erased, repr(time.time()))
+            for path in self._file.parent.iterdir():
+                if (path.name.startswith(self._file.stem + ".")
+                        and path.suffix not in (".lock", self._erased.suffix)):
+                    path.unlink(missing_ok=True)
+            if self._has_pending:
+                pending_lessons.forget(self.cwd)
+
+    @property
+    def _erased(self) -> Path:
+        """Holds the time of the last clear(), nothing else."""
+        return self._file.with_suffix(".erased")
+
+    def erased(self, ts: float) -> bool:
+        """Whether what a session that ended at *ts* learned was erased by clear(). A time
+        of erasure that lies in the future does not count. Raises OSError when it cannot be
+        read."""
+        try:
+            return ts <= float(self._erased.read_text(encoding="utf-8")) <= time.time()
+        except FileNotFoundError:
+            return False
+        except ValueError as e:
+            from localm.debuglog import logger
+            logger.warning("episodic memory: %s cannot be read (%s)", self._erased.name, e)
+            return False
 
 
 def render_for_prompt(episodes: list):

@@ -718,14 +718,15 @@ class _SessionMixin:
             import time as _time
 
             from .. import pending_lessons
+            ended = _time.time()
             pending = pending_lessons.write(
-                cwd=self.cwd, ts=_time.time(), payer=self._payer_key_hash(),
+                cwd=self.cwd, ts=ended, payer=self._payer_key_hash(),
                 **self._reflection_input(changed, diff_override))
             abandoned = threading.Event()
             thread = threading.Thread(
                 target=self._reflect_into_episode, args=(changed,),
                 kwargs={"diff_override": diff_override, "abandoned": abandoned,
-                        "pending": pending},
+                        "pending": pending, "ended": ended},
                 daemon=True)
             with _reflections_lock:
                 _reflections.append(_Reflection(thread, self._checkpoint_id, abandoned))
@@ -790,7 +791,8 @@ class _SessionMixin:
     def _reflect_into_episode(self, changed: list, diff_override=None,
                               deadline: float | None = None,
                               abandoned: threading.Event | None = None,
-                              pending: Path | None = None) -> None:
+                              pending: Path | None = None,
+                              ended: float | None = None) -> None:
         """Build and store one episode for this session (best-effort).
 
         *diff_override* supplies the work-log diff when the changes were detected
@@ -802,7 +804,7 @@ class _SessionMixin:
         the model call runs, ends the reflection with a logged skip. *pending* is
         the lesson's kept input (:mod:`..pending_lessons`): deleted once the lesson
         is settled, kept when the model call failed or the reflection was
-        abandoned."""
+        abandoned. *ended* is when the session ended, by default now."""
         print_warning = _agent.print_warning  # live: honour a patched agent.print_warning
         try:
             import time as _time
@@ -814,7 +816,7 @@ class _SessionMixin:
                 self._episode_store, **self._reflection_input(changed, diff_override),
                 complete=_reflection_complete(self.backend, abandoned, deadline,
                                               failed),
-                ts=_time.time())
+                ts=ended or _time.time())
             if not failed:
                 pending_lessons.discard(pending)
         except ReflectionAbandoned:

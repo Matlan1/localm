@@ -132,13 +132,15 @@ when, and with which models.
 | `coder-hook-trust.json`, `coder-job-choices.json`, `coder-schedule-choices.json` | Which projects you trust, and your answers about background jobs and about jobs the coding agent schedules, with the folders they are for |
 | `launcher.json` | Your last choices in the launcher window, with the model and the project folder for the coding agent |
 | `gallery_index/` | Which key made each kept image, song or video |
-| `comfy-launched-*.json`, `comfy-launch-*.log` | For a ComfyUI that LocaLM started: its address, process and command line, and everything it prints |
+| `comfy-launched-*.json`, `comfy-launch-*.log` | For a ComfyUI that LocaLM started: its address, process and command line, and, outside privacy mode, everything it prints |
 | `app-window/` | The [app window's](native-app.md) sign-in, page storage and web cache |
 | `updates/`; `.localm-update/` in the LocaLM folder | State of an update or repair. Error messages in it can name folders on your computer. |
 | `.localm-run/` and the runtime folder in the LocaLM folder | Which LocaLM processes run, and which graphics cards you have |
 
-LocaLM does not control what ComfyUI and its custom nodes print, so `comfy-launch-*.log` can contain parts of a prompt. The next
-start of that ComfyUI overwrites the file.
+LocaLM does not control what ComfyUI and its custom nodes print, so `comfy-launch-*.log` can contain parts of a prompt. In privacy
+mode LocaLM therefore keeps no such file, unless **Keep diagnostics** is on: the output goes to a file without a name, and the system
+frees it when ComfyUI and LocaLM have ended. When LocaLM next starts ComfyUI or sends it a picture, song or video in privacy mode, it
+deletes the files from earlier starts. Outside privacy mode the next start of that ComfyUI overwrites the file.
 
 The browser plugin uses a temporary browser profile in the system's temp folder. LocaLM deletes it when the browser closes. After a
 crash, a folder named `localm-browser-*` can stay there.
@@ -478,7 +480,7 @@ LocaLM does not delete session logs, transcripts or job results on its own.
 | All chats of your key | **Settings > Privacy & data > My data > Delete all conversations** |
 | Session logs and transcripts | Delete the files in `sessions/`. The coding agent's transcripts are in `.localcoder/sessions/` of each project. |
 | A coding session | The delete button in its entry on the Coder page. The log in `sessions/` and the transcript in the project stay. |
-| Lessons of the coding agent | `localm coder --forget-episodes` in the project folder. Delete files in `coder/pending_lessons/` by hand. |
+| Lessons of the coding agent | `localm coder --forget-episodes` in the project folder. This also deletes the unfinished ones in `coder/pending_lessons/`. Only the time of the deletion is kept. |
 | Memory | `localm memory clear` |
 | Images, music, video | **Delete** in the History of their page |
 | A job and its results | `localm job remove JOB` |
