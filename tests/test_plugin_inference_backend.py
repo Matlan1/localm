@@ -18,10 +18,10 @@ from fastapi import FastAPI
 from localm.inference import backend_registry
 from localm.plugins.contract import InferenceBackendDescriptor
 
-EXL2_QUANT = json.loads(
-    '{"quant_method":"exl2","version":"0.1.7","bits":4.0,"head_bits":6,'
-    '"calibration":{"rows":115,"length":2048,"dataset":"(default)"}}')  # turboderp/...-exl2 @4.0bpw
-EXL2_SENTENCE = ("This model is quantized with EXL2, a format only ExLlamaV2 can run, "
+EXL3_QUANT = json.loads(
+    '{"quant_method":"exl3","version":"0.1.7","bits":4.0,"head_bits":6,'
+    '"calibration":{"rows":115,"length":2048,"dataset":"(default)"}}')  # turboderp/...-exl3 @4.0bpw
+EXL3_SENTENCE = ("This model is quantized with EXL3, a format only ExLlamaV3 can run, "
                  "so localm cannot load it. Use a GGUF of the same model, or the "
                  "original Hugging Face weights.")
 
@@ -49,9 +49,9 @@ def _hf_dir(d: Path, config: dict | None = None) -> Path:
     return d
 
 
-def _exl2_dir(tmp_path: Path) -> Path:
-    return _hf_dir(tmp_path / "exl2", {"architectures": ["LlamaForCausalLM"],
-                                       "quantization_config": EXL2_QUANT})
+def _exl3_dir(tmp_path: Path) -> Path:
+    return _hf_dir(tmp_path / "exl3", {"architectures": ["LlamaForCausalLM"],
+                                       "quantization_config": EXL3_QUANT})
 
 
 class _Made:
@@ -72,7 +72,7 @@ def _descriptor(calls: list, *, claim=True, name="fake", plugin="fakeplug"):
 class TestCreateBackend:
     def test_a_claimed_refused_folder_gets_the_plugin_backend(self, tmp_path):
         from localm.inference.engine import create_backend
-        d = _exl2_dir(tmp_path)
+        d = _exl3_dir(tmp_path)
         backend_registry.register(_descriptor([]))
         made = create_backend(str(d), device="cuda:1", n_ctx=8192)
         assert isinstance(made, _Made)
@@ -96,7 +96,7 @@ class TestCreateBackend:
         from localm.inference.backends.base import UnsupportedModelRoleError
         from localm.inference.backends.hf import HFBackend
         from localm.inference.engine import create_backend
-        d = _exl2_dir(tmp_path)
+        d = _exl3_dir(tmp_path)
         calls: list = []
         backend_registry.register(_descriptor(calls, claim=False))
         backend = create_backend(str(d))
@@ -104,12 +104,12 @@ class TestCreateBackend:
         assert isinstance(backend, HFBackend)
         with pytest.raises(UnsupportedModelRoleError) as exc:
             backend.load()
-        assert str(exc.value) == EXL2_SENTENCE
+        assert str(exc.value) == EXL3_SENTENCE
 
     def test_a_claims_that_raises_is_logged_and_not_claiming(self, tmp_path, caplog):
         from localm.inference.backends.hf import HFBackend
         from localm.inference.engine import create_backend
-        d = _exl2_dir(tmp_path)
+        d = _exl3_dir(tmp_path)
 
         def boom(p):
             raise OSError("disk gone")
@@ -120,14 +120,14 @@ class TestCreateBackend:
         assert "claims() raised" in caplog.text and "disk gone" in caplog.text
 
     def test_first_registered_claim_wins(self, tmp_path):
-        d = _exl2_dir(tmp_path)
+        d = _exl3_dir(tmp_path)
         backend_registry.register(_descriptor([], name="first", plugin="a"))
         backend_registry.register(_descriptor([], name="second", plugin="b"))
         assert backend_registry.backend_for(str(d)).name == "first"
 
     def test_a_first_party_backend_is_asked_before_a_third_party_one(self, tmp_path):
         from localm.plugins.engine import PluginHost, PluginSpec
-        d = _exl2_dir(tmp_path)
+        d = _exl3_dir(tmp_path)
         greedy: list = []
         PluginHost(FastAPI(), object(), PluginSpec(name="aaa")).register_inference_backend(
             _descriptor(greedy, name="greedy"))
@@ -139,7 +139,7 @@ class TestCreateBackend:
         assert [x.plugin_name for x in backend_registry.registered()] == ["exllama", "aaa"]
 
     def test_unregistering_a_first_party_plugin_drops_its_precedence(self, tmp_path):
-        d = _exl2_dir(tmp_path)
+        d = _exl3_dir(tmp_path)
         backend_registry.register(_descriptor([], name="third", plugin="aaa"))
         backend_registry.register(_descriptor([], name="first", plugin="zzz"),
                                   first_party=True)
@@ -149,7 +149,7 @@ class TestCreateBackend:
         assert [x.name for x in backend_registry.registered()] == ["third", "again"]
 
     def test_re_registering_keeps_the_claim_order(self, tmp_path):
-        d = _exl2_dir(tmp_path)
+        d = _exl3_dir(tmp_path)
         backend_registry.register(_descriptor([], name="first", plugin="a"))
         backend_registry.register(_descriptor([], name="second", plugin="b"))
         backend_registry.register(_descriptor([], name="first", plugin="a"))
@@ -157,7 +157,7 @@ class TestCreateBackend:
         assert backend_registry.backend_for(str(d)).name == "first"
 
     def test_claims_runs_without_the_registry_lock(self, tmp_path):
-        d = _exl2_dir(tmp_path)
+        d = _exl3_dir(tmp_path)
         free = []
 
         def claims(p):
@@ -200,7 +200,7 @@ def _claims(path):
         cfg = json.loads((pathlib.Path(path) / "config.json").read_text())
     except Exception:
         return False
-    return (cfg.get("quantization_config") or {}).get("quant_method") == "exl2"
+    return (cfg.get("quantization_config") or {}).get("quant_method") == "exl3"
 
 def register(host):
     host.register_inference_backend(InferenceBackendDescriptor(
@@ -249,7 +249,7 @@ class TestPluginLifecycle:
         mgr = PluginManager(FastAPI(), installed_root=root, builtin_root=None)
         mgr.discover()
         mgr.install("fakeexl")
-        d = _exl2_dir(tmp_path)
+        d = _exl3_dir(tmp_path)
         made = create_backend(str(d))
         assert type(made).__name__ == "Made"
         assert [x.plugin_name for x in backend_registry.registered()] == ["fakeexl"]
@@ -295,21 +295,21 @@ class TestPluginLifecycle:
         from localm.inference.engine import create_backend
         _make_backend_plugin(tmp_path / "home" / "plugins")
         _enable("fakeexl")
-        made = create_backend(str(_exl2_dir(tmp_path)))
+        made = create_backend(str(_exl3_dir(tmp_path)))
         assert type(made).__name__ == "Made"
 
     def test_a_disabled_backend_plugin_is_not_loaded_in_process(self, tmp_path):
         from localm.inference.backends.hf import HFBackend
         from localm.inference.engine import create_backend
         _make_backend_plugin(tmp_path / "home" / "plugins")
-        assert isinstance(create_backend(str(_exl2_dir(tmp_path))), HFBackend)
+        assert isinstance(create_backend(str(_exl3_dir(tmp_path))), HFBackend)
         assert backend_registry.registered() == []
 
     def test_lazy_plugin_load_takes_no_engine_load_lock(self, tmp_path):
         from localm.inference.engine import _LOAD_LOCK, create_backend
         _make_backend_plugin(tmp_path / "home" / "plugins")
         _enable("fakeexl")
-        d = _exl2_dir(tmp_path)
+        d = _exl3_dir(tmp_path)
         out: list = []
         t = threading.Thread(target=lambda: out.append(create_backend(str(d))), daemon=True)
         with _LOAD_LOCK:
@@ -332,9 +332,9 @@ class TestPluginLifecycle:
         _enable("fakeexl")
         attach_engine(FastAPI())
         assert imports.read_text() == "x"
-        exl3 = _hf_dir(tmp_path / "exl3", {"architectures": ["LlamaForCausalLM"],
-                                           "quantization_config": {"quant_method": "exl3"}})
-        assert isinstance(create_backend(str(exl3)), HFBackend)
+        other = _hf_dir(tmp_path / "other", {"architectures": ["LlamaForCausalLM"],
+                                             "quantization_config": {"quant_method": "exl2"}})
+        assert isinstance(create_backend(str(other)), HFBackend)
         assert imports.read_text() == "x"
 
 
@@ -343,7 +343,7 @@ class TestBackendOnlyLoad:
         from localm.inference.engine import create_backend
         _make_backend_plugin(tmp_path / "home" / "plugins", source=BACKEND_PLUGIN_WITH_ROUTES)
         _enable("fakeexl")
-        made = create_backend(str(_exl2_dir(tmp_path)))
+        made = create_backend(str(_exl3_dir(tmp_path)))
         assert type(made).__name__ == "Made"
         assert [d.name for d in backend_registry.registered()] == ["fakeexl"]
 
@@ -352,7 +352,7 @@ class TestBackendOnlyLoad:
         from localm.plugins.engine import attach_engine
         _make_backend_plugin(tmp_path / "home" / "plugins", source=BACKEND_PLUGIN_WITH_ROUTES)
         _enable("fakeexl")
-        assert type(create_backend(str(_exl2_dir(tmp_path)))).__name__ == "Made"
+        assert type(create_backend(str(_exl3_dir(tmp_path)))).__name__ == "Made"
         app = FastAPI()
         mgr = attach_engine(app)
         assert mgr._errors == {}
@@ -381,7 +381,7 @@ class TestRegistryNote:
             self, tmp_path, add_local_env):
         mm, printed = add_local_env
         backend_registry.register(_descriptor([]))
-        assert mm.add_local(str(_exl2_dir(tmp_path))) is True
+        assert mm.add_local(str(_exl3_dir(tmp_path))) is True
         assert "cannot load it" not in "\n".join(printed)
 
     def test_add_local_prints_the_claiming_backends_refusal_on_this_machine(
@@ -390,10 +390,10 @@ class TestRegistryNote:
         backend_registry.register(InferenceBackendDescriptor(
             name="fake", claims=lambda p: True, create=lambda p, **o: _Made(p, o),
             plugin_name="fakeplug", refusal=lambda p: "This runs on Linux only."))
-        assert mm.add_local(str(_exl2_dir(tmp_path))) is True
+        assert mm.add_local(str(_exl3_dir(tmp_path))) is True
         out = "\n".join(printed)
         assert "cannot load it" in out and "This runs on Linux only." in out
-        assert EXL2_SENTENCE not in out
+        assert EXL3_SENTENCE not in out
 
     def test_a_refusal_that_raises_is_logged_and_reads_as_none(self, tmp_path, caplog):
         def boom(p):
@@ -416,7 +416,7 @@ class TestRegistryNote:
 class TestAdmission:
     def test_a_plugin_backend_model_is_sized_by_its_backend(self, tmp_path, monkeypatch):
         from localm.inference import http_server
-        d = _exl2_dir(tmp_path)
+        d = _exl3_dir(tmp_path)
         monkeypatch.setattr("localm.config.load_registry", lambda: {"exl": {"path": str(d)}})
         monkeypatch.setattr("localm.model_manager.get_model_info", lambda name: (d, None))
         assert http_server._switch_load_budget("exl").plugin_backend is False
@@ -467,10 +467,10 @@ class TestCatalogGate:
         assert catalog.offered("memory") is True
         assert catalog.offered("not-in-the-catalog") is True
 
-    def test_the_description_states_the_untested_gpu_fact(self):
+    def test_the_description_says_it_downloads_its_own_pytorch(self):
         from localm.plugins import catalog
         e = catalog.get("exllama")
-        assert "without a GPU" in e.description and "bug reports welcome" in e.description
+        assert "Downloads its own PyTorch" in e.description and "Linux x86-64" in e.description
         assert e.opt_in is True
 
     @pytest.mark.parametrize("plat,vendors,expected", [
@@ -482,11 +482,11 @@ class TestCatalogGate:
         monkeypatch.setattr(hwdetect, "platform_key", lambda: plat)
         monkeypatch.setattr(hwdetect, "detect",
                             lambda: hwdetect.Detection(vendors=vendors, recommended="cpu", source="t"))
-        catalog._nvidia_linux.cache_clear()
+        catalog._card.cache_clear()
         try:
             assert catalog._nvidia_linux() is expected
         finally:
-            catalog._nvidia_linux.cache_clear()
+            catalog._card.cache_clear()
 
 
 class TestRunnerTypedLoadRefusal:
@@ -551,7 +551,7 @@ def _claims(path):
         cfg = json.loads((pathlib.Path(path) / "config.json").read_text())
     except Exception:
         return False
-    return (cfg.get("quantization_config") or {}).get("quant_method") == "exl2"
+    return (cfg.get("quantization_config") or {}).get("quant_method") == "exl3"
 
 def register(host):
     host.register_inference_backend(InferenceBackendDescriptor(
@@ -578,7 +578,7 @@ class TestDisableUnloadsItsModels:
     def test_create_backend_records_the_plugin_that_built_it(self, tmp_path):
         from localm.inference.engine import backend_plugin_of, create_backend
         backend_registry.register(_descriptor([], plugin="fakeplug"))
-        made = create_backend(str(_exl2_dir(tmp_path)))
+        made = create_backend(str(_exl3_dir(tmp_path)))
         assert backend_plugin_of(made) == "fakeplug"
         plain = create_backend(str(_hf_dir(tmp_path / "plain")))
         assert backend_plugin_of(plain) is None
@@ -596,7 +596,7 @@ class TestDisableUnloadsItsModels:
         _make_backend_plugin(root, source=LOADABLE_BACKEND_PLUGIN)
         mgr = PluginManager(FastAPI(), installed_root=root, builtin_root=None)
         mgr.install("fakeexl")
-        exl = Engine(str(_exl2_dir(tmp_path)))
+        exl = Engine(str(_exl3_dir(tmp_path)))
         exl._backend.load()
         assert exl.backend_plugin == "fakeexl"
         other = _BuiltinEngine()
@@ -653,10 +653,10 @@ class TestEvictionEdges:
         _make_backend_plugin(root, source=LOADABLE_BACKEND_PLUGIN)
         mgr = PluginManager(FastAPI(), installed_root=root, builtin_root=None)
         mgr.install("fakeexl")
-        kept = Engine(str(_exl2_dir(tmp_path)))
+        kept = Engine(str(_exl3_dir(tmp_path)))
         kept.load()
         assert kept.loaded is True
-        late = Engine(str(_exl2_dir(tmp_path)))
+        late = Engine(str(_exl3_dir(tmp_path)))
         real_load = late._backend.load
 
         def load_while_the_plugin_is_disabled():
@@ -691,7 +691,7 @@ def test_a_pinned_request_does_not_reload_a_model_on_a_disabled_plugins_backend(
     _make_backend_plugin(root, source=LOADABLE_BACKEND_PLUGIN)
     mgr = PluginManager(FastAPI(), installed_root=root, builtin_root=None)
     mgr.install("fakeexl")
-    exl = Engine(str(_exl2_dir(tmp_path)))
+    exl = Engine(str(_exl3_dir(tmp_path)))
     exl.load()
     exl.unload()
     mgr.disable("fakeexl")

@@ -389,6 +389,9 @@ def parse_spec(plugin_dir: Path, *, builtin: bool = False,
     if not (isinstance(exports, list) and all(isinstance(t, str) for t in exports)):
         raise ValueError(f"{manifest}: [tools] exports must be a list of strings")
 
+    from localm.plugins import own_env
+    environment = own_env.parse(data.get("environment"), manifest)
+
     data_subdir = p.get("data_subdir", "")
     if not isinstance(data_subdir, str) or (
             data_subdir and not _DATA_SUBDIR_RE.fullmatch(data_subdir)):
@@ -419,6 +422,7 @@ def parse_spec(plugin_dir: Path, *, builtin: bool = False,
         description=str(p.get("description", "")),
         scope=str(p.get("scope", "") or name),
         requires_extras=str_lists["requires_extras"],
+        environment=environment,
         requires=str_lists["requires"],
         capabilities=str_lists["capabilities"],
         data_subdir=data_subdir,
@@ -2599,9 +2603,35 @@ class PluginManager:
 
     def plugin_missing_deps(self, name: str) -> list:
         """The subset of a plugin's declared pip-extra requirements that are NOT
-        installed on this host. Empty when it declares none or all are present."""
-        from localm.plugins import deps
-        return deps.missing_requirements(self.plugin_requirements(name))
+        installed on this host, and its own packages when it declares an
+        environment that is not installed and can be here. Empty when it declares
+        neither or all are present."""
+        from localm.plugins import deps, own_env
+        missing = deps.missing_requirements(self.plugin_requirements(name))
+        spec = self._spec_for(name)
+        if spec and spec.environment and self._environment_fits(spec):
+            env = spec.environment
+            if not own_env.current(spec.name, env, Path(spec.path or ".") / env.requirements):
+                missing.append(f"{env.download_name or spec.name} ({own_env.gigabytes(env.download_bytes)})")
+        return missing
+
+    def _environment_fits(self, spec: PluginSpec) -> bool:
+        """Whether *spec*'s own environment can be built on this machine."""
+        from localm.plugins import catalog as _cat
+        from localm.plugins import own_env
+        entry = _cat.get(spec.name)
+        env = spec.environment
+        return env is not None and own_env.supported(env) and (entry is None or _cat.runnable_here(entry))
+
+    def plugin_environment(self, name: str) -> Optional[dict]:
+        """``{"download": "4.7 GB", "disk": "8.5 GB"}`` for a plugin that downloads
+        packages of its own, else None."""
+        from localm.plugins import own_env
+        spec = self._spec_for(name)
+        if not spec or not spec.environment:
+            return None
+        return {"download": own_env.gigabytes(spec.environment.download_bytes),
+                "disk": own_env.gigabytes(spec.environment.disk_bytes)}
 
     def all_missing_deps(self, *, enabled_only: bool = True) -> dict:
         """``{plugin: [missing requirement strings]}`` across installed plugins
@@ -2674,7 +2704,29 @@ class PluginManager:
         from localm.plugins import deps
         spec = self._spec_for(name)
         extras = spec.requires_extras if spec else []
-        return deps.install_plugin_extras(extras, on_progress=on_progress)
+        result = deps.install_plugin_extras(extras, on_progress=on_progress)
+        if not (result.ok and spec and spec.environment):
+            return result
+        return self._install_environment(spec, on_progress=on_progress)
+
+    def _install_environment(self, spec: PluginSpec, *, on_progress=None):
+        """Build *spec*'s own environment; a ``deps.InstallResult``."""
+        from localm.plugins import deps, own_env
+        env = spec.environment
+        if env is None or not self._environment_fits(spec):
+            message = f"{spec.name} cannot run on this machine, so nothing was downloaded."
+            deps._emit(on_progress, message)
+            return deps.InstallResult(ok=False, failed=[spec.name], error=message)
+        if spec.name not in self._installed_set():
+            message = f"Install the {spec.name} plugin first, then its packages."
+            deps._emit(on_progress, message)
+            return deps.InstallResult(ok=False, failed=[spec.name], error=message)
+        folder = Path(spec.path or ".")
+        finish = None
+        if env.finish:
+            finish = own_env.load_finish(folder / env.finish)
+        return own_env.install(spec.name, env, folder / env.requirements, finish=finish,
+                               on_progress=on_progress)
 
     def get_dep_task(self, name: str):
         """The in-flight or finished dependency-install task for *name*, if any."""
@@ -2781,6 +2833,11 @@ class PluginManager:
             raise self._resolve_missing_plugin_error(name, hint_ok=False)
         if self._is_protected(name):
             raise ValueError(f"plugin {name!r} is protected and cannot be uninstalled")
+        if spec is not None and spec.environment:
+            from localm.plugins import own_env
+            if own_env.busy(spec.name):
+                raise ValueError(f"the packages of {name!r} are being installed; "
+                                 "uninstall it when that has finished")
         # Cascade-unload dependents: disable and unload (transitively) every
         # plugin that declares this one in requires, and log each.
         for dep in self._dependents(name):
@@ -2819,6 +2876,10 @@ class PluginManager:
             if left_in_place is not None:
                 _log.warning("plugin %s: %s", name,
                              data_left_in_place_message(name, left_in_place))
+        if spec and spec.environment:
+            from localm.plugins import own_env
+            if not own_env.remove(spec.name):
+                data_deleted = False
         removed = self._remove_installed_dir(name)    # delete from the installed folder
         existed = was_installed or on_disk
         if existed and not removed:
@@ -2878,7 +2939,6 @@ class PluginManager:
         check, so a request handler calls it off the event loop after
         ``catalog.check_hardware_off_loop``."""
         from localm.plugins import catalog as _cat
-        from localm.plugins import deps as _deps
         self.discover()
         installed = self._installed_set()
         enabled = self._enabled_set()
@@ -2908,11 +2968,11 @@ class PluginManager:
                 # exports), shown in the GUI's External plugins card.
                 "tool_exports": list(spec.tool_exports) if spec else [],
                 "requires_extras": spec.requires_extras if spec else [],
-                # Declared pip-extra requirements not installed on this host.
-                "missing_deps": (
-                    _deps.missing_requirements(
-                        _deps.plugin_requirements(spec.requires_extras))
-                    if spec and spec.requires_extras else []),
+                # Declared packages not installed on this host.
+                "missing_deps": (self.plugin_missing_deps(name)
+                                 if spec and (spec.requires_extras or spec.environment) else []),
+                # The download and disk space of the plugin's own packages, or None.
+                "environment": self.plugin_environment(name),
                 "requires": spec.requires if spec else [],
                 # Declared requirements that are not currently installed.
                 "missing_requires": [r for r in (spec.requires if spec else [])

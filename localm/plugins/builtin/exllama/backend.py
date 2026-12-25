@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""Parent-side proxy for an EXL2 / EXL3 model.
+"""Parent-side proxy for an EXL3 model.
 
 Never imports torch or an ExLlama runtime: the model lives in an isolated child
 process (core's ``_hf_runner.HFRunner`` hosting ``worker.ExllamaWorker``), so a
@@ -8,9 +8,9 @@ hang or a native fault there is contained the same way as for the HF backend.
 
 from __future__ import annotations
 
-import importlib.util
 import json
 import sys
+import tomllib
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
@@ -32,21 +32,19 @@ from localm.inference.backends.hf import HFBackend
 WORKER_FILE = Path(__file__).resolve().with_name("worker.py")
 WORKER_CLASS = "ExllamaWorker"
 
-_LABELS = {"exl2": "EXL2", "exl3": "EXL3"}
 _VENDOR_NAMES = {"amd": "AMD", "intel": "Intel", "apple": "Apple", "nvidia": "NVIDIA"}
-_RUNTIMES = {"exl2": "exllamav2", "exl3": "exllamav3"}
 
 # Tokens per ExLlama cache page; the cache size is rounded up to a whole page.
 CACHE_PAGE_TOKENS = 256
 _FP16_BYTES = 2
 
-GRAMMAR_REFUSAL = ("Grammar-constrained output is not available for EXL2 or EXL3 "
+GRAMMAR_REFUSAL = ("Grammar-constrained output is not available for EXL3 "
                    "models in localm yet; send the request without a grammar.")
 
 _ALTERNATIVE = "Use a GGUF of the same model, or the original Hugging Face weights."
 
 
-def _gpu_refusal(fmt: str) -> Optional[str]:
+def _gpu_refusal() -> Optional[str]:
     """The sentence refusing a load on a machine whose GPUs include no NVIDIA
     one, or None when an NVIDIA GPU was found or the GPU probe could not run
     (the worker then checks CUDA itself)."""
@@ -63,38 +61,61 @@ def _gpu_refusal(fmt: str) -> Optional[str]:
         have = f"an {names[0]} GPU" if names[0][0] in "AEIOU" else f"a {names[0]} GPU"
     else:
         have = f"{', '.join(names[:-1])} and {names[-1]} GPUs"
-    return (f"This model is quantized with {_LABELS.get(fmt, fmt)}, which localm runs with "
+    return (f"This model is quantized with EXL3, which localm runs with "
             f"ExLlama on an NVIDIA GPU (CUDA) only, and this machine has {have}. "
             f"{_ALTERNATIVE}")
 
 
-def _platform_refusal(fmt: str) -> Optional[str]:
+def _platform_refusal() -> Optional[str]:
     """The sentence refusing a load on an operating system the plugin does not
     run on (anything but Linux), or None."""
     if sys.platform.startswith("linux"):
-        return None
-    return (f"This model is quantized with {_LABELS.get(fmt, fmt)}; localm's ExLlama "
+        from localm.hwdetect import machine_arch
+        if machine_arch() == "x64":
+            return None
+        return ("This model is quantized with EXL3; localm's ExLlama "
+                f"plugin runs it on x86-64 computers only. {_ALTERNATIVE}")
+    return ("This model is quantized with EXL3; localm's ExLlama "
             f"plugin runs it on Linux with an NVIDIA GPU only. {_ALTERNATIVE}")
 
 
-def _runtime_refusal(fmt: str) -> Optional[str]:
-    """The sentence refusing a load when a module the worker needs is not
-    installed, or None."""
-    missing = [m for m in ("torch", "transformers", _RUNTIMES.get(fmt, "exllamav3"))
-               if importlib.util.find_spec(m) is None]
-    if not missing:
+def packages_folder() -> Optional[Path]:
+    """The folder of the plugin's own packages, or None when they are not installed
+    (or the manifest cannot be read)."""
+    from localm.plugins import own_env
+    manifest = Path(__file__).resolve().with_name("plugin.toml")
+    try:
+        with open(manifest, "rb") as f:
+            spec = own_env.parse(tomllib.load(f).get("environment"), manifest)
+    except (OSError, ValueError, RecursionError) as e:
+        logger.debug("exllama: cannot read %s: %s", manifest, e)
         return None
-    return (f"The ExLlama plugin cannot load this model: {', '.join(missing)} "
-            "is not installed. Install the plugin's dependencies with: "
-            "localm plugin install-deps exllama")
+    if spec is None:
+        return None
+    return own_env.usable("exllama", spec, manifest.with_name(spec.requirements))
 
 
-def load_refusal(fmt: str) -> Optional[str]:
-    """The sentence a load of a *fmt* model is refused with on this machine
-    (no NVIDIA GPU, not Linux, runtime not installed), or None. Starts no
+def _runtime_refusal() -> Optional[str]:
+    """The sentence refusing a load when this Linux, the NVIDIA driver or the card is too old, or the
+    plugin's own packages are not installed, or None."""
+    from localm.hwdetect import system_too_old
+    from localm.plugins import catalog
+    entry = catalog.get("exllama")
+    too_old = system_too_old() or (catalog.card_obstacle(entry) if entry is not None else "")
+    if too_old:
+        return too_old
+    if packages_folder() is not None:
+        return None
+    return ("The ExLlama plugin cannot load this model: its own packages are not installed. "
+            "Install the plugin's dependencies with: localm plugin install-deps exllama")
+
+
+def load_refusal() -> Optional[str]:
+    """The sentence a load of an EXL3 model is refused with on this machine
+    (no NVIDIA GPU, not Linux, too old, runtime not installed), or None. Starts no
     process."""
     for refusal in (_gpu_refusal, _platform_refusal, _runtime_refusal):
-        sentence = refusal(fmt)
+        sentence = refusal()
         if sentence is not None:
             return sentence
     return None
@@ -152,12 +173,11 @@ def kv_cache_bytes(model_path: str, tokens: int) -> Optional[int]:
 
 
 class ExllamaBackend(BaseBackend):
-    """An EXL2 / EXL3 model folder, loaded in an isolated ExLlama worker."""
+    """An EXL3 model folder, loaded in an isolated ExLlama worker."""
 
     def __init__(self, model_path: str, device: Optional[str] = None,
-                 n_ctx: Optional[int] = None, fmt: Optional[str] = None) -> None:
+                 n_ctx: Optional[int] = None) -> None:
         self.model_path = str(Path(model_path).resolve())
-        self._fmt = fmt or "exl3"
         self._device = device
         self._n_ctx = n_ctx
         self._runner: Optional[HFRunner] = None
@@ -206,7 +226,7 @@ class ExllamaBackend(BaseBackend):
         any child is started, on a machine without an NVIDIA GPU, on an
         operating system other than Linux, or when the runtime is not
         installed; RuntimeError when the worker fails or crashes."""
-        sentence = load_refusal(self._fmt)
+        sentence = load_refusal()
         if sentence is not None:
             raise ModelRefusedError(sentence)
         from localm.inference.hf_shard_index_safety import validate_shard_index
@@ -219,8 +239,9 @@ class ExllamaBackend(BaseBackend):
                                 process_name="exllama-worker",
                                 backend_label="ExLlama")
         meta = self._runner.spawn_and_load(
-            {"model_path": self.model_path, "fmt": self._fmt,
-             "cache_tokens": cache_tokens, "device": self._device},
+            {"model_path": self.model_path,
+             "cache_tokens": cache_tokens, "device": self._device,
+             "packages": str(folder) if (folder := packages_folder()) else None},
             timeout=HFBackend._load_timeout_seconds())
         capacity = meta.get("context_capacity") or cache_tokens
         self.effective_ctx_max = capacity

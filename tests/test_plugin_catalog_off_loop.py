@@ -48,9 +48,9 @@ def spy(monkeypatch):
     monkeypatch.setattr(hwdetect, "platform_key", lambda: "linux")
     monkeypatch.setattr(hwdetect, "detect", s)
     monkeypatch.setattr(catalog, "_hardware_checked", False)
-    catalog._nvidia_linux.cache_clear()
+    catalog._card.cache_clear()
     yield s
-    catalog._nvidia_linux.cache_clear()
+    catalog._card.cache_clear()
 
 
 def _engine_app() -> FastAPI:

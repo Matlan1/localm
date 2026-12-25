@@ -180,14 +180,21 @@ class _Library:
             self.write("I", n.entry + 8, at)
 
 
-def adapt(data, glibc: tuple = _CUDA_LINUX_GLIBC_ADAPTED) -> tuple[Optional[list], bool]:
+#: The oldest glibc a library is adapted to.
+OLDEST = _CUDA_LINUX_GLIBC_ADAPTED
+
+
+def adapt(data, glibc: tuple = _CUDA_LINUX_GLIBC_ADAPTED,
+          also: Optional[dict] = None) -> tuple[Optional[list], bool]:
     """Give the library in *data*, a buffer that can be written, the older names for what a
     system with *glibc* lacks. Returns the
-    functions renamed and whether the library takes the C++ streams to be set up; None in place
+    functions renamed and whether the library takes the C++ streams to be set up; *also* adds
+    ``{name: (older name, version)}`` pairs for this library; None in place
     of the list when it needs nothing and is as it was. Raises :class:`Unknown`, with *data* as
     far as it got."""
     try:
         lib = _Library(data)
+        lib.older = {**lib.older, **(also or {})}
         new = {number for number, n in lib.needs.items() if _too_new(n.version, glibc)}
         if not new:
             return None, False

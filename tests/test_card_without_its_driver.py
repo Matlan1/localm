@@ -67,9 +67,9 @@ def test_the_picture_engine_says_it_too(bare, monkeypatch):
 
 def test_a_model_for_nvidia_names_the_driver(bare):
     _det, said = bare("nvidia")
-    assert exllama._gpu_refusal("exl2") == said
+    assert exllama._gpu_refusal() == said
     bare("amd")
-    assert "this machine has no GPU" in exllama._gpu_refusal("exl2")
+    assert "this machine has no GPU" in exllama._gpu_refusal()
 
 
 def test_a_report_has_the_makers(bare):

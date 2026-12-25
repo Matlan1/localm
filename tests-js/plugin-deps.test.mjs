@@ -127,3 +127,32 @@ test("enabling a plugin auto-installs its deps when the setting is on", async ()
   assert.ok(calls.some((u) => u === "/api/plugins/beta/install-deps"),
     "auto-started the dependency install");
 });
+
+test("a plugin with packages of its own says their size before anything is downloaded", async () => {
+  const calls = [];
+  const base = makeFetch(calls);
+  const fetchImpl = async (url, opts) => {
+    if (url !== "/api/plugins") return base(url, opts);
+    const payload = pluginsPayload();
+    payload.plugins[0].environment = { download: "4.7 GB", disk: "8.5 GB" };
+    return { ok: true, status: 200, json: async () => payload, text: async () => "" };
+  };
+  const { window: win } = loadAppWithPages({ fetchImpl });
+  await renderCatalog(win);
+  const click = async () => {
+    win.document.getElementById("catalog-table").querySelector('[data-depsfor="beta"]').click();
+    await drain();
+  };
+  const press = async (label) => {
+    [...win.document.querySelectorAll("#modal button")].find((b) => b.textContent === label).click();
+    await new Promise((r) => setTimeout(r, 300));
+    await drain();
+  };
+  await click();
+  assert.match(win.document.getElementById("modal").textContent, /4\.7 GB.*8\.5 GB/);
+  await press("Cancel");
+  assert.equal(calls.length, 0, "nothing is started after Cancel");
+  await click();
+  await press("Download");
+  assert.ok(calls.includes("/api/plugins/beta/install-deps"), "Download starts the install");
+});

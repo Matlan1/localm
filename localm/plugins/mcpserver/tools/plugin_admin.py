@@ -45,7 +45,7 @@ def build() -> dict[str, dict]:
         plugin = args.get("plugin", "")
         if not plugin:
             return _text_result("'plugin' is required", is_error=True)
-        with_deps = bool_arg(args, "with_deps")
+        with_deps = asked = bool_arg(args, "with_deps")
         from localm.plugins.engine import PluginManager
         mgr = PluginManager(None)
         err = _run_mgr_action(
@@ -59,6 +59,12 @@ def build() -> dict[str, dict]:
             if with_deps is None:
                 from localm.config import load_config
                 with_deps = bool(load_config().get("auto_install_plugin_deps", True))
+            download = mgr.plugin_environment(plugin) if asked is None else None
+            if download and mgr.plugin_missing_deps(plugin):
+                note_line += (f"\nIts own packages were not downloaded: {download['download']}, "
+                              f"{download['disk']} on disk. Call install_plugin again with "
+                              "with_deps=true to download them.")
+                with_deps = False
             if with_deps and mgr.plugin_missing_deps(plugin):
                 dep_result = mgr.install_plugin_deps(plugin)
         if dep_result is not None and not dep_result.ok:

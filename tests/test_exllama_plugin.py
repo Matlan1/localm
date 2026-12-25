@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The exllama plugin (EXL2 / EXL3 through ExLlama), tested without CUDA.
+"""The exllama plugin (EXL3 through ExLlamaV3), tested without CUDA.
 
 The ExLlama runtimes, torch and transformers are replaced by small fake packages
 written into tmp_path; they run in this process for the worker's own logic and
@@ -60,19 +60,22 @@ def _model_dir(d: Path, quant: dict | None, extra: dict | None = None) -> Path:
 # --------------------------------------------------------------------------- #
 
 class TestClaims:
-    @pytest.mark.parametrize("quant,fmt", [
-        (EXL2_QUANT, "exl2"), (EXL3_QUANT, "exl3"),
-        (dict(EXL2_QUANT, quant_method="EXL2"), "exl2"),
-    ])
-    def test_exllama_folders_are_claimed(self, tmp_path, quant, fmt):
+    @pytest.mark.parametrize("quant", [EXL3_QUANT, dict(EXL3_QUANT, quant_method="EXL3")])
+    def test_exl3_folders_are_claimed(self, tmp_path, quant):
         d = _model_dir(tmp_path / "m", quant)
-        assert exl_plug.quant_format(str(d)) == fmt
         assert exl_plug.claims(str(d)) is True
+
+    def test_an_exl2_folder_is_refused_with_its_own_sentence_and_not_claimed(self, tmp_path):
+        d = _model_dir(tmp_path / "m", EXL2_QUANT)
+        assert exl_plug.claims(str(d)) is False
+        assert exl_plug.DESCRIPTOR.refusal(str(d)) is None
+        assert hf_folder_refusal(d) == ("This version of LocaLM cannot run EXL2 models. "
+                                        "Use the same model as EXL3 or GGUF.")
 
     @pytest.mark.parametrize("quant", [
         None, AWQ_QUANT, {"quant_method": "gptq", "bits": 4},
-        {"quant_method": 2}, {"quant_method": "exl2", "load_in_4bit": True},
-        {"quant_method": " exl2"}, "exl2",
+        {"quant_method": 2}, {"quant_method": "exl3", "load_in_4bit": True},
+        {"quant_method": " exl3"}, "exl3",
     ])
     def test_other_folders_are_not(self, tmp_path, quant):
         d = _model_dir(tmp_path / "m", quant)
@@ -91,8 +94,8 @@ class TestClaims:
             assert exl_plug.claims(str(p)) is False
 
     @pytest.mark.parametrize("quant", [
-        EXL2_QUANT, EXL3_QUANT, dict(EXL2_QUANT, quant_method="EXL2"), AWQ_QUANT, None,
-        {"quant_method": "exl2", "load_in_8bit": True}, {"quant_method": " exl2"},
+        EXL3_QUANT, dict(EXL3_QUANT, quant_method="EXL3"), EXL2_QUANT, AWQ_QUANT, None,
+        {"quant_method": "exl3", "load_in_8bit": True}, {"quant_method": " exl3"},
     ])
     def test_claimed_exactly_when_core_names_exllama(self, tmp_path, quant):
         d = _model_dir(tmp_path / "m", quant)
@@ -107,6 +110,7 @@ class TestClaims:
 class _Detection:
     def __init__(self, vendors, state):
         self.vendors, self.gpu_state, self.driverless = vendors, state, []
+        self.cuda_caps = []
 
 
 @pytest.fixture
@@ -124,59 +128,59 @@ class TestParentRefusals:
     def test_no_nvidia_gpu_is_refused(self, tmp_path, monkeypatch, no_spawn,
                                       vendors, state, have):
         monkeypatch.setattr("localm.hwdetect.detect", lambda: _Detection(vendors, state))
-        b = exl_backend.ExllamaBackend(str(_model_dir(tmp_path / "m", EXL2_QUANT)), fmt="exl2")
+        b = exl_backend.ExllamaBackend(str(_model_dir(tmp_path / "m", EXL3_QUANT)))
         with pytest.raises(ModelRefusedError) as exc:
             b.load()
         assert f"this machine has {have}." in str(exc.value)
-        assert "EXL2" in str(exc.value) and "NVIDIA" in str(exc.value)
+        assert "EXL3" in str(exc.value) and "NVIDIA" in str(exc.value)
         assert not b.loaded
 
     def test_non_linux_is_refused(self, tmp_path, monkeypatch, no_spawn):
         monkeypatch.setattr("localm.hwdetect.detect", lambda: _Detection(["nvidia"], "found"))
         monkeypatch.setattr(exl_backend.sys, "platform", "win32")
-        b = exl_backend.ExllamaBackend(str(_model_dir(tmp_path / "m", EXL3_QUANT)), fmt="exl3")
+        b = exl_backend.ExllamaBackend(str(_model_dir(tmp_path / "m", EXL3_QUANT)))
         with pytest.raises(ModelRefusedError, match="on Linux with an NVIDIA GPU only"):
             b.load()
 
-    def test_missing_runtime_is_refused_with_the_install_command(
+    def test_missing_packages_are_refused_with_the_install_command(
             self, tmp_path, monkeypatch, no_spawn):
         monkeypatch.setattr("localm.hwdetect.detect", lambda: _Detection(["nvidia"], "found"))
+        monkeypatch.setattr("localm.hwdetect.system_too_old", lambda: "")
         monkeypatch.setattr(exl_backend.sys, "platform", "linux")
-        monkeypatch.setattr(exl_backend.importlib.util, "find_spec",
-                            lambda name: None if name == "exllamav3" else object())
-        b = exl_backend.ExllamaBackend(str(_model_dir(tmp_path / "m", EXL3_QUANT)), fmt="exl3")
+        monkeypatch.setattr(exl_backend, "packages_folder", lambda: None)
+        b = exl_backend.ExllamaBackend(str(_model_dir(tmp_path / "m", EXL3_QUANT)))
         with pytest.raises(ModelRefusedError) as exc:
             b.load()
-        assert "exllamav3 is not installed" in str(exc.value)
+        assert "its own packages are not installed" in str(exc.value)
         assert "localm plugin install-deps exllama" in str(exc.value)
 
     def test_the_descriptor_refusal_is_the_load_refusal(self, tmp_path, monkeypatch, no_spawn):
         monkeypatch.setattr("localm.hwdetect.detect", lambda: _Detection(["amd"], "found"))
-        d = str(_model_dir(tmp_path / "m", EXL2_QUANT))
+        d = str(_model_dir(tmp_path / "m", EXL3_QUANT))
         with pytest.raises(ModelRefusedError) as exc:
-            exl_backend.ExllamaBackend(d, fmt="exl2").load()
+            exl_backend.ExllamaBackend(d).load()
         assert exl_plug.DESCRIPTOR.refusal(d) == str(exc.value)
         assert exl_plug.DESCRIPTOR.refusal(str(_model_dir(tmp_path / "awq", AWQ_QUANT))) is None
 
     def test_no_descriptor_refusal_where_every_check_passes(self, tmp_path, monkeypatch):
         for name in ("_gpu_refusal", "_platform_refusal", "_runtime_refusal"):
-            monkeypatch.setattr(exl_backend, name, lambda fmt: None)
+            monkeypatch.setattr(exl_backend, name, lambda: None)
         assert exl_plug.DESCRIPTOR.refusal(str(_model_dir(tmp_path / "m", EXL3_QUANT))) is None
 
     def test_an_unanswered_gpu_probe_is_left_to_the_worker(self, monkeypatch):
         monkeypatch.setattr("localm.hwdetect.detect", lambda: _Detection([], "unknown"))
-        assert exl_backend._gpu_refusal("exl2") is None
+        assert exl_backend._gpu_refusal() is None
 
     def test_this_machine_refuses_unless_it_has_an_nvidia_gpu(self, tmp_path, no_spawn):
         from localm.hwdetect import detect
         if "nvidia" in detect().vendors:
             pytest.skip("this machine has an NVIDIA GPU")
-        b = exl_backend.ExllamaBackend(str(_model_dir(tmp_path / "m", EXL2_QUANT)), fmt="exl2")
+        b = exl_backend.ExllamaBackend(str(_model_dir(tmp_path / "m", EXL3_QUANT)))
         with pytest.raises(ModelRefusedError):
             b.load()
 
     def test_images_and_grammars_are_refused_before_the_worker(self, tmp_path):
-        b = exl_backend.ExllamaBackend(str(_model_dir(tmp_path / "m", EXL2_QUANT)), fmt="exl2")
+        b = exl_backend.ExllamaBackend(str(_model_dir(tmp_path / "m", EXL3_QUANT)))
         image = [{"role": "user", "content": [
             {"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]}]
         with pytest.raises(UnsupportedInputError):
@@ -193,22 +197,22 @@ class TestParentRefusals:
 
 class TestVramSizing:
     def test_cache_tokens_round_up_to_a_page_and_cap_at_the_model(self, tmp_path):
-        d = _model_dir(tmp_path / "m", EXL2_QUANT, {"max_position_embeddings": 3000})
+        d = _model_dir(tmp_path / "m", EXL3_QUANT, {"max_position_embeddings": 3000})
         assert exl_backend.cache_tokens_for(str(d), 1000) == 1024
         assert exl_backend.cache_tokens_for(str(d), 1024) == 1024
         assert exl_backend.cache_tokens_for(str(d), 100000) == 2816
-        tiny = _model_dir(tmp_path / "tiny", EXL2_QUANT, {"max_position_embeddings": 100})
+        tiny = _model_dir(tmp_path / "tiny", EXL3_QUANT, {"max_position_embeddings": 100})
         assert exl_backend.cache_tokens_for(str(tiny), 4096) == 256
 
     def test_cache_tokens_default_to_the_n_ctx_setting(self, tmp_path, monkeypatch):
         monkeypatch.setattr("localm.config.load_config", lambda: {"n_ctx": 5000})
-        d = _model_dir(tmp_path / "m", EXL2_QUANT)
+        d = _model_dir(tmp_path / "m", EXL3_QUANT)
         assert exl_backend.cache_tokens_for(str(d), None) == 5120
 
     def test_full_offload_need_is_weights_plus_fp16_cache(self, tmp_path):
         from localm.inference.residency import model_footprint_bytes
-        d = _model_dir(tmp_path / "m", EXL2_QUANT)
-        b = exl_backend.ExllamaBackend(str(d), n_ctx=4096, fmt="exl2")
+        d = _model_dir(tmp_path / "m", EXL3_QUANT)
+        b = exl_backend.ExllamaBackend(str(d), n_ctx=4096)
         # 4096 tokens x 16 layers x 8 kv heads x 64 head dim x (K, V) x 2 bytes
         assert b.full_offload_vram_bytes() == (
             model_footprint_bytes(d) + 4096 * 16 * 8 * 64 * 2 * 2)
@@ -216,7 +220,7 @@ class TestVramSizing:
     def test_need_is_unknown_without_the_attention_shape(self, tmp_path):
         d = tmp_path / "m"
         d.mkdir()
-        (d / "config.json").write_text(json.dumps({"quantization_config": EXL2_QUANT}))
+        (d / "config.json").write_text(json.dumps({"quantization_config": EXL3_QUANT}))
         assert exl_backend.ExllamaBackend(str(d), n_ctx=4096).full_offload_vram_bytes() is None
 
     def test_a_nested_text_config_is_read(self, tmp_path):
@@ -338,6 +342,7 @@ FAKES = {
 
         class Generator:
             def __init__(self, **kw):
+                self.kw = kw
                 self.jobs = []
 
             def enqueue(self, job):
@@ -424,47 +429,10 @@ FAKES = {
             def __init__(self, **kw):
                 self.kw = kw
     ''',
-    "exllamav2/__init__.py": '''
-        from _fake_exl import log
-
-        class ExLlamaV2Config:
-            def __init__(self, path):
-                log("v2_config", path=path)
-                self.max_seq_len = 999999
-
-            def arch_compat_overrides(self):
-                log("v2_compat")
-
-        class ExLlamaV2:
-            def __init__(self, config):
-                self.config = config
-
-            def load_autosplit(self, cache):
-                log("v2_load", max_seq_len=self.config.max_seq_len)
-
-            def unload(self):
-                log("v2_unload")
-
-        class ExLlamaV2Cache:
-            def __init__(self, model, max_seq_len, lazy):
-                log("v2_cache", tokens=max_seq_len, lazy=lazy)
-
-        class ExLlamaV2Tokenizer:
-            def __init__(self, config):
-                pass
-    ''',
-    "exllamav2/generator.py": '''
-        from _fake_exl import Generator as ExLlamaV2DynamicGenerator
-        from _fake_exl import Job as ExLlamaV2DynamicJob
-
-        class ExLlamaV2Sampler:
-            class Settings:
-                pass
-    ''',
 }
 
 _FAKE_NAMES = ("torch", "transformers", "_fake_exl", "exllamav3", "exllamav3.generator",
-               "exllamav3.generator.sampler", "exllamav2", "exllamav2.generator")
+               "exllamav3.generator.sampler")
 
 
 def _write_fakes(root: Path) -> Path:
@@ -507,8 +475,8 @@ def fakes(tmp_path, monkeypatch):
             sys.modules[n] = saved[n]
 
 
-def _worker(d: Path, fmt: str, cache_tokens: int = 1024, device=None):
-    w = exl_worker.ExllamaWorker(model_path=str(d), fmt=fmt, cache_tokens=cache_tokens,
+def _worker(d: Path, cache_tokens: int = 1024, device=None):
+    w = exl_worker.ExllamaWorker(model_path=str(d), cache_tokens=cache_tokens,
                                  device=device)
     w.load()
     return w
@@ -520,7 +488,7 @@ HI = [{"role": "user", "content": "hi"}]
 class TestWorkerInProcess:
     def test_exl3_loads_streams_and_unloads(self, tmp_path, fakes):
         d = _model_dir(tmp_path / "m", EXL3_QUANT)
-        w = _worker(d, "exl3", cache_tokens=2048, device="cuda:1")
+        w = _worker(d, cache_tokens=2048, device="cuda:1")
         assert w.context_capacity == 2048 and w.resolved_device == "cuda:1"
         statuses = []
         out = "".join(w.chat_stream(HI, max_tokens=64, temperature=0.5, top_p=0.9, top_k=20,
@@ -541,26 +509,13 @@ class TestWorkerInProcess:
         assert events[-1] == {"event": "v3_unload"}
         assert not w.loaded
 
-    def test_exl2_uses_exllamav2_across_every_gpu(self, tmp_path, fakes):
-        d = _model_dir(tmp_path / "m", EXL2_QUANT)
-        w = _worker(d, "exl2", cache_tokens=4096, device="cuda:0")
-        assert w.resolved_device == "cuda:0"
-        assert any("ExLlamaV2 splits EXL2" in n for n in w.load_notes)
-        assert "".join(w.chat_stream(HI, max_tokens=64)) == "Hello there!"
-        events = fakes.events()
-        assert {"event": "v2_cache", "tokens": 4096, "lazy": True} in events
-        assert {"event": "v2_load", "max_seq_len": 4096} in events
-        job = next(e for e in events if e["event"] == "job")
-        assert job["sampling"]["token_repetition_penalty"] == 1.1
-        assert job["sampling"]["token_presence_penalty"] == 0.0
-
     def test_the_token_budget_ends_with_length(self, tmp_path, fakes):
-        w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT), "exl3")
+        w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT))
         assert "".join(w.chat_stream(HI, max_tokens=2)) == "Hello there"
         assert w.last_finish_reason == "length"
 
     def test_unlimited_tokens_resolve_to_the_room_left(self, tmp_path, fakes):
-        w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT), "exl3", cache_tokens=256)
+        w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT), cache_tokens=256)
         list(w.chat_stream(HI, max_tokens=0))
         job = next(e for e in fakes.events() if e["event"] == "job")
         assert job["max_new_tokens"] == 256 - len("<user>hi<assistant>")
@@ -568,7 +523,7 @@ class TestWorkerInProcess:
     def test_a_cancel_stops_the_job(self, tmp_path, fakes):
         import threading
         fakes.set_mode("endless")
-        w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT), "exl3")
+        w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT))
         cancel = threading.Event()
         got = []
         for piece in w.chat_stream(HI, max_tokens=500, cancel_event=cancel):
@@ -580,13 +535,13 @@ class TestWorkerInProcess:
         assert w.last_finish_reason == "stop"
 
     def test_a_prompt_that_fills_the_cache_is_refused(self, tmp_path, fakes):
-        w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT), "exl3", cache_tokens=10)
+        w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT), cache_tokens=10)
         with pytest.raises(ContextCapacityExceededError):
             list(w.chat_stream(HI))
         assert not any(e["event"] == "job" for e in fakes.events())
 
     def test_media_parts_and_grammars_are_refused(self, tmp_path, fakes):
-        w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT), "exl3")
+        w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT))
         audio = [{"role": "user", "content": [{"type": "text", "text": "a"},
                                               {"type": "input_audio", "input_audio": {}}]}]
         with pytest.raises(UnsupportedInputError):
@@ -595,19 +550,19 @@ class TestWorkerInProcess:
             list(w.chat_stream(HI, grammar="root ::= \"a\""))
 
     def test_a_raw_prompt_is_tokenised_without_the_template(self, tmp_path, fakes):
-        w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT), "exl3")
+        w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT))
         assert "".join(w.chat_stream([], raw_prompt="def f():", max_tokens=64)) == "Hello there!"
         job = next(e for e in fakes.events() if e["event"] == "job")
         assert job["n_prompt"] == len("def f():")
 
     def test_an_empty_raw_prompt_is_refused(self, tmp_path, fakes):
-        w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT), "exl3")
+        w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT))
         with pytest.raises(UnsupportedInputError):
             list(w.chat_stream([], raw_prompt=""))
         assert not any(e["event"] == "job" for e in fakes.events())
 
     def test_text_parts_render_through_the_template(self, tmp_path, fakes):
-        w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT), "exl3")
+        w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT))
         parts = [{"role": "user", "content": [{"type": "text", "text": "a"},
                                               {"type": "text", "text": "b"}]}]
         assert w.count_messages_tokens(parts) == len("<user>ab<assistant>")
@@ -615,14 +570,14 @@ class TestWorkerInProcess:
 
     def test_a_missing_chat_template_is_refused(self, tmp_path, fakes, monkeypatch):
         monkeypatch.setenv("FAKE_CHAT_TEMPLATE", "")
-        w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT), "exl3")
+        w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT))
         with pytest.raises(ChatTemplateMissingError):
             list(w.chat_stream(HI))
 
     def test_counting_falls_back_to_an_estimate_where_the_reply_would_refuse(
             self, tmp_path, fakes, monkeypatch):
         monkeypatch.setenv("FAKE_CHAT_TEMPLATE", "")
-        w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT), "exl3")
+        w = _worker(_model_dir(tmp_path / "m", EXL3_QUANT))
         long_text = [{"role": "user", "content": "x" * 40}]
         assert w.count_messages_tokens(long_text) == 10
         audio = [{"role": "user", "content": [{"type": "text", "text": "y" * 8},
@@ -644,7 +599,7 @@ class TestWorkerInProcess:
             monkeypatch.syspath_prepend(str(root))
             importlib.invalidate_caches()
             w = exl_worker.ExllamaWorker(model_path=str(_model_dir(tmp_path / "m", EXL3_QUANT)),
-                                         fmt="exl3", cache_tokens=256)
+                                         cache_tokens=256)
             with pytest.raises(ModelRefusedError, match=why):
                 w.load()
         finally:
@@ -654,10 +609,6 @@ class TestWorkerInProcess:
                 else:
                     sys.modules[n] = saved[n]
 
-    def test_an_unknown_format_is_rejected(self, tmp_path):
-        with pytest.raises(ValueError):
-            exl_worker.ExllamaWorker(model_path=str(tmp_path), fmt="gptq", cache_tokens=256)
-
 
 # --------------------------------------------------------------------------- #
 #  a real spawned worker
@@ -666,14 +617,14 @@ class TestWorkerInProcess:
 @pytest.fixture
 def backend_env(fakes, monkeypatch):
     for name in ("_gpu_refusal", "_platform_refusal", "_runtime_refusal"):
-        monkeypatch.setattr(exl_backend, name, lambda fmt: None)
+        monkeypatch.setattr(exl_backend, name, lambda: None)
     return fakes
 
 
 class TestRealWorkerProcess:
     def test_load_stream_cancel_and_unload(self, tmp_path, backend_env):
         d = _model_dir(tmp_path / "m", EXL3_QUANT)
-        b = exl_backend.ExllamaBackend(str(d), n_ctx=1000, fmt="exl3")
+        b = exl_backend.ExllamaBackend(str(d), n_ctx=1000)
         try:
             b.load()
             assert b.loaded and b.effective_ctx_max == 1024 and b.n_ctx_max == 1024
@@ -701,8 +652,8 @@ class TestRealWorkerProcess:
         assert events[-1] == "v3_unload"
 
     def test_a_worker_crash_mid_stream_is_reported_and_unloads(self, tmp_path, backend_env):
-        d = _model_dir(tmp_path / "m", EXL2_QUANT)
-        b = exl_backend.ExllamaBackend(str(d), n_ctx=512, fmt="exl2")
+        d = _model_dir(tmp_path / "m", EXL3_QUANT)
+        b = exl_backend.ExllamaBackend(str(d), n_ctx=512)
         try:
             b.load()
             backend_env.set_mode("crash")
@@ -715,7 +666,7 @@ class TestRealWorkerProcess:
             b.unload()
 
     def test_the_plugin_creates_this_backend_for_an_exllama_folder(self, tmp_path):
-        d = _model_dir(tmp_path / "m", EXL2_QUANT)
+        d = _model_dir(tmp_path / "m", EXL3_QUANT)
         made = exl_plug.create(str(d), device=None, n_ctx=2048)
         assert isinstance(made, exl_backend.ExllamaBackend)
-        assert made._fmt == "exl2" and made._n_ctx == 2048
+        assert made._n_ctx == 2048

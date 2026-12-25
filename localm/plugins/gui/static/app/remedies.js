@@ -37,10 +37,15 @@ export const REMEDIES = {
     "file": "(?:(?<=[:.!?]\\s)|(?<![^\\n]))(?:(?![.!?]\\s)[^\\n:]){1,200}",
     "package": "(?<![\\w.-])[\\w.-]{1,100}",
     "version": "\\d[\\w.+!-]{0,99}",
+    "need": "[^\\n]{1,20}?",
+    "free": "[^\\n]{1,20}?",
+    "have": "[^\\n]{1,20}?",
     "path": "[^\\n]{1,300}?",
     "folder": "[^\\n]{1,300}?(?=\\.(?:\\s|$)|;|$)"
   },
   "list": [
+    { "to": "said.noRoomForPackages", "says": [
+      "The disk of localm's data folder needs {need} of free space and has {free}. Nothing was downloaded"] },
     { "to": "remedy.runtimeChoose", "may": "settings", "says": [
       "Re-provision a backend that fits: localm setup-llama --backend vulkan --force (any GPU, no vendor toolkit) localm setup-llama --backend cpu --force (no GPU) localm setup-llama --backend cuda --force (NVIDIA) localm setup-llama --backend amd-rocm --force (AMD gfx103X, Windows)"] },
     { "to": "remedy.runtimeBackend", "may": "settings", "says": [
@@ -482,6 +487,12 @@ export const REMEDIES = {
       "; run 'localm gui' directly"] }
   ],
   "starts": [
+    { "to": "said.noExl2", "says": [
+      "This version of LocaLM cannot run EXL2 models. Use the same model as EXL3 or GGUF"] },
+    { "to": "said.cardTooOld", "says": [
+      "The ExLlama plugin needs an NVIDIA card from the GTX 16 or RTX 20 series or newer. The card in this PC is older"] },
+    { "to": "said.driverTooOld", "says": [
+      "The ExLlama plugin needs NVIDIA driver {need} or newer. This PC has {have}"] },
     { "to": "said.latestNotRocm", "says": [
       "Note: '--tag latest' does not apply to the amd-rocm backend - it ships from lemonade-sdk's own release numbering ({any}), a different tag series, fixed by the localm release you are running. The setting stays and applies to every other backend"] },
     { "to": "said.undone", "says": [
@@ -546,7 +557,7 @@ export const REMEDIES = {
     { "to": "said.videoPackage", "says": [
       "Writing the video needs PyAV, which is not installed"] },
     { "to": "said.exllamaPackages", "says": [
-      "The ExLlama plugin cannot load this model: {any} is not installed"] },
+      "The ExLlama plugin cannot load this model: its own packages are not installed"] },
     { "to": "said.customCode", "says": [
       "'{name}' requires custom code: it asks to import and run Python bundled inside the model directory (auto_map). That is arbitrary code execution as the user running localm, so it is refused by default"] },
     { "to": "said.notEmbedding", "says": [
@@ -1465,7 +1476,7 @@ function _sentence(remedy, gaps) {
  *  content or what a person typed. */
 export function pageText(text) {
   const out = String(text ?? "");
-  return /localm|LocaLM c|ComfyUI|^Undid |^Resumed |^loading model |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted|^toolchains: |^LOCALCODER|^In this project the coder |^The project's |^Project config /.test(out) ? _swap(out, _PATTERNS) : out;
+  return /localm|LocaLM c|ComfyUI|ExLlama plugin needs |^Undid |^Resumed |^loading model |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted|^toolchains: |^LOCALCODER|^In this project the coder |^The project's |^Project config /.test(out) ? _swap(out, _PATTERNS) : out;
 }
 
 /** A line of the self-checks or of the model scan as the page says it. */

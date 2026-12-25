@@ -1164,6 +1164,12 @@ def _cuda_of_driver() -> str:
     return ""
 
 
+def nvidia_driver_version() -> str:
+    """The version of the NVIDIA driver ("595.112.13"), "" when nvidia-smi names none."""
+    said = _run([sysprog.find("nvidia-smi"), "--query-gpu=driver_version", "--format=csv,noheader"]).split()
+    return said[0] if said and re.fullmatch(r"[0-9]+(\.[0-9]+)*", said[0]) else ""
+
+
 def system_too_old() -> str:
     """The sentence for a Linux on which none of the engines LocaLM installs starts, "" for
     every other system and for one whose version was not read."""

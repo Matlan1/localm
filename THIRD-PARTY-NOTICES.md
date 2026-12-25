@@ -175,7 +175,9 @@ These packages are permissive themselves, but the files on PyPI contain librarie
 ### Proprietary
 
 On Linux, PyTorch from PyPI depends on NVIDIA's CUDA packages, such as `nvidia-cublas`. They are proprietary
-(`LicenseRef-NVIDIA-Proprietary`). The `hf`, `gpu`, `grammar` and `exllama` extras bring PyTorch if it is not installed yet.
+(`LicenseRef-NVIDIA-Proprietary`). The `hf`, `gpu` and `grammar` extras bring PyTorch if it is not installed
+yet. The `exllama` plugin downloads its own PyTorch with NVIDIA's CUDA packages, ExLlamaV3 (MIT)
+from its GitHub release, and zig (MIT), each pinned by sha256 in the plugin's requirements file.
 
 ### Not confirmed
 

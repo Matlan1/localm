@@ -405,7 +405,7 @@ can pick.
 ## Inference backends
 
 A plugin can run a model format that LocaLM does not load itself. The bundled
-[exllama plugin](https://github.com/Matlan1/localm/tree/master/localm/plugins/builtin/exllama) does this for EXL2 and EXL3 models.
+[exllama plugin](https://github.com/Matlan1/localm/tree/master/localm/plugins/builtin/exllama) does this for EXL3 models.
 
 ```python
 from localm.plugins.contract import InferenceBackendDescriptor

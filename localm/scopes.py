@@ -67,7 +67,7 @@ BUILTIN_PLUGIN_SCOPES: dict[str, str] = {
     JOBS:  "Scheduled recurring tasks",
     MEMORY: "Durable chat memory",
     TTS:   "Text-to-speech",
-    EXLLAMA: "EXL2 / EXL3 models through ExLlama (no routes of its own)",
+    EXLLAMA: "EXL3 models through ExLlama (no routes of its own)",
 }
 
 # Capability variants that are not a plugin name of their own.

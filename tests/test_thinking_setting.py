@@ -305,7 +305,7 @@ def test_think_tags_that_are_special_tokens_stay_in_a_hugging_face_reply():
 
 @pytest.mark.parametrize("thinking, end", [(True, OPEN), (False, CLOSED), (None, "")])
 def test_exllama_takes_it_too(tmp_path, fakes, thinking, end):  # noqa: F811
-    worker = _worker(_model_dir(tmp_path / "m", EXL3_QUANT), "exl3")
+    worker = _worker(_model_dir(tmp_path / "m", EXL3_QUANT))
     env, seen = _jinja(), {}
 
     def render(messages, tokenize=False, add_generation_prompt=True, **kw):
