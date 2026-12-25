@@ -359,10 +359,11 @@ def start_again(root, st, env):
     """The person waits and LocaLM is closed: the version that is there starts, whatever went wrong."""
     st = state(nxt(root)) or st                                       # a press since then counts
     if st["mode"] != "window" or not st["relaunch"]: log(root, f"nobody waits ({st['mode']}): nothing is started"); return
-    end = time.monotonic() + 60
-    while found := servers(root, st["home"]):                         # one that is closing is still in the list
-        if any(ask(e, st["home"], "GET", "/whoami", t=3)[0] == 200 for e, _ in found): log(root, "LocaLM runs already"); return
-        if time.monotonic() > end: log(root, "a server neither answers nor ends: nothing is started"); return
+    watch, end = st.get("watch") or {}, time.monotonic() + 60          # its address says it, no list of processes that can fail
+    while watch.get("port"):
+        code, said = ask(watch, st["home"], "GET", "/whoami", t=3)
+        if code: log(root, "LocaLM runs already"); return
+        if "refused" in said.lower() or time.monotonic() > end: break  # nobody there; one that hangs does not keep the person waiting
         time.sleep(0.5)
     st["ended"] = st["press"]; keep(nxt(root), st); log(root, "the version that is there starts again")
     subprocess.Popen(st["relaunch"], cwd=st.get("cwd") or str(root), env={**env, "LOCALM_HOME": st["home"]}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **FLAGS)
@@ -429,7 +430,10 @@ def fetch(root, again=False):
         if code == 2: log(root, "tries again later"); fd.close(); spawn(root, "later")
         return code
     except (No, *steps.STEP_ERRORS, OSError, ValueError, KeyError) as e:
-        log(root, f"NOT DONE: {type(e).__name__}: {e}"); start_again(root, st, env); return 1
+        log(root, f"NOT DONE: {type(e).__name__}: {e}")
+        try: start_again(root, st, env)
+        except Exception as x: log(root, f"start again: {type(x).__name__}: {x}"); raise
+        return 1
 
 
 def line_of(root, entry):
