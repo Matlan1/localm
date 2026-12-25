@@ -50,6 +50,8 @@ def _load(store: Path) -> Optional[dict]:
             tries, marks = entry.get("tries"), entry.get("marks")
             out[source] = {"at": entry["at"], "tries": tries if type(tries) is int else 0,
                            "marks": [m for m in marks if isinstance(m, str)] if isinstance(marks, list) else []}
+            if _is_time(entry.get("from")):
+                out[source]["from"] = entry["from"]
     return out
 
 
@@ -79,9 +81,15 @@ def read_up_to(store: Path, source: str, start: float) -> float:
         return math.inf
     at, now = data.get(source, {}).get("at"), _now()
     if at is None or at > now:
-        at = min(start if at is None else now, now)
-        _change(store, source, at=at)
+        first = at is None
+        at = min(start if first else now, now)
+        _change(store, source, at=at, **({"from": at} if first else {}))
     return at
+
+
+def begun(store: Path, source: str) -> float:
+    """The time from which on *source* is read; minus infinity when it was not kept."""
+    return (_load(store) or {}).get(source, {}).get("from", -math.inf)
 
 
 def move(store: Path, source: str, at: float, *, keep_marks: bool = False) -> None:

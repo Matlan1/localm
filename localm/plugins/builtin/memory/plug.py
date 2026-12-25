@@ -10,6 +10,7 @@ store after a turn. Owns:
   POST /api/memory/consolidate                 - manual "distil now" trigger
   GET /api/memory/forgotten                    - list archived/forgotten records
   POST /api/memory/forgotten/{id}/restore       - recover one back into the store
+  POST /api/memory/back                         - undo a delete: the caller sends the fact
 
 This is an OPT-IN plugin (off by default): install + enable it to turn memory on.
 Disabling it removes the recall + consolidation hooks and 404s the routes, so chat
@@ -18,7 +19,7 @@ runs fine without it - the only effect of "memory off" is no recall and no growt
 Privacy: memory is FULLY OFF in privacy mode - no recall AND no writes. This is a
 stronger contract than the rest of the app ("no new traces"): in privacy mode the
 inlet injects nothing at all, so past-session facts never reach the model. Every
-write (add/edit/delete/consolidation/migration) is gated too. The two knobs
+write (add/edit/consolidation/migration) is gated too, except deleting a fact. The two knobs
 `memory_enabled` (recall) and `memory_auto_consolidate` (auto-grow) are the finer
 controls beneath the plugin's own enable/disable master switch.
 
@@ -37,9 +38,10 @@ import threading as _threading
 import time as _time
 from collections import Counter
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from localm.cancellation import Cancelled
 
@@ -122,8 +124,23 @@ class MemoryAppend(BaseModel):
 class MemoryConsolidate(BaseModel):
     """Body of POST /api/memory/consolidate: the conversation the client holds,
     as ``{role, content}`` rows. Optional: without it the pass reads the session
-    logs on disk."""
+    logs on disk. The first *read* user turns were read before. With *again* what was
+    read before is read once more."""
     messages: list[dict] | None = None
+    read: int = 0
+    again: bool = False
+
+
+class MemoryBack(BaseModel):
+    """A deleted fact with the fields ``GET /api/memory`` gave for it."""
+    id: str = Field(pattern=r"^[0-9a-f]{16}$")
+    text: str = Field(min_length=1, max_length=20_000)
+    source: Literal["user", "synth", "import"] = "user"
+    kind: Literal["semantic", "episodic"] = "semantic"
+    importance: float = Field(0.8, ge=0, le=1)
+    uses: int = Field(0, ge=0)
+    created: float = Field(0, ge=0, allow_inf_nan=False)
+    updated: float = Field(0, ge=0, allow_inf_nan=False)
 
 
 class MemoryPatch(BaseModel):
@@ -249,7 +266,7 @@ def _embedder_download_status(request: Request | None) -> dict:
         from localm.config import load_config
         from localm.inference.embedder import (
             DEFAULT_EMBEDDING_MODEL, KNOWN_EMBEDDING_MODELS, configured_model_path,
-            embedding_download_refusal)
+            embedding_download_refusal, partial_download_bytes)
         import localm.inference.http_server as _hs
         rag_mounted = False
         if request is not None:
@@ -266,12 +283,13 @@ def _embedder_download_status(request: Request | None) -> dict:
             if (model in KNOWN_EMBEDDING_MODELS and not configured_model_path()
                     and embedding_download_refusal() is None):
                 return {"can_download_embedder": button,
+                        "embedder_partial": partial_download_bytes(model) if button else 0,
                         "embedder_model": model if button else None,
                         "embedder_missing": model}
     except Exception as e:
         from localm.debuglog import logger
         logger.debug("memory embedder-download hint skipped: %s", e)
-    return {"can_download_embedder": False, "embedder_model": None,
+    return {"can_download_embedder": False, "embedder_partial": 0, "embedder_model": None,
             "embedder_missing": None}
 
 
@@ -478,7 +496,7 @@ def _migrate_legacy(store, before_embed=None, *, embed: bool = True) -> bool:
 def _item(rec) -> dict:
     return {"id": rec.id, "text": rec.text, "importance": rec.importance,
             "source": rec.source, "kind": rec.kind, "uses": rec.uses,
-            "updated": rec.updated}
+            "created": rec.created, "updated": rec.updated}
 
 
 def _correction_item(c, target) -> dict:
@@ -546,6 +564,7 @@ async def memory_get(request: Request = None):
         # must never run in privacy mode. Privacy mode returns an empty list without
         # touching the sidecar.
         return {"text": _rendered_text(store), "writable": writable,
+                "recall": writable or _recall_in_privacy("chat"),
                 "items": [_item(r) for r in store.all()],
                 "corrections": _corrections_payload(store) if writable else [],
                 "path": _path_formatter(request)(store.path),
@@ -808,10 +827,38 @@ async def memory_patch(mem_id: str, req: MemoryPatch, request: Request = None):
     return {"status": "saved", "item": _item(rec)}
 
 
+@_router.post("/api/memory/back")
+async def memory_back(req: MemoryBack, request: Request = None):
+    """Put a fact back that was just deleted, as it was and in its place."""
+    _require_writable()
+    from localm.memory import MemoryRecord
+    from localm.memory.store import N_MAX
+
+    def _do_back():
+        store = _request_store(request)
+        with store.lock():
+            store._load()
+            records, key = store.all(), _fact_key(req.text)
+            same = next((r for r in records if r.id == req.id or _fact_key(r.text) == key), None)
+            if same is not None:
+                return "exists", same
+            if len(records) >= N_MAX:
+                return "full", None
+            back = MemoryRecord(**req.model_dump(), last_used=req.updated)
+            place = next((i for i, r in enumerate(records) if r.created > back.created), len(records))
+            store.replace([*records[:place], back, *records[place:]])
+        _fill_vectors_later(store)
+        return "back", back
+
+    status, rec = await _off_loop(_do_back, embedder_bound=False)
+    if status == "full":
+        raise HTTPException(413, f"Memory is at its {N_MAX}-record cap; delete a fact before adding another.")
+    return {"status": status, "item": _item(rec)}
+
+
 @_router.delete("/api/memory/{mem_id}")
 async def memory_delete(mem_id: str, request: Request = None):
-    _require_writable()
-
+    """Delete one fact. Works in privacy mode, too: nothing new is kept by it."""
     # Off the loop like every other mutating route here: the write waits on a
     # cross-process lock, which must not be awaited on the event-loop thread.
     # store.delete never resolves the embedder, so it is not embedder_bound -
@@ -894,13 +941,22 @@ def _apply_correction(cid: str, accept: bool, request):
 async def memory_consolidate(req: MemoryConsolidate | None = None,
                              request: Request = None):
     """Manually distil durable facts into the store (the opt-in consolidation
-    trigger). Reads the conversation in *req* when it holds one, else the recent
-    session logs on disk. Gated on privacy; needs a loaded model, which is
-    reloaded first when it is selected but its worker died. A reply the model
-    gave that holds no fact list answers 500, never "no new facts"."""
+    trigger). Reads what is new in the conversation in *req* when it holds one, else
+    in the session logs on disk; when nothing is new, the status is ``ask`` and the
+    caller repeats the request with ``again`` to have the old read once more. ``read``
+    in the answer is how many user turns of the conversation are read now. Gated on
+    privacy; needs a loaded model, which is reloaded first when it is selected but its
+    worker died. A reply the model gave that holds no fact list answers 500, never
+    "no new facts"."""
     _require_writable()
     principal = _request_principal(request)
-    conversation = _conversation_text(req.messages) if req and req.messages else ""
+    req = req or MemoryConsolidate()
+    said = _user_turns(req.messages)
+    rows = req.messages if req.again or not said else await _off_loop(
+        lambda: _new_turns(_chat_store(principal), req.messages, req.read), embedder_bound=False)
+    if said and not rows:
+        return {"status": "ask", "reason": "already_read", "added": 0, "read": len(said)}
+    conversation = _conversation_text(rows)
     await _reload_if_unloaded()
 
     # Off the loop: synthesize_memory drives a full blocking LLM generation per
@@ -930,16 +986,19 @@ async def memory_consolidate(req: MemoryConsolidate | None = None,
         # WHOLE synthesis pass, not per-completion, so idle-unload cannot evict the
         # model in a gap between candidates.
         from localm.inference.http_server import driving_engine
-        requested = _add_requested_facts(principal, req.messages if req else None)
+        requested = _add_requested_facts(principal, rows)
         with driving_engine(eng):
             res = synthesize_memory(complete, principal=principal,
-                                    conversation=conversation, again=True)
+                                    conversation=conversation, again=req.again)
+        if res.get("reason") == "nothing_new" and not requested:
+            return {**res, "status": "ask", "reason": "already_read"}
+        res["read"] = len(said)
         if conversation and res.get("status") == "ok":
             # The session logs hold the same words: the next pass does not read them again.
             from localm.inference.protocol import user_written_text
             from localm.memory import position
             position.add_marks(_chat_store(principal).path, "logs",
-                               [user_written_text(m)[:2000] for m in req.messages if isinstance(m, dict)])
+                               [user_written_text(m)[:2000] for m in rows if isinstance(m, dict)])
         if requested:
             res["added"] = res.get("added", 0) + len(requested)
             res["facts"] = requested + (res.get("facts") or [])
@@ -1051,6 +1110,59 @@ def _conversation_text(messages, max_chars: int = 8000) -> str:
         pieces.insert(0, piece)
         total += len(piece) + 1
     return "\n".join(pieces)
+
+
+def _user_turns(messages) -> list:
+    """The indexes in *messages* of the rows with words of the user."""
+    from localm.inference.protocol import is_user_written, user_written_text
+    return [i for i, m in enumerate(messages or []) if isinstance(m, dict) and m.get("role") == "user"
+            and is_user_written(m) and user_written_text(m).strip()]
+
+
+def _new_turns(store, messages: list, read: int) -> list:
+    """The rows of *messages* the memory has not read: the user turns behind the first *read*
+    ones that no pass has taken from the session logs, each with the reply right before it."""
+    from localm.inference.protocol import user_written_text
+    from localm.memory import position
+    turns = {i: position.mark(user_written_text(messages[i])[:_CONVERSATION_USER_CHARS])
+             for i in _user_turns(messages)[max(read, 0):]}
+    known = position.marks(store.path, "logs") | _read_in_logs(store, set(turns.values()))
+    rows: list = []
+    for i, turn in turns.items():
+        if turn not in known:
+            before = messages[i - 1] if i else None
+            rows += [before] if isinstance(before, dict) and before.get("role") == "assistant" else []
+            rows.append(messages[i])
+    return rows
+
+
+def _read_in_logs(store, wanted: set) -> set:
+    """Those of the marks *wanted* that belong to user turns of the session logs which the
+    automatic pass has read. A log that cannot be read now counts as not read."""
+    from localm.jsonl import split_jsonl
+    from localm.memory import position
+    start, at = position.begun(store.path, "logs"), position.read_up_to(store.path, "logs", _LOADED_MS)
+    found: set = set()
+    logs = _home() / "sessions"
+    for path in logs.glob("*.jsonl") if wanted and logs.is_dir() else ():
+        try:
+            if path.stat().st_mtime * 1000 <= start:
+                continue
+            lines = split_jsonl(path.read_bytes().decode("utf-8", "replace"))
+        except OSError as e:
+            from localm.debuglog import logger
+            logger.debug("memory: session %s cannot be read now: %s", path, e)
+            continue
+        for line in lines:
+            try:
+                rec = json.loads(line)
+                if rec["type"] == "user" and start < rec["t"] <= at:
+                    found.add(position.mark(rec["data"]["content"]))
+            except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+                continue
+        if wanted <= found:
+            break
+    return found & wanted
 
 
 def _recent_sessions_text(max_chars: int = 8000) -> str:

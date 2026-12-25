@@ -51,6 +51,7 @@ from typing import Any, Callable, Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from localm.cancellation import Cancelled
 from localm.debuglog import logger
 from localm.executor import get_plugin_executor
 from localm.textguard import neutralise
@@ -1744,6 +1745,17 @@ async def rag_embedding_status(request: Request):
     }
 
 
+def _download_reports(job) -> dict:
+    """The callbacks of ``resolve_embedding_model_path`` that show a download on *job* and
+    end it once the job was cancelled."""
+    def on_progress(text: str) -> None:
+        job.raise_if_cancelled()
+        job.push({"type": "line", "text": text})
+
+    return {"on_progress": on_progress,
+            "on_bytes": lambda done, total: job.progress(done=done, total=total, unit="bytes")}
+
+
 @_router.post("/api/rag/embedding/download")
 async def rag_embedding_download(request: Request):
     """One-time download of the CURRENTLY CONFIGURED embedding model, for when
@@ -1806,9 +1818,9 @@ async def rag_embedding_download(request: Request):
         job.push({"type": "line",
                   "text": f"Downloading embedding model '{model}' (one-time)..."})
         try:
-            path = resolve_embedding_model_path(
-                allow_download=True,
-                on_progress=lambda t: job.push({"type": "line", "text": t}))
+            path = resolve_embedding_model_path(allow_download=True, **_download_reports(job))
+        except Cancelled:
+            raise
         except Exception as e:
             job.push({"type": "line", "text": f"error: download failed ({e})"})
             return False
@@ -1910,7 +1922,9 @@ async def rag_embedding_set(req: EmbeddingModelRequest, request: Request):
         # one-click setup). A registered model / path already present is a no-op.
         line("Resolving (downloading if needed)…")
         try:
-            path = resolve_embedding_model_path(allow_download=True, on_progress=line)
+            path = resolve_embedding_model_path(allow_download=True, **_download_reports(job))
+        except Cancelled:
+            raise
         except Exception as e:                      # network / HF error
             line(f"error: could not fetch '{model}' ({e}). Check your network "
                  "settings, or switch to the internal default (bge-small-en-v1.5).")
