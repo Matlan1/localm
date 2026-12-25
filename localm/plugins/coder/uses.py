@@ -347,8 +347,13 @@ def declared(data: bytes, ending: str, late: Callable[[], bool], seconds: float)
     except TimeoutError:
         return None
     found: Counter = Counter()
-    for at, ahead, name in set(names):
-        around = max((span for span in spans if span[0] <= at < span[1] and span[2] != at), default=(0, 0, 0, ""))[3]
+    waiting = sorted(spans, key=lambda span: (-span[0], span[1]))      # the outer first from the end
+    inside: list[tuple[int, int, int, str]] = []
+    for at, ahead, name in sorted(set(names)):
+        while waiting and waiting[-1][0] <= at:
+            inside.append(waiting.pop())
+        inside = [span for span in inside if span[1] > at]
+        around = next((span[3] for span in reversed(inside) if span[2] != at), "")
         if around != "(":
             found[ahead or around, name] += 1
     return found, len(rows)
