@@ -71,10 +71,11 @@ automatic part in chats. Programs can use the [memory routes](server-api.md) of 
 ## How it learns by itself
 
 After a reply, at most every 15 minutes, the model reads what was added to the session logs since the last time and stores new facts.
-When only your chats are kept (**Saved from chats**), it reads your saved chats and the logs of the terminal and the coder instead.
-The top of `/memory` says what it learns from at the moment, or why it learns nothing.
 It also stores one line about each session, such as "Debugged a flaky upload test". Chats from before LocaLM 0.3.7, and what you say
 while **Memory** or **Grow memory automatically** is off, are not read by themselves later.
+
+When only your chats are kept (**Saved from chats**), it reads your saved chats and the logs of the terminal and the coder instead.
+The top of `/memory` says what it learns from at the moment, or why it learns nothing.
 
 The logs contain your chats, your coding sessions and requests from other programs. They also contain what other API keys wrote, so
 facts from one person's chat can end up in the memory of another.
