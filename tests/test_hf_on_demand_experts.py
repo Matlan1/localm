@@ -122,6 +122,27 @@ def test_the_store_drops_the_least_recently_used_expert_first(tmp_path, restored
     assert list(store._held) == [(1, 0), (1, 2)] and store.held_bytes == size * 2
 
 
+def test_a_dropped_expert_leaves_its_memory_to_the_next_one(tmp_path):
+    folder = _checkpoint(tmp_path / "m")
+    state = load_file(str(folder / "model.safetensors"))
+
+    def parts(expert):
+        w = [state[f"model.layers.2.block_sparse_moe.experts.{expert}.w{i}.weight"] for i in (1, 3, 2)]
+        return torch.cat(w[:2]), w[2]
+    size = sum(t.numel() for t in parts(0)) * 4
+    store = od.ExpertStore(folder, od._weight_map(folder), "cpu", torch.float32, size * 3 - 1)
+    memory = set()
+    for expert in [*range(EXPERTS), 0, 3, *range(EXPERTS)]:
+        store.expert(2, expert)
+        assert store.held_bytes == size * 2
+        for (_, held), (*pair, _slot) in store._held.items():
+            assert all(torch.equal(a, b) for a, b in zip(pair, parts(held), strict=True))
+            memory |= {t.untyped_storage().data_ptr() for t in pair}
+    assert len(memory) == 1 and len(store._held) == 2
+    store.close()
+    assert store._held == {} and store._free == [] and store.held_bytes == 0
+
+
 def test_an_expert_is_gate_and_up_on_the_first_axis_and_down(tmp_path):
     folder = _checkpoint(tmp_path / "m")
     state = load_file(str(folder / "model.safetensors"))
