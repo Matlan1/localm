@@ -118,12 +118,14 @@ def home(tmp_path, monkeypatch):
 
 
 def _sd_runtime(home: Path, tag: str, backend: str, *, failed=False) -> Path:
+    from localm.media.sdcpp import runtime
     d = home / "runtimes" / "sdcpp" / f"{tag}-{backend}"
     d.mkdir(parents=True, exist_ok=True)
     (d / "stable-diffusion.dll").write_bytes(b"lib-" + tag.encode())
     name = "localm-sdcpp-failed.json" if failed else "localm-sdcpp.json"
     (d / name).write_text(json.dumps({"tag": tag, "backend": backend,
-                                      "devices": [["Vulkan0", "gpu"]]}), encoding="utf-8")
+                                      "devices": [["Vulkan0", "gpu"]],
+                                      "machine": runtime.machine_now()}), encoding="utf-8")
     return d
 
 
@@ -203,8 +205,7 @@ def test_the_comfy_marker_name_is_the_one_provisioning_writes():
     from localm.media.sdcpp import runtime as sd
     from localm.media.koboldcpp import runtime as kb
     assert uc._COMFY_MARKER == MARKER_FILENAME
-    assert (uc._SDCPP_MARKER, uc._SDCPP_FAILED, uc._KOBOLD_MARKER) == (
-        sd.MARKER, sd.FAILED_MARKER, kb.MARKER)
+    assert (uc._SDCPP_MARKER, uc._KOBOLD_MARKER) == (sd.MARKER, kb.MARKER)
 
 
 # ---------------------------------- sd.cpp / KoboldCpp ------------------------
@@ -248,6 +249,18 @@ def test_a_backend_that_failed_at_the_new_tag_or_has_no_build_is_named_not_insta
     assert p["update"] is False
     assert "vulkan: it did not load on this machine before" in p["note"]
     assert "cuda: this release ships no cuda build" in p["note"]
+
+
+def test_a_failure_recorded_without_amds_libraries_does_not_hold_for_the_next_update(
+        tmp_path, install, home):
+    """localm 0.3.7b3 recorded one for the rocm build although it worked there."""
+    _sd_runtime(home, "master-1999-bbbbbbb", "vulkan")
+    mark = _sd_runtime(home, "master-2000-aaaaaaa", "vulkan", failed=True) / "localm-sdcpp-failed.json"
+    said = json.loads(mark.read_text(encoding="utf-8"))
+    mark.write_text(json.dumps({**said, "machine": said["machine"][:5]}), encoding="utf-8")
+    staged = _write_tree(tmp_path / "s", _files("0.3.2", sd="master-2000-aaaaaaa"))
+    p = _plans(staged, install)["sdcpp"]
+    assert (p["update"], p["items"]) == (True, ["vulkan"])
 
 
 def test_a_marker_that_does_not_match_its_directory_counts_as_not_installed(

@@ -627,7 +627,7 @@ def test_without_its_grammar_a_file_is_scanned_and_the_answer_says_why(tmp_path,
     assert sorted(names(text, ending, 12)) == ["Cart", "total"]
     warned = " ".join(r.getMessage() for r in caplog.records)
     assert f"find_references searches {key} files as text and their outline is made by pattern" in warned
-    assert ("no syntax note" in warned) == (ending == ".go")
+    assert "no syntax note" in warned
 
 
 def test_a_grammar_whose_queries_do_not_load_is_not_taken_for_a_file_without_declarations(monkeypatch):
@@ -666,11 +666,12 @@ def test_the_scan_stays_fast_on_a_file_of_many_classes():
 # --- F#, and the endings beside it -------------------------------------------
 
 @pytest.mark.parametrize("ending", [".fs", ".fsi", ".fsx"])
-def test_fsharp_is_read_as_code_and_gets_no_syntax_note(ending):
+def test_fsharp_is_read_as_code_and_a_new_file_gets_no_syntax_note(ending):
     text = "module Shop\nval total : int -> int\n" if ending == ".fsi" else "let total x = x\nlet half x = total x / 2\n"
     found, code = uses.find(text.encode(), ending, "total", lambda: False, 20.0)
     assert code and found[0].kind == uses.DECLARED and all(use.kind == uses.CALLED for use in found[1:])
-    assert ending not in CHECKED_SUFFIXES and other_syntax_note(Path(f"a{ending}"), "let let = = (\n") is None
+    assert ending in CHECKED_SUFFIXES and other_syntax_note(Path(f"a{ending}"), "let let = = (\n") is None
+    assert other_syntax_note(Path(f"a{ending}"), text + "let let = = (\n", before=text)
 
 
 def test_a_stub_file_of_python_is_read_as_code():

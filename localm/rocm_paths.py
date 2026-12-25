@@ -7,6 +7,7 @@ without localm's packages) share it.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -35,39 +36,40 @@ for name in sys.argv[2:]:
 """
 
 
-def _site_dirs(venv: Optional[Path]) -> set:
-    """The package folders of the venv at *venv*, or of this interpreter when None."""
+def _site_dirs(venv: Optional[Path]) -> list:
+    """The package folders of the venv at *venv*, or, when None, the ones this interpreter
+    imports from, in that order: also those a ``.pth`` file adds, as in the environment an
+    update tries a new version in."""
     if venv is not None:
-        return {Path(venv) / "Lib" / "site-packages",
-                *Path(venv).glob("lib/python3.*/site-packages")}
-    roots = set()
+        return [Path(venv) / "Lib" / "site-packages",
+                *Path(venv).glob("lib/python3.*/site-packages")]
+    roots = []
     try:
         import site
-        for p in site.getsitepackages():
-            roots.add(Path(p))
-        user = site.getusersitepackages()
-        if user:
-            roots.add(Path(user))
+        roots += [Path(p) for p in (*site.getsitepackages(), site.getusersitepackages()) if p]
     except Exception:
         pass
-    roots.add(Path(sys.prefix) / "Lib" / "site-packages" if sys.platform == "win32"
-              else Path(sys.prefix) / "lib")
-    return roots
+    roots.append(Path(sys.prefix) / "Lib" / "site-packages" if sys.platform == "win32"
+                 else Path(sys.prefix) / "lib")
+    return list(dict.fromkeys(roots + [Path(p) for p in sys.path if os.path.isabs(p)]))
 
 
 def rocm_runtime_dirs(venv: Optional[Path] = None) -> list[Path]:
     """ROCm runtime library directories: the rocm-sdk wheels in the venv at *venv*
     (default: this interpreter's), plus ``/opt/rocm`` on Linux. These hold
     amdhip64/rocblas/hipblas and the other libraries a HIP-linked llama build needs
-    at load time. Globbed (not hardcoded) so any gfx target's package is picked up."""
+    at load time. Globbed (not hardcoded) so any gfx target's package is picked up; one in
+    two package folders counts where it is imported from."""
     found: list[Path] = []
+    named = set()
     subdirs = (("_rocm_sdk_*/bin",) if sys.platform == "win32"
                else ("_rocm_sdk_*/lib", "_rocm_sdk_*/lib64"))
     for root in _site_dirs(venv):
         for pat in subdirs:
             try:
-                for d in root.glob(pat):
-                    if d.is_dir():
+                for d in sorted(root.glob(pat)):
+                    if d.parts[-2:] not in named and d.is_dir():
+                        named.add(d.parts[-2:])
                         found.append(d)
             except OSError:
                 continue

@@ -113,10 +113,12 @@ def refused_edits(cwd: Path, edits: Any) -> dict[tuple[str, str], RefusedEdit]:
 def without_made(cwd: Path, kept: dict[tuple[str, str], RefusedEdit], edits: Any) -> dict[tuple[str, str], RefusedEdit]:
     """*kept* without those that look for the same text of the same file as one of *edits*,
     which were made, whatever that wrote in its place. One inside a longer text of a made edit
-    stays, as one that is no longer sure to be missing."""
+    stays, as one that is no longer sure to be missing. One that would take a made edit back is left out."""
     made = [(_file(cwd, path)[0], old) for path, old, _new in _usable(edits)] if kept else []
+    wrote = [(_file(cwd, path)[0], old, new) for path, old, new in _usable(edits)] if kept else []
     return {key: edit._replace(times=0) if any(path == edit.path and edit.old in old for path, old in made) else edit
-            for key, edit in kept.items() if key not in made}
+            for key, edit in kept.items() if key not in made and not any(
+                path == edit.path and edit.old in new and edit.old not in old and edit.new and edit.new in old for path, old, new in wrote)}
 
 
 def open_places(cwd: Path, edits: dict[tuple[str, str], RefusedEdit]) -> list[Place]:

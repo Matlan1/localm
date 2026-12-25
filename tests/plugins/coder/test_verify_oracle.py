@@ -148,7 +148,7 @@ class TestRunVerify:
         """cli._run_verify / cli._goal_feedback are the CLI's patch points."""
         import localm.plugins.coder.cli as cli
         assert cli._run_verify("exit 0", tmp_path)[0] == 0
-        assert "Do not modify the check itself" in cli._goal_feedback(
+        assert "What the person asked for goes first" in cli._goal_feedback(
             "pytest", 1, "boom")
 
 
@@ -480,7 +480,7 @@ class TestVerifyGate:
         agent = _make_agent(tmp_path, verify_cmd="exit 1")
         _record_write(agent)
         agent._run_verify_gate("done", False, _fresh_state(agent))
-        assert "Do not modify the check itself" in agent._messages[-1]["content"]
+        assert "What the person asked for goes first" in agent._messages[-1]["content"]
 
     def test_exhausted_retries_report_failure_not_success(self, tmp_path):
         agent = _make_agent(tmp_path, verify_cmd="exit 1", verify_max_retries=1)

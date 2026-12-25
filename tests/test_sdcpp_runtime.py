@@ -732,3 +732,121 @@ def test_a_file_the_user_changed_twice_is_kept_both_times(engine):
         engine.use()
     assert (engine.path / "ggml.txt").read_text(encoding="utf-8") == "license"
     assert sorted(p.read_text(encoding="utf-8") for p in engine.path.glob("ggml.txt.own*")) == ["first", "second"]
+
+
+def _with_an_earlier_rocm(monkeypatch):
+    """Vulkan of this version, and rocm of the one before, which this machine recommends."""
+    runtime.install("vulkan", probe=_ok_probe)
+    monkeypatch.setattr(runtime, "_tried_again", set())
+    old = runtime.runtimes_root() / "master-1-abc-rocm"
+    old.mkdir()
+    (old / runtime.MARKER).write_text(json.dumps({"tag": "master-1-abc", "backend": "rocm"}), encoding="utf-8")
+    monkeypatch.setattr(runtime, "recommended_backend", lambda det=None: "rocm")
+    return old
+
+
+def test_auto_gets_the_recommended_engine_of_an_earlier_version_back(fake_release, monkeypatch):
+    _with_an_earlier_rocm(monkeypatch)
+    assert runtime.ensure("auto", probe=_ok_probe).backend == "rocm"
+    assert runtime.ensure("auto", probe=_ok_probe).backend == "rocm"
+    assert fake_release == ["fake-vulkan.zip", "fake-rocm.zip"]
+
+
+def test_auto_keeps_the_installed_engine_when_that_one_fails(fake_release, monkeypatch):
+    _with_an_earlier_rocm(monkeypatch)
+
+    def probe(rt):
+        raise RuntimeError("no gpu here")
+    said: list = []
+    assert runtime.ensure("auto", on_progress=said.append, probe=probe).backend == "vulkan"
+    assert said[-1].endswith("no gpu here); using the installed vulkan runtime.")
+    monkeypatch.setattr(runtime, "_tried_again", set())                    # LocaLM was started again
+    assert runtime.ensure("auto", probe=probe).backend == "vulkan"
+    assert fake_release == ["fake-vulkan.zip", "fake-rocm.zip"]
+
+
+def test_auto_asks_for_that_engine_once_while_there_is_no_network(fake_release, monkeypatch):
+    _with_an_earlier_rocm(monkeypatch)
+    asked = []
+
+    def broken(url, dest, on_progress, label):
+        asked.append(label)
+        raise runtime.DownloadError("connection reset")
+    monkeypatch.setattr(runtime, "_download", broken)
+    assert [runtime.ensure("auto", probe=_ok_probe).backend for _ in range(2)] == ["vulkan", "vulkan"]
+    assert asked == ["fake-rocm.zip"]
+
+
+def test_auto_fetches_no_other_engine_that_was_never_there(fake_release, monkeypatch):
+    shutil.rmtree(_with_an_earlier_rocm(monkeypatch))
+    assert runtime.ensure("auto", probe=_ok_probe).backend == "vulkan"
+    assert fake_release == ["fake-vulkan.zip"]
+
+
+_WHAT_THE_ENGINES_FIND = """
+import json
+from localm.inference.backends.llamacpp import _loader
+from localm.media.sdcpp import runtime
+said = {b: runtime.extra_dirs_for(b) for b in runtime.BACKENDS}
+said["text"] = _loader.rocm_runtime_dirs()
+print(json.dumps({k: [str(d) for d in v if "_rocm_sdk_" in str(d)] for k, v in said.items()}))
+"""
+
+
+def test_every_engine_finds_in_the_environment_of_an_update_what_it_finds_installed(tmp_path):
+    """An update tests the engines in an environment that holds the packages that change and
+    finds the others through a ``.pth`` file (``steps_packages.Future``). A package that
+    changes counts in its new version only."""
+    import subprocess
+    import sys
+
+    from localm.update_mechanism import steps_packages
+    windows = sys.platform == "win32"
+    inside = "Lib/site-packages" if windows else f"lib/python3.{sys.version_info[1]}/site-packages"
+    sub, name = ("bin", "hipblas.dll") if windows else ("lib", "libhipblas.so.3")
+    ours = [p for p in sys.path if Path(p).name == "site-packages"]
+
+    def environment(folder, packages, links):
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(folder)], check=True)
+        for package in packages:
+            (folder / inside / package / sub).mkdir(parents=True)
+            (folder / inside / package / sub / name).write_bytes(b"")
+        lines = [f"import site; site.addsitedir({str(link)!r})\n" for link in links]
+        (folder / inside / steps_packages._LINK).write_text("".join(lines), encoding="utf-8")
+        said = subprocess.run([str(steps_packages.python_in(folder)), "-c", _WHAT_THE_ENGINES_FIND], check=True,
+                              capture_output=True, text=True, cwd=Path(runtime.__file__).parents[3]).stdout
+        return {engine: [Path(d) for d in found if tmp_path in Path(d).parents]         # this PC can have its own
+                for engine, found in json.loads(said.splitlines()[-1]).items()}
+
+    both = ["_rocm_sdk_core", "_rocm_sdk_libraries"]
+    installed = environment(tmp_path / "installed", both, ours)
+    tried = environment(tmp_path / "tried", both[:1], [tmp_path / "installed" / inside, *ours])
+    assert [d.parent.name for d in installed["rocm"]] == [d.parent.name for d in installed["text"]] == both
+    assert {k: [d.parent.name for d in v] for k, v in tried.items()} == {
+        k: [d.parent.name for d in v] for k, v in installed.items()}
+    assert ["tried" in d.parts for d in tried["rocm"]] == [True, False]
+
+
+@pytest.mark.skipif(not __import__("sys").platform.startswith("linux") or not shutil.which("cc"),
+                    reason="Linux with a C compiler")
+def test_an_engine_opens_amds_libraries_of_the_python_packages(tmp_path):
+    """A folder added to LD_LIBRARY_PATH does not count for the program that runs already."""
+    import subprocess
+    import sys
+    site_dir, engine = tmp_path / "site-packages", tmp_path / "engine"
+    amd = site_dir / "_rocm_sdk_libraries" / "lib"
+    amd.mkdir(parents=True)
+    engine.mkdir()
+    (tmp_path / "a.c").write_text("int answer(void) { return 42; }", encoding="ascii")
+    (tmp_path / "e.c").write_text("int answer(void); int ask(void) { return answer(); }", encoding="ascii")
+    cc = shutil.which("cc")
+    subprocess.run([cc, "-shared", "-fPIC", "-Wl,-soname,libhipblas.so.3", "-o", str(amd / "libhipblas.so.3"),
+                    str(tmp_path / "a.c")], check=True)
+    subprocess.run([cc, "-shared", "-fPIC", "-o", str(engine / "libengine.so"), str(tmp_path / "e.c"),
+                    str(amd / "libhipblas.so.3")], check=True)
+    code = ("import ctypes, sys\nfrom pathlib import Path\nfrom localm import elf_deps, rocm_paths\n"
+            "assert elf_deps.open_libraries(Path(sys.argv[1]), rocm_paths.rocm_runtime_dirs()) == []\n"
+            "print(ctypes.CDLL(sys.argv[1] + '/libengine.so').ask())")
+    done = subprocess.run([sys.executable, "-c", code, str(engine)], capture_output=True, text=True,
+                          env={**os.environ, "PYTHONPATH": os.pathsep.join([str(Path(runtime.__file__).parents[3]), str(site_dir)])})
+    assert done.stdout.strip() == "42", done.stderr

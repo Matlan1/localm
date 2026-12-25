@@ -434,8 +434,8 @@ def test_steps_of_another_schema_fail_the_update(update, spec):
 
 # ------------------------------------------------------- builds that do not run here
 
-@pytest.mark.parametrize("name", ["sdcpp", "koboldcpp"])
-def test_a_media_build_that_does_not_run_here_is_left_out_with_a_note(tmp_path, monkeypatch, name):
+@pytest.mark.parametrize("name, chosen", [("sdcpp", False), ("sdcpp", True), ("koboldcpp", False)])
+def test_a_media_build_that_does_not_run_here_is_left_out_with_a_note(tmp_path, monkeypatch, name, chosen):
     from localm.cli import update_prepare
     from localm.media.koboldcpp import runtime as kobold
     from localm.media.sdcpp import runtime as sdcpp
@@ -451,13 +451,14 @@ def test_a_media_build_that_does_not_run_here_is_left_out_with_a_note(tmp_path, 
             return
         raise runtime.LoadTestError("the launcher could not be started")
     monkeypatch.setattr(runtime, "install", install)
+    monkeypatch.setattr("localm.config.load_config", lambda: {"video": {"native": {"runtime": "bad" if chosen else "auto"}}})
     out: dict = {"notes": []}
     plan = {"label": "native runtime", "target": "v2", "current": "v1", "items": ["bad", "good"]}
     part = update_prepare._prepare_folders(root, ID, name, plan, out, lambda _t: None)
     assert part["kind"] == "folders" and len(out["notes"]) == 1
     note = out["notes"][0]
-    assert "the launcher could not be started" in note and "v1) stays" in note
-    assert "does not work until" in note and "--force" in note
+    assert note.startswith("the bad build of the native runtime v2 does not work here (the launcher could not be started)")
+    assert note.endswith("; pictures and videos are made with another one") is (name == "sdcpp" and not chosen)
     assert (steps.Place(base, ID).new(mover.WHOLE) / "v2-good" / "launcher").is_file()
 
 
@@ -487,3 +488,14 @@ def test_a_media_runtime_that_is_broken_for_good_refuses_the_update(tmp_path, mo
         update_prepare._prepare_folders(root, ID, name, plan, {"notes": []}, lambda _t: None)
     assert command in str(refused.value)
     assert not (base / ".localm-update" / ID).exists()
+
+
+@pytest.mark.parametrize("said, cause", [
+    ("the rocm runtime did not load: could not load the stable-diffusion.cpp runtime from D:\\a (b)\\staging "
+     "(hipblas.dll, libhipblaslt.dll are missing (needed by stable-diffusion.dll); Could not find module 'D:\\x.dll' "
+     "(or one of its dependencies).). Reinstall it with 'localm setup-sdcpp --force', or pick another runtime backend "
+     "('localm setup-sdcpp --backend vulkan').", "hipblas.dll, libhipblaslt.dll are missing (needed by stable-diffusion.dll)"),
+    ("the rocm runtime loaded but found no rocm device, only the CPU", "the rocm runtime loaded but found no rocm device, only the CPU")])
+def test_the_note_names_the_cause_without_a_folder_or_a_command(said, cause):
+    from localm.cli import update_prepare
+    assert update_prepare._cause(RuntimeError(said)) == cause

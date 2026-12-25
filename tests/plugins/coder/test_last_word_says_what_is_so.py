@@ -300,7 +300,7 @@ def test_a_check_that_hangs_is_no_failure_and_the_model_is_told_so_once(make, ch
     assert len(checks) == 1
     told = _told(agent, "[check]")
     assert len(told) == 1 and "is no failure" in told[0]
-    assert not _told(agent, "Diagnose the real cause")
+    assert not _told(agent, "What the person asked for goes first")
     assert f'[not finished: your check "{HANGS}" did not finish: {verify.STOPPED}]' in answer
     assert agent.last_run_ok is False and agent.last_verify_state == "inconclusive"
 
@@ -332,7 +332,7 @@ def test_a_test_command_that_hangs_says_that_the_tests_did_not_finish(make, chec
     answer, _made = _run(agent, "Set x to 2 in calc.py", [READ, _edit("x = 1", "x = 2"), "Done."])
     assert "[the tests did not finish: stopped after 2 s without output]" in answer
     assert "[tests fail" not in answer and agent.last_run_ok is False
-    assert not _told(agent, "Diagnose the real cause")
+    assert not _told(agent, "What the person asked for goes first")
 
 
 def test_a_check_that_goes_on_printing_is_not_ended(make, checks):
@@ -383,7 +383,7 @@ def test_until_with_a_command_that_hangs_ends_after_the_second_time(make, checks
     assert met is False and len(checks) == 2
     assert (agent.cwd / "calc.py").read_text(encoding="utf-8") == "x = 3\n"
     assert f"did not finish: {verify.STOPPED}]" in answer and agent.last_run_ok is False
-    assert len(_told(agent, "[check]")) == 1 and not _told(agent, "Diagnose the real cause")
+    assert len(_told(agent, "[check]")) == 1 and not _told(agent, "What the person asked for goes first")
 
 
 def test_until_does_not_repeat_a_check_that_hung_when_nothing_changed(make, checks):

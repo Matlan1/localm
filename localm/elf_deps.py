@@ -13,6 +13,7 @@ import json
 import mmap
 import re
 import struct
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -67,6 +68,28 @@ def open_cxx_library(folder: Path) -> None:
             library._ZNSt8ios_base4InitC1Ev(_streams[0])
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return
+
+
+def open_libraries(folder: Path, folders: list) -> list[str]:
+    """On Linux, open those libraries of *folders* that the ones in *folder* need and the
+    system itself does not find: a program looks for the libraries of another one only in
+    places known when it was started, or among the open ones. Returns what could not be
+    opened. Does nothing on another system."""
+    if not sys.platform.startswith("linux"):
+        return []
+    failed = []
+    for name in dict.fromkeys(n for p in sorted(folder.glob("*.so*")) for n in needed_libraries(p)):
+        path = next((d / name for d in folders if (d / name).is_file()), None)
+        if path is None or (folder / name).exists():
+            continue
+        try:
+            ctypes.CDLL(name, mode=ctypes.RTLD_GLOBAL)
+        except OSError:
+            try:
+                ctypes.CDLL(str(path), mode=ctypes.RTLD_GLOBAL)
+            except OSError as e:
+                failed.append(str(e))
+    return failed
 
 
 def _dynamic_tables(data: bytes | mmap.mmap) -> Optional[tuple]:

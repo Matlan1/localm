@@ -37,6 +37,10 @@ CHECK_IDLE_TIMEOUT_S = 600
 STOPPED = f"stopped after {CHECK_IDLE_TIMEOUT_S} s without output"
 
 
+class FoundCommand(str):
+    """A command line that localm found for the project itself."""
+
+
 class VerifyOutcome(tuple):
     """``(exit_code, output)``, plus ``launch_failed``, ``stopped`` (the command was
     ended by localm for printing nothing and using no CPU) and ``cancelled`` (it was
@@ -53,10 +57,12 @@ class VerifyOutcome(tuple):
 
     stopped: bool
     cancelled: bool
+    why: str        # what was missing for a command that would have needed a download
 
     def __new__(cls, code: int, output: str, launch_failed: bool = False,
-                stopped: bool = False, cancelled: bool = False):
+                stopped: bool = False, cancelled: bool = False, why: str = ""):
         outcome = super().__new__(cls, (code, output))
+        outcome.why = why
         outcome.launch_failed = launch_failed
         outcome.stopped = stopped
         outcome.cancelled = cancelled
@@ -131,7 +137,8 @@ def run_verify(command: VerifyCommand, work_dir: Path,
     auto-detected commands arrive (see :func:`detect_verify_command`) - joining
     them into a shell string would break on an interpreter path containing
     spaces. Either way the harness - not the model - runs it, so its exit code is
-    an un-gameable judge of success.
+    an un-gameable judge of success. A list or a :class:`FoundCommand` downloads nothing
+    (``own_run``); when it would, or ends for want of a package, it counts as not started.
 
     There is no time limit. A command that prints nothing and uses no CPU for
     ``CHECK_IDLE_TIMEOUT_S`` seconds is ended (:func:`stopped`), and so is one whose
@@ -141,10 +148,18 @@ def run_verify(command: VerifyCommand, work_dir: Path,
     if missing is not None:
         return VerifyOutcome(125, "failed to run verification command: command "
                              "not found: %s" % missing, launch_failed=True)
-    from .testresults import english_env
+    from . import own_run
+    from .testresults import test_env, test_program
+    own, variables, tool = isinstance(command, FoundCommand) or not isinstance(command, str) and bool(command), {}, ""
+    if own:
+        tool, words = test_program(command) or "", [str(part) for part in (command if isinstance(command, list) else (
+            word.strip("\"'") for word in shlex.split(str(command).rpartition(" && ")[2], posix=sys.platform != "win32")))]
+        if why := own_run.cannot_start(work_dir, tool, " ".join(words[1:]) if tool == "deno" else words[0]):
+            return VerifyOutcome(125, why, launch_failed=True, why=why)
+        command, variables = own_run.offline(command if isinstance(command, str) else words, work_dir)
     result = run_subprocess(command, work_dir, timeout=None, cancel=cancel,
                             idle_timeout=CHECK_IDLE_TIMEOUT_S,
-                            shell_wrap=isinstance(command, str), env=english_env(command))
+                            shell_wrap=isinstance(command, str), env=test_env(command, variables))
     if result.cancelled:
         return VerifyOutcome(124, "stopped with the run", cancelled=True)
     if result.timed_out:
@@ -156,8 +171,10 @@ def run_verify(command: VerifyCommand, work_dir: Path,
         # display code, never the evidence.
         return VerifyOutcome(125, "failed to run verification command: %s" % (
             result.error or "command not found"), launch_failed=True)
-    return VerifyOutcome(result.returncode,
-                         (result.stdout or "") + (result.stderr or ""))
+    output = f"{result.stdout or ''}{result.stderr or ''}"
+    if own and result.returncode and own_run.NOT_FETCHED.search(output) and not own_run.failed(tool, output, work_dir, work_dir, ()):
+        return VerifyOutcome(125, output, launch_failed=True, why=own_run.telling_line(output))
+    return VerifyOutcome(result.returncode, output)
 
 
 def unproven(command: VerifyCommand, code: int, output: str) -> tuple[str, str]:
@@ -185,14 +202,13 @@ def command_text(command: VerifyCommand) -> str:
 def verify_feedback(until_cmd: VerifyCommand, code: int, output: str) -> str:
     """The failure message fed back to the model for another fix attempt.
 
-    Carries the anti-gaming instruction: every feedback message tells the model
-    not to weaken the check."""
-    from .failure_report import failure_report
+    Ends with ``failure_report.HOW_TO_CORRECT``."""
+    from .failure_report import HOW_TO_CORRECT, failure_report
     report = failure_report(output)
     return (
         f"The verification command `{command_text(until_cmd)}` failed with exit "
         f"code {code}. Output:\n{report}\n\n"
-        "Diagnose the real cause and fix it. Do not modify the check itself."
+        f"{HOW_TO_CORRECT}"
     )
 
 
@@ -283,7 +299,8 @@ def _detect_verify_command(cwd: Path) -> Optional[VerifyCommand]:
     if not _has_project_check(cwd):
         return None
     from .tools.shell import _detect_test_runner
-    return _detect_test_runner(cwd)
+    found = _detect_test_runner(cwd)
+    return FoundCommand(found) if isinstance(found, str) else found
 
 
 def _has_project_check(cwd: Path) -> bool:
@@ -297,14 +314,16 @@ def _has_project_check(cwd: Path) -> bool:
     answer is no oracle rather than one that returns 125 on every gated turn. A
     build-tool project whose run would first have to configure a new build
     folder is not a check either (the oracle runs every gated turn)."""
-    from .tools.shell import _detect_test, _has_js_test_script
+    from .tools.shell import _detect_test, _has_js_test_script, _package_manager
     kind, value = _detect_test(cwd)
     if kind in ("cargo", "go"):
         # `cargo test` and `go test ./...` also compile, so they are never vacuous.
         return _runner_available(kind, cwd)
-    if kind == "js":
-        lock = "yarn" if (cwd / "yarn.lock").exists() else "npm"
-        return _has_js_test_script(cwd) and _runner_available(lock, cwd)
+    if kind in ("js", "deno"):
+        from .session_tests import _test_files, test_file_kind
+        manager = _package_manager(cwd) if kind == "js" else "deno"
+        return (_has_js_test_script(cwd) or "task" in value or manager in ("bun", "deno") and any(
+            test_file_kind(file) == "js" for file in _test_files(cwd))) and _runner_available(manager, cwd)
     if kind == "python":
         return _has_python_tests(cwd) and _project_pytest_available(cwd)
     if kind == "plan":

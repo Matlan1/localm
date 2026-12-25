@@ -478,19 +478,20 @@ def _with_test_shrink(result: ToolResult, changes: list) -> ToolResult:
                         because("tests_removed", n=sum(n for _, n, _ in notes)))
 
 
-def _with_diagnostics(result: ToolResult, cwd: Path, paths: list[Path],
+def _with_diagnostics(result: ToolResult, cwd: Path, written: dict[Path, Optional[str]],
                       restricted: bool) -> ToolResult:
-    """*result* with the syntax notes for *paths* (:func:`_syntax_notes`) and
-    the ruff block for the Python files among them appended.
+    """*result* with the syntax notes for the files *written* (:func:`_syntax_notes`) and the ruff block for the Python
+    files among them appended. *written* maps each to its text before, None for a new file; what it had then is left out.
 
     The ruff block is left out for a restricted session (no process may be
     spawned). Unchanged when there is nothing to report."""
-    notes = _syntax_notes(paths)
+    written = {p: before and _EOL_RE.sub("\n", before) for p, before in written.items()}
+    notes = _syntax_notes(written)
     if notes:
         result = result.noted("\n\n" + "\n".join(notes), "syntax note", because("syntax_note"))
     if restricted:
         return result
-    block = run_diagnostics(cwd, paths)
+    block = run_diagnostics(cwd, list(written), written)
     if not block:
         return result
     if "issue(s):" not in block:
@@ -498,14 +499,14 @@ def _with_diagnostics(result: ToolResult, cwd: Path, paths: list[Path],
     return result.noted("\n\n" + block, "ruff", because("ruff"))
 
 
-def _syntax_notes(paths: list[Path]) -> list[str]:
-    """Notes for the written files in *paths* whose syntax check cannot refuse
+def _syntax_notes(written: dict[Path, Optional[str]]) -> list[str]:
+    """Notes for the files in *written* (with their text before) whose syntax check cannot refuse
     a change: a ``.py`` file of a project whose Python version is not installed
     (:func:`python_fallback_note`), and other source files
     (:func:`other_syntax_note`). The text is read from disk; a file that cannot
     be read gets no note."""
     notes: list[str] = []
-    for p in paths:
+    for p, before in written.items():
         if p.suffix.lower() not in CHECKED_SUFFIXES:
             continue
         try:
@@ -516,11 +517,11 @@ def _syntax_notes(paths: list[Path]) -> list[str]:
             continue
         if p.suffix.lower() == ".py":
             judge = current_python_judge(path=p)
-            note = None if judge.refuses else python_fallback_note(p, text, judge)
+            note = None if judge.refuses else python_fallback_note(p, text, judge, before)
             if note:
                 notes.append(f"[syntax check] {note}")
         else:
-            note = other_syntax_note(p, text)
+            note = other_syntax_note(p, text, before=before)
             if note:
                 notes.append(note)
     return notes
@@ -849,7 +850,7 @@ def tool_write_file(cwd: Path, path: str, content: str,
             shown=broken,
         )
     else:
-        result = _with_diagnostics(result, cwd, [p], _restricted)
+        result = _with_diagnostics(result, cwd, {p: before if existed else None}, _restricted)
     changes = [(p, before, content)]
     return _with_test_shrink(_with_cut_notes(result, changes), changes)
 
@@ -1754,7 +1755,7 @@ def tool_edit_file(cwd: Path, path: str, old: str, new: str,
         result = result.noted(f"\n\n[syntax check] {warn}", "syntax error",
                               because("syntax_error"))
     else:
-        result = _with_diagnostics(result, cwd, [p], _restricted)
+        result = _with_diagnostics(result, cwd, {p: text}, _restricted)
     changes = [(p, text, new_text)]
     return _with_test_shrink(_with_cut_notes(result, changes), changes)
 
@@ -2057,7 +2058,7 @@ def tool_edit_files(cwd: Path, edits: list, _restricted: bool = True) -> ToolRes
 
     # ---- Phase 3: post-write syntax check (same soft check as edit_file) ----
     warnings: list[str] = []
-    syntax_ok: list[Path] = []
+    syntax_ok: dict[Path, Optional[str]] = {}
     for p in targets:
         rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
         warn = _syntax_warning(p, textfile.decode(snapshots[p]),
@@ -2065,7 +2066,7 @@ def tool_edit_files(cwd: Path, edits: list, _restricted: bool = True) -> ToolRes
         if warn:
             warnings.append(f"{rel}: {warn}")
         else:
-            syntax_ok.append(p)
+            syntax_ok[p] = textfile.decode(snapshots[p])
 
     touched = len(targets)
     lines = [f"Applied {plan.n_edits} edit(s) across {touched} file(s):"]
@@ -2187,7 +2188,7 @@ def tool_patch_file(cwd: Path, path: str, diff: str,
         result = result.noted(f"\n\n[syntax check] {warn}", "syntax error",
                               because("syntax_error"))
     else:
-        result = _with_diagnostics(result, cwd, [p], _restricted)
+        result = _with_diagnostics(result, cwd, {p: original}, _restricted)
     changes = [(p, original, patched)]
     return _with_test_shrink(_with_cut_notes(result, changes), changes)
 
@@ -3140,7 +3141,7 @@ def tool_search_replace(
         applied.append((str(rel), old_bytes, new_text))
 
     warnings: list[str] = []
-    syntax_ok: list[Path] = []
+    syntax_ok: dict[Path, Optional[str]] = {}
     notes: list[str] = []
     edits: list[tuple[Path, str, str]] = []
     for fp, rel, new_text, _, old_bytes in changes:
@@ -3151,7 +3152,7 @@ def tool_search_replace(
         if warn:
             warnings.append(f"{rel}: {warn}")
         else:
-            syntax_ok.append(fp)
+            syntax_ok[fp] = before
         note = _changed_lines_note(rel, before, new_text)
         if note:
             notes.append(note)

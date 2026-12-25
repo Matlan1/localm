@@ -128,5 +128,6 @@ def _run_goal_loop(agent: Agent, task: str, until_cmd: str, max_iters: int,
         print_warning(
             f"Verification failed (exit {code}); fixing and retrying "
             f"({attempt}/{max_iters})...")
+        agent.goal_failed(until_cmd, outcome)
         response = agent.continue_task(_goal_feedback(until_cmd, code, output), **mode)
     return False, response

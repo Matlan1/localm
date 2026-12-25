@@ -35,6 +35,10 @@ class _FakeAgent:
         self.continue_calls: list = []
         self.typed: list = []
         self.met = 0
+        self.failed: list = []
+
+    def goal_failed(self, command, outcome):
+        self.failed.append((command, outcome))
 
     def goal_met(self, response: str, command: str) -> str:
         self.met += 1
@@ -73,6 +77,7 @@ def test_goal_loop_fixes_then_passes(tmp_path, monkeypatch):
     success, _ = cli._run_goal_loop(agent, "do it", "pytest -x", 5, tmp_path)
     assert success is True
     assert len(agent.continue_calls) == 1       # one failure fed back, then a pass
+    assert agent.failed == [("pytest -x", (1, "1 failed"))]
     assert "pytest -x" in agent.continue_calls[0]
     assert "1 failed" in agent.continue_calls[0]
 

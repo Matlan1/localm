@@ -1934,6 +1934,8 @@ class _ExecutionMixin:
                 except Exception:
                     old_bytes = None
                 snapshots[path_arg] = old_bytes
+                if old_bytes is not None:
+                    self._session_tests.keep(path_arg, old_bytes)
                 self._undo_stack.append({
                     "path": abs_path,
                     "old_content": old_bytes,
@@ -1941,6 +1943,9 @@ class _ExecutionMixin:
                     "call_id": undo_call_id,
                     "step": current_call_id(),
                 })
+
+        elif call.name == "search_replace" and not call.args.get("dry_run"):
+            self._session_tests.look()
 
         # Change-detection baseline: snapshot the git work-tree state just before
         # the FIRST run_shell, pre-execution, so a mutating shell command's writes
@@ -3138,6 +3143,7 @@ class _ExecutionMixin:
             undo_call_id = self._undo_seq
             for rel, old_bytes, _new_text in result.changes:
                 self._record_changed_file(rel, old_bytes, call.name)
+                self._session_tests.keep(rel, old_bytes, self._session_tests.now)
                 self._undo_stack.append({
                     "path": (self.cwd / rel).resolve(),
                     "old_content": old_bytes,

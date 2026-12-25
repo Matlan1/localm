@@ -186,7 +186,9 @@ def test_every_tool_belongs_to_a_language_and_each_language_names_tools_that_are
 # Lists of test tools or linters outside the tables, by file and name, and what
 # each is for.
 _OTHER_LISTS = {
+    "langdetect.py package_manager": "names a packageManager field may give",
     "schedules.py _COMMAND": "how a command line looks",
+    "shell_guard.py _INTERPRETERS": "programs that run code they are given",
     "testcalls.py _BUILDS": "programs that build other things than tests",
     "testcalls.py _JS_MANAGERS": "how the words of a command are read",
     "testcalls.py _MAKES": "how the words of a command are read",

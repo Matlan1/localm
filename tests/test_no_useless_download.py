@@ -119,6 +119,12 @@ def test_a_failed_trial_holds_until_card_driver_or_system_change(monkeypatch, tm
     assert (sdcpp.load_test_failed("cpu") is None) is tried_again
 
 
+def test_a_failed_trial_holds_until_amds_libraries_change(monkeypatch, tmp_path):
+    test_a_failed_trial_holds_until_card_driver_or_system_change(monkeypatch, tmp_path, {}, False)
+    monkeypatch.setattr(sdcpp, "rocm_library_dirs", lambda: [tmp_path / "_rocm_sdk_libraries" / "bin"])
+    assert sdcpp.load_test_failed("cpu") is None
+
+
 def test_a_failure_recorded_without_the_machine_gives_one_new_try(monkeypatch, tmp_path):
     monkeypatch.setattr(sdcpp, "runtimes_root", lambda: tmp_path)
     monkeypatch.setattr(sdcpp, "_detected", lambda: Detection())
