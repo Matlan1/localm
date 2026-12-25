@@ -7,7 +7,7 @@
 
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
 import { iconEl } from "./icons.js";
-import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatNotAllowedText, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, connectStore, currentConv, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedText, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConvId, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshCtxLimit, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
+import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatNotAllowedText, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, connectStore, currentConv, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedStart, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConvId, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshCtxLimit, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
 import { $, GIB, TOOL_CALL_DELIM, authHeaders, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
 import { fitTable } from "./table-fit.js";
 import { currentLanguage, hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
@@ -3859,7 +3859,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   if (memUsed && memUsed.saved) {
     const facts = memUsed.saved.facts || [memUsed.saved];
     const kept = facts.filter((f) => f.status === "saved" || f.status === "exists").length;
-    toast(memorySavedText(memUsed.saved), kept < facts.length, true,
+    toast(memorySavedStart(memUsed.saved), kept < facts.length, true,
       t(kept ? "chat.memory.partFailed" : "chat.memory.saveFailed"));
     if (memUsed.saved.status === "saved") refreshMemory();
   }

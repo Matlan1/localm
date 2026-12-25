@@ -163,7 +163,6 @@ def test_remember_that_with_nothing_to_keep_says_so(chat):
 
 def test_the_grammars_are_well_formed_and_the_question_stays_short():
     check_grammar_structure(asked.GRAMMAR)
-    check_grammar_structure(asked._PICK_GRAMMAR)
     assert len(asked.question("word " * 5000)) < 6000
     for raw in ("nonsense", "{", '{"wants": "something"}'):
         with pytest.raises(ValueError):
@@ -263,30 +262,37 @@ def test_something_short_is_kept_whole_without_the_model(chat, said, reply, kept
     assert stored == [kept] and model.prompts == []
 
 
-FILL = "It was a great event for many people all over the world. " * 6
+FILL = "It was a great event for many people all over the world. " * 20
 
 
-@pytest.mark.parametrize("reply, number, kept", [
-    ("Hello! " + FILL + "The best one is Cafe Sol. Shall I go on?", 7, "The best one is Cafe Sol."),
-    (FILL + "\n\n" + CODE, 7, CODE[:CODE.index("\nIt returns")]), (FILL + "\n\n" + TABLE, 7, TABLE),
-    (FILL + "It was in 1968.\n\nWait, that is wrong. It was in 1969.", 1, "It was in 1969."),
-    (FILL, 40, None)])
-def test_of_a_long_answer_the_model_picks_one_part_by_its_number(chat, reply, number, kept):
-    saved, stored, model = chat({"line": number}, "Tell me about it", reply, "Remember that")
-    assert stored == ([kept] if kept else []) and len(model.prompts) == 1 and saved["status"] == ("saved" if kept else "failed")
-    assert "Shall I" not in model.prompts[0] and "Remember that" not in model.prompts[0]
+@pytest.mark.parametrize("said, reply, kept", [
+    ("Tell me about it", "Hello! " + FILL + "\n\n" + CODE + " Shall I go on?", (FILL + "\n\n" + CODE).strip()),
+    ("Tell me about it", FILL + "It was in 1968.\n\nWait, let me correct that: 1969.\n\n" + TABLE + "\n\nLet me know if you need more! \U0001f60a", FILL + "It was in 1968.\n\nWait, let me correct that: 1969.\n\n" + TABLE),
+    ("Tell me about it", FILL * 2, None),
+    ("I am a nurse and work at night. When do I run best?", "Run at 5 pm. Good luck!", "I am a nurse and work at night. When do I run best?\n\nRun at 5 pm. Good luck!"),
+    ("mi hija cumple 7 a\u00f1os el 14 de marzo. dame ideas", "Una excavaci\u00f3n.", "mi hija cumple 7 a\u00f1os el 14 de marzo. dame ideas\n\nUna excavaci\u00f3n.")])
+def test_a_long_answer_is_kept_whole_behind_what_the_person_said_about_themselves(chat, said, reply, kept):
+    saved, stored, model = chat({"line": 1}, said, reply, "Remember that")
+    assert stored == ([kept] if kept else []) and saved["status"] == ("saved" if kept else "failed") and model.prompts == []
 
 
-def test_a_model_that_fails_or_answers_something_else_saves_no_part(chat):
-    for answer in (RuntimeError("stopped"), "nonsense", {"line": 0}):
-        assert chat(answer, "Tell me about it", FILL, "Remember that")[1] == []
-
-
-def test_long_answers_are_taken_apart_fast():
+def test_a_hostile_answer_is_read_fast():
     start = time.perf_counter()
-    for text in ("a. " * 60000, "|" * 100000, "- x\n" * 40000, "```\n" * 40000, "\n \n- a" * 30000, "1. " * 60000):
-        asked._parts(text)
+    for text in ("a. " * 2600, "Ok. " * 1900, "|" * 7900, "```\n" * 1900, "**" * 3900, "? " * 3900, "1. " * 2600, "x " * 200000):
+        asked.ask_back("remember that", "Tell me about it", text)
     assert time.perf_counter() - start < 10
+
+
+def test_the_whole_saved_text_reaches_the_page():
+    from localm.inference.http_server import MEMORY_HEADER_BYTES, _memory_used_header
+    text = FILL.strip()
+    items = [{"id": str(n), "text": FILL, "source": "user", "kind": "semantic", "fp": "x"} for n in range(6)]
+    ctx = types.SimpleNamespace(state={"memory_used": items, "memory_saved": {"text": text, "status": "saved"}})
+    raw = _memory_used_header(ctx)["X-Localm-Memory"]
+    assert json.loads(raw)["saved"]["text"] == text and len(raw) < MEMORY_HEADER_BYTES
+    ctx.state["memory_saved"] = {"text": "\u00e9" * 1900, "status": "saved"}
+    raw = _memory_used_header(ctx)["X-Localm-Memory"]
+    assert json.loads(raw)["saved"]["text"].endswith("...") and len(raw) < MEMORY_HEADER_BYTES
 
 
 def test_the_model_of_the_request_is_asked(chat, monkeypatch):

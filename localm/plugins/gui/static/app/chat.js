@@ -3933,9 +3933,30 @@ function memoryOutcomeText(saved) {
 /** The confirmation line under a reply whose message asked to remember
  *  something, so the user sees it was stored. */
 export function buildMemorySavedNote(saved) {
-  const note = el("span", "mem-saved", memorySavedText(saved));
+  const note = el("span", "mem-saved");
   note.setAttribute("role", "status");
+  const whole = memorySavedText(saved), start = memorySavedStart(saved);
+  if (start === whole) {
+    note.textContent = whole;
+    return note;
+  }
+  const text = el("span", "", start), more = el("button", "btn-secondary mem-link", t("memory.window.showAll"));
+  more.type = "button";
+  more.setAttribute("aria-expanded", "false");
+  more.addEventListener("click", () => {
+    const open = text.textContent === start;
+    text.textContent = open ? whole : start;
+    more.textContent = t(open ? "memory.window.showLess" : "memory.window.showAll");
+    more.setAttribute("aria-expanded", String(open));
+  });
+  note.append(text, " ", more);
   return note;
+}
+
+/** The beginning of that line, cut between words and marked when it is long. */
+export function memorySavedStart(saved) {
+  const whole = memorySavedText(saved);
+  return whole.length <= 340 ? whole : whole.slice(0, 300).replace(/\s+\S*$/, "") + "\u2026";
 }
 
 // A stable per-label mark with no external asset and no network fetch: the

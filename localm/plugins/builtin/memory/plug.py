@@ -2783,7 +2783,7 @@ def _asked_of_the_model(messages, ctx, text: str, announce=None) -> list:
                 said, reply = turn.parts[-2], ""
             else:
                 said, reply = before[-1].text if before else "", turn.reply
-            return [asked.ask_back(complete, text, said, reply) or ""]
+            return [asked.ask_back(text, said, reply)]
         kept = asked.ask(complete, text)
         return [] if kept is None else [kept]
     except _ClientGone:
@@ -2791,7 +2791,7 @@ def _asked_of_the_model(messages, ctx, text: str, announce=None) -> list:
     except Exception as e:
         logger.warning("memory: the model could not say what to remember: %s", e)
         piece = asked.loose_piece(text)
-        return [""] if back else [piece] if piece else []
+        return [piece] if piece else []
 
 
 def _last_own_text(messages) -> str:

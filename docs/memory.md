@@ -44,7 +44,7 @@ If you do not see a setting named here, choose **Advanced** at the top of the Se
 
 In the chat and in `localm run` you can also ask in your own words: "my exam is on the 14th, keep that in mind for me". LocaLM then asks
 the model before it answers. It recognizes most of these requests, not all of them, and small models recognize fewer. "Remember that"
-saves what was said just before.
+saves what you said just before, or the answer to it, up to 2,000 characters. No model is asked for this.
 
 In the chat, the reply shows what was saved. If something is wrong or missing, open the window with `/memory` and change, delete or
 add it. `localm run` does not show it; `localm memory list` does. With `--no-server` nothing is remembered.

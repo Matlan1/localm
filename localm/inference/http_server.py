@@ -10320,6 +10320,8 @@ def _capability_route_header(route, placement=None) -> dict:
 MEMORY_HEADER_BYTES = 4096
 # The encoded bytes each text of that header may take, the first that fits.
 _MEMORY_HEADER_TEXT_BYTES = (200, 100, 40)
+# What the text that was just saved may take when the others leave the room.
+_MEMORY_HEADER_SAVED_BYTES = 3000
 
 
 def _cut_for_header(text: str, room: int) -> str:
@@ -10378,9 +10380,10 @@ def _memory_used_header(ctx) -> dict:
     if saved is not None:
         payload["saved"] = saved
     try:
-        for room in _MEMORY_HEADER_TEXT_BYTES:
-            blob = json.dumps(_cut_texts(payload, room), ensure_ascii=True,
-                              separators=(",", ":"))
+        rooms = [(_MEMORY_HEADER_SAVED_BYTES, room) for room in _MEMORY_HEADER_TEXT_BYTES if saved is not None]
+        for whole, room in [*rooms, *((room, room) for room in _MEMORY_HEADER_TEXT_BYTES)]:
+            blob = json.dumps({k: _cut_texts(v, whole if k == "saved" else room) for k, v in payload.items()},
+                              ensure_ascii=True, separators=(",", ":"))
             if len(blob) < MEMORY_HEADER_BYTES:
                 return {"X-Localm-Memory": blob}
         payload["items"] = [
