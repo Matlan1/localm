@@ -83,13 +83,13 @@ test("nothing loaded: the page names who can load a model", async () => {
 
 test("Web access and Memory are offered only to who can use them", async () => {
   const none = open();
-  await none.window.refreshCapabilities();
+  await none.window.refreshPluginCommands();
   assert.deepEqual([none.row("p-web"), none.row("p-memory")], ["none", "none"]);
   none.el("p-web").checked = true;
   assert.equal(none.window.webAccessOn(), false);
 
   const web = open({ may: { ...NOTHING, web: true } });
-  await web.window.refreshCapabilities();
+  await web.window.refreshPluginCommands();
   assert.deepEqual([web.row("p-web"), web.row("p-memory")], ["", "none"]);
   web.el("p-web").checked = true;
   assert.equal(web.window.webAccessOn(), true);
