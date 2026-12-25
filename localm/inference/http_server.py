@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextvars
 import dataclasses
 import functools
 import hashlib
@@ -194,6 +195,9 @@ _server_loop: asyncio.AbstractEventLoop | None = None
 
 # Set when the runtime has been replaced; None while nobody replaces it (runtime_exchange).
 _runtime_hold: asyncio.Event | None = None
+# True in the context of a request that has pinned a model; _runtime_hold does not stop it.
+_answering_here: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "localm_answering_here", default=False)
 
 # Preemptive model switching (see switch_engine). _switch_desired = most-recent
 # switch request; _switch_loading = model whose load is in flight; _switch_cancel
@@ -3527,7 +3531,7 @@ async def get_engine(model_name: str | None, *, load: bool = True,
     """
     global _engines, _engines_lru, _active_model_name, _default_model_name, _last_active_model_name, _inference_sems, _engine, _inference_sem
 
-    if _runtime_hold is not None:
+    if _runtime_hold is not None and not _answering_here.get():
         if on_status is not None:
             on_status(REPLACING_RUNTIME_STATUS)
         await _runtime_hold.wait()
@@ -8275,6 +8279,7 @@ def _pin(engine) -> None:
     engine out from under an in-flight request. The count itself lives in
     residency.pin_engine, the one guarded mutation site for active_requests."""
     residency.pin_engine(engine)
+    _answering_here.set(True)
 
 
 def _unpin(engine) -> None:

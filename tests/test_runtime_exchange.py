@@ -339,3 +339,28 @@ def test_the_page_can_end_the_wait_only_while_one_runs():
     app = FastAPI()
     runtime.register(app, types.SimpleNamespace(jobs=jobmanager.JobManager()))
     assert TestClient(app).post("/api/runtime/finish").status_code == 409
+
+
+def test_a_reply_that_already_holds_a_model_is_not_held_back(server):
+    async def second_model(pinned):
+        if pinned:
+            hs._pin(types.SimpleNamespace(active_requests=0))
+        return await hs.get_engine("no-such-model", load=False)
+
+    server.busy = False
+    exchange, job = runtime_exchange.Exchange(), _Job()
+    exchange.ready(job)
+    inside = asyncio.run_coroutine_threadsafe(second_model(True), server.loop)
+    new = asyncio.run_coroutine_threadsafe(second_model(False), server.loop)
+    with pytest.raises(hs.HTTPException):
+        inside.result(10)
+    assert not new.done()
+    exchange.after(job, True)
+
+
+def test_the_users_newer_model_stays(server, monkeypatch):
+    server.busy = False
+    exchange, job = runtime_exchange.Exchange(), _Job()
+    exchange.ready(job)
+    monkeypatch.setattr(hs, "_active_model_name", "another")
+    assert exchange.after(job, True) is True and server.loads == []

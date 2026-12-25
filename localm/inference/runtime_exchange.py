@@ -151,7 +151,7 @@ class Exchange:
         told."""
         from localm.inference import http_server as hs
         self._held.close()
-        if self._model:
+        if self._model and hs._active_model_name in (None, self._model):
             job.push({"type": "runtime", "state": "loading", "model": self._model})
             try:
                 self._on_loop(hs.switch_engine(self._model, None, preempt=False))
