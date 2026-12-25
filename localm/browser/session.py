@@ -94,10 +94,10 @@ _BLANK_WINDOW_WAIT_MS = 5000
 #: over UDP, connectivity checks). See test_webrtc_sends_nothing_to_an_ip_literal.
 _WEBRTC_SWITCH = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
 
-#: Preferences of an installed browser's throwaway profile: the same WebRTC policy,
-#: because Chrome and Edge ignore the switch above, and no filling in of forms and no
-#: saving of passwords, because Chrome reports the fields of a page's forms to Google
-#: for it. See test_a_branded_browser_sends_no_webrtc_traffic_to_an_ip_literal and
+#: Preferences of an installed browser's throwaway profile: the same WebRTC policy (Chrome
+#: and Edge ignore the switch above), no filling in of forms and no saving of passwords.
+#: With those on, Chrome reports the fields of a page's forms to Google.
+#: See test_a_branded_browser_sends_no_webrtc_traffic_to_an_ip_literal and
 #: test_an_installed_browser_asks_for_nothing_by_itself.
 _PROFILE_PREFERENCES = {
     "webrtc": {"ip_handling_policy": "disable_non_proxied_udp"},
@@ -230,7 +230,7 @@ class _Listing:
         self._state, self._refuse = state, refuse
         #: Requests and WebSockets under way: the event's object -> (destination, URL).
         self._open: dict = {}
-        #: Destinations named by an event, in no order that matters.
+        #: Destinations an event has named.
         self._named: dict = {}
         #: destination -> the reason it is refused, until it is allowed again.
         self.reasons: dict = {}
