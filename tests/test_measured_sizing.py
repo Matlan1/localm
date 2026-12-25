@@ -1223,7 +1223,7 @@ def unread(sized, monkeypatch):
     monkeypatch.setattr("localm.model_manager.gguf._gguf_split_layout_meta",
                         lambda path: (LAYERS, sized.vocab))
     monkeypatch.setattr(sized, "_measure_params",
-                        lambda layers, moe, ctx: {"model_path": "m"})
+                        lambda layers, moe, ctx, n_ubatch=0: {"model_path": "m"})
     sized.vocab = _BIG_VOCAB
     return sized
 

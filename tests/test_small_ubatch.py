@@ -132,6 +132,7 @@ def test_which_models_keep_the_large_batch(tmp_path, monkeypatch, runtime, arch,
 
 @pytest.mark.parametrize("types, expected", [
     (("gemma3",), True), (("qwen3vl_merger",), True), (("", "gemma4v", "gemma4a"), False),
+    (("gemma3", "gemma4v"), False), (("gemma3", "", "a_sound_of_tomorrow"), False),
     (("gemma4uv",), False), (("sensenova_u1",), False), (("deepseek4v",), False),
     (("a_type_of_tomorrow",), False), ((), False),
 ])
