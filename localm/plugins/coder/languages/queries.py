@@ -37,16 +37,11 @@ def _named(*nodes: str) -> str:
 _FS_NAMES = "(value_declaration_left [(identifier_pattern)(typed_pattern)(repeat_pattern)(paren_pattern)] @name)"
 _FS = """
 (type_definition (_ (type_name type_name:(_) @name)) @t)
-(module_defn (identifier) @name) @t
-(exception_definition exception_name:(_) @name) @t
+(module_defn (identifier) @name) @t (exception_definition exception_name:(_) @name) @t
 (member_defn (member_signature (identifier) @name)) @t
 ([(named_module name:(long_identifier (identifier) @name .)) (namespace name:(long_identifier (identifier) @name .))]) @t
 """
-_FS_VALUES = """
-(record_field . (identifier) @name) @t
-(union_type_case (identifier) @name) @t
-(enum_type_case (identifier) @name) @t
-"""
+_FS_VALUES = "[(record_field . (identifier) @name) (union_type_case (identifier) @name) (enum_type_case (identifier) @name)] @t"
 _FS_GIVES = r"\blet\s+(?:(?:rec|inline|mutable|private|internal|public)\s+)*\(?(?:\w+\s*,\s*)*@\s*,|\bval\s+(?:mutable\s+)?@\b"
 
 
@@ -73,10 +68,16 @@ _JS = _named("function_declaration", "generator_function_declaration", "class_de
 (variable_declarator name:(identifier) @name value:{_JS_FUNCTION}) @t
 (function_expression name:(_) @name) @t
 ((assignment_expression left:[(identifier)(member_expression)] @name right:{_JS_FUNCTION}) @t
-  (#not-any-of? @name "module.exports" "exports"))
+  (#not-match? @name "^(module[.])?exports$"))
+(variable_declarator name:(identifier) @name value:(call_expression function:(_) @f arguments:(arguments . {_JS_FUNCTION}))
+  (#match? @f "(^|[.])(forwardRef|memo|useCallback)$")) @t
 (pair key:[(property_identifier)(identifier)] @name
   value:[(arrow_function)(function_expression)(generator_function)]) @t
 """
+_JS_LISTED = """(export_statement (class "class" @name !name) @t)
+((assignment_expression left:(_) @l "=" @name right:[(function_expression !name)(generator_function !name)(arrow_function)]) @t
+  (#match? @l "^(module[.])?exports$"))
+((assignment_expression left:(_) @l right:[(class "class" @name !name) (class name:(_) @name)] @t) (#match? @l "^(module[.])?exports$"))"""
 _JS_VALUES = """
 (program (lexical_declaration (variable_declarator name:(identifier) @name) @t))
 (program (variable_declaration (variable_declarator name:(identifier) @name) @t))
@@ -129,16 +130,14 @@ QUERIES = {
         for node in ("file", "named_module", "module_defn", "namespace")) + """
 (function_or_value_defn (function_declaration_left . "inline"? . (access_modifier)? .
   [(identifier)(op_identifier)(active_pattern)] @name)) @t
-(member_defn (method_or_prop_defn name:(_) @name)) @t
-(member_defn (property_or_ident) @name) @t
+(member_defn (method_or_prop_defn name:(_) @name)) @t (member_defn (property_or_ident) @name) @t
 (member_defn (additional_constr_defn "new" @name)) @t
 (extern_binding (identifier) @name) @t
 """, _FS_VALUES, """
 (application_expression . (_) @f)
 (infix_expression (infix_op) @o . (_) @f (#any-of? @o "|>" "||>" "|||>" ">>" "<|"))
 (infix_expression . (_) @f . (infix_op) @o (#any-of? @o "<|" ">>"))
-(class_inherits_decl . (_) @f)
-(object_expression (_) @f)
+(class_inherits_decl . (_) @f) (object_expression (_) @f)
 """, traits="one_space bare selves", gives=_FS_GIVES),
     "fsharp_signature": Queries(_FS + f"(value_definition {_FS_NAMES}) @t", _FS_VALUES, "", traits="headed announces one_space bare", gives=_FS_GIVES),
     "go": Queries(_named(
@@ -161,7 +160,7 @@ QUERIES = {
 """, "(method_invocation name:(_) @f) (object_creation_expression type:(_) @f)", also=("getter", "property"), traits="one_space bare", gives=_HEAD_GIVES),
     "javascript": Queries(_JS + """
 (field_definition property:(_) @name value:[(arrow_function)(function_expression)]) @t
-""", _JS_VALUES + _JS_FIELDS, _JS_CALLS, also=("tag",), traits="modules", gives=_JS_GIVES + r"|\bthis\.@\s*=(?!=)"),
+""", _JS_VALUES + _JS_FIELDS, _JS_CALLS, also=("tag",), listed=_JS_LISTED, traits="modules", gives=_JS_GIVES + r"|\bthis\.@\s*=(?!=)"),
     "kotlin": Queries(_named("class_declaration", "object_declaration", "function_declaration") + """
 (type_alias . _* "typealias" . (_) @name) @t
 (companion_object name:(_) @name) @t
@@ -247,6 +246,6 @@ QUERIES = {
 """, traits="one_space bare"),
     "tsx": Queries(_TS, _JS_VALUES + _TS_FIELDS, _JS_CALLS + """
 (jsx_opening_element name:(_) @f) (jsx_self_closing_element name:(_) @f)
-""", also=("tag",), traits="modules", gives=_TS_GIVES),
-    "typescript": Queries(_TS, _JS_VALUES + _TS_FIELDS, _JS_CALLS, also=("tag",), traits="modules", gives=_TS_GIVES),
+""", also=("tag",), listed=_JS_LISTED, traits="modules", gives=_TS_GIVES),
+    "typescript": Queries(_TS, _JS_VALUES + _TS_FIELDS, _JS_CALLS, also=("tag",), listed=_JS_LISTED, traits="modules", gives=_TS_GIVES),
 }

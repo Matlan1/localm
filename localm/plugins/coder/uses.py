@@ -79,7 +79,7 @@ _INSIDE = re.compile(r"_statement$|^else_clause$")
 # A module of Ruby or a trait of PHP that a class takes in, looked for in the first bytes of its body.
 _MIXED = re.compile(rb"^[ \t]*(?:include|extend|prepend|use)[ \t]+([A-Z\\][\w:\\, ]*)\s*[;\n{]", re.M)
 # What a type of F# takes over or implements, looked for there as well.
-_TAKES = re.compile(rb"^\s*(?:inherit|interface(?=[^\n{]*\bwith\b))[ \t]+([\w.]+)", re.M)
+_TAKES = re.compile(rb"^[ \t]*(?:inherit|interface(?=[^\n{]*\bwith\b))[ \t]+([\w.]+)", re.M)
 _BODY = 20_000
 _NO_BASE = frozenset({"extends", "implements", "public", "private", "virtual", "object", "ABC", "Protocol"})
 # A string or comment longer than this in a file with errors is taken for unread code.
@@ -267,10 +267,10 @@ def _parsed(key: str, data: bytes, late: Callable[[], bool], seconds: float) -> 
 
 
 def read_code(data: bytes, ending: str, late: Callable[[], bool], seconds: float) -> tuple[str, Any, set[int]]:
-    """The grammar a file with *ending* is read with (``.h`` as C or C++, whichever leaves fewer lines
-    unread), the root of *data* and its unread rows; no root without a grammar that loads."""
+    """The grammar a file with *ending* is read with (C as C++ where that leaves fewer lines unread, and
+    ``.h`` where it holds words of C++), the root of *data* and its unread rows; no root without a grammar that loads."""
     key = GRAMMARS.get(ending, ("",))[0]
-    if key == "c" and _CPP.search(data):
+    if ending == ".h" and _CPP.search(data):
         key = "cpp"
     root, rows = _parsed(key, data, late, seconds) if key else (None, set())
     if key == "c" and rows:

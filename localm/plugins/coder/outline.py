@@ -260,10 +260,10 @@ def _outline_regex(text: str, lang: str) -> list[OutlineEntry]:
 # ---------------------------------------------------------------------------
 
 _PARSE_S = 5.0          # seconds for one file
-_TYPE = re.compile(r"class|struct|union|enum|interface|trait|protocol|record|object|type|namespace|module|concept"
-                   r"|^(?:impl|mod|alias|delegate|exception|given)(?:_|$)")
+_TYPE = re.compile(r"class|struct(?!or)|union|enum|interface|trait|protocol(?!_f)|record|object|type(?!_e)|namespace|module|concept"
+                   r"|^(?:impl|mod)(?:_|$)|^(?:alias|delegate|exception|given)_")
 _HOLDER = re.compile(r"namespace|module|^mod_item$")       # what it holds is outer
-_UNSAID = re.compile(r"impl_item|namespace")               # gives no name to the map
+_UNSAID = re.compile(r"impl|namespace")                    # gives no name to the map
 _NO_NESTING = frozenset({"c", "cpp"})                      # no function lies in a function there
 
 
@@ -279,15 +279,16 @@ class _Found(NamedTuple):
 
 def _declaration_text(declaration: Any, at: int, data: bytes, starts: list[int]) -> str:
     """The *declaration* of the name at byte *at* as written, from the line of the name up to its body."""
-    line = bisect_right(starts, at)
-    begin, start, body = starts[line - 1], declaration.start_byte, declaration.child_by_field_name("body")
+    line, body, head = bisect_right(starts, at), declaration.child_by_field_name("body"), b""
+    begin, start = starts[line - 1], declaration.start_byte
     if start > begin and (at - begin > _MAX_REGEX_LINE or re.search(rb"[{};]", data[begin:start])):
         begin = start           # another statement stands before it in the line
-    if body is not None and body.start_byte > at:
-        end = body.start_byte
-    else:                       # without the brace that closes what it lies in
-        end = declaration.end_byte if b"}" in data[declaration.end_byte:starts[line]] else starts[line]
-    return _clip(data[begin:min(end, begin + 1000)].decode("utf-8", "replace").rstrip("{:= \r\n\t"))
+    elif start < begin and data[begin:at].lstrip().startswith(b"}"):      # the name stands behind the body
+        head = data[start:starts[bisect_right(starts, start)]].rstrip() + b" ... "
+    # To its body, or to the end of the line without the brace that closes what it lies in.
+    end = (body.start_byte if body is not None and body.start_byte > at
+           else declaration.end_byte if b"}" in data[declaration.end_byte:starts[line]] else starts[line])
+    return _clip((head + data[begin:min(end, begin + 1000)]).decode("utf-8", "replace").rstrip("{:= \r\n\t"))
 
 
 def _by_grammar(key: str, root: Any, data: bytes, starts: list[int], values: bool,
@@ -303,7 +304,7 @@ def _by_grammar(key: str, root: Any, data: bytes, starts: list[int], values: boo
             name, kind = uses.last_name(node), declaration.type
             at = (name or node).start_byte
             macro = key in _NO_NESTING and name is not None and uses._is_macro(declaration, name, data)
-            if macro and kind != "function_definition":
+            if macro and kind != "function_definition" or kind == "token_tree":
                 continue
             unnamed = (name is None or not name.is_named or bool(_UNSAID.match(kind))
                        or macro and declaration.child_by_field_name("type") is None)
@@ -311,6 +312,14 @@ def _by_grammar(key: str, root: Any, data: bytes, starts: list[int], values: boo
                 declaration.start_byte, declaration.end_byte, "value" if which == "values" else kind,
                 _declaration_text(declaration, at, data, starts),
                 "" if unnamed else data[at:name.end_byte].decode("utf-8", "replace")))
+    rows: dict[tuple[int, int], set[int]] = {}                  # the lines of the names of one declaration
+    for at, f in found.items():
+        rows.setdefault((f.start, f.end), set()).add(bisect_right(starts, at))
+    for at, f in found.items():
+        lines = sorted(rows[f.start, f.end])                    # each from its line to that of the next
+        here = bisect_right(lines, bisect_right(starts, at))
+        found[at] = f._replace(start=starts[lines[here - 1] - 1] if here > 1 else f.start,
+                               end=starts[lines[here] - 1] if here < len(lines) else f.end)
     return found
 
 
@@ -327,20 +336,20 @@ def _by_pattern(text: str, lang: str, root: Any, rows: set[int], starts: list[in
         at = starts[e.start - 1] + len(lines[e.start - 1][:e.column].encode("utf-8", "replace"))
         kind, word = uses._place(root, at, at + len(e.name.encode("utf-8", "replace")), rows)
         if kind == uses.UNREAD or word == "macro" or root.has_error and (kind == uses.TEXT or word == "read"):
-            found[at] = _Found(starts[e.start - 1], starts[e.end], e.kind, e.text, e.name, True)
+            found[at] = _Found(starts[e.start - 1], starts[e.end], e.kind, e.text, "" if _UNSAID.match(e.kind) else e.name, True)
     return found
 
 
 def _in_order(found: dict[int, _Found], key: str, starts: list[int], late: Callable[[], bool]) -> list[OutlineEntry]:
     """*found* in file order, each entry with its lines and what it lies in."""
     out: list[OutlineEntry] = []
-    around: list[tuple[int, bool, bool]] = [(starts[-1] + 1, False, True)]     # end, whether in a function, whether outer
+    around: list[tuple[int, int, bool, bool]] = [(-1, starts[-1] + 1, False, True)]    # start, end, in a function, outer
     for _at, f in sorted(found.items(), key=lambda one: (one[1].start, -one[1].end, one[0])):
         if late():
             raise TimeoutError
-        while around[-1][0] <= f.start:
+        while around[-1][1] <= f.start or around[-1][:2] == (f.start, f.end):
             around.pop()
-        _end, inner, outer = around[-1]
+        inner, outer = around[-1][2:]
         is_type = bool(_TYPE.search(f.kind))
         if inner and key in _NO_NESTING:        # the function around it has an unmatched brace
             if not is_type and not f.name:
@@ -349,7 +358,7 @@ def _in_order(found: dict[int, _Found], key: str, starts: list[int], late: Calla
         kind = "value" if f.kind == "value" else "class" if is_type else "function" if outer or inner else "method"
         out.append(OutlineEntry(kind, f.text, bisect_right(starts, f.start), bisect_right(starts, max(f.start, f.end - 1)),
                                 len(around) - 1, f.name, outer, inner, f.by_pattern))
-        around.append((f.end, around[-1][1] or not is_type, around[-1][2] and bool(_HOLDER.search(f.kind))))
+        around.append((f.start, f.end, around[-1][2] or not is_type, around[-1][3] and bool(_HOLDER.search(f.kind))))
     return out
 
 

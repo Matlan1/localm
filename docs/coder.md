@@ -426,9 +426,8 @@ classes in them as far as there is room.
 - **Left out everywhere:** hidden folders, installed packages and build output such as `node_modules` and `build`.
 - **The map says what is left out:** the folders, and how many files are of a kind LocaLM does not know.
 - **Names beside a file** are its types and functions first, then the members of its classes.
-- **The outline of a file** (`outline_file`) lists what the file declares, each with its first and last line. A line marked
-  `[by pattern]` stands where the parser could not read the file, and its last line is an estimate. Shell and Lua files are listed by
-  pattern as a whole.
+- **The outline of a file** (`outline_file`) lists what it declares, with first and last lines. Where the parser could not read the
+  file, a line is marked `[by pattern]` and its last line is an estimate. Shell and Lua are listed by pattern as a whole.
 - **F# files** (`.fs`, `.fsi`, `.fsx`) are in the map, the outline and the search for uses. An edit in them gets no syntax check.
 
 ### Language and version
