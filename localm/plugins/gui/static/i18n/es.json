@@ -2692,6 +2692,8 @@
   "settings.diagnostics.wordWarn": "aviso",
   "settings.field.actionCompleted": "Hecho",
   "settings.field.actionFailed": "No ha funcionado",
+  "settings.perf.leftOutCode": "no se usa para modelos GGUF, el motor instalado no es compatible con ella",
+  "settings.perf.leftOutDriver": "no se usa para modelos GGUF, el motor instalado necesita un controlador de NVIDIA más reciente para ella",
   "settings.perf.nothingToApply": "Nada que aplicar: las capas de GPU y la ventana de contexto no han cambiado",
   "settings.toast.savedPort": "Guardado - solo se aplica al detener LocaLM por completo y volver a iniciarlo; «Reiniciar servidor» conserva el puerto actual",
   "sidebar.hw.gbTotal": "{gb} GB en total",

@@ -2431,6 +2431,8 @@ export const I18N_EN = {
     "Currently running on port {port}. The saved value applies after a full stop and start; Restart server keeps the current port.",
   "settings.field.actionCompleted": "Action completed",
   "settings.field.actionFailed": "Action failed",
+  "settings.perf.leftOutCode": "not used for GGUF models, the installed engine does not support it",
+  "settings.perf.leftOutDriver": "not used for GGUF models, the installed engine needs a newer NVIDIA driver for it",
   "settings.perf.nothingToApply": "Nothing to apply: GPU layers and the context window are unchanged",
   "settings.toast.savedPort": "Saved - applies after a full stop and start of LocaLM; Restart server keeps the current port",
   "sidebar.hw.gbTotal": "{gb} GB total",
