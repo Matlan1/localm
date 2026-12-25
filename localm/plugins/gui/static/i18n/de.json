@@ -2851,6 +2851,7 @@
   "chat.knowledgeFailed": "„Wissen“ ließ sich nicht durchsuchen: {message}",
   "chat.stillLoading": "{model} lädt noch - versuchen Sie es gleich noch einmal.",
   "chat.noModelToast": "Es ist kein Modell geladen. Laden Sie eines in der Seitenleiste.",
+  "chat.noModelLimited": "Es ist kein Modell geladen. Der Besitzer dieses LocaLM kann eines laden.",
   "chat.webStillRunning": "Eine Websuche läuft noch. Warten Sie, bis sie fertig ist",
   "chat.nothingToExport": "Hier ist noch nichts zu speichern",
   "chat.nothingToCompact": "Noch gibt es nichts zusammenzufassen",

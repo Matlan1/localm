@@ -265,9 +265,10 @@ class TestFsAccessAttribute:
 
     def test_capabilities_says_what_the_caller_may_change(self, fs_app):
         from localm import auth
-        nothing = dict.fromkeys(("owner", "settings", "models", "plugins"), False)
+        nothing = dict.fromkeys(("owner", "settings", "models", "plugins", "web"), False)
         for scopes, may in (([S.CONFIG_READ], {}), ([S.CONFIG_WRITE], {"settings": True}),
                             ([S.MODELS_WRITE], {"models": True}), ([S.PLUGINS_ADMIN], {"plugins": True}),
+                            ([S.WEB], {"web": True}),
                             ([S.ADMIN], dict.fromkeys(nothing, True))):
             key = auth.create_key("-".join(scopes), scopes, allow_privileged=True)["key"]
             with TestClient(fs_app) as c:

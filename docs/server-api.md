@@ -36,7 +36,7 @@ To set up an existing program, read [Connect other programs](connect-apps.md). T
 | [`POST /v1/audio/transcriptions`](#post-v1audiotranscriptions) | Speech to text | `voice` |
 | [`POST /v1/audio/speech`](#post-v1audiospeech) | Text to speech | `tts` |
 | [`POST /v1/images/generations`](#post-v1imagesgenerations) | Make images | `image` |
-| [`GET /v1/models`](#get-v1models) | List models | `models:read` |
+| [`GET /v1/models`](#get-v1models) | List models | `models:read`, or `chat` for the model in use |
 | [`GET /health`](#get-health) | Is the server up | none |
 | `/api/chat`, `/api/generate`, ... | [Ollama API](ollama-api.md) | |
 
@@ -949,6 +949,10 @@ Scope: `models:read`. Lists your models, without support files such as projector
 `active` is the model that answers when a request names none. `vision` and `audio_input` are left out when the files could not be
 inspected.
 
+A key with `chat` but without `models:read` gets only the model that answers it, and `"limited": true`. So do `/v1/models/{id}` and
+`/api/models`, and without that mark `/api/tags` and `/api/show`. Asked for any other name they answer `403`. Such a key can still name another
+registered model in a request, and the model is loaded for it.
+
 `GET /v1/models/{id}` returns one model, of any type. An unknown one is a `404`. It has these fields besides those above:
 
 | Field | Meaning |
@@ -1058,7 +1062,7 @@ Reading needs `config:read`, changing needs `config:write`.
 
 | Route | What it does |
 |---|---|
-| `GET /v1/config` | All settings and some values of the running server |
+| `GET /v1/config` | All settings and some values of the running server. With `chat` but without `config:read`: only what a chat needs, such as the context size and the session mode, and `"limited": true`. |
 | `PATCH /v1/config` | Changes settings |
 | `GET /v1/config/schema` | What each setting is: label, help, type, limits, value. Returns `{"fields": [...]}`. |
 | `GET /v1/media/config` | The settings of images, music and video |
@@ -1897,7 +1901,7 @@ These exist while the page is served: with `localm gui`, or after `localm gui` j
 
 | Route | Scope | What it does |
 |---|---|---|
-| `GET /api/models` | `models:read` | All models with every detail the page shows. `?type=` filters. |
+| `GET /api/models` | `models:read`, or `chat` for the model in use | All models with every detail the page shows. `?type=` filters. |
 | `GET /api/models/shortcuts`, `GET /api/models/roles` | `models:read` | The starter models, and what models are used for |
 | `POST /api/models/pull` | `models:write` | Downloads one: `spec`, and `name`, `mmproj`, `sha256`, `model_type`. Returns `job_id`. |
 | `GET /api/models/pulls/interrupted`, `POST .../{id}/resume`, `/delete`, `/dismiss` | `models:write` | Downloads that stopped |

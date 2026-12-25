@@ -162,7 +162,7 @@ def register(app: FastAPI, ctx) -> None:
             if not getattr(engine, "loaded", False):
                 engine = None
         if engine is None:
-            engine = await _hs.get_engine(req.model)
+            engine = await _hs.get_engine(req.model, caller=request)
         _hs._pin(engine)
         loop = asyncio.get_running_loop()
         try:

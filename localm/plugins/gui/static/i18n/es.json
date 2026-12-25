@@ -3064,6 +3064,7 @@
   "chat.knowledgeFailed": "No se pudo buscar en «Conocimiento»: {message}",
   "chat.stillLoading": "{model} aún se está cargando: inténtalo de nuevo en un momento.",
   "chat.noModelToast": "No hay ningún modelo cargado. Carga uno en la barra lateral.",
+  "chat.noModelLimited": "No hay ningún modelo cargado. El propietario de este LocaLM puede cargar uno.",
   "chat.webStillRunning": "Aún hay una búsqueda web en curso. Espera a que termine",
   "chat.nothingToExport": "Todavía no hay nada que guardar",
   "chat.nothingToCompact": "Aún no hay nada que resumir",

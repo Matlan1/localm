@@ -7,11 +7,11 @@
 
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
 import { iconEl } from "./icons.js";
-import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, currentConv, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedText, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showPinnedGone, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, wireHasImageAndAudio, wireParts } from "./chat.js";
+import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, currentConv, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedText, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
 import { $, GIB, TOOL_CALL_DELIM, authHeaders, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
 import { fitTable } from "./table-fit.js";
 import { currentLanguage, hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
-import { announcedLoadingModel, isPeerSelected, modelCache, modelOptionText, modelSelect, refreshModels, reloadModel, toastLoadResult, waitForModelLoad, warnOnModelPick } from "./models-sidebar.js";
+import { announcedLoadingModel, isPeerSelected, modelCache, modelOptionText, modelSelect, refreshModels, reloadModel, selectedModel, toastLoadResult, unpinnedModel, waitForModelLoad, warnOnModelPick } from "./models-sidebar.js";
 import { pickPath, saveTextFs } from "./picker.js";
 import { openServicesWindow, searchWordsLines } from "./search-services.js";
 import { chatSamplers, parseSamplerHeader, unreportedSamplers } from "./samplers.js";
@@ -2521,6 +2521,7 @@ export async function refreshPluginCommands() {
     caps.networkBind = data.network_bind === true;
     caps.modelScan = data.model_scan === true;
     setRights(data);
+    _step("chat boxes", syncChatRights);
     // The rail comes first, from the plugins whose tab needs no client module, so
     // nothing below can keep an entry such as Coder from appearing.
     _step("render the sidebar", renderNav);
@@ -3385,7 +3386,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // `repaired` whether the pending-action repair ran, and `final` that the next
   // completion is the tool-free last one of this send.
   if (!web) {
-    if ($("p-web").checked) await refreshWebPolicy();
+    if (webAccessOn()) await refreshWebPolicy();
     web = { seen: new Set(), putOff: new Set(), found: new Set(), lookups: 0, stale: 0,
             formatRepairs: 0, ask: null, repaired: false, final: false,
             evidence: false, max: webMaxLookups() };
@@ -3393,7 +3394,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   const contextRouting = await maybeCompactConversation(conv, signal);
   if (signal.aborted) return { stopped: true, liveRow: null };
   const params = chatParams();
-  const webEnabled = $("p-web").checked && !chat.netOff;
+  const webEnabled = webAccessOn();
   const messages = [];
   // Per-chat System prompt (the drawer) OVERRIDES; a blank drawer inherits the
   // Settings "Default system prompt" (chat.systemDefault, from /v1/config).
@@ -3424,7 +3425,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // user's own words (the memory recall query, the audit's user line).
   // The model this request asks for; earlier turns' images and clips it
   // refused are left out of the request (wireParts).
-  const askedModel = pinnedModelName(conv) || modelSelect.value || modelCache.active;
+  const askedModel = pinnedModelName(conv) || selectedModel();
   let lastUserIdx = -1;
   conv.messages.forEach((m, i) => {
     if (m.role === "user" && !isToolEvent(m) && !m.refused) lastUserIdx = i;
@@ -3521,8 +3522,8 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // selected model is only the preferred one: the server answers with an
   // installed model that has what this request needs when it lacks it.
   const pinnedModel = pinnedModelName(conv);
-  const modelName = pinnedModel || modelSelect.value || modelCache.active || modelCache.resumable || "";
-  const body = { model: modelName, messages, stream: true, pin_model: !!pinnedModel };
+  const modelName = pinnedModel || selectedModel();
+  const body = { model: pinnedModel || unpinnedModel(), messages, stream: true, pin_model: !!pinnedModel };
   // The samplers saved in Settings count in this chat; one the answering model
   // cannot run is left out.
   body.sampler_options = { use_saved: true, skip_unsupported: true };
@@ -3591,6 +3592,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   let runCounted = -1;   // the run end whose lookups were last counted
   let runFull = false;   // that run asks for every lookup this message may still run
   let readOk = false;   // the request and its stream completed without throwing
+  let servedBy = "";    // the model the reply names, where the request named none
   const reqCtl = new AbortController();
   const forwardAbort = () => reqCtl.abort();
   signal.addEventListener("abort", forwardAbort, { once: true });
@@ -3670,6 +3672,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
           streamErr = chunk.localm_error;
           return;
         }
+        if (modelCache.limited && !pinnedModel && chunk.model) servedBy = chunk.model;
         if (chunk.usage) usage = chunk.usage;
         if (chunk.choices?.[0]?.finish_reason) finishReason = chunk.choices[0].finish_reason;
         const d = chunk.choices?.[0]?.delta || {};
@@ -3892,7 +3895,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // flag: inert metadata, content stays the raw text (the "*[stopped]*"
   // marker is added at render time only, in chat.js, so the model never sees
   // that literal marker in its own prior turn on the next request).
-  const answeredBy = (routing && routing.routed && routing.resolved) || modelName;
+  const answeredBy = (routing && routing.routed && routing.resolved) || servedBy || modelName;
   // The server loaded another model to answer: re-read which model is active.
   if (answeredBy && answeredBy !== modelCache.active) refreshModels();
   const routedNote = routing && routing.routed
@@ -4649,7 +4652,7 @@ export function refuseWithoutModel() {
     toast(t("chat.stillLoading", { model: modelCache.loading }), true);
     return true;
   }
-  toast(t("chat.noModelToast"), true);
+  toast(t(modelCache.limited ? "chat.noModelLimited" : "chat.noModelToast"), true);
   return true;
 }
 
