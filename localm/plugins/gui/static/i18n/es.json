@@ -5345,7 +5345,7 @@
   "said.speechTimeout": "Convertir la voz en texto tardó demasiado y se detuvo. Inténtalo de nuevo; el reconocimiento de voz se inicia entonces de cero.",
   "said.pdfPackage": "Para leer archivos PDF hace falta otro paquete.",
   "said.videoPackage": "El paquete que escribe el archivo de vídeo no está instalado.",
-  "said.exllamaPackages": "El plugin ExLlama no puede cargar este modelo: {any} no está instalado.",
+  "said.exllamaPackages": "El plugin ExLlama no puede cargar este modelo: sus propios paquetes no están instalados.",
   "said.customCode": "{name} necesita ejecutar código de programa que viene con el modelo. Ese código podría hacer en este equipo todo lo que puedes hacer tú, así que LocaLM solo lo ejecuta si lo permites.",
   "said.notEmbedding": "LocaLM no considera {name} un modelo de embeddings. Elige otro.",
   "said.noEmbedding": "No hay ningún modelo de embeddings disponible. Hasta entonces, los recuerdos y «Conocimiento» solo se buscan por palabras.",

@@ -524,7 +524,7 @@ export const REMEDIES = {
     { "to": "said.videoPackage", "says": [
       "Writing the video needs PyAV, which is not installed"] },
     { "to": "said.exllamaPackages", "says": [
-      "The ExLlama plugin cannot load this model: {any} is not installed"] },
+      "The ExLlama plugin cannot load this model: its own packages are not installed"] },
     { "to": "said.customCode", "says": [
       "'{name}' requires custom code: it asks to import and run Python bundled inside the model directory (auto_map). That is arbitrary code execution as the user running localm, so it is refused by default"] },
     { "to": "said.notEmbedding", "says": [

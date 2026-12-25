@@ -5757,7 +5757,7 @@ export const I18N_EN = {
   "said.speechTimeout": "Turning the speech into text took too long and was stopped. Please try again; the speech recognition will then start again.",
   "said.pdfPackage": "Reading PDF files needs a further package.",
   "said.videoPackage": "The package that writes the video file is not installed.",
-  "said.exllamaPackages": "The ExLlama plugin cannot load this model: {any} is not installed.",
+  "said.exllamaPackages": "The ExLlama plugin cannot load this model: its own packages are not installed.",
   "said.customCode": "{name} needs to run program code that comes with the model. That code could do anything on this computer that you can, so LocaLM does not run it unless you allow it.",
   "said.notEmbedding": "LocaLM does not take {name} for an embedding model. Choose another one.",
   "said.noEmbedding": "No embedding model is available. Until there is one, Memory and Knowledge search by words only.",
