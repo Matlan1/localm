@@ -176,6 +176,17 @@ def test_a_deleted_fact_is_learned_again_when_it_is_said_again(page):
     assert _facts() == ["User is a nurse in Leeds."]
 
 
+def test_a_copy_of_a_chat_brings_no_deleted_fact_back(page):
+    page.save("c1", NURSE)
+    _learn()
+    _forget_all()
+    page.save("copy", *({k: v for k, v in row.items() if k != "turn"} for row in page.chats["c1"]))
+    assert _learn()[1].read == []
+    page.save("copy", TENNIS)
+    _learn()
+    assert _facts() == ["User plays tennis on Friday."]
+
+
 def test_a_change_of_the_setting_makes_nothing_read_twice(page, modes):
     modes(mode="log")
     page.log("server", NURSE)
