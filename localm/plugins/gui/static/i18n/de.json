@@ -2811,6 +2811,7 @@
   "memory.modal.readOnly": "Nur lesen: Der Privatmodus sperrt Schreibzugriffe aufs Gedächtnis (keine neuen Spuren). Vorhandenes Gedächtnis wird nur abgerufen, wenn „Gedächtnis auch im Privatmodus benutzen“ an ist.",
   "memory.saved": "Gedächtnis gespeichert",
   "memory.savedKeptNewer": "Gespeichert. Was seit dem Öffnen dazukam, ist erhalten geblieben ({count}).",
+  "memory.suggestionsLost": "Die Datei mit den Vorschlägen war beschädigt. Was darin nicht lesbar war, wurde gelöscht.",
   "memory.saveFailed": "Nicht gespeichert: {message}",
   "memory.tooLong": "Dieser Text hat {count} Zeichen, eine Erinnerung kann höchstens {limit} haben. Kürzen Sie ihn oder speichern Sie ihn als mehrere Erinnerungen.",
   "memory.tooLongInList": "Nicht gespeichert. Die Erinnerung, die mit „{begins}“ beginnt, hat {count} Zeichen, eine Erinnerung kann höchstens {limit} haben. Kürzen Sie sie oder teilen Sie sie in mehrere Erinnerungen auf. Es wurde nichts geändert.",
