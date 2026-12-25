@@ -313,9 +313,10 @@ def test_an_unexpected_error_is_told_too(pc, monkeypatch):
 def test_a_runtime_used_by_another_program_stays(pc, monkeypatch):
     _prepare(pc, torch=False)
 
-    def in_use(lib):
-        raise sl.RuntimeInUseError([lib / "llama.dll"], lib)
-    monkeypatch.setattr(sl, "refuse_runtime_in_use", in_use)
+    def in_use(lib, staged):
+        from localm.update_mechanism import steps
+        raise steps.Failed("llama.dll cannot be used", held=[object()])
+    monkeypatch.setattr(sl, "put_in_place", in_use)
     card_setup.finish()
     assert pc.marker() == OLD
     assert card_setup.read()["last"]["code"] == "held" and card_setup.ready() == ["runtime"]

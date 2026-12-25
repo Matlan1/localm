@@ -1764,19 +1764,16 @@ class GgufBackend(VramSizingMixin, BaseBackend):
     def _load_in_worker(self, params: dict, decision, timeout: float):
         """:meth:`_spawn_and_load`, once more in a new worker when it fails and the runtime
         was replaced while it ran."""
-        def runtime():
-            from localm.setup_llama import runtime_in_use_identity
-            try:
-                return runtime_in_use_identity()
-            except OSError:
-                return None
-        before = runtime()
+        from localm.setup_llama import installed_runtime_identity
+        before = installed_runtime_identity()
         try:
             return self._spawn_and_load(params, decision, timeout)
         except ModelLoadCancelled:
             raise
         except Exception as e:
-            if runtime() == before:
+            from .llamacpp._loader import wait_for_runtime_files
+            wait_for_runtime_files()
+            if installed_runtime_identity() == before:
                 raise
             from localm.debuglog import logger as _dbg
             _dbg.info("the runtime was replaced during this load (%s); loading again", e)

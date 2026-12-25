@@ -1024,8 +1024,14 @@ def register(app: FastAPI, ctx) -> None:
         async def runtime_repair():
             if paths is not None:
                 return None
+            from localm.inference.runtime_exchange import Exchange, Unwatched
             from localm.setup_llama.repair import repair_runtime
-            rt = await asyncio.to_thread(_probes_held, repair_runtime)
+            exchange, quiet = Exchange(), Unwatched()
+            try:
+                rt = await asyncio.to_thread(
+                    _probes_held, lambda: repair_runtime(ready=lambda: exchange.ready(quiet)))
+            finally:
+                await asyncio.to_thread(exchange.after, quiet, True)
             return {**rt, **{k: fmt(rt[k]) for k in ("error", "fix", "note")
                              if rt[k] is not None}}
 

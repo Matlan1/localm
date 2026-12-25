@@ -180,7 +180,8 @@ def test_update_with_nothing_installed_provisions_with_auto_detect(app, no_subpr
     assert r.status_code == 200, r.text
     assert len(no_subprocess) == 1, no_subprocess
     assert no_subprocess[0]["args"] == [
-        "setup-llama", "--backend", "auto", "--force", "--yes", "--keep-choice"]
+        "setup-llama", "--backend", "auto", "--force", "--yes", "--ask",
+        "--keep-choice"]
 
 
 def test_update_switches_backend_when_one_is_named(app, runtime_dir, no_subprocess):
@@ -193,7 +194,7 @@ def test_update_switches_backend_when_one_is_named(app, runtime_dir, no_subproce
 
     assert r.status_code == 200, r.text
     assert no_subprocess[0]["args"] == [
-        "setup-llama", "--backend", "cuda", "--force", "--yes"]
+        "setup-llama", "--backend", "cuda", "--force", "--yes", "--ask", "--only"]
 
 
 def test_update_refuses_a_user_supplied_build_with_no_backend_named(
@@ -226,7 +227,7 @@ def test_update_replaces_a_user_supplied_build_when_a_backend_is_named(
 
     assert r.status_code == 200, r.text
     assert no_subprocess[0]["args"] == [
-        "setup-llama", "--backend", "vulkan", "--force", "--yes"]
+        "setup-llama", "--backend", "vulkan", "--force", "--yes", "--ask", "--only"]
 
 
 @pytest.mark.parametrize("body", [{"rollback": True},
@@ -257,7 +258,7 @@ def test_update_forwards_a_tag(app, runtime_dir, no_subprocess):
     assert r.status_code == 200, r.text
     assert no_subprocess[0]["args"] == [
         "setup-llama", "--backend", "vulkan", "--tag", "b10355",
-        "--force", "--yes", "--keep-choice"]
+        "--force", "--yes", "--ask", "--only", "--keep-choice"]
 
 
 def test_update_accepts_backend_and_tag_together(app, no_subprocess):
@@ -269,7 +270,7 @@ def test_update_accepts_backend_and_tag_together(app, no_subprocess):
     # Cased/padded input is normalised the way the CLI normalises it.
     assert no_subprocess[0]["args"] == [
         "setup-llama", "--backend", "cpu", "--tag", "latest",
-        "--force", "--yes"]
+        "--force", "--yes", "--ask", "--only"]
 
 
 def test_update_treats_blank_fields_as_absent(app, runtime_dir, no_subprocess):
@@ -282,7 +283,7 @@ def test_update_treats_blank_fields_as_absent(app, runtime_dir, no_subprocess):
 
     assert r.status_code == 200, r.text
     assert no_subprocess[0]["args"] == [
-        "setup-llama", "--backend", "vulkan", "--force", "--yes", "--keep-choice"]
+        "setup-llama", "--backend", "vulkan", "--force", "--yes", "--ask", "--only", "--keep-choice"]
 
 
 def test_update_refuses_an_unknown_backend_before_dispatching(app, no_subprocess):
@@ -354,8 +355,8 @@ def test_rollback_dispatches_with_the_rollback_flag_not_a_tag(app, runtime_dir, 
 
     assert r.status_code == 200, r.text
     assert no_subprocess[0]["args"] == [
-        "setup-llama", "--backend", "vulkan", "--rollback", "--force", "--yes",
-        "--keep-choice"]
+        "setup-llama", "--backend", "vulkan", "--rollback", "--force", "--yes", "--ask",
+        "--only", "--keep-choice"]
     assert "--tag" not in no_subprocess[0]["args"]
 
 
@@ -372,7 +373,7 @@ def test_rollback_honors_an_explicit_backend(app, runtime_dir, no_subprocess):
 
     assert r.status_code == 200, r.text
     assert no_subprocess[0]["args"] == [
-        "setup-llama", "--backend", "vulkan", "--rollback", "--force", "--yes"]
+        "setup-llama", "--backend", "vulkan", "--rollback", "--force", "--yes", "--ask", "--only"]
 
 
 def test_rollback_refuses_tag_and_rollback_together(app, runtime_dir, no_subprocess):
@@ -417,7 +418,7 @@ def test_rollback_treats_an_explicit_auto_backend_as_unnamed(app, runtime_dir, n
 
     assert r.status_code == 200, r.text
     assert no_subprocess[0]["args"] == [
-        "setup-llama", "--backend", "vulkan", "--rollback", "--force", "--yes"]
+        "setup-llama", "--backend", "vulkan", "--rollback", "--force", "--yes", "--ask", "--only"]
 
 
 def test_rollback_refuses_when_nothing_is_installed(app, no_subprocess):

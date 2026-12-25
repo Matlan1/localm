@@ -590,6 +590,14 @@ def _register_compute_backends(binary_dir, lib) -> bool:
         return False
 
 
+def wait_for_runtime_files() -> None:
+    """Return once no replacement of the bundled runtime's files runs. Never raises."""
+    from localm import runtime_location
+    from localm.update_mechanism import steps
+    bundled = Path(os.path.realpath(runtime_location.runtime_lib_dir()))
+    steps.unsettled(bundled.parent, wait_s=steps.SETTLE_WAIT_S)
+
+
 def _settled_binary_dir(explicit: Optional[str]) -> Optional[Path]:
     """:func:`runtime_binary_dir`; when that is the bundled runtime, or nothing was found,
     an unfinished replacement of the bundled runtime's files is undone first, and one that

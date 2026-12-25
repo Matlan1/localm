@@ -338,7 +338,9 @@ def _exchange_runtime(folder: Path, settings: dict) -> None:
             sl.put_in_place(lib, folder)
     except sl.ProvisioningBusyError as e:
         raise Failed("runtime", str(e), "held") from e
-    except (steps.Failed, *steps.STEP_ERRORS) as e:
+    except steps.Failed as e:
+        raise Failed("runtime", str(e), "held" if e.held else "other") from e
+    except steps.STEP_ERRORS as e:
         raise Failed("runtime", str(e)) from e
     backend = sl._provisioned_backend(lib) or ""
     sl._record_backend_choice(lib, None)

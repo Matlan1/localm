@@ -4355,6 +4355,7 @@
   "settings.runtime.notLoaded": "Le moteur est installé, mais {model} ne se charge pas avec lui : {error}",
   "settings.runtime.loadingAgain": "Rechargement de {model}...",
   "settings.runtime.replacing": "Remplacement du moteur...",
+  "settings.runtime.others": "Aussi en cours d'exécution : {programs}. Une réponse peut s'y interrompre ; le modèle est rechargé au message suivant.",
   "settings.runtime.finishNow": "L'arrêter et terminer maintenant",
   "settings.runtime.waiting": "Le nouveau moteur est prêt. LocaLM attend la fin de la réponse de {models}, au plus tard jusqu'à {time}. Les nouvelles réponses attendent aussi.",
   "settings.runtime.rollbackBody": "LocaLM remplace le moteur {backend} par la version {previous} et la conserve jusqu'à ce que vous en choisissiez une autre. Les réponses en cours se terminent d'abord et votre modèle est rechargé.",

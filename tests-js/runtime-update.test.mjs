@@ -815,3 +815,71 @@ test("Runtime: a finished provision keeps 'Runtime provisioned.' in front of the
   const status = doc.getElementById("runtime-update-status").textContent;
   assert.match(status, /^Runtime provisioned\. Up to date/);
 });
+
+// --------------------------------------------------------------------------- //
+//  While the runtime is replaced                                               //
+// --------------------------------------------------------------------------- //
+
+/** A job stream that sends *events* and then ends as *end* says, or stays open. */
+function stubRuntimeEvents(window, events, end) {
+  window.__events = events;
+  window.__end = end;
+  runScript(window, `streamJob = (id, onLine, p, f, onEvent) => {
+    window.__events.forEach((ev) => onEvent(ev));
+    return window.__end ? Promise.resolve(window.__end) : new Promise(() => {});
+  };`);
+}
+
+test("Runtime: the wait for a reply offers to finish now, from the first second", async () => {
+  const posted = [];
+  const { window } = loadAppWithPages({ fetchImpl: makeFetch([
+    ["/api/runtime/finish", () => { posted.push(1); return {}; }],
+    ["/api/runtime/update", { job_id: "j1" }],
+    ["/api/runtime/check", INSTALLED_VULKAN],
+  ]) });
+  const doc = window.document;
+  stubRuntimeEvents(window, [{ type: "runtime", state: "waiting", models: ["qwen"], until: 1e9 }], null);
+  doc.getElementById("runtime-update-apply").onclick();
+  const action = doc.getElementById("runtime-update-action");
+  await until(() => !action.hidden);
+  assert.equal(action.textContent, "Stop it and finish now");
+  assert.match(doc.getElementById("runtime-update-status").textContent, /reply of qwen/);
+  action.onclick();
+  await until(() => posted.length);
+  assert.equal(posted.length, 1);
+});
+
+test("Runtime: a model that does not load afterwards is named, never just 'done'", async () => {
+  const checks = [INSTALLED_VULKAN, { ...INSTALLED_VULKAN, backend: "cpu" }];
+  const { window } = loadAppWithPages({ fetchImpl: makeFetch([
+    ["/api/runtime/update", { job_id: "j1" }],
+    ["/api/runtime/check", () => (checks.length > 1 ? checks.shift() : checks[0])],
+  ]) });
+  const doc = window.document;
+  runScript(window, "runtimeUpdateCheck()");
+  await until(() => doc.getElementById("runtime-update-status").textContent);
+  stubRuntimeEvents(window, [{ type: "runtime", state: "not_loaded", model: "qwen",
+    error: "no kernel" }], { status: "done" });
+  runScript(window, 'runtimeProvision("cpu", "")');
+  await until(() => !doc.getElementById("runtime-update-action").hidden);
+  assert.equal(doc.getElementById("runtime-update-status").textContent,
+    "The runtime is installed, but qwen does not load with it: no kernel");
+  assert.equal(doc.getElementById("runtime-update-action").textContent, "Go back to vulkan");
+});
+
+test("Runtime: a build that does not work here offers Vulkan", async () => {
+  const { window } = loadAppWithPages({ fetchImpl: makeFetch([
+    ["/api/runtime/update", { job_id: "j1" }],
+    ["/api/runtime/check", { ...INSTALLED_VULKAN, backend: "cpu" }],
+  ]) });
+  const doc = window.document;
+  runScript(window, "runtimeUpdateCheck()");
+  await until(() => doc.getElementById("runtime-update-status").textContent);
+  stubRuntimeEvents(window, [], { status: "failed", returncode: 79 });
+  pick(doc, window, "cuda");
+  runScript(window, 'runtimeProvision("cuda", "")');
+  const action = doc.getElementById("runtime-update-action");
+  await until(() => !action.hidden);
+  assert.equal(action.hidden, false);
+  assert.match(action.textContent, /vulkan/i);
+});

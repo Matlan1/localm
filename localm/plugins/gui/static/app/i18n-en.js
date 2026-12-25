@@ -4601,6 +4601,7 @@ export const I18N_EN = {
   "settings.runtime.notLoaded": "The runtime is installed, but {model} does not load with it: {error}",
   "settings.runtime.loadingAgain": "Loading {model} again...",
   "settings.runtime.replacing": "Replacing the runtime...",
+  "settings.runtime.others": "Also running: {programs}. A reply there may break off; the model loads again at the next message.",
   "settings.runtime.finishNow": "Stop it and finish now",
   "settings.runtime.waiting": "The new build is ready. LocaLM waits for the running reply of {models}, until {time} at the latest; new replies wait too.",
   "settings.runtime.rollbackFailed": "Roll back failed: {message}",

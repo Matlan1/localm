@@ -16,6 +16,19 @@ from localm.inference import http_server as hs
 WAIT_S = 600.0
 #: Seconds another server gets to answer a request to unload.
 _ASK_S = 30.0
+#: The localm commands that can have a model loaded.
+_MODEL_COMMANDS = frozenset({"run", "mcp", "coder", "bench", "serve", "gui"})
+
+
+class Unwatched:
+    """What :class:`Exchange` asks of a job, for a replacement nobody follows as one."""
+
+    def raise_if_cancelled(self) -> None:
+        pass
+
+    def push(self, event: dict) -> None:
+        from localm.debuglog import logger
+        logger.info("runtime replacement: %s", event)
 
 
 class Exchange:
@@ -35,19 +48,27 @@ class Exchange:
         until = time.time() + WAIT_S
         active = hs._engines.get(hs._active_model_name or "")
         self._model = hs._active_model_name if active is not None and active.loaded else None
-        others = self._others()
+        others, programs = self._others()
+        if programs:
+            job.push({"type": "runtime", "state": "others", "programs": programs})
         self._held.callback(self._release)
         self._on_loop(self._hold())
         said = None
+
+        def waiting(models: list) -> None:
+            nonlocal said
+            if models and models != said:
+                said = models
+                job.push({"type": "runtime", "state": "waiting", "models": models, "until": until})
+
+        waiting(self._on_loop(self._answering()))
         while True:
             job.raise_if_cancelled()
             force = self.finish_now.is_set() or time.time() >= until
             busy = self._unload(others, force)
             if force or not busy:
                 break
-            if busy != said:
-                said = busy
-                job.push({"type": "runtime", "state": "waiting", "models": busy, "until": until})
+            waiting(busy)
             self.finish_now.wait(0.5)
         self._held.enter_context(probe_daemon_held())
         job.push({"type": "runtime", "state": "replacing"})
@@ -81,6 +102,12 @@ class Exchange:
     async def _hold() -> None:
         hs._runtime_hold = asyncio.Event()
 
+    @staticmethod
+    async def _answering() -> list:
+        """The models here that answer a request or are being loaded for one."""
+        busy = {n for n, e in hs._engines.items() if e.loaded and hs._has_requests_in_flight(e)}
+        return sorted(busy | set(hs._loads_in_flight))
+
     def _release(self) -> None:
         async def free() -> None:
             hold, hs._runtime_hold = hs._runtime_hold, None
@@ -92,21 +119,27 @@ class Exchange:
         """Unload what is idle, or with *force* everything, here and in the servers *others*.
         Returns the names of the models that still answer."""
         busy = set(self._on_loop(hs.unload_all_models(force=force)).get("confirm_required") or ())
+        busy.update(self._on_loop(self._answering()))
         for server in others:
             busy.update(self._ask(server, force))
         return sorted(busy)
 
     @staticmethod
-    def _others() -> list:
-        """The other servers of this data folder (``updater_handoff.servers_of``)."""
+    def _others() -> tuple:
+        """``(servers, programs)``: the other servers of this data folder
+        (``updater_handoff.servers_of``), and the other programs of this installation that can
+        have a model loaded and cannot be asked to unload it, as ``localm <command> (pid N)``."""
         from localm import updater, updater_handoff
         try:
-            root = updater.repo_root()
-            return list(updater_handoff.servers_of(updater_handoff.other_processes(root)).values())
+            found = updater_handoff.other_processes(updater.repo_root())
+            servers = updater_handoff.servers_of(found)
         except OSError as e:
             from localm.debuglog import logger
             logger.warning("could not look for other servers of this installation: %s", e)
-            return []
+            return [], []
+        programs = [f"localm {p['purpose']} (pid {p['pid']})" for p in found
+                    if p["key"] not in servers and p["purpose"] in _MODEL_COMMANDS]
+        return list(servers.values()), programs
 
     @staticmethod
     def _ask(server: dict, force: bool) -> list:
