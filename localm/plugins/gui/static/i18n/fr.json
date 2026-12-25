@@ -687,6 +687,8 @@
   "coder.final.turnsTokens.other": "{turns} tours, {tokens} tokens",
   "coder.final.testsFail": "des tests échouent : {tests}",
   "coder.final.cut": "la dernière exécution des tests ne s'est pas terminée",
+  "coder.final.answerBroke": "la réponse s'interrompt",
+  "coder.final.noAnswer": "il n'y a pas de réponse finale",
   "coder.final.gone": "en échec et disparu : {files}",
   "coder.final.testsPass": "les tests passent",
   "coder.final.notTested": "non testé : {why}",

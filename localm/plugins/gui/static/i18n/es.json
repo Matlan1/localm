@@ -687,6 +687,8 @@
   "coder.final.turnsTokens.other": "{turns} turnos, {tokens} tokens",
   "coder.final.testsFail": "fallan estas pruebas: {tests}",
   "coder.final.cut": "la última ejecución de pruebas no terminó",
+  "coder.final.answerBroke": "la respuesta se interrumpe",
+  "coder.final.noAnswer": "no hay respuesta final",
   "coder.final.gone": "falló y ya no está: {files}",
   "coder.final.testsPass": "las pruebas pasan",
   "coder.final.notTested": "sin probar: {why}",

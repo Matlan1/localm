@@ -825,6 +825,8 @@ export const I18N_EN = {
   "coder.final.turnsTokens.other": "{turns} turns, {tokens} tokens",
   "coder.final.testsFail": "tests fail: {tests}",
   "coder.final.cut": "the last test run did not finish",
+  "coder.final.answerBroke": "the answer broke off",
+  "coder.final.noAnswer": "there is no final answer",
   "coder.final.gone": "failed and is gone: {files}",
   "coder.final.testsPass": "tests pass",
   "coder.final.notTested": "not tested: {why}",
