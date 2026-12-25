@@ -1538,10 +1538,10 @@ function _publishActiveChange(previous) {
 export const selectedModel = () =>
   modelSelect.value || modelCache.active || modelCache.resumable || "";
 
-/** The name such a chat is sent with. A key that is told only the model in use asks
- *  for that one by the server's own name for it, so a switch by the owner in the
- *  meantime is followed. */
-export const unpinnedModel = () => modelCache.limited ? "localm" : selectedModel();
+/** The name such a chat is sent with. A key that is told only the model in use names
+ *  none: the server then takes the one in use, also after the owner switched, and its
+ *  reply carries that model's name. */
+export const unpinnedModel = () => modelCache.limited ? "" : selectedModel();
 
 export async function refreshModels() {
   const generation = _activeGeneration;

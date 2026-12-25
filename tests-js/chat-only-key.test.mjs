@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The page of a key that may only chat: it knows the one model that answers, sends
 // chats to whichever model the owner has in use, and offers neither a choice of
-// models nor web access nor the memory switch.
+// models nor web access nor the memory switch. The stand-in replies name the model as
+// the server does: the name that was sent, or the answering model's own when none was
+// (tests/test_chat_only_key_answers.py).
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -11,7 +13,7 @@ const ROW = { name: "gemma", model_type: "llm", active: true, loaded: true };
 const NOTHING = { owner: false, settings: false, models: false, plugins: false, web: false };
 
 function open({ limited = true, models = [ROW], active = "gemma", may = NOTHING, stored = {},
-                servedBy = "", refuses = false } = {}) {
+                servedBy = "gemma", refuses = false } = {}) {
   const asked = [];
   const { window } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
     const u = String(url);
@@ -29,7 +31,8 @@ function open({ limited = true, models = [ROW], active = "gemma", may = NOTHING,
   } });
   window.maybeCompactConversation = async () => {};
   window.readSSE = async (_r, onData) => {
-    onData(JSON.stringify({ ...(servedBy ? { model: servedBy } : {}),
+    const sent = asked.filter(([u]) => u === "/v1/chat/completions").at(-1)[1];
+    onData(JSON.stringify({ model: sent.model || servedBy,
       choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }));
     onData("[DONE]");
   };
@@ -63,17 +66,18 @@ test("with the right to list models the box and Unload stay as they are", async 
 test("a chat goes to the model in use, a pinned one to its own", async () => {
   const { window, chat } = open();
   await window.refreshModels();
-  assert.equal((await chat()).model, "localm");
+  assert.equal((await chat()).model, "");
   const pinned = await chat({ pinnedModel: "qwen" });
   assert.deepEqual([pinned.model, pinned.pin_model], ["qwen", true]);
 });
 
 test("a reply is marked with the real name, also after the owner switched", async () => {
-  for (const [servedBy, shown] of [["", "gemma"], ["gemma", "gemma"], ["qwen", "qwen"]]) {
-    const { window, chat } = open({ servedBy });
+  for (const [servedBy, readsAgain] of [["gemma", false], ["qwen", true]]) {
+    const { window, asked, chat } = open({ servedBy });
     await window.refreshModels();
     await chat();
-    assert.equal(window.__CONV__.messages.at(-1).model, shown);
+    assert.equal(window.__CONV__.messages.at(-1).model, servedBy);
+    assert.equal(asked.some(([u]) => u.startsWith("/api/models")), readsAgain);
   }
 });
 

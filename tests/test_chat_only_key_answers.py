@@ -4,6 +4,7 @@ a chat works with. Every short answer is compared field by field, so a new field
 the full answer cannot reach such a key unnoticed."""
 from __future__ import annotations
 
+import json
 import os
 
 import pytest
@@ -180,6 +181,21 @@ def test_only_who_may_list_models_reads_their_names_in_an_error(server):
     assert "other-model" not in wrong()[2].text
     for r in wrong("chat", "models:read") + wrong(key=OWNER_KEY):
         assert r.status_code == 404 and "other-model" in r.text
+
+
+@pytest.mark.parametrize("body", [{"model": ""}, {}], ids=["empty", "left out"])
+@pytest.mark.parametrize("slow", [False, True])
+def test_a_reply_to_a_request_without_a_name_carries_the_real_one(
+        server, monkeypatch, body, slow):
+    """The page of such a key names no model and labels the reply with this name."""
+    if slow:
+        monkeypatch.setattr(hs, "PREP_STATUS_GRACE_S", 0)
+    r = server.post("/v1/chat/completions", headers=_headers("chat"), json={
+        **body, "stream": True, "messages": [{"role": "user", "content": "x"}]})
+    assert r.status_code == 200, r.text
+    chunks = [json.loads(line[6:]) for line in r.text.splitlines()
+              if line.startswith("data: {")]
+    assert {c["model"] for c in chunks if "model" in c} == {"in-use"}
 
 
 def test_with_no_model_there_is_no_row(server, monkeypatch):
