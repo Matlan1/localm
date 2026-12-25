@@ -403,7 +403,7 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         ),
         params={
             "symbol": {"type": "string", "description": "Name of the function, method or class, e.g. total or Cart.total", "required": True},
-            "path":   {"type": "string", "description": "File or folder to search (default: the whole project)", "required": False},
+            "path":   {"type": "string", "description": "Leave it out to see every place. With a file or folder, only the places in it are shown with their lines", "required": False},
         },
     ),
     "git_status": ToolDef(

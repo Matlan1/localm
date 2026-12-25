@@ -19,8 +19,7 @@ from ..spill import spill
 from ..syntaxcheck import MAX_TREE_SITTER_BYTES
 from .base import NOTHING, ToolResult, _confine, _read_budget, because
 
-# Seconds one search may take, and how many of them: the look for files, reading one file as
-# code, searching one as text, and looking into the hidden and ignored files.
+# Seconds for one search; in it for the look for files, one file as code, one as text, the hidden files.
 SEARCH_S = 20.0
 _FIND_S, _PARSE_S, _TEXT_S, _ASIDE_S = 8.0, 5.0, 5.0, 5.0
 _MAX_FILES = 20_000
@@ -90,22 +89,19 @@ def _text_of(path: Path, holds: Callable[[bytes, str], object], overlay, late: C
     raise OSError("too large")
 
 
-def _files(root: Path, base: Path, overlay, late: Callable[[], bool]) -> tuple[list[str], Optional[_Found]]:
-    """The files to search at or below *base*, as names below *root*, and the look for them
-    (None for a single file). A folder the search of the whole project leaves out is
-    searched when it is *base*."""
+def _files(root: Path, base: Path, overlay, late: Callable[[], bool]) -> tuple[list[str], _Found]:
+    """The files of the project at *root*, as names below it, and the look for them; those
+    at or below *base* also where the project leaves them out."""
     below = base.relative_to(root).as_posix()
-    if base.is_file() or (overlay is not None and overlay.current(base) is not None):
-        return [below], None
     found = _find_files(root, _MAX_FILES, _FIND_S, stop=late)
     names = {*found.files, *found.unknown}
-    if below != ".":
-        names = {name for name in names if name.startswith(f"{below}/")}
-        if not names or found.capped:
-            found = _find_files(base, _MAX_FILES, _FIND_S, stop=late)
-            names.update(f"{below}/{name}" for name in (*found.files, *found.unknown))
+    if base.is_file():
+        names.add(below)
+    elif below != "." and (found.capped or not any(name.startswith(f"{below}/") for name in names)):
+        inside = _find_files(base, _MAX_FILES, _FIND_S, stop=late)
+        names.update(f"{below}/{name}" for name in (*inside.files, *inside.unknown))
     if overlay is not None:
-        names.update(p.relative_to(root).as_posix() for p in overlay.new_files(base, "**/*"))
+        names.update(p.relative_to(root).as_posix() for p in overlay.new_files(root, "**/*"))
     return sorted(names), found
 
 
@@ -150,7 +146,8 @@ def tool_find_references(cwd: Path, symbol: str = "", path: str = ".", _overlay=
     """Every place in the project where *symbol* is declared, called or used otherwise.
 
     *symbol* is a name, also with what stands before it (``Cart.total``): calls written
-    that way come first. *path* limits the search to a file or a folder. *_overlay* holds
+    that way come first. The places in the file or folder *path* are listed with their
+    lines, those in the rest of the project only by name and line. *_overlay* holds
     the changes of a session in patch mode, *_cancel* says whether the run was stopped,
     *_allowed* which files a restricted session may see."""
     name, before = _name_of(symbol) if isinstance(symbol, str) and len(symbol) <= 5 * _MAX_NAME else ("", "")
@@ -185,8 +182,8 @@ class _Search:
         self.name, self.before = name, before
         self.found: list[tuple[str, uses.Use]] = []
         self.searched = self.left = self.localm = 0
-        self.look: Optional[_Found] = None     # how the files were looked for
-        self.part = ""                         # the file or folder the search was limited to
+        self.look = _Found(Path(), 0, lambda: False)       # how the files were looked for
+        self.part = ""                         # the file or folder whose places are listed with their lines
         self.endings: set[str] = set()         # of the files searched
         self.aside: list[str] = []             # hidden and ignored files that hold the name
         self.marks: list[str] = []             # through what it may be called although no use was found
@@ -232,8 +229,7 @@ class _Search:
                 self._sort(name, data, late)
         soon = time.monotonic() + _ASIDE_S
         try:
-            aside = _set_aside(root, self.look.passed if self.look and not self.part else [],
-                               lambda: late() or time.monotonic() > soon)
+            aside = _set_aside(root, self.look.passed, lambda: late() or time.monotonic() > soon)
             held = _holding(aside, rf"(?<![\w$]){re.escape(self.name)}(?!\w)", None, late)
             self.aside = [name for name in _names(root, held) if allowed is None or allowed(name)]
         except TimeoutError:
@@ -244,8 +240,7 @@ class _Search:
             self.lost.setdefault(_SLOW, []).append(f"the files, for other ways to {self.name}")
 
     def _ways(self, root: Path, names: list[str], overlay, late: Callable[[], bool]) -> None:
-        """Look in the files *names* for other spellings of the name and, when no use of it
-        was found, for what may call it all the same. Raises TimeoutError when *late*."""
+        """Look in *names* for other spellings and, without a use, for what may call it. May raise TimeoutError."""
         files, declared = [root / name for name in names], self._of(uses.DECLARED)
         words = {(os.path.splitext(file)[1].lower(), use.word) for file, use in declared}
         ways = {way for ending, word in words or {(ending, None) for ending in self.endings}
@@ -292,7 +287,7 @@ class _Search:
             parts.append(f"there are more than {_MAX_KEPT} places, the rest was not counted")
         if self.left:
             parts.append(f"{self.left} file(s) were left" + ("" if self.many else " when the time was over"))
-        if self.look and (self.look.capped or self.look.unopened):
+        if self.look.capped or self.look.unopened:
             parts.append("the look for files was cut short")
         parts += [f"{why}: {_some(files)}" for why, files in self.lost.items() if why != _BINARY]
         if self.localm:
@@ -319,10 +314,9 @@ class _Search:
             self.marks and f"it may be called through {_some(self.marks)}",
             not used and _BY_NAME.fullmatch(self.name) and "tests and the start of a program are called by such a name",
             self._missing() and "the search is not complete",
-            self.part and f"only {_shown(self.part)} was searched",
-            "" if self.searched else "no file was searched, use grep or another `path`",
+            "" if self.searched else "no file was searched, use grep",
             self.scoped and "only the files of this session's scope were searched",
-            self.look and self.look.linked and f"link(s) not followed: {_some(self.look.linked)}",
+            self.look.linked and f"link(s) not followed: {_some(self.look.linked)}",
             self.aside and f"hidden or ignored files hold the name: {_some(self.aside)}",
             self.spelled and f"it is also written {_some(self.spelled)}, ask for these too"]
         said = "; ".join(doubt for doubt in doubts if doubt)
@@ -363,6 +357,12 @@ class _Search:
                        "look at what stands before the name.")
         if more := self._more(bool(called + other + text)):
             out.append(more)
+        near = {file for file, _use in self.found if f"{file}/".startswith(f"{self.part}/" if self.part else "")}
+        if away := [f"{file}:{use.line} ({use.kind})" for file, use in self.found if file not in near]:
+            out.append(f"{len(away)} more place(s) with this name outside of {_shown(self.part)}: {_some(away, 30)}. "
+                       "Leave out `path` to see their lines.")
+        called, other, text, declared, comment = (
+            [place for place in group if place[0] in near] for group in (called, other, text, declared, comment))
         if len(self.found) > _MAX_LISTED:
             out += self._summed(called)
         if kept:
@@ -371,7 +371,7 @@ class _Search:
         first = [c for c in called if self.before and c[1].before.lower() == self.before.lower()]
         rest = [c for c in called if c[1].before.lower() != self.before.lower()] if first else called
         for title, places in ((f"Called as {_shown(self.before)} ... {_shown(self.name)}", first),
-                              ("Called otherwise" if first else "Called", rest), ("Other uses", other),
+                              ("Called otherwise" if first else "Called", rest), ("Other uses in the code, they break too when the name changes", other),
                               ("In text or in code that could not be read, may be a use", text), ("Declared", declared)):
             out += self._listed(title, places, most)
         if comment:

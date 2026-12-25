@@ -254,8 +254,8 @@ def _places(key: str, data: bytes, hits: list[tuple[int, int]], late: Callable[[
     def mark(node: Any, kind: str, word: str = "", declaration: Any = None) -> None:
         if bisect_left(starts, node.start_byte) < bisect_right(starts, node.end_byte):
             name = last_name(node)
-            at = bisect_left(starts, name.start_byte) if name is not None else len(hits)
-            if at < len(hits) and hits[at][1] <= name.end_byte:
+            at = bisect_left(starts, name.start_byte) if name is not None else 0
+            if name is not None and at < len(hits) and hits[at][1] <= name.end_byte:
                 kinds[starts[at]] = kind, word or (_mark_at(declaration, name, data) if declaration else "")
 
     for node, _call in _named(key, "calls", root, late):

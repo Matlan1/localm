@@ -120,7 +120,7 @@ _BESIDE = {
     "hidden": ({".github/w.yml": "run: total UserCard"}, {}, True, "hidden or ignored files hold the name: .github/w.yml"),
     "ignored": ({".gitignore": "gen\n", "gen/a.txt": "total UserCard"}, {}, True, "hidden or ignored files hold the name: gen/a.txt"),
     "large": ({"a.txt": "x" * 3000 + " total UserCard"}, {}, True, "the search is not complete"),
-    "part": ({}, {"path": "src"}, True, "only src was searched"),
+    "a folder asked for": ({}, {"path": "src"}, False, ""),
     "scope": ({}, {"_allowed": lambda name: True}, True, "only the files of this session's scope were searched"),
 }
 
@@ -340,7 +340,7 @@ def test_a_folder_that_is_left_out_is_searched_when_it_is_named(tmp_path, folder
     name = folder.replace("_dot_", ".")
     assert f"{name}/a.py:1" not in tool_find_references(tmp_path, "total").output
     assert f"{name}/a.py:1" in tool_find_references(tmp_path, "total", path=name).output
-    assert "no file was searched, use grep or another `path`" in tool_find_references(tmp_path, "total", path="empty").output
+    assert "no file was searched, use grep" in tool_find_references(tmp_path / "empty", "total").output
 
 
 def test_a_link_is_not_followed_and_that_is_said(tmp_path):
@@ -370,9 +370,13 @@ def test_localms_own_files_are_counted_not_shown(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("path, files", [
     ("src", {"src/half.hpp", "src/bill.cc", "src/cart.cc"}), ("src/bill.cc", {"src/bill.cc"}), ("page.phtml", {"page.phtml"})])
-def test_a_path_limits_the_search(tmp_path, path, files):
-    text = tool_find_references(_project(tmp_path, **_SHOP), "total", path=path).output
-    assert {line.split(":")[0].strip() for line in text.splitlines() if line.startswith("  ")} == files
+def test_a_path_limits_the_lines_and_the_rest_is_named(tmp_path, path, files):
+    result = tool_find_references(_project(tmp_path, **_SHOP), "total", path=path)
+    assert {line.split(":")[0].strip() for line in result.output.splitlines() if line.startswith("  ")} == files
+    away = re.search(r"(\d+) more place\(s\) with this name outside of (\S+): (.*)\. Leave out `path`", result.output)
+    assert away[2] == path and len(away[3].split(", ")) == int(away[1])
+    assert {place.split(":")[0] for place in away[3].split(", ")} == {"cart.h", "page.phtml", "README.md", "src/half.hpp", "src/bill.cc", "src/cart.cc"} - files
+    assert result.summary == "4 use(s) of 'total'"
 
 
 @pytest.mark.parametrize("path", ["../other", "<whole>/other/a.py", "<whole>\\other", "//host/share/x", "\\\\host\\share", "nowhere"])
