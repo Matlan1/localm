@@ -193,6 +193,14 @@ In the terminal, end a line with `\` to continue on the next one. Pasted text wi
 **files** on the page, or `/changes` and `/diff` in the terminal, show what changed in this session. **undo** or `/undo` reverts the
 last change the agent made to files, and you can repeat it. It does not revert commands or commits.
 
+### Text encodings
+
+A change keeps the file's encoding, byte order mark and line endings, and every line you did not ask to change keeps its bytes.
+Read are UTF-8, UTF-16 with a byte order mark, your system's code page, Windows-1252 and Latin-1. A new character the file's
+encoding cannot hold is refused. To make a file UTF-8, convert it in an editor. A file with NUL bytes and no byte order mark is
+not changed. Patch mode takes UTF-8 files only. A file in another old code page, such as a Cyrillic one on a Western system,
+shows wrong letters.
+
 ### Continue later
 
 The agent keeps its sessions, unless you use privacy mode. To continue the last one in this folder:
