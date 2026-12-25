@@ -2623,8 +2623,9 @@ def _nvidia_smi_numbering(out: list, torch_asked: bool) -> list:
     numbers = _cuda_numbers(buses) if len(out) > 1 else {}
     if numbers == {}:
         return out
-    seen = [dict(d, index=numbers[d["pci_bus_id"]], numbering=GPU_NUMBERING_TORCH)
-            for d in out if d.get("pci_bus_id") in (numbers or {})]
+    known = numbers or {}
+    seen = [dict(d, index=known[d["pci_bus_id"]], numbering=GPU_NUMBERING_TORCH)
+            for d in out if d.get("pci_bus_id") in known]
     return (sorted(seen, key=lambda d: d["index"])
             or [dict(d, numbering=GPU_NUMBERING_NVIDIA_SMI) for d in out])
 
