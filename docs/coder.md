@@ -413,7 +413,8 @@ tool it also gets `ok`, `output` and `output_truncated`. The variables `LOCALM_C
 At the start the agent gets a map of the project of up to 3,000 characters: the source and text files, and the functions and classes
 in them as far as there is room. If the folder is the top folder of a git project, git says which files belong to it: those already
 in git, and new ones that `.gitignore` does not name. Hidden folders, installed packages and build output such as `node_modules` and
-`build` are left out everywhere. The map says what is left out.
+`build` are left out everywhere. The map names the folders that are left out, and says so when most files are
+of a kind LocaLM does not know.
 
 ### Language and version
 

@@ -34,12 +34,9 @@ run_shell can write anything a `command` string cannot resolve to a `path`
 arg ahead of time, so it cannot get the same eager per-file refresh - see
 mark_dirty(). Instead it flags the whole map dirty, and the next read
 (to_context_string / file_count) reconciles it against the filesystem with a
-bounded stat-diff (see _rescan_if_dirty): every currently-tracked file is
-stat()-ed for a moved mtime/size, and - unless build() already left files
-uncounted on a repo bigger than max_files (files_capped) - every directory
-that already has a tracked file is listdir()-ed once for names not yet
-tracked there. In a git project git is asked for its list once more instead.
-No full re-walk - and no cost at all when nothing is dirty.
+bounded look (see _rescan_if_dirty): the files are looked for as at the start,
+with a short limit and a rest after a slow look, and every currently-tracked
+file is stat()-ed for a moved mtime/size. No cost at all when nothing is dirty.
 """
 
 from __future__ import annotations
@@ -50,7 +47,10 @@ import logging
 import os
 import re
 import stat
+import sys
+import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
@@ -79,7 +79,8 @@ _SYMBOL_LANGS: dict[str, str] = languages.of_ending()
 _PLAIN_EXTS: frozenset[str] = frozenset(languages.endings("text"))
 
 # Extensions that are source/text but we don't extract symbols from
-_TEXT_EXTS: frozenset[str] = frozenset({
+_TEXT_EXTS: frozenset[str] = frozenset(
+    ".bat", ".cmd", ".ps1", ".psm1", ".zsh", ".fish",{
     ".md", ".txt", ".rst", ".toml", ".yaml", ".yml", ".json", ".xml",
     ".html", ".css", ".scss", ".sass", ".less", ".sql", ".graphql",
     ".proto", ".tf", ".hcl", ".dockerfile", ".gitignore", ".env.example",
@@ -106,11 +107,16 @@ _BUILD_DEADLINE_S = 20.0
 _FIND_SHARE = 0.75
 # Seconds git may take to list the files; after that the folders are walked.
 _GIT_LIST_S = 5.0
+# Seconds a look for new files after a command may take. One that took longer than
+# _QUICK_S is followed by a rest of _REST times its length.
+_LOOK_AGAIN_S = 3.0
+_QUICK_S = 0.5
+_REST = 10
 
 # How old a cached map (see load_cached_and_reconcile/save_cache) may be before a
 # session ignores it and does a full build() instead, counted from the last full
-# build. Reconciling a cached map does not find a file in a new directory, or any
-# new file when the walk was cut short; this age cap bounds how long that lasts.
+# build. Reconciling a cached map finds no new file when the walk was cut short;
+# this age cap bounds how long that lasts.
 _MAX_CACHE_AGE_S = 7 * 24 * 3600
 
 # Version of the cached map. A map saved under another version is not used.
@@ -153,7 +159,8 @@ def _breadth_order(items, path_of) -> list:
 
 # Characters that end a line, move the cursor or cannot be seen.
 _UNSEEN_RE = re.compile(
-    "[\x00-\x1f\x7f-\x9f\xad\u200b\u200e\u200f\u2028-\u202e\u2060-\u2069\u3164\ufeff\U000e0000-\U000e007f]")
+    "[\x00-\x1f\x7f-\x9f\xad\u034f\u061c\u115f\u1160\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u2069\u3164"
+    "\ufe00-\ufe0f\ufeff\uffa0\U000e0000-\U000e0fff]")
 
 
 def _shown(line: str) -> str:
@@ -344,11 +351,8 @@ class FileSummary:
 def _load_gitignore_patterns(root: Path, level: int = logging.DEBUG) -> list[str]:
     """The patterns of the root's .gitignore. One that cannot be read counts as
     empty, with a line in the log at *level*."""
-    gi = root / ".gitignore"
     try:
-        if not gi.is_file():
-            return []
-        text = gi.read_text(encoding="utf-8", errors="ignore")
+        text = _text_of(str(root), ".gitignore") or ""
     except OSError as e:
         logger.log(level, "coder: .gitignore could not be read (%s); the project map "
                    "may list files it names", type(e).__name__)
@@ -361,19 +365,10 @@ def _load_gitignore_patterns(root: Path, level: int = logging.DEBUG) -> list[str
     return patterns
 
 
-def _is_ignored(rel: Path, patterns: list[str]) -> bool:
-    """Very simple gitignore check - handles exact names and * globs."""
-    name = rel.name
-    parts = rel.parts
-    for pat in patterns:
-        # exact name match anywhere in the path
-        if pat == name or pat in parts:
-            return True
-        # simple wildcard suffix: *.pyc
-        if pat.startswith("*"):
-            if name.endswith(pat[1:]):
-                return True
-    return False
+def _is_ignored(name: str, patterns: list[str]) -> bool:
+    """Very simple gitignore check of one file or folder name - handles exact names
+    and * at the start (``*.pyc``)."""
+    return any(pat == name or (pat.startswith("*") and name.endswith(pat[1:])) for pat in patterns)
 
 
 def _inside(path: Path, root_resolved: Path) -> bool:
@@ -444,19 +439,17 @@ class _Found:
     root:     Path
     cap:      int                      # stop after this many files
     late:     Callable[[], bool]       # whether the time is up
-    files:    list[Path] = field(default_factory=list)
+    files:    list[str] = field(default_factory=list)        # below the root, with "/"
     others:   dict[str, int] = field(default_factory=dict)   # ending -> files not known
     left_out: set[str] = field(default_factory=set)          # names of folders not entered
     capped:   bool = False             # stopped early
     by_git:   bool = False             # git listed the files
 
-    def add(self, path: Path) -> bool:
-        """Take *path* in when the map knows its kind; False once the cap is reached."""
-        if path.name.startswith("."):
-            return True
-        ending = path.suffix.lower()
+    def add(self, name: str) -> bool:
+        """Take the file *name* in when the map knows its kind; False once the cap is reached."""
+        ending = os.path.splitext(name)[1].lower()
         if _is_indexable_ext(ending):
-            self.files.append(path)
+            self.files.append(name)
             self.capped = len(self.files) >= self.cap
         elif _ENDING_RE.fullmatch(ending):
             self.others[ending] = self.others.get(ending, 0) + 1
@@ -468,35 +461,54 @@ def _enters(name: str) -> bool:
     return not name.startswith(".") and name not in _SKIP_DIRS
 
 
-def _walk(found: _Found, top: Path, level: int = logging.DEBUG, on_progress=None) -> None:
-    """Add the files below *top* by walking its folders. Hidden folders, those of
-    ``_SKIP_DIRS``, those the ``.gitignore`` in *top* or the root names and those that lie
-    outside the root are not entered. *level* is that of the line in the log
-    when that ``.gitignore`` cannot be read."""
-    patterns = _load_gitignore_patterns(top, level)
-    if top != found.root:
-        patterns += _load_gitignore_patterns(found.root)
+def _walk(found: _Found, git: Optional[_Git], level: int = logging.DEBUG, on_progress=None) -> None:
+    """Add the files of the project by walking its folders, the shallowest first. Hidden
+    folders, those of ``_SKIP_DIRS``, those that are ignored and those that lie outside
+    the root are not entered. *git* says what is ignored; without it, and in a project
+    inside this one, the ``.gitignore`` there and that of the root do. *level* is that
+    of the line in the log when that ``.gitignore`` cannot be read. Raises OSError when
+    git gives no answer."""
+    from .shell_guard import _network_path
     root_resolved = found.root.resolve()
-
-    def _unopened(e: OSError) -> None:
-        logger.debug("coder: project map: folder %a could not be opened (%s)",
-                     e.filename, type(e).__name__)
-
-    for dirpath, dirnames, filenames in os.walk(top, onerror=_unopened):
-        if found.late():
-            found.capped = True
-            return
-        # Prune in place so os.walk never DESCENDS into these dirs. Sorted for
-        # a deterministic traversal, so the candidate subset is stable.
-        here, entered = Path(dirpath), []
-        for name in sorted(dirnames):
-            if not _enters(name) or _is_ignored((here / name).relative_to(top), patterns):
-                found.left_out.update({name} - _HISTORY_DIRS)
-            elif _inside(here / name, root_resolved):
-                entered.append(name)
-        dirnames[:] = entered
-        for name in sorted(filenames):
-            if not _is_ignored((here / name).relative_to(top), patterns) and not found.add(here / name):
+    own = None if git else _load_gitignore_patterns(found.root, level)
+    folders: list[tuple[str, Optional[list[str]]]] = [("", own)]
+    while folders:
+        seen: list[tuple[str, bool, Optional[list[str]]]] = []       # name, is a folder, patterns
+        for folder, patterns in folders:
+            if found.late():
+                found.capped = True
+                return
+            try:
+                with os.scandir(found.root / folder) as listing:
+                    entries = sorted(listing, key=lambda entry: entry.name)
+            except OSError as e:
+                logger.debug("coder: project map: folder %a could not be opened (%s)",
+                             folder, type(e).__name__)
+                continue
+            if git and folder and any(entry.name == ".git" for entry in entries):
+                patterns = _load_gitignore_patterns(found.root / folder) + _load_gitignore_patterns(found.root)
+            for entry in entries:
+                if entry.is_symlink():
+                    if git and entry.name == ".gitignore":
+                        raise OSError("a .gitignore is a link")
+                    if _network_path(os.readlink(entry.path)) or entry.is_dir():
+                        continue
+                is_folder = entry.is_dir(follow_symlinks=False)
+                if is_folder and not _enters(entry.name):
+                    found.left_out.update({entry.name} - _HISTORY_DIRS)
+                elif is_folder or not entry.name.startswith("."):
+                    seen.append((f"{folder}/{entry.name}" if folder else entry.name, is_folder, patterns))
+        ignored = git.ignored([name for name, _folder, patterns in seen if patterns is None]) if git else set()
+        folders = []
+        for name, is_folder, patterns in seen:
+            last = name.rpartition("/")[2]
+            if name in ignored or (patterns and _is_ignored(last, patterns)):
+                if is_folder and patterns:
+                    found.left_out.add(last)
+            elif is_folder:
+                if _inside(found.root / name, root_resolved):
+                    folders.append((name, patterns))
+            elif not found.add(name):
                 return
         if on_progress is not None:
             try:
@@ -505,37 +517,59 @@ def _walk(found: _Found, top: Path, level: int = logging.DEBUG, on_progress=None
                 pass
 
 
-def _names_a_network_path(root: Path) -> bool:
-    """Whether git, started in *root*, would open a network path the project names:
-    as its git folder or in a setting other than the address of a remote. True as
-    well for settings that take in another file and for those that cannot be read."""
+def _text_of(folder: str, *names: str) -> Optional[str]:
+    """The text of the file *names* below *folder*, "" when there is none. None when a
+    link on the way to it leads to a network path."""
+    from .shell_guard import _network_path
+    path = folder
+    for name in names:
+        path = os.path.join(path, name)
+        if os.path.islink(path) and _network_path(os.readlink(path)):
+            return None
+    return Path(path).read_text(encoding="utf-8", errors="replace") if os.path.isfile(path) else ""
+
+
+def _git_folders(root: str) -> Optional[tuple[str, str]]:
+    """The git folder of the project at *root* and the one its worktrees share, the same
+    for an ordinary project. None when one of them is a network path; none is opened."""
     from .shell_guard import _network_path
     folder = os.path.join(root, ".git")
-    try:
-        if os.path.islink(folder) and _network_path(os.readlink(folder)):
-            return True
-        pointer, start = folder, "gitdir:"
-        for _step in range(2):                         # the .git file, then commondir
-            if os.path.isfile(pointer):
-                target = Path(pointer).read_text(encoding="utf-8", errors="replace").strip()
-                target = target.removeprefix(start).strip()
-                if _network_path(target):
-                    return True
-                folder = os.path.join(os.path.dirname(pointer), target)
-            for name in ("config", "config.worktree"):
-                path = os.path.join(folder, name)
-                text = Path(path).read_text(encoding="utf-8", errors="replace") if os.path.isfile(path) else ""
-                if re.search(r"(?im)^\s*\[include", text) or any(
-                        key.lower() not in ("url", "pushurl") for key in _NETWORK_VALUE_RE.findall(text)):
-                    return True
-            pointer, start = os.path.join(folder, "commondir"), ""
-    except (OSError, ValueError):
-        return True
-    return False
+    pointer = _text_of(root, ".git")
+    target = (pointer or "").strip().removeprefix("gitdir:").strip()
+    if pointer is None or _network_path(target):
+        return None
+    folder = os.path.join(root, target) if target else folder
+    common = _text_of(folder, "commondir")
+    if common is None or _network_path(common.strip()) or _text_of(folder, "index") is None:
+        return None
+    return folder, os.path.join(folder, common.strip())
 
 
-# The name of a git setting whose value starts with two slashes.
-_NETWORK_VALUE_RE = re.compile(r"([\w-]+)[ \t]*=(?:[ \t\"]|\\\r?\n)*[\\/]{2}")
+@contextmanager
+def _own_git_folder(root: str):
+    """The environment for a git that lists the files of the project at *root* from a new
+    empty git folder of localm's, with the project's index and its ``info/exclude``. git
+    then reads no setting, no object and no remote of the project. Raises OSError when the
+    project has no git folder on this machine."""
+    folders = _git_folders(root)
+    if folders is None:
+        raise OSError("the git folder is a network path")
+    folder, common = folders
+    config = _text_of(common, "config") or ""
+    sha256 = re.search(r"(?im)^\s*objectformat\s*=\s*\"?sha256", config) is not None
+    with tempfile.TemporaryDirectory(prefix="localm-git-", ignore_cleanup_errors=True) as own:
+        for name in ("objects", "refs", "info"):
+            os.mkdir(os.path.join(own, name))
+        any_case = "true" if sys.platform in ("win32", "darwin") else "false"
+        for name, text in (
+                ("HEAD", "ref: refs/heads/none\n"), ("info/exclude", _text_of(common, "info", "exclude") or ""),
+                ("config", f"[core]\n\trepositoryformatversion = {int(sha256)}\n\tbare = false\n\tignorecase = {any_case}\n"
+                           "\tlongpaths = true\n\tprecomposeunicode = true\n"
+                           + ("[extensions]\n\tobjectformat = sha256\n" if sha256 else ""))):
+            Path(own, name).write_text(text, encoding="utf-8", newline="\n")
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_") or key.startswith("GIT_CONFIG")}
+        yield {**env, "GIT_DIR": own, "GIT_WORK_TREE": root, "GIT_INDEX_FILE": os.path.join(folder, "index"),
+               "GIT_OPTIONAL_LOCKS": "0"}
 
 
 def _unquoted(name: str) -> str:
@@ -546,86 +580,75 @@ def _unquoted(name: str) -> str:
     return raw.decode("utf-8", "surrogateescape")
 
 
-def _git_list(root: Path, timeout: float) -> Optional[list[str]]:
-    """The files of the project as git lists them (tracked ones, and new ones that
-    are not ignored), as POSIX paths relative to *root*, the shallowest first. None
-    when *root* is not the top folder of a git project, or git is missing, refuses
-    or is slower than *timeout* seconds. No program the project's settings name is
-    started, nothing is fetched and no network path is opened."""
-    if not os.path.lexists(root / ".git") or _names_a_network_path(root):
-        return None
-    from .tools.git import run_git     # tools import this module
-    top = os.path.realpath(root)
-    env = {**os.environ, "GIT_CEILING_DIRECTORIES": os.path.dirname(top), "GIT_WORK_TREE": top,
-           "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none", "GIT_OPTIONAL_LOCKS": "0"}
-    for name in ("GIT_DIR", "GIT_INDEX_FILE"):
-        env.pop(name, None)
-    try:
-        result = run_git(("ls-files", "--cached", "--others", "--exclude-standard"), root,
-                         timeout=timeout, env=env, config=("core.quotePath=true",))
-        out = result.stdout if isinstance(result.stdout, str) else ""
-        if result.ok and " bytes not kept] ..." not in out:
-            names = dict.fromkeys(_unquoted(line) for line in out.split("\n") if line)
-            return sorted(names, key=lambda name: (name.rstrip("/").count("/"), name))
-        why = "too slow" if result.timed_out else "not found" if result.not_found else result.returncode
-    except (OSError, ValueError) as e:
-        why = type(e).__name__
-    logger.debug("coder: project map: git did not list the files (%s); walking the folders", why)
-    return None
+class _Git:
+    """What git says about the files of the project at *root* (an absolute path): only its index, its
+    ``info/exclude`` and its ``.gitignore`` files are read (:func:`_own_git_folder`), so
+    no program starts, nothing is fetched and no network path is opened. The calls
+    may take *seconds* together. Raises TimeoutError when git is slower, another OSError
+    when it is missing or refuses."""
+
+    def __init__(self, root: Path, env: dict, seconds: float):
+        self.root, self.env, self.left = root, env, seconds
+        said = self._ask("ls-files", "--cached")
+        self.tracked = {_unquoted(line) for line in said.split("\n") if line}
+        self.folders = {name[:at] for name in self.tracked for at, sign in enumerate(name) if sign == "/"}
+
+    def _ask(self, *args: str, given: bytes = b"") -> str:
+        from .tools.git import run_git     # tools import this module
+        with tempfile.TemporaryFile(dir=self.env["GIT_DIR"]) as stdin:
+            stdin.write(given)
+            stdin.seek(0)
+            start = time.monotonic()
+            result = run_git(args, self.root, timeout=max(0.0, self.left), env=self.env,
+                             config=("core.quotePath=true",), stdin=stdin)
+            self.left -= time.monotonic() - start
+        if result.timed_out:
+            raise TimeoutError("git was too slow")
+        # A sparse index names folders that only the project's own objects could open.
+        if result.returncode not in (0, 1) or "error:" in result.stderr or " bytes not kept] ..." in result.stdout:
+            raise OSError(f"git ended with {result.returncode}")
+        return result.stdout
+
+    def ignored(self, names: list[str]) -> set[str]:
+        """Those of *names* that git ignores: none that it tracks or that holds a tracked file."""
+        asked = [name for name in names if name not in self.tracked and name not in self.folders]
+        if not asked:
+            return set()
+        said = self._ask("check-ignore", "--no-index", "--stdin", "-z", "--verbose", "--non-matching",
+                         given=b"".join(os.fsencode(f"./{name}") + b"\0" for name in asked)).split("\0")
+        patterns = said[2::4]                     # source, line, pattern, name
+        if len(patterns) != len(asked):
+            raise OSError("git gave another number of answers")
+        return {name for name, pattern in zip(asked, patterns, strict=True)
+                if pattern and not pattern.startswith("!")}
 
 
-def _add_by_git(found: _Found, timeout: float) -> bool:
-    """Add the files git lists, less those a walk leaves out by their name. A
-    project inside this one (a submodule) is walked. False when git gave no list."""
-    listed = _git_list(found.root, timeout)
-    if listed is None:
-        return False
-    found.by_git = True
-    root_resolved = found.root.resolve()
-    open_folders: dict[str, bool] = {"": True}
-    for rel in listed:
-        if found.late():
-            found.capped = True
-            break
-        *folders, _name = parts = rel.rstrip("/").split("/")
-        if ".." in parts or os.path.isabs(rel):
-            continue
-        skipped = next((name for name in folders if not _enters(name)), None)
-        if skipped is not None:
-            found.left_out.add(skipped)
-            continue
-        folder = "/".join(folders)
-        if folder not in open_folders:
-            open_folders[folder] = _inside(found.root / folder, root_resolved)
-        path = found.root / rel
-        try:
-            is_folder = stat.S_ISDIR(path.lstat().st_mode)
-        except OSError:
-            continue                                   # deleted, still in git's list
-        if not open_folders[folder]:
-            continue
-        if is_folder and not _enters(path.name):
-            found.left_out.add(path.name)
-        elif is_folder and _inside(path, root_resolved):
-            _walk(found, path)
-        elif not is_folder:
-            found.add(path)
-        if found.capped:
-            break
-    return True
-
-
-def _find_files(root: Path, cap: int, limit_s: Optional[float], on_progress=None) -> _Found:
+def _find_files(root: Path, cap: int, limit_s: Optional[float], on_progress=None, *,
+                again: bool = False, level: int = logging.WARNING) -> _Found:
     """The files of the project at *root*, at most *cap* of them, looked for no
-    longer than *limit_s* seconds (None: no limit)."""
+    longer than *limit_s* seconds (None: no limit). git says what is ignored when
+    *root* is the top folder of a git project. When git gives no answer the folders
+    are walked without it; a git that is only too slow for a second look (*again*)
+    gives no files, with ``capped`` set."""
     start = time.monotonic()
 
     def late() -> bool:
         return limit_s is not None and time.monotonic() - start > limit_s
 
+    top = os.path.realpath(root)
+    if os.path.lexists(os.path.join(top, ".git")):
+        found = _Found(root, cap, late, by_git=True)
+        try:
+            with _own_git_folder(top) as env:
+                seconds = _GIT_LIST_S if limit_s is None else min(_GIT_LIST_S, limit_s / 2)
+                _walk(found, _Git(root, env, seconds), level, on_progress)
+            return found
+        except (OSError, ValueError) as e:
+            logger.debug("coder: project map: walking the folders without git (%s)", e)
+            if again and isinstance(e, TimeoutError):
+                return _Found(root, cap, late, capped=True)
     found = _Found(root, cap, late)
-    if not _add_by_git(found, _GIT_LIST_S if limit_s is None else min(_GIT_LIST_S, limit_s / 2)):
-        _walk(found, root, logging.WARNING, on_progress)
+    _walk(found, None, level, on_progress)
     return found
 
 
@@ -642,7 +665,7 @@ class ProjectMap:
     # candidate cap, max_files, or the deadline cut the WALK short). Narrower than
     # `truncated`, which to_context_string() also sets for a too-long rendered
     # STRING even when every file WAS indexed. _rescan_if_dirty() needs the narrow
-    # signal, because a listdir sweep cannot tell a never-a-candidate file apart
+    # signal, because a second look cannot tell a never-a-candidate file apart
     # from one run_shell just created.
     files_capped: bool = False
     # True when the directory walk itself stopped early (the wall-clock deadline or
@@ -657,8 +680,13 @@ class ProjectMap:
     others: dict[str, int] = field(default_factory=dict)
     # Names of the folders whose files are not in the map.
     left_out: set[str] = field(default_factory=set)
-    # True when git listed the files; its ignore rules then decide about new ones.
+    # True when git listed the files.
     by_git: bool = False
+    # True when the last look for new files was cut short, so that some may be missing.
+    look_cut: bool = False
+    # True when a look for new files waits for ``next_look`` (time.monotonic).
+    look_due: bool = False
+    next_look: float = 0.0
     # When build() walked the project, in seconds since the epoch.
     built_at: float = field(default_factory=lambda: time.time())
     # Set by mark_dirty() after a tool that can write files with no resolvable
@@ -706,8 +734,6 @@ class ProjectMap:
             cached = cls.load_cached_and_reconcile(root, cache_path)
             if cached is not None:
                 cached.from_cache = True
-                if not cached.by_git:
-                    _load_gitignore_patterns(root, logging.WARNING)
                 cached.save_cache(cache_path)
                 return cached
 
@@ -720,15 +746,15 @@ class ProjectMap:
         pm.others, pm.left_out, pm.by_git = found.others, found.left_out, found.by_git
         pm.truncated = pm.files_capped = pm.walk_capped = found.capped
         root_resolved = root.resolve()
-        ordered = _breadth_order(found.files, lambda p: p.relative_to(root))
+        ordered = _breadth_order(map(Path, found.files), lambda rel: rel)
         late = False
-        for pos, abs_path in enumerate(ordered):
+        for pos, rel in enumerate(ordered):
             late = bool(pm.files) and deadline_s is not None and time.monotonic() - start > deadline_s
             if late or len(pm.files) >= max_files:
-                if pm._tally_unindexed(ordered[pos:]):
+                if pm._tally_unindexed(rest.as_posix() for rest in ordered[pos:]):
                     pm.truncated = pm.files_capped = True
                 break
-            summary = _summarize(abs_path, abs_path.relative_to(root), root_resolved)
+            summary = _summarize(root / rel, rel, root_resolved)
             if summary is not None:
                 pm.files.append(summary)
 
@@ -737,17 +763,17 @@ class ProjectMap:
             pm.save_cache(cache_path)
         return pm
 
-    def _tally_unindexed(self, abs_paths) -> int:
-        """Record the files at *abs_paths* in ``unindexed_paths`` without reading
+    def _tally_unindexed(self, names) -> int:
+        """Record the files *names* (below the root, with "/") in ``unindexed_paths`` without reading
         them, and return how many were recorded. A symbolic link (including a
         dangling one or one leaving the root) is not recorded: the files build()
         indexes in detail are checked for that, and the count must not include
         what detail indexing would have dropped."""
         added = 0
-        for abs_path in abs_paths:
-            if os.path.islink(abs_path):
+        for name in names:
+            if os.path.islink(self.root / name):
                 continue
-            self.unindexed_paths.add(abs_path.relative_to(self.root).as_posix())
+            self.unindexed_paths.add(name)
             added += 1
         return added
 
@@ -860,11 +886,8 @@ class ProjectMap:
         # Force exactly one reconciliation pass regardless of the loaded dirty
         # value: a cache is a snapshot from an earlier point in time, so it is
         # always treated as dirty on load.
-        # git is asked whatever it answered last time.
-        pm.dirty = pm.by_git = True
-        pm._rescan_if_dirty()
-        if not pm.by_git and not any(f.lang in _SYMBOL_LANGS.values() for f in pm.files):
-            return None                   # source files may stand in a new folder
+        pm.dirty = True
+        pm._rescan_if_dirty(logging.WARNING)
         return pm
 
     def save_cache(self, cache_path: Path) -> None:
@@ -924,57 +947,51 @@ class ProjectMap:
         """
         self.dirty = True
 
-    def _rescan_if_dirty(self) -> None:
+    def _rescan_if_dirty(self, level: int = logging.DEBUG) -> None:
         """Reconcile the map against the filesystem if mark_dirty() was called
-        since the last read. Two bounded passes and no full re-walk of the tree:
+        since the last read. Two bounded passes:
 
-          1. Stat every currently-tracked file. refresh_file() whatever is
+          1. Look for the files as build() does (``_find_files``), for at most
+             _LOOK_AGAIN_S seconds: new ones are indexed in detail, or only recorded
+             in ``unindexed_paths`` when _MAX_FILE_COUNT are read already or
+             files_capped is True; in a git project those git no longer lists are
+             dropped. A look cut short takes in what it found and sets ``look_cut``.
+             SKIPPED when walk_capped is True: build() stopped before it had seen
+             every file, so an unknown name may have been there all along; and
+             put off to a later read while a slow look is followed by a rest.
+          2. Stat every currently-tracked file. refresh_file() whatever is
              gone (deleted) or whose mtime/size moved (edited) - a changed
              stat is treated as "moved" without re-reading the content first,
-             since reading it IS the refresh. Always runs, regardless of
-             files_capped: a tracked file's own stat is meaningful either way.
-          1b. Drop every ``unindexed_paths`` entry whose file is gone, so a
-             deleted file past the detail limit stops being counted.
-          2. listdir() every directory with a file the map knows, tracked or
-             in ``unindexed_paths``, for names it does not know (created) -
-             exact, unlike a coarser dir-mtime heuristic. A created file is
-             indexed in detail, or only recorded in ``unindexed_paths`` when
-             files_capped is True. SKIPPED when walk_capped is True: build()
-             stopped before it had seen every file, so an unknown name may
-             have been there all along. A file inside a brand-new directory
-             is not discovered this way; only a full reindex() picks it up.
-             When git listed the files (by_git) it is asked again instead, which
-             finds those too and drops what it no longer lists; without an
-             answer the folders are listed.
+             since reading it IS the refresh. Drop every ``unindexed_paths``
+             entry whose file is gone.
 
-        Runs once per dirty period regardless of how many files actually
-        changed: bounded by O(files the map knows + their directories),
-        never O(whole tree).
+        *level* is that of the line in the log when the ``.gitignore`` cannot be read.
         """
-        if not self.dirty:
+        start = time.monotonic()
+        look = (self.dirty or self.look_due) and not self.walk_capped
+        self.look_due = look and start < self.next_look
+        look = look and not self.look_due
+        if not self.dirty and not look:
             return
         self.dirty = False
-        created: list[Path] = []
-        if self.by_git and not self.walk_capped:
-            late = time.monotonic() + _GIT_LIST_S
-            found = _Found(self.root, _MAX_WALK_FILES, lambda: time.monotonic() > late)
-            self.by_git = _add_by_git(found, _GIT_LIST_S)
-            listed = {p.relative_to(self.root): p for p in found.files}
-            if found.capped:
-                self.truncated = True
-            elif self.by_git:
-                self.others, self.left_out = found.others, found.left_out
-                self.files = [f for f in self.files if f.path in listed]
-                self.unindexed_paths &= {rel.as_posix() for rel in listed}
-            known = {f.path for f in self.files}
-            created = [p for rel, p in listed.items()
-                       if rel not in known and rel.as_posix() not in self.unindexed_paths]
+        created: list[str] = []
+        if look:
+            known = {f.path.as_posix() for f in self.files} | self.unindexed_paths
+            found = _find_files(self.root, _MAX_WALK_FILES, _LOOK_AGAIN_S, again=True, level=level)
+            took = time.monotonic() - start
+            self.next_look = time.monotonic() + _REST * took if took > _QUICK_S else 0.0
+            self.look_cut = found.capped
+            if not found.capped:
+                self.others, self.left_out, self.by_git = found.others, found.left_out, found.by_git
+                if found.by_git:
+                    listed = set(found.files)
+                    self.files = [f for f in self.files if f.path.as_posix() in listed]
+                    self.unindexed_paths &= listed
+            created = [name for name in found.files if name not in known]
 
-        known_dirs: dict[Path, set[str]] = {}
         stale: list[Path] = []
         for f in self.files:
             abs_path = self.root / f.path
-            known_dirs.setdefault(abs_path.parent, set()).add(f.path.name)
             try:
                 st = abs_path.stat()
             except OSError:
@@ -983,38 +1000,10 @@ class ProjectMap:
             if st.st_mtime != f.mtime or st.st_size != f.size:
                 stale.append(abs_path)                       # edited
 
-        for rel_name in self.unindexed_paths:
-            folder, _, name = rel_name.rpartition("/")
-            known_dirs.setdefault(self.root / folder, set()).add(name)
-        # Skipped when build() stopped before it had seen every file: a name that is
-        # not known may then have been there all along.
-        if not self.by_git and not self.walk_capped:
-            gi_patterns = _load_gitignore_patterns(self.root)
-            for abs_dir, known_names in known_dirs.items():
-                try:
-                    entries = os.listdir(abs_dir)
-                except OSError:
-                    continue                                 # directory itself is gone
-                for name in entries:
-                    if name in known_names or name.startswith("."):
-                        continue
-                    abs_path = abs_dir / name
-                    try:
-                        rel = abs_path.relative_to(self.root)
-                    except ValueError:
-                        continue
-                    if _is_ignored(rel, gi_patterns):
-                        continue
-                    ext  = abs_path.suffix.lower()
-                    lang = _lang_for_ext(ext)
-                    if lang == "unknown" and ext not in ("", ".lock"):
-                        continue                              # binary - build() skips these too
-                    created.append(abs_path)
-
         room = 0 if self.files_capped else max(0, _MAX_FILE_COUNT - len(self.files))
-        for abs_path in [*stale, *created[:room]]:
+        for abs_path in [*stale, *(self.root / name for name in created[:room])]:
             self.refresh_file(abs_path)
-        if self._tally_unindexed(p for p in created[room:] if p.is_file()):
+        if self._tally_unindexed(created[room:]):
             self.truncated = self.files_capped = True
 
         self.unindexed_paths = {
@@ -1049,7 +1038,7 @@ class ProjectMap:
 
         if kinds := self._unknown_kinds():
             notes.append(f"  (not listed: {kinds} files; use tree to see them)")
-        if self.truncated and not self.unindexed_paths:
+        if (self.truncated or self.look_cut) and not self.unindexed_paths:
             notes.append("  (index truncated - some files not shown)")
         header = f"## Codebase map  ({shown_root})"
         room = _MAX_MAP_CHARS - sum(len(line) + 1 for line in (header, *notes))
@@ -1156,7 +1145,7 @@ class ProjectMap:
         n_files = total.get("", 0)
         n_dirs = len(total) - (1 if "" in total else 0)
         partial = (" The directory walk stopped early, so counts are a lower bound."
-                   if self.walk_capped else "")
+                   if self.walk_capped or self.look_cut else "")
         out: list[str] = [
             f"## Codebase map  ({shown_root})",
             f"{n_files} files in {n_dirs} directories; {len(self.files)} indexed in "

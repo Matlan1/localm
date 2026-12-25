@@ -4,7 +4,7 @@ deadline so a coder session pointed at a huge root cannot appear to hang. A
 ``sorted(root.rglob("*"))`` materialises and sorts the WHOLE tree (descending
 into node_modules / .git / system dirs) before the file cap is ever checked.
 
-Also mark_dirty() / _rescan_if_dirty(): the stat-diff + listdir reconciliation
+Also mark_dirty() / _rescan_if_dirty(): the stat-diff + second look for files
 that keeps the map from going stale after a run_shell write (which - unlike
 write_file/edit_file - has no `path` arg to refresh_file() ahead of time; see
 execution.py's _refresh_map_for_tool and context.py's _build_messages).
@@ -221,10 +221,7 @@ def test_rescan_respects_gitignore_for_new_files(tmp_path):
     assert "debug.log" not in {f.path.name for f in pm.files}
 
 
-def test_rescan_does_not_discover_a_brand_new_directory(tmp_path):
-    # Only a directory that ALREADY has a tracked file is listdir()-ed, so a file
-    # inside a directory created from scratch by run_shell needs a full reindex().
-    # Contrasted here against the one-level case that does work.
+def test_rescan_finds_a_file_in_a_brand_new_directory(tmp_path):
     (tmp_path / "a.py").write_text("a = 1\n", encoding="utf-8")
     pm = ProjectMap.build(tmp_path)
 
@@ -233,10 +230,7 @@ def test_rescan_does_not_discover_a_brand_new_directory(tmp_path):
     (newdir / "b.py").write_text("b = 1\n", encoding="utf-8")
     pm.mark_dirty()
     pm.file_count()   # trigger the rescan - mark_dirty() alone does not
-    assert "b.py" not in {f.path.name for f in pm.files}   # the known gap
-
-    fresh = ProjectMap.build(tmp_path)                     # a full reindex DOES see it
-    assert "b.py" in {f.path.name for f in fresh.files}
+    assert "b.py" in {f.path.name for f in pm.files}
 
 
 def test_rescan_only_records_a_new_file_on_a_capped_build(tmp_path):
@@ -313,7 +307,7 @@ def test_file_count_also_triggers_the_rescan(tmp_path):
 #  tree, matching production (the real cache lives under                      #
 #  HOME/checkpoints/<digest>/, never inside the project it describes). A      #
 #  cache file in a directory reconciliation already treats as "known" gets    #
-#  discovered by the new-file listdir sweep and added to the map as if it     #
+#  discovered by the second look for files and added to the map as if it      #
 #  were project source.                                                       #
 # --------------------------------------------------------------------------- #
 

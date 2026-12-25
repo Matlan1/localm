@@ -7,7 +7,6 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -56,6 +55,12 @@ def test_every_ending_of_the_language_table_is_in_the_map(tmp_path):
     names = {f"a{ending}" for lang in languages.ALL for ending in lang.endings}
     _project(tmp_path, dict.fromkeys(names, "x\n"))
     assert _paths(ProjectMap.build(tmp_path)) == names
+
+
+def test_scripts_of_the_command_line_are_in_the_map(tmp_path):
+    names = {"list_files.bat", "run.cmd", "setup.ps1", "tools.psm1", "a.zsh", "b.fish"}
+    text = ProjectMap.build(_project(tmp_path, dict.fromkeys(names, "x"))).to_context_string()
+    assert all(name in text for name in names)
 
 
 def test_git_says_which_files_belong_to_the_project(tmp_path):
@@ -176,20 +181,65 @@ def test_a_stored_map_without_source_files_is_not_used(tmp_path):
 
 
 @pytest.mark.parametrize("settings", [
-    "[core]\n\texcludesFile = //host/share/x\n", '[core]\n\tworktree = "\\\\\\\\host\\\\x"\n',
-    "[core]\n\tattributesFile = \\\n//host/x\n", "[include]\n\tpath = more\n"])
-def test_git_is_not_started_when_the_project_names_a_network_path(tmp_path, monkeypatch, settings):
+    "[core]\n\texcludesFile = {}/all\n", "[core][include] path = {}/more\n", "\ufeff[include]\n\tpath = {}/more\n",
+    '[core]\n\texcludesFile = "{}"/all\n', "[core]\n\tbare = true\n"])
+def test_no_setting_of_the_project_reaches_git(tmp_path, settings):
+    root, place = _project(tmp_path / "p", {"a.py": "x"}, git=True), tmp_path.as_posix()
+    _project(tmp_path, {"all": "*.py\n", "more": f"[core]\n\texcludesFile = {place}/all\n"})
+    config = root / ".git" / "config"
+    config.write_text(settings.format(place) + "\n" + config.read_text(encoding="utf-8"), encoding="utf-8")
+    pm = ProjectMap.build(root)
+    assert pm.by_git and _paths(pm) == {"a.py"}
+
+
+def test_the_git_file_of_an_inner_folder_is_not_followed(tmp_path):
+    other = _project(tmp_path / "other", {"o.py": "x"}, git=True)
+    root = _project(tmp_path / "p", {"a.py": "x", "sub/s.py": "x", "sub/.git": f"gitdir: {other.as_posix()}/.git\n"}, git=True)
+    listed = subprocess.run(["git", "-C", str(root), "ls-files", "--others"], capture_output=True, text=True).stdout
+    assert "sub/s.py" not in listed, "git follows the file when it lists the folders itself"
+    pm = ProjectMap.build(root)
+    assert pm.by_git and _paths(pm) == {"a.py", "sub/s.py"}
+
+
+@pytest.mark.parametrize("files", [
+    {".git": "gitdir: //host/share/x\n"}, {".git": "gitdir: g\n", "g/commondir": "//host/share/x\n"}])
+def test_a_git_folder_on_the_network_is_not_opened(tmp_path, monkeypatch, files):
     monkeypatch.setattr(git_tools, "run_git", lambda *a, **kw: pytest.fail("git was started"))
-    root = _project(tmp_path, {"a.py": "x"}, git=True)
-    with (root / ".git" / "config").open("a", encoding="utf-8") as fh:
-        fh.write(settings)
+    _project(tmp_path, {"a.py": "x", **files})
+    assert "a.py" in _paths(ProjectMap.build(tmp_path))
+
+
+def test_what_only_this_copy_of_the_project_ignores_stays_out(tmp_path):
+    root = _project(tmp_path, {"a.py": "x", "own.py": "x"}, git=True)
+    (root / ".git" / "info").mkdir(exist_ok=True)
+    (root / ".git" / "info" / "exclude").write_text("own.py\n", encoding="utf-8")
     assert _paths(ProjectMap.build(root)) == {"a.py"}
 
 
-def test_a_git_folder_on_the_network_is_not_opened(tmp_path, monkeypatch):
-    monkeypatch.setattr(git_tools, "run_git", lambda *a, **kw: pytest.fail("git was started"))
-    _project(tmp_path, {"a.py": "x", ".git": "gitdir: //host/share/x\n"})
-    assert _paths(ProjectMap.build(tmp_path)) == {"a.py"}
+def test_a_git_project_with_long_checksums_is_listed(tmp_path):
+    root = _project(tmp_path, {".gitignore": "gen.py\nkept.py\n", "a.py": "x", "gen.py": "x", "kept.py": "x"})
+    _git(root, "init", "-q", "--object-format=sha256")
+    _git(root, "add", "-f", "kept.py")
+    pm = ProjectMap.build(root)
+    assert pm.by_git and _paths(pm) == {"a.py", "kept.py"}
+
+
+def test_a_tracked_file_that_an_ignore_rule_names_is_listed(tmp_path):
+    root = _project(tmp_path, {".gitignore": "/gen/\n*.x.py\n!b.x.py\n", "gen/kept.py": "x", "gen/new.py": "x",
+                               "a.x.py": "x", "b.x.py": "x"}, git=True)
+    _git(root, "add", "-f", "gen/kept.py")
+    assert _paths(ProjectMap.build(root)) == {"gen/kept.py", "b.x.py"}
+
+
+def test_names_in_the_index_that_lead_out_of_the_project_are_not_followed(tmp_path):
+    root = _project(tmp_path / "p", {"a.py": "x"}, git=True)
+    _project(tmp_path, {"out.py": "x"})
+    blob = subprocess.run(["git", "-C", str(root), "hash-object", "-w", "--stdin"], input=b"x",
+                          capture_output=True, check=True).stdout.strip()
+    subprocess.run(["git", "-C", str(root), "-c", "core.protectNTFS=false", "update-index", "--index-info"], check=True,
+                   input=b"".join(b"100644 " + blob + b"\t" + name + b"\n" for name in (b"C:out.py", b"..\\out.py")))
+    pm = ProjectMap.build(root)
+    assert pm.by_git and _paths(pm) == {"a.py"}
 
 
 def test_a_remote_on_a_network_share_does_not_stop_git(tmp_path):
@@ -216,7 +266,7 @@ def test_listing_the_files_starts_no_program_of_the_project(tmp_path):
     assert ProjectMap.build(root).by_git and not ran.exists()
 
 
-def test_an_older_git_starts_no_command_of_the_settings_to_fetch_a_file(tmp_path, monkeypatch):
+def test_no_command_of_the_settings_starts_to_fetch_a_file(tmp_path):
     source = _project(tmp_path / "source", {"a.py": "x", "sub/.gitignore": "gen.py\n"}, git=True)
     _git(source, "config", "uploadpack.allowFilter", "true")
     _git(source, "add", ".")
@@ -231,14 +281,8 @@ def test_an_older_git_starts_no_command_of_the_settings_to_fetch_a_file(tmp_path
     subprocess.run(["git", "-C", str(root), "ls-files", "--others", "--exclude-standard"], capture_output=True)
     assert ran.exists(), "git fetches the missing ignore file with that command when nobody stops it"
     ran.unlink()
-    asked, real = [], git_tools.run_git
-
-    def older(*args, env, **kw):
-        asked.append(args)
-        return real(*args, env={k: v for k, v in env.items() if k != "GIT_NO_LAZY_FETCH"}, **kw)
-    monkeypatch.setattr(git_tools, "run_git", older)
-    assert _paths(ProjectMap.build(root)) == {"a.py", "sub/n.py"}
-    assert asked and not ran.exists()
+    pm = ProjectMap.build(root)
+    assert pm.by_git and _paths(pm) == {"a.py", "sub/n.py"} and not ran.exists()
 
 
 def test_a_git_folder_named_in_the_environment_does_not_count(tmp_path, monkeypatch):
@@ -295,14 +339,78 @@ def test_a_slow_file_does_not_use_up_the_start(tmp_path, monkeypatch):
     assert not cache.exists()
 
 
-def test_running_out_of_time_after_a_command_is_said(tmp_path, monkeypatch):
-    pm = ProjectMap.build(_project(tmp_path, {"a.py": "x"}, git=True))
-    _project(tmp_path, {"b.py": "x"})
-    monkeypatch.setattr(indexer, "_GIT_LIST_S", 0.0)
-    monkeypatch.setattr(git_tools, "run_git", lambda *a, **kw: time.sleep(0.05) or SubprocessResult(
-        ok=True, returncode=0, stdout="a.py\nb.py\n"))
+def _git_that_fails(monkeypatch, command="ls-files", **result):
+    """Make git fail for *command* only."""
+    real = git_tools.run_git
+    monkeypatch.setattr(git_tools, "run_git", lambda args, *a, **kw: SubprocessResult(ok=False, **result)
+                        if args[0] == command else real(args, *a, **kw))
+
+
+def test_a_slow_git_after_a_command_is_said_and_asked_again(tmp_path, monkeypatch):
+    pm = ProjectMap.build(_project(tmp_path, {"a.py": "x", ".gitignore": "own.py\n"}, git=True))
+    _project(tmp_path, {"b.py": "x", "own.py": "x"})
+    with monkeypatch.context() as slow:
+        _git_that_fails(slow, timed_out=True)
+        pm.mark_dirty()
+        assert "index truncated" in pm.to_context_string() and _paths(pm) == {"a.py"}
     pm.mark_dirty()
-    assert "index truncated" in pm.to_context_string() and _paths(pm) == {"a.py"}
+    assert "index truncated" not in pm.to_context_string() and _paths(pm) == {"a.py", "b.py"}
+
+
+@pytest.mark.parametrize("command", ["ls-files", "check-ignore"])
+def test_a_git_that_failed_once_is_asked_again_after_the_next_command(tmp_path, monkeypatch, command):
+    pm = ProjectMap.build(_project(tmp_path, {"a.py": "x", ".gitignore": "/own_*.py\n"}, git=True))
+    _project(tmp_path, {"own_1.py": "x", "new/n.py": "x"})
+    with monkeypatch.context() as broken:
+        _git_that_fails(broken, command, returncode=128)
+        pm.mark_dirty()
+        assert "new/n.py" in _paths(pm) and not pm.by_git
+    pm.mark_dirty()
+    assert _paths(pm) == {"a.py", "new/n.py"} and pm.by_git
+
+
+def test_a_stored_map_of_a_large_folder_does_not_speak_of_git(tmp_path, monkeypatch):
+    monkeypatch.setattr(indexer, "_MAX_WALK_FILES", 60)
+    root, cache = _project(tmp_path / "p", {f"m{n}.py": "x" for n in range(80)}), tmp_path / "m.json"
+    ProjectMap.build(root, max_files=5, cache_path=cache)
+    pm = ProjectMap.build(root, max_files=5, cache_path=cache)
+    assert pm.from_cache and pm.walk_capped and "git" not in pm.to_context_string().split("\n", 1)[1]
+
+
+def test_counts_are_a_lower_bound_after_a_look_that_was_cut_short(tmp_path, monkeypatch):
+    pm = ProjectMap.build(_project(tmp_path, {f"m{n}.py": "x" for n in range(5)}), max_files=2)
+    assert "lower bound" not in pm.to_context_string()
+    monkeypatch.setattr(indexer, "_MAX_WALK_FILES", 4)
+    pm.mark_dirty()
+    assert "lower bound" in pm.to_context_string()
+
+
+def test_what_is_not_listed_is_brought_up_to_date_without_git(tmp_path):
+    root = _project(tmp_path, {"a.py": "x", "m.zig": "x", "n.zig": "x", "build/b.py": "x"})
+    pm = ProjectMap.build(root)
+    assert "2 .zig files" in pm.to_context_string() and "build/" in pm.to_context_string()
+    for name in ("m.zig", "n.zig", "build/b.py"):
+        (root / name).unlink()
+    (root / "build").rmdir()
+    _project(root, {"dist/d.py": "x"})
+    pm.mark_dirty()
+    text = pm.to_context_string()
+    assert ".zig" not in text and "build/" not in text and "dist/" in text
+
+
+def test_a_look_that_has_to_wait_is_made_up_for(tmp_path):
+    pm = ProjectMap.build(_project(tmp_path, {"a.py": "x"}))
+    _project(tmp_path, {"b.py": "x", "a.py": "x\ny\n"})
+    pm.next_look = float("inf")
+    pm.mark_dirty()
+    assert _paths(pm) == {"a.py"} and pm.files[0].lines == 2
+    pm.next_look = 0.0
+    assert _paths(pm) == {"a.py", "b.py"}
+
+
+@pytest.mark.parametrize("mark", "\u034f\u061c\u115f\u1160\u180e\u200b\u200c\u200d\u202e\u3164\ufe0f\uffa0\U000e0041\U000e0101")
+def test_a_mark_nobody_sees_is_shown(mark):
+    assert "a?b.py" in FileSummary(Path(f"a{mark}b.py"), "python", 1).one_line()
 
 
 def test_a_video_is_no_source_file(tmp_path):
