@@ -252,9 +252,12 @@ def _prepare_folders(root: Path, update_id: str, name: str, plan: dict, out: dic
                                     "Visual C++ Redistributable, which is not installed")
             except (sdcpp.LoadTestError, kobold.LoadTestError) as e:
                 why = _cause(e)
-                out["notes"].append(
-                    f"the {item} build of the {plan['label']} {plan['target']} does not work here ({why})"
-                    + ("; pictures and videos are made with another one" if runtime is sdcpp and not _chosen(item) else ""))
+                if runtime is sdcpp and not _chosen(item):
+                    out["notes"].append(f"the {item} build of the {plan['label']} {plan['target']} does not work here "
+                                        f"({why}); pictures and videos are made with another one")
+                else:
+                    out["notes"].append(f"the {item} build of the {plan['label']} {plan['target']} does not work here "
+                                        f"({why})")
                 if runtime is sdcpp:
                     mark = into / f"{plan['target']}-{item}"
                     mark.mkdir(exist_ok=True)

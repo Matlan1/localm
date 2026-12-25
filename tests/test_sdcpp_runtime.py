@@ -827,32 +827,6 @@ def test_every_engine_finds_in_the_environment_of_an_update_what_it_finds_instal
     assert ["tried" in d.parts for d in tried["rocm"]] == [True, False]
 
 
-#: Who asks for the folders of this interpreter instead of importing, and why the environment
-#: of an update is no trouble there: only rocm_paths follows its ``.pth`` file.
-_FOLDERS_OF_THIS_INTERPRETER = {
-    "rocm_paths.py": "takes every folder Python imports from",
-    "hwdetect.py": "installed_torch: the update names the environment it asks about",
-    "updater_parts.py": "the environment to repair, never that of an update",
-    "applaunch.py": "LocaLM.exe, never started by an update's preparation",
-    "cli/plugins.py": "a command of the person",
-    "updater.py": "whether localm itself was installed by pip",
-    "install_manifest.py": "what an uninstall may not delete",
-    "_mp_spawn.py": "worker processes; takes sys.path of the one that starts them"}
-
-
-def test_no_other_part_looks_for_packages_as_folders():
-    import ast
-    package = Path(runtime.__file__).parents[2]
-    found = set()
-    for path in package.rglob("*.py"):
-        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
-            if isinstance(node, ast.Attribute) and (
-                    node.attr in ("getsitepackages", "getusersitepackages")
-                    or ast.unparse(node) in ("sys.prefix", "sysconfig.get_paths", "sysconfig.get_path")):
-                found.add(path.relative_to(package).as_posix())
-    assert found == set(_FOLDERS_OF_THIS_INTERPRETER)
-
-
 @pytest.mark.skipif(not __import__("sys").platform.startswith("linux") or not shutil.which("cc"),
                     reason="Linux with a C compiler")
 def test_an_engine_opens_amds_libraries_of_the_python_packages(tmp_path):
