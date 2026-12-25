@@ -613,7 +613,9 @@ def music_cmd(tags, lyrics, duration, out, seed, steps, cfg, diffusion_model, va
 @click.option("-d", "--duration", default=5.0, show_default=True,
               help="Clip length in seconds, 0.1 to 20 (snapped to Wan's 4k+1 frame "
                    "rule; ~5s is the model's native length).")
-@click.option("--fps", default=24, show_default=True, help="Frame rate.")
+@click.option("--fps", type=click.IntRange(min=1), default=None,
+              help="Frame rate (default: the one the model or the ComfyUI workflow is "
+                   "made for).")
 @click.option("--width", type=int, default=None,
               help="Width (multiple of 16; default the model's native resolution: "
                    "1280 for ComfyUI Wan 2.2, 832 for the native Wan2.1 1.3B; "
@@ -628,7 +630,7 @@ def music_cmd(tags, lyrics, duration, out, seed, steps, cfg, diffusion_model, va
               help="Output .mp4 path [default: ./video_<timestamp>.mp4]")
 @click.option("--seed", type=int, default=None, help="Reproducible seed.")
 @click.option("--steps", type=int, default=None, help="Sampler steps (default 30).")
-@click.option("--cfg", type=float, default=None, help="Guidance (default 5.0).")
+@click.option("--cfg", type=float, default=None, help="Guidance (default: the model's own).")
 @click.option("--end-image", "end_image", type=click.Path(exists=True), default=None,
               help="The last frame (a first-last-frame ComfyUI workflow).")
 @_workflow_input_options
@@ -657,7 +659,7 @@ def video_cmd(prompt, negative, duration, fps, width, height, input_image,
     out_path = Path(out) if out \
         else Path(f"video_{_time.strftime('%Y%m%d_%H%M%S')}.mp4")
     kwargs = {k: v for k, v in
-              (("negative_prompt", negative), ("width", width),
+              (("negative_prompt", negative), ("fps", fps), ("width", width),
                ("height", height), ("seed", seed), ("steps", steps),
                ("cfg", cfg)) if v is not None}
     _cfg = load_config()
@@ -666,5 +668,5 @@ def video_cmd(prompt, negative, duration, fps, width, height, input_image,
     kwargs.update(_workflow_kwargs(video_backend, s, inputs, sets, {"end_image": end_image},
                                    native_keys=("end_image",)))
     _via_backend(video_backend, s, prompt, out_path, "video", explicit=bool(out),
-                 seconds=duration, fps=fps,
+                 seconds=duration,
                  input_image=Path(input_image) if input_image else None, **kwargs)

@@ -20,6 +20,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional
 
+from localm.media.comfy_client import adds_inbetween_frames
 from localm.media.comfy_inputs import (
     IMAGE_ROLES, TERMINAL_CONDITIONERS, media_inputs, sampler_chain, trace_text_nodes,
 )
@@ -69,6 +70,9 @@ WIDGETS = {
                                  "generate_audio_codes", "cfg_scale", "temperature", "top_p",
                                  "top_k", "min_p"),
     "CreateVideo": ("fps",),
+    "FrameInterpolate": ("multiplier",),
+    "RIFE VFI": ("ckpt_name", "clear_cache_after_n_frames", "multiplier"),
+    "FILM VFI": ("ckpt_name", "clear_cache_after_n_frames", "multiplier"),
     "SaveAnimatedWEBP": ("filename_prefix", "fps", "lossless", "quality", "method"),
     "SaveWEBM": ("filename_prefix", "codec", "fps", "crf"),
     "PrimitiveNode": ("value",),
@@ -805,6 +809,13 @@ def convert(data, media: str, reg: Optional[dict] = None) -> tuple[dict, dict]:
                     fps = _number(g.value(nid, "fps", notes))
                     if fps:
                         break
+                between = [nid for nid in g.nodes
+                           if adds_inbetween_frames(g.nodes[nid]["class_type"])]
+                for nid in between if fps else ():
+                    fps /= _number(g.value(nid, "multiplier", notes)) or 1
+                    used.add(nid)
+                    notes.append(f"{g.label(nid)}: the frames it adds between the others are "
+                                 "not made; the clip keeps its length.")
                 if fps:
                     fps_i = max(1, min(60, int(round(fps))))
                     _set_param("fps", fps_i, lat)

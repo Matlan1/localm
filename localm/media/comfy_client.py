@@ -3988,6 +3988,49 @@ def set_video_fps(workflow: dict, fps) -> None:
             node["inputs"][name] = fps
 
 
+def adds_inbetween_frames(class_type: str) -> bool:
+    """Whether a node of this class makes frames between the ones it is given, as many
+    times more as its ``multiplier`` says: ComfyUI's own and those of
+    ComfyUI-Frame-Interpolation ("RIFE VFI", "FILM VFI")."""
+    return class_type == "FrameInterpolate" or class_type.endswith(" VFI")
+
+
+def video_rates(workflow: dict, workflow_inputs: Optional[dict] = None) -> tuple:
+    """``(fps, factor)`` of *workflow*, with the values of *workflow_inputs*
+    (``{node_id: {input: value}}``) in place of its own: the frame rate its video save
+    node writes, whole numbers as int, and how many times more frames the nodes before
+    that save node make than are sampled. ``fps`` is None when no save node holds a
+    positive number, itself or in the ``value`` of the node it is linked to."""
+    def given(nid, name):
+        own = (workflow_inputs or {}).get(str(nid))
+        inputs = (workflow.get(nid) or {}).get("inputs") or {}
+        return own[name] if isinstance(own, dict) and name in own else inputs.get(name)
+
+    def number(value):
+        if isinstance(value, list) and len(value) == 2:
+            value = given(str(value[0]), "value")
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
+            return None
+        return int(value) if value == int(value) else float(value)
+
+    for nid, node in find_nodes_by_class(workflow, *_FPS_INPUTS):
+        fps = number(given(nid, _FPS_INPUTS[node["class_type"]]))
+        if fps is None:
+            continue
+        factor, seen, todo = 1, set(), [str(nid)]
+        while todo:
+            cur = todo.pop()
+            if cur in seen or not isinstance(workflow.get(cur), dict):
+                continue
+            seen.add(cur)
+            if adds_inbetween_frames(str(workflow[cur].get("class_type"))):
+                factor *= number(given(cur, "multiplier")) or 1
+            todo += [str(v[0]) for v in (workflow[cur].get("inputs") or {}).values()
+                     if isinstance(v, list) and len(v) == 2]
+        return fps, factor
+    return None, 1
+
+
 # The values ComfyUI's UNETLoader accepts for its weight_dtype input.
 UNET_WEIGHT_DTYPES = ("default", "fp8_e4m3fn", "fp8_e4m3fn_fast", "fp8_e5m2")
 
