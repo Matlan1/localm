@@ -59,6 +59,9 @@ class _Linked(_SimContext):
             "fits" if n <= self.ram["holds"] else "no")
 
     def recreate(self, target, offload_kqv):
+        if not self.ram_fits(target, offload_kqv):
+            self.cells = {}
+            raise self.llm._ram_refusal(target, offload_kqv)
         super().recreate(target, offload_kqv)
         self.llm._ctx_capacity = self.cap
 
