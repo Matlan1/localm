@@ -15,14 +15,18 @@ import os
 import socket
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 from click.testing import CliRunner
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from localm import instances
+from localm import instances, procid
 from localm.cli import main
+
+
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="reads the Windows process list")
 
 
 def _spawn_child():
@@ -137,6 +141,24 @@ class TestEntryProcessState:
         proc.kill()
         proc.wait(timeout=10)
         assert instances.entry_process_state(instances.read_entry(p))[0] == "gone"
+
+    @windows_only
+    def test_an_ended_process_windows_still_lists_is_gone(self, home, monkeypatch):
+        """psutil calls an ended process alive while its pid is still listed."""
+        import psutil
+        proc = _spawn_child()
+        p = _write_entry(home, iid="gone000000000002", pid=proc.pid)
+        monkeypatch.setattr(psutil, "pid_exists", lambda pid: True)
+        assert instances.entry_process_state(instances.read_entry(p))[0] == "same"
+        proc.kill()
+        proc.wait(timeout=10)
+        assert instances.entry_process_state(instances.read_entry(p))[0] == "gone"
+
+    @windows_only
+    def test_a_process_that_cannot_be_opened_counts_as_alive(self, monkeypatch):
+        kernel = SimpleNamespace(OpenProcess=lambda access, inherit, pid: None)
+        monkeypatch.setattr(procid, "_win_api", lambda: (None, None, kernel))
+        assert procid.pid_liveness(os.getpid()) is True
 
 
 class TestReapStale:
