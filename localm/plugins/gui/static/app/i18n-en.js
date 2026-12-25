@@ -976,7 +976,7 @@ export const I18N_EN = {
   "coder.schedule.placeAll": "all folders",
   "coder.schedule.generalNow": "General answer: {answer}",
   "coder.schedule.aboveNow": "As in the folder above ({place}): {answer}",
-  "coder.setup.schedulesLabel": "Work the coder schedules in this folder",
+  "coder.setup.schedulesLabel": "Jobs the coder schedules in this folder",
   "coder.schedule.riskyHint": "Risky: can run programs or can cost money.",
   "coder.schedule.startHint": "Also jobs that can run programs. A project you downloaded could get the coder to set one up.",
   "coder.schedule.for": "For",
