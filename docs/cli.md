@@ -882,6 +882,7 @@ localm job list
 | `results ID` | Shows past results, newest first |
 | `enable ID`, `disable ID` | Turns the schedule on or off |
 | `remove ID` | Deletes the job and its results |
+| `answers` | Shows whether jobs the coding agent sets up [wait for you](jobs.md#how-much-the-coder-may-schedule-on-its-own), for all folders and for each folder with its own answer |
 
 Options of `add`:
 
@@ -908,6 +909,8 @@ Options of `results`:
 |---|---|---|
 | `--limit N` | Shows at most N results | all |
 | `--offset N` | Skips the newest N | 0 |
+
+Option of `answers`: `--forget FOLDER` drops the answer of that folder, and it follows the general one then.
 
 - Jobs run by themselves only while `localm gui` or `localm serve` is running and the jobs plugin is installed.
 - `run` exits with 3 if the tests of a coding job fail, and with 130 if the run was stopped.

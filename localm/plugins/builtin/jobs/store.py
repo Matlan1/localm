@@ -515,7 +515,7 @@ class JobStore:
             existing = check(list(jobs.values())) if check else None
             if existing is not None:
                 return existing
-            _note_turned_on(job, job.id in jobs and jobs[job.id].enabled)
+            _note_turned_on(job, job.id in jobs and jobs[job.id].enabled, jobs)
             jobs[job.id] = job
             self._write_all(jobs, extras)
         return job
@@ -533,7 +533,7 @@ class JobStore:
                 if (key in Job.__dataclass_fields__
                         and key not in ("id", "claim")):   # never remap id or claim
                     setattr(job, key, value)
-            _note_turned_on(job, was_on)
+            _note_turned_on(job, was_on, jobs)
             job.validate()
             jobs[job.id] = job
             self._write_all(jobs, extras)
@@ -725,12 +725,23 @@ def _iso_stamp(ts: float) -> str:
     return time.strftime(_STAMP_FORMAT, lt)
 
 
-def _note_turned_on(job: Job, was_on: bool) -> None:
+def same_work(a: Job, b: Job) -> bool:
+    """Whether two jobs of one owner do the same at the same times; their rights may differ."""
+    def key(j: Job) -> tuple:
+        return (j.task_kind, j.cwd, j.prompt, j.schedule_kind, j.schedule, j.owner)
+    return key(a) == key(b)
+
+
+def _note_turned_on(job: Job, was_on: bool, jobs: dict) -> None:
     """Clear ``waiting`` and set the start of a job of the coder that is on now and
-    was not before."""
+    was not before. Of *jobs*, one that is on and does the same with other rights is
+    turned off: this one takes its place."""
     if job.by_coder and job.enabled and not was_on:
         job.waiting = ""
         job.last_run = time.time()
+        for other in jobs.values():
+            if other.id != job.id and same_work(job, other):
+                other.enabled = False
 
 
 def ran_at(job: Job) -> Optional[float]:
