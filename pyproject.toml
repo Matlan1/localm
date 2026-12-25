@@ -445,6 +445,10 @@ exclude-newer-package = { rocm = false, rocm-sdk-core = false, rocm-sdk-librarie
 # `pip check` reports that one conflict where torch resolves to one of them: the
 # win32 ROCm [gpu] pin, and the PyPI torch an install for macOS 13 or older resolves.
 override-dependencies = ["setuptools>=83.0.0"]
+# 1.46 adds the folder opentelemetry/logs. The update program of 0.3.4 to 0.3.7b2 reads
+# the packages it goes back to together with the installed ones, and fastapi then loads
+# that folder beside the older rest. Lifted once those versions are no way back any more.
+constraint-dependencies = ["opentelemetry-api<1.46"]
 
 [[tool.uv.index]]
 name = "rocm-gfx1030"
