@@ -6,6 +6,7 @@ With invented cards; that the engine really passes over a hidden card is not sho
 from __future__ import annotations
 
 import ast
+import asyncio
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -99,8 +100,8 @@ def test_the_old_card_is_hidden_by_uuid_wherever_it_sits(pc, cards, shown):
     assert _visible(pc(*cards)) == shown
 
 
-def test_the_engine_starts_with_the_old_card_hidden(pc, monkeypatch):
-    folder = pc(NEW, OLD)
+def _seen_by_the_engine(monkeypatch, folder):
+    """CUDA_VISIBLE_DEVICES as it stands when the real ``load_lib`` loads its first library."""
     (folder / _loader.lib_filename()).write_bytes(b"")
     monkeypatch.setattr(_loader, "_loaded_lib", None)
     monkeypatch.setattr(_loader, "_settled_binary_dir", lambda explicit: folder)
@@ -115,7 +116,11 @@ def test_the_engine_starts_with_the_old_card_hidden(pc, monkeypatch):
     monkeypatch.setattr(_loader, "_preload_newer_libstdcxx", first)
     with pytest.raises(FirstLibrary):
         _loader.load_lib()
-    assert seen == ["GPU-a0"]
+    return seen[0]
+
+
+def test_the_engine_starts_with_the_old_card_hidden(pc, monkeypatch):
+    assert _seen_by_the_engine(monkeypatch, pc(NEW, OLD)) == "GPU-a0"
 
 
 @pytest.mark.parametrize("value, order, shown", [
@@ -428,6 +433,22 @@ def test_a_model_spreads_over_the_cards_with_code(pc, tmp_path, cards, order, ex
         f"0000:{readings[i]['pci_bus_id']:02x}:00.0" for i in order}
 
 
+@pytest.mark.parametrize("name", ["HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"])
+def test_with_a_variable_of_amd_an_nvidia_load_plans_and_starts_without_the_old_card(
+        pc, monkeypatch, tmp_path, name):
+    monkeypatch.setenv(name, "-1")
+    folder = pc(NEW, OLD, NEWER)
+    readings = _readings(NEW, OLD, NEWER)
+    b, params = _planned(tmp_path, readings, [0, 2], _config(
+        gpu_split_indices=None, gpu_split_ratios=None, main_gpu_index=None, ctx_auto=False),
+                         sized=False)
+    assert [d.index for d in b._gpu_placement_devices] == [0, 2]
+    assert all(d["device_id"] != "0000:20:00.0" for d in params["gpu_devices"])
+    # The process of the engine gets the environment of this one.
+    assert _seen_by_the_engine(monkeypatch, folder) == "GPU-a0,GPU-c2"
+    assert len(pc.asked) == 1
+
+
 def test_a_split_loses_the_old_card_with_its_share(pc, tmp_path):
     pc(NEW, OLD, NEWER)
     b, _params = _planned(tmp_path, _readings(NEW, OLD, NEWER), [0, 2], _config(
@@ -548,6 +569,219 @@ def test_the_search_model_gets_a_split_and_a_main_card_without_the_old_one(
     assert checked == ([] if len(gets) == 2 else [1])     # one card left is checked as one card
 
 
+# ------------------------------------------------------------------ the memory of a load
+
+def _two_cards(old, new):
+    readings = _readings(OLD, NEW)
+    readings[0]["free"], readings[1]["free"] = old, new
+    return readings
+
+
+SPLITS = pytest.mark.parametrize("saved", [
+    {"gpu_split_indices": None, "main_gpu_index": None},
+    {"gpu_split_indices": [0, 1], "main_gpu_index": None},
+    {"gpu_split_indices": None, "main_gpu_index": 0}])
+
+
+@SPLITS
+def test_a_model_switch_asks_for_the_memory_of_the_card_with_code(pc, saved):
+    from localm.inference import http_server, switch_admission
+    pc(OLD, NEW)
+    readings = _two_cards(8 * GIB, 10 * GIB)
+
+    def probe(gguf):
+        budget = switch_admission.LoadBudget(
+            name="m", vram_required=GIB, headroom=GIB, resident_cap=None, pinned=frozenset(),
+            check_split_fit=gguf)
+
+        async def ask():
+            return await http_server._switch_probe_vram(asyncio.get_running_loop(), budget)
+        return asyncio.run(ask())
+    with _box(readings, _registry(readings, [1])), \
+            mock.patch("localm.config.load_config", return_value=_config(
+                gpu_split_ratios=None, **saved)):
+        found = probe(gguf=True)
+        assert found.free == 10 * GIB
+        assert http_server._probe_free_reader(found)() == 10 * GIB
+        routed = http_server.routing_vram_reading()
+        assert (routed.free, routed.total, routed.devices) == (10 * GIB, 24 * GIB, 1)
+        assert http_server._load_gpu_indices() == {1}
+        torch = probe(gguf=False)
+        want = 8 * GIB if saved["main_gpu_index"] == 0 else 18 * GIB     # PyTorch uses both
+        assert torch.free == want
+        assert http_server._probe_free_reader(torch)() == want
+
+
+@SPLITS
+@pytest.mark.parametrize("gguf, fits", [(True, False), (False, None)])
+def test_the_mcp_server_asks_for_the_memory_of_the_card_with_code(pc, monkeypatch, saved, gguf, fits):
+    from localm.plugins.mcpserver.server import EngineCache
+    pc(OLD, NEW)
+    readings = _two_cards(8 * GIB, 10 * GIB)
+    cache = object.__new__(EngineCache)
+    monkeypatch.setattr(EngineCache, "_backend_need_bytes", lambda self, name: None)
+    monkeypatch.setattr(EngineCache, "_is_gguf", lambda self, name: gguf)
+    with _box(readings, _registry(readings, [1])), \
+            mock.patch("localm.config.load_config", return_value=_config(
+                gpu_split_ratios=None, **saved)):
+        found = cache._fits_alongside("m", 12 * GIB)
+    assert found is (saved["main_gpu_index"] is None if fits is None else fits)
+
+
+@SPLITS
+def test_speech_asks_for_the_memory_of_the_card_with_code(pc, monkeypatch, saved):
+    from localm.inference import speech
+    pc(OLD, NEW)
+    readings = _two_cards(8 * GIB, 10 * GIB)
+    evicted = []
+    monkeypatch.setattr(speech, "_estimate_bytes", lambda model, n_ctx: 12 * GIB)
+    monkeypatch.setattr("localm.vram.evict_chat_for_embedder", lambda *a, **k: evicted.append(1))
+    with _box(readings, _registry(readings, [1])), \
+            mock.patch("localm.config.load_config", return_value=_config(
+                gpu_split_ratios=None, n_gpu_layers=99, model_swap_policy="auto", **saved)):
+        layers, reason = speech._choose_gpu_layers(speech.SpeechModel("s", "s.gguf", "p.gguf"), 512)
+    assert layers == 0 and "10240 MB free" in reason
+    assert evicted == [1]
+
+
+@SPLITS
+def test_the_search_model_asks_for_the_memory_of_the_card_with_code(pc, tmp_path, saved):
+    from localm.inference import embedder
+    pc(OLD, NEW)
+    mib = 1024 ** 2
+    readings = _two_cards(8 * mib, 10 * mib)
+    model = tmp_path / "embed.gguf"
+    model.write_bytes(b"\0" * (10 * mib))                # needs 12 MiB
+    cfg = _config(gpu_split_ratios=None, **saved)
+    with _box(readings, _registry(readings, [1])), \
+            mock.patch("localm.config.load_config", return_value=cfg):
+        layers, reason = embedder._choose_embedder_gpu_layers(str(model), cfg)
+    assert layers == 0 and "10 MB free" in reason
+
+
+def test_a_load_that_leaves_every_chosen_card_out_takes_the_lease_of_all(pc):
+    from localm.inference import load_lease
+    pc(OLD, NEW)
+    readings = _readings(OLD, NEW)
+    with _box(readings, _registry(readings, [1])):
+        assert load_lease.lease_keys({"gpu_split_indices": [0]}) == ("all",)
+        assert load_lease.lease_keys({"gpu_split_indices": [0, 1]}) == ("gpu0", "gpu1")
+        assert load_lease.lease_keys({"gpu_split_indices": [1]}) == ("gpu1",)
+
+
+#: The places that ask for the memory of every card, each with the reason in a word.
+_ASKS_FOR_EVERY_CARD = {
+    "cli/models.py::search_cmd": "badge",
+    "inference/http_server.py::_do_restart": "release",
+    "plugins/builtin/jobs/runner.py::_load_engine": "backend-unknown",
+    "plugins/builtin/music/backends/native.py::cpu_reason": "music",
+    "plugins/gui/routes/models/discovery.py::register": "badge",
+    "plugins/gui/routes/models/inventory.py::register": "estimate",
+    "plugins/mcpserver/tools/models.py::build": "badge",
+    "sysstats.py::_compute_vram": "meter",
+    "sysstats.py::_cheap_vram": "meter",
+    "vram.py::decide_media_swap": "media",
+    "vram.py::media_keep_note": "media",
+    "vram.py::_vram_free_reading": "release",
+}
+
+
+def test_every_caller_that_loads_a_gguf_model_asks_for_the_memory_of_its_cards():
+    root = Path(discover.__file__).parent
+    names = {"vram_capacity", "vram_capacity_joined"}
+
+    def name(node):
+        return getattr(node, "id", getattr(node, "attr", ""))
+    without, with_it = set(), set()
+    for path in sorted(root.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if path.name == "discover.py" or "vram_capacity" not in text:
+            continue
+        for function in _functions(ast.parse(text).body):
+            for call in ast.walk(function):
+                if isinstance(call, ast.Call) and names & {name(n) for n in (call.func, *call.args)}:
+                    told = {k.arg for k in call.keywords} & {"llama", "combined_only"}
+                    (with_it if told else without).add(
+                        f"{path.relative_to(root).as_posix()}::{function.name}")
+    assert without == set(_ASKS_FOR_EVERY_CARD)
+    assert with_it == {
+        "inference/backends/llamacpp/_sizing.py::_split_free_total_bytes",
+        "inference/embedder.py::_choose_embedder_gpu_layers",
+        "inference/http_server.py::_probe_free_reader",
+        "inference/http_server.py::_switch_probe_vram",
+        "inference/http_server.py::routing_vram_reading",
+        "inference/speech.py::_choose_gpu_layers",
+        "plugins/mcpserver/server.py::_fits_alongside",
+        "vram.py::decide_embedder_swap"}
+
+
+# ------------------------------------------------------------------ nothing changes
+
+INSIDE_CARD = ("AMD Radeon(TM) Graphics", "gfx1036")
+NOTHING_SAVED = {"gpu_split_indices": None, "main_gpu_index": None}
+ONE_CARD = {"load index": 0, "capacity": (20, 24), "default split": None, "lease": ("all",),
+            "split": None}
+
+#: What the functions answered before cards were left out.
+@pytest.mark.parametrize("engine, cards, order, saved, before", [
+    ("nvidia", (NEW,), [0], NOTHING_SAVED, ONE_CARD),
+    ("none", (), [], NOTHING_SAVED, {"load index": 0, "capacity": None, "default split": None,
+                                     "lease": ("all",)}),
+    ("vulkan", (NEW, OLD), [0, 1], {"gpu_split_indices": [0, 1], "main_gpu_index": 1},
+     {"load index": 1, "capacity": (40, 48), "default split": None, "lease": ("gpu0", "gpu1"),
+      "split": [0.5, 0.5]}),
+    ("vulkan", (NEW, OLD), [0, 1], NOTHING_SAVED,
+     {"load index": 0, "capacity": (40, 48), "default split": None, "lease": ("all",)}),
+    ("amd", (("AMD Radeon RX 9070 XT", "gfx1201"),), [0], NOTHING_SAVED, ONE_CARD),
+    ("amd", (INSIDE_CARD, ("AMD Radeon RX 9070 XT", "gfx1201")), [1], NOTHING_SAVED,
+     {"load index": 1, "capacity": (20, 24), "default split": (20, 1), "lease": ("all",),
+      "split": None})])
+def test_nothing_changes_without_a_second_card_the_engine_cannot_use(
+        pc, amd, monkeypatch, tmp_path, engine, cards, order, saved, before):
+    from localm.inference import load_lease
+    if engine == "amd":
+        folder = amd(AMD_NEW, INSIDE, separate=["card at 03"])
+        monkeypatch.setattr(sl, "runtime_in_use", lambda: {"dir": str(folder)})
+    elif engine == "vulkan":
+        folder = pc(*cards, marker="vulkan b1")
+    else:
+        folder = pc(*(cards or (FileNotFoundError("nvml.dll"),)))
+    monkeypatch.setattr(discover, "_windows_largest_adapter_registry_entry", lambda: None)
+    readings = _readings(*cards)
+    for g in readings:
+        g["integrated"] = g["name"] == INSIDE_CARD[0]
+    cfg = _config(gpu_split_ratios=None, **saved)
+    registry = _registry(readings, order)
+
+    def capacity(**kw):
+        found = discover.vram_capacity(**kw)
+        return (found["free"] // GIB, found["total"] // GIB) if found else None
+    with _box(readings, registry), \
+            mock.patch.object(discover, "_native_gpu_index_space_is_opaque",
+                              return_value=engine == "vulkan"), \
+            mock.patch("localm.config.load_config", return_value=cfg):
+        assert discover.left_out_note() == ""
+        spread = discover.implicit_split_free()
+        assert {"load index": discover.resolve_load_gpu_index(),
+                "capacity": capacity(llama=True), "lease": load_lease.lease_keys(),
+                "default split": spread and (spread["free"] // GIB, spread["devices"])} == {
+                    k: v for k, v in before.items() if k != "split"}
+        assert capacity() == before["capacity"]
+        assert discover.llama_settings(cfg, readings, ask=True) is cfg
+        assert discover.default_split_main_gpu(gpus=readings) is None
+    if "split" in before and engine != "vulkan":
+        params = _load(_backend(tmp_path), readings, registry, cfg)
+        assert params["gpu_split_ratios"] == before["split"] and "main_gpu" not in params
+    elif "split" in before:
+        with _box(readings, registry), mock.patch.object(
+                discover, "_native_gpu_index_space_is_opaque", return_value=True):
+            assert discover.resolve_auto_split_ratios(cfg) == before["split"]
+            assert discover.configured_split_placement(cfg) is None
+    card_code.hide_unfit_cards(card_family.engine(folder))
+    assert not [v for maker in card_code._VISIBLE.values() for v in maker if v in os.environ]
+    assert amd.started == []
+
+
 #: The functions of ``discover`` that load the saved settings themselves: for PyTorch, ComfyUI
 #: and labels, or in the worker, whose reading has its own numbers.
 _LOAD_SAVED = {
@@ -576,9 +810,6 @@ _MAY_READ_SAVED = {
     "inference/backends/llamacpp/_sizing.py::_split_free_total_bytes": "vram_capacity decides",
     "inference/backends/llamacpp/_sizing.py::_implicit_split_inputs": "plans no saved split",
     "inference/backends/llamacpp/_sizing.py::_gpu_split_configured": "whether one is saved",
-    "inference/http_server.py::_load_gpu_indices": "still counts every card",
-    "inference/http_server.py::routing_vram_reading": "still counts every card",
-    "inference/load_lease.py::lease_keys": "still leases every card",
 }
 _CHOICES = {"gpu_split_indices", "gpu_split_ratios", "main_gpu_index"}
 

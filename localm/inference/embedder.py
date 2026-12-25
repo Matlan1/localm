@@ -1635,8 +1635,7 @@ class IsolatedEmbedder(VramSizingMixin):
             saved = load_config()
             if placement is None and llama_settings(saved, reading) is not saved:
                 # The worker reads the saved settings: it gets a split and a main GPU of its own.
-                placement = (single_gpu_placement(wait_for_inflight=True)
-                             or SplitPlacement({}, main_gpu))
+                placement = single_gpu_placement(wait_for_inflight=True) or SplitPlacement({}, main_gpu)
                 main_gpu = placement.main_gpu or 0
         from localm.model_manager import gguf_repack
         reason = gguf_repack.unconvertible_message(self.model_path)
@@ -2033,7 +2032,7 @@ def _choose_embedder_gpu_layers(path: str, cfg: dict, *,
     if read_free is None:
         def read_free() -> Optional[int]:
             from localm.discover import GPU_PROBE_OK, vram_capacity_joined
-            info, status = vram_capacity_joined()
+            info, status = vram_capacity_joined(llama=True)
             return info.get("free") if status == GPU_PROBE_OK else None
     try:
         free = read_free()

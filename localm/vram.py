@@ -325,7 +325,7 @@ def decide_embedder_swap(embedder_estimate_bytes: Optional[int], *,
     if read_free is None:
         def read_free() -> Optional[int]:
             from localm.discover import vram_capacity_joined
-            return vram_capacity_joined()[0].get("free")
+            return vram_capacity_joined(llama=True)[0].get("free")
     return should_swap_for_media(read_free(), embedder_estimate_bytes, policy=policy)
 
 

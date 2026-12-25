@@ -3519,13 +3519,17 @@ def left_out_note() -> str:
     return " ".join(c.sentence() for i, c in left_out_cards(readings).items() if i in named)
 
 
-def llama_settings(config: Optional[dict] = None, gpus: Optional[list] = None) -> dict:
+def llama_settings(config: Optional[dict] = None, gpus: Optional[list] = None, ask: bool = False) -> dict:
     """The settings a llama.cpp load is planned with: *config* (the saved ones when None)
     without the :func:`left_out_cards` of reading *gpus* (else :func:`last_gpu_reading`): off
     gpu_split_indices with their shares, and as main_gpu_index the first other card. *config*
-    itself when it names none, or the reading numbers the cards its own way."""
+    itself when it names none, or the reading numbers the cards its own way. With *ask* the cards
+    are asked first when no load did so yet (blocks)."""
+    from localm.card_code import answer
     from localm.config import load_config
     cfg = config if config is not None else load_config()
+    if ask and answer(_llama_engine(), ask=True).get("unfit"):
+        gpus = _placement_reading(gpus, True)
     split, main = cfg.get("gpu_split_indices"), cfg.get("main_gpu_index")
     if not split and main is None:
         return cfg
@@ -3587,8 +3591,7 @@ def load_spans_several_gpus(config: dict, torch_device_count: int) -> bool:
 
 
 def resolve_load_gpu_index(config: Optional[dict] = None, *,
-                           gpus: Optional[list] = None, quiet: bool = False,
-                           as_saved: bool = False) -> int:
+                           gpus: Optional[list] = None, quiet: bool = False, as_saved: bool = False) -> int:
     """The device a GGUF load's single-device VRAM readings are taken from, in
     the numbering of :func:`list_gpus`:
 
@@ -4573,7 +4576,7 @@ def _vram_info_from(gpus: list, status, config: Optional[dict] = None) -> dict:
 
 def vram_capacity(config: Optional[dict] = None, *, return_status: bool = False,
                   deadline: Optional[float] = None, wait_for_inflight: bool = False,
-                  combined_only: bool = False):
+                  combined_only: bool = False, llama: bool = False):
     """{"total": bytes, "free"?: bytes} to weigh a model's fit against - the
     right ceiling for any "will this model fit" decision (a pre-load refusal
     gate, a fit badge, a VRAM-estimate readout).
@@ -4634,10 +4637,11 @@ def vram_capacity(config: Optional[dict] = None, *, return_status: bool = False,
     detected devices, or - visible via ``return_status`` - a non-OK probe served
     stale data). The classic (default) shape is unchanged; the ``"devices"``
     key is added ONLY under ``combined_only``.
+    ``llama``: for a llama.cpp load, the same figures without :func:`left_out_cards`.
     """
     from localm.config import load_config
     cfg = config if config is not None else load_config()
-    cfg = llama_settings(cfg) if combined_only else cfg
+    cfg = llama_settings(cfg, ask=True) if llama or combined_only else cfg
 
     def _vi():
         # Forward ONLY the opt-in kwargs the caller supplied, so the call stays
@@ -4650,7 +4654,11 @@ def vram_capacity(config: Optional[dict] = None, *, return_status: bool = False,
             kw["deadline"] = deadline
         if wait_for_inflight:
             kw["wait_for_inflight"] = True
-        return vram_info(**kw)
+        got = vram_info(**kw)
+        if llama and left_out_cards(gpus := getattr(_vram_info_reading, "gpus", None)):
+            info = _vram_info_from(_engine_devices(gpus), GPU_PROBE_OK, cfg)
+            return (info, got[1]) if return_status else info
+        return got
 
     # Cheap short-circuit for the common (no split configured) case, mirroring
     # resolve_gpu_split's own early return - skips a real hardware probe
@@ -4668,7 +4676,7 @@ def vram_capacity(config: Optional[dict] = None, *, return_status: bool = False,
         _vram_info_reading.gpus = None
         summed = None
         if cfg.get("main_gpu_index") is None and gpus is not None:
-            summed = _discrete_gpus_sum(gpus)
+            summed = _discrete_gpus_sum(_engine_devices(gpus) if llama else gpus)
             if summed is None and _native_gpu_index_space_is_opaque():
                 summed = _native_gpus_sum()
         if summed is None:
@@ -5518,8 +5526,8 @@ def _list_gpus_reading(deadline: Optional[float] = None, *,
     return list_gpus(), GPU_PROBE_OK
 
 
-def vram_capacity_joined() -> tuple:
-    """``(info, status)`` from :func:`vram_capacity` for a caller deciding a
+def vram_capacity_joined(*, llama: bool = False) -> tuple:
+    """``(info, status)`` from :func:`vram_capacity`, with its *llama*, for a caller deciding a
     model's placement off the event loop. It joins a probe already in flight
     (``wait_for_inflight``) instead of answering :data:`GPU_PROBE_BUSY` with
     the last reading, so it can block up to :func:`list_gpus`' default
@@ -5535,6 +5543,8 @@ def vram_capacity_joined() -> tuple:
         kw["return_status"] = True
         if all(_takes_kwarg(f, "wait_for_inflight") for f in chain):
             kw["wait_for_inflight"] = True
+    if llama and _takes_kwarg(vram_capacity, "llama"):
+        kw["llama"] = True
     result = vram_capacity(**kw)
     if isinstance(result, tuple) and len(result) == 2:
         return result

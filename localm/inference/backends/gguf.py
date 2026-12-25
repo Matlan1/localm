@@ -1220,7 +1220,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                                      default_split_main_gpu, fit_main_gpu, llama_settings,
                                      resolve_auto_split_ratios, resolve_gpu_split,
                                      load_gpu_total as load_gpu_total_of,
-                                     single_gpu_placement)
+                                     single_gpu_index, single_gpu_placement)
         self._split_fit_note = ""
         self._fit_source_index = {}
         self.load_gpu_index = None
@@ -1271,9 +1271,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         elif placement is not None:
             worker_split, main_gpu = placement.mapping, placement.main_gpu
             if len(placement.mapping) == 1:
-                from localm.discover import single_gpu_index
-                self.load_gpu_index = single_gpu_index(
-                    configured, gpus=[], quiet=True)
+                self.load_gpu_index = single_gpu_index(configured, gpus=[], quiet=True)
         elif not auto_ratios and not keep_default:
             plan = self._implicit_split_fit(gpu_layers)
             if plan is not None and plan.tensor_split:

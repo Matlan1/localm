@@ -63,8 +63,7 @@ class Unfit(NamedTuple):
 
 def _nvidia_cards() -> tuple[list, tuple]:
     """Every NVIDIA card in the order of the PCI bus, and the CUDA version of the driver.
-    Raises FileNotFoundError without NVML, OSError or AttributeError when one of them cannot
-    be read."""
+    Raises FileNotFoundError without NVML, OSError or AttributeError when it does not answer."""
     try:
         lib = ctypes.CDLL("nvml.dll" if sys.platform == "win32" else "libnvidia-ml.so.1")
     except OSError as e:
@@ -89,7 +88,8 @@ def _nvidia_cards() -> tuple[list, tuple]:
         place = [int.from_bytes(pci.raw[at:at + 4], "little") for at in (16, 20, 24)]
         cards.append((place, Card(name.value.decode("utf-8", "replace"), f"{major.value}.{minor.value}",
                                   place[1], uuid.value.decode("ascii"))))
-    return [c for _place, c in sorted(cards, key=lambda c: c[0])], (version.value // 1000, version.value % 1000 // 10)
+    cards.sort(key=lambda c: c[0])
+    return [c for _place, c in cards], (version.value // 1000, version.value % 1000 // 10)
 
 
 def _entries(value: Optional[str]) -> list:
@@ -147,8 +147,7 @@ def _amd_cards(folders: tuple) -> list:
 
 def _read(engine: Engine, amd: list) -> dict:
     """Read the cards (*amd*: :func:`_separate_amd_cards`) and judge them for *engine*:
-    ``{"unfit", "show", "note"}``, *show* being what the first visibility variable gets and
-    *note* a sentence for the person."""
+    ``{"unfit", "show" (for the first visibility variable), "note" (for the person)}``."""
     if engine.maker == "nvidia":
         cards, driver = linux_gpus._bounded(_nvidia_cards, _NVML_LIMIT_S)
         shown = _shown_nvidia(cards)
@@ -174,9 +173,8 @@ def _read(engine: Engine, amd: list) -> dict:
 
 def answer(engine: Optional[Engine], *, ask: bool = False, kept: bool = True) -> dict:
     """What :func:`_read` answers for *engine*: the *kept* answer, else with *ask* (blocks) a new
-    one. {} without either, in a process that hides every card of the maker ("-1"), and when the
-    cards cannot be read, which is kept as well. A kept answer about AMD cards also serves *ask*
-    as long as :func:`_separate_amd_cards` names the same ones. Never raises."""
+    one. {} without either, where every card is hidden ("-1"), and, kept as well, when the cards
+    cannot be read. For AMD the last one serves while :func:`_separate_amd_cards` is the same."""
     if engine is None:
         return {}
     seen = [os.environ.get(name) for name in _VISIBLE[engine.maker]]
@@ -208,9 +206,8 @@ def unfit_cards(engine: Optional[Engine], *, ask: bool = False) -> list:
 
 
 def hide_unfit_cards(engine: Optional[Engine]) -> None:
-    """Hide the :func:`unfit_cards` from this process, before it loads a library of the engine, by
-    narrowing what the visibility variable shows. It goes by the same :func:`answer` as the plan
-    of the load."""
+    """Hide the :func:`unfit_cards` from this process, before it loads a library of the engine. It
+    goes by the same :func:`answer` as the plan of the load."""
     found = answer(engine, ask=True)
     if engine is not None and found.get("unfit"):
         os.environ.pop("CUDA_VISIBLE_DEVICES", None)    # HIP reads it as well
