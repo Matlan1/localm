@@ -3800,8 +3800,9 @@ export const I18N_EN = {
   "settings.comfy.setupFailed": "Setup failed",
 
   // ---- Settings > Owner key ----
-  "settings.ownerKey.signOutButton": "Sign out every browser",
-  "settings.ownerKey.signOutBody": "Every browser has to sign in with a key again, this one too. Keep your key at hand, or generate a new one first. If somebody else knows the key, generate a new one first in any case.",
+  "settings.ownerKey.signOutButton": "New key, sign out all other browsers",
+  "settings.ownerKey.signOutBody": "LocaLM makes a new owner key, shows it here and signs out all other browsers at once. They have to sign in again; this one stays signed in. Your other keys keep working. This helps when a device is lost or somebody else knows the key.",
+  "settings.ownerKey.signedOut": "All other browsers are signed out.",
   "settings.ownerKey.signOutFailed": "The browsers were not signed out. Try again.",
   "settings.ownerKey.title": "Owner key",
   "settings.ownerKey.intro":

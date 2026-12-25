@@ -223,40 +223,49 @@ class TestClearRouteDoesNotClaimSuccess:
         c.cookies.set(hs.SESSION_COOKIE, sid)
         return c, {hs.CSRF_HEADER: c.get("/api/session").json()["csrf"]}
 
-    def test_every_browser_is_signed_out_and_the_keys_stay(self, runner):
+    ROTATE = "/api/auth/key/rotate"
+
+    def test_a_new_key_signs_out_every_other_browser_at_once(self, runner):
         from localm import auth, sessions
         auth.set_api_key(KEY)
         device = auth.create_key("phone", [S.CHAT])["key"]
         mine, lost = _mint_owner_session(), _mint_owner_session()
         c, csrf = self._browser(mine)
 
-        r = c.post("/api/auth/sessions/clear", headers=csrf)
+        r = c.post(self.ROTATE, headers=csrf, json={"sign_out": True})
 
-        assert r.status_code == 200 and r.json() == {"signed_out": 2}
+        body = r.json()
+        assert r.status_code == 200 and body["rotated"] is True and body["signed_out"] == 2
+        assert body["key"] != KEY and auth.get_api_key() == body["key"]
         assert sessions.lookup(mine) is None and sessions.lookup(lost) is None
-        assert auth.get_api_key() == KEY and auth.key_grant(device) is not None
-        assert c.get("/api/session").json()["authed"] is False
+        assert auth.key_grant(device) is not None, "other keys stay"
+        state = c.get("/api/session").json()
+        assert state["authed"] is True and S.ADMIN in state["scopes"], "this browser is signed in again"
 
-    def test_a_failed_sign_out_of_every_browser_says_none(self, runner, monkeypatch):
+    def test_a_new_key_alone_leaves_every_browser_signed_in(self, runner):
+        from localm import auth, sessions
+        auth.set_api_key(KEY)
+        mine, other = _mint_owner_session(), _mint_owner_session()
+        c, csrf = self._browser(mine)
+        assert "signed_out" not in c.post(self.ROTATE, headers=csrf, json={}).json()
+        assert sessions.lookup(mine) is not None and sessions.lookup(other) is not None
+
+    def test_a_program_with_the_key_gets_no_browser_session(self, runner):
+        from localm import auth
+        auth.set_api_key(KEY)
+        _mint_owner_session()
+        r = self._client().post(self.ROTATE, headers={"Authorization": f"Bearer {KEY}"}, json={"sign_out": True})
+        assert r.json()["signed_out"] == 1 and "set-cookie" not in r.headers
+
+    def test_a_failed_sign_out_with_a_new_key_says_none(self, runner, monkeypatch):
         from localm import auth, sessions
         auth.set_api_key(KEY)
         sid = _mint_owner_session()
         c, csrf = self._browser(sid)
-        _store_writes_fail(monkeypatch)
-        r = c.post("/api/auth/sessions/clear", headers=csrf)
-        assert r.status_code == 200 and r.json() == {"signed_out": None}
+        monkeypatch.setattr(sessions, "revoke_all", lambda: None)
+        r = c.post(self.ROTATE, headers=csrf, json={"sign_out": True})
+        assert r.json()["signed_out"] is None and auth.get_api_key() == r.json()["key"]
         assert "set-cookie" not in r.headers and sessions.lookup(sid) is not None
-
-    def test_only_the_owner_signs_out_every_browser_and_only_from_the_page(self, runner):
-        from localm import auth, sessions
-        auth.set_api_key(KEY)
-        minter = auth.create_key("minter", [S.CHAT, S.CONFIG_WRITE])["key"]
-        sid = _mint_owner_session()
-        c, _csrf = self._browser(sid)
-        assert c.post("/api/auth/sessions/clear").status_code == 403, "no CSRF token"
-        r = self._client().post("/api/auth/sessions/clear", headers={"Authorization": f"Bearer {minter}"})
-        assert r.status_code == 403
-        assert sessions.lookup(sid) is not None
 
     def test_a_clean_logout_reports_no_warnings(self, runner):
         from localm import auth, sessions

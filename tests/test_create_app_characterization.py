@@ -169,7 +169,6 @@ _KERNEL_ROUTES = {
     ("api", "POST", "/api/session/logout"): (),
     ("api", "POST", "/api/auth/key/clear"): ("scope:admin",),
     ("api", "POST", "/api/auth/key/rotate"): ("scope:admin",),
-    ("api", "POST", "/api/auth/sessions/clear"): ("scope:admin",),
     # routes/config.py
     ("api", "GET", "/v1/config"): ("any:config:read|chat",),
     ("api", "GET", "/v1/config/schema"): ("scope:config:read",),
@@ -335,7 +334,6 @@ _HIDDEN_FROM_SCHEMA = {
     ("GET", "/whoami"),
     ("POST", "/api/auth/key/clear"),
     ("POST", "/api/auth/key/rotate"),
-    ("POST", "/api/auth/sessions/clear"),
     ("POST", "/api/session"),
     ("POST", "/api/session/logout"),
     ("POST", "/v1/instances/cooperate-unload"),

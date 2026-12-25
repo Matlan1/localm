@@ -8,6 +8,7 @@ find them there.
 
 from __future__ import annotations
 
+import contextlib
 import json
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -231,17 +232,15 @@ def register(app: FastAPI, ctx) -> None:
         _dbg.info("owner API key cleared via /api/auth/key/clear; session invalidated")
         return {"cleared": True, "warnings": [], "still_protected": still_protected}
 
-    @app.post("/api/auth/sessions/clear",
-              dependencies=[Depends(require_scope(scopes.ADMIN))],
-              include_in_schema=False)
-    async def sign_out_every_browser(request: Request, response: Response):
-        """Sign out every browser, the caller's included; keys stay. ``signed_out`` is
-        how many sessions ended, None when none did because the store could not be written."""
-        from localm import sessions
-        ended = await run_in_threadpool(sessions.revoke_all)
-        if ended is not None:
-            await run_in_threadpool(_hs.end_sessions, request, response)
-        return {"signed_out": ended}
+    def _sign_in_again(request: Request, response: Response) -> None:
+        """A new session for the owner's browser; when it cannot be stored (logged there), the browser asks for the key."""
+        from localm import auth
+        key = auth.get_api_key() or ""
+        grant = auth.key_grant(key)
+        if grant is not None:
+            with contextlib.suppress(HTTPException):
+                _hs.start_session(request, response, scopes=grant[0], key_hash=auth._hash_key(key), fs_access=grant[1],
+                                  rag_roots=grant[2], owner_key_minted=auth._is_owner_key(key))
 
     @app.post("/api/auth/key/rotate",
               dependencies=[Depends(require_scope(scopes.ADMIN))],
@@ -274,7 +273,8 @@ def register(app: FastAPI, ctx) -> None:
         CSRF needs no check here: ``_enforce_request`` already requires a valid
         ``X-CSRF-Token`` for any cookie-sourced unsafe method.
 
-        Browser sessions are NOT revoked, matching ``localm key generate`` and
+        ``"sign_out": true`` ends every browser session too (``signed_out``: how many, None when none could be)
+        and gives a cookie caller a new one. Without it browser sessions are NOT revoked, matching ``localm key generate`` and
         ``localm key set``: sessions are decoupled from the key value so a roll
         does not sign the GUI out. The command that DOES revoke is ``localm key
         recover``, the local compromise path.
@@ -355,6 +355,13 @@ def register(app: FastAPI, ctx) -> None:
                                           key_hash=auth._hash_key(key), fs_access="host",
                                           owner_key_minted=auth._is_owner_key(key)))
 
+        extra = {}
+        if payload.get("sign_out") is True:
+            from localm import sessions
+            extra = {"signed_out": await run_in_threadpool(sessions.revoke_all)}
+            if extra["signed_out"] is not None and _request_token(request)[1] == "cookie":
+                await run_in_threadpool(_sign_in_again, request, response)
+
         from localm.debuglog import logger as _dbg
         # Never the key itself, and no filesystem path: this log is attached to bug
         # reports. Only that a rotation happened and whether it took effect.
@@ -365,7 +372,7 @@ def register(app: FastAPI, ctx) -> None:
         # caller reading only the status code must not conclude the credential
         # changed. The warnings are path-free and carry no OS exception text.
         return {"rotated": not warnings, "active": active, "key": key,
-                "warnings": warnings}
+                "warnings": warnings, **extra}
 
     @app.get("/api/session", include_in_schema=False)
     async def session_state(request: Request, response: Response):

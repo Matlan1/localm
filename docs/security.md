@@ -93,7 +93,7 @@ localm config require_auth true
 
 ### If a key leaked
 
-- **The owner key:** under **Settings > Security > Owner key**, press **Generate new key**, copy it, and press **Sign out every browser**. `localm key recover` on the computer LocaLM runs on does both.
+- **The owner key:** under **Settings > Security > Owner key**, press **New key, sign out all other browsers** and copy the new key. `localm key recover` on the computer LocaLM runs on does the same.
   Other keys keep working. If the key is in `LOCALM_API_KEY`, change it there too.
 - **Another key:** revoke it under **Settings > Security > Keys & devices**, or with `localm key rm`.
 

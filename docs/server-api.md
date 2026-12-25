@@ -1204,7 +1204,7 @@ Scope: `admin`.
 
 **rotate** returns `rotated`, `key` (shown once), `active` and `warnings`. `active` is `false` when the server still uses another
 key, for example the one in `LOCALM_API_KEY`. Browsers stay signed in. If somebody else had the key, use `localm key recover`
-in a terminal, which signs them out. A key that is too short or has unusual characters is a `400`.
+in a terminal or send `"sign_out": true` too: both sign them out, and `signed_out` is how many (`null`: nobody, try again). A key that is too short or has unusual characters is a `400`.
 
 **clear** returns `cleared`, `warnings` and `still_protected`. `cleared` is `true` only if all keys and sessions are gone.
 `still_protected` is `null` when the server is now open, `"key"` when a key is left, for example the one in `LOCALM_API_KEY`, or
