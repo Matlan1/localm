@@ -2898,7 +2898,7 @@ export const I18N_EN = {
   "settings.field.startModel.option.none": "None, I pick one myself",
   "settings.field.thinking.label": "Thinking",
   "settings.field.thinking.help": "Whether a model thinks before it answers. Off is faster, on helps with hard questions. Only for models that can do it. Counts in chats, not in the coder.",
-  "settings.field.thinking.short": "Whether a model thinks before it answers. Off is faster, on helps with hard questions. Only for models that can do it. Counts in chats, not in the coding agent.",
+  "settings.field.thinking.short": "Whether a model thinks before it answers. Off is faster, on helps with hard questions. Only for models that can do it. Counts in chats, not in the coder.",
   "settings.field.thinking.option.auto": "As each model does by itself",
   "settings.field.thinking.option.on": "On",
   "settings.field.thinking.option.off": "Off",
