@@ -102,10 +102,9 @@ def test_a_damaged_file_goes_by_its_name(tmp_path):
 @pytest.mark.parametrize("as_folder", [False, True])
 def test_a_safetensors_model_given_as_a_path_shows_its_kind(tmp_path, variant, config, turbo,
                                                             as_folder):
-    from tests.test_acestep15_convert import _official
+    from tests.test_acestep15_convert import SIZED, _write
     folder = tmp_path / "song-model"
-    _official(folder)
-    (folder / "config.json").unlink(missing_ok=True)
+    _write(folder / "model.safetensors", SIZED)
     if config is not None:
         (folder / "config.json").write_text(json.dumps(
             {"model_type": "acestep", "hidden_size": 2048, "is_turbo": config}), encoding="utf-8")
