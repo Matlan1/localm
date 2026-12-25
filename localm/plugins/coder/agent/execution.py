@@ -3056,6 +3056,7 @@ class _ExecutionMixin:
         job = call.name == "check_shell_job"
         tests, args = self._session_tests, {"command": command} if job else call.args
         if job:
+            took = result.test_took
             began = next((files for at, files in reversed(tests.job_starts)
                           if at <= result.test_started), None)
         elif began is None:
