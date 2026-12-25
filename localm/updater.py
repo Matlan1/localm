@@ -1200,11 +1200,6 @@ _PACKAGES_REPAIR = (
         '            found[rel] = states if (own != f"{inner}/{folder}" or file in _READ\n'
         '                                    or _as_listed(site / folder / file, states)) else None\n'),
     (
-        '        return rel not in said or (\n'
-        '            "link" not in old and not {None, old["copy"]} & {s and s["sha256"] for s in said[rel]})\n',
-        '        return ".dist-info/" not in rel and (rel not in said or (\n'
-        '            "link" not in old and not {None, old["copy"]} & {s and s["sha256"] for s in said[rel]}))\n'),
-    (
         '        if removed or installed:\n'
         '            raise Refused("uv would still change packages: "\n'
         '                          + ", ".join(sorted({e[0] for e in removed + installed})))\n',
