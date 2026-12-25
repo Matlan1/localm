@@ -2974,7 +2974,7 @@ async def coder_job_get(job_id: str, request: Request, output_chars: int = 0):
     from localm.plugins.coder import jobctl
     job = _visible_job(request, job_id)
     stale = False
-    if job.state == "running":
+    if job.active:
         try:
             await run_in_threadpool_bounded(jobctl.ports, job,
                                             timeout=_PORT_SAMPLE_TIMEOUT_S)

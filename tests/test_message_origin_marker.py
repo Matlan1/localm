@@ -327,8 +327,8 @@ def test_no_note_of_a_message_reaches_a_backend():
             return iter(("ok",))
     engine.display_name, engine._backend = "m", Backend()
     rows = _protocol_messages_to_dicts([Message(role="user", content="[page]", origin="tool"),
-                                        Message(role="user", content="hi there", user_spans=[[0, 2]], again=True)])
-    assert {"origin", "user_spans", "again", "learn"} <= rows[0].keys() | rows[1].keys()
+                                        Message(role="user", content="hi there", user_spans=[[0, 2]], again=True, turns=["t1"])])
+    assert {"origin", "user_spans", "again", "turns", "learn"} <= rows[0].keys() | rows[1].keys()
     engine.count_messages_tokens(rows)
     engine.count_messages_tokens_exact(rows)
     list(engine.chat_stream(rows))

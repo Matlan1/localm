@@ -724,6 +724,26 @@ def test_a_card_answered_from_the_cli_or_a_job_that_ended_no_longer_holds(app, t
         assert not session.holds_job_card()
 
 
+def test_a_server_that_outlived_its_start_command_holds_its_session_and_is_sampled(app, tmp_path, monkeypatch):
+    with TestClient(app) as client:
+        _sid, session = _gui_session(client, tmp_path)
+        job_id = _job_in(client, session, tmp_path)
+        _opens_a_port(job_id)
+        job = bg.get_registry().get(job_id)
+        jobctl.stop(job)
+        sampled = []
+        monkeypatch.setattr(jobctl, "ports", lambda job: sampled.append(job.id))
+        job.state, job.left = "done", 1
+        _opens_a_port(job_id)
+        assert session.holds_job_card(), "nobody has answered for the server that still runs"
+        assert client.get(f"/api/coder/jobs/{job_id}", headers=OWNER).json()["left"] == 1
+        assert sampled == [job_id]
+        job.left = 0
+        assert not session.holds_job_card()
+        client.get(f"/api/coder/jobs/{job_id}", headers=OWNER)
+        assert sampled == [job_id]
+
+
 def test_a_card_nobody_answers_stops_holding_when_the_hold_runs_out(
         app, tmp_path, monkeypatch):
     from localm.plugins.coder import sessions as sessions_mod

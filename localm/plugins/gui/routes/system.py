@@ -9,6 +9,7 @@ rather than the shared ``ctx``.
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Optional
 
 from fastapi import Depends, FastAPI, Request
@@ -186,7 +187,7 @@ def register(app: FastAPI, ctx) -> None:
                 "canvas_navigation": canvas_navigation_allowed()}
 
     @app.get("/api/backend", dependencies=[Depends(require_scope(scopes.CONFIG_READ))])
-    async def gui_backend():
+    async def gui_backend(loading: str = ""):
         """The llama.cpp runtime backend actually installed on this box, the one
         localm loads (``in_use``, ``in_use_source``: "provisioned", "binary_dir"
         or "LLAMA_CPP_LIB"), every detected GPU vendor (``vendors``; ``vendor``
@@ -196,7 +197,9 @@ def register(app: FastAPI, ctx) -> None:
         (``unnamed_cards``), whether they could be read (``gpu_state``: "found",
         "none" or "unknown"), every build this system can install judged for them
         (``builds``: ``key``, ``verdict``, ``reason``, ``card``, ``found`` and
-        ``maker`` of ``localm.runtime_choice.Build``), plus enough hardware
+        ``maker`` of ``localm.runtime_choice.Build``), for *loading*, the name of a
+        model being loaded, whether the NVIDIA driver compiles the engine for this
+        machine's card at its first use (``driver_prepares_engine``), plus enough hardware
         context for Settings to show it and, at most, offer a dismissable hint -
         NEVER to auto-switch anything. An update must never
         silently re-provision a different backend than the one already
@@ -229,6 +232,18 @@ def register(app: FastAPI, ctx) -> None:
             unnamed: list = []
             builds: list = []
             gpu_state = "unknown"
+            prepares = False
+            if loading and use["backend"] == "cuda":
+                try:
+                    from localm.config import load_registry
+                    from localm.inference.engine import _is_gguf
+                    from localm.model_manager import _entry_path
+                    from localm.setup_llama.cuda import driver_compiles
+                    path = _entry_path(load_registry().get(loading) or {})
+                    prepares = path is not None and _is_gguf(str(path)) and driver_compiles(Path(use["dir"]))
+                except Exception as e:
+                    from localm.debuglog import logger as _dbg
+                    _dbg.debug("/api/backend: whether the driver prepares the engine is not known: %s", e)
             try:
                 det = hwdetect.detect()
                 vendors = list(det.vendors)
@@ -250,6 +265,7 @@ def register(app: FastAPI, ctx) -> None:
                     "warning": _loader.last_runtime_resolution_warning(),
                     "requested": choice["requested"] if choice else None,
                     "requested_reason": choice["reason"] if choice else None,
+                    "driver_prepares_engine": prepares,
                     "in_use": use["backend"], "in_use_source": use["source"]}
 
         return await loop.run_in_executor(get_plugin_executor(), _read)

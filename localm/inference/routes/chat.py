@@ -31,7 +31,7 @@ from fastapi import Depends, FastAPI, HTTPException, Request, Response
 import localm.inference.http_server as _hs
 from localm import scopes
 from localm.inference.backends.base import (
-    RAW_PROMPT_UNSUPPORTED_MESSAGE, ContextCapacityExceededError, EmbedBatchTooLargeError,
+    RAW_PROMPT_UNSUPPORTED_MESSAGE, EmbedBatchTooLargeError,
     GrammarUnsupportedError,
     InvalidGrammarError, PretokenizerUnsafeInputError, RerankerHeadMissingError,
     RerankInputError,
@@ -1249,22 +1249,10 @@ def register(app: FastAPI, ctx) -> None:
                 # Backend errors map through the same table _complete uses; anything
                 # else falls through to the generic backstop.
                 try:
-                    try:
-                        text = await _generate_full(engine, messages, request,
-                                                    timing=timing,
-                                                    on_logprobs=lp_records.extend,
-                                                    **gen_kwargs)
-                    except ContextCapacityExceededError:
-                        capacity = await loop.run_in_executor(
-                            None, _hs.capacity_after_refusal, engine)
-                        if (isinstance(capacity, int) and capacity > 0
-                                and isinstance(prompt_tokens, int)
-                                and prompt_tokens > capacity):
-                            raise
-                        text = await _generate_full(engine, messages, request,
-                                                    timing=timing,
-                                                    on_logprobs=lp_records.extend,
-                                                    **gen_kwargs)
+                    text = await _generate_full(engine, messages, request,
+                                                timing=timing,
+                                                on_logprobs=lp_records.extend,
+                                                **gen_kwargs)
                 except LoadBusyError:
                     raise
                 except _hs._BACKEND_ERROR_TYPES as e:

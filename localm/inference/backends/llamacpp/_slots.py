@@ -223,7 +223,8 @@ class SlotScheduler:
     *ops* is the native seam (:class:`LlamaSlotOps` for a loaded model):
     ``lock()``, ``stopped()``, ``capacity()``, ``max_capacity()``,
     ``ceiling_by_memory()``,
-    ``target_ctx(n)``, ``vram_fit(n)``, ``recreate(n, offload_kqv)``,
+    ``target_ctx(n)``, ``vram_fit(n)``, ``ram_refusal(n, offload_kqv)``,
+    ``recreate(n, offload_kqv)``,
     ``rightsize(need, others)``, ``step_reserve(need, step, others)``,
     ``note_decode(steps, seconds, depth)``,
     ``n_batch()``, ``decode(entries)`` and ``decode(entries, stop)``,
@@ -689,7 +690,9 @@ class SlotScheduler:
     def _fit(self, need: int, slot: _Slot, whole: Optional[int] = None) -> Any:
         """True when *need* cells fit beside the active replies (after dropping
         idle caches or growing the context), ``_WAIT`` when the request has to
-        wait for active replies, or the exception a failed growth raised. When
+        wait for active replies, or the exception a failed growth raised. With
+        no active reply, a growth system RAM cannot hold is refused before any
+        cache is dropped. When
         *whole* (the request's whole reservation) is more than *need*, a growth
         whose context cannot be created with the KV cache in VRAM is retried
         with it in system RAM, sized for *whole*."""
@@ -717,6 +720,8 @@ class SlotScheduler:
         decision = self._ops.vram_fit(target)
         if busy and (decision is False or not self._ram_fits(target, True)):
             return _WAIT
+        if not busy and not self._ram_fits(target, decision is not False, 0):
+            return self._ops.ram_refusal(target, decision is not False)
         ram_target = None
         if whole is not None and whole > need and decision is not False:
             ram_target = self._ops.target_ctx(committed + whole)
@@ -1457,6 +1462,9 @@ class LlamaSlotOps:
             return True
         return check(target, offload_kqv, int(carried), self.capacity(),
                      llm._offload_kqv is not False) == "fits"
+
+    def ram_refusal(self, target: int, offload_kqv: bool) -> ContextCapacityExceededError:
+        return self._llm._ram_refusal(target, offload_kqv)
 
     def take_kv_ram_notice(self) -> Optional[int]:
         return self._llm.take_kv_ram_notice()
