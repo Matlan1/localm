@@ -91,6 +91,14 @@ def files(root) -> dict:
     return out
 
 
+def is_changed(stated: dict, rel: str, found: dict) -> bool:
+    """Whether the file *rel* with the checksum and size *found* is not the one the installed
+    release states (*stated*, its ``files``): what LocaLM's own check calls changed, and an
+    update the person's own. False for a file the release does not state."""
+    entry = stated.get(rel)
+    return entry is not None and any(found.get(k) != entry[k] for k in ("sha256", "size"))
+
+
 def tops(manifest: dict) -> set:
     """The top-level entries the stated files belong to, plus the statement."""
     return {rel.split("/", 1)[0] for rel in manifest["files"]} | {NAME}

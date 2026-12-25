@@ -133,7 +133,8 @@ def check(root, update_id: str, say: Callable[[str], None]) -> int:
             raise mover.Refused("the new version carries no list of its files")
         old = _statement(root)
         plan = mover.plan_files(root, update_id, statement["files"],
-                                old["files"] if old else None, protect=_protect(root))
+                                old["files"] if old else None, protect=_protect(root),
+                                checked=_is_of(old, root))
         out["edited"] = sorted(op.path for op in plan.ops if op.edited and op.old is not None)
         uv = restoring.find_uv(root)
         if uv is None:
@@ -156,6 +157,16 @@ def _statement(folder: Path) -> Optional[dict]:
     package = shared.update_package
     raw = disk.read_file(folder / package.NAME, package.MAX_BYTES)
     return package.parse(raw.decode("utf-8")) if raw else None
+
+
+def _is_of(statement: Optional[dict], root: Path) -> bool:
+    """Whether *statement* is the one of the version installed at *root*, without which
+    LocaLM's own check (``localm.integrity``) compares nothing."""
+    try:
+        return statement is not None and statement["version"] == (
+            root / "VERSION").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        return False
 
 
 def _protect(root: Path) -> list:
@@ -300,6 +311,7 @@ class Applier:
             # Into a release without the gate, the gate files go in a plan of their own
             # after every other step (mover.GATE_FILES_LAST).
             plan = mover.plan_files(self.root, self.id, *files, protect=_protect(self.root),
+                                    checked=_is_of(old, self.root),
                                     **({"swap": (), "among": mover.is_not_gate}
                                        if self.older else {}))
             mover.write_plan(self.root, self.id, plan)

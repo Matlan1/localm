@@ -658,14 +658,15 @@ def plan_gate(root, update_id: str, part: int, new_files: Mapping,
 
 def plan_files(root, update_id: str, new_files: Mapping, old_files: Optional[Mapping] = None, *,
                swap: Iterable[str] = GATE_FILES, protect: Iterable[str],
-               among: Optional[Callable[[str], bool]] = None) -> Plan:
+               among: Optional[Callable[[str], bool]] = None, checked: bool = True) -> Plan:
     """The plan that turns the install at *root* into the release extracted in
     ``<id>/new``. Reads only.
 
     *new_files* and *old_files* map the paths of the new release and of the
     installed one to ``{"sha256", "size"}`` (the ``files`` of their statements).
-    A file only *old_files* names is removed; with None nothing is removed and every
-    file that differs counts as the user's own. *swap* are the paths that go first,
+    A file only *old_files* names is removed; with None nothing is removed. A file is the
+    user's own when LocaLM's own check calls it changed (``update_package.is_changed``);
+    none is when that check has nothing to compare with (not *checked*). *swap* are the paths that go first,
     in that order, and are never absent. *among*: only the paths it is true for are
     planned (an update whose files go in two plans). *protect* are the user's own folders below
     *root* besides the ones no update touches (a data or models folder kept there),
@@ -695,11 +696,7 @@ def plan_files(root, update_id: str, new_files: Mapping, old_files: Optional[Map
             raise Refused(f"{rel} of the new version is missing or damaged")
 
     def edited(rel: str, old: dict) -> bool:
-        if rel == package.NAME:
-            return False
-        if old_files is None:
-            return True
-        return rel not in old_files or differs(old, old_files[rel])
+        return checked and package.is_changed(dict(old_files or {}), rel, old)
 
     plan = build(a, FILES, number, new,
                  [rel for rel in old_files or () if covered(rel)],
