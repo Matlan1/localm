@@ -40,3 +40,14 @@ def test_the_lock_agrees_with_the_cap():
     assert hub, "huggingface-hub is missing from uv.lock"
     for p in hub:
         assert _base_requirement("huggingface-hub").specifier.contains(p["version"]), p
+
+
+def test_the_way_back_to_an_older_version_stays_open():
+    """The update programs of 0.3.4 to 0.3.7b2, which carry out the way back to those versions,
+    see the older packages in front of the installed ones. opentelemetry has no __init__.py, so
+    Python joins both folders, and opentelemetry/logs, new in 1.46, is found beside an
+    environment_variables that lacks what it imports: fastapi does not load, and the way back
+    is refused."""
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    found = [p["version"] for p in lock["package"] if p["name"] == "opentelemetry-api"]
+    assert len(found) == 1 and tuple(int(n) for n in found[0].split(".")[:2]) < (1, 46), found

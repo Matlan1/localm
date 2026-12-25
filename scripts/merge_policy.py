@@ -42,6 +42,7 @@ to its job.
         --plan plan.json --shards shard-out --result lint=success \
         --result gui-tests=skipped --result test=skipped --result proxy-tests=skipped \
         --result voice-stack=skipped --result optional-stacks=skipped \
+        --result real-update=skipped \
         --scope '{"lint": {"ubuntu-latest": "run"}, ...}' \
         --result mutation-scope=success --result mutation-test=skipped         [--mutation-modules '["auth"]'] [--files ...]
 
@@ -77,7 +78,7 @@ import tests_since  # noqa: E402
 
 LABEL = "full-ci"
 #: The jobs that run only when mutation-scope decided so.
-SCOPED = ("lint", "gui-tests", "proxy-tests", "voice-stack", "optional-stacks")
+SCOPED = ("lint", "gui-tests", "proxy-tests", "voice-stack", "optional-stacks", "real-update")
 PLAN, SHARD = GATE = ("python-pr-gate-plan", "python-pr-gate-shard")
 JOBS = (*GATE, *SCOPED, "test", "mutation-scope", "mutation-test")
 ALWAYS_REQUIRED = ("mutation-scope",)

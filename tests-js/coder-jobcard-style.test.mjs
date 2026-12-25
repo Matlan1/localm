@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-// The job card reads on both themes (the address uses the theme's link colour,
-// Stop is the themed danger button) and a turn that reasoned and then called a tool
+// The line of a background job reads on both themes (the address uses the theme's link
+// colour, Stop is the themed danger button) and a turn that reasoned and then called a tool
 // shows "Thoughts", not "Thinking...", once it is over.
 
 import { test } from "node:test";
@@ -10,7 +10,7 @@ import { loadApp } from "./harness.mjs";
 
 const css = readFileSync(new URL("../localm/plugins/gui/static/style.css", import.meta.url), "utf8");
 
-test("the job card's address is a link in the theme's link colour and Stop is the themed danger button", () => {
+test("the job line's address is a link in the theme's link colour and Stop is the themed danger button", () => {
   const { window } = loadApp();
   const row = window.buildCoderJobRow({ id: "job_s", label: "x", state: "running",
     disposition: "with_run", ports: [{ url: "http://localhost:8080" }] });
