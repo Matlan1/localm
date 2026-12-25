@@ -1568,6 +1568,8 @@ class IsolatedEmbedder(VramSizingMixin):
     # set by get_embedder. get_embedder compares it with the config on every
     # call; vectors it produces are labelled with it (EmbeddedVectors).
     loaded_spec: Optional[str] = None
+    # The installed runtime the worker was started with; None before a load.
+    _runtime: Optional[list] = None
 
     @property
     def english_only(self) -> bool:
@@ -1924,7 +1926,7 @@ class IsolatedEmbedder(VramSizingMixin):
                             "unload", name)
                 raise RuntimeError(self._stopped_message()) from exc
             from localm.inference.backends.llamacpp._loader import runtime_replaced_since
-            if runtime_replaced_since(self._runtime):
+            if self._runtime is not None and runtime_replaced_since(self._runtime):
                 self._reload()
                 self._close_if_stopped()
                 return call(self._runner)
