@@ -338,10 +338,12 @@ def contained_pip_env(base: Optional[dict] = None) -> dict:
     and ``python -m pip install`` second; BOTH tools cache to a per-user location
     outside the data dir when left to their defaults, so BOTH ``PIP_CACHE_DIR`` and
     ``UV_CACHE_DIR`` are set here - pinning only one still leaks via the other. Both
-    OVERRIDE any ambient value (see ``cache_dir()``). Callers pass the returned dict
+    OVERRIDE any ambient value (see ``cache_dir()``). uv checks servers with the
+    certificates of :func:`localm.selfcmd.uv_certificates`. Callers pass the returned dict
     as ``subprocess``'s ``env=``; a subprocess that runs neither tool simply ignores
-    the two extra vars."""
-    env = dict(os.environ if base is None else base)
+    the extra vars."""
+    from localm import selfcmd
+    env = selfcmd.uv_certificates(dict(os.environ if base is None else base))
     env["PIP_CACHE_DIR"] = str(pip_cache_dir())
     env["UV_CACHE_DIR"] = str(uv_cache_dir())
     return env
