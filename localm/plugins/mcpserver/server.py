@@ -440,8 +440,8 @@ class EngineCache:
         name = next(iter(auto_chat_candidates(reg)), None)
         if name is None:
             raise ValueError(
-                "No chat model registered (all registered models are type 'unknown'). "
-                "Name one explicitly, or set a model's type with 'localm set-type'.")
+                "No chat model registered. Download one with pull_model, or name a "
+                "registered model of type 'unknown' explicitly.")
         return name
 
     def route(self, requested: Optional[str], messages: list, *,

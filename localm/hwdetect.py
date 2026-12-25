@@ -453,10 +453,12 @@ def in_processor(label: str) -> bool:
 
 
 def separate_cards(det: Detection) -> list:
-    """The display names of the graphics cards of *det* that are not graphics inside a
-    processor (:func:`in_processor`); ``["NVIDIA"]`` for an NVIDIA card without a name."""
-    cards = [label for label in det.gpu_labels if not in_processor(label)]
-    return cards or (["NVIDIA"] if "nvidia" in det.vendors else [])
+    """The graphics cards of their own of *det* (:func:`separate_card_vendors`), by display
+    name, or by maker when none has a name."""
+    makers = separate_card_vendors(det)
+    named = [label for label in det.gpu_labels
+             if label_vendor(label) in makers and not in_processor(label)]
+    return named or [maker.upper() for maker in makers]
 
 
 def _linux_probe_error() -> str:

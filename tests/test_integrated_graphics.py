@@ -29,7 +29,9 @@ HYBRID = hwdetect.Detection(vendors=["nvidia", "intel"],
     (hwdetect.Detection(vendors=["amd"], gpu_labels=["AMD Radeon 780M Graphics"]), []),
     (hwdetect.Detection(vendors=["amd"], gpu_labels=["AMD Radeon RX 9070 XT"]),
      ["AMD Radeon RX 9070 XT"]),
-    (hwdetect.Detection(vendors=["nvidia"]), ["NVIDIA"]),
+    (hwdetect.Detection(vendors=["amd"], gpu_labels=["AMD Custom GPU 0405"],
+                        gpu_archs=["gfx1033"]), []),
+    (hwdetect.Detection(vendors=["amd"], gpu_archs=["gfx1201"]), ["AMD"]),
     (hwdetect.Detection(), []),
 ])
 def test_separate_cards(det, cards):
@@ -39,11 +41,11 @@ def test_separate_cards(det, cards):
 DRIVER = textwrap.dedent("""\
     import sys
     from localm.inference.backends.llamacpp import _loader
-    devices = {devices!r}
+    registered = {devices!r}
     _loader.load_lib = lambda: None
-    _loader.compute_devices = lambda: [(name, kind) for name, kind, _ in devices]
+    _loader.compute_devices = lambda: [(name, kind) for name, kind, _ in registered]
     _loader.has_gpu_device = lambda: _loader.classify_gpu_devices(
-        [(kind, backend) for _, kind, backend in devices])
+        [(kind, backend) for _, kind, backend in registered])
     exec(compile(sys.argv[1], "<probe>", "exec"))
 """)
 CPU = ("CPU", 0, "CPU")
@@ -74,6 +76,15 @@ def test_integrated_graphics_pass_only_without_a_separate_card(monkeypatch, det,
     if not ok:
         assert "registered no GPU device (registered: Vulkan0, CPU)" in detail
         assert "NVIDIA GeForce RTX 4070 Laptop GPU" in detail
+
+
+def test_setup_names_the_separate_card_that_is_missing(monkeypatch, capsys):
+    from localm.setup_llama import load_probe, provision
+    detail = f"registered no GPU device; {load_probe._ONLY_INTEGRATED}AMD Radeon RX 9070 XT"
+    monkeypatch.setattr(sl, "_native_gpu_loads_ok", lambda: (False, detail))
+    provision._note_vulkan_without_gpu()
+    out = " ".join(capsys.readouterr().out.split())
+    assert "does not find AMD Radeon RX 9070 XT" in out and "run on the CPU" not in out
 
 
 def _verdict(monkeypatch, capsys, devices, has_gpu, det):

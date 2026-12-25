@@ -172,6 +172,8 @@ def _cfg(**over):
 def _server(default_model="stub-model", enable_images=True):
     engines = EngineCache(default_model=default_model,
                           engine_factory=_stub_engine_factory)
+    if default_model:
+        engines.get(default_model)
     return MCPStdioServer(build_tools(engines, enable_images=enable_images)), engines
 
 

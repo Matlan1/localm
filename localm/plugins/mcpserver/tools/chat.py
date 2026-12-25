@@ -141,6 +141,7 @@ def answer_with(engines: EngineCache, decision, run):
 
 
 _CONFIGURED_EMBEDDER = "configured"
+_NO_EMBEDDER = "No embedding model is installed. Call setup_embeddings first."
 
 
 def _named_embedding_path(model: Optional[str]) -> Optional[str]:
@@ -280,7 +281,8 @@ def build(engines: EngineCache) -> dict[str, dict]:
                 # Evicted between the fetch and the pin: fetched once more.
                 vecs = _embed_once()
         except NotImplementedError as e:
-            return _text_result(str(e), is_error=True)
+            text = _NO_EMBEDDER if "setup-embeddings" in str(e) else str(e)
+            return _text_result(text, is_error=True)
         return _text_result(json.dumps(vecs))
 
     def rerank(args: dict) -> dict:

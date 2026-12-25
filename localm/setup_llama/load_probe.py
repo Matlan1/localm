@@ -163,6 +163,7 @@ _LOAD_PROBE_LIMIT_S = 300
 _PROBE_NO_GPU_DEVICE = 90
 # The only GPU devices are graphics inside the processor.
 _PROBE_ONLY_INTEGRATED = 91
+_ONLY_INTEGRATED = "it found only the graphics inside the processor, not "
 
 
 _GPU_LOAD_PROBE_CODE = f"""\
@@ -327,8 +328,8 @@ def _native_gpu_loads_ok(env: Optional[dict] = None) -> tuple:
         if not missing:
             return True, ""
         return False, ("the runtime loaded but registered no GPU device "
-                       f"(registered: {(r.stdout or '').strip()}); it found only the graphics "
-                       f"inside the processor, not {', '.join(missing)}")
+                       f"(registered: {(r.stdout or '').strip()}); "
+                       f"{_ONLY_INTEGRATED}{', '.join(missing)}")
     if r.returncode == _PROBE_NO_GPU_DEVICE:
         lines = [ln.strip() for ln in (r.stdout or "").splitlines() if ln.strip()]
         registered = lines[0] if lines else "none"

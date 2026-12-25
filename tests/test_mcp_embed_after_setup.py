@@ -3,6 +3,7 @@
 also when no chat model is registered, and the downloaded model joins the model list."""
 
 import json
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -37,6 +38,16 @@ def test_embed_works_after_setup_without_a_chat_model(downloaded, monkeypatch):
     after = tools["embed"]["handler"]({"texts": ["a", "b"]})
     assert not after["isError"], _text(after)
     assert json.loads(_text(after)) == [[0.5, 1.0], [0.5, 1.0]]
+
+
+def test_embed_with_a_chat_model_and_no_search_model_names_the_tool_to_call():
+    engine = MagicMock(active_requests=0, unloading=False)
+    engine.embed.side_effect = NotImplementedError(
+        "No embedding model. Run 'localm setup-embeddings'.")
+
+    tools = build_tools(EngineCache(default_model="m", engine_factory=lambda name: engine))
+    result = tools["embed"]["handler"]({"texts": ["a"]})
+    assert result["isError"] and "Call setup_embeddings first" in _text(result)
 
 
 def test_setup_adds_the_model_to_the_list_once(downloaded):
