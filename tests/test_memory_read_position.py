@@ -196,19 +196,19 @@ def test_the_clear_command_moves_the_place_of_an_empty_memory(home):
     assert "Nothing to clear" in said.output and position.read_up_to(path, "logs", 0) > NOW
 
 
-def _press_the_button(monkeypatch, model, *messages):
+def _press_the_button(monkeypatch, model, *messages, again=False):
     monkeypatch.setattr(plug, "_reload_if_unloaded", _nothing)
     monkeypatch.setattr(plug, "_live_engine", lambda: types.SimpleNamespace(loaded=True))
     monkeypatch.setattr("localm.inference.http_server.driving_engine", _pinned)
     monkeypatch.setattr("localm.inference.background_generation.background_complete", lambda _e, p, **_kw: model(p))
-    asyncio.run(plug.memory_consolidate(plug.MemoryConsolidate(messages=list(messages)) if messages else None, None))
+    asyncio.run(plug.memory_consolidate(plug.MemoryConsolidate(messages=list(messages) or None, again=again), None))
 
 
 def test_the_button_without_a_chat_reads_the_newest_words_again(home, monkeypatch):
     _log(home, "s1", (1, "user", "I'm a nurse in Leeds."))
     plug.synthesize_memory(_Model())
     _forget_all()
-    _press_the_button(monkeypatch, _Model())
+    _press_the_button(monkeypatch, _Model(), again=True)
     assert _facts() == ["User is a nurse in Leeds."]
 
 
