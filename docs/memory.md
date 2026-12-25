@@ -96,7 +96,8 @@ facts from one person's chat can end up in the memory of another.
   localm job add remember --memory --every 21600    # every 6 hours
   ```
 
-To stop the automatic part, turn off **Grow memory automatically** in **Settings > Privacy & data**. The button and the job still work.
+To stop the automatic part, turn off **Grow memory automatically** in **Settings > Privacy & data**. The button and the job still work, and
+read what you say meanwhile.
 
 ## How it picks facts for a reply
 

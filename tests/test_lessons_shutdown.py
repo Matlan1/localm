@@ -269,8 +269,11 @@ def test_the_stop_reply_counts_every_step_that_runs_before_the_unload(
 
 def test_a_step_added_to_the_teardown_without_a_counted_wait_fails_here():
     import ast
+    import importlib
     import inspect
 
+    # A step is counted when its module is loaded.
+    importlib.import_module("localm.plugins.coder.background")
     tree = ast.parse(inspect.getsource(hs._shutdown_teardown))
     stop = None
     for node in ast.walk(tree):

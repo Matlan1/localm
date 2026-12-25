@@ -547,6 +547,7 @@ PLACES = {
     "packagesHere": ("settings.title", "settings.group.server", "settings.field.bindHost.label", "models.action.packages"),
     "ownBuild": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),
     "embeddingModel": ("nav.models", "models.col.role"),
+    "goneFolders": ("knowledge.title", "knowledge.infoButton"),
     "setType": ("nav.models", "models.col.role"),
     "setRole": ("nav.models", "models.col.role"),
     "downloadEmbedding": ("knowledge.title",),

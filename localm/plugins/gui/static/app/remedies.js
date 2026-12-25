@@ -329,6 +329,8 @@ export const REMEDIES = {
     { "to": "remedy.setupRepairs", "says": [
       "Cannot decode the attached image: the Pillow imaging library is not installed in this localm environment. Install it into the same environment (uv pip install pillow) and try again",
       "Missing: huggingface-hub (run: uv pip install huggingface-hub)"] },
+    { "to": "remedy.goneFolders", "says": [
+      "If they are gone for good, localm removes them under \"info\" in the row of the collection on the Knowledge page"] },
     { "to": "remedy.setting", "key": "comfy_workdir", "group": "media", "may": "owner", "says": [
       "Point localm at your ComfyUI install so it can start it for you: localm config comfy_workdir \"<path-to-your-ComfyUI-folder>\""] },
     { "to": "remedy.setting", "key": "comfy_launch_cmd", "group": "media", "may": "owner", "says": [
