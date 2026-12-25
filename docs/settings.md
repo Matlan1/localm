@@ -328,7 +328,7 @@ The folders, the launch command and the address of a ComfyUI are for your own on
 | **ComfyUI output folder**<br>`output_dir`<br>*admin* | Where your ComfyUI saves its results. LocaLM needs it only to remove ComfyUI's copy. Blank uses the shared value, else the output folder in ComfyUI. | `comfy_output_dir`: `output` in the ComfyUI folder |
 | **Media VRAM swap**<br>`swap_policy` | Whether the chat model is unloaded to make room on the graphics card: "Automatic" (only if both do not fit), "Always" or "Never". With "Never" it can be slow or fail. Choices: Automatic (`auto`), Always (`always`), Never (`never`). | `model_swap_policy`: `auto` |
 | **Remove ComfyUI's copy after generating**<br>`delete_outputs` | Removes ComfyUI's own copy and its history entry after LocaLM has saved its own. Off by default; privacy mode always does it. | `comfy_delete_outputs`: `off` |
-| **Reload chat model after generating**<br>`reload_after` | Loads the chat model again as soon as everything is done. Off: only with your next message. Turn it off if you make many in a row. | `reload_llm_after_imagine`: `on` |
+| **Reload chat model after generating**<br>`reload_after` | Loads the chat model again as soon as the generation is finished. Off: only with your next message. Turn it off if you generate several in a row. | `reload_llm_after_imagine`: `on` |
 | `workflow` | The ComfyUI workflow this plugin uses, by name. On the page you choose it on the plugin's own page. | the one that comes with LocaLM |
 | `use_config_from` | Takes over the settings of another of the three plugins: `image`, `music` or `video`. | its own settings |
 

@@ -2551,8 +2551,8 @@ MEDIA_PLUGIN_FIELDS: list = [
                plugins=["music", "video"]),
     MediaField("reload_after", ("reload_llm_after_generate",), "reload_llm_after_imagine",
                Widget.TOGGLE, "Reload chat model after generating",
-               "Loads the chat model again as soon as everything is done. Off: only with your "
-               "next message. Turn it off if you make many in a row."),
+               "Loads the chat model again as soon as the generation is finished. Off: only with "
+               "your next message. Turn it off if you generate several in a row."),
 ]
 
 
