@@ -280,7 +280,7 @@ def test_a_long_answer_is_kept_whole_behind_what_the_person_said_about_themselve
 
 def test_a_hostile_answer_is_read_fast():
     start = time.perf_counter()
-    for text in ("a. " * 2600, "Ok. " * 1900, "|" * 7900, "```\n" * 1900, "**" * 3900, "? " * 3900, "1. " * 2600, "x " * 200000, "Ok. " * 60000):
+    for text in ("a. " * 2600, "Ok. " * 1900, "|" * 7900, "```\n" * 1900, "**" * 3900, "? " * 3900, "1. " * 2600, "x " * 200000, "Is it so? " * 20000):
         asked.ask_back("remember that", "Tell me about it", text)
     assert time.perf_counter() - start < 10
 
