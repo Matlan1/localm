@@ -99,6 +99,7 @@ async function onPlace(start, signal) {
 let followed = [];
 let watching = null;        // AbortController of the open or opening connection
 let watchTimer = null;
+let asking = false;         // this window has no place and looks from time to time
 let atWork = () => false;
 let pageLeft = false;       // the browser keeps the page for the Back button
 const bytes = new TextEncoder();
@@ -150,6 +151,7 @@ async function connect() {
     }
   }
   const hold = watchLocks ? !!place : wanted && !lastingHere;
+  asking = !hold;
   try {
     const query = new URLSearchParams(sources.map((s) => ["s", s.name === "live" ? s.name : `${s.name}:${s.at}`]));
     if (!hold) query.set("hold", "0");
@@ -234,6 +236,9 @@ export function boundedFetch(raw) {
     if (method === "POST" ? LASTING_POST.test(path) : method === "GET" && LASTING_GET.test(path)) {
       return onPlace(() => raw(input, init), init?.signal);
     }
-    return raw(input, init);
+    const answer = raw(input, init);
+    // What the person did shows at once, not at the next look.
+    if (method !== "GET" && asking && !document.hidden) answer.then(() => reopen(WATCH_GATHER_MS), () => {});
+    return answer;
   };
 }

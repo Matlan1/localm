@@ -165,6 +165,13 @@ test("seven windows hold five connections; the others ask and miss nothing", asy
   assert.equal(s.most, 5);
   const asks = s.asked.filter((x) => !x.hold).length;
   await until(() => s.asked.filter((x) => !x.hold).length > asks + 2, "a window without a place asks again");
+  for (const w of pages) w.eval("WATCH_ASK_MS = 60000");
+  await wait(150);
+  const before = s.asked.length;
+  await wait(150);
+  assert.equal(s.asked.length, before, "quiet between two looks");
+  for (const w of pages) await w.fetch("/api/coder/sessions/a/confirm", { method: "POST", body: "{}" });
+  await until(() => s.asked.length > before, "a window without a place looks at once after its own click");
   for (const r of all) {
     const numbers = r.events.map((e) => e.seq);
     assert.deepEqual(numbers, [...new Set(numbers)].sort((x, y) => x - y));
