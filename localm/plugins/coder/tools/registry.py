@@ -382,9 +382,8 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
             "List the classes, functions and methods a source file declares, "
             "each with its exact line span (L<first>-<last>). Use it on a large "
             "file before read_file, then read only the span you need with "
-            "read_file(path, offset, limit). Python is parsed exactly; other "
-            "languages are scanned by pattern and the result is labelled "
-            "approximate."
+            "read_file(path, offset, limit). What the parser cannot read is "
+            "scanned by pattern and marked, its end line is an estimate."
         ),
         params={
             "path": {"type": "string", "description": "Source file path (relative to cwd)", "required": True},

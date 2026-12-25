@@ -105,18 +105,18 @@ def test_python_outline_descends_into_if_try_and_match_blocks():
     assert by["conditional"].depth == 0
 
 
-def test_python_syntax_error_falls_back_to_regex_and_says_so():
+def test_a_python_file_with_a_syntax_error_is_read_with_the_grammar():
     broken = "def ok():\n    pass\n\nasync def also():\n    pass\n\nclass Broken(:\n    def m(self):\n        pass\n"
     out = outline_source(broken, ".py")
-    assert out.method == "regex"
-    texts = [e.text for e in out.entries]
-    assert texts[0] == "def ok()" and "async def also()" in texts
-    assert any(t.startswith("class Broken") for t in texts)
+    assert out.method == "parsed"
+    assert [(e.kind, e.text, e.start, e.end, e.depth) for e in out.entries] == [
+        ("function", "def ok()", 1, 2, 0), ("function", "async def also()", 4, 5, 0),
+        ("class", "class Broken(", 7, 9, 0), ("method", "def m(self)", 8, 9, 1)]
 
 
 def test_python_null_byte_does_not_raise():
     out = outline_source("def a():\n    pass\n\x00\n", ".py")
-    assert out.method in ("ast", "regex")
+    assert out.method in ("ast", "parsed")
 
 
 def test_empty_file_has_no_entries():
@@ -138,9 +138,10 @@ def test_a_utf8_bom_does_not_push_python_off_the_exact_parser():
     assert not any("fake" in e.text for e in with_bom.entries)
 
 
-def test_a_bom_hides_no_declaration_on_line_one_for_regex_languages():
-    out = outline_source("\ufefffunction f() {}\n", ".js")
-    assert [e.text for e in out.entries] == ["function f() {}"]
+def test_a_bom_hides_no_declaration_on_line_one():
+    for suffix, text in ((".js", "function f()"), (".sh", "function f() {}")):
+        out = outline_source("\ufefffunction f() {}\n", suffix)
+        assert [(e.text, e.start) for e in out.entries] == [(text, 1)]
 
 
 def test_spans_follow_the_line_breaks_read_file_uses(tmp_path):
@@ -185,40 +186,39 @@ interface Opts { a: number }
 '''
 
 
-def test_javascript_regex_outline_finds_classes_functions_and_methods():
+def test_javascript_outline_finds_classes_functions_and_methods():
     out = outline_source(_JS, ".js")
-    assert out.method == "regex"
-    assert [(e.kind, e.text, e.start, e.depth) for e in out.entries] == [
-        ("class", "export class Widget extends Base", 1, 0),
-        ("method", "constructor(a)", 2, 1),
-        ("method", "render()", 5, 1),
-        ("function", "export async function load(url)", 12, 0),
-        ("function", "const add = (a, b) => a + b;", 16, 0),
-        ("function", "export const mul = async (a, b) =>", 17, 0),
-        ("interface", "interface Opts { a: number }", 20, 0),
+    assert out.method == "parsed"
+    assert [(e.kind, e.text, e.start, e.end, e.depth) for e in out.entries] == [
+        ("class", "export class Widget extends Base", 1, 10, 0),
+        ("method", "constructor(a)", 2, 4, 1),
+        ("method", "render()", 5, 9, 1),
+        ("function", "export async function load(url)", 12, 14, 0),
+        ("function", "const add = (a, b) => a + b;", 16, 16, 0),
+        ("function", "export const mul = async (a, b) =>", 17, 19, 0),
+        ("class", "interface Opts { a: number }", 20, 20, 0),
     ]
-    widget = out.entries[0]
-    assert (widget.start, widget.end) == (1, 10)
-    assert next(e for e in out.entries if e.text.startswith("const add")).end == 16
+    assert [e.by_pattern for e in out.entries] == [False] * 6 + [True], "an interface is no JavaScript"
+    assert not any(e.by_pattern for e in outline_source(_JS, ".ts").entries)
 
 
 def test_mjs_cjs_and_header_extensions_are_outlined():
-    assert outline_source("function f() {}\n", ".mjs").method == "regex"
+    assert outline_source("function f() {}\n", ".mjs").method == "parsed"
     assert outline_source("function f() {}\n", ".cjs").entries
-    assert outline_source("int add(int a, int b);\nstruct S {\n};\n", ".h").entries[0].kind == "class"
+    assert [e.kind for e in outline_source("int add(int a, int b);\nstruct S {\n};\n", ".h").entries] == ["function", "class"]
     assert outline_source("def f(): ...\n", ".pyi").method == "ast"
 
 
 def test_go_and_rust_and_java_outlines():
     go = outline_source("package x\n\ntype S struct {\n}\n\nfunc (s *S) Run() {\n}\n\nfunc main() {\n}\n", ".go")
     assert [(e.kind, e.text, e.start, e.end) for e in go.entries] == [
-        ("type", "type S struct", 3, 4),
+        ("class", "type S struct", 3, 4),
         ("function", "func (s *S) Run()", 6, 7),
         ("function", "func main()", 9, 10),
     ]
     rs = outline_source("pub struct P;\n\nimpl P {\n    pub fn new() -> P {\n        P\n    }\n}\n\nfn main() {}\n", ".rs")
-    kinds = {(e.kind, e.depth) for e in rs.entries}
-    assert ("struct", 0) in kinds and ("impl", 0) in kinds and ("method", 1) in kinds
+    assert [(e.kind, e.text, e.depth) for e in rs.entries] == [
+        ("class", "pub struct P;", 0), ("class", "impl P", 0), ("method", "pub fn new() -> P", 1), ("function", "fn main()", 0)]
     java = outline_source(
         "public class A {\n    public int f(int x) {\n        return g(x);\n    }\n}\n", ".java")
     assert [e.kind for e in java.entries] == ["class", "method"]
@@ -259,8 +259,9 @@ def test_prose_in_a_markdown_file_is_not_outlined():
 
 def test_long_line_is_not_scanned():
     src = "function a() {}\n" + "function b() {" + "x" * 1000 + "}\n"
-    texts = [e.text for e in outline_source(src, ".js").entries]
+    texts = [e.text for e in outline_source(src, ".sh").entries]
     assert texts == ["function a() {}"]
+    assert [e.text for e in outline_source(src, ".js").entries] == ["function a()", "function b()"], "the parser reads it"
 
 
 def test_hostile_whitespace_lines_do_not_stall_any_language():
@@ -276,9 +277,9 @@ def test_hostile_whitespace_lines_do_not_stall_any_language():
 
 def test_regex_end_line_is_before_the_next_sibling_and_skips_trailing_blanks():
     src = "function a() {\n  x;\n}\n\n\nfunction b() {\n  y;\n}\n"
-    a, b = outline_source(src, ".js").entries
-    assert (a.start, a.end) == (1, 3)
-    assert (b.start, b.end) == (6, 8)
+    for suffix, method in ((".sh", "regex"), (".js", "parsed")):
+        out = outline_source(src, suffix)
+        assert out.method == method and [(e.start, e.end) for e in out.entries] == [(1, 3), (6, 8)]
 
 
 # ---------------------------------------------------------------------------
@@ -351,10 +352,10 @@ def test_tool_reports_spans_and_the_ast_label(tmp_path):
 
 
 def test_tool_labels_regex_results_as_approximate(tmp_path):
-    (tmp_path / "a.js").write_text(_JS, encoding="utf-8")
-    r = tool_outline_file(tmp_path, "a.js")
-    assert r.ok
-    assert "approximate" in r.output and 'method="ast"' not in r.output
+    (tmp_path / "a.sh").write_text("total() {\n  :\n}\n", encoding="utf-8")
+    r = tool_outline_file(tmp_path, "a.sh")
+    assert r.ok and "L1-3  total()" in r.output
+    assert "approximate" in r.output and "because" not in r.output and 'method="ast"' not in r.output
 
 
 def test_tool_outlines_a_python_file_with_a_bom_exactly(tmp_path):
@@ -420,11 +421,12 @@ def test_tool_output_cap_holds_for_a_very_long_path_and_the_regex_label(tmp_path
     for _ in range(5):
         deep = deep / ("d" * 24)
     deep.mkdir(parents=True)
-    (deep / "big.go").write_text("".join(f"func f{i}() {{\n}}\n" for i in range(500)), encoding="utf-8")
-    rel = deep.relative_to(tmp_path).as_posix() + "/big.go"
+    (deep / "big.sh").write_text("".join(f"function f{i} {{\n}}\n" for i in range(500)), encoding="utf-8")
+    rel = deep.relative_to(tmp_path).as_posix() + "/big.sh"
     assert len(rel) > 125
     r = tool_outline_file(tmp_path, rel)
-    assert r.ok and r.truncated is True
+    assert r.ok and r.truncated is True and "approximate" in r.output
+    assert f"<path>{rel}</path>" in r.output
     assert len(r.output) <= _MAX_OUTPUT
 
 
