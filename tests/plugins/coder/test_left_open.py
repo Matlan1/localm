@@ -329,6 +329,22 @@ def test_the_same_line_of_two_edits_is_two_things(tmp_path):
 GROWN = {"path": "m.py", "old": "def f(x):\n    return x", "new": "def f(x):\n    return x or 0"}
 
 
+@pytest.mark.parametrize("text, edit, after", [
+    ("a = total\nb = 1\na = total\n", ("a = total", "a = subtotal"), "a = subtotal\nb = 1\na = total\n"),
+    ("go(total)\n", ("total", "subtotal"), "go(subtotal)\n"),
+    ("return x\n", ("return x", "if ok:\n    log(return x)"), "if ok:\n    log(return x)\n"),
+    ("- x\n", ("- x", "- y"), "a - x\n"),
+    ("if x:\n  go()\n", ("  go()", "    go()"), "if x:\n    go()\n"),
+    ("b\none\ntwo\n", ("one\ntwo", "two\none"), "b\ntwo\none\n"),
+], ids=["one of two", "inside the new word", "inside the new line", "no longer at the begin", "indented", "swapped"])
+def test_a_file_written_whole_with_the_edit_in_it_has_no_open_place(tmp_path, text, edit, after):
+    (tmp_path / "m.txt").write_text(text, encoding="utf-8", newline="\n")
+    kept = refused_edits(tmp_path, [{"path": "m.txt", "old": edit[0], "new": edit[1]}, X])
+    assert [p.sure for p in open_places(tmp_path, kept)][:1] == [True]
+    (tmp_path / "m.txt").write_text(after, encoding="utf-8", newline="\n")
+    assert open_places(tmp_path, kept) == []
+
+
 @pytest.mark.parametrize("text", [
     "def f(x):\n    return x or 1\n", "def f(x):\n    return x.value\n", "def f(x):\n    y = 1; return x\n"])
 def test_a_line_that_has_grown_is_no_old_line(tmp_path, text):
