@@ -41,6 +41,7 @@ class EnvSpec:
     machine: str = "x64"
     python: str = "3.12"
     finish: str = ""
+    label: str = ""
 
 
 def parse(table, manifest) -> Optional[EnvSpec]:
@@ -59,7 +60,7 @@ def parse(table, manifest) -> Optional[EnvSpec]:
         if value and (not isinstance(value, str) or Path(value).name != value):
             raise ValueError(f"{manifest}: [environment] {key} must be a file name in the plugin's folder")
     return EnvSpec(**{key: table[key] for key in names}, finish=str(table.get("finish", "")),
-                   **{key: str(table[key]) for key in ("platform", "machine", "python") if key in table})
+                   **{key: str(table[key]) for key in ("platform", "machine", "python", "label") if key in table})
 
 
 def supported(spec: EnvSpec) -> bool:

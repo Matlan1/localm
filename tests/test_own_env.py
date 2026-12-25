@@ -148,7 +148,7 @@ def test_missing_packages_are_named_only_where_they_can_be_built(monkeypatch):
     manager = PluginManager(None)
     monkeypatch.setattr(own_env, "supported", lambda env: True)
     monkeypatch.setattr(catalog, "_nvidia_linux", lambda: True)
-    assert manager.plugin_missing_deps("exllama") == ["exllama's own packages (4.7 GB download)"]
+    assert manager.plugin_missing_deps("exllama") == ["PyTorch, ExLlama (4.7 GB)"]
     assert manager.plugin_environment("exllama") == {"download": "4.7 GB", "disk": "8.5 GB"}
     monkeypatch.setattr(catalog, "_nvidia_linux", lambda: False)
     assert manager.plugin_missing_deps("exllama") == []

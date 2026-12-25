@@ -2612,7 +2612,7 @@ class PluginManager:
         if spec and spec.environment and self._environment_fits(spec):
             env = spec.environment
             if own_env.usable(spec.name, env) is None:
-                missing.append(f"{spec.name}'s own packages ({own_env.gigabytes(env.download_bytes)} download)")
+                missing.append(f"{env.label or spec.name} ({own_env.gigabytes(env.download_bytes)})")
         return missing
 
     def _environment_fits(self, spec: PluginSpec) -> bool:
