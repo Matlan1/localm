@@ -4500,7 +4500,7 @@
   "sidebar.peerRoute.routedToast": "Les requêtes pour « {model} » vont maintenant à l'autre LocaLM ; le modèle n'est pas chargé ici",
   "sidebar.peerRoute.title": "Utiliser un autre LocaLM ?",
   "sidebar.peerRoute.useButton": "Utiliser celui-là",
-  "sidebar.searchChats": "chercher une conversation…",
+  "sidebar.searchChats": "rechercher…",
   "sidebar.status.loadFailed": "échec du chargement",
   "sidebar.status.loading": "chargement de {model}…",
   "sidebar.status.converting": "conversion de {model}… {pct}%",
