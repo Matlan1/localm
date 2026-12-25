@@ -52,6 +52,10 @@ export const REMEDIES = {
       "Install the runtime for your card with: localm setup-llama --backend {backend} --force",
       "Retry with localm setup-llama --backend {backend} --force",
       "localm setup-llama --backend {backend} --force"] },
+    { "to": "said.modelNotChecked", "says": [
+      "loading model {name} although it has not been checked for hidden content yet; details: the info button on the Models page"] },
+    { "to": "said.modelInCheck", "says": [
+      "loading model {name} although it is being checked for hidden content right now; details: the info button on the Models page"] },
     { "to": "said.runtimeCardBack", "may": "settings", "says": [
       "When the card is back: localm setup-llama --backend {backend} --force"] },
     { "to": "said.runtimeDriverBack", "may": "settings", "says": [
@@ -174,7 +178,6 @@ export const REMEDIES = {
       "once the update has finished, run: localm integrity --repair",
       "once it has finished, run: localm integrity --repair"] },
     { "to": "remedy.repairFiles", "may": "settings", "says": [
-      ", then run: localm integrity --repair",
       "; then run: localm integrity --repair",
       "localm integrity --repair",
       "; run localm update --repair to bring every part to the installed version",
@@ -398,7 +401,30 @@ export const REMEDIES = {
       "Tool hooks and MCP servers in {path} are not trusted: {line}. Review them and trust them with /hooks trust or --trust-hooks, or remove them from the file",
       "memory_file in the project config is not used: the project is not trusted (/hooks to review and trust it); using the default memory file",
       "Project memory {path} is not used: the project is not trusted (/hooks to review and trust it)",
-      "User instructions {path} are not used: the project is not trusted (/hooks to review and trust it)"] },
+      "User instructions {path} are not used: the project is not trusted (/hooks to review and trust it)",
+      "LOCALCODER.md is a link to a file outside this folder and is not used until you trust the project (/hooks to review and trust it)"] },
+    { "to": "said.projectProgram", "says": [
+      "toolchains: {name} = \"{path}\": this program is started to read its version and to check your code"] },
+    { "to": "said.projectAsks", "says": [
+      "In this project the coder asks before each use of: {any}"] },
+    { "to": "said.projectWhole", "says": [
+      "The project's {key} is not used: it must be a whole number, 0 for no limit",
+      "The project's {key} is not used: it must be a whole number"] },
+    { "to": "said.projectNumber", "says": [
+      "The project's {key} is not used: it must be a whole number of 1 or more",
+      "The project's {key} is not used: it must be a number from 0 to 2",
+      "The project's {key} is not used: it must be a number above 0"] },
+    { "to": "said.projectNearest", "says": [
+      "The project's always_confirm names {name}, but there is no such tool. Did you mean {any}?"] },
+    { "to": "said.projectNoTool", "says": [
+      "The project's always_confirm names {name}, but there is no such tool"] },
+    { "to": "said.projectNoList", "says": [
+      "The project's always_confirm must be a list of tool names. Until it is, every tool that runs commands or tests asks"] },
+    { "to": "said.projectUnreadable", "says": [
+      "Project config could not be read: {any}\nFix the file or remove it, then run again. It is not ignored, because it may set 'always_confirm' or 'mode' and starting without them would silently drop protections you configured",
+      "Project config could not be read: {any}"] },
+    { "to": "said.notesLink", "says": [
+      "LOCALCODER.md is a link to \"{path}\", outside this folder: project notes the agent reads"] },
     { "to": "said.noAddOn", "says": [
       "Note: {any} came along but is not attached: localm could not tell whether it is {name}'s vision projector. To use it, pass --mmproj {path} when you run the model",
       "Note: {any} came along but none is attached: localm could not tell which one is {name}'s vision projector. To use one, pass its path with --mmproj when you run the model",
@@ -824,6 +850,9 @@ export const REMEDIES = {
     { "to": "scan.weightsLeft", "of": "hf-unread-tensors", "list": "any", "says": [
       "the weight files hold {count} weights the model has no place for, so no loader uses them: {any}",
       "the weight files hold {count} weight the model has no place for, so no loader uses it: {any}"] },
+    { "to": "scan.layersIncomplete", "of": "hf-incomplete-layers", "list": "any", "says": [
+      "the weight files have {count} places where a layer is missing or incomplete: {any}",
+      "the weight files have {count} place where a layer is missing or incomplete: {any}"] },
     { "to": "scan.code", "of": "hf-bundled-code", "key": "hf_trust_remote_code", "list": "any", "says": [
       "this folder ships code ({any}) and it runs when the model loads, because 'Allow model-bundled custom code' is on"] },
     { "to": "scan.codeCalls", "of": "hf-bundled-code-calls", "list": "any", "says": [
@@ -857,6 +886,7 @@ export const REMEDIES = {
     { "to": "scan.tplMore", "of": "not checked", "says": ["{count} file(s) in additional_chat_templates were not read: at most {any} chat templates are checked per model"] },
     { "to": "scan.codeUnread", "of": "not checked", "says": ["{name} could not be read for the code check"] },
     { "to": "scan.shardGone", "of": "not checked", "list": "name", "says": ["weight files named by {any} are missing: {name}", "the weight file {name} named by {any} is missing"] },
+    { "to": "scan.filesGone", "of": "not checked", "list": "any", "says": ["weight files are missing: {any}"] },
     { "to": "scan.notJson", "of": "not checked", "says": ["{name} is not valid JSON ({why})"] },
     { "to": "scan.partGone", "of": "not checked", "says": ["split part {name} is missing"] },
     { "to": "scan.changed", "of": "not checked", "says": ["the file changed while it was scanned; scan it again"] },
@@ -1446,7 +1476,7 @@ function _sentence(remedy, gaps) {
  *  content or what a person typed. */
 export function pageText(text) {
   const out = String(text ?? "");
-  return /localm|LocaLM c|ComfyUI|ExLlama plugin needs |^Undid |^Resumed |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted/.test(out) ? _swap(out, _PATTERNS) : out;
+  return /localm|LocaLM c|ComfyUI|ExLlama plugin needs |^Undid |^Resumed |^loading model |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted|^toolchains: |^LOCALCODER|^In this project the coder |^The project's |^Project config /.test(out) ? _swap(out, _PATTERNS) : out;
 }
 
 /** A line of the self-checks or of the model scan as the page says it. */

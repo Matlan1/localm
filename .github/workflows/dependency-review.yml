@@ -28,7 +28,7 @@ permissions:
 jobs:
   dependency-review:
     name: review dependency changes
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER || 'ubuntu-latest' }}
     # contents: read is the entire requirement. pull-requests: write would only
     # be needed to post the summary as a PR comment, which is left off so this
     # job cannot write anything.

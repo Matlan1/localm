@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Mapping, Optional
+from typing import Callable, Mapping, Optional
 
 # What the coder does with a file by its ending:
 #   counted   counted to order the languages of a mixed project
@@ -14,9 +14,7 @@ from typing import Mapping, Optional
 #   syntax    checked with the language's grammar after an edit
 #   cut_off   scanned for a text that stops in the middle
 #   reminded  the model is asked to test it after a change; where test files are known, those that cover it run before "done"
-#   lint      given to the project's linters
-USES = ("counted", "file", "text", "syntax", "cut_off", "reminded", "lint")
-NO_TESTS = ("lint",)
+USES = ("counted", "file", "text", "syntax", "cut_off", "reminded")
 
 
 def left_out(endings: tuple[str, ...], *uses: str) -> dict[str, tuple[str, ...]]:
@@ -53,9 +51,9 @@ class TestTool:
     ``test``, ``own`` by a rule of its own in ``testresults.py``. ``labels``
     matches the start of the names its runs carry, ``covers`` holds the endings
     of the code such a run tests. ``project_files`` show that a folder uses it,
-    ``module_files`` that a folder below is a part of the same build. ``hint``
-    tells the model how to pick one test. ``by_class`` holds the option that picks test classes: the text before them,
-    for each one and between two. With the options ``offline`` and the variables ``offline_env`` it downloads nothing;
+    ``module_files`` that a folder below is a part of the same build. ``by_name``
+    maps each runner it starts to the function (``testpicks.py``) that turns the names of tests, as this runner prints them,
+    into its arguments. With the options ``offline`` and the variables ``offline_env`` it downloads nothing;
     with ``names_tests`` its output names each test, or holds the lines of the tests alone;
     with ``hides_passed`` it does not say which tests passed. ``picks`` matches an option that
     limits a run, ``value_options`` are those whose next word is a value, None
@@ -70,8 +68,7 @@ class TestTool:
     asks: str = ""
     project_files: tuple[str, ...] = ()
     module_files: tuple[str, ...] = ()
-    hint: str = ""
-    by_class: tuple[str, ...] = ()
+    by_name: Mapping[str, Callable[[list[str]], list[str]]] = field(default_factory=dict)
     offline: tuple[str, ...] = ()
     offline_env: tuple[tuple[str, str], ...] = ()
     names_tests: str = ""
@@ -86,17 +83,75 @@ class TestTool:
         return self.runner or self.name
 
 
+# How linters report a problem: with the file on the same line, or on lines below the name of the file.
+PLACED = (r"^[ \t]*(?P<file>(?:[A-Za-z]:)?[^\s:][^:\n]*\.\w+):(?P<line>\d+):\d+[: -]+(?!\W*note: )(?P<rest>\S.*)$",
+          r"^[ \t]+(?P<line>\d+):\d+[ \t]+(?P<rest>(?:error|warning)[ \t].+)$")
+
+
 @dataclass(frozen=True)
 class Linter:
-    """One linter. A project uses it when one of its *files* is there, a file
-    has the section named in *sections*, or a JSON file the key named in *keys*.
-    ``family`` is the test family (``Language.test_family``) whose files it
-    reads."""
+    """One linter or formatter. ``name`` is its fixed id. ``languages`` are those whose files it reads. A project uses it
+    when one of its *files* is there, a file has the section named in *sections*, a JSON file the key named in *keys*,
+    or the text of a file matches its pattern in *says*. These files and *reads*, in the folder of a changed file or
+    above, are its settings.
+
+    ``start`` is what starts it, with *args* behind: ``python`` (a module of the project's Python), ``ruff``, ``node``
+    (from node_modules), ``gradle``, ``maven``, else a program on PATH. The ``{words}`` in *args* are filled in. ``over``
+    is what it is given: the ``files``, ``each`` in a run of its own, their ``folders``, or nothing (``project``). With
+    ``formats`` it prints the file from its input as it should be. *args* and ``env`` keep it from changing a file and
+    from downloading. It is not started when its settings make it do so all the same: when they match one of ``unless``,
+    each with the reason, or set one of ``reports``, the keys and elements that name a file it writes, to a place outside
+    of the build folders.
+
+    ``finding`` holds the patterns of a problem; one with a group ``mild`` counts only where the settings match
+    ``strict``. Exit code 0 means that there is none, unless it ``warns``. After a line ``idle`` matches nothing counts as
+    checked, unless its group ``own`` stands in the settings; after one ``stops`` matches only the problems do.
+    ``skips`` matches a line about a file it leaves out. ``instead`` gives a reason to say in place of a line of the program
+    that it matches, with which nothing was checked.
+
+    A file without a problem is clean when the program shows that it looked at it: the lines ``count`` matches add up to
+    the number of files, or ``names`` matches the file in the output, in a ``record`` the program writes into its build
+    folder, or, for each unit of Rust in a line that ``units`` matches, as its first file or in the list beside it. An
+    entry with neither does not say which files it looks at.
+
+    ``compiles`` marks a compile check: ``types`` looks at types, ``build`` builds the code. An exit code 0 says that all of
+    it was looked at. A problem counts in a changed file and, with ``types``, in a file that imports one, with ``build`` in
+    a file that uses a name whose declaration changed.
+
+    ``puts_back`` names the files the program writes by itself, each with ``*`` for any run of characters: they are put
+    back the way they were.
+
+    ``code`` says whether it runs code of the project: ``always``, ``never``, or ``inside`` when the program lies in the
+    project. ``builds`` is set when it runs through the build of the project."""
     name: str
-    family: str
-    files: tuple[str, ...]
+    languages: tuple[str, ...]
+    start: str
+    args: tuple[str, ...] = ()
+    files: tuple[str, ...] = ()
     sections: Mapping[str, str] = field(default_factory=dict)
     keys: Mapping[str, str] = field(default_factory=dict)
+    says: Mapping[str, str] = field(default_factory=dict)
+    reads: tuple[str, ...] = ()
+    over: str = "files"
+    formats: bool = False
+    env: Mapping[str, str] = field(default_factory=dict)
+    unless: tuple[tuple[str, str], ...] = ()
+    reports: tuple[str, ...] = ()
+    finding: tuple[str, ...] = PLACED
+    strict: str = ""
+    warns: bool = False
+    idle: str = ""
+    stops: str = ""
+    skips: str = ""
+    instead: tuple[tuple[str, str], ...] = ()
+    count: str = ""
+    names: str = ""
+    record: tuple[str, ...] = ()
+    units: str = ""
+    code: str = "always"
+    builds: bool = False
+    compiles: str = ""
+    puts_back: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -118,6 +173,7 @@ class Language:
     that holds tests, ``asserts`` a line that asserts something, ``switches_off`` one that switches a test off. ``test_tools`` names those that run its tests
     (:class:`TestTool`), the one asked first in front. ``partly`` marks a language only some parts of the
     coder know: it is no language of a project and cannot be set.
+    ``tests_in`` says where its tests are, for the model.
     ``only_changes`` is True when the grammar does not know all of the language: a file without a text before its edit gets no
     note. ``without`` gives the reason for each point the entry leaves empty."""
     name: str
@@ -146,6 +202,7 @@ class Language:
     partly: bool = False
     only_changes: bool = False
     without: Mapping[str, str] = field(default_factory=dict)
+    tests_in: str = ""
 
     def used_in(self, use: str) -> tuple[str, ...]:
         """The endings *use* knows, in the entry's order."""

@@ -3,7 +3,7 @@
 
 import re
 
-from .spec import CLASS_LIKE, IDENT, NO_TESTS, TYPED_METHOD, Language, Lexer, left_out
+from .spec import CLASS_LIKE, IDENT, TYPED_METHOD, Language, Lexer, left_out
 
 _VERSION = (("--version",), r"^(\d+\.\d+\.\d+)")
 _TESTS = r"(?:Tests?|Specs?|Facts)\d*\.(?:cs|fs)$"
@@ -12,9 +12,8 @@ _OFF = (r"\[[^\]]*\bSkip\s*=|[\[<,]\s*(?:Ignore|Explicit)\b|\bptest\w*\b|\bAsser
         r"|^\s*if\b[\s(]*false\s*(?:\)|then\b)")
 
 CSHARP = Language(
-    name="csharp", shown="C#", endings=(".cs",),
+    name="csharp", tests_in="a test project (*Tests.cs)", shown="C#", endings=(".cs",),
     aliases=("c#", "cs", "dotnet", ".net"),
-    not_in=left_out((".cs",), *NO_TESTS),
     grammar="csharp",
     lexer=Lexer(preproc=True, triple=True, bail=re.compile(
         r"(?m)^[ \t]*#[ \t]*(?:else|elif)\b|@\"|\$@\"|@\$\"")),
@@ -29,8 +28,8 @@ _NOT_YET = "not known yet"
 _FSHARP_FILES = (".fs", ".fsi", ".fsx")
 _LET = r"(?:(?:inline|mutable|rec|private|internal|public|static|member|abstract|override|default|val)\s+)*"
 FSHARP = Language(
-    name="fsharp", shown="F#", endings=_FSHARP_FILES, aliases=("f#", "fs"),
-    not_in=left_out(_FSHARP_FILES, "text", "cut_off", *NO_TESTS),
+    name="fsharp", tests_in="a test project (*Tests.fs)", shown="F#", endings=_FSHARP_FILES, aliases=("f#", "fs"),
+    not_in=left_out(_FSHARP_FILES, "text", "cut_off"),
     grammar="fsharp", grammars={".fsi": "fsharp_signature"},
     grammar_shown={"fsharp_signature": "F# (signature files)"}, only_changes=True,
     project_endings=(".fsproj",), version_program=_VERSION, test_tools=("dotnet",),

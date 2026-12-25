@@ -968,11 +968,11 @@ def test_what_the_user_does_after_done_does_not_stop_the_end(root, monkeypatch, 
     assert um.left(root) == []
 
 
-# ------------------------------------------------- edited packages are kept
+# ------------------------------------------------- changed files of packages
 
 @pytest.mark.parametrize("size", [8, 5 * 1024 * 1024])
 @pytest.mark.parametrize("age", [-10**9, 0, 10**9])
-def test_an_edited_package_file_of_any_size_and_time_is_kept(root, size, age):
+def test_a_changed_package_file_of_any_size_and_time_comes_back(root, size, age):
     content = "a" * size
     for path in (root / ".venv" / SITE).glob("alpha*"):
         shutil.rmtree(path)
@@ -983,8 +983,10 @@ def test_an_edited_package_file_of_any_size_and_time_is_kept(root, size, age):
     path.write_bytes(edited)
     os.utime(path, ns=(when + age, when + age))
     moved(root, coming=[ALPHA2])
-    to_end(root)
-    assert (root / ".venv" / mover.VENV_KEPT / ID / SITE / "alpha" / "lib.bin").read_bytes() == edited
+    assert not path.exists()
+    result = uv.undo(root)
+    assert (result.state, result.errors) == ("old", [])
+    assert path.read_bytes() == edited
 
 
 def to_end(root: Path) -> None:

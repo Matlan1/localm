@@ -201,6 +201,58 @@ def test_fuzzy_large_offset():
     assert target_line not in result.split("\n")
 
 
+def _long(*at, lines=("def f():", "    return 1"), of=600):
+    """A file of *of* lines that has *lines* at each 1-based place in *at*."""
+    text = [f"x{n} = {n}" for n in range(1, of + 1)]
+    for place in at:
+        text[place - 1 : place - 1 + len(lines)] = lines
+    return "\n".join(text) + "\n"
+
+
+def _change(stated, lines=("def f():", "    return 1")):
+    return f"@@ -{stated},2 +{stated},2 @@\n {lines[0]}\n-{lines[1]}\n+    CHANGED\n"
+
+
+@pytest.mark.parametrize("stated, stands", [(1, 426), (590, 100), (5000, 100)])
+def test_a_hunk_goes_where_its_lines_stand_however_far_off_it_says(stated, stands):
+    result = apply_diff(_long(stands), _change(stated)).split("\n")
+    assert [n for n, line in enumerate(result, 1) if line == "    CHANGED"] == [stands + 1]
+
+
+def test_of_several_places_the_nearest_within_the_window_is_taken():
+    result = apply_diff(_long(100, 300, 500), _change(315)).split("\n")
+    assert [n for n, line in enumerate(result, 1) if line == "    CHANGED"] == [301]
+
+
+def test_of_several_places_further_off_none_is_taken_and_all_are_named():
+    with pytest.raises(PatchError, match=r"could not be applied.* at line 100, 500\. Put the line you mean"):
+        apply_diff(_long(100, 500), _change(300))
+
+
+def test_the_named_lines_are_those_of_the_file_with_an_earlier_hunk_too():
+    earlier = "@@ -50,1 +50,4 @@\n x50 = 50\n+a\n+b\n+c\n"
+    with pytest.raises(PatchError, match=r"Hunk 2 .* at line 2, 500\."):
+        apply_diff(_long(2, 500), earlier + _change(300))
+    result = apply_diff(_long(2, 500), earlier + _change(500)).split("\n")
+    assert [n for n, line in enumerate(result, 1) if line == "    CHANGED"] == [504]
+
+
+def test_lines_an_earlier_hunk_changed_are_not_said_to_stand_there():
+    with pytest.raises(PatchError, match="does not hold the lines the diff expects there"):
+        apply_diff(_long(300), _change(300) + _change(300))
+
+
+def test_blanks_and_brackets_have_no_place_of_their_own():
+    lines = ("", "})")
+    with pytest.raises(PatchError, match=r"at line 426\. "):
+        apply_diff(_long(426, lines=lines), _change(1, lines))
+    assert "CHANGED" in apply_diff(_long(426, lines=lines), _change(420, lines))
+
+
+def test_a_hunk_that_only_adds_keeps_the_line_it_says():
+    assert apply_diff(_long(), "@@ -300,0 +300,1 @@\n+NEW\n").split("\n").index("NEW") == 299
+
+
 # ---------------------------------------------------------------------------
 #  Error cases
 # ---------------------------------------------------------------------------

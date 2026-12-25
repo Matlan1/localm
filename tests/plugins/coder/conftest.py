@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-_FINDERS = ("_psreadline_history_paths", "_unix_history_paths")
+_FINDERS = ("_psreadline_history_paths", "_unix_history_paths", "_unparsed_history_paths")
 
 
 def _history_finder_namespaces():
@@ -37,3 +37,12 @@ def _no_real_shell_history(monkeypatch):
     for ns in _history_finder_namespaces():
         for finder in _FINDERS:
             monkeypatch.setitem(ns, finder, lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def _no_real_compiler(request, monkeypatch):
+    """No test here starts a compiler of this computer: the compile checks are out of the table of linters, but in a
+    module that sets ``COMPILE_CHECKS = True``."""
+    if not getattr(request.module, "COMPILE_CHECKS", False):
+        from localm.plugins.coder import languages
+        monkeypatch.setattr(languages, "LINTERS", tuple(linter for linter in languages.LINTERS if not linter.compiles))

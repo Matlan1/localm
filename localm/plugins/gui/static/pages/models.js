@@ -194,6 +194,8 @@ function _syncViewOptControls() {
 // edit. {spec, type} - the Add handler attaches model_type only while spec
 // still matches exactly what was prefilled.
 let pendingPullTypeHint = null;
+// The CivitAI file in an older format chosen in the search: {spec, name, virus, pickle}.
+let pendingLegacyPull = null;
 
 // The source as pulled: "hf:owner/repo", followed by "@revision" when the model was pulled at a named branch, tag or commit.
 function modelSourceText(m) {
@@ -1619,6 +1621,15 @@ function civitaiScanBadge(status) {
   return badge;
 }
 
+// What CivitAI's own scans of a file say: {virus, pickle}, each "Success", "Danger" or
+// anything else for a scan without a result.
+function civitaiCheckText({ virus, pickle }) {
+  const found = [[virus, "models.civitai.foundVirus"], [pickle, "models.civitai.foundCode"]]
+    .filter(([result]) => result === "Danger").map(([, key]) => t(key));
+  if (found.length) return t("models.civitai.checkFound", { what: found.join(", ") });
+  return t(virus === "Success" && pickle === "Success" ? "models.civitai.checkNothing" : "models.civitai.checkNone");
+}
+
 export async function discoverCivitaiFiles(versionId, filesBox, btn) {
   if (filesBox.childElementCount) {            // toggle collapse
     filesBox.replaceChildren();
@@ -1649,6 +1660,9 @@ export async function discoverCivitaiFiles(versionId, filesBox, btn) {
       const pull = el("button", "btn-secondary", t("models.disc.pullButton"));
       pull.onclick = () => {
         $("pull-spec").value = `civitai:${versionId}:${f.id}`;
+        pendingLegacyPull = !f.legacy ? null
+          : { spec: $("pull-spec").value, name: f.name || String(f.id),
+              virus: f.virusScanResult, pickle: f.pickleScanResult };
         $("pull-name").value = (f.name || `civitai-${versionId}`).replace(/\.[^.]+$/, "");
         const nameInput = $("pull-name");
         if (typeof nameInput.scrollIntoView === "function") {
@@ -3234,6 +3248,7 @@ export function renderIntegrity(state) {
   const rtFiles = r && r.available && r.runtime
     && ((r.runtime.differ || []).length + (r.runtime.missing || []).length) > 0;
   if ($("integrity-repair")) $("integrity-repair").hidden = !(releaseFiles || rtFiles);
+  if ($("integrity-repair-stops")) $("integrity-repair-stops").hidden = !rtFiles;
   if ($("integrity-keep")) $("integrity-keep").hidden = !releaseFiles;
   return differs;
 }
@@ -3400,6 +3415,9 @@ if ($("rebuild-launcher")) $("rebuild-launcher").onclick = rebuildLauncher;
 // succeeded yet. Lets the button be re-labelled the instant the selection
 // changes with no round trip, and tells "switch" apart from "install".
 let runtimeCheckState = null;
+
+// setup_llama.provision.BUILD_UNUSABLE_EXIT: the build does not work on this machine.
+const RUNTIME_UNUSABLE = 79;
 
 /** The raw GET /api/runtime/check call: no DOM, throws on a non-OK response.
  *  The one place that talks to the endpoint, used by the Settings runtime
@@ -3630,6 +3648,7 @@ export async function runtimeUpdateCheck() {
     const d = await fetchRuntimeCheck();
     runtimeCheckState = d;
     syncRuntimeBackendOptions(d.backends);
+    if (d.job && !runtimeJobFollowed) followRuntimeJob(d.job);
     if (out) {
       if (!d.installed) {
         out.textContent = t("settings.runtime.notInstalled");
@@ -3697,13 +3716,62 @@ export async function runtimeProvision(backend, tag, rollback) {
     if (log) log.style.display = "none";
     return;
   }
+  await followRuntimeJob(jobId, rollback);
+}
+
+/** The one button beside the runtime job's line: *label* and what it does, or hidden. */
+function runtimeAction(label, run) {
+  const btn = $("runtime-update-action");
+  if (!btn) return;
+  btn.hidden = !label;
+  btn.textContent = label || "";
+  btn.onclick = run || null;
+  setBusy(btn, false);
+}
+
+async function runtimeFinishNow() {
+  setBusy($("runtime-update-action"), true);
+  await fetch("/api/runtime/finish", { method: "POST", headers: authHeaders() }).catch(() => {});
+}
+
+/** The line for a `runtime` event of the job. Pure. */
+export function runtimeJobText(ev) {
+  if (ev.state === "waiting") {
+    return t("settings.runtime.waiting", { models: (ev.models || []).join(", "),
+      time: new Date(ev.until * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) });
+  }
+  if (ev.state === "loading") return t("settings.runtime.loadingAgain", { model: ev.model });
+  if (ev.state === "not_loaded") return t("settings.runtime.notLoaded", { model: ev.model, error: ev.error });
+  return t("settings.runtime.replacing");
+}
+
+let runtimeJobFollowed = null;
+
+/** Show the runtime job *jobId* until it ends: its log, what it waits for and how it ended. */
+async function followRuntimeJob(jobId, rollback) {
+  const out = $("runtime-update-status"), btn = $("runtime-update-apply");
+  const rbBtn = $("runtime-rollback");
+  const log = $("runtime-update-log");
+  const before = runtimeCheckState;
+  runtimeJobFollowed = jobId;
+  setBusy(btn, true);
+  setBusy(rbBtn, true);
+  if (log) { log.style.display = ""; log.textContent = ""; }
   const tail = [];
+  let notLoaded = null;
   const end = await streamJob(jobId, (line, raw) => {
     if (log) { log.textContent += line + "\n"; log.scrollTop = log.scrollHeight; }
     // A short tail, not just the last line: setup-llama's failure messages wrap
     // across several printed lines.
     keepReason(tail, raw);
+  }, null, null, (ev) => {
+    if (ev.type !== "runtime") return;
+    if (ev.state === "not_loaded") notLoaded = runtimeJobText(ev);
+    if (out) { out.hidden = false; out.textContent = runtimeJobText(ev); }
+    runtimeAction(ev.state === "waiting" ? t("settings.runtime.finishNow") : "", runtimeFinishNow);
   });
+  runtimeJobFollowed = null;
+  runtimeAction("");
   const ok = !!(end && end.status === "done");
   if (out) {
     out.textContent = ok
@@ -3722,12 +3790,23 @@ export async function runtimeProvision(backend, tag, rollback) {
       // A choice that was not used replaces the line; otherwise the outcome
       // stays first and the re-check's line follows it.
       const done = rollback ? t("settings.runtime.rolledBack") : t("settings.runtime.provisioned");
-      out.textContent = choice || `${done} ${out.textContent}`;
+      out.textContent = notLoaded || choice || `${done} ${out.textContent}`;
+    }
+    const now = runtimeCheckState;
+    if (notLoaded && before && before.installed && now && now.backend !== before.backend) {
+      runtimeAction(t("settings.runtime.backTo", { backend: before.backend }),
+                    () => runtimeProvision(before.backend, ""));
     }
     refreshBackendInfo();
   } else {
     syncRuntimeApply();     // failed: keep the retry affordance, correctly labelled
     syncRuntimeRollback();
+    const wanted = $("runtime-backend") ? $("runtime-backend").value.trim() : "";
+    if (end && end.returncode === RUNTIME_UNUSABLE && wanted && wanted !== "vulkan"
+        && before && before.backend !== "vulkan") {
+      runtimeAction(t("settings.runtime.labelInstall", { backend: "vulkan" }),
+                    () => runtimeProvision("vulkan", ""));
+    }
   }
 }
 
@@ -4460,6 +4539,14 @@ $("pull-start").onclick = async () => {
   if (pendingPullTypeHint && pendingPullTypeHint.spec === spec) {
     payload.model_type = pendingPullTypeHint.type;
     payload.type_is_hint = true;
+  }
+  if (pendingLegacyPull && pendingLegacyPull.spec === spec) {
+    const go = await confirmDangerAsync(
+      t("models.civitai.legacyTitle", { name: pendingLegacyPull.name }),
+      t("models.civitai.legacyBody", { check: civitaiCheckText(pendingLegacyPull) }),
+      t("models.civitai.legacyConfirm"));
+    if (!go) return;
+    payload.legacy_formats = true;
   }
   await runPull(payload);
 };

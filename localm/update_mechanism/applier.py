@@ -4,17 +4,17 @@
 The installed version extracts the release into ``<id>/new``, copies this package to
 ``<id>/applier`` and runs it twice with its base Python, ``-I -S``:
 
-- ``check <root> <id>``, while localm runs: prepares the steps
-  (:func:`.steps_update.prepare`) and lists the files of the user the update replaces.
-  It writes only below ``<id>`` (and the download caches) and changes nothing of the
-  install. Result in ``<id>/check.json``; exit status 0, else refused with the reason.
+- ``check <root> <id>``, while localm runs: lists the files of the user the update
+  replaces; downloads nothing and changes nothing of the install. Result in
+  ``<id>/check.json``; exit status 0, else refused with the reason.
 - ``apply <root> <id> [<command line>]``, as the last act of the installed version: reads
   the hand-off (:data:`HANDOFF_KEYS`) as one JSON line on standard input, takes the lock, writes the
   record in phase ENDING and prints ``ready`` on standard output. Then it waits, without
   a time limit, until the process that handed the update over has ended; in mode
   ``command`` also until the waiting ``localm update`` reports at the gate of
-  ``localm/__init__.py``. It ends every other process of localm that was confirmed (in
-  mode ``server`` also what that server re-executed into, waiting at the gate or not),
+  ``localm/__init__.py``. It prepares the steps (:func:`.steps_update.prepare`, unless
+  ``<id>`` already holds them), ends every other process of localm that was confirmed (in
+  mode ``server`` also what that server re-executed into, waiting at the gate or not)
   and goes through MOVING, STEPS, STARTING and DONE; in mode ``server`` it starts the
   new version itself with the server's command line and waits, without a time limit
   while it runs, until it answers. Any failure puts the old version back
@@ -22,7 +22,9 @@ The installed version extracts the release into ``<id>/new``, copies this packag
   outcome is written to
   :data:`RESULT` in the data folder's ``updates`` folder. Exit status 0 when the new
   version runs, 1 when the old one does or the install could not be put back, 3 when
-  another process is updating the install.
+  another process is updating the install. While it prepares, the update can be stopped:
+  by closing the window, or by ending the waiting ``localm update`` (Ctrl+C) at a
+  terminal; the old version then stays.
 
 In mode ``server`` the progress shows in a small window (:mod:`.window`), which also asks
 "Try again" or "Cancel" about a held file or a process that does not end; where no window
@@ -42,6 +44,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -91,6 +94,12 @@ ARRIVE_S = 120.0
 RESTART_S = 30.0
 #: Seconds a process of localm has to end when asked before it is ended harder.
 END_S = 20.0
+#: Below this many seconds a waiting ``localm update`` that ends was ended (``_WAIT_S``).
+GIVES_UP_S = 3500.0
+#: Seconds preparing may take where there is no window and no terminal to stop it from.
+UNSEEN_S = 6 * 3600.0
+#: Why an update the person stopped was not started.
+STOPPED = "you stopped it"
 #: Seconds after which a wait for the process that handed the update over is said.
 SAY_WAIT_S = 3.0
 #: Seconds the new version may show no running process after the process the update
@@ -98,6 +107,10 @@ SAY_WAIT_S = 3.0
 GONE_S = 5.0
 _LINES = 40
 _VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}")
+
+
+#: Why an install without its uv is not updated.
+NO_UV = "the uv of this install cannot be found; run setup again"
 
 
 class Abandoned(Exception):
@@ -133,16 +146,11 @@ def check(root, update_id: str, say: Callable[[str], None]) -> int:
             raise mover.Refused("the new version carries no list of its files")
         old = _statement(root)
         plan = mover.plan_files(root, update_id, statement["files"],
-                                old["files"] if old else None, protect=_protect(root))
+                                old["files"] if old else None, protect=_protect(root),
+                                checked=_is_of(old, root))
         out["edited"] = sorted(op.path for op in plan.ops if op.edited and op.old is not None)
-        uv = restoring.find_uv(root)
-        if uv is None:
-            raise mover.Refused("the uv of this install cannot be found; run setup again")
-        spec = steps_update.prepare(steps.Place(root, update_id), uv=uv,
-                                    home=restoring.data_folder(root),
-                                    env=restoring.environment(root), say=say,
-                                    older=is_older(root, update_id))
-        out["notes"] = [str(n) for n in spec["notes"]]
+        if restoring.find_uv(root) is None:
+            raise mover.Refused(NO_UV)
     except (*steps.STEP_ERRORS, ValueError, LookupError) as e:
         out["refused"] = str(e)
     disk.write_json(work / CHECK, out)
@@ -156,6 +164,19 @@ def _statement(folder: Path) -> Optional[dict]:
     package = shared.update_package
     raw = disk.read_file(folder / package.NAME, package.MAX_BYTES)
     return package.parse(raw.decode("utf-8")) if raw else None
+
+
+def _is_of(statement: Optional[dict], root: Path) -> bool:
+    """Whether LocaLM's own check (``localm.integrity.statement``) compares the install at
+    *root* with *statement*: not when its ``VERSION`` names another version."""
+    if statement is None:
+        return False
+    try:
+        return statement["version"] == (root / "VERSION").read_text(encoding="utf-8").strip()
+    except UnicodeDecodeError:
+        return False
+    except OSError:
+        return True
 
 
 def _protect(root: Path) -> list:
@@ -231,7 +252,8 @@ class Applier:
         None), which from then on asks about what is in the way. Without a window the
         update goes on as before; the reason is said."""
         self.window = window.Window.start(restoring.say, program,
-                                          back=bool(self.h.get("downgrade")))
+                                          back=bool(self.h.get("downgrade")),
+                                          preparing=not self._prepared())
         if self.window is None:
             return
         shown = self.window
@@ -239,6 +261,8 @@ class Applier:
         self.ask_back = lambda text: shown.ask(text, closing=None)
         for line in self.lines:
             self.window.say(line)
+        if not self._prepared():
+            self.window.stoppable(True)
 
     def close_window(self, text: str) -> None:
         """Show *text* in the window as the outcome; it then closes itself."""
@@ -265,6 +289,7 @@ class Applier:
             else:
                 self.primary = self._wait_for_primary()
             self._wait_for_restarts()
+            self._prepare(uv)
             while True:
                 try:
                     self._end_others()
@@ -293,6 +318,7 @@ class Applier:
             steps_data.keep(self.root, self.id, self.home)
             new = _statement(mover.work_folder(self.root, self.id) / "new")
             old = _statement(self.root)
+            checked = _is_of(old, self.root)   # asked before VERSION is the new one
             if new is None:
                 raise mover.Refused("the new version carries no list of its files")
             ask = self._held if self.ask is not None else None
@@ -300,6 +326,7 @@ class Applier:
             # Into a release without the gate, the gate files go in a plan of their own
             # after every other step (mover.GATE_FILES_LAST).
             plan = mover.plan_files(self.root, self.id, *files, protect=_protect(self.root),
+                                    checked=checked,
                                     **({"swap": (), "among": mover.is_not_gate}
                                        if self.older else {}))
             mover.write_plan(self.root, self.id, plan)
@@ -310,7 +337,7 @@ class Applier:
                                        env=packages_env, say=self.say, ask=ask)
             for part in range(len(mover.GATE_PLANS)) if self.older else ():
                 gate = mover.plan_gate(self.root, self.id, part, *files,
-                                       protect=_protect(self.root))
+                                       protect=_protect(self.root), checked=checked)
                 if gate.ops:
                     mover.write_plan(self.root, self.id, gate)
                     mover.forward(self.root, self.id, gate, ask=ask)
@@ -374,6 +401,89 @@ class Applier:
         return self._result("old", f"The update to {h['new']} failed and was undone: "
                             f"{reason}. localm {h['old']} runs.",
                             notes=[n for n in back.notes if n != undone])
+
+    # ----------------------------------------------------------- preparing
+
+    def _prepared(self) -> bool:
+        """Whether the update's folder holds its prepared steps."""
+        return (mover.work_folder(self.root, self.id) / steps_update.STEPS_FILE).exists()
+
+    def _prepare(self, uv) -> None:
+        """Fetch and test what the steps of the update need (``steps_update.prepare``);
+        nothing of the install is changed yet. Steps already prepared are used as they
+        are. It can be stopped (:meth:`_stop_asked`, or :data:`UNSEEN_S` where nobody
+        can). Raises :class:`Abandoned` when it is stopped or cannot be made."""
+        if self._prepared():
+            return
+        if uv is None:
+            raise Abandoned(NO_UV)
+        failed: list = []
+
+        def work() -> None:
+            try:
+                steps_update.prepare(
+                    steps.Place(self.root, self.id), uv=uv, home=self.home,
+                    env=restoring.environment(self.root, self.env), say=self.say,
+                    older=self.older)
+            except BaseException as e:   # noqa: BLE001  (raised again below)
+                failed.append(e)
+
+        if self.h["mode"] == COMMAND and _at_terminal():
+            self.say("Press Ctrl+C to stop the update; nothing has been changed yet.")
+        begun = time.monotonic()
+        thread = threading.Thread(target=work, daemon=True)
+        if not self._stop_asked(begun):
+            thread.start()
+        late = False
+        while thread.is_alive():
+            unseen = (self.window is None or self.window.gone) and not _at_terminal()
+            late = late or (unseen and time.monotonic() - begun > UNSEEN_S)
+            if late or self._stop_asked(begun):
+                self._end_preparing()
+            thread.join(0.2)
+        if self.window is not None and not failed:   # a failed one is not headed as updating
+            self.window.stoppable(False)
+        if self._stop_asked(begun):
+            raise Abandoned(STOPPED)
+        if late:
+            raise Abandoned(f"preparing it did not end within {UNSEEN_S / 3600:.0f} hours")
+        if failed:
+            e = failed[0]
+            known = (*steps.STEP_ERRORS, ValueError, LookupError)
+            raise Abandoned(str(e) if isinstance(e, known) else f"{type(e).__name__}: {e}")
+
+    def _stop_asked(self, begun: float) -> bool:
+        """Whether the person stopped the update: closed the window, or, at a terminal,
+        ended the waiting ``localm update``. Without an answer about the processes of
+        localm that command counts as running."""
+        if self.window is not None and self.window.stopped.is_set():
+            return True
+        if self.h["mode"] != COMMAND or not _at_terminal():
+            return False
+        procs = _procs()
+        key = procs._key(self.primary or "")
+        if key is None or procs.alive(procs.Entry(*key, "update")):
+            return False
+        return bool(self.h.get("ask")) or time.monotonic() - begun < GIVES_UP_S
+
+    def _end_preparing(self) -> None:
+        """End every process below this one but its window and the console hosts; one
+        that cannot be ended now is tried again at the next call."""
+        procs = _procs()
+        try:
+            table = procs._table()
+            children = procs._children(table)
+            keep = {p for p, row in table.items() if row[2].lower() in procs._CONSOLE_HOSTS}
+            todo = [self.window.proc.pid] if self.window is not None else []
+            while todo:
+                pid = todo.pop()
+                if pid not in keep:
+                    keep.add(pid)
+                    todo.extend(children.get(pid, ()))
+            for pid in self._mine(procs, table) - keep - {os.getpid()}:
+                procs._end(procs.Entry(pid, procs._text(table[pid][1]), "prepare"), True)
+        except OSError as e:
+            restoring.say(f"What prepares the update could not be ended yet: {e}")
 
     # -------------------------------------------------- the processes of localm
 
@@ -824,6 +934,8 @@ class Applier:
         self.window = shown
         for line in result["notes"]:
             self.say(line)
+            if self.window is not None:
+                self.window.note(line)
         places = [(self.home / "updates" / RESULT, result)]
         if h["mode"] == COMMAND:
             places.append((mover.update_folder(self.root) / job.result_name(self.id),
@@ -863,6 +975,10 @@ def try_again(text: str, answers, say: Callable[[str], None] = restoring.say) ->
     *answers*. True to try again; the end of *answers* counts as cancel."""
     say(text)
     return restoring._try_again(answers, then="", tell=say)
+
+
+def _at_terminal() -> bool:
+    return bool(sys.stderr and sys.stderr.isatty())
 
 
 def terminal_ask() -> Optional[Callable[[str], bool]]:

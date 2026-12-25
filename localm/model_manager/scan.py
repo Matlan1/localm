@@ -321,7 +321,7 @@ def scan_comfy_models(comfy_url: Optional[str] = None, workdir: Optional[str] = 
     # Now register the found files
     existing_paths = _existing_registered_paths(load_registry())
 
-    added = 0
+    added, found = 0, []
     skipped = 0
     total = len(found_files)
 
@@ -346,10 +346,13 @@ def scan_comfy_models(comfy_url: Optional[str] = None, workdir: Optional[str] = 
                 model_type=mtype
             )
             added += 1
+            found.append(unique_name)
         except Exception as e:
             logger.error("Failed to register scanned model %s: %s", path, e)
             skipped += 1
 
+    from .found_scan import mark
+    mark(found)
     return ScanResult(added=added, skipped=skipped, method=method)
 
 

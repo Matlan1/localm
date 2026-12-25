@@ -19,7 +19,7 @@ from typing import Iterable, Optional, Union
 from . import languages
 from localm.pathsafe import is_unc_or_device_path
 
-from .testrunners import _TEST_CLASS, _read
+from .testrunners import _TEST_CLASS, _read, wrapped_tools
 
 # What a program says when something it needs is not on this machine and it may not fetch it.
 NOT_FETCHED = re.compile(
@@ -27,7 +27,8 @@ NOT_FETCHED = re.compile(
     r"|--offline was specified|was not found in any of the following sources|No cached version of|\berror NU1\d{3}\b"
     r"|\bNETSDK10(?:04|05|47|64)\b|\bENOTCACHED\b|Network access disabled by the environment|npx canceled due to missing packages"
     r"|; GOTOOLCHAIN=local\)|^error: toolchain '.*' is not installed|No matching distribution found for |network was disabled"
-    r"|Network connectivity is disabled|Could not find a package configuration file|\bCould NOT find |ERROR: Dependency .* not found", re.M)
+    r"|Network connectivity is disabled|Could not find a package configuration file|\bCould NOT find |ERROR: Dependency .* not found"
+    r"|missing go\.sum entry|no required module provides|Could not (?:resolve|GET) |no matching package named", re.M)
 
 # The lines with which a compiler, an interpreter or a build tool places an error in FILE.
 _PLACED = tuple(re.compile(line.replace("FILE", r"(?:file://)?(?P<file>/?(?:[A-Za-z]:)?(?=\S)[^:\n(\"'`]{1,400}?\.\w+)"), re.M) for line in (
@@ -68,10 +69,10 @@ _SOME_FAILED = re.compile(r"^\D{0,20}[1-9]\d* (?:of|/|out of) \d+ tests? failed\
 
 _TELLS = re.compile(
     r"(?i)\berrors?\b|\bfail|\bcannot\b|n't\b|\bcould not\b|\bnot (?:found|defined|recognized|installed|supported)\b|\bunable\b|\brequires\b"
-    r"|\bunknown\b|\binvalid\b|\bno such\b|\bdisabled\b|exception\b|\bdenied\b|\bmissing\b|\bcancell?ed\b|\bfatal\b|\bnot (?:met|reached)\b|^No ")
+    r"|\bunknown\b|\binvalid\b|\bno such\b|\bdisabled\b|exception\b|\bdenied\b|\bmissing\b|\bcancell?ed\b|\bfatal\b|\bnot (?:met|reached)\b|^\W*No |^\w+Error: ")
 # Lines that say that something went wrong and not what.
 _SAYS_LITTLE = re.compile(
-    r"^(?:[$>#] |FAIL(?:\s+\S+(?: \[.*\])?(?:\s+[\d.]+s)?)?$|FAILURE: |BUILD FAILED|\[\w+\] (?:BUILD FAILURE|-> )|npm (?:error|ERR!) (?:code|Lifecycle|errno)|Exit code|\W*Startup Error|test result: ok)|\b0 (?:failed|failures|errors)\b|:$")
+    r"^(?:[$>#] |FAIL(?:\s+\S+(?: \[.*\])?(?:\s+[\d.]+s)?)?$|FAILURE: |BUILD FAILED|\[\w+\](?:$| BUILD FAILURE| -> )|npm (?:error|ERR!) (?:code|Lifecycle|errno)|Exit code|\w+ failed$|\W*Startup Error|test result: ok)|\b0 (?:failed|failures|errors)\b|:$")
 _LINE_MAX = 1000
 
 
@@ -97,7 +98,8 @@ def cannot_start(root: Path, tool: str, program: str, changed: Iterable[Path] = 
     *program* has no copy of its build tool, a package of a .NET project is not restored, a task of Deno starts more
     than its tests, or a build file of C or C++ in *changed* fetches code."""
     wrapper = re.sub(r"\.\w+$", "", Path(program).name.lower())
-    if wrapper in ("mvnw", "gradlew") and not _wrapped_tool_is_there(root, wrapper):
+    if wrapper in ("mvnw", "gradlew") and (not wrapped_tools(root, wrapper) or (
+            wrapper == "mvnw" and "maven-wrapper.jar" in _read(root / "mvnw") and not (root / ".mvn/wrapper/maven-wrapper.jar").is_file())):
         return f"{wrapper} would download its {tool.capitalize()} first"
     if tool == "dotnet" and (package := _not_restored(root)):
         return f"the package {package} is not restored (dotnet restore does it)"
@@ -106,25 +108,6 @@ def cannot_start(root: Path, tool: str, program: str, changed: Iterable[Path] = 
     if (entry := tool_named(tool)) and ".c" in entry.covers and any(_fetches(root / file) for file in changed):
         return "a changed build file fetches code from elsewhere"
     return ""
-
-
-def _wrapped_tool_is_there(root: Path, wrapper: str) -> bool:
-    """Whether the build tool that *wrapper* starts was downloaded before, by its settings file in *root*."""
-    gradle = wrapper == "gradlew"
-    text = _read(root / ("gradle/wrapper/gradle-wrapper.properties" if gradle else ".mvn/wrapper/maven-wrapper.properties"))
-    said = dict(re.findall(r"^[ \t]*(\w+)[ \t]*[=:][ \t]*(\S+)", text, re.M))
-    archive = said.get("distributionUrl", "").rsplit("/", 1)[-1]
-    variable, folder = ("GRADLE_USER_HOME", ".gradle") if gradle else ("MAVEN_USER_HOME", ".m2")
-    base = root if said.get("distributionBase") == "PROJECT" else Path(os.environ.get(variable) or Path.home() / folder)
-    kept = base / said.get("distributionPath", "wrapper/dists")
-    name = archive.rpartition(".")[0]
-    if not name:
-        return False
-    if gradle:
-        return any((kept / name).glob(f"*/{archive}.ok"))
-    if "maven-wrapper.jar" in _read(root / "mvnw") and not (root / ".mvn/wrapper/maven-wrapper.jar").is_file():
-        return False
-    return any(any((kept / stem).glob(f"*{below}/bin/mvn*")) for stem in {name, name.removesuffix("-bin")} for below in ("", "/*"))
 
 
 def _not_restored(root: Path) -> str:

@@ -1009,6 +1009,7 @@ def test_the_repl_cd_refuses_the_same_move(tmp_path, monkeypatch):
         'mode = "privacy"\n', encoding="utf-8")
 
     class _Agent:
+        demand_notes: tuple = ()
         def __init__(self):
             from localm.audit import SessionMode
             self.cwd = proj

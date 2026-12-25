@@ -411,7 +411,7 @@ def test_setup_replaces_only_a_pytorch_no_card_here_can_use(monkeypatch, backend
     monkeypatch.setattr(hwdetect, "_cuda_compute_capabilities", lambda: caps)
     there = {} if installed is None else {"torch": installed, "torchvision": installed}
     args = hwdetect.torch_pip_args(backend, _pc(*names), there)
-    assert args.startswith("torch torchvision")
+    assert args.startswith(" ".join(hwdetect.torch_release("xpu")) if backend == "sycl" else "torch torchvision")
     assert args.endswith(AGAIN) is replaced and ("--reinstall" in args) is replaced
 
 

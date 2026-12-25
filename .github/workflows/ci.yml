@@ -425,7 +425,7 @@ jobs:
   # tests-js/ loads app.js and exercises it. node:test, no build step.
   gui-tests:
     name: GUI tests (jsdom, ${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER || matrix.os }}
     # The other job that runs a test suite, and jsdom has its own documented
     # hang. It finishes in a couple of minutes, so 20 fails a hang quickly.
     timeout-minutes: 20
@@ -470,7 +470,7 @@ jobs:
   # regression fails CI. One host only; ruff's result does not vary by host.
   lint:
     name: Lint (ruff)
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER || 'ubuntu-latest' }}
     # Cheap and independent of the Python suite: runs on every PR, not only
     # under the `full-ci` label that gates the two-platform test matrix.
     needs: [changes, mutation-scope]
@@ -584,7 +584,7 @@ jobs:
   # job's summary.
   python-pr-gate-plan:
     name: Python PR gate, plan (lock, hygiene, ruff, selection)
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -666,7 +666,7 @@ jobs:
   # test_the_windows_gate_runs_the_linux_gate_selection_on_windows.
   python-pr-gate-shard:
     name: Python PR gate, tests (${{ matrix.os }}, shard ${{ matrix.shard }}/${{ needs.python-pr-gate-plan.outputs.count }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER || matrix.os }}
     # A wedged pytest run makes no progress and never exits, so without this the
     # job holds a runner for GitHub's 360-minute default.
     timeout-minutes: 45
@@ -948,7 +948,7 @@ jobs:
   # commit still holds, is skipped and takes no machine.
   mutation-scope:
     name: scope (which jobs and mutation shards run)
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 5
     needs: changes
     if: >-
@@ -1282,7 +1282,7 @@ jobs:
   # and dispatch. node:test only, no dependencies to install.
   proxy-tests:
     name: update proxy tests
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 10
     needs: [changes, mutation-scope]
     if: >-
@@ -1439,7 +1439,7 @@ jobs:
 
   voice-stack:
     name: voice stack (real decode, newest allowed PyAV and faster-whisper)
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 20
     needs: [changes, mutation-scope]
     if: >-
@@ -1506,7 +1506,7 @@ jobs:
   # .github/requirements/) or this workflow. merge-policy reads it.
   optional-stacks:
     name: optional stacks (tests that need torch, transformers, ... must run, not skip)
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 60
     needs: [changes, mutation-scope]
     if: >-
@@ -1563,7 +1563,7 @@ jobs:
     # pull_request run reports a check called merge-policy. See
     # test_the_merge_policy_check_name_exists_only_on_pull_request_runs.
     name: ${{ github.event_name == 'pull_request' && 'merge-policy' || 'merge-policy (pull_request runs only)' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
       contents: read

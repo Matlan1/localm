@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The programs that run tests, one entry each."""
 
+from . import testpicks
 from .spec import DENO_FILES, TestTool
 
 _JS_FILES = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte")
@@ -8,11 +9,10 @@ _JVM_FILES = (".java", ".kt", ".kts", ".scala", ".groovy")
 _C_FILES = (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx")
 
 _FOUND_BY_SHELL = "tools/shell.py looks for its project file"
-_TAKES_A_PATH = "its tests are picked by path"
 _OWN_CHECK = "testrunners.py reads the files"
 _NOT_READ = "its output is not read yet"
 _NO_MODULES = "it has no modules"
-_NOT_STARTED: dict[str, str] = dict.fromkeys(("project_files", "module_files", "hint", "picks"),
+_NOT_STARTED: dict[str, str] = dict.fromkeys(("project_files", "module_files", "by_name", "picks"),
                                              "run_tests does not start it yet")
 
 # The variables with which a tool downloads nothing. GONOPROXY names no module, so that none goes past GOPROXY.
@@ -24,39 +24,40 @@ _ANY_ENV = (*_GO_ENV, *_CARGO_ENV, *_JS_ENV, ("PIP_NO_INDEX", "1"), ("UV_OFFLINE
 
 _CARGO = TestTool(
     name="cargo", labels="cargo", covers=(".rs",), programs={"cargo": "cargo"}, asks="word",
-    picks=r"--test", offline_env=_CARGO_ENV,
+    picks=r"--test", by_name={"cargo": testpicks.cargo}, offline_env=_CARGO_ENV,
     value_options=frozenset({
         "-p", "--package", "--features", "-F", "--target", "--target-dir", "--profile", "-j",
         "--jobs", "--color", "--manifest-path", "--config", "-Z", "--bin", "--example", "--bench",
         "--exclude", "--message-format", "--test-threads", "--format", "--skip", "--logfile",
         "--shuffle-seed"}),
-    without={"project_files": _FOUND_BY_SHELL, "hint": _TAKES_A_PATH, "module_files": _NO_MODULES},
+    without={"project_files": _FOUND_BY_SHELL, "module_files": _NO_MODULES},
 )
 
 _GO = TestTool(
     name="go", labels=r"go\b", covers=(".go",), programs={"go": "go"}, asks="word", picks=r"--?run",
-    offline_env=_GO_ENV, names_tests="-v",
-    without={"project_files": _FOUND_BY_SHELL, "hint": _TAKES_A_PATH, "module_files": _NO_MODULES},
+    by_name={"go": testpicks.go}, offline_env=_GO_ENV, names_tests="-v",
+    without={"project_files": _FOUND_BY_SHELL, "module_files": _NO_MODULES},
 )
 
 _JS = TestTool(
     name="js", labels=r"(?:npm|pnpm|yarn|bun) test$|jest|vitest|mocha|ava$|jasmine|node --test",
     covers=_JS_FILES, programs={name: name for name in ("npm", "yarn", "pnpm", "bun")}, asks="own",
     picks=r"-t|-g|--(?:testNamePattern|grep|test-name-pattern)", offline_env=_JS_ENV,
-    without={"project_files": _FOUND_BY_SHELL, "hint": _TAKES_A_PATH, "module_files": _NO_MODULES},
+    by_name={"jest": testpicks.jest, "vitest": testpicks.vitest, "mocha": testpicks.mocha, "node": testpicks.node,
+             "bun": testpicks.bun, "deno": testpicks.deno},
+    without={"project_files": _FOUND_BY_SHELL, "module_files": _NO_MODULES},
 )
 
 _DENO = TestTool(
     name="deno", labels="deno test$", covers=_JS_FILES, programs={"deno": "deno"}, asks="own",
-    project_files=DENO_FILES, picks=r"--filter", offline=("--cached-only",),
-    without={"hint": _TAKES_A_PATH, "module_files": _NO_MODULES},
+    project_files=DENO_FILES, picks=r"--filter", by_name={"deno": testpicks.deno}, offline=("--cached-only",),
+    without={"module_files": _NO_MODULES},
 )
 
 _MAVEN = TestTool(
     name="maven", labels="maven|mvn", covers=_JVM_FILES, programs={"mvn": "mvn", "mvnw": "mvn"},
     asks="own", project_files=("pom.xml",), module_files=("pom.xml",),
-    hint="extra_args=\"-Dtest=ClassName#method\"", picks=r"-D(?:it\.)?test",
-    by_class=("-Dsurefire.failIfNoSpecifiedTests=false -Dtest=", "{}", ","), offline=("-o",),
+    picks=r"-D(?:it\.)?test", by_name={"maven": testpicks.maven}, offline=("-o",),
 )
 
 _GRADLE = TestTool(
@@ -64,33 +65,33 @@ _GRADLE = TestTool(
     programs={"gradle": "gradle", "gradlew": "gradle"}, asks="own",
     project_files=("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"),
     module_files=("build.gradle", "build.gradle.kts"),
-    hint="extra_args=\"--tests ClassName\"", by_class=("", "--tests {}", " "), picks=r"--tests",
+    picks=r"--tests", by_name={"gradle": testpicks.gradle},
     hides_passed=True, offline=("--offline", "-Porg.gradle.java.installations.auto-download=false"),
 )
 
 _DOTNET = TestTool(
     name="dotnet", labels="dotnet", covers=(".cs", ".fs", ".fsi", ".vb"), programs={"dotnet": "dotnet"},
-    asks="word", hint="extra_args=\"--filter FullyQualifiedName~Name\"", picks=r"--filter[\w-]*",
-    by_class=("--filter ", "FullyQualifiedName~{}", "|"), offline=("--no-restore",), hides_passed=True,
+    asks="word", picks=r"--filter[\w-]*", by_name={"dotnet": testpicks.dotnet}, offline=("--no-restore",), hides_passed=True,
     without={"project_files": _OWN_CHECK, "module_files": _NO_MODULES},
 )
 
 _PYTHON = TestTool(
     name="python", covers=(".py",),
     labels=r"pytest|py\.test|unittest|tox|nox|nose|manage\.py|script (?:run_|all_)?tests?\.py",
+    by_name={"pytest": testpicks.pytest, "unittest": testpicks.unittest},
     without={"programs": "the project's Python starts it", "asks": _NOT_READ, "picks": _NOT_READ,
-             "project_files": _FOUND_BY_SHELL, "hint": _TAKES_A_PATH, "module_files": _NO_MODULES},
+             "project_files": _FOUND_BY_SHELL, "module_files": _NO_MODULES},
 )
 
 _CMAKE = TestTool(
     name="cmake", runner="ctest", labels="ctest", covers=_C_FILES, programs={"ctest": "ctest"},
     asks="name", project_files=("CMakeLists.txt",), module_files=("CMakeLists.txt",),
-    hint="extra_args=\"-R <regex>\"", picks=r"-R|-L|--tests-regex|--label-regex", offline_env=_ANY_ENV,
+    by_name={"ctest": testpicks.ctest}, picks=r"-R|-L|--tests-regex|--label-regex", offline_env=_ANY_ENV,
 )
 
 _MESON = TestTool(
     name="meson", labels="meson", covers=_C_FILES, programs={"meson": "meson"}, asks="word",
-    project_files=("meson.build",), hint="extra_args=\"<test name>\"", picks=r"--suite", offline_env=_ANY_ENV,
+    project_files=("meson.build",), by_name={"meson": testpicks.meson}, picks=r"--suite", offline_env=_ANY_ENV,
     value_options=frozenset({
         "-C", "-t", "--timeout-multiplier", "-j", "--num-processes", "--repeat", "--logbase",
         "--wrapper", "--wrap", "--setup", "--test-args", "--maxfail", "--gdb-path", "--max-lines",
@@ -114,9 +115,9 @@ _MAKE = TestTool(
     name="make", labels=r"(?:g?make|mingw32-make|just) ",
     programs={name: name for name in ("make", "gmake", "mingw32-make")}, asks="own",
     covers=tuple(dict.fromkeys(e for tool in _ONE_LANGUAGE for e in tool.covers)),
-    hint="a target of the Makefile", offline_env=_ANY_ENV, names_tests="-s",
+    offline_env=_ANY_ENV, names_tests="-s",
     without={"project_files": _OWN_CHECK, "module_files": _NO_MODULES,
-             "picks": "a target names its tests"},
+             **dict.fromkeys(("by_name", "picks"), "a target names its tests")},
 )
 
 # The tools run_tests starts, in the order a project is asked for them.

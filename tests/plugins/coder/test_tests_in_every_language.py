@@ -155,9 +155,15 @@ def programs(monkeypatch):
 
 
 _OFFLINE = "--offline -Porg.gradle.java.installations.auto-download=false"
-_CLASS_PICK = "-Dsurefire.failIfNoSpecifiedTests=false -Dtest="
+_CLASS_PICK = "-fae -Dsurefire.failIfNoSpecifiedTests=false -DfailIfNoTests=false -Dtest="
 _MAVEN_OK = "[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0\n"
 _NET_OK = "Passed!  - Failed:     0, Passed:     1, Skipped:     0, Total:     1, Duration: 3 ms - x.dll (net10.0)\n"
+
+
+def _reports(module: str = "", task: str = "test") -> dict:
+    """The report of a Gradle test task in the folder *module* with one test that ran."""
+    folder = f"{module}build/test-results/{task}"
+    return {f"{folder}/binary/output-events.bin": "", f"{folder}/TEST-p.ATest.xml": '<testsuite name="p.ATest" tests="1" skipped="0">\n</testsuite>\n'}
 _CARGO_OK = "running 1 test\ntest unit::u ... ok\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
 _RUNS = {   # files of the project, the test files, what is started and the folder below the project, its output
     "go": (_GO, ["a_test.go", "pkg/b_test.go"], [("test . -run ^(TestA)$ -v", ""), ("test ./pkg -run ^(TestB|TestC)$ -v", "")],
@@ -165,11 +171,11 @@ _RUNS = {   # files of the project, the test files, what is started and the fold
     "maven": (_JAVA, ["src/test/java/ATest.java"], [(f"-B -ntp test {_CLASS_PICK}ATest -o", "")], _MAVEN_OK),
     "a module of maven": ({"pom.xml": "<project><module>core</module></project>", "core/pom.xml": "<project/>", "core/src/CTest.java": "class CTest {}\nclass Help {}\n"},
                           ["core/src/CTest.java"], [(f"-B -ntp -pl core -am -Dsurefire.failIfNoSpecifiedTests=false test {_CLASS_PICK}CTest,Help -o", "")], _MAVEN_OK),
-    "gradle with a settings file alone": ({"settings.gradle.kts": 'include("app")\n', "app/build.gradle.kts": "", "app/ATest.kt": "class ATest\n"},
-                                          ["app/ATest.kt"], [(f":app:test --console=plain --tests ATest {_OFFLINE}", "")], "> Task :app:test\n"),
+    "gradle with a settings file alone": ({"settings.gradle.kts": 'include("app")\n', "app/build.gradle.kts": "", "app/ATest.kt": "class ATest\n", **_reports("app/")},
+                                          ["app/ATest.kt"], [(f":app:test --console=plain --continue --tests ATest {_OFFLINE}", "")], "> Task :app:test\n"),
     "gradle, an Android module": ({"settings.gradle": "include 'app'\n", "app/build.gradle": "plugins { id 'com.android.application' }\n",
-                                   "app/ATest.kt": "class ATest\n"}, ["app/ATest.kt"], [(f":app:test --console=plain {_OFFLINE}", "")],
-                                  "> Task :app:testDebugUnitTest\n> Task :app:test\n"),
+                                   "app/ATest.kt": "class ATest\n", **_reports("app/", "testDebugUnitTest")}, ["app/ATest.kt"],
+                                  [(f":app:testDebugUnitTest --console=plain --continue --tests ATest {_OFFLINE}", "")], "> Task :app:testDebugUnitTest\n"),
     "dotnet": (_NET, ["App.Tests/UserTests.cs", "App.Tests/OtherTests.cs"],
                [("test --filter FullyQualifiedName~UserTests|FullyQualifiedName~OtherTests --no-restore", "App.Tests")], _NET_OK),
     "fsharp": ({"T/T.fsproj": "", "T/ATests.fs": "module ATests\n"}, ["T/ATests.fs"], [("test --filter FullyQualifiedName~ATests --no-restore", "T")], _NET_OK),
@@ -248,7 +254,7 @@ def test_the_question_names_the_test_tool_of_each_part(tmp_path, monkeypatch):
     monkeypatch.setattr(shell, "resolve_tool", lambda name, project=None: f"/bin/{name}")
     _put(tmp_path, {**{f"g/{name}": text for name, text in _GO.items()}, **{f"j/{name}": text for name, text in _JAVA.items()},
                     "c/CMakeLists.txt": "project(x C)\n", "c/test_a.c": ""})
-    assert project_checks.folder_checks(tmp_path, None) == ["go test", "mvn test"]
+    assert project_checks.folder_checks(tmp_path, None) == ["go test in g", "mvn test in j"]
 
 
 # --- what the output of localm's own run shows -------------------------------------------------------------- #
@@ -362,8 +368,10 @@ _SCRIPT = {name: {"package.json": json.dumps({"scripts": {"test": script}}), loc
     ("vitest", "vitest run", "package-lock.json"), ("mocha", "mocha", "package-lock.json"))}
 _TWO_VITEST = "$ vitest run a.test.js b.test.js\n \u2713 a.test.js (1 test) 2ms\n \u2193 b.test.js (1 test | 1 skipped)\n\n      Tests  1 passed | 1 skipped (2)\n"
 _PY = {"pyproject.toml": "[tool.pytest.ini_options]\n", "conftest.py": "", "a.py": "", "test_a.py": "", "test_b.py": ""}
-_KOTLIN = {"build.gradle.kts": "", "src/A.kt": "class A\n", "ATest.kt": "class ATest\n"}
-_ANDROID = {"settings.gradle": "include 'app'\n", "app/build.gradle": "plugins { id 'com.android.application' }\n", "app/A.kt": "class A\n", "app/ATest.kt": "class ATest\n"}
+_KOTLIN = {"build.gradle.kts": "", "src/A.kt": "class A\n", "ATest.kt": "class ATest\n", **_reports()}
+_ANDROID = {"settings.gradle": "include 'app'\n", "app/build.gradle": "plugins { id 'com.android.application' }\n", "app/A.kt": "class A\n", "app/ATest.kt": "class ATest\n", **_reports("app/", "testDebugUnitTest")}
+# With product flavors no task takes --tests, so all tests of the module run.
+_FLAVORS = {**_ANDROID, "app/build.gradle": _ANDROID["app/build.gradle"] + "android { productFlavors { free {} } }\n"}
 _WARNED = "> Task :app:compileDebugKotlin\nw: file://{root}/%s:3:9 Variable 'x' is never used\n\n"
 _GO_MOD = {"go.mod": "module x\n", "a.go": "", "a_test.go": "package x\nfunc TestMain(m *testing.M) {}\nfunc TestA(t *testing.T) {}\n"}
 _CRATE = {"Cargo.toml": "[package]\n", "src/lib.rs": "mod a;\n", "src/a.rs": "#[test]\nfn it_works() {}\n", "src/bin/tool.rs": "#[test]\nfn t1() {}\n",
@@ -406,7 +414,7 @@ _SHOWN = {
     "R1 a warning and no package": (_KOTLIN, ["ATest.kt"], ("src/A.kt",), 1, _WARNED % "src/A.kt" + "* What went wrong:\nExecution failed for task ':test'.\n"
                                     "> No cached version of org.junit:junit:4.13 available for offline mode.\n", "inconclusive",
                                     {"ATest.kt": "Execution failed for task ':test'. No cached version of org.junit:junit:4.13 available for offline mode."}),
-    "R1 a warning and an old failure": (_ANDROID, ["app/ATest.kt"], ("app/A.kt",), 1, _WARNED % "app/A.kt" + "> Task :app:testDebugUnitTest FAILED\n\n"
+    "R1 a warning and an old failure": (_FLAVORS, ["app/ATest.kt"], ("app/A.kt",), 1, _WARNED % "app/A.kt" + "> Task :app:testDebugUnitTest FAILED\n\n"
                                         "OldTest > bad FAILED\n    java.lang.AssertionError at OldTest.kt:9\n\n5 tests completed, 1 failed\n", "inconclusive",
                                         {"app/ATest.kt": "all tests ran, and failed: OldTest > bad"}),
     "R2 jest": (_SCRIPT["jest"], ["a.test.js"], (), 1, "\u25cf Validation Error:\n\n  Preset ts-jest not found relative to rootDir {root}.\n", "inconclusive",
@@ -635,7 +643,7 @@ def test_a_run_that_would_download_something_is_not_started(tmp_path, programs, 
 def test_a_wrapper_whose_tool_is_there_is_started(tmp_path, programs, monkeypatch):
     monkeypatch.setenv("GRADLE_USER_HOME", str(_put(tmp_path / "home", {"wrapper/dists/gradle-8.5-bin/abc/gradle-8.5-bin.zip.ok": ""})))
     programs.text = "> Task :test\n"
-    assert run_session_tests(_put(tmp_path / "p", _WRAPPER), ["ATest.java"]).state == "passed" and len(programs.ran) == 1
+    assert run_session_tests(_put(tmp_path / "p", {**_WRAPPER, **_reports()}), ["ATest.java"]).state == "passed" and len(programs.ran) == 1
 
 
 @pytest.mark.parametrize("version, assets, stale", [("2.5", _ASSETS, False), ("2.5.0", _ASSETS, False), ("2.6", _ASSETS, True), ("2.6", "", False)])
@@ -759,7 +767,7 @@ def test_a_whole_task_in_go_runs_the_covering_test_until_it_passes(tmp_path, mon
 
 
 _GRADLE_OK, _CLASS_OK = "> Task :test\n\nBUILD SUCCESSFUL in 1s\n", "[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.1 s -- in p.ATest\n"
-_KT = {"build.gradle": "", "src/A.kt": "class A\n", "ATest.kt": "class ATest\n"}
+_KT = {"build.gradle": "", "src/A.kt": "class A\n", "ATest.kt": "class ATest\n", **_reports()}
 
 
 @pytest.mark.parametrize("files, edits, calls, outputs, end, unnamed", [

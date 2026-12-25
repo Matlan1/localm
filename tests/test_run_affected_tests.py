@@ -1225,6 +1225,10 @@ _GATE_IF = _norm("""
     !contains(github.event.pull_request.labels.*.name, 'full-ci')""")
 
 
+# Only a branch of this repository reaches the runner the repository variable names.
+_OWN_LINUX = "${{ github.event.pull_request.head.repo.full_name == github.repository && vars.LINUX_RUNNER"
+
+
 def _by_name(job, name):
     hits = [s for s in job["steps"] if s.get("name") == name]
     assert len(hits) == 1, f"{name!r} must appear exactly once in {job.get('name')}"
@@ -1234,7 +1238,7 @@ def _by_name(job, name):
 def test_the_plan_job_runs_the_checks_once_and_the_selection_on_every_unlabelled_pull_request():
     ci = _load_workflow(_CI)
     job = ci["jobs"]["python-pr-gate-plan"]
-    assert job["runs-on"] == "ubuntu-latest"
+    assert job["runs-on"] == _OWN_LINUX + " || 'ubuntu-latest' }}"
     assert _norm(job["if"]) == _GATE_IF, (
         "every unlabelled PR, and never a labelled one, whose whole suite the matrix runs")
     assert isinstance(job.get("timeout-minutes"), int)
@@ -1334,10 +1338,10 @@ def test_the_windows_gate_runs_the_linux_gate_selection_on_windows():
     plan = ci["jobs"]["python-pr-gate-plan"]
     shard = ci["jobs"]["python-pr-gate-shard"]
     test_shard = ci["jobs"]["test-shard"]
-    assert plan["runs-on"] == "ubuntu-latest", "the selection is computed once, on Linux"
+    assert plan["runs-on"] == _OWN_LINUX + " || 'ubuntu-latest' }}", "the selection is computed once, on Linux"
     assert shard["strategy"]["matrix"]["os"] == "${{ fromJSON(needs.python-pr-gate-plan.outputs.systems) }}"
     assert plan["outputs"]["systems"] == "${{ steps.plan.outputs.systems }}"
-    assert shard["runs-on"] == "${{ matrix.os }}"
+    assert shard["runs-on"] == _OWN_LINUX.replace("{{ ", "{{ matrix.os == 'ubuntu-latest' && ") + " || matrix.os }}"
     for name in ("Create the project venv", "Install", "Download the plan", "Affected tests (this shard)"):
         assert _by_name(shard, name).get("if") is None, f"{name!r} runs the same on both platforms"
     for name in ("Create the project venv", "Install"):

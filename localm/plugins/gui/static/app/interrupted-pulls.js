@@ -88,12 +88,13 @@ export async function deleteInterrupted(id) {
 }
 
 /** Post the resume of *view*. When the source changed, or does not say
- *  whether it did, asks whether to download it again from the start. Resolves to the started job's response
+ *  whether it did, asks whether to download it again from the start. *keep* takes a download
+ *  into the models that the check kept out. Resolves to the started job's response
  *  ({job_id, spec, note}) or null when nothing was started. */
-export async function startResume(view) {
+export async function startResume(view, keep = false) {
   const id = encodeURIComponent(view.id);
   let data = await _json(await fetch(`/api/models/pulls/interrupted/${id}/resume`,
-    _post({ fresh: false })));
+    _post(keep ? { fresh: false, keep_anyway: true } : { fresh: false })));
   if (data.status === "changed") {
     const why = data.compared === false ? "unsure" : "changed";
     const again = await confirmDangerAsync(
@@ -109,10 +110,11 @@ export async function startResume(view) {
 }
 
 async function _resume(view, btn) {
+  const keep = heldBack(view);
   btn.disabled = true;
   try {
     const start = async () => {
-      const data = await startResume(view);
+      const data = await startResume(view, keep);
       if (data) {
         toast(t("models.interrupted.resumingToast", { spec: view.spec }));
         loadInterrupted();
@@ -182,6 +184,10 @@ async function _deleteOrphan(orphan, btn) {
   }
 }
 
+function heldBack(view) {
+  return (view.held || []).length > 0;
+}
+
 function _sizeLine(view) {
   return view.expected_size
     ? t("models.interrupted.sizeOf", { have: fmtBytes(view.bytes_on_disk), total: fmtBytes(view.expected_size) })
@@ -203,10 +209,16 @@ function _downloadRow(view) {
     line.title = u;
     row.appendChild(line);
   }
+  if (heldBack(view)) {
+    row.appendChild(el("div", "sub interrupted-held", t("models.interrupted.held")));
+    for (const line of view.held) row.appendChild(el("div", "sub interrupted-held", line));
+  }
   if (!view.resumable) row.appendChild(el("div", "sub", t("models.interrupted.notResumable")));
   const actions = el("div", "actions");
   if (view.resumable) {
-    const resume = el("button", "btn-primary", t("models.interrupted.resumeButton"));
+    const resume = heldBack(view)
+      ? el("button", "btn-secondary btn-danger", t("models.integrity.keepConfirm"))
+      : el("button", "btn-primary", t("models.interrupted.resumeButton"));
     resume.onclick = () => _resume(view, resume);
     actions.appendChild(resume);
   }

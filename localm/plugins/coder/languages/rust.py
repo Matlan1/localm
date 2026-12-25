@@ -3,13 +3,12 @@
 
 import re
 
-from .spec import IDENT, NEVER, NO_TESTS, Language, Lexer, left_out
+from .spec import IDENT, NEVER, Language, Lexer
 
 _PUB = r"^(\s*)(?:pub(?:\([^)]*\))?\s+)?"
 
 RUST = Language(
-    name="rust", shown="Rust", endings=(".rs",), aliases=("rs",),
-    not_in=left_out((".rs",), *NO_TESTS),
+    name="rust", tests_in="tests/ and #[cfg(test)] modules", shown="Rust", endings=(".rs",), aliases=("rs",),
     grammar="rust",
     lexer=Lexer(nested_comments=True, bail=re.compile(r"(?<![\w])b?r#*\"")),
     project_files=("Cargo.toml",),

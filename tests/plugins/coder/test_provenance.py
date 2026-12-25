@@ -19,6 +19,7 @@ from localm.plugins.coder.provenance import (
     neutralise,
 )
 from localm.plugins.coder.tools import ToolResult
+from tests._coder_agent import hold_the_real_agent
 
 
 # --------------------------------------------------------------------------- #
@@ -358,6 +359,7 @@ def test_spawn_agent_neutralises_child_text():
     fake_child = MagicMock()
     fake_child.run_task.return_value = payload
     fake_child.turns = 1
+    hold_the_real_agent()
     with patch("localm.plugins.coder.agent.Agent", return_value=fake_child):
         r = spawn(Path("."), task="research the docs", _parent_agent=parent)
     assert r.ok

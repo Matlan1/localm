@@ -49,6 +49,12 @@ URL = "http://127.0.0.1:8188"
 URL_2 = "http://127.0.0.1:8288"  # a DIFFERENT localm-launched ComfyUI instance
 
 
+@pytest.fixture(autouse=True)
+def _log_mode(monkeypatch):
+    """The log keeps its name, so a test can write into it."""
+    monkeypatch.setenv("LOCALM_MODE", "log")
+
+
 @pytest.fixture
 def spawned():
     """Register a fake localm-launched ComfyUI process so spawned_pid() /

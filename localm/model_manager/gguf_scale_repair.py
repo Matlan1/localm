@@ -502,7 +502,8 @@ def repair_in_place(src: Path, cancel=None,
                 src, tmp, (lambda: cancel.is_set()) if cancel is not None else None)
             _fsync_directory(src.parent)
             try:
-                os.replace(tmp, src)
+                from .found_scan import in_use_by_the_check
+                in_use_by_the_check(src, os.replace, tmp, src)
             except OSError as exc:
                 raise ScaleRepairImpossible(f"{src.name} could not be replaced ({exc})") from exc
             _fsync_directory(src.parent)

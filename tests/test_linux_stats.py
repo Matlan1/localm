@@ -278,6 +278,7 @@ def test_another_instance_on_the_saved_card_is_named(linux, drm, monkeypatch):
 
 
 def test_the_holder_hint_looks_for_the_saved_card(linux, drm, monkeypatch):
+    import types
     from localm import gpu_registry, vram
     from localm.inference.backends.llamacpp._sizing import VramSizingMixin
     _driver_reading(monkeypatch, drm)
@@ -285,7 +286,7 @@ def test_the_holder_hint_looks_for_the_saved_card(linux, drm, monkeypatch):
     monkeypatch.setattr(gpu_registry, "list_gpu_peers",
                         lambda: [{"model": "m", "port": 7, "gpu_index": 1}])
     monkeypatch.setattr(gpu_registry, "own_status", lambda: None)
-    assert "port 7" in VramSizingMixin._vram_holder_hint(object())
+    assert "port 7" in VramSizingMixin._vram_holder_hint(types.SimpleNamespace())
 
 
 def test_media_never_gets_a_driver_card_number_as_a_torch_device(linux, drm):

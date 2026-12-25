@@ -146,6 +146,17 @@ test("a job the coder set up waits for the user and names its folder", async () 
   assert.doesNotMatch(own.textContent, /waits for you|Set up by the coder/);
 });
 
+test("a job that may use the web says so", async () => {
+  const { win } = makeEnv({ jobs: [{ ...JOB, id: "a", allow_web: true }, { ...JOB, id: "b", allow_web: false }] });
+  const mod = await importJobs();
+  await mod.register({ toast: () => {}, authHeaders: () => ({}) });
+  win.onViewShown("jobs");
+  await settle();
+  const [web, other] = win.document.querySelectorAll("#view-jobs tbody tr");
+  assert.match(web.textContent, /Uses the web without asking/);
+  assert.doesNotMatch(other.textContent, /Uses the web/);
+});
+
 test("a scheduler_warning from the server shows above the jobs list", async () => {
   const { win } = makeEnv({ schedulerWarning: "RuntimeError: jobs.json unreadable" });
   const mod = await importJobs();
@@ -204,22 +215,6 @@ test("Run now issues a POST to /api/jobs/<id>/run", async () => {
   const ran = calls.find(
     (c) => c.method === "POST" && c.url.endsWith(`/api/jobs/${JOB.id}/run`));
   assert.ok(ran, "clicking Run now POSTs to /api/jobs/<id>/run");
-});
-
-test("Run now has the main page keep a connection free until the run ends", async () => {
-  const { win, calls } = makeEnv();
-  const ran = () => calls.some((c) => c.method === "POST" && c.url.endsWith("/run"));
-  const seen = [];
-  win.awaitRun = async (start) => { seen.push(ran()); const got = await start(); seen.push(ran()); return got; };
-  const mod = await importJobs();
-  const said = [];
-  await mod.register({ toast: (m) => said.push(m), authHeaders: () => ({}) });
-  win.onViewShown("jobs");
-  await settle();
-  win.document.querySelector(`#view-jobs [data-action="run"][data-id="${JOB.id}"]`).click();
-  await settle();
-  assert.deepEqual(seen, [false, true], "the run starts inside it");
-  assert.equal(said.length, 1, "its answer still arrives");
 });
 
 test("the Model field is a dropdown populated from /api/models", async () => {

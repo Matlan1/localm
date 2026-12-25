@@ -131,7 +131,9 @@ If a version has several files, pick one by its number: `localm pull civitai:135
 - Results marked NSFW are hidden. `--nsfw`, or the **NSFW** box, shows them. Models flagged as depicting a minor are always
   excluded.
 - `--legacy-formats`, or the **Legacy formats** box, also lists files in older formats. These can run code when they are loaded.
-  LocaLM lists them but does not download them.
+  To download one, choose it there and confirm, or add `--legacy-formats` to `localm pull`. LocaLM checks it before it goes into
+  your models. A file with a finding, or one it cannot check to the end, stays out until you delete it or keep it anyway. Only the
+  owner can download these files on the page.
 - Some models need an account. Save a key with `localm config civitai_api_key`, or in Settings > Model > Model Library & Sources.
 
 ## Interrupted downloads
@@ -345,8 +347,10 @@ need free disk space for a second copy of the model. On the page, press **Conver
 
 ## Check models for hidden data
 
-LocaLM scans a model when you download it, or add it with **Add a model** or `localm add`. It does not scan files you put into the
-`models` folder yourself or models imported from ComfyUI. To scan those, or to scan again:
+LocaLM scans a model when you download it, or add it with **Add a model** or `localm add`. New files you put into the `models`
+folder yourself, and new models from the ComfyUI import, are scanned while LocaLM is open, one after another. It does this
+while no chat model loads or answers. You can use a model before its scan is done. To scan now,
+or to scan again:
 
 ```bash
 localm scan

@@ -309,6 +309,7 @@ These work as with OpenAI, with the differences given here:
 | `messages` | Roles `system`, `developer` (read as `system`), `user`, `assistant`, `tool`. See [Images and audio](#images-and-audio) for other content. |
 | `stream`, `stream_options` | `{"include_usage": true}` puts the usage into a last chunk of its own. Without it, the chunk with `finish_reason` has it. |
 | `max_tokens`, `max_completion_tokens` | The longest reply. Without it, or with 0, the setting applies (4096). Two different values are a `400`. |
+| `no_reply_limit` | `true`: without a `max_tokens` the reply has no limit, whatever the setting |
 | `temperature`, `top_p`, `seed` | The same seed repeats the same random choices. A reply can [still differ](#behaviour-notes). |
 | `stop` | A string or up to 16, each up to 1024 characters. The reply is cut before the first match. Not applied inside reasoning. |
 | `presence_penalty`, `frequency_penalty` | -2 to 2. GGUF models look at the last 64 tokens. A text diffusion model answers `400` to these and to `min_p`. |
@@ -370,12 +371,14 @@ While a reply is prepared, a stream sends chunks whose `delta` has `status` (a t
 | `load_degraded` | It runs partly on the processor or from disk, so it is slow | `model`, `offloaded`, `total` |
 | `compacting` | Older messages are being summarised | |
 | `growing_context` | The context window is being made larger | |
+| `replacing_runtime` | The llama.cpp runtime is being updated or switched; the request waits and is answered afterwards, so keep the connection open | |
 | `window_short` | The context window could not grow as far as asked | `have`, `wanted` |
 | `kv_in_ram` | The conversation no longer fits in video memory, so replies are slower | `tokens` |
 | `vram_taken` | Another program took video memory, so part of the model moved to system memory | `mib` |
 | `evicted_reload` | The model reloads to get its video memory back | `mib` |
 | `evicted_reload_timed` | The same, with the time the last load took | `mib`, `seconds` |
 | `recalling_memory` | Memories are being looked up | |
+| `checking_memory` | The model says what the message wants remembered | |
 | `downloading_embedder` | The model for that is being downloaded, once | |
 | `chat_hooks` | Plugins are working on the request | |
 | `checking_grammar` | The grammar is being checked | |
@@ -628,7 +631,7 @@ The text is in `choices[0].text`. Works with GGUF, Transformers and EXL3 models;
 | `prompt` | A string, or a list with exactly one string |
 | `echo` | `true` puts the prompt in front of the reply |
 | `logprobs` | 0 to 20, GGUF only. Returns `tokens`, `token_logprobs`, `top_logprobs` and `text_offset` for the reply. |
-| `max_tokens`, `temperature`, `top_p`, `top_k`, `min_p`, `seed`, `stop`, `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `cache_prompt`, `stream`, `stream_options` | As on chat |
+| `max_tokens`, `no_reply_limit`, `temperature`, `top_p`, `top_k`, `min_p`, `seed`, `stop`, `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `cache_prompt`, `stream`, `stream_options` | As on chat |
 | `grammar`, `grammar_lazy`, `grammar_triggers`, [optional samplers](#optional-samplers) | As on chat |
 
 - `tools`, `response_format`, `chat_template_kwargs` and the fields for [choosing a model](#which-model-answers) are ignored.
@@ -1010,6 +1013,7 @@ load.
 | `gpu_layers_offloaded`, `gpu_layers_total` | How much of the model is on the graphics card |
 | `degraded` | `true` when a part is not. The model works, but slower. |
 | `moe_cpu_layers`, `moe_ram_read_bytes` | Layers whose experts are in system memory, and how much is read there |
+| `held_by` | `{"port", "model"}` of another LocaLM on this computer that holds the graphics card, when that is why layers are not on it |
 | `parallel_slots` | How many requests it answers at once, when more than one |
 | `adapters` | The LoRA adapters applied |
 | `use_mmap`, `mmap`, `mmap_from_disk`, `mmap_cpu_from_disk` | How the file is read (memory mapping) |
@@ -1619,7 +1623,8 @@ is refused (`403`).
 - `learning` in the list says what this memory learns from by itself: `logs` (all that is said to this server) or `saved` (the owner's
   saved chats, the terminal and the coder). Or why it does not: `not_kept` (what this key says is not kept for it), `recall_off`,
   `grow_off` or `privacy`.
-- `embedder_missing` in the list names an embedding model that is not installed. `embedder_bytes` is its size, and `embedder_partial` how
+- `embedder_missing` in the list names an embedding model that is not installed. `knowledge` is `install` or `enable` when the
+  Knowledge plugin has to come first, otherwise empty. `embedder_bytes` is its size, and `embedder_partial` how
   many bytes of it a stopped download has left.
 - `POST /consolidate` with `messages` leaves out what LocaLM has already learned from. When nothing is left, `status` is `ask`. Send
   `again: true` to have it read once more; facts that were deleted can come back then.
@@ -1722,7 +1727,7 @@ These routes need the [web page](#routes-of-the-web-page): start LocaLM with `lo
 | `POST /sessions` | Starts one. Only `cwd` (the folder) is required. |
 | `DELETE /sessions/{id}` | Ends it |
 | `POST /sessions/{id}/message` | Sends a task: `{"text"}` |
-| `GET /sessions/{id}/events` | Follows it, as server-sent events. `?replay=true` starts from the beginning. |
+| `GET /sessions/{id}/events` | Follows it, as server-sent events. New events carry a number, `seq`. `?replay=true` sends the earlier ones first, without numbers; the `seq` of `replay_done` is where they end. `?after=N` carries on after number N. If that is no longer possible, `reset` comes first, then the same as with `replay`. With either, the stream ends when you read so slowly that events were lost. |
 | `POST /sessions/{id}/confirm` | Answers a question: `confirm_id`, `approved`, `always_allow` and others |
 | `POST /sessions/{id}/stop` | Stops the current task |
 | `GET /sessions/{id}/result` | The result of the last task |
@@ -1736,7 +1741,7 @@ These routes need the [web page](#routes-of-the-web-page): start LocaLM with `lo
 | `GET /sessions/{id}/log`, `.../background` | Its log and background jobs |
 | `GET`, `POST /sessions/{id}/memory`, `POST .../memory/forget` | The project's notes |
 
-`POST /sessions` also takes `model`, `mode`, `auto_approve`, `max_turns` (40, 0 for no limit), `scope`, `dry_run`, `patch_mode`,
+`POST /sessions` also takes `model`, `mode`, `auto_approve`, `max_turns` (else what the project says, else 40; 0 for no limit), `scope`, `dry_run`, `patch_mode`,
 `verify`, `auto_verify`, `verify_max_retries`, `language`, `toolchains`, `temperature`, `max_tokens`, `seed`, `resume`,
 `resume_checkpoint_id`, `custom_instructions`, `interactive_confirm` and `native_tools`. For another model server use `backend`
 (`local`, `url`, `openai`, `anthropic`), `backend_url`, `backend_model` and `backend_api_key`.
@@ -1759,7 +1764,7 @@ routes take their values as a JSON body.
 | `GET /episodes?cwd=PATH`, `GET /episodes/archive?cwd=PATH` | The lessons of a project, and the archived ones |
 | `POST /episodes/{id}/forget`, `.../restore` | Archives a lesson, or brings it back: `cwd` |
 | `POST /episodes/consolidate` | Lets the model merge related lessons: `cwd`. The old ones are archived. Needs the web page, like sessions. |
-| `DELETE /episodes` | Deletes all lessons of a project, the archived ones too: `cwd` |
+| `DELETE /episodes` | Deletes all lessons of a project, the archived and the unfinished ones too: `cwd` |
 
 What a `DELETE` route removed cannot be restored.
 
@@ -1874,7 +1879,7 @@ reads the settings out of an image file.
 | | Required | Common | More |
 |---|---|---|---|
 | Image | `prompt` | `negative_prompt`, `size`, `seed`, `steps`, `cfg`, `guidance`, `batch` (1 to 16) | [Images](native-image.md) |
-| Video | `prompt` | `negative_prompt`, `seconds` (5; up to 20), `fps` (24; up to 60), `width`, `height`, `seed`, `steps`, `cfg`, `input_image`, `end_image` | [Video](video.md) |
+| Video | `prompt` | `negative_prompt`, `seconds` (5; up to 20), `fps` (the model's own; up to 60), `width`, `height`, `seed`, `steps`, `cfg`, `input_image`, `end_image` | [Video](video.md) |
 | Music | `tags` | `lyrics`, `duration_seconds` (120; up to 3600), `seed`, `steps`, `cfg`, `bpm`, `keyscale`, `language` | [Music](native-music.md) |
 
 While the plugin is active, `/openapi.json` of your LocaLM lists every field, see [API reference](api-reference.md).
@@ -2002,6 +2007,7 @@ File access means the owner or a key with `fs_access: host`.
 | Route | Scope | What it does |
 |---|---|---|
 | `GET /api/live` | any key | Hardware load and activity, as server-sent events |
+| `GET /api/watch` | any key | Several event streams on one connection, for the web page: `s=live`, `s=coder:ID:N`, `s=job:ID:N`, each as if asked for alone after number N. The line `event:` says which of them an event belongs to, counted from 0. With `hold=0` it brings what is new and ends. |
 | `GET /api/stats` | any key | Hardware load, once |
 | `GET /api/capabilities` | any key | What this key may use |
 | `GET /api/doctor`, `POST /api/doctor/run` | `config:read`, `config:write` | The last checkup, or a new one: `self_checks`, `scan_models` |

@@ -263,6 +263,9 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
         "copies the update program with the modules it takes along and starts the copy"),
     "tests/plugins/coder/test_run_nothing.py": (
         ("localm/plugins/coder/*.py",), "parses every module of the coder for the places that start a process"),
+    "tests/plugins/coder/test_agent_stand_ins.py": (
+        ("localm/plugins/coder/*.py", *_TESTS_PY),
+        "parses every coder module for those that keep the agent and searches the tests for stand-ins of it"),
     "tests/plugins/coder/test_child_environment.py": (
         ("localm/plugins/coder/*.py",),
         "parses every coder module for program starts that pass no environment"),
@@ -459,6 +462,9 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
         "walks the AST of every coder .py for hard-coded tool-call examples"),
     "tests/test_debug_content_in_reports.py": (
         _LOCALM_PY, "walks the AST of every localm .py for log calls behind the content gate"),
+    "tests/test_watch_route.py": (
+        ("localm/plugins/*.py", _GUI_STATIC + "app/watch.js"),
+        "reads every plugin module for routes that answer with an event stream"),
 }
 # Test files that walk a folder of the checkout, or load a module that does,
 # while their result does not depend on what that folder holds, with how.

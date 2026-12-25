@@ -540,7 +540,7 @@ test("help for a search splits no run, and a search that never ran offers none",
   assert.equal(b.feedEl.querySelector(".feed-offer"), null);
 });
 
-test("a parked session that is played back looks the same and is exported once, with its texts", () => {
+test("a session that is played back looks the same and is exported once, with its texts", () => {
   const a = app();
   longTask(a);
   const live = a.lines();

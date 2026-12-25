@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, StrictBool, field_validator, model_valida
 from localm.inference import samplers
 from localm.inference.backends.base import (
     AUDIO_CPU_FALLBACK_STATUS, GROWING_CONTEXT_STATUS, LOADING_MODEL_STATUS,
-    VISION_CPU_FALLBACK_STATUS, WAITING_FOR_MODEL_STATUS)
+    REPLACING_RUNTIME_STATUS, VISION_CPU_FALLBACK_STATUS, WAITING_FOR_MODEL_STATUS)
 from localm.inference.stop_sequences import normalize_stop
 
 
@@ -236,6 +236,9 @@ class CompletionRequest(SamplingFields):
     # A request-level cap is >= 1, or 0 for "no request cap" (read as omitted:
     # the configured default applies). A negative value is refused.
     max_tokens: Optional[int] = Field(None, ge=1)
+    # True: without a cap in the request the reply has none, whatever the configured
+    # default. It ends when the model stops or its context is full.
+    no_reply_limit: bool = False
 
     @field_validator("max_tokens", mode="before")
     @classmethod
@@ -301,6 +304,8 @@ class ChatRequest(SamplingFields):
     max_tokens: Optional[int] = Field(None, ge=1)
     # The current OpenAI name for max_tokens.
     max_completion_tokens: Optional[int] = Field(None, ge=1)
+    # As on CompletionRequest.
+    no_reply_limit: bool = False
 
     @field_validator("max_tokens", "max_completion_tokens", mode="before")
     @classmethod
@@ -514,6 +519,10 @@ COMPACTING_STATUS = "Compacting conversation..."
 # turn, before the reply starts.
 RECALLING_MEMORY_STATUS = "Recalling memories..."
 
+# Emitted by the SSE route while the model says what a message wants remembered, before the
+# reply starts.
+CHECKING_MEMORY_STATUS = "Checking what to remember..."
+
 # Emitted by the SSE route while the embedding model memory recall needs is
 # downloaded for the first time, before the reply starts.
 DOWNLOADING_EMBEDDER_STATUS = "Downloading the embedding model..."
@@ -639,7 +648,9 @@ STATUS_CODE_BY_TEXT: dict[str, str] = {
     COMPACTING_STATUS: "compacting",
     LOADING_MODEL_STATUS: "loading_model",
     GROWING_CONTEXT_STATUS: "growing_context",
+    REPLACING_RUNTIME_STATUS: "replacing_runtime",
     RECALLING_MEMORY_STATUS: "recalling_memory",
+    CHECKING_MEMORY_STATUS: "checking_memory",
     DOWNLOADING_EMBEDDER_STATUS: "downloading_embedder",
     RUNNING_CHAT_HOOKS_STATUS: "chat_hooks",
     CHECKING_GRAMMAR_STATUS: "checking_grammar",

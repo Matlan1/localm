@@ -77,8 +77,9 @@ class ToolResult:
     test_output: str = field(default="", repr=False, compare=False)
     # check_shell_job only: the command of a finished job.
     test_command: str = ""
-    # Its start (time.time()), 0 for any other result.
+    # Its start (time.time()) and how many seconds it ran, 0 for any other result.
     test_started: float = 0.0
+    test_took: float = 0.0
     # web_search only: who answered and who got the search words
     # (SearchNotice.to_dict), for the session's window.
     notice: dict | None = None
@@ -89,6 +90,8 @@ class ToolResult:
     why: dict | None = None
     # A warning per code (:func:`because`) about a change that was made all the same.
     warnings: tuple[dict, ...] = ()
+    # run_tests with ``tests`` only: the arguments and the result of each run it made.
+    runs: tuple[tuple[dict, ToolResult], ...] = ()
     # The files this call made, for a tool that is not tracked for undo.
     files: tuple[str, ...] = ()
     # What a person sees of ``output``: without the tags and the notes written

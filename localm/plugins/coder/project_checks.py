@@ -54,14 +54,19 @@ def check_name(command) -> str:
     return f"{tool.programs[stem]} {'check' if 'check' in words[1:] else 'test'}"
 
 
-def folder_checks(cwd: Path, command, linters_only: bool = False) -> list[str]:
+def folder_checks(cwd: Path, command, linters_only: bool = False, files=()) -> list[str]:
     """The names of the checks localm would run in *cwd*: *command*, or without
     one the runner of each kind of test file there (neither with *linters_only*),
-    and the project's linters. Starts no program of the project."""
+    and the project's linters, those of the parts the changed *files* lie in too. Starts no program of the project."""
     from .predone_checks import project_linters
     from .session_tests import runners_of
-    tests = [] if linters_only else [command] if command is not None else runners_of(cwd)
-    return list(dict.fromkeys([*map(check_name, tests), *project_linters(cwd)]))
+    tests = [] if linters_only else [(command, "")] if command is not None else runners_of(cwd)
+    names = [check_name(test) + (f" in {own}" if own else "") for test, own in tests]
+    return list(dict.fromkeys([*names, *project_linters(cwd, files)]))
+
+
+def _changed(agent) -> list[str]:
+    return [file["path"] for file in agent._written_files(keep_gone=True)]
 
 
 def _typed(agent, command) -> bool:
@@ -93,9 +98,9 @@ def names(agent, command) -> list[str]:
     """The checks the question lists: *command*, or the runners of the tests where the person typed it, and the linters;
     empty when none of them needs an answer."""
     typed = _typed(agent, command)
-    if typed and not folder_checks(agent.cwd, command, linters_only=True):
+    if typed and not folder_checks(agent.cwd, command, True, _changed(agent)):
         return []
-    listed = folder_checks(agent.cwd, None if typed else command)
+    listed = folder_checks(agent.cwd, None if typed else command, files=_changed(agent))
     return [] if not typed and len(listed) == 1 and _own_config(agent, command) else listed
 
 
@@ -161,7 +166,7 @@ def stand(agent, check: str, command=None, may_ask: bool = False) -> tuple[str, 
     if gate == "confirm" and check != "goal" and _asks_every_run(agent):
         return "each", ""
     if (typed or check in ("verify", "goal") and _own_config(agent, command)
-            or check == "lint" and not project_linters(agent.cwd)):
+            or check == "lint" and not project_linters(agent.cwd, _changed(agent))):
         return "yes", ""
     if agent._root_agent().checks_asker is None:
         return "nobody", ""

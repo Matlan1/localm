@@ -161,6 +161,9 @@ _LOAD_PROBE_LIMIT_S = 300
 
 
 _PROBE_NO_GPU_DEVICE = 90
+# The only GPU devices are graphics inside the processor.
+_PROBE_ONLY_INTEGRATED = 91
+_ONLY_INTEGRATED = "it found only the graphics inside the processor, not "
 
 
 _GPU_LOAD_PROBE_CODE = f"""\
@@ -176,6 +179,8 @@ devices = _loader.compute_devices()
 if any(kind == _loader.GGML_DEV_TYPE_GPU for _, kind in devices):
     sys.exit(0)
 sys.stdout.write(", ".join(name for name, _ in devices) or "none")
+if _loader.has_gpu_device():
+    sys.exit({_PROBE_ONLY_INTEGRATED})
 import ctypes
 d = _loader.runtime_binary_dir()
 for p in sorted(d.glob(_loader._ggml_glob())) if d is not None else []:
@@ -305,7 +310,8 @@ def _native_loads_ok(env: Optional[dict] = None) -> tuple:
 
 def _native_gpu_loads_ok(env: Optional[dict] = None) -> tuple:
     """Like :func:`_native_loads_ok`, but passes only when the runtime registers
-    a GPU-type compute device. A GPU build whose GPU library fails to load still
+    a GPU. Graphics inside the processor count when the machine has no separate
+    card (``hwdetect.separate_cards``). A GPU build whose GPU library fails to load still
     registers the CPU device, which satisfies :func:`_native_loads_ok`. Returns
     (ok, last_error_line); the failure line names the devices that did register.
     *env* is the child's environment (default this process's). Raises
@@ -316,6 +322,14 @@ def _native_gpu_loads_ok(env: Optional[dict] = None) -> tuple:
         return False, str(e)
     if r.returncode == 0:
         return True, ""
+    if r.returncode == _PROBE_ONLY_INTEGRATED:
+        from localm import hwdetect
+        missing = hwdetect.separate_cards(hwdetect.detect())
+        if not missing:
+            return True, ""
+        return False, ("the runtime loaded but registered no GPU device "
+                       f"(registered: {(r.stdout or '').strip()}); "
+                       f"{_ONLY_INTEGRATED}{', '.join(missing)}")
     if r.returncode == _PROBE_NO_GPU_DEVICE:
         lines = [ln.strip() for ln in (r.stdout or "").splitlines() if ln.strip()]
         registered = lines[0] if lines else "none"

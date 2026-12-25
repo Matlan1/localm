@@ -407,12 +407,15 @@ class ToolHooks:
     def __init__(self, config_path: Path, table: Any, *, trusted: bool = False,
                  mcp_servers: Optional[dict] = None, digest: Optional[str] = None,
                  trust_path: Optional[Path] = None,
-                 project_items: Optional[list[str]] = None):
+                 project_items: Optional[list[str]] = None,
+                 guard: Optional[str] = None, own: Optional[dict] = None):
         """*table* is the ``[hooks]`` table and *mcp_servers* the MCP servers
         (mcp.mcp_servers_from) of the config at *config_path*. *digest* is what
         trust is recorded against, under *trust_path* (default *config_path*);
         it defaults to ``hooks_digest(table)``. *project_items* lists the other
-        settings and files the trust covers (hook_trust.gated_items)."""
+        settings and files the trust covers (hook_trust.gated_items), *guard* is its
+        hook_trust.guard_digest and *own* what is asked about by itself
+        (hook_trust.own_items)."""
         from .hook_trust import hooks_digest
         self.config_path = Path(config_path)
         self.trust_path = Path(trust_path) if trust_path is not None else self.config_path
@@ -421,6 +424,8 @@ class ToolHooks:
         self.pre, self.post, self.warnings = parse_hooks(table)
         self.mcp_servers: dict = dict(mcp_servers or {})
         self.project_items: list[str] = list(project_items or [])
+        self.guard = guard
+        self.own: dict = dict(own or {})
         self.trusted = trusted
         self.trust_source: Optional[str] = "store" if trusted else None
         self.revoked = False
@@ -436,28 +441,32 @@ class ToolHooks:
         store against project_digest of that same read. None when nothing
         needs trust. Raises ProjectConfigUnreadable when the config exists but
         cannot be read."""
-        from .hook_trust import (gated_items, has_gated, is_trusted, project_digest,
-                                 session_decision, trust_subject)
+        from .hook_trust import (add_guard, gated_items, guard_digest, has_gated, is_trusted,
+                                 own_items, project_digest, session_decision, trust_subject)
         from .mcp import mcp_servers_from
         path, raw, anchor, content = trust_subject(Path(cwd))
         servers = mcp_servers_from(raw)
         gated = has_gated(raw, content)
-        if "hooks" not in raw and not servers and not gated:
+        own = own_items(Path(cwd), path, raw)
+        if "hooks" not in raw and not servers and not gated and not own:
             return None
         hooks = cls(path if path is not None else anchor, raw.get("hooks", {}),
                     mcp_servers=servers, digest=project_digest(raw, content),
                     trust_path=anchor,
-                    project_items=gated_items(raw, content) if gated else [])
+                    project_items=gated_items(raw, content) if gated else [],
+                    guard=guard_digest(raw), own=own)
         hooks.loaded_cwd = Path(cwd).resolve()
         if hooks.needs_trust():
-            decided = session_decision(anchor, hooks.digest)
+            decided = session_decision(anchor, hooks.digest, hooks.guard)
             if decided is not None:
                 hooks.trusted = decided
                 hooks.revoked = not decided
                 hooks.trust_source = "session" if decided else None
             else:
-                hooks.trusted = is_trusted(anchor, hooks.digest)
+                hooks.trusted = is_trusted(anchor, hooks.digest, hooks.guard)
                 hooks.trust_source = "store" if hooks.trusted else None
+                if hooks.trusted and hooks.guard is not None:
+                    add_guard(anchor, hooks.digest, hooks.guard)
         return hooks
 
     @classmethod
@@ -490,8 +499,47 @@ class ToolHooks:
         return bool(self.project_items)
 
     def needs_trust(self) -> bool:
-        """Whether anything here takes effect only once trusted."""
+        """Whether anything the trust digest covers takes effect only once trusted. What
+        is asked about by itself is not part of that: describe_own."""
         return self.has_commands() or self.has_project_items()
+
+    def allowed(self, name: str) -> bool:
+        """Whether the item *name* of ``own`` may be used: the user said yes to it, the rest
+        of the project needs no trust or has it, and nothing was revoked."""
+        from .hook_trust import own_decision
+        return (name in self.own and not self.revoked
+                and (self.trusted or not self.needs_trust())
+                and own_decision(self.trust_path, name, self.own[name]) is True)
+
+    def describe_own(self, waiting: bool) -> list[str]:
+        """One line per own item that is held back (*waiting*) or in use, by display_safe."""
+        return [display_safe(line) for name, item in self.own.items()
+                if self.allowed(name) is not waiting for line in item.lines]
+
+    def untrusted(self) -> bool:
+        """Whether nothing of the project is trusted, own items only without the rest."""
+        return not (self.trusted if self.needs_trust() else self.describe_own(False))
+
+    def unanswered(self) -> bool:
+        """Whether the project is not trusted or an own item has no answer yet."""
+        from .hook_trust import own_decision
+        return self.needs_trust() and not self.trusted or any(
+            own_decision(self.trust_path, name, item) is None for name, item in self.own.items())
+
+    def shown_digest(self) -> str:
+        """The digest of everything a yes covers, own items included."""
+        from .hook_trust import hooks_digest
+        return hooks_digest([self.digest, self.guard, {n: i.digest for n, i in self.own.items()}])
+
+    def refuse(self) -> None:
+        """Record a no, for this process, to everything that is not trusted yet."""
+        from .hook_trust import own_decision, set_session_decision
+        for name, item in self.own.items():
+            if own_decision(self.trust_path, name, item) is None:
+                set_session_decision(self.trust_path, item.digest, False, name=name)
+        if self.needs_trust() and not self.trusted:
+            self.revoke()
+            set_session_decision(self.trust_path, self.digest, False, self.guard)
 
     def applies(self, event: str, tool: str) -> bool:
         specs = self.pre if event == PRE else self.post
@@ -500,10 +548,14 @@ class ToolHooks:
     def trust_for_session(self) -> None:
         """Trust these hooks and the rest of the project for this process."""
         from .hook_trust import set_session_decision
+        for name, item in self.own.items():
+            set_session_decision(self.trust_path, item.digest, True, name=name)
+        if self.trust_source == "store":
+            return
         self.trusted = True
         self.trust_source = "session"
         self.revoked = False
-        set_session_decision(self.trust_path, self.digest, True)
+        set_session_decision(self.trust_path, self.digest, True, self.guard)
 
     def revoke(self) -> None:
         """Stop these hooks for the rest of the session, whatever the trust
@@ -520,11 +572,11 @@ class ToolHooks:
             return self.trusted
         from .hook_trust import is_trusted, renewed_digest, session_decision
         self.digest = renewed_digest(self.trust_path, self.digest)
-        if session_decision(self.trust_path, self.digest):
+        if session_decision(self.trust_path, self.digest, self.guard):
             self.trusted = True
             self.trust_source = "session"
             return True
-        stored = is_trusted(self.trust_path, self.digest)
+        stored = is_trusted(self.trust_path, self.digest, self.guard)
         self.trusted = stored
         self.trust_source = "store" if stored else None
         return self.trusted
@@ -538,7 +590,7 @@ class ToolHooks:
         self.trust_source = "session"
         self.revoked = False
         clear_session_decision(self.trust_path)
-        remember_trust(self.trust_path, self.digest)
+        remember_trust(self.trust_path, self.digest, self.guard, self.own)
         self.trust_source = "store"
 
     def claim_untrusted_report(self) -> bool:

@@ -21,16 +21,14 @@ import re
 import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Optional, Union
+from typing import Any, Callable, Optional, Sequence, Union
 
 from . import languages
+from .languages.getting import comes_from
 from .testcalls import is_test_command, runs_tests  # noqa: F401
 from .toolchains import LanguageContext, active_context
 
 BUILD_TIMEOUT_S = 600
-
-# How to pick one test with extra_args, per runner.
-FILTER_HINTS = {tool.called: tool.hint for tool in languages.STARTED if tool.hint}
 
 
 @dataclass(frozen=True)
@@ -70,6 +68,42 @@ def _wrapper(cwd: Path, name: str) -> Optional[str]:
         if path.is_file():
             return str(path.resolve())
     return None
+
+
+def wrapped_tools(root: Path, wrapper: str) -> list[Path]:
+    """The folders of the build tool that *wrapper* (``gradlew``, ``mvnw``) starts by its settings file in *root*, empty
+    when it was not downloaded."""
+    gradle = wrapper == "gradlew"
+    text = _read(root / ("gradle/wrapper/gradle-wrapper.properties" if gradle else ".mvn/wrapper/maven-wrapper.properties"))
+    said = dict(re.findall(r"^[ \t]*(\w+)[ \t]*[=:][ \t]*(\S+)", text, re.M))
+    archive = said.get("distributionUrl", "").rsplit("/", 1)[-1]
+    variable, folder = ("GRADLE_USER_HOME", ".gradle") if gradle else ("MAVEN_USER_HOME", ".m2")
+    base = root if said.get("distributionBase") == "PROJECT" else Path(os.environ.get(variable) or Path.home() / folder)
+    kept, name = base / said.get("distributionPath", "wrapper/dists"), archive.rpartition(".")[0]
+    if not name:
+        return []
+    if gradle:
+        return [done.parent for done in (kept / name).glob(f"*/{archive}.ok")]
+    return [program.parent.parent for stem in sorted({name, name.removesuffix("-bin")}) for below in ("", "/*")
+            for program in (kept / stem).glob(f"*{below}/bin/mvn*")]
+
+
+def offline_build(cwd: Path, kind: str) -> Optional[list[str]]:
+    """The start of a *kind* (``gradle`` or ``maven``) command that only checks and downloads nothing, None without the
+    program: the version of the project's wrapper script, without such a script the one on PATH. Raises
+    :class:`NotRunnable` when the script would have to download it."""
+    program, script = ("gradle", "gradlew") if kind == "gradle" else ("mvn", "mvnw")
+    exe = _which(program, cwd)
+    if _wrapper(cwd, script):
+        ends = (".cmd", ".bat") if sys.platform == "win32" else ("",)
+        exe = next((str(path) for folder in wrapped_tools(cwd, script) for deep in ("", "*/") for end in ends
+                    for path in folder.glob(f"{deep}bin/{program}{end}")), None)
+        if exe is None:
+            raise NotRunnable(f"{script} would have to download {kind.capitalize()} first")
+    guard = Path(languages.__file__).with_name("only_checks.gradle")
+    options = ("--no-daemon", "--continue", "--console=plain", "--init-script", str(guard),
+               f"-Pkotlin.project.persistent.dir={cwd / 'build' / 'kotlin'}") if kind == "gradle" else ("-B", "-ntp", "-fae")
+    return [exe, *next(tool.offline for tool in languages.TEST_TOOLS if tool.name == kind), *options] if exe else None
 
 
 def _java_env(ctx: Optional[LanguageContext], cwd: Path) -> dict:
@@ -260,7 +294,7 @@ def _cmake_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str = "") -> 
     cmake = _which("cmake", cwd)
     ctest = _which("ctest", cwd)
     if not cmake or not ctest:
-        raise NotRunnable("CMake is not installed (cmake and ctest are not on PATH).")
+        raise NotRunnable("CMake is not installed (cmake and ctest are not on PATH)." + comes_from("cmake"))
     only = (f" Ran only the tests of {subdir}/ (ctest --test-dir <build folder>/{subdir})."
             if subdir else "")
     presets = _presets(cwd)
@@ -274,7 +308,7 @@ def _cmake_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str = "") -> 
                 raise NotRunnable(
                     "The project's CMake presets do not say where the build folder is, so "
                     f"the tests of {subdir}/ cannot be picked by folder. Run run_tests "
-                    "without a path and pick tests with extra_args=\"-R <regex>\".")
+                    "without a path and name the tests with tests=.")
             if kind is None and (kind := _build_type(binary)) and build:
                 steps[-1] = ("build", (*steps[-1][1], "--config", kind))
             steps.append(("test", (ctest, "--test-dir", str(binary / subdir),
@@ -320,7 +354,7 @@ def _cmake_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str = "") -> 
 def _meson_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str) -> TestPlan:
     meson = _which("meson", cwd)
     if not meson:
-        raise NotRunnable("meson is not installed (not on PATH).")
+        raise NotRunnable("meson is not installed (not on PATH)." + comes_from("meson"))
     for name in ("build", "builddir", "_build"):
         folder = cwd / name
         if (folder / "meson-private").is_dir():
@@ -576,7 +610,7 @@ def _maven_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str) -> TestP
     exe = _wrapper(cwd, "mvnw") or _which("mvn", cwd)
     if not exe:
         raise NotRunnable("Maven is not installed (mvn is not on PATH) and the "
-                          "project has no mvnw wrapper.")
+                          "project has no mvnw wrapper." + comes_from("mvn"))
     if subdir:
         return TestPlan("maven", (("test", (exe, "-B", "-ntp", "-pl", subdir, "-am",
                                             "-Dsurefire.failIfNoSpecifiedTests=false",
@@ -592,22 +626,47 @@ def _gradle_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str) -> Test
     exe = _wrapper(cwd, "gradlew") or _which("gradle", cwd)
     if not exe:
         raise NotRunnable("Gradle is not installed (gradle is not on PATH) and "
-                          "the project has no gradlew wrapper.")
-    if subdir:
-        project = ((gradle_projects(cwd.resolve()) or {}).get(subdir)
-                   or ":" + ":".join(subdir.split("/")))
-        task = project + ":test"
-        return TestPlan("gradle", (("test", (exe, task, "--console=plain")),),
-                        note=f"Ran subproject {subdir} from the root build ({task}).",
-                        env=_java_env(ctx, cwd))
-    return TestPlan("gradle", (("test", (exe, "test", "--console=plain")),),
+                          "the project has no gradlew wrapper." + comes_from("gradle"))
+    tasks = _gradle_tasks(cwd, subdir)
+    return TestPlan("gradle", (("test", (exe, *tasks, "--console=plain")),),
+                    note=f"Ran subproject {subdir} from the root build ({tasks[0]})." if subdir else "",
                     env=_java_env(ctx, cwd))
+
+
+def gradle_test_task(folder: Path) -> tuple[str, bool]:
+    """The task that runs the tests of the Gradle project in *folder*, and whether it takes ``--tests``."""
+    text = "\n".join(line for name in ("build.gradle", "build.gradle.kts") for line in _read(folder / name).splitlines()
+                     if not re.search(r"\bapply\b\W*false|^\s*//", line))
+    android = re.search(r"com\.android\.|plugins\.android|\bandroid *\{", text, re.I)
+    if re.search(r"kotlin\W{0,3}multiplatform|plugins\.multiplatform", text, re.I):
+        if jvm := re.search(r"\bjvm\s*(?:\(\s*(?:[\"'](\w+))?|\{)", text):
+            return f"{jvm.group(1) or 'jvm'}Test", True
+        if not android:
+            return "allTests", False
+    if android:
+        return ("test", False) if "productFlavors" in text else ("testDebugUnitTest", True)
+    return "test", True
+
+
+def _gradle_tasks(cwd: Path, subdir: str, named: bool = False) -> list[str]:
+    """The tasks that run the tests of the Gradle build in *cwd*, or of its module *subdir*. With *named* each takes
+    ``--tests``; none when no task does."""
+    base = cwd.resolve()
+    projects = gradle_projects(base) or {}
+    if subdir:
+        task, takes = gradle_test_task(base / subdir)
+        return [f"{projects.get(subdir) or ':' + subdir.replace('/', ':')}:{task}"] if takes or not named else []
+    found = [(project, *gradle_test_task(base / folder)) for folder, project in {"": "", **projects}.items()
+             if (base / folder / "src").is_dir()]
+    if named and any(task != "test" or not takes for _, task, takes in found):
+        return [f"{project}:{task}" for project, task, takes in found if takes]
+    return sorted({"test" if task == "testDebugUnitTest" else task for _, task, _ in found}) or ["test"]
 
 
 def _dotnet_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str) -> TestPlan:
     exe = (ctx.tool("csharp", "dotnet", cwd) if ctx is not None else None) or _which("dotnet", cwd)
     if not exe:
-        raise NotRunnable(".NET is not installed (dotnet is not on PATH).")
+        raise NotRunnable(".NET is not installed (dotnet is not on PATH)." + comes_from("dotnet"))
     return TestPlan("dotnet", (("test", (exe, "test")),))
 
 
@@ -617,7 +676,7 @@ def _make_plan(cwd: Path, ctx: Optional[LanguageContext], subdir: str) -> TestPl
     if not target:
         raise NotRunnable("The Makefile has no test or check target.")
     if not exe:
-        raise NotRunnable("make is not installed (not on PATH).")
+        raise NotRunnable("make is not installed (not on PATH)." + comes_from("make"))
     return TestPlan("make", (("test", (exe, target)),))
 
 
@@ -626,12 +685,13 @@ _PLANS = {"maven": _maven_plan, "gradle": _gradle_plan, "dotnet": _dotnet_plan,
 
 
 def build_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext] = None,
-               subdir: str = "") -> TestPlan:
+               subdir: str = "", picks: Sequence[str] = ()) -> TestPlan:
     """The :class:`TestPlan` for the build-tool *kind* in *cwd*; with *subdir*
     (a module folder from :func:`module_of`), only that module's tests run
     from the root build: ``mvn -pl <subdir> -am`` (which also builds the
     modules it depends on), ``gradle :<sub>:<project>:test``, or ctest in that
-    folder of the build folder. Raises :class:`NotRunnable` when its tests
+    folder of the build folder. *picks* are the arguments that pick single tests
+    (``TestTool.by_name``). Raises :class:`NotRunnable` when its tests
     cannot be run as the project is, also when *subdir* is not listed as a
     module by a build file above it (:func:`_not_a_module`)."""
     ctx = ctx if ctx is not None else active_context()
@@ -641,9 +701,17 @@ def build_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext] = None,
         reason = _not_a_module(cwd, kind, subdir)
         if reason:
             raise NotRunnable(reason)
-    if kind in _PLANS:
-        return _PLANS[kind](cwd, ctx, subdir)
-    raise ValueError(f"unknown build kind {kind!r}")
+    if kind not in _PLANS:
+        raise ValueError(f"unknown build kind {kind!r}")
+    plan = _PLANS[kind](cwd, ctx, subdir)
+    if not picks:
+        return plan
+    label, argv = plan.steps[-1]
+    if kind == "gradle":        # each task takes the options behind it
+        if not (tasks := _gradle_tasks(cwd, subdir, named=True)):
+            raise NotRunnable("The Gradle task that runs these tests cannot run single ones. Run all of them.")
+        argv, picks = (argv[0], "--console=plain"), [word for task in tasks for word in (task, *picks)]
+    return replace(plan, steps=(*plan.steps[:-1], (label, (*argv, *picks))))
 
 
 def tool_for(cwd: Path, test: str) -> tuple[str, Optional[TestPlan]]:
@@ -664,8 +732,6 @@ def tool_for(cwd: Path, test: str) -> tuple[str, Optional[TestPlan]]:
 
 # Most characters of the options that pick tests; Windows takes about 32,000 for a whole command.
 _PICKS_MAX = 6000
-# A Gradle module whose ``test`` task takes no ``--tests``, or that has none.
-_TEST_TASK_ONLY_STARTS = re.compile(r"com\.android\.|plugins\.android|\bandroid *\{|multiplatform", re.I)
 _TEST_CLASS = re.compile(r"^[ \t]*(?:[\w@]+[ \t]+)*(?:class|object|module|type)[ \t]+(\w+)", re.MULTILINE)
 
 
@@ -679,18 +745,16 @@ def picked(kind: str, cwd: Path, files: list[str]) -> list[tuple[list[str], str,
         return [(files, ".", named)] if all(f.startswith("tests/") for f in files) and len(named) < _PICKS_MAX else whole
     if kind == "go":
         return _go_packages(cwd, files)
-    by_class = next(tool.by_class for tool in languages.STARTED if tool.name == kind)
-    if not by_class or kind == "dotnet" and any(
+    if kind not in ("maven", "gradle", "dotnet") or kind == "dotnet" and any(
             "Microsoft.Testing.Platform" in _read(folder / "global.json") for folder in (cwd, *cwd.parents)):
         return whole
-    before, each, between = by_class
+    by_name = next(tool.by_name[kind] for tool in languages.STARTED if tool.name == kind)
     runs = []
     for module, mine in grouped(files, lambda file: module_of(cwd, kind, file) or ".").items():
         names = dict.fromkeys(name for file in mine for name in (Path(file).stem, *_TEST_CLASS.findall(_read(cwd / file))))
-        extra = before + between.join(each.format(name) for name in names)
-        by_name = len(extra) < _PICKS_MAX and not (kind == "gradle" and any(_TEST_TASK_ONLY_STARTS.search(
-            _read(cwd / module / file)) for file in ("build.gradle", "build.gradle.kts")))
-        runs.append((mine, module, extra if by_name else ""))
+        extra = re.sub(r"(?<![A-Za-z])Name=", "FullyQualifiedName~", " ".join(by_name(list(names))))      # classes, by a part
+        takes = len(extra) < _PICKS_MAX and (kind != "gradle" or gradle_test_task(cwd / module)[1])
+        runs.append((mine, module, extra if takes else ""))
     return runs
 
 

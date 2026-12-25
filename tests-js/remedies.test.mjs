@@ -197,6 +197,9 @@ test("what the scan says of one model is in the page's language, and a quote fro
       `t.jinja: Die Chat-Vorlage enthält einen Befehl, der etwas herunterlädt, aber nur, wenn Ihre Nachricht ${quote} enthält`],
     ["hf-unread-tensors", "the weight files hold 9 weights the model has no place for, so no loader uses them: a, b and 7 more",
       "Die Gewichtsdateien enthalten Gewichte, für die das Modell keinen Platz hat, deshalb benutzt sie kein Programm (9): a, b und 7 weitere"],
+    ["hf-incomplete-layers", "the weight files have 1 place where a layer is missing or incomplete: a lacks svh",
+      "In den Gewichtsdateien fehlen Layer oder sind unvollständig (1). Laden Sie das Modell erneut herunter. Betroffen: a lacks svh"],
+    ["not checked", "weight files are missing: a.safetensors", "Gewichtsdateien fehlen. Laden Sie das Modell erneut herunter. Es fehlen: a.safetensors"],
     ["not checked", "m.gguf: a sentence nobody has words for", "m.gguf: a sentence nobody has words for"],
     ["gguf-metadata-payload", "the metadata value 'kkk'... (100,000 characters) starts like a ZIP archive; no loader needs it",
       "Der Metadaten-Wert 'kkk'... (100.000 Zeichen) beginnt wie ein ZIP-Archiv; kein Programm braucht das, um das Modell zu laden"],
@@ -318,8 +321,8 @@ const SAID = [
   ["No backend loaded. You can provide a local build with: localm setup-llama --from <build dir>, or see docs/gpu-setup.md.",
     "No backend loaded."],
   ["Run localm models for GGUF shortcuts.", ""],
-  ["the native runtime is in use (x). To repair it: close the program that uses it, then run: localm integrity --repair",
-    "the native runtime is in use (x). To repair it: close the program that uses it. Then press \"Repair\" in Settings > System > Updates, under \"Integrity\"."],
+  ["the runtime cannot be downloaded. To repair it: allow network access; then run: localm integrity --repair",
+    "the runtime cannot be downloaded. To repair it: allow network access. Then press \"Repair\" in Settings > System > Updates, under \"Integrity\"."],
   ["No managed ComfyUI is installed. Run 'localm comfy setup' first.",
     "No managed ComfyUI is installed. Press \"Set up LocaLM's own ComfyUI\" in Settings > Media."],
   ["Chat persistence is off (privacy mode). Set mode/chat_mode to 'log' or 'full' to enable it.",
@@ -509,4 +512,19 @@ test("whole sentences of the server are said whole in the language of the page",
   for (const lang of ["de", "es", "fr"]) assert.notEqual(LANGS[lang]["said.comfyLaunch"], LANGS[lang]["said.comfyStarts"]);
   assert.equal(p.pageText("The native image runtime is not available: the download was refused: Network access is off (net_mode=off)."),
     `${p.t("said.engineMissing").slice(0, -1)}: ${p.t("said.netNoDownload")}`);
+});
+
+test("the warning of a model that was not checked yet is in the page's language", async () => {
+  const end = "; details: the info button on the Models page";
+  for (const [lang, not_yet, now] of [["en", /although it has not been checked/, /although it is being checked/],
+    ["de", /noch nicht auf versteckte Inhalte/, /gerade auf versteckte Inhalte/],
+    ["es", /todav\u00eda no se ha comprobado/, /ahora mismo se est\u00e1 comprobando/],
+    ["fr", /pas encore \u00e9t\u00e9 contr\u00f4l\u00e9/, /\(contenu cach\u00e9\) est en cours/]]) {
+    const { __p: p } = await page(lang);
+    for (const [why, says] of [["it has not been checked for hidden content yet", not_yet], ["it is being checked for hidden content right now", now]]) {
+      const said = p.pageText(`loading model my.model-Q4 although ${why}${end}`);
+      assert.match(said, says);
+      assert.ok(said.includes("my.model-Q4") && (lang === "en" || !said.includes("although")), said);
+    }
+  }
 });

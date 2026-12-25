@@ -15,6 +15,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Optional
 
+from . import textfile
 from .diffutil import unified_diff_lines
 
 MAX_BYTES = 2_000_000
@@ -33,7 +34,7 @@ def snapshot(cwd: Path, changed: dict) -> dict[str, Optional[str]]:
             elif path.stat().st_size > MAX_BYTES:
                 out[key] = None
             else:
-                out[key] = path.read_bytes().decode("utf-8", errors="replace")
+                out[key] = textfile.decode(path.read_bytes())
         except OSError:
             out[key] = None
     return out
@@ -53,7 +54,7 @@ def start_text(snap: dict, changed: dict, key: str) -> Optional[str]:
         return ""
     if len(original) > MAX_BYTES:
         return None
-    return original.decode("utf-8", errors="replace")
+    return textfile.decode(original)
 
 
 def added_line_numbers(old: str, new: str) -> set:
@@ -80,7 +81,7 @@ def run_diff(cwd: Path, snap: dict, changed: dict, paths: list[str]) -> dict[str
             continue
         path = Path(cwd) / key
         try:
-            new = path.read_bytes().decode("utf-8", errors="replace") if path.is_file() else ""
+            new = textfile.decode(path.read_bytes()) if path.is_file() else ""
         except OSError:
             continue
         diff = "".join(unified_diff_lines(

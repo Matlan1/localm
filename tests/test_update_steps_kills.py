@@ -389,11 +389,10 @@ def test_a_held_file_stops_a_step_and_its_way_back_until_it_is_free(bench):
 
 
 @pytest.mark.parametrize("bench", [n for n in NAMES if "packages" in n], indirect=True)
-def test_a_package_file_the_user_edited_is_kept_when_the_update_ends(bench):
+def test_no_copy_of_a_changed_package_file_stays_when_the_update_ends(bench):
     step, top = bench.build("kept")
     assert _result(bench.run(step, top))["done"]
-    kept = [p for p in top.rglob("edited") if ".localm-kept" in p.parts]
-    assert [p.read_text() for p in kept] == ["edited by the user"]
+    assert not [p for p in top.rglob("edited") if ".localm-kept" in p.parts]
 
 
 def _one_time(top: Path) -> None:

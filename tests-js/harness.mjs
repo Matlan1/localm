@@ -114,7 +114,7 @@ function installStubs(win, { fetchImpl } = {}) {
 // The app/<name>.js sections, in load order. They share one global lexical
 // environment, so this order must be preserved.
 const APP_SCRIPTS = [
-  "client-log", "helpers", "i18n-en", "i18n", "remedies", "icons", "picker", "theme", "logo", "tabs", "interrupted-pulls",
+  "client-log", "helpers", "watch", "i18n-en", "i18n", "remedies", "icons", "picker", "theme", "logo", "tabs", "interrupted-pulls",
   "setup-card", "models-sidebar",
   "samplers", "chat", "media-gallery", "native-models", "native-workflows", "comfy-card", "image-inputs", "workflow-fields", "bugreport-attachments", "cmdk", "table-fit", "settings-perf", "memory-window", "settings-views", "settings-simple", "search-services",
   "coder-languages", "coder-steps", "schedule-answers", "coder", "slash", "init",
@@ -158,6 +158,9 @@ class GuardedStorage {
  * Builds a jsdom window with the app scripts loaded and the DOMContentLoaded
  * init not run. Returns { dom, window }. Pass fetchImpl to control network.
  *
+ * streams: true gives the page Response and ReadableStream, and *locks* as its
+ * navigator.locks, so that app/watch.js keeps its connections in bounds.
+ *
  * breakStorage: true blocks every localStorage key with a thrown
  * SecurityError; an array of key names blocks only those keys (everything
  * else - including anything in seedLocalStorage - reads/writes normally).
@@ -165,7 +168,7 @@ class GuardedStorage {
  * one specific read (a corrupted entry, a call mid-eviction), as opposed to
  * a store that is blocked outright.
  */
-export function loadApp({ fetchImpl, url, shellToken, door, seedLocalStorage, breakStorage } = {}) {
+export function loadApp({ fetchImpl, url, shellToken, door, seedLocalStorage, breakStorage, streams, locks } = {}) {
   const html = read("index.html");
   const dom = new JSDOM(html, {
     // Pass url: "https://..." to exercise the HTTPS-only paths.
@@ -176,6 +179,12 @@ export function loadApp({ fetchImpl, url, shellToken, door, seedLocalStorage, br
   const win = dom.window;
   _openWindows.add(win);   // closed in the after-hook so the process can exit
   installStubs(win, { fetchImpl });
+  if (streams) {
+    // What a browser has for streamed answers and jsdom has not. *locks* is the
+    // navigator.locks of the page; windows given the same one share it.
+    Object.assign(win, { Response, ReadableStream, AbortController, DOMException });
+    if (locks) Object.defineProperty(win.navigator, "locks", { value: locks });
+  }
   // Seeded before the app scripts run: helpers.js reads
   // window.__LOCALM_SHELL_TOKEN__ into a const at load.
   if (shellToken) win.__LOCALM_SHELL_TOKEN__ = shellToken;

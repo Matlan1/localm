@@ -4,7 +4,7 @@
 Routes (mounted by the engine, auto-scoped to the ``coder`` capability):
   GET    /api/coder/sessions                    - list live sessions + active model
   POST   /api/coder/sessions                    - start a session (optional model switch)
-  GET    /api/coder/sessions/{id}/events        - SSE event stream (?replay=true)
+  GET    /api/coder/sessions/{id}/events        - SSE event stream (?replay=true, ?after=N)
   POST   /api/coder/sessions/{id}/message       - send a task / steering message
   POST   /api/coder/sessions/{id}/keep-fixing   - go on until the tests pass
   POST   /api/coder/sessions/{id}/estimate      - plan a task without running it
@@ -73,11 +73,10 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import queue
 from pathlib import Path
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 
@@ -110,7 +109,9 @@ _PORT_SAMPLE_TIMEOUT_S = 5.0
 class CreateSessionRequest(BaseModel):
     cwd: str
     auto_approve: bool = False
-    max_turns: int = Field(40, ge=0)  # 0 = no turn limit
+    # 0 = no turn limit. None here, and for the sampling below, = what the project's
+    # .localcoder/config.toml says, else the default.
+    max_turns: int | None = Field(None, ge=0)
     mode: str | None = None           # None = config coder_mode/mode, else privacy
     model: str | None = None          # switch active engine when given
     # Proceed with a model switch that answered 409 confirm_required (a busy
@@ -1165,13 +1166,19 @@ async def create_session(req: CreateSessionRequest, request: Request):
         if _cap_note:
             notes.append(_cap_note)
 
-    gen_kwargs = {}
-    if req.temperature is not None:
-        gen_kwargs["temperature"] = req.temperature
-    if req.max_tokens is not None:
-        gen_kwargs["max_tokens"] = req.max_tokens
-    if req.seed is not None:
-        gen_kwargs["seed"] = req.seed
+    from localm.plugins.coder.demands import project_demands, unreadable
+    from localm.plugins.coder.project_config import ProjectConfigUnreadable
+    try:
+        demands = await run_in_threadpool(project_demands, cwd)
+    except ProjectConfigUnreadable as e:
+        raise HTTPException(400, unreadable(e)) from e
+    notes.extend(demands.notes())
+    gen_kwargs = dict(demands.values)
+    project_turns: int = gen_kwargs.pop("max_turns", 40)
+    max_turns = project_turns if req.max_turns is None else req.max_turns
+    for key in ("temperature", "max_tokens", "seed"):
+        if getattr(req, key) is not None:
+            gen_kwargs[key] = getattr(req, key)
 
     # Omitted -> the Agent's own default stays the single source of truth,
     # matching how temperature/max_tokens above are handled rather than
@@ -1187,7 +1194,6 @@ async def create_session(req: CreateSessionRequest, request: Request):
         if _is_unc_or_device_path(str(tool_path)):
             raise HTTPException(400, "A toolchain path must be a local file, not a UNC "
                                      "or device path.")
-    from localm.plugins.coder.project_config import ProjectConfigUnreadable
     from localm.plugins.coder.toolchains import ToolchainError, session_context
     from localm.config import withheld_owner_keys
 
@@ -1214,7 +1220,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
                 cwd,
                 backend,
                 auto_approve=req.auto_approve,
-                max_turns=req.max_turns,
+                max_turns=max_turns,
                 mode=session_mode,
                 scope=req.scope,
                 dry_run=req.dry_run,
@@ -1273,30 +1279,44 @@ async def create_session(req: CreateSessionRequest, request: Request):
 
 
 @_session_router.get("/api/coder/sessions/{session_id}/events")
-async def session_events(session_id: str, request: Request, replay: bool = False):
+async def session_events(session_id: str, request: Request, replay: bool = False,
+                         after: int | None = Query(None, ge=0)):
     """SSE event stream. ``?replay=true`` first re-sends the session's
     event history (so a reloaded page rebuilds its feed), then goes live.
-    Every open stream receives every event (``CoderSession.subscribe``)."""
+    ``?after=N`` carries on after the event with that ``seq``; when that is not
+    possible a ``reset`` event and the whole history come instead. Every open
+    stream receives every event (``CoderSession.follow``). A reader so slow that
+    events were lost gets the later ones, or, with ``replay`` or ``after``, the
+    end of the stream."""
     session = request.state.coder_session
     loop = asyncio.get_running_loop()
 
+    def _frame(number, event) -> str:
+        shown = event if number is None else {**event, "seq": number}
+        return f"data: {json.dumps(shown, ensure_ascii=False)}\n\n"
+
     async def _stream():
-        snapshot, events = session.subscribe(replay=replay)
+        woken = asyncio.Event()
+        woken.set()
+        first, events = session.follow(lambda: loop.call_soon_threadsafe(woken.set),
+                                       replay=replay, after=after)
         try:
-            if replay:
-                for event in snapshot:
-                    yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-                yield f"data: {json.dumps({'type': 'replay_done'})}\n\n"
+            for number, event in first:
+                yield _frame(number, event)
             while True:
                 try:
-                    event = await loop.run_in_executor(
-                        get_plugin_executor(), events.get, True, _KEEPALIVE_S)
-                except queue.Empty:
+                    await asyncio.wait_for(woken.wait(), _KEEPALIVE_S)
+                except TimeoutError:
                     yield ": keepalive\n\n"
                     continue
-                yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-                if event.get("type") == "closed":
+                woken.clear()
+                waiting, lost = session.take(events)
+                if lost and (replay or after is not None):
                     return
+                for number, event in waiting:
+                    yield _frame(number, event)
+                    if event.get("type") == "closed":
+                        return
         finally:
             session.unsubscribe(events)
 
@@ -2447,7 +2467,7 @@ async def coder_episode_restore(episode_id: str, request: Request,
 
 @_owner_router.delete("/api/coder/episodes", dependencies=[_owner_only(403, "Owner only")])
 async def coder_episodes_clear(request: Request, req: EpisodeTargetRequest):
-    """Erase ALL episodic memory for a project, archive included:
+    """Erase ALL episodic memory for a project, archive and unfinished lessons included:
     ``--forget-episodes``.
 
     NOT reversible, and the archive goes too: "cleared episodic memory" while the
@@ -2580,7 +2600,8 @@ async def coder_languages(request: Request, cwd: str = ""):
     detected there (the same entries).
     ``installed``: the Pythons on this machine ``[{"language", "version",
     "path", "origin"}]``. ``suggestions``: ``name@version`` values built from
-    both. ``missing_python``: the project's Python version when none of it is
+    both. ``project``: the turn limit and sampling the project sets
+    (demands.Demands.values). ``missing_python``: the project's Python version when none of it is
     installed (else null) and ``install_allowed`` whether localm may download
     one now. ``notes``: what a session would warn about. A caller whose
     sessions are restricted gets ``{"authorized": false}``."""
@@ -2591,18 +2612,21 @@ async def coder_languages(request: Request, cwd: str = ""):
         raise HTTPException(400, f"Not a directory: {cwd}")
 
     def _read():
+        from localm.plugins.coder.demands import project_demands, unreadable
         from localm.plugins.coder.project_config import ProjectConfigUnreadable
         from localm.plugins.coder.toolchains import (
             ToolchainError, installed_pythons, missing_python, python_install_refusal,
             session_context)
         notes: list[str] = []
+        project: dict = {}
         try:
+            project = project_demands(root).values
             ctx = session_context(root)
             notes.extend(ctx.notes)
         except (ValueError, ToolchainError, ProjectConfigUnreadable) as e:
             from localm.plugins.coder.toolchains import resolve_context
             ctx = resolve_context(root)
-            notes.append(f"Language settings: {e}")
+            notes.append(unreadable(e) if isinstance(e, ProjectConfigUnreadable) else f"Language settings: {e}")
         from localm.plugins.coder.langdetect import detect_languages, find_subprojects
 
         def _entries(langs):
@@ -2628,7 +2652,7 @@ async def coder_languages(request: Request, cwd: str = ""):
                 "installed": pythons, "suggestions": suggestions,
                 "missing_python": missing,
                 "install_allowed": bool(missing) and python_install_refusal() is None,
-                "notes": notes}
+                "notes": notes, "project": project}
 
     return await _hooks_op(
         lambda: _in_callers_environment(request, _read))
@@ -2701,7 +2725,8 @@ async def coder_hooks(request: Request, cwd: str = ""):
     ``line`` is the one-line description the REPL shows. ``project`` lists
     the other settings and files the trust covers (auto_approve, verify, model,
     a widening mode, .localcoder/system.md, memory.md, skills), one display
-    line each. Each hook's
+    line each. ``own`` lists the items asked about by themselves (hook_trust.own_items) in
+    use, ``waiting`` the others; ``rest``: ``trusted`` is about anything else. Each hook's
     ``matcher``, ``command`` and ``error`` come escaped by
     ``hooks.display_safe`` (non-ASCII as ``\\uXXXX``)."""
     if not _is_owner(request):
@@ -2712,14 +2737,16 @@ async def coder_hooks(request: Request, cwd: str = ""):
         from localm.plugins.coder.hooks import display_safe
         from localm.plugins.coder.mcp import mcp_argv
         hooks = _load_hooks(root)
-        if hooks is None or not hooks.needs_trust():
+        if hooks is None or not (hooks.needs_trust() or hooks.own):
             return {"configured": False, "cwd": str(root),
                     "warnings": list(hooks.warnings) if hooks else []}
         return {
             "configured": True, "cwd": str(root),
-            "config_path": str(hooks.config_path),
+            "config_path": str(hooks.config_path) if hooks.config_path.is_file() else "",
             "project": [display_safe(line) for line in hooks.describe_project()],
-            "trusted": hooks.trusted, "digest": hooks.digest,
+            "own": hooks.describe_own(False), "waiting": hooks.describe_own(True),
+            "rest": hooks.needs_trust(),
+            "trusted": hooks.trusted, "digest": hooks.shown_digest(),
             "warnings": list(hooks.warnings),
             "hooks": [
                 {"event": s.event, "index": s.index, "label": s.label,
@@ -2758,10 +2785,10 @@ async def coder_hooks_trust(request: Request, req: HooksTrustRequest):
     def _trust():
         from localm.plugins.coder.hook_trust import TrustStoreUnreadable
         hooks = _load_hooks(root)
-        if hooks is None or not hooks.needs_trust():
+        if hooks is None or not (hooks.needs_trust() or hooks.own):
             raise HTTPException(
                 404, "No tool hooks or MCP servers are configured for this project.")
-        if req.digest != hooks.digest:
+        if req.digest != hooks.shown_digest():
             raise HTTPException(
                 409, "The tool hooks or MCP servers changed since they were shown. "
                      "Review them again before trusting them.")
@@ -2769,7 +2796,7 @@ async def coder_hooks_trust(request: Request, req: HooksTrustRequest):
             hooks.remember_trust()
         except TrustStoreUnreadable as e:
             raise HTTPException(500, f"The hook trust record could not be read: {e}") from e
-        return {"trusted": True, "digest": hooks.digest}
+        return {"trusted": True, "digest": hooks.shown_digest()}
 
     return await _hooks_op(_trust)
 
@@ -2785,11 +2812,12 @@ async def coder_hooks_forget(request: Request, req: EpisodeTargetRequest):
 
     def _forget():
         from localm.plugins.coder.hook_trust import (
-            TrustStoreUnreadable, clear_session_decision, forget_trust, project_folder,
-            trust_path)
+            TrustStoreUnreadable, clear_session_decision, forget_trust, notes_link_target,
+            project_folder, trust_path)
         from localm.plugins.coder.project_config import find_project_config
         config = find_project_config(root)
-        if config is None and not project_folder(root).is_dir():
+        if (config is None and not project_folder(root).is_dir()
+                and notes_link_target(root) is None):
             raise HTTPException(404, "No project config found for this folder.")
         path = trust_path(root)
         try:

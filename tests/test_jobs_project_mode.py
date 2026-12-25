@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import pytest
 
+from tests._coder_agent import hold_the_real_agent
+
 
 @pytest.fixture
 def home(tmp_path, monkeypatch):
@@ -40,6 +42,7 @@ def agent_spy(monkeypatch):
 
     monkeypatch.setattr(runner, "_coder_backend", lambda job: object())
     import localm.plugins.coder.agent as agent_mod
+    hold_the_real_agent()
     monkeypatch.setattr(agent_mod, "Agent", _FakeAgent)
     return runner, built
 

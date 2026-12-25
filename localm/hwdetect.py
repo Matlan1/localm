@@ -437,7 +437,8 @@ def separate_card_vendors(det: Detection) -> list:
 # graphics inside a processor whose name carries no marker of AMD_ROCM_FAMILIES.
 _INTEL_CARD = re.compile(r"\barc\b.*\b(?!b3[79]0\b)[ab]\d{2,3}m?\b|\bxe max\b")
 _AMD_IN_PROCESSOR = re.compile(r"\bvega (?:\d|1[01])\b|\bvega (?:mobile )?series\b"
-                               r"|\bradeon(?: r[2-7](?:/r\d)*)? graphics\b")
+                               r"|\bradeon(?: r[2-7](?:/r\d)*)? graphics\b"
+                               r"|\bhd [6-8]\d{3}[dg]\b|\bcustom gpu 0(?:405|932)\b")
 
 
 def in_processor(label: str) -> bool:
@@ -450,6 +451,21 @@ def in_processor(label: str) -> bool:
         return _INTEL_CARD.search(low) is None
     return vendor == "amd" and (_AMD_IN_PROCESSOR.search(low) is not None or any(
         _marked(m, low) for fam in AMD_ROCM_FAMILIES.values() for m in fam.igpu_markers))
+
+
+def separate_cards(det: Detection) -> list:
+    """The graphics cards of their own of *det*, by display name, or by maker
+    (:func:`separate_card_vendors`) when none has a name. When the driver reports only AMD
+    chips inside a processor, an AMD name counts where it is the name of a card."""
+    inside_only = bool(det.gpu_archs) and all(a in AMD_INTEGRATED_ARCHS for a in det.gpu_archs)
+    named = [label for label in det.gpu_labels if not in_processor(label) and not (
+        inside_only and label_vendor(label) == "amd" and not _names_amd_card(label))]
+    return named or [maker.upper() for maker in separate_card_vendors(det)]
+
+
+def _names_amd_card(label: str) -> bool:
+    return (amd_card_is_discrete(Detection(gpu_names=label))
+            or _AMD_OLDER.search(label.lower()) is not None)
 
 
 def _linux_probe_error() -> str:
@@ -1090,6 +1106,21 @@ _TORCH_BACKEND = {
     "cpu": "cpu",
 }
 
+# The PyTorch a new install on an Intel card or a Mac gets, and the oldest macOS it has
+# files for. scripts/check_pins.py compares it with PyPI's newest.
+_TORCH_RELEASE = {"torch": "2.14.1", "torchvision": "0.29.1"}
+_TORCH_RELEASE_MACOS = 14
+
+
+def torch_release(variant: str) -> tuple:
+    """The requirements of a new PyTorch for *variant* (:func:`recommended_torch_variant`):
+    exactly ``_TORCH_RELEASE`` for "xpu" and for "mps", without a version for every other
+    and for a macOS that release has no files for, where uv and pip take the newest that fits."""
+    major = platform.mac_ver()[0].partition(".")[0] if variant == "mps" else ""
+    exact = variant == "xpu" or major.isdigit() and int(major) >= _TORCH_RELEASE_MACOS
+    return tuple(f"{name}=={version}" if exact else name for name, version in _TORCH_RELEASE.items())
+
+
 # AMD's Windows ROCm wheels: one PEP 503 index per GPU family, each publishing the
 # same torch release with its family's rocm-sdk-libraries package and torch's
 # dependencies, so an install of them uses that index alone. The `gpu` extra
@@ -1284,8 +1315,9 @@ def _torch_line_args(line: str, installed: Optional[dict], backend: str,
     """The arguments that install the PyTorch build *line* (a ``_TORCH_BACKEND`` value),
     with *extra* requirements, where *installed* (:func:`installed_torch`) is there.
 
-    uv takes any installed torch for the one asked for, so one that does not run on the
-    cards of this machine is named for replacement:
+    uv takes any installed torch for the one asked for, also a newer one than a new install
+    gets (:func:`torch_release`), which stays. One that does not run on the cards of this
+    machine is named for replacement:
       * a build for a maker without a card here; graphics inside the processor count as
         one only when there is no separate card
       * a CUDA line older than cu128 where the Blackwell line is wanted, or a newer one
@@ -1305,7 +1337,8 @@ def _torch_line_args(line: str, installed: Optional[dict], backend: str,
     audio = " torchaudio" if other and "torchaudio" in (installed or {}) else ""
     again = "".join(f" --reinstall-package={p}" for p in TORCH_PIN_PACKAGES
                     if p != "torchaudio" or audio) if other else ""
-    return f"torch torchvision{audio}{extra} --torch-backend={line}{again}"
+    names = torch_release(line) if other or "torch" not in (installed or {}) else ("torch", "torchvision")
+    return f"{' '.join(names)}{audio}{extra} --torch-backend={line}{again}"
 
 
 def torch_pip_args(backend: str, det: Detection | None = None,
@@ -1355,7 +1388,7 @@ def torch_pip_args(backend: str, det: Detection | None = None,
             return _torch_line_args(_TORCH_BACKEND["rocm-linux"], installed, named, det)
         return ""
     if variant == "mps":
-        return "torch torchvision"
+        return " ".join(("torch", "torchvision") if "torch" in (installed or {}) else torch_release("mps"))
     return ""
 
 

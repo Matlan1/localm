@@ -161,7 +161,9 @@ jobs:
           .venv/bin/python -c "
           import torch, transformers
           from localm.inference.backends import _hf_worker as w
+          from localm import hwdetect
           print('torch', torch.__version__, 'transformers', transformers.__version__)
+          assert torch.__version__.split('+')[0] == hwdetect._TORCH_RELEASE['torch'], 'not the PyTorch a new install gets'
           print('mps built', torch.backends.mps.is_built(), 'available', torch.backends.mps.is_available())
           assert torch.backends.mps.is_built(), 'the PyPI macOS arm64 torch has no MPS'
           reason = w._mps_unavailable_reason(torch)

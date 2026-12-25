@@ -745,7 +745,7 @@
           <textarea id="video-negative" rows="1" placeholder="default" data-i18n-placeholder="mediaGallery.defaultPlaceholder"></textarea>
           <div class="grid2">
             <div><label data-i18n="mediaGallery.durationLabel">Duration (seconds)</label><input type="number" id="video-seconds" value="5" min="0.1" max="20" step="any"></div>
-            <div><label data-i18n="video.fpsLabel">FPS</label><input type="number" id="video-fps" value="24" min="8" max="60" step="1"></div>
+            <div><label data-i18n="video.fpsLabel">FPS</label><input type="number" id="video-fps" min="1" max="60" step="any" placeholder="model default" data-i18n-placeholder="nativeWorkflows.modelDefault"></div>
             <div><label data-i18n="video.startImageLabel">Start image (optional, image-to-video)</label><input type="text" id="video-image" placeholder="a generated image or an uploaded file" spellcheck="false" data-i18n-placeholder="video.startImagePlaceholder"></div>
             <div><label data-i18n="video.endImageLabel">End image (optional, last frame)</label><input type="text" id="video-end-image" placeholder="a generated image or an uploaded file" spellcheck="false" data-i18n-placeholder="video.startImagePlaceholder"><div class="sub" id="video-end-image-hint" hidden></div></div>
           </div>
@@ -1480,6 +1480,7 @@
                 <div class="sub" data-i18n="settings.integrity.help">Compares LocaLM's files with the list of the installed release. Repair writes the differing files again from the signed release; Keep my changes stops reporting them.</div>
                 <div class="sub" id="integrity-status" role="status" aria-live="polite" data-i18n="settings.integrity.notChecked">Not checked yet.</div>
                 <ul id="integrity-list" class="sub"></ul>
+                <div id="integrity-repair-stops" class="sub" data-i18n="settings.integrity.repairStops" hidden>A reply that is being written right now stops.</div>
                 <div class="actions">
                   <button class="btn-secondary" id="integrity-check" data-i18n="settings.integrity.checkButton">Check now</button>
                   <button class="btn-secondary" id="integrity-full" data-i18n="settings.integrity.fullButton">Check every file in full</button>
@@ -1551,7 +1552,7 @@
                   <option value="metal" data-i18n="settings.runtime.optMetal">metal - for Apple Silicon</option>
                   <option value="amd-rocm" data-i18n="settings.runtime.optAmdRocm">amd-rocm - for AMD cards, RX 6000 or newer</option>
                 </select>
-                <div class="sub" data-i18n="settings.runtime.backendHelp">Which prebuilt to install. The button below downloads and installs it. On Windows it is refused while a model is loaded; on Linux and macOS a loaded model keeps its build until it is loaded again. If your pick does not load here, LocaLM installs one that does and says so.</div>
+                <div class="sub" data-i18n="settings.runtime.backendHelp">Which prebuilt to install. The button below downloads it, tests it and then replaces the installed one; running replies are finished first. If your pick does not work here, the installed one stays. A reply that another LocaLM is writing right now stops.</div>
                 <label for="runtime-tag" data-i18n="settings.runtime.buildLabel">Build</label>
                 <input type="text" id="runtime-tag" style="max-width:min(340px,100%)"
                        placeholder="blank = the build that applies now" data-i18n-placeholder="settings.runtime.tagPlaceholder">
@@ -1571,6 +1572,7 @@
                   <button class="btn-secondary" id="runtime-rollback" hidden data-i18n="settings.runtime.rollbackButton">Roll back</button>
                 </div>
                 <div id="runtime-update-status" class="sub" role="status" aria-live="polite" hidden></div>
+                <button class="btn-secondary" id="runtime-update-action" hidden></button>
                 <div id="runtime-rollback-status" class="sub" role="status" aria-live="polite" hidden></div>
                 <pre id="runtime-update-log" class="comfy-managed-log" style="display:none"></pre>
               </div>

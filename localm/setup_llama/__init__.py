@@ -123,7 +123,7 @@ from localm.setup_llama.runtime_dir import (
     installed_build, installed_runtime_identity, _repo_runtime_lib, _runtime_pkg_dir,
     _install_runtime_wheel, _PRESERVED_TARGET_FILES, RuntimeInUseError, _clearable_files, _files_in_use,
     _clear_target, _clear_target_or_refuse, _exit_runtime_in_use, _PROVISION_LOCK_OWNER,
-    _replace_target, _staging_path, put_in_place, refuse_runtime_in_use, staged_runtime,
+    _replace_target, _staging_path, put_in_place, staged_runtime,
     ProvisioningBusyError, _provision_lock_path, _provision_lock_holder_pid,
     _provisioning_lock, _exit_provisioning_busy,
 )
@@ -161,7 +161,7 @@ from localm.setup_llama.load_probe import (
     _EXC_HEADER_RE, _informative_error_line, _KNOWN_SHARED_LIB_PACKAGES, _MISSING_SO_RE,
     _name_missing_shared_lib, _PROBE_NO_BACKENDS, _PROBE_ABI_MISMATCH,
     _ABI_REJECT_PREFIX, _LOAD_PROBE_CODE, _is_abi_rejection, _native_loads_ok,
-    _PROBE_NO_GPU_DEVICE, _GPU_LOAD_PROBE_CODE, _native_gpu_loads_ok,
+    _PROBE_NO_GPU_DEVICE, _PROBE_ONLY_INTEGRATED, _GPU_LOAD_PROBE_CODE, _native_gpu_loads_ok,
     _PROBE_MODEL_FAILED, LoadTestNotRun,
 )
 from localm.setup_llama.rocm_cpu import (
@@ -198,7 +198,7 @@ __all__ = [
     "offer_vc_runtime", "set_vc_unattended", "vc_runtime_blocks_load", "vc_runtime_missing",
     "KERNEL_PACKS_MARKER", "kernel_packs_missing",
     "_clear_target", "_clear_target_or_refuse", "_clearable_files", "console",
-    "_replace_target", "_staging_path", "put_in_place", "refuse_runtime_in_use",
+    "_replace_target", "_staging_path", "put_in_place",
     "staged_runtime", "LoadTestNotRun", "BUILD_UNUSABLE_EXIT", "_PROBE_MODEL_FAILED",
     "STAGED_NOTE", "IMAGE_TAG_FOR_LINE", "CUDA_CHECK_FAILED", "record_staged_cuda",
     "staged_cuda_line", "check_staged_cuda_runtime", "cuda_container_check",
@@ -229,7 +229,7 @@ __all__ = [
     "_pin_note_for_backend", "_PINNED_FALLBACK_SHA256", "_PINNED_TAG", "_MACOS_X64_TAG", "_HIP_LINUX_TAG", "pinned_tag",
     "is_macos_x64", "machine_release_tag",
     "_platform_key", "_machine_arch", "_PRESERVED_TARGET_FILES", "previous_tag", "_PROBE_ABI_MISMATCH",
-    "_PROBE_NO_BACKENDS", "_PROBE_NO_GPU_DEVICE", "_GPU_LOAD_PROBE_CODE",
+    "_PROBE_NO_BACKENDS", "_PROBE_NO_GPU_DEVICE", "_PROBE_ONLY_INTEGRATED", "_GPU_LOAD_PROBE_CODE",
     "_native_gpu_loads_ok", "_provision_backend", "_provision_lock_holder_pid",
     "_PROVISION_LOCK_OWNER", "_provision_lock_path", "_provision_with_fallback",
     "CARD_AWAY", "foreign_build", "moved_card", "moved_card_note", "replacement_backend", "_provisioned_backend", "_provisioned_build",

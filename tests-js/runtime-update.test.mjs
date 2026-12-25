@@ -815,3 +815,71 @@ test("Runtime: a finished provision keeps 'Runtime provisioned.' in front of the
   const status = doc.getElementById("runtime-update-status").textContent;
   assert.match(status, /^Runtime provisioned\. Up to date/);
 });
+
+/** Press the button; the job sends *events* and ends with *end*. Returns the document. */
+async function pressed(events, end,
+  { wanted = "", before = INSTALLED_VULKAN, after = before, posts = [] } = {}) {
+  let checks = 0;
+  const { window } = loadAppWithPages({ fetchImpl: makeFetch([
+    ["/api/runtime/check", () => (checks++ ? after : before)],
+    ["/api/runtime/finish", () => { posts.push("finish"); return {}; }],
+    ["/api/runtime/update", (opts) => { posts.push(opts.body); return { job_id: "j1" }; }],
+  ]) });
+  runScript(window, `streamJob = async (id, onLine, p, f, onEvent) => {
+    ${JSON.stringify(events)}.forEach((ev) => onEvent({ type: "runtime", ...ev }));
+    await window.__goOn;
+    return ${JSON.stringify(end)};
+  };`);
+  stubConfirm(window);
+  const doc = window.document;
+  let goOn;
+  window.__goOn = new Promise((r) => { goOn = r; });
+  doc.getElementById("runtime-update-check").click();
+  await flush();
+  if (wanted) pick(doc, window, wanted);
+  doc.getElementById("runtime-update-apply").click();
+  await flush();
+  return { doc, goOn: async () => { goOn(); await flush(); await flush(); },
+    status: () => doc.getElementById("runtime-update-status").textContent,
+    action: doc.getElementById("runtime-update-action") };
+}
+
+test("Runtime: the page names the reply it waits for and can stop it", async () => {
+  const posts = [];
+  const page = await pressed([{ state: "waiting", models: ["my-model"], until: 1766700000 }],
+    { status: "done" }, { posts });
+  assert.match(page.status(), /my-model/);
+  assert.equal(page.action.hidden, false);
+  page.action.click();
+  await flush();
+  assert.equal(posts.at(-1), "finish");
+  await page.goOn();
+  assert.equal(page.action.hidden, true);
+});
+
+test("Runtime: a model that does not load with the new backend is named, with the way back", async () => {
+  const posts = [];
+  const page = await pressed([{ state: "not_loaded", model: "my-model", error: "too old" }],
+    { status: "done" }, { wanted: "cuda", posts, after: { ...INSTALLED_VULKAN, backend: "cuda" } });
+  await page.goOn();
+  assert.match(page.status(), /my-model.*too old/);
+  page.action.click();
+  await flush();
+  assert.deepEqual(JSON.parse(posts.at(-1)), { backend: "vulkan" });
+});
+
+test("Runtime: a running update is followed after a reload", async () => {
+  const { window } = loadAppWithPages({ fetchImpl: makeFetch([
+    ["/api/runtime/check", { ...INSTALLED_VULKAN, job: "j7" }]]) });
+  runScript(window, "streamJob = (id) => { window.__followed = id; return new Promise(() => {}); };");
+  window.document.getElementById("runtime-update-check").click();
+  await flush();
+  assert.equal(window.__followed, "j7");
+});
+
+test("Runtime: a build that does not work here offers Vulkan", async () => {
+  const page = await pressed([], { status: "failed", returncode: 79 },
+    { wanted: "cuda", before: { ...INSTALLED_VULKAN, backend: "cpu" } });
+  await page.goOn();
+  assert.equal(page.action.hidden, false);
+});

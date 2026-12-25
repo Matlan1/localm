@@ -53,7 +53,7 @@ class VideoRequest(BaseModel):
     prompt: str                       # scene description (motion verbs matter)
     negative_prompt: str | None = None
     seconds: float = 5.0
-    fps: int = 24
+    fps: float | None = Field(None, allow_inf_nan=False)  # the model's or the workflow's own
     width: int | None = None
     height: int | None = None
     steps: int | None = None
@@ -127,7 +127,7 @@ async def video(req: VideoRequest, request: Request):
     refused = range_refusal(seconds=req.seconds)
     if refused:
         raise HTTPException(400, refused)
-    if req.fps <= 0 or req.fps > 60:
+    if req.fps is not None and not (1 <= req.fps <= 60):
         raise HTTPException(400, "FPS must be between 1 and 60")
     if req.width is not None and not (16 <= req.width <= 4096):
         raise HTTPException(400, "Width must be between 16 and 4096")

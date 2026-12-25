@@ -11,7 +11,6 @@ from __future__ import annotations
 import contextlib
 import os
 import re
-import stat
 import tomllib
 from collections.abc import Callable, Iterable, Mapping
 from functools import partial
@@ -306,8 +305,7 @@ def reinstall(root, update_id: str, step: str, wanted: Iterable, uv, *, env: Map
     lock of *root* when it names that version, else from *indexes*
     (:func:`index_args`), the index of a PyTorch build, the one the lock names for
     another version and the default index; localm
-    itself from *root*; without *network* from uv's cache only. Files in them that the
-    user edited are copied to the *kept* folder first. *ask* is called
+    itself from *root*; without *network* from uv's cache only. *ask* is called
     about a file of theirs that is still held after *wait_s*. A venv of the install that
     is gone is made anew from its lock, with *extras*. Raises :class:`.disk.Held`, and
     :class:`.mover.Refused` and OSError: the packages may then be incomplete, and the way
@@ -327,7 +325,6 @@ def reinstall(root, update_id: str, step: str, wanted: Iterable, uv, *, env: Map
     else:
         wait = disk.Wait(wait_s, ask)
         _until_free(root, step, [n for n, _v in wanted], wait)
-        _keep_edits(root, update_id, step, {n for n, _v in wanted}, wait)
         canon = shared.updater_components._canon
         own = [n for n, _v in wanted if canon(n) == packages._OWN]
         if own:
@@ -383,44 +380,6 @@ def reinstaller(root, uv, *, env: Mapping, options: Callable[[str, str], Mapping
                 more.update(options(record.id, part))
             reinstall(Path(root) / part, record.id, step, wanted, uv, env=env, **more, **kw)
     return again
-
-
-def _keep_edits(root, update_id: str, step: str, names: set, wait: disk.Wait) -> None:
-    """Copy each file of the packages *names* that is neither the one its package lists
-    nor one the update knows to the *kept* folder of the update's package step *step*.
-    Raises :class:`.disk.Held` or OSError."""
-    venv = disk.real_folder(Path(root) / mover.VENVS[step])
-    site = shared.updater_components.site_packages(venv)
-    canon = shared.updater_components._canon
-    names = {canon(n) for n in names}
-    found: dict = {}
-    for name, folder in packages._infos(site, names) if site else ():
-        for rel, row in packages._listed(site, venv, folder, name).items():
-            found.setdefault(rel, []).append(packages._stated(row))
-    plans = [p for p in mover.read_plans(root, update_id) if p.step == step] if (
-        mover.has_plans(root, update_id)) else []
-    known: dict = {}
-    for plan in plans:
-        for op in plan.ops:
-            if op.dist in names:
-                found.setdefault(op.path, [])
-            known.setdefault(op.path, []).extend(
-                i for i in (op.old, op.new, *op.release) if i is not None)
-    if not plans:
-        return
-    a = mover.area(root, update_id, step, plans[-1].number)
-    a.watch(found)
-    for rel, stated in found.items():
-        path, st = a.find(rel)
-        if st is None or not stat.S_ISREG(st.st_mode) or mover.by_installer(rel):
-            continue
-        # A package that states nothing about its file does not tell an edit.
-        said = [s for s in stated if s is not None]
-        if (said or known.get(rel)) and not any(
-                disk.same(path, i, wait) for i in (*said, *known.get(rel, ()))):
-            target = mover.free(a, rel)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            disk.copy_whole(path, target, wait)
 
 
 def _until_free(root, step: str, names: Iterable, wait: disk.Wait) -> None:

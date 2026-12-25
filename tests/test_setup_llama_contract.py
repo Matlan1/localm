@@ -491,6 +491,7 @@ def test_cli_surface_is_unchanged():
         ("only", ("--only",), "BoolParamType", None, True),
         ("into", ("--into",), "Path", None, False),
         ("prove", ("--prove",), "Path", None, False),
+        ("ask", ("--ask",), "BoolParamType", None, True),
         ("assume_yes", ("--yes", "-y"), "BoolParamType", None, True),
     ]
     result = CliRunner().invoke(sl.main, ["--help"], terminal_width=100)

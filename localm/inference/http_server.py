@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextvars
 import dataclasses
 import functools
 import hashlib
@@ -68,7 +69,7 @@ from localm.inference.stop_sequences import StopFilter, apply_stop_matched
 from localm.inference.tool_calling import ToolCallStream
 from localm.inference.protocol import (
     COMPACTING_STATUS, GROWING_CONTEXT_STATUS, LOADING_MODEL_STATUS, ChatChunk, ChatResponse, ChoiceDelta,
-    FullChoice, Message, MtpUsage, PROCESSING_PROMPT_STATUS, SpeculationUsage,
+    FullChoice, Message, MtpUsage, PROCESSING_PROMPT_STATUS, REPLACING_RUNTIME_STATUS, SpeculationUsage,
     StatusText, StreamChoice, UsageInfo, WAITING_FOR_MODEL_STATUS, make_chunk_id,
     is_warn_status, status_code_of, grammar_field,
 )
@@ -191,6 +192,14 @@ _inference_sem: InferenceGate | None = None
 # lifespan runs (a bare create_app() test app / headless import never sets it), so an
 # off-loop caller detects "no loop" and degrades safely instead of racing the registry.
 _server_loop: asyncio.AbstractEventLoop | None = None
+
+# Set when the runtime has been replaced; None while nobody replaces it (runtime_exchange).
+_runtime_hold: asyncio.Event | None = None
+# The chat model loaded again once the runtime is replaced.
+_reload_after: str | None = None
+# True in the context of a request that has pinned a model; _runtime_hold does not stop it.
+_answering_here: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "localm_answering_here", default=False)
 
 # Preemptive model switching (see switch_engine). _switch_desired = most-recent
 # switch request; _switch_loading = model whose load is in flight; _switch_cancel
@@ -872,12 +881,17 @@ async def switch_engine(name: str, make_engine, *, on_active=None, preempt: bool
         if caller_status is not None:
             caller_status(status)
     try:
-        return await _switch_engine_leased(
+        global _reload_after
+        result = await _switch_engine_leased(
             name, make_engine, lease, on_active=on_active, preempt=preempt,
             force=force, activate=activate, skip_if_latched=skip_if_latched, routed=routed,
             on_status=_note_stage, allow_embedding=allow_embedding,
             reserve_ctx=reserve_ctx, keep_others=keep_others, own_pins=own_pins,
             claim=claim, ram_ok=ram_ok, spare_busy=spare_busy)
+        if (preempt and _runtime_hold is not None
+                and result.get("status") in ("loaded", "already_active")):
+            _reload_after = name
+        return result
     except SwitchRefused as exc:
         if not routed:
             from localm.inference.backends.base import ModelRefusedError
@@ -3524,6 +3538,11 @@ async def get_engine(model_name: str | None, *, load: bool = True,
     """
     global _engines, _engines_lru, _active_model_name, _default_model_name, _last_active_model_name, _inference_sems, _engine, _inference_sem
 
+    if _runtime_hold is not None and not _answering_here.get():
+        if on_status is not None:
+            on_status(REPLACING_RUNTIME_STATUS)
+        await _runtime_hold.wait()
+
     # Back-compat: if a test or script set _engine directly, import it into the multi-model dicts
     if _engine is not None and _engine.display_name not in _engines:
         _engines[_engine.display_name] = _engine
@@ -3811,6 +3830,14 @@ def _unload_busy_confirm_detail(name: str, engine) -> str:
     *engine* still has requests in flight."""
     return (f"'{name}' is in use ({_in_use_description(name, engine)}); "
             "unloading it anyway stops it and cuts off the reply it is writing")
+
+
+def user_unloads(model: str | None) -> None:
+    """A request unloads *model*, or every model (None): it is not loaded again after a
+    replacement of the runtime."""
+    global _reload_after
+    if model is None or model == _reload_after:
+        _reload_after = None
 
 
 async def unload_all_models(*, force: bool = False, media: bool = False) -> dict:
@@ -4786,11 +4813,39 @@ async def _idle_unload_loop() -> None:
             _dbg.warning("idle-unload check failed (continuing)", exc_info=True)
 
 
-async def _mmproj_backfill_once() -> None:
+_found_checker_lock = threading.Lock()
+
+
+def offer_found_models(app, registry: dict) -> None:
+    """Start the check of the models of *registry* that were found in a folder and not
+    checked since (``found_scan.Checker``). Does nothing without a job manager; a failure is
+    logged."""
+    from localm.debuglog import logger as _dbg
+    try:
+        jobs = getattr(app.state, "jobs", None)
+        if jobs is None:
+            return
+        from localm.model_manager.found_scan import Checker
+        with _found_checker_lock:
+            if getattr(app.state, "found_checker", None) is None:
+                app.state.found_checker = Checker(jobs, _loads_or_answers)
+        app.state.found_checker.offer(registry)
+    except Exception:  # noqa: BLE001 - logged; the models stay marked as not checked.
+        _dbg.warning("the check of new models did not start", exc_info=True)
+
+
+def _loads_or_answers() -> bool:
+    """Whether a chat model loads or answers, or this server is ending."""
+    engines = [*_engines.values(), *([_engine] if _engine is not None else [])]
+    return _stopping() or bool(_loads_in_flight) or any(
+        getattr(e, "loading", False) or getattr(e, "active_requests", 0) > 0 for e in engines)
+
+
+async def _mmproj_backfill_once(app) -> None:
     """Run ``model_manager.sync_models_dir()`` (its default
     ``backfill_mmproj=True``) exactly once, off the event loop - a bounded
-    one-shot, not a loop like its lifespan siblings. Any outcome is logged,
-    never printed to a console."""
+    one-shot, not a loop like its lifespan siblings - and then start the check of
+    models it found. Any outcome is logged, never printed to a console."""
     loop = asyncio.get_running_loop()
     from localm.debuglog import logger as _dbg
     try:
@@ -4801,6 +4856,8 @@ async def _mmproj_backfill_once() -> None:
                       result.mmproj_backfilled)
         if result.note:
             _dbg.debug("model sync note: %s", result.note)
+        from localm.config import load_registry
+        await loop.run_in_executor(None, lambda: offer_found_models(app, load_registry()))
     except Exception as e:
         _dbg.debug("vision-projector backfill failed (continuing): %s", e)
 
@@ -7617,7 +7674,7 @@ def _make_lifespan():
         mmproj_task = None
         if "pytest" not in sys.modules:
             try:
-                mmproj_task = asyncio.create_task(_mmproj_backfill_once())
+                mmproj_task = asyncio.create_task(_mmproj_backfill_once(app))
             except Exception as e:
                 from localm.debuglog import logger as _dbg
                 _dbg.debug("mmproj backfill task startup failed (continuing): %s", e)
@@ -8267,6 +8324,7 @@ def _pin(engine) -> None:
     engine out from under an in-flight request. The count itself lives in
     residency.pin_engine, the one guarded mutation site for active_requests."""
     residency.pin_engine(engine)
+    _answering_here.set(True)
 
 
 def _unpin(engine) -> None:
@@ -8309,9 +8367,11 @@ def driving_engine(engine):
             503, f"The model '{name}' is being unloaded and cannot run this "
             "task now; retry once it has finished unloading.")
     _touch_activity(name)
+    held = _answering_here.set(True)
     try:
         yield engine
     finally:
+        _answering_here.reset(held)
         _unpin(engine)
         _touch_activity(name)
 
@@ -8358,9 +8418,10 @@ class PrepProgress:
     taken once, in order, however soon the next status follows.
 
     ``set``, ``take`` and ``wait_changed`` must be called on the event loop
-    thread."""
+    thread. ``gone`` is set once the client left before the reply began."""
 
     def __init__(self) -> None:
+        self.gone = threading.Event()
         self.text: Optional[str] = None
         self._queue: list[str] = []
         self._changed = asyncio.Event()
@@ -8473,8 +8534,8 @@ async def stream_after_prep(
     ``localm_error: {"status": <HTTP status>, "detail": <message>}``; an
     exception's message is rendered by ``inference_error_text`` with
     *show_path* (``path_formatter`` for the caller). A client
-    that disconnects before the reply starts leaves the preparation running;
-    its pin is released when it finishes."""
+    that disconnects before the reply starts leaves the preparation running and
+    sets ``progress.gone``; the pin is released when it finishes."""
     chunk_id = make_chunk_id()
     ts = int(time.time())
     handed = False
@@ -8535,6 +8596,7 @@ async def stream_after_prep(
             await inner.aclose()
     finally:
         if not handed:
+            progress.gone.set()
             release_prepared_on_done(task, engine_of)
 
 
@@ -10318,6 +10380,8 @@ def _capability_route_header(route, placement=None) -> dict:
 MEMORY_HEADER_BYTES = 4096
 # The encoded bytes each text of that header may take, the first that fits.
 _MEMORY_HEADER_TEXT_BYTES = (200, 100, 40)
+# What the text that was just saved may take when the others leave the room.
+_MEMORY_HEADER_SAVED_BYTES = 3000
 
 
 def _cut_for_header(text: str, room: int) -> str:
@@ -10376,9 +10440,10 @@ def _memory_used_header(ctx) -> dict:
     if saved is not None:
         payload["saved"] = saved
     try:
-        for room in _MEMORY_HEADER_TEXT_BYTES:
-            blob = json.dumps(_cut_texts(payload, room), ensure_ascii=True,
-                              separators=(",", ":"))
+        rooms = [(_MEMORY_HEADER_SAVED_BYTES, room) for room in _MEMORY_HEADER_TEXT_BYTES if saved is not None]
+        for whole, room in [*rooms, *((room, room) for room in _MEMORY_HEADER_TEXT_BYTES)]:
+            blob = json.dumps({k: _cut_texts(v, whole if k == "saved" else room) for k, v in payload.items()},
+                              ensure_ascii=True, separators=(",", ":"))
             if len(blob) < MEMORY_HEADER_BYTES:
                 return {"X-Localm-Memory": blob}
         payload["items"] = [

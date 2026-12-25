@@ -13,7 +13,7 @@ Video is a plugin that you install once. On the **Plugins** page, install **vide
 localm plugin install video
 ```
 
-Then open **Video**, type a prompt, set **Duration** to 2 and **FPS** to 16, and press **Generate**. localm offers to download the
+Then open **Video**, type a prompt, set **Duration** to 2, and press **Generate**. localm offers to download the
 models it needs.
 
 In a terminal, download the three files first:
@@ -22,7 +22,7 @@ In a terminal, download the three files first:
 localm pull Comfy-Org/Wan-2.1:split_files/diffusion_models/wan2.1_t2v_1.3B_fp16.safetensors --type diffusion-unet
 localm pull Comfy-Org/Wan-2.1:split_files/vae/wan_2.1_vae.safetensors --type vae
 localm pull city96/umt5-xxl-encoder-gguf:umt5-xxl-encoder-Q4_K_M.gguf --type text-encoder
-localm video "a red fox running through snow, tracking shot" -d 2 --fps 16 -o fox.mp4
+localm video "a red fox running through snow, tracking shot" -d 2 -o fox.mp4
 ```
 
 In a chat, on the page or in `localm run`, type `/generate-video` and the prompt. This makes a 5 second clip.
@@ -36,8 +36,8 @@ downloads the engine, unless you already have it from [images](native-image.md):
 
 - **Describe the motion.** "a fox" often gives a still picture. "a fox running, camera tracking low" gives movement.
 - **Keep the model's resolution.** Quality drops sharply below it. To save time, make the clip shorter or use fewer steps.
-- **Use the model's frame rate.** Wan 2.1 and Wan 2.2 A14B are made for 16 frames per second, Wan 2.2 5B for 24. The
-  default is 24.
+- **Leave FPS empty.** localm then uses the frame rate the model is made for: 16 for Wan 2.1 and Wan 2.2 A14B, 24 for Wan 2.2 5B and
+  HunyuanVideo. With another rate, movement looks too fast or too slow.
 - **Try short, then long.** Work out the prompt with short clips before you make the long one.
 - **Prefer ROCm or CUDA to Vulkan.** With Vulkan, localm refuses clips that would keep the card busy for too long at a time.
 
@@ -48,13 +48,13 @@ downloads the engine, unless you already have it from [images](native-image.md):
 | Prompt | the text | Subject, motion, camera, light | - |
 | Negative prompt | `--negative` | What to avoid | Blur, watermarks and similar, for the starter model and ComfyUI |
 | Duration | `-d` | 0.1 to 20 seconds | 5 |
-| FPS | `--fps` | Frames per second, up to 60 | 24 |
+| FPS | `--fps` | Frames per second, up to 60 | The model's own; with ComfyUI the workflow's own |
 | Width, Height | `--width`, `--height` | Multiples of 16. Built-in engine: 64 to 1920. | The model's own |
 | Start image | `--image` | The first frame | - |
 | End image | `--end-image` | The last frame | - |
 | Seed | `--seed` | The same seed and settings give the same clip | Random |
 | Steps | `--steps` | 1 to 200 | 30 |
-| CFG | `--cfg` | How closely to follow the prompt | Wan 2.1: 6, Wan 2.2: 5 |
+| CFG | `--cfg` | How closely to follow the prompt | The model's own |
 | LoRAs | - | Up to 8 installed LoRAs, each with a strength | - |
 | Sampler, Scheduler, Flow shift | - | Built-in engine only | The model's own |
 
@@ -157,7 +157,7 @@ In Settings > Media > Video, or with `localm plugin config video KEY VALUE`:
 curl http://127.0.0.1:8642/api/video \
   -H "Authorization: Bearer YOUR_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"prompt": "a red fox running, tracking shot", "seconds": 2, "fps": 16}'
+  -d '{"prompt": "a red fox running, tracking shot", "seconds": 2}'
 ```
 
 This starts a job and returns its id. The routes always need a [key](security.md) with the `video` scope, on this computer too.

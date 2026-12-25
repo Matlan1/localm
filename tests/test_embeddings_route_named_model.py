@@ -337,6 +337,7 @@ class TestMcpEmbedTool:
                                                       build_tools)
         engines = EngineCache(default_model=default_model,
                               engine_factory=lambda name: MagicMock())
+        engines.get(default_model)
         return MCPStdioServer(build_tools(engines)), engines
 
     @staticmethod

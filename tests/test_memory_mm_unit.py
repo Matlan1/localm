@@ -92,8 +92,8 @@ def test_a_line_break_inside_a_fact_is_a_space(message, fact):
     ("I am allergic to\n- peanuts\n- eggs", "I am allergic to - peanuts - eggs"),
     ("I am allergic to:\n- peanuts\n- eggs", "I am allergic to: - peanuts - eggs"),
     ("I never eat\n1. pork\n2. shellfish", "I never eat 1. pork 2. shellfish"),
-    ("my favourite film is\n\"Blade Runner\"", "my favourite film is \"Blade Runner"),
-    ("my favourite film is\n'Blade Runner'", "my favourite film is 'Blade Runner"),
+    ("my favourite film is\n\"Blade Runner\"", "my favourite film is \"Blade Runner\""),
+    ("my favourite film is\n'Blade Runner'", "my favourite film is 'Blade Runner'"),
     ("my dog is called\n\u201eRex\u201c", "my dog is called \u201eRex\u201c"),
     ("my wifi is\nHome: 1234", "my wifi is Home: 1234"),
     ("I never drink\nCoffee: too bitter", "I never drink Coffee: too bitter"),
@@ -375,7 +375,7 @@ def plug_home(tmp_path, monkeypatch):
     monkeypatch.setattr(plug, "_fill_pending", False)
     monkeypatch.setattr(plug, "_fill_stores", {})
     monkeypatch.setattr(plug, "_request_store", lambda request: plug._chat_store(None))
-    monkeypatch.setattr(plug, "_embedder_download_status", lambda request: {})
+    monkeypatch.setattr(plug, "_embedder_download_status", lambda request, texts: {})
     yield plug
     _join_fill()
 
@@ -528,7 +528,7 @@ def test_the_download_hint_waits_for_neither_the_embedder_nor_a_name_lookup(
     monkeypatch.setattr(hs, "caller_is_operator", lambda request: False)
     nobody = plug._embedder_download_status(request)
     assert nobody == {"can_download_embedder": False, "embedder_partial": 0, "embedder_bytes": 0,
-                      "embedder_model": None, "embedder_missing": None}
+                      "embedder_model": None, "embedder_missing": None, "knowledge": ""}
     assert asked == []
     monkeypatch.setattr(hs, "caller_grants", lambda request, scope: True)
     got = []
@@ -558,6 +558,35 @@ def test_the_download_button_state_follows_the_refusal(monkeypatch):
     offered = plug._embedder_download_status(request)
     assert offered["can_download_embedder"] is True
     assert offered["embedder_model"] == "bge-small-en-v1.5"
+
+
+@pytest.mark.parametrize("installed, says", [(False, "install"), (True, "enable")])
+def test_without_the_knowledge_plugin_the_answer_says_what_the_owner_can_do(monkeypatch, installed, says):
+    import localm.inference.http_server as hs
+    import localm.plugins.builtin.memory.plug as plug
+    from starlette.routing import NoMatchFound
+
+    def absent(name):
+        raise NoMatchFound(name, {})
+    stored = {}
+    monkeypatch.setattr(embedder, "configured_model_path", lambda: None)
+    monkeypatch.setattr(embedder, "embedding_download_refusal", lambda: None)
+    monkeypatch.setattr(config, "load_config", lambda: stored)
+    monkeypatch.setattr(hs, "caller_grants", lambda request, scope: True)
+    monkeypatch.setattr(hs, "caller_is_operator", lambda request: True)
+    request = types.SimpleNamespace(app=types.SimpleNamespace(
+        router=types.SimpleNamespace(url_path_for=absent),
+        state=types.SimpleNamespace(plugin_manager=types.SimpleNamespace(is_installed=lambda name: installed))))
+    offered = plug._embedder_download_status(request)
+    assert (offered["can_download_embedder"], offered["knowledge"]) == (False, says)
+    german = ["Ich bin gegen Nüsse allergisch.", "Ich mag Tee.", "J'aime le thé.", "Mi perro se llama Rex."]
+    assert plug._embedder_download_status(request, german)["knowledge"] == ""
+    for other in ("I live in La Paz.", "Works as a nurse.", "Mia"):
+        assert plug._embedder_download_status(request, [*german, other])["knowledge"] == says, other
+    stored["memory_search_offer"] = False              # "Not now" was pressed
+    assert plug._embedder_download_status(request) == {
+        "can_download_embedder": False, "embedder_partial": 0, "embedder_bytes": 0,
+        "embedder_model": None, "embedder_missing": None, "knowledge": ""}
 
 
 def test_the_offer_follows_the_policy_lists_and_the_download_checks_the_address(monkeypatch):
@@ -960,8 +989,8 @@ def test_the_header_stays_under_four_kilobytes_and_carries_each_text_once(ch):
                           strict=True):
         assert item["text"].endswith("...") and full.startswith(item["text"][:-3])
         assert len(item["text"]) > 8
-    [one] = [_header_for(plug._saved_header([facts[0]], ["saved"]))]
-    assert len(one) < 400
+    one = _header_for(plug._saved_header([facts[0]], ["saved"]))
+    assert len(one) < 4096 and (json.loads(one)["saved"]["text"] == facts[0]) == (len(json.dumps(facts[0])) <= 3002)
 
 
 def test_a_short_text_is_not_cut_and_an_oversized_id_cannot_break_the_header():

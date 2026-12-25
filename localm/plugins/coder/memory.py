@@ -172,15 +172,30 @@ def active_memory_path(cwd: Path) -> tuple:
 def find_memory_file(cwd: Path) -> Optional[Path]:
     """Return the memory file for cwd that exists, or None: the project's
     configured ``memory_file`` when one is in force, else the first of the
-    default search order."""
+    default search order. A LOCALCODER.md that is a link out of the project is passed over
+    until it may be used (hook_trust.notes_link_waits)."""
     configured, _ = active_memory_path(cwd)
     if configured is not None:
         return configured if configured.is_file() else None
+    from .hook_trust import notes_link_waits
     for name in _CANDIDATES:
         p = cwd / name
+        if name == _CANDIDATES[0] and notes_link_waits(cwd):
+            continue
         if p.is_file():
             return p
     return None
+
+
+def _refuse_waiting_link(cwd: Path, p: Path) -> None:
+    """Raise OSError when *p* is a LOCALCODER.md that must not be written through."""
+    from .hook_trust import notes_link_waits
+    if p == cwd / _CANDIDATES[0] and notes_link_waits(cwd):
+        raise OSError(_WAITING_LINK)
+
+
+_WAITING_LINK = ("LOCALCODER.md is a link to a file outside this folder and is not used "
+                 "until you trust the project (/hooks to review and trust it)")
 
 
 def _project_trusted(cwd: Path) -> bool:
@@ -279,9 +294,12 @@ def memory_warning(cwd: Path) -> str:
     file is over the injection budget, or it exists but could not be read. A
     refused or untrusted ``memory_file`` setting is reported first.
     """
-    _, problem = active_memory_path(cwd)
+    configured, problem = active_memory_path(cwd)
     if problem:
         return f"{problem}; using the default memory file."
+    from .hook_trust import notes_link_waits
+    if configured is None and notes_link_waits(cwd):
+        return _WAITING_LINK + "."
     p = find_memory_file(cwd)
     if p is not None and find_injected_memory_file(cwd) is None:
         return (f"Project memory {p} is not used: the project is not trusted "
@@ -404,6 +422,7 @@ def remember(cwd: Path, text: str) -> Path:
 
     bullet = f"- {text}"
     p = find_memory_file(cwd) or default_memory_file(cwd)
+    _refuse_waiting_link(cwd, p)
 
     if p.is_file():
         existing = p.read_text(encoding="utf-8")
@@ -435,6 +454,7 @@ def forget(cwd: Path, pattern: str) -> tuple:
     """
     p = find_memory_file(cwd)
     if p is None:
+        _refuse_waiting_link(cwd, cwd / _CANDIDATES[0])
         return None, 0
 
     lo = pattern.strip().lower()

@@ -293,8 +293,8 @@ def _resolve_languages(work_dir: Path, languages, toolchains, ci: bool,
 @click.option("--episodes", "show_episodes", is_flag=True, default=False,
               help="List the lessons stored for this project and exit.")
 @click.option("--forget-episodes", "forget_episodes", is_flag=True, default=False,
-              help="Erase ALL lessons stored for this project, archive included, "
-                   "and exit.")
+              help="Erase ALL lessons of this project, archived and unfinished ones "
+                   "included, and exit.")
 @click.option("--forget-episode", "forget_episode_id", default=None, metavar="ID",
               help="Drop ONE lesson by id (see --episodes) from recall and exit. It "
                    "is archived, so --restore-episode can bring it back; use "
@@ -585,6 +585,8 @@ def main(
                     and sys.stdin.isatty() and sys.stdout.isatty()))
     if notes := agent.notes_news():
         print_info(notes[2], to_stderr=bool(task))
+    for note in agent.demand_notes:
+        print_info(note, to_stderr=bool(task))
     if not task and agent.verify_cmd is not None:
         print_info(project_checks.status_line(agent))
 
@@ -736,7 +738,7 @@ def main(
         if md_path:
             print_info(f"Session transcript saved → {md_path}")
         if session_mode == SessionMode.PRIVACY:
-            clear_shell_history_traces()
+            clear_shell_history_traces(task=task or "")
         if patch_lost:
             sys.exit(2 if ci else 1)
 
@@ -880,8 +882,15 @@ def _handle_episode_flags(work_dir: Path, show_episodes: bool,
     store = EpisodeStore(work_dir)
 
     if forget_episodes:
-        store.clear()
-        click.echo(f"Erased all lessons for {work_dir} (archive included).")
+        try:
+            store.clear()
+        except OSError as e:
+            reason = str(e).rstrip(" .\n")
+            click.echo(f"Not all lessons for {work_dir} could be erased: {reason}.\nClose other "
+                       "windows of LocaLM and try again.", err=True)
+            sys.exit(3)
+        click.echo(f"Erased all lessons for {work_dir} (archive and unfinished ones "
+                   "included).")
         return True
 
     if forget_episode_id or restore_episode_id:
@@ -995,11 +1004,8 @@ def _resolve_session_config(work_dir, model, max_turns, max_tokens, temperature,
     except ProjectConfigUnreadable as e:
         # Refuse rather than start with the file's settings silently dropped: it
         # can set always_confirm and mode = "privacy", both safety settings.
-        print_error(
-            f"Project config could not be read: {e}\n"
-            f"Fix the file or remove it, then run again. It is not ignored, "
-            f"because it may set 'always_confirm' or 'mode' and starting "
-            f"without them would silently drop protections you configured.")
+        from ..demands import unreadable
+        print_error(unreadable(e))
         sys.exit(2 if ci else 1)
     except InvalidSessionMode as exc:
         print_error(str(exc))
@@ -1101,40 +1107,15 @@ def _open_autostart_log():
     """Create the temp file an auto-started server's output goes to.
 
     Returns ``(file, path)``; *file* is open for writing and can be passed to
-    ``subprocess.Popen`` as stdout. On Windows the handle is opened with
-    ``FILE_SHARE_DELETE``, so :func:`_discard_autostart_log` can remove the
-    path while the child still holds the inherited handle, as unlink does on
-    POSIX."""
+    ``subprocess.Popen`` as stdout. :func:`_discard_autostart_log` can remove the
+    path while the child still holds the inherited handle."""
     import os
     import tempfile
+    from localm.debuglog import open_shared
     fd, path = tempfile.mkstemp(prefix=AUTOSTART_LOG_PREFIX, suffix=".log")
-    if sys.platform != "win32":
-        return os.fdopen(fd, "w", encoding="utf-8", errors="replace"), path
     os.close(fd)
     try:
-        import ctypes
-        import msvcrt
-        from ctypes import wintypes
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        create = kernel32.CreateFileW
-        create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
-                           ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD,
-                           wintypes.HANDLE]
-        create.restype = wintypes.HANDLE
-        generic_write = 0x40000000
-        share_all = 0x1 | 0x2 | 0x4
-        truncate_existing = 5
-        attribute_normal = 0x80
-        handle = create(path, generic_write, share_all, None, truncate_existing,
-                        attribute_normal, None)
-        if handle in (None, wintypes.HANDLE(-1).value):
-            raise ctypes.WinError(ctypes.get_last_error())
-        try:
-            wfd = msvcrt.open_osfhandle(handle, os.O_WRONLY)
-        except Exception:
-            kernel32.CloseHandle(wintypes.HANDLE(handle))
-            raise
-        return os.fdopen(wfd, "w", encoding="utf-8", errors="replace"), path
+        return open_shared(path, write=True), path
     except Exception:
         _discard_autostart_log(path)
         raise

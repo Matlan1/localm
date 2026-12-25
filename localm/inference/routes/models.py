@@ -304,6 +304,7 @@ def register(app: FastAPI, ctx) -> None:
             model = _opt_str(body.get("model"), "model")
         force = _opt_bool(force if force is not None else body.get("force"), "force", False)
         media = _opt_bool(media if media is not None else body.get("media"), "media", True)
+        _hs.user_unloads(model or None)
         if model:
             from localm.config import load_registry
             if (model not in load_registry() and model != _hs._default_model_name

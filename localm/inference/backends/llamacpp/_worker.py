@@ -111,6 +111,7 @@ class GgufWorker(VramSizingMixin):
         use_mmap: Optional[bool] = None,
         vram_margin: Optional[int] = None,
         vram_idle_cap: Optional[int] = None,
+        driver_card: Optional[tuple] = None,
         adapters: Optional[list] = None,
         diffusion_steps: Optional[int] = None,
         diffusion_max_tokens: Optional[int] = None,
@@ -123,6 +124,7 @@ class GgufWorker(VramSizingMixin):
         ctx_auto: bool = False,
         ctx_vram_window: Optional[int] = None,
         runtime_has_no_gpu: bool = False,
+        n_ubatch: int = 0,
     ) -> None:
         self.model_path = model_path
         # With ctx_auto, live_context recomputes the context ceiling
@@ -132,6 +134,7 @@ class GgufWorker(VramSizingMixin):
                                 if isinstance(ctx_vram_window, int) else None)
         # The native runtime ships no GPU backend: every layer's KV cache is in RAM.
         self.runtime_has_no_gpu = bool(runtime_has_no_gpu)
+        self.effective_n_ubatch = int(n_ubatch or 0)      # 0 = as large as n_batch
         self.mmproj_path = mmproj_path
         self.adapters = [(str(p), float(s)) for p, s in (adapters or [])]
         self.n_ctx = n_ctx
@@ -173,8 +176,10 @@ class GgufWorker(VramSizingMixin):
         self.vram_margin = vram_margin
         # The idle video memory budget the parent read for this GPU while it held
         # none; this process holds the model, so it cannot read it itself.
-        from localm.inference.backends.llamacpp._sizing import set_idle_cap_handoff
+        from localm.inference.backends.llamacpp._sizing import (set_driver_card_handoff,
+                                                               set_idle_cap_handoff)
         set_idle_cap_handoff(vram_idle_cap)
+        set_driver_card_handoff(driver_card)
         # Diffusion language models only: steps and reply canvas length, None
         # for LlamaCpp's defaults.
         self.diffusion_steps = diffusion_steps
@@ -555,6 +560,8 @@ class GgufWorker(VramSizingMixin):
             optional["n_parallel"] = self.n_parallel
         if self._MOE_CACHE_BYTES > 0:
             optional["moe_cache_size"] = self._MOE_CACHE_BYTES
+        if self.effective_n_ubatch:
+            optional["n_ubatch"] = self.effective_n_ubatch
         if self.no_host:
             optional["no_host"] = True
         if self.pin_check:

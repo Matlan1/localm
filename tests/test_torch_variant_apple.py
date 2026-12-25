@@ -17,22 +17,38 @@ _INTEL_MAC = Detection(vendors=[], recommended="cpu", source="macos intel")
 _NVIDIA = Detection(vendors=["nvidia"], gpu_names="nvidia geforce rtx 4070")
 
 
-def _on(monkeypatch, plat: str, arch: str) -> None:
+_RELEASE = "torch==2.14.1 torchvision==0.29.1"
+
+
+def _on(monkeypatch, plat: str, arch: str, macos: str = "15.6.1") -> None:
     monkeypatch.setattr(hwdetect.sys, "platform", plat)
+    monkeypatch.setattr(hwdetect.platform, "mac_ver", lambda: (macos, ("", "", ""), arch))
     monkeypatch.setattr(hwdetect, "machine_arch", lambda: arch)
 
 
 def test_metal_on_apple_silicon_installs_the_pypi_torch(monkeypatch):
     _on(monkeypatch, "darwin", "arm64")
     assert recommended_torch_variant("metal", _APPLE) == "mps"
-    assert torch_pip_args("metal", _APPLE) == "torch torchvision"
+    assert torch_pip_args("metal", _APPLE) == _RELEASE
+
+
+@pytest.mark.parametrize("macos, wanted", [("14.0", _RELEASE), ("26.1", _RELEASE), ("13.7.8", "torch torchvision"),
+                                           ("", "torch torchvision")])
+def test_a_macos_without_files_of_the_release_gets_what_fits(monkeypatch, macos, wanted):
+    _on(monkeypatch, "darwin", "arm64", macos)
+    assert torch_pip_args("metal", _APPLE) == wanted
+
+
+def test_an_installed_pytorch_on_a_mac_is_asked_for_without_a_version(monkeypatch):
+    _on(monkeypatch, "darwin", "arm64")
+    assert torch_pip_args("metal", _APPLE, installed={"torch": "", "torchvision": ""}) == "torch torchvision"
 
 
 @pytest.mark.parametrize("backend", ["vulkan", "own"])
 def test_a_vendor_neutral_pick_on_apple_silicon_installs_the_pypi_torch(monkeypatch, backend):
     _on(monkeypatch, "darwin", "arm64")
     assert recommended_torch_variant(backend, _APPLE) == "mps"
-    assert torch_pip_args(backend, _APPLE) == "torch torchvision"
+    assert torch_pip_args(backend, _APPLE) == _RELEASE
 
 
 def test_the_cpu_pick_on_apple_silicon_installs_no_torch(monkeypatch):
@@ -63,8 +79,9 @@ def test_metal_off_macos_follows_the_detected_gpu(monkeypatch):
 def test_the_cli_the_setup_variants_ask_prints_the_pypi_torch(monkeypatch, capsys):
     _on(monkeypatch, "darwin", "arm64")
     monkeypatch.setattr(hwdetect, "detect", lambda: _APPLE)
+    monkeypatch.setattr(hwdetect, "installed_torch", lambda _venv: {})
     assert hwdetect.main(["torch-args", "metal"]) == 0
-    assert capsys.readouterr().out.strip() == "torch torchvision"
+    assert capsys.readouterr().out.strip() == _RELEASE
     assert hwdetect.main(["torch", "vulkan"]) == 0
     assert capsys.readouterr().out.strip() == "mps"
 
@@ -75,5 +92,5 @@ def test_the_updater_plans_the_pypi_torch_step(monkeypatch):
     tree = Path(__file__).resolve().parents[1]
     reqs, commands, line = updater_components.torch_step(tree, torch_pip_args("metal", _APPLE))
     assert line is None
-    assert {"torch", "torchvision"} <= set(reqs)
-    assert commands[0] == ["pip", "install", "-p", ".venv", "torch", "torchvision"]
+    assert set(_RELEASE.split()) <= set(reqs)
+    assert commands[0] == ["pip", "install", "-p", ".venv", *_RELEASE.split()]

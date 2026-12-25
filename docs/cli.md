@@ -333,6 +333,7 @@ localm pull civitai:135867                       # a CivitAI version
 | `--redownload` | Downloads again and replaces the file once the new one is complete | |
 | `--store copy`, `--store move` | For a path on your disk: copies or moves it into the models folder | stays in place |
 | `--keep-anyway` | Keeps a model in which the [scan](#localm-scan) found something, without asking | asks |
+| `--legacy-formats` | CivitAI: also downloads a file in an [old format](managing-models.md#civitai) that can contain code | refused |
 | `--list-interrupted` | Lists downloads that stopped early | |
 | `--resume [ID]` | Continues one of them | the only one, or asks |
 | `--delete-interrupted ID` | Deletes its data | |
@@ -368,7 +369,8 @@ folders it can read.
 
 ### localm list
 
-Lists your models. It also adds files you put into the models folder yourself, and marks missing ones.
+Lists your models. It also adds files you put into the models folder yourself, marks missing ones, and says how many new models
+are not checked for hidden data yet.
 
 ```bash
 localm list
@@ -661,7 +663,7 @@ localm music "folk ballad, acoustic guitar" --lyrics song.txt -d 180
 | `--lyrics FILE` | Lyrics, with marks such as `[verse]` and `[chorus]` | instrumental |
 | `-d`, `--duration SECONDS` | 1 to 3600 | 120 |
 | `--seed N` | Repeats a result | random |
-| `--steps N` | Steps | 8, with an ACE-Step v1 model 60, with ComfyUI 50 |
+| `--steps N` | Steps | 8 with a turbo model, 50 with a base or SFT model, 60 with ACE-Step v1, 50 with ComfyUI |
 | `--cfg N` | How closely to follow the tags | the model's own |
 | `--shift N` | How the steps are spread | the model's own |
 
@@ -711,7 +713,7 @@ localm video "waves rolling in at dusk" --image beach.png -d 5
 |---|---|---|
 | `-o`, `--out FILE` | The MP4 file to write | `video_DATE_TIME.mp4` here |
 | `-d`, `--duration SECONDS` | 0.1 to 20 | 5 |
-| `--fps N` | Frames per second | 24 |
+| `--fps N` | Frames per second | the model's or the workflow's own |
 | `--width N`, `--height N` | Size in multiples of 16 | the model's own |
 | `--negative TEXT` | What to avoid | blur, watermarks and similar |
 | `--image FILE` | First frame | |
@@ -896,6 +898,7 @@ Options of `add`:
 | `--cwd FOLDER` | Project folder of a coding job | |
 | `--scope GLOB` | Limits a coding job's file tools to matching paths | the whole project |
 | `--allow-shell` | Lets a coding job run commands | |
+| `--allow-web` | With `--allow-shell`: the job uses the web without asking and goes on working after it has read a page. See the [warning](jobs.md#coding-jobs). | |
 | `--rag` | Re-syncs a Knowledge collection. Needs `--collection`. | |
 | `--collection NAME` | The collection for `--rag` | |
 | `--memory` | Collects facts from recent chats into the memory | |
@@ -1225,7 +1228,8 @@ localm setup-llama --rollback            # back to the build before
 
 - A build is tested before it replaces the installed one. If it does not work on your computer, you are offered another one. If
   it came from `--from` or `--url`, the installed one stays instead.
-- On Windows, unload all models first.
+- You do not have to unload anything first. Replies that are running are finished first, and after 10 minutes they are
+  stopped. A model that answers in `localm run` or `localm mcp` loads again at its next message.
 
 ### localm setup-card
 

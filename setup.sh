@@ -1251,7 +1251,7 @@ else
   say "  Skipping the PyTorch/transformers stack (not needed for GGUF chat)."
   say "  You picked the '$BACKEND' runtime, so no vendor GPU torch was auto-installed."
   say "  For HuggingFace transformers models, add PyTorch later (see docs/gpu-setup.md):"
-  say "    CPU (any machine): uv pip install -p .venv torch torchvision --torch-backend=cpu"
+  say "    CPU (any machine): uv pip install -p .venv torch==2.14.1 torchvision==0.29.1 --torch-backend=cpu"
   # NVIDIA CUDA's wheel line depends on GPU generation (Blackwell and newer need
   # a different index than older cards - see hwdetect.pytorch_index_url), so ask
   # localm's own detector for THIS machine's actual line instead of hardcoding
@@ -1260,7 +1260,7 @@ else
   say "    NVIDIA CUDA:       uv pip install -p .venv ${cudaspec:-torch torchvision --torch-backend=cu126}"
   rocmspec="$(.venv/bin/python -m localm.hwdetect torch-args hip 2>/dev/null)"
   say "    AMD ROCm (Linux):  uv pip install -p .venv ${rocmspec:-torch torchvision --torch-backend=rocm7.2}"
-  say "    Intel Arc / XPU:   uv pip install -p .venv torch torchvision --torch-backend=xpu"
+  say "    Intel Arc / XPU:   uv pip install -p .venv torch==2.14.1 torchvision==0.29.1 --torch-backend=xpu"
 fi
 
 step_done torch

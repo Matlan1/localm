@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, Any, Optional
 import localm.plugins.coder.agent as _agent
 from localm.debuglog import logger
 from localm.storekit import atomic_write, replace_file
+from .. import textfile
 from ..indexer import ProjectMap
 from ..audit import SessionMode
 from ..backends.record import ProviderRecord
@@ -78,6 +79,27 @@ def drop_created_and_deleted(entries: list[dict]) -> list[dict]:
     return [f for f in entries if not is_created_and_deleted(f)]
 
 
+def with_both(base: bytes, first: bytes, second: bytes, whole: bool = False) -> bytes:
+    """*base* with the changes of *first*, and with those of *second* that touch none of these lines, with the line
+    endings of *first*; *first* itself where it has two kinds of them. With *whole* no change of *second* that leaves
+    fewer lines counts."""
+    ending = b"\r\n" if b"\r\n" in first else b"\n"
+    if first.replace(b"\r\n", b"\n").replace(b"\n", ending) != first:
+        return first
+    lines = base.replace(b"\r\n", b"\n").split(b"\n")
+
+    def changes(text: bytes) -> list[tuple[int, int, list[bytes]]]:
+        new = text.replace(b"\r\n", b"\n").split(b"\n")
+        return [(start, end, new[a:b]) for tag, start, end, a, b in
+                difflib.SequenceMatcher(None, lines, new).get_opcodes() if tag != "equal"]
+    ours = changes(first)
+    theirs = [(start, end, new) for start, end, new in changes(second)
+              if not any(start <= last and begin <= end for begin, last, _ in ours) and not (whole and len(new) < end - start)]
+    for start, end, new in sorted([*ours, *theirs], key=lambda change: change[0], reverse=True):
+        lines[start:end] = new
+    return ending.join(lines)
+
+
 class _PersistenceMixin:
     if TYPE_CHECKING:
         # Set by Agent (core.py), which this class is mixed into.
@@ -85,6 +107,8 @@ class _PersistenceMixin:
         mode: Any
         _audit: Any
         _session_tests: Any
+        _changed_by_checks: list[tuple[str, bool, tuple[str, ...]]]
+        def _bytes_now(self, path: str) -> bytes | None: ...
 
         def _writes_were_tested(self) -> None: ...
         def _emit(self, event_type: str, **data) -> None: ...
@@ -182,13 +206,13 @@ class _PersistenceMixin:
                 abs_path = self.cwd / entry["path"]
                 if entry["exists"]:
                     size = abs_path.stat().st_size
-                    new_text = (abs_path.read_bytes().decode("utf-8", errors="replace")
+                    new_text = (textfile.decode(abs_path.read_bytes())
                                 if size <= self._STATS_MAX_BYTES else None)
                 else:
                     new_text = ""
                 if new_text is not None and (
                         original is None or len(original) <= self._STATS_MAX_BYTES):
-                    old_text = (original.decode("utf-8", errors="replace")
+                    old_text = (textfile.decode(original)
                                 if original is not None else "")
                     added = removed = 0
                     matcher = difflib.SequenceMatcher(
@@ -221,11 +245,11 @@ class _PersistenceMixin:
             if entry is None:
                 continue
             original = entry["original"]
-            old_text = (original.decode("utf-8", errors="replace")
+            old_text = (textfile.decode(original)
                         if original is not None else "")
             abs_path = (self.cwd / key)
             try:
-                new_text = (abs_path.read_bytes().decode("utf-8", errors="replace")
+                new_text = (textfile.decode(abs_path.read_bytes())
                             if abs_path.is_file() else "")
             except Exception:
                 new_text = ""
@@ -254,6 +278,39 @@ class _PersistenceMixin:
         else:
             entry["writes"] += 1
             entry["last_tool"] = tool
+
+    def _in_this_folder(self) -> list:
+        """This agent and those that started it, as far as they work in the same folder."""
+        found: list = []
+        agent = self
+        while agent is not None:
+            found += [agent] if agent.cwd == self.cwd else []
+            agent = getattr(agent, "parent", None)
+        return found
+
+    def _bytes_of_own_files(self) -> dict[str, bytes]:
+        """``{path: content}`` of the files these agents changed, without those that cannot be read."""
+        return {key: held for agent in self._in_this_folder()
+                for key in agent._changed_files if (held := self._bytes_now(key)) is not None}
+
+    def _keep_apart(self, check: str, build: bool, files: list[str], held: dict[str, bytes]) -> None:
+        """Take in that *files* (relative to the folder) changed while the *check* of the project ran, with *build*
+        through its build. The change is no change of the agent: for a file the agent had changed before, with the content in *held*, the text
+        that an undo brings back and the one the list of changes compares with get it too, except where it touches lines
+        the agent changed; an undo brings back every line that the check left out. *held* is brought up to date."""
+        for agent in self._in_this_folder():
+            agent._changed_by_checks.append((check, build, tuple(files)))
+        for file in files:
+            path = (self.cwd / file).resolve()
+            if file not in held or (now := self._bytes_now(file)) is None:
+                continue
+            before, held[file] = held[file], now
+            for agent in self._in_this_folder():
+                kept = [(entry, "old_content") for entry in agent._undo_stack if entry["path"] == path]
+                kept += [(agent._changed_files[file], "original")] if file in agent._changed_files else []
+                for entry, name in kept:
+                    if entry[name] is not None:
+                        entry[name] = with_both(before, entry[name], held[file], whole=name == "old_content")
 
     def _absorb_child_state(self, child, label: str = "") -> None:
         """Fold a spawned child agent's changed-files, error trace, test runs and
@@ -493,7 +550,7 @@ class _PersistenceMixin:
             fp = self.cwd / p
             try:
                 if fp.is_file():
-                    text = fp.read_text(encoding="utf-8", errors="replace")[:4000]
+                    text = textfile.read_text(fp)[:4000]
                     body = "".join("+" + ln + "\n" for ln in text.splitlines())
                     parts.append(f"--- /dev/null\n+++ b/{p}\n{body}")
             except Exception:
@@ -514,7 +571,8 @@ class _PersistenceMixin:
         current = self._git_status_map()
         if current is None:
             return [], ""
-        delta = sorted(set(current) - self._git_baseline)
+        delta = sorted(set(current) - self._git_baseline - (
+            {file for *_, files in self._changed_by_checks for file in files} - {*self._changed_files}))
         if not delta:
             return [], ""
         # Only `path` is consumed by the reflection; the other fields match the
@@ -946,7 +1004,7 @@ class _PersistenceMixin:
                 return f"deleted {path} (file was new)", True
             path.parent.mkdir(parents=True, exist_ok=True)
             note = replace_file(path, old)
-            lines = len(old.decode("utf-8", errors="replace").splitlines())
+            lines = len(textfile.decode(old).splitlines())
             return (f"restored {path} ({lines} lines)" + (f" [not atomic] {note}" if note else ""),
                     True)
         except Exception as e:

@@ -382,6 +382,7 @@ def _repl(agent: Agent) -> None:
                                        agent.goal_max_iters, agent.cwd,
                                        interactive=True)
                 finally:
+                    agent.goal_running = None
                     _warn_goal_run_sensitive_changes(agent, before)
             else:
                 if attachments:
@@ -609,6 +610,8 @@ def _handle_command(raw: str, agent: Agent) -> bool:
                     had_goal, had_typed = agent.goal_cmd, agent.typed_verify
                     agent.set_cwd(new_dir)
                     print_info(f"Working directory: {new_dir}")
+                    for note in agent.demand_notes:
+                        print_info(note)
                     if had_goal is not None and agent.goal_cmd is None:
                         print_info("Goal mode off: the folder changed. Set it again with /goal.")
                     from .hooks_cli import resolve_hook_trust
@@ -888,7 +891,11 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
         if not arg:
             print_info("Usage: /forget <pattern>")
         else:
-            p, n = agent.forget(arg)
+            try:
+                p, n = agent.forget(arg)
+            except OSError as e:
+                print_error(f"forget failed: {e}")
+                return False
             if p is None:
                 print_info("No memory file found.")
             elif n == 0:

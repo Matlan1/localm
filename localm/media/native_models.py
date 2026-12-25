@@ -396,7 +396,8 @@ def music_options(reg: Optional[dict] = None, st15: Optional[list] = None) -> di
     under ``dit`` (a transformer whose other parts are not all found carries
     ``missing``, their labels),
     the UMT5 text encoders, DCAE autoencoders and vocoders under ``text_encoder``,
-    ``vae`` and ``vocoder``."""
+    ``vae`` and ``vocoder``. An ACE-Step 1.5 ``dit`` carries ``turbo``: whether it is a
+    turbo model, None when nothing says."""
     from localm.media.koboldcpp.models import ARCHITECTURES
     if reg is None:
         from localm.config import load_registry
@@ -429,7 +430,10 @@ def music_options(reg: Optional[dict] = None, st15: Optional[list] = None) -> di
         arch = entry.get("architecture")
         for comp, want in ARCHITECTURES.items():
             if arch == want:
-                out[comp].append({"name": name, "file": _file_name(str(entry.get("path") or ""))})
+                row = {"name": name, "file": _file_name(str(entry.get("path") or ""))}
+                if comp == "dit":
+                    row["turbo"] = _is_turbo(name)
+                out[comp].append(row)
     for name, path, reason, extra in (_safetensors_15(reg) if st15 is None else st15):
         if reason is None:
             out["dit"].append({"name": name, "file": _file_name(str(path)), "convert": True,
@@ -437,12 +441,32 @@ def music_options(reg: Optional[dict] = None, st15: Optional[list] = None) -> di
     return out
 
 
+def _is_turbo(value: str, variant: str = "") -> Optional[bool]:
+    """Whether the ACE-Step 1.5 model *value* (a registered name or a path) is a turbo model:
+    a GGUF by ``sampling.is_turbo``, a ``.safetensors`` one by its config.json or the
+    *variant* chosen for it. None when nothing says, and for a network path, which is not
+    read."""
+    from localm.media.koboldcpp import convert15, models, sampling
+    source = models.safetensors_dit(value)
+    if source is not None:
+        try:
+            tensors, prefix = convert15.plan(source)
+            cfg, _where = convert15.config_for(
+                source, value, {prefix + k: v for k, v in tensors.items()}, prefix,
+                variant or None)
+            return bool(cfg.get("is_turbo"))
+        except convert15.ConvertError:
+            return None
+    path = models.resolve_path(value)
+    return None if path is None else sampling.is_turbo(path, value)
+
+
 def _safetensors_15(reg: dict) -> list:
     """``[(name, path, reason, extra)]``: the registered ACE-Step 1.5 DiTs stored as
     ``.safetensors`` (a file or an official folder), *reason* None when the native
     backend converts them to its GGUF, else why it cannot; *extra* is
     ``{"variant_needed": True, "variant_guess": ...}`` when no config.json says turbo or
-    base (the guess from the names, or None), else empty. LoRAs, GGUF files and network
+    base (the guess from the names, or None), else ``{"turbo": bool}``. LoRAs, GGUF files and network
     paths are not read."""
     from localm.media.koboldcpp import convert15
     from localm.media.sdcpp import families
@@ -462,8 +486,9 @@ def _safetensors_15(reg: dict) -> list:
             continue
         try:
             tensors, prefix = convert15.plan(raw)
-            convert15.config_for(raw, name, {prefix + k: v for k, v in tensors.items()}, prefix)
-            out.append((name, Path(raw), None, {}))
+            cfg, _where = convert15.config_for(
+                raw, name, {prefix + k: v for k, v in tensors.items()}, prefix)
+            out.append((name, Path(raw), None, {"turbo": bool(cfg.get("is_turbo"))}))
         except convert15.VariantNeeded as e:
             out.append((name, Path(raw), None,
                         {"variant_needed": True, "variant_guess": e.guess}))
@@ -499,7 +524,9 @@ def make_music_router(plugin_backend) -> APIRouter:
     (``"checkpoint"``, ``"parts"`` or ``""``); ``current_missing`` lists the parts an
     ACE-Step v1 transformer in the settings lacks, ``current_convert`` is set when the
     settings name an ACE-Step 1.5 DiT stored as ``.safetensors``, ``current_variant`` is
-    the settings' turbo or base choice for one without its config.json."""
+    the settings' turbo or base choice for one without its config.json; ``values`` are the
+    steps, CFG and shift of a ``turbo`` and of a ``base`` model, and ``current_turbo`` says
+    which of the two the settings' ACE-Step 1.5 model (or the default one) is."""
     router = APIRouter()
 
     @router.get("/api/music/native-models")
@@ -525,6 +552,11 @@ def make_music_router(plugin_backend) -> APIRouter:
                    "current": {k: shown_name(str(blk.get(k) or "")) for k in MUSIC_KEYS},
                    "current_engine": v1.PICKER_ENGINE if kind else "",
                    "current_kind": kind}
+            from localm.media.koboldcpp import sampling
+            out["values"] = {"turbo": sampling.values_for(True), "base": sampling.values_for(False)}
+            if not kind:
+                out["current_turbo"] = (True if not dit
+                                        else _is_turbo(dit, str(blk.get("variant") or "")))
             if str(blk.get("variant") or "") in MUSIC_VARIANTS:
                 out["current_variant"] = str(blk["variant"])
             if kind == "parts":
@@ -592,9 +624,10 @@ def make_router(media: str, prefix: str, plugin_backend) -> APIRouter:
                 part = high_hook(model, high)
                 preview["components"]["high_noise_model"] = part["component"]
                 preview["notes"] = list(preview["notes"]) + part["notes"]
+                preview["defaults"] = part.get("defaults") or preview["defaults"]
             if preview and preview["defaults"]:
-                for key in ("steps", "cfg_scale"):
-                    if blk.get(key) is not None:
+                for key in ("steps", "cfg_scale", "flow_shift"):
+                    if key in preview["defaults"] and blk.get(key) is not None:
                         preview["defaults"][key] = blk[key]
             out = pairing.native_options(
                 media, cands, family=preview["family"] if preview else None,

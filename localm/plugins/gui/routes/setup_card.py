@@ -56,12 +56,14 @@ def _state() -> dict:
 
 
 def _ends(jobs, own) -> dict:
-    """How much a restart would end: replies, busy coder tasks and jobs other than *own*."""
+    """How much a restart would end: replies, busy coder tasks and jobs other than *own* and
+    the check of new models, which goes on after the restart."""
+    from localm.model_manager.found_scan import JOB_KIND
     manager = hs._coder_session_manager
     coder = manager.list(is_owner=True, reap=False) if manager is not None else []
     return {"replies": sum(hs._has_requests_in_flight(e) for e in list(hs._engines.values())),
             "coder": sum(bool(s.get("busy")) for s in coder),
-            "jobs": sum(r.get("status") == "running" and r.get("id") != own
+            "jobs": sum(r.get("status") == "running" and r.get("id") != own and r.get("kind") != JOB_KIND
                         for r in jobs.snapshot(visible=lambda _owner: True))}
 
 

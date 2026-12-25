@@ -33,6 +33,7 @@ def tool_generate_image(
     generation is stopped."""
     import os
 
+    from localm.audit import request_privacy
     from localm.plugins.lookup import PluginUnavailable, plugin_api
 
     try:
@@ -46,13 +47,14 @@ def tool_generate_image(
     except PermissionError as e:
         return ToolResult.error(str(e))
     localm_url = os.environ.get("LOCALM_URL") or None
-    ok, message, _path = image_backend.generate_media(
-        prompt, out_p, self_url=localm_url, swap=bool(localm_url),
-        guidance=guidance, negative_prompt=negative_prompt, seed=seed,
-        lora_name=lora_name, lora_strength_model=lora_strength_model,
-        lora_strength_clip=lora_strength_clip, input_image=input_p, denoise=denoise,
-        write_sidecar=not _privacy, privacy=_privacy,
-        cancel_check=_cancel)
+    with request_privacy(_privacy):
+        ok, message, _path = image_backend.generate_media(
+            prompt, out_p, self_url=localm_url, swap=bool(localm_url),
+            guidance=guidance, negative_prompt=negative_prompt, seed=seed,
+            lora_name=lora_name, lora_strength_model=lora_strength_model,
+            lora_strength_clip=lora_strength_clip, input_image=input_p, denoise=denoise,
+            write_sidecar=not _privacy, privacy=_privacy,
+            cancel_check=_cancel)
     if ok:
         rel = out_p.relative_to(cwd) if out_p.is_relative_to(cwd) else out_p
         return ToolResult.success(message, summary=f"generated {rel}", files=(str(rel),))

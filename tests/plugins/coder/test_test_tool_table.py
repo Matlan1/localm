@@ -17,9 +17,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from localm.plugins.coder.languages import testpicks
 from localm.plugins.coder import (languages, predone_checks, project_checks, review_guard,
                                   session_tests, testcalls, testresults, testrunners)
 from tests.plugins.coder.test_language_table import CODER, as_text, lists_of
+
+COMPILE_CHECKS = True
 
 ROOT = Path(__file__).resolve().parents[3]
 ANSWERS = ROOT / "tests" / "fixtures" / "coder_test_tool_answers.json"
@@ -115,7 +118,6 @@ def answers() -> dict:
         "order": {name: _chosen(name) for name in (
             "python", "javascript", "typescript", "java", "kotlin", "csharp", "fsharp", "c", "cpp",
             "go", "rust", "none")},
-        "hints": dict(testrunners.FILTER_HINTS),
         "module_files": {kind: list(files) for kind, files in testrunners.MODULE_KINDS.items()},
         "names": {str(command): project_checks.check_name(command) for command in _COMMANDS},
         "linters": {case: _linters(case, text) for case, text in _SETTINGS.items()},
@@ -136,7 +138,7 @@ def test_the_written_answers_hold_every_part():
     assert sorted(answers()) == sorted(WRITTEN) and WRITTEN
 
 
-_POINTS = ("programs", "asks", "project_files", "module_files", "hint", "picks")
+_POINTS = ("programs", "asks", "project_files", "module_files", "by_name", "picks")
 _TOOLS = pytest.mark.parametrize("tool", languages.TEST_TOOLS, ids=lambda tool: tool.name)
 
 
@@ -158,8 +160,9 @@ def test_an_entry_fits_together(tool):
 
 
 @_TOOLS
-def test_an_entry_holds_no_function(tool):
+def test_an_entry_holds_no_function_but_the_forms_of_names(tool):
     assert not any(map(callable, (getattr(tool, f.name) for f in dataclasses.fields(tool))))
+    assert all(form.__module__ == testpicks.__name__ for form in tool.by_name.values())
 
 
 def test_names_are_never_shared():
@@ -180,15 +183,18 @@ def test_every_tool_belongs_to_a_language_and_each_language_names_tools_that_are
     assert named == {tool.name for tool in languages.TEST_TOOLS}
     started = {tool.name for tool in languages.STARTED}
     assert {name for lang in languages.KNOWN for name in lang.test_tools} == started
-    assert {tool.name for tool in languages.STARTED if tool.hint} == set(testrunners._PLANS)
+    assert {tool.name for tool in languages.STARTED if not tool.by_name} == {"make"}
 
 
 # Lists of test tools or linters outside the tables, by file and name, and what
 # each is for.
 _OTHER_LISTS = {
+    "testrunners.py picked": "the build tools whose test files are picked by the names of their classes",
     "langdetect.py package_manager": "names a packageManager field may give",
     "schedules.py _COMMAND": "how a command line looks",
+    "session_tests.py _COUNTED": "endings of the files whose change outdates a test run",
     "shell_guard.py _INTERPRETERS": "programs that run code they are given",
+    "testcalls.py _CHECKS": "programs of a package script that run no tests",
     "testcalls.py _BUILDS": "programs that build other things than tests",
     "testcalls.py _JS_MANAGERS": "how the words of a command are read",
     "testcalls.py _MAKES": "how the words of a command are read",
@@ -202,6 +208,7 @@ _OTHER_LISTS = {
     "testcalls.py _STARTERS": "programs that start the one named after them",
     "testcalls.py _STARTS_IT": "words before a test run that name no place",
     "testcalls.py only_checks": "package managers in a script that start another script",
+    "testresults.py _GRADLE_BUILDS": "tasks of Gradle that build and run no tests",
     "testresults.py _NOT_BUILT": "how a build tool says that the code does not compile",
     "testresults.py english_env": "programs that may start dotnet",
     "testresults.py _OWN": "test tool to the function that reads its command",

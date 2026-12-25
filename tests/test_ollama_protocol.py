@@ -58,6 +58,7 @@ def test_options_map_to_chat_fields():
 def test_num_predict_without_a_cap_sets_no_max_tokens(num_predict):
     fields, _stop, _ignored = P.options_to_fields({"num_predict": num_predict})
     assert "max_tokens" not in fields
+    assert fields.get("no_reply_limit", False) is (num_predict in (-1, -2))
 
 
 def test_stop_option_is_sent_as_the_request_stop():

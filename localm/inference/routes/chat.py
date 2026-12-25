@@ -358,7 +358,9 @@ def register(app: FastAPI, ctx) -> None:
                 ctx.state["window"] = (live.get("n_ctx") if isinstance(live, dict)
                                        else ctx.state["capacity"])
                 ctx.state["thinking"] = asked_thinking
+                ctx.state["engine"] = engine
                 ctx.on_status = say
+                ctx.gone = getattr(request.state, "client_gone", None) or ctx.gone
                 if pipeline.has("inlet"):
                     say(RUNNING_CHAT_HOOKS_STATUS)
                     messages = await pipeline.run_inlet(messages, ctx)
@@ -804,11 +806,13 @@ def register(app: FastAPI, ctx) -> None:
         # Preparation runs as a task. When it outlasts the grace period, the
         # stream opens at once and reports each phase until the reply starts.
         progress = _hs.PrepProgress()
+        request.state.client_gone = progress.gone
         task = asyncio.ensure_future(
             _prepare_chat(req, request, messages, route, progress.set, tools, choice, fmt))
         try:
             done, _pending = await asyncio.wait({task}, timeout=_hs.PREP_STATUS_GRACE_S)
         except BaseException:
+            progress.gone.set()
             _hs.release_prepared_on_done(task, _prepared_engine)
             raise
         sse_headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
@@ -1141,7 +1145,7 @@ def register(app: FastAPI, ctx) -> None:
 
             repeat_penalty = request_repeat_penalty(req.repeat_penalty, engine, tools=False)
             gen_kwargs = dict(
-                max_tokens=req.max_tokens,
+                max_tokens=max_tokens_of(req),
                 temperature=req.temperature,
                 top_p=req.top_p,
                 top_k=req.top_k,

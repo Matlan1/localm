@@ -18,6 +18,10 @@ _RUN_MODULE = ("import sys; sys.path[:1] == [''] and sys.path.pop(0); import run
                "runpy.run_module(sys.argv.pop(1), run_name='__main__', alter_sys=True)")
 
 
+#: Starts a structured line a localm command prints for the program that runs it.
+PROGRESS_SENTINEL = "\x1flocalm-progress\x1f"
+
+
 def argv(*args: str, python: str = "", flags: tuple = ()) -> list:
     """``[python, "-P", *flags, "-m", "localm", *args]``; *python* defaults to ``sys.executable``."""
     return module_argv("localm", *args, python=python, flags=flags)

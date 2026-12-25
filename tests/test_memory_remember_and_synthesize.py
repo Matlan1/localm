@@ -495,6 +495,9 @@ def _first_sentence_reference(text):
         if m.group().startswith(".") and (word in ex._ABBREVIATIONS
                                           or following[:1].islower()):
             continue
+        initial = m.group()[1:2] != "." and words and len(words[-1]) == 1 and para[m.start() - 1].isalpha()
+        if m.group().startswith(".") and initial and (following[:1].isupper() or following[:1].isalpha() and following[1:2] == "."):
+            continue
         return para[:m.end()]
     return para
 

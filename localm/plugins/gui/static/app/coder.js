@@ -19,6 +19,7 @@ import { pageText } from "./remedies.js";
 import { appendSearchOffer, openServicesWindow, searchTrouble, searchWordsLines } from "./search-services.js";
 import { composerEnterToSend, saveTextFile, webServicesKnown } from "./settings-perf.js";
 import { execCoderCommand, handleSlashSubmit } from "./slash.js";
+import { followWhenHidden } from "./watch.js";
 
 /* ================================================================ */
 /*  Coder - multi-session                                            */
@@ -110,10 +111,8 @@ let _baseTitle = "";
 let _shownPrefix = "";
 let _waitingShown = "";
 
-/** Whether session *s* waits for an answer. The page of a session without an
- *  events stream is not up to date; what the poll last read is. */
-const asksUser = (s) => !s.closed && (s.streamCtl || s.info.pending_confirm === undefined
-  ? pendingConfirms(s).length > 0 : s.info.pending_confirm);
+/** Whether session *s* waits for an answer. */
+const asksUser = (s) => !s.closed && pendingConfirms(s).length > 0;
 
 // A background tab shows that an answer is wanted, from any session, and the
 // lists of sessions show which one asks.
@@ -583,7 +582,6 @@ export function activateSession(id) {
   for (const [sid, s] of coder.sessions) {
     s.feedEl.classList.toggle("active", sid === id);
   }
-  rebalanceStreams();
   foldShownRuns();
   // The inline browser mirror only streams for the session on screen: a
   // session with several coder sessions open must not hold N live
@@ -601,6 +599,7 @@ export function activateSession(id) {
     if ($("coder-attach-chips")) renderCoderAttachChips();
   }
   if (s) {
+    paintLiveBlock(s);
     $("coder-cwd").textContent = s.info.cwd;
     setCoderState(s.busy ? "working" : "idle");
     tickCoderBusyIndicator();
@@ -673,11 +672,11 @@ export function registerSession(info, { replay }) {
     inlineBrowserAttempted: false,
     inlineBrowser: null,       // {mod, img, status, abort, jobId} once attached
   };
-  s.streamReplay = !!replay;
+  s.streamReplay = !!replay;   // the next connection asks for the whole history
+  s.lastSeq = 0;               // the number of the newest event shown
   feedEl.addEventListener("scroll", () => { if (feedEl.clientHeight) s.follows = nearBottom(feedEl); });
   coder.sessions.set(info.id, s);
-  if (!_deferRebalance) rebalanceStreams();
-  if (coder.sessions.size > MAX_LIVE_STREAMS) ensureStreamTick();
+  streamSession(s);
   return s;
 }
 
@@ -861,7 +860,18 @@ export function startAssistantBlock(s) {
 // regular chat GUI uses in settings-perf.js's runCompletion). Both the "token"
 // and "reasoning" event handlers call this so a mid-stream re-render of one
 // channel never clobbers the other.
+// The session on screen is drawn once per picture of the screen, the others when
+// they are shown or their text is complete.
 function renderLiveBlock(s) {
+  s.liveStale = true;
+  if (s.info.id === coder.activeId && !s.livePaint) {
+    s.livePaint = requestAnimationFrame(() => { s.livePaint = 0; paintLiveBlock(s); });
+  }
+}
+
+function paintLiveBlock(s) {
+  if (!s.liveStale || !s.liveBody) return;
+  s.liveStale = false;
   const stick = feedFollows(s);
   // imageScope: a coder session is its own conversation, so a "load images
   // from this site" answer given in one must not carry into another.
@@ -873,7 +883,9 @@ function renderLiveBlock(s) {
 
 // The bracketed lines the harness appends to a run's final text.
 const FINAL_NOTE_RE =
-  /(?<=^|\n)\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*|(?:tests fail|not finished|tool use not achieved|the tests did not finish|failed and is no longer there|your check|the reviewer only saw|cut off)[: ][^\n]*|the answer (?:is cut off|was held back|broke off)[^\]]*|there is no final answer|refused edits were never made[^\n]*|a name that was taken away still stands at[^\n]*|no scheduled job was set up|no file changed, although the task asks for a change)\]$/;
+  /(?<=^|\n)\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*|(?:tests fail|not finished|tool use not achieved|not checked|the tests did not finish|failed and is no longer there|your check|the reviewer only saw|cut off)[: ][^\n]*|the answer (?:is cut off|was held back|broke off)[^\]]*|there is no final answer|refused edits were never made[^\n]*|a name that was taken away still stands at[^\n]*|no scheduled job was set up|While [^\n]* ran, files changed: [^\n]*|no file changed, although the task asks for a change)\]$/;
+// What an info event says: the page's sentence for its code, or its own text where the page has none.
+const infoText = (ev, key = `coder.info.${ev.code}`) => hasKey(`${key}.other`) ? tn(key, ev.count, ev) : hasKey(key) ? t(key, ev) : ev.text;
 
 /** The final text without the harness's trailing bracketed lines
  *  ("[max_turns=40 reached]", "[session record: ...]"), and those lines apart. */
@@ -898,7 +910,7 @@ function fewNames(names, marks = []) {
 /** The last line of a task from its *final* event: the name of its icon (or ""), how it
  *  ended and what about the tests, and the details. */
 export function finalLine(ev) {
-  const { red = [], cut, gone = [], weaker = [], touched = [], passed, unnamed, why, answer, left = [], named = [], no_job: noJob, unneeded = [] } = ev.tests || {};
+  const { red = [], cut, gone = [], weaker = [], touched = [], passed, unnamed, why, answer, left = [], named = [], no_job: noJob, unneeded = [], by_check: byCheck = [], not_built: notBuilt, not_checked: notChecked = [] } = ev.tests || {};
   const parts = [];
   if (red.length) {
     const marks = red.flatMap((r) => {
@@ -918,16 +930,19 @@ export function finalLine(ev) {
     const said = `${parts.pop()}, ${tn("coder.final.weaker", weaker.length, { files: weaker.length > 3 ? fewNames(weaker) : new Intl.ListFormat(currentLanguage()).format(weaker) })}`;
     parts.push(touched.length ? t("coder.final.checkChanges", { said, files: fewNames(touched) }) : said);
   } else if (ev.ok && parts.length && touched.length) parts.push(t("coder.final.touched", { files: fewNames(touched) }));
+  if (notBuilt) parts.push(t("coder.final.notBuilt"));
   if (left.length) parts.push(t("coder.final.left", { places: fewNames(left) }));
   if (noJob) parts.push(t("coder.final.noJob"));
   if (named.length) parts.push(t("coder.final.named", { places: fewNames(named) }));
+  if (byCheck.length) parts.push(t("coder.final.byCheck", { files: fewNames(byCheck) }));
+  if (notChecked.length) parts.push(t("coder.final.notChecked", { what: fewNames(notChecked) }));
   if (answer) parts.push(t(answer === "empty" ? "coder.final.noAnswer" : "coder.final.answerBroke"));
   if (ev.end !== "tests fail" || !parts.length) parts.unshift(t(ev.ok ? "coder.final.taskFinished" : "coder.final.taskEnded"));
   const title = parts.join(", ");
   const details = [tn("coder.final.turnsTokens", ev.turns, { turns: ev.turns, tokens: ev.total_tokens })];
   if (ev.changed_files?.length) details.unshift(t("coder.final.changed", { files: fewNames(ev.changed_files) }));
   if (unneeded.length) details.splice(-1, 0, t("coder.final.unneeded", { files: fewNames(unneeded) }));
-  const unsure = !ev.ok || cut || answer || left.length || named.length || noJob || gone.length || weaker.length || (why && !passed);
+  const unsure = !ev.ok || cut || answer || left.length || named.length || noJob || byCheck.length || gone.length || weaker.length || (why && !passed);
   return { icon: red.length ? "close" : unsure ? "warning" : passed ? "check" : "",
            title: title[0].toUpperCase() + title.slice(1), details: details.join(" · ") };
 }
@@ -1001,6 +1016,7 @@ export function withoutShownInfo(s, text) {
 }
 
 export function flushAssistantBlock(s) {
+  paintLiveBlock(s);
   // CODER-EMPTY-MODEL: when the assistant turn produced no VISIBLE text (it emitted
   // only a tool call, or its text scrubbed to nothing), drop the empty "Model" row
   // instead of leaving a blank bubble stacked above the tool card.
@@ -1592,7 +1608,9 @@ export function handleCoderEvent(s, ev) {
         feedAppend(s, el("div", "feed-info", t("coder.notes.given", { file: ev.file })));
       } else if (ev.code === "notes_info") {
         feedAppend(s, el("div", "feed-info", t("coder.notes.info", { file: ev.file })));
-      } else if (ev.text) feedInfoOnce(s, ev.text);
+      } else if (ev.code === "changed_by_build" || ev.code === "changed_by_check") {
+        feedInfoOnce(s, t(ev.code === "changed_by_build" ? "coder.checks.byBuild" : "coder.checks.bySettings", { name: ev.name, files: ev.file }));
+      } else if (ev.text && feedInfoOnce(s, infoText(ev))) s.shownInfo.add(ev.text.trim());
       break;
     }
     case "episodes_recalled": {
@@ -1687,7 +1705,8 @@ export function handleCoderEvent(s, ev) {
         if (reason && reason !== splitFinalNotes(s.lastAssistantText).body) {
           feedInfoOnce(s, reason);
         }
-        const fresh = notes.filter((n) => !infoShown(s, n));
+        // The line of the end names the files that changed while a check ran.
+        const fresh = notes.filter((n) => !infoShown(s, n) && !/^\[While .* ran, files changed: /.test(n));
         if (fresh.length) {
           feedInfoOnce(s, fresh.join(" · "));
           for (const n of fresh) s.shownInfo.add(n);
@@ -1733,21 +1752,30 @@ export function handleCoderEvent(s, ev) {
 }
 
 export async function streamSession(s, replay) {
+  if (replay) s.streamReplay = true;
   const ctl = new AbortController();
   s.streamCtl = ctl;
   try {
-    await _streamSessionLoop(s, replay, ctl);
+    await _streamSessionLoop(s, ctl);
   } finally {
     if (s.streamCtl === ctl) s.streamCtl = null;
   }
 }
 
-async function _streamSessionLoop(s, replay, ctl) {
+/* Every event has a number (seq). A connection carries on after the newest one
+ * shown; the server answers with "reset" and the whole history when it cannot.
+ * A history that broke off before its end is asked for again from the start. */
+async function _streamSessionLoop(s, ctl) {
   const live = () => coder.sessions.has(s.info.id) && !s.closed && s.streamCtl === ctl;
   while (live()) {
     try {
+      if (s.replaying) {
+        _resetSessionView(s);
+        s.replaying = false;
+        s.streamReplay = true;
+      }
       const r = await fetch(
-        `/api/coder/sessions/${s.info.id}/events${replay ? "?replay=true" : ""}`,
+        `/api/coder/sessions/${s.info.id}/events?${s.streamReplay ? "replay=true" : "after=" + (s.lastSeq || 0)}`,
         { headers: authHeaders(), signal: ctl.signal });
       if (r.status === 404) {
         stopInlineBrowserStream(s);
@@ -1756,37 +1784,28 @@ async function _streamSessionLoop(s, replay, ctl) {
         break;
       }
       if (!r.ok) throw new Error(r.statusText);
-      s.replaying = !!replay;
-      replay = false;   // only the first connection replays
+      s.replaying = s.streamReplay;
+      s.streamReplay = false;
       await readSSE(r, (payload) => {
         let ev;
         try { ev = JSON.parse(payload); } catch { return; }
-        if (coder.sessions.has(s.info.id) && s.streamCtl === ctl) handleCoderEvent(s, ev);
+        if (!coder.sessions.has(s.info.id) || s.streamCtl !== ctl) return;
+        if (ev.type === "reset") {
+          _resetSessionView(s);
+          s.replaying = true;
+          return;
+        }
+        if (Number.isInteger(ev.seq)) {
+          if (ev.seq <= s.lastSeq && ev.type !== "closed" && ev.type !== "replay_done") return;
+          s.lastSeq = ev.seq;
+        }
+        handleCoderEvent(s, ev);
       });
     } catch {
       if (!live()) return;
       await new Promise((res) => setTimeout(res, 1500));
     }
   }
-}
-
-/* A browser allows 6 connections per host and the server speaks HTTP/1.1, so
- * one open events stream per coder session starves every other request once
- * several sessions are open. Up to MAX_LIVE_STREAMS sessions keep a stream;
- * beyond that, the session on screen and the busy ones (or those waiting for
- * an approval) hold the streams and the rest are parked, then re-read in full
- * from the server (replay) when one of them is shown or becomes busy. A Run now
- * of a job holds a connection until the run ends, and takes one of them. */
-const MAX_LIVE_STREAMS = 3;
-let runsAwaited = 0;
-let _deferRebalance = false;
-const STREAM_TICK_MS = 4000;
-let _streamTick = null;
-
-function _streamRank(s) {
-  if (s.info.id === coder.activeId) return 0;
-  if (s.busy || s.confirmCards.size > 0) return 1;
-  return 2;
 }
 
 function _closeStream(s) {
@@ -1806,6 +1825,8 @@ function _resetSessionView(s) {
   s.runs = [];
   s.follows = true;
   s.eventLog = [];
+  s.shownInfo = new Set();
+  s.lastAssistantText = "";
   s.confirmCards.clear();
   s.jobPortCards?.clear();
   s.scheduleCards?.clear();
@@ -1814,76 +1835,18 @@ function _resetSessionView(s) {
   s.inlineBrowserAttempted = false;
 }
 
-export function rebalanceStreams() {
-  const all = [...coder.sessions.values()].filter((s) => !s.closed);
-  const budget = MAX_LIVE_STREAMS - (runsAwaited ? 1 : 0);
-  let keep;
-  if (all.length <= budget) {
-    keep = new Set(all);
-  } else {
-    keep = new Set(all.filter((s) => _streamRank(s) < 2)
-      .sort((a, b) => _streamRank(a) - _streamRank(b))
-      .slice(0, budget));
-  }
-  for (const s of all) {
-    if (keep.has(s)) {
-      if (s.streamCtl) continue;
-      let replay = s.streamReplay;
-      if (s.streamedOnce) {
-        _resetSessionView(s);
-        replay = true;
-      }
-      s.streamedOnce = true;
-      s.streamReplay = false;
-      streamSession(s, replay);
-    } else if (s.streamCtl) {
-      _closeStream(s);
-    }
-  }
-}
+// A hidden window hears at once while a session works or waits for an answer.
+followWhenHidden(() => [...coder.sessions.values()].some((s) => !s.closed && (s.busy || s.confirmCards.size > 0)));
 
-/** What `start` answers: the request that starts a job, which ends with the job's run.
- *  Until then it takes the place of one session's stream. */
-export async function awaitRun(start) {
-  runsAwaited += 1;
-  rebalanceStreams();
-  try {
-    return await start();
-  } finally {
-    runsAwaited -= 1;
-    rebalanceStreams();
-  }
-}
-
-async function _pollParkedSessions() {
-  const parked = [...coder.sessions.values()].filter((s) => !s.closed && !s.streamCtl);
-  if (parked.length) {
-    try {
-      const r = await fetch("/api/coder/sessions", { headers: authHeaders() });
-      if (r.ok) {
-        const data = await r.json();
-        for (const info of data.sessions || []) {
-          const s = coder.sessions.get(info.id);
-          if (s && !s.streamCtl) {
-            Object.assign(s.info, info);
-            s.busy = !!(info.busy || info.pending_confirm);
-          }
-        }
-      }
-    } catch { /* server unreachable; the next tick retries */ }
-  }
-  rebalanceStreams();
-  if (coder.sessions.size <= MAX_LIVE_STREAMS && _streamTick !== null) {
-    clearInterval(_streamTick);
-    _streamTick = null;
-  }
-}
-
-function ensureStreamTick() {
-  if (_streamTick === null && typeof setInterval === "function") {
-    _streamTick = setInterval(_pollParkedSessions, STREAM_TICK_MS);
-  }
-}
+// The live picture of the coder's browser ends with the page that is left, and
+// comes back when the Back button shows it again.
+window.addEventListener("pagehide", () => {
+  for (const s of coder.sessions.values()) stopInlineBrowserStream(s);
+});
+window.addEventListener("pageshow", (e) => {
+  const s = activeSession();
+  if (e.persisted && s) startInlineBrowserStream(s);
+});
 
 /* session lifecycle */
 
@@ -2195,7 +2158,7 @@ export async function startCoderSession(opts = {}) {
     else if (resume) toast(t("coder.session.noSavedResume"));
     refreshModels();
   } catch (e) {
-    toast(t("coder.session.startFailed") + e.message, true);
+    toast(t("coder.session.startFailed") + pageText(e.message), true);
   } finally {
     startBtn.disabled = false;
     startBtn.textContent = startLabel;
@@ -2257,17 +2220,9 @@ export async function reattachSessions(isCurrent = () => true) {
     if (!r.ok || !isCurrent()) return;
     const data = await r.json();
     if (!isCurrent()) return;
-    _deferRebalance = true;
-    try {
-      for (const info of data.sessions) {
-        if (!coder.sessions.has(info.id)) {
-          registerSession(info, { replay: true });
-        }
-      }
-    } finally {
-      _deferRebalance = false;
+    for (const info of data.sessions) {
+      if (!coder.sessions.has(info.id)) registerSession(info, { replay: true });
     }
-    rebalanceStreams();
     if (!coder.activeId && data.sessions.length) {
       activateSession(data.sessions[data.sessions.length - 1].id);
       toast(t("coder.session.reattached"));
@@ -2903,7 +2858,7 @@ export function coderLogToMarkdown(log, header) {
     } else if (ev.type === "assistant_text") {
       if ((ev.text || "").trim()) lines.push("", ev.text.trim(), "");
     } else if (ev.type === "info") {
-      lines.push(`> ${ev.text}`, "");
+      lines.push(`> ${infoText(ev)}`, "");
     } else if (ev.type === "estimate") {
       lines.push("", `${t("coder.export.estimateLabel")}${ev.task || ""}`, "",
         ev.text || "", "");
@@ -3134,7 +3089,7 @@ export async function openHooksModal() {
         body.appendChild(emptyState("book", t("coder.hooks.emptyTitle"), t("coder.hooks.emptyHint")));
         return;
       }
-      body.appendChild(el("p", "sub", t("coder.hooks.declaredIn", { path: data.config_path })));
+      if (data.config_path) body.appendChild(el("p", "sub", t("coder.hooks.declaredIn", { path: data.config_path })));
       for (const h of data.hooks || []) {
         const card = el("div", "card");
         card.appendChild(el("div", "row", h.command ? `${h.label}: ${h.command}` : h.label));
@@ -3149,19 +3104,30 @@ export async function openHooksModal() {
         card.appendChild(el("div", "row", m.line));
         if (m.trusted_calls) card.appendChild(el("div", "sub", t("coder.hooks.mcpTrustedCalls")));        body.appendChild(card);
       }
-      for (const line of data.project || []) {
-        const card = el("div", "card");
-        card.appendChild(el("div", "row", line));
-        body.appendChild(card);
-      }
+      const own = data.own || [], waiting = data.waiting || [], rest = data.rest !== false;
+      const untrusted = rest && !data.trusted;
+      const addCards = (lines) => {
+        for (const line of lines) {
+          const card = el("div", "card");
+          card.appendChild(el("div", "row", pageText(line)));
+          body.appendChild(card);
+        }
+      };
+      addCards([...(data.project || []), ...own, ...(untrusted ? waiting : [])]);
       const mcp = servers.length > 0;
-      body.appendChild(el("p", "sub", data.trusted
-        ? t(mcp ? "coder.hooks.trustedMcp" : "coder.hooks.trusted")
-        : t(mcp ? "coder.hooks.untrustedMcp" : "coder.hooks.untrusted")));
+      if (rest) {
+        body.appendChild(el("p", "sub", data.trusted
+          ? t(mcp ? "coder.hooks.trustedMcp" : "coder.hooks.trusted")
+          : t(mcp ? "coder.hooks.untrustedMcp" : "coder.hooks.untrusted")));
+      } else if (own.length) body.appendChild(el("p", "sub", t("coder.hooks.trustedToastMcp")));
+      if (waiting.length && !untrusted) {
+        body.appendChild(el("p", "sub", t("coder.hooks.waiting")));
+        addCards(waiting);
+      }
       const foot = el("div", "actions");
-      if (!data.trusted) {
-        body.appendChild(el("p", "sub", t(mcp ? "coder.hooks.trustWarningMcp" : "coder.hooks.trustWarning")));
-        const trust = el("button", "btn-primary", t(mcp ? "coder.hooks.trustBtnMcp" : "coder.hooks.trustBtn"));
+      if (waiting.length || untrusted) {
+        if (untrusted) body.appendChild(el("p", "sub", t(mcp ? "coder.hooks.trustWarningMcp" : "coder.hooks.trustWarning")));
+        const trust = el("button", "btn-primary", t(mcp || waiting.length ? "coder.hooks.trustBtnMcp" : "coder.hooks.trustBtn"));
         trust.onclick = async () => {
           trust.disabled = true;
           try {
@@ -3172,7 +3138,7 @@ export async function openHooksModal() {
             });
             const out = await tr.json().catch(() => ({}));
             if (!tr.ok) throw new Error(out.detail || tr.statusText);
-            toast(t(mcp ? "coder.hooks.trustedToastMcp" : "coder.hooks.trustedToast"));
+            toast(t(mcp || waiting.length ? "coder.hooks.trustedToastMcp" : "coder.hooks.trustedToast"));
             openHooksModal();
           } catch (e) {
             toast(t("coder.hooks.trustFailed") + e.message, true);
@@ -3180,7 +3146,8 @@ export async function openHooksModal() {
           }
         };
         foot.appendChild(trust);
-      } else {
+      }
+      if ((rest && data.trusted) || own.length) {
         const forget = el("button", "btn-secondary", t("coder.hooks.forgetBtn"));
         forget.onclick = async () => {
           forget.disabled = true;
@@ -4302,8 +4269,7 @@ export function buildScheduleCard(s, ev) {
     const shown = setTimeout(read, 500);
     let failed = "";
     try {
-      const run = await awaitRun(() =>
-        ask("POST", undefined, `/api/jobs/${encodeURIComponent(ev.job_id)}/run`));
+      const run = await ask("POST", undefined, `/api/jobs/${encodeURIComponent(ev.job_id)}/run`);
       if (run.status === "error") {
         failed = t("jobs.jobFailed", { name: job.name, error: run.error || t("jobs.statusError") });
       } else if (run.status === "tests fail") {

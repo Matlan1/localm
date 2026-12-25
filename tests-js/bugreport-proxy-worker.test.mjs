@@ -285,7 +285,8 @@ async function updateFor(worker, query, releases, { listed = releases, tagStatus
     if (expect === 200) {
       const legacy = !new URLSearchParams(query.replace(/^\?/, "")).get("client");
       assert.equal(body.legacy_ceiling, legacy ? "v0.3.2" : undefined);
-      assert.equal(body.client_ceiling, undefined);
+      const c = new URLSearchParams(query.replace(/^\?/, "")).get("client");
+      assert.equal(body.client_ceiling, c && /^v?0\.3\.([0-3]|4(rc|a|b)\d)/.test(c) && !/^v?0\.3\.\d\d/.test(c) ? "v0.3.6" : undefined);
     }
     return body.version;
   } finally {
@@ -297,30 +298,31 @@ const rel = (tag, day, extra = {}) => ({
   tag_name: tag, name: tag, draft: false, prerelease: false,
   published_at: new Date(Date.UTC(2026, 10, 1) + day * 3600e3).toISOString(), assets: [], ...extra,
 });
-const RELEASES = [rel("v0.3.1", 1), rel("v0.3.2", 2), rel("v0.3.3", 3), rel("v0.4.0", 4),
+const RELEASES = [rel("v0.3.1", 1), rel("v0.3.2", 2), rel("v0.3.3", 3), rel("v0.3.6", 3.5), rel("v0.4.0", 4),
   rel("llama-cuda-linux-b9999", 5, { prerelease: true }), rel("v0.4.1rc1", 6, { prerelease: true })];
 
-test("a client from 0.3.3 on, or one that names no version, gets the newest release", async () => {
+test("a client from 0.3.4 on, or one whose version is none, gets the newest release", async () => {
   const worker = await loadWorker();
-  assert.equal(await updateFor(worker, "?client=0.3.3", RELEASES), "v0.4.0");
-  assert.equal(await updateFor(worker, "?client=v0.3.3", RELEASES), "v0.4.0");
+  for (const client of ["0.3.4", "v0.3.4", "0.3.5", "0.3.6", "0.3.7b3"]) {
+    assert.equal(await updateFor(worker, `?client=${client}`, RELEASES), "v0.4.0", client);
+    assert.equal(await updateFor(worker, `?client=${client}&channel=prerelease`, RELEASES), "v0.4.1rc1", client);
+  }
   assert.equal(await updateFor(worker, "?client=0.3.10", RELEASES), "v0.4.0");
   assert.equal(await updateFor(worker, "?client=unknown", RELEASES), "v0.4.0");
-  assert.equal(await updateFor(worker, "?client=0.3.3&channel=prerelease", RELEASES), "v0.4.1rc1");
 });
 
-test("a client older than 0.3.3 that names its version gets the newest release", async () => {
+test("a client older than 0.3.4, its prereleases included, never gets a release above v0.3.6", async () => {
   const worker = await loadWorker();
-  assert.equal(await updateFor(worker, "?client=0.3.2", RELEASES), "v0.4.0");
-  assert.equal(await updateFor(worker, "?client=v0.3.2", RELEASES), "v0.4.0");
-  assert.equal(await updateFor(worker, "?client=0.3.1", RELEASES), "v0.4.0");
-  assert.equal(await updateFor(worker, "?client=0.3.3rc1", RELEASES), "v0.4.0");
-  assert.equal(await updateFor(worker, "?client=0.3.2&channel=prerelease", RELEASES), "v0.4.1rc1");
+  for (const client of ["0.3.1", "0.3.2", "v0.3.2", "0.3.3rc1", "0.3.3", "0.3.4b4"]) {
+    assert.equal(await updateFor(worker, `?client=${client}`, RELEASES), "v0.3.6", client);
+    assert.equal(await updateFor(worker, `?client=${client}&channel=prerelease`, RELEASES), "v0.3.6", client);
+  }
 });
 
-test("the proxy holds back only clients that name no version", () => {
+test("the ceiling for clients older than v0.3.4 is v0.3.6", () => {
   const src = readFileSync(WORKER, "utf8");
-  assert.doesNotMatch(src, /OLD_CLIENT_CEILING|client_ceiling/);
+  assert.match(src, /^const OLD_CLIENT_BEFORE = "v0\.3\.4";$/m);
+  assert.match(src, /^const OLD_CLIENT_CEILING = "v0\.3\.6";$/m);
 });
 
 test("a legacy client (no client parameter) never gets a release above the ceiling", async () => {
@@ -347,8 +349,8 @@ test("a legacy client still gets the ceiling release when 30 newer releases hide
   const newer = Array.from({ length: 30 }, (_, i) => rel(`v0.4.${i}`, i + 3));
   const all = [rel("v0.3.1", 1), rel("v0.3.2", 2), ...newer];
   assert.equal(await updateFor(worker, "", all, { listed: newer }), "v0.3.2");
-  assert.equal(await updateFor(worker, "?client=0.3.3", all, { listed: newer }), "v0.4.29");
-  assert.equal(await updateFor(worker, "?client=0.3.2", all, { listed: newer }), "v0.4.29");
+  assert.equal(await updateFor(worker, "?client=0.3.4", all, { listed: newer }), "v0.4.29");
+  assert.equal(await updateFor(worker, "?client=0.3.2", [...all, rel("v0.3.6", 2)], { listed: newer }), "v0.3.6");
 });
 
 test("a draft ceiling release is never offered", async () => {

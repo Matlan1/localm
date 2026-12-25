@@ -809,21 +809,16 @@ def untrusted_servers_message(config_path: Path, names) -> str:
 
 
 def load_trusted_mcp_config(cwd: Path) -> tuple[dict[str, dict], list[str]]:
-    """The MCP servers of the project config nearest *cwd* when the trust store
-    trusts that config as it is now, else none and a warning naming them.
+    """The MCP servers of the project config nearest *cwd* when the project is trusted as
+    a session sees it (hooks.ToolHooks.load), else none and a warning naming them.
 
     The servers returned come from the same read the digest was taken of.
     Raises ProjectConfigUnreadable like load_mcp_config."""
-    from .hook_trust import commands_digest, is_trusted
-    from .project_config import find_project_config, read_project_config_file
-    path = find_project_config(cwd)
-    if path is None:
-        return {}, []
-    raw = read_project_config_file(path)
-    servers = mcp_servers_from(raw)
-    if not servers or is_trusted(path, commands_digest(raw)):
-        return servers, []
-    return {}, [untrusted_servers_message(path, servers)]
+    from .hooks import ToolHooks
+    hooks = ToolHooks.load(cwd)
+    if hooks is None or not hooks.mcp_servers or hooks.trusted:
+        return (hooks.mcp_servers if hooks is not None else {}), []
+    return {}, [untrusted_servers_message(hooks.config_path, hooks.mcp_servers)]
 
 
 def _same_binding(fn, server: MCPServer, spec_key: tuple) -> bool:

@@ -1,0 +1,564 @@
+{
+ "pytest_fail": {
+  "exit": 1,
+  "argv": [
+   "/work/py/venv/bin/python",
+   "-m",
+   "pytest",
+   "-p",
+   "no:cacheprovider"
+  ],
+  "output": "============================= test session starts ==============================\nplatform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0\nrootdir: /work/py/fail\nconfigfile: pytest.ini\ncollected 15 items\nsub/test_b.py F                                                          [  6%]\ntest_a.py .F.FFFFFFFFFsF                                                 [100%]\n=================================== FAILURES ===================================\n___________________________________ test_bad ___________________________________\n    def test_bad():\n>       assert False\nE       assert False\nsub/test_b.py:2: AssertionError\n___________________________________ test_bad ___________________________________\n    def test_bad():\n>       assert 1 == 2\nE       assert 1 == 2\ntest_a.py:9: AssertionError\n____________________________ test_param[with blank] ____________________________\nvalue = 'with blank'\n    @pytest.mark.parametrize(\"value\", [\"plain\", \"with blank\", \"br[ack]et\", \"qu'ote\", 'dq\"uote', \"üml\", \"a::b\", \"x - y\", \"p(q)\"])\n    def test_param(value):\n>       assert value == \"plain\"\nE       AssertionError: assert 'with blank' == 'plain'\nE         \nE         - plain\nE         + with blank\ntest_a.py:14: AssertionError\n____________________________ test_param[br[ack]et] _____________________________\nvalue = 'br[ack]et'\n    @pytest.mark.parametrize(\"value\", [\"plain\", \"with blank\", \"br[ack]et\", \"qu'ote\", 'dq\"uote', \"üml\", \"a::b\", \"x - y\", \"p(q)\"])\n    def test_param(value):\n>       assert value == \"plain\"\nE       AssertionError: assert 'br[ack]et' == 'plain'\nE         \nE         - plain\nE         + br[ack]et\ntest_a.py:14: AssertionError\n______________________________ test_param[qu'ote] ______________________________\nvalue = \"qu'ote\"\n    @pytest.mark.parametrize(\"value\", [\"plain\", \"with blank\", \"br[ack]et\", \"qu'ote\", 'dq\"uote', \"üml\", \"a::b\", \"x - y\", \"p(q)\"])\n    def test_param(value):\n>       assert value == \"plain\"\nE       assert \"qu'ote\" == 'plain'\nE         \nE         - plain\nE         + qu'ote\ntest_a.py:14: AssertionError\n_____________________________ test_param[dq\"uote] ______________________________\nvalue = 'dq\"uote'\n    @pytest.mark.parametrize(\"value\", [\"plain\", \"with blank\", \"br[ack]et\", \"qu'ote\", 'dq\"uote', \"üml\", \"a::b\", \"x - y\", \"p(q)\"])\n    def test_param(value):\n>       assert value == \"plain\"\nE       assert 'dq\"uote' == 'plain'\nE         \nE         - plain\nE         + dq\"uote\ntest_a.py:14: AssertionError\n______________________________ test_param[\\xfcml] ______________________________\nvalue = 'üml'\n    @pytest.mark.parametrize(\"value\", [\"plain\", \"with blank\", \"br[ack]et\", \"qu'ote\", 'dq\"uote', \"üml\", \"a::b\", \"x - y\", \"p(q)\"])\n    def test_param(value):\n>       assert value == \"plain\"\nE       AssertionError: assert 'üml' == 'plain'\nE         \nE         - plain\nE         + üml\ntest_a.py:14: AssertionError\n_______________________________ test_param[a::b] _______________________________\nvalue = 'a::b'\n    @pytest.mark.parametrize(\"value\", [\"plain\", \"with blank\", \"br[ack]et\", \"qu'ote\", 'dq\"uote', \"üml\", \"a::b\", \"x - y\", \"p(q)\"])\n    def test_param(value):\n>       assert value == \"plain\"\nE       AssertionError: assert 'a::b' == 'plain'\nE         \nE         - plain\nE         + a::b\ntest_a.py:14: AssertionError\n______________________________ test_param[x - y] _______________________________\nvalue = 'x - y'\n    @pytest.mark.parametrize(\"value\", [\"plain\", \"with blank\", \"br[ack]et\", \"qu'ote\", 'dq\"uote', \"üml\", \"a::b\", \"x - y\", \"p(q)\"])\n    def test_param(value):\n>       assert value == \"plain\"\nE       AssertionError: assert 'x - y' == 'plain'\nE         \nE         - plain\nE         + x - y\ntest_a.py:14: AssertionError\n_______________________________ test_param[p(q)] _______________________________\nvalue = 'p(q)'\n    @pytest.mark.parametrize(\"value\", [\"plain\", \"with blank\", \"br[ack]et\", \"qu'ote\", 'dq\"uote', \"üml\", \"a::b\", \"x - y\", \"p(q)\"])\n    def test_param(value):\n>       assert value == \"plain\"\nE       AssertionError: assert 'p(q)' == 'plain'\nE         \nE         - plain\nE         + p(q)\ntest_a.py:14: AssertionError\n_______________________ TestOuter.TestInner.test_nested ________________________\nself = <test_a.TestOuter.TestInner object at 0x7f239df70ad0>\n    def test_nested(self):\n>       assert False\nE       assert False\ntest_a.py:20: AssertionError\n_________________________________ test_ünicode _________________________________\n    def test_ünicode():\n>       assert False\nE       assert False\ntest_a.py:29: AssertionError\n=========================== short test summary info ============================\nFAILED sub/test_b.py::test_bad - assert False\nFAILED test_a.py::test_bad - assert 1 == 2\nFAILED test_a.py::test_param[with blank] - AssertionError: assert 'with blank...\nFAILED test_a.py::test_param[br[ack]et] - AssertionError: assert 'br[ack]et' ...\nFAILED test_a.py::test_param[qu'ote] - assert \"qu'ote\" == 'plain'\nFAILED test_a.py::test_param[dq\"uote] - assert 'dq\"uote' == 'plain'\nFAILED test_a.py::test_param[\\xfcml] - AssertionError: assert 'üml' == 'plain'\nFAILED test_a.py::test_param[a::b] - AssertionError: assert 'a::b' == 'plain'\nFAILED test_a.py::test_param[x - y] - AssertionError: assert 'x - y' == 'plain'\nFAILED test_a.py::test_param[p(q)] - AssertionError: assert 'p(q)' == 'plain'\nFAILED test_a.py::TestOuter::TestInner::test_nested - assert False\nFAILED test_a.py::test_ünicode - assert False\n=================== 12 failed, 2 passed, 1 skipped in 0.03s ====================\n"
+ },
+ "unittest_fail": {
+  "exit": 1,
+  "argv": [
+   "/work/py/venv/bin/python",
+   "-m",
+   "unittest"
+  ],
+  "output": "FFsFFFF.\n======================================================================\nFAIL: test_bad (tests.sub.test_a.Bad.test_bad)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/work/py/unit/tests/sub/test_a.py\", line 6, in test_bad\n    self.fail('other module')\nAssertionError: other module\n======================================================================\nFAIL: test_bad (tests.test_a.Bad.test_bad)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/work/py/unit/tests/test_a.py\", line 11, in test_bad\n    self.assertEqual(1, 2)\nAssertionError: 1 != 2\n======================================================================\nFAIL: test_sub (tests.test_a.Bad.test_sub) (value='with blank')\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/work/py/unit/tests/test_a.py\", line 16, in test_sub\n    self.assertEqual(value, \"plain\")\nAssertionError: 'with blank' != 'plain'\n- with blank\n+ plain\n======================================================================\nFAIL: test_sub (tests.test_a.Bad.test_sub) (value='br[ack]et')\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/work/py/unit/tests/test_a.py\", line 16, in test_sub\n    self.assertEqual(value, \"plain\")\nAssertionError: 'br[ack]et' != 'plain'\n- br[ack]et\n+ plain\n======================================================================\nFAIL: test_sub (tests.test_a.Bad.test_sub) (value='üml')\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/work/py/unit/tests/test_a.py\", line 16, in test_sub\n    self.assertEqual(value, \"plain\")\nAssertionError: 'üml' != 'plain'\n- üml\n+ plain\n======================================================================\nFAIL: test_ünicode (tests.test_a.Bad.test_ünicode)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/work/py/unit/tests/test_a.py\", line 27, in test_ünicode\n    self.fail(\"unicode\")\nAssertionError: unicode\n----------------------------------------------------------------------\nRan 6 tests in 0.001s\nFAILED (failures=6, skipped=1)\n"
+ },
+ "cargo_fail_no_fail_fast": {
+  "exit": 101,
+  "argv": [
+   "cargo",
+   "test",
+   "--no-fail-fast"
+  ],
+  "output": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s\n     Running unittests src/lib.rs (target/debug/build/x/599189bc84a82e10/out/x-599189bc84a82e10)\nrunning 3 tests\ntest tests::ignored ... ignored\ntest tests::inner::nested ... FAILED\ntest tests::same ... FAILED\nfailures:\n---- tests::inner::nested stdout ----\nthread 'tests::inner::nested' (8667) panicked at src/lib.rs:15:23:\nnested\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n---- tests::same stdout ----\nthread 'tests::same' (8668) panicked at src/lib.rs:11:17:\nunit\nfailures:\n    tests::inner::nested\n    tests::same\ntest result: FAILED. 0 passed; 2 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s\nerror: test failed, to rerun pass `--lib`\n     Running tests/a.rs (target/debug/build/x/c37b2b8d5c149867/out/a-c37b2b8d5c149867)\nrunning 3 tests\ntest good ... ok\ntest same_longer ... ok\ntest same ... FAILED\nfailures:\n---- same stdout ----\nthread 'same' (8671) panicked at tests/a.rs:1:21:\nintegration a\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\nfailures:\n    same\ntest result: FAILED. 2 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\nerror: test failed, to rerun pass `--test a`\n     Running tests/b.rs (target/debug/build/x/354d51fcd6838234/out/b-354d51fcd6838234)\nrunning 2 tests\ntest panics - should panic ... FAILED\ntest same ... FAILED\nfailures:\n---- panics stdout ----\nnote: test did not panic as expected at tests/b.rs:2:28\n---- same stdout ----\nthread 'same' (8675) panicked at tests/b.rs:1:21:\nintegration b\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\nfailures:\n    panics\n    same\ntest result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s\nerror: test failed, to rerun pass `--test b`\n   Doc-tests x\nrunning 1 test\ntest src/lib.rs - add (line 3) ... FAILED\nfailures:\n---- src/lib.rs - add (line 3) stdout ----\nTest executable failed (exit status: 101).\nstderr:\nthread 'main' (8692) panicked at src/lib.rs:3:1:\nassertion `left == right` failed\n  left: 1\n right: 2\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\nfailures:\n    src/lib.rs - add (line 3)\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s\nerror: doctest failed, to rerun pass `--doc`\nerror: 4 targets failed:\n    `--lib`\n    `--test a`\n    `--test b`\n    `--doc`\n"
+ },
+ "go_fail": {
+  "exit": 1,
+  "argv": [
+   "go",
+   "test",
+   "./..."
+  ],
+  "output": "--- FAIL: TestBad (0.00s)\n    b_test.go:5: other package\nFAIL\nFAIL\texample.com/x/other\t0.002s\n--- FAIL: TestBad (0.00s)\n    a_test.go:7: always fails\n--- FAIL: TestTable (0.00s)\n    --- FAIL: TestTable/with_blanks (0.00s)\n        a_test.go:15: no\n    --- FAIL: TestTable/br[ack]et_(p) (0.00s)\n        a_test.go:15: no\n    --- FAIL: TestTable/qu'ote_\"dq\" (0.00s)\n        a_test.go:15: no\n    --- FAIL: TestTable/üml (0.00s)\n        a_test.go:15: no\n    --- FAIL: TestTable/a/b (0.00s)\n        a_test.go:15: no\n    --- FAIL: TestTable/a.b+c* (0.00s)\n        a_test.go:15: no\n    --- FAIL: TestTable/outer (0.00s)\n        --- FAIL: TestTable/outer/inner (0.00s)\n            a_test.go:20: deep\nFAIL\nFAIL\texample.com/x/pkg\t0.002s\nFAIL\n"
+ },
+ "maven_fail": {
+  "exit": 1,
+  "argv": [
+   "mvn",
+   "-B",
+   "-ntp",
+   "-Dmaven.repo.local=/work/m2",
+   "test"
+  ],
+  "output": "[INFO] Scanning for projects...\n[INFO] --------------------------------< x:x >---------------------------------\n[INFO] Building x 1\n[INFO]   from pom.xml\n[INFO] --------------------------------[ jar ]---------------------------------\n[INFO] Loaded 25055 auto-discovered prefixes for remote repository central (prefixes-central.txt)\n[INFO] --- resources:3.5.0:resources (default-resources) @ x ---\n[INFO] skip non existing resourceDirectory /work/mvn/fail/src/main/resources\n[INFO] --- compiler:3.16.0:compile (default-compile) @ x ---\n[INFO] No sources to compile\n[INFO] --- resources:3.5.0:testResources (default-testResources) @ x ---\n[INFO] skip non existing resourceDirectory /work/mvn/fail/src/test/resources\n[INFO] --- compiler:3.16.0:testCompile (default-testCompile) @ x ---\n[WARNING] I/O error reading dependency state: /work/mvn/fail/target/classes: /work/mvn/fail/target/classes\n[INFO] Recompiling the module because of changed source code.\n[INFO] Compiling 2 source files with javac [debug release 21] to target/test-classes\n[INFO] --- surefire:3.5.2:test (default-test) @ x ---\n[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider\n[INFO]  T E S T S\n[INFO] Running p.ATest\n[INFO] Running p.ATest$Inner\n[ERROR] Tests run: 11, Failures: 7, Errors: 0, Skipped: 1, Time elapsed: 0.003 s <<< FAILURE! -- in p.ATest$Inner\n[ERROR] p.ATest.ünicode -- Time elapsed: 0.016 s <<< FAILURE!\norg.opentest4j.AssertionFailedError: unicode\n\tat p.ATest.ünicode(ATest.java:14)\n[ERROR] p.ATest.bad -- Time elapsed: 0.002 s <<< FAILURE!\norg.opentest4j.AssertionFailedError: always fails\n\tat p.ATest.bad(ATest.java:9)\n[ERROR] p.ATest.param(String)[2] -- Time elapsed: 0.002 s <<< FAILURE!\norg.opentest4j.AssertionFailedError: expected: <plain> but was: <with blank>\n\tat p.ATest.param(ATest.java:12)\n[ERROR] p.ATest.param(String)[3] -- Time elapsed: 0.001 s <<< FAILURE!\norg.opentest4j.AssertionFailedError: expected: <plain> but was: <br[ack]et (p)>\n\tat p.ATest.param(ATest.java:12)\n[ERROR] p.ATest.param(String)[4] -- Time elapsed: 0.001 s <<< FAILURE!\norg.opentest4j.AssertionFailedError: expected: <plain> but was: <üml>\n\tat p.ATest.param(ATest.java:12)\n[ERROR] p.ATest.shown -- Time elapsed: 0.001 s <<< FAILURE!\norg.opentest4j.AssertionFailedError: shown\n\tat p.ATest.shown(ATest.java:13)\n[ERROR] p.ATest$Inner.deep -- Time elapsed: 0 s <<< FAILURE!\norg.opentest4j.AssertionFailedError: deep\n\tat p.ATest$Inner.deep(ATest.java:17)\n[INFO] Tests run: 0, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.080 s -- in p.ATest\n[INFO] Running q.ATest\n[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.002 s <<< FAILURE! -- in q.ATest\n[ERROR] q.ATest.bad -- Time elapsed: 0.001 s <<< FAILURE!\norg.opentest4j.AssertionFailedError: other package\n\tat q.ATest.bad(ATest.java:8)\n[INFO] Results:\n[ERROR] Failures: \n[ERROR]   ATest$Inner.deep:17 deep\n[ERROR]   ATest.bad:9 always fails\n[ERROR]   ATest.param:12 expected: <plain> but was: <with blank>\n[ERROR]   ATest.param:12 expected: <plain> but was: <br[ack]et (p)>\n[ERROR]   ATest.param:12 expected: <plain> but was: <üml>\n[ERROR]   ATest.shown:13 shown\n[ERROR]   ATest.ünicode:14 unicode\n[ERROR]   ATest.bad:8 other package\n[ERROR] Tests run: 12, Failures: 8, Errors: 0, Skipped: 1\n[ERROR] BUILD FAILURE\n[INFO] Total time:  1.432 s\n[INFO] Finished at: 2026-12-25T11:35:09Z\n[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.2:test (default-test) on project x: There are test failures.\n[ERROR] See /work/mvn/fail/target/surefire-reports for the individual test results.\n[ERROR] See dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.\n"
+ },
+ "maven_fail_new": {
+  "exit": 1,
+  "argv": [
+   "mvn",
+   "-B",
+   "-ntp",
+   "-Dmaven.repo.local=/work/m2",
+   "test"
+  ],
+  "output": "[INFO] Scanning for projects...\n[INFO] --------------------------------< x:x >---------------------------------\n[INFO] Building x 1\n[INFO]   from pom.xml\n[INFO] --------------------------------[ jar ]---------------------------------\n[INFO] Loaded 25055 auto-discovered prefixes for remote repository central (prefixes-central.txt)\n[INFO] --- resources:3.5.0:resources (default-resources) @ x ---\n[INFO] skip non existing resourceDirectory /work/mvn/fail_new/src/main/resources\n[INFO] --- compiler:3.16.0:compile (default-compile) @ x ---\n[INFO] No sources to compile\n[INFO] --- resources:3.5.0:testResources (default-testResources) @ x ---\n[INFO] skip non existing resourceDirectory /work/mvn/fail_new/src/test/resources\n[INFO] --- compiler:3.16.0:testCompile (default-testCompile) @ x ---\n[WARNING] I/O error reading dependency state: /work/mvn/fail_new/target/classes: /work/mvn/fail_new/target/classes\n[INFO] Recompiling the module because of changed source code.\n[INFO] Compiling 2 source files with javac [debug release 21] to target/test-classes\n[INFO] --- surefire:3.7.0:test (default-test) @ x ---\n[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider\n[INFO]  T E S T S\n[INFO] Running p.ATest\n[ERROR] Tests run: 11, Failures: 7, Errors: 0, Skipped: 1, Time elapsed: 0.093 s <<< FAILURE! -- in p.ATest\n[ERROR] p.ATest.ünicode -- Time elapsed: 0.016 s <<< FAILURE!\norg.opentest4j.AssertionFailedError: unicode\n\tat p.ATest.ünicode(ATest.java:14)\n[ERROR] p.ATest.bad -- Time elapsed: 0.004 s <<< FAILURE!\norg.opentest4j.AssertionFailedError: always fails\n\tat p.ATest.bad(ATest.java:9)\n[ERROR] p.ATest.param(String)[2] -- Time elapsed: 0.003 s <<< FAILURE!\norg.opentest4j.AssertionFailedError: expected: <plain> but was: <with blank>\n\tat p.ATest.param(ATest.java:12)\n[ERROR] p.ATest.param(String)[3] -- Time elapsed: 0.003 s <<< FAILURE!\norg.opentest4j.AssertionFailedError: expected: <plain> but was: <br[ack]et (p)>\n\tat p.ATest.param(ATest.java:12)\n[ERROR] p.ATest.param(String)[4] -- Time elapsed: 0.001 s <<< FAILURE!\norg.opentest4j.AssertionFailedError: expected: <plain> but was: <üml>\n\tat p.ATest.param(ATest.java:12)\n[ERROR] p.ATest.shown -- Time elapsed: 0.001 s <<< FAILURE!\norg.opentest4j.AssertionFailedError: shown\n\tat p.ATest.shown(ATest.java:13)\n[ERROR] p.ATest.deep -- Time elapsed: 0.002 s <<< FAILURE!\norg.opentest4j.AssertionFailedError: deep\n\tat p.ATest$Inner.deep(ATest.java:17)\n[INFO] Running q.ATest\n[ERROR] Tests run: 1, Failures: 1, Errors: 0, Skipped: 0, Time elapsed: 0.003 s <<< FAILURE! -- in q.ATest\n[ERROR] q.ATest.bad -- Time elapsed: 0.001 s <<< FAILURE!\norg.opentest4j.AssertionFailedError: other package\n\tat q.ATest.bad(ATest.java:8)\n[INFO] Results:\n[ERROR] Failures: \n[ERROR]   ATest.bad:9 always fails\n[ERROR]   ATest.deep deep\n[ERROR]   ATest.param:12 expected: <plain> but was: <with blank>\n[ERROR]   ATest.param:12 expected: <plain> but was: <br[ack]et (p)>\n[ERROR]   ATest.param:12 expected: <plain> but was: <üml>\n[ERROR]   ATest.shown:13 shown\n[ERROR]   ATest.ünicode:14 unicode\n[ERROR]   ATest.bad:8 other package\n[ERROR] Tests run: 12, Failures: 8, Errors: 0, Skipped: 1\n[ERROR] BUILD FAILURE\n[INFO] Total time:  2.231 s\n[INFO] Finished at: 2026-12-25T11:35:55Z\n[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.7.0:test (default-test) on project x: There are test failures.\n[ERROR] See /work/mvn/fail_new/target/surefire-reports for the individual test results.\n[ERROR] See dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.\n"
+ },
+ "gradle_fail": {
+  "exit": 1,
+  "argv": [
+   "gradle",
+   "--no-daemon",
+   "--console=plain",
+   "test"
+  ],
+  "output": "> Task :compileJava NO-SOURCE\n> Task :processResources NO-SOURCE\n> Task :classes UP-TO-DATE\n> Task :compileTestJava\n> Task :processTestResources NO-SOURCE\n> Task :testClasses\n> Task :test FAILED\nATest > ünicode() FAILED\n    org.opentest4j.AssertionFailedError at ATest.java:14\nATest > bad() FAILED\n    org.opentest4j.AssertionFailedError at ATest.java:9\nATest > param(String) > [2] with blank FAILED\n    org.opentest4j.AssertionFailedError at ATest.java:12\nATest > param(String) > [3] br[ack]et (p) FAILED\n    org.opentest4j.AssertionFailedError at ATest.java:12\nATest > param(String) > [4] üml FAILED\n    org.opentest4j.AssertionFailedError at ATest.java:12\nATest > a shown name, with (brackets) and \"quotes\" FAILED\n    org.opentest4j.AssertionFailedError at ATest.java:13\nATest > Inner > deep() FAILED\n    org.opentest4j.AssertionFailedError at ATest.java:17\nATest > bad() FAILED\n    org.opentest4j.AssertionFailedError at ATest.java:8\n12 tests completed, 8 failed, 1 skipped\nFAILURE: Build failed with an exception.\n* What went wrong:\nExecution failed for task ':test'.\n> There were failing tests. See the report at: file:///work/gradle/fail/build/reports/tests/test/index.html\n* Try:\n> Run with --scan to get full insights from a Build Scan (powered by Develocity).\nBUILD FAILED in 4s\n2 actionable tasks: 2 executed\n"
+ },
+ "gradle_kotlin_fail": {
+  "exit": 1,
+  "argv": [
+   "gradle",
+   "--no-daemon",
+   "--console=plain",
+   "test"
+  ],
+  "output": "> Task :checkKotlinGradlePluginConfigurationErrors SKIPPED\n> Task :compileKotlin NO-SOURCE\n> Task :compileJava NO-SOURCE\n> Task :processResources NO-SOURCE\n> Task :classes UP-TO-DATE\n> Task :jar\n> Task :processTestResources NO-SOURCE\n> Task :compileTestKotlin\n> Task :compileTestJava NO-SOURCE\n> Task :testClasses UP-TO-DATE\n> Task :test FAILED\nATest > a name with blanks, (brackets) and 'quotes' ü() FAILED\n    org.opentest4j.AssertionFailedError at ATest.kt:7\nATest > Inner > deep one() FAILED\n    org.opentest4j.AssertionFailedError at ATest.kt:9\n3 tests completed, 2 failed\nFAILURE: Build failed with an exception.\n* What went wrong:\nExecution failed for task ':test'.\n> There were failing tests. See the report at: file:///work/gradle/kotlintest/build/reports/tests/test/index.html\n* Try:\n> Run with --scan to get full insights from a Build Scan (powered by Develocity).\nBUILD FAILED in 18s\n3 actionable tasks: 3 executed\n"
+ },
+ "dotnet_fail": {
+  "exit": 1,
+  "argv": [
+   "dotnet",
+   "test"
+  ],
+  "output": "  Determining projects to restore...\n  Restored /work/net/fail/x.csproj (in 150 ms).\n/work/net/fail/ATests.cs(7,32): warning xUnit2020: Do not use Assert.True(false, message) to fail a test. Use Assert.Fail(message) instead. (https://xunit.net/xunit.analyzers/rules/xUnit2020) [/work/net/fail/x.csproj]\n  x -> /work/net/fail/bin/Debug/net10.0/x.dll\nTest run for /work/net/fail/bin/Debug/net10.0/x.dll (.NETCoreApp,Version=v10.0)\nA total of 1 test files matched the specified pattern.\n[xUnit.net 00:00:00.09]     N.ATests.Skipped [SKIP]\n[xUnit.net 00:00:00.11]     N.ATests.Param(value: \"üml\") [FAIL]\n[xUnit.net 00:00:00.11]     N.ATests+Inner.Deep [FAIL]\n[xUnit.net 00:00:00.11]     N.ATests.Param(value: \"a|b&c=d!e~f,g\") [FAIL]\n[xUnit.net 00:00:00.11]     N.ATests.Param(value: \"br(ack)et\") [FAIL]\n[xUnit.net 00:00:00.11]     N.ATests.Param(value: \"with blank\") [FAIL]\n[xUnit.net 00:00:00.11]     a shown name, with (brackets) [FAIL]\n  Skipped N.ATests.Skipped [1 ms]\n  Failed N.ATests.Param(value: \"üml\") [2 ms]\n  Error Message:\n   Assert.Equal() Failure: Strings differ\n           ↓ (pos 0)\nExpected: \"plain\"\nActual:   \"üml\"\n           ↑ (pos 0)\n  Stack Trace:\n     at N.ATests.Param(String value) in /work/net/fail/ATests.cs:line 15\n  Failed N.ATests+Inner.Deep [2 ms]\n  Error Message:\n   Assert.True() Failure\nExpected: True\nActual:   False\n  Stack Trace:\n     at N.ATests.Inner.Deep() in /work/net/fail/ATests.cs:line 20\n  Failed N.ATests.Param(value: \"a|b&c=d!e~f,g\") [< 1 ms]\n  Error Message:\n   Assert.Equal() Failure: Strings differ\n           ↓ (pos 0)\nExpected: \"plain\"\nActual:   \"a|b&c=d!e~f,g\"\n           ↑ (pos 0)\n  Stack Trace:\n     at N.ATests.Param(String value) in /work/net/fail/ATests.cs:line 15\n   at InvokeStub_ATests.Param(Object, Span`1)\n  Failed N.ATests.Param(value: \"br(ack)et\") [< 1 ms]\n  Error Message:\n   Assert.Equal() Failure: Strings differ\n           ↓ (pos 0)\nExpected: \"plain\"\nActual:   \"br(ack)et\"\n           ↑ (pos 0)\n  Stack Trace:\n     at N.ATests.Param(String value) in /work/net/fail/ATests.cs:line 15\n   at InvokeStub_ATests.Param(Object, Span`1)\n  Failed N.ATests.Param(value: \"with blank\") [< 1 ms]\n  Error Message:\n   Assert.Equal() Failure: Strings differ\n           ↓ (pos 0)\nExpected: \"plain\"\nActual:   \"with blank\"\n           ↑ (pos 0)\n  Stack Trace:\n     at N.ATests.Param(String value) in /work/net/fail/ATests.cs:line 15\n   at InvokeStub_ATests.Param(Object, Span`1)\n  Failed a shown name, with (brackets) [< 1 ms]\n  Error Message:\n   Assert.True() Failure\nExpected: True\nActual:   False\n  Stack Trace:\n     at N.ATests.Shown() in /work/net/fail/ATests.cs:line 16\n[xUnit.net 00:00:00.13]     N.ATests.Ünicode [FAIL]\n[xUnit.net 00:00:00.13]     N.ATests.Bad [FAIL]\n  Failed N.ATests.Ünicode [< 1 ms]\n  Error Message:\n   Assert.True() Failure\nExpected: True\nActual:   False\n  Stack Trace:\n     at N.ATests.Ünicode() in /work/net/fail/ATests.cs:line 17\n  Failed N.ATests.Bad [< 1 ms]\n  Error Message:\n   always fails\n  Stack Trace:\n     at N.ATests.Bad() in /work/net/fail/ATests.cs:line 7\nFailed!  - Failed:     8, Passed:     3, Skipped:     1, Total:    12, Duration: 41 ms - x.dll (net10.0)\n"
+ },
+ "dotnet_fail_nunit": {
+  "exit": 1,
+  "argv": [
+   "dotnet",
+   "test"
+  ],
+  "output": "  Determining projects to restore...\n  Restored /work/net/fail_nunit/x.csproj (in 420 ms).\n  x -> /work/net/fail_nunit/bin/Debug/net10.0/x.dll\nTest run for /work/net/fail_nunit/bin/Debug/net10.0/x.dll (.NETCoreApp,Version=v10.0)\nA total of 1 test files matched the specified pattern.\n  Failed Bad [15 ms]\n  Error Message:\n   always fails\n  Stack Trace:\n     at N.ATests.Bad() in /work/net/fail_nunit/ATests.cs:line 7\n1)    at N.ATests.Bad() in /work/net/fail_nunit/ATests.cs:line 7\n  Failed Param(\"with blank\") [2 ms]\n  Error Message:\n     Assert.That(value, Is.EqualTo(\"plain\"))\n  Expected string length 5 but was 10. Strings differ at index 0.\n  Expected: \"plain\"\n  But was:  \"with blank\"\n  -----------^\n  Stack Trace:\n     at N.ATests.Param(String value) in /work/net/fail_nunit/ATests.cs:line 11\n   at InvokeStub_ATests.Param(Object, Span`1)\n1)    at N.ATests.Param(String value) in /work/net/fail_nunit/ATests.cs:line 11\n   at InvokeStub_ATests.Param(Object, Span`1)\n  Failed Param(\"br(ack)et\") [< 1 ms]\n  Error Message:\n     Assert.That(value, Is.EqualTo(\"plain\"))\n  Expected string length 5 but was 9. Strings differ at index 0.\n  Expected: \"plain\"\n  But was:  \"br(ack)et\"\n  -----------^\n  Stack Trace:\n     at N.ATests.Param(String value) in /work/net/fail_nunit/ATests.cs:line 11\n   at InvokeStub_ATests.Param(Object, Span`1)\n1)    at N.ATests.Param(String value) in /work/net/fail_nunit/ATests.cs:line 11\n   at InvokeStub_ATests.Param(Object, Span`1)\n  Failed Deep [< 1 ms]\n  Error Message:\n   deep\n  Stack Trace:\n     at N.ATests.Inner.Deep() in /work/net/fail_nunit/ATests.cs:line 13\n1)    at N.ATests.Inner.Deep() in /work/net/fail_nunit/ATests.cs:line 13\nFailed!  - Failed:     4, Passed:     2, Skipped:     0, Total:     6, Duration: 22 ms - x.dll (net10.0)\n"
+ },
+ "dotnet_fsharp_fail": {
+  "exit": 1,
+  "argv": [
+   "dotnet",
+   "test"
+  ],
+  "output": "  Determining projects to restore...\n  Restored /work/net/fsharp/x.fsproj (in 509 ms).\n  x -> /work/net/fsharp/bin/Debug/net10.0/x.dll\nTest run for /work/net/fsharp/bin/Debug/net10.0/x.dll (.NETCoreApp,Version=v10.0)\nA total of 1 test files matched the specified pattern.\n[xUnit.net 00:00:00.09]     N.Tests.a name with blanks [FAIL]\n[xUnit.net 00:00:00.10]     N.Tests+Outer.deep one [FAIL]\n[xUnit.net 00:00:00.10]     N.Tests.br(ack)ets and, comma ü [FAIL]\n  Failed N.Tests.a name with blanks [2 ms]\n  Error Message:\n   Assert.True() Failure\nExpected: True\nActual:   False\n  Stack Trace:\n     at N.Tests.a name with blanks() in /work/net/fsharp/Tests.fs:line 6\n  Failed N.Tests+Outer.deep one [2 ms]\n  Error Message:\n   Assert.True() Failure\nExpected: True\nActual:   False\n  Stack Trace:\n     at N.Tests.Outer.deep one() in /work/net/fsharp/Tests.fs:line 13\n  Failed N.Tests.br(ack)ets and, comma ü [< 1 ms]\n  Error Message:\n   Assert.True() Failure\nExpected: True\nActual:   False\n  Stack Trace:\n     at N.Tests.br(ack)ets and, comma ü() in /work/net/fsharp/Tests.fs:line 9\nFailed!  - Failed:     3, Passed:     0, Skipped:     0, Total:     3, Duration: 4 ms - x.dll (net10.0)\n"
+ },
+ "ctest_fail": {
+  "exit": 8,
+  "argv": [
+   "ctest",
+   "--test-dir",
+   "build",
+   "--output-on-failure"
+  ],
+  "output": "Internal ctest changing into directory: /work/cmake/fail/build\nTest project /work/cmake/fail/build\n      Start  1: good\n 1/10 Test  #1: good .............................   Passed    0.00 sec\n      Start  2: bad\n 2/10 Test  #2: bad ..............................***Failed    0.00 sec\n      Start  3: bad_longer\n 3/10 Test  #3: bad_longer .......................***Failed    0.00 sec\n      Start  4: with blanks\n 4/10 Test  #4: with blanks ......................***Failed    0.00 sec\n      Start  5: br[ack]et (p)\n 5/10 Test  #5: br[ack]et (p) ....................***Failed    0.00 sec\n      Start  6: plus+star*dot.\n 6/10 Test  #6: plus+star*dot. ...................***Failed    0.00 sec\n      Start  7: a|b^c$d\n 7/10 Test  #7: a|b^c$d ..........................***Failed    0.00 sec\n      Start  8: üml\n 8/10 Test  #8: üml .............................***Failed    0.00 sec\n      Start  9: group/inner\n 9/10 Test  #9: group/inner ......................***Failed    0.00 sec\n      Start 10: bad\n10/10 Test #10: bad ..............................***Failed    0.00 sec\n10% tests passed, 9 tests failed out of 10\nTotal Test time (real) =   0.01 sec\nThe following tests FAILED:\n\t  2 - bad (Failed)\n\t  3 - bad_longer (Failed)\n\t  4 - with blanks (Failed)\n\t  5 - br[ack]et (p) (Failed)\n\t  6 - plus+star*dot. (Failed)\n\t  7 - a|b^c$d (Failed)\n\t  8 - üml (Failed)\n\t  9 - group/inner (Failed)\n\t 10 - bad (Failed)\nErrors while running CTest\n"
+ },
+ "meson_fail": {
+  "exit": 1,
+  "argv": [
+   "/work/mesonvenv/bin/meson",
+   "test",
+   "-C",
+   "build"
+  ],
+  "output": "ninja: Entering directory `/work/meson/fail/build'\n[1/6] Compiling C object subprojects/other/subbad.p/bad.c.o\n[2/6] Compiling C object badp.p/bad.c.o\n[3/6] Compiling C object okp.p/ok.c.o\n[4/6] Linking target okp\n[5/6] Linking target subprojects/other/subbad\n[6/6] Linking target badp\n 1/10 first - x:good           OK              0.00s\n 2/10 first - x:bad            FAIL            0.00s   exit status 1\n>>> MALLOC_PERTURB_=187 MESON_TEST_ITERATION=1 ASAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1 UBSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1:print_stacktrace=1 MSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1:print_stacktrace=1 TSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1 /work/meson/fail/build/badp\n 3/10 first - x:bad_longer     FAIL            0.00s   exit status 1\n>>> MESON_TEST_ITERATION=1 ASAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1 UBSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1:print_stacktrace=1 MALLOC_PERTURB_=169 MSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1:print_stacktrace=1 TSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1 /work/meson/fail/build/badp\n 4/10 first - x:with blanks    FAIL            0.00s   exit status 1\n>>> MESON_TEST_ITERATION=1 ASAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1 UBSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1:print_stacktrace=1 MSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1:print_stacktrace=1 TSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1 MALLOC_PERTURB_=84 /work/meson/fail/build/badp\n 5/10 first - x:br[ack]et (p)  FAIL            0.00s   exit status 1\n>>> MESON_TEST_ITERATION=1 ASAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1 UBSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1:print_stacktrace=1 MSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1:print_stacktrace=1 TSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1 MALLOC_PERTURB_=68 /work/meson/fail/build/badp\n 6/10 first - x:plus+star*dot. FAIL            0.00s   exit status 1\n>>> MESON_TEST_ITERATION=1 ASAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1 UBSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1:print_stacktrace=1 MSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1:print_stacktrace=1 TSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1 MALLOC_PERTURB_=151 /work/meson/fail/build/badp\n 7/10 first - x:qu'ote         FAIL            0.00s   exit status 1\n>>> MESON_TEST_ITERATION=1 ASAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1 UBSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1:print_stacktrace=1 MSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1:print_stacktrace=1 TSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1 MALLOC_PERTURB_=34 /work/meson/fail/build/badp\n 8/10 first - x:üml            FAIL            0.00s   exit status 1\n>>> MESON_TEST_ITERATION=1 ASAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1 UBSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1:print_stacktrace=1 MSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1:print_stacktrace=1 TSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1 MALLOC_PERTURB_=151 /work/meson/fail/build/badp\n 9/10 first - x:group/inner    FAIL            0.00s   exit status 1\n>>> MESON_TEST_ITERATION=1 ASAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1 MALLOC_PERTURB_=217 UBSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1:print_stacktrace=1 MSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1:print_stacktrace=1 TSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1 /work/meson/fail/build/badp\n10/10 second - other:bad       FAIL            0.00s   exit status 1\n>>> MESON_TEST_ITERATION=1 ASAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1 UBSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1:print_stacktrace=1 MSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1:print_stacktrace=1 TSAN_OPTIONS=halt_on_error=1:abort_on_error=1:print_summary=1 MALLOC_PERTURB_=30 /work/meson/fail/build/subprojects/other/subbad\nOk:                1   \nFail:              9   \nFull log written to /work/meson/fail/build/meson-logs/testlog.txt\n"
+ },
+ "jest_fail": {
+  "exit": 1,
+  "argv": [
+   "/work/js/node_modules/.bin/jest",
+   "--ci=false"
+  ],
+  "output": "FAIL sub/b.test.js\n  ● group › bad\n    expect(received).toBe(expected) // Object.is equality\n    Expected: 2\n    Received: 1\n      1 | describe('group', () => {\n    > 2 |   it('bad', () => { expect(1).toBe(2); });\n        |                               ^\n      3 | });\n      4 |\n      at Object.toBe (sub/b.test.js:2:31)\nFAIL ./a.test.js\n  ● group › bad\n    expect(received).toBe(expected) // Object.is equality\n    Expected: 2\n    Received: 1\n      1 | describe('group', () => {\n      2 |   it('good', () => {});\n    > 3 |   it('bad', () => { expect(1).toBe(2); });\n        |                               ^\n      4 |   it('bad longer', () => {});\n      5 |   it(\"with blanks\", () => { expect(1).toBe(2); });\n      6 |   it(\"br[ack]et (p)\", () => { expect(1).toBe(2); });\n      at Object.toBe (a.test.js:3:31)\n  ● group › with blanks\n    expect(received).toBe(expected) // Object.is equality\n    Expected: 2\n    Received: 1\n      3 |   it('bad', () => { expect(1).toBe(2); });\n      4 |   it('bad longer', () => {});\n    > 5 |   it(\"with blanks\", () => { expect(1).toBe(2); });\n        |                                       ^\n      6 |   it(\"br[ack]et (p)\", () => { expect(1).toBe(2); });\n      7 |   it(\"qu'ote \\\"dq\\\"\", () => { expect(1).toBe(2); });\n      8 |   it(\"\\u00fcml\", () => { expect(1).toBe(2); });\n      at Object.toBe (a.test.js:5:39)\n  ● group › br[ack]et (p)\n    expect(received).toBe(expected) // Object.is equality\n    Expected: 2\n    Received: 1\n      4 |   it('bad longer', () => {});\n      5 |   it(\"with blanks\", () => { expect(1).toBe(2); });\n    > 6 |   it(\"br[ack]et (p)\", () => { expect(1).toBe(2); });\n        |                                         ^\n      7 |   it(\"qu'ote \\\"dq\\\"\", () => { expect(1).toBe(2); });\n      8 |   it(\"\\u00fcml\", () => { expect(1).toBe(2); });\n      9 |   it(\"plus+star*dot.^$|\", () => { expect(1).toBe(2); });\n      at Object.toBe (a.test.js:6:41)\n  ● group › qu'ote \"dq\"\n    expect(received).toBe(expected) // Object.is equality\n    Expected: 2\n    Received: 1\n       5 |   it(\"with blanks\", () => { expect(1).toBe(2); });\n       6 |   it(\"br[ack]et (p)\", () => { expect(1).toBe(2); });\n    >  7 |   it(\"qu'ote \\\"dq\\\"\", () => { expect(1).toBe(2); });\n         |                                         ^\n       8 |   it(\"\\u00fcml\", () => { expect(1).toBe(2); });\n       9 |   it(\"plus+star*dot.^$|\", () => { expect(1).toBe(2); });\n      10 |   it(\"a > b\", () => { expect(1).toBe(2); });\n      at Object.toBe (a.test.js:7:41)\n  ● group › üml\n    expect(received).toBe(expected) // Object.is equality\n    Expected: 2\n    Received: 1\n       6 |   it(\"br[ack]et (p)\", () => { expect(1).toBe(2); });\n       7 |   it(\"qu'ote \\\"dq\\\"\", () => { expect(1).toBe(2); });\n    >  8 |   it(\"\\u00fcml\", () => { expect(1).toBe(2); });\n         |                                    ^\n       9 |   it(\"plus+star*dot.^$|\", () => { expect(1).toBe(2); });\n      10 |   it(\"a > b\", () => { expect(1).toBe(2); });\n      11 |   describe('inner', () => {\n      at Object.toBe (a.test.js:8:36)\n  ● group › plus+star*dot.^$|\n    expect(received).toBe(expected) // Object.is equality\n    Expected: 2\n    Received: 1\n       7 |   it(\"qu'ote \\\"dq\\\"\", () => { expect(1).toBe(2); });\n       8 |   it(\"\\u00fcml\", () => { expect(1).toBe(2); });\n    >  9 |   it(\"plus+star*dot.^$|\", () => { expect(1).toBe(2); });\n         |                                             ^\n      10 |   it(\"a > b\", () => { expect(1).toBe(2); });\n      11 |   describe('inner', () => {\n      12 |     it('deep', () => { expect(1).toBe(2); });\n      at Object.toBe (a.test.js:9:45)\n  ● group › a > b\n    expect(received).toBe(expected) // Object.is equality\n    Expected: 2\n    Received: 1\n       8 |   it(\"\\u00fcml\", () => { expect(1).toBe(2); });\n       9 |   it(\"plus+star*dot.^$|\", () => { expect(1).toBe(2); });\n    > 10 |   it(\"a > b\", () => { expect(1).toBe(2); });\n         |                                 ^\n      11 |   describe('inner', () => {\n      12 |     it('deep', () => { expect(1).toBe(2); });\n      13 |   });\n      at Object.toBe (a.test.js:10:33)\n  ● group › inner › deep\n    expect(received).toBe(expected) // Object.is equality\n    Expected: 2\n    Received: 1\n      10 |   it(\"a > b\", () => { expect(1).toBe(2); });\n      11 |   describe('inner', () => {\n    > 12 |     it('deep', () => { expect(1).toBe(2); });\n         |                                  ^\n      13 |   });\n      14 |   it.skip('skipped', () => {});\n      15 | });\n      at Object.toBe (a.test.js:12:34)\n  ● bad\n    expect(received).toBe(expected) // Object.is equality\n    Expected: 2\n    Received: 1\n      14 |   it.skip('skipped', () => {});\n      15 | });\n    > 16 | it('bad', () => { expect(1).toBe(2); });\n         |                             ^\n      17 |\n      at Object.toBe (a.test.js:16:29)\nTest Suites: 2 failed, 2 total\nTests:       10 failed, 1 skipped, 2 passed, 13 total\nSnapshots:   0 total\nTime:        0.359 s\nRan all test suites.\n"
+ },
+ "vitest_fail": {
+  "exit": 1,
+  "argv": [
+   "/work/js/node_modules/.bin/vitest",
+   "run"
+  ],
+  "output": "\u001b[1m\u001b[30m\u001b[46m RUN \u001b[49m\u001b[39m\u001b[22m \u001b[36mv5.1.2 \u001b[39m\u001b[90m/work/js/vt/fail\u001b[39m\n \u001b[31m❯\u001b[39m a.test.mjs \u001b[2m(\u001b[22m\u001b[2m12 tests\u001b[22m\u001b[2m | \u001b[22m\u001b[31m9 failed\u001b[39m\u001b[2m | \u001b[22m\u001b[33m1 skipped\u001b[39m\u001b[2m)\u001b[22m\u001b[32m 10\u001b[2mms\u001b[22m\u001b[39m\n   \u001b[31m❯\u001b[39m group \u001b[2m(11)\u001b[22m\n     \u001b[32m✓\u001b[39m good\u001b[32m 1\u001b[2mms\u001b[22m\u001b[39m\n\u001b[31m     \u001b[31m×\u001b[31m bad\u001b[39m\u001b[32m 4\u001b[2mms\u001b[22m\u001b[39m\n     \u001b[32m✓\u001b[39m bad longer\u001b[32m 0\u001b[2mms\u001b[22m\u001b[39m\n\u001b[31m     \u001b[31m×\u001b[31m with blanks\u001b[39m\u001b[32m 0\u001b[2mms\u001b[22m\u001b[39m\n\u001b[31m     \u001b[31m×\u001b[31m br[ack]et (p)\u001b[39m\u001b[32m 0\u001b[2mms\u001b[22m\u001b[39m\n\u001b[31m     \u001b[31m×\u001b[31m qu'ote \"dq\"\u001b[39m\u001b[32m 0\u001b[2mms\u001b[22m\u001b[39m\n\u001b[31m     \u001b[31m×\u001b[31m üml\u001b[39m\u001b[32m 1\u001b[2mms\u001b[22m\u001b[39m\n\u001b[31m     \u001b[31m×\u001b[31m plus+star*dot.^$|\u001b[39m\u001b[32m 0\u001b[2mms\u001b[22m\u001b[39m\n\u001b[31m     \u001b[31m×\u001b[31m a > b\u001b[39m\u001b[32m 1\u001b[2mms\u001b[22m\u001b[39m\n     \u001b[31m❯\u001b[39m inner \u001b[2m(1)\u001b[22m\n\u001b[31m       \u001b[31m×\u001b[31m deep\u001b[39m\u001b[32m 0\u001b[2mms\u001b[22m\u001b[39m\n     \u001b[2m\u001b[90m↓\u001b[39m\u001b[22m skipped\n\u001b[31m   \u001b[31m×\u001b[31m bad\u001b[39m\u001b[32m 1\u001b[2mms\u001b[22m\u001b[39m\n \u001b[31m❯\u001b[39m sub/b.test.mjs \u001b[2m(\u001b[22m\u001b[2m1 test\u001b[22m\u001b[2m | \u001b[22m\u001b[31m1 failed\u001b[39m\u001b[2m)\u001b[22m\u001b[32m 7\u001b[2mms\u001b[22m\u001b[39m\n   \u001b[31m❯\u001b[39m group \u001b[2m(1)\u001b[22m\n\u001b[31m     \u001b[31m×\u001b[31m bad\u001b[39m\u001b[32m 6\u001b[2mms\u001b[22m\u001b[39m\n\u001b[31m⎯⎯⎯⎯⎯⎯\u001b[39m\u001b[1m\u001b[41m Failed Tests 10 \u001b[49m\u001b[22m\u001b[31m⎯⎯⎯⎯⎯⎯⎯\u001b[39m\n\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m a.test.mjs\u001b[2m > \u001b[22mgroup\u001b[2m > \u001b[22mbad\n\u001b[31m\u001b[1mAssertionError\u001b[22m: expected 1 to be 2 // Object.is equality\u001b[39m\n\u001b[32m- Expected\u001b[39m\n\u001b[31m+ Received\u001b[39m\n\u001b[32m- 2\u001b[39m\n\u001b[31m+ 1\u001b[39m\n\u001b[36m \u001b[2m❯\u001b[22m a.test.mjs:\u001b[2m4:31\u001b[22m\u001b[39m\n    \u001b[90m  2|\u001b[39m \u001b[34mdescribe\u001b[39m(\u001b[32m'group'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\n    \u001b[90m  3|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m'good'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {})\u001b[33m;\u001b[39m\n    \u001b[90m  4|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m'bad'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m   |\u001b[39m                               \u001b[31m^\u001b[39m\n    \u001b[90m  5|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m'bad longer'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {})\u001b[33m;\u001b[39m\n    \u001b[90m  6|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"with blanks\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n\u001b[31m\u001b[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/10]⎯\u001b[22m\u001b[39m\n\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m a.test.mjs\u001b[2m > \u001b[22mgroup\u001b[2m > \u001b[22mwith blanks\n\u001b[31m\u001b[1mAssertionError\u001b[22m: expected 1 to be 2 // Object.is equality\u001b[39m\n\u001b[32m- Expected\u001b[39m\n\u001b[31m+ Received\u001b[39m\n\u001b[32m- 2\u001b[39m\n\u001b[31m+ 1\u001b[39m\n\u001b[36m \u001b[2m❯\u001b[22m a.test.mjs:\u001b[2m6:39\u001b[22m\u001b[39m\n    \u001b[90m  4|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m'bad'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m  5|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m'bad longer'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {})\u001b[33m;\u001b[39m\n    \u001b[90m  6|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"with blanks\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m   |\u001b[39m                                       \u001b[31m^\u001b[39m\n    \u001b[90m  7|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"br[ack]et (p)\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m  8|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"qu'ote \\\"dq\\\"\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n\u001b[31m\u001b[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/10]⎯\u001b[22m\u001b[39m\n\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m a.test.mjs\u001b[2m > \u001b[22mgroup\u001b[2m > \u001b[22mbr[ack]et (p)\n\u001b[31m\u001b[1mAssertionError\u001b[22m: expected 1 to be 2 // Object.is equality\u001b[39m\n\u001b[32m- Expected\u001b[39m\n\u001b[31m+ Received\u001b[39m\n\u001b[32m- 2\u001b[39m\n\u001b[31m+ 1\u001b[39m\n\u001b[36m \u001b[2m❯\u001b[22m a.test.mjs:\u001b[2m7:41\u001b[22m\u001b[39m\n    \u001b[90m  5|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m'bad longer'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {})\u001b[33m;\u001b[39m\n    \u001b[90m  6|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"with blanks\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m  7|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"br[ack]et (p)\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m   |\u001b[39m                                         \u001b[31m^\u001b[39m\n    \u001b[90m  8|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"qu'ote \\\"dq\\\"\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m  9|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"\\u00fcml\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n\u001b[31m\u001b[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/10]⎯\u001b[22m\u001b[39m\n\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m a.test.mjs\u001b[2m > \u001b[22mgroup\u001b[2m > \u001b[22mqu'ote \"dq\"\n\u001b[31m\u001b[1mAssertionError\u001b[22m: expected 1 to be 2 // Object.is equality\u001b[39m\n\u001b[32m- Expected\u001b[39m\n\u001b[31m+ Received\u001b[39m\n\u001b[32m- 2\u001b[39m\n\u001b[31m+ 1\u001b[39m\n\u001b[36m \u001b[2m❯\u001b[22m a.test.mjs:\u001b[2m8:41\u001b[22m\u001b[39m\n    \u001b[90m  6|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"with blanks\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m  7|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"br[ack]et (p)\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m  8|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"qu'ote \\\"dq\\\"\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m   |\u001b[39m                                         \u001b[31m^\u001b[39m\n    \u001b[90m  9|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"\\u00fcml\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m 10|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"plus+star*dot.^$|\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n\u001b[31m\u001b[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/10]⎯\u001b[22m\u001b[39m\n\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m a.test.mjs\u001b[2m > \u001b[22mgroup\u001b[2m > \u001b[22müml\n\u001b[31m\u001b[1mAssertionError\u001b[22m: expected 1 to be 2 // Object.is equality\u001b[39m\n\u001b[32m- Expected\u001b[39m\n\u001b[31m+ Received\u001b[39m\n\u001b[32m- 2\u001b[39m\n\u001b[31m+ 1\u001b[39m\n\u001b[36m \u001b[2m❯\u001b[22m a.test.mjs:\u001b[2m9:36\u001b[22m\u001b[39m\n    \u001b[90m  7|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"br[ack]et (p)\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m  8|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"qu'ote \\\"dq\\\"\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m  9|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"\\u00fcml\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m   |\u001b[39m                                    \u001b[31m^\u001b[39m\n    \u001b[90m 10|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"plus+star*dot.^$|\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m 11|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"a > b\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n\u001b[31m\u001b[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/10]⎯\u001b[22m\u001b[39m\n\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m a.test.mjs\u001b[2m > \u001b[22mgroup\u001b[2m > \u001b[22mplus+star*dot.^$|\n\u001b[31m\u001b[1mAssertionError\u001b[22m: expected 1 to be 2 // Object.is equality\u001b[39m\n\u001b[32m- Expected\u001b[39m\n\u001b[31m+ Received\u001b[39m\n\u001b[32m- 2\u001b[39m\n\u001b[31m+ 1\u001b[39m\n\u001b[36m \u001b[2m❯\u001b[22m a.test.mjs:\u001b[2m10:45\u001b[22m\u001b[39m\n    \u001b[90m  8|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"qu'ote \\\"dq\\\"\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m  9|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"\\u00fcml\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m 10|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"plus+star*dot.^$|\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m   |\u001b[39m                                             \u001b[31m^\u001b[39m\n    \u001b[90m 11|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"a > b\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m 12|\u001b[39m   \u001b[34mdescribe\u001b[39m(\u001b[32m'inner'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\n\u001b[31m\u001b[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/10]⎯\u001b[22m\u001b[39m\n\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m a.test.mjs\u001b[2m > \u001b[22mgroup\u001b[2m > \u001b[22ma > b\n\u001b[31m\u001b[1mAssertionError\u001b[22m: expected 1 to be 2 // Object.is equality\u001b[39m\n\u001b[32m- Expected\u001b[39m\n\u001b[31m+ Received\u001b[39m\n\u001b[32m- 2\u001b[39m\n\u001b[31m+ 1\u001b[39m\n\u001b[36m \u001b[2m❯\u001b[22m a.test.mjs:\u001b[2m11:33\u001b[22m\u001b[39m\n    \u001b[90m  9|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"\\u00fcml\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m 10|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"plus+star*dot.^$|\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m 11|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"a > b\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m   |\u001b[39m                                 \u001b[31m^\u001b[39m\n    \u001b[90m 12|\u001b[39m   \u001b[34mdescribe\u001b[39m(\u001b[32m'inner'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\n    \u001b[90m 13|\u001b[39m     \u001b[34mit\u001b[39m(\u001b[32m'deep'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n\u001b[31m\u001b[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/10]⎯\u001b[22m\u001b[39m\n\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m a.test.mjs\u001b[2m > \u001b[22mgroup\u001b[2m > \u001b[22minner\u001b[2m > \u001b[22mdeep\n\u001b[31m\u001b[1mAssertionError\u001b[22m: expected 1 to be 2 // Object.is equality\u001b[39m\n\u001b[32m- Expected\u001b[39m\n\u001b[31m+ Received\u001b[39m\n\u001b[32m- 2\u001b[39m\n\u001b[31m+ 1\u001b[39m\n\u001b[36m \u001b[2m❯\u001b[22m a.test.mjs:\u001b[2m13:34\u001b[22m\u001b[39m\n    \u001b[90m 11|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m\"a > b\"\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m 12|\u001b[39m   \u001b[34mdescribe\u001b[39m(\u001b[32m'inner'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\n    \u001b[90m 13|\u001b[39m     \u001b[34mit\u001b[39m(\u001b[32m'deep'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m   |\u001b[39m                                  \u001b[31m^\u001b[39m\n    \u001b[90m 14|\u001b[39m   })\u001b[33m;\u001b[39m\n    \u001b[90m 15|\u001b[39m   it\u001b[33m.\u001b[39m\u001b[34mskip\u001b[39m(\u001b[32m'skipped'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {})\u001b[33m;\u001b[39m\n\u001b[31m\u001b[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[8/10]⎯\u001b[22m\u001b[39m\n\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m a.test.mjs\u001b[2m > \u001b[22mbad\n\u001b[31m\u001b[1mAssertionError\u001b[22m: expected 1 to be 2 // Object.is equality\u001b[39m\n\u001b[32m- Expected\u001b[39m\n\u001b[31m+ Received\u001b[39m\n\u001b[32m- 2\u001b[39m\n\u001b[31m+ 1\u001b[39m\n\u001b[36m \u001b[2m❯\u001b[22m a.test.mjs:\u001b[2m17:29\u001b[22m\u001b[39m\n    \u001b[90m 15|\u001b[39m   it\u001b[33m.\u001b[39m\u001b[34mskip\u001b[39m(\u001b[32m'skipped'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {})\u001b[33m;\u001b[39m\n    \u001b[90m 16|\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m 17|\u001b[39m \u001b[34mit\u001b[39m(\u001b[32m'bad'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m   |\u001b[39m                             \u001b[31m^\u001b[39m\n    \u001b[90m 18|\u001b[39m\n\u001b[31m\u001b[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[9/10]⎯\u001b[22m\u001b[39m\n\u001b[41m\u001b[1m FAIL \u001b[22m\u001b[49m sub/b.test.mjs\u001b[2m > \u001b[22mgroup\u001b[2m > \u001b[22mbad\n\u001b[31m\u001b[1mAssertionError\u001b[22m: expected 1 to be 2 // Object.is equality\u001b[39m\n\u001b[32m- Expected\u001b[39m\n\u001b[31m+ Received\u001b[39m\n\u001b[32m- 2\u001b[39m\n\u001b[31m+ 1\u001b[39m\n\u001b[36m \u001b[2m❯\u001b[22m sub/b.test.mjs:\u001b[2m3:31\u001b[22m\u001b[39m\n    \u001b[90m  1|\u001b[39m \u001b[35mimport\u001b[39m { describe\u001b[33m,\u001b[39m it\u001b[33m,\u001b[39m expect } \u001b[35mfrom\u001b[39m \u001b[32m'vitest'\u001b[39m\u001b[33m;\u001b[39m\n    \u001b[90m  2|\u001b[39m \u001b[34mdescribe\u001b[39m(\u001b[32m'group'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m {\n    \u001b[90m  3|\u001b[39m   \u001b[34mit\u001b[39m(\u001b[32m'bad'\u001b[39m\u001b[33m,\u001b[39m () \u001b[33m=>\u001b[39m { \u001b[34mexpect\u001b[39m(\u001b[34m1\u001b[39m)\u001b[33m.\u001b[39m\u001b[34mtoBe\u001b[39m(\u001b[34m2\u001b[39m)\u001b[33m;\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m   |\u001b[39m                               \u001b[31m^\u001b[39m\n    \u001b[90m  4|\u001b[39m })\u001b[33m;\u001b[39m\n    \u001b[90m  5|\u001b[39m\n\u001b[31m\u001b[2m⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[10/10]⎯\u001b[22m\u001b[39m\n\u001b[2m Test Files \u001b[22m \u001b[1m\u001b[31m2 failed\u001b[39m\u001b[22m\u001b[90m (2)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[1m\u001b[31m10 failed\u001b[39m\u001b[22m\u001b[2m | \u001b[22m\u001b[1m\u001b[32m2 passed\u001b[39m\u001b[22m\u001b[2m | \u001b[22m\u001b[33m1 skipped\u001b[39m\u001b[90m (13)\u001b[39m\n\u001b[2m   Start at \u001b[22m 11:45:19\n\u001b[2m   Duration \u001b[22m 123ms\u001b[2m (transform 44%, import 24%, tests 24%, worker 8%)\u001b[22m\n"
+ },
+ "mocha_fail": {
+  "exit": 10,
+  "argv": [
+   "/work/js/node_modules/.bin/mocha"
+  ],
+  "output": "  1) bad\n  group\n    ✔ good\n    2) bad\n    ✔ bad longer\n    3) with blanks\n    4) br[ack]et (p)\n    5) qu'ote \"dq\"\n    6) üml\n    7) plus+star*dot.^$|\n    8) a > b\n    - skipped\n    inner\n      9) deep\n  group\n    10) bad\n  2 passing (4ms)\n  1 pending\n  10 failing\n  1) bad:\n     Error: x\n      at Context.<anonymous> (test/a.js:16:25)\n  2) group\n       bad:\n     Error: x\n      at Context.<anonymous> (test/a.js:3:27)\n  3) group\n       with blanks:\n     Error: x\n      at Context.<anonymous> (test/a.js:5:35)\n  4) group\n       br[ack]et (p):\n     Error: x\n      at Context.<anonymous> (test/a.js:6:37)\n  5) group\n       qu'ote \"dq\":\n     Error: x\n      at Context.<anonymous> (test/a.js:7:37)\n  6) group\n       üml:\n     Error: x\n      at Context.<anonymous> (test/a.js:8:32)\n  7) group\n       plus+star*dot.^$|:\n     Error: x\n      at Context.<anonymous> (test/a.js:9:41)\n  8) group\n       a > b:\n     Error: x\n      at Context.<anonymous> (test/a.js:10:29)\n  9) group\n       inner\n         deep:\n     Error: x\n      at Context.<anonymous> (test/a.js:12:30)\n  10) group\n       bad:\n     Error: x\n      at Context.<anonymous> (test/b.js:2:27)\n"
+ },
+ "node_fail_spec": {
+  "exit": 1,
+  "argv": [
+   "node",
+   "--test",
+   "--test-reporter=spec"
+  ],
+  "output": "▶ group\n  ✔ good (0.501036ms)\n  ✖ bad (0.09274ms)\n  ✔ bad longer (0.058708ms)\n  ✖ with blanks (0.082244ms)\n  ✖ br[ack]et (p) (0.0461ms)\n  ✖ qu'ote \"dq\" (0.036144ms)\n  ✖ üml (0.121474ms)\n  ✖ plus+star*dot.^$| (0.098509ms)\n  ✖ a > b (0.103235ms)\n  ▶ inner\n    ✖ deep (0.129025ms)\n  ✖ inner (0.264859ms)\n  ﹣ skipped (0.053802ms) # SKIP\n✖ group (2.921197ms)\n✖ bad (0.042494ms)\n▶ group\n  ✖ bad (0.309837ms)\n✖ group (0.783102ms)\nℹ tests 13\nℹ suites 3\nℹ pass 2\nℹ fail 10\nℹ cancelled 0\nℹ skipped 1\nℹ todo 0\nℹ duration_ms 48.671133\n✖ failing tests:\ntest at a.test.js:4:3\n✖ bad (0.09274ms)\n  Error: x\n      at TestContext.<anonymous> (/work/node/fail/a.test.js:4:27)\n      at Test.runInAsyncScope (node:async_hooks:214:14)\n      at async Promise.all (index 0)\ntest at a.test.js:6:3\n✖ with blanks (0.082244ms)\n  Error: x\n      at TestContext.<anonymous> (/work/node/fail/a.test.js:6:35)\n      at Test.runInAsyncScope (node:async_hooks:214:14)\ntest at a.test.js:7:3\n✖ br[ack]et (p) (0.0461ms)\n  Error: x\n      at TestContext.<anonymous> (/work/node/fail/a.test.js:7:37)\n      at Test.runInAsyncScope (node:async_hooks:214:14)\ntest at a.test.js:8:3\n✖ qu'ote \"dq\" (0.036144ms)\n  Error: x\n      at TestContext.<anonymous> (/work/node/fail/a.test.js:8:37)\n      at Test.runInAsyncScope (node:async_hooks:214:14)\ntest at a.test.js:9:3\n✖ üml (0.121474ms)\n  Error: x\n      at TestContext.<anonymous> (/work/node/fail/a.test.js:9:32)\n      at Test.runInAsyncScope (node:async_hooks:214:14)\ntest at a.test.js:10:3\n✖ plus+star*dot.^$| (0.098509ms)\n  Error: x\n      at TestContext.<anonymous> (/work/node/fail/a.test.js:10:41)\n      at Test.runInAsyncScope (node:async_hooks:214:14)\ntest at a.test.js:11:3\n✖ a > b (0.103235ms)\n  Error: x\n      at TestContext.<anonymous> (/work/node/fail/a.test.js:11:29)\n      at Test.runInAsyncScope (node:async_hooks:214:14)\ntest at a.test.js:13:5\n✖ deep (0.129025ms)\n  Error: x\n      at TestContext.<anonymous> (/work/node/fail/a.test.js:13:30)\n      at Test.runInAsyncScope (node:async_hooks:214:14)\n      at new Promise (<anonymous>)\n      at Array.map (<anonymous>)\ntest at a.test.js:17:1\n✖ bad (0.042494ms)\n  Error: x\n      at TestContext.<anonymous> (/work/node/fail/a.test.js:17:25)\n      at Test.runInAsyncScope (node:async_hooks:214:14)\ntest at sub/b.test.js:3:3\n✖ bad (0.309837ms)\n  Error: x\n      at TestContext.<anonymous> (/work/node/fail/sub/b.test.js:3:27)\n      at Test.runInAsyncScope (node:async_hooks:214:14)\n      at new Promise (<anonymous>)\n      at Array.map (<anonymous>)\n"
+ },
+ "deno_test_twofail": {
+  "exit": 1,
+  "argv": [
+   "deno",
+   "test"
+  ],
+  "output": "\u001b[0m\u001b[32mCheck\u001b[0m a_test.ts\n\u001b[0m\u001b[32mCheck\u001b[0m b_test.ts\n\u001b[0m\u001b[38;5;245mrunning 2 tests from ./a_test.ts\u001b[0m\nbad ... \u001b[0m\u001b[31mFAILED\u001b[0m \u001b[0m\u001b[38;5;245m(607µs)\u001b[0m\nfine ... \u001b[0m\u001b[32mok\u001b[0m \u001b[0m\u001b[38;5;245m(53µs)\u001b[0m\n\u001b[0m\u001b[38;5;245mrunning 1 test from ./b_test.ts\u001b[0m\nworse ... \u001b[0m\u001b[31mFAILED\u001b[0m \u001b[0m\u001b[38;5;245m(465µs)\u001b[0m\n\u001b[0m\u001b[1m\u001b[37m\u001b[41m ERRORS \u001b[0m\nbad \u001b[0m\u001b[38;5;245m=> ./a_test.ts:1:6\u001b[0m\n\u001b[0m\u001b[1m\u001b[31merror\u001b[0m: Error: x\nDeno.test('bad', () => { throw new Error('x'); });\n\u001b[0m\u001b[31m                               ^\u001b[0m\n    at \u001b[0m\u001b[2m\u001b[38;5;245mfile:///work/x_deno/twofail/\u001b[0m\u001b[0m\u001b[36ma_test.ts\u001b[0m:\u001b[0m\u001b[33m1\u001b[0m:\u001b[0m\u001b[33m32\u001b[0m\nworse \u001b[0m\u001b[38;5;245m=> ./b_test.ts:1:6\u001b[0m\n\u001b[0m\u001b[1m\u001b[31merror\u001b[0m: Error: y\nDeno.test('worse', () => { throw new Error('y'); });\n\u001b[0m\u001b[31m                                 ^\u001b[0m\n    at \u001b[0m\u001b[2m\u001b[38;5;245mfile:///work/x_deno/twofail/\u001b[0m\u001b[0m\u001b[36mb_test.ts\u001b[0m:\u001b[0m\u001b[33m1\u001b[0m:\u001b[0m\u001b[33m34\u001b[0m\n\u001b[0m\u001b[1m\u001b[37m\u001b[41m FAILURES \u001b[0m\nbad \u001b[0m\u001b[38;5;245m=> ./a_test.ts:1:6\u001b[0m\nworse \u001b[0m\u001b[38;5;245m=> ./b_test.ts:1:6\u001b[0m\n\u001b[0m\u001b[31mFAILED\u001b[0m | 1 passed | 2 failed \u001b[0m\u001b[38;5;245m(48ms)\u001b[0m\n\u001b[0m\u001b[1m\u001b[31merror\u001b[0m: Test failed\n"
+ },
+ "bun_test_twofail": {
+  "exit": 1,
+  "argv": [
+   "bun",
+   "test"
+  ],
+  "output": "bun test v1.5.0 (9749a871a)\na.test.js:\n1 | import { test } from 'bun:test';\n2 | test('bad', () => { throw new Error('x'); });\n                                           ^\nerror: x\n      at <anonymous> (/work/x_bun/twofail/a.test.js:2:40)\n(fail) bad [0.11ms]\n(pass) fine [0.02ms]\nb.test.js:\n1 | import { test } from 'bun:test';\n2 | test('worse', () => { throw new Error('y'); });\n                                             ^\nerror: y\n      at <anonymous> (/work/x_bun/twofail/b.test.js:2:42)\n(fail) worse [0.03ms]\n 1 pass\n 2 fail\nRan 3 tests across 2 files. [2.00ms]\n"
+ },
+ "multiplatform_jvm_failing": {
+  "exit": 1,
+  "argv": [
+   "/usr/bin/gradle",
+   "--no-daemon",
+   "--console=plain",
+   "jvmTest"
+  ],
+  "output": "> Task :shared:kmpPartiallyResolvedDependenciesChecker\n> Task :shared:checkKotlinGradlePluginConfigurationErrors SKIPPED\n> Task :shared:compileKotlinJvm NO-SOURCE\n> Task :shared:compileJvmMainJava NO-SOURCE\n> Task :shared:jvmProcessResources NO-SOURCE\n> Task :shared:processJvmMainResources SKIPPED\n> Task :shared:jvmMainClasses UP-TO-DATE\n> Task :shared:jvmJar\n> Task :shared:jvmTestProcessResources NO-SOURCE\n> Task :shared:processJvmTestResources SKIPPED\n> Task :shared:compileTestKotlinJvm\n> Task :shared:compileJvmTestJava NO-SOURCE\n> Task :shared:jvmTestClasses\n> Task :shared:jvmTest FAILED\nATest[jvm] > adds[jvm] FAILED\n    java.lang.AssertionError at ATest.kt:5\n2 tests completed, 1 failed\nFAILURE: Build failed with an exception.\n* What went wrong:\nExecution failed for task ':shared:jvmTest'.\n> There were failing tests. See the report at: file:///work/c_kmp_failing/shared/build/reports/tests/jvmTest/index.html\n* Try:\n> Run with --scan to get full insights from a Build Scan (powered by Develocity).\nBUILD FAILED in 13s\n4 actionable tasks: 4 executed\n"
+ },
+ "android_app_test_all_failing": {
+  "exit": 1,
+  "argv": [
+   "/usr/bin/gradle",
+   "--no-daemon",
+   "--console=plain",
+   ":app:test"
+  ],
+  "output": "> Task :app:preBuild UP-TO-DATE\n> Task :app:preDebugBuild UP-TO-DATE\n> Task :app:generateDebugResources UP-TO-DATE\n> Task :app:packageDebugResources UP-TO-DATE\n> Task :app:processDebugNavigationResources UP-TO-DATE\n> Task :app:parseDebugLocalResources UP-TO-DATE\n> Task :app:generateDebugRFile UP-TO-DATE\n> Task :app:compileDebugKotlin NO-SOURCE\n> Task :app:javaPreCompileDebug UP-TO-DATE\n> Task :app:compileDebugJavaWithJavac NO-SOURCE\n> Task :app:checkDebugAarMetadata UP-TO-DATE\n> Task :app:mapDebugSourceSetPaths UP-TO-DATE\n> Task :app:compileDebugNavigationResources UP-TO-DATE\n> Task :app:mergeDebugResources UP-TO-DATE\n> Task :app:createDebugCompatibleScreenManifests UP-TO-DATE\n> Task :app:extractDeepLinksDebug UP-TO-DATE\n> Task :app:processDebugMainManifest UP-TO-DATE\n> Task :app:processDebugManifest UP-TO-DATE\n> Task :app:processDebugManifestForPackage UP-TO-DATE\n> Task :app:processDebugResources UP-TO-DATE\n> Task :app:bundleDebugClassesToRuntimeJar UP-TO-DATE\n> Task :app:bundleDebugClassesToCompileJar UP-TO-DATE\n> Task :app:preDebugUnitTestBuild UP-TO-DATE\n> Task :app:compileDebugUnitTestKotlin NO-SOURCE\n> Task :app:javaPreCompileDebugUnitTest UP-TO-DATE\n> Task :app:compileDebugUnitTestJavaWithJavac UP-TO-DATE\n> Task :app:compressDebugJavaRes NO-SOURCE\n> Task :app:compressDebugUnitTestJavaRes NO-SOURCE\n> Task :app:extractDebugUnitTestJavaRes UP-TO-DATE\n> Task :app:testDebugUnitTest FAILED\nATest > wrong FAILED\n    java.lang.AssertionError at ATest.java:6\n2 tests completed, 1 failed\n[Incubating] Problems report is available at: file:///work/c_android_failing/build/reports/problems/problems-report.html\nFAILURE: Build failed with an exception.\n* What went wrong:\nExecution failed for task ':app:testDebugUnitTest'.\n> There were failing tests. See the report at: file:///work/c_android_failing/app/build/reports/tests/testDebugUnitTest/index.html\n* Try:\n> Run with --scan to get full insights from a Build Scan (powered by Develocity).\nDeprecated Gradle features were used in this build, making it incompatible with Gradle 10.\nYou can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.\nFor more on this, please refer to https://docs.gradle.org/9.9.3/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.\nBUILD FAILED in 10s\n22 actionable tasks: 1 executed, 21 up-to-date\n"
+ },
+ "maven_sf2_kotlin_all": {
+  "exit": 1,
+  "argv": [
+   "/usr/bin/mvn",
+   "-B",
+   "-ntp",
+   "-Dmaven.repo.local=/work/m2",
+   "test"
+  ],
+  "output": "[INFO] Scanning for projects...\n[INFO] --------------------------------< x:x >---------------------------------\n[INFO] Building x 1\n[INFO]   from pom.xml\n[INFO] --------------------------------[ jar ]---------------------------------\n[INFO] Loaded 25056 auto-discovered prefixes for remote repository central (prefixes-central.txt)\n[INFO] --- resources:3.5.0:resources (default-resources) @ x ---\n[INFO] skip non existing resourceDirectory /work/n_mvnkt_sf2/src/main/resources\n[INFO] --- compiler:3.16.0:compile (default-compile) @ x ---\n[INFO] No sources to compile\n[INFO] --- resources:3.5.0:testResources (default-testResources) @ x ---\n[INFO] skip non existing resourceDirectory /work/n_mvnkt_sf2/src/test/resources\n[INFO] --- compiler:3.16.0:testCompile (default-testCompile) @ x ---\n[WARNING] I/O error reading dependency state: /work/n_mvnkt_sf2/target/classes: /work/n_mvnkt_sf2/target/classes\n[INFO] Nothing to compile - all classes are up to date.\n[INFO] --- kotlin:2.4.21:test-compile (test-compile) @ x ---\n[INFO] Options for KOTLIN DAEMON: CompilationOptions(compilerMode=NON_INCREMENTAL_COMPILER, targetPlatform=JVM, reportCategories=[0], reportSeverity=2, requestedCompilationResults=[0], kotlinScriptExtensions=null, generateCompilerRefIndex=false)\n[INFO] --- surefire:2.22.2:test (default-test) @ x ---\n[INFO]  T E S T S\n[INFO] Running p.ATest\nRAN blanks\nRAN good\nRAN deep\n[ERROR] Tests run: 3, Failures: 2, Errors: 0, Skipped: 0, Time elapsed: 0.059 s <<< FAILURE! - in p.ATest\n[ERROR] a name with blanks  Time elapsed: 0.041 s  <<< FAILURE!\norg.opentest4j.AssertionFailedError: blanks\n\tat p.ATest.a name with blanks(ATest.kt:9)\n[ERROR] deep one  Time elapsed: 0.004 s  <<< FAILURE!\norg.opentest4j.AssertionFailedError: deep\n\tat p.ATest$Inner.deep one(ATest.kt:11)\n[INFO] Results:\n[ERROR] Failures: \n[ERROR]   ATest$Inner.deep one:11 deep\n[ERROR]   ATest.a name with blanks:9 blanks\n[ERROR] Tests run: 3, Failures: 2, Errors: 0, Skipped: 0\n[ERROR] BUILD FAILURE\n[INFO] Total time:  10.138 s\n[INFO] Finished at: 2026-12-25T12:41:24Z\n[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:2.22.2:test (default-test) on project x: There are test failures.\n[ERROR] Please refer to /work/n_mvnkt_sf2/target/surefire-reports for the individual test results.\n[ERROR] Please refer to dump files (if any exist) [date].dump, [date]-jvmRun[N].dump and [date].dumpstream.\n"
+ },
+ "pytest_no_match": {
+  "exit": 4,
+  "argv": [
+   "/work/py/venv/bin/python",
+   "-m",
+   "pytest",
+   "-p",
+   "no:cacheprovider",
+   "test_a.py::test_nothing"
+  ],
+  "output": "ERROR: not found: /work/py/fail/test_a.py::test_nothing\n(no match in any of [<Module test_a.py>])\n============================= test session starts ==============================\nplatform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0\nrootdir: /work/py/fail\nconfigfile: pytest.ini\ncollected 0 items\n============================ no tests ran in 0.00s =============================\n"
+ },
+ "pytest_one_good_one_missing": {
+  "exit": 4,
+  "argv": [
+   "/work/py/venv/bin/python",
+   "-m",
+   "pytest",
+   "-p",
+   "no:cacheprovider",
+   "test_a.py::test_good",
+   "test_a.py::test_nothing"
+  ],
+  "output": "ERROR: not found: /work/py/fail/test_a.py::test_nothing\n(no match in any of [<Module test_a.py>])\n============================= test session starts ==============================\nplatform linux -- Python 3.12.3, pytest-9.2.0, pluggy-1.7.0\nrootdir: /work/py/fail\nconfigfile: pytest.ini\ncollected 1 item\n============================ no tests ran in 0.00s =============================\n"
+ },
+ "meson_no_match": {
+  "exit": 1,
+  "argv": [
+   "/work/mesonvenv/bin/meson",
+   "test",
+   "-C",
+   "build",
+   "nothing"
+  ],
+  "output": "ERROR: *:nothing test name does not match any test\n"
+ },
+ "meson_one_match_one_missing": {
+  "exit": 1,
+  "argv": [
+   "/work/mesonvenv/bin/meson",
+   "test",
+   "-C",
+   "build",
+   "bad",
+   "nothing"
+  ],
+  "output": "ERROR: *:nothing test name does not match any test\n"
+ },
+ "maven_sf2_allowed_typo": {
+  "exit": 0,
+  "argv": [
+   "/usr/bin/mvn",
+   "-B",
+   "-ntp",
+   "-Dmaven.repo.local=/work/m2",
+   "test",
+   "-fae",
+   "-Dsurefire.failIfNoSpecifiedTests=false",
+   "-DfailIfNoTests=false",
+   "-Dtest=p.ATest#typo,p.ATest$*#typo"
+  ],
+  "output": "[INFO] Scanning for projects...\n[INFO] --------------------------------< x:x >---------------------------------\n[INFO] Building x 1\n[INFO]   from pom.xml\n[INFO] --------------------------------[ jar ]---------------------------------\n[INFO] Loaded 25056 auto-discovered prefixes for remote repository central (prefixes-central.txt)\n[INFO] --- resources:3.5.0:resources (default-resources) @ x ---\n[INFO] skip non existing resourceDirectory /work/n_mvn_sf2/src/main/resources\n[INFO] --- compiler:3.16.0:compile (default-compile) @ x ---\n[INFO] No sources to compile\n[INFO] --- resources:3.5.0:testResources (default-testResources) @ x ---\n[INFO] skip non existing resourceDirectory /work/n_mvn_sf2/src/test/resources\n[INFO] --- compiler:3.16.0:testCompile (default-testCompile) @ x ---\n[WARNING] I/O error reading dependency state: /work/n_mvn_sf2/target/classes: /work/n_mvn_sf2/target/classes\n[INFO] Nothing to compile - all classes are up to date.\n[INFO] --- surefire:2.22.2:test (default-test) @ x ---\n[INFO]  T E S T S\n[INFO] Results:\n[INFO] Tests run: 0, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS\n[INFO] Total time:  1.856 s\n[INFO] Finished at: 2026-12-25T12:41:12Z\n"
+ },
+ "maven_sf3_allowed_typo": {
+  "exit": 0,
+  "argv": [
+   "/usr/bin/mvn",
+   "-B",
+   "-ntp",
+   "-Dmaven.repo.local=/work/m2",
+   "test",
+   "-fae",
+   "-Dsurefire.failIfNoSpecifiedTests=false",
+   "-DfailIfNoTests=false",
+   "-Dtest=p.ATest#typo,p.ATest$*#typo"
+  ],
+  "output": "[INFO] Scanning for projects...\n[INFO] --------------------------------< x:x >---------------------------------\n[INFO] Building x 1\n[INFO]   from pom.xml\n[INFO] --------------------------------[ jar ]---------------------------------\n[INFO] Loaded 25056 auto-discovered prefixes for remote repository central (prefixes-central.txt)\n[INFO] --- resources:3.5.0:resources (default-resources) @ x ---\n[INFO] skip non existing resourceDirectory /work/n_mvn_sf3/src/main/resources\n[INFO] --- compiler:3.16.0:compile (default-compile) @ x ---\n[INFO] No sources to compile\n[INFO] --- resources:3.5.0:testResources (default-testResources) @ x ---\n[INFO] skip non existing resourceDirectory /work/n_mvn_sf3/src/test/resources\n[INFO] --- compiler:3.16.0:testCompile (default-testCompile) @ x ---\n[WARNING] I/O error reading dependency state: /work/n_mvn_sf3/target/classes: /work/n_mvn_sf3/target/classes\n[INFO] Nothing to compile - all classes are up to date.\n[INFO] --- surefire:3.7.0:test (default-test) @ x ---\n[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider\n[INFO]  T E S T S\n[INFO] Results:\n[INFO] Tests run: 0, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS\n[INFO] Total time:  1.508 s\n[INFO] Finished at: 2026-12-25T12:42:08Z\n"
+ },
+ "gradle_no_match": {
+  "exit": 1,
+  "argv": [
+   "gradle",
+   "--no-daemon",
+   "--console=plain",
+   "test",
+   "--tests",
+   "Typo"
+  ],
+  "output": "> Task :compileJava NO-SOURCE\n> Task :processResources NO-SOURCE\n> Task :classes UP-TO-DATE\n> Task :compileTestJava UP-TO-DATE\n> Task :processTestResources NO-SOURCE\n> Task :testClasses UP-TO-DATE\n> Task :test FAILED\nFAILURE: Build failed with an exception.\n* What went wrong:\nExecution failed for task ':test'.\n> No tests found for given includes: [Typo](--tests filter)\n* Try:\n> Run with --scan to get full insights from a Build Scan (powered by Develocity).\nBUILD FAILED in 3s\n2 actionable tasks: 1 executed, 1 up-to-date\n"
+ },
+ "gradle_modules_name_in_one": {
+  "exit": 1,
+  "argv": [
+   "gradle",
+   "--no-daemon",
+   "--console=plain",
+   "test",
+   "--tests",
+   "p.ATest.onlyOne"
+  ],
+  "output": "> Task :one:compileJava NO-SOURCE\n> Task :one:processResources NO-SOURCE\n> Task :one:classes UP-TO-DATE\n> Task :one:compileTestJava UP-TO-DATE\n> Task :one:processTestResources NO-SOURCE\n> Task :one:testClasses UP-TO-DATE\n> Task :one:test\n> Task :two:compileJava NO-SOURCE\n> Task :two:processResources NO-SOURCE\n> Task :two:classes UP-TO-DATE\n> Task :two:compileTestJava UP-TO-DATE\n> Task :two:processTestResources NO-SOURCE\n> Task :two:testClasses UP-TO-DATE\n> Task :two:test FAILED\nFAILURE: Build failed with an exception.\n* What went wrong:\nExecution failed for task ':two:test'.\n> No tests found for given includes: [p.ATest.onlyOne](--tests filter)\n* Try:\n> Run with --scan to get full insights from a Build Scan (powered by Develocity).\nBUILD FAILED in 4s\n4 actionable tasks: 2 executed, 2 up-to-date\n"
+ },
+ "gradleonly_lenient_root_nowhere": {
+  "exit": 0,
+  "argv": [
+   "gradle",
+   "--no-daemon",
+   "--console=plain",
+   "test",
+   "--tests",
+   "p.Nothing"
+  ],
+  "output": "> Task :one:compileJava NO-SOURCE\n> Task :one:processResources NO-SOURCE\n> Task :one:classes UP-TO-DATE\n> Task :one:compileTestJava UP-TO-DATE\n> Task :one:processTestResources NO-SOURCE\n> Task :one:testClasses UP-TO-DATE\n> Task :one:test\n> Task :two:compileJava NO-SOURCE\n> Task :two:processResources NO-SOURCE\n> Task :two:classes UP-TO-DATE\n> Task :two:compileTestJava UP-TO-DATE\n> Task :two:processTestResources NO-SOURCE\n> Task :two:testClasses UP-TO-DATE\n> Task :two:test\nBUILD SUCCESSFUL in 3s\n4 actionable tasks: 2 executed, 2 up-to-date\nConsider enabling configuration cache to speed up this build: https://docs.gradle.org/9.9.3/userguide/configuration_cache_enabling.html\n"
+ },
+ "gradle_all_skipped": {
+  "exit": 0,
+  "argv": [
+   "gradle",
+   "--no-daemon",
+   "--console=plain",
+   "test"
+  ],
+  "output": "> Task :compileJava NO-SOURCE\n> Task :processResources NO-SOURCE\n> Task :classes UP-TO-DATE\n> Task :compileTestJava\n> Task :processTestResources NO-SOURCE\n> Task :testClasses\n> Task :test\nBUILD SUCCESSFUL in 4s\n2 actionable tasks: 2 executed\nConsider enabling configuration cache to speed up this build: https://docs.gradle.org/9.9.3/userguide/configuration_cache_enabling.html\n"
+ },
+ "gradle_report_default_no_match": {
+  "exit": 0,
+  "argv": [
+   "/usr/bin/gradle",
+   "--no-daemon",
+   "--console=plain",
+   "test",
+   "--tests",
+   "Typo"
+  ],
+  "output": "> Task :compileJava NO-SOURCE\n> Task :processResources NO-SOURCE\n> Task :classes UP-TO-DATE\n> Task :compileTestJava UP-TO-DATE\n> Task :processTestResources NO-SOURCE\n> Task :testClasses UP-TO-DATE\n> Task :test\nBUILD SUCCESSFUL in 5s\n2 actionable tasks: 1 executed, 1 up-to-date\nConsider enabling configuration cache to speed up this build: https://docs.gradle.org/9.9.3/userguide/configuration_cache_enabling.html\n"
+ },
+ "cargo_path_pass_missing": {
+  "exit": 0,
+  "argv": [
+   "/home/runner/.cargo/bin/cargo",
+   "test",
+   "--",
+   "src/nothing.rs"
+  ],
+  "output": "    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.00s\n     Running unittests src/lib.rs (target/debug/build/x/599189bc84a82e10/out/x-599189bc84a82e10)\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n     Running tests/a.rs (target/debug/build/x/c37b2b8d5c149867/out/a-c37b2b8d5c149867)\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n   Doc-tests x\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.00s\n"
+ },
+ "go_two_subtests_none": {
+  "exit": 0,
+  "argv": [
+   "/usr/bin/go",
+   "test",
+   "-v",
+   "-run",
+   "^TestA$/^(nothing|nobody)$",
+   "./..."
+  ],
+  "output": "=== RUN   TestA\n--- PASS: TestA (0.00s)\ntesting: warning: no tests to run\nPASS\nok  \texample.com/x\t0.003s [no tests to run]\n"
+ },
+ "xunit3_filter_vstest_no_match": {
+  "exit": 8,
+  "argv": [
+   "/usr/bin/dotnet",
+   "test",
+   "--filter",
+   "FullyQualifiedName=N.ATests.Typo"
+  ],
+  "output": "Running tests from /work/n_xunit3/bin/Debug/net10.0/Demo.dll (net10.0|x64)\n/work/n_xunit3/bin/Debug/net10.0/Demo.dll (net10.0|x64) Zero tests ran (290ms)\nExit code: 8\nTest run summary: Zero tests ran\n  error: 1\n  total: 0\n  failed: 0\n  succeeded: 0\n  skipped: 0\n  duration: 517ms\nTest run completed with non-success exit code: 8 (see: https://aka.ms/testingplatform/exitcodes)\n"
+ },
+ "node_no_match": {
+  "exit": 0,
+  "argv": [
+   "node",
+   "--test",
+   "--test-reporter=spec",
+   "--test-name-pattern=nothing like this"
+  ],
+  "output": "✔ a.test.js (31.275726ms)\n✔ sub/b.test.js (29.519888ms)\nℹ tests 2\nℹ suites 0\nℹ pass 2\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 39.658413\n"
+ },
+ "bun_pick_none": {
+  "exit": 1,
+  "argv": [
+   "/work/n_bun_tool/node_modules/.bin/bun",
+   "test",
+   "-t",
+   "^(x|y)$"
+  ],
+  "output": "bun test v1.5.0 (9749a871a)\na.test.js:\nerror: regex \"^(x|y)$\" matched 0 tests. Searched 1 file (skipping 5 tests) [2.00ms]\n"
+ },
+ "deno_regex_none": {
+  "exit": 0,
+  "argv": [
+   "/work/n_deno_tool/node_modules/.bin/deno",
+   "test",
+   "--filter",
+   "/^(x|y)$/"
+  ],
+  "output": "\u001b[0m\u001b[32mok\u001b[0m | 0 passed | 0 failed | 5 filtered out \u001b[0m\u001b[38;5;245m(10ms)\u001b[0m\n"
+ },
+ "ctest_no_match": {
+  "exit": 0,
+  "argv": [
+   "ctest",
+   "--test-dir",
+   "build",
+   "--output-on-failure",
+   "-R",
+   "^nothing$"
+  ],
+  "output": "Internal ctest changing into directory: /work/cmake/fail/build\nTest project /work/cmake/fail/build\nNo tests were found!!!\n"
+ },
+ "jest_no_match": {
+  "exit": 0,
+  "argv": [
+   "/work/js/node_modules/.bin/jest",
+   "--ci=false",
+   "-t",
+   "nothing like this"
+  ],
+  "output": "Test Suites: 2 skipped, 0 of 2 total\nTests:       13 skipped, 13 total\nSnapshots:   0 total\nTime:        0.138 s, estimated 1 s\nRan all test suites with tests matching \"nothing like this\".\n"
+ },
+ "vitest_no_match": {
+  "exit": 0,
+  "argv": [
+   "/work/js/node_modules/.bin/vitest",
+   "run",
+   "-t",
+   "nothing like this"
+  ],
+  "output": "\u001b[1m\u001b[30m\u001b[46m RUN \u001b[49m\u001b[39m\u001b[22m \u001b[36mv5.1.2 \u001b[39m\u001b[90m/work/js/vt/fail\u001b[39m\n \u001b[2m\u001b[90m↓\u001b[39m\u001b[22m sub/b.test.mjs \u001b[2m(\u001b[22m\u001b[2m1 test\u001b[22m\u001b[2m | \u001b[22m\u001b[33m1 skipped\u001b[39m\u001b[2m)\u001b[22m\n \u001b[2m\u001b[90m↓\u001b[39m\u001b[22m a.test.mjs \u001b[2m(\u001b[22m\u001b[2m12 tests\u001b[22m\u001b[2m | \u001b[22m\u001b[33m12 skipped\u001b[39m\u001b[2m)\u001b[22m\n\u001b[2m Test Files \u001b[22m \u001b[33m2 skipped\u001b[39m\u001b[90m (2)\u001b[39m\n\u001b[2m      Tests \u001b[22m \u001b[33m13 skipped\u001b[39m\u001b[90m (13)\u001b[39m\n\u001b[2m   Start at \u001b[22m 11:45:25\n\u001b[2m   Duration \u001b[22m 101ms\u001b[2m (import 53%, transform 26%, worker 20%, environment 1%)\u001b[22m\n"
+ },
+ "mocha_no_match": {
+  "exit": 0,
+  "argv": [
+   "/work/js/node_modules/.bin/mocha",
+   "-g",
+   "nothing like this"
+  ],
+  "output": "  0 passing (0ms)\n"
+ },
+ "unittest_no_match": {
+  "exit": 1,
+  "argv": [
+   "/work/py/venv/bin/python",
+   "-m",
+   "unittest",
+   "tests.test_a.Bad.test_nothing"
+  ],
+  "output": "E\n======================================================================\nERROR: test_nothing (unittest.loader._FailedTest.test_nothing)\n----------------------------------------------------------------------\nAttributeError: type object 'Bad' has no attribute 'test_nothing'\n----------------------------------------------------------------------\nRan 1 test in 0.001s\nFAILED (errors=1)\n"
+ },
+ "android_unit_debug_no_match_good": {
+  "exit": 1,
+  "argv": [
+   "/usr/bin/gradle",
+   "--no-daemon",
+   "--console=plain",
+   ":app:testDebugUnitTest",
+   "--tests",
+   "Typo"
+  ],
+  "output": "> Task :app:preBuild UP-TO-DATE\n> Task :app:preDebugBuild UP-TO-DATE\n> Task :app:generateDebugResources UP-TO-DATE\n> Task :app:packageDebugResources UP-TO-DATE\n> Task :app:processDebugNavigationResources UP-TO-DATE\n> Task :app:parseDebugLocalResources UP-TO-DATE\n> Task :app:generateDebugRFile UP-TO-DATE\n> Task :app:compileDebugKotlin NO-SOURCE\n> Task :app:javaPreCompileDebug UP-TO-DATE\n> Task :app:compileDebugJavaWithJavac NO-SOURCE\n> Task :app:checkDebugAarMetadata UP-TO-DATE\n> Task :app:mapDebugSourceSetPaths UP-TO-DATE\n> Task :app:compileDebugNavigationResources UP-TO-DATE\n> Task :app:mergeDebugResources UP-TO-DATE\n> Task :app:createDebugCompatibleScreenManifests UP-TO-DATE\n> Task :app:extractDeepLinksDebug UP-TO-DATE\n> Task :app:processDebugMainManifest UP-TO-DATE\n> Task :app:processDebugManifest UP-TO-DATE\n> Task :app:processDebugManifestForPackage UP-TO-DATE\n> Task :app:processDebugResources UP-TO-DATE\n> Task :app:bundleDebugClassesToRuntimeJar UP-TO-DATE\n> Task :app:bundleDebugClassesToCompileJar UP-TO-DATE\n> Task :app:preDebugUnitTestBuild UP-TO-DATE\n> Task :app:compileDebugUnitTestKotlin NO-SOURCE\n> Task :app:javaPreCompileDebugUnitTest UP-TO-DATE\n> Task :app:compileDebugUnitTestJavaWithJavac UP-TO-DATE\n> Task :app:compressDebugJavaRes NO-SOURCE\n> Task :app:compressDebugUnitTestJavaRes NO-SOURCE\n> Task :app:extractDebugUnitTestJavaRes UP-TO-DATE\n> Task :app:testDebugUnitTest FAILED\n[Incubating] Problems report is available at: file:///work/c_android_good/build/reports/problems/problems-report.html\nFAILURE: Build failed with an exception.\n* What went wrong:\nExecution failed for task ':app:testDebugUnitTest'.\n> No tests found for given includes: [Typo](--tests filter)\n* Try:\n> Run with --scan to get full insights from a Build Scan (powered by Develocity).\nDeprecated Gradle features were used in this build, making it incompatible with Gradle 10.\nYou can use '--warning-mode all' to show the individual deprecation warnings and determine if they come from your own scripts or plugins.\nFor more on this, please refer to https://docs.gradle.org/9.9.3/userguide/command_line_interface.html#sec:command_line_warnings in the Gradle documentation.\nBUILD FAILED in 9s\n22 actionable tasks: 1 executed, 21 up-to-date\n"
+ },
+ "multiplatform_jvm_no_match_good": {
+  "exit": 1,
+  "argv": [
+   "/usr/bin/gradle",
+   "--no-daemon",
+   "--console=plain",
+   "jvmTest",
+   "--tests",
+   "Typo"
+  ],
+  "output": "> Task :shared:kmpPartiallyResolvedDependenciesChecker\n> Task :shared:checkKotlinGradlePluginConfigurationErrors SKIPPED\n> Task :shared:compileKotlinJvm NO-SOURCE\n> Task :shared:compileJvmMainJava NO-SOURCE\n> Task :shared:jvmProcessResources NO-SOURCE\n> Task :shared:processJvmMainResources SKIPPED\n> Task :shared:jvmMainClasses UP-TO-DATE\n> Task :shared:jvmJar UP-TO-DATE\n> Task :shared:compileTestKotlinJvm UP-TO-DATE\n> Task :shared:compileJvmTestJava NO-SOURCE\n> Task :shared:jvmTestProcessResources NO-SOURCE\n> Task :shared:processJvmTestResources SKIPPED\n> Task :shared:jvmTestClasses UP-TO-DATE\n> Task :shared:jvmTest FAILED\nFAILURE: Build failed with an exception.\n* What went wrong:\nExecution failed for task ':shared:jvmTest'.\n> No tests found for given includes: [Typo](--tests filter)\n* Try:\n> Run with --scan to get full insights from a Build Scan (powered by Develocity).\nBUILD FAILED in 7s\n4 actionable tasks: 2 executed, 2 up-to-date\n"
+ },
+ "cargo_path_pass": {
+  "exit": 0,
+  "argv": [
+   "/home/runner/.cargo/bin/cargo",
+   "test",
+   "--",
+   "src/lib.rs"
+  ],
+  "output": "   Compiling x v0.1.0 (/work/n_cargo_pass)\n    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.89s\n     Running unittests src/lib.rs (target/debug/build/x/599189bc84a82e10/out/x-599189bc84a82e10)\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n     Running tests/a.rs (target/debug/build/x/c37b2b8d5c149867/out/a-c37b2b8d5c149867)\nrunning 0 tests\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n   Doc-tests x\nrunning 2 tests\ntest src/lib.rs - sub (line 6) ... ok\ntest src/lib.rs - add (line 1) ... ok\ntest result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.37s\n"
+ },
+ "go_two_subtests_one_missing": {
+  "exit": 0,
+  "argv": [
+   "/usr/bin/go",
+   "test",
+   "-v",
+   "-run",
+   "^TestA$/^(one|nothing)$",
+   "./..."
+  ],
+  "output": "=== RUN   TestA\n=== RUN   TestA/one\n--- PASS: TestA (0.00s)\n    --- PASS: TestA/one (0.00s)\nPASS\nok  \texample.com/x\t0.003s\n"
+ },
+ "maven_sf3_both_top": {
+  "exit": 0,
+  "argv": [
+   "/usr/bin/mvn",
+   "-B",
+   "-ntp",
+   "-Dmaven.repo.local=/work/m2",
+   "test",
+   "-Dtest=p.ATest#top,p.ATest$*#top"
+  ],
+  "output": "[INFO] Scanning for projects...\n[INFO] --------------------------------< x:x >---------------------------------\n[INFO] Building x 1\n[INFO]   from pom.xml\n[INFO] --------------------------------[ jar ]---------------------------------\n[INFO] Loaded 25056 auto-discovered prefixes for remote repository central (prefixes-central.txt)\n[INFO] --- resources:3.5.0:resources (default-resources) @ x ---\n[INFO] skip non existing resourceDirectory /work/n_mvn_sf3/src/main/resources\n[INFO] --- compiler:3.16.0:compile (default-compile) @ x ---\n[INFO] No sources to compile\n[INFO] --- resources:3.5.0:testResources (default-testResources) @ x ---\n[INFO] skip non existing resourceDirectory /work/n_mvn_sf3/src/test/resources\n[INFO] --- compiler:3.16.0:testCompile (default-testCompile) @ x ---\n[WARNING] I/O error reading dependency state: /work/n_mvn_sf3/target/classes: /work/n_mvn_sf3/target/classes\n[INFO] Nothing to compile - all classes are up to date.\n[INFO] --- surefire:3.7.0:test (default-test) @ x ---\n[INFO] Using auto detected provider org.apache.maven.surefire.junitplatform.JUnitPlatformProvider\n[INFO]  T E S T S\n[INFO] Running p.ATest\nRAN top\n[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.067 s -- in p.ATest\n[INFO] Results:\n[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS\n[INFO] Total time:  1.615 s\n[INFO] Finished at: 2026-12-25T12:41:54Z\n"
+ },
+ "node_order_file_after": {
+  "exit": 0,
+  "argv": [
+   "/usr/local/bin/node",
+   "--test",
+   "--test-reporter=spec",
+   "test/one.test.js",
+   "--test-name-pattern=^a$"
+  ],
+  "output": "✔ a (0.819416ms)\n✔ b (0.163066ms)\nℹ tests 2\nℹ suites 0\nℹ pass 2\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 62.073621\n"
+ },
+ "node_order_file_before": {
+  "exit": 0,
+  "argv": [
+   "/usr/local/bin/node",
+   "--test",
+   "--test-reporter=spec",
+   "--test-name-pattern=^a$",
+   "test/one.test.js"
+  ],
+  "output": "✔ a (0.89593ms)\nℹ tests 1\nℹ suites 0\nℹ pass 1\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 66.68683\n"
+ },
+ "deno_regex_two": {
+  "exit": 0,
+  "argv": [
+   "/work/n_deno_tool/node_modules/.bin/deno",
+   "test",
+   "--filter",
+   "/^(a|b)$/"
+  ],
+  "output": "\u001b[0m\u001b[32mCheck\u001b[0m a_test.ts\n\u001b[0m\u001b[38;5;245mrunning 2 tests from ./a_test.ts\u001b[0m\na ... \u001b[0m\u001b[32mok\u001b[0m \u001b[0m\u001b[38;5;245m(359µs)\u001b[0m\nb ... \u001b[0m\u001b[32mok\u001b[0m \u001b[0m\u001b[38;5;245m(98µs)\u001b[0m\n\u001b[0m\u001b[32mok\u001b[0m | 2 passed | 0 failed | 3 filtered out \u001b[0m\u001b[38;5;245m(7ms)\u001b[0m\n"
+ },
+ "bun_pick_two": {
+  "exit": 0,
+  "argv": [
+   "/work/n_bun_tool/node_modules/.bin/bun",
+   "test",
+   "-t",
+   "^(a|b)$"
+  ],
+  "output": "bun test v1.5.0 (9749a871a)\na.test.js:\n(pass) a [0.02ms]\n(pass) b [0.03ms]\n 2 pass\n 3 filtered out\n 0 fail\nRan 2 tests across 1 file. [3.00ms]\n"
+ },
+ "xunit3_filter_vstest_two": {
+  "exit": 0,
+  "argv": [
+   "/usr/bin/dotnet",
+   "test",
+   "--filter",
+   "FullyQualifiedName=N.ATests.Good|FullyQualifiedName=N.BTests.Other"
+  ],
+  "output": "Running tests from /work/n_xunit3/bin/Debug/net10.0/Demo.dll (net10.0|x64)\n/work/n_xunit3/bin/Debug/net10.0/Demo.dll (net10.0|x64) passed (436ms)\nTest run summary: Passed!\n  total: 2\n  failed: 0\n  succeeded: 2\n  skipped: 0\n  duration: 668ms\n"
+ }
+}

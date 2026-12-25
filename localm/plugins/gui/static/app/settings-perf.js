@@ -7,7 +7,7 @@
 
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
 import { iconEl } from "./icons.js";
-import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatNotAllowedText, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, connectStore, currentConv, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedText, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConvId, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshCtxLimit, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
+import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatNotAllowedText, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, connectStore, currentConv, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedStart, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConvId, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshCtxLimit, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
 import { $, GIB, TOOL_CALL_DELIM, authHeaders, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
 import { fitTable } from "./table-fit.js";
 import { currentLanguage, hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
@@ -2830,7 +2830,7 @@ export function reconcileActiveView() {
 /* ---- assistant memory ---- */
 
 export const memory = { items: [], writable: false, recall: false, learning: "", limit: 500, corrections: [],
-                         canDownloadEmbedder: false, embedderMissing: null,
+                         canDownloadEmbedder: false, knowledge: "",
                          embedderPartial: 0, embedderBytes: 0 };
 
 /** Read /api/memory into ``memory``. *isCurrent* is checked after each read;
@@ -2854,7 +2854,8 @@ export async function refreshMemory(isCurrent = () => true) {
     // Semantic recall degraded to lexical-only for lack of an installed
     // embedding model, and this caller could fetch it in one click.
     memory.canDownloadEmbedder = !!data.can_download_embedder;
-    memory.embedderMissing = data.embedder_missing || null;
+    // What gives the search by meaning when the Knowledge plugin is not there: "install" or "enable".
+    memory.knowledge = data.knowledge || "";
     // Bytes of the search model, and how many a stopped download left.
     memory.embedderBytes = data.embedder_bytes || 0;
     memory.embedderPartial = data.embedder_partial || 0;
@@ -3858,7 +3859,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   if (memUsed && memUsed.saved) {
     const facts = memUsed.saved.facts || [memUsed.saved];
     const kept = facts.filter((f) => f.status === "saved" || f.status === "exists").length;
-    toast(memorySavedText(memUsed.saved), kept < facts.length, true,
+    toast(memorySavedStart(memUsed.saved), kept < facts.length, true,
       t(kept ? "chat.memory.partFailed" : "chat.memory.saveFailed"));
     if (memUsed.saved.status === "saved") refreshMemory();
   }

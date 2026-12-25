@@ -15,7 +15,7 @@ import time
 
 import pytest
 
-from localm.update_mechanism import applier, mover, steps_update
+from localm.update_mechanism import applier, mover, restoring, steps, steps_update
 from tests import _update_mechanism as um
 from tests.test_update_applier import Update, _signed, _with_main
 from tests.test_update_gate import HIDDEN, ID, NEW, REPO, _statement
@@ -95,6 +95,10 @@ def test_into_a_release_without_the_gate_its_gate_files_go_in_a_plan_of_their_ow
     mover.write_plan(update.root, ID, files)
     rest = mover.plan_gate(update.root, ID, 0, um.stated(new), old["files"], protect=[])
     assert rest.number == files.number + 1
+    another = {rel: {"sha256": "0" * 64, "size": 1} for rel in old["files"]}   # of another version
+    for checked in (True, False):
+        plan = mover.plan_gate(update.root, ID, 0, um.stated(new), another, protect=[], checked=checked)
+        assert any(op.edited for op in plan.ops) == checked
     order = [op.path for op in rest.ops]
     assert len(order) > 2 and order[-1] == "localm/procs.py"
     assert order[:-1] == [p for p in mover.GATE_FILES_LAST if p in order[:-1]]
@@ -230,8 +234,13 @@ def test_prepare_gives_an_older_build_this_program_and_the_list_of_its_files(
         assert listed["version"] == "2" and set(listed["files"]) == set(files)
         assert listed["files"] == um.stated(files)
         assert json.loads((work / "check.json").read_text(encoding="utf-8"))["refused"] is None
-        assert prepared.notes == [steps_update.OLDER_NOTE if catches_up
-                                  else steps_update.OLDER_NOTE_AS_THEY_ARE]
+        assert prepared.notes == []
+        spec = steps_update.prepare(
+            steps.Place(update.root, prepared.id), uv=restoring.find_uv(update.root),
+            home=update.root / "home", env=restoring.environment(update.root),
+            say=lambda _t: None, older=True)
+        assert spec["notes"] == [steps_update.OLDER_NOTE if catches_up
+                                 else steps_update.OLDER_NOTE_AS_THEY_ARE]
         assert "setup-llama --force" in steps_update.OLDER_NOTE_AS_THEY_ARE
     finally:
         prepared.discard()

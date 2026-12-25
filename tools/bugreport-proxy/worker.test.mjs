@@ -8,7 +8,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import worker from "./worker.js";
-import { tagAtMost, tagKey } from "./versionorder.js";
+import { clientOlderThan, tagAtMost, tagKey } from "./versionorder.js";
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
@@ -1193,18 +1193,35 @@ test("update/releases and update/release: a dev tag is listed and found only on 
   }
 });
 
-test("update: a client that names its version, a dev or older one included, gets the newest release", async () => {
+test("a prerelease is older than its own final release, never than an earlier one", () => {
+  for (const c of ["0.3.4-dev1", "v0.3.4-Dev10", "0.3.4b4", "0.3.4rc1", "0.3.3", "0.3.2"]) {
+    assert.equal(clientOlderThan(c, "v0.3.4"), true, c);
+  }
+  for (const c of ["0.3.4", "0.3.5-dev1", "0.3.5b1", "0.3.10", "unknown", "0.3.4-hotfix"]) {
+    assert.equal(clientOlderThan(c, "v0.3.4"), false, c);
+  }
+});
+
+test("update: a client older than 0.3.4 is held at v0.3.6, on both channels; from 0.3.4 on none is", async () => {
   const list = [["v0.3.5-dev1", "2026-11-12T00:00:00Z", true], ["v0.3.4", "2026-11-11T00:00:00Z", false],
     ["v0.3.4-dev1", "2026-11-10T00:00:00Z", true], ["v0.3.3", "2026-11-01T00:00:00Z", false],
     ["v0.3.3-dev1", "2026-10-30T00:00:00Z", true], ["v0.3.2-dev1", "2026-10-20T00:00:00Z", true],
     ["v0.3.1", "2026-10-10T00:00:00Z", false]];
-  for (const client of ["0.3.3-dev1", "0.3.3-Dev2", "0.3.3a1", "0.3.2-dev1", "0.3.2", "0.3.4-dev1", "0.3.3"]) {
-    const out = await updateFor(list, `?client=${client}`);
-    assert.equal(out.client_ceiling, undefined, client);
-    assert.equal(out.legacy_ceiling, undefined, client);
-    assert.equal(out.newer_after, undefined, client);
-    assert.equal(out.version, "v0.3.4", client);
-    assert.equal((await updateFor(list, `?client=${client}&channel=prerelease`)).version, "v0.3.5-dev1");
+  const later = [["v0.3.8-dev1", "2026-12-12T00:00:00Z", true], ["v0.3.7", "2026-12-11T00:00:00Z", false],
+    ["v0.3.6", "2026-12-10T00:00:00Z", false], ...list];
+  for (const ch of ["", "&channel=prerelease"]) {
+    for (const client of ["0.3.2-dev1", "0.3.2", "0.3.3-Dev2", "0.3.3a1", "0.3.3", "0.3.4-dev1", "0.3.4b4"]) {
+      const out = await updateFor(later, `?client=${client}${ch}`);
+      assert.equal(out.client_ceiling, "v0.3.6", client + ch);
+      assert.equal(out.legacy_ceiling, undefined, client + ch);
+      assert.equal(out.version, "v0.3.6", client + ch);
+    }
+    for (const client of ["0.3.4", "0.3.5", "0.3.6", "0.3.7b3"]) {
+      const out = await updateFor(later, `?client=${client}${ch}`);
+      assert.equal(out.client_ceiling, undefined, client + ch);
+      assert.equal(out.newer_after, undefined, client + ch);
+      assert.equal(out.version, ch ? "v0.3.8-dev1" : "v0.3.7", client + ch);
+    }
   }
   const legacyList = [["v0.3.3", "2026-11-01T00:00:00Z", false],
     ["v0.3.2-dev1", "2026-10-20T00:00:00Z", true], ["v0.3.1", "2026-10-10T00:00:00Z", false]];
@@ -1215,18 +1232,18 @@ test("update: a client that names its version, a dev or older one included, gets
 });
 
 test("update: a client held at a ceiling is told a newer version follows, in the notes every client shows", async () => {
-  const list = [["v0.3.4", "2026-11-11T00:00:00Z", false], ["v0.3.3", "2026-11-01T00:00:00Z", false],
+  const list = [["v0.3.7", "2026-12-11T00:00:00Z", false], ["v0.3.6", "2026-12-10T00:00:00Z", false],
     ["v0.3.2", "2026-10-20T00:00:00Z", false]];
-  const old = await updateFor(list, "?client=0.3.2");
-  assert.equal(old.version, "v0.3.4");
-  assert.equal(old.newer_after, undefined, "a client older than 0.3.3 is not held back");
-  assert.doesNotMatch(old.notes, /A newer version/);
+  const old = await updateFor(list, "?client=0.3.3");
+  assert.equal(old.version, "v0.3.6");
+  assert.equal(old.newer_after, "v0.3.7");
+  assert.match(old.notes, /^A newer version \(v0\.3\.7\) follows this one: after this update and a restart, update again to reach it\./);
   const legacy = await updateFor(list, "");
   assert.equal(legacy.version, "v0.3.2");
-  assert.equal(legacy.newer_after, "v0.3.4");
-  assert.match(legacy.notes, /^A newer version \(v0\.3\.4\) follows this one: after this update and a restart, update again to reach it\./);
-  const current = await updateFor(list, "?client=0.3.3");
-  assert.equal(current.version, "v0.3.4");
+  assert.equal(legacy.newer_after, "v0.3.7");
+  assert.match(legacy.notes, /^A newer version \(v0\.3\.7\) follows this one: after this update and a restart, update again to reach it\./);
+  const current = await updateFor(list, "?client=0.3.4");
+  assert.equal(current.version, "v0.3.7");
   assert.equal(current.newer_after, undefined, "a client not held back gets no such line");
   assert.doesNotMatch(current.notes, /A newer version/);
   const atCeiling = await updateFor(list.slice(2), "");

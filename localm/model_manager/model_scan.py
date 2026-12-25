@@ -20,6 +20,7 @@ import re
 import struct
 import time
 from datetime import datetime, UTC
+from itertools import islice
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
@@ -293,17 +294,58 @@ def _scan_folder_code(folder: Path, report: ScanReport, unread: tuple = ()) -> N
         report.checked.append("folder code: none found")
 
 
+# The most missing files of a series a scan names.
+_MOST_MISSING = 20
+_NUMBERED = re.compile(r"(.+)-(\d{1,5})-of-(\d{1,5})\.safetensors")
+
+
+def _missing_parts_of_a_series(folder: Path, report: ScanReport) -> bool:
+    """Add to *report* each file of a ``name-00001-of-00003.safetensors`` series under *folder*
+    that is not there while another one is. Returns whether none is missing."""
+    series: dict = {}
+    for path in folder.rglob("*.safetensors"):
+        if (match := _NUMBERED.fullmatch(path.name)) is not None:
+            series.setdefault((path.parent, match[1], len(match[2]), match[3]), set()).add(int(match[2]))
+    missing = list(islice(
+        (f"{stem}-{n:0{width}d}-of-{total}.safetensors"
+         for (_parent, stem, width, total), have in sorted(series.items())
+         for n in range(1, int(total) + 1) if n not in have), _MOST_MISSING))
+    if missing:
+        report.incomplete.append(f"weight files are missing: {folder_code.listed(missing)}")
+    return not missing
+
+
+def _holds(folder: Path, indexed: list) -> bool:
+    """Whether the weight files in *folder* hold the layers the tensor names *indexed* name
+    (:func:`.exl_layout.covers`). False when a header cannot be read."""
+    from . import exl_layout
+    try:
+        present = exl_layout.tensor_names(folder)
+    except ValueError:
+        return False
+    return bool(present) and exl_layout.covers(present, indexed)
+
+
 def _missing_shards(folder: Path, report: ScanReport) -> None:
     """Add to *report* each weight file a ``*.index.json`` under *folder* names
-    that is not there."""
+    that is not there. ExLlama reads the weight files an EXL folder holds: there, each numbered
+    series of files is checked, and an index none of whose files exists is not read when the
+    folder holds weight files and no series lacks one."""
+    from . import exl_layout, unread_tensors
+    exl = (any(folder.rglob("*.safetensors"))
+           and unread_tensors.quantization_method(folder) in exl_layout.METHODS)
+    complete = exl and _missing_parts_of_a_series(folder, report)
     for index in sorted(folder.rglob("*.index.json")):
         try:
             weight_map = json.loads(index.read_text(encoding="utf-8"))["weight_map"]
             names = sorted(set(weight_map.values()))
+            indexed = list(weight_map)
             missing = [n for n in names if not (index.parent / n).is_file()]
         except (OSError, UnicodeDecodeError, ValueError, KeyError, TypeError, AttributeError,
                 RecursionError) as exc:
             report.incomplete.append(f"{index.name} could not be read ({type(exc).__name__})")
+            continue
+        if complete and missing and len(missing) == len(names) and _holds(index.parent, indexed):
             continue
         if missing:
             report.incomplete.append(f"weight files named by {index.name} are missing: {folder_code.listed(missing)}")
@@ -507,6 +549,7 @@ def result_record(report: ScanReport, stamp: Optional[list]) -> dict:
     report.findings.sort(key=lambda f: f.severity != SEVERITY_HIGH)
     return _for_people({
         "scanner": SCANNER_VERSION,
+        "exl_view": True,
         "hf_trust": _trust_setting(),
         "verdict": report.verdict,
         "severity": report.severity,
@@ -594,8 +637,9 @@ def _loader_now(recorded: Optional[str]) -> Optional[str]:
         return None
     from . import unread_tensors
     try:
-        return (unread_tensors.transformers_identity() if recorded.startswith("transformers")
-                else unread_tensors.loader_identity())
+        if not recorded.startswith("transformers"):
+            return unread_tensors.loader_identity()
+        return unread_tensors.transformers_identity()
     except Exception as exc:  # noqa: BLE001 - a runtime that cannot be read makes the record old.
         logger.debug("scan: could not read the loader identity: %s", exc)
         return "unreadable"
@@ -608,6 +652,40 @@ def _keeps_a_problem(rec: dict, path: Optional[Path]) -> bool:
             and (path is None or stamp_current(path, rec.get("stamp"))))
 
 
+# (folder, stamp of a record) -> whether the folder is an EXL one, looked at once per process.
+_EXL_FOLDERS: dict = {}
+
+
+def _is_exl_folder(path: Path, stamp) -> bool:
+    """Whether *path* is an EXL2 or EXL3 model folder. The folder is read once per process
+    for each *stamp* of a record about it; later calls open nothing."""
+    from . import exl_layout, unread_tensors
+    key = (str(path), repr(stamp))
+    if key not in _EXL_FOLDERS:
+        _EXL_FOLDERS[key] = (path.is_dir()
+                             and unread_tensors.quantization_method(path) in exl_layout.METHODS)
+    return _EXL_FOLDERS[key]
+
+
+def _judged_by_plain_names(rec: dict, path: Path) -> bool:
+    """Whether *rec*, written without ``exl_view``, reports about an EXL2 or EXL3 folder
+    *path* only what a check that did not know how those store their weights says:
+    ``hf-unread-tensors`` findings, files an index names that are missing, or a model
+    transformers could not build."""
+    findings, incomplete = rec.get("findings"), rec.get("incomplete")
+    if rec.get("exl_view") or not isinstance(findings, list) or not isinstance(incomplete, list):
+        return False
+    if not (findings or incomplete):
+        return False
+    if not all(isinstance(f, dict) and f.get("code") == "hf-unread-tensors" for f in findings):
+        return False
+    if not all(isinstance(line, str) and (line.startswith("weight files named by ")
+                                          or ": transformers could not build this model" in line)
+               for line in incomplete):
+        return False
+    return _is_exl_folder(path, rec.get("stamp"))
+
+
 def integrity_state(entry: Optional[dict], path: Optional[Path] = None) -> tuple[str, Optional[dict]]:
     """``(state, record)`` of the integrity record on registry *entry*:
     ``missing`` (none), ``unreadable`` (not the shape this localm writes),
@@ -616,13 +694,15 @@ def integrity_state(entry: Optional[dict], path: Optional[Path] = None) -> tuple
     *record* is the stored dict for every state but ``missing`` and
     ``unreadable``, for ``fresh`` with its lines as ``_for_people`` gives them. A record with findings or an unfinished check of unchanged files stays
     ``fresh`` after the scanner, the loader or the own-code setting changed, and then carries
-    ``outdated`` (True): only a result with nothing found goes ``stale`` for those. Never
-    raises."""
+    ``outdated`` (True): only a result with nothing found goes ``stale`` for those. A
+    record that ``_judged_by_plain_names`` is ``stale``. Never raises."""
     rec = entry.get(INTEGRITY_KEY) if isinstance(entry, dict) else None
     if rec is None:
         return STATE_MISSING, None
     if not isinstance(rec, dict):
         return STATE_UNREADABLE, None
+    if path is not None and _judged_by_plain_names(rec, path):
+        return STATE_STALE, rec
     if rec.get("scanner") != SCANNER_VERSION:
         if _keeps_a_problem(rec, path):
             return STATE_FRESH, {**_for_people(rec), "outdated": True}
@@ -805,6 +885,7 @@ def _store(names: Iterable[str], seen: dict, record: dict) -> None:
     in *seen*, the registry the scan started from, is left as it is."""
     from . import _entry_path
     from localm.config import update_registry
+    from .found_scan import FOUND_KEY
     wanted = set(names)
 
     def _apply(reg: dict) -> None:
@@ -812,6 +893,9 @@ def _store(names: Iterable[str], seen: dict, record: dict) -> None:
             entry = reg.get(name)
             if isinstance(entry, dict) and _entry_path(entry) and _entry_path(entry) == _entry_path(seen.get(name)):
                 entry[INTEGRITY_KEY] = record
+                at = _entry_path(entry)
+                if at and record.get("verdict") != VERDICT_PENDING and stamp_current(Path(at), record.get("stamp")):
+                    entry.pop(FOUND_KEY, None)
     update_registry(_apply)
 
 
@@ -1122,15 +1206,24 @@ def _more_about(name: str, page: bool) -> str:
 
 def load_warning_for(entry: dict, path: Path, name: str, page: bool = False) -> Optional[str]:
     """The text of the warning printed when the model *name* (registry *entry*,
-    file or folder *path*) loads while its stored integrity scan did not finish,
-    could not check everything, or found something the user did not acknowledge;
+    file or folder *path*) loads while it was found in a folder and not checked since
+    (``found_scan``), or its stored integrity scan did not finish, could not check everything, or found something the user did not acknowledge;
     None when there is nothing to warn about. For the *page* it names the page's own
     way to the details instead of the command. Reads only the stored record and the
     file's size and time; never scans or logs. Never raises."""
     try:
         state, rec = integrity_state(entry, path)
         why = None
-        if state == STATE_PENDING:
+        from . import found_scan
+        if state in (STATE_PENDING, STATE_MISSING) and entry.get(found_scan.FOUND_KEY):
+            now = found_scan.being_checked(path)
+            if page:
+                return (f"loading model {name} although it is being checked for hidden content right now; details: the info button on the Models page"
+                        if now else
+                        f"loading model {name} although it has not been checked for hidden content yet; details: the info button on the Models page")
+            why = ("it is being checked for hidden content right now" if now
+                   else "it has not been checked for hidden content yet")
+        elif state == STATE_PENDING:
             why = "its integrity scan did not finish"
         elif state == STATE_FRESH and rec is not None:
             if rec["verdict"] == VERDICT_INCOMPLETE:
@@ -1385,13 +1478,21 @@ def _close_gui_job(flagged: int) -> None:
                       markup=False, highlight=False, soft_wrap=True)
 
 
+def ask_to_keep(name: str) -> bool:
+    """Ask at the terminal whether to keep the model *name* despite its findings; False
+    without a terminal."""
+    import click
+    import localm.model_manager as _mm
+    return _mm.can_prompt() and click.confirm(
+        f"Keep {name} as it is anyway? (asked again only when the file changes)", default=False)
+
+
 def offer_keep_anyway(names: list, path: Path, record: dict, keep_anyway: bool) -> bool:
     """Ask whether to keep the model *names* at *path* as it is despite the
     findings of *record*, and acknowledge them on a yes; *keep_anyway* is a yes
     given in advance. Without a terminal and without *keep_anyway* nothing is
     asked (the report already names ``--keep-anyway``). Returns True when the
     findings were acknowledged."""
-    import click
     import localm.model_manager as _mm
     from ._shared import console
     from rich.markup import escape
@@ -1399,8 +1500,7 @@ def offer_keep_anyway(names: list, path: Path, record: dict, keep_anyway: bool) 
     if not keep_anyway:
         if not _mm.can_prompt():
             return False
-        if not click.confirm(f"Keep {names[0]} as it is anyway? (asked again only when the "
-                             "file changes)", default=False):
+        if not ask_to_keep(names[0]):
             console.print(f"    [dim]{label} stays flagged.[/dim]")
             return False
     try:
