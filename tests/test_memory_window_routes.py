@@ -94,7 +94,7 @@ def _delete_all():
 
 def _automatic_pass():
     from localm.inference import background_generation
-    plug.synthesize_memory(lambda p: background_generation.background_complete(None, p))
+    plug.synthesize_memory(lambda p: background_generation.background_complete(None, p), by_itself=True)
 
 
 def _marks(*rows):
@@ -317,16 +317,77 @@ def test_a_part_the_model_cannot_answer_does_not_block_the_rest(home, monkeypatc
     assert _press(chat)["facts"] == [FACTS["tennis"]] and seen[-1]
 
 
-def test_what_was_passed_over_was_not_read(home, read, monkeypatch):
-    path = plug._chat_store(None).path
-    position.read_up_to(path, "logs", NOW)
-    monkeypatch.setattr(position, "_now", lambda: NOW + 100)
-    position.follow(path, "logs", NOW, False)
-    _log(home, "s1", 50, NURSE[0]["content"])
-    monkeypatch.setattr(position, "_now", lambda: NOW + 200)
-    position.follow(path, "logs", NOW, True)
+@pytest.fixture
+def switch(monkeypatch):
+    """The two switches of the memory, as every program that writes a log reads them."""
+    on = {"memory_enabled": True, "memory_auto_consolidate": True}
+    monkeypatch.setattr("localm.config.load_config", lambda *_a, **_kw: dict(on))
+    return on
+
+
+OFF = [{"memory_auto_consolidate": False}, {"memory_enabled": False}]
+
+
+@pytest.mark.parametrize("off", OFF)
+def test_what_is_said_while_learning_is_off_is_not_learned_by_itself(home, read, switch, off):
+    switch.update(off)
+    _log(home, "s1", 1, NURSE[0], reply="A nurse, nice.")
+    switch.update(dict.fromkeys(off, True))
+    _log(home, "s1", 2, TENNIS[0], reply="Good.")
     _automatic_pass()
-    assert read == [] and _press(NURSE)["status"] == "ok"
+    assert read == ["User: I play tennis on Friday."] and [i["text"] for i in _items()] == [FACTS["tennis"]]
+    assert _press([_said("Hello there, how are you today?"), _replied("Fine."), *NURSE])["added"] == 1
+
+
+@pytest.mark.parametrize("off", OFF)
+def test_what_was_said_before_the_switch_went_off_is_still_learned(home, read, switch, off):
+    _log(home, "s1", 1, NURSE[0], reply="Nice.")
+    for at in (2, 4):
+        switch.update(off)
+        _log(home, "s1", at, f"I have {at} cats at home, by the way.", reply="Sweet.")
+        switch.update(dict.fromkeys(off, True))
+        _log(home, "s1", at + 1, f"What do I cook on day {at}, please?", reply="Rice.")
+    _log(home, "s1", 6, TENNIS[0])
+    _automatic_pass()
+    assert len(read) == 1 and "cats" not in read[0] and "Sweet" not in read[0]
+    assert "nurse" in read[0] and "tennis" in read[0] and read[0].count("What do I cook") == 2
+
+
+def test_the_summary_of_a_session_leaves_out_what_was_said_while_learning_was_off(home, switch):
+    _log(home, "s1", 1, "We repair the bicycle of my sister.", reply="Take the wheel off.")
+    switch["memory_auto_consolidate"] = False
+    _log(home, "s1", 2, "I have diabetes.", reply="Diabetes needs care.")
+    switch["memory_auto_consolidate"] = True
+    _log(home, "s1", 3, "Now the brake.", reply="Loosen the cable.")
+    path = home / "sessions" / "s1.jsonl"
+    text = plug._session_text(path, by_itself=True)
+    assert "iabetes" not in text and "bicycle" in text and text.endswith("Loosen the cable.")
+    assert "I have diabetes." in plug._session_text(path)
+    prompts = []
+    os.utime(path, (1_000_000, 1_000_000))
+    plug.synthesize_memory(lambda p: prompts.append(p) or "{}", by_itself=True)
+    assert any("bicycle" in p for p in prompts) and not any("iabetes" in p for p in prompts)
+
+
+def test_a_job_reads_what_was_said_while_learning_was_off(home, read, switch):
+    switch["memory_auto_consolidate"] = False
+    _log(home, "s1", 1, NURSE[0], reply="Nice.")
+    from localm.inference import background_generation
+    plug.synthesize_memory(lambda p: background_generation.background_complete(None, p))
+    assert [i["text"] for i in _items()] == [FACTS["nurse"]]
+    _delete_all()
+    assert _press(NURSE)["status"] == "ask" and _items() == []
+
+
+@pytest.mark.parametrize("off", [{}, *OFF])
+def test_every_log_says_what_was_said_while_learning_was_off(home, switch, monkeypatch, off):
+    monkeypatch.setattr("localm.audit._sessions_dir", lambda: home / "sessions")
+    switch.update(off)
+    log = AuditLog(label="coder")
+    log.user("I'm a nurse in Leeds.")
+    log._fh.close()
+    said = [json.loads(line)["data"] for line in log.path.read_text(encoding="utf-8").splitlines() if '"user"' in line]
+    assert said == [{"content": "I'm a nurse in Leeds.", **({"learn": False} if off else {})}]
 
 
 def test_a_chat_without_words_of_the_user_asks_the_model_nothing(home, read):

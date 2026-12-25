@@ -563,6 +563,18 @@ def _sessions_dir() -> Path:
     return _SESSIONS_DIR
 
 
+def _memory_learns() -> bool:
+    """Whether the memory learns from conversations by itself now; False when the settings
+    cannot be read."""
+    from localm.config import load_config
+    try:
+        cfg = load_config()
+    except Exception as e:
+        logger.warning("memory: the settings cannot be read, so this message is not learned from: %s", e)
+        return False
+    return bool(cfg.get("memory_enabled", True) and cfg.get("memory_auto_consolidate", True))
+
+
 class AuditLog:
     """
     Append-only JSONL session log.
@@ -602,9 +614,11 @@ class AuditLog:
 
     def user(self, content: str, mark: str = "", again: bool = False) -> None:
         """Record what the user wrote. *mark* (``memory.position.mark``) is what the memory
-        knows the whole turn by, and *again* says that it was sent before."""
+        knows the whole turn by, and *again* says that it was sent before. ``learn`` is
+        False on what is said while the memory does not learn by itself."""
         self._write("user", {"content": content[:2000], **({"mark": mark} if mark else {}),
-                             **({"again": True} if again else {})})
+                             **({"again": True} if again else {}),
+                             **({} if _memory_learns() else {"learn": False})})
 
     def llm(self, content: str, tokens: int = 0, reasoning: str = "") -> None:
         """Record one LLM turn. ``reasoning`` (the separated
