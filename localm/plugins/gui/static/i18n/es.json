@@ -2738,6 +2738,7 @@
   "activity.staleBody": "El servidor no responde ahora mismo. Abajo está lo último que se sabía.",
   "activity.stop": "Detener",
   "activity.stopTitle": "Detiene esta operación. Una descarga conserva lo que ya ha obtenido; iníciala de nuevo para continuar desde ahí.",
+  "jobs.mayUseWeb": "Usa la web sin preguntar y sigue trabajando después de leer una página",
   "jobs.running": "en curso, {time}",
   "jobs.stop": "Detener",
   "jobs.stopping": "Deteniendo...",

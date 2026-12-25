@@ -896,6 +896,7 @@ Options of `add`:
 | `--cwd FOLDER` | Project folder of a coding job | |
 | `--scope GLOB` | Limits a coding job's file tools to matching paths | the whole project |
 | `--allow-shell` | Lets a coding job run commands | |
+| `--allow-web` | With `--allow-shell`: the job uses the web without asking and goes on working after it has read a page. See the [warning](jobs.md#coding-jobs). | |
 | `--rag` | Re-syncs a Knowledge collection. Needs `--collection`. | |
 | `--collection NAME` | The collection for `--rag` | |
 | `--memory` | Collects facts from recent chats into the memory | |

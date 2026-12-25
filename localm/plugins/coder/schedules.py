@@ -358,7 +358,8 @@ def _same(a, b, rights: bool = True) -> bool:
     """Whether two jobs do the same at the same times, with *rights* also with the
     same rights."""
     return _jobs("store").same_work(a, b) and (
-        not rights or (a.allow_shell, a.scope) == (b.allow_shell, b.scope))
+        not rights or (a.allow_shell, a.allow_web, a.scope)
+                       == (b.allow_shell, b.allow_web, b.scope))
 
 
 class Schedules:

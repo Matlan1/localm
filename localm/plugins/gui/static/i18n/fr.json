@@ -2738,6 +2738,7 @@
   "activity.staleBody": "Le serveur ne répond pas pour le moment. Le dernier état connu est affiché ci-dessous.",
   "activity.stop": "Arrêter",
   "activity.stopTitle": "Arrête cette opération. Un téléchargement garde ce qu'il a déjà récupéré ; relancez-le pour continuer à partir de là.",
+  "jobs.mayUseWeb": "Utilise le web sans demander et continue à travailler après avoir lu une page",
   "jobs.running": "en cours, {time}",
   "jobs.stop": "Arrêter",
   "jobs.stopping": "Arrêt...",

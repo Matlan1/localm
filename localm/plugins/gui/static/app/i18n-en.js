@@ -2477,6 +2477,7 @@ export const I18N_EN = {
   "activity.staleBody": "Could not reach the server for an update - showing the last known state below.",
   "activity.stop": "Stop",
   "activity.stopTitle": "Stop this operation. A download keeps what it has fetched so far; start it again to continue from there.",
+  "jobs.mayUseWeb": "Uses the web without asking and goes on working after reading a page",
   "jobs.running": "running, {time}",
   "jobs.stop": "Stop",
   "jobs.stopping": "Stopping...",
