@@ -119,8 +119,9 @@ MIN_DRIVER = {line: ver(build[0]) for line, build in BUILDS["win32", "x64"].item
 def pick(system: str, arch: str, caps: list, driver: Optional[tuple]) -> CudaPick:
     """The CUDA build for the cards and the driver of a machine: one for all cards, else,
     with a driver new enough for the :func:`image_line`, one for the newest card. Cards or a
-    system that :data:`BUILDS` cannot judge get their image line."""
-    line = image_line(max(caps, default=None))
+    system that :data:`BUILDS` cannot judge get their image line, unread cards on an ARM PC
+    "cuda-13", the only line with an ARM build."""
+    line = image_line(max(caps, default=None)) if caps or arch != "arm64" else "cuda-13"
     builds = BUILDS.get((system, arch))
     if not caps or builds is None:
         return CudaPick(line, MIN_DRIVER[line])

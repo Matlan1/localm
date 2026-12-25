@@ -99,8 +99,6 @@ class NvidiaInfo:
     @property
     def pick(self) -> CudaPick:
         """:func:`cuda_fit.pick` for the cards and the driver of this machine."""
-        if not self.caps:
-            return CudaPick(self.image_line, _MIN_DRIVER_CUDA[self.image_line])
         return cuda_fit.pick(_sl._platform_key(), _sl._machine_arch(), self.caps,
                              _ver_tuple(self.cuda_capability))
 
@@ -666,7 +664,7 @@ def check_staged_cuda_runtime(target: Path, allow_no_gpu: bool = False) -> tuple
     that the GPU is not in use and passes), when the staged line has no code for
     any GPU, when the driver is too old for it there, and when the runtime
     does not load and register a GPU device. A GPU whose compute capability is not
-    known is held to its :attr:`NvidiaInfo.image_line`. Never raises."""
+    known is tried. Never raises."""
     line = staged_cuda_line(target)
     if line is None:
         return True, []
@@ -698,7 +696,8 @@ def check_staged_cuda_runtime(target: Path, allow_no_gpu: bool = False) -> tuple
         return False, [
             f"the host driver {info.driver_version or 'version unknown'} supports CUDA "
             f"{info.cuda_capability}, and the {line} runtime needs {pick.needs[0]}.{pick.needs[1]} "
-            f"or newer for {gpu}. " + (instead or "Update the host NVIDIA driver.")]
+            f"or newer{f' for {gpu}' if len(info.caps) == 1 else ''}. "
+            + (instead or "Update the host NVIDIA driver.")]
     try:
         ok, detail = _sl._native_gpu_loads_ok()
     except _sl.LoadTestNotRun as e:
@@ -714,7 +713,7 @@ def _image_pick(info: NvidiaInfo, line: str) -> Optional[CudaPick]:
     """How the container image of *line* runs on the cards of *info* that it has code for,
     None when that is none of them."""
     if not info.caps or not _builds():
-        return CudaPick(line, _MIN_DRIVER_CUDA[line]) if line == info.image_line else None
+        return CudaPick(line, _MIN_DRIVER_CUDA[line])
     return cuda_build_on(line, [c for c in info.caps if cuda_build_on(line, [c])] or info.caps)
 
 

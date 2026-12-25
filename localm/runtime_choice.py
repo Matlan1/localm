@@ -27,7 +27,7 @@ ORDER = ("amd-rocm", "hip", "cuda", "sycl", "metal", "vulkan", "cpu")
 #: is here, it has no code for the card, or the libraries it links do not load.
 CANNOT_RUN = frozenset({"needs-amd-rx6000", "needs-amd", "needs-nvidia", "needs-intel",
                         "amd-no-build", "hip-no-support", "hip-needs-rocm", "nvidia-arm",
-                        "nvidia-no-code", "nvidia-driver", "nvidia-old-linux", "nvidia-nouveau",
+                        "nvidia-no-code", "nvidia-nouveau",
                         "needs-card", "needs-driver"})
 
 

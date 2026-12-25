@@ -18,6 +18,7 @@ from localm import card_fit, cuda_fit, hwdetect, runtime_choice, setup_spec
 from localm import setup_llama as sl
 from localm.media.koboldcpp import runtime as kobold
 from localm.media.sdcpp import runtime as sdcpp
+from localm.runtime_location import Installed
 from localm.setup_llama import card_family, cuda, pins
 from tests import test_discover_route
 
@@ -191,6 +192,22 @@ def test_a_new_driver_that_lets_cuda_run_is_told_once_vulkan_was_installed_for_t
     assert _judged(tmp_path, pc(RTX_3060, ["8.6"], "12.4")) == ("RTX 3060", card_fit.VULKAN, "", "cuda")
 
 
+@pytest.mark.parametrize("before", [
+    dict(labels=RTX_3060, caps=["8.6"], driver="13.0", system=LINUX, glibc="2.31"),
+    dict(labels=[], system=LINUX, glibc="2.39", vendors=[], other_gpus=[RTX_3060])])
+def test_a_newer_linux_or_nvidias_own_driver_is_told_once_too(pc, tmp_path, before):
+    pc(**before)
+    card_family.note_cards(tmp_path, "vulkan", chosen=True)
+    after = pc(RTX_3060, ["8.6"], "13.0", LINUX, "2.39")
+    assert _judged(tmp_path, after) == ("RTX 3060", card_fit.VULKAN, "", "cuda")
+
+
+def test_an_installed_cuda_stays_first_in_the_list_of_setup(pc):
+    det = pc(RTX_3060, ["8.6"], "11.7")
+    rows = setup_spec.backend_rows(det, installed=Installed(backend="cuda"))
+    assert next(r.key for r in rows if r.key) == "cuda"
+
+
 @pytest.mark.parametrize("caps, driver", [(["8.6"], "12.4"), (["3.5"], "11.4")])
 def test_who_took_vulkan_for_another_reason_hears_nothing(pc, tmp_path, caps, driver):
     pc(RTX_3060, caps, driver)
@@ -208,6 +225,7 @@ def test_who_took_vulkan_for_another_reason_hears_nothing(pc, tmp_path, caps, dr
     ("cuda-12", "GTX 1080", "6.1", (), {"13.5": "No CUDA image supports this card"}),
     ("cuda-13", "a new card", "14.0", ("14.1",), {}),
     ("cuda-12", "a card without a number", "", ("12.4", ""), {"12.2": "12.4"}),
+    ("cuda-13", "a card without a number", "", ("13.5", ""), {"13.0": "13.5"}),
 ])
 def test_a_container_starts_exactly_where_its_file_runs(pc, monkeypatch, line, card, cap, starts, needs):
     monkeypatch.setattr(cuda, "staged_cuda_line", lambda target: line)
@@ -219,6 +237,13 @@ def test_a_container_starts_exactly_where_its_file_runs(pc, monkeypatch, line, c
         pc(card, [cap] if cap else [], driver, LINUX, "2.39")
         ok, lines = cuda.check_staged_cuda_runtime(Path())
         assert not ok and said in " ".join(lines), (driver, lines)
+
+
+def test_with_two_cards_a_container_names_none_that_would_run(pc, monkeypatch):
+    monkeypatch.setattr(cuda, "staged_cuda_line", lambda target: "cuda-12")
+    pc(["RTX 4090", "RTX 5090"], ["8.9", "12.0"], "12.4", LINUX, "2.39")
+    ok, lines = cuda.check_staged_cuda_runtime(Path())
+    assert not ok and "needs 12.9 or newer. " in lines[0]
 
 
 def test_an_old_card_beside_a_new_one_does_not_keep_a_container_from_starting(pc, monkeypatch):

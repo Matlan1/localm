@@ -130,7 +130,8 @@ def collect_diagnostics(context: Optional[dict] = None) -> dict:
                 diag["nvidia_driver"] = nv.driver_version or _NOT_DETECTED
                 diag["nvidia_cuda_capability"] = nv.cuda_capability or _NOT_DETECTED
                 diag["nvidia_compute_capability"] = nv.compute_capability or _NOT_DETECTED
-                diag["nvidia_cuda_line"] = nv.cuda_line if nv.pick.needs else "none"
+                diag["nvidia_cuda_line"] = (
+                    "none" if diag.get("nvidia_cuda_kept_off") == "code" else nv.cuda_line)
                 diag["nvidia_gpus"] = [
                     f"{g['index']}: {g['name'] or _NOT_DETECTED} "
                     f"({g['free_mib'] / 1024:.1f} of {g['total_mib'] / 1024:.1f} GB free)"
