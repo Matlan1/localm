@@ -376,6 +376,7 @@ While a reply is prepared, a stream sends chunks whose `delta` has `status` (a t
 | `evicted_reload` | The model reloads to get its video memory back | `mib` |
 | `evicted_reload_timed` | The same, with the time the last load took | `mib`, `seconds` |
 | `recalling_memory` | Memories are being looked up | |
+| `checking_memory` | The model says what the message wants remembered | |
 | `downloading_embedder` | The model for that is being downloaded, once | |
 | `chat_hooks` | Plugins are working on the request | |
 | `checking_grammar` | The grammar is being checked | |
