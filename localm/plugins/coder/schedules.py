@@ -2,9 +2,10 @@
 """Scheduled jobs the coder sets up for the user.
 
 The model asks with the ``schedule_job`` tool, and :class:`Schedules` turns the wish
-into a job of the Jobs plugin that is off until the user turns it on: on the card of
-a page session, or at the question of a terminal session. In a private session the
-job is kept in memory only and saved when the user turns it on.
+into a job of the Jobs plugin. It is off until the user turns it on, on the card of a
+page session or at the question of a terminal session, or on at once where the user
+chose that (:mod:`.schedule_choices`). In a private session the job is kept in memory
+only and saved when the user turns it on.
 """
 
 from __future__ import annotations
@@ -12,11 +13,13 @@ from __future__ import annotations
 import itertools
 import re
 import threading
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
 from localm.audit import mode_writes
 
+from . import schedule_choices
 from .mcp_launch import _BATCH, _SCRIPTS
 from .shell_guard import _INTERPRETERS
 
@@ -114,6 +117,14 @@ _MAKES = re.compile(
     r"[ '’]+(?:job|task|reminder|check|something|aufgabe|erinnerung|prüfung|etwas|tâche|rappel|vérification"
     r"|quelque chose|tarea|trabajo|recordatorio|comprobación|algo)\b")
 _CLOCK = re.compile(r"(?i)[\s,]*(?:(?:at|um|à|a las?) )?[\d:.]*\s*(?:uhr|h|[ap]\.?m\b\.?)?[\s,]*")
+# A time of day in a request, in the same languages.
+_HOUR = r"(?:[01]?\d|2[0-3])"
+_TIME_OF_DAY = re.compile(
+    rf"(?i)\b{_HOUR}(?:[:h][0-5]\d|(?:\.[0-5]\d)? ?(?:uhr|[ap]\.?m)\b"
+    r"| (?:in the|de la) (?:morning|afternoon|evening|mañana|tarde|noche))"
+    rf"|\bat {_HOUR}(?:\.[0-5]\d\b|\b(?![%.,:]?\d| \w+s\b))"      # not "at 3 places"
+    rf"|\b(?:um|à|a las?) {_HOUR}(?:h|\.[0-5]\d\b|\b(?![%.,:]?\d))"
+    r"|\b(?:at (?:noon|midnight)|mittags|um mitternacht|à (?:midi|minuit)|a (?:mediodía|medianoche))\b")
 # An answer that has the user set something up, and one that says it is not needed.
 _SET_UP = re.compile(
     r"(?i)\b(?:open|create|add|sets? up|configure|register|schedule|import|use|enter|öffnen?|erstellen?|legen?"
@@ -141,11 +152,14 @@ def _only_asks(sentence: str, before: str) -> bool:
     return bool(_ASKS_ANYWAY.match(sentence)) and not _SHOULD_BE.search(sentence)
 
 
-def _asks_again(request: str) -> bool:
+def _asks_again(request: str, at_a_time: bool = False) -> bool:
     """Whether *request* wants something done again and again, and does not only ask or tell
-    about a thing that happens so ("the daily report", "the job that runs every night")."""
-    for sentence in _SENTENCE.split(request):
-        sentence = sentence[:_LONGEST]
+    about a thing that happens so ("the daily report", "the job that runs every night"). With
+    *at_a_time* only where the same sentence or the part after it names a time of day."""
+    parts = [part[:_LONGEST] for part in _SENTENCE.split(request)]
+    for sentence, after in zip(parts, [*parts[1:], ""], strict=True):
+        if at_a_time and not _TIME_OF_DAY.search(f"{sentence} {after}"):
+            continue
         for again in itertools.islice(_AGAIN.finditer(sentence), _MOST_TIMES):
             before = sentence[:again.start()].strip()
             begins = before or _CLOCK.sub("", sentence[again.end():], count=1)
@@ -272,6 +286,24 @@ def _cron_line(line: str) -> tuple:
                        {(d + 6) % 7 for d in sets[4]})
 
 
+def _line(times) -> Optional[tuple]:
+    """:func:`time_line`, None for a time no job can have."""
+    try:
+        return time_line(times)
+    except Refused:
+        return None
+
+
+def first_run(job) -> str:
+    """When *job*, which is on, runs next: "today, Friday, at 09:00"."""
+    at = _jobs("scheduler").next_run(job)
+    if at is None:
+        return "at the next of these times"
+    day = datetime.fromtimestamp(at)
+    near = {0: "today", 1: "tomorrow"}.get((day.date() - datetime.now().date()).days, f"{day:%Y-%m-%d}")
+    return f"{near}, {_DAYS[day.weekday()].capitalize()}, at {day:%H:%M}"
+
+
 def when(job) -> dict:
     """The times of *job* for a card (the Jobs plugin's ``time_of``)."""
     return _jobs("scheduler").time_of(job)
@@ -319,10 +351,8 @@ def _store():
 def _same(a, b, rights: bool = True) -> bool:
     """Whether two jobs do the same at the same times, with *rights* also with the
     same rights."""
-    def key(j):
-        return (j.cwd, j.prompt, j.schedule_kind, j.schedule, j.owner,
-                *((j.allow_shell, j.scope) if rights else ()))
-    return key(a) == key(b)
+    return _jobs("store").same_work(a, b) and (
+        not rights or (a.allow_shell, a.scope) == (b.allow_shell, b.scope))
 
 
 class Schedules:
@@ -341,10 +371,12 @@ class Schedules:
         self._may_start = False         # a job set up here may run programs
         self.new_task("")
         self._unsaved: dict = {}
+        self._decided: dict = {}       # what was decided for each job, for its card
         self._lock = threading.RLock()
 
     def propose(self, agent, name, task, times, programs=False) -> tuple:
-        """Set up a job for *agent*'s folder at *times* (:func:`time_line`) that is off. Returns ``(job, new)``; *new*
+        """Set up a job for *agent*'s folder at *times* (:func:`time_line`), off or as the user chose
+        (:meth:`_decide`). Returns ``(job, new)``; *new*
         is False when the same job was there already. Raises :class:`Refused`."""
         if agent.dry_run or agent.patch_mode:
             raise Refused("This session changes nothing itself, so nothing is scheduled.")
@@ -373,6 +405,8 @@ class Schedules:
                   by_coder=True, waiting="new", session_mode=agent.mode.value)
         with self._lock:
             try:
+                decided = self._decide(agent, job)
+                job.enabled = decided["started"]
                 if not mode_writes(agent.mode):
                     saved = self._check(job, _store().list()) or job
                     if saved is job:
@@ -384,12 +418,42 @@ class Schedules:
             if saved.by_coder and saved.id not in self._made:
                 self._made.append(saved.id)
             if saved is job:
+                self._decided[job.id] = decided
                 self._remove_replaced(job)
             self.set_up.append(task)
             self._may_start |= programs
         if saved.id in self._made:
             self.show(saved)
         return saved, saved is job
+
+    def _decide(self, agent, job) -> dict:
+        """Whether *job* is turned on without asking (``started``), and ``why`` it waits
+        although the user chose otherwise."""
+        decided = schedule_choices.Decision(False)
+        if self.owner is None and mode_writes(agent.mode) and not self._on_with_other_rights(job):
+            decided = schedule_choices.decide(
+                job.cwd, risky=job.allow_shell or _paid_by(job) is not None,
+                outside=getattr(agent, "_read_outside", True))
+        return {"started": decided.starts, "why": decided.why}
+
+    def _on_with_other_rights(self, job) -> list:
+        return [j for j in _store().list() if j.enabled and j.id != job.id and _same(job, j, rights=False)]
+
+    def fill(self, call: dict) -> tuple:
+        """*call* with what it leaves out *taken* from the call before it for the same job that set nothing
+        up, and both times when they differ, which is asked about once: ``(call, taken, times)``."""
+        before = self.asked or {}
+        given = [key for key in ("name", "task") if call[key] is not None]
+        if given and not any(call[key] == before.get(key) for key in given):
+            before = {}
+        taken = [key for key, value in call.items() if value is None and before.get(key) is not None]
+        call = {**call, **{key: before[key] for key in taken}}
+        first, times = before.get("when") if _line(before.get("when")) else None, None
+        if first and call["programs"] is not None and _line(call["when"]) not in (None, _line(first)):
+            times, first = (first, call["when"]), None
+            call = {**call, "when": None}
+        self.asked = {**call, "when": first or call["when"]}
+        return call, taken, times
 
     def _check(self, job, jobs: list):
         """The job that is *job* already, or None. Raises :class:`Refused` at a limit."""
@@ -425,18 +489,18 @@ class Schedules:
 
     def new_task(self, request: str, created=()) -> None:
         """A task with the user's words *request* begins; *created* are the files the
-        session created before it. Hints for it are given once."""
-        self._told = False
+        session created before it. *asked* is the last call that set nothing up (:meth:`fill`)."""
+        self._told, self.asked = set(), None
         self._stopped, self._passed = "", ""
         self._request, self._before = request or "", frozenset(created)
         self._set_up_before = len(self.set_up)
 
-    def _hint(self, found) -> Optional[str]:
-        """The hint to use schedule_job, once for a task and never when the user named the
-        system's scheduler."""
-        if self._told or not found or _SCHEDULER_NAMES.search(self._request):
+    def _hint(self, sign: str, found) -> Optional[str]:
+        """The hint to use schedule_job, once in a task for each *sign* and never when the user
+        named the system's scheduler."""
+        if sign in self._told or not found or _SCHEDULER_NAMES.search(self._request):
             return None
-        self._told = True
+        self._told.add(sign)
         return _HINT
 
     def _wished(self) -> bool:
@@ -448,7 +512,7 @@ class Schedules:
         scheduler, or None. The same command given again runs the ordinary way."""
         if not isinstance(command, str):
             return None
-        hint = self._hint(_SYSTEMS_SCHEDULER.search(command))
+        hint = self._hint("command", _SYSTEMS_SCHEDULER.search(command))
         if hint:
             self._stopped += command + "\n"
         else:
@@ -456,21 +520,33 @@ class Schedules:
         return hint and ("Not run yet: " + hint + "Only if the user asked for the system's own "
                          "scheduler, run this command again.")
 
+    def ran(self, command) -> None:
+        """*command* ran: after one that uses the system's scheduler this task wants no job any more."""
+        if _SYSTEMS_SCHEDULER.search(str(command)) and not re.search(r"/\?|\s--?h(?:elp)?\b", str(command)):
+            self._set_up_before = -1
+
     def beside_file(self, text: str) -> Optional[str]:
         """What the model reads after it wrote *text*, which sets something up with the
         system's own scheduler, into a file, or None."""
-        hint = self._hint(self._wished() and _SCHEDULING_FILE.search(text))
+        hint = self._hint("file", self._wished() and _SCHEDULING_FILE.search(text))
         return hint and ("[hint] The file is written. " + hint + "Only if the user asked for the "
                          "system's own scheduler, go on as you were.")
 
-    def after_answer(self, text: str) -> Optional[str]:
-        """What the model reads after an answer that sends the user to the system's own
-        scheduler, or None."""
-        hint = self._hint(self._wished() and any(
-            _SCHEDULER_NAMES.search(part) and _SET_UP.search(part) and not _NOT.search(part)
-            for part in _SENTENCE.split(text)))
-        return hint and ("[not scheduled] Nothing is set up yet. " + hint + "Only if the user asked "
-                         "for the system's own scheduler, give your answer again.")
+    def after_answer(self, text: str, asks: bool = False) -> Optional[str]:
+        """What the model reads after an answer while the regular work asked for has no job, or None. It
+        needs a sign that the model turned to the system's scheduler, or a time of day in the request
+        and an answer that *asks* the user nothing."""
+        if self._wished() and any(_SCHEDULER_NAMES.search(part) and _SET_UP.search(part) and not _NOT.search(part)
+                                  for part in _SENTENCE.split(text)):
+            self._told.add("sent away")
+        hint = self._hint("answer", self._wished() and (self._told or (not asks and _asks_again(self._request, True))))
+        return hint and ("[not scheduled] Nothing is set up yet. " + hint + "Only if the user wants no such job, "
+                         "begin your reply with [no tool needed] and give your answer again.")
+
+    def missing(self) -> str:
+        """What the regular work asked for lacks after the hint at the answer: "other" is no job because the
+        model turned to the system's scheduler, "none" is no job at all, and "" is nothing."""
+        return "" if "answer" not in self._told or not self._wished() else "other" if len(self._told) > 1 else "none"
 
     def not_needed(self, agent) -> list[str]:
         """The scripts this task created only for the system's own scheduler, now that a
@@ -515,7 +591,13 @@ class Schedules:
         with self._lock:
             unsaved = self._unsaved.get(job_id)
             job = unsaved or (_store().get(job_id) if job_id in self._made else None)
-        return None if job is None else facts(job, stored=unsaved is None)
+        if job is None:
+            return None
+        said = self._decided.get(job_id) or {"started": False, "why": None}
+        may_choose = self.owner is None and mode_writes(job.session_mode)
+        same = [] if job.enabled else self._on_with_other_rights(job)
+        return {**facts(job, stored=unsaved is None), **said, "replaces": same[0].name if same else None,
+                "answer": schedule_choices.answer(job.cwd) if may_choose else None}
 
     def turn(self, job_id: str, on: bool) -> Optional[dict]:
         """Turn a job of this session on or off, saving it first when it is only in
@@ -527,10 +609,10 @@ class Schedules:
                 if job_id not in self._made:
                     return None
                 try:
-                    return facts(_store().update(job_id, enabled=on), stored=True)
+                    _store().update(job_id, enabled=on)
                 except KeyError:
                     return None
-            if on:
+            elif on:
                 from dataclasses import replace
 
                 def check(jobs):
@@ -539,6 +621,7 @@ class Schedules:
 
                 _store().add(replace(job, enabled=True), check)
                 del self._unsaved[job_id]
+            self._decided.pop(job_id, None)
         return self.get(job_id)
 
     def remove(self, job_id: str) -> None:

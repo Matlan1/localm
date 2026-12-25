@@ -610,12 +610,36 @@ def job_disable(job_id):
 
 def _set_enabled(job_id: str, on: bool) -> None:
     _stop_the_coder(by_its_tool=on)
+    before = {j.id for j in _store().list() if j.enabled}
     try:
         _store().update(job_id, enabled=on)
     except KeyError:
         click.echo(f"No such job: {job_id}", err=True)
         sys.exit(1)
     click.echo(f"{'Enabled' if on else 'Disabled'} job {job_id}.")
+    for other in _store().list():
+        if other.id in before and not other.enabled and other.id != job_id:
+            _safe_echo(f"Disabled job {other.id} ({other.name}): it does the same at the same times.")
+
+
+@main.command("answers")
+@click.option("--forget", metavar="FOLDER", help="Drop the answer of this folder; it follows the general one then.")
+def job_answers(forget):
+    """Show whether jobs the coder sets up wait for you, for all folders and for each
+    folder with its own answer."""
+    from localm.plugins.coder import schedule_choices
+    folders = schedule_choices.folders()
+    if forget and folders is not None:
+        _stop_the_coder()
+        schedule_choices.choose(forget, None)
+        folders = schedule_choices.folders()
+    click.echo(f"all folders: {schedule_choices.general() or 'cannot be read, every job waits'}"
+               f"   (change it with: localm config {schedule_choices.SETTING} ask|risky|start)")
+    if folders is None:
+        click.echo("The answers of the folders cannot be read, so every job waits. Delete this file and all "
+                   f"folders follow the general answer: {schedule_choices.answers_file()}")
+    for one in folders or []:
+        _safe_echo(f"{one['folder']}: {one['choice']}{'' if one['state'] == 'ok' else ', ' + one['state']}")
 
 
 if __name__ == "__main__":

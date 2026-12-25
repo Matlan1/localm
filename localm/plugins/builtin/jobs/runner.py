@@ -1309,6 +1309,8 @@ def _run_coder(job: Job, *, engine=None) -> str:
         payer=_payer(job),
     )
     from localm.plugins.coder.runner import unattended_network_setting
+    from localm.plugins.coder.turn_limit import FOR_JOB
+    agent.turn_limit_reader = FOR_JOB
     agent.unattended_network = unattended_network_setting()
     # A scheduled run has nobody to ask about its background jobs.
     agent.job_questions = False
