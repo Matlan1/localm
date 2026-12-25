@@ -46,7 +46,7 @@ const STATES = [
   ["private", { stored: false, private: true }, /^Off until .* saved only when you turn it on\.$/, ["on", "remove"]],
   ["on, never ran", { on: true, next_run: NEXT }, /^On\. First run: .*28/, ["off", "run", "remove"]],
   ["on, has run", { on: true, next_run: NEXT, ran_at: 5 }, /^On\. Next run: .*28/, ["off", "run", "remove"]],
-  ["on without asking", { on: true, next_run: NEXT, started: true }, /^Turned on without asking\. First run: .*28/,
+  ["on without asking", { on: true, next_run: NEXT, started: true }, /^Started without asking\. First run: .*28/,
     ["off", "run", "remove"]],
   ["waiting for a reason", { why: "outside" }, /^Off until .* may have read a web page .*so it asks\.$/, ["on", "remove"]],
   ["in place of another", { replaces: "Small" }, /^Off until .* takes the place of the job "Small"/, ["on", "remove"]],

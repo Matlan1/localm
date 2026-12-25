@@ -964,7 +964,7 @@ export const I18N_EN = {
   "coder.schedule.private": "Keeps no record of its conversations, like this session. The result of each run is saved.",
   "coder.schedule.failed": "Could not change the job: {error}",
   "coder.schedule.unreadable": "The job could not be read: {error}",
-  "coder.schedule.started": "Turned on without asking. First run: {time}.",
+  "coder.schedule.started": "Started without asking. First run: {time}.",
   "coder.schedule.why.outside": "The coder may have read a web page or other outside content in this conversation, so it asks.",
   "coder.schedule.why.broad": "The job would work in your home folder, on a whole drive or in the folder with LocaLM's data, so the coder asks.",
   "coder.schedule.why.replaced": "This folder was replaced since you chose, so the coder asks.",

@@ -821,7 +821,7 @@
   "coder.schedule.private": "No guarda sus conversaciones, igual que esta sesión. El resultado de cada ejecución sí se guarda.",
   "coder.schedule.failed": "No se pudo cambiar el trabajo: {error}",
   "coder.schedule.unreadable": "No se pudo leer el trabajo: {error}",
-  "coder.schedule.started": "Activado sin preguntar. Primera ejecución: {time}.",
+  "coder.schedule.started": "Iniciado sin preguntar. Primera ejecución: {time}.",
   "coder.schedule.why.outside": "Puede que el coder haya leído una página web u otro contenido externo en esta conversación, por eso pregunta.",
   "coder.schedule.why.broad": "El trabajo se ejecutaría en tu carpeta personal, en una unidad entera o en la carpeta con los datos de LocaLM, por eso el coder pregunta.",
   "coder.schedule.why.replaced": "Esta carpeta se ha reemplazado desde que elegiste, por eso el coder pregunta.",

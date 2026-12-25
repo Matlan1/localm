@@ -821,7 +821,7 @@
   "coder.schedule.private": "Ne garde pas ses conversations, comme cette session. Le résultat de chaque exécution est enregistré.",
   "coder.schedule.failed": "Impossible de modifier la tâche : {error}",
   "coder.schedule.unreadable": "Impossible de lire la tâche : {error}",
-  "coder.schedule.started": "Activée sans demander. Première exécution : {time}.",
+  "coder.schedule.started": "Démarrée sans demander. Première exécution : {time}.",
   "coder.schedule.why.outside": "Le Coder a peut-être lu une page web ou un autre contenu extérieur dans cette conversation, il demande donc.",
   "coder.schedule.why.broad": "La tâche s'exécuterait dans votre dossier personnel, sur un lecteur entier ou dans le dossier des données de LocaLM, le Coder demande donc.",
   "coder.schedule.why.replaced": "Ce dossier a été remplacé depuis votre choix, le Coder demande donc.",

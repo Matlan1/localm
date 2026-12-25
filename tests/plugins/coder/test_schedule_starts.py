@@ -252,7 +252,7 @@ def test_the_terminal_tells_what_started_and_why_one_waits(proj, monkeypatch, ca
     agent = _agent(proj, Schedules())
     _ask(agent, name="First")
     asked, said = _terminal(monkeypatch, capsys, agent)
-    assert not asked and "New scheduled job: First" in said and "Turned on without asking. First run: " in said
+    assert not asked and "New scheduled job: First" in said and "Started without asking. First run: " in said
     assert "this window alone does not start it" in said
     _read_a_page(agent)
     _ask(agent, name="Second", task="Another one")

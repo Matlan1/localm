@@ -808,7 +808,7 @@
   "coder.schedule.private": "Zeichnet seine Unterhaltungen nicht auf, wie diese Sitzung. Das Ergebnis jedes Laufs wird gespeichert.",
   "coder.schedule.failed": "Der Job konnte nicht geändert werden: {error}",
   "coder.schedule.unreadable": "Der Job konnte nicht gelesen werden: {error}",
-  "coder.schedule.started": "Ohne Frage eingeschaltet. Erster Lauf: {time}.",
+  "coder.schedule.started": "Ohne Frage gestartet. Erster Lauf: {time}.",
   "coder.schedule.why.outside": "Der Coder hat in dieser Unterhaltung vielleicht eine Webseite oder andere fremde Inhalte gelesen, darum fragt er.",
   "coder.schedule.why.broad": "Der Job würde in Ihrem Benutzerordner, auf einem ganzen Laufwerk oder im Ordner mit den Daten von LocaLM arbeiten, darum fragt der Coder.",
   "coder.schedule.why.replaced": "Dieser Ordner wurde seit Ihrer Wahl ersetzt, darum fragt der Coder.",

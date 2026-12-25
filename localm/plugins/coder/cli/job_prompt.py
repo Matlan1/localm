@@ -95,7 +95,7 @@ def ask_schedules(agent) -> None:
                 job = _ask_schedule(schedules, job)
             elif job["started"]:
                 _print_schedule(job)
-                print_info(f"  Turned on without asking. First run: {_first_run(job)}. Turn it off with: "
+                print_info(f"  Started without asking. First run: {_first_run(job)}. Turn it off with: "
                            f"localm job disable {job['id']}")
                 _say_if_closed()
             if job and job["on"] and job["answer"] and not job["answer"]["chosen"]:
