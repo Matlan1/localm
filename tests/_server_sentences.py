@@ -21,7 +21,7 @@ VALUES = {
     "' and '.join(('localm rm ' + escape(n) for n, _ in taken))": _MODELS, "removals": _MODELS, "repo_id": ("owner/repo",),
     "tool": ("edit_file",), "parts[0]": ("restored D:\\my b\u00fccher\\a.py (12 lines)", "deleted D:\\my b\u00fccher\\a.py (file was new)"),
     "'; '.join(parts)": ("restored a (1 lines); restored b (2 lines)",), "'; '.join(failures)": ("FAILED to restore c: locked",),
-    "mode": ("ask",), "size": ("3.1",), "job.id": ("job_1",), "kept_stop_hint(job.id)": ("{kept_stop_hint}",), "command": ("localm bug-report",),
+    "mode": ("ask", "off"), "size": ("3.1",), "job.id": ("job_1",), "kept_stop_hint(job.id)": ("{kept_stop_hint}",), "command": ("localm bug-report",),
     "pulls": (_PULL, f"{_PULL}; {_PULL}", f"{_PULL}; {_PULL}; {_PULL}"),
     "why": ("D:\\my b\u00fccher: the indexed folder is not available (deleted, unmounted, or unreadable)",),
 }
@@ -64,6 +64,7 @@ def _gap(node, names, depth, conversion=-1):
 @functools.cache
 def server_sentences():
     """Every text of the server without its colours."""
+    from localm.config import net_off_lead
     from localm.plugins.coder.tools.shell import kept_stop_hint
     said = set()
     for path in sorted((ROOT / "localm").rglob("*.py")):
@@ -76,5 +77,6 @@ def server_sentences():
         for node in ast.walk(tree):
             said.update(text for text in _versions(node, names, 0) or () if len(text) > 20)
     said = {COLOURS.sub("", text).replace("{kept_stop_hint}", kept_stop_hint("job_1")).strip() for text in said}
-    # The music backend puts the reason of its parts behind this lead.
+    # Two leads that stand before a reason of another module.
+    said.add(f"the download was refused: {net_off_lead()}")
     return frozenset(said | {f"Native music generation is not available: {text}" for text in said if text.startswith("the default ACE-Step")})

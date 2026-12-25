@@ -342,6 +342,8 @@ export const REMEDIES = {
       "Nothing was synced: every indexed folder of '{name}' was skipped, so nothing under it was indexed or flagged ({any}{why}). If they are gone for good, localm removes them under \"info\" in the row of the collection on the Knowledge page"] },
     { "to": "remedy.comfyNoVersion", "says": [
       "This managed ComfyUI has no recorded source commit (its source record is missing or unreadable), so a pinned-version update is not possible. Remove it and set it up again to move to the version localm ships"] },
+    { "to": "said.netNoDownload", "says": [
+      "embedding model '{name}' not present and not auto-downloading (net_mode=off); download it once with the Download button on the Knowledge or memory page, or run localm setup-embeddings (with net_mode=off this also needs net_allow_model_downloads), or set net_mode=allow. Memory and Knowledge use keyword (BM25) search until then"] },
     { "to": "remedy.setting", "key": "comfy_workdir", "group": "media", "may": "owner", "says": [
       "Point localm at your ComfyUI install so it can start it for you: localm config comfy_workdir \"<path-to-your-ComfyUI-folder>\""] },
     { "to": "remedy.setting", "key": "comfy_launch_cmd", "group": "media", "may": "owner", "says": [
@@ -421,7 +423,6 @@ export const REMEDIES = {
       "kept the {backend} runtime {name}: no graphics card it can use is in this PC now"] },
     { "to": "said.netNoDownload", "says": [
       "the download was refused: Network access is off (net_mode=off)",
-      "embedding model '{name}' not present and not auto-downloading (net_mode=off); download it once with the Download button on the Knowledge or memory page, or run localm setup-embeddings (with net_mode=off this also needs net_allow_model_downloads), or set net_mode=allow. Memory and Knowledge use keyword (BM25) search until then",
       "Network access is off (net_mode=off), so {any} was not downloaded",
       "Network access is off (net_mode=off), so the Whisper '{name}' speech model is not downloaded (transcription itself runs fully offline once it is)",
       "Network access is off (net_mode=off), so nothing was pulled",
