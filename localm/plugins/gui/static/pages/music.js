@@ -100,13 +100,16 @@ function setV1Visible(v1) {
   }
   for (const node of document.querySelectorAll("#view-music .music-v1-only")) node.hidden = !show;
   refreshV1Inert();
-  for (const [id, key] of [["music-steps", "music.stepsPlaceholder"],
-                           ["music-cfg", "music.cfgPlaceholder"]]) {
+  const values = musicBackend.active === "native" ? musicModelPicker.values() : null;
+  for (const [id, name, key] of [["music-steps", "steps", "music.stepsPlaceholder"],
+                                 ["music-cfg", "cfg", "music.cfgPlaceholder"],
+                                 ["music-shift", "shift", ""]]) {
     const input = $(id);
     if (!input) continue;
     const suffix = show ? "V1" : (musicBackend.active === "native" ? "Native" : "");
-    input.dataset.i18nPlaceholder = `${key}${suffix}`;
-    input.placeholder = t(input.dataset.i18nPlaceholder);
+    input.dataset.i18nPlaceholder = values || !key ? "nativeWorkflows.modelDefault" : `${key}${suffix}`;
+    input.placeholder = values ? t("video.defaultPlaceholder", { value: values[name] })
+      : t(input.dataset.i18nPlaceholder);
   }
 }
 

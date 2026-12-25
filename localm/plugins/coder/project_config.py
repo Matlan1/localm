@@ -38,9 +38,9 @@ language        = "python@3.13"           # the project's language and version
 [toolchains]                              # interpreter or compiler per language;
 python = "/usr/bin/python3.13"            # used only once the project is trusted
 
-``auto_approve``, ``verify``, ``model``, ``memory_file`` and a ``mode`` that records more than
-the user's own coder mode take effect only once the project is trusted
-(hook_trust.py).
+``auto_approve``, ``verify``, ``model``, ``memory_file``, ``[toolchains]`` and a ``mode``
+that records more than the user's own coder mode take effect only once the project is
+trusted (hook_trust.py). KEYS says of every key whether it needs that.
 
 ``model_refs`` is an optional ``{name as written: model id}`` table (the shape
 config.json uses) that lets ``model`` follow a rename; a name with no entry still
@@ -61,6 +61,20 @@ from typing import Any
 
 
 _CONFIG_NAME = ".localcoder/config.toml"
+
+# Every key load_project_config knows. "asks": left out until the project is trusted
+# (``mode`` only when it widens). "alone": asked about by itself and held back where it is
+# used (toolchains.resolve_context). "guards": a change to it asks again in a project that
+# is trusted (hook_trust.guard_digest). "free": starts no program, loosens no protection.
+KEYS: dict[str, str] = {
+    "auto_approve": "asks", "verify": "asks", "model": "asks", "mode": "asks",
+    "memory_file": "asks",
+    "toolchains": "alone",
+    "always_confirm": "guards", "model_refs": "guards",
+    "max_turns": "free", "max_tokens": "free", "temperature": "free",
+    "repeat_penalty": "free", "seed": "free", "diagnostics": "free",
+    "auto_allow_read_only_shell": "free", "compaction_flush": "free", "language": "free",
+}
 
 
 def find_project_config(cwd: Path) -> Path | None:
@@ -172,11 +186,7 @@ def _load_with_trust(cwd: Path, trusted: bool | None):
         return {}, [], None                # genuinely absent: no project config
     raw = read_project_config_file(path)
 
-    _KNOWN = {"model", "max_turns", "auto_approve", "always_confirm",
-              "memory_file", "max_tokens", "temperature", "repeat_penalty", "mode",
-              "seed", "verify", "diagnostics", "auto_allow_read_only_shell",
-              "compaction_flush", "model_refs", "language", "toolchains"}
-    cfg = {k: v for k, v in raw.items() if k in _KNOWN}
+    cfg = {k: v for k, v in raw.items() if k in KEYS}
     if "max_turns" in cfg:
         from .turn_limit import validate_max_turns
         try:
@@ -196,7 +206,7 @@ def _load_with_trust(cwd: Path, trusted: bool | None):
                 "project config %s: repeat_penalty must be a positive number, "
                 "got %r; using the default", path, rp)
             del cfg["repeat_penalty"]
-    gated = [k for k in ("auto_approve", "verify", "model", "memory_file") if k in cfg]
+    gated = [k for k, kind in KEYS.items() if kind == "asks" and k != "mode" and k in cfg]
     widening = "mode" in cfg and mode_widens(cfg["mode"])
     if not gated and not widening:
         return cfg, [], path

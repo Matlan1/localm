@@ -74,7 +74,7 @@ export async function refreshLanguages() {
   } else {
     info.textContent = t("coder.setup.languageNoneDetected");
   }
-  for (const note of d.notes || []) info.textContent += " " + note;
+  for (const note of d.notes || []) info.textContent += " " + pageText(note);
   renderParts(Array.isArray(d.parts) ? d.parts : []);
   if (d.missing_python && install) {
     languageState.missing = d.missing_python;

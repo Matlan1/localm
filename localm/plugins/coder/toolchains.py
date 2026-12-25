@@ -944,11 +944,14 @@ def _short_version(language: str, version: str) -> str:
     return version
 
 
+def program_path(base: Path, path: str) -> str:
+    """The program *path* names: ``~`` expanded, a relative one below *base*."""
+    return os.path.abspath(os.path.join(base, os.path.expanduser(path)))
+
+
 def _probe_entry(cwd: Path, folder: str, name: str, path: str, origin: str) -> Toolchain:
-    full = os.path.expanduser(path)
-    if not os.path.isabs(full):
-        full = str(Path(cwd) / full)
-    return Toolchain(name, os.path.abspath(full), probe_version(name, full), origin)
+    full = program_path(cwd, path)
+    return Toolchain(name, full, probe_version(name, full), origin)
 
 
 def resolve_context(cwd: Path, settings: Optional[LanguageSettings] = None, *,
@@ -959,9 +962,10 @@ def resolve_context(cwd: Path, settings: Optional[LanguageSettings] = None, *,
 
     Every toolchain path the user gave is probed now; a path that cannot be
     used raises :class:`ToolchainError` (the session must not start with it).
-    A ``[toolchains]`` path from the project config is probed only when the
-    project is trusted (*trusted*, else ``hook_trust.project_trusted``);
-    otherwise it is left out and a note says so. A *restricted* session runs
+    A ``[toolchains]`` path from the project config is looked at and probed only when
+    the user said yes to that table (*trusted*, else ``hook_trust.own_allowed``);
+    otherwise it is left out and a note says so. A relative one counts from the project
+    folder that holds the config. A *restricted* session runs
     no toolchain program: a user path raises :class:`ToolchainError` and a
     ``[toolchains]`` path is left out with a note. A Python version the user
     typed that differs from what the interpreter reports is noted; the
@@ -988,8 +992,8 @@ def resolve_context(cwd: Path, settings: Optional[LanguageSettings] = None, *,
             "not used: a restricted session runs no program.")
     elif project_chains:
         if trusted is None:
-            from .hook_trust import project_trusted
-            trusted = project_trusted(Path(cwd))
+            from .hook_trust import TOOLCHAINS, own_allowed
+            trusted = own_allowed(Path(cwd), TOOLCHAINS)
         ctx.trusted = bool(trusted)
         if not trusted:
             names = ", ".join((f"{f}/" if f else "") + n for f, n, _ in project_chains)
@@ -997,9 +1001,12 @@ def resolve_context(cwd: Path, settings: Optional[LanguageSettings] = None, *,
                 f"The project's [toolchains] entry ({names}) in .localcoder/config.toml "
                 "is ignored until you trust this project (localm coder --trust-hooks).")
         else:
+            from .project_config import find_project_config
+            config = find_project_config(Path(cwd))
+            base = config.resolve().parent.parent if config is not None else Path(cwd)
             for folder, name, path in project_chains:
                 try:
-                    user[(folder, name)] = _probe_entry(Path(cwd), folder, name, path,
+                    user[(folder, name)] = _probe_entry(base, folder, name, path,
                                                         "project [toolchains]")
                 except ToolchainError as e:
                     raise ToolchainError(

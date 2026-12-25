@@ -142,7 +142,8 @@ def test_settings_only_trust_prompt_does_not_say_run_them():
     from types import SimpleNamespace
     from localm.plugins.coder.cli import hooks_cli
     hooks = SimpleNamespace(has_commands=lambda: False, has_mcp=lambda: False,
-                            has_hooks=lambda: False, has_project_items=lambda: True)
+                            has_hooks=lambda: False, has_project_items=lambda: True,
+                            needs_trust=lambda: True, trusted=False, own={})
     seen = {}
 
     def fake_input(prompt):

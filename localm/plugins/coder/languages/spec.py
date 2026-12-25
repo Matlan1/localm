@@ -14,9 +14,7 @@ from typing import Mapping, Optional
 #   syntax    checked with the language's grammar after an edit
 #   cut_off   scanned for a text that stops in the middle
 #   reminded  the model is asked to test it after a change; where test files are known, those that cover it run before "done"
-#   lint      given to the project's linters
-USES = ("counted", "file", "text", "syntax", "cut_off", "reminded", "lint")
-NO_TESTS = ("lint",)
+USES = ("counted", "file", "text", "syntax", "cut_off", "reminded")
 
 
 def left_out(endings: tuple[str, ...], *uses: str) -> dict[str, tuple[str, ...]]:
@@ -86,17 +84,66 @@ class TestTool:
         return self.runner or self.name
 
 
+# How linters report a problem: with the file on the same line, or on lines below the name of the file.
+PLACED = (r"^[ \t]*(?P<file>(?:[A-Za-z]:)?[^\s:][^:\n]*\.\w+):(?P<line>\d+):\d+[: -]+(?!\W*note: )(?P<rest>\S.*)$",
+          r"^[ \t]+(?P<line>\d+):\d+[ \t]+(?P<rest>(?:error|warning)[ \t].+)$")
+
+
 @dataclass(frozen=True)
 class Linter:
-    """One linter. A project uses it when one of its *files* is there, a file
-    has the section named in *sections*, or a JSON file the key named in *keys*.
-    ``family`` is the test family (``Language.test_family``) whose files it
-    reads."""
+    """One linter or formatter. ``name`` is its fixed id. ``languages`` are those whose files it reads. A project uses it
+    when one of its *files* is there, a file has the section named in *sections*, a JSON file the key named in *keys*,
+    or the text of a file matches its pattern in *says*. These files and *reads*, in the folder of a changed file or
+    above, are its settings.
+
+    ``start`` is what starts it, with *args* behind: ``python`` (a module of the project's Python), ``ruff``, ``node``
+    (from node_modules), ``gradle``, ``maven``, else a program on PATH. The ``{words}`` in *args* are filled in. ``over``
+    is what it is given: the ``files``, ``each`` in a run of its own, their ``folders``, or nothing (``project``). With
+    ``formats`` it prints the file from its input as it should be. *args* and ``env`` keep it from changing a file and
+    from downloading. It is not started when its settings make it do so all the same: when they match one of ``unless``,
+    each with the reason, or set one of ``reports``, the keys and elements that name a file it writes, to a place outside
+    of the build folders.
+
+    ``finding`` holds the patterns of a problem; one with a group ``mild`` counts only where the settings match
+    ``strict``. Exit code 0 means that there is none, unless it ``warns``. After a line ``idle`` matches nothing counts as
+    checked, unless its group ``own`` stands in the settings; after one ``stops`` matches only the problems do.
+    ``skips`` matches a line about a file it leaves out. ``instead`` gives a reason to say in place of a line of the program
+    that it matches, with which nothing was checked.
+
+    A file without a problem is clean when the program shows that it looked at it: the lines ``count`` matches add up to
+    the number of files, or ``names`` matches the file in the output, in a ``record`` the program writes into its build
+    folder, or, for each unit of Rust in a line that ``units`` matches, as its first file or in the list beside it. An
+    entry with neither does not say which files it looks at.
+
+    ``code`` says whether it runs code of the project: ``always``, ``never``, or ``inside`` when the program lies in the
+    project. ``builds`` is set when it runs through the build of the project."""
     name: str
-    family: str
-    files: tuple[str, ...]
+    languages: tuple[str, ...]
+    start: str
+    args: tuple[str, ...] = ()
+    files: tuple[str, ...] = ()
     sections: Mapping[str, str] = field(default_factory=dict)
     keys: Mapping[str, str] = field(default_factory=dict)
+    says: Mapping[str, str] = field(default_factory=dict)
+    reads: tuple[str, ...] = ()
+    over: str = "files"
+    formats: bool = False
+    env: Mapping[str, str] = field(default_factory=dict)
+    unless: tuple[tuple[str, str], ...] = ()
+    reports: tuple[str, ...] = ()
+    finding: tuple[str, ...] = PLACED
+    strict: str = ""
+    warns: bool = False
+    idle: str = ""
+    stops: str = ""
+    skips: str = ""
+    instead: tuple[tuple[str, str], ...] = ()
+    count: str = ""
+    names: str = ""
+    record: tuple[str, ...] = ()
+    units: str = ""
+    code: str = "always"
+    builds: bool = False
 
 
 @dataclass(frozen=True)

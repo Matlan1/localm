@@ -486,8 +486,10 @@ def image_cmd(prompt, negative, guidance, cfg, seed, input_image, denoise,
                    ".flac with ComfyUI]")
 @click.option("--seed", type=int, default=None, help="Reproducible seed.")
 @click.option("--steps", type=int, default=None,
-              help="Sampler steps (default 50 with ComfyUI, 8 natively, 60 with ACE-Step v1).")
-@click.option("--cfg", type=float, default=None, help="Guidance (default 5.0 with ComfyUI, 15 with ACE-Step v1).")
+              help="Sampler steps (default: 8 with a turbo model, 50 with a base or SFT model, "
+                   "60 with ACE-Step v1, 50 with ComfyUI).")
+@click.option("--cfg", type=float, default=None, help="Guidance (default: 1 with a turbo model, 7 with a base or SFT model, "
+                   "15 with ACE-Step v1, 5 with ComfyUI).")
 @click.option("--diffusion-model", default=None,
               help="Registered model to use as the diffusion model for this song, instead "
                    "of Settings > Media > Music (an ACE-Step v1 checkpoint or transformer "

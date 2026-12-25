@@ -889,7 +889,11 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
         if not arg:
             print_info("Usage: /forget <pattern>")
         else:
-            p, n = agent.forget(arg)
+            try:
+                p, n = agent.forget(arg)
+            except OSError as e:
+                print_error(f"forget failed: {e}")
+                return False
             if p is None:
                 print_info("No memory file found.")
             elif n == 0:

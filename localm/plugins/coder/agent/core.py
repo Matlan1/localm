@@ -551,6 +551,10 @@ class Agent(
         # last_tool: str}. The first-seen original is kept so session_diff()
         # can show the cumulative change, not just the last edit.
         self._changed_files: dict[str, dict] = {}
+        # What changed while checks of the project ran, in no way a change of the agent: the name of the check, whether it
+        # goes through the build, the rel paths. Those of the running task start at _checks_counted_from.
+        self._changed_by_checks: list[tuple[str, bool, tuple[str, ...]]] = []
+        self._checks_counted_from = 0
         # Notes the pre-compaction flush kept, oldest first; re-pinned into every
         # compaction summary verbatim (see context._compact_history).
         self._durable_notes: list[str] = []
@@ -986,6 +990,7 @@ class Agent(
         its current trust, and, in a session that said what the model is given of
         the notes, say a change. Returns whether anything was re-read."""
         applied = self._apply_project_files(interactive)
+        applied = self._apply_own_items() or applied
         applied = self._sync_notes() or applied
         shown = interactive or self.on_event is not None
         if shown and "_notes_said" in self.__dict__ and (notes := self.notes_news()):
@@ -993,6 +998,45 @@ class Agent(
                 print_info(notes[2])
             self._emit("info", code=notes[0], file=notes[1], text=notes[2])
         return applied
+
+    def _apply_own_items(self) -> bool:
+        """Take up a change in which own items of the project wait (ToolHooks.describe_own):
+        resolve its ``[toolchains]`` again, beside the programs the user chose, and read the
+        project notes again. Returns whether it changed."""
+        hooks = getattr(self, "_tool_hooks", None)
+        if hooks is None or self.restricted or self.parent is not None:
+            return False
+        hooks.refresh_trust()
+        waiting = hooks.describe_own(True)
+        if waiting == self._own_waiting:
+            return False
+        self._own_waiting = waiting
+        from dataclasses import replace
+
+        from ..hook_trust import TOOLCHAINS, own_allowed
+        from ..project_config import ProjectConfigUnreadable, load_project_config
+        from ..toolchains import ToolchainError, resolve_context, settings_from_config
+        old = self.language_context
+        typed = {k: tool for k, tool in old.user_toolchains.items()
+                 if tool.origin == "set by the user"}
+        plain = replace(old.settings, toolchains=(), config_languages=(), config_toolchains=())
+        try:
+            langs, chains = settings_from_config(load_project_config(self.cwd))
+            plain = replace(plain, config_languages=langs)
+            ctx = resolve_context(
+                self.cwd, replace(plain, config_toolchains=tuple(
+                    c for c in chains if c[:2] not in typed)),
+                trusted=hooks.allowed(TOOLCHAINS) and own_allowed(self.cwd, TOOLCHAINS))
+        except (ProjectConfigUnreadable, ToolchainError, ValueError) as e:
+            _agent.print_warning(f"Language settings: {e}", to_stderr=True)
+            ctx = resolve_context(self.cwd, plain)
+        ctx.settings = replace(ctx.settings, toolchains=old.settings.toolchains)
+        ctx.user_toolchains.update(typed)
+        self._language_context = ctx
+        self._load_notes()
+        self._rebuild_system_prompt()
+        self._restart_record()
+        return True
 
     def _apply_project_files(self, interactive: bool) -> bool:
         """Bring the project's trust-gated files in line with its current trust
@@ -1061,6 +1105,7 @@ class Agent(
         finally:
             deferred = getattr(self, "_mcp_deferred", None)
             hooks = self._tool_hooks
+            self._own_waiting: list = hooks.describe_own(True) if hooks is not None else []
             if deferred is not None and hooks is not None:
                 from ..hook_trust import config_key
                 if config_key(hooks.config_path) == config_key(deferred.config_path):
