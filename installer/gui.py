@@ -388,7 +388,7 @@ class StopSetup(StepFailed):
 # Whether uv verifies against the platform's certificate store
 # (UV_SYSTEM_CERTS=1). Turned off (false) for the rest of the run after a certificate
 # error, the console installers' fallback to uv's bundled roots.
-_CERTS = {"system": os.environ.get("UV_SYSTEM_CERTS") != "false"}
+_CERTS = {"system": True}
 
 
 def uv_argv(*args: str) -> list[str]:

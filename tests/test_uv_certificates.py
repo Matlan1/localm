@@ -153,6 +153,15 @@ def test_bat_opening_the_window_tries_uvs_own_list_once(tmp_path, monkeypatch, c
     assert out.returncode == code
 
 
+@retry.windows_only
+def test_bat_the_kept_output_of_a_window_that_never_opened_has_both_tries(tmp_path, monkeypatch):
+    monkeypatch.setattr(window_bat, "_STUB_WINDOW", window_bat._STUB_WINDOW.replace(
+        "echo WINDOW-UV=!UVEXE!\r\n", "echo WINDOW-UV=!UVEXE!\r\necho WINDOW-CERTS=!UV_SYSTEM_CERTS!\r\n"))
+    clone, _system, _home, _out = window_bat._run(tmp_path, codes="2 2", hidden=True)
+    kept = (clone / ".localm-setup-gui.log").read_text(encoding="utf-8", errors="replace")
+    assert "WINDOW-CERTS=1" in kept and "WINDOW-CERTS=false" in kept, kept
+
+
 def _window(monkeypatch, tmp_path):
     spec = importlib.util.spec_from_file_location("gui_uv_certificates", retry.ROOT / "installer" / "gui.py")
     gui = importlib.util.module_from_spec(spec)
@@ -162,10 +171,10 @@ def _window(monkeypatch, tmp_path):
     return gui
 
 
-def test_the_window_goes_on_with_the_list_it_was_opened_with(tmp_path, monkeypatch):
+def test_the_window_asks_the_system_first_whatever_it_was_opened_with(tmp_path, monkeypatch):
     monkeypatch.setenv("UV_SYSTEM_CERTS", "false")
     gui = _window(monkeypatch, tmp_path)
-    assert gui._env_for(gui.Plan())["UV_SYSTEM_CERTS"] == "false"
+    assert gui._env_for(gui.Plan())["UV_SYSTEM_CERTS"] == "1"
 
 
 def test_localm_started_from_the_window_does_not_keep_setups_choice(tmp_path, monkeypatch):
