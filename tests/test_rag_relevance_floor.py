@@ -123,7 +123,7 @@ class TestFloorBeforeTopK:
     judged by ``RELEVANCE_FLOORS``; a chunk ranked below them needs the stricter
     ``DEEP_RELEVANCE_FLOORS``."""
 
-    Q = "which web search result pages are quoted"
+    Q = "which web pages are quoted for the turbine maintenance budget"
     DEEP_STRONG = DEEP_RELEVANCE_FLOORS[BGE][0]
 
     def _embed(self, cos_gpu):
@@ -193,14 +193,17 @@ class TestFloorBeforeTopK:
 
 
 class TestKeywordCoverageBasis:
-    def test_one_matching_word_in_a_sentence_is_not_enough(self, tmp_path):
+    def test_one_matching_word_beside_another_topic_is_not_enough(self, tmp_path):
         coll = _collection(tmp_path)
-        q = "tell me about the release please"
+        q = "tell me about the release party please"
         extra_i = [c["text"] for c in coll._chunks].index(EXTRA)
-        assert coll._lexical_index().coverage(q, [extra_i]) == [1.0]
         assert coll._lexical_index().matched_terms(q, [extra_i]) == [1]
         assert _texts(coll.query(q, k=4)) == [EXTRA]
         assert coll.query(q, k=4, relevant_only=True) == []
+
+    def test_a_sentence_about_one_word_passes_on_it(self, tmp_path):
+        coll = _collection(tmp_path)
+        assert _texts(coll.query("tell me about the release please", k=4, relevant_only=True)) == [EXTRA]
 
     def test_a_single_word_query_passes_on_its_one_match(self, tmp_path):
         coll = _collection(tmp_path)
@@ -215,7 +218,7 @@ class TestKeywordCoverageBasis:
     def test_chunk_without_a_vector_follows_the_same_rule(self, tmp_path):
         coll = _collection(tmp_path)
         coll._vectors[[c["text"] for c in coll._chunks].index(EXTRA)] = None
-        q = "tell me about the release please"
+        q = "tell me about the release party please"
         embed = _embedder({q: _query_vec(cos_gpu=0.0)})
         assert coll.query(q, k=4, embed_fn=embed, relevant_only=True) == []
         assert _texts(coll.query("release notes", k=4, embed_fn=_embedder(
@@ -669,7 +672,7 @@ class TestWordsNoFileHolds:
 class TestKeywordChunksBelowTheTop:
     def test_a_lower_ranked_chunk_needs_more_of_the_words(self, tmp_path):
         coll = _collection(tmp_path)
-        q = "web search web search rocm runtime gpu"
+        q = "web result web result rocm runtime gpu"
         texts = [c["text"] for c in coll._chunks]
         cov = coll._lexical_index().coverage(q, [texts.index(GPU)])[0]
         assert LEXICAL_RELEVANCE_COVERAGE <= cov < DEEP_LEXICAL_RELEVANCE_COVERAGE, cov

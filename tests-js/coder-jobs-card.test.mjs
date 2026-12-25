@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The coder's background jobs in the GUI: the approval card for stopping a kept
-// job (its banner, no always-allow), a job row (state, address, keep / let go /
-// stop through /api/coder/jobs), the kept-jobs list and its banner for a key
-// that may not use background jobs, and the card a job that opened a port
-// shows in the session.
+// job (its banner, no always-allow), a job's line in the window "Background"
+// (address, how long it runs, keep / let go / stop through /api/coder/jobs), the
+// kept-jobs list and its banner for a key that may not use background jobs, and
+// the line of a server in the session: every state it can have, live and replayed.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -71,7 +71,8 @@ test("a running job row shows its state and address, and its buttons reach the r
     id: "job_k", label: "python -m http.server 8765", state: "running",
     disposition: "keep", ports: [{ url: "http://127.0.0.1:8765" }],
   }, (action) => done.push(action));
-  assert.equal(row.querySelector(".job-state").textContent, "kept");
+  assert.equal(row.querySelector("b").textContent, "python -m http.server 8765");
+  assert.match(row.textContent, /until LocaLM stops/);
   const link = row.querySelector(".job-addresses a");
   assert.equal(link.getAttribute("href"), "http://127.0.0.1:8765");
   assert.equal(link.rel, "noopener noreferrer");
@@ -84,8 +85,8 @@ test("a running job row shows its state and address, and its buttons reach the r
   assert.ok(disp, calls.map((c) => c.url).join(","));
   assert.equal(disp.method, "POST");
   assert.deepEqual(JSON.parse(disp.body), { disposition: "with_run" });
-  // After an action the row's buttons stay disabled until the caller redraws.
-  assert.ok(row.querySelector("button[data-action=stop]").disabled);
+  assert.ok(row.querySelector("button[data-action=keep]"), "the row shows what the answer changed");
+  assert.match(row.textContent, /stops with this session/);
   const again = window.buildCoderJobRow({ id: "job_k", label: "x", state: "running",
                                           disposition: "keep", ports: [] },
                                         (action) => done.push(action));
@@ -101,7 +102,7 @@ test("a job that is not kept offers Keep running", async () => {
   const { window } = loadApp({ fetchImpl });
   const row = window.buildCoderJobRow(
     { id: "job_p", label: "x", state: "running", disposition: "with_run", ports: [] });
-  assert.equal(row.querySelector(".job-state").textContent, "running");
+  assert.match(row.textContent, /stops with this session/);
   row.querySelector("button[data-action=keep]").click();
   await tick();
   const disp = calls.find((c) => c.url.endsWith("/job_p/disposition"));
@@ -111,10 +112,10 @@ test("a job that is not kept offers Keep running", async () => {
 test("an ended job has no buttons and a label is text, never markup", () => {
   const { window } = loadApp();
   const row = window.buildCoderJobRow({ id: "job_e", label: "<img src=x onerror=alert(1)>",
-                                        state: "done", ports: [] });
+                                        state: "done", elapsed: 3, left: 0, ports: [] });
   assert.equal(row.querySelector("button"), null);
   assert.equal(row.querySelector("img"), null);
-  assert.equal(row.querySelector(".row").textContent, "<img src=x onerror=alert(1)>");
+  assert.equal(row.querySelector("b").textContent, "<img src=x onerror=alert(1)>");
 });
 
 test("a non-http address is shown as text, not a link", () => {
@@ -130,13 +131,14 @@ test("the kept list shows kept jobs not already listed, and a banner on 403", as
     { id: "job_a", label: "a", state: "running", disposition: "keep", ports: [] },
     { id: "job_b", label: "b", state: "running", disposition: "with_run", ports: [] },
     { id: "job_c", label: "c", state: "running", disposition: "keep", ports: [] },
-    { id: "job_d", label: "d", state: "done", disposition: "keep", ports: [] },
+    { id: "job_d", label: "d", state: "done", disposition: "keep", left: 0, ports: [] },
+    { id: "job_e", label: "e", state: "killed", disposition: "keep", elapsed: 1, left: 2, ports: [] },
   ] } } });
   const { window } = loadApp({ fetchImpl });
   const box = window.document.createElement("div");
   await window.renderKeptJobs(box, new Set(["job_c"]));
   const ids = [...box.querySelectorAll(".coder-job")].map((r) => r.dataset.jobId);
-  assert.deepEqual(ids, ["job_a"]);
+  assert.deepEqual(ids, ["job_a", "job_e"], "a stop that left programs behind stays in the list");
 
   const denied = recorder({ "/api/coder/jobs": { status: 403, body: { detail: "no" } } });
   const second = loadApp({ fetchImpl: denied.fetchImpl });
@@ -147,118 +149,338 @@ test("the kept list shows kept jobs not already listed, and a banner on 403", as
   assert.equal(box2.querySelector("button"), null);
 });
 
-test("a job that opened a port gets one card in the session with Keep and Stop", async () => {
-  const { fetchImpl } = recorder({ "/api/coder/jobs/job_p": { body: {
-    id: "job_p", label: "npm run dev", state: "running", disposition: "with_run",
-    ports: [{ url: "http://127.0.0.1:5173" }] } } });
-  const { window } = loadApp({ fetchImpl });
-  const s = session();
-  s.feedEl = window.document.createElement("div");
-  s.pendingCards = [];
-  s.eventLog = [];
-  const ev = { type: "job_port", job_id: "job_p", open: true, port: 5173,
-               url: "http://127.0.0.1:5173", proven: true };
-  window.handleCoderEvent(s, ev);
-  window.handleCoderEvent(s, ev);
-  await tick();
-  const cards = s.feedEl.querySelectorAll(".job-port-card");
-  assert.equal(cards.length, 1, "a second event for the same job added a card");
-  const card = cards[0];
-  assert.ok(card.querySelector("button[data-action=keep]"));
-  assert.ok(card.querySelector("button[data-action=stop]"));
-  assert.equal(card.querySelector(".always-allow"), null);
-  assert.match(card.textContent, /npm run dev/);
-  assert.match(card.textContent, /http:\/\/127\.0\.0\.1:5173/);
-  window.handleCoderEvent(s, { ...ev, job_id: "job_q", open: false });
-  assert.equal(s.feedEl.querySelectorAll(".job-port-card").length, 1);
-});
+const URL_P = "http://127.0.0.1:5173";
+const AT = "127.0.0.1:5173";
+const RECORD = { id: "job_p", label: "npm run dev", state: "running", disposition: "with_run",
+                 left: 0, result: null, elapsed: 4, ports: [{ url: URL_P }] };
+const PORT = { type: "job_port", job_id: "job_p", open: true, port: 5173, url: URL_P, proven: true };
 
-function portCard(window, s, extra = {}) {
-  s.feedEl = window.document.createElement("div");
-  s.pendingCards = [];
-  s.eventLog = [];
-  window.handleCoderEvent(s, { type: "job_port", job_id: "job_p", open: true, port: 5173,
-                               url: "http://127.0.0.1:5173", proven: true, ...extra });
-  return s.feedEl.querySelector(".job-port-card");
+/** A session whose server answers `server.job` (a record, or a number for a refusal)
+ *  and, to an answer, `server.reply(action, body)`. `server.hold()` keeps the next
+ *  read of the job waiting until the function it returns is called. */
+async function serverLine({ job = RECORD, event = {}, reply } = {}) {
+  const server = { job, reads: 0, sent: [], reply: reply || ((action) => ({
+    ...server.job, ...(action === "stop" ? { state: "killed" } : { disposition: action }),
+    answer: { scope: "job", remembered: false, note: "" } })) };
+  let gate = null;
+  server.hold = () => { let open; gate = new Promise((r) => { open = r; }); return open; };
+  const fetchImpl = async (url, opts = {}) => {
+    const say = (body, status = 200) => ({ ok: status < 300, status, statusText: String(status),
+                                           json: async () => body, text: async () => "" });
+    if (!String(url).includes("/api/coder/jobs/job_p")) return say({});
+    if (opts.method === "POST") {
+      const body = opts.body ? JSON.parse(opts.body) : {};
+      const action = String(url).endsWith("/stop") ? "stop" : body.disposition;
+      server.sent.push([action, body.scope || "job"]);
+      const got = await server.reply(action, body);
+      return typeof got === "number" ? say({ detail: "no" }, got) : say((({ answer, ...now }) => {
+        server.job = { ...server.job, ...now };
+        return got;
+      })(got));
+    }
+    server.reads += 1;
+    const now = server.job;
+    if (gate) { const wait = gate; gate = null; await wait; }
+    return typeof now === "number" ? say({ detail: "no" }, now) : say(now);
+  };
+  const { window } = loadApp({ fetchImpl });
+  const s = { ...session(), feedEl: window.document.createElement("div"), pendingCards: [], eventLog: [] };
+  window.document.body.appendChild(s.feedEl);
+  const tell = async (ev) => { window.handleCoderEvent(s, ev); await tick(); };
+  await tell({ ...PORT, ...event });
+  const line = s.feedEl.querySelector(".job-port-card");
+  return { window, s, line, server, tell,
+    title: () => line.querySelector("b").textContent,
+    facts: () => [...line.querySelectorAll(".notice-facts > *")].map((f) => (f.tagName === "SELECT" ? "?" : f.textContent)),
+    buttons: () => [...line.querySelectorAll("button")].map((b) => b.dataset.action),
+    icon: () => line.querySelector("[data-icon-name]").dataset.iconName,
+    click: async (action) => { line.querySelector(`button[data-action=${action}]`).click(); await tick(); } };
 }
 
-const running = { "/api/coder/jobs/job_p": { body: {
-  id: "job_p", label: "npm run dev", state: "running", disposition: "with_run",
-  ports: [{ url: "http://127.0.0.1:5173" }] } } };
+const CMD = "npm run dev";
+const STATES = [
+  ["runs", {}, {}, "web", "Server running", [AT, CMD, "stops with this session", "?"], ["keep", "stop"]],
+  ["is kept", { disposition: "keep" }, {}, "web", "Server kept running", [AT, CMD, "until LocaLM stops", "?"], ["unkeep", "stop"]],
+  ["is kept by the project's choice", { disposition: "keep" }, { decided: "keep", level: "project" }, "web",
+    "Server kept running", [AT, CMD, "by your choice for this project"], ["unkeep", "stop"]],
+  ["is kept by the session's choice", { disposition: "keep" }, { decided: "keep", level: "session" }, "web",
+    "Server kept running", [AT, CMD, "by your choice for this session"], ["unkeep", "stop"]],
+  ["stops with its run by the setting", {}, { decided: "stop", level: "setting" }, "web",
+    "Server running", [AT, CMD, "stops with this session", "by your choice in the settings"], ["keep", "stop"]],
+  ["was let go after an earlier choice kept it", {}, { decided: "keep", level: "project" }, "web",
+    "Server running", [AT, CMD, "stops with this session", "?"], ["keep", "stop"]],
+  ["was stopped", { state: "killed", result: { exit_code: 1 } }, {}, "stop", "Server stopped", [CMD], []],
+  ["ended by itself", { state: "done", result: { exit_code: 0 } }, {}, "stop", "The server has ended", [CMD], []],
+  ["ended with an error", { state: "done", result: { exit_code: 3 } }, {}, "stop", "The server has ended", [CMD, "exit 3"], []],
+  ["was not fully stopped", { state: "killed", left: 1 }, {}, "warning", "The server was not fully stopped",
+    [CMD, "1 program still runs"], ["stop"]],
+  ["could not be stopped", { state: "failed", left: 2 }, {}, "warning", "The server was not fully stopped",
+    [CMD, "2 programs still run"], ["stop"]],
+  ["could not be checked after its stop", { state: "killed", left: null }, {}, "warning", "The server was not fully stopped",
+    [CMD, "It could not be checked whether all its programs have ended."], []],
+];
+for (const [name, change, event, icon, title, facts, buttons] of STATES) {
+  test(`the line of a server that ${name}`, async () => {
+    const v = await serverLine({ job: { ...RECORD, ...change }, event });
+    assert.equal(v.title(), title);
+    assert.deepEqual(v.facts(), facts);
+    assert.deepEqual(v.buttons(), buttons);
+    assert.equal(v.icon(), icon);
+    assert.equal(v.line.querySelector("button.btn-primary"), null, "no loud button in a line");
+  });
+}
 
-test("the port card offers this job, this session and always in this project", async () => {
-  const { fetchImpl } = recorder(running);
-  const { window } = loadApp({ fetchImpl });
-  const card = portCard(window, session());
-  await tick();
-  const select = card.querySelector("select.job-scope-select");
-  assert.ok(select, "no scope choice on the card");
-  assert.deepEqual([...select.options].map((o) => o.value), ["job", "session", "project"]);
-  assert.equal(select.value, "job", "the narrowest scope is the default");
-  assert.deepEqual([...select.options].map((o) => o.textContent),
-                   ["This job", "This session", "Always in this project"]);
+test("a key without the right sees the address and why it has no buttons, and that the server ended", async () => {
+  const v = await serverLine({ job: 403 });
+  assert.deepEqual([v.title(), v.icon()], ["A server is running", "warning"]);
+  assert.deepEqual(v.facts(), [AT, "This key cannot keep or stop it."]);
+  assert.deepEqual(v.buttons(), []);
+  await v.tell({ type: "job_changed", job_id: "job_p", state: "running" });
+  assert.equal(v.title(), "A server is running");
+  await v.tell({ type: "job_changed", job_id: "job_p", state: "done" });
+  assert.equal(v.title(), "The server has ended");
+  assert.deepEqual([v.facts(), v.buttons()], [[], []]);
 });
 
-test("Keep running with the session scope and Stop with the project scope send their scope", async () => {
-  const kept = recorder({ "/disposition": { body: {
-    id: "job_p", answer: { scope: "session", remembered: true, note: "" } } } });
-  const a = loadApp({ fetchImpl: kept.fetchImpl });
-  const cardA = portCard(a.window, session());
-  await tick();
-  const selA = cardA.querySelector("select.job-scope-select");
-  selA.value = "session";
-  cardA.querySelector("button[data-action=keep]").click();
-  await tick();
-  const disp = kept.calls.find((c) => c.url.endsWith("/job_p/disposition"));
-  assert.deepEqual(JSON.parse(disp.body), { disposition: "keep", scope: "session" });
-  assert.ok(cardA.classList.contains("answered"));
-  assert.match(cardA.querySelector(".job-remembered").textContent, /later jobs of this session/);
-  assert.equal(cardA.querySelector("select"), null, "the scope choice stayed after the answer");
-
-  const stopped = recorder({ "/stop": { body: {
-    id: "job_p", outcome: "killed", answer: { scope: "project", remembered: true, note: "" } } } });
-  const b = loadApp({ fetchImpl: stopped.fetchImpl });
-  const cardB = portCard(b.window, session());
-  await tick();
-  cardB.querySelector("select.job-scope-select").value = "project";
-  cardB.querySelector("button[data-action=stop]").click();
-  await tick();
-  const stop = stopped.calls.find((c) => c.url.endsWith("/job_p/stop"));
-  assert.deepEqual(JSON.parse(stop.body), { scope: "project" });
-  assert.match(cardB.querySelector(".job-remembered").textContent, /every later job in this project/);
+test("a key without the right is told of programs a stop left running", async () => {
+  const v = await serverLine({ job: 403 });
+  await v.tell({ type: "job_changed", job_id: "job_p", state: "killed", left: 1 });
+  assert.deepEqual([v.title(), v.facts(), v.buttons()],
+    ["The server was not fully stopped", ["1 program still runs"], []]);
 });
 
-test("FIRES-CONTROL: the default scope sends no scope at all", async () => {
-  const { calls, fetchImpl } = recorder({ ...running, "/disposition": { body: {} } });
-  const { window } = loadApp({ fetchImpl });
-  const card = portCard(window, session());
-  await tick();
-  card.querySelector("button[data-action=keep]").click();
-  await tick();
-  const disp = calls.find((c) => c.url.endsWith("/job_p/disposition"));
-  assert.deepEqual(JSON.parse(disp.body), { disposition: "keep" });
-  assert.equal(card.querySelector(".job-remembered"), null);
+test("a stopped server whose record is gone stays stopped, and nothing is promised about its programs", async () => {
+  for (const [left, title, facts] of [[0, "Server stopped", [CMD]],
+    [1, "The server was not fully stopped", [CMD, "It could not be checked whether all its programs have ended."]]]) {
+    const v = await serverLine({ job: { ...RECORD, state: "killed", left } });
+    v.server.job = 404;
+    await v.tell({ type: "job_changed", job_id: "job_p", state: "killed", left });
+    assert.deepEqual([v.title(), v.facts(), v.buttons()], [title, facts, []]);
+  }
 });
 
-test("a job the session's or project's choice already decided says so and asks no scope", async () => {
-  const { fetchImpl } = recorder({ "/api/coder/jobs/job_p": { body: {
-    id: "job_p", label: "x", state: "running", disposition: "keep",
-    ports: [{ url: "http://127.0.0.1:5173" }] } } });
-  const { window } = loadApp({ fetchImpl });
-  const card = portCard(window, session(), { decided: "keep", level: "project" });
-  await tick();
-  assert.equal(card.querySelector("select"), null);
-  assert.match(card.querySelector(".job-decided").textContent, /Kept by your project choice/);
-  assert.ok(card.querySelector("button[data-action=unkeep]"), "the choice cannot be overridden");
+test("a sub-agent in the window says what it is and that it failed or was stopped", () => {
+  const { window } = loadApp();
+  const facts = (job) => [...window.buildCoderJobRow({ id: "job_a", kind: "agent", label: "look", elapsed: 2,
+    left: 0, ports: [], ...job }).querySelectorAll(".notice-facts > *")].map((f) => f.textContent);
+  assert.deepEqual(facts({ state: "running" }), ["sub-agent", "job_a", "stops with this session"]);
+  assert.deepEqual(facts({ state: "failed", result: { turns: 5 } }), ["sub-agent", "job_a", "2 s", "failed", "5 turns"]);
+  assert.deepEqual(facts({ state: "killed" }), ["sub-agent", "job_a", "2 s", "stopped"]);
+  assert.deepEqual(facts({ state: "done", result: { turns: 1, branch: "b1" } }), ["sub-agent", "job_a", "2 s", "1 turn", "branch b1"]);
 });
 
-test("a key without coder:full gets the banner on the port card, no buttons and no scope", async () => {
-  const { fetchImpl } = recorder({ "/api/coder/jobs/job_p": { status: 403, body: { detail: "no" } } });
-  const { window } = loadApp({ fetchImpl });
-  const card = portCard(window, session());
+test("a server whose record is gone has ended", async () => {
+  const v = await serverLine({ job: 404 });
+  assert.deepEqual([v.title(), v.facts(), v.buttons()], ["The server has ended", [], []]);
+});
+
+test("a record that cannot be read leaves what the event said, and the buttons work", async () => {
+  const v = await serverLine({ job: 500 });
+  assert.deepEqual([v.title(), v.facts(), v.buttons()],
+    ["Server running", [AT, "stops with this session", "?"], ["keep", "stop"]]);
+  v.server.job = RECORD;
+  await v.click("keep");
+  assert.equal(v.title(), "Server kept running");
+});
+
+test("one server has one line, which follows its ports and never another job's", async () => {
+  const v = await serverLine();
+  assert.ok(v.line.classList.contains("held"), "a stray click must not answer it");
+  v.server.job = { ...RECORD, ports: [{ url: URL_P }, { url: "http://127.0.0.1:9" }] };
+  await v.tell({ ...PORT, port: 9, url: "http://127.0.0.1:9" });
+  assert.equal(v.facts()[0], `${AT}, 127.0.0.1:9`);
+  v.server.job = { ...RECORD, ports: [] };
+  await v.tell({ ...PORT, open: false });
+  assert.deepEqual(v.facts(), [CMD, "stops with this session", "?"], "a dead address stayed");
+  const reads = v.server.reads;
+  await v.tell({ ...PORT, job_id: "job_q", open: false });
+  await v.tell({ type: "job_changed", job_id: "job_q", state: "done" });
+  assert.equal(v.server.reads, reads);
+  assert.equal(v.s.feedEl.querySelectorAll(".job-port-card").length, 1);
+});
+
+test("the line says by itself that its server ended or was kept elsewhere", async () => {
+  const v = await serverLine();
+  v.server.job = { ...RECORD, disposition: "keep" };
+  await v.tell({ type: "job_changed", job_id: "job_p", state: "running" });
+  assert.equal(v.title(), "Server kept running");
+  v.server.job = { ...RECORD, state: "done", result: { exit_code: 0 } };
+  await v.tell({ type: "job_changed", job_id: "job_p", state: "done" });
+  assert.deepEqual([v.title(), v.buttons()], ["The server has ended", []]);
+});
+
+test("an answer goes to this server, this session or this project, for Keep and for Stop", async () => {
+  const answer = (scope) => (action) => ({ ...RECORD,
+    ...(action === "stop" ? { state: "killed" } : { disposition: action }), answer: { scope, remembered: scope !== "job", note: "" } });
+  for (const [action, scope, title, said] of [
+    ["keep", "job", "Server kept running", null],
+    ["keep", "session", "Server kept running", /later jobs of this session/],
+    ["stop", "project", "Server stopped", /every later job in this project/]]) {
+    const v = await serverLine({ reply: answer(scope) });
+    const select = v.line.querySelector("select");
+    assert.deepEqual([...select.options].map((o) => [o.value, o.textContent]),
+      [["job", "only this one"], ["session", "always in this session"], ["project", "always in this project"]]);
+    assert.equal(select.value, "job", "the narrowest is the default");
+    assert.equal(select.getAttribute("aria-label"), "Applies to");
+    select.value = scope;
+    await v.click(action);
+    assert.deepEqual(v.server.sent, [[action, scope]]);
+    assert.equal(v.title(), title);
+    const last = v.facts().at(-1);
+    if (said) assert.match(last, said);
+    assert.equal(!!v.line.querySelector("select"), !said, "what is remembered is said in place of the choice");
+  }
+});
+
+test("Remembered stays when the server tells of the change before and after the answer", async () => {
+  for (const when of ["before", "after"]) {
+    let v;
+    const change = { type: "job_changed", job_id: "job_p", state: "running" };
+    v = await serverLine({ reply: async () => {
+      if (when === "before") { v.server.job = { ...RECORD, disposition: "keep" }; await v.tell(change); }
+      return { ...RECORD, disposition: "keep", answer: { scope: "session", remembered: true, note: "" } };
+    } });
+    v.line.querySelector("select").value = "session";
+    v.line.querySelector("button[data-action=keep]").click();
+    await new Promise((r) => setTimeout(r, 80));
+    if (when === "after") await v.tell(change);
+    assert.equal(v.title(), "Server kept running", when);
+    assert.match(v.facts().at(-1), /^Remembered/, when);
+    assert.deepEqual(v.buttons(), ["unkeep", "stop"], when);
+  }
+});
+
+test("an old reading never takes the place of an answer", async () => {
+  const v = await serverLine();
+  const open = v.server.hold();
+  await v.tell({ type: "job_changed", job_id: "job_p", state: "running" });
+  await v.click("stop");
+  assert.equal(v.title(), "Server stopped");
+  open();
+  const shown = [];
+  for (let i = 0; i < 4; i++) { await new Promise((r) => setTimeout(r, 0)); shown.push(v.title()); }
   await tick();
-  assert.ok(card.querySelector(".coder-jobs-banner"), "no banner");
-  assert.match(card.textContent, /owner key or a key with coder:full/);
-  assert.equal(card.querySelector("button"), null);
-  assert.equal(card.querySelector("select"), null, "an always-answer was offered to a key that cannot");
+  assert.deepEqual([...new Set(shown)], ["Server stopped"]);
+});
+
+test("a change told while an answer is on its way does not switch the buttons on again", async () => {
+  let reply;
+  const v = await serverLine({ reply: () => new Promise((r) => { reply = r; }) });
+  await v.click("stop");
+  const reads = v.server.reads;
+  await v.tell({ type: "job_changed", job_id: "job_p", state: "running" });
+  assert.deepEqual([...v.line.querySelectorAll("button")].map((b) => b.disabled), [true, true]);
+  assert.equal(v.server.reads, reads);
+  reply({ ...RECORD, state: "killed", answer: { scope: "job", remembered: false, note: "" } });
+  await tick();
+  assert.deepEqual([v.title(), v.buttons(), v.server.reads], ["Server stopped", [], reads + 1]);
+});
+
+test("after an answer of its own a server no longer names the earlier choice", async () => {
+  const v = await serverLine({ job: { ...RECORD, disposition: "keep" }, event: { decided: "keep", level: "project" } });
+  await v.click("unkeep");
+  assert.deepEqual(v.facts(), [AT, CMD, "stops with this session", "?"]);
+  await v.click("keep");
+  assert.deepEqual(v.facts(), [AT, CMD, "until LocaLM stops", "?"]);
+});
+
+test("one reading at a time, and what came meanwhile is read after it", async () => {
+  const v = await serverLine();
+  const before = v.server.reads;
+  const open = v.server.hold();
+  for (let i = 0; i < 3; i++) await v.tell({ type: "job_changed", job_id: "job_p", state: "running" });
+  assert.equal(v.server.reads, before + 1);
+  v.server.job = { ...RECORD, state: "killed" };
+  open();
+  await tick();
+  assert.equal(v.server.reads, before + 2);
+  assert.equal(v.title(), "Server stopped");
+});
+
+test("an answer that fails is said and the line reads what is so", async () => {
+  const v = await serverLine({ reply: () => 409 });
+  v.server.job = { ...RECORD, state: "done", result: { exit_code: 0 } };
+  await v.click("keep");
+  assert.match(v.window.document.getElementById("toast").textContent, /Could not change job_p: no/);
+  assert.equal(v.title(), "The server has ended");
+});
+
+test("an answer that could not be remembered says why", async () => {
+  const v = await serverLine({ reply: () => ({ ...RECORD, disposition: "keep",
+    answer: { scope: "project", remembered: false, note: "The file is read-only." } }) });
+  await v.click("keep");
+  assert.match(v.window.document.getElementById("toast").textContent, /this job only: The file is read-only\./);
+  assert.ok(v.line.querySelector("select"));
+});
+
+test("what a stop left running can be stopped again", async () => {
+  const v = await serverLine({ job: { ...RECORD, state: "killed", left: 1 },
+    reply: () => ({ ...RECORD, state: "killed", left: 0, answer: { scope: "job", remembered: false, note: "" } }) });
+  await v.click("stop");
+  assert.deepEqual([v.server.sent, v.title(), v.buttons()], [[["stop", "job"]], "Server stopped", []]);
+});
+
+test("a program that ended before the second stop gives no error, and a second page follows", async () => {
+  const LEFT = { ...RECORD, state: "killed", left: 1 };
+  const gone = { ...LEFT, left: 0, outcome: "already killed", answer: { scope: "job", remembered: false, note: "" } };
+  const v = await serverLine({ job: LEFT, reply: () => gone });
+  await v.click("stop");
+  assert.equal(v.title(), "Server stopped");
+  assert.equal(v.window.document.getElementById("toast").textContent, "");
+  const other = await serverLine({ job: LEFT });
+  assert.equal(other.title(), "The server was not fully stopped");
+  other.server.job = { ...LEFT, left: 0 };
+  await other.tell({ type: "job_changed", job_id: "job_p", state: "killed" });
+  assert.deepEqual([other.title(), other.buttons()], ["Server stopped", []]);
+});
+
+test("buttons that take the place of others are held, the same ones are not", async () => {
+  const v = await serverLine();
+  v.line.classList.remove("held");
+  await v.tell({ type: "job_changed", job_id: "job_p", state: "running" });
+  assert.ok(!v.line.classList.contains("held"));
+  await v.click("keep");
+  assert.ok(v.line.classList.contains("held"), "a second click would press what is there now");
+});
+
+test("the keyboard stays on its button, and goes to the line when that is gone", async () => {
+  const v = await serverLine();
+  const at = () => v.window.document.activeElement;
+  v.line.querySelector("[data-action=stop]").focus();
+  await v.tell({ type: "job_changed", job_id: "job_p", state: "running" });
+  assert.equal(at().dataset.action, "stop");
+  v.line.querySelector("[data-action=keep]").focus();
+  await v.click("keep");
+  assert.equal(at(), v.line, "Enter once more must not let it go");
+  v.line.querySelector("select").focus();
+  await v.tell({ type: "job_changed", job_id: "job_p", state: "running" });
+  assert.equal(at(), v.line.querySelector("select"));
+  v.line.querySelector("a").focus();
+  await v.tell({ type: "job_changed", job_id: "job_p", state: "running" });
+  assert.equal(at(), v.line.querySelector("a"), "the address keeps it");
+  at().blur();
+  await v.tell({ type: "job_changed", job_id: "job_p", state: "running" });
+  assert.equal(at(), v.window.document.body, "a line that is read again takes no keyboard");
+});
+
+test("a feed that is read again draws its server lines again", async () => {
+  const { window } = loadApp({ fetchImpl: async (url) => (/\/events/.test(String(url))
+    ? { ok: true, status: 200, body: { getReader: () => ({ read: () => new Promise(() => {}), cancel() {} }) } }
+    : { ok: true, status: 200, statusText: "", json: async () => RECORD, text: async () => "" }) });
+  for (const id of ["a", "b", "c", "d"]) {
+    window.registerSession({ id, cwd: "Z:/" + id, busy: false }, { replay: false });
+  }
+  window.activateSession("a");
+  await tick();
+  const s = window.eval("coder").sessions.get("a");
+  window.handleCoderEvent(s, PORT);
+  assert.equal(s.feedEl.querySelectorAll(".job-port-card").length, 1);
+  window.activateSession("d");
+  await tick();
+  window.activateSession("a");
+  await tick();
+  assert.equal(s.feedEl.querySelectorAll(".job-port-card").length, 0);
+  window.handleCoderEvent(s, PORT);
+  await tick();
+  assert.equal(s.feedEl.querySelectorAll(".job-port-card").length, 1);
 });

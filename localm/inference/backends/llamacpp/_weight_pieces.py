@@ -25,8 +25,11 @@ PIECE_BYTES = 1 << 30
 # Largest allocation a context's memory module (KV cache, recurrent state) is made of.
 CONTEXT_PIECE_BYTES = 256 << 20
 # The line llama_context logs after its memory module is allocated and before its
-# scheduler reads the buffer types' size limit (llama-context.cpp, b13170 and b13361).
+# scheduler reads the buffer types' size limit (llama-context.cpp, b13170 to b13683).
 MEMORY_DONE_LINE = "llama_context: enumerating backends"
+# The line it logs before it allocates that memory a second time (b13683, a device without
+# flash attention for the model), and the first one it logs after that.
+MEMORY_AGAIN_LINES = ("recreating the memory with transposed V", "graph_reserve: reserving a graph")
 _SIZE_MAX = (1 << (8 * ctypes.sizeof(ctypes.c_size_t))) - 1
 
 _GET_MAX_SIZE = ctypes.CFUNCTYPE(ctypes.c_size_t, ctypes.c_void_p)
@@ -57,8 +60,8 @@ class WeightPieces:
     ``pieces``: byte size of every allocation made through those buffer types
     during the block, in order.
     ``skipped``: ``(device name, reason)`` for each GPU device left as it was.
-    ``lifted``: True once the line the block was told to end its limit at was
-    logged; ``after``: byte size of every allocation made through the patched
+    ``lifted``: True while the limit is off, from the line the block was told to end
+    it at; ``after``: byte size of every allocation made through the patched
     buffer types after that, in order.
     """
     devices: list = field(default_factory=list)
@@ -101,7 +104,7 @@ def _registry():
 
 @contextlib.contextmanager
 def weight_pieces(piece_bytes: int = PIECE_BYTES, what: str = "weights",
-                  until_line: Optional[str] = None):
+                  until_line: Optional[str] = None, again: tuple = ()):
     """Split model weight allocations on unbounded GPU buffer types while active.
 
     Yields a :class:`WeightPieces`. Off Windows, when no llama runtime is loaded
@@ -125,7 +128,8 @@ def weight_pieces(piece_bytes: int = PIECE_BYTES, what: str = "weights",
     answer SIZE_MAX again and allocations made after it are listed in
     ``after``, not ``pieces``. When the log tap is not installed nothing is
     patched and a WARNING says so; when the line never came a WARNING says that
-    every buffer of the block was split.
+    every buffer of the block was split. *again*, a pair of lines, puts the limit back in
+    force from the first of them to the second.
     """
     from localm.debuglog import logger
     from ._loader import GGML_DEV_TYPE_CPU
@@ -165,8 +169,10 @@ def weight_pieces(piece_bytes: int = PIECE_BYTES, what: str = "weights",
         return _alloc
 
     def _watch(line: str) -> None:
-        if until_line is not None and until_line in line:
+        if until_line is not None and until_line in line or again and again[1] in line:
             result.lifted = True
+        elif again and again[0] in line:
+            result.lifted = False
     max_cb = _GET_MAX_SIZE(lambda _buft: _SIZE_MAX if result.lifted else piece_bytes)
     keep.append(max_cb)
     if until_line is not None:

@@ -297,6 +297,7 @@ class TestGpusCmdMarkupEscaping:
         from localm import discover
         name = f"Radeon {BRACKET_STYLE} 6900 XT"
         gpus = [{"index": 0, "name": name, "total": 16 * 1024 ** 3}]
+        monkeypatch.setattr(discover, "_native_gpu_index_space_is_opaque", lambda: False)
         monkeypatch.setattr(discover, "list_gpus", lambda **k: (gpus, discover.GPU_PROBE_OK))
         res = CliRunner().invoke(main, ["gpus"])
         assert res.exit_code == 0, res.output

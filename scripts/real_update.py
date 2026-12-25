@@ -27,6 +27,7 @@ import re
 import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -167,13 +168,16 @@ class Install:
         self.env.update(SSL_CERT_FILE=str(trusted), NO_COLOR="1", PYTHONUTF8="1")
 
     def run(self, *argv, ok: bool = True, stdin=subprocess.DEVNULL, limit: float = 3600) -> str:
-        done = subprocess.run([str(a) for a in argv], cwd=self.root, env=self.env, stdin=stdin, timeout=limit,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                              errors="replace")
+        # A file and not a pipe: a program that *argv* leaves running keeps a pipe open.
+        with tempfile.TemporaryFile() as out:
+            done = subprocess.run([str(a) for a in argv], cwd=self.root, env=self.env, stdin=stdin, timeout=limit,
+                                  stdout=out, stderr=subprocess.STDOUT)
+            out.seek(0)
+            said = out.read().decode("utf-8", errors="replace").replace("\r\n", "\n")
         if ok and done.returncode != 0:
             raise Wrong(f"{Path(str(argv[0])).name} {' '.join(map(str, argv[1:4]))} exited with "
-                        f"{done.returncode}:\n{done.stdout[-6000:]}")
-        return done.stdout
+                        f"{done.returncode}:\n{said[-6000:]}")
+        return said
 
     @property
     def version(self) -> str:

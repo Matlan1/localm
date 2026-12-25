@@ -996,8 +996,9 @@ def _reset_gpu_probe_cache() -> None:
     global _isolated_torch_retry_wait, _isolated_torch_retry_at
     global _isolated_torch_timeouts
     global _kept_torch_topology, _kept_torch_env, _kept_torch_at
-    global _kept_torch_reuse_logged, _gpu_reenumeration_requested
+    global _kept_torch_reuse_logged, _gpu_reenumeration_requested, _cuda_numbers_kept
     _LLAMA_SLOTS_CACHE.clear()
+    _cuda_numbers_kept = (None, 0.0, None)
     with _gpu_probe_lock:
         _kept_torch_topology = None
         _kept_torch_env = None
@@ -2497,8 +2498,8 @@ FREE_SCOPE_PROCESS = "process"  # ONLY this process's own allocations are counte
 # the entry carries ``"numbering": GPU_NUMBERING_TORCH`` (_nvidia_smi_numbering).
 GPU_SOURCE_NVIDIA_SMI = "nvidia-smi"
 
-# ``numbering`` of an nvidia-smi entry on a box where torch numbers the GPUs:
-# renumbered to torch's device numbers, or left in nvidia-smi's own order.
+# ``numbering`` of an nvidia-smi entry: renumbered to CUDA's device numbers (torch's
+# or the llama.cpp runtime's), or left in nvidia-smi's own order beside such numbers.
 GPU_NUMBERING_TORCH = "torch"
 GPU_NUMBERING_NVIDIA_SMI = "nvidia-smi"
 
@@ -2597,27 +2598,62 @@ def _nvidia_smi_numbering(out: list, torch_asked: bool) -> list:
     """nvidia-smi reading *out* in the GPU numbering ``localm gpus`` and the
     GUI show.
 
-    With *torch_asked* false *out* is returned unchanged. When the last torch
+    With *torch_asked*, when the last torch
     reading (:func:`_note_torch_numbering`) covered exactly *out*'s PCI buses,
     each entry takes torch's number for its bus and ``"numbering":
     GPU_NUMBERING_TORCH``, sorted by that number. Otherwise, when torch could
     not answer (``_isolated_torch_unavailable``, ``_isolated_torch_unanswered``
     or ``_torch_round_unanswered``), each entry keeps nvidia-smi's number and
-    carries ``"numbering": GPU_NUMBERING_NVIDIA_SMI``; when torch answered with
-    no GPU, *out* is returned unchanged (nvidia-smi's numbers are the only
-    ones)."""
-    if not torch_asked:
-        return out
-    with _gpu_probe_lock:
-        index_of_bus = dict(_TORCH_INDEX_OF_BUS)
+    carries ``"numbering": GPU_NUMBERING_NVIDIA_SMI``.
+
+    Without torch, or when it answered with no GPU, two or more cards take the
+    numbers of :func:`_cuda_numbers`; a card CUDA does not show is left out. When
+    the runtime could not be asked they are marked as nvidia-smi's own numbers;
+    when it is no CUDA runtime *out* is returned unchanged."""
     buses = [d.get("pci_bus_id") for d in out]
+    with _gpu_probe_lock:
+        index_of_bus = dict(_TORCH_INDEX_OF_BUS) if torch_asked else {}
     if index_of_bus and len(set(buses)) == len(buses) and set(buses) == set(index_of_bus):
         return sorted((dict(d, index=index_of_bus[d["pci_bus_id"]],
                             numbering=GPU_NUMBERING_TORCH) for d in out),
                       key=lambda d: d["index"])
-    if _isolated_torch_unavailable or _isolated_torch_unanswered or _torch_round_unanswered:
+    if torch_asked and (_isolated_torch_unavailable or _isolated_torch_unanswered
+                        or _torch_round_unanswered):
         return [dict(d, numbering=GPU_NUMBERING_NVIDIA_SMI) for d in out]
-    return out
+    numbers = _cuda_numbers(buses) if len(out) > 1 else {}
+    if numbers == {}:
+        return out
+    known = numbers or {}
+    seen = [dict(d, index=known[d["pci_bus_id"]], numbering=GPU_NUMBERING_TORCH)
+            for d in out if d.get("pci_bus_id") in known]
+    return (sorted(seen, key=lambda d: d["index"])
+            or [dict(d, numbering=GPU_NUMBERING_NVIDIA_SMI) for d in out])
+
+
+# The last answer of _cuda_numbers with what it was asked for and when.
+_cuda_numbers_kept: tuple = (None, 0.0, None)
+_CUDA_NUMBERS_RETRY = 60.0   # seconds until a runtime that did not answer is asked again
+
+
+def _cuda_numbers(buses: list) -> Optional[dict]:
+    """``{PCI bus: device number}`` of the cards as the installed llama.cpp CUDA
+    runtime counts them, ``{}`` when the runtime is not CUDA's or shows no card, None
+    when it did not answer or two cards share a bus. Asked once for the same runtime,
+    *buses* and environment (:func:`_device_visibility_env`)."""
+    global _cuda_numbers_kept
+    names = _native_backend_ggml_names()
+    if not any("cuda" in n for n in names):
+        return {}
+    key = (tuple(names), tuple(buses), _device_visibility_env(), os.environ.get("CUDA_DEVICE_ORDER"))
+    kept, at, numbers = _cuda_numbers_kept
+    if kept != key or (numbers is None and time.monotonic() - at > _CUDA_NUMBERS_RETRY):
+        registry = _runtime_device_registry()
+        shown = [_pci_bus_number(d.get("device_id")) for d in _registry_gpus(registry or [])]
+        numbers = {b: n for n, b in enumerate(shown)}
+        if registry is None or None in numbers or len(numbers) < len(shown):
+            numbers = None
+        _cuda_numbers_kept = (key, time.monotonic(), numbers)
+    return numbers
 
 
 # The device list of the last out-of-process torch probe child that answered with
@@ -3503,6 +3539,15 @@ def left_out_cards(devices) -> dict:
         return {}
     from localm.card_code import unfit_cards
     return {buses[c.bus]: c for c in unfit_cards(_llama_engine()) if c.bus in buses}
+
+
+def left_out_sentences() -> list:
+    """Asks which cards the installed llama.cpp cannot compute on (blocks): a sentence for each,
+    or the one that says why the cards could not be told apart."""
+    from localm import card_code
+    found = card_code.answer(_llama_engine(), ask=True, kept=False)
+    return ([card_code.Unfit(*c).sentence() for c in found.get("unfit", [])]
+            or [note for note in [found.get("note")] if note])
 
 
 def left_out_note() -> str:
@@ -4575,7 +4620,7 @@ def _vram_info_from(gpus: list, status, config: Optional[dict] = None) -> dict:
 
 def vram_capacity(config: Optional[dict] = None, *, return_status: bool = False,
                   deadline: Optional[float] = None, wait_for_inflight: bool = False,
-                  combined_only: bool = False, llama: bool = False):
+                  combined_only: bool = False, llama: bool = False, ask: bool = True):
     """{"total": bytes, "free"?: bytes} to weigh a model's fit against - the
     right ceiling for any "will this model fit" decision (a pre-load refusal
     gate, a fit badge, a VRAM-estimate readout).
@@ -4636,11 +4681,12 @@ def vram_capacity(config: Optional[dict] = None, *, return_status: bool = False,
     detected devices, or - visible via ``return_status`` - a non-OK probe served
     stale data). The classic (default) shape is unchanged; the ``"devices"``
     key is added ONLY under ``combined_only``.
-    ``llama``: for a llama.cpp load, the same figures without :func:`left_out_cards`.
+    ``llama``: for a llama.cpp load, the same figures without :func:`left_out_cards`; without
+    ``ask`` as they are known, no question is started.
     """
     from localm.config import load_config
     cfg = config if config is not None else load_config()
-    cfg = llama_settings(cfg, ask=True) if llama or combined_only else cfg
+    cfg = llama_settings(cfg, ask=ask) if llama or combined_only else cfg
 
     def _vi():
         # Forward ONLY the opt-in kwargs the caller supplied, so the call stays
@@ -5525,8 +5571,8 @@ def _list_gpus_reading(deadline: Optional[float] = None, *,
     return list_gpus(), GPU_PROBE_OK
 
 
-def vram_capacity_joined(*, llama: bool = False) -> tuple:
-    """``(info, status)`` from :func:`vram_capacity`, with its *llama*, for a caller deciding a
+def vram_capacity_joined(*, llama: bool = False, ask: bool = True) -> tuple:
+    """``(info, status)`` from :func:`vram_capacity`, with its *llama* and *ask*, for a caller deciding a
     model's placement off the event loop. It joins a probe already in flight
     (``wait_for_inflight``) instead of answering :data:`GPU_PROBE_BUSY` with
     the last reading, so it can block up to :func:`list_gpus`' default
@@ -5544,6 +5590,8 @@ def vram_capacity_joined(*, llama: bool = False) -> tuple:
             kw["wait_for_inflight"] = True
     if llama and _takes_kwarg(vram_capacity, "llama"):
         kw["llama"] = True
+    if not ask and _takes_kwarg(vram_capacity, "ask"):
+        kw["ask"] = False
     result = vram_capacity(**kw)
     if isinstance(result, tuple) and len(result) == 2:
         return result

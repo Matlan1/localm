@@ -29,8 +29,9 @@ def go(root):
     if os.environ.get("LOCALM_UPDATE_ID") or not starts_localm() or not os.path.exists(os.path.join(here, "state.json")) or os.path.exists(os.path.join(here, "stopped")): return
     line = server_line()
     if line and line[0] in ("gui", "serve"):
-        with open(os.path.join(here, "line.json.new"), "w", encoding="utf-8") as f: json.dump(line, f)
-        os.replace(os.path.join(here, "line.json.new"), os.path.join(here, "line.json"))
+        name = os.path.join(here, "line-%d.json" % os.getpid())
+        with open(name + ".new", "w", encoding="utf-8") as f: json.dump(line, f)
+        os.replace(name + ".new", name)
     f = open(os.path.join(root, ".localm-update", "next.lock"), "a+b")
     try:
         if os.name == "nt":
@@ -84,45 +85,85 @@ def cut(root, name, kill=None):
 
 
 # ------------------------------------------------- the environment: which one is current
+#
+# <update>/env.json: "old": where the set in use stands or goes, "new": where the new one stands,
+# "from_real" / "to_real": whether .venv is / becomes a folder of its own and not a link, "set": the new set's mark.
 
-def set_link(link, target):
-    link, target = Path(link), Path(target)
+MARK = ".localm-set"
+
+
+def link_works(root):
+    """Whether this drive can hold the link."""
+    probe, target = Path(root) / ".venv.probe", Path(root) / ".localm-update"
+    try:
+        _link(probe, target); good = os.path.isdir(probe / "next"); no_link(probe); return good
+    except OSError:
+        if there(probe): (no_link if is_link(probe) else os.rmdir)(probe)
+        return False
+
+
+def _link(link, target):
     if NT:
         import _winapi
         _winapi.CreateJunction(str(target), str(link))
-    else: os.symlink(os.path.relpath(target, link.parent), link)
+    else: os.symlink(os.path.relpath(target, Path(link).parent), link)
 def no_link(link): (os.rmdir if NT else os.unlink)(link)
 
 
+def set_link(venv, target):
+    """.venv points at *target*: made whole under another name, then renamed."""
+    side = venv.with_name(".venv.link")
+    if there(side): (no_link if is_link(side) else os.rmdir)(side)
+    _link(side, target)
+    if not python_in(side).exists(): no_link(side); raise No(f"the link to {target} leads nowhere")
+    os.rename(side, venv)
+
+
+def off(venv):
+    """Take a link or an empty folder at .venv away. Returns whether nothing is there now."""
+    if is_link(venv): patient("the link", lambda: no_link(venv))
+    elif there(venv) and not os.listdir(venv): patient("an empty .venv", lambda: os.rmdir(venv))
+    return not there(venv)
+
+
 def env_forward(root, work, stop=lambda n: None):
-    """Make the new environment the current one, as ``<work>/env.json`` says."""
+    """Make the new set the current one."""
     root, e = Path(root), load(work / "env.json"); venv, old, new = root / ".venv", root / e["old"], root / e["new"]
-    if e["kind"] == "real":        # the older version gets a real folder
-        if is_link(venv): patient("the link", lambda: no_link(venv)); stop("link away")
-        if not there(venv): patient("the older version's packages", lambda: os.rename(new, venv)); stop("renamed")
-        return
-    if e["kind"] == "first" and there(venv) and not is_link(venv):
+    if (venv / MARK).is_file() and (venv / MARK).read_text(encoding="utf-8") == e["set"]: return
+    if e["from_real"] and not is_link(venv) and there(venv) and not there(old):
         patient("the packages in use", lambda: os.rename(venv, old)); stop("env away")
-    if is_link(venv): no_link(venv)
-    patient("the link", lambda: set_link(venv, new)); stop("env linked")
+    if off(venv): stop("link away") if not e["from_real"] else None
+    if e["to_real"]: patient("the new packages", lambda: os.rename(new, venv)); stop("renamed")
+    else: patient("the link", lambda: set_link(venv, new)); stop("env linked")
+    if (venv / MARK).read_text(encoding="utf-8") != e["set"]: raise No("another set of packages stands at .venv")
 
 
 def env_back(root, work):
-    """Undo :func:`env_forward`, wherever it stopped."""
+    """Undo :func:`env_forward` wherever it stopped; safe to repeat."""
     root, e = Path(root), load(work / "env.json")
     if not e: return
     venv, old, new = root / ".venv", root / e["old"], root / e["new"]
-    if e["kind"] == "real":
-        if there(venv) and not is_link(venv): patient("the packages", lambda: os.rename(venv, new))
-        if not there(venv): patient("the link", lambda: set_link(venv, old))
-        return
-    if e["kind"] == "first":
-        if there(old):
-            if is_link(venv): no_link(venv)
-            if not there(venv): patient("the packages before", lambda: os.rename(old, venv))
-        return
-    if is_link(venv): no_link(venv)
-    patient("the link", lambda: set_link(venv, old))
+    if there(work / "venvs") and not there(root / ".venvs"): patient("the sets", lambda: os.rename(work / "venvs", root / ".venvs"))
+    if not off(venv):
+        if e["from_real"] and not there(old): return                  # it was never moved
+        if not e["to_real"] or there(new): raise No("a folder nobody expects stands at .venv")
+        patient("the new packages", lambda: os.rename(venv, new))
+    if e["from_real"]: patient("the packages before", lambda: os.rename(old, venv))
+    else: patient("the link", lambda: set_link(venv, old))
+    if "/next/" not in e["new"] and there(new) and not there(nxt(root) / "venv"):
+        try: os.rename(new, nxt(root) / "venv")                       # an older version's uninstall knows that place
+        except OSError as x: log(root, f"the new set stays at {new}: {x}")
+    try: os.rmdir(root / ".venvs")
+    except OSError: pass
+
+
+_put_back = steps_update.put_back
+def put_back(lock, **kw):
+    """As the update program's own, with the environment before the files: only for an update that is not over."""
+    record = job.current(lock.root)
+    if record is not None and record.phase not in (job.DONE, job.ENDED): env_back(lock.root, mover.work_folder(lock.root, record.id))
+    return _put_back(lock, **kw)
+steps_update.put_back = put_back
 
 
 # ------------------------------------------------- the whole environment, built beside
@@ -180,7 +221,7 @@ def build(root, st, env, uv, update_id):
     which = ["--python-preference", "only-managed", "--python", platform.python_version()] if inside else ["--python", base()]
     benv = {k: v for k, v in env.items() if k not in ("VIRTUAL_ENV", "PYTHONPATH", "UV_PROJECT_ENVIRONMENT")}; benv.update(UV_PROJECT_ENVIRONMENT=str(F), LOCALM_UPDATE_ID=update_id)
     run(root, "uv venv", [uv, "venv", "--no-config", "--offline", "--no-python-downloads", *which, "--relocatable", F], cwd=n, env=benv)
-    (F / ".localm-venv").write_text("")
+    (F / ".localm-venv").write_text(""); st["set_id"] = uuid.uuid4().hex; (F / MARK).write_text(st["set_id"], encoding="utf-8"); cut(root, "half built")
     log(root, "home in pyvenv.cfg: " + next(x for x in (F / "pyvenv.cfg").read_text().splitlines() if x.startswith("home")))
     extras = steps_packages.used_extras(root, tree, uv, env=env); log(root, f"extras: {extras}")
     run(root, "uv sync", [*steps_packages.sync_argv(uv, extras), "--no-python-downloads"], cwd=tree, env=benv)
@@ -201,7 +242,7 @@ def parts(root, st, env, uv, update_id):
     """The runtime, fetched by the new version's own command beside the installed one."""
     n = nxt(root); work = mover.work_folder(root, update_id)
     shutil.copytree(n / "new", work / "new"); shutil.copytree(n / "applier", work / "applier")
-    F = root / st["set"] if st.get("set") and there(root / st["set"]) else n / "venv"
+    F = root / st["set"] if not there(n / "venv") else n / "venv"
     run(root, "_update-prepare", shared.selfcmd.argv("_update-prepare", "--root", str(root), "--id", update_id, "--uv", uv, python=str(python_in(F))), cwd=work / "new",
         env=steps_update.child_env(env, work / "new", os.environ["LOCALM_HOME"], update_id), ok=False)
     prepared = disk.read_json(work / steps_update.PREPARED, 4 << 20)
@@ -232,14 +273,31 @@ def ask(entry, home, method, path, body=None, t=60):
     except (OSError, ValueError) as e: return 0, repr(e)
 
 
+def others(root, known):
+    """What of LocaLM runs beside the servers that can be asked (*known*, pids): a chat, a download,
+    a coder task in a terminal, a server with another data folder. An MCP server is not one: its
+    client keeps it for days and starts it again."""
+    procs = applier._procs(); table = procs.list(disk.short_path(disk.real_folder(root))); above = {e.parent[0] for e in table if e.pid in known and e.parent}
+    return [e for e in table if e.recorded and e.pid != os.getpid() and e.pid not in known and e.pid not in above
+            and not (e.parent and e.parent[0] in known) and e.purpose in (procs.COMMANDS | {"command"}) - {"mcp"}]
+
+
 def busy(entry, home):
-    """What the server is doing, "" when nothing. Asking frees the model of an idle one."""
+    """What the server is doing, "" when nothing that it names; looks only."""
     s, a = ask(entry, home, "GET", "/api/activity")
     if s != 200: return f"cannot tell (activity {s} {a})"
     going = [o["kind"] for o in a["operations"] if o.get("status") == "running"]
     if going: return f"works on {going}"
     s, a = ask(entry, home, "GET", "/api/coder/sessions")
     if s == 200 and any(x.get("busy") for x in a.get("sessions") or ()): return "a coder task runs"
+    jobs = load(Path(home) / "jobs" / "jobs.json").get("jobs") or []
+    if any(isinstance(j, dict) and isinstance(j.get("claim"), dict) and j["claim"].get("pid") == entry["pid"] for j in (jobs.values() if isinstance(jobs, dict) else jobs)): return "a scheduled job runs"
+    return ""
+
+
+def answering(entry, home):
+    """The last question, asked once right before the switch: an idle model is freed by it, one
+    that answers is not touched. "" when nothing answers."""
     s, a = ask(entry, home, "POST", "/v1/models/unload")
     if s != 200: return f"cannot tell (unload {s} {a})"
     return f"answers with {a['skipped_in_use']}" if a.get("skipped_in_use") else ""
@@ -247,7 +305,13 @@ def busy(entry, home):
 
 # ------------------------------------------------- the fetching
 
+def spawn(root, *more, env=None):
+    subprocess.Popen([base(), "-I", "-S", str(nxt(root) / "applier" / "update_mechanism"), "fetch", str(root), *more], cwd=str(Path(root).parent), env=env,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **FLAGS)
+
+
 def fetch(root, again=False):
+    if again == "later": time.sleep(60)
     root = Path(root); n = nxt(root); fd = open(root / ".localm-update/next.lock", "a+b")
     try:
         if NT:
@@ -256,6 +320,8 @@ def fetch(root, again=False):
             import fcntl; fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError: return 0
     st = load(n / "state.json")
+    if not st: return 0
+    (n / "builder").write_text(str(os.getpid()))
     if again and st["mode"] == "window": st["mode"] = "meanwhile"; save(n / "state.json", st)
     os.environ["LOCALM_HOME"] = st["home"]; home = st["home"]; said = ""
     log(root, f"fetching begins: {st['old']} -> {st['new']}, {'complete' if st.get('complete') else 'not complete'}")
@@ -267,104 +333,142 @@ def fetch(root, again=False):
             parts(root, st, env, uv, update_id)
             quiet = 0
             while True:
-                st = load(n / "state.json") or st; procs = applier._procs()
+                st = load(n / "state.json")
+                if not st: return 0                                   # the installation or the update is gone
                 if there(n / "stopped"): log(root, "stopped by the person"); return 0
-                found = servers(root, home)
-                if found:
-                    now = busy(found[0][0], home)
-                    if now != said: said = now; log(root, f"LocaLM {now or 'is idle'}")
-                    quiet = 0 if now else quiet + 1
-                    if quiet >= 2: break
-                else:
-                    others = [e for e in procs.list(disk.short_path(disk.real_folder(root))) if e.recorded and e.pid != os.getpid()]
-                    now = "runs: " + ", ".join(e.purpose for e in others) if others else ""
-                    if now != said: said = now; log(root, f"no server; {now or 'nothing runs'}")
-                    quiet = 0 if others else quiet + 1
-                    if quiet >= 2: break
+                found = servers(root, home); beside = others(root, {e['pid'] for e, _ in found})
+                now = next((b for b in (busy(e, home) for e, _ in found) if b), "") or (
+                    "runs beside: " + ", ".join(f"{e.purpose} (pid {e.pid})" for e in beside) if beside else "")
+                quiet = 0 if now else quiet + 1
+                if quiet >= 2:
+                    now = next((b for b in (answering(e, home) for e, _ in found) if b), "")
+                    if not now: log(root, f"idle, {len(found)} server(s)"); break
+                    quiet = -5
+                if now != said: said = now; log(root, f"waits: {now}")
                 time.sleep(2)
-            return switch(root, st, found[0] if found else None, env, uv, update_id, mine)
+            code = switch(root, st, found, env, uv, update_id, mine)
+        if code == 2: log(root, "tries again later"); fd.close(); spawn(root, "later")
+        return code
     except (No, *steps.STEP_ERRORS, OSError, ValueError, KeyError) as e:
         log(root, f"NOT DONE: {type(e).__name__}: {e}"); return 1
 
 
-def switch(root, st, server, env, uv, update_id, mine):
+def line_of(root, entry):
+    """The command that starts this server again, on the port it has now."""
+    line = load(nxt(root) / f"line-{entry['pid']}.json") or None
+    if not line: return None
+    if not any(a in ("-p", "--port") or a.startswith("--port=") for a in line): line = [*line, "-p", str(entry["port"])]
+    return shared.selfcmd.argv(*line, python=str(python_in(root / ".venv")))
+
+
+def switch(root, st, running, env, uv, update_id, mine):
     n, home, work = nxt(root), st["home"], mover.work_folder(root, update_id); procs = applier._procs(); down = st["downgrade"]
-    if server:
-        line = load(n / "line.json") or None; relaunch = shared.selfcmd.argv(*line, python=str(python_in(root / ".venv"))) if line else st["relaunch"]
-        watch = {"host": "127.0.0.1", "port": server[0]["port"], "scheme": server[0].get("scheme") or "http"}; starter = f"{server[1].pid}-{server[1].start}"
-        log(root, f"asked to stop: {ask(server[0], home, 'POST', '/v1/server/shutdown')[0]}")
-        end = time.monotonic() + 60
-        while procs.alive(server[1]) and time.monotonic() < end: time.sleep(0.2)
+    # The new set gets its number before anything is ended.
+    real, here = not is_link(root / ".venv"), root / ".venvs"; to_real = down or not link_works(root)
+    top = max([0, *(int(x.name) for x in here.glob("*") if x.name.isdigit())]) if there(here) else 0
+    old = f".venvs/{top + 1}" if real else os.path.relpath(os.path.realpath(root / ".venv"), os.path.realpath(root)).replace("\\", "/")
+    if real or not to_real: here.mkdir(exist_ok=True)
+    if there(n / "venv") and not to_real:
+        st["set"] = f".venvs/{top + (2 if real else 1)}"; save(n / "state.json", st); patient("the new set", lambda: os.rename(n / "venv", root / st["set"]))
+    e = {"old": old, "new": ".localm-update/next/venv" if there(n / "venv") else st["set"], "from_real": real, "to_real": to_real, "set": st["set_id"]}
+    disk.write_json(work / "env.json", e); log(root, f"switch: {e}")
+    lines = [(line_of(root, a) or st["relaunch"], a, p) for a, p in running]
+    if lines: relaunch, watch, starter = lines[0][0], {"host": "127.0.0.1", "port": lines[0][1]["port"], "scheme": lines[0][1].get("scheme") or "http"}, f"{lines[0][2].pid}-{lines[0][2].start}"
     else: relaunch, watch, starter = (st["relaunch"] if st["mode"] == "window" else []), st.get("watch"), "0-0"
-    # The new set gets its number before anything is ended for good.
-    (root / ".venvs").mkdir(exist_ok=True) if not down else None
-    numbers = [int(p.name) for p in (root / ".venvs").glob("*") if p.name.isdigit()] if there(root / ".venvs") else []
-    linked = is_link(root / ".venv"); current = os.path.relpath(os.path.realpath(root / ".venv"), os.path.realpath(root)).replace("\\", "/") if linked else ""
-    if down: e = {"kind": "real", "old": current, "new": ".localm-update/next/venv"}
-    else:
-        top = max([0, *numbers]); new = st.get("set") if st.get("set") and there(root / st["set"]) else f".venvs/{top + (1 if linked else 2)}"
-        e = {"kind": "link", "old": current, "new": new} if linked else {"kind": "first", "old": ".venvs/1", "new": new}
-        if not there(root / new): st["set"] = new; save(n / "state.json", st); patient("the new set", lambda: os.rename(n / "venv", root / new))
-    disk.write_json(work / "env.json", e); log(root, f"switch: {e}; starts again: {relaunch[-4:]}")
     known = [f"{x.pid}-{x.start}" for x in procs.list(disk.short_path(disk.real_folder(root))) if x.pid != os.getpid()]
     handoff = {"mode": "server", "starter": starter, "confirmed": known, "home": home, "old": st["old"], "new": st["new"], "watch": watch, "downgrade": down}
     with job.Lock(root) as lock:
         job.start(lock, update_id, old=st["old"], new=st["new"]); mine.recorded(); cut(root, "record")
-        u = applier.Applier(root, update_id, handoff, relaunch); u.cwd = st.get("cwd") or ""; why = None
+        u = applier.Applier(root, update_id, handoff, relaunch); u.cwd = st.get("cwd") or ""; why, cannot_start = None, False
         try:
-            if server: u._wait_for_starter()
-            u._end_others(); u.server_ended = bool(relaunch)
+            for _, a, p in lines: log(root, f"asked to stop: {ask(a, home, 'POST', '/v1/server/shutdown')[0]}")
+            end = time.monotonic() + 60
+            while any(procs.alive(p) for _, _, p in lines) and time.monotonic() < end: time.sleep(0.2)
+            u.server_ended = bool(relaunch)
+            if lines: u._wait_for_starter()
+            u._end_others()
             job.advance(lock, job.MOVING); steps_data.keep(root, update_id, Path(home))
             if down: env_forward(root, work, lambda x: cut(root, x))
-            new, old = applier._statement(work / "new"), applier._statement(root)
-            plan = mover.plan_files(root, update_id, new["files"], old["files"] if old else None, protect=applier._protect(root))
+            new, before = applier._statement(work / "new"), applier._statement(root)
+            plan = mover.plan_files(root, update_id, new["files"], before["files"] if before else None, protect=applier._protect(root))
             mover.write_plan(root, update_id, plan); mover.forward(root, update_id, plan); cut(root, "files")
             job.advance(lock, job.STEPS)
             if not down: env_forward(root, work, lambda x: cut(root, x))
             carried = steps_update.run(lock, update_id, uv=uv, home=home, env=env, say=u.say); cut(root, "steps")
             job.advance(lock, job.STARTING)
             bad = root.parent / "break"
-            if there(bad): bad.unlink(); shutil.move(str(site_of(root / ".venv") / "fastapi"), str(root.parent / "taken")); log(root, "BROKEN on purpose: the new version cannot start")
+            if there(bad): bad.unlink(); shutil.rmtree(site_of(root / ".venv") / "fastapi"); log(root, "BROKEN on purpose: the new version cannot start")
             why = steps_probe.probe(python_in(root / ".venv"), root, version=st["new"], home=home, env=u.env, update_id=update_id, older=False)
             cut(root, "starting")
             if why is None and relaunch: why = u._start_new()
-            if why: raise No(why)
+            if why: cannot_start = True; raise No(why)
             cut(root, "answered", u._end_new)
-            done = job.finish(lock)
+            if to_real and there(here):
+                try: os.rename(here, work / "venvs")                   # goes with the update's folder, also after a cut
+                except OSError as x: log(root, f"the sets before are held: {x}")
+            done = job.finish(lock); over = True
         except (No, applier.Abandoned, *steps.STEP_ERRORS, steps.Failed, OSError, ValueError) as x:
-            why = getattr(x, "reason", None) or str(x) or type(x).__name__; log(root, f"it did not work: {why[:600]}")
-            if u.let_through: u._end_new()
-            env_back(root, work)
-            back = steps_update.put_back(lock, uv=uv, say=u.say, env=env, network=True)
-            (n / "stopped").write_text(json.dumps({"version": st["new"], "why": why}), encoding="utf-8")
-            if u.server_ended: u._relaunch()
-            u._result("old", f"The update to {st['new']} failed and was undone: {why}. localm {st['old']} runs."); log(root, f"put back: {back.state} {back.errors}"); return 1
+            over = False; why = getattr(x, "reason", None) or str(x) or type(x).__name__; log(root, f"it did not work: {why[:600]}")
+        if not over:
+            state = "failed"
+            try:
+                if u.let_through: u._end_new()
+                back = steps_update.put_back(lock, uv=uv, say=u.say, env=env, network=True); state = "failed" if back.errors else back.state; log(root, f"put back: {state} {back.errors}")
+            except (No, *steps.STEP_ERRORS, steps.Failed, OSError, ValueError) as x: log(root, f"put back: failed {type(x).__name__}: {x}")
+            st = load(n / "state.json"); st["tries"] = st.get("tries", 0) + 1
+            if there(n / "venv"): st.pop("set", None)
+            if cannot_start: st["broken"] = True
+            save(n / "state.json", st)
+            if cannot_start or st["tries"] >= 3: (n / "stopped").write_text(json.dumps({"version": st["new"], "why": why}), encoding="utf-8")
+            if state == "old":
+                if u.server_ended: u._relaunch()
+                for line, _, _ in lines[1:]: u.relaunch = line; u._relaunch()
+            u._result("old" if state == "old" else "failed", f"The update to {st['new']} failed: {why}. " + (f"localm {st['old']} runs." if state == "old" else "The next start of localm goes on with it."))
+            return 1 if there(n / "stopped") else 2
+        for line, _, _ in lines[1:]: u.relaunch = line; u._relaunch()
         try: note = steps_update.record(root, old=st["old"], new=st["new"], kept=carried.kept, home=home, env=u.env, say=u.say)
         except Exception as x: note = repr(x)
         u._result("new", u._installed(), notes=[*carried.notes, *done.notes, *([note] if note else [])])
     if not NT and not down:
         run(root, "make-launcher", shared.selfcmd.argv("make-launcher", "--force", "--quiet", python=str(python_in(root / ".venv"))), cwd=root, env=steps_update.child_env(env, root, home, ""), ok=False)
-    left = [] if not down else [x for x in (root / ".venvs",) if there(x) and not disk.remove_tree(x)]
-    for name in ("state.json", "go.py", "line.json", "new", "venv", "applier"):
-        p = n / name; disk.remove_tree(p) if p.is_dir() else p.unlink(missing_ok=True)
-    for p in site_of(root / ".venv").glob("localm_fetch.pth"): p.unlink()
+    left = []
+    for p in [n, *site_of(root / ".venv").glob("localm_fetch.pth"), *([here] if to_real else [])]:
+        try:
+            if p.is_dir(): disk.remove_tree(p)
+            else: p.unlink(missing_ok=True)
+        except (OSError, *steps.STEP_ERRORS) as x: log(root, f"{p.name}: {x}")
+        if there(p): left.append(p.name)
+    if not to_real:                                                    # the set before stays, older ones go
+        for p in here.iterdir():
+            if p.name.isdigit() and p.name not in (Path(old).name, Path(e["new"]).name): disk.remove_tree(p)
     log(root, f"SWITCHED to {st['new']}; stays behind: {left}"); return 0
 
 
 # ------------------------------------------------- what the installed version calls
 
+def end_builder(n):
+    """End the program that builds the set of another version, with what it started."""
+    try: pid = int((n / "builder").read_text())
+    except (OSError, ValueError): return
+    fd = disk.open_lock(n.parent / "next.lock")
+    try: disk.lock_file(fd, disk.Wait(0)); return                      # nobody builds
+    except (OSError, disk.Held): pass
+    finally: os.close(fd)
+    if NT: subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)], capture_output=True, creationflags=0x08000000)
+    else:
+        import signal
+        try: os.killpg(pid, signal.SIGKILL)
+        except ProcessLookupError: pass
+    time.sleep(1)
+
+
 def main(argv):
-    if argv[0] == "fetch": return fetch(argv[1], len(argv) > 2)
+    if argv[0] == "fetch": return fetch(argv[1], argv[2] if len(argv) > 2 else False)
     root = Path(argv[1])
     if argv[0] in ("restore", "setup-done"):
-        try: record = job.read(root)
-        except Exception: record = None
-        if argv[0] == "restore" and record is not None:
-            log(root, f"put back at the next start, phase {record.phase}")
-            try:
-                with job.Lock(root):
-                    if record.phase != job.DONE: env_back(root, mover.work_folder(root, record.id))
-            except job.Busy: pass
+        if argv[0] == "restore":
+            try: record = job.current(root); log(root, f"put back at the next start, phase {record.phase if record else 'none'}")
+            except (*steps.STEP_ERRORS, ValueError) as x: log(root, f"put back at the next start: {x}")
         return (restoring.run if argv[0] == "restore" else restoring.end_setup)(argv[1])
     work = mover.work_folder(root, argv[2])
     if argv[0] == "check":
@@ -376,21 +480,27 @@ def main(argv):
         u = applier.Applier(root, argv[2], handoff, argv[3:]); command = handoff["mode"] == applier.COMMAND
         if command: u.primary = u._wait_for_primary()
         else: u._wait_for_starter()
-        st = load(n / "state.json")
-        if st.get("new") != handoff["new"]:
-            if there(n): disk.remove_tree(n)
-            n.mkdir(); shutil.copytree(work / "new", n / "new"); shutil.copytree(HERE.parent, n / "applier"); st = {}
-        st.update(old=handoff["old"], new=handoff["new"], downgrade=bool(handoff.get("downgrade")), home=str(u.home), relaunch=list(argv[3:]), watch=handoff["watch"], mode=mode, cwd=u.cwd)
-        (n / "go.py").write_text(f"ROOT = {str(root)!r}\n" + GO, encoding="utf-8"); (n / "stopped").unlink(missing_ok=True); save(n / "state.json", st)
-        p = str(n / "go.py"); line = f"try:\n p = {p!r}\n exec(compile(open(p, encoding='utf-8').read(), p, 'exec'), {{}})\nexcept BaseException:\n pass"
-        (site_of(root / ".venv") / "localm_fetch.pth").write_text(f"import sys; exec({line!r})\n", encoding="utf-8")
-        waits = (root / ".localm-update" / f"waiting-{handoff['starter']}").exists()
-        if mode == "window" and not command: u._end_restarted(); u._end_others()
-        u._result("old", f"localm {handoff['new']} is being fetched. It takes over by itself.")
+        try:
+            st = load(n / "state.json")
+            if st.get("new") != handoff["new"] or st.get("broken"):
+                end_builder(n)
+                for p in ([root / st["set"]] if st.get("set") else []) + ([n] if there(n) else []): disk.remove_tree(p)
+                n.mkdir(); shutil.copytree(work / "new", n / "new"); shutil.copytree(HERE.parent, n / "applier"); st = {}
+            st.update(tries=0, old=handoff["old"], new=handoff["new"], downgrade=bool(handoff.get("downgrade")), home=str(u.home), relaunch=list(argv[3:]), watch=handoff["watch"], mode=mode, cwd=u.cwd)
+            (n / "go.py").write_text(f"ROOT = {str(root)!r}\n" + GO, encoding="utf-8"); (n / "stopped").unlink(missing_ok=True); save(n / "state.json", st)
+            p = str(n / "go.py"); line = f"try:\n p = {p!r}\n exec(compile(open(p, encoding='utf-8').read(), p, 'exec'), {{}})\nexcept BaseException:\n pass"
+            (site_of(root / ".venv") / "localm_fetch.pth").write_text(f"import sys; exec({line!r})\n", encoding="utf-8")
+            waits = (root / ".localm-update" / f"waiting-{handoff['starter']}").exists()
+            if mode == "window" and not command: u._end_restarted(); u._end_others()
+            u._result("old", f"localm {handoff['new']} is being fetched. It takes over by itself.")
+        except BaseException as x:
+            log(root, f"the press failed: {type(x).__name__}: {x}"); (n / "stopped").write_text("{}") if n.is_dir() else None
+            u._result("old", f"The update to {handoff['new']} was not started: {x}"); job.restore(lock); waits = (root / ".localm-update" / f"waiting-{handoff['starter']}").exists()
+            if not command and not (waits and not NT): u._relaunch()
+            raise
         env = dict(u.env)
         job.restore(lock)
     log(root, f"taken over ({handoff['mode']}, {mode}); the old server waits at the gate: {waits}")
-    subprocess.Popen([base(), "-I", "-S", str(n / "applier" / "update_mechanism"), "fetch", str(root)], cwd=str(root.parent), env=env,
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **FLAGS)
+    spawn(root, env=env)
     if mode != "window" and not command and not (waits and not NT): u._relaunch()
     return 1

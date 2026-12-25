@@ -209,7 +209,8 @@ The agent can hand parts of a task to sub-agents, at most two at a time. You app
 ### Background jobs
 
 The agent can start long-running commands such as a development server. They stop when the session ends, unless you keep them. If a
-job opens a network port, you are asked whether to keep it, for this job, this session or always in this project.
+job opens a network port, a line in the conversation shows its address, with **Keep running** and **Stop**. Your answer counts for this
+job, for this session or always in this project. The line also tells you when the server has ended or could not be fully stopped.
 
 In a session, use the **bg** button or `/bg`. From any terminal:
 
@@ -254,6 +255,8 @@ On the page, the last line of a task says what the tests say:
 - `Tests fail: test_add, test_sub · changed: calc.py`
 - `Task finished · not tested: pytest is not installed · changed: calc.py`
 - `Task ended, the answer broke off`, for a question. When work was done all the same, the task counts as finished and the line says both.
+- `Task ended, edits never made: src/report.cc:7,11`. The agent sent several edits at once, one did not fit, so none was made. LocaLM asks
+  it once about those that are still missing, and this line names the places that still have their old text after that.
 
 It goes by the test runs of the task, not by the words of the answer. When tests fail, the line has a **Keep fixing** button. In a
 terminal session LocaLM asks `Keep fixing? [y/N]` instead.

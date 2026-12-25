@@ -29,9 +29,14 @@ SYSTEM_MISSING = "system_missing"
 MISSING_LIBRARIES = "missing_libraries"
 OTHER = "other"
 
-UNCHECKED_ADDRESSES = (
-    "The browser was not started, because LocaLM could not check the addresses it "
-    "connects to. Restart LocaLM and try again. If it happens again, please report it.")
+#: The start check failed: the pages' connections do not reach the session's proxy.
+_OTHER_WAY = ("The browser was not started, because its connections do not go through "
+              "LocaLM. ")
+OTHER_WAY_BUNDLED = _OTHER_WAY + (
+    "Restart LocaLM and try again. If it happens again, please report it.")
+OTHER_WAY_SYSTEM = _OTHER_WAY + (
+    "An installed browser can be set up by a company to use another way. Choose "
+    f"'bundled' under {SETTINGS_PLACE} > Browser to drive.")
 
 #: Box-drawing characters playwright draws its banner with.
 _BOX = "╔╗╚╝║═"

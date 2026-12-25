@@ -420,6 +420,45 @@ test("estimate flags a model that may not fit (negative)", async () => {
   assert.ok(est.classList.contains("perf-warn"), "warn styling applied");
 });
 
+test("a card the installed engine cannot use says so beside its name, in both places", async () => {
+  const gpus = [{ index: 0, name: "New", total: 12 * GIB },
+                { index: 1, name: "Old", total: 8 * GIB, left_out: "code" },
+                { index: 2, name: "Older", total: 8 * GIB, left_out: "driver" }];
+  const { window } = loadApp({ fetchImpl: makeFetch([], { gpus, gpuSplitIndices: [0, 1] }) });
+  const list = window.document.getElementById("perf-gpu-split-list");
+  const select = window.document.getElementById("perf-main-gpu");
+  assert.ok(await waitFor(() => list.children.length === 3 && select.options.length === 3));
+  for (const rows of [[...list.children], [...select.options]]) {
+    assert.deepEqual(rows.map((r) => r.textContent.trim()), [
+      "0: New (12.0 GB)",
+      "1: Old (8.0 GB): not used for GGUF models, the installed engine does not support it",
+      "2: Older (8.0 GB): not used for GGUF models, the installed engine needs a newer NVIDIA driver for it"]);
+  }
+});
+
+test("ticking a card the engine cannot use claims no load on it", async () => {
+  const gpus = [{ index: 0, name: "New", total: 12 * GIB }, { index: 1, name: "Old", total: 8 * GIB, left_out: "code" }];
+  const { window } = loadApp({ fetchImpl: makeFetch([], { gpus, gpuSplitIndices: [1] }) });
+  const $ = (id) => window.document.getElementById(id);
+  assert.ok(await waitFor(() => $("perf-gpu-split-list").children.length === 2));
+  assert.equal($("perf-gpu-single-hint").hidden, true);
+  const [first, old] = $("perf-gpu-split-list").querySelectorAll("input");
+  first.checked = true;
+  first.onchange();
+  assert.ok(await waitFor(() => $("perf-gpu-ratio-list").children.length === 2));
+  assert.equal($("perf-gpu-split-order").hidden, true, "one card is left for a GGUF load");
+  assert.ok(await waitFor(() => /^Saved/.test($("toast").textContent)));
+  $("toast").textContent = "";
+  first.checked = false;
+  first.onchange();
+  assert.ok(await waitFor(() => $("toast").textContent));
+  assert.equal($("toast").textContent, "Saved - applies on the next model load");
+  first.checked = true;
+  old.checked = false;
+  old.onchange();
+  assert.ok(await waitFor(() => /loads on GPU 0/.test($("perf-gpu-single-hint").textContent)));
+});
+
 test("estimate shows 'free VRAM unknown' and no fit verdict when free is withheld", async () => {
   // free:null + fits:null is what the backend returns when the VRAM reading is
   // stale or process-blind: an untrustworthy free must not drive a fit verdict.
