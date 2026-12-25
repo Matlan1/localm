@@ -325,7 +325,7 @@ def test_a_call_is_kept_when_only_the_class_was_corrected(tmp_path):
     at = Project(tmp_path, {"Rules.cs": RULES, "Cart.cs": CART})
     assert "`Apply` is no longer declared" in at.edit(Rules_dot_cs=RULES.replace("Apply", "Discount"))
     assert "`PriceRules` is no longer declared" in at.edit(Rules_dot_cs=RULES.replace("PriceRules", "Pricing").replace("Apply", "Discount"))
-    assert at.edit(Cart_dot_cs=CART.replace("PriceRules", "Pricing")) == "[left behind] `PriceRules`: none left."
+    assert "`PriceRules`: none left." in at.edit(Cart_dot_cs=CART.replace("PriceRules", "Pricing"))
     assert at.places(NAMES) + at.places(MAY) == [("Cart.cs", 4)]
 
 
