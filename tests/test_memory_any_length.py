@@ -12,12 +12,15 @@ import types
 
 import pytest
 
-from localm.memory import (MAX_TEXT_LEN, FactTooLong, MemoryRecord, MemoryStore, PendingCorrection, fit_facts,
+from localm.memory import (MAX_TEXT_LEN, FactTooLong, Match, MemoryRecord, MemoryStore, PendingCorrection, fit_facts,
                            longrecall, run_consolidation)
 from localm.memory.backfill import backfill_all
 from localm.memory.longtext import SHORT_TEXT_LEN, beginning, join_line, line_key, split_line
+from localm.memory.relevance import lexical_match
 from localm.memory.store import MemoryFileInUse
 from localm.plugins.builtin.memory import plug
+from localm.rag.bm25 import BM25, ENGLISH_STOP_WORDS
+from localm.textlang import as_one, one_each
 
 
 @pytest.fixture
@@ -682,3 +685,34 @@ def test_somebody_who_waits_for_the_real_lock_is_counted_and_gives_up_in_time(mo
     holder.join(30)
     assert seen and waited == [1] and emb.active_requests == 0
     assert emb.embed(["a"]) == [[1.0]]
+
+
+# ---- a word with a hyphen or an apostrophe ------------------------------------------ #
+
+def test_a_joined_word_is_one_word():
+    assert as_one({"aujourd", "hui", "gris"}, "Quel temps gris aujourd\u2019hui, non ?") == [{"aujourd", "hui"}, {"gris"}]
+    assert as_one({"mail", "schreiben"}, "Eine E-Mail schreiben") == [{"mail"}, {"schreiben"}]
+    assert one_each({"apr\u00e8s", "midi"}, "un apr\u00e8s-midi") == {"apr\u00e8s"}
+
+
+def test_a_joined_word_counts_once_wherever_topic_words_are_counted():
+    index = BM25(["Il fait beau aujourd'hui.", "Le chat dort.", "Aujourd et rien."], stop_words=ENGLISH_STOP_WORDS, languages=True)
+    query = "Quel temps gris aujourd'hui"
+    assert index.matched_terms(query, [0, 1]) == [1, 0]
+    assert index.held_terms(query) == 1 and index.counted_terms(query) == index.counted_terms("Quel temps gris demain")
+    assert not lexical_match({"aujourd", "hui", "gris"}, {"aujourd", "hui"}, query=query)
+    assert lexical_match({"aujourd", "hui", "gris"}, {"aujourd", "hui", "gris"}, query=query)
+    assert not lexical_match({"aujourd", "hui"}, {"aujourd"}, query="aujourd'hui")
+
+
+def test_two_pieces_of_a_joined_word_do_not_make_a_match_clear():
+    fact = MemoryRecord(text="Notre voyage. " + "Le train part tard. " * 40 + "Le lac un apr\u00e8s-midi. " + "On dort bien. " * 40)
+    long = fit_facts([fact], ["Quel est le pluriel de apr\u00e8s-midi ?"], {fact.id: Match("word")}, room=6400)
+    clear = fit_facts([fact], ["Le lac un apr\u00e8s-midi ?"], {fact.id: Match("word")}, room=6400)
+    assert len(long.block) < 1200 < len(clear.block)
+
+
+def test_a_long_fact_with_only_a_piece_of_a_joined_word_is_not_meant():
+    text = "Mon contrat. " + "Le loyer est de 700 euros. " * 30 + "Rien apr\u00e8s dix heures. " + "La cave est au fond. " * 10
+    assert longrecall.by_words([text], "Une sieste d'apr\u00e8s-midi") == {}
+    assert longrecall.by_words([text], "Combien fait le loyer ?")

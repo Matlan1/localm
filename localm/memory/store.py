@@ -1525,7 +1525,7 @@ class MemoryStore:
         frequent = generic_tokens(rec_tokens)
         fact_tokens = (q_tokens - frequent) or q_tokens
         lex_hits = [lexical_match(q_tokens - small_words(telling[i]),
-                                  rec_tokens[i], generic) if is_episode[i]
+                                  rec_tokens[i], generic, query) if is_episode[i]
                     else bool(shared_words(fact_tokens, rec_tokens[i] - (frequent - fact_tokens),
                                            telling[i]))
                     for i in range(len(short))]

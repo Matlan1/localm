@@ -9,7 +9,7 @@ import re
 from typing import NamedTuple, Optional, Sequence
 
 from localm.textguard import compose, compose_join, neutralise, untrusted_span
-from localm.textlang import small_words, telling_words
+from localm.textlang import one_each, small_words, telling_words
 
 from .explicit import _TERMINATOR_RE, _ends_there
 from .store import _content_tokens, shared_words
@@ -110,12 +110,13 @@ class _Fact:
         self.places = match.places
         self.long = len(self.text) > WHOLE_CHARS
         self.telling = telling_words(" ".join([self.text, *asked]))
-        sentences = [_words(asked_text[a:b]) for asked_text in asked for a, b in parts(asked_text, 1)]
+        said = [asked_text[a:b] for asked_text in asked for a, b in parts(asked_text, 1)]
+        sentences = [_words(text) for text in said]
         self.words = set().union(*sentences)
         if self.words - common:
             self.words -= common
             sentences = [words - common for words in sentences]
-        clear = self._is_clear(match, sentences)
+        clear = self._is_clear(match, [one_each(words, text) for words, text in zip(sentences, said, strict=True)])
         self.clear = clear or match.how == "word" and bool(match.places)
         self.by_words = self.clear and not clear and len(self.text) > 2 * WHOLE_CHARS
         self.taken: list[tuple[int, int]] = []

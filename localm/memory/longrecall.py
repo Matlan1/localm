@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import NamedTuple, Optional, Sequence
 
 from localm.rag.bm25 import BM25, ENGLISH_STOP_WORDS
-from localm.textlang import SMALL_WORDS, asking_words, foreign_language, language_of, small_words, telling_words
+from localm.textlang import SMALL_WORDS, as_one, asking_words, foreign_language, language_of, small_words, telling_words
 
 #: Share of the weight of a message's topic words that has to stand in a fact.
 WORD_SHARE = 1 / 3
@@ -125,8 +125,10 @@ class _Index:
         topic, lang = self.topic(query)
         every = list(range(len(self.owner)))
         found: dict[int, Found] = {}
-        held = {t: [d for d, c in zip(every, self.words.coverage(query, every, {t}), strict=True) if c] for t in topic}
-        weight = {t: max(_LEAST, self.words.weight_of(query, t)) for t in topic}
+        one = {t: {d for d, c in zip(every, self.words.coverage(query, every, {t}), strict=True) if c} for t in topic}
+        whole = as_one(topic, query)
+        held = {w: set.intersection(*(one[t] for t in w)) for w in whole}
+        weight = {w: max(_LEAST, *(self.words.weight_of(query, t) for t in w)) for w in whole}
         total = sum(weight.values())
         for n, cut in enumerate(self.cut):
             own = self.langs[n]
@@ -134,11 +136,13 @@ class _Index:
                 continue
             here: dict[int, float] = {}
             got = 0.0
-            for t in topic - SMALL_WORDS.get(own or "en", frozenset()):
-                docs = [d for d in held[t] if self.first[n] <= d < self.first[n + 1]]
-                got += weight[t] if docs else 0.0
+            for w in whole:
+                docs = [d for d in held[w] if self.first[n] <= d < self.first[n + 1]]
+                if w <= SMALL_WORDS.get(own or "en", frozenset()):
+                    continue
+                got += weight[w] if docs else 0.0
                 for d in docs:
-                    here[d] = here.get(d, 0.0) + weight[t]
+                    here[d] = here.get(d, 0.0) + weight[w]
             if total and got / total >= WORD_SHARE:
                 best = sorted(here, key=lambda d: (-here[d], d))[:_PLACES]
                 found[n] = Found(got / total, "word", tuple(sorted(cut[d - self.first[n]] for d in best)))

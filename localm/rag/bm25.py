@@ -15,7 +15,7 @@ from collections import Counter
 from typing import Optional
 
 from localm.textlang import (
-    BEFORE_NOT, ORDINARY_IN_ENGLISH, SMALL_WORDS, asking_words, language_of, left_out, tells_no_language)
+    BEFORE_NOT, ORDINARY_IN_ENGLISH, SMALL_WORDS, as_one, asking_words, language_of, left_out, tells_no_language)
 
 _K1 = 1.5
 _B = 0.75
@@ -329,14 +329,14 @@ class BM25:
     def matched_terms(self, query: str, docs: list[int],
                       terms: Optional[set[str]] = None) -> list[int]:
         """How many of *query*'s distinct counted terms (see ``coverage``) occur
-        in each of *docs*, in the order given."""
+        in each of *docs*, in the order given. The pieces of a word with a hyphen or an
+        apostrophe ("aujourd'hui") count once."""
         _, _, count = self._match(query, docs, terms)
         return [count[d] for d in docs]
 
     def counted_terms(self, query: str) -> int:
-        """How many distinct terms of *query* ``coverage`` and ``matched_terms``
-        count."""
-        return len(self.counted(query))
+        """How many distinct terms of *query* ``matched_terms`` counts."""
+        return len(as_one(self.counted(query), query))
 
     def unindexed_terms(self, query: str) -> set[str]:
         """The counted terms of *query* (see ``coverage``) that no indexed text
@@ -345,9 +345,9 @@ class BM25:
         return {term for term in self.counted(query) if not self._variants(term, lang)}
 
     def held_terms(self, query: str) -> int:
-        """How many counted terms of *query* (see ``coverage``) some indexed
+        """How many counted terms of *query* (see ``matched_terms``) some indexed
         text holds."""
-        return len(self.counted(query) - self.unindexed_terms(query))
+        return len(as_one(self.counted(query) - self.unindexed_terms(query), query))
 
     def shares_phrase(self, query: str, text: str) -> bool:
         """Whether two words that stand next to each other in *query* stand next
@@ -404,6 +404,8 @@ class BM25:
             return 0.0, weight, count
         lang = self._read_as(query)
         total = 0.0
+        word_of = {term: word for word in as_one(terms, query) for term in word}
+        counted: set = set()
         for term in terms:
             variants = self._variants(term, lang)
             w = (max(map(self._idf_of, variants)) if variants
@@ -412,5 +414,6 @@ class BM25:
             hit = {i for v in variants for i, _ in self._texts_with(v) if i in weight}
             for i in hit:
                 weight[i] += w
-                count[i] += 1
+                count[i] += (i, word_of[term]) not in counted
+                counted.add((i, word_of[term]))
         return total, weight, count
