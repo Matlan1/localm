@@ -166,7 +166,7 @@ def observe(job: Any, memo: Optional[dict] = None) -> dict:
     that answered counts without a probe for :data:`ANSWERED_TTL_S` seconds,
     so the probes of the next samples reach the ports not probed yet."""
     seen: dict = {}
-    proven = [psutil_listening(pid) or set() for pid in getattr(job, "pids", None) or [job.pid]]
+    proven = [psutil_listening(pid) or set() for pid in getattr(job, "pids", [job.pid])]
     for host, port in sorted(set().union(*proven)):
         if port not in seen or seen[port][0] not in _LOOPBACK:
             seen[port] = (host, True)

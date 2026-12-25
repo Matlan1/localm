@@ -116,7 +116,7 @@ _KEEP_FINISHED = 16
 
 _POLL_INTERVAL = 0.05     # seconds between liveness polls
 _READ_CHUNK = 65_536      # bytes per raw pipe read
-_LEFT_INTERVAL = 1.0      # seconds between looks at what an ended command left running
+_LEFT_INTERVAL = 2.0      # seconds between looks at what an ended command left running
 _KILL_GRACE = 3.0         # seconds to wait after a graceful terminate
 _DRAIN_GRACE = 2.0        # seconds to wait for reader threads at finish
 
@@ -336,9 +336,10 @@ class BackgroundJob:
         """
         return None
 
-    def _find_left(self) -> Optional[list]:
+    def _find_left(self, search: bool = True) -> Optional[list]:
         """What the ended command left running, None when that cannot be told.
-        Reads other processes, for seconds on a busy system."""
+        With *search* every process is read, for seconds on a busy system;
+        without it what is known and what that started."""
         return []
 
     def _pin_left(self, found: Optional[list]) -> None:
@@ -371,14 +372,12 @@ class BackgroundJob:
                     self._finish("done", self._result_for(value))
         while self.left:
             time.sleep(_LEFT_INTERVAL)
-            with self._lock:
-                gone = not self._count_left()
-            found = self._find_left() if gone else []
+            found = self._find_left(False) or self._find_left()
             with self._lock:
                 before = self.left
-                if gone and before:
+                if before:
                     self._keep_left(found)
-                if self.left != before:
+                if self.left != before and not (self.state == "done" and self.left):
                     _note_change(self)
 
     def _finish(self, state: str, result: Optional[dict],
@@ -756,7 +755,7 @@ class ShellJob(BackgroundJob):
                     raise LookupError(f"no start identity for pid {child.pid}")
                 snapshot.append((child.pid, identity))
             self._tree_snapshot = snapshot
-            self._pin_left(self._find_left())
+            self._tree_snapshot += [p for p in self._find_left() or [] if p not in snapshot]
         except Exception as e:
             # Nothing to pin. The reason is kept so the warning names the real
             # one.
@@ -793,14 +792,15 @@ class ShellJob(BackgroundJob):
                 continue
         return alive
 
-    def _find_left(self) -> Optional[list]:
+    def _find_left(self, search: bool = True) -> Optional[list]:
         """The programs below the command or with its label, pinned as
         ``_tree_snapshot`` pins them. A window opened for the user is not one."""
         try:
             self._tree.refresh()
-            label = self._tree.label
-            found, unread = procs.find_labelled({label: self._tree.root[1]}, ())
-            self._tree.adopt(found.get(label, []))
+            label, unread = self._tree.label, []
+            if search:
+                found, unread = procs.find_labelled({label: self._tree.root[1]}, ())
+                self._tree.adopt(found.get(label, []))
             pinned = [(pid, instances.process_start_identity(pid))
                       for pid, _start in self._tree.doomed() if pid != self.pid]
         except Exception as e:
@@ -809,8 +809,9 @@ class ShellJob(BackgroundJob):
         return [p for p in pinned if p[1] is not None] or (None if unread else [])
 
     def _pin_left(self, found: Optional[list]) -> None:
-        known = self._tree_snapshot or []
-        self._tree_snapshot = [*known, *(p for p in found or [] if p not in known)] or found
+        # The latest look counts: a program that shows a window by now is not in it.
+        if found is not None or not self._tree_snapshot:
+            self._tree_snapshot = found
 
     def _count_left(self) -> Optional[int]:
         alive = self._surviving_descendants()

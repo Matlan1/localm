@@ -214,8 +214,9 @@ job, for this session or always in this project. The line also tells you when th
 
 A start script that starts a server and ends leaves that server running. It counts as the job: it has its line, **Stop** ends it, and
 so does the end of the session. The same holds for a build server that a build leaves behind, such as the one of Gradle; **Keep
-running** spares it. LocaLM cannot find a program that runs under another service (`docker run -d`), or one that drops the environment
-variable `STARTED_BY_LOCALM` once the script that started it has ended.
+running** spares it. A browser window that opened for you stays. LocaLM cannot find a program that runs under another
+service (`docker run -d`) or with more rights than LocaLM, or one that drops the environment variable `STARTED_BY_LOCALM` once the
+script that started it has ended.
 
 In a session, use the **bg** button or `/bg`. From any terminal:
 

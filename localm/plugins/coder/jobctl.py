@@ -305,11 +305,11 @@ class KeyWatch:
     def _carried(self) -> bool:
         reg = bg.get_registry()
         return any(getattr(reg.get(i), "key_hash", None)
-                   and getattr(reg.get(i), "state", "") == "running"
+                   and getattr(reg.get(i), "active", False)
                    for i in reg.ids(kind="shell"))
 
     def ensure(self) -> None:
-        """Start the watch thread unless it runs; it ends when no running job
+        """Start the watch thread unless it runs; it ends when no active job
         carries a key."""
         with self._lock:
             if self._running:

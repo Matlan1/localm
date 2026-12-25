@@ -3981,7 +3981,7 @@ function jobNotice(job, { ev = null, onDone = null, closed = () => false } = {})
     const agent = job.kind === "agent";
     const stopped = job.state === "killed" || (job.state === "failed" && !agent);
     const state = running ? (refused ? "refused" : kept ? "kept" : "running")
-      : left !== 0 ? "left" : stopped ? "stopped" : "ended";
+      : left || (stopped && left === null) ? "left" : stopped ? "stopped" : "ended";
     const chosen = running && choice === (kept ? "keep" : "stop");
     const res = job.result || {};
     const facts = [];
@@ -4000,7 +4000,8 @@ function jobNotice(job, { ev = null, onDone = null, closed = () => false } = {})
     else if (kept) facts.push(t("coder.jobs.untilStop"));
     else if (running) facts.push(t("coder.jobs.withSession"));
     if (chosen && !kept) facts.push(t(`coder.jobs.choice.${level}`));
-    if (state === "left") facts.push(left === null ? t("coder.jobs.leftUnknown") : tn("coder.jobs.left", left));
+    if (left === null) facts.push(t("coder.jobs.leftUnknown"));
+    else if (state === "left") facts.push(tn("coder.jobs.left", left));
     if (state === "ended" && res.exit_code) facts.push(t("coder.bg.exitCode", { code: res.exit_code }));
     if (remembered) facts.push(remembered);
     if (agent) {
@@ -4066,7 +4067,7 @@ function jobNotice(job, { ev = null, onDone = null, closed = () => false } = {})
       else {
         refused = r.status === 403;
         if (r.status === 404) {
-          job = { ...job, state: job.state === "running" ? "done" : job.state, left: job.left ? null : 0 };
+          job = { ...job, state: job.state === "running" ? "done" : job.state, left: job.left && !jobRuns(job) ? null : 0 };
         }
         else if (now && now.id === job.id) job = now;
         draw();
