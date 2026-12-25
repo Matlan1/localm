@@ -122,7 +122,7 @@ Ask the [coding agent](coder.md) for something regular, for example "every morni
 file". It sets up a coding job for the folder of the session. The job is off until you turn it on, unless you [choose
 otherwise](#how-much-the-coder-may-schedule-on-its-own):
 
-- **On the page** a card shows when it runs, how its task begins, and whether it may run programs or can cost money.
+- **On the page** a line in the conversation shows when it runs, how its task begins, and whether it may run programs or can cost money.
   **Details** shows the whole task and the folder. Press **Turn on**, or **Remove**. A job that is on also has **Turn off** and **Run now**.
 - **In a terminal** you see the same and are asked once.
 - **On the Jobs page** the job is marked "waits for you".
@@ -152,7 +152,7 @@ Without your choice, every job of the agent waits for you. **When the coder sche
 | **Ask me only for risky ones** | Jobs that only read and change files. One that can run programs or cost money waits |
 | **Start without asking** | Every job. A project you downloaded could get the agent to set one up |
 
-You answer on the card of a job, in the terminal after you turned a job on, in the window that starts a session, or in **Settings >
+You answer in the line of a job, in the terminal after you turned a job on, in the window that starts a session, or in **Settings >
 Plugins > Coder**. The answer counts for one folder or for all folders:
 
 - A folder's own answer wins.
@@ -162,7 +162,7 @@ Plugins > Coder**. The answer counts for one folder or for all folders:
 - An answer counts for jobs set up from then on. When you choose **Ask me first** in Settings, LocaLM
   offers to turn off the jobs that are on.
 
-A job that starts without a question still shows its card, with **Turn off** and **Remove**, and its first run is a later one.
+A job that starts without a question still shows its line, with **Turn off** and **Remove**, and its first run is a later one.
 
 Whatever you chose, a job waits when:
 
@@ -171,7 +171,7 @@ Whatever you chose, a job waits when:
   computer's own, such as `http://localhost:8000`; what a program or script fetches by itself, LocaLM cannot see;
 - it would work in your home folder, on a whole drive, or in the folder with LocaLM's data;
 - the folder was replaced by another one since you answered;
-- it has other rights than the same job that is on already. If you turn it on, on the card, on the Jobs page
+- it has other rights than the same job that is on already. If you turn it on, in its line, on the Jobs page
   or with `localm job enable`, the other one is turned off;
 - your answer cannot be read. Settings then offers to discard the answers of the folders, and all of them follow the general one;
 - the session is private, or belongs to a key that is not the owner's.
@@ -287,7 +287,7 @@ A create/update body carries:
 
 A job in an answer also has `last_run`, `last_status`, `running` and `when`, its times taken apart (`kind` is `daily`, `weekly`, `monthly`,
 `minutes`, `seconds`, or `other` for a cron expression without a simple sentence). A job the coding agent set up has `by_coder`, `waiting` (empty
-once it was turned on), `session_mode` and `next_run`. Its card uses `/api/coder/sessions/{session}/schedules/{id}`: `GET`, `POST` with
+once it was turned on), `session_mode` and `next_run`. Its line on the page uses `/api/coder/sessions/{session}/schedules/{id}`: `GET`, `POST` with
 `{"on": true}` or `false`, and `DELETE`.
 
 ### What a key may do

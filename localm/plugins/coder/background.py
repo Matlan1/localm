@@ -67,6 +67,7 @@ from __future__ import annotations
 import atexit
 import contextlib
 import os
+import queue
 import signal
 import subprocess
 import sys
@@ -285,6 +286,9 @@ class BackgroundJob:
         # Listening ports, set by the port sampler (ports.py): dicts with
         # port, host, url and proven.
         self.ports: list[dict] = []
+        # How many of its programs still run after a stop; None when that could
+        # not be checked.
+        self.left: Optional[int] = 0
         self._lock = threading.RLock()
         self._watcher: Optional[threading.Thread] = None
 
@@ -358,14 +362,43 @@ class BackgroundJob:
         self.error = error
         self.finished_at = time.time()
         self.state = state
+        _note_change(self)
+
+    def _count_left(self) -> Optional[int]:
+        """How many programs of an ended job still run, None when that cannot
+        be checked. Under ``self._lock``."""
+        return int(self._poll() is None)
+
+    def _recount_left(self) -> None:
+        """Bring ``left`` up to date once a stop left something running, and have
+        it told when it changed. Under ``self._lock``."""
+        before = self.left
+        if before:
+            self.left = self._count_left()
+            if self.left != before:
+                _note_change(self)
+
+    def _stop_left(self) -> str:
+        """Stop what an earlier stop left running. Under ``self._lock``."""
+        if self._poll() is None:
+            self._terminate(force=True)
+            if self._wait_for_exit(_KILL_GRACE) is None:
+                return "kill FAILED - the process is still running"
+        note = self._verify_tree_gone()
+        _note_change(self)
+        return f"killed; {note}" if note else "killed"
 
     def kill(self) -> str:
-        """Stop the job and its process tree. Returns a human-readable outcome:
+        """Stop the job and its process tree, or what an earlier stop left
+        running. Returns a human-readable outcome:
         "killed", "killed; <what the tree check found>" when descendants
         survived or could not be checked, "kill FAILED - ..." when the job
         itself still runs, or "already <state>"."""
         with self._lock:
             if self.state != "running":
+                self._recount_left()
+                if self.left:
+                    return self._stop_left()
                 return f"already {self.state}"
             # Reaped here, under the lock, so the pid cannot be recycled between
             # this check and the kill below.
@@ -385,6 +418,7 @@ class BackgroundJob:
             if value is None:
                 msg = "the process did not exit after a forced kill"
                 self.warnings.append(msg)
+                self.left = 1
                 self._finish("failed", None, error=msg)
                 return "kill FAILED - the process is still running"
             # _wait_for_exit observes only the DIRECT child, so confirm the tree
@@ -408,6 +442,7 @@ class BackgroundJob:
 
     def status(self) -> dict:
         with self._lock:
+            self._recount_left()
             return {
                 "id": self.id,
                 "kind": self.kind,
@@ -419,6 +454,7 @@ class BackgroundJob:
                 "result": dict(self.result) if self.result is not None else None,
                 "error": self.error,
                 "warnings": list(self.warnings),
+                "left": self.left,
                 "disposition": self.disposition,
                 "run_label": self.run_label,
                 "ports": [dict(p) for p in self.ports],
@@ -694,7 +730,9 @@ class ShellJob(BackgroundJob):
             if not instances.pid_alive(pid):
                 continue
             current = instances.process_start_identity(pid)
-            if instances.start_identity_differs(start_identity, current):
+            # What cannot be recognised as the program seen before is not ours.
+            if (current is None or current.get("ticks") != start_identity.get("ticks")
+                    or instances.start_identity_differs(start_identity, current)):
                 continue
             try:
                 alive.append(psutil.Process(pid))
@@ -703,9 +741,15 @@ class ShellJob(BackgroundJob):
                 continue
         return alive
 
+    def _count_left(self) -> Optional[int]:
+        alive = self._surviving_descendants()
+        return None if alive is None else len(alive) + (self._poll() is None)
+
     def _verify_tree_gone(self) -> Optional[str]:
+        self.left = 0
         survivors = self._surviving_descendants()
         if survivors is None:
+            self.left = None
             reason = self._tree_unverified_reason or "the tree could not be read"
             self.warnings.append(
                 f"could not verify the process tree died ({reason}): the kill "
@@ -731,6 +775,7 @@ class ShellJob(BackgroundJob):
             if not remaining:
                 return None
         if remaining:
+            self.left = len(remaining)
             pids = ", ".join(str(p.pid) for p in remaining[:10])
             self.warnings.append(
                 f"{len(remaining)} descendant process(es) survived the kill "
@@ -1203,10 +1248,11 @@ class JobRegistry:
 
     def remove_finished(self, select: Callable[[BackgroundJob], bool]) -> list[str]:
         """Take every job that has ended and that *select* accepts out of the
-        table. A running job is never taken out. Returns the ids taken out."""
+        table. A running job, or one a stop left programs of, is never taken
+        out. Returns the ids taken out."""
         with self._lock:
             gone = [j for j in self._jobs.values()
-                    if j.state != "running" and select(j)]
+                    if j.state != "running" and not j.left and select(j)]
             for job in gone:
                 self._jobs.pop(job.id, None)
         return [j.id for j in gone]
@@ -1224,6 +1270,7 @@ class JobRegistry:
             raise ValueError(f"a {job.kind} job cannot be kept; only a shell job can")
         with job._lock:
             job.disposition = disposition
+        _note_change(job)
         return job
 
     def release(self, owner, stop: Optional[Callable[[BackgroundJob], str]] = None,
@@ -1337,9 +1384,7 @@ def remove_submit_listener(fn: Callable[[BackgroundJob], None]) -> None:
             _submit_listeners.remove(fn)
 
 
-def _tell_submit_listeners(job: BackgroundJob) -> None:
-    with _submit_listeners_lock:
-        listeners = list(_submit_listeners)
+def _tell(listeners: list[Callable[[BackgroundJob], None]], job: BackgroundJob) -> None:
     for fn in listeners:
         try:
             fn(job)
@@ -1347,6 +1392,50 @@ def _tell_submit_listeners(job: BackgroundJob) -> None:
             from localm.debuglog import logger
             logger.warning("coder: a background job listener failed for %s",
                            _describe(job), exc_info=True)
+
+
+def _tell_submit_listeners(job: BackgroundJob) -> None:
+    with _submit_listeners_lock:
+        listeners = list(_submit_listeners)
+    _tell(listeners, job)
+
+
+_change_listeners: list[Callable[[BackgroundJob], None]] = []
+_changed: queue.SimpleQueue[BackgroundJob] = queue.SimpleQueue()
+_change_teller: Optional[threading.Thread] = None
+
+
+def add_change_listener(fn: Callable[[BackgroundJob], None]) -> None:
+    """Call ``fn(job)`` after a job of any registry ended or was kept or let
+    go, on a thread of its own that holds no lock of the job."""
+    global _change_teller
+    with _submit_listeners_lock:
+        if fn not in _change_listeners:
+            _change_listeners.append(fn)
+        if _change_teller is None:
+            _change_teller = threading.Thread(target=_tell_changes, daemon=True,
+                                              name="coder-job-changes")
+            _change_teller.start()
+
+
+def remove_change_listener(fn: Callable[[BackgroundJob], None]) -> None:
+    with _submit_listeners_lock:
+        if fn in _change_listeners:
+            _change_listeners.remove(fn)
+
+
+def _note_change(job: BackgroundJob) -> None:
+    """Have the change listeners told about *job*. Never waits."""
+    if _change_listeners:
+        _changed.put(job)
+
+
+def _tell_changes() -> None:
+    while True:
+        job = _changed.get()
+        with _submit_listeners_lock:
+            listeners = list(_change_listeners)
+        _tell(listeners, job)
 
 
 _registry: Optional[JobRegistry] = None
