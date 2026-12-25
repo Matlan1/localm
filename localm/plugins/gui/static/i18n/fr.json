@@ -5170,7 +5170,7 @@
   "remedy.searchAnew": "Pour l'instant, cette collection n'est parcourue que par mots-clés. Cliquez sur « recalculer la recherche » à côté d'elle, sur la page « Connaissances ». Rien n'est perdu.",
   "remedy.coderNoServer": "LocaLM n'a pas répondu au coder. Laissez LocaLM en marche et cliquez sur « Exécuter maintenant » pour cette tâche.",
   "remedy.videoModel": "Il n'y a pas encore de modèle pour les vidéos. {name} est recommandé. Commencez sur la page « Vidéo » : LocaLM propose alors le téléchargement.",
-  "remedy.serverKey": "Ce serveur exige une clé API. Saisissez-la au démarrage du coder, sous « Clé API ».",
+  "remedy.serverKey": "Ce serveur exige une clé API. Saisissez-la dans le champ de la clé API au démarrage du coder.",
   "remedy.serverStopped": "Redémarrez le serveur, puis cliquez sur « Continuer la dernière session ».",
   "remedy.stopJob": "Cela continue de tourner. Vous pouvez l'arrêter avec « Arrêter » sous « Tâches de ce serveur qui continuent de tourner ».",
   "remedy.trustProject": "Ce projet apporte ses propres commandes ({any}). LocaLM ne les utilise que si vous les autorisez sous « hooks » au démarrage du coder.",

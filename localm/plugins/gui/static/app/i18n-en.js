@@ -5566,7 +5566,7 @@ export const I18N_EN = {
   "remedy.searchAnew": "This collection is searched by keywords only for now. Press \"compute the search anew\" beside it on the Knowledge page. Nothing is lost by it.",
   "remedy.coderNoServer": "LocaLM did not answer the coder. Keep LocaLM running and press \"Run now\" at the job.",
   "remedy.videoModel": "There is no model for videos yet. The recommended one is {name}. Start on the Video page: LocaLM then offers the download.",
-  "remedy.serverKey": "This server needs an API key. Enter it when you start the coder, under \"API key\".",
+  "remedy.serverKey": "This server needs an API key. Enter it in the field for the API key when you start the coder.",
   "remedy.serverStopped": "Start the server again, then press \"Continue last session\".",
   "remedy.stopJob": "This goes on running. You can end it with \"Stop\" under \"Kept jobs on this server\".",
   "remedy.trustProject": "This project brings its own commands ({any}). LocaLM uses them only when you allow it under \"hooks\" when you start the coder.",

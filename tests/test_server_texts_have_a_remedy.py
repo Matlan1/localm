@@ -21,6 +21,7 @@ from localm.setup_llama.card_family import moved_card_note
 from localm.setup_llama.load_probe import _name_missing_dll
 from localm.updater_components import INTEL_TORCH_KEPT
 from localm.vc_runtime import describe_missing
+from tests._server_sentences import server_sentences
 from tests.test_page_texts_name_no_command import CATALOGS, COMMANDS, STATIC, command_in
 from tests.test_settings_section_placement import GROUP_PLACEMENT, MEDIA_GROUP
 
@@ -38,7 +39,8 @@ TERMINAL = ("localm/cli/", "localm/plugins/mcpserver/", "localm/plugins/coder/cl
 SHOWN_AS_JOB = ("localm/cli/models.py", "localm/cli/comfy.py")
 
 #: file: how many of its texts still name a command, "page" those a person can meet on
-#: the page and "terminal" the others. Only the first are work; a number only gets smaller.
+#: the page, "terminal" the others and "piece" the parts of a sentence that is put together
+#: (test_server_texts_are_swapped_whole.py). Only the first are work; a number only gets smaller.
 OPEN = json.loads((Path(__file__).parent / "data" / "server_texts_open.json").read_text(encoding="utf-8"))
 
 #: What a gap of an f-string may hold; one of them has to make the ending fit.
@@ -178,6 +180,7 @@ def test_a_planted_command_is_found(source, count):
 def test_every_ending_and_every_start_is_one_the_server_writes():
     said = {v for path in (ROOT / "localm").rglob("*.py")
             for _, versions in texts(path.read_text(encoding="utf-8")) for v in versions}
+    said |= server_sentences()
     written = {v for v in said if re.search(r"localm|_mode to |[ (]--[a-z]", v)}
     unused = [says for says, ending in PATTERNS if not any(ending.search(v) for v in written)]
     assert not unused, f"no text of the server ends like this any more: {unused}"
