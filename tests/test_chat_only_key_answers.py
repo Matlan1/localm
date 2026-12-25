@@ -4,6 +4,7 @@ a chat works with. Every short answer is compared field by field, so a new field
 the full answer cannot reach such a key unnoticed."""
 from __future__ import annotations
 
+import os
 
 import pytest
 from fastapi.testclient import TestClient
@@ -19,7 +20,7 @@ class _Model:
     active_requests = 0
     supports_images = can_be_multimodal = unloading = loading = False
     last_finish_reason = "stop"
-    model_path = "Z:/secret-folder/in-use.gguf"
+    model_path = os.path.abspath("secret-folder/in-use.gguf")
     effective_ctx_max = 8192
 
     def __init__(self, name):
@@ -198,7 +199,9 @@ def test_a_model_removed_meanwhile_is_not_named(server, monkeypatch):
     assert _json(server.get("/v1/models", headers=h))["data"][0]["id"] == "in-use"
     left = {"third": {"path": "Z:/x/third.gguf", "source": "local", "model_type": "llm"}}
     monkeypatch.setattr(cfg, "load_registry", lambda: left)
-    hs._engines["in-use"].loaded = False
+    monkeypatch.setitem(hs._engines, "in-use", hs._engine)
+    monkeypatch.setattr(hs, "_registered_seen", {"in-use"})
+    hs._engine.loaded = False
     for path in ("/api/models", "/v1/models", "/api/tags"):
         r = server.get(path, headers=h)
         assert r.status_code == 200 and "in-use" not in r.text, path

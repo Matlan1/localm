@@ -10,11 +10,17 @@ import { loadAppWithPages, runScript } from "./harness.mjs";
 const ROW = { name: "gemma", model_type: "llm", active: true, loaded: true };
 const NOTHING = { owner: false, settings: false, models: false, plugins: false, web: false };
 
-function open({ limited = true, models = [ROW], active = "gemma", may = NOTHING, stored = {} } = {}) {
+function open({ limited = true, models = [ROW], active = "gemma", may = NOTHING, stored = {},
+                servedBy = "", refuses = false } = {}) {
   const asked = [];
   const { window } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
     const u = String(url);
     asked.push([u, opts.body ? JSON.parse(opts.body) : null]);
+    if (refuses && u === "/v1/chat/completions" && opts.body.includes("image_url")) {
+      return { ok: false, status: 400, statusText: "", text: async () => "",
+        json: async () => ({ detail: "cannot read images" }),
+        headers: { get: (name) => (name === "X-Localm-Refusal" ? "image" : null) } };
+    }
     const data = u.startsWith("/api/models") ? { models, active, ...(limited ? { limited } : {}) }
       : u === "/api/capabilities" ? { plugins: [], core: { chat: true }, may }
       : u.startsWith("/api/conversations/") ? stored : {};
@@ -23,7 +29,8 @@ function open({ limited = true, models = [ROW], active = "gemma", may = NOTHING,
   } });
   window.maybeCompactConversation = async () => {};
   window.readSSE = async (_r, onData) => {
-    onData(JSON.stringify({ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }));
+    onData(JSON.stringify({ ...(servedBy ? { model: servedBy } : {}),
+      choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }));
     onData("[DONE]");
   };
   const chat = async (conv = {}) => {
@@ -59,6 +66,31 @@ test("a chat goes to the model in use, a pinned one to its own", async () => {
   assert.equal((await chat()).model, "localm");
   const pinned = await chat({ pinnedModel: "qwen" });
   assert.deepEqual([pinned.model, pinned.pin_model], ["qwen", true]);
+});
+
+test("a reply is marked with the real name, also after the owner switched", async () => {
+  for (const [servedBy, shown] of [["", "gemma"], ["gemma", "gemma"], ["qwen", "qwen"]]) {
+    const { window, chat } = open({ servedBy });
+    await window.refreshModels();
+    await chat();
+    assert.equal(window.__CONV__.messages.at(-1).model, shown);
+  }
+});
+
+test("an image the model refused is not sent to it again", async () => {
+  const { window, asked, chat } = open({ refuses: true });
+  await window.refreshModels();
+  const image = { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } };
+  await chat({ messages: [{ role: "user", content: [{ type: "text", text: "what is it" }, image] }] });
+  const conv = window.__CONV__;
+  assert.deepEqual([...conv.messages[0].content[1].refusedBy], ["gemma"]);
+  conv.messages.push({ role: "user", content: "and without it?" });
+  asked.length = 0;
+  await window.runCompletion(conv);
+  const sent = asked.filter(([u]) => u === "/v1/chat/completions");
+  assert.equal(sent.length, 1);
+  assert.ok(!JSON.stringify(sent[0][1]).includes("image_url"));
+  assert.equal(conv.messages.at(-1).content, "ok");
 });
 
 test("a pin outside the short list is not called gone, and follows a rename", async () => {
