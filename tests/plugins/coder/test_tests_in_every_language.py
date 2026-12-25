@@ -774,7 +774,8 @@ def test_the_end_says_no_more_than_the_tool_shows(tmp_path, monkeypatch, files, 
     agent, answer, _backend, _events = _session(tmp_path, monkeypatch, [*writes, *calls, "Done."], [(0, text) for text in outputs])
     assert agent.last_run_ok and f"[{end}]" in answer and end_of(agent) == "finished"
     assert agent._run_end.tests()["passed"] is True and agent._run_end.tests()["unnamed"] is unnamed
-    assert ("session tests passed:" in answer) is (not unnamed and not calls) and ("last test run: passed" in answer) is not unnamed
+    assert ("session tests passed:" in answer) is (not unnamed and not calls) and ("last test run: passed" in answer) is (
+        not unnamed or outputs[-1] == _CARGO_OK)
 
 
 _RING = {"Makefile": "test:\n\t./t\n", "ring.h": "int put(int x);\n", "ring.c": '#include "ring.h"\nint put(int x) { return -1; }\n',
@@ -1062,7 +1063,8 @@ _BUILT = (0, "1/1 Test #1: a ....   Passed    0.00 sec\n\n100% tests passed, 0 t
      "[not tested: nothing is known of src/price.test.mjs (nothing shows that it ran)]"),
     (_PRICE, "src/price.mjs", ["/bin/npm", "test"], [(0, _NODE_OK), (1, _NODE_RED)], "[not tested: nothing is known of src/price.test.mjs (the check passed, but run alone it fails)]"),
     (_KT, "src/A.kt", ["/bin/gradle", "test", "--console=plain"], [(0, _GRADLE_OK)], "[the tests ran and none failed]"),
-    (_C, "src/a.c", verify.FoundCommand("/bin/cmake --build build && /bin/ctest --test-dir build --output-on-failure"), [_BUILT], "[tests pass]"),
+    (_C, "src/a.c", verify.FoundCommand("/bin/cmake --build build && /bin/ctest --test-dir build --output-on-failure"), [(0, _BUILT[1].replace("a ....", "test_all ...."))], "[tests pass]"),
+    (_C, "src/a.c", verify.FoundCommand("/bin/cmake --build build && /bin/ctest --test-dir build --output-on-failure"), [_BUILT], "[the tests ran and none failed]"),
     (_C, "src/a.c", ["/bin/meson", "test", "-C", "build"], [(0, _MESON_OK % "test_all")], "[tests pass]"),
     (_C, "src/a.c", ["/bin/meson", "test", "-C", "build"], [(0, _MESON_OK % "other")], "[the tests ran and none failed]"),
     ({"meson.build": "", "build/meson-private/x": "", "b.c": "\n", "test_b.c": "\n"}, "b.c", None, [(0, _MESON_OK % "a")], "[the tests ran and none failed]"),
@@ -1072,7 +1074,7 @@ _BUILT = (0, "1/1 Test #1: a ....   Passed    0.00 sec\n\n100% tests passed, 0 t
     ({"Makefile": "test:\n\tpytest -q\n", "a.py": "a = 1\n", "test_a.py": "import a\n"}, "a.py", ["/bin/make", "test"],
      [(0, "pytest -q\n.                     [100%]\n1 passed in 0.01s\n"), (1, "FAILED test_a.py::test_a - assert 1 == 2\n1 failed in 0.01s\n")],
      "[not tested: nothing is known of test_a.py (the check passed, but run alone it fails)]")],
-    ids=["node", "mocha", "ava", "jasmine", "another program", "node, red alone", "gradle", "ctest", "meson", "meson, another test", "meson, own run of another test", "meson, own run", "make", "make, red alone"])
+    ids=["node", "mocha", "ava", "jasmine", "another program", "node, red alone", "gradle", "ctest", "ctest, another test", "meson", "meson, another test", "meson, own run of another test", "meson, own run", "make", "make, red alone"])
 def test_a_green_check_of_the_project_counts_for_the_test_files_it_ran(tmp_path, monkeypatch, files, path, command, outputs, end):
     _put(tmp_path, files)
     monkeypatch.setattr(verify, "_missing_program", lambda command, cwd: None)

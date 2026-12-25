@@ -271,7 +271,7 @@ def test_a_python_that_is_not_installed_gives_notes_and_no_refusal(tmp_path, mon
 
 def test_the_fallback_note_never_orders_a_rewrite(tmp_path, monkeypatch):
     _no_pythons(monkeypatch)
-    monkeypatch.setattr(syntaxcheck, "_tree_sitter_errors", lambda key, text: None)
+    monkeypatch.setattr(syntaxcheck, "_tree_sitter_errors", lambda *args: None)
     ctx = _project(tmp_path, "==3.99.*")
     (tmp_path / "m.py").write_text("x = (1\n")
     with using_context(ctx):
