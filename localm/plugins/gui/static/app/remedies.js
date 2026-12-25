@@ -738,6 +738,8 @@ export const REMEDIES = {
     { "to": "parts.noRecord", "says": ["the venv has no install record of localm, so localm is not installed in it"] },
     { "to": "parts.otherRecord", "says": ["the venv's install record is localm {any}, but localm {name} is installed"] },
     { "to": "parts.packages", "says": ["the venv does not have the dependencies localm {any} needs"] },
+    { "to": "parts.different", "says": ["{any}: not as in the package. If you changed these files, your copies are in {folder}"] },
+    { "to": "parts.files", "says": ["files of these packages are missing"] },
     { "to": "parts.missing", "says": ["{package} missing (wants {any})"] },
     { "to": "parts.wrong", "says": ["{package} {version} (wants the {any} build)", "{package} {version} (wants {any})"] },
     { "to": "parts.more", "says": ["plus {count} more"] },

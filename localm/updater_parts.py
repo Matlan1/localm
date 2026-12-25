@@ -20,12 +20,18 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
+import threading
+import time
+import uuid
 from pathlib import Path
 from typing import Callable, Optional
 
 REPAIR_SNAPSHOT = "repair-venv"
 #: The folder in the data folder's updates folder of the copy of uv a repair runs.
 REPAIR_UV = "repair-uv"
+#: The file there with what a repair has to say after the restart (:func:`_last_steps`).
+REPAIR_STATUS = "repair-status.json"
 # Which localm versions run on which install record because an update kept the
 # dependencies and so did not rewrite it: {version: record version}.
 KEPT_RECORD_FILE = "kept-install-record.json"
@@ -146,6 +152,61 @@ def _deps(root: Path) -> dict:
             "problems": uc.unsatisfied(reqs, installed)}
 
 
+_LOOK = threading.Lock()
+_FOUND: dict = {}
+
+
+def damaged(root: Path, uc, *, kept: bool = False) -> dict:
+    """The packages in the venv of *root* that are only partly there, by setup's rule
+    (``scripts/setup_failure.py``, names and sizes only, run as a process of its own: beside
+    a busy thread of this one it takes minutes): ``packages`` to fetch again, each
+    ``(name, version)``, ``partial`` those of them with a readable list of files, ``clear`` what
+    is taken away first (paths in site-packages: a list that says nothing, the leftover folder
+    of a package that is there whole), ``names`` all of these, ``foreign`` the user's own, which
+    are left alone. *uc* is the module ``updater_components``. *kept*: the answer of an earlier
+    call will do, until a repair."""
+    from localm.update_mechanism import steps_packages
+    with _LOOK:
+        if kept and root in _FOUND:
+            return _FOUND[root]
+        out: dict = {k: [] for k in ("packages", "partial", "clear", "names", "foreign")}
+        script, site = root / "scripts" / "setup_failure.py", uc.site_packages(root / ".venv")
+        if site is not None and script.is_file():
+            done = subprocess.run([sys.executable, "-I", "-S", str(script), "packages", "--site", str(site)],
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), check=False)
+            if done.returncode:
+                raise OSError(done.stderr.strip().rpartition("\n")[2])
+            found = [(site / folder, *rest) for folder, *rest in json.loads(done.stdout)]
+            whole = {name for _i, name, _v, state in found if state == "whole"}
+            locked = steps_packages._locked(root)
+            for info, name, version, state in found:
+                if not name or state == "whole":
+                    continue
+                source = (locked.get((uc._canon(name), version)) or {}).get("source") or {}
+                known = (uc._canon(name) in {n for n, _v in locked} or name.startswith("rocm")
+                         or steps_packages._TORCH_BUILD.search(f"=={version}"))
+                by_hand = (info / "direct_url.json").exists() and not source.get("url")
+                if name != "localm" and (by_hand or not known):
+                    out["foreign"].append(name)
+                    continue
+                out["names"].append(name)
+                if name in whole:
+                    out["clear"].append(info.name)
+                    continue
+                out["packages"].append((name, version))
+                if state == "partial":
+                    out["partial"].append((name, version))
+                elif state == "no-record" and (info / "RECORD").exists():
+                    out["clear"].append(f"{info.name}/RECORD")
+        _FOUND[root] = out
+        return out
+
+
+def _few(names: list) -> str:
+    return ", ".join(names[:5]) + (f" (and {len(names) - 5} more)" if len(names) > 5 else "")
+
+
 def venv_part(root: Path, app: str) -> dict:
     """The venv of the install at *root* against localm *app* (see
     :func:`installed_parts`): ``{"install_record", "install_record_matches",
@@ -177,21 +238,19 @@ def venv_part(root: Path, app: str) -> dict:
                                 f"{app} is installed")
         if deps_problems:
             problems.append("the venv does not have the dependencies localm "
-                            f"{app} needs: " + ", ".join(deps_problems[:5])
-                            + (f" (and {len(deps_problems) - 5} more)"
-                               if len(deps_problems) > 5 else ""))
+                            f"{app} needs: " + _few(deps_problems))
     return {"install_record": record, "install_record_matches": record_matches,
             "install_record_problem": record_problem, "deps_problems": deps_problems,
             "problems": problems}
 
 
-def installed_parts(root=None) -> dict:
+def installed_parts(root=None, *, files: str = "") -> dict:
     """What each part of the install at *root* (default the running one) is
     at, against this localm version. Read-only, never raises.
 
     Returns ``{"app", "install_record", "install_record_matches",
     "install_record_problem", "deps_problems", "runtime", "components", "problems", "consistent",
-    "last_steps", "runtime_to_update"}``:
+    "last_steps", "runtime_to_update", "damaged"}``:
     ``app`` the code's version, ``install_record`` the venv's localm record
     version (None when there is none to compare: no venv, or a pip install;
     a git clone with a venv is compared like any install) and whether it is
@@ -211,14 +270,27 @@ def installed_parts(root=None) -> dict:
     the runtime and component update results of the last day for this version
     (:func:`_last_steps`). ``runtime_to_update`` is ``{"backend", "build"}`` of a runtime
     that an update kept because its graphics card was away, once a card for it is there,
-    with ``"driver": True`` when that card had no driver, else None."""
-    from localm import _version, updater
+    with ``"driver": True`` when that card had no driver, else None. ``damaged`` is what
+    :func:`damaged` found, a problem too, or None when it was not asked: *files* is "" for
+    not asked, "now" for asked, "kept" for the answer of an earlier call if there is one and
+    "known" for that answer only; a look that failed is no problem of the install and stands
+    in ``damaged`` as ``failed``."""
+    from localm import _version, updater, updater_components as uc
     root = Path(root) if root else updater.repo_root()
     app = _version.read_version()
     venv = venv_part(root, app)
     record, record_matches = venv["install_record"], venv["install_record_matches"]
     record_problem, deps_problems = venv["install_record_problem"], venv["deps_problems"]
     problems: list = list(venv["problems"])
+    broken = None
+    if files and (files != "known" or root in _FOUND) and not updater.is_site_packages_install(root):
+        try:
+            broken = damaged(root, uc, kept=files != "now")
+            if broken["names"]:
+                problems.append("files of these packages are missing: " + _few(broken["names"]))
+        except Exception as e:
+            logging.getLogger("localm").warning("could not look for damaged packages: %s", e)
+            broken = {"names": [], "foreign": [], "failed": str(e)}
     runtime: dict = {"backend": None, "current": None, "target": None, "matches": None}
     to_update = None
     try:
@@ -238,7 +310,6 @@ def installed_parts(root=None) -> dict:
         problems.append(f"could not compare the native runtime with this version: {e}")
     components = []
     try:
-        from localm import updater_components as uc
         for p in uc.plan(root, root, deep=False):
             if not p.get("installed") or p.get("check"):
                 continue
@@ -253,7 +324,7 @@ def installed_parts(root=None) -> dict:
             "install_record_problem": record_problem,
             "deps_problems": deps_problems, "last_steps": _last_steps(app, root),
             "runtime": runtime, "components": components, "problems": problems,
-            "runtime_to_update": to_update, "consistent": not problems}
+            "runtime_to_update": to_update, "damaged": broken, "consistent": not problems}
 
 
 # Seconds a runtime or component update result stays in :func:`installed_parts`.
@@ -290,7 +361,9 @@ def _last_steps(version: Optional[str], root=None) -> list:
                                                  *notes]).strip())
         for part, st in (("update", update),
                          ("runtime", updater_runtime.last_status()),
-                         ("components", updater_components.last_status())):
+                         ("components", updater_components.last_status()),
+                         ("repair", updater_components._read_json(
+                             updater._updates_dir(create=False) / REPAIR_STATUS))):
             if not st or not st.get("note"):
                 continue
             if st.get("version") and _norm_version(st["version"]) != _norm_version(version):
@@ -409,13 +482,66 @@ def _uv_outside(cmd: list, venv: Path, say: Callable):
         _drop_uv_copy(say)
 
 
-def _reinstall_deps(root: Path, *, runner: Optional[Callable], say: Callable) -> str:
+def _fetch_again(root: Path, uv: str, found: dict, env: dict, uc) -> None:
+    """Install the packages *found* (:func:`damaged`) again in the version they have, and
+    nothing else. Raises ``steps.STEP_ERRORS``."""
+    from localm.update_mechanism import mover, steps_packages
+    site = uc.site_packages(root / ".venv")
+    for name in found["clear"]:
+        shutil.rmtree(site / name) if (site / name).is_dir() else (site / name).unlink()
+    if not found["packages"]:
+        return
+    uc.move_replaced_aside(root / ".venv", [(uc._canon(n), v, "") for n, v in found["partial"]])
+    work = mover.work_folder(root, "0" * 32)
+    work.mkdir(parents=True, exist_ok=True)
+    try:
+        steps_packages.reinstall(root, work.name, mover.PACKAGES, found["packages"], uv, env=env)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _keep_different(venv: Path, copy: Path, found: dict, uc) -> str:
+    """Copy the files of the packages *found* that differ in *copy* from the ones their
+    package lists, emptied ones aside, into *venv*'s folder for kept files: the user or the
+    damage changed them. Returns the line that names them, "" for none."""
+    from localm.update_mechanism import disk, mover, packages
+    site, kept, names = uc.site_packages(copy), venv / mover.VENV_KEPT / uuid.uuid4().hex, []
+    for name, folder in packages._infos(site, {uc._canon(n) for n, _v in found["partial"]}):
+        for rel, row in packages._listed(site, copy, folder, name).items():
+            path, stated = uc._long(copy / rel), packages._stated(row)
+            if (stated and not mover.by_installer(rel) and path.is_file() and path.stat().st_size
+                    and not disk.same(path, stated)):
+                uc._long(kept / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, uc._long(kept / rel))
+                names.append(rel.rpartition("site-packages/")[2])
+    return (f"{', '.join(names[:5] + ['...'] * (len(names) > 5))}: not as in the package. "
+            f"If you changed these files, your copies are in {kept}") if names else ""
+
+
+def _put_back(venv: Path, copy: Path, found: dict, uc) -> list:
+    """Bring the packages *found* back as they are in *copy* after :func:`_fetch_again` failed.
+    Returns the failures."""
+    errors = uc._restore_venv(copy, venv, own=True, force=True,
+                              only=[n for n, _v in found["partial"]])
+    site, was = uc.site_packages(venv), uc.site_packages(copy)
+    for name in found["clear"]:
+        try:
+            if not (site / name).exists():
+                (shutil.copytree if (was / name).is_dir() else shutil.copy2)(was / name, site / name)
+        except OSError as e:
+            errors.append(f"restore {name}: {e}")
+    return errors
+
+
+def _reinstall_deps(root: Path, *, runner: Optional[Callable], say: Callable,
+                    found: Optional[dict] = None) -> str:
     """Reinstall localm and its dependencies into the venv of *root* with the
     install's own uv from its ``uv.lock``, keeping a copy of the venv first
     and putting it back when the step fails. On Windows the files of the packages uv
     replaces are first moved out of the venv, and put back when the step fails
     (``uc.move_replaced_aside``), and a uv that is inside the venv runs from a copy
-    (:func:`_uv_outside`); the snapshot stays when any file is not back. Returns a
+    (:func:`_uv_outside`); the snapshot stays when any file is not back. With *found*
+    (:func:`damaged`) only those packages, in the version they have. Returns a
     one-line note. Raises LocalmError."""
     from localm import _apply_update as au
     from localm import updater, updater_components as uc
@@ -432,13 +558,14 @@ def _reinstall_deps(root: Path, *, runner: Optional[Callable], say: Callable) ->
                           f"{uc._move_aside_dir(venv)}: close the programs that use them, "
                           "then run the repair again")
     with _uv_outside(cmd, venv, say) as cmd:
-        return _swap_deps(root, cmd, uc, runner=runner, say=say)
+        return _swap_deps(root, cmd, uc, runner=runner, say=say, found=found)
 
 
-def _swap_deps(root: Path, cmd: list, uc, *, runner: Optional[Callable], say: Callable) -> str:
+def _swap_deps(root: Path, cmd: list, uc, *, runner: Optional[Callable], say: Callable,
+               found: Optional[dict] = None) -> str:
     """The step of :func:`_reinstall_deps` that changes the venv of *root*, with the
     uv command *cmd* and *uc*, the module ``updater_components``."""
-    from localm import updater
+    from localm import _version, updater
     from localm.bugreport import LocalmError
     venv = root / ".venv"
     snap = updater._updates_dir() / REPAIR_SNAPSHOT
@@ -448,28 +575,40 @@ def _swap_deps(root: Path, cmd: list, uc, *, runner: Optional[Callable], say: Ca
         raise LocalmError("could not keep a copy of the venv, so nothing was repaired",
                           reason=str(e)) from None
     copy = uc._venv_copy_path(venv, snap, "deps")
-    say("Reinstalling localm and its dependencies...")
+    what = _few(found["names"]) if found else "localm and its dependencies"
+    say(f"Reinstalling {what}...")
     env = updater._deps_env(root)
     if os.name == "nt":
         env["UV_LINK_MODE"] = "copy"
     run = runner or (lambda c: subprocess.run(c, cwd=str(root), env=env).returncode)
-    kept = False
+    kept, different = False, ""
     try:
         with _repair_record(root, uc, copy):
             try:
                 uc.aside_note(venv, copy, snap)
-                _move_loaded_aside(root, cmd, env, say, uc)
-                rc = int(run(cmd))
+                rc = 0
+                if found:
+                    _fetch_again(root, cmd[0], found, env, uc)
+                    different = _keep_different(venv, copy, found, uc)
+                else:
+                    _move_loaded_aside(root, cmd, env, say, uc)
+                    rc = int(run(cmd))
                 problem = None if rc == 0 else f"{Path(str(cmd[0])).name} exited {rc}"
             except Exception as e:
                 problem = f"{type(e).__name__}: {e}"
             if problem is None:
                 for line in uc.settle_aside(venv):
                     say(f"The files the repair replaced could not be deleted: {line}")
-                return "reinstalled localm and its dependencies"
+                if different:
+                    say(different)
+                    (snap.parent / REPAIR_STATUS).write_text(json.dumps({
+                        "state": "updated", "note": different, "at": time.time(), "root": str(root),
+                        "version": _version.read_version()}), encoding="utf-8")
+                return f"reinstalled {what}"
             errors = uc.replay_aside(venv, discard_snapshot=False)
             try:
-                errors += uc.restore(snap, root=root, say=say)
+                errors += (_put_back(venv, copy, found, uc) if found
+                           else uc.restore(snap, root=root, say=say))
             except Exception as e:
                 errors.append(f"the venv could not be restored: {type(e).__name__}: {e}")
             if errors:
@@ -522,8 +661,12 @@ def repair(*, installed=None, defer: bool = False, runner: Optional[Callable] = 
     restart = False
     with updater._apply_lock("repair"):
         _drop_uv_copy(say)
-        parts = installed_parts(root)
+        parts = installed_parts(root, files="now")
         version = _version.read_version()
+        _FOUND.clear()
+        if parts["damaged"] and parts["damaged"]["names"]:
+            notes.append(_reinstall_deps(root, runner=runner, say=say, found=parts["damaged"]))
+            restart = True
         if parts["install_record_matches"] is False or parts["deps_problems"]:
             notes.append(_reinstall_deps(root, runner=runner, say=say))
             restart = True
