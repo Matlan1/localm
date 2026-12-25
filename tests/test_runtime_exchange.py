@@ -3,7 +3,8 @@
 command that asks before it replaces, and what the server does with replies and models."""
 
 import asyncio
-import glob
+import importlib.util
+import os
 import shutil
 import subprocess
 import sys
@@ -27,9 +28,10 @@ _HOLDER = "import ctypes, sys; ctypes.CDLL(sys.argv[1]); print('ready', flush=Tr
 @pytest.fixture
 def loaded(tmp_path):
     """The installed folder and a function that starts a process with its library loaded."""
-    import numpy
-    ending = "pyd" if sys.platform == "win32" else "so"
-    source = glob.glob(f"{numpy.__path__[0]}/linalg/_umath_linalg*.{ending}")[0]
+    specs = map(importlib.util.find_spec, ("_ctypes", "_sqlite3", "_decimal", "_bz2", "_lzma"))
+    source = next((s.origin for s in specs if s and os.path.isfile(s.origin or "")), None)
+    if source is None:
+        pytest.skip("this Python has no extension module in a file of its own")
     live = tmp_path / "pkg" / "lib"
     live.mkdir(parents=True)
     shutil.copy(source, live / sl._lib_name())
@@ -38,7 +40,7 @@ def loaded(tmp_path):
 
     def start():
         proc = subprocess.Popen(
-            [sys.executable, "-c", "import numpy.linalg; " + _HOLDER, str(live / sl._lib_name())],
+            [sys.executable, "-c", _HOLDER, str(live / sl._lib_name())],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         started.append(proc)
