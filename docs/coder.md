@@ -408,6 +408,12 @@ tool it also gets `ok`, `output` and `output_truncated`. The variables `LOCALM_C
 - If file edits run without asking and commands do not, each hook run needs an approval. A single task without `--yes` has nobody to
   give it, so the hook is refused.
 
+### Which files it knows
+
+At the start the agent gets a map of the project of up to 3,000 characters: the source and text files, and the functions and classes
+in them as far as there is room. In a git project git says which files belong to it, so what `.gitignore` names is left out.
+Hidden folders, installed packages and build output such as `node_modules` and `build` are left out everywhere, and the map says so.
+
 ### Language and version
 
 LocaLM reads the language and version from the project's own files, such as `pyproject.toml`, `package.json`, `pom.xml`, `go.mod` or

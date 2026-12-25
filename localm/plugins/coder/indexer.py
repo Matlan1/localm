@@ -650,6 +650,8 @@ class ProjectMap:
             cached = cls.load_cached_and_reconcile(root, cache_path)
             if cached is not None:
                 cached.from_cache = True
+                if not cached.by_git:
+                    _load_gitignore_patterns(root, logging.WARNING)
                 cached.save_cache(cache_path)
                 return cached
 
