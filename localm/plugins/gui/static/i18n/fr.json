@@ -478,7 +478,7 @@
   "coder.jobs.scopeProject": "toujours dans ce projet",
   "coder.jobs.scopeSession": "toujours dans cette session",
   "coder.jobs.stopBtn": "Arrêter",
-  "coder.jobs.unkeepBtn": "La laisser s'arrêter avec son exécution",
+  "coder.jobs.unkeepBtn": "Laisser s'arrêter avec son exécution",
   "coder.jobs.title.running": "Le serveur tourne",
   "coder.jobs.title.kept": "Le serveur continue de tourner",
   "coder.jobs.title.stopped": "Serveur arrêté",
