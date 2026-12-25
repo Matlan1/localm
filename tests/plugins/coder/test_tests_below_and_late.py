@@ -151,7 +151,7 @@ def test_the_last_line_names_what_a_package_misses(tmp_path):
     agent, answer, _backend = _go(tmp_path, [*(_xml("read_file", path=p) for p in both),
                                              *(_write(code.format("+"), p) for p in both), *["Done."] * 6],
                                   "fix add in packages/a and packages/b", {"calc.py": _RIGHT})
-    assert agent.last_run_ok and "[not tested: vitest is not installed]" in answer
+    assert agent.last_run_ok and "[not tested: vitest (packages/b) is not installed]" in answer
 
 
 # --------------------------------------------------------------------------- #

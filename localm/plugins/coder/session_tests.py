@@ -1120,7 +1120,8 @@ def run_session_tests(cwd: Path, files: list[str],
         cmd, reason = _command(at, kind, [Path(rel).relative_to(own).as_posix() for rel in members], cwd)
         if cmd is None:
             outcome.unrun += members
-            outcome.missing += [_not_installed(at)] if own and _not_installed(at) else []
+            if own and (needed := _not_installed(at)):
+                outcome.missing.append(f"{needed} ({own})".replace("\\", "/") if len(runs) > 1 else needed)
             outputs.append(f"not run ({kind}): {reason}")
             continue
         try:
