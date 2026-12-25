@@ -463,9 +463,10 @@ class Schedules:
 
     def rights(self, task, programs) -> tuple:
         """``(programs, note)`` for a job with *task*. What the model says counts, with one question back at the
-        most in a task (:mod:`.schedule_rights`): *note* "words" for a program where the *request* asks for none, "starts"
-        for a task that orders one without the right to, both with None. A task of work on files alone gets
-        no right to programs the first time it is given (*note* "files")."""
+        most in a task (:mod:`.schedule_rights`): *note* "words" where the request asks for no program and the
+        task is not plain work on files, "starts" for a task that orders one without the right to, both with
+        None. A task of work on files alone gets no right to programs the first time it is given (*note*
+        "files")."""
         task = _text(task)
         key = " ".join(task.casefold().split())
         if not task or programs not in (None, True, False) or key in self._judged:
@@ -476,12 +477,12 @@ class Schedules:
                 self._judged.add(key)
                 self.asked["programs"] = False
                 return False, "files"
-            ask = "words" if programs else ""
+            ask = "words"
         elif programs is False and schedule_rights.starts(task):
             ask = "starts"
-        if not ask or ask in self._judged:
+        if not ask or "asked" in self._judged:
             return programs, ""
-        self._judged.add(ask)
+        self._judged.add("asked")
         self.asked["programs"] = None
         return None, ask
 

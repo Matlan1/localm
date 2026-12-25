@@ -17,9 +17,9 @@ _WHICH = ("Not set up yet: 'programs' is missing. Call this again with 'programs
 _ASKS = {
     "starts": ("Not set up yet: the task reads as if its runs start something, and with 'programs' false they cannot. "
                "Call this again with 'programs' alone, true or false."),
-    "words": ("Not set up yet: the user asked for no program. Each run is a coder that lists, reads and writes files "
-              "with its own tools. Call this again with 'task' as the user said it, in words and without a script or a "
-              "command, and 'programs' false. Only if that cannot do it, give the same call again."),
+    "words": ("Not set up yet, one change and it is: each run is a coder that lists, reads and writes files with its own "
+              "tools, and the user asked for no program. Call this again with 'programs' false and 'task' as the user "
+              "said it, without a script or a command. Only if that cannot do it, call it with 'programs' true."),
 }
 _TIMES = ("Not set up yet: you first gave the time as '{}' and now as '{}'. Call this again with 'when' alone, as the "
           "user asked for it.")

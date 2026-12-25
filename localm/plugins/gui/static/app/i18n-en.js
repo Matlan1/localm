@@ -2468,6 +2468,7 @@ export const I18N_EN = {
   "jobs.addTitle": "Add job",
   "jobs.schedulerStopped": "Scheduled jobs are not running: {warning}",
   "jobs.loadFailed": "Could not load jobs",
+  "jobs.clock": "The schedule shows the time of day on the computer LocaLM runs on. The last run is in your own time.",
   "jobs.colName": "Name",
   "jobs.colState": "State",
   "jobs.colSchedule": "Schedule",

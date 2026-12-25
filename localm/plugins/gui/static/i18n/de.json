@@ -2517,6 +2517,7 @@
   "jobs.addTitle": "Job hinzufügen",
   "jobs.schedulerStopped": "Geplante Jobs laufen nicht: {warning}",
   "jobs.loadFailed": "Die Jobs ließen sich nicht laden",
+  "jobs.clock": "Der Zeitplan zeigt die Uhrzeit des Computers, auf dem LocaLM läuft. Der letzte Lauf steht in Ihrer eigenen Zeit.",
   "jobs.colName": "Name",
   "jobs.colState": "Status",
   "jobs.colSchedule": "Zeitplan",

@@ -2729,6 +2729,7 @@
   "jobs.addTitle": "Ajouter une tâche",
   "jobs.schedulerStopped": "Les tâches planifiées ne s'exécutent pas : {warning}",
   "jobs.loadFailed": "Impossible de charger les tâches planifiées",
+  "jobs.clock": "Le planning indique l'heure de l'ordinateur sur lequel LocaLM fonctionne. La dernière exécution est à votre propre heure.",
   "jobs.colName": "Nom",
   "jobs.colState": "État",
   "jobs.colSchedule": "Horaire",

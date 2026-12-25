@@ -2729,6 +2729,7 @@
   "jobs.addTitle": "Añadir trabajo",
   "jobs.schedulerStopped": "Los trabajos programados no se están ejecutando: {warning}",
   "jobs.loadFailed": "No se pudieron cargar los trabajos",
+  "jobs.clock": "El horario muestra la hora del ordenador en el que se ejecuta LocaLM. La última ejecución está en su propia hora.",
   "jobs.colName": "Nombre",
   "jobs.colState": "Estado",
   "jobs.colSchedule": "Horario",

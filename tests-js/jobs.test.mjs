@@ -58,7 +58,8 @@ function makeEnv({ jobs = [JOB], models = MODELS, active = "chat-model",
   giveCatalog(win);
   const calls = [];
 
-  win.scheduleText = (when, ahead) => `at ${JSON.stringify(when)}${ahead === undefined ? "" : ` +${ahead}`}`;
+  win.scheduleText = (when) => `at ${JSON.stringify(when)}`;
+  win.otherClock = (job) => job.utc_offset === 60;
   win.confirm = () => { throw new Error("the browser's own confirm() must not be used"); };
   win.fetch = async (url, opts = {}) => {
     const method = (opts.method || "GET").toUpperCase();
@@ -402,13 +403,25 @@ test("each row's cells carry the job's own fields", async () => {
 
 test("a cron line stays readable as a tip on the time", async () => {
   const { win } = makeEnv({ jobs: [{ ...JOB, schedule_kind: "cron", schedule: "0 9 * * *",
-    when: { kind: "daily", time: "09:00" }, utc_offset: 60 }] });
+    when: { kind: "daily", time: "09:00" } }] });
   const mod = await importJobs();
   await mod.register({ toast: () => {}, authHeaders: () => ({}) });
   win.onViewShown("jobs");
   await settle();
   const cell = win.document.querySelector('#view-jobs td[title="cron: 0 9 * * *"]');
-  assert.equal(cell.textContent, 'at {"kind":"daily","time":"09:00"} +60', "with the clock of the computer");
+  assert.equal(cell.textContent, 'at {"kind":"daily","time":"09:00"}');
+});
+
+test("whose clock the schedule is on is said once, and only when it is another", async () => {
+  for (const [offsets, times] of [[[60, 60], 1], [[0, 60], 1], [[0, 0], 0]]) {
+    const { win } = makeEnv({ jobs: offsets.map((utc_offset, i) => ({ ...JOB, id: `j${i}`, utc_offset })) });
+    const mod = await importJobs();
+    await mod.register({ toast: () => {}, authHeaders: () => ({}) });
+    win.onViewShown("jobs");
+    await settle();
+    const text = win.document.querySelector("#view-jobs .jobs-list").textContent;
+    assert.equal(text.split("The schedule shows the time of day on the computer").length - 1, times, String(offsets));
+  }
 });
 
 test("the name cell leads with the shared icon helper", async () => {

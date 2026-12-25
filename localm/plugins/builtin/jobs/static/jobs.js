@@ -153,7 +153,7 @@ function confirmDangerous(title, message, confirmLabel, onConfirm) {
 // --- schedule / time formatting -------------------------------------------
 // The cell with the times of a job, in the words of the coder's card.
 function scheduleCell(job) {
-  const cell = el("td", "shrink-cell when-cell", window.scheduleText(job.when, job.utc_offset));
+  const cell = el("td", "shrink-cell when-cell", window.scheduleText(job.when));
   if (job.schedule_kind === "cron") cell.title = tr("jobs.cron", { expression: job.schedule });
   return cell;
 }
@@ -320,6 +320,7 @@ export function register(ctx) {
       listEl.appendChild(emptyStateEl("clock", tr("jobs.emptyTitle"), tr("jobs.emptyHint")));
       return;
     }
+    if (jobs.some((job) => window.otherClock(job))) listEl.appendChild(el("div", "sub", tr("jobs.clock")));
     const table = el("table", "data-table");
     const thead = el("thead");
     const hr = el("tr");
