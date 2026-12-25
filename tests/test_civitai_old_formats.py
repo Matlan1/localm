@@ -5,6 +5,8 @@ finding, or that could not be read to its end, stays an interrupted download unt
 keeps it or deletes it."""
 
 import hashlib
+import io
+import zipfile
 
 import pytest
 
@@ -40,13 +42,27 @@ def site(tmp_path, monkeypatch):
     monkeypatch.setattr(sources, "_civitai_get", answer)
     state = {}
 
-    def serve(data: bytes):
+    def serve(data: bytes, name="old.ckpt", fmt="PickleTensor"):
+        file.update(name=name, metadata={"format": fmt})
         file["hashes"] = {"SHA256": hashlib.sha256(data).hexdigest()}
         file["sizeKB"] = len(data) / 1024
         state["server"] = _RangeServer(data)
         monkeypatch.setattr("localm.netpolicy.pinned_request", state["server"])
-        return models / "old.ckpt"
+        return models / name
     return serve
+
+
+def _plain_weights() -> bytes:
+    header = b'{"w":{"dtype":"F32","shape":[2],"data_offsets":[0,8]}}'
+    return len(header).to_bytes(8, "little") + header + bytes(8)
+
+
+def _folder_archive() -> bytes:
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w") as z:
+        z.writestr("model/model_index.json", "{}")
+        z.writestr("model/unet/weights.safetensors", _plain_weights())
+    return out.getvalue()
 
 
 def _ckpt(tmp_path, pickled=_HONEST_PICKLE) -> bytes:
@@ -92,6 +108,34 @@ def test_a_file_with_a_finding_or_not_fully_read_stays_out(site, tmp_path, capsy
     assert view["options"]["name"] == "mine" and view["resumable"]
     out = " ".join(capsys.readouterr().out.split())
     assert "stays outside your models" in out and f"--resume {view['id'][:8]} --keep-anyway" in out
+
+
+@pytest.mark.parametrize("name", ["old.safetensors", "old.gguf", "old.CKPT", "old.sft"])
+@pytest.mark.parametrize("fmt", ["PickleTensor", "SafeTensor"])
+def test_the_content_decides_not_the_name_or_the_stated_format(site, tmp_path, name, fmt):
+    dest = site(_ckpt(tmp_path, RUNS_CODE), name, fmt)
+    assert mm.pull_model(SPEC, legacy_formats=True) is False
+    assert not dest.exists() and "os.system" in " ".join(_held()["held"])
+
+
+def test_a_bare_pickle_that_is_called_weights_is_checked(site):
+    dest = site(RUNS_CODE, "old.safetensors", "SafeTensor")
+    assert mm.pull_model(SPEC) is False and not dest.exists()
+
+
+@pytest.mark.parametrize("data,name,fmt", [
+    (_plain_weights(), "new.sft", "SafeTensor"), (_plain_weights(), "new.safetensors", "SafeTensor"),
+    (_folder_archive(), "new.zip", "Diffusers"), (b"no known content", "new.safetensors", "SafeTensor")])
+def test_safe_formats_go_in_without_the_switch(site, data, name, fmt):
+    dest = site(data, name, fmt)
+    mm.pull_model(SPEC)
+    assert dest.read_bytes() == data and pending_pulls.list_interrupted() == []
+
+
+def test_an_archive_in_an_older_format_that_is_no_checkpoint_stays_out(site):
+    dest = site(_folder_archive(), "old.zip", "Other")
+    assert mm.pull_model(SPEC, legacy_formats=True) is False
+    assert not dest.exists() and "holds no pickle" in " ".join(_held()["held"])
 
 
 def test_continuing_checks_again_and_keeping_takes_it_in_without_a_second_download(site, tmp_path):
@@ -179,3 +223,21 @@ class TestPage:
         assert client.post("/api/models/pull", json=ask, headers=limited).status_code == 403
         assert client.post(resume, json={"keep_anyway": True}, headers=limited).status_code == 403
         assert started == []
+
+    def test_a_limited_key_cannot_keep_a_file_that_came_without_the_switch(self, page, site, tmp_path):
+        client, started = page
+        site(_ckpt(tmp_path, RUNS_CODE), fmt="SafeTensor")
+        assert mm.pull_model(SPEC) is False
+        resume = f"/api/models/pulls/interrupted/{_held()['id']}/resume"
+        limited = self._writer()
+        assert client.post(resume, json={"keep_anyway": True}, headers=limited).status_code == 403
+        assert started == []
+        assert client.post(resume, json={}, headers=limited).status_code == 200
+
+
+def test_the_list_of_files_says_which_are_in_an_older_format(monkeypatch):
+    monkeypatch.setattr(sources, "_civitai_get", lambda *a, **k: {"files": [
+        {"id": i, "metadata": {"format": f}} for i, f in enumerate(
+            ("SafeTensor", "GGUF", "Diffusers", "PickleTensor", None))]})
+    files = sources.civitai_list_files(7, include_legacy_formats=True, api_key="")
+    assert [f["legacy"] for f in files] == [False, False, False, True, True]

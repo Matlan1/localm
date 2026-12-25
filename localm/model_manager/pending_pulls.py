@@ -40,7 +40,7 @@ _ID_RE = re.compile(r"\A[0-9a-f]{32}\Z")
 _ORPHAN_ID_RE = re.compile(r"\Aorphan-[0-9a-f]{24}\Z")
 _REQUEST_KEYS = ("spec", "name", "sha256", "mmproj", "type", "redownload",
                  "dest_dir", "register", "type_is_hint")
-# Recorded only when set, so the records of other pulls keep their shape.
+# Keys a record holds only when they are set.
 _OPTIONAL_KEYS = ("legacy_formats",)
 
 

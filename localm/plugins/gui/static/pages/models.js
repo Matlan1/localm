@@ -1651,7 +1651,7 @@ export async function discoverCivitaiFiles(versionId, filesBox, btn) {
       const pull = el("button", "btn-secondary", t("models.disc.pullButton"));
       pull.onclick = () => {
         $("pull-spec").value = `civitai:${versionId}:${f.id}`;
-        pendingLegacyPull = fmt === "SafeTensor" ? null
+        pendingLegacyPull = !f.legacy ? null
           : { spec: $("pull-spec").value, name: f.name || String(f.id),
               virus: f.virusScanResult, pickle: f.pickleScanResult };
         $("pull-name").value = (f.name || `civitai-${versionId}`).replace(/\.[^.]+$/, "");

@@ -263,9 +263,9 @@ test("legacy-formats toggle is sent as legacy_formats=true on the files request"
 test("an older format is downloaded only after a question that names CivitAI's own result", async () => {
   const posted = [];
   const files = { repo: "1", source: "civitai", files: [
-    { id: 1, name: "old.ckpt", sizeKB: 100, metadata: { format: "PickleTensor" },
+    { id: 1, name: "old.ckpt", sizeKB: 100, metadata: { format: "PickleTensor" }, legacy: true,
       virusScanResult: "Success", pickleScanResult: "Danger" },
-    { id: 2, name: "new.safetensors", sizeKB: 100, metadata: { format: "SafeTensor" } }] };
+    { id: 2, name: "new.gguf", sizeKB: 100, metadata: { format: "GGUF" }, legacy: false }] };
   const base = makeFetch(ONE_CIVITAI_RESULT, files, []);
   const { window } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
     if (String(url) === "/api/models/pull") {

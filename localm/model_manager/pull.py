@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import uuid
+import zipfile
 from pathlib import Path
 from typing import Any
 from typing import Callable
@@ -1128,13 +1129,35 @@ def pull_model(
 _KEEP: contextvars.ContextVar[dict | None] = contextvars.ContextVar("localm_pull_keep", default=None)
 
 
-def _may_go_in(part_file: Path, dest: Path) -> bool:
-    """Whether the complete download *part_file* may become *dest*. A file that is neither
-    ``.safetensors`` nor ``.gguf`` is checked as a PyTorch checkpoint, without loading it. One
+def _may_be_pickled(path: Path, name: str, legacy: bool) -> bool:
+    """Whether the file at *path*, to be called *name*, is to be checked as a PyTorch
+    checkpoint. Its content decides: never for a safetensors or GGUF file, always for a
+    pickle or an archive that holds one. Any other content is checked when the provider
+    lists it in an older format (*legacy*) or its name is not one of plain weights or of an
+    archive. Raises OSError."""
+    with open(path, "rb") as f:
+        head = f.read(9)
+    if head[:4] == b"GGUF" or (head[8:] == b"{" and int.from_bytes(head[:8], "little")
+                               <= path.stat().st_size - 8):
+        return False
+    if legacy or head[:1] == b"\x80":
+        return True
+    try:
+        if zipfile.is_zipfile(path):
+            with zipfile.ZipFile(path) as z:
+                return any(member.lower().endswith(".pkl") for member in z.namelist())
+    except (zipfile.BadZipFile, ValueError, NotImplementedError):
+        return True
+    return not name.lower().endswith((".safetensors", ".sft", ".gguf", ".zip"))
+
+
+def _may_go_in(part_file: Path, dest: Path, legacy: bool) -> bool:
+    """Whether the complete download *part_file* may become *dest*. A file that may be pickled
+    (:func:`_may_be_pickled`) is checked as a PyTorch checkpoint, without loading it. One
     with a finding, or that could not be checked to its end, goes in only when the pull was
     told to keep it or the user at the terminal says so; else its report is recorded on the
     interrupted download, which stays as it is, and the result is False."""
-    if dest.suffix.lower() in (".safetensors", ".gguf"):
+    if not _may_be_pickled(part_file, dest.name, legacy):
         return True
     from . import _shared, model_scan, pending_pulls
     from .weight_scan import scan_checkpoint
@@ -5657,7 +5680,7 @@ def _finish_civitai_pull(part_file: Path, dest: Path, verify_digest: Optional[st
         )
         _discard_part(part_file)
         return False
-    if not _may_go_in(part_file, dest):
+    if not _may_go_in(part_file, dest, resolved.legacy):
         return False
     replacing = old is not None
     try:

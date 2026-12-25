@@ -90,10 +90,12 @@ def _remote_only_args(request: Request) -> list[str]:
 
 
 def _require_owner_for_legacy(request: Request) -> None:
+    """A 403 unless the caller is the owner: for a file in an older format, and for one that
+    the check kept out."""
     from localm.inference.http_server import caller_is_operator
     if not caller_is_operator(request):
-        raise HTTPException(403, "Only the owner of this LocaLM can download files in older "
-                                 "formats, because they can run code when they are loaded.")
+        raise HTTPException(403, "Only the owner of this LocaLM can download or keep files that "
+                                 "can run code when they are loaded.")
 
 
 def register(app: FastAPI, context: ModelRouteContext) -> None:
@@ -270,7 +272,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         spec = str(rec["request"]["spec"])
         if rec["request"].get("dest_dir") or _spec_names_a_host_path(spec):
             require_fs_host(request)
-        if rec["request"].get("legacy_formats"):
+        if rec["request"].get("legacy_formats") or req.keep_anyway:
             _require_owner_for_legacy(request)
         if network_mode() == "off" and not downloads_allowed_when_off():
             from localm.config import net_off_download_refusal
