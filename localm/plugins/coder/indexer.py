@@ -10,7 +10,7 @@ without having to ``list_dir`` or ``read_file`` every turn.
 The map includes:
   - A file tree (git-ignored paths skipped; in a git project git lists the files)
   - Per-file: path, language, line count
-  - Per-source-file: top-level symbol names (functions, classes, exports)
+  - Per-source-file: names of what it declares (types, functions, then members)
 
 The whole thing is kept under ~3 000 characters so it doesn't dominate
 context.  A project that fits is listed file by file.  A larger one is
@@ -50,7 +50,7 @@ from localm.debuglog import logger
 from localm.textguard import neutralise
 
 from . import languages
-from .languages.rust import FUNCTION as _RUST_FN
+from .outline import names
 
 
 # ---------------------------------------------------------------------------
@@ -112,7 +112,7 @@ _REST = 10
 _MAX_CACHE_AGE_S = 7 * 24 * 3600
 
 # Version of the cached map. A map saved under another version is not used.
-_CACHE_VERSION = 4
+_CACHE_VERSION = 5
 
 
 def _lang_for_ext(ext: str) -> str:
@@ -166,70 +166,6 @@ def _dir_key(rel_parent: Path) -> str:
     the project root, "" for the root itself."""
     key = rel_parent.as_posix()
     return "" if key == "." else key
-
-
-# ---------------------------------------------------------------------------
-#  Symbol extractors (regex-based, best-effort)
-# ---------------------------------------------------------------------------
-
-def _extract_symbols_python(text: str) -> list[str]:
-    """Top-level def and class names in Python source."""
-    return re.findall(r"^(?:def|class|async def)\s+(\w+)", text, re.MULTILINE)
-
-
-def _extract_symbols_js(text: str) -> list[str]:
-    """Top-level function / class / exported const names."""
-    patterns = [
-        r"^(?:export\s+)?(?:async\s+)?function\s+(\w+)",
-        r"^(?:export\s+)?class\s+(\w+)",
-        r"^export\s+(?:const|let|var)\s+(\w+)",
-        r"^(?:const|let|var)\s+(\w+)\s*=\s*(?:async\s*)?\(",
-    ]
-    syms: list[str] = []
-    for p in patterns:
-        syms.extend(re.findall(p, text, re.MULTILINE))
-    return syms
-
-
-def _extract_symbols_go(text: str) -> list[str]:
-    return re.findall(r"^func\s+(?:\(\w+\s+\*?\w+\)\s+)?(\w+)", text, re.MULTILINE)
-
-
-def _extract_symbols_rust(text: str) -> list[str]:
-    return re.findall(rf"^{_RUST_FN}(\w+)", text, re.MULTILINE)
-
-
-def _extract_symbols_java_cs(text: str) -> list[str]:
-    return re.findall(
-        r"(?:public|private|protected|static|void|int|String|bool)\s+(\w+)\s*\(", text
-    )
-
-
-def _extract_symbols_generic(text: str) -> list[str]:
-    """Fallback: grab anything that looks like a top-level identifier."""
-    return re.findall(r"^(?:def|fn|func|function|class|sub|proc)\s+(\w+)", text, re.MULTILINE)
-
-
-def _extract_symbols(text: str, lang: str) -> list[str]:
-    extractors = {
-        "python":     _extract_symbols_python,
-        "javascript": _extract_symbols_js,
-        "typescript": _extract_symbols_js,
-        "go":         _extract_symbols_go,
-        "rust":       _extract_symbols_rust,
-        "java":       _extract_symbols_java_cs,
-        "csharp":     _extract_symbols_java_cs,
-    }
-    fn = extractors.get(lang, _extract_symbols_generic)
-    syms = fn(text)
-    # deduplicate + filter empty strings
-    seen: set[str] = set()
-    result: list[str] = []
-    for s in syms:
-        if s and s not in seen:
-            seen.add(s)
-            result.append(s)
-    return result[:_MAX_SYMBOLS]
 
 
 # ---------------------------------------------------------------------------
@@ -322,11 +258,10 @@ def _summarize(abs_path: Path, rel: Path, root_resolved: Path) -> Optional[FileS
             if b"\0" in head and head[:2] not in (b"\xff\xfe", b"\xfe\xff"):
                 return None
         text = abs_path.read_text(encoding="utf-8", errors="ignore")
-        known = lang in _SYMBOL_LANGS.values()
         summary = FileSummary(
             path=rel, lang=lang,
             lines=text.count("\n") + (1 if text and not text.endswith("\n") else 0),
-            symbols=_extract_symbols(text, lang) if known else [],
+            symbols=names(text, ending, _MAX_SYMBOLS) if ending in _SYMBOL_LANGS else [],
             mtime=st.st_mtime, size=st.st_size)
         summary.one_line()   # raises here when the file's line cannot be written
         return summary
@@ -977,7 +912,11 @@ class ProjectMap:
                 stale.append(abs_path)                       # edited
 
         room = 0 if self.files_capped else max(0, _MAX_FILE_COUNT - len(self.files))
+        reading = time.monotonic()
         for abs_path in [*stale, *(self.root / name for name in created[:room])]:
+            if time.monotonic() - reading > _LOOK_AGAIN_MAX_S and os.path.lexists(abs_path):
+                self.dirty = self.look_cut = True             # the next read goes on with the rest
+                continue
             self.refresh_file(abs_path)
         if self._tally_unindexed(created[room:]):
             self.truncated = self.files_capped = True

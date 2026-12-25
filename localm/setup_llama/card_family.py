@@ -238,7 +238,8 @@ def _lacks(folder: Path, chips: list, driver: tuple) -> Optional[list]:
     if have := runtime_kernel_targets(folder):
         return ["" if chip in have else "code" for chip in chips]
     import localm.setup_llama as _sl
-    from localm.setup_llama.cuda import _ver, _ver_at_least, cuda_build_on
+    from localm.cuda_fit import ver as _ver, ver_at_least as _ver_at_least
+    from localm.setup_llama.cuda import cuda_build_on
     from localm.setup_llama.pins import _PINNED_TAG
     line = _sl._provisioned_family(folder) or ""
     if _sl._provisioned_build(folder) != _PINNED_TAG or not cuda_build_on(line, [(99, 0)]):
@@ -253,7 +254,8 @@ def read_cards(lib: Path) -> dict:
     """``{"cards", "later", "idle", "table"}`` of the runtime in *lib*. *cards*: the makers of the
     separate graphics cards there when its build was chosen (None: not known); *later*: the
     notices answered with "Not now"; *idle*: the parts and cards with which it was tried
-    and found no device; *table*: whether its build was chosen by ``pins._CUDA_BUILDS``."""
+    and found no device; *table*: whether its build was chosen by ``cuda_fit.BUILDS``; *waits*:
+    whether an NVIDIA card had to wait for another driver or a newer Linux then to use CUDA."""
     data = None
     try:
         data = json.loads((lib / _CARDS_RECORD).read_text(encoding="utf-8"))
@@ -263,7 +265,7 @@ def read_cards(lib: Path) -> dict:
     cards, later = data.get("cards"), data.get("later")
     return {"cards": cards if isinstance(cards, list) else None,
             "later": later if isinstance(later, list) else [], "idle": data.get("idle"),
-            "table": data.get("table") is True}
+            "table": data.get("table") is True, "waits": data.get("waits") is True}
 
 
 def write_cards(lib: Path, record: dict) -> None:
@@ -291,6 +293,9 @@ def note_cards(lib: Path, backend: str, *, chosen: bool) -> None:
             return
         det = hwdetect.detect()
         cards = hwdetect.separate_card_vendors(det)
+        off = hwdetect.cuda_obstacle(det)
+        if chosen and (off and off.reason in ("driver", "system") or hwdetect.on_nouveau(det) == "nvidia"):
+            was["waits"] = True
         if chosen or (det.probe_ok and not (cards and idle(backend, cards))):
             write_cards(lib, {**was, "cards": cards if det.probe_ok else None})
     except Exception as e:  # noqa: BLE001 - an install never fails over this record

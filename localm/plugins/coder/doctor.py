@@ -303,11 +303,11 @@ def check_syntax() -> Check:
     problem = tree_sitter_problem()
     if problem:
         return Check("syntax", WARN, problem)
-    broken = [key for key in QUERIES for which in ("definitions", "values", "calls")
-              if grammars.query(key, which) is None]
+    broken = [f"{tool} misses names in {key} files" for key in QUERIES for tool, used in (
+        ("find_references", ("definitions", "values", "calls")), ("outline_file", ("definitions", "listed")))
+              if any(grammars.query(key, which) is None for which in used)]
     if broken:
-        return Check("syntax", WARN, "find_references sees no declarations or calls in: "
-                     + ", ".join(dict.fromkeys(broken)))
+        return Check("syntax", WARN, "; ".join(broken))
     return Check("syntax", OK, "the tree-sitter syntax check loads")
 
 

@@ -80,8 +80,7 @@ def test_the_pinned_release_publishes_the_arm64_cuda_assets_the_resolver_names()
 def test_arm64_recommendation_follows_the_gpus_cuda_line(monkeypatch, caps, arch, expected):
     monkeypatch.setattr(hwdetect, "platform_key", lambda: "linux")
     monkeypatch.setattr(hwdetect, "machine_arch", lambda: arch)
-    monkeypatch.setattr(hwdetect, "_cuda_compute_capabilities", lambda: caps)
-    det = hwdetect.Detection(vendors=["nvidia"], gpu_names="nvidia gpu")
+    det = hwdetect.Detection(vendors=["nvidia"], gpu_names="nvidia gpu", cuda_caps=caps)
     assert hwdetect.recommended_install_backend(det) == expected
 
 

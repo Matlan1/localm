@@ -307,7 +307,7 @@ const BACKEND_HINT_DISMISSED_KEY = "localm.backendHintDismissed";
  *  Informational only - this never changes what backend is actually
  *  installed; only `localm setup-llama` (a user-run command) does that. */
 export function shouldShowBackendHint(data, dismissed) {
-  return !dismissed && !!data && data.vendor === "nvidia" && data.installed === "vulkan"
+  return !dismissed && !!data && data.recommended === "cuda" && data.installed === "vulkan"
     && !data.requested;
 }
 

@@ -10,7 +10,7 @@ import time
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from dataclasses import dataclass
-from itertools import islice
+from itertools import accumulate, islice
 from typing import Any, Callable, Iterator, Optional
 
 from . import grammars, languages
@@ -24,7 +24,7 @@ _DOLLAR = frozenset(languages.endings("syntax", "js"))
 
 # A name stands in one of these nodes ...
 _LEAF = re.compile(r"identifier$|^name$|^constant$|^metavariable$|^operator|^op_identifier|^destructor_name"
-                   r"|^simple_symbol$|^setter$")
+                   r"|^simple_symbol$|^setter$|^active_pattern$")
 # ... never inside one of these, when looked for from the outside.
 _ASIDE = re.compile(r"type_argument|template_argument|^arguments$|parameter|call_suffix|comment|^types$|attribute"
                     r"|modifier|_qualifier$|^array_rank|^size|_type$|^annotated_lambda|^value_arguments"
@@ -60,7 +60,7 @@ _DESCRIBES = re.compile(r"staticmethod|classmethod|(?:cached_)?property|setter|g
                         r"|wraps|(?:async)?contextmanager|abstractmethod|overload|final|deprecated|obsolete|inline|must_use"
                         r"|derive|allow|warn|deny|doc|cfg|repr|suppress\w*|null\w*|notnull|nonnull|jvm\w+|serializable|serial"
                         r"|available|discardableresult|mainactor|flags|safevarargs|functionalinterface", re.I)
-_CLASS_LIKE = re.compile(r"^(?:class|struct|impl|object|interface|enum|trait|protocol|record)\w*(?<!body)(?<!list)$")
+_CLASS_LIKE = re.compile(r"^(?:class|struct|impl|object|interface|enum|trait|protocol|record)\w*(?<!body)(?<!list)$|_type_defn$")
 # A header that is C++ and no C.
 _CPP = re.compile(rb"^[ \t]*(?:class|namespace|template|public|private|protected|using)\b[^=\n]*[{<:;]|^[ \t]*(?:class|namespace)[ \t]+\w+", re.M)
 # A declaration that only its own body can use.
@@ -78,6 +78,8 @@ _FIRST = ("name", "pattern", "left", "declarator", "bound_identifier", "paramete
 _INSIDE = re.compile(r"_statement$|^else_clause$")
 # A module of Ruby or a trait of PHP that a class takes in, looked for in the first bytes of its body.
 _MIXED = re.compile(rb"^[ \t]*(?:include|extend|prepend|use)[ \t]+([A-Z\\][\w:\\, ]*)\s*[;\n{]", re.M)
+# What a type of F# takes over or implements, looked for there as well.
+_TAKES = re.compile(rb"^[ \t]*(?:inherit|interface(?=[^\n{]*\bwith\b))[ \t]+([\w.]+)", re.M)
 _BODY = 20_000
 _NO_BASE = frozenset({"extends", "implements", "public", "private", "virtual", "object", "ABC", "Protocol"})
 # A string or comment longer than this in a file with errors is taken for unread code.
@@ -179,7 +181,8 @@ def _bases(node: Any, data: bytes) -> list[str]:
     bases = [node.child_by_field_name("superclasses"), node.child_by_field_name("trait"),
              *(child for child in node.children if _BASE.search(child.type))]
     named = re.findall(r"[A-Za-z_]\w*", b" ".join(data[b.start_byte:b.end_byte] for b in bases if b).decode("utf-8", "replace"))
-    for mixed in _MIXED.findall(data, node.start_byte, min(node.end_byte, node.start_byte + _BODY)):
+    end = min(node.end_byte, node.start_byte + _BODY)
+    for mixed in (*_MIXED.findall(data, node.start_byte, end), *_TAKES.findall(data, node.start_byte, end)):
         named += re.findall(r"[A-Za-z_]\w*", mixed.decode("utf-8", "replace"))
     return [name for name in named if name not in _NO_BASE]
 
@@ -263,6 +266,25 @@ def _parsed(key: str, data: bytes, late: Callable[[], bool], seconds: float) -> 
     return root, unread_lines(root, late) if root is not None and root.has_error else set()
 
 
+def read_code(data: bytes, ending: str, late: Callable[[], bool], seconds: float) -> tuple[str, Any, set[int]]:
+    """The grammar a file with *ending* is read with (C as C++ where that leaves fewer lines unread, and
+    ``.h`` where it holds words of C++), the root of *data* and its unread rows; no root without a grammar that loads."""
+    key = GRAMMARS.get(ending, ("",))[0]
+    if ending == ".h" and _CPP.search(data):
+        key = "cpp"
+    root, rows = _parsed(key, data, late, seconds) if key else (None, set())
+    if key == "c" and rows:
+        other, fewer = _parsed("cpp", data, late, seconds)
+        if other is not None and len(fewer) < len(rows):
+            return "cpp", other, fewer
+    return key, root, rows
+
+
+def line_starts(text: str) -> list[int]:
+    """Where each line of *text* begins in its UTF-8 bytes, and the end; lines as read_file counts them."""
+    return [0, *accumulate(len(line.encode("utf-8", "replace")) for line in text.splitlines(keepends=True))]
+
+
 def _word(node: Any) -> str:
     """What another use at *node* is called."""
     if node.parent is not None and _exports_default(node.parent):
@@ -308,15 +330,11 @@ def _owner(text: str) -> str:
     return re.sub(r"<[^<>]*>|\[[^\[\]]*\]", "", text).split("(")[0].strip("*& \t\r\n")
 
 
-def _places(key: str, data: bytes, hits: list[tuple[int, int]], late: Callable[[], bool],
+def _places(ending: str, data: bytes, hits: list[tuple[int, int]], late: Callable[[], bool],
             seconds: float) -> Optional[list[tuple[str, str, str, str]]]:
     """Kind, word, the definitions around it and what :func:`_binds` it for each of *hits*
-    (start and end in *data*, in order), or None when the grammar *key* cannot be loaded."""
-    root, rows = _parsed(key, data, late, seconds)
-    if root is not None and key == "c" and rows:
-        other, fewer = _parsed("cpp", data, late, seconds)
-        if other is not None and len(fewer) < len(rows):
-            key, root, rows = "cpp", other, fewer
+    (start and end in *data*, in order), or None when *ending* has no grammar that loads."""
+    key, root, rows = read_code(data, ending, late, seconds)
     if root is None:
         return None
     starts = [start for start, _end in hits]
@@ -369,15 +387,13 @@ def declared(data: bytes, ending: str, late: Callable[[], bool], seconds: float)
     """How often the file text *data* declares each name, as (the class around it, name, whether it is only
     announced), without what lies in a function, how many lines could not be read, and the names in the
     head of each class. None for a file that is not read as code or takes too long."""
-    key = GRAMMARS.get(ending, ("",))[0]
-    if key == "c" and _CPP.search(data):
-        key = "cpp"
     end = time.monotonic() + seconds
     try:
-        root, rows = _parsed(key, data, late, seconds) if key else (None, set())
+        key, root, rows = read_code(data, ending, late, seconds)
         if root is None:
             return None
         spans, names, heads = [], [], {}
+        announces = "announces" in QUERIES[key].traits
         for which in ("owners", "definitions", "values"):
             for node, declaration in _named(key, which, root, lambda: late() or time.monotonic() > end):
                 name = last_name(node)
@@ -389,8 +405,9 @@ def declared(data: bytes, ending: str, late: Callable[[], bool], seconds: float)
                                   "(" if which != "owners" and _FUNCTION.search(declaration.type) else _owner(text)))
                 if which != "owners" and name:
                     ahead = data[node.start_byte:name.start_byte].decode("utf-8", "replace").rstrip(": ")
-                    names.append((name.start_byte, re.split(r"\W+", ahead)[-1], data[name.start_byte:name.end_byte].decode("utf-8", "replace"),
-                                  which == "definitions" and declaration.type in _ANNOUNCED))
+                    said = data[name.start_byte:name.end_byte].decode("utf-8", "replace")
+                    names += [(name.start_byte, re.split(r"\W+", ahead)[-1], word, announces or which == "definitions" and declaration.type in _ANNOUNCED)
+                              for word in (re.findall(r"[^\W\d_]\w*", said) if name.type == "active_pattern" else [said])]
     except TimeoutError:
         return None
     found: Counter = Counter()
@@ -428,12 +445,9 @@ def find(data: bytes, ending: str, name: str, late: Callable[[], bool], seconds:
     if not hits:
         return [], True
     key = GRAMMARS.get(ending, ("",))[0] if as_code else ""
-    places = _places(key, data, hits, over, seconds) if key else None
+    places = _places(ending, data, hits, over, seconds) if as_code else None
     short = _written(name, ending)[1].encode("utf-8")
-    ends, total = [], 0
-    for line in text.splitlines(keepends=True):
-        total += len(line.encode("utf-8"))
-        ends.append(total)
+    ends = line_starts(text)[1:]
     uses = []
     for i, (start, stop) in enumerate(hits):
         if over():
@@ -445,6 +459,8 @@ def find(data: bytes, ending: str, name: str, late: Callable[[], bool], seconds:
         if before and before.group(2) and key not in _ARROWS:
             before = None
         kind, word, where, binds = places[i] if places else (TEXT, "", "", "")
+        if kind == DECLARED and "selves" in QUERIES[key].traits:
+            before = None
         if short and data[start:stop] == short and word != "attribute":
             continue
         uses.append(Use(at + 1, kind, word, where, _shown_part(data, begin, ends[at], start),

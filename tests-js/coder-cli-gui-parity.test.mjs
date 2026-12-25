@@ -153,6 +153,16 @@ test("native tools: the checkbox is sent, and the server's 'not applied' note is
     + "ticked box and an ignored one would otherwise look identical");
 });
 
+test("a note on the language chosen is said in the page's words, in the feed as well", async () => {
+  const calls = [];
+  const { window: win } = loadAppWithPages({ fetchImpl: makeFetch(calls, { sessionInfo: {
+    notes: ["--language python@3.13 was given, but py.exe reports 3.12.4; the coder uses 3.12.4, read from the binary."] } }) });
+  await startSession(win, calls);
+  for (let i = 0; i < 40 && !win.document.querySelector(".feed-info"); i++) await new Promise((done) => setTimeout(done, 10));
+  assert.deepEqual([...win.document.querySelectorAll(".feed-info")].map((line) => line.textContent),
+    ["You entered python@3.13, but the program you chose is version 3.12.4. The coder uses that one."]);
+});
+
 test("no notes, no noise: a plain session start toasts nothing about options", async () => {
   const calls = [];
   const toasts = [];

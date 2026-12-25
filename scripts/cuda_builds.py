@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Read out of llama.cpp's CUDA archives which GPU chips they have code for, and compare it
-with localm's table (``_CUDA_BUILDS`` and ``_CUDA_LINUX_GLIBC`` in localm/setup_llama/pins.py).
+with localm's table (``BUILDS`` and ``LINUX_GLIBC`` in localm/cuda_fit.py).
 
 Every library of a Linux x64 build has to be one localm can adapt to a system with an older
 glibc (localm/setup_llama/older_glibc.py).

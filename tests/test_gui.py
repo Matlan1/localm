@@ -2014,7 +2014,7 @@ class TestBackendEndpoint:
         assert [(b["key"], b["verdict"], b["reason"], b["card"]) for b in body["builds"]] == [
             (b.key, b.verdict, b.reason, b.card) for b in runtime_choice.judge_builds(det)]
         assert {"key": "amd-rocm", "verdict": "other", "reason": "amd-no-build",
-                "card": "RX 580", "found": "", "maker": ""} in body["builds"]
+                "card": "RX 580", "found": "", "needs": "", "maker": ""} in body["builds"]
 
     def test_nvidia_vendor_reported_when_vulkan_installed(self, gui_app, monkeypatch):
         """The exact combination the Settings hint keys on (Part 3): an

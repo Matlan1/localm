@@ -99,6 +99,8 @@ _DECLARED = {
     ".c": ("int total(void) { return 1; }", "int total = 1;", "struct UserCard { int a; };"),
     ".cpp": ("int total() { return 1; }", "int total = 1;", "class UserCard { int a; };"),
     ".cs": ("class A { int total() => 1; }", "class A { int total; }", "class UserCard { }"),
+    ".fs": ("let total x = x", "type A = { total: int }", "type UserCard = { A: int }"),
+    ".fsi": ("module M\nval total : int -> int", "type A = { total: int }", "type UserCard = { A: int }"),
     ".go": ("func total() {}", "var total = 1", "type UserCard struct {}"),
     ".java": ("class A { int total() { return 1; } }", "class A { int total; }", "class UserCard { }"),
     ".js": ("function total() {}", "const total = 1;", "class UserCard {}"),

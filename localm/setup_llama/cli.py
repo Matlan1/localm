@@ -848,6 +848,11 @@ def _provision_release(backend: str, target: Path, sha256: Optional[str],
     backend and build for the runtime history."""
     requested = None if backend == "auto" else backend
     chosen = _sl._auto_backend() if backend == "auto" else backend
+    if chosen == "vulkan" and requested is None:
+        from localm import setup_spec
+        off = setup_spec.what_keeps_cuda_off()
+        if off:
+            console.print(f"[yellow]{escape(off)}[/yellow]")
     _refuse_without_prebuilt(chosen)
     # warn-once-then-comply: an explicit off-profile choice is the user's to
     # make, but flag a vendor mismatch a single time so a misclick is visible.
