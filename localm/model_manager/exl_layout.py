@@ -53,6 +53,23 @@ def tensor_names(folder: Path) -> set:
     return names
 
 
+def method_of_tensors(folder: Path) -> str:
+    """The EXL method whose tensors the weight files of *folder* hold, for a folder whose
+    ``config.json`` declares no quantization: ``exl2``, ``exl3``, or an empty string, also
+    when a header cannot be read."""
+    try:
+        names = tensor_names(folder)
+    except ValueError:
+        return ""
+    for name in names:
+        layer, _, part = name.rpartition(".")
+        if part == "q_weight" and f"{layer}.q_scale_max" in names:
+            return "exl2"
+        if part == "trellis" and (f"{layer}.svh" in names or f"{layer}.sv" in names):
+            return "exl3"
+    return ""
+
+
 def _missing_parts(method: str, has) -> list:
     """What a compressed layer of *method* lacks, where ``has(part)`` says which it holds."""
     if method == "exl2":

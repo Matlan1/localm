@@ -134,6 +134,23 @@ def test_an_index_that_names_the_folders_own_files_still_counts(tmp_path, method
     assert any("model-00002-of-00002.safetensors" in line for line in _shard_report(folder, _OLD_INDEX))
 
 
+def test_an_old_exl2_upload_that_declares_nothing_is_known_by_its_tensors(tmp_path, monkeypatch):
+    weights = ("output-00001-of-00002.safetensors", "output-00002-of-00002.safetensors")
+    for file, layer in zip(weights, ("model.layers.0.block_sparse_moe.experts.0.w1", "lm_head")):
+        _write(tmp_path / file, _layer("exl2", layer))
+    (tmp_path / "config.json").write_text(json.dumps({"model_type": "mixtral"}))
+    assert unread_tensors.quantization_method(tmp_path) == "exl2"
+    assert _shard_report(tmp_path, [f"model-{n:05d}-of-00019.safetensors" for n in range(1, 20)]) == []
+    report = _check(tmp_path, monkeypatch, unread_tensors.FolderAnswer("failed", reason="OSError: no file"))
+    assert report.findings == [] and report.incomplete == [] and "exl2" in report.not_judged[0]
+
+
+def test_a_folder_of_plain_weights_is_not_taken_for_exl(tmp_path):
+    _write(tmp_path / "model.safetensors", ["model.layers.0.mlp.gate.weight", "a.q_weight", "b.trellis"])
+    (tmp_path / "config.json").write_text("{}")
+    assert unread_tensors.quantization_method(tmp_path) == ""
+
+
 def _stored(folder, code, loader):
     report = ScanReport(path=str(folder))
     report.findings.append(Finding(code, "medium", "the weight files hold 2 weights the model has no place for"))

@@ -348,15 +348,15 @@ def ask_transformers(folder) -> FolderAnswer:
 
 
 def quantization_method(folder) -> str:
-    """The ``quant_method`` the ``config.json`` of *folder* declares in a ``quantization_config``
-    (its own or its ``text_config``'s), the text ``quantized`` when it declares one without a
-    method, else an empty string."""
+    """The ``quant_method`` the model folder *folder* declares in its ``config.json``
+    (:func:`.exl_layout.quant_method`); for a folder that declares none, the EXL method its
+    weight files hold (:func:`.exl_layout.method_of_tensors`)."""
     import json as _json
     try:
         config = _json.loads((folder / "config.json").read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError):
         return ""
-    return exl_layout.quant_method(config)
+    return exl_layout.quant_method(config) or exl_layout.method_of_tensors(folder)
 
 
 def _check_compressed_layers(folder, method: str, report, Finding, severity: str) -> None:
