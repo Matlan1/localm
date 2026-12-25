@@ -615,7 +615,7 @@ def test_wheels_that_share_a_file_are_replaced_and_put_back(tmp_path):
     assert versions(root) == {"alpha": "2.0", "beta": "1.0"}
 
 
-def test_a_file_of_the_user_in_the_place_of_a_new_one_is_kept(tmp_path):
+def test_a_file_in_the_place_of_a_new_one_is_replaced_and_comes_back(tmp_path):
     own = World(tmp_path / "own")
     wheel(own.wheels, "alpha", "1.0", {"alpha/__init__.py": "V = 1\n"})
     wheel(own.wheels, "alpha", "3.0", {"alpha/__init__.py": "V = 3\n", "helper.py": "# of alpha\n"})
@@ -630,9 +630,8 @@ def test_a_file_of_the_user_in_the_place_of_a_new_one_is_kept(tmp_path):
     assert (result.state, result.errors, tree(root) == before) == ("old", [], True)
     forward(root, own, plan(root, own))
     result = end(root)
-    kept = root / ".venv" / mover.VENV_KEPT / ID / site(root).relative_to(root / ".venv")
-    assert (kept / "helper.py").read_bytes() == b"# mine"
-    assert result.state == "new" and len(result.notes) == 1 and ID in result.notes[0]
+    assert mine.read_bytes() == b"# of alpha\n"
+    assert (result.state, result.notes) == ("new", []) and not (root / ".venv" / mover.VENV_KEPT / ID).exists()
 
 
 def test_a_changed_file_of_a_package_is_replaced_and_comes_back(root, world):
