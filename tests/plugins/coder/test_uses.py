@@ -183,8 +183,9 @@ def test_code_after_an_error_in_kotlin_is_no_text():
 
 
 @pytest.mark.parametrize("text, kinds", [
-    ("class Cart {\npublic:\n  double total() const { return n_.total(); }\n};\nnamespace shop { double half(const Cart& c) { return c.total() / 2; } }\n",
-     [(3, "declared"), (3, "called"), (5, "called")]),
+    ("template <class T>\nT total(const T& x);\n", [(2, "declared")]),
+    ("struct Cart : Base {\n  virtual double total() const = 0;\n  auto sum() -> double { return this->total<int>(); }\n};\n",
+     [(2, "declared"), (3, "called")]),
     ("int total(struct cart *new);\nstatic int half(struct cart *class) { return total(class) / 2; }\n",
      [(1, "declared"), (2, "called")])])
 def test_a_header_is_read_as_c_or_as_cpp_whichever_reads_more(text, kinds):
