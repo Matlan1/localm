@@ -3244,7 +3244,9 @@ export async function toggleCoderRunNothing() {
   try {
     const d = await postSessionSettings({ run_nothing: !s.info.run_nothing }, s);
     syncComposerSwitches(s);
-    toast(t(d.run_nothing ? "coder.runNothing.on" : "coder.runNothing.off"));
+    const still = d.run_nothing && d.commands_running;
+    toast(t(d.run_nothing ? "coder.runNothing.on" : "coder.runNothing.off")
+      + (still ? ". " + tn("coder.runNothing.still", still) : ""));
   } catch (e) {
     toast(t("coder.runNothing.toggleFailed") + e.message, true);
   } finally {

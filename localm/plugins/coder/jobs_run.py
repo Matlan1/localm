@@ -70,6 +70,11 @@ def run_jobs(agent) -> tuple[list[dict], Optional[str]]:
     return found, problem
 
 
+def running_commands(agent) -> int:
+    """How many background commands of *agent*'s run are running."""
+    return sum(rec.get("state") == "running" for rec in run_jobs(agent)[0])
+
+
 def _urls(rec: dict) -> list[str]:
     return [str(p.get("url")) for p in rec.get("ports") or [] if isinstance(p, dict)]
 

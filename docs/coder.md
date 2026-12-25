@@ -166,6 +166,11 @@ conversation, whatever was approved before. The last line of a task then says `n
 - A tool of an MCP server or a plugin asks each time, since LocaLM cannot see what it starts.
 - A task with a goal does not start, because the goal needs its command.
 
+Background commands that already run go on. **bg** on the page, or `/bg` on the terminal, stops them.
+
+When your task itself says not to run the tests, the line at its end has a **Run the tests** button. It runs the tests of the changed
+files without asking the model. If they fail, **Keep fixing** comes next. The button is not there while **run nothing** is on.
+
 For a single task in the terminal: `localm coder --run-nothing "TASK"`.
 
 ### Change direction or stop

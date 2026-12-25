@@ -649,6 +649,8 @@ export const I18N_EN = {
   "coder.runNothing.on": "The coder runs nothing until you turn this off",
   "coder.runNothing.off": "The coder may run commands and tests again",
   "coder.runNothing.toggleFailed": "Could not change \"run nothing\": ",
+  "coder.runNothing.still.one": "{count} background command runs on. Stop it under \"bg\".",
+  "coder.runNothing.still.other": "{count} background commands run on. Stop them under \"bg\".",
   "coder.checks.title": "Run this project's own checks?",
   "coder.checks.body": "LocaLM can run them, and checks added later, after each task that changes files. They are programs from this project: they can do anything you can do on this PC.",
   "coder.checks.trust": "Allow this only if the project is yours or you trust its authors.",

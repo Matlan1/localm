@@ -650,6 +650,9 @@ def _handle_command(raw: str, agent: Agent) -> bool:
             agent.set_run_nothing((not agent.run_nothing) if not arg else arg == "on")
             print_info("The coder reads and changes files, but starts no command and no test until /run-nothing off."
                        if agent.run_nothing else "The coder may run commands and tests again.")
+            from ..jobs_run import running_commands
+            if agent.run_nothing and (n := running_commands(agent)):
+                print_info(f"{n} background command{'s run' if n > 1 else ' runs'} on. /bg lists and stops them.")
 
     elif cmd == "reindex":
         n = agent.reindex()

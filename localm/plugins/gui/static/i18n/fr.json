@@ -527,6 +527,8 @@
   "coder.runNothing.on": "Le coder ne lance rien tant que vous ne le désactivez pas",
   "coder.runNothing.off": "Le coder peut à nouveau lancer des commandes et des tests",
   "coder.runNothing.toggleFailed": "Impossible de changer « ne rien lancer » : ",
+  "coder.runNothing.still.one": "{count} commande tourne encore. Vous pouvez l'arrêter dans « tâches de fond ».",
+  "coder.runNothing.still.other": "{count} commandes tournent encore. Vous pouvez les arrêter dans « tâches de fond ».",
   "coder.checks.title": "Exécuter les vérifications propres à ce projet ?",
   "coder.checks.body": "LocaLM peut les exécuter, ainsi que celles ajoutées plus tard, après chaque tâche qui modifie des fichiers. Ce sont des programmes de ce projet : ils peuvent faire tout ce que vous pouvez faire sur ce PC.",
   "coder.checks.trust": "N'acceptez que si ce projet est le vôtre ou si vous faites confiance à ses auteurs.",

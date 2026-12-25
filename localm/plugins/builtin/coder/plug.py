@@ -1645,7 +1645,9 @@ async def session_settings(session_id: str, req: SessionSettingsRequest,
     # info() reports the EFFECTIVE state, so the caller reads back what actually
     # took rather than an echo of what it asked for - a re-detect that found no
     # check is the case that must not look like a check was set.
-    return {**session.info(), "changed": changed}
+    from localm.plugins.coder.jobs_run import running_commands
+    return {**session.info(), "changed": changed,
+            **({"commands_running": running_commands(session.agent)} if "run_nothing" in changed else {})}
 
 
 @_session_router.post("/api/coder/sessions/{session_id}/cwd")

@@ -514,6 +514,8 @@
   "coder.runNothing.on": "Der Coder führt nichts aus, bis Sie das ausschalten",
   "coder.runNothing.off": "Der Coder darf wieder Befehle und Tests ausführen",
   "coder.runNothing.toggleFailed": "„nichts ausführen“ ließ sich nicht umschalten: ",
+  "coder.runNothing.still.one": "{count} Befehl läuft noch. Sie beenden ihn unter „Im Hintergrund“.",
+  "coder.runNothing.still.other": "{count} Befehle laufen noch. Sie beenden sie unter „Im Hintergrund“.",
   "coder.checks.title": "Die eigenen Prüfungen dieses Projekts ausführen?",
   "coder.checks.body": "LocaLM kann sie nach jeder Aufgabe ausführen, die Dateien ändert, auch Prüfungen, die später dazukommen. Es sind Programme aus diesem Projekt, und die können auf diesem PC alles tun, was Sie auch tun können.",
   "coder.checks.trust": "Stimmen Sie nur zu, wenn es Ihr Projekt ist oder Sie dessen Autoren vertrauen.",

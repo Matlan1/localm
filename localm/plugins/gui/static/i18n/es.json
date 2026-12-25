@@ -527,6 +527,8 @@
   "coder.runNothing.on": "El coder no ejecuta nada hasta que lo desactives",
   "coder.runNothing.off": "El coder puede volver a ejecutar comandos y pruebas",
   "coder.runNothing.toggleFailed": "No se pudo cambiar «no ejecutar nada»: ",
+  "coder.runNothing.still.one": "{count} comando sigue en marcha. Puedes detenerlo en «tareas de fondo».",
+  "coder.runNothing.still.other": "{count} comandos siguen en marcha. Puedes detenerlos en «tareas de fondo».",
   "coder.checks.title": "¿Ejecutar las comprobaciones propias de este proyecto?",
   "coder.checks.body": "LocaLM puede ejecutarlas, y también las que se añadan más adelante, después de cada tarea que cambie archivos. Son programas de este proyecto: pueden hacer todo lo que tú puedes hacer en este PC.",
   "coder.checks.trust": "Acepta solo si el proyecto es tuyo o confías en sus autores.",
