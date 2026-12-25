@@ -1442,7 +1442,7 @@ function _sentence(remedy, gaps) {
  *  content or what a person typed. */
 export function pageText(text) {
   const out = String(text ?? "");
-  return /localm|LocaLM c|ComfyUI|^Undid |^Resumed |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted/.test(out) ? _swap(out, _PATTERNS) : out;
+  return /localm|LocaLM c|ComfyUI|^Undid |^Resumed |^loading model |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted/.test(out) ? _swap(out, _PATTERNS) : out;
 }
 
 /** A line of the self-checks or of the model scan as the page says it. */

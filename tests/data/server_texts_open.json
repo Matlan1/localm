@@ -7,7 +7,7 @@
  "localm/bugreport/consent.py": {"page": 3},
  "localm/card_fit.py": {"page": 1},
  "localm/cli/comfy.py": {"terminal": 10},
- "localm/cli/models.py": {"page": 1, "terminal": 31},
+ "localm/cli/models.py": {"page": 1, "terminal": 32},
  "localm/diagnostics.py": {"page": 2, "terminal": 5},
  "localm/inference/backends/base.py": {"piece": 1},
  "localm/inference/backends/llamacpp/_loader.py": {"terminal": 1},
