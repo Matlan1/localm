@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import json
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -159,6 +159,15 @@ def comfy_torch_spec(det=None) -> ComfyTorchSpec:
                   "20-step 1024x1024 FLUX.1-dev workflow is not a practical CPU "
                   "target"))
     return _cpu_spec()
+
+
+def new_torch_spec(det=None) -> ComfyTorchSpec:
+    """:func:`comfy_torch_spec` for a ComfyUI that has no PyTorch yet: on an Intel card and on
+    a Mac the exact one LocaLM's own new install gets (``hwdetect.torch_release``)."""
+    spec = comfy_torch_spec(det)
+    if spec.packages != ("torch", "torchvision"):
+        return spec
+    return replace(spec, packages=hwdetect.torch_release("mps" if sys.platform == "darwin" else spec.variant))
 
 
 def comfy_torch_install_args(spec: ComfyTorchSpec) -> list:
@@ -404,7 +413,7 @@ def provision_fresh(cfg: Optional[dict] = None, *, on_progress: ProgressCb = Non
     repo = comfyui_repo or COMFYUI_REPO
     commit = comfyui_commit or COMFYUI_PINNED_COMMIT
     nodes = custom_nodes if custom_nodes is not None else required_custom_nodes().nodes
-    spec = torch_spec if torch_spec is not None else comfy_torch_spec(det)
+    spec = torch_spec if torch_spec is not None else new_torch_spec(det)
 
     paths = mc.managed_comfy_paths()
     root = paths.root

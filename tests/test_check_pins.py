@@ -1373,6 +1373,14 @@ def test_torch_in_the_lock_is_current_behind_or_stale_against_pypi(monkeypatch, 
     assert row.status == cp.STALE
 
 
+def test_the_pytorch_of_new_installs_is_compared_with_pypi(monkeypatch):
+    from localm import hwdetect
+    spec = next(s for s in cp.build_registry() if s.name == "PyTorch (new installs on Mac and Intel)")
+    monkeypatch.setattr(cp, "_pypi_latest", lambda p: ("99.0.0", NOW - dt.timedelta(days=400)))
+    row = cp.run_checks([spec], NOW)[0]
+    assert (row.status, row.pinned, row.latest) == (cp.STALE, hwdetect._TORCH_RELEASE["torch"], "99.0.0")
+
+
 def test_torch_reads_the_pypi_entry_not_the_local_version_wheel(monkeypatch, tmp_path):
     row = _torch_row(monkeypatch, tmp_path, _lock("2.13.0"), lambda p: ("2.13.0", NOW))
     assert row.pinned == "2.13.0"
