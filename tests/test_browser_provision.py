@@ -703,6 +703,21 @@ def test_the_installed_playwright_is_asked_through_its_own_interpreter(monkeypat
     assert seen == ["other-python", sys.executable]
 
 
+def _install_playwright(venv) -> None:
+    site = venv / ("Lib" if sys.platform == "win32" else "lib/python3.12") / "site-packages"
+    (site / "playwright-1.0.dist-info").mkdir(parents=True)
+    (site / "playwright-1.0.dist-info" / "METADATA").write_text("Name: playwright\nVersion: 1.0\n")
+
+
+def test_without_the_browser_plugin_nothing_asks_for_playwright(monkeypatch, tmp_path):
+    from localm.cli import update_prepare
+    python = tmp_path / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    python.parent.mkdir(parents=True)
+    python.write_text("")
+    monkeypatch.setattr(bprovision, "bring_along", lambda *_a, **_k: pytest.fail("asked for playwright"))
+    assert update_prepare._prepare_browser(tmp_path, UPDATE, print) == ""
+
+
 @pytest.mark.parametrize("engine, why, note", [("bundled", "", False), ("bundled", "no line", True), ("system", "no line", False)])
 def test_an_update_goes_on_without_the_browser_and_says_so(monkeypatch, tmp_path, engine, why, note):
     from localm import config, jobmanager
@@ -711,6 +726,7 @@ def test_an_update_goes_on_without_the_browser_and_says_so(monkeypatch, tmp_path
     python = tmp_path / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
     python.parent.mkdir(parents=True)
     python.write_text("")
+    _install_playwright(tmp_path / ".venv")
     (mover.work_folder(tmp_path, UPDATE) / "applier").mkdir(parents=True)
     asked = []
     monkeypatch.setattr(config, "load_config", lambda: {"browser_engine": engine})
@@ -729,4 +745,5 @@ def test_a_fault_while_fetching_the_browser_does_not_stop_the_update(monkeypatch
     python = tmp_path / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
     python.parent.mkdir(parents=True)
     python.write_text("")
+    _install_playwright(tmp_path / ".venv")
     assert "FileNotFoundError" in update_prepare._prepare_browser(tmp_path, UPDATE, print)

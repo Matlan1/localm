@@ -35,7 +35,7 @@ def prepare(update, *, uv, home, env, say, older=False):
     if __HOW__ == "break":
         raise RuntimeError("broken on purpose")
     if __HOW__ == "hang":
-        child = "import os,time; print('CHILD', os.getpid(), flush=True); time.sleep(600)"
+        child = "import os,time; print('Updating the CHILD', os.getpid(), flush=True); time.sleep(600)"
         code, _last = run_child([sys.executable, "-c", child], cwd=update.root, env=env, say=say)
         raise mover.Refused(f"the child ended with {code}")
     disk.write_json(update.path / STEPS_FILE, __STEPS__)
@@ -52,7 +52,7 @@ for line in sys.stdin:
     log.write(line)
     log.flush()
     message = json.loads(line)
-    if message.get("say", "").startswith("CHILD "):
+    if message.get("say", "").startswith("Updating the CHILD "):
         print("stop", flush=True)
     if message.get("stoppable") is False:
         print("kept", flush=True)
@@ -149,7 +149,7 @@ def test_closing_the_window_while_it_prepares_stops_the_update(tmp_path, monkeyp
     assert update.result()["note"] == f"The update to 2 was not started: {applier.STOPPED}"
     sent = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
     assert [m["stoppable"] for m in sent if "stoppable" in m] == [True, False], sent
-    child = next(int(m["say"].split()[1]) for m in sent if m.get("say", "").startswith("CHILD "))
+    child = next(int(m["say"].split()[-1]) for m in sent if m.get("say", "").startswith("Updating the CHILD "))
     assert procs.started_at(child) is None, "the child of preparing still runs"
     assert [s["VERSION"] for s in _started(update)] == ["1"]
 

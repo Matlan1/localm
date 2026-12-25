@@ -252,7 +252,8 @@ class Applier:
         None), which from then on asks about what is in the way. Without a window the
         update goes on as before; the reason is said."""
         self.window = window.Window.start(restoring.say, program,
-                                          back=bool(self.h.get("downgrade")))
+                                          back=bool(self.h.get("downgrade")),
+                                          preparing=not self._prepared())
         if self.window is None:
             return
         shown = self.window
@@ -933,6 +934,8 @@ class Applier:
         self.window = shown
         for line in result["notes"]:
             self.say(line)
+            if self.window is not None:
+                self.window.note(line)
         places = [(self.home / "updates" / RESULT, result)]
         if h["mode"] == COMMAND:
             places.append((mover.update_folder(self.root) / job.result_name(self.id),

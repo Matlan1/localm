@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -39,6 +40,40 @@ STOPPING = "Stopping the update..."
 #: The outcome a window still open shows when the update stopped before its result.
 UPDATE_ENDED, GOING_BACK_ENDED = ("The update of localm ended.",
                                   "Going back to the earlier version of localm ended.")
+#: The argument with which the window opens headed as preparing.
+PREPARE = "--preparing"
+
+#: Of the lines an update says, the window shows these and the ones :meth:`Window.say`
+#: words; every other line is in the update's log only.
+_AS_IS = re.compile(r"(Replacing (?!the uv )|Checking that |Starting localm |Updating the |"
+                    r"Restoring |Stopping the update|Fetching the PyTorch |Fetching the browser |"
+                    r"Waiting until localm \S+ answers|The update to |localm \S+ is installed|"
+                    r"localm could not be started)")
+_CLOSING = re.compile(r"(?:Waiting until|Ending what) localm (\S+) "
+                      r"(?:has stopped|left running|restarted into)")
+_ENDING = re.compile(r"Ending (.+?)\.\.\.$")
+_STUCK = re.compile(r"These (?:processes|servers) of localm did not")
+_PACKAGES = re.compile(r"Fetching Python packages: (.+?)(?: and (\d+) more)? \.\.\.$")
+_RUNTIME = re.compile(r"Fetching the (.+ runtime) \S+\.\.\.$")
+_PERCENT = re.compile(r"\s*(\d+)%\s+\(([^)]*)\)$")
+_COUNTED = re.compile(r"(?:Downloading .+|Converting): \d+%")
+_STILL_RUNS = re.compile(r"these processes of localm run and nobody agreed to end them: "
+                         r"(?P<who>.+?)(?:\. Close them, then try again; cancel leaves localm "
+                         r"(?P<old>\S+) as it is\.)?$")
+
+
+def worded(text: str) -> str:
+    """*text* as the window shows it: LocaLM by its name, no process numbers, no long-path
+    prefix, and the processes still running said for a person."""
+    def still(found) -> str:
+        if found["old"] is None:
+            return f"LocaLM is still open: {found['who']}"
+        return (f"LocaLM is still open: {found['who']}. Close it, then press Try again. "
+                f"Cancel leaves LocaLM {found['old']} as it is.")
+
+    text = re.sub(r" \(pid \d+\)", "", text).replace("\\\\?\\", "")
+    text = _STILL_RUNS.sub(still, text)
+    return re.sub(r"(?<![\\/.\w-])localm(?![\\/\w-]|\.\w)", "LocaLM", text)
 
 
 # ---------------------------------------------------------- the applier's side
@@ -55,22 +90,26 @@ class Window:
         #: Set once the person closed the window to stop the update.
         self.stopped = threading.Event()
         self._kept = threading.Event()
+        #: What the percentages of a runtime download belong to, and the last line sent.
+        self._loading, self._last = "", ""
         #: The lines the program printed after ``shown``; None once its output ended.
         self._out: queue.SimpleQueue = queue.SimpleQueue()
         threading.Thread(target=self._read, daemon=True).start()
 
     @classmethod
-    def start(cls, say: Callable[[str], None], program=None,
-              show_s: float = SHOW_S, back: bool = False) -> Optional[Window]:
+    def start(cls, say: Callable[[str], None], program=None, show_s: float = SHOW_S,
+              back: bool = False, preparing: bool = False) -> Optional[Window]:
         """Start the window, headed :data:`GOING_BACK` with *back* (a downgrade), else
-        :data:`UPDATING`; None, with the reason given to *say*, when it cannot be
+        :data:`UPDATING`, with *preparing* first as preparing; None, with the reason
+        given to *say*, when it cannot be
         shown here (no display, no Tk), and the update then goes on without it."""
         program = Path(program or PROGRAM)
         flags: dict = ({"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)}
                        if os.name == "nt" else {})
         try:
             proc = subprocess.Popen(
-                [sys.executable, "-I", "-S", str(program), *([BACK] if back else [])],
+                [sys.executable, "-I", "-S", str(program), *([BACK] if back else []),
+                 *([PREPARE] if preparing else [])],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                 encoding="utf-8", errors="replace", **flags)
@@ -141,7 +180,41 @@ class Window:
             return False
 
     def say(self, text: str) -> None:
-        self._send({"say": text})
+        """Show what the line *text* of the update tells the person, if anything. A
+        download is one line that counts up."""
+        if found := _PERCENT.match(text):
+            if self._loading:
+                self._show(f"Downloading {self._loading}: {found[1]}% of {found[2]}", "count")
+        elif found := _RUNTIME.match(text):
+            self._loading = f"the {found[1]}"
+            self._show(f"Downloading {self._loading}...", "count")
+        elif _COUNTED.match(text):
+            self._show(text, "count")
+        elif found := _CLOSING.match(text):
+            self._show(f"Closing localm {found[1]}...")
+        elif found := _ENDING.match(text):
+            self._show(f"Closing {found[1]}...")
+        elif _STUCK.match(text):
+            self._show("Closing localm...")
+        elif found := _PACKAGES.match(text):
+            number = found[1].count(", ") + 1 + int(found[2] or 0)
+            self._show(f"Fetching {number} Python packages...")
+        elif text.startswith("Fetching ComfyUI "):
+            self._show("Fetching ComfyUI...")
+        elif text.startswith("Installing ") and text.endswith(" again..."):
+            self._show("Installing Python packages again...")
+        elif _AS_IS.match(text):
+            self._show(re.sub(r" \([0-9a-f]{12}\)", "", text))
+
+    def note(self, text: str) -> None:
+        """Show *text*, a note about the outcome, whatever it says."""
+        self._show(text)
+
+    def _show(self, text: str, how: str = "say") -> None:
+        line = worded(text)
+        if line != self._last:
+            self._last = line
+            self._send({how: line})
 
     def stoppable(self, on: bool, wait_s: float = 20.0) -> None:
         """Let closing the window stop the update (*on*), or end that. Ending it returns
@@ -164,7 +237,7 @@ class Window:
             except queue.Empty:
                 break
         limit_s = ASK_S if limit_s is None else limit_s
-        if not self._send({"ask": text, "closing": closing}):
+        if not self._send({"ask": worded(text), "closing": closing}):
             return False
         try:
             answer = self._out.get(timeout=limit_s)
@@ -182,7 +255,7 @@ class Window:
     def end(self, text: str, wait_s: float = END_S + 10.0) -> None:
         """Show the outcome *text*; the window closes itself :data:`END_S` seconds later.
         Waits at most *wait_s* seconds for that."""
-        self._send({"end": text})
+        self._send({"end": worded(text)})
         try:
             if self.proc.stdin is not None:
                 self.proc.stdin.close()
