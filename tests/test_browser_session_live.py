@@ -1271,7 +1271,7 @@ def test_many_refused_and_many_allowed_files_of_one_page_each_stand_in_their_lis
     denied = site("127.0.0.3", lambda h, p, b: h.out(b"x", ctype="image/png"))
     urls = [[one.base + "/%d.png" % i for i in range(60)] for one in (allowed, denied)]
     page = site("127.0.0.1", lambda h, p, b: h.out("".join(
-        "<img src='%s'><img src='%s'>" % pair for pair in zip(*urls)).encode()))
+        "<img src='%s'><img src='%s'>" % pair for pair in zip(*urls, strict=True)).encode()))
     _set(net_mode="allow", net_allow_private=True, net_deny=["127.0.0.3"])
     b = browser()
     assert b.navigate(page.base + "/")["ok"]
@@ -1299,7 +1299,7 @@ def test_saving_the_settings_again_and_again_disturbs_nothing(browser, site):
            " catch (e) { broken++; } } })(); 1")
     end, saves = time.monotonic() + 3, 0
     while time.monotonic() < end:
-        _set(chat_style_note="note %d" % saves)
+        _set(chat_web_max_lookups=1 + saves % 90)
         saves += 1
     before = _js(b, "window.sent")
     assert _wait_until(lambda: _js(b, "window.sent") > before), "nothing goes out any more"
