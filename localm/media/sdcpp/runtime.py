@@ -495,6 +495,21 @@ def _flatten(staging: Path) -> None:
         shutil.move(str(item), str(staging / item.name))
 
 
+def _fit_to_linux(staging: Path, say: Progress) -> None:
+    """Linux: adapt the build in *staging* to a system with an older glibc and add the libraries
+    this system lacks (libgomp, a newer libstdc++). Raises :class:`ProvisionError`."""
+    if not sys.platform.startswith("linux"):
+        return
+    from localm import setup_llama
+    from localm.setup_llama.download import ArtifactError
+    from localm.setup_llama.native_deps import _bundle_missing_native_deps
+    try:
+        setup_llama.adapt_to_this_linux(staging, say)
+        _bundle_missing_native_deps(staging)
+    except ArtifactError as e:
+        raise ProvisionError(f"the {RUNTIME_LABEL} cannot be installed: {e}") from e
+
+
 def _require_vc_runtime(staging: Path, say: Progress, ask: Optional[Ask]) -> None:
     """Windows: make sure the Microsoft Visual C++ runtime the build in
     *staging* imports is present, offering to install it through *ask* (None:
@@ -629,6 +644,7 @@ def _install(backend: str, *, force: bool, say: Progress,
         except netpolicy.NetworkPolicyError as e:
             raise DownloadError(refused_download_message(e)) from e
         _flatten(staging)
+        _fit_to_linux(staging, say)
         _require_vc_runtime(staging, say, ask)
         if any(name.startswith("cudart-")
                for name, _sha in pins.EXTRA_ASSETS.get((plat, backend), [])):

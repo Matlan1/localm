@@ -4,6 +4,7 @@ gets Debian's newer one beside the engine, loaded only while the system's is old
 
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -124,12 +125,12 @@ def test_a_library_that_cannot_be_fetched_is_said_and_nothing_is_placed(
 def test_the_start_loads_it_only_while_the_systems_is_older(linux, monkeypatch, system, loaded):
     target = linux(system)
     seen = []
-    monkeypatch.setattr(_loader, "_preload", seen.append)
-    _loader._preload_newer_libstdcxx(target)
+    monkeypatch.setattr(elf_deps.ctypes, "CDLL", lambda path, mode=0: seen.append(Path(path)))
+    elf_deps.open_cxx_library(target)
     assert seen == []                       # nothing was put there
     ours = target / "libstdc++.so.6.0.30"
     ours.write_bytes(b"x")
-    _loader._preload_newer_libstdcxx(target)
+    elf_deps.open_cxx_library(target)
     assert seen == ([ours] if loaded else [])
 
 
@@ -142,9 +143,10 @@ def test_the_engines_start_loads_it_before_its_own_libraries(linux, monkeypatch)
     monkeypatch.setattr(_loader, "_loaded_lib", None)
     monkeypatch.setattr(_loader, "_settled_binary_dir", lambda explicit: target)
     monkeypatch.setattr(_loader, "_preload", lambda p: seen.append(p.name))
+    monkeypatch.setattr(elf_deps, "open_cxx_library", lambda d: seen.append(d.name))
     with pytest.raises(RuntimeError, match="Failed to load"):
         _loader.load_lib()
-    assert seen == ["libstdc++.so.6.0.30", name.replace("llama", "ggml-base")]
+    assert seen == [target.name, name.replace("llama", "ggml-base")]
 
 
 def test_no_engine_process_loads_a_cxx_library_before_the_engine():

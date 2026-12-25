@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""localm/setup_llama/older_glibc.py: the libraries of a CUDA build get the older names of a few
+"""localm/setup_llama/older_glibc.py: the libraries of a build get the older names of a few
 system functions, and nothing else is changed. The libraries here are made up of the tables a
 Linux loader reads; that the real files load on an older Linux is not shown here."""
 
@@ -14,17 +14,18 @@ from pathlib import Path
 
 import pytest
 
-from localm import setup_llama as sl
+from localm import elf_deps, setup_llama as sl
 from localm.setup_llama import cuda, native_deps, older_glibc as og, pins, provision
 
 doctor = importlib.import_module("localm.cli.doctor")
 LIBC, LIBM, CXX = "libc.so.6", "libm.so.6", "libstdc++.so.6"
 OLD = (("free", LIBC, "GLIBC_2.2.5"), ("exp", LIBM, "GLIBC_2.2.5"), ("_Znwm", CXX, "GLIBCXX_3.4"))
 STREAMS = ("_ZSt21ios_base_library_initv", CXX, "GLIBCXX_3.4.32")
+ENDS = ("__cxa_call_terminate", CXX, "CXXABI_1.3.15")
 
 
 def library(*functions, called=None, machine=62, bits=2, with_old=True, only_asked=(), hidden=(), opens=()):
-    """An x86-64 library that asks for *functions* ``(name, library, version)`` and carries their
+    """A library (*machine*: x86-64) that asks for *functions* ``(name, library, version)`` and carries their
     names a second time for a debugger. *called*: the names its code refers to (all).
     *only_asked*: ``(library, version)`` without a function. *hidden*: names marked as hidden.
     *opens*: further libraries it opens."""
@@ -87,19 +88,19 @@ def test_the_hash_is_the_one_of_the_loader():
     (("fmod", LIBM), ("fmod", LIBM, "GLIBC_2.2.5"))])
 def test_each_function_gets_its_older_name(new, older):
     data = library((*new, "GLIBC_2.38"))
-    changed, renamed = og.adapt(data)
+    changed, renamed, _ = og.adapt(data)
     assert asks_for(changed) == {*OLD, older}
     assert renamed == [new[0]] and len(changed) == len(data)
-    assert b"\0GLIBC_2.38\0" not in changed and og.adapt(changed) == (changed, [])
+    assert b"\0GLIBC_2.38\0" not in changed and og.adapt(changed) == (changed, [], False)
 
 
 def test_a_function_marked_as_hidden_keeps_its_place():
-    changed, _ = og.adapt(library(("fmod", LIBM, "GLIBC_2.38"), hidden={"fmod"}))
+    changed, _, _ = og.adapt(library(("fmod", LIBM, "GLIBC_2.38"), hidden={"fmod"}))
     assert ("fmod", LIBM, "GLIBC_2.2.5") in asks_for(changed)
 
 
 def test_two_libraries_and_two_older_versions_in_one_file():
-    changed, _ = og.adapt(library(
+    changed, _, _ = og.adapt(library(
         ("__isoc23_strtol", LIBC, "GLIBC_2.38"), ("__isoc23_sscanf", LIBC, "GLIBC_2.38"),
         ("fmod", LIBM, "GLIBC_2.38"), STREAMS, called={"__isoc23_strtol", "fmod"}))
     assert asks_for(changed) == {*OLD, ("strtol", LIBC, "GLIBC_2.2.5"), ("fmod", LIBM, "GLIBC_2.2.5"),
@@ -109,7 +110,7 @@ def test_two_libraries_and_two_older_versions_in_one_file():
 
 def test_a_version_the_file_has_already_is_used():
     c99 = ("__isoc99_sscanf", LIBC, "GLIBC_2.7")
-    changed, _ = og.adapt(library(c99, ("__isoc23_fscanf", LIBC, "GLIBC_2.38")))
+    changed, _, _ = og.adapt(library(c99, ("__isoc23_fscanf", LIBC, "GLIBC_2.38")))
     assert asks_for(changed) == {*OLD, c99, ("__isoc99_fscanf", LIBC, "GLIBC_2.7")}
 
 
@@ -122,9 +123,7 @@ def test_a_library_that_needs_nothing_newer_stays_as_it_is():
     ([("strlcpy", LIBC, "GLIBC_2.38")], None, "strlcpy of GLIBC_2.38"),
     ([("__isoc23_strtol", LIBC, "GLIBC_2.38"), ("arc4random", LIBC, "GLIBC_2.36")], None, "arc4random"),
     ([STREAMS], {STREAMS[0]}, STREAMS[0]),
-    ([STREAMS, ("_ZSt4cerr", CXX, "GLIBCXX_3.4")], {"_ZSt4cerr"}, STREAMS[0]),
-    ([STREAMS, ("_ZSt3cin", CXX, "GLIBCXX_3.4")], {"_ZSt3cin"}, STREAMS[0]),
-    ([STREAMS, ("_ZSt5wclog", CXX, "GLIBCXX_3.4")], {"_ZSt5wclog"}, STREAMS[0]),
+    ([ENDS], None, "does not know _ZSt9terminatev"),
     ([("GLIBC_2.99", LIBC, "GLIBC_2.38"), ], None, "GLIBC_2.99"),
     ([("__isoc23_strtol", LIBC, "GLIBC_2.38"), ("GLIBC_2.99", LIBC, "GLIBC_2.2.5")], None, "still names GLIBC_2.99"),
     ([("x", CXX, "CXXABI_1.3.15")], None, "CXXABI_1.3.15")])
@@ -149,18 +148,36 @@ def test_a_library_that_is_not_asked_for_the_second_version_is_refused():
                          with_old=False))
 
 
-def test_a_library_of_a_program_may_use_the_streams():
-    streams = [STREAMS, ("_ZSt4cout", CXX, "GLIBCXX_3.4")]
-    changed, _ = og.adapt(library(*streams, called={"_ZSt4cout"}), opened=False)
+@pytest.mark.parametrize("stream", ["_ZSt4cout", "_ZSt4cerr", "_ZSt3cin", "_ZSt5wclog", "_ZSt4endl"])
+def test_a_library_that_uses_the_streams_is_named_as_such(stream):
+    changed, _, streams = og.adapt(library(STREAMS, (stream, CXX, "GLIBCXX_3.4"), called={stream}))
     assert (STREAMS[0], CXX, "GLIBCXX_3.4") in asks_for(changed)
+    assert streams is (stream != "_ZSt4endl")
+
+
+@pytest.mark.parametrize("machine", [62, 183])
+def test_the_end_of_the_program_goes_by_its_older_name(machine):
+    ends = ("_ZSt9terminatev", CXX, "GLIBCXX_3.4")
+    data = library(ends, ENDS, STREAMS, called={ENDS[0], ends[0]}, machine=machine)
+    changed, renamed, _ = og.adapt(data)
+    asked = [(n, v) for _, _, n, v in og._Library(changed).imports() if n]
+    assert [n for n, _ in asked].count("_ZSt9terminatev") == 2 and renamed == [ENDS[0]]
+    assert ends in asks_for(changed) and b"\0CXXABI_1.3.15\0" not in changed and len(changed) == len(data)
+
+
+@pytest.mark.parametrize("new, older", [("__isoc23_strtol", "strtol"), ("__isoc23_sscanf", "__isoc99_sscanf")])
+def test_on_arm_the_older_names_are_in_the_first_glibc_of_arm(new, older):
+    first = ("free", LIBC, "GLIBC_2.17")
+    changed, _, _ = og.adapt(library(first, (new, LIBC, "GLIBC_2.38"), with_old=False, machine=183))
+    assert asks_for(changed) == {first, (older, LIBC, "GLIBC_2.17")}
 
 
 @pytest.mark.parametrize("data", [
-    library(("__isoc23_strtol", LIBC, "GLIBC_2.38"), machine=183),
+    library(("__isoc23_strtol", LIBC, "GLIBC_2.38"), machine=243),
     library(("__isoc23_strtol", LIBC, "GLIBC_2.38"), bits=1),
     library(("__isoc23_strtol", LIBC, "GLIBC_2.38"))[:-70],
     library(("__isoc23_strtol", LIBC, "GLIBC_2.38"), with_old=False), b"\x7fELF", FAR],
-    ids=["ARM", "32 bit", "cut off", "no older version in it", "only a start", "tables far outside"])
+    ids=["RISC-V", "32 bit", "cut off", "no older version in it", "only a start", "tables far outside"])
 def test_a_file_that_cannot_be_read_or_has_no_room_is_refused(data):
     with pytest.raises(og.Unknown):
         og.adapt(data)
@@ -182,15 +199,46 @@ def test_a_folder_is_adapted_and_the_record_holds_both_checksums(tmp_path):
     changed = {n for n in files if now[n] != files[n]}
     assert set(now) == set(files) and changed == {"libllama.so", "libllama-common.so.1"}
     record = json.loads((tmp_path / og.RECORD).read_text(encoding="utf-8"))
-    assert record == {"glibc": "2.35", "functions": ["__isoc23_strtol"], "files": {
+    assert record == {"glibc": "2.35", "functions": ["__isoc23_strtol"], "streams": False, "files": {
         n: [hashlib.sha256(d).hexdigest() for d in (files[n], now[n])] for n in sorted(changed)}}
     assert og.adapted_for(tmp_path) == "2.35"
 
 
-@pytest.mark.parametrize("name", ["libllama.so", "libmtmd.so.0", "libggml-cuda.so", "libggml-cpu-zen4.so"])
-def test_a_library_localm_opens_may_not_use_the_streams(tmp_path, name):
+@pytest.mark.parametrize("name", ["libllama.so", "libmtmd.so.0", "libggml-vulkan.so", "libstable-diffusion.so"])
+def test_the_streams_are_set_up_once_before_a_library_that_uses_them(tmp_path, monkeypatch, name):
     (tmp_path / name).write_bytes(library(STREAMS, ("_ZSt4cout", CXX, "GLIBCXX_3.4"), called={"_ZSt4cout"}))
-    with pytest.raises(og.Unknown, match=f"^{name} of the CUDA build cannot be adapted .*glibc 2.35"):
+    (tmp_path / "libggml-base.so").write_bytes(NEEDS_NEW)
+    og.adapt_folder(tmp_path, "2.35")
+    assert json.loads((tmp_path / og.RECORD).read_text(encoding="utf-8"))["streams"] is True
+    steps = []
+
+    class Cxx:
+        def __init__(self, path, mode=0):
+            steps.append(path)
+
+        def _ZNSt8ios_base4InitC1Ev(self, place):
+            steps.append(len(place) >= 8)
+    monkeypatch.setattr(elf_deps.ctypes, "CDLL", Cxx)
+    monkeypatch.setattr(elf_deps, "_streams", [])
+    elf_deps.open_cxx_library(tmp_path)
+    elf_deps.open_cxx_library(tmp_path)
+    assert steps == ["libstdc++.so.6", True]
+
+
+def test_without_a_library_that_uses_them_the_streams_are_left_alone(tmp_path, monkeypatch):
+    monkeypatch.setattr(elf_deps.ctypes, "CDLL", lambda *a, **k: pytest.fail("opened"))
+    monkeypatch.setattr(elf_deps, "_streams", [])
+    elf_deps.open_cxx_library(tmp_path)                                       # no record
+    (tmp_path / "libllama.so").write_bytes(NEEDS_NEW)
+    og.adapt_folder(tmp_path, "2.35")
+    elf_deps.open_cxx_library(tmp_path)
+    (tmp_path / og.RECORD).write_text("{", encoding="utf-8")
+    elf_deps.open_cxx_library(tmp_path)
+
+
+def test_a_file_that_cannot_be_adapted_is_named(tmp_path):
+    (tmp_path / "libllama.so").write_bytes(library(("strlcpy", LIBC, "GLIBC_2.38")))
+    with pytest.raises(og.Unknown, match="^libllama.so of the engine cannot be adapted .*glibc 2.35.*strlcpy"):
         og.adapt_folder(tmp_path, "2.35")
 
 
@@ -249,7 +297,7 @@ def linux(monkeypatch):
 
 @pytest.mark.parametrize("glibc, arch, refused, adapted", [
     ("2.33", "x64", "2.33", ""), ("2.34", "x64", "", "2.34"), ("2.37", "x64", "", "2.37"),
-    ("2.38", "x64", "", ""), ("2.36", "arm64", "2.36", ""), ("2.39", "arm64", "", "")])
+    ("2.38", "x64", "", ""), ("2.33", "arm64", "2.33", ""), ("2.36", "arm64", "", "2.36"), ("2.39", "arm64", "", "")])
 def test_which_systems_get_the_build_as_it_is_adapted_or_not_at_all(linux, glibc, arch, refused, adapted):
     linux(glibc, arch)
     assert (cuda._old_glibc(), cuda.glibc_to_adapt_to()) == (refused, adapted)
@@ -282,6 +330,60 @@ def test_the_build_is_adapted_before_nvidias_libraries_come(linux, monkeypatch, 
     assert sl._provision_backend("cuda", tmp_path, None, True, line) == "b1"
     assert steps == ["build", "adapted" if adapted else "as published"]
     assert (og.adapted_for(tmp_path) == glibc) is adapted
+
+
+@pytest.mark.parametrize("backend, arch, adapted", [
+    ("cpu", "arm64", True), ("vulkan", "arm64", True), ("cpu", "x64", False), ("vulkan", "x64", False)])
+def test_on_arm_every_engine_is_adapted(linux, monkeypatch, tmp_path, backend, arch, adapted):
+    linux("2.35", arch)
+    monkeypatch.setattr(sl, "_resolve_backend_asset", lambda *a, **k: ("u", "s", "b1"))
+    monkeypatch.setattr(sl, "_fetch_verified", lambda url, target, *a: (target / "libllama.so").write_bytes(NEEDS_NEW))
+    sl._provision_backend(backend, tmp_path, None, False)
+    assert bool(og.adapted_for(tmp_path)) is adapted
+
+
+# ------------------------------------------------------------------ the picture engine
+
+def _picture_engine(monkeypatch, tmp_path, *functions, called=None):
+    """Install the picture engine whose library asks for *functions*, on this made-up Linux.
+    Returns the installed folder and what the load trial found there."""
+    from localm.media.sdcpp import _binding, runtime
+    monkeypatch.setattr(runtime.sys, "platform", "linux")
+    monkeypatch.setattr(runtime, "platform_key", lambda: "linux")
+    monkeypatch.setattr(runtime, "runtimes_root", lambda: tmp_path / "sdcpp")
+    monkeypatch.setattr(_binding, "lib_filename", lambda: "libstable-diffusion.so")
+    monkeypatch.setattr(runtime, "_fetch_into", lambda name, sha, staging, tmp, say: (
+        staging / "libstable-diffusion.so").write_bytes(library(*functions, called=called)))
+    monkeypatch.setattr(native_deps, "_bundle_missing_native_deps", lambda d: tried.append("libraries added"))
+    tried: list = []
+
+    def probe(rt):
+        tried.append(og.adapted_for(rt.path))
+        return {"devices": [["CPU", "x"]]}
+    said: list = []
+    return runtime.install("cpu", probe=probe, on_progress=said.append).path, tried, said
+
+
+def test_the_picture_engine_is_adapted_before_its_load_trial(linux, monkeypatch, tmp_path):
+    linux("2.35")
+    cout = ("_ZSt4cout", CXX, "GLIBCXX_3.4")
+    folder, tried, said = _picture_engine(monkeypatch, tmp_path, ("__isoc23_strtol", LIBC, "GLIBC_2.38"), STREAMS,
+                                          cout, called={cout[0]})
+    assert tried == ["libraries added", "2.35"] and any("older names" in line for line in said)
+    assert json.loads((folder / og.RECORD).read_text(encoding="utf-8"))["streams"] is True
+
+
+def test_the_picture_engine_stays_as_published_on_a_newer_linux(linux, monkeypatch, tmp_path):
+    linux("2.39")
+    folder, tried, _ = _picture_engine(monkeypatch, tmp_path, ("__isoc23_strtol", LIBC, "GLIBC_2.38"))
+    assert tried == ["libraries added", ""] and not (folder / og.RECORD).exists()
+
+
+def test_a_picture_engine_that_cannot_be_adapted_is_not_installed(linux, monkeypatch, tmp_path):
+    from localm.media.sdcpp import runtime
+    linux("2.35")
+    with pytest.raises(runtime.ProvisionError, match="strlcpy"):
+        _picture_engine(monkeypatch, tmp_path, ("strlcpy", LIBC, "GLIBC_2.38"))
 
 
 def test_a_build_that_cannot_be_adapted_gives_vulkan_and_the_true_reason(linux, monkeypatch, tmp_path, capsys):

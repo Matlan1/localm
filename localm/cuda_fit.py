@@ -13,8 +13,7 @@ from typing import NamedTuple, Optional
 #: Upstream's own CUDA 12 build for Linux x64, beside the one of ``pins._CUDA_LINUX_REPO``.
 UPSTREAM = "cuda-12-upstream"
 
-#: The oldest glibc the Linux CUDA builds load with; ADAPTED for x64, once older_glibc.py
-#: adapted them.
+#: The oldest glibc the Linux builds load with; ADAPTED: once older_glibc.py adapted them.
 LINUX_GLIBC = (2, 38)
 LINUX_GLIBC_ADAPTED = (2, 34)
 
@@ -144,11 +143,6 @@ def glibc_below(name: str, version: str, limit: tuple) -> str:
     return version if have and not ver_at_least(have, limit) else ""
 
 
-def oldest_glibc(arch: str) -> tuple:
-    """The oldest glibc the CUDA builds can be made to load with on this processor."""
-    return LINUX_GLIBC_ADAPTED if arch == "x64" else LINUX_GLIBC
-
-
 class Obstacle(NamedTuple):
     """What keeps CUDA off a PC with an NVIDIA card. *reason*: "arm" (no build for this card
     on an ARM PC), "code" (none has code for the card), "system" (glibc *has*, older than
@@ -168,9 +162,8 @@ def obstacle(system: str, arch: str, caps: list, driver: str, libc: tuple = ("",
     needs = pick(system, arch, caps, have).needs
     if not needs:
         return Obstacle("code")
-    oldest = oldest_glibc(arch)
-    if system == "linux" and (old := glibc_below(*libc, oldest)):
-        return Obstacle("system", ".".join(map(str, oldest)), old)
+    if system == "linux" and (old := glibc_below(*libc, LINUX_GLIBC_ADAPTED)):
+        return Obstacle("system", ".".join(map(str, LINUX_GLIBC_ADAPTED)), old)
     if not runs_with(have, needs):
         return Obstacle("driver", ".".join(map(str, needs)), driver)
     return None

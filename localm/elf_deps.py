@@ -48,17 +48,23 @@ def system_glibcxx() -> tuple:
     return next((v for d in _SYSTEM_FOLDERS if (v := glibcxx(Path(d) / "libstdc++.so.6"))), ())
 
 
-def set_up_streams(folder: Path) -> None:
-    """Set up std::cout and its like in this process, once, when the record in *folder* says a
-    library there takes them to be. To be called after the C++ library is chosen and before a
-    library of *folder* is opened. Raises OSError without a C++ library."""
+def open_cxx_library(folder: Path) -> None:
+    """Make this process ready for the C++ libraries in *folder*; to be called before one of
+    them is opened. Loads the C++ library setup put there while the system's was read and is
+    older. Sets up std::cout and its like, once, when the record of the adapted files says that
+    a library takes them to be. A C++ library that cannot be loaded is left to the opening of
+    the engine, which fails with its name."""
+    ours = folder / LIBSTDCXX
     try:
+        if ours.is_file() and () < system_glibcxx() < LIBSTDCXX_HAS:
+            ctypes.CDLL(str(ours), mode=ctypes.RTLD_GLOBAL)
         needed = json.loads((folder / ADAPTED).read_text(encoding="utf-8"))["streams"]
+        if needed is True and not _streams:
+            library = ctypes.CDLL("libstdc++.so.6", mode=ctypes.RTLD_GLOBAL)
+            _streams.append(ctypes.create_string_buffer(64))
+            library._ZNSt8ios_base4InitC1Ev(_streams[0])
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return
-    if needed is True and not _streams:
-        _streams.append(ctypes.create_string_buffer(64))
-        ctypes.CDLL("libstdc++.so.6", mode=ctypes.RTLD_GLOBAL)._ZNSt8ios_base4InitC1Ev(_streams[0])
 
 
 def _dynamic_tables(data: bytes) -> Optional[tuple]:
