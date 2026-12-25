@@ -33,7 +33,7 @@ _HEADED = frozenset({"c", "cpp"})                                    # a functio
 _MODULES = frozenset({"python", "javascript", "typescript", "tsx"})  # a file is reached through its import
 _ONE_SPACE = frozenset({"c", "cpp", "csharp", "java", "kotlin", "scala", "php", "go", "swift"})  # one name, one thing in a namespace
 _BARE = frozenset({"c", "cpp", "csharp", "java", "kotlin", "scala", "swift", "ruby"})  # a member needs no ``this`` there
-_IMPORTS = {True: re.compile(r"^[ \t]*from[ \t]+(?P<of>[.\w]+)[ \t]+import[ \t]+(?P<what>\([^)]*\)|[^\n#]*)|^[ \t]*import[ \t]+(?P<all>[^\n#]+)", re.M),
+_IMPORTS = {True: re.compile(r"^[ \t]*from[ \t]+(?P<of>[.\w]+)[ \t]+import[ \t]+(?P<what>\((?:[^)#]|#[^\n]*\n)*\)|[^\n#]*)|^[ \t]*import[ \t]+(?P<all>[^\n#]+)", re.M),
             False: re.compile(r"\b(?:import|export)\s+(?:type\s+)?(?P<what>[\w$*{},\s]+?)\s*from\s*['\"](?P<of>[^'\"\n]+)"
                               r"|\b(?:const|let|var)\s+(?P<all>[\w$]+|\{[^}]*\})\s*=\s*(?:await\s+)?(?:require|import)\(\s*['\"](?P<at>[^'\"\n]+)")}
 # How a member is declared where the grammar shows no declaration, with its name for ``@``.
@@ -118,6 +118,7 @@ def _imported(text: str, importer: str) -> Iterator[tuple[str, dict[str, str], s
     """Each module *text* imports, the names it takes from it (with what they are called there, ``*`` for all)
     and what the module itself is called ("" for nothing)."""
     python = importer.endswith(".py")
+    text = text if python else re.sub(r"(?m)(?:^|(?<=[\s,{]))//[^\n]*", "", text)
     for found in _IMPORTS[python].finditer(text):
         parts = found.groupdict()
         words = re.sub(r"[(){}]|\btype\s", " ", re.sub(r"#[^\n]*", "", parts.get("what") or parts.get("all") or "")).split(",")
@@ -280,8 +281,10 @@ def look(found: list[Gone], files: Files, came: set[tuple[str, str]], late: Call
                 means = "" if owner not in kin else NAMES if owner == _plain(one.owner) else MAY
             else:
                 means = _means(one, use, path, about)
-            if one.homes and (one.owner or use.word != "import" and use.before not in about.called or not (about.linked or about.called)):
-                means = ""                                  # it moved: only an import of its old file can be wrong now
+            old_place = _plain(use.before) in one.labels if use.kind == uses.TEXT else (
+                about.linked and use.word == "import" or use.before in about.called)
+            if one.homes and (one.owner or not old_place):  # it moved: only what names its old file can be wrong now
+                means = ""
             if means:
                 spot = spots.setdefault((path, use.line), Spot(path, use.line, use.line_text, one.name, means))
                 spots[path, use.line] = spot._replace(means=NAMES if NAMES in (means, spot.means) else MAY)

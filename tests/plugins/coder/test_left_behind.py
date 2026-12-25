@@ -264,17 +264,27 @@ HEADER = "#pragma once\nclass Cart {\npublic:\n  int total() { return 1; }\n};\n
     ({"a.py": "def slug(): pass\nK = 1\n", "old/a.py": "def slug(): pass\n", "page.py": "from old.a import slug\nslug()\n"}, {"a_dot_py": "K = 1\n"}),
     ({"utils.js": "export function price() {}\n", "page.js": "import { price } from './utils.js';\nprice();\n"},
      {"price_dot_js": "export function price() {}\n", "utils_dot_js": "export { price } from './price.js';\n"}),
+    ({"m.py": "MARK = 1\n", "u.py": "import m\nfrom m import MARK\nm.MARK\n"},
+     {"new_dot_py": "MARK = 1\n", "m_dot_py": "from new import (  # noqa: F401  (handed on)\n    MARK)\n"}),
+    ({"m.ts": "export const MARK = 1;\n", "u.ts": "import { MARK } from './m';\n"},
+     {"new_dot_ts": "export const MARK = 1;\n", "m_dot_ts": "export {\n  MARK, // handed on\n} from './new';\n"}),
     ({"cart.py": "class Cart:\n    @property\n    def total(self): return 1\n", "u.py": "from cart import Cart\nCart().total\n"},
      {"cart_dot_py": "class Cart:\n    def __init__(self): self.total = 1\n"}),
     ({"cart.rb": "class Cart\n  def total; 1; end\n  def sum; 1; end\nend\n", "u.rb": "Cart.new.total\n"},
      {"cart_dot_rb": "class Cart\n  def sum; 1; end\n  alias_method :total, :sum\nend\n"}),
     ({"a.js": "export function tax() {}\n", "b.js": "import * as a from './a';\na.tax(1);\n"}, {"a_dot_js": "export const { tax } = make();\n"}),
 ], ids=["a parameter with the name", "the name of an argument", "the class above has it", "the end of another module's name", "a shorter module",
-        "a longer module", "handed on from the old place", "an attribute now", "an alias now", "taken out of an object now"])
+        "a longer module", "handed on from the old place", "handed on, with a comment", "handed on in TypeScript, with a comment", "an attribute now", "an alias now", "taken out of an object now"])
 def test_a_place_that_is_right_is_never_named(tmp_path, files, edit):
     at = Project(tmp_path, files)
     said = at.edit(**edit)
     assert at.places(NAMES) == at.places(MAY) == [] and "named at" not in said and "meant at" not in said
+
+
+def test_a_text_that_spells_out_the_old_place_is_named_after_a_move(tmp_path):
+    at = Project(tmp_path, {"m.py": "MARK = 1\nK = 2\n", "u.py": "import m\nS = 'drop it from m.MARK'\nT = 'MARK'\n"})
+    at.edit(new_dot_py="MARK = 1\n", m_dot_py="K = 2\n")
+    assert at.places(NAMES) == [("u.py", 2)] and at.places(MAY) == []
 
 
 def test_a_module_that_became_a_package_leaves_its_imports_right(tmp_path):
