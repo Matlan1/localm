@@ -112,6 +112,10 @@ Only a question that waits for an answer is a box: `.confirm-card.ask`, built by
 `--accent` at the left, its title is a question ("Run this command?") with the pill "waiting for you", what it is about stands flat
 below, and the main button names what will happen ("Run", "Apply change"). Once answered, the box goes and a line of text stays.
 
+A notice that waits for nobody, such as a server the coder started or a job it set up, is a `.notice`, built by `newNotice()` in
+`app/coder.js`: a small icon, a title, the facts beside it in `--text-dim`, small `.btn-secondary` buttons in the line, no frame. It
+always says what is true now, so it reads its state again when something changes.
+
 ## 7. Empty lists say what to do next
 
 An empty list shows an icon, one line and a hint. `emptyState(icon, text, hint)` in `app/icons.js` builds it. Never leave the area
