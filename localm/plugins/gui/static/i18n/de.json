@@ -2818,7 +2818,7 @@
   "memory.learning.saved": "LocaLM lernt aus dem, was gespeichert wird: aus Ihren Unterhaltungen hier und im Terminal und aus Ihren Coder-Sitzungen. Was andere Programme senden, wird nicht gespeichert, daraus lernt es also nichts.",
   "memory.learning.recall_off": "LocaLM lernt gerade nichts von selbst: „Gedächtnis benutzen“ ist in den Einstellungen aus.",
   "memory.learning.grow_off": "LocaLM lernt gerade nichts von selbst: „Von selbst aus Unterhaltungen lernen“ ist in den Einstellungen aus.",
-  "memory.learning.not_kept": "Aus dem, was Sie mit diesem Schlüssel sagen, lernt LocaLM nichts von selbst.",
+  "memory.learning.not_kept": "Mit diesem Schlüssel wächst es nicht von selbst, nur wenn Sie etwas eintragen oder „Jetzt aus Unterhaltungen lernen“ drücken.",
   "memory.modal.writable": "Dauerhafte Erinnerungen, die LocaLM über Sie behält; sie werden dem Prompt hinzugefügt, solange der Gedächtnis-Schalter an ist. Sind „Von selbst aus Unterhaltungen lernen“ und „Gedächtnis benutzen“ an, wächst das Gedächtnis auch beim Chatten; im Privatmodus wächst es nie von selbst. Frei bearbeiten - eine Erinnerung pro Zeile; eine Zeile, die mit zwei Leerzeichen beginnt, gehört zur Erinnerung darüber. Speichern ersetzt die Liste.",
   "memory.modal.readOnly": "Nur lesen: Der Privatmodus sperrt Schreibzugriffe aufs Gedächtnis (keine neuen Spuren). Vorhandenes Gedächtnis wird nur abgerufen, wenn „Gedächtnis auch im Privatmodus benutzen“ an ist.",
   "memory.saved": "Gedächtnis gespeichert",

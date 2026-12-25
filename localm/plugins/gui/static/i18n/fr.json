@@ -3031,7 +3031,7 @@
   "memory.learning.saved": "LocaLM apprend de ce qui est enregistré : vos conversations ici et dans le terminal, et vos sessions de code. Ce qu'envoient d'autres programmes n'est pas enregistré, il n'en apprend donc rien.",
   "memory.learning.recall_off": "LocaLM n'apprend rien de lui-même en ce moment : « Utiliser la mémoire » est désactivé dans les paramètres.",
   "memory.learning.grow_off": "LocaLM n'apprend rien de lui-même en ce moment : « Apprendre automatiquement à partir des conversations » est désactivé dans les paramètres.",
-  "memory.learning.not_kept": "LocaLM n'apprend rien de lui-même de ce que vous dites avec cette clé.",
+  "memory.learning.not_kept": "Avec cette clé, elle ne s'enrichit pas d'elle-même, seulement si vous saisissez quelque chose ou appuyez sur « Apprendre maintenant à partir des conversations ».",
   "memory.modal.writable": "Ce que LocaLM retient durablement sur vous, ajouté au prompt tant que l'interrupteur de mémoire est activé. Avec « Apprendre automatiquement à partir des conversations » et « Utiliser la mémoire » activés, la mémoire s'enrichit aussi pendant les conversations ; en mode privé, elle ne s'enrichit jamais d'elle-même. Modifiez librement - un souvenir par ligne ; une ligne qui commence par deux espaces appartient au souvenir du dessus. Enregistrer remplace la liste.",
   "memory.modal.readOnly": "Lecture seule : le mode privé bloque l'écriture dans la mémoire (aucune nouvelle trace). La mémoire existante n'est utilisée que si « Mémoire aussi en mode privé » est activé.",
   "memory.saved": "Mémoire enregistrée",

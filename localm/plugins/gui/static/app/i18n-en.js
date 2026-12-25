@@ -2768,7 +2768,7 @@ export const I18N_EN = {
   "memory.learning.saved": "LocaLM learns from what is saved: your chats here and in the terminal, and your coding sessions. What other programs send is not saved, so it learns nothing from that.",
   "memory.learning.recall_off": "LocaLM learns nothing by itself now: \"Memory recall\" is off in the settings.",
   "memory.learning.grow_off": "LocaLM learns nothing by itself now: \"Grow memory automatically\" is off in the settings.",
-  "memory.learning.not_kept": "LocaLM learns nothing by itself from what you say with this key.",
+  "memory.learning.not_kept": "With this key it does not grow by itself, only when you enter something or press \"Learn from conversations now\".",
   "memory.modal.writable": "Durable facts LocaLM remembers about you, added to the prompt while the memory toggle is on. With \"Grow memory automatically\" and \"Memory recall\" on, memory also grows as you chat; it never grows on its own in privacy mode. Edit freely - one fact per line; a line that begins with two spaces belongs to the fact above. Save replaces the list.",
   "memory.modal.readOnly": "Read-only: privacy mode blocks memory writes (no new traces). Existing memory is recalled only if \"Allow memory recall in privacy mode\" is on.",
   "memory.saved": "Memory saved",
