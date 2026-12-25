@@ -128,11 +128,13 @@ def test_a_parse_ends_when_it_is_told_to():
     assert len(asked) < 20
 
 
-def test_doctor_names_a_language_whose_uses_are_not_seen(monkeypatch, caplog):
-    broken = Queries("(no_such_node) @name", "", "")
+@pytest.mark.parametrize("broken, which", [
+    (Queries("(no_such_node) @name", "", ""), "definitions"), (Queries("", "", "", listed="(no_such_node) @name"), "listed")],
+    ids=["definitions", "outline only"])
+def test_doctor_names_a_language_whose_uses_are_not_seen(monkeypatch, caplog, broken, which):
     monkeypatch.setattr(grammars, "QUERIES", {**grammars.QUERIES, "go": broken})
     monkeypatch.setattr(grammars, "_queries", {})
     with caplog.at_level(logging.WARNING):
         check = check_syntax()
     assert check.status == "warn" and check.detail.endswith("find_references and outline_file read no code in: go")
-    assert any("definitions in go files does not work" in r.getMessage() for r in caplog.records)
+    assert any(f"{which} in go files does not work" in r.getMessage() for r in caplog.records)

@@ -633,7 +633,10 @@ _HEIRS = ("type Half() =\n    interface Rule with\n        member this.ApplyAll(
     ({"Cart.fs": _CART, "Cart.fsi": "namespace Shop\ntype Cart =\n    member TotalSum : unit -> int\n", "Run.fs": _RUN},
      {"Cart.fs": _CART.replace("this.TotalSum() =", "this.Sum() =")}, [("Cart.fs", 4), ("Cart.fsi", 3), ("Run.fs", 2)], [("Run.fs", 3)]),
     ({"Rule.fs": _RULE, "Users.fs": _HEIRS}, {"Rule.fs": _RULE.replace("ApplyAll", "RunAll")}, [], [("Users.fs", 3), ("Users.fs", 6)]),
-], ids=["a nested module", "a module of its own", "another function", "a signature file", "a member", "types that take it over"])
+    ({"Parity.fs": "module Shop.Parity\nlet (|EvenNumber|OddNumber|) n = if n % 2 = 0 then EvenNumber else OddNumber\n",
+      "Bill.fs": "module Shop.Bill\nlet say n = match n with Parity.EvenNumber -> 1 | Parity.OddNumber -> 2\n"},
+     {"Parity.fs": "module Shop.Parity\nlet (|EvenNumber|Uneven|) n = if n % 2 = 0 then EvenNumber else Uneven\n"}, [("Bill.fs", 2)], []),
+], ids=["a nested module", "a module of its own", "another function", "a signature file", "a member", "types that take it over", "a case of an active pattern"])
 def test_what_an_edit_of_fsharp_leaves_behind(tmp_path, files, edit, surely, maybe):
     for name, text in files.items():
         (tmp_path / name).write_text(text, encoding="utf-8", newline="\n")
