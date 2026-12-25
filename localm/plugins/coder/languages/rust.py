@@ -24,7 +24,6 @@ RUST = Language(
              ("impl", r"^(\s*)(?:unsafe\s+)?impl(?:<[^>]*>)?\s+([^{]+?)\s*\{?\s*$"),
              ("mod", rf"{_PUB}mod\s+({IDENT})"),
              ("function", rf"{_PUB}(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+({IDENT})")),
-    definition_line=rf"^\s*{FUNCTION}\w",
     folders=("target",), test_tools=("cargo",),
 )
 

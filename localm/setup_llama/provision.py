@@ -17,10 +17,20 @@ from localm.setup_llama._common import console
 from localm.setup_llama.download import _human_mb, ArtifactError
 from localm.setup_llama.runtime_dir import _exit_runtime_in_use, RuntimeInUseError
 from localm.setup_llama.versions import _tag_for, machine_release_tag, tracks_latest
-from localm.setup_llama.cuda import _CUDA_LINE
+from localm.setup_llama.cuda import _CUDA_LINE, glibc_to_adapt_to
+from localm.setup_llama.older_glibc import adapt_folder, Unknown
 from localm.setup_llama.pins import _CUDA_UPSTREAM
 from localm.setup_llama.load_probe import _is_abi_rejection, _name_missing_shared_lib
 import localm.setup_llama as _sl
+
+def _adapt_cuda_build(folder: Path) -> None:
+    """Adapt the CUDA build just placed in *folder* to a Linux with an older glibc, where this is
+    one. Raises ``older_glibc.Unknown`` when it cannot be adapted."""
+    if (system := glibc_to_adapt_to()) and adapt_folder(folder, system):
+        console.print(f"[dim]This Linux has glibc {system}, older than the one the CUDA build was "
+                      "made for: LocaLM gave a few system functions in its files their older "
+                      "names.[/dim]")
+
 
 def _provision_backend(chosen: str, target: Path, sha256: Optional[str],
                        with_cudart: bool, cuda_line: str = _CUDA_LINE,
@@ -98,6 +108,7 @@ def _provision_backend(chosen: str, target: Path, sha256: Optional[str],
         url, fallback_sha, tag = _sl._resolve_backend_asset("cuda", cuda_line, tag=tag)
         cudart_url, cudart_sha = _sl._resolve_linux_cudart_asset(tag or _tag_for("cuda"), cuda_line)
         _sl._fetch_verified(url, target, sha256 or fallback_sha, "CUDA build asset")
+        _adapt_cuda_build(target)
         if sha256:
             console.print("[yellow]Note:[/yellow] --sha256 pins the CUDA build only; "
                           "the runtime bundle is verified by its release digest instead.")
@@ -127,6 +138,7 @@ def _provision_backend(chosen: str, target: Path, sha256: Optional[str],
         # offers/forces the vulkan fallback - nothing new to handle here.
         url, fallback_sha, tag = _sl._resolve_backend_asset("cuda", cuda_line, tag=tag)
         _sl._fetch_verified(url, target, sha256 or fallback_sha, "CUDA build asset")
+        _adapt_cuda_build(target)
         if sha256:
             console.print("[yellow]Note:[/yellow] --sha256 pins the CUDA build only; "
                           "the PyPI runtime libraries are verified by their own "
@@ -142,6 +154,8 @@ def _provision_backend(chosen: str, target: Path, sha256: Optional[str],
     # cuda-12 default if one ever does).
     url, fallback_sha, tag = _sl._resolve_backend_asset(chosen, cuda_line, tag=tag)
     _sl._fetch_verified(url, target, sha256 or fallback_sha, "release asset")
+    if chosen == "cuda":
+        _adapt_cuda_build(target)
     return tag
 
 
@@ -354,8 +368,8 @@ def _provision_with_fallback(chosen: str, target: Path, sha256: Optional[str],
     NvidiaInfo.cuda_line); irrelevant otherwise.
 
     *only*: no other build and no other backend is tried; the command exits with
-    BUILD_UNUSABLE_EXIT when *chosen* was placed and does not work here, and with 1
-    when it could not be placed.
+    BUILD_UNUSABLE_EXIT when *chosen* was placed and does not work here or cannot be
+    adapted to this Linux, and with 1 when it could not be placed.
 
     *failure*, when given, receives the reason *chosen* could not be used
     whenever another backend is returned. *explicit* False means auto picked
@@ -401,7 +415,7 @@ def _provision_with_fallback(chosen: str, target: Path, sha256: Optional[str],
     }
     console.print(f"[dim]Backend:[/dim] [bold]{chosen}[/bold]  ({notes.get(chosen, chosen)})")
 
-    provisioned = True
+    provisioned, unusable = True, False
     provision_error = ""
     try:
         _try(chosen, with_cudart)
@@ -421,12 +435,13 @@ def _provision_with_fallback(chosen: str, target: Path, sha256: Optional[str],
     except (ArtifactError, OSError) as e:
         console.print(f"[red]Provisioning {chosen} failed:[/red] {e}")
         provisioned, provision_error = False, str(e)
+        unusable = isinstance(e, Unknown)
     except Exception as e:
         console.print(f"[red]Provisioning {chosen} failed:[/red] {e}")
         provisioned, provision_error = False, str(e)
 
     loaded, detail = (_chosen_backend_loads(chosen) if provisioned
-                      else (False, "not provisioned"))
+                      else (False, provision_error or "not provisioned"))
     if loaded and chosen == "amd-rocm" and _sl.install_rocm_simd_cpu(target) is None:
         loaded, detail = _chosen_backend_loads(chosen)
     if loaded:
@@ -446,7 +461,7 @@ def _provision_with_fallback(chosen: str, target: Path, sha256: Optional[str],
     if only:
         why = ((detail or "it did not load") if provisioned
                else (provision_error or "it could not be provisioned"))
-        _refuse_other_backend(chosen, why, BUILD_UNUSABLE_EXIT if provisioned else 1)
+        _refuse_other_backend(chosen, why, BUILD_UNUSABLE_EXIT if provisioned or unusable else 1)
 
     # ---- The installer must never hand the user a runtime our OWN gate rejects.
     #
@@ -506,7 +521,8 @@ def _provision_with_fallback(chosen: str, target: Path, sha256: Optional[str],
                                          detail, _try, used_tag)
     if failure is not None:
         failure.append(detail or "it did not load")
-    return _fall_back_to_universal(chosen, detail, assume_yes, _try, used_tag, explicit)
+    return _fall_back_to_universal(chosen, detail, assume_yes, _try, used_tag, explicit,
+                                   provisioned)
 
 
 def _note_vulkan_without_gpu() -> None:
@@ -622,8 +638,9 @@ def _universal_backend_failed(chosen: str, with_cudart: bool, assume_yes: bool,
 
 
 def _fall_back_to_universal(chosen: str, detail: str, assume_yes: bool, try_fn,
-                            used_tag: list, explicit: bool = True) -> tuple[str, Optional[str]]:
-    """After *chosen* did not load, offer (interactive) or perform
+                            used_tag: list, explicit: bool = True,
+                            provisioned: bool = True) -> tuple[str, Optional[str]]:
+    """After *chosen* did not load, or could not be placed (*provisioned* False), offer (interactive) or perform
     (non-interactive) the vulkan then cpu fallback. Returns ``(backend, tag)``
     of the first one that loads; exits non-zero when the user declines; raises
     ``LocalmError`` when none loads."""
@@ -640,7 +657,8 @@ def _fall_back_to_universal(chosen: str, detail: str, assume_yes: bool, try_fn,
     # who explicitly picked cuda and only ever sees the final message needs to
     # know THAT failed too, not only whatever the last fallback's problem was.
     attempts = [(chosen, why)]
-    console.print(f"[yellow]'{chosen}' backend provisioned but failed to load: {why}[/yellow]")
+    if provisioned:
+        console.print(f"[yellow]'{chosen}' backend provisioned but failed to load: {why}[/yellow]")
     console.print(f"[dim]To retry later: localm setup-llama --backend {chosen} --force[/dim]")
     interactive = (not assume_yes) and _sl._interactive()
     if interactive:

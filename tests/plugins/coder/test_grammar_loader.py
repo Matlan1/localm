@@ -13,6 +13,7 @@ import pytest
 
 from localm.plugins.coder import grammars, languages
 from localm.plugins.coder.doctor import check_syntax
+from localm.plugins.coder.languages.queries import Queries
 from localm.plugins.coder.syntaxcheck import other_syntax_note, python_fallback_error
 
 _BROKEN_JAVA = "class A { void f() { int x = 1 } }\n"
@@ -103,3 +104,35 @@ def test_doctor_names_the_grammar_that_does_not_load(monkeypatch):
     check = check_syntax()
     assert check.status == "warn" and "Kotlin (ImportError: no such package)" in check.detail
     assert "Java" not in check.detail and "Python" not in check.detail
+
+
+@pytest.mark.parametrize("piece", [1, 2, 5])
+def test_ctrl_c_inside_the_parser_comes_out_as_ctrl_c(piece):
+    class Pressed(bytes):
+        asked = 0
+
+        def __getitem__(self, at):
+            Pressed.asked += 1
+            if Pressed.asked == piece:
+                raise KeyboardInterrupt
+            return super().__getitem__(at)
+    with pytest.raises(KeyboardInterrupt):
+        grammars.parse("java", Pressed(_LONG_JAVA.encode()))
+    assert not grammars.parse("java", b"class A {}\n").root_node.has_error
+
+
+def test_a_parse_ends_when_it_is_told_to():
+    asked = []
+    with pytest.raises(TimeoutError):
+        grammars.parse("java", _LONG_JAVA.encode(), 60, lambda: asked.append(1) or len(asked) > 3)
+    assert len(asked) < 20
+
+
+def test_doctor_names_a_language_whose_uses_are_not_seen(monkeypatch, caplog):
+    broken = Queries("(no_such_node) @name", "", "")
+    monkeypatch.setattr(grammars, "QUERIES", {**grammars.QUERIES, "go": broken})
+    monkeypatch.setattr(grammars, "_queries", {})
+    with caplog.at_level(logging.WARNING):
+        check = check_syntax()
+    assert check.status == "warn" and check.detail.endswith("no declarations or calls in: go")
+    assert any("definitions in go files does not work" in r.getMessage() for r in caplog.records)

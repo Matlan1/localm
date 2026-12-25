@@ -392,9 +392,9 @@ test("both sentences are in the language of the page", async () => {
 });
 
 test("a runtime kept because the driver was missing says that", async () => {
-  const note = "kept the cuda runtime b1: Windows has no working driver for its graphics card. "
+  const note = "kept the cuda runtime b1: Linux has no working driver for its graphics card. "
     + "Once it has one: localm setup-llama --backend cuda --force";
-  const kept = "The runtime for models (cuda, b1) was not updated: Windows had no working driver for its graphics card. "
+  const kept = "The runtime for models (cuda, b1) was not updated: its graphics card had no working driver. "
     + "Once the driver is installed, update it here.";
   const answer = (steps, driver) => ({ consistent: true, problems: [], last_steps: steps,
     runtime_to_update: driver ? { backend: "cuda", build: "b1", driver } : null });

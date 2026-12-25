@@ -224,7 +224,8 @@ def test_a_description_or_a_list_that_says_nothing_is_a_broken_package(tmp_path)
                                 ("garbled", "RECORD", b"\xff\xfe\x00garbled.py,,3\n")]:
         _package(tmp_path, name, files={f"{name}.py": (b"abc", 3)})
         (site / f"{name}-1.0.dist-info" / file).write_bytes(content)
-    assert sf.repair_args(["uv", "sync"], tmp_path) == ["--reinstall-package=garbled"]
+    assert sf.repair_args(["uv", "sync"], tmp_path) == [
+        f"--reinstall-package={name}" for name in ("empty", "garbled", "nameless", "zeroed")]
     assert [p.name for p in site.glob("*.dist-info")] == ["garbled-1.0.dist-info"]
 
 
@@ -288,7 +289,7 @@ def test_a_leftover_metadata_folder_is_removed_and_a_pinned_one_kept(tmp_path):
     pinned.mkdir()
     pins = tmp_path / "pins.txt"
     pins.write_text("torch==2.0+cu126\n", encoding="utf-8")
-    assert sf.repair_args(["uv", "pip", "install", "x", "-c", str(pins)], tmp_path) == []
+    assert sf.repair_args(["uv", "pip", "install", "x", "-c", str(pins)], tmp_path) == ["--reinstall-package=numpy"]
     assert not leftover.exists() and pinned.exists()
 
 

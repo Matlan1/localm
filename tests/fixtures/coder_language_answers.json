@@ -183,15 +183,6 @@
   "swift": [["class", "^(\\s*)(?:(?:public|private|protected|internal|static|final|abstract|sealed|partial|open|data|override|virtual|synchronized|native|suspend|async|extern|readonly|unsafe)\\s+)*(?:class|interface|enum|record|struct|object|protocol|extension)\\s+([A-Za-z_$][\\w$]*)", 32], ["function", "^(\\s*)(?:(?:public|private|protected|internal|static|final|abstract|sealed|partial|open|data|override|virtual|synchronized|native|suspend|async|extern|readonly|unsafe)\\s+)*(?:fun|func)\\s+(?:<[^>]*>\\s*)?([A-Za-z_$][\\w$]*)", 32]],
   "typescript": [["class", "^(\\s*)(?:export\\s+)?(?:default\\s+)?(?:declare\\s+)?(?:abstract\\s+)?class\\s+([A-Za-z_$][\\w$]*)", 32], ["interface", "^(\\s*)(?:export\\s+)?(?:default\\s+)?(?:declare\\s+)?(?:abstract\\s+)?interface\\s+([A-Za-z_$][\\w$]*)", 32], ["type", "^(\\s*)(?:export\\s+)?(?:default\\s+)?(?:declare\\s+)?(?:abstract\\s+)?type\\s+([A-Za-z_$][\\w$]*)\\s*(?:<[^=]*>)?\\s*=", 32], ["enum", "^(\\s*)(?:export\\s+)?(?:default\\s+)?(?:declare\\s+)?(?:abstract\\s+)?(?:const\\s+)?enum\\s+([A-Za-z_$][\\w$]*)", 32], ["function", "^(\\s*)(?:export\\s+)?(?:default\\s+)?(?:declare\\s+)?(?:abstract\\s+)?(?:async\\s+)?function\\s*\\*?\\s*([A-Za-z_$][\\w$]*)", 32], ["function", "^(\\s*)(?:export\\s+)?(?:const|let|var)\\s+([A-Za-z_$][\\w$]*)\\s*(?::[^=]+)?=\\s*(?:async\\s*)?(?:function\\b|\\([^)]*\\)\\s*(?::[^=]+)?=>|[A-Za-z_$][\\w$]*\\s*=>)", 32], ["method", "^(\\s+)(?:(?:public|private|protected|static|readonly|override|async|get|set)\\s+)*([A-Za-z_$][\\w$]*)\\s*(?:<[^>()]*>)?\\([^()]*\\)\\s*(?::\\s*[^{;=()]+)?\\{\\s*$", 32]]
  },
- "definition_lines": {
-  "csharp": ["^\\s*(?:public|private|protected|internal|static|virtual|override|sealed)\\s", 32],
-  "go": ["^\\s*func\\s", 32],
-  "java": ["^\\s*(?:public|private|protected|static|final|abstract|synchronized)\\s", 32],
-  "javascript": ["^\\s*(?:export\\s+)?(?:async\\s+)?(?:function|class)\\s+\\w", 32],
-  "python": ["^\\s*(?:async\\s+)?(?:def|class)\\s+\\w", 32],
-  "rust": ["^\\s*(?:pub(?:\\([^)\\n]*\\))?[ \\t]+)?(?:(?:const|async|unsafe|extern(?:[ \\t]+\\\"[^\\\"\\n]*\\\")?)[ \\t]+)*fn[ \\t]+\\w", 32],
-  "typescript": ["^\\s*(?:export\\s+)?(?:async\\s+)?(?:function|class)\\s+\\w", 32]
- },
  "test_files": {
   "ATest.java": [null, false],
   "UserTests.cs": [null, false],

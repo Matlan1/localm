@@ -7,8 +7,7 @@ import re
 from .spec import CLASS_LIKE, FUN_KEYWORD, IDENT, NO_TESTS, Language, Lexer, left_out
 
 _NOT_YET = "not known yet"
-_EMPTY = {"project_files": _NOT_YET, "version_program": _NOT_YET,
-          "definition_line": "the general one is used"}
+_EMPTY = {"project_files": _NOT_YET, "version_program": _NOT_YET}
 _NO_TOOLS = {**_EMPTY, "test_tools": _NOT_YET}
 
 
