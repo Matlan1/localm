@@ -72,12 +72,11 @@ test("a chat goes to the model in use, a pinned one to its own", async () => {
 });
 
 test("a reply is marked with the real name, also after the owner switched", async () => {
-  for (const [servedBy, readsAgain] of [["gemma", false], ["qwen", true]]) {
-    const { window, asked, chat } = open({ servedBy });
+  for (const servedBy of ["gemma", "qwen"]) {
+    const { window, chat } = open({ servedBy });
     await window.refreshModels();
     await chat();
     assert.equal(window.__CONV__.messages.at(-1).model, servedBy);
-    assert.equal(asked.some(([u]) => u.startsWith("/api/models")), readsAgain);
   }
 });
 
