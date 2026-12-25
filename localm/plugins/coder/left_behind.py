@@ -335,7 +335,7 @@ def look(found: list[Gone], files: Files, came: set[tuple[str, str, str]], late:
             elif {owner for owner, _head in owners} - heirs and not headed:
                 one.others.append(path)
                 one.classes |= {owner for owner, _head in owners} - {"", *heirs}
-                one.kinds |= {owner for owner, name, _head in there[0] if name == one.name and _plain(owner) not in heirs} - {""}
+                one.kinds |= {owner for owner, name, _head in (there[0] if there else ()) if name == one.name and _plain(owner) not in heirs} - {""}
             ours = [each for each in imports if _reaches(each.module, path, one)]
             named = any(one.name in (*each.names, *each.names.values()) for each in imports if each not in ours)
             linked = frozenset(line for each in ours if one.name in each.names or "*" in each.names and not named for line in each.lines)
