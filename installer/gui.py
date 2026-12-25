@@ -914,6 +914,9 @@ def run_uv(args: list[str], emit: Callable[[str], None], plan: Plan, *, step: st
         lines: list = []
         broken_possible = _REPAIR["on"] or failure_log().is_file()
         extra = tools.repair_args(["uv", *args], ROOT) if broken_possible else []
+        if extra:
+            emit(tools.FETCHED_AGAIN + ", ".join(tools.forget_args(extra)[2:]))
+            _run(uv_argv(*tools.forget_args(extra)), emit, plan, allow_fail=True)
         code = _run(uv_argv(*args, *extra), emit, plan, allow_fail=True, collect=lines)
         if code == 0:
             return 0
