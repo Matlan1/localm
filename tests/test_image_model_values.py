@@ -45,7 +45,7 @@ def test_the_values_of_a_file(tmp_path, shapes, name, values, by_name):
 
 
 @pytest.mark.parametrize("name,full", [
-    ("z_image_bf16", True), ("z_image_int8_convrot", True), ("z_image_nvfp4", True),
+    ("z_image_bf16", True), ("z_image_int8_convrot", True), ("z_image_nvfp4", True), ("Z-Image-UD-Q4_K_M", True),
     ("Z-Image-Q4_K_M", True), ("z-image-base-fp8_e4m3fn", True),
     ("z_image_turbo_bf16", False), ("z-image-turbo-Q3_K_M", False),
     ("z_image_mystyle_v2", False), ("realistic_zimage", False)])

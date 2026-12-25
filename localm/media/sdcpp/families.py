@@ -218,7 +218,7 @@ _WAN22_A14B_TEXT = Defaults(30, 3.5, 832, 480, 3.0, 16, 0.875)
 _STEPS_IN_NAME = re.compile(r"(?<!\d)(\d{1,2})[\W_]*steps?(?![a-z])")
 # The parts of a name that say how a file is stored, not which model it is.
 _STORAGE_WORD = re.compile(r"base|v?\d+|b?f\d+|fp\d+\w*|nvfp\d+|i?q\d\w*|[ksmln]|nl|xl|xs|xxs|int\d+\w*"
-                           r"|convrot|scaled|mixed|e\dm\dfn")
+                           r"|convrot|scaled|mixed|pruned|ud|e\dm\dfn")
 
 
 def _named_values(info: FileInfo, names, d: Defaults) -> Optional[Defaults]:
