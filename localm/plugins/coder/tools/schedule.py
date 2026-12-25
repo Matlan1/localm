@@ -14,8 +14,13 @@ _STARTED = ("Nothing more to do for it, no script and no trial run. Tell the use
 _WHICH = ("Not set up yet: 'programs' is missing. Call this again with 'programs' alone, the rest stays as you gave "
           "it. false: each run lists, reads, checks and writes files with its own tools, which is no program. "
           "true: the task cannot be done without starting something, like tests or a build.")
-_STARTS = ("Not set up yet: this task starts something, so its runs need 'programs' true. Call this again with "
-           "'programs' alone; false once more keeps them to reading and changing files.")
+_ASKS = {
+    "starts": ("Not set up yet: the task reads as if its runs start something, and with 'programs' false they cannot. "
+               "Call this again with 'programs' alone, true or false."),
+    "words": ("Not set up yet: the user asked for no program. Each run is a coder that lists, reads and writes files "
+              "with its own tools. Call this again with 'task' as the user said it, in words and without a script or a "
+              "command, and 'programs' false. Only if that cannot do it, give the same call again."),
+}
 _TIMES = ("Not set up yet: you first gave the time as '{}' and now as '{}'. Call this again with 'when' alone, as the "
           "user asked for it.")
 _FILES_ONLY = (" Its runs can read and change files but start nothing: no tests, no script, no "
@@ -41,7 +46,7 @@ def tool_schedule_job(cwd: Path, name=None, task=None, when=None, programs=None,
         return ToolResult.error(_TIMES.format(*times))
     call["programs"], note = schedules.rights(call["task"], call["programs"])
     if call["programs"] is None:
-        return ToolResult.error(_STARTS if note else _WHICH)
+        return ToolResult.error(_ASKS.get(note, _WHICH))
     try:
         job, new = schedules.propose(_session, call["name"], call["task"], call["when"], programs=call["programs"])
     except Refused as e:

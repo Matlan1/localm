@@ -19,9 +19,8 @@ from typing import Callable, Optional
 
 from localm.audit import mode_writes
 
-from . import schedule_choices
+from . import schedule_choices, schedule_rights
 from .mcp_launch import _BATCH, _SCRIPTS
-from .schedule_rights import needs_programs
 from .shell_guard import _INTERPRETERS
 
 MIN_MINUTES = 15
@@ -46,6 +45,11 @@ _SYSTEMS_SCHEDULER = re.compile(
     r"(?i)(?:^|[;&|]\s*|\bcmd(?:\.exe)? /c\s+)\W?(?:sudo )?(?:"
     r"schtasks(?:\.exe)?\b.*\s/create\b|crontab\b(?!.*\s-l\b)|Register-ScheduledTask\s+-"
     r"|(?:powershell|pwsh)\b(?!.*Get-Help).*\bRegister-ScheduledTask\s+-)")
+
+# A command about that scheduler that sets nothing up.
+_LOOKS_AT_SCHEDULER = re.compile(
+    r"(?im)(?:^|[;&|(]\s*)(?:sudo )?(?:crontab|schtasks|(?:which|where|whereis|command -v) (?:cron|at)\b"
+    r"|systemctl\b.*\b(?:timers?|crond?)\b|\w+-ScheduledTask)")
 
 
 # The same in the text of a file, a cron line or a systemd timer included.
@@ -458,14 +462,28 @@ class Schedules:
         return call, taken, times
 
     def rights(self, task, programs) -> tuple:
-        """``(programs, note)`` for a job with *task*: what the model says, unless the words of the task say
-        otherwise (:func:`needs_programs`). Then ``programs`` is what they say, once for each task, and *note*
-        is "files", or it is None and *note* is "starts" for a task that starts something without the right to."""
-        needs, key = needs_programs(_text(task), self._request), " ".join(_text(task).casefold().split())
-        if programs not in (None, True, False) or needs in (None, programs) or key in self._judged:
+        """``(programs, note)`` for a job with *task*. What the model says counts, with one question back at the
+        most in a task (:mod:`.schedule_rights`): *note* "words" for a program where the *request* asks for none, "starts"
+        for a task that orders one without the right to, both with None. A task of work on files alone gets
+        no right to programs the first time it is given (*note* "files")."""
+        task = _text(task)
+        key = " ".join(task.casefold().split())
+        if programs not in (None, True, False) or key in self._judged:
             return programs, ""
-        self._judged.add(key)
-        return (None, "starts") if programs is False else (needs, "" if needs else "files")
+        ask = ""
+        if schedule_rights.plain(self._request) and programs is not False:
+            if schedule_rights.only_files(task):
+                self._judged.add(key)
+                self.asked["programs"] = False
+                return False, "files"
+            ask = "words" if programs else ""
+        elif programs is False and schedule_rights.starts(task):
+            ask = "starts"
+        if not ask or ask in self._judged:
+            return programs, ""
+        self._judged.add(ask)
+        self.asked["programs"] = None
+        return None, ask
 
     def _check(self, job, jobs: list):
         """The job that is *job* already, or None. Raises :class:`Refused` at a limit."""
@@ -552,9 +570,9 @@ class Schedules:
                                   for part in _SENTENCE.split(text)):
             self._told.add("sent away")
         hint = self._hint("answer", self._wished() and (self._told or (not asks and _asks_again(self._request, True))))
-        if self._told - {"answer"} or _SCHEDULER_NAMES.search(self._stopped + self._passed):
+        if self._told - {"answer"} or _LOOKS_AT_SCHEDULER.search(self._passed):
             return hint and ("[not scheduled] The user's request stands and nothing is set up yet. " + hint + "Do it now. "
-                             "A command that was refused only means that it is not done that way.")
+                             "If a command was refused, that only means that it is not done that way.")
         return hint and ("[not scheduled] Nothing is set up yet. " + hint + "Only if the user wants no such job, "
                          "begin your reply with [no tool needed] and give your answer again.")
 

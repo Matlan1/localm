@@ -755,7 +755,7 @@ def test_a_time_of_day_counts_where_the_same_sentence_wants_it_again_and_again(s
 
 
 @pytest.mark.parametrize("replies, way_out", [
-    (["All done."], True), ([_SENDS], False), ([_shell("crontab -l"), "All done."], False),
+    (["All done."], True), ([_SENDS], False), ([_shell("crontab -l"), "All done."], False), ([_shell("grep -rn cron src"), "All done."], True),
     ([_write("set_up.txt", _CRON), "All done."], False)])
 def test_only_who_did_not_turn_to_the_systems_scheduler_is_told_how_to_decline(proj, replies, way_out):
     _result, agent, _read = _run(proj, "Look after the tests every day at 9:00.", replies)
@@ -763,48 +763,72 @@ def test_only_who_did_not_turn_to_the_systems_scheduler_is_told_how_to_decline(p
     assert ("[no tool needed]" in hint) is way_out is not ("The user's request stands" in hint)
 
 
-@pytest.mark.parametrize("task, needs", [
-    ("Run the tests and append the result to history.txt", True), ("Führe die Tests aus und schreibe das Ergebnis in eine Datei", True),
-    ("Alle Tests ausführen", True), ("Lance les tests et note le résultat", True), ("Ejecuta las pruebas", True),
-    ("Run run_tests.sh and note the result", True), ("Start the build", True),
-    ("Write the names of all files in this folder into list.txt", False), ("Sort the lines of names.txt", False),
-    ("Schreibe die Namen aller Dateien im aktuellen Ordner in list.txt", False), ("Alle TODO-Kommentare in TODO.md sammeln", False),
-    ("Check whether every file named in README.md still exists and note the missing ones in links.txt", False),
-    ("Écris les noms de tous les fichiers dans liste.txt", False), ("Escribe los nombres de los archivos en lista.txt", False),
-    ("Do not run the tests, only count the TODO comments", None), ("ls -1 > list.txt", None), ("Commit all changes", None),
-    ("Look at the web page and note its title", None), ("列出所有文件", None), ("Keep list.txt in order", None), ("Water the plants", None),
-    ("Write the disk space into space.txt", None), ("Check that the tests still pass", None)])
-def test_what_the_words_of_a_task_say_about_programs(task, needs):
-    from localm.plugins.coder.schedule_rights import needs_programs
-    assert needs_programs(task) is needs
-    if needs is False:
-        assert needs_programs(task, "Every day, run the tests and do this.") is None
+@pytest.mark.parametrize("task, files, begins", [
+    ("Run the tests and append the result to history.txt", False, True), ("Alle Tests ausführen", False, True),
+    ("Führe die Tests aus und schreibe das Ergebnis in eine Datei", False, True), ("Lance les tests et note le résultat", False, True),
+    ("Ejecuta las pruebas", False, True), ("Read x.txt and run run_tests.sh", False, True), ("Start the build", False, True),
+    ("Write the names of all files in this folder into list.txt", True, False), ("Sort the lines in names.txt alphabetically", True, False),
+    ("Schreibe die Namen aller Dateien im aktuellen Ordner in list.txt", True, False),
+    ("Alle TODO-Kommentare im Projekt in TODO.md sammeln", True, False),
+    ("Check whether every file named in README.md still exists and note the missing ones in links.txt", True, False),
+    ("Écris les noms de tous les fichiers du dossier dans liste.txt", True, False),
+    ("Escribe los nombres de todos los archivos en lista.txt", True, False),
+    ("Check that pytest passes and note the result in r.txt", False, False), ("Vérifie que pytest passe", False, False),
+    ("Prüfe, ob alle Unittests durchlaufen und notiere es in status.txt", False, False), ("ls -1 > list.txt", False, False),
+    ("Write the disk space into space.txt", False, False), ("Write the version of Python into v.txt", False, False),
+    ("Count the lines of code with cloc and write them to loc.txt", False, False), ("Water the plants", False, False),
+    ("Document how to run the tests in README.md", False, False), ("列出所有文件", False, False),
+    ("Do not, under any circumstances, run the tests; only count the TODO comments", False, False),
+    ("Nobody is to run any scripts; list the files", False, False), ("list.txt", False, False)])
+def test_what_the_words_of_a_task_say_about_programs(task, files, begins):
+    from localm.plugins.coder.schedule_rights import only_files, starts
+    assert (only_files(task), starts(task)) == (files, begins)
 
 
-_LISTS, _TESTS = "Write the file names into list.txt", "Run the tests and note the result"
+@pytest.mark.parametrize("request_, is_plain", [
+    ("Every day at 07:04, write the names of all files in this folder into list.txt. Please set that up.", True),
+    ("Jeden Tag um 07:04 sollen die Namen aller Dateien in list.txt geschrieben werden. Bitte richte das ein.", True),
+    ("Every day at 9 check that pytest passes.", False), ("Jeden Tag prüfen, ob die Unittests durchlaufen.", False),
+    ("Every day write the free disk space into space.txt.", False), ("每天列出所有文件", False), ("", False)])
+def test_what_the_words_of_a_request_say_about_programs(request_, is_plain):
+    from localm.plugins.coder.schedule_rights import plain
+    assert plain(request_) is is_plain
 
 
-@pytest.mark.parametrize("task, calls, programs", [
-    (_LISTS, [{"programs": True}], False), (_LISTS, [{}], False), (_LISTS, [{"programs": True}] * 2, True),
-    (_TESTS, [{"programs": False}], None), (_TESTS, [{}], True), (_TESTS, [{"programs": False}] * 2, False),
-    (_TESTS, [{"programs": False}, {"programs": True}], True)])
-def test_the_task_decides_about_programs_until_the_model_insists(proj, task, calls, programs):
+_LISTS, _TESTS, _SCRIPT = "Write the file names into list.txt", "Run the tests and note it", "Run list_files.py to list all files"
+_WISHES_LIST, _WISHES_TESTS = "Every day at 7:04 write the file names into list.txt.", "Every day at 7:04 run the tests and note it."
+
+
+@pytest.mark.parametrize("request_, calls, programs, said", [
+    (_WISHES_LIST, [{"task": _LISTS, "programs": True}], False, "programs' false"),
+    (_WISHES_LIST, [{"task": _LISTS}], False, "programs' false"),
+    (_WISHES_LIST, [{"task": _LISTS, "programs": True}] * 2, True, "Set up and saved"),
+    (_WISHES_LIST, [{"task": _LISTS, "programs": True, "when": "soon"}, {"when": "every day at 07:04"}], False, "Set up and saved"),
+    (_WISHES_LIST, [{"task": _SCRIPT, "programs": True}], None, "the user asked for no program"),
+    (_WISHES_LIST, [{"task": _SCRIPT, "programs": True}, {"task": _LISTS, "programs": False}], False, "Set up and saved"),
+    (_WISHES_LIST, [{"task": _SCRIPT, "programs": True}] * 2, True, "Set up and saved"),
+    (_WISHES_TESTS, [{"task": _TESTS}], None, "'programs' is missing"),
+    (_WISHES_TESTS, [{"task": _TESTS, "programs": True}], True, "Set up and saved"),
+    (_WISHES_TESTS, [{"task": _LISTS, "programs": True}], True, "Set up and saved"),
+    (_WISHES_TESTS, [{"task": _TESTS, "programs": False}], None, "true or false"),
+    (_WISHES_TESTS, [{"task": _TESTS, "programs": False}] * 2, False, "Set up and saved"),
+    (_WISHES_TESTS, [{"task": _TESTS, "programs": False}, {"programs": True}], True, "Set up and saved")])
+def test_the_model_is_asked_once_about_programs_and_what_it_says_then_counts(proj, request_, calls, programs, said):
     agent = _agent(proj, Schedules())
+    agent.schedules.new_task(request_)
     for call in calls:
-        said = _call(agent, name="J", task=task, when="every day at 07:04", **call)
-    jobs = JobStore().list()
-    assert [j.allow_shell for j in jobs] == ([] if programs is None else [programs])
-    if programs is None:
-        assert "this task starts something" in said
-    elif calls == [{"programs": True}]:
-        assert "names nothing to start" in said
+        read = _call(agent, **{"name": "J", "when": "every day at 07:04", **call})
+    assert [j.allow_shell for j in JobStore().list()] == ([] if programs is None else [programs])
+    assert said in read
 
 
 def test_a_list_of_files_starts_where_only_risky_jobs_wait(proj):
     from localm.plugins.coder import schedule_choices
     schedule_choices.choose(str(proj), "risky")
     agent = _agent(proj, Schedules())
+    agent.schedules.new_task(_WISHES_LIST)
     _call(agent, name="J", task=_LISTS, when="every day at 07:04", programs=True)
+    agent.schedules.new_task(_WISHES_TESTS)
     _call(agent, name="T", task=_TESTS, when="every day at 07:04", programs=True)
     assert {j.name: j.enabled for j in JobStore().list()} == {"J": True, "T": False}
 
