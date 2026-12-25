@@ -641,7 +641,7 @@ function newNode(w) {
 /** The line that says what LocaLM learns from by itself, or why it does not; null in privacy
  *  mode and with the memory switched off, where the window says so in a line of its own. */
 function learningNode() {
-  if (!memory.writable || !memory.recall || !hasKey("memory.learning." + memory.learning)) return null;
+  if (!hasKey("memory.learning." + memory.learning)) return null;
   const line = el("p", "mem-intro", t("memory.learning." + memory.learning));
   line.id = "mem-learning";
   return line;

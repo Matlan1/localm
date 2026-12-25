@@ -1975,7 +1975,8 @@ class TestBackendEndpoint:
         assert body == {"installed": "amd-rocm", "vendor": "amd", "vendors": ["amd"],
                             "recommended": "vulkan",
                             "warning": None, "requested": None,
-                            "requested_reason": None, "in_use": None, "in_use_source": None}
+                            "requested_reason": None, "driver_prepares_engine": False,
+                            "in_use": None, "in_use_source": None}
 
     def test_nothing_detected_reports_nulls_not_an_error(self, gui_app, monkeypatch):
         """A total detection failure (no marker, hwdetect raises) must still
@@ -1992,7 +1993,8 @@ class TestBackendEndpoint:
                             "recommended": None, "cards": [], "unnamed_cards": [],
                             "gpu_state": "unknown", "builds": [],
                             "warning": None, "requested": None,
-                            "requested_reason": None, "in_use": None, "in_use_source": None}
+                            "requested_reason": None, "driver_prepares_engine": False,
+                            "in_use": None, "in_use_source": None}
 
     def test_the_builds_are_judged_for_the_detected_card(self, gui_app, monkeypatch):
         """Settings words its list from these rows: codes and card names, the ones
@@ -2034,7 +2036,8 @@ class TestBackendEndpoint:
         assert body == {"installed": "vulkan", "vendor": "nvidia", "vendors": ["nvidia"],
                             "recommended": "cuda",
                             "warning": None, "requested": None,
-                            "requested_reason": None, "in_use": None, "in_use_source": None}
+                            "requested_reason": None, "driver_prepares_engine": False,
+                            "in_use": None, "in_use_source": None}
 
     def test_reports_runtime_resolution_warning(self, gui_app, monkeypatch):
         """A latched _loader warning (a broken localm_llama_runtime install, or
