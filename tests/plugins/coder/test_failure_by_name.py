@@ -92,7 +92,10 @@ def test_pytest_names_the_test_in_the_command_or_in_the_output(python, command, 
 
 @pytest.mark.parametrize("command, output", [
     ("pytest test_a.py::test_x", "==== 1 skipped in 0.1s ====\n"), ("pytest test_a.py::test_y", "==== 1 passed in 0.1s ====\n"),
-    ("pytest -k x", "==== 1 passed, 4 deselected in 0.1s ====\n")])
+    ("pytest -k x", "==== 1 passed, 4 deselected in 0.1s ====\n"),
+    *((f"pytest {option}", "==== 4 passed, 1 deselected in 0.1s ====\n") for option in (
+        "--deselect test_a.py::test_x", "--deselect=test_a.py::test_x", "--ignore test_a.py", "--ignore=test_a.py", "-k 'not test_x'",
+        "test_b.py --deselect test_a.py::test_x", "--ignore-glob test_a.py", "-v --ignore test_a.py test_b.py"))])
 def test_pytest_did_not_show_that_the_test_passed(python, command, output):
     python.run(output, command=command)
     assert python.tests.open_reds()
@@ -291,6 +294,12 @@ def test_what_is_said_in_the_end(tmp_path, monkeypatch, case):
     project.tests.look()
     assert not project.tests.open_reds()
     assert words in project.tests.not_again() if words else not project.tests.not_again()
+
+
+@pytest.mark.parametrize("command", ["cargo test -- --skip adds", "cargo test -- --skip tests::adds"])
+def test_a_test_that_cargo_left_out_did_not_pass(rust, command):
+    rust.run(_cargo("tests::subs ok"), command=command)
+    assert rust.tests.open_reds()
 
 
 @pytest.mark.parametrize("command", ["cargo build && cd b && cargo test", "cargo build; cd b; cargo test"])

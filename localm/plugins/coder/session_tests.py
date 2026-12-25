@@ -166,6 +166,9 @@ class NotAgain(NamedTuple):
 _NO_TEST = re.compile(r"_FailedTest|^(?:setUp|tearDown)(?:Class|Module) ")
 _GO_TEST = re.compile(r"(?:Test|Fuzz|Example)\w*")
 # The options in _PICKS and those of go test and CTest that pick tests by name.
+# Options whose value names tests that do not run.
+_LEAVES_OUT = re.compile(r"--(?:deselect|ignore|ignore-glob|skip|exclude|exclude-task|testPathIgnorePatterns|test-skip-pattern)"
+                         r"|-(?:skip|E|LE|x)")
 _PICKS_BY_NAME = re.compile(_PICKS.pattern + "|-run|-R")
 
 
@@ -546,8 +549,13 @@ class SessionTests:
         kept, unsure = words or ([], [])
         new.own_way = (new.part or base.resolve() != self.cwd.resolve() or any(map(_ASSIGNMENT.match, kept))
                        or bool(re.match(r"tox|nox|\w*make |just ", runner)))
-        picks, by_name, place = False, False, list(kept)
+        picks, by_name, left_out, place = False, False, False, list(kept)
         for word in unsure:
+            if left_out:                    # stays in *place*: another run than one without it
+                new.part = new.own_way = True
+                left_out = picks = by_name = False
+                continue
+            left_out = bool(_LEAVES_OUT.fullmatch(word))
             target = base / word.split("::")[0]
             if by_name or "::" in word or target.exists() or _PICKS_BY_NAME.fullmatch(word) or word.startswith("-Dtest=") or (
                     not word.startswith("-") and runner.split(" ")[0] in ("cargo", "meson", "unittest")):
