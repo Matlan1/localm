@@ -205,7 +205,13 @@ class Agent(
         self.turn_limit_reader: str = FOR_USER
         self.verbose        = verbose
         self._auto_approve  = auto_approve
-        self.always_confirm = always_confirm or set()
+        self.always_confirm = set(always_confirm or ())
+        # What the project of the current folder adds to it, and what the user is told
+        # about the project's settings (demands.py).
+        self._project_confirm: frozenset = frozenset()
+        self.demand_notes: list[str] = []
+        if parent is None:
+            self._take_project_demands()
         self.dry_run        = dry_run
         # True only while _loop(interactive=True) runs, i.e. this session owns a
         # terminal a user can answer a confirmation on. Defaults False so a bare
@@ -999,6 +1005,28 @@ class Agent(
             self._emit("info", code=notes[0], file=notes[1], text=notes[2])
         return applied
 
+    def _take_project_demands(self) -> None:
+        """Let the tools that must always ask in the current folder's project ask, in place
+        of those of the folder before: every tool that runs its code when its settings
+        cannot be read."""
+        from ..demands import code_tools, project_demands
+        from ..project_config import ProjectConfigUnreadable
+        try:
+            demands = project_demands(self.cwd)
+            names, self.demand_notes = demands.always_confirm, demands.notes()
+        except ProjectConfigUnreadable as e:
+            names, self.demand_notes = code_tools(), [f"Project config could not be read: {e}"]
+        self.always_confirm = (self.always_confirm - self._project_confirm) | names
+        self._project_confirm = names
+
+    def _follow_project(self) -> None:
+        """Take up what the project of the new current folder demands, and its languages."""
+        self._take_project_demands()
+        for note in self.demand_notes:
+            self._emit("info", text=note)
+        if not self.restricted:
+            self._take_project_languages(getattr(self, "_tool_hooks", None))
+
     def _apply_own_items(self) -> bool:
         """Take up a change in which own items of the project wait (ToolHooks.describe_own):
         resolve its ``[toolchains]`` again, beside the programs the user chose, and read the
@@ -1011,6 +1039,16 @@ class Agent(
         if waiting == self._own_waiting:
             return False
         self._own_waiting = waiting
+        self._take_project_languages(hooks)
+        self._load_notes()
+        self._rebuild_system_prompt()
+        self._restart_record()
+        return True
+
+    def _take_project_languages(self, hooks) -> None:
+        """Resolve the languages and the allowed ``[toolchains]`` of the current folder's
+        project again, beside the programs the user chose. *hooks* is its ToolHooks or
+        None."""
         from dataclasses import replace
 
         from ..hook_trust import TOOLCHAINS, own_allowed
@@ -1026,17 +1064,14 @@ class Agent(
             ctx = resolve_context(
                 self.cwd, replace(plain, config_toolchains=tuple(
                     c for c in chains if c[:2] not in typed)),
-                trusted=hooks.allowed(TOOLCHAINS) and own_allowed(self.cwd, TOOLCHAINS))
+                trusted=hooks is not None and hooks.allowed(TOOLCHAINS)
+                and own_allowed(self.cwd, TOOLCHAINS))
         except (ProjectConfigUnreadable, ToolchainError, ValueError) as e:
             _agent.print_warning(f"Language settings: {e}", to_stderr=True)
             ctx = resolve_context(self.cwd, plain)
         ctx.settings = replace(ctx.settings, toolchains=old.settings.toolchains)
         ctx.user_toolchains.update(typed)
         self._language_context = ctx
-        self._load_notes()
-        self._rebuild_system_prompt()
-        self._restart_record()
-        return True
 
     def _apply_project_files(self, interactive: bool) -> bool:
         """Bring the project's trust-gated files in line with its current trust

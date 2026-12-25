@@ -436,8 +436,16 @@ max_turns = 60
 
 (T): used only after you trust the project.
 
-Warning: a session on the page ignores `always_confirm`. Tick **Still confirm shell commands** there. It also ignores `model`,
-`auto_approve`, `max_turns`, `max_tokens`, `temperature`, `repeat_penalty` and `seed`; use the setup form.
+A session on the page and a [scheduled job](jobs.md) follow the project too:
+
+- `always_confirm` holds there as well: **Auto-approve** and "always allow" do not lift it. A job cannot ask, so it does not use these
+  tools, and its result names them.
+- On the page, an empty field of the setup form means what the project says, and shows it. What you type there wins. The page does not use
+  `model` and `auto_approve` of the project.
+- In a job, a project can lower the turn limit. It can raise or remove it only when you [trusted](#trust-a-project) the project.
+
+A value that cannot be used, for example a tool name with a typing mistake in `always_confirm`, is named when the session starts. When
+the file itself cannot be read, nothing starts until you fix or remove it.
 
 ### Trust a project
 

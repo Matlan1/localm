@@ -44,3 +44,44 @@ test("setup-max-turns typed: the session POST sends exactly what the user entere
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(calls[0].max_turns, 12);
 });
+
+test("a project whose settings cannot be read is named in the page's words, at the start and in the form", async () => {
+  const detail = "Project config could not be read: C:\\p\\.localcoder\\config.toml: Unclosed array (at end of document)\n" +
+    "Fix the file or remove it, then run again. It is not ignored, because it may set 'always_confirm' or 'mode' and " +
+    "starting without them would silently drop protections you configured.";
+  const { window: win } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
+    if (String(url) === "/api/coder/sessions" && opts.method === "POST")
+      return { ok: false, status: 400, statusText: "Bad Request", json: async () => ({ detail }), text: async () => JSON.stringify({ detail }) };
+    return { ok: true, status: 200, text: async () => "", json: async () => (String(url).startsWith("/api/coder/languages")
+      ? { authorized: true, detected: [], project: {}, notes: [detail] } : {}) };
+  } });
+  const doc = win.document;
+  doc.getElementById("setup-cwd").value = "/broken";
+  await win.startCoderSession();
+  await win.refreshLanguages();
+  const said = /The project's settings could not be read: C:\\p\\.localcoder\\config\.toml: Unclosed array \(at end of document\)\. Correct or remove the file\./;
+  assert.match(doc.getElementById("toast").textContent, said);
+  assert.match(doc.getElementById("setup-language-detected").textContent, said);
+  assert.doesNotMatch(doc.getElementById("toast").textContent, /silently drop/);
+});
+
+test("the empty fields of the form show what the project's settings say", async () => {
+  const project = { max_turns: 20, temperature: 0.3, seed: 0 };
+  const { window: win } = loadAppWithPages({ fetchImpl: async (url) => ({
+    ok: true, status: 200, text: async () => "",
+    json: async () => (String(url).startsWith("/api/coder/languages?cwd=%2Fwith")
+      ? { authorized: true, detected: [], project }
+      : String(url).startsWith("/api/coder/languages") ? { authorized: true, detected: [], project: {} } : {}) }) });
+  const doc = win.document, cwd = doc.getElementById("setup-cwd");
+  const shown = () => ["setup-max-turns", "setup-temperature", "setup-seed"].map((id) => doc.getElementById(id).placeholder);
+  const before = shown();
+  cwd.value = "/with";
+  await win.refreshLanguages();
+  assert.deepEqual(shown(), ["20 (from the project)", "0.3 (from the project)", "0 (from the project)"]);
+  doc.getElementById("setup-max-turns").placeholder = "as the page's language switch leaves it";
+  doc.dispatchEvent(new win.CustomEvent("localm:language", { detail: { language: "en" } }));
+  assert.equal(shown()[0], "20 (from the project)");
+  cwd.value = "/other";
+  await win.refreshLanguages();
+  assert.deepEqual(shown(), before);
+});

@@ -109,7 +109,9 @@ _PORT_SAMPLE_TIMEOUT_S = 5.0
 class CreateSessionRequest(BaseModel):
     cwd: str
     auto_approve: bool = False
-    max_turns: int = Field(40, ge=0)  # 0 = no turn limit
+    # 0 = no turn limit. None here, and for the sampling below, = what the project's
+    # .localcoder/config.toml says, else the default.
+    max_turns: int | None = Field(None, ge=0)
     mode: str | None = None           # None = config coder_mode/mode, else privacy
     model: str | None = None          # switch active engine when given
     # Proceed with a model switch that answered 409 confirm_required (a busy
@@ -1164,13 +1166,19 @@ async def create_session(req: CreateSessionRequest, request: Request):
         if _cap_note:
             notes.append(_cap_note)
 
-    gen_kwargs = {}
-    if req.temperature is not None:
-        gen_kwargs["temperature"] = req.temperature
-    if req.max_tokens is not None:
-        gen_kwargs["max_tokens"] = req.max_tokens
-    if req.seed is not None:
-        gen_kwargs["seed"] = req.seed
+    from localm.plugins.coder.demands import project_demands, unreadable
+    from localm.plugins.coder.project_config import ProjectConfigUnreadable
+    try:
+        demands = await run_in_threadpool(project_demands, cwd)
+    except ProjectConfigUnreadable as e:
+        raise HTTPException(400, unreadable(e)) from e
+    notes.extend(demands.notes())
+    gen_kwargs = dict(demands.values)
+    project_turns: int = gen_kwargs.pop("max_turns", 40)
+    max_turns = project_turns if req.max_turns is None else req.max_turns
+    for key in ("temperature", "max_tokens", "seed"):
+        if getattr(req, key) is not None:
+            gen_kwargs[key] = getattr(req, key)
 
     # Omitted -> the Agent's own default stays the single source of truth,
     # matching how temperature/max_tokens above are handled rather than
@@ -1186,7 +1194,6 @@ async def create_session(req: CreateSessionRequest, request: Request):
         if _is_unc_or_device_path(str(tool_path)):
             raise HTTPException(400, "A toolchain path must be a local file, not a UNC "
                                      "or device path.")
-    from localm.plugins.coder.project_config import ProjectConfigUnreadable
     from localm.plugins.coder.toolchains import ToolchainError, session_context
     from localm.config import withheld_owner_keys
 
@@ -1213,7 +1220,7 @@ async def create_session(req: CreateSessionRequest, request: Request):
                 cwd,
                 backend,
                 auto_approve=req.auto_approve,
-                max_turns=req.max_turns,
+                max_turns=max_turns,
                 mode=session_mode,
                 scope=req.scope,
                 dry_run=req.dry_run,
@@ -2593,7 +2600,8 @@ async def coder_languages(request: Request, cwd: str = ""):
     detected there (the same entries).
     ``installed``: the Pythons on this machine ``[{"language", "version",
     "path", "origin"}]``. ``suggestions``: ``name@version`` values built from
-    both. ``missing_python``: the project's Python version when none of it is
+    both. ``project``: the turn limit and sampling the project sets
+    (demands.Demands.values). ``missing_python``: the project's Python version when none of it is
     installed (else null) and ``install_allowed`` whether localm may download
     one now. ``notes``: what a session would warn about. A caller whose
     sessions are restricted gets ``{"authorized": false}``."""
@@ -2604,18 +2612,21 @@ async def coder_languages(request: Request, cwd: str = ""):
         raise HTTPException(400, f"Not a directory: {cwd}")
 
     def _read():
+        from localm.plugins.coder.demands import project_demands, unreadable
         from localm.plugins.coder.project_config import ProjectConfigUnreadable
         from localm.plugins.coder.toolchains import (
             ToolchainError, installed_pythons, missing_python, python_install_refusal,
             session_context)
         notes: list[str] = []
+        project: dict = {}
         try:
+            project = project_demands(root).values
             ctx = session_context(root)
             notes.extend(ctx.notes)
         except (ValueError, ToolchainError, ProjectConfigUnreadable) as e:
             from localm.plugins.coder.toolchains import resolve_context
             ctx = resolve_context(root)
-            notes.append(f"Language settings: {e}")
+            notes.append(unreadable(e) if isinstance(e, ProjectConfigUnreadable) else f"Language settings: {e}")
         from localm.plugins.coder.langdetect import detect_languages, find_subprojects
 
         def _entries(langs):
@@ -2641,7 +2652,7 @@ async def coder_languages(request: Request, cwd: str = ""):
                 "installed": pythons, "suggestions": suggestions,
                 "missing_python": missing,
                 "install_allowed": bool(missing) and python_install_refusal() is None,
-                "notes": notes}
+                "notes": notes, "project": project}
 
     return await _hooks_op(
         lambda: _in_callers_environment(request, _read))

@@ -585,6 +585,8 @@ def main(
                     and sys.stdin.isatty() and sys.stdout.isatty()))
     if notes := agent.notes_news():
         print_info(notes[2], to_stderr=bool(task))
+    for note in agent.demand_notes:
+        print_info(note, to_stderr=bool(task))
     if not task and agent.verify_cmd is not None:
         print_info(project_checks.status_line(agent))
 
@@ -1002,11 +1004,8 @@ def _resolve_session_config(work_dir, model, max_turns, max_tokens, temperature,
     except ProjectConfigUnreadable as e:
         # Refuse rather than start with the file's settings silently dropped: it
         # can set always_confirm and mode = "privacy", both safety settings.
-        print_error(
-            f"Project config could not be read: {e}\n"
-            f"Fix the file or remove it, then run again. It is not ignored, "
-            f"because it may set 'always_confirm' or 'mode' and starting "
-            f"without them would silently drop protections you configured.")
+        from ..demands import unreadable
+        print_error(unreadable(e))
         sys.exit(2 if ci else 1)
     except InvalidSessionMode as exc:
         print_error(str(exc))

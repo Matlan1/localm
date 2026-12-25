@@ -1739,7 +1739,7 @@ These routes need the [web page](#routes-of-the-web-page): start LocaLM with `lo
 | `GET /sessions/{id}/log`, `.../background` | Its log and background jobs |
 | `GET`, `POST /sessions/{id}/memory`, `POST .../memory/forget` | The project's notes |
 
-`POST /sessions` also takes `model`, `mode`, `auto_approve`, `max_turns` (40, 0 for no limit), `scope`, `dry_run`, `patch_mode`,
+`POST /sessions` also takes `model`, `mode`, `auto_approve`, `max_turns` (else what the project says, else 40; 0 for no limit), `scope`, `dry_run`, `patch_mode`,
 `verify`, `auto_verify`, `verify_max_retries`, `language`, `toolchains`, `temperature`, `max_tokens`, `seed`, `resume`,
 `resume_checkpoint_id`, `custom_instructions`, `interactive_confirm` and `native_tools`. For another model server use `backend`
 (`local`, `url`, `openai`, `anthropic`), `backend_url`, `backend_model` and `backend_api_key`.

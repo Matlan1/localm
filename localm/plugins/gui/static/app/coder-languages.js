@@ -11,7 +11,7 @@ import { t } from "./i18n.js";
 import { pickFile } from "./picker.js";
 import { pageText } from "./remedies.js";
 
-const languageState = { detected: [], toolchainOk: true, missing: null, timer: null, seq: 0 };
+const languageState = { project: {}, detected: [], toolchainOk: true, missing: null, timer: null, seq: 0 };
 
 /** The first project-wide language typed in the language field (entries
  *  for one folder, ``frontend/=typescript``, are skipped), else the first
@@ -44,6 +44,7 @@ export async function refreshLanguages() {
   const seq = ++languageState.seq;
   languageState.detected = [];
   renderParts([]);
+  renderProjectValues({});
   languageState.missing = null;
   if (install) install.style.display = "none";
   info.textContent = "";
@@ -74,6 +75,7 @@ export async function refreshLanguages() {
   } else {
     info.textContent = t("coder.setup.languageNoneDetected");
   }
+  renderProjectValues(d.project || {});
   for (const note of d.notes || []) info.textContent += " " + pageText(note);
   renderParts(Array.isArray(d.parts) ? d.parts : []);
   if (d.missing_python && install) {
@@ -84,6 +86,20 @@ export async function refreshLanguages() {
     install.style.display = "";
   }
   renderToolchainLabel();
+}
+
+/** Show in the empty fields of the form what the project's settings say. */
+function renderProjectValues(project = languageState.project) {
+  languageState.project = project;
+  for (const [id, key, fallback] of [
+    ["setup-max-turns", "max_turns", "coder.setup.maxTurnsPlaceholder"],
+    ["setup-temperature", "temperature", "coder.setup.temperaturePlaceholder"],
+    ["setup-seed", "seed", "coder.setup.seedPlaceholder"]]) {
+    const field = $(id);
+    if (!field) continue;
+    field.placeholder = project[key] === undefined ? t(fallback)
+      : t("coder.setup.fromProject", { value: project[key] });
+  }
 }
 
 function detectedText(entries) {
@@ -207,6 +223,7 @@ export function initCoderLanguages() {
     clearTimeout(languageState.timer);
     languageState.timer = setTimeout(probeToolchain, 400);
   });
+  document.addEventListener("localm:language", () => renderProjectValues());
   $("setup-toolchain")?.addEventListener("change", probeToolchain);
   $("setup-toolchain-browse")?.addEventListener("click", async () => {
     const path = await pickFile(t("coder.setup.toolchainPickTitle"),

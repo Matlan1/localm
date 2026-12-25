@@ -2232,7 +2232,7 @@ export async function startCoderSession(opts = {}) {
     else if (resume) toast(t("coder.session.noSavedResume"));
     refreshModels();
   } catch (e) {
-    toast(t("coder.session.startFailed") + e.message, true);
+    toast(t("coder.session.startFailed") + pageText(e.message), true);
   } finally {
     startBtn.disabled = false;
     startBtn.textContent = startLabel;

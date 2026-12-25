@@ -147,6 +147,9 @@ privacy mode the next start of that ComfyUI overwrites the file.
 The browser plugin uses a temporary browser profile in the system's temp folder. LocaLM deletes it when the browser closes. After a
 crash, a folder named `localm-browser-*` can stay there.
 
+On a drive that Linux opens through a helper program such as `exfat-fuse`, the file with ComfyUI's output keeps a hidden name
+(`.fuse_hidden...`) in privacy mode until ComfyUI and LocaLM have ended.
+
 ### What the coding agent keeps
 
 Outside privacy mode:

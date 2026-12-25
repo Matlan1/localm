@@ -196,6 +196,7 @@ class _SessionMixin:
         _failure_signature: dict
 
         def _init_tool_hooks(self, cwd: Path) -> None: ...
+        def _follow_project(self) -> None: ...
 
         def _call_schemas(self) -> dict: ...
 
@@ -480,8 +481,6 @@ class _SessionMixin:
         load_custom_instructions = _agent.load_custom_instructions
         moved = Path(cwd).resolve() != Path(self.cwd).resolve()
         self.cwd = cwd
-        if moved:
-            project_checks.follow_folder(self)
         self._project_map = self._build_project_map(cwd)
         # An explicit --system override persists across a cwd change; otherwise
         # re-read the new cwd's .localcoder/system.md.
@@ -490,6 +489,10 @@ class _SessionMixin:
             if self._system_override is not None
             else load_custom_instructions(cwd))
         self._init_tool_hooks(cwd)
+        if moved and self.parent is None:
+            self._follow_project()
+        if moved:
+            project_checks.follow_folder(self)
         self._load_notes()
         self._notes_said = None
         self._rebuild_system_prompt()

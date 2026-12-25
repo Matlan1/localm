@@ -743,7 +743,8 @@ def build(engines: EngineCache, coder_shell: bool = False,
         note = routing_note(run.decision)
         if note:
             meta = "\n\n" + note + meta[1:]
-        text = result.response + ("\n\n[denied] " + denied if denied else "") + meta
+        said = "".join(f"\n\n[project] {note}" for note in run.agent.demand_notes)
+        text = result.response + ("\n\n[denied] " + denied if denied else "") + said + meta
         return text, not (result.success or result.end == TESTS_FAIL), result.end
 
     def run_coder_task(args: dict) -> dict:
