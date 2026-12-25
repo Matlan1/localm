@@ -1229,6 +1229,8 @@ def device_pci_id(dev) -> Optional[str]:
 # False when unavailable (no GPU / no symbol / multi-GPU). The native lib is loaded
 # once for the process lifetime, so the device handle is stable.
 _gpu_mem_cache = None
+# Whether the device in that cache is of ggml's GPU type.
+_gpu_mem_is_gpu = False
 
 
 def _resolve_gpu_memory():
@@ -1267,7 +1269,9 @@ def _resolve_gpu_memory():
     # load that runs on one of them through discover.load_device_memory_isolated.
     if len(gpus) != 1:
         return None
-    return (gpus[0], mem_fn, int(type_fn(gpus[0])) == GGML_DEV_TYPE_GPU)
+    global _gpu_mem_is_gpu
+    _gpu_mem_is_gpu = int(type_fn(gpus[0])) == GGML_DEV_TYPE_GPU
+    return (gpus[0], mem_fn)
 
 
 # What gpu_memory answers for a GPU device that reports 0 of 0 bytes: the runtime
@@ -1313,7 +1317,7 @@ def gpu_memory() -> Optional[tuple]:
         _gpu_mem_cache = _resolve_gpu_memory() or False
     if not _gpu_mem_cache:
         return None
-    dev, mem_fn, *a_gpu = _gpu_mem_cache
+    dev, mem_fn = _gpu_mem_cache
     free = ctypes.c_size_t(0)
     total = ctypes.c_size_t(0)
     try:
@@ -1322,7 +1326,7 @@ def gpu_memory() -> Optional[tuple]:
         return None
     if total.value <= 0:
         # An accelerator such as BLAS has no memory and reports 0 of 0 too.
-        return NO_ROOM if free.value == 0 and a_gpu == [True] else None
+        return NO_ROOM if free.value == 0 and _gpu_mem_is_gpu else None
     return (int(free.value), int(total.value))
 
 

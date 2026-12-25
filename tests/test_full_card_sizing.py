@@ -152,6 +152,7 @@ def _one_device(monkeypatch, kind, free, total):
     monkeypatch.setattr(_loader, "_ggml_sym", lambda handles, name: fakes[name])
     monkeypatch.setattr(_loader, "_loaded_lib", object())
     monkeypatch.setattr(_loader, "_gpu_mem_cache", None)
+    monkeypatch.setattr(_loader, "_gpu_mem_is_gpu", False)
 
 
 @pytest.mark.parametrize("kind, free, total, expected", [
