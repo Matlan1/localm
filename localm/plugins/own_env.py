@@ -167,8 +167,8 @@ def _can_link(root: Path) -> bool:
 
 def room_refusal(spec: EnvSpec, root: Path) -> str:
     """The sentence refusing an install for lack of disk space at *root*, or "". An
-    install needs ``disk_bytes``, and ``download_bytes`` more where the download cannot
-    share its files with the installed folder."""
+    install needs ``disk_bytes``, and as much again where the download cannot share its
+    files with the installed folder."""
     root.mkdir(parents=True, exist_ok=True)
     need = spec.disk_bytes + (0 if _can_link(root) else spec.disk_bytes)
     free = shutil.disk_usage(root).free
