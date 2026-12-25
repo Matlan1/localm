@@ -111,6 +111,7 @@ class GgufWorker(VramSizingMixin):
         use_mmap: Optional[bool] = None,
         vram_margin: Optional[int] = None,
         vram_idle_cap: Optional[int] = None,
+        driver_card: Optional[tuple] = None,
         adapters: Optional[list] = None,
         diffusion_steps: Optional[int] = None,
         diffusion_max_tokens: Optional[int] = None,
@@ -173,8 +174,10 @@ class GgufWorker(VramSizingMixin):
         self.vram_margin = vram_margin
         # The idle video memory budget the parent read for this GPU while it held
         # none; this process holds the model, so it cannot read it itself.
-        from localm.inference.backends.llamacpp._sizing import set_idle_cap_handoff
+        from localm.inference.backends.llamacpp._sizing import (set_driver_card_handoff,
+                                                               set_idle_cap_handoff)
         set_idle_cap_handoff(vram_idle_cap)
+        set_driver_card_handoff(driver_card)
         # Diffusion language models only: steps and reply canvas length, None
         # for LlamaCpp's defaults.
         self.diffusion_steps = diffusion_steps
