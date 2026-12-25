@@ -333,6 +333,13 @@ def test_words_that_say_nothing_are_never_a_memory(chat, what):
     assert stored == [] and saved["status"] == "failed"
 
 
+@pytest.mark.parametrize("statement", ["That is my dog Rex", "OK is my favourite word", "My favourite word is OK", "I will have it all"])
+def test_a_persons_own_short_statement_of_such_words_is_saved(chat, statement):
+    assert chat({"what": "that"}, statement, "Nice, I've got that!", "remember that")[1] == [statement]
+    assert explicit_request(f"Remember that: {statement}.")[0] == [statement]
+    assert asked.read_answer(_keep(statement), statement + ", keep that in mind for me").startswith(statement)
+
+
 def test_a_short_piece_with_a_content_is_kept(chat):
     assert chat({"what": "Canberra"}, "What is the capital of Australia?", "Canberra", "Remember that")[1] == ["Canberra"]
 
