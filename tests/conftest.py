@@ -1385,3 +1385,10 @@ def loader_accepts(monkeypatch):
     runtime and without one: the scan asks it about every GGUF."""
     from localm.model_manager import unread_tensors
     monkeypatch.setattr(unread_tensors, "ask_loader", lambda path: unread_tensors.LoaderAnswer("accepted"))
+
+
+@pytest.fixture(autouse=True)
+def _the_pretokenizer_guard_is_on(monkeypatch):
+    """Every test sees the pre-tokenizer guard, whichever llama.cpp build is installed here."""
+    from localm.inference import pretokenizer_guard
+    monkeypatch.setattr(pretokenizer_guard, "CLEAN_BUILDS", {})

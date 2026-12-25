@@ -13,7 +13,8 @@ uncaught native fault rather than returning an error.
 ``llama_tokenize`` and raises :class:`PretokenizerUnsafeInputError` when the
 text would reach one of those regexes with a run long enough to matter. It is a
 no-op for every ``tokenizer.ggml.pre`` value not in :data:`UNSAFE_PRE_TYPES`,
-which is all but a handful of them.
+which is all but a handful of them, and for every value on a runtime in
+:data:`CLEAN_BUILDS`.
 
 ``load_refusal`` answers the question one level up, at model LOAD: a policy
 marked ``unusable`` is one whose run bound falls inside ordinary prose, so a
@@ -71,6 +72,7 @@ __all__ = [
     "check_text",
     "hazard_note",
     "BLOCK",
+    "CLEAN_BUILDS",
     "RUN_ADVICE",
     "RefusedRun",
     "can_split",
@@ -409,14 +411,34 @@ def refused_runs(kind: str, limit: int, text: str) -> Iterator[RefusedRun]:
             yield RefusedRun(start, end, size)
 
 
+#: Per ``sys.platform``, the llama.cpp builds on which no name of :data:`UNSAFE_PRE_TYPES`
+#: threw or took longer than seconds, with runs of every kind of 65536 and of 1000000
+#: characters.
+CLEAN_BUILDS: dict[str, frozenset] = {
+    "win32": frozenset({"b13576", "b13683"}),
+    "linux": frozenset({"b13683"}),
+}
+
+
+def _clean_runtime() -> bool:
+    """Whether the installed runtime is one of :data:`CLEAN_BUILDS`; False for one without a
+    recorded build and for one of the user's own."""
+    from localm.inference.backends.llamacpp._sizing import loaded_runtime_build
+    try:
+        return loaded_runtime_build() in CLEAN_BUILDS.get(sys.platform, ())
+    except Exception:  # noqa: BLE001 - a build that cannot be read is guarded
+        return False
+
+
 def policy_for(pre_type: Optional[str]) -> Optional[Policy]:
     """The :class:`Policy` for a ``tokenizer.ggml.pre`` value, or ``None`` when
     that pre-tokenizer is not one of the affected ones (including when
-    *pre_type* is ``None``, i.e. the model declares no pre-tokenizer)."""
+    *pre_type* is ``None``, i.e. the model declares no pre-tokenizer) and when
+    the installed runtime handles every one of them (:data:`CLEAN_BUILDS`)."""
     if not pre_type:
         return None
     policy = UNSAFE_PRE_TYPES.get(pre_type)
-    return None if policy is None else _platform_policy(policy)
+    return None if policy is None or _clean_runtime() else _platform_policy(policy)
 
 
 def hazard_note(pre_type: Optional[str]) -> Optional[str]:

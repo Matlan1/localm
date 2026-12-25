@@ -229,6 +229,11 @@ def register(app: FastAPI, ctx) -> None:
             unnamed: list = []
             builds: list = []
             gpu_state = "unknown"
+            prepares = False
+            try:
+                prepares = use["backend"] == "cuda" and bool(setup_llama.nvidia_preflight().pick.compiles)
+            except Exception:
+                pass
             try:
                 det = hwdetect.detect()
                 vendors = list(det.vendors)
@@ -249,6 +254,7 @@ def register(app: FastAPI, ctx) -> None:
                     "warning": _loader.last_runtime_resolution_warning(),
                     "requested": choice["requested"] if choice else None,
                     "requested_reason": choice["reason"] if choice else None,
+                    "driver_prepares_engine": prepares,
                     "in_use": use["backend"], "in_use_source": use["source"]}
 
         return await loop.run_in_executor(get_plugin_executor(), _read)
