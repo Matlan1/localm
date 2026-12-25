@@ -7,6 +7,7 @@ import { addMemoryMarks, currentConv, memoryMarks, saveConversations } from "./c
 import { $, authHeaders, cancelJob, el, openModal, streamJob, toast } from "./helpers.js";
 import { currentLanguage, t, tn } from "./i18n.js";
 import { iconEl } from "./icons.js";
+import { pageText } from "./remedies.js";
 import { memory, memoryConversation, memoryRefusal, privateChatHeader, refreshMemory } from "./settings-perf.js";
 
 /** Characters and lines from which on only the first lines of a memory are shown. */
@@ -446,7 +447,7 @@ function downloadReason(said) {
   const why = (inner ? inner[1] : said).trim().replace(/[.\s]+$/, "");
   if (/getaddrinfo|name resolution|connect|timed? ?out|max retries|unreachable|network is/i.test(why)) return t("memory.window.noConnection");
   if (/no space|disk full|errno 28/i.test(why)) return t("memory.window.noSpace");
-  return why;
+  return pageText(why);
 }
 
 function downloadText(d) {
@@ -504,7 +505,7 @@ function offerNode(w) {
 /** Says *text* in the window, and as a passing message when the window is not to be seen. */
 function say(w, text, bad = false) {
   if (text && !isOpen(w)) toast(text, bad);
-  w.note = text;
+  w.told = text;
   w.bad = bad;
   if (w.noteNode) {
     w.noteNode.textContent = text;
@@ -645,7 +646,7 @@ function draw(w) {
   const held = w.root.contains(document.activeElement) ? document.activeElement : null;
   const heldRow = held && held.closest("[data-id]");
   const top = w.body.scrollTop;
-  w.noteNode = el("div", "mem-note" + (w.bad ? " bad" : ""), w.note);
+  w.noteNode = el("div", "mem-note" + (w.bad ? " bad" : ""), w.told);
   w.noteNode.setAttribute("role", "status");
   const list = el("div", "mem-list");
   list.append(...(w.read ? [newNode(w), ...rows(w)] : []).filter(Boolean));
@@ -715,7 +716,7 @@ export async function openMemoryModal() {
     return;
   }
   const w = win = {
-    root: el("div", "mem-window"), body: null, noteNode: null, note: "", bad: false, read, closed: false,
+    root: el("div", "mem-window"), body: null, noteNode: null, told: "", bad: false, read, closed: false,
     boxes: new Map(), deleted: [], whole: new Set(), fresh: new Set(), ownWords: new Set(),
     deleting: "", asking: "", leaving: false, changing: false,
   };
