@@ -771,6 +771,17 @@ def _spelled(rel: str) -> re.Pattern[str]:
     return re.compile(_whole_file_name(path.name).pattern + r"""|(["'])""" + re.escape(path.stem) + r"\1")
 
 
+class _Needle(NamedTuple):
+    """What a test file has to name for a change to select it. Every match of
+    *pattern* contains *part*."""
+    label: str
+    part: str
+    pattern: re.Pattern[str]
+
+    def found_in(self, text: str) -> bool:
+        return self.part in text and self.pattern.search(text) is not None
+
+
 class Graph:
     """Import edges over the tracked source files (localm/, scripts/, and the
     helper modules under tests/) and the test files (tests/**/test_*.py)."""
@@ -2125,8 +2136,7 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
 
     changed_modules: set[str] = set()
     facades: set[str] = set()
-    # Label, a text every match of the pattern contains, the pattern.
-    needles: list[tuple[str, str, re.Pattern[str]]] = []
+    needles: list[_Needle] = []
     routes: set[str] = set()
     for t, whys in conftest_tests.items():
         for why in whys:
@@ -2158,33 +2168,33 @@ def select(changed: list[str], graph: Graph, depth: int = 0, base_ref: str = "HE
             text = _read(rel) + "\n" + _read_at(base_ref, rel)
             for prefix in sorted(route_prefixes(text) - routes):
                 routes.add(prefix)
-                needles.append((f"names route {prefix}", prefix, re.compile(re.escape(prefix))))
+                needles.append(_Needle(f"names route {prefix}", prefix, re.compile(re.escape(prefix))))
             if rel.startswith("localm/"):
-                needles.append((f"names {mod}", mod, re.compile(re.escape(mod) + r"\b")))
+                needles.append(_Needle(f"names {mod}", mod, re.compile(re.escape(mod) + r"\b")))
             else:
-                needles.append((f"names {Path(rel).name}", Path(rel).stem, _spelled(rel)))
+                needles.append(_Needle(f"names {Path(rel).name}", Path(rel).stem, _spelled(rel)))
         else:
             name = Path(rel).name
             if name:
-                needles.append((f"names {name}", name, _whole_file_name(name)))
+                needles.append(_Needle(f"names {name}", name, _whole_file_name(name)))
     scripts = {m for m in changed_modules if graph.sources.get(m, "").startswith("scripts/")}
     for user, hop in sorted(graph.importers(scripts, depth).items()):
         rel = graph.sources[user]
         if hop and rel.startswith("scripts/"):
-            needles.append((f"names {Path(rel).name}, which uses a changed script", Path(rel).stem, _spelled(rel)))
+            needles.append(_Needle(f"names {Path(rel).name}, which uses a changed script", Path(rel).stem, _spelled(rel)))
     script_labels = {f"names {Path(rel).name}" for rel in changed if rel.startswith("scripts/")}
-    script_labels |= {label for label, *_ in needles if label.endswith(", which uses a changed script")}
+    script_labels |= {needle.label for needle in needles if needle.label.endswith(", which uses a changed script")}
     for facade in sorted(facades - changed_modules):
         changed_modules.add(facade)
-        needles.append((f"names {facade}", facade, re.compile(re.escape(facade) + r"\b")))
+        needles.append(_Needle(f"names {facade}", facade, re.compile(re.escape(facade) + r"\b")))
     for mod in sorted(changed_modules):
         for user in sorted(graph.reverse.get(mod, set()) - changed_modules):
             for prefix in sorted(route_prefixes(_read(graph.sources[user])) - routes):
                 routes.add(prefix)
-                needles.append((f"names route {prefix} of {user}, which imports {mod}",
-                                prefix, re.compile(re.escape(prefix))))
+                needles.append(_Needle(f"names route {prefix} of {user}, which imports {mod}",
+                                       prefix, re.compile(re.escape(prefix))))
 
-    named = {t: [label for label, part, rx in needles if part in test_text(t) and rx.search(test_text(t))]
+    named = {t: [needle.label for needle in needles if needle.found_in(test_text(t))]
              for t in graph.test_files} if needles else {}
     others = set(reasons) | set(dependency_reasons) | {t for t, labels in named.items() if labels}
     hops, held_here = follow(graph, changed_modules, depth, max_share, others)

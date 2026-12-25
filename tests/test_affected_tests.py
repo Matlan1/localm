@@ -308,6 +308,30 @@ def lending_repo(repo):
     return mod, root
 
 
+def test_every_pattern_matches_where_its_plain_part_stands(repo, monkeypatch):
+    mod, root = repo
+    for rel, text in {
+        "localm/api.py": "from fastapi import FastAPI\nfrom localm import b\n\napp = FastAPI()\n\n\n"
+                         "@app.get('/api/other/state')\nasync def state():\n    return b.func()\n",
+        "localm/bugreport/__init__.py": "from localm.bugreport.text import x\n", "localm/bugreport/text.py": "x = 1\n",
+        "scripts/second.py": "import tool\n",
+    }.items():
+        (root / rel).parent.mkdir(exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "one file for each kind of pattern")
+    real, needles = mod._Needle, []
+    monkeypatch.setattr(mod, "_Needle", lambda *args: needles.append(real(*args)) or needles[-1])
+    _select(mod, ["localm/b.py", "localm/routes.py", "localm/bugreport/text.py", "localm/static/index.html",
+                  "scripts/tool.py"], depth=1)
+    assert {"names localm.b", "names route /api/thing/status", "names tool.py", "names index.html",
+            "names second.py, which uses a changed script", "names localm.bugreport",
+            "names route /api/other/state of localm.api, which imports localm.b"} <= {n.label for n in needles}
+    for needle in needles:
+        match = needle.pattern.search(f'"{needle.part}"')
+        assert match and needle.part in match[0], needle
+
+
 def _searched(mod, monkeypatch, make):
     """The texts the patterns of the module's function *make* are asked to search."""
     real, texts = getattr(mod, make), []
