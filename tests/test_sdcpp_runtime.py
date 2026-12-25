@@ -722,3 +722,13 @@ def test_a_reinstall_by_hand_sets_every_library_of_the_users_aside(engine):
     kept = sorted(p.read_bytes()[:5] for p in engine.path.glob(f"{PART}.own*"))
     assert kept == [b"first", b"secon"]
     assert sorted(p.read_bytes() for p in engine.path.glob(f"{more}.own*")) == [b"first", b"second"]
+
+
+def test_a_file_the_user_changed_twice_is_kept_both_times(engine):
+    for text in ("first", "second"):
+        (engine.path / "ggml.txt").write_text(text, encoding="utf-8")
+        engine.part.unlink()
+        runtime._repaired.clear()
+        engine.use()
+    assert (engine.path / "ggml.txt").read_text(encoding="utf-8") == "license"
+    assert sorted(p.read_text(encoding="utf-8") for p in engine.path.glob("ggml.txt.own*")) == ["first", "second"]
