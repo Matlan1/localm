@@ -363,6 +363,27 @@ test("an old reading never takes the place of an answer", async () => {
   assert.deepEqual([...new Set(shown)], ["Server stopped"]);
 });
 
+test("a change told while an answer is on its way does not switch the buttons on again", async () => {
+  let reply;
+  const v = await serverLine({ reply: () => new Promise((r) => { reply = r; }) });
+  await v.click("stop");
+  const reads = v.server.reads;
+  await v.tell({ type: "job_changed", job_id: "job_p", state: "running" });
+  assert.deepEqual([...v.line.querySelectorAll("button")].map((b) => b.disabled), [true, true]);
+  assert.equal(v.server.reads, reads);
+  reply({ ...RECORD, state: "killed", answer: { scope: "job", remembered: false, note: "" } });
+  await tick();
+  assert.deepEqual([v.title(), v.buttons(), v.server.reads], ["Server stopped", [], reads + 1]);
+});
+
+test("after an answer of its own a server no longer names the earlier choice", async () => {
+  const v = await serverLine({ job: { ...RECORD, disposition: "keep" }, event: { decided: "keep", level: "project" } });
+  await v.click("unkeep");
+  assert.deepEqual(v.facts(), [AT, CMD, "stops with this session", "?"]);
+  await v.click("keep");
+  assert.deepEqual(v.facts(), [AT, CMD, "until LocaLM stops", "?"]);
+});
+
 test("one reading at a time, and what came meanwhile is read after it", async () => {
   const v = await serverLine();
   const before = v.server.reads;

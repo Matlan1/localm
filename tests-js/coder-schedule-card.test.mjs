@@ -319,6 +319,14 @@ test("Details unfolds below the line and stays open when the job is read again",
   assert.deepEqual([more.hidden, button().getAttribute("aria-expanded")], [true, "false"]);
 });
 
+test("a job that is removed while its Details are open leaves no empty place", async () => {
+  const { card } = await cardFor((method) => (method === "DELETE" ? { gone: true } : JOB));
+  await click(card, "details");
+  assert.equal(card.querySelector(".sched-details").hidden, false);
+  await click(card, "remove");
+  assert.equal(card.querySelector(".sched-details").hidden, true);
+});
+
 test("a card is read again when its session or the Coder is shown", async () => {
   const { window } = loadAppWithPages();
   let on = false;
