@@ -3917,7 +3917,7 @@ function jobAddresses(job) {
     if (!url) continue;
     if (box.childNodes.length) box.appendChild(document.createTextNode(", "));
     if (/^https?:\/\//i.test(url)) {
-      const a = el("a", "", url);
+      const a = el("a", "", url.replace(/^http:\/\//i, ""));
       a.href = url;
       a.target = "_blank";
       a.rel = "noopener noreferrer";

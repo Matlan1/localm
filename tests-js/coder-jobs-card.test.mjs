@@ -150,6 +150,7 @@ test("the kept list shows kept jobs not already listed, and a banner on 403", as
 });
 
 const URL_P = "http://127.0.0.1:5173";
+const AT = "127.0.0.1:5173";
 const RECORD = { id: "job_p", label: "npm run dev", state: "running", disposition: "with_run",
                  left: 0, result: null, elapsed: 4, ports: [{ url: URL_P }] };
 const PORT = { type: "job_port", job_id: "job_p", open: true, port: 5173, url: URL_P, proven: true };
@@ -198,16 +199,16 @@ async function serverLine({ job = RECORD, event = {}, reply } = {}) {
 
 const CMD = "npm run dev";
 const STATES = [
-  ["runs", {}, {}, "web", "Server running", [URL_P, CMD, "stops with this session", "?"], ["keep", "stop"]],
-  ["is kept", { disposition: "keep" }, {}, "web", "Server kept running", [URL_P, CMD, "until LocaLM stops", "?"], ["unkeep", "stop"]],
+  ["runs", {}, {}, "web", "Server running", [AT, CMD, "stops with this session", "?"], ["keep", "stop"]],
+  ["is kept", { disposition: "keep" }, {}, "web", "Server kept running", [AT, CMD, "until LocaLM stops", "?"], ["unkeep", "stop"]],
   ["is kept by the project's choice", { disposition: "keep" }, { decided: "keep", level: "project" }, "web",
-    "Server kept running", [URL_P, CMD, "by your choice for this project"], ["unkeep", "stop"]],
+    "Server kept running", [AT, CMD, "by your choice for this project"], ["unkeep", "stop"]],
   ["is kept by the session's choice", { disposition: "keep" }, { decided: "keep", level: "session" }, "web",
-    "Server kept running", [URL_P, CMD, "by your choice for this session"], ["unkeep", "stop"]],
+    "Server kept running", [AT, CMD, "by your choice for this session"], ["unkeep", "stop"]],
   ["stops with its run by the setting", {}, { decided: "stop", level: "setting" }, "web",
-    "Server running", [URL_P, CMD, "stops with this session", "by your choice in the settings"], ["keep", "stop"]],
+    "Server running", [AT, CMD, "stops with this session", "by your choice in the settings"], ["keep", "stop"]],
   ["was let go after an earlier choice kept it", {}, { decided: "keep", level: "project" }, "web",
-    "Server running", [URL_P, CMD, "stops with this session", "?"], ["keep", "stop"]],
+    "Server running", [AT, CMD, "stops with this session", "?"], ["keep", "stop"]],
   ["was stopped", { state: "killed", result: { exit_code: 1 } }, {}, "stop", "Server stopped", [CMD], []],
   ["ended by itself", { state: "done", result: { exit_code: 0 } }, {}, "stop", "The server has ended", [CMD], []],
   ["ended with an error", { state: "done", result: { exit_code: 3 } }, {}, "stop", "The server has ended", [CMD, "exit 3"], []],
@@ -232,7 +233,7 @@ for (const [name, change, event, icon, title, facts, buttons] of STATES) {
 test("a key without the right sees the address and why it has no buttons, and that the server ended", async () => {
   const v = await serverLine({ job: 403 });
   assert.deepEqual([v.title(), v.icon()], ["A server is running", "warning"]);
-  assert.deepEqual(v.facts(), [URL_P, "This key cannot keep or stop it."]);
+  assert.deepEqual(v.facts(), [AT, "This key cannot keep or stop it."]);
   assert.deepEqual(v.buttons(), []);
   await v.tell({ type: "job_changed", job_id: "job_p", state: "running" });
   assert.equal(v.title(), "A server is running");
@@ -249,7 +250,7 @@ test("a server whose record is gone has ended", async () => {
 test("a record that cannot be read leaves what the event said, and the buttons work", async () => {
   const v = await serverLine({ job: 500 });
   assert.deepEqual([v.title(), v.facts(), v.buttons()],
-    ["Server running", [URL_P, "stops with this session", "?"], ["keep", "stop"]]);
+    ["Server running", [AT, "stops with this session", "?"], ["keep", "stop"]]);
   v.server.job = RECORD;
   await v.click("keep");
   assert.equal(v.title(), "Server kept running");
@@ -260,7 +261,7 @@ test("one server has one line, which follows its ports and never another job's",
   assert.ok(v.line.classList.contains("held"), "a stray click must not answer it");
   v.server.job = { ...RECORD, ports: [{ url: URL_P }, { url: "http://127.0.0.1:9" }] };
   await v.tell({ ...PORT, port: 9, url: "http://127.0.0.1:9" });
-  assert.equal(v.facts()[0], `${URL_P}, http://127.0.0.1:9`);
+  assert.equal(v.facts()[0], `${AT}, 127.0.0.1:9`);
   v.server.job = { ...RECORD, ports: [] };
   await v.tell({ ...PORT, open: false });
   assert.deepEqual(v.facts(), [CMD, "stops with this session", "?"], "a dead address stayed");

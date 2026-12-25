@@ -1327,7 +1327,7 @@ details[open] > summary > .step-open svg { transform: rotate(90deg); }
 .notice .buttons .btn-danger { color: var(--red); border-color: var(--border); }
 .notice .buttons .btn-danger:hover { color: #fff; border-color: var(--red); }
 .notice .modal-warn { width: 100%; margin: 4px 0; }
-.modal .notice { max-width: none; padding: 0; }
+.modal .notice { max-width: none; margin: 8px 0; padding: 0; }
 @media (max-width: 700px) {
   .notice .buttons { width: 100%; margin: 4px 0; }
   .notice .buttons button, .notice select { min-height: 36px; }
