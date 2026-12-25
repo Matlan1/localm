@@ -239,6 +239,16 @@ class TestTerminal:
         assert code == 1 and "admin" in out
         assert run("chat", admin["id"], "maybe")[0] == 2
 
+    def test_the_list_says_which_keys_can_chat(self, home, cli_runner, monkeypatch):
+        monkeypatch.delenv("COLUMNS", raising=False)
+        auth.create_key("phone", ["chat"])
+        auth.create_key("pictures", ["image"])
+        listed = cli_runner.invoke(main, ["key", "list"]).output
+        table = [[cell.strip() for cell in line.split("\u2502")]
+                 for line in listed.splitlines() if "\u2502" in line]
+        column = {row[2]: row[table[0].index("Chat")] for row in table[1:]}
+        assert column == {"phone": "yes", "pictures": "no"}, listed
+
     def test_create_says_when_the_key_cannot_chat_and_how_to_let_it(self, run):
         code, out = run("create", "pictures", "--scope", "image")
         made = auth.list_keys()[0]
