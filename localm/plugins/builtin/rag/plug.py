@@ -2054,10 +2054,11 @@ _DOCS_LOOK_S = 10.0
 async def rag_gone(name: str, request: Request):
     """What the collection holds that is no longer on disk: ``folders`` (``{"folder", "docs"}``),
     ``docs`` (flagged by a re-sync and gone now), ``drives``, the roots of these paths that are not
-    there themselves, and ``unsure``, the folders that did not answer. Only the owner gets the
+    there themselves, ``empty``, what was in a folder that is empty now (``{"folder", "docs", "folders"}``;
+    maybe a mount point without its drive), and ``unsure``, the folders that did not answer. Only the owner gets the
     folders without documents and those that did not answer."""
     from localm.inference._threadpool_timeout import ThreadCallTimeout, run_in_threadpool_bounded
-    from localm.rag.store import is_gone
+    from localm.rag.store import emptied, is_gone
     coll = await _get_collection_off_loop(name)
     _require_rag_confinement(name, request)
 
@@ -2076,12 +2077,16 @@ async def rag_gone(name: str, request: Request):
     folders = {f: d for f, d in folders.items() if owner or d}
     drives: list = []
     looked: dict = {}
+    near: dict = {}
+    empty: dict = {}
 
     def look_at_docs() -> None:
         drives.extend(a for a in sorted({Path(p).anchor for p in [*folders, *flagged]})
                       if not a.startswith("\\\\") and is_gone(a))
-        for d in flagged:
-            looked[d] = is_gone(d)
+        for d in [*folders, *flagged]:
+            looked[d] = d in folders or is_gone(d)
+            if looked[d] and (at := emptied(d)):
+                near[d] = at
 
     try:
         await run_in_threadpool_bounded(look_at_docs, timeout=_DOCS_LOOK_S)
@@ -2089,8 +2094,12 @@ async def rag_gone(name: str, request: Request):
         pass   # the documents without an answer are named by their folders in *unsure*
     states = {d: looked.get(d) for d in flagged}
     unsure += sorted({str(Path(d).parent) for d, state in states.items() if state is None})
-    return {"folders": [{"folder": f, "docs": d} for f, d in folders.items()],
-            "docs": [d for d in flagged if states[d]], "drives": list(drives), "unsure": unsure if owner else []}
+    for p, at in list(near.items()):
+        entry = empty.setdefault(at, {"folder": at, "docs": [], "folders": []})
+        entry["folders"] += [p] if p in folders and p != at else []
+        entry["docs"] += folders.pop(p, [p])
+    return {"folders": [{"folder": f, "docs": d} for f, d in folders.items()], "empty": list(empty.values()),
+            "docs": [d for d in flagged if states[d] and d not in near], "drives": list(drives), "unsure": unsure if owner else []}
 
 
 @_router.post("/api/rag/collections/{name}/remove-gone")

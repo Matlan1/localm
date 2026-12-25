@@ -4,6 +4,8 @@ folder that does not answer for a deleted one, and removed exactly as listed."""
 import errno
 import os
 import shutil
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -50,7 +52,7 @@ def _remove(client, **what):
 
 
 def test_nothing_is_gone_when_everything_is_there(kb):
-    assert _look(kb[0]) == {"folders": [], "docs": [], "drives": [], "unsure": []}
+    assert _look(kb[0]) == {"folders": [], "docs": [], "drives": [], "unsure": [], "empty": []}
 
 
 def test_missing_documents_are_removed_all_at_once_and_no_other(kb):
@@ -124,13 +126,90 @@ def test_a_folder_that_answers_slowly_is_not_gone_and_holds_nothing(kb, monkeypa
     assert [os.path.basename(f["folder"]) for f in gone["folders"]] == ["rivers"]
 
 
-def test_an_empty_mount_point_is_not_gone(kb, monkeypatch):
+def _empty(folder):
+    for name in NAMES:
+        (folder / name).unlink()
+
+
+def test_an_empty_folder_is_named_as_empty_and_nothing_is_marked(kb):
     client, boats, _rivers = kb
-    shutil.rmtree(boats)
-    boats.mkdir()
-    monkeypatch.setattr(os.path, "ismount", lambda p: os.path.basename(str(p)) == "boats")
+    _empty(boats)
+    before = _look(client)
+    result = Collection("kb").resync()
+    assert result["missing"] == [] and [r["root"] for r in result["unavailable_roots"]] == [str(boats)]
+    assert _look(client) == before
+    assert before == {"folders": [], "docs": [], "drives": [], "unsure": [], "empty": [
+        {"folder": str(boats), "docs": [str(boats / n) for n in NAMES], "folders": []}]}
+    assert _remove(client, docs=before["empty"][0]["docs"], folders=before["empty"][0]["folders"]) == {"removed": 6, "kept": []}
+    assert _docs() == set() and str(boats) in Collection("kb").roots()
+    assert Collection("kb").resync()["unavailable_roots"] == []
+
+
+def test_a_folder_and_files_inside_an_emptied_one_are_named_with_it(kb):
+    client, boats, rivers = kb
+    for parent in ("drive", "part"):
+        (rivers / parent / "deep").mkdir(parents=True)
+        (rivers / parent / "deep" / "x.txt").write_text(parent, encoding="utf-8")
+    Collection("kb").add_paths([rivers, rivers / "drive" / "deep"])
+    for parent in ("drive", "part"):
+        shutil.rmtree(rivers / parent / "deep")
+    Collection("kb").resync()
     gone = _look(client)
-    assert [os.path.basename(f) for f in gone["unsure"]] == ["boats"] and gone["folders"] == [] and gone["docs"] == []
+    assert gone["folders"] == gone["docs"] == gone["unsure"] == []
+    assert {e["folder"]: (e["docs"], e["folders"]) for e in gone["empty"]} == {
+        str(rivers / parent): ([str(rivers / parent / "deep" / "x.txt")], [str(rivers / "drive" / "deep")] if parent == "drive" else [])
+        for parent in ("drive", "part")}
+
+
+def test_a_folder_that_could_not_be_looked_into_is_not_empty(kb, monkeypatch):
+    client, boats, _rivers = kb
+    real = Path.iterdir
+
+    def refused(self):
+        if self.name == "boats":
+            raise PermissionError(errno.EACCES, "no", str(self))
+        return real(self)
+
+    monkeypatch.setattr(Path, "iterdir", refused)
+    gone = _look(client)
+    assert gone["empty"] == gone["folders"] == gone["docs"] == [] and gone["unsure"] == [str(boats)]
+
+
+@pytest.mark.skipif(sys.platform != "linux" or os.environ.get("GITHUB_ACTIONS") != "true",
+                    reason="mounts a file system, which only the machines at GitHub are for")
+@pytest.mark.parametrize("inside", ["", "docs"])
+def test_a_drive_taken_away_marks_nothing_and_comes_back_whole(kb, tmp_path, inside):
+    client, _boats, _rivers = kb
+    drive, image = tmp_path / "usb", tmp_path / "usb.img"
+    drive.mkdir()
+
+    def run(*command):
+        subprocess.run(["sudo", "-n", *command], check=True, capture_output=True, timeout=60)
+
+    with open(image, "wb") as f:
+        f.truncate(16 * 1024 * 1024)
+    subprocess.run(["mkfs.ext4", "-q", "-F", "-O", "^has_journal", str(image)], check=True, capture_output=True, timeout=60)
+    run("mount", "-o", "loop", str(image), str(drive))
+    try:
+        run("rm", "-rf", str(drive / "lost+found"))
+        run("chown", str(os.getuid()), str(drive))
+        folder = drive / inside
+        folder.mkdir(exist_ok=True)
+        (folder / "far.txt").write_text("the lighthouse on the drive", encoding="utf-8")
+        Collection("kb").add_paths([folder])
+        assert os.path.ismount(drive) and _look(client)["empty"] == []
+        run("umount", str(drive))
+        assert drive.is_dir() and not os.path.ismount(drive) and not any(drive.iterdir())
+        result = Collection("kb").resync()
+        assert result["missing"] == [] and [r["root"] for r in result["unavailable_roots"]] == [str(folder)]
+        gone = _look(client)
+        assert gone["folders"] == gone["docs"] == [] and gone["empty"] == [
+            {"folder": str(drive), "docs": [str(folder / "far.txt")], "folders": [str(folder)] if inside else []}]
+        run("mount", "-o", "loop", str(image), str(drive))
+        assert Collection("kb").resync()["unavailable_roots"] == [] and _look(client)["empty"] == []
+        assert "lighthouse" in Collection("kb").query("lighthouse")[0]["text"]
+    finally:
+        subprocess.run(["sudo", "-n", "umount", str(drive)], capture_output=True, timeout=60)
 
 
 def test_a_drive_that_is_not_there_is_named_for_its_folders_and_files(kb, monkeypatch):
@@ -287,18 +366,6 @@ def test_a_file_that_is_back_keeps_only_the_record_of_its_own_folder(kb):
     answer = _remove(client, docs=docs, folders=[str(boats), str(rivers)])
     assert answer == {"removed": 11, "kept": [str(rivers / NAMES[0]), str(rivers)]}
     assert Collection("kb").roots() == [str(rivers)]
-
-
-def test_an_emptied_folder_is_not_offered_only_its_flagged_files(kb):
-    client, boats, _rivers = kb
-    for name in NAMES:
-        (boats / name).unlink()
-    assert _look(client) == {"folders": [], "docs": [], "drives": [], "unsure": []}
-    Collection("kb").resync()
-    gone = _look(client)
-    assert gone["folders"] == gone["unsure"] == [] and len(gone["docs"]) == 6
-    _remove(client, docs=gone["docs"])
-    assert _docs() == set() and str(boats) in Collection("kb").roots()
 
 
 def test_the_sync_of_a_collection_works_again_after_a_missing_drive_is_removed(kb, monkeypatch):

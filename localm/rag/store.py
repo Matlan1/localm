@@ -639,11 +639,11 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             self._drop_left_out(key)
 
     def folder_is_gone(self, folder: str) -> Optional[bool]:
-        """:func:`is_gone` for one of :meth:`roots`: True for a file in its place too, None for a
-        mount point without its drive too."""
+        """:func:`is_gone` for one of :meth:`roots`: True for a file in its place and for an
+        empty folder with documents in the collection too."""
         state = is_gone(folder)
         if state is False:
-            return None if self._unmounted_reason(Path(folder)) else os.path.isfile(folder)
+            return os.path.isfile(folder) or bool(self._unmounted_reason(Path(folder))) and (bool(emptied(folder)) or None)
         return state
 
     def gone_folders(self, states: dict) -> tuple[dict, list, list]:
@@ -706,6 +706,16 @@ _GONE_LOOK_S = 10.0
 
 def _under(path: str, folder: str) -> bool:
     return Path(os.path.normcase(path)).is_relative_to(os.path.normcase(folder))
+
+
+def emptied(path: str) -> Optional[str]:
+    """The nearest folder at or above *path* that is there, when nothing is in it, as in a mount point
+    without its drive. None for any other, and when that cannot be told."""
+    try:
+        near = next(p for p in (Path(path), *Path(path).parents) if is_gone(str(p)) is not True)
+        return None if any(near.iterdir()) else str(near)
+    except (OSError, StopIteration):
+        return None
 
 
 def is_gone(path: str) -> Optional[bool]:

@@ -1527,6 +1527,8 @@
   "knowledge.gone.kept.one": "{count} Eintrag wurde nicht entfernt, weil die Datei oder der Ordner wieder da ist oder LocaLM nicht nachsehen konnte.",
   "knowledge.gone.kept.other": "{count} Einträge wurden nicht entfernt, weil die Dateien oder Ordner wieder da sind oder LocaLM nicht nachsehen konnte.",
   "knowledge.gone.unsure": "Auf den Ordner {folder} konnte LocaLM gerade nicht zugreifen. Seine Dokumente zählen deshalb nicht als fehlend.",
+  "knowledge.gone.empty.one": "Der Ordner {folder} ist leer. {count} Dokument lag darin. Ist vielleicht nur das Laufwerk nicht verbunden?",
+  "knowledge.gone.empty.other": "Der Ordner {folder} ist leer. {count} Dokumente lagen darin. Ist vielleicht nur das Laufwerk nicht verbunden?",
   "knowledge.info.documents": "Dokumente",
   "knowledge.info.keyFile": "Schlüsseldatei, nur Sie können sie durchsuchen",
   "knowledge.info.keysInside": "enthält Schlüsseldateien, nur Sie können den Inhalt durchsuchen",

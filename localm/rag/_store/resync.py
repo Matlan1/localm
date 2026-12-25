@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import os
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Optional
@@ -191,15 +190,12 @@ class _CollectionResync(_CollectionLeftOut):
         """Why *root* looks like an UNMOUNTED mount point, or None if it is fine.
 
         ``is_dir()`` cannot see this on POSIX: unmounting leaves the mount point
-        behind as an ordinary, existing, EMPTY directory.
+        behind as an ordinary, existing, EMPTY directory, no mount any more.
 
-        All three conditions are required and none is sufficient alone: *root*
-        is a mount point, it is empty, and this collection holds documents
+        Both are required: *root* is empty, and this collection holds documents
         indexed under it.
         """
         try:
-            if not os.path.ismount(root):
-                return None
             if next(root.iterdir(), None) is not None:
                 return None
         except OSError:
@@ -209,8 +205,7 @@ class _CollectionResync(_CollectionLeftOut):
                     "permission denied)")
         if not self._has_docs_under(root):
             return None
-        return ("the indexed folder is an empty mount point, so its drive or "
-                "share appears to be unmounted")
+        return "the indexed folder is empty, so its drive or share may be unmounted"
 
     def _has_docs_under(self, root: Path) -> bool:
         """True when at least one indexed document's source lives under *root*.
