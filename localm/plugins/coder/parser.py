@@ -175,6 +175,8 @@ def call_head_fragment_start(text: str) -> int:
     m = _RE_HEAD_FRAGMENT.search(stripped)
     if m is None or _in_spans(_code_spans(stripped), m.start()):
         return -1
+    if m.group()[1:].strip() == '"' and stripped[stripped.rfind("\n", 0, m.start()) + 1:m.start()].count('"') % 2:
+        return -1       # the quote closes one that was opened before the brace
     return m.start()
 
 

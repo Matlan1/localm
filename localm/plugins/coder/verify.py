@@ -128,7 +128,7 @@ def _missing_program(command: VerifyCommand, work_dir: Path) -> Optional[str]:
 
 
 def run_verify(command: VerifyCommand, work_dir: Path,
-               cancel: Optional[Callable[[], bool]] = None) -> VerifyOutcome:
+               cancel: Optional[Callable[[], bool]] = None, fetching: Optional[list[str]] = None) -> VerifyOutcome:
     """Run the verification *command* in *work_dir*; return (exit_code, output).
 
     A STRING command is run through the platform shell wrapper (the same list
@@ -138,7 +138,7 @@ def run_verify(command: VerifyCommand, work_dir: Path,
     them into a shell string would break on an interpreter path containing
     spaces. Either way the harness - not the model - runs it, so its exit code is
     an un-gameable judge of success. A list or a :class:`FoundCommand` downloads nothing
-    (``own_run``); when it would, or ends for want of a package, it counts as not started.
+    (``own_run``); when it would (*fetching*: changed build files that do), or lacks a package, it counts as not started.
 
     There is no time limit. A command that prints nothing and uses no CPU for
     ``CHECK_IDLE_TIMEOUT_S`` seconds is ended (:func:`stopped`), and so is one whose
@@ -154,7 +154,7 @@ def run_verify(command: VerifyCommand, work_dir: Path,
     if own:
         tool, words = test_program(command) or "", [str(part) for part in (command if isinstance(command, list) else (
             word.strip("\"'") for word in shlex.split(str(command).rpartition(" && ")[2], posix=sys.platform != "win32")))]
-        if why := own_run.cannot_start(work_dir, tool, " ".join(words[1:]) if tool == "deno" else words[0]):
+        if why := own_run.cannot_start(work_dir, tool, " ".join(words[1:]) if tool == "deno" else words[0], [work_dir / f for f in fetching or ()]):
             return VerifyOutcome(125, why, launch_failed=True, why=why)
         command, variables = own_run.offline(command if isinstance(command, str) else words, work_dir)
     result = run_subprocess(command, work_dir, timeout=None, cancel=cancel,

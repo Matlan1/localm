@@ -1766,6 +1766,20 @@ def _runner_of(cmd: list[str], cwd: Path) -> tuple[str, str]:
         name != "node" or "--test" in script.split())), script or "the test script")
 
 
+# A name without blanks in every tool: with "::", of a Go test, or dotted with at least three parts.
+_NAME_ALONE = re.compile(r"\w+(?:::\w+)+|(?:Test|Fuzz|Example)[A-Z\d_]\w*(?:/\S+)?|[^\W\d][\w$]*(?:\.[^\W\d][\w$]*){2,}")
+
+
+def _test_names(tests: str, folders: Sequence[Path]) -> list[str]:
+    """The names in *tests*, one on each line. A line is several names when each of its words is one by itself: a test file
+    that is in one of the *folders*, also with ``::`` and a test behind it, or a ``_NAME_ALONE``."""
+    def alone(word: str) -> bool:
+        return bool(_NAME_ALONE.fullmatch(word)) or word.count("[") == word.count("]") and not is_unc_or_device_path(word) and any(
+            (folder / word.partition("::")[0]).is_file() for folder in folders)
+    lines = [(line, re.findall(r"[^\s,]+", line)) for line in map(str.strip, tests.splitlines()) if line]
+    return list(dict.fromkeys(name for line, words in lines for name in (words if len(words) > 1 and all(map(alone, words)) else [line])))
+
+
 def _run_named(cwd: Path, runner: str, path: str, extra_args: str, names: list[str], cancel, changed=None) -> ToolResult:
     """Run the tests *names*, each as its tool printed it. pytest and Meson run nothing when one of them is not there:
     the others then run without it. A green run that does not show which of them ran is repeated for each of
@@ -1790,7 +1804,7 @@ def _run_named(cwd: Path, runner: str, path: str, extra_args: str, names: list[s
     nothing = done.tests_state == NONE or done.summary == "tests no tests found" or bool(listed and listed.parts and not listed.all)
     missing += names if nothing else not_shown(done.test_output, names) if done.tests_ran else []
     ran = {"runner": runner, "path": path, "extra_args": extra_args, "tests": "\n".join(n for n in names if n not in missing or nothing)}
-    said = f"No test found with the name: {', '.join(missing)}. Write a name as a run prints it." if missing else ""
+    said = f"No test found with the name: {', '.join(missing)}. Write a name as a run prints it, one name per line." if missing else ""
     as_class = [name for name in names if not (listed and name in listed.passed) and (re.search('["%]', name) or " > " in name and testpicks.gradle([name])[-1] == name.split(" > ")[0])]
     if not said and as_class and done.tests_ran and "<runner>gradle</runner>" in done.output:
         said = f"Gradle cannot pick a test by its display name, so its class ran. That does not show that {', '.join(as_class)} ran."
@@ -1910,9 +1924,9 @@ def tool_run_tests(
     """
     if isinstance(tests, (list, tuple)):
         tests = "\n".join(map(str, tests))
-    names = list(dict.fromkeys(line.strip() for line in str(tests or "").splitlines() if line.strip()))
     try:
         _check_test_paths(cwd, path, extra_args)
+        names = _test_names(str(tests or ""), (cwd, cwd / path))
         for name in names:
             _check_test_paths(cwd, name.split("::")[0], "")
     except ValueError as e:

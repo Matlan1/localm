@@ -214,6 +214,108 @@ def test_a_name_that_holds_blanks_stays_one_argument(tmp_path, programs):
     assert programs.ran[0][0][-1] == "^(group with  blanks)$"
 
 
+_FILES = {"app/[id]/a.test.ts": "", "tests/test_add.py": "", "tests/test_mean.py": "", "a.test.js": "", "back/test_b.py": ""}
+
+
+@pytest.mark.parametrize("tests, names", [
+    ("tests/test_add.py tests/test_mean.py", ["tests/test_add.py", "tests/test_mean.py"]),
+    ("tests/test_add.py, tests/test_mean.py", ["tests/test_add.py", "tests/test_mean.py"]),
+    ("tests/test_add.py,a.test.js\ntest_x", ["tests/test_add.py", "a.test.js", "test_x"]),
+    ("tests/test_add.py::test_add tests/test_mean.py::T::test_m[1-2]", ["tests/test_add.py::test_add", "tests/test_mean.py::T::test_m[1-2]"]),
+    ("test_b.py tests/test_add.py", ["test_b.py", "tests/test_add.py"]),
+    ("app/[id]/a.test.ts a.test.js", ["app/[id]/a.test.ts", "a.test.js"]),
+    ("tests::adds parse::tests::reads", ["tests::adds", "parse::tests::reads"]),
+    ("TestAdd TestMean/of_nothing", ["TestAdd", "TestMean/of_nothing"]),
+    ("tests.test_a.T.test_x shop.CartTest.adds", ["tests.test_a.T.test_x", "shop.CartTest.adds"]),
+])
+def test_names_on_one_line_that_can_be_nothing_else_are_taken_apart(tmp_path, tests, names):
+    assert shell._test_names(tests, (_put(tmp_path, _FILES), tmp_path / "back")) == names
+
+
+@pytest.mark.parametrize("name", [
+    "adds two numbers", "tests/test_add.py::test_x[a b]", "tests/test_add.py::test_x[a tests/test_mean.py]",
+    "tests/test_add.py::test_x[a tests/test_mean.py::b]", "tests/test_add.py adds",
+    "tests/test_add.py tests/test_gone.py", "a.test.js > adds", "group \u203a TestAdd", "Test Example", "Math.max Math.min", "1.2.3 2.0.0",
+    "test_x (tests.test_a.T.test_x)", "src/lib.rs - adds (line 3)", "N.T.Adds(a: 1, b: 2)", "tests",
+])
+def test_every_other_line_stays_one_name(tmp_path, name):
+    assert shell._test_names(name, (_put(tmp_path, _FILES),)) == [name]
+
+
+def test_no_network_path_is_looked_up_for_a_name(tmp_path, programs):
+    looked = []
+
+    class Folder:
+        def __truediv__(self, word):
+            looked.append(word)
+            return tmp_path / "none"
+    assert shell._test_names(r"//host/share/a.py \\host\share\b.py", (Folder(),)) == [r"//host/share/a.py \\host\share\b.py"] and not looked
+    result = shell.tool_run_tests(_put(tmp_path, _FILES), path="//host/share", tests="a.py b.py")
+    assert not result.ok and not programs.ran and "outside the project" in result.output
+
+
+@pytest.fixture
+def calc(tmp_path, monkeypatch):
+    """A project with real pytest in which one test of each of two files has failed, and what runs its tests again."""
+    if (python := shell.find_project_python(tmp_path)).python is None:
+        pytest.skip(python.reason)
+    real = shell.run_subprocess
+    red = "from calc import add\n\ndef test_{}():\n    assert add(1, 2) == 3\n"
+    project = _Project(tmp_path, monkeypatch, "calc.py", **{"pytest.ini": "[pytest]\npythonpath = .\n", "test_one.py": red.format("one"),
+                                                          "test_two.py": red.format("two"), "test_not_asked.py": "def test_not_asked():\n    pass\n"})
+    project.agent.auto_approve = True
+    monkeypatch.setattr(shell, "run_subprocess", real)
+
+    def run(**args):
+        return project.agent._execute_tool(ToolCall("run_tests", args, "", 0, 0), interactive=False)
+    (tmp_path / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    assert "2 failed, 1 passed" in run().output and project.tests.open_reds()
+    (tmp_path / "calc.py").write_text("def add(a, b):\n    return a  +  b\n")
+    return project, run
+
+
+def test_two_test_files_on_one_line_run_and_close_what_failed_in_them(calc):
+    project, run = calc
+    result = run(tests="test_one.py test_two.py")
+    assert result.ok and result.tests_ran and "not_asked" not in result.output, result.output
+    assert {name for ran, _ in result.runs for name in ran["tests"].splitlines()} == {"test_one.py", "test_two.py"}
+    assert not project.tests.open_reds()
+    assert {file for ran in project.tests.runs.values() for file in ran.files} == {"test_one.py", "test_two.py"}
+
+
+def test_a_file_given_by_name_closes_only_what_failed_in_it(calc):
+    project, run = calc
+    assert run(tests="test_one.py").ok
+    assert [red.names for red in project.tests.open_reds()] == [{"test_two.py::test_two"}] and not project.proven()
+
+
+@pytest.mark.parametrize("ways", [[{"tests": "test_one.py test_two.py"}], [{"path": "test_one.py"}, {"path": "test_two.py"}]])
+def test_a_failed_test_that_was_taken_out_of_its_file_is_named_as_with_a_path(calc, ways):
+    project, run = calc
+    (project.folder / "test_one.py").write_text("def test_other():\n    pass\n")
+    assert all(run(**way).ok for way in ways)
+    assert not project.tests.open_reds() and project.tests.weakened() == {"test_one.py": ["assert add(1, 2) == 3"]}
+
+
+@pytest.mark.parametrize("args, files", [
+    ({"tests": "test_one.py"}, {"test_one.py"}), ({"tests": "test_one.py::test_one"}, set()), ({"tests": "test_gone.py"}, set()),
+    ({"tests": "test_one.py", "path": "test_two.py"}, {"test_two.py"}), ({"tests": "a.test.js"}, set()),
+])
+def test_only_a_whole_python_file_counts_as_a_file_that_ran(tmp_path, monkeypatch, args, files):
+    project = _Project(tmp_path, monkeypatch, "calc.py", **{"pytest.ini": "[pytest]\n", "test_one.py": "def test_one(): pass\n",
+                                                          "test_two.py": "def test_two(): pass\n", "a.test.js": ""})
+    project.tests.record("run_tests", args, {"state": "passed"}, "<runner>pytest</runner>\n1 passed in 0.1s\n")
+    [run] = project.tests.runs.values()
+    assert run.files == files and run.part == (args["tests"] != "test_one.py" or "path" in args)
+
+
+def test_the_model_reads_that_each_name_has_its_own_line(tmp_path, programs):
+    from localm.plugins.coder.tools.registry import TOOL_REGISTRY
+    assert "one name per line" in TOOL_REGISTRY["run_tests"].params["tests"]["description"]
+    programs.said = [(_CARGO_OK.replace("test tests::adds ... ok\n", "").replace("1 passed", "0 passed"), 0)]
+    assert "one name per line" in shell.tool_run_tests(_put(tmp_path, {"Cargo.toml": ""}), tests="tests::gone").output
+
+
 def test_a_name_that_passed_is_green(tmp_path, programs):
     programs.said = [(_CARGO_OK, 0)]
     result = shell.tool_run_tests(_put(tmp_path, {"Cargo.toml": ""}), tests="tests::adds")

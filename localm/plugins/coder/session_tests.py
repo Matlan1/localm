@@ -664,7 +664,7 @@ class SessionTests:
                complete: str = "", runner: str = "", took: float = 0.0,
                began: Optional[dict] = _NOW, found: bool = False) -> None:
         """Take in one test run (*run* is ``agent.execution.read_test_run``'s
-        answer, or has the state ``unknown`` when its result could not be read).
+        answer, or has the state ``unknown`` when its result could not be read, "no test ran" when it ended with 0 without one).
 
         *output* is what the model was shown; the run's state and *complete*, all
         it printed, become ``last_run`` (*output* when *complete* is empty).
@@ -672,19 +672,24 @@ class SessionTests:
         *began* the files (``look``) before it, None when not known. *found* is True for the command localm found for
         the project, which runs all its tests whatever its words are."""
         from .testcalls import _ASSIGNMENT, _split, entered_folder, run_words, runner_call
+        from .testresults import read_failed
         from .testrunners import _makefile_target
         text, printed = complete or output or "", f"{output or ''}\n{complete}"
         ended = self.look()
         began = ended if began is _NOW else began
         self.last_run, self.last_began = (run["state"], text, tool), began
         self.unclear.clear()
-        if run["state"] not in ("passed", "failed", "did not finish"):
+        built = run == {"state": "unknown", "detail": "no test ran"}
+        if run["state"] not in ("passed", "failed", "did not finish") and not built:
             return
         command, label = str(args.get("command") or ""), re.search(r"<runner>([^<]*)</runner>", printed)
+        asked = set(str(args.get("tests") or "").splitlines())
         if tool == "run_tests":
             runner = runner or (label.group(1) if label else "")
             everything = "./..." if runner.startswith("go") else ""
             where = args.get("path")
+            files = {name for name in asked if re.fullmatch(r"[^\s:]+\.py", name) and (self.cwd / name).is_file()} if where in (None, "", ".", "./") else set()
+            asked, everything = asked - files, " ".join(sorted(files)) or everything
             command = f"pytest {everything if where in (None, '', '.', './') else where} {args.get('extra_args') or ''}"
         base, command = entered_folder(command, self.cwd)
         call = runner_call(command)
@@ -695,7 +700,6 @@ class SessionTests:
             runner, command = "make test", " ".join(_without_neutral(command))
         words = run_words(command)
         entered = [part.strip("( ") for part in moved if re.match(r"[\s(]*(?:cd|pushd)\s", part)]
-        asked = set(str(args.get("tests") or "").splitlines())
         what = " ".join([*entered, *words[0], *sorted(asked)]) if words else str(args)
         if by_make and words:
             folder = args.get("path") or "."
@@ -707,6 +711,9 @@ class SessionTests:
                       detail=run.get("detail", ""), text=text, began=began,
                       ended=None if began is None else ended, took=took, part=words is None or bool(entered))
         kept, unsure = words or ([], [])
+        if built:       # the same run is no longer red when the code did not compile then and no test ran
+            self.runs = {key: red for key, red in self.runs.items() if key != new.key or read_failed(command, red.text)[1] != "the code does not compile, no test ran"}
+            return
         new.own_way = (new.part or base.resolve() != self.cwd.resolve() or any(map(_ASSIGNMENT.match, kept))
                        or bool(re.match(r"tox|nox|\w*make |just ", runner)))
         picks, by_name, left_out, place = False, False, False, list(kept)

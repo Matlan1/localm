@@ -5,10 +5,12 @@ person's answers are scripted."""
 from __future__ import annotations
 
 import sys
+import threading
+import time
 
 import pytest
 
-from localm.plugins.coder import display, verify
+from localm.plugins.coder import display, predone_checks, verify
 from localm.plugins.coder.cli import _run_goal_loop, repl
 from localm.plugins.coder.confirm import mark_unanswered
 from localm.plugins.coder.parser import ToolCall
@@ -223,6 +225,75 @@ def test_a_stop_during_the_question_is_no_refusal(tmp_path):
     agent.run_task("Fix add in calc.py")
     assert _told(agent) == ["run_shell was not run: the run is stopping."] and _ran(tmp_path) == 0
     assert [e["outcome"] for e in events if e["type"] == "tool_result"][-1] == "not_run"
+
+
+_STOP = "[circuit breaker: you rejected the last 4 actions"
+_OTHER = [_xml("run_shell", command=f"mkdir out{n}") for n in range(4)]
+
+
+@pytest.mark.parametrize("refused", [[_TEST] * 4, _OTHER], ids=["test runs", "other commands"])
+@pytest.mark.parametrize("check, name, end", [(_CHECK, _NAME, "passed"), (_FAILS, _FAILS_NAME, "failed")])
+def test_after_four_refusals_the_check_the_person_allowed_runs_once_and_the_model_gets_no_turn(tmp_path, refused, check, name, end):
+    agent, said = _start(tmp_path, [_FIX, *refused, _DONE], True, verify_cmd=check), []
+    emit = agent._emit
+    agent._emit = lambda kind, **data: said.append(str(data.get("text", ""))) or emit(kind, **data)
+    answer = agent.run_task("fix add in calc.py")
+    assert answer.startswith(_STOP) and _ran(tmp_path) == 1 and agent._last_verify_state == end and not agent.last_run_ok
+    assert len(agent.backend.calls) == 6 and f"verification: running `{name}`" in said
+    assert (f'your check "{name}" fails (exit 1)' in answer) is (end == "failed")
+
+
+def test_a_check_that_failed_before_the_refusals_is_not_sent_back_again(tmp_path):
+    agent = _start(tmp_path, [_FIX, _DONE, _write(_RIGHT + "# more\n"), *[_TEST] * 4, _DONE], True, verify_cmd=_FAILS)
+    answer = agent.run_task("fix add in calc.py")
+    assert answer.startswith(_STOP) and _ran(tmp_path) == 2 and len(agent.backend.calls) == 8 and "fails (exit 1)" in answer
+
+
+@pytest.mark.parametrize("replies, said, task", [
+    ([_FIX, *_OTHER], False, ""), (_OTHER, True, ""), ([_FIX, *_OTHER], True, ". Do not run anything.")],
+    ids=["the person said no", "nothing was changed", "an order to run nothing"])
+def test_after_four_refusals_nothing_runs_that_would_not_run_at_a_normal_end(tmp_path, replies, said, task):
+    agent, asked = _start(tmp_path, [*replies, _DONE], said), []
+    agent.checks_asker = lambda names: asked.append(names) or (True, False)
+    assert agent.run_task("fix add in calc.py" + task).startswith(_STOP) and not _ran(tmp_path) and not asked
+
+
+def test_an_open_question_is_not_asked_again_after_four_refusals(tmp_path):
+    agent, asked = _start(tmp_path, [_FIX, *_OTHER, _DONE]), []
+    agent.checks_asker = lambda names: asked.append(len(agent.backend.calls))
+    assert agent.run_task("fix add in calc.py").startswith(_STOP) and not _ran(tmp_path) and asked == [2]
+
+
+def test_a_person_who_is_asked_before_every_run_is_not_asked_again_after_four_refusals(tmp_path):
+    agent = _start(tmp_path, [_FIX, *_OTHER, _DONE], True, auto_approve=True, always_confirm={"run_shell"})
+    assert agent.run_task("fix add in calc.py").startswith(_STOP) and not _ran(tmp_path)
+
+
+def test_stop_ends_the_check_that_runs_after_four_refusals(tmp_path):
+    waits = [sys.executable, "-c", "import time; open('ran.txt', 'a').write('x'); time.sleep(60)"]
+    agent, began = _start(tmp_path, [_FIX, *[_TEST] * 4, _DONE], True, verify_cmd=waits), time.monotonic()
+
+    def press():
+        while not _ran(tmp_path) and time.monotonic() - began < 30:
+            time.sleep(0.05)
+        agent.request_stop()
+    threading.Thread(target=press, daemon=True).start()
+    answer = agent.run_task("fix add in calc.py")
+    assert answer.startswith(_STOP) and time.monotonic() - began < 45 and agent._user_stopped and agent._last_verify_state == "inconclusive"
+
+
+def test_after_four_refusals_the_linters_run_too_and_what_they_find_is_named(tmp_path, monkeypatch):
+    ran = []
+
+    def checks(cwd, files, **options):
+        ran.append(files)
+        return predone_checks.LintRun("failed", ["mypy"], frozenset({"calc.py:1: error: wrong"}))
+    monkeypatch.setattr(predone_checks, "run_checks", checks)
+    monkeypatch.setattr(predone_checks, "check_places", lambda *_args: [tmp_path])
+    agent = _start(tmp_path, [_FIX, *[_TEST] * 4, _DONE], True)
+    answer = agent.run_task("fix add in calc.py")
+    assert answer.startswith(_STOP) and ran == [["calc.py"]] and _ran(tmp_path) == 1 and len(agent.backend.calls) == 6
+    assert "[lint] mypy still reports 1 problem(s) after 0 fix attempt(s): calc.py:1: error: wrong" in answer
 
 
 def test_a_declined_command_that_is_no_test_run_is_unchanged(tmp_path):
