@@ -14,9 +14,9 @@ Tools exposed (always, unless noted):
     chat             - generate a response with a local model
     list_models      - registered model names with type and size (read-only)
     system_stats     - live CPU/RAM/VRAM/GPU load, for judging model/quant fit (read-only)
-    search_models    - search HuggingFace for GGUF repos (read-only)
-    list_model_files - a repo's GGUF files with quant/size/VRAM-fit (read-only)
-    pull_model       - download + register + (optionally) load a GGUF
+    search_models    - search HuggingFace for GGUF repos, or CivitAI (read-only)
+    list_model_files - the files of a repo or CivitAI version (read-only)
+    pull_model       - download + register + (optionally) load a model
     setup_embeddings - install the on-device embedding model
     remove_model     - remove a model, deleting its file if under the models dir (destructive)
     run_doctor       - run localm doctor and return the report (read-only)

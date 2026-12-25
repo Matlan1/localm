@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""MCP tools over the model inventory: listing, HuggingFace discovery, pull,
+"""MCP tools over the model inventory: listing, HuggingFace and CivitAI discovery, pull,
 embedding-model setup, and removal."""
 
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 from localm.pathsafe import is_unc_or_device_path
@@ -12,23 +13,65 @@ from localm.pathsafe import is_unc_or_device_path
 from ..server import EngineCache, _quiet_stdout, _text_result, bool_arg
 
 
-# HuggingFace repos pull_model's MCP-client-supplied `repo` may target
-# directly. An already-registered model's own source is accepted too - see
-# _known_pull_repo().
-KNOWN_PULL_REPOS = frozenset({
-    "bartowski/Qwen2.5-7B-Instruct-GGUF",
-    "TheBloke/Mixtral-8x7B-v0.1-GGUF",
-})
+# What `repo` may be: owner/name with an optional @revision, or a CivitAI version id with
+# an optional file id.
+_HF_REPO = re.compile(r"[A-Za-z0-9][\w.-]*/[A-Za-z0-9_][\w.-]*(@[^\s:]+)?", re.ASCII)
+_CIVITAI = re.compile(r"civitai:(\d+)(:\d+)?", re.ASCII)
+_NOT_A_SOURCE = ("'repo' must be a HuggingFace repository ('owner/name') or a CivitAI version "
+                 "('civitai:VERSION', from search_models).")
+_MOST_VERSIONS = 10
 
 
-def _known_pull_repo(repo: str) -> bool:
-    """True when *repo* is in KNOWN_PULL_REPOS, or matches an
-    already-registered model's HuggingFace source."""
-    if repo in KNOWN_PULL_REPOS:
-        return True
-    from localm.config import load_registry
-    reg = load_registry()
-    return any(info.get("source") == f"hf:{repo}" for info in reg.values())
+def _civitai_row(item: dict) -> dict:
+    """The search result *item* of CivitAI without its descriptions and pictures."""
+    versions = [v for v in item.get("modelVersions") or [] if isinstance(v, dict)]
+    return {"name": item.get("name"), "type": item.get("type"), "nsfw": item.get("nsfw") is True,
+            "downloads": (item.get("stats") or {}).get("downloadCount"),
+            "more_versions": max(0, len(versions) - _MOST_VERSIONS),
+            "versions": [{"repo": f"civitai:{v.get('id')}", "name": v.get("name"),
+                          "base_model": v.get("baseModel")} for v in versions[:_MOST_VERSIONS]]}
+
+
+def _civitai_file(repo: str, f: dict) -> dict:
+    """One file of a CivitAI version, with what pull_model takes for it."""
+    pull = {"repo": repo, "file": str(f.get("id"))}
+    return {"name": f.get("name"), "size_bytes": int((f.get("sizeKB") or 0) * 1024),
+            "format": (f.get("metadata") or {}).get("format"), "older_format": f["legacy"],
+            "civitai_virus_scan": f.get("virusScanResult"),
+            "civitai_code_scan": f.get("pickleScanResult"),
+            "pull": {**pull, "legacy_formats": True} if f["legacy"] else pull}
+
+
+def _held(spec: str) -> dict:
+    """``{record id: what the check said}`` of the downloads of *spec* that it kept out."""
+    from localm.model_manager import pending_pulls
+    return {d["id"]: d["held"] for d in pending_pulls.list_interrupted()
+            if d["held"] and d["spec"] == spec}
+
+
+def _why_not_added(held: list, spec: str, legacy_formats: bool) -> str:
+    """What a program can do after the download of *spec* failed, or an empty string. *held*
+    is what the check said when it kept the file of this download out."""
+    if held:
+        return (" Not added: the check found something or could not read the whole file: "
+                f"{'; '.join(held)}. Ask the user first; keep_anyway adds it all the same.")
+    if spec.startswith("civitai:") and not legacy_formats:
+        return (" If the file is in an older format, such as .ckpt, it needs legacy_formats: "
+                "true. Such files can run code when they are loaded: ask the user first.")
+    return ""
+
+
+def _from_civitai(ask) -> dict:
+    """The answer of a tool that asks CivitAI: *ask*'s result as JSON, or the error."""
+    from localm.model_manager.sources import ModelSourceError
+    try:
+        return _text_result(json.dumps(ask()))
+    except ModelSourceError as e:
+        return _text_result(str(e), is_error=True)
+    except (TypeError, ValueError, AttributeError) as e:
+        from localm.debuglog import logger
+        logger.warning("mcp: an answer of CivitAI could not be read", exc_info=True)
+        return _text_result(f"LocaLM cannot read what CivitAI answered ({e}).", is_error=True)
 
 
 def build(engines: EngineCache) -> dict[str, dict]:
@@ -79,6 +122,17 @@ def build(engines: EngineCache) -> dict[str, dict]:
         return _text_result("\n".join(lines))
 
     def search_models(args: dict) -> dict:
+        source = args.get("source") or "huggingface"
+        nsfw = bool_arg(args, "nsfw", False)
+        if source == "civitai":
+            from localm.model_manager.sources import civitai_search
+            query, limit = args.get("query") or "", args.get("limit") or 20
+            if not isinstance(query, str) or not isinstance(limit, int):
+                return _text_result("'query' must be text and 'limit' a whole number.", is_error=True)
+            return _from_civitai(lambda: [_civitai_row(item) for item in civitai_search(
+                query, limit=min(limit, 50), nsfw=nsfw)["items"]])
+        if source != "huggingface":
+            return _text_result("'source' must be 'huggingface' or 'civitai'.", is_error=True)
         from localm.discover import DiscoverError, hf_search
         try:
             results = hf_search(args.get("query", ""), limit=args.get("limit", 20))
@@ -91,6 +145,10 @@ def build(engines: EngineCache) -> dict[str, dict]:
         if not repo:
             return _text_result("'repo' is required (e.g. 'bartowski/Qwen2.5-7B-Instruct-GGUF')",
                                  is_error=True)
+        if version := _CIVITAI.fullmatch(repo):
+            from localm.model_manager.sources import civitai_list_files
+            return _from_civitai(lambda: [_civitai_file(f"civitai:{version[1]}", f) for f in
+                                          civitai_list_files(version[1], include_legacy_formats=True)])
         from localm.discover import DiscoverError, fit_label, hf_gguf_files, vram_capacity_joined
         try:
             files = hf_gguf_files(repo)
@@ -109,6 +167,7 @@ def build(engines: EngineCache) -> dict[str, dict]:
         name = args.get("name", "")
         load = bool_arg(args, "load", True)
         keep_anyway = bool_arg(args, "keep_anyway", False)
+        legacy_formats = bool_arg(args, "legacy_formats", False)
         if not repo:
             return _text_result("'repo' is required", is_error=True)
         if not name:
@@ -150,12 +209,8 @@ def build(engines: EngineCache) -> dict[str, dict]:
                     "'localm add <path>' on the host.", is_error=True)
         except OSError:
             pass          # unreadable/oversized path: not a local add, fall through
-        if not _known_pull_repo(repo):
-            return _text_result(
-                f"Refusing to pull {repo!r} over MCP: it must be a known repo "
-                f"{tuple(KNOWN_PULL_REPOS)} or match an already-registered "
-                "model's source. Pull it with 'localm pull "
-                f"{repo}' on the host first, then retry.", is_error=True)
+        if not (_HF_REPO.fullmatch(repo) or _CIVITAI.fullmatch(repo)):
+            return _text_result(_NOT_A_SOURCE, is_error=True)
         spec = f"{repo}:{args['file']}" if args.get("file") else repo
 
         from localm.model_manager.pull import pull_model as _pull
@@ -167,15 +222,17 @@ def build(engines: EngineCache) -> dict[str, dict]:
         # module-level singleton in model_manager/_shared.py, imported by value
         # into pull.py at load time). redirect_stdout catches it regardless of
         # which Console instance is in play.
+        before = _held(spec)
         with _quiet_stdout(), progress_listener(report_progress):
             try:
-                ok = (_pull(spec, name=name, keep_anyway=True) if keep_anyway
-                      else _pull(spec, name=name))
+                ok = _pull(spec, name=name, allow_local=False, keep_anyway=keep_anyway,
+                           legacy_formats=legacy_formats)
             except Exception as e:
                 return _text_result(f"pull failed: {e}", is_error=True)
         if not ok:
-            return _text_result(f"pull failed for {spec!r} - see server stderr for detail",
-                                 is_error=True)
+            held = [line for pull_id, said in _held(spec).items() if pull_id not in before for line in said]
+            return _text_result(f"pull failed for {spec!r} - see server stderr for detail."
+                                f"{_why_not_added(held, spec, legacy_formats)}", is_error=True)
 
         from localm.model_manager.model_scan import load_check
         refusal, note = load_check(name, keep_anyway=keep_anyway)
@@ -186,6 +243,11 @@ def build(engines: EngineCache) -> dict[str, dict]:
 
         if not load:
             return _text_result(f"pulled and registered as {name!r} (not loaded){suffix}")
+        from localm.config import load_registry
+        from localm.model_manager.registry import NON_CHAT_TYPES
+        if (load_registry().get(name) or {}).get("model_type") in NON_CHAT_TYPES:
+            return _text_result(f"{name!r} was downloaded and added. It is not a chat model, so "
+                                f"it was not loaded.{suffix}")
 
         try:
             # Output printed while loading goes to stderr, not to the JSON-RPC
@@ -348,12 +410,19 @@ def build(engines: EngineCache) -> dict[str, dict]:
             "handler": list_models,
         },
         "search_models": {
-            "description": "Search HuggingFace for GGUF model repos (empty query = most downloaded).",
+            "description": (
+                "Search HuggingFace for GGUF model repos (empty query = most downloaded), or "
+                "CivitAI for picture models and their parts, such as LoRAs."
+            ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "description": "Search text (optional)"},
                     "limit": {"type": "integer", "description": "Max results (default 20, max 50)"},
+                    "source": {"type": "string", "enum": ["huggingface", "civitai"],
+                               "description": "Where to search (default huggingface)"},
+                    "nsfw": {"type": "boolean",
+                             "description": "CivitAI only: also show adult content (default false)"},
                 },
             },
             "annotations": {"readOnlyHint": True, "title": "Search models"},
@@ -365,13 +434,15 @@ def build(engines: EngineCache) -> dict[str, dict]:
                 "go to the GPU, role 'model'/'mmproj'/'draft', moe, and a fit "
                 "badge - 'fits'/'tight'/'too-big'/'experts-in-ram' - against this "
                 "machine's VRAM, an estimate from the file size) so you can pick "
-                "the right quant before pulling."
+                "the right quant before pulling. For a CivitAI version, its files with "
+                "CivitAI's own scan results and what to give pull_model."
             ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "repo": {"type": "string",
-                             "description": "HuggingFace repo id, e.g. 'bartowski/Qwen2.5-7B-Instruct-GGUF'"},
+                             "description": "HuggingFace repo id, e.g. 'bartowski/Qwen2.5-7B-Instruct-GGUF', "
+                                            "or 'civitai:VERSION' from search_models"},
                 },
                 "required": ["repo"],
             },
@@ -380,12 +451,10 @@ def build(engines: EngineCache) -> dict[str, dict]:
         },
         "pull_model": {
             "description": (
-                "Download a GGUF file from HuggingFace, register it under 'name', "
-                "and (by default) load it - blocks until ready. Accepts only a repo "
-                "that an already-registered model came from, or one on the short "
-                "built-in list; any other repo is refused until it is pulled once on "
-                "the host with 'localm pull'. Use list_model_files to pick the "
-                "file/quant. The download is scanned for hidden data and a poisoned "
+                "Download a model from HuggingFace or CivitAI, register it under 'name', "
+                "and (by default) load it if it is a chat model - blocks until ready. Use "
+                "list_model_files to pick the file/quant. The download is scanned for hidden "
+                "data and a poisoned "
                 "chat template; a model with findings, or one the scan could not "
                 "fully check, is registered but not loaded unless keep_anyway is true, "
                 "and the result says why."
@@ -393,9 +462,10 @@ def build(engines: EngineCache) -> dict[str, dict]:
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "repo": {"type": "string", "description": "HuggingFace repo id"},
+                    "repo": {"type": "string", "description": "HuggingFace repo id, or 'civitai:VERSION'"},
                     "file": {"type": "string",
-                             "description": "Specific GGUF filename from list_model_files (omit for a full snapshot pull)"},
+                             "description": "Specific GGUF filename from list_model_files (omit for a full snapshot pull); "
+                                            "for CivitAI the file id (omit for the main file)"},
                     "name": {"type": "string", "description": "Registry name to give this model"},
                     "load": {"type": "boolean",
                              "description": "Load it into the engine after pulling (default true)"},
@@ -405,6 +475,11 @@ def build(engines: EngineCache) -> dict[str, dict]:
                                                    "check everything; findings are recorded as "
                                                    "acknowledged until the file changes "
                                                    "(default false)"},
+                    "legacy_formats": {"type": "boolean",
+                                       "description": "CivitAI only: also take a file in an older "
+                                                      "format, such as .ckpt, which can run code "
+                                                      "when it is loaded; it is checked before it "
+                                                      "is added (default false)"},
                 },
                 "required": ["repo", "name"],
             },
