@@ -1197,14 +1197,14 @@ def _stay_silent(messages) -> None:
     last = next((m for m in reversed(messages or []) if is_user_written(m)), {})
     if not last.get("again") or last.get("learn") is False or _only_chats_are_kept():
         return
-    known = mark((turn := user_turns(messages)[-1]).text, turn.reply)
     try:
+        known = mark((turn := user_turns(messages)[-1]).text, turn.reply)
         for path in sorted((_home() / "sessions").glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True):
             for line in reversed(split_jsonl(path.read_bytes().decode("utf-8", "replace"))):
                 if known in line and (data := json.loads(line)["data"]).get("mark") == known:
                     last["learn"] = data.get("learn") is not False
                     return
-    except (OSError, ValueError, KeyError, AttributeError, RecursionError) as e:
+    except (OSError, ValueError, LookupError, AttributeError, RecursionError) as e:
         from localm.debuglog import logger
         logger.debug("memory: a session log cannot be read now: %s", e)
         last["learn"] = False
@@ -1932,10 +1932,10 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
                 newest_stems.add(stem)
 
         def _keep_place() -> None:
-            _write_episodic_watermark(store, newest, newest_stems, failures, chats)
             if summed:
                 from localm.memory import position
                 position.summed(store.path, summed)
+            _write_episodic_watermark(store, newest, newest_stems, failures, chats)
 
         for f in new_files:
             mt = f.last()

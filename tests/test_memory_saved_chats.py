@@ -597,6 +597,20 @@ def test_an_update_from_the_build_before_and_the_way_back_repeat_and_lose_nothin
     assert len(_learn(model)[1].summed) == 2 and len(model.read) == 2
 
 
+def test_a_summary_that_is_still_due_at_the_update_is_not_taken_for_done(page):
+    page.answered(late := page.said(LONG))
+    page.now += 60_000
+    page.save("c1", "We want to repair the old piano in the living room before Easter.")
+    model = _learn()[1]
+    assert not model.summed
+    path = position._noted_file(plug._chat_store(None).path)
+    path.write_text(json.dumps(_as_the_build_before_reads_it(path)), encoding="utf-8")
+    page.now += plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000
+    assert len(_learn(model)[1].summed) == 1
+    page.store("late", late)
+    assert len(_learn(model)[1].summed) == 2 and "Danube" in model.summed[1]
+
+
 def test_a_separator_in_a_message_does_not_bring_its_reply_into_the_summary(tmp_path):
     log = tmp_path / "s.jsonl"
     log.write_text("".join(json.dumps({"type": kind, "data": data}, ensure_ascii=False) + "\n" for kind, data in (

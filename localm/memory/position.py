@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
-from localm.storekit import atomic_write
+from localm.storekit import atomic_write, retry_refused
 
 #: After this many failed passes at one place the text there is given up.
 MAX_TRIES = 3
@@ -150,7 +150,6 @@ def _noted_file(store: Path) -> Path:
 def noted(store: Path) -> dict[str, tuple[float, int, bool]]:
     """``{name: (when it was said, UNREAD, READ, LOGGED, OFF or SILENT, whether a summary
     holds it)}`` for the memory in the file *store*, the oldest first. Raises OSError when the file is there and cannot be opened."""
-    from localm.storekit import retry_refused
     path = _noted_file(store)
     try:
         data = json.loads(retry_refused(lambda: path.read_text(encoding="utf-8"), path=path))
@@ -174,8 +173,8 @@ def noted(store: Path) -> dict[str, tuple[float, int, bool]]:
 def _last_summary(store: Path) -> float:
     path = store.with_name(store.stem + ".chats.episodic-watermark.json")
     try:
-        return float(json.loads(path.read_text(encoding="utf-8"))["last_mtime"]) * 1000
-    except (OSError, ValueError, TypeError, KeyError, RecursionError):
+        return float(json.loads(retry_refused(lambda: path.read_text(encoding="utf-8"), path=path))["last_mtime"]) * 1000
+    except (FileNotFoundError, ValueError, TypeError, KeyError, RecursionError):
         return -math.inf
 
 
