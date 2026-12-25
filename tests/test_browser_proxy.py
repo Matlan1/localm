@@ -1,0 +1,568 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The automated browser's way out: the SOCKS5 server every page connects through, spoken to
+here by plain sockets, and the session's lists of what was allowed and refused."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import socket
+import struct
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+
+from localm.browser import launch_errors, proxy
+from localm.browser import session as bsession
+
+LOCAL = (["127.0.0.1"], None)
+
+
+class _Rules:
+    """Rules a test can change: names answer from *names*, anything else is 127.0.0.1."""
+
+    def __init__(self):
+        self.version, self.denied, self.asked = 1, None, []
+        self.names = {"no.test": ([], "not allowed"), "nobody.test": ([], None)}
+        self.hang = threading.Event()
+
+    def at_once(self, host):
+        return LOCAL if host[0].isdigit() else None
+
+    def look_up(self, host):
+        self.asked.append(host)
+        if host.startswith("hang"):
+            self.hang.wait(30)
+        found = self.names.get(host, LOCAL)
+        return found() if callable(found) else found
+
+    def again(self, host, address):
+        return self.denied if host != "stay.test" else None
+
+    def deny(self, reason):
+        self.version, self.denied = self.version + 1, reason
+
+
+def _run(scenario, rules=None):
+    """Run ``scenario(proxy, rules)`` against a started proxy. ``(result, events)``."""
+    rules, events = rules or _Rules(), []
+
+    def note(kind):
+        return lambda *a: events.append((kind, *a))
+
+    async def changed():
+        events.append(("changed",))
+
+    async def main():
+        server = proxy.Proxy(
+            proxy.Rules(rules.at_once, rules.look_up, rules.again, lambda: rules.version),
+            proxy.Events(note("refused"), note("connected"), note("failed"), note("cut"), changed))
+        await server.start()
+        try:
+            return await asyncio.wait_for(scenario(server, rules), 60)
+        finally:
+            rules.hang.set()
+            await server.close()
+    return asyncio.run(main()), events
+
+
+@pytest.fixture
+def serve():
+    """``serve(handler)``: the port of a server that runs *handler* for each connection."""
+    listeners = []
+
+    def start(handler, address="127.0.0.1"):
+        family = socket.AF_INET6 if ":" in address else socket.AF_INET
+        listener = socket.create_server((address, 0), family=family, backlog=600)
+        listeners.append(listener)
+
+        def one(sock):
+            with sock:
+                try:
+                    handler(sock)
+                except OSError:
+                    pass
+
+        def accept():
+            while True:
+                try:
+                    sock, _ = listener.accept()
+                except OSError:
+                    return
+                threading.Thread(target=one, args=(sock,), daemon=True).start()
+        threading.Thread(target=accept, daemon=True).start()
+        return listener.getsockname()[1]
+    yield start
+    for listener in listeners:
+        listener.close()
+
+
+def _echo(sock):
+    while data := sock.recv(65536):
+        sock.sendall(data)
+
+
+def _stream(sock):
+    while True:
+        sock.sendall(b"x" * 1000)
+        time.sleep(0.02)
+
+
+async def _ask(server, host, port):
+    reader, writer = await asyncio.open_connection("127.0.0.1", server.port)
+    name = host.encode()
+    writer.write(b"\5\1\0")
+    assert await reader.readexactly(2) == b"\5\0"
+    writer.write(b"\5\1\0\3" + bytes([len(name)]) + name + port.to_bytes(2, "big"))
+    return reader, writer
+
+
+async def _code(reader):
+    """The proxy's answer: 0 connected, 2 refused, 4 not reached."""
+    return (await asyncio.wait_for(reader.readexactly(10), 30))[1]
+
+
+async def _until_end(reader):
+    """``(bytes, how)``: how the connection ended, "end" or the error."""
+    data = b""
+    try:
+        while more := await asyncio.wait_for(reader.read(65536), 20):
+            data += more
+        return data, "end"
+    except ConnectionError as exc:
+        return data, type(exc).__name__
+
+
+# ------------------------------ connections -------------------------------- #
+
+def test_what_goes_in_comes_back_unchanged(serve):
+    port, blob = serve(_echo), os.urandom(3_000_000)
+
+    async def scenario(server, rules):
+        reader, writer = await _ask(server, "a.test", port)
+        assert await _code(reader) == 0
+        writer.write(blob)
+        return await reader.readexactly(len(blob)) == blob
+    same, events = _run(scenario)
+    assert same and events == [("connected", "a.test", port)]
+
+
+def test_a_refused_host_is_never_dialled(serve):
+    came = []
+    port = serve(came.append)
+
+    async def scenario(server, rules):
+        return [await _code((await _ask(server, host, port))[0])
+                for host in ("no.test", "nobody.test")]
+    codes, events = _run(scenario)
+    assert codes == [2, 4] and came == []
+    assert events == [("refused", "no.test", port, "not allowed"),
+                      ("failed", "nobody.test", port, proxy.NOT_FOUND)]
+
+
+def test_only_an_address_of_the_one_decision_is_dialled(serve):
+    """The name would lead elsewhere if it were looked up a second time."""
+    came = []
+    port = serve(came.append)
+    rules = _Rules()
+    answers = [LOCAL, (["127.0.0.77"], None)]
+    rules.names["turns.test"] = lambda: answers.pop(0)
+
+    async def scenario(server, rules):
+        return await _code((await _ask(server, "turns.test", port))[0])
+    code, _ = _run(scenario, rules)
+    assert code == 0 and len(came) == 1 and rules.asked == ["turns.test"]
+
+
+def test_the_address_that_answered_is_tried_first_the_next_time(serve):
+    port = serve(_echo)
+    rules = _Rules()
+    rules.names["two.test"] = (["127.0.0.77", "127.0.0.1"], None)
+
+    async def scenario(server, rules):
+        first = await _code((await _ask(server, "two.test", port))[0])
+        return first, server._answered["two.test", port]
+    assert _run(scenario, rules)[0] == (0, "127.0.0.1")
+
+
+@pytest.mark.skipif(not socket.has_ipv6, reason="this machine has no IPv6")
+def test_an_ipv6_address_is_reached(serve):
+    port = serve(_echo, "::1")
+    rules = _Rules()
+    rules.names["six.test"] = (["::1"], None)
+
+    async def scenario(server, rules):
+        reader, writer = await _ask(server, "six.test", port)
+        assert await _code(reader) == 0
+        writer.write(b"hello")
+        return await reader.readexactly(5)
+    assert _run(scenario, rules)[0] == b"hello"
+
+
+def test_a_server_that_does_not_answer_is_said_to_be_that():
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+
+        async def scenario(server, rules):
+            return await _code((await _ask(server, "a.test", port))[0])
+        assert _run(scenario) == (4, [("failed", "a.test", port, proxy.NO_ANSWER)])
+
+
+@pytest.mark.parametrize("greeting", [
+    b"GET / HTTP/1.1\r\nHost: x\r\n\r\n", b"\4\1\0\0", b"\5\1\0\5\2\0\1\1\1\1\1\0\1",
+    b"\5\1\0\5\1\0\7\1\1\1\1\0\1", b"\5\1\0\5\1\0\3\2\xff\xfe\0\1"])
+def test_a_program_that_is_no_browser_gets_nowhere(greeting):
+    async def scenario(server, rules):
+        reader, writer = await asyncio.open_connection("127.0.0.1", server.port)
+        writer.write(greeting)
+        said, _ = await _until_end(reader)
+        return said
+    said, events = _run(scenario)
+    assert said in (b"", b"\5\0") and events == []
+
+
+def test_half_a_greeting_ends_after_a_while(monkeypatch):
+    monkeypatch.setattr(proxy, "GREETING_S", 0.2)
+
+    async def scenario(server, rules):
+        reader, writer = await asyncio.open_connection("127.0.0.1", server.port)
+        writer.write(b"\5")
+        await _until_end(reader)
+        await asyncio.sleep(0)
+        return len(server._live)
+    assert _run(scenario)[0] == 0
+
+
+# ---------------------------- how a side ends ------------------------------ #
+
+def test_an_answer_the_server_broke_off_is_not_a_whole_one(serve):
+    def broken(sock):
+        sock.sendall(b"y" * 5000)
+        time.sleep(0.3)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
+                        struct.pack("hh" if os.name == "nt" else "ii", 1, 0))
+    port = serve(broken)
+
+    async def scenario(server, rules):
+        reader, _writer = await _ask(server, "a.test", port)
+        await _code(reader)
+        return await _until_end(reader)
+    (data, how), _ = _run(scenario)
+    assert len(data) == 5000 and how != "end"
+
+
+def test_a_server_that_answers_early_still_gets_the_whole_upload(serve):
+    got, done = [], threading.Event()
+
+    def early(sock):
+        got.append(len(sock.recv(1000)))
+        sock.sendall(b"done")
+        sock.shutdown(socket.SHUT_WR)
+        while data := sock.recv(65536):
+            got.append(len(data))
+        done.set()
+    port = serve(early)
+
+    async def scenario(server, rules):
+        reader, writer = await _ask(server, "a.test", port)
+        await _code(reader)
+        writer.write(b"q" * 4_000_000)
+        answer = await reader.read(10)
+        await writer.drain()
+        writer.close()
+        await asyncio.to_thread(done.wait, 20)
+        return answer
+    assert _run(scenario)[0] == b"done" and sum(got) == 4_000_000
+
+
+def test_a_connection_the_browser_gives_up_ends_the_servers_too(serve):
+    ended = threading.Event()
+
+    def stream(sock):
+        try:
+            _stream(sock)
+        finally:
+            ended.set()
+    port = serve(stream)
+
+    async def scenario(server, rules):
+        reader, writer = await _ask(server, "a.test", port)
+        await _code(reader)
+        writer.close()
+        return await asyncio.to_thread(ended.wait, 10)
+    assert _run(scenario)[0]
+
+
+# ----------------------------- changed rules ------------------------------- #
+
+def test_a_new_rule_ends_the_open_connection_and_leaves_the_allowed_one(serve):
+    streaming, echoing = serve(_stream), serve(_echo)
+
+    async def scenario(server, rules):
+        cut, _w = await _ask(server, "a.test", streaming)
+        kept, writer = await _ask(server, "stay.test", echoing)
+        assert (await _code(cut), await _code(kept)) == (0, 0)
+        rules.deny("now denied")
+        _data, how = await _until_end(cut)
+        writer.write(b"still")
+        return how, await kept.readexactly(5)
+    (how, kept), events = _run(scenario)
+    assert how != "end" and kept == b"still"
+    assert events[2:] == [("cut", "a.test", streaming, "now denied"), ("changed",)]
+
+
+def test_nothing_a_page_sends_goes_out_after_a_new_rule(serve, monkeypatch):
+    """The look once a second is off: the bytes themselves are the occasion."""
+    monkeypatch.setattr(proxy, "RECHECK_S", 3600)
+    got = []
+
+    def take(sock):
+        while data := sock.recv(65536):
+            got.append(data)
+    port = serve(take)
+
+    async def scenario(server, rules):
+        reader, writer = await _ask(server, "a.test", port)
+        await _code(reader)
+        writer.write(b"before")
+        while not got:
+            await asyncio.sleep(0.01)
+        rules.deny("now denied")
+        writer.write(b"after")
+        return (await _until_end(reader))[1]
+    how, events = _run(scenario)
+    assert how != "end" and b"".join(got) == b"before"
+    assert events[1:] == [("cut", "a.test", port, "now denied"), ("changed",)]
+
+
+def test_a_rule_that_comes_during_the_look_up_counts(serve):
+    came = []
+    port = serve(came.append)
+
+    async def scenario(server, rules):
+        reader, _writer = await _ask(server, "hang.test", port)
+        while not rules.asked:
+            await asyncio.sleep(0.01)
+        rules.deny("denied meanwhile")
+        rules.hang.set()
+        return await _code(reader)
+    code, events = _run(scenario)
+    assert code == 2 and ("refused", "hang.test", port, "denied meanwhile") in events
+    assert not [e for e in events if e[0] == "connected"]
+
+
+def test_connections_end_when_they_cannot_be_decided_again(serve, monkeypatch, caplog):
+    monkeypatch.setattr(proxy, "RECHECK_S", 0.05)
+    port = serve(_stream)
+
+    async def scenario(server, rules):
+        reader, _writer = await _ask(server, "a.test", port)
+        await _code(reader)
+
+        def broken(host, address):
+            raise RuntimeError("secret detail")
+        server._rules = proxy.Rules(rules.at_once, rules.look_up, broken, lambda: "new")
+        return (await _until_end(reader))[1]
+    assert _run(scenario)[0] != "end"
+    assert "could not be decided again" in caplog.text and "secret detail" not in caplog.text
+
+
+# ------------------------------- look-ups ---------------------------------- #
+
+def test_look_ups_that_hang_do_not_hold_up_an_address(serve):
+    port = serve(_echo)
+
+    async def scenario(server, rules):
+        many = [await _ask(server, f"hang{i}.test", port) for i in range(300)]
+        while len(rules.asked) < proxy.LOOKUPS:
+            await asyncio.sleep(0.01)
+        code = await _code((await _ask(server, "127.0.0.1", port))[0])
+        for _reader, writer in many:
+            writer.close()
+        again = await _ask(server, "hang1.test", port)
+        while len(server._asking) > proxy.LOOKUPS:
+            await asyncio.sleep(0.01)
+        again[1].close()
+        return code, rules.asked.count("hang1.test")
+    assert _run(scenario)[0] == (0, 1)
+
+
+def test_a_look_up_that_takes_too_long_is_not_called_not_found(monkeypatch):
+    monkeypatch.setattr(proxy, "LOOKUP_S", 0.2)
+
+    async def scenario(server, rules):
+        return await _code((await _ask(server, "hang.test", 9))[0])
+    assert _run(scenario) == (4, [("failed", "hang.test", 9, proxy.SLOW_LOOKUP)])
+
+
+def test_closing_ends_everything_at_once(serve):
+    port = serve(_stream)
+
+    async def scenario(server, rules):
+        for _ in range(20):
+            assert await _code((await _ask(server, "a.test", port))[0]) == 0
+        await _ask(server, "hang.test", port)
+        await server.close()
+        with socket.socket() as probe:
+            answers = await asyncio.to_thread(probe.connect_ex, ("127.0.0.1", server.port)) == 0
+        return answers, server._clients, server._live
+    assert _run(scenario)[0] == (False, set(), {})
+
+
+# ------------------------------ the session -------------------------------- #
+
+@pytest.fixture
+def listing(monkeypatch):
+    """``run(steps)``: call *steps(listing, session)* on a loop, wait until nothing is
+    named late any more, and return ``(allowed, refused)``."""
+    monkeypatch.setattr(bsession, "_NAMED_WITHIN", 0.05)
+
+    def run(steps):
+        session = bsession.BrowserSession("t-list")
+
+        async def main():
+            steps(session._listing, session)
+            await asyncio.sleep(0.2)
+        asyncio.run(main())
+        return session.allowed_requests(), [(b["url"], b["reason"])
+                                            for b in session.blocked_requests()]
+    return run
+
+
+def _request(url, failure="net::ERR_SOCKS_CONNECTION_FAILED"):
+    return SimpleNamespace(url=url, failure=failure, is_navigation_request=lambda: False)
+
+
+def test_a_refused_request_stands_once_with_its_whole_address(listing):
+    def steps(lists, session):
+        request = _request("http://no.test/a?b=1")
+        session._on_request(request)
+        lists.refused("no.test", 80, "denied")
+        session._on_request_failed(request)
+    assert listing(steps) == ([], [("http://no.test/a?b=1", "denied")])
+
+
+def test_a_request_named_late_takes_the_place_of_its_host(listing):
+    def steps(lists, session):
+        lists.refused("no.test", 80, "denied")
+        lists.connected("yes.test", 443)
+        refused = _request("http://no.test/a")
+
+        def late():
+            assert session.allowed_requests() == ["yes.test:443"]
+            session._on_request(_request("https://yes.test/b"))
+            session._on_request(refused)
+            session._on_request_failed(refused)
+        asyncio.get_running_loop().call_later(0.12, late)
+    assert listing(steps) == (["https://yes.test/b"], [("http://no.test/a", "denied")])
+
+
+def test_a_connection_no_page_event_names_is_listed_by_host_and_port(listing):
+    def steps(lists, session):
+        lists.connected("::1", 81)
+        lists.refused("no.test", 81, "denied")
+    assert listing(steps) == (["[::1]:81"], [("no.test:81", "denied")])
+
+
+def test_a_running_request_stays_allowed_when_another_one_is_refused(listing):
+    def steps(lists, session):
+        running, refused = _request("http://a.test/1"), _request("http://a.test/2")
+        session._on_request(running)
+        session._on_request(refused)
+        lists.refused("a.test", 80, "denied")
+        session._on_request_failed(refused)
+        session._on_request_failed(_request("http://a.test/1", "net::ERR_ABORTED"))
+    assert listing(steps) == (["http://a.test/1"], [("http://a.test/2", "denied")])
+
+
+def test_an_old_reason_is_not_given_to_a_host_that_is_allowed_again(listing):
+    def steps(lists, session):
+        lists.refused("a.test", 80, "denied")
+        lists.connected("a.test", 80)
+        request = _request("http://a.test/")
+        session._on_request(request)
+        session._on_request_failed(request)
+    assert listing(steps) == (["http://a.test/"], [])
+
+
+def test_a_cut_connection_is_listed_with_what_was_under_way(listing):
+    def steps(lists, session):
+        lists.connected("a.test", 80)
+        session._on_request(_request("http://a.test/big"))
+        socket_ = SimpleNamespace(url="ws://a.test/chat", on=lambda *a: None)
+        session._on_websocket(socket_)
+        lists.cut("a.test", 80, "now denied")
+        lists.cut("b.test", 80, "now denied")
+    allowed, refused = listing(steps)
+    assert allowed == []
+    assert refused == [("http://a.test/big", "now denied"), ("ws://a.test/chat", "now denied"),
+                       ("b.test:80", "now denied")]
+
+
+def test_a_reason_is_found_after_more_addresses_than_the_list_holds(listing):
+    def steps(lists, session):
+        for i in range(bsession._LOG_CAP + 20):
+            session._on_request(_request(f"http://a.test/{i}"))
+        refused = _request("http://no.test/")
+        session._on_request(refused)
+        lists.refused("no.test", 80, "denied")
+        session._on_request_failed(refused)
+    allowed, refused = listing(steps)
+    assert len(allowed) == bsession._LOG_CAP and refused == [("http://no.test/", "denied")]
+
+
+@pytest.mark.parametrize("url, port_in_list", [("http://NO.test:80/", "no.test:80"),
+                                               ("https://[0:0::1]/", "[::1]:443")])
+def test_an_address_is_the_same_destination_in_every_spelling(url, port_in_list):
+    assert bsession._name(bsession._destination(url)) == port_in_list
+
+
+@pytest.mark.parametrize("url", ["data:text/plain,x", "about:blank", "http://a.test:99999/",
+                                 "blob:http://a.test/1", ""])
+def test_an_address_without_a_connection_has_no_destination(url):
+    assert bsession._destination(url) is None
+
+
+class _Page:
+    def __init__(self, text):
+        self.text, self.at = text, None
+
+    async def goto(self, url, **kw):
+        if self.text is None:
+            raise RuntimeError("net::ERR_FAILED\nCall log: secret")
+        self.at = url
+
+    async def inner_text(self, *a, **kw):
+        return self.text
+
+
+@pytest.mark.parametrize("engine, message", [("bundled", launch_errors.OTHER_WAY_BUNDLED),
+                                             ("system", launch_errors.OTHER_WAY_SYSTEM)])
+@pytest.mark.parametrize("shown", ["right", "something else", None])
+def test_a_session_whose_pages_go_another_way_does_not_start(shown, engine, message, caplog):
+    session = bsession.BrowserSession("t-way-out", engine=engine)
+    page = _Page(session._proxy.probe_text if shown == "right" else shown)
+    if shown == "right":
+        asyncio.run(session._check_way_out(page))
+        assert page.at == "about:blank"
+        return
+    with pytest.raises(bsession.BrowserUnavailableError) as caught:
+        asyncio.run(session._check_way_out(page))
+    assert str(caught.value) == message
+    (said,) = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert said.endswith("net::ERR_FAILED" if shown is None else "shows something else")
+
+
+def test_the_page_of_the_start_check_comes_from_the_proxy_only_under_its_name():
+    async def scenario(server, rules):
+        reader, writer = await _ask(server, server.probe_host, 80)
+        assert await _code(reader) == 0
+        writer.write(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        answer, how = await _until_end(reader)
+        return answer.decode(), how, server.probe_text
+    (answer, how, text), events = _run(scenario)
+    assert answer.endswith("\r\n\r\n" + text) and how == "end" and events == []
