@@ -15,7 +15,8 @@ Usage:
 The runtime is the one the loader resolves (``LLAMA_CPP_LIB`` selects another).
 Loads the model, creates a context for real, reads the breakdown of the same
 context on the metadata-only handle, and compares the two: the compute buffer
-of every buffer type equals the line the real creation logged, the context
+of every buffer type equals the line the real creation logged, except for the
+step that mixes text and embedding rows (:func:`compute_problems`), the context
 (KV cache and recurrent state) bytes of every buffer type equal those of the
 real context, and the model bytes together equal the model buffers the real
 load reported. Exits 0 when the
@@ -30,6 +31,36 @@ from pathlib import Path
 
 _MIB = 1024 ** 2
 _ROUNDING_MIB = 0.05
+# How far the metadata-only handle may be off: video memory too high by this part of
+# the real size, host memory too low by one micro-batch of embedding rows.
+# ggml_backend_sched_reserve_size clears the backends llama.cpp set for the mixed
+# rows and so measures them on the device. See test_check_llama_breakdown_contract.py.
+_DEVICE_OVER = 0.5
+_ROW_INDEX_BYTES = 32
+
+
+def embedding_block(width: int, rows: int) -> int:
+    """Bytes of *rows* embedding rows of *width* floats, with the token and slot
+    numbers kept beside each row."""
+    return rows * (width * 4 + _ROW_INDEX_BYTES)
+
+
+def compute_problems(real: dict, planned: dict, block: int) -> list[str]:
+    """What is wrong with the compute bytes a metadata-only handle *planned*
+    against those the *real* creation logged (``{buffer type: bytes}``), [] when
+    nothing is. Video memory may be planned up to ``_DEVICE_OVER`` of the real size
+    too high and never too low, host memory up to *block* bytes (one micro-batch of
+    embedding rows) too low and never too high."""
+    from localm.inference.backends.llamacpp._measured import is_host_buffer
+    rounding = _ROUNDING_MIB * _MIB
+    problems = []
+    for name in sorted({*real, *planned}):
+        size, got = real.get(name, 0), planned.get(name, 0)
+        low, high = (-block, 0) if is_host_buffer(name) else (0, _DEVICE_OVER * size)
+        if not low - rounding <= got - size <= high + rounding:
+            problems.append(f"{name} compute: real creation {size / _MIB:.2f} MiB, "
+                            f"breakdown {got / _MIB:.2f} MiB")
+    return problems
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -40,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
     if not path.is_file():
         print(f"no such model file: {path}", file=sys.stderr)
         return 2
-    from localm.inference.backends.llamacpp import _logtap
+    from localm.inference.backends.llamacpp import _api as api, _logtap
     from localm.inference.backends.llamacpp.llama import LlamaCpp
     n_ctx = 512
     position = _logtap.mark()
@@ -54,6 +85,7 @@ def main(argv: list[str] | None = None) -> int:
         live_compute: dict[str, int] = {}
         for name, size in live_lines:
             live_compute[name] = live_compute.get(name, 0) + size
+        block = embedding_block(api.llama_model_n_embd_inp(llm._model_ptr), min(n_ctx, 2048))
         live_model_mib = sum(b["mib"] for b in llm.weight_placement)
         read = llm.measure_breakdown(n_ctx)
         from localm.inference.backends.llamacpp import _breakdown
@@ -63,12 +95,7 @@ def main(argv: list[str] | None = None) -> int:
     if read.figures is None:
         print(f"FAIL: the breakdown was refused: {read.why}")
         return 1
-    problems = []
-    for name, size in sorted(live_compute.items()):
-        got = read.figures.get(name)
-        if got is None or abs(got.compute - size) > _ROUNDING_MIB * _MIB:
-            problems.append(f"{name} compute: real creation {size / _MIB:.2f} MiB, "
-                            f"breakdown {(got.compute if got else 0) / _MIB:.2f} MiB")
+    problems = compute_problems(live_compute, {n: f.compute for n, f in read.figures.items()}, block)
     probe_model_mib = sum(f.model for f in read.figures.values()) / _MIB
     if live_model_mib and abs(probe_model_mib - live_model_mib) > _ROUNDING_MIB * max(1, len(read.figures)):
         problems.append(f"model buffers: real load {live_model_mib:.2f} MiB, "

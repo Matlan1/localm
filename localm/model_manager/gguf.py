@@ -883,7 +883,7 @@ _GGUF_NON_CHAT_ARCHITECTURES.update(
 # llama.cpp's own errors when a GGUF needs something the runtime does not have:
 # an architecture with no model class, a tokenizer or pre-tokenizer the vocab
 # loader does not know, a tensor type the gguf reader does not know (outside the
-# type range, or inside it with no block size: gguf.cpp:725-741 at b13361). Each
+# type range, or inside it with no block size: gguf.cpp:725-741 at b13683). Each
 # pairs a pattern with the text naming what is missing.
 _NEWER_RUNTIME_NEEDS = (
     (re.compile(r"unknown model architecture: '([^'\r\n]{1,64})'"), "the '{}' architecture"),
@@ -2146,15 +2146,15 @@ def _tensor_sizes_by_name(path: Path, _parsed: object = _UNSET) -> Optional[dict
 
 # Tensors the llama.cpp runtime keeps file-mapped (read on demand) whatever the
 # load mode: a tensor an architecture creates with TENSOR_READ_LAZY that is
-# larger than LAZY_TENSOR_MIN_BYTES (lazy_read::add, llama-model-loader.cpp:1187-1196).
-# LAZY_PER_LAYER_EMBD_ARCHES create per_layer_token_embd that way (qwen4exp.cpp:222,
+# larger than LAZY_TENSOR_MIN_BYTES (lazy_read::add, llama-model-loader.cpp:1192-1201).
+# LAZY_PER_LAYER_EMBD_ARCHES create per_layer_token_embd that way (qwen4exp.cpp:236,
 # gemma4.cpp:66, deepseek41.cpp:163, hy-v4-flash.cpp:236 at LAZY_TENSOR_SOURCE_TAG).
 # LAZY_CHECKED_BUILDS are the provisioned runtime builds that rule and list hold
-# for, each read at its own source: b13361, the Intel Mac build b13170 and the
+# for, each read at its own source: b13683, b13361, the Intel Mac build b13170 and the
 # AMD ROCm build b1404 made from b13170's commit, b13029 with the ROCm build
 # b1400 made from it, and the AMD ROCm build b1415 made from b13614's commit.
-LAZY_TENSOR_SOURCE_TAG = "b13361"
-LAZY_CHECKED_BUILDS = frozenset({"b13361", "b13170", "b1404", "b1404-cpu-b13170",
+LAZY_TENSOR_SOURCE_TAG = "b13683"
+LAZY_CHECKED_BUILDS = frozenset({"b13683", "b13361", "b13170", "b1404", "b1404-cpu-b13170",
                                  "b13029", "b1400", "b1400-cpu-b13029",
                                  "b1415", "b1415-cpu-b13614"})
 LAZY_TENSOR_MIN_BYTES = 4 * 1024 ** 3
