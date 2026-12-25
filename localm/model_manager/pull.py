@@ -1134,8 +1134,8 @@ def _may_be_pickled(path: Path, name: str, legacy: bool) -> bool:
     checkpoint. Loaders pick their parser by the name, so any name but one of plain weights
     (``.safetensors``, ``.sft``, ``.gguf``) or of an archive says yes. A name of plain
     weights says no only when the content is what it says; other content, and an archive,
-    is checked when it is a pickle or holds one, or when the provider lists it in an older
-    format (*legacy*). Raises OSError."""
+    is checked when it begins as a pickle of protocol 2 or later or holds a ``.pkl``, or
+    when the provider lists it in an older format (*legacy*). Raises OSError."""
     name = name.lower()
     with open(path, "rb") as f:
         head = f.read(9)
