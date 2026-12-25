@@ -119,7 +119,7 @@ def test_a_command_that_reads_from_the_network_counts_as_outside_content(proj, c
 
 @pytest.mark.parametrize("answer, outside", [(False, False), (True, True)])
 def test_a_command_the_user_refused_brought_nothing(proj, monkeypatch, answer, outside):  # noqa: F811
-    agent = _agent(proj, Schedules(), confirm_handler=lambda *a, **k: answer)
+    agent = _agent(proj, Schedules(), auto_approve=False, confirm_handler=lambda *a, **k: answer)
     monkeypatch.setitem(TOOL_REGISTRY, "run_shell", replace(
         TOOL_REGISTRY["run_shell"], fn=lambda *a, **k: ToolResult.success("text")))
     call = ToolCall(name="run_shell", args={"command": "curl -s https://example.org/x"}, raw="", start=0, end=0)
