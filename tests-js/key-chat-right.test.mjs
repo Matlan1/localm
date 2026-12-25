@@ -30,6 +30,9 @@ async function open({ keys = KEYS, isOwner = true, change = {}, status = 200, ca
     return { ok: !patched || status < 400, status: patched ? status : 200, statusText: "", headers: { get: () => null },
       text: async () => "", json: async () => data };
   } });
+  // The page's own start reads the same addresses; it is over before a test looks.
+  for (let i = 0; !window.__localmModelsReady && i < 400; i++) await new Promise((r) => setTimeout(r, 5));
+  assert.ok(window.__localmModelsReady, "the page never started");
   await window.__localmModelsReady;
   await window.refreshKeysPanel();
   const el = (id) => window.document.getElementById(id);
