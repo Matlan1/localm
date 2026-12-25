@@ -661,7 +661,7 @@ localm music "folk ballad, acoustic guitar" --lyrics song.txt -d 180
 | `--lyrics FILE` | Lyrics, with marks such as `[verse]` and `[chorus]` | instrumental |
 | `-d`, `--duration SECONDS` | 1 to 3600 | 120 |
 | `--seed N` | Repeats a result | random |
-| `--steps N` | Steps | 8, with an ACE-Step v1 model 60, with ComfyUI 50 |
+| `--steps N` | Steps | 8 with a turbo model, 50 with a base or SFT model, 60 with ACE-Step v1, 50 with ComfyUI |
 | `--cfg N` | How closely to follow the tags | the model's own |
 | `--shift N` | How the steps are spread | the model's own |
 

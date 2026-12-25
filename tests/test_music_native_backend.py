@@ -663,7 +663,7 @@ def test_route_applies_the_pages_component_choice_for_one_job(tmp_path, monkeypa
             "tags": "lofi", "native_models": {"dit": "not-registered"}})
         bad_slot = c.post("/api/music", headers=h, json={
             "tags": "lofi", "native_models": {"model": "my-dit"}})
-    assert opts["components"]["dit"] == [{"name": "my-dit", "file": "my-dit.gguf"}]
+    assert opts["components"]["dit"] == [{"name": "my-dit", "file": "my-dit.gguf", "turbo": None}]
     assert seen and seen[0]["dit"] == "my-dit"
     assert bad.status_code == 400 and "not a registered model" in bad.text
     assert bad_slot.status_code == 400
