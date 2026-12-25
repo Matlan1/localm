@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional
 
 from localm import storekit as _storekit
+from localm.pathsafe import is_unc_or_device_path
 from localm.storekit import IncompleteWrite
 from localm.textguard import neutralise
 
@@ -2392,6 +2393,14 @@ def tool_search_files(cwd: Path, pattern: str, path: str = ".",
         return ToolResult.error(f"Path not found: {base}")
     if not base.is_dir():
         return ToolResult.error(f"Not a directory: {base}")
+    cwd_resolved = cwd.resolve()
+    fixed = re.split(r"[*?\[]", pattern, maxsplit=1)[0]
+    wild = pattern[len(fixed):]
+    place = _os_path.abspath(_os_path.join(base, _os_path.dirname(fixed) if wild else fixed))
+    if (is_unc_or_device_path(pattern) or ".." in re.split(r"[\\/]", wild)
+            or not Path(place).is_relative_to(cwd_resolved)):
+        return ToolResult.error(f"'{pattern}' resolves outside the working directory '{cwd_resolved}'. "
+                                "All file operations must stay within the project root.")
     full_pattern = str(base / pattern) if not Path(pattern).is_absolute() else pattern
     try:
         matches = set(_glob.glob(full_pattern, recursive=True))
@@ -2404,8 +2413,7 @@ def tool_search_files(cwd: Path, pattern: str, path: str = ".",
     except Exception as e:
         return ToolResult.error(str(e))
 
-    # Filter results that escaped cwd via pattern traversal (e.g. ../../etc/*)
-    cwd_resolved = cwd.resolve()
+    # Filter results that lie outside cwd, reached through a link
     there = [m for m in matches if Path(m).resolve().is_relative_to(cwd_resolved)]
     matches = [m for m in there if not _outside(_allowed, cwd, Path(m), _os_path.isdir(m))]
     note = _outside_note(len(there) - len(matches))
