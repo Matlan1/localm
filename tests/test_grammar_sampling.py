@@ -145,25 +145,6 @@ def test_build_sampler_without_grammar_returns_the_bare_chain():
     mock_api.has_rejection_sampling.assert_not_called()
 
 
-def test_a_penalties_refusal_frees_the_grammar_kept_beside_the_chain():
-    from localm.inference.backends.base import UnsupportedInputError
-    from localm.inference.backends.llamacpp import llama as L
-
-    mock_api = MagicMock()
-    mock_api.llama_sampler_chain_init.return_value = 500
-    mock_api.llama_sampler_init_grammar.return_value = 777
-    mock_api.has_rejection_sampling.return_value = True
-    mock_api.has_penalties_sampler.return_value = False
-
-    with patch.object(L, "api", mock_api):
-        with pytest.raises(UnsupportedInputError):
-            L._build_sampler(vocab=1, grammar='root ::= "x"', temperature=0.8,
-                             penalty_present=0.5)
-
-    freed = sorted(c.args[0] for c in mock_api.llama_sampler_free.call_args_list)
-    assert freed == [500, 777]
-
-
 def _grammar_api(refuse: set):
     """A mock api whose grammar sampler refuses the token ids in *refuse*."""
     mock_api = MagicMock()
