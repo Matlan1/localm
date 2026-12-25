@@ -14,8 +14,11 @@ A CUDA library holds "fat binaries": a header (magic 0xBA55ED50) and entries of 
 or PTX, each for one compute capability. setup-llama picks a build by them, so a build that
 gained or lost a chip has to be entered in the table before it is pinned.
 
+NVIDIA's math libraries (cublas, cublasLt) that upstream publishes beside its builds must serve
+every chip of the table too. The builds of hybridgroup get theirs from PyPI, which is not read.
+
 Usage:
-    python scripts/cuda_builds.py --tag b13361                # downloads five archives, about 1.1 GB
+    python scripts/cuda_builds.py --tag b13361                # downloads eight archives, about 2.5 GB
     python scripts/cuda_builds.py --tag b13361 --dir <folder>  # keeps them there, uses those it has
 
 Exit codes: 0 when the table is right, 1 when it differs or an archive cannot be read.
@@ -45,9 +48,16 @@ ARCHIVES = {
         UPSTREAM, "llama-{tag}-bin-ubuntu-cuda-{toolkit}-x64.tar.gz"),
     ("linux", "x64", "cuda-13"): (HYBRIDGROUP, "llama-{tag}-bin-ubuntu-cuda-13-x64.tar.gz"),
 }
+#: NVIDIA's libraries for a build, in an archive of their own in upstream's release.
+BUNDLES = {
+    ("win32", "x64", "cuda-12"): "cudart-llama-bin-win-cuda-{toolkit}-x64.zip",
+    ("win32", "x64", "cuda-13"): "cudart-llama-bin-win-cuda-{toolkit}-x64.zip",
+    ("linux", "x64", "cuda-12-upstream"): "cudart-llama-{tag}-bin-ubuntu-cuda-{toolkit}-x64.tar.gz",
+}
 _MAGIC = b"\x50\xed\x55\xba"
 _PTX, _CODE = 1, 2
 _LIBRARY = re.compile(r"(?:lib)?ggml-cuda\.(?:dll|so)$")
+_MATH = re.compile(r"(?:lib)?(cublas(?:Lt)?)(?:64_\d+\.dll|\.so[\d.]*)$")
 
 
 def chips(library: bytes) -> tuple[str, str]:
@@ -110,6 +120,24 @@ def read(archive: Path) -> tuple[str, str, str, tuple]:
     return (*found, newest)
 
 
+def unserved(library: bytes, cards: str) -> list[str]:
+    """Those of the chips *cards* ("8.6 8.9") that *library* serves neither with machine code,
+    which runs on a chip of the same major version with an equal or higher minor one, nor with
+    PTX, which runs on any chip as new or newer."""
+    code, ptx = ([tuple(map(int, c.split("."))) for c in part.split()] for part in chips(library))
+    return [card for card in cards.split() for c in [tuple(map(int, card.split(".")))]
+            if not any(has[0] == c[0] and has <= c for has in code) and not any(p <= c for p in ptx)]
+
+
+def math_problems(archive: Path, cards: str) -> list[str]:
+    """What keeps the math libraries in *archive* from serving every chip of *cards*."""
+    found = {m[1]: unserved(data, cards) for name, data in members(archive)
+             if (m := _MATH.fullmatch(name))}
+    return [f"{archive.name}: {lib} "
+            + (f"has no code for {' '.join(found[lib])}" if lib in found else "is not in it")
+            for lib in ("cublas", "cublasLt") if found.get(lib, True)]
+
+
 def not_adaptable(archive: Path) -> list[str]:
     """Why localm cannot adapt the libraries in *archive* to an older glibc, [] when it can."""
     from localm.setup_llama import older_glibc, pins
@@ -156,6 +184,13 @@ def problems(tag: str, table: dict, oldest_glibc: tuple, get, names=()) -> list[
             if stated != there:
                 out.append(f"{archive.name}: {what} for {there or 'nothing'}, "
                            f"the table says {stated} ({' '.join(key)})")
+    for key, pattern in BUNDLES.items():
+        toolkit, code, ptx = table[key[:2]][key[2]]
+        name = archive_name(pattern, tag, toolkit, names)
+        try:
+            out += math_problems(get(UPSTREAM, name), f"{code} {ptx}")
+        except (OSError, struct.error, tarfile.TarError, zipfile.BadZipFile) as e:
+            out.append(f"{name}: {e}")
     if newest != oldest_glibc:
         out.append(f"the Linux archives need glibc {'.'.join(map(str, newest))}, "
                    f"_CUDA_LINUX_GLIBC says {'.'.join(map(str, oldest_glibc))}")

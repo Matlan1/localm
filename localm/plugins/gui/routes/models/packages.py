@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """GUI model routes, packages group: listing what a registered Hugging Face
-model's own code needs that localm can add, then installing exactly that list
+model's own code, or a grammar, needs that localm can add, then installing exactly that list
 after the user agreed to it.
 
 Both routes need ``plugins:admin`` and refuse on a network bind
@@ -32,7 +32,8 @@ _NETWORK_BIND = ("Packages are installed on the machine running localm only, and
 
 
 class PackagesPlanRequest(BaseModel):
-    model: str
+    model: str = ""
+    grammar: bool = False
 
 
 class PackagesInstallRequest(BaseModel):
@@ -89,6 +90,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         from localm.model_manager.registry import _entry_path
 
         def _plan():
+            if req.grammar:
+                return _planned("", ["xgrammar"])
             registry = _require_registered(req.model)
             path = _entry_path(registry[req.model])
             folder = Path(path) if path else None
@@ -102,12 +105,15 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                 raise HTTPException(409, f"{req.model} needs no packages this install lacks.")
             if state.shipped or state.blocked:
                 raise HTTPException(409, refusal_for(req.model, state.missing))
+            return _planned(req.model, state.addable)
+
+        def _planned(model: str, modules: list) -> dict:
             try:
-                p = model_packages.plan(state.addable)
+                p = model_packages.plan(modules)
             except model_packages.PlanError as e:
                 raise HTTPException(409, str(e)) from e
             model_packages.remember(p)
-            return {"model": req.model, **p.as_dict()}
+            return {"model": model, **p.as_dict()}
 
         return await asyncio.get_running_loop().run_in_executor(None, _plan)
 

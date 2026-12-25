@@ -179,7 +179,7 @@ def test_a_wrong_wish_saves_nothing(proj, args, said):
 def test_the_job_is_off_whatever_is_approved(proj, kwargs):
     schedules = Schedules()
     result = _ask(_agent(proj, schedules, **kwargs), name="A\x1b[31m name", programs=True)
-    assert result.ok and "do not say that it is running" in result.output, result.output
+    assert result.ok and "on the card here, not in the system's scheduler; do not say that it is running" in result.output
     (job,) = JobStore().list()
     assert (job.enabled, job.waiting, job.by_coder, job.last_run) == (False, "new", True, None)
     assert (job.task_kind, job.allow_shell, job.cwd) == ("coder", True, str(proj.resolve()))

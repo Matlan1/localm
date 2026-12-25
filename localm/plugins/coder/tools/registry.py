@@ -783,8 +783,8 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         params={
             "name": {"type": "string", "description": "Short name of the job", "required": True},
             "when": {"type": "string", "description": "Like: every day at 09:00; monday, friday at 18:30; day 1 of every month at 07:00; every 30 minutes. A cron line works too", "required": True},
-            "task": {"type": "string", "description": "What to do each time, in words and complete: the run knows nothing of this conversation", "required": True},
-            "programs": {"type": "bool", "description": "true when the task has to run anything: tests, a script, a command", "required": True},
+            "task": {"type": "string", "description": "What to do each time, in words of the user's language and complete: the run knows nothing of this conversation", "required": True},
+            "programs": {"type": "bool", "description": "true when the task has to run anything: tests, a script, a command; false to list, read and change files", "required": True},
         },
     ),
     # The interaction tools (tools/interact.py) are not destructive: they write
