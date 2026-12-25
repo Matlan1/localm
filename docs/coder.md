@@ -424,6 +424,11 @@ classes in them as far as there is room.
   folder of the project.
 - **Left out everywhere:** hidden folders, installed packages and build output such as `node_modules` and `build`.
 - **The map says what is left out:** the folders, and how many files are of a kind LocaLM does not know.
+- **Names beside a file** are its types and functions first, then the members of its classes.
+- **The outline of a file** (`outline_file`) lists what the file declares, each with its first and last line. A line marked
+  `[by pattern]` stands where the parser could not read the file, and its last line is an estimate. Shell and Lua files are listed by
+  pattern as a whole.
+- **F# files** (`.fs`, `.fsi`, `.fsx`) are in the map, the outline and the search for uses. An edit in them gets no syntax check.
 
 ### Language and version
 
@@ -628,7 +633,7 @@ someone who uses your server with a key that has the `coder` scope but not `code
 | `tree` | Folder tree with file sizes | no | yes |
 | `search_files` | Find files by name pattern | no | yes |
 | `grep` | Search file contents with a regular expression | no | yes |
-| `outline_file` | List the classes and functions of a file | no | yes |
+| `outline_file` | List the classes and functions of a file, with their lines | no | yes |
 | `find_references` | Find every place that calls or uses a function, method or class | no | yes |
 | `read_output` | Read back a tool result that was too long to show | no | yes |
 | `git_status` | Git status | no | yes |
