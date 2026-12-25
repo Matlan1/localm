@@ -1996,10 +1996,7 @@ class _LoopMixin:
         a sub-agent, only with messages); a failed save is logged and never
         replaces the error being raised."""
         try:
-            if (self._checkpoint_writable()
-                    and not getattr(self, "restricted", False)
-                    and getattr(self, "parent", None) is None
-                    and self._messages):
+            if self._checkpoint_writable() and self._messages:
                 self.save_checkpoint()
         except Exception as e:
             from localm.debuglog import logger
@@ -3218,8 +3215,7 @@ class _LoopMixin:
         reported as not finished), or ``""``."""
         turns_left = self._task_turns_left() and not self.plan_mode
         hint = (self.schedules.after_answer(response)
-                if turns_left and getattr(self, "schedules", None) is not None
-                and not _is_question(request) else None)
+                if turns_left and getattr(self, "schedules", None) is not None else None)
         if hint:
             self._audit.notice("system_scheduler_named",
                                "the answer sends the user to the system's scheduler")

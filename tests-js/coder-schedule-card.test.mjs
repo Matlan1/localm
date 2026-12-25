@@ -73,11 +73,16 @@ test("rights, money and a file limit are said", async () => {
 test("every kind of time line reads as a sentence", () => {
   const { window } = loadApp();
   const say = (when) => window.scheduleText(when);
-  assert.match(say({ kind: "weekly", time: "18:30", days: [0, 6] }), /^Mon, Sun at (06:30 PM|6:30 PM|18:30)\.$/);
-  assert.match(say({ kind: "monthly", time: "09:00", day: 31 }), /^On day 31 of every month at/);
+  assert.match(say({ kind: "weekly", time: "18:30", days: [0, 6] }), /^Mondays and Sundays at (06:30 PM|6:30 PM|18:30)\.$/);
+  assert.match(say({ kind: "weekly", time: "07:45", days: [0, 1, 2, 3, 4] }), /^Monday to Friday at /);
+  assert.match(say({ kind: "monthly", time: "09:00", day: 28 }), /^On day 28 of every month at/);
+  assert.match(say({ kind: "monthly", time: "09:00", day: 31 }), /^On day 31 at .*, only in months that have it\.$/);
+  assert.equal(say({ kind: "minutes", minutes: 1 }), "Every minute.");
   assert.equal(say({ kind: "minutes", minutes: 60 }), "Every hour.");
   assert.equal(say({ kind: "minutes", minutes: 1440 }), "Every 24 hours.");
+  assert.equal(say({ kind: "minutes", minutes: 2880 }), "Every 2 days.");
   assert.equal(say({ kind: "minutes", minutes: 90 }), "Every 90 minutes.");
+  assert.equal(say({ kind: "seconds", seconds: 90 }), "Every 90 seconds.");
   assert.equal(say({ kind: "other", schedule: "*/5 * * * *" }), "cron: */5 * * * *");
 });
 
@@ -339,7 +344,7 @@ test("the texts are there in every language with their placeholders", () => {
   const english = Object.fromEntries([...readFileSync(new URL("app/i18n-en.js", base), "utf8")
     .matchAll(/^ {2}"((?:coder\.schedule\.|jobs\.(?:waiting|byCoder))[^"]*)": (".*"),\r?$/gm)]
     .map((m) => [m[1], JSON.parse(m[2])]));
-  assert.equal(Object.keys(english).length, 28);
+  assert.equal(Object.keys(english).length, 42);
   const marks = (s) => [...s.matchAll(/\{\w+\}/g)].map((m) => m[0]).sort();
   for (const code of ["de", "es", "fr"]) {
     const texts = JSON.parse(readFileSync(new URL(`i18n/${code}.json`, base), "utf8"));

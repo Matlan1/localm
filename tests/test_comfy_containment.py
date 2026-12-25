@@ -145,16 +145,16 @@ class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802 (stdlib naming)
         s = self.server
         p = urlparse(self.path)
-        if p.path == "/system_stats":
+        if p.path == "/api/system_stats":
             return self._json(200, {"system": {}})
-        if p.path == "/object_info" and s.object_info is not None:
+        if p.path == "/api/object_info" and s.object_info is not None:
             return self._json(200, s.object_info)
-        if p.path == "/queue":
+        if p.path == "/api/queue":
             if s.queue_unreadable:
                 return self._json(500, {"error": "boom"})
             return self._json(200, {"queue_running": [[0, pid] for pid in s.queue_running],
                                     "queue_pending": []})
-        if p.path.startswith("/history/"):
+        if p.path.startswith("/api/history/"):
             pid = p.path.rsplit("/", 1)[-1]
             if pid in s.history:
                 entry = {"outputs": s.history[pid]}
@@ -164,7 +164,7 @@ class _Handler(BaseHTTPRequestHandler):
                                              "exception_message": "out of memory"}]]}
                 return self._json(200, {pid: entry})
             return self._json(200, {})
-        if p.path == "/view":
+        if p.path == "/api/view":
             if s.view_fails:
                 return self._json(500, {"error": "boom"})
             q = parse_qs(p.query)
@@ -183,7 +183,7 @@ class _Handler(BaseHTTPRequestHandler):
         p = urlparse(self.path)
         length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(length) if length else b""
-        if p.path == "/prompt":
+        if p.path == "/api/prompt":
             s.prompts.append(json.loads(body)["prompt"])
             if s.submit_mode == "http_error":
                 return self._json(400, {"error": {"type": "invalid_prompt",
@@ -213,7 +213,7 @@ class _Handler(BaseHTTPRequestHandler):
             s.history[pid] = {"9": {s.output_kind: [
                 {"filename": fn, "subfolder": "", "type": "output"}]}}
             return self._json(200, {"prompt_id": pid})
-        if p.path == "/upload/image":
+        if p.path == "/api/upload/image":
             s.input_dir.mkdir(parents=True, exist_ok=True)
             sent = re.search(rb'filename="([^"]+)"', body)
             name = sent.group(1).decode() if sent else "uploaded_input.png"
@@ -235,11 +235,11 @@ class _Handler(BaseHTTPRequestHandler):
             if s.cancel_refused:
                 return self._json(500, {"error": "boom"})
             return self._json(200, {"cancelled": pid in s.queue_running})
-        if p.path == "/interrupt":
+        if p.path == "/api/interrupt":
             return self._json(500 if s.cancel_refused else 200, {})
-        if p.path == "/queue":
+        if p.path == "/api/queue":
             return self._json(200, {})
-        if p.path == "/history":
+        if p.path == "/api/history":
             if s.fail_history_clear:
                 return self._json(500, {"error": "boom"})
             data = json.loads(body or b"{}")
@@ -247,7 +247,7 @@ class _Handler(BaseHTTPRequestHandler):
                 s.history.pop(pid, None)
                 s.history_deleted.append(pid)
             return self._json(200, {})
-        if p.path == "/free":
+        if p.path == "/api/free":
             return self._json(200, {})
         return self._json(404, {})
 

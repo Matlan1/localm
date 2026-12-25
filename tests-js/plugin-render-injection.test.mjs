@@ -36,6 +36,7 @@ function jobWith(payload) {
     name: payload,
     schedule_kind: "interval",
     schedule: 3600,
+    when: { kind: "other", schedule: payload },
     task_kind: "chat",
     prompt: payload,
     model: null, cwd: null, scope: null,
@@ -54,6 +55,7 @@ function makeEnv(job) {
   const win = dom.window;
   giveCatalog(win);
   win.confirm = () => true;
+  win.scheduleText = (when) => when.schedule;
   win.fetch = async (url, opts = {}) => {
     const method = (opts.method || "GET").toUpperCase();
     if (method === "GET" && /\/api\/jobs$/.test(url)) {

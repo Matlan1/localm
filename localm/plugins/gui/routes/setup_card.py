@@ -162,6 +162,9 @@ def register(app: FastAPI, ctx) -> None:
                 if not card_setup.ready():
                     _command("--later")
                     state["look"] = None
+                    with lock:
+                        if going() is None and (card_setup.read().get("last") or {}).get("status") == "failed":
+                            card_setup.discard()
                 return {"status": "later"}
             seen = state["look"]
             if not (seen or body.restart or going()):

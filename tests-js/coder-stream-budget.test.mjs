@@ -90,3 +90,19 @@ test("a Run now on a job's card takes the place of one stream until the run ends
   await settle();
   assert.deepEqual([...open].sort(), ["a", "b", "c"]);
 });
+
+test("a waiting run gives its place back, also when it fails", async () => {
+  const { impl, open } = eventsFetch();
+  const { window } = loadApp({ fetchImpl: impl });
+  for (const id of ["a", "b", "c"]) register(window, id);
+  window.activateSession("c");
+  await settle();
+  let fail;
+  const run = window.awaitRun(() => new Promise((_, no) => { fail = no; }));
+  await settle();
+  assert.deepEqual([...open], ["c"]);
+  fail(new Error("no model"));
+  await assert.rejects(run, /no model/);
+  await settle();
+  assert.deepEqual([...open].sort(), ["a", "b", "c"]);
+});

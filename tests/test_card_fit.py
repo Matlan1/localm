@@ -68,7 +68,11 @@ def install(pc, tmp_path, monkeypatch):  # noqa: F811
         (lib / ".localm-backend").write_text(marker, encoding="utf-8")
         det = pc(*names, **kw)
         monkeypatch.setattr(sl, "nvidia_preflight", lambda: SimpleNamespace(
-            present="nvidia" in det.vendors, cuda_line=line, compute_capability=cap))
+            present="nvidia" in det.vendors, cuda_line=line, compute_capability=cap,
+            caps=[tuple(map(int, cap.split(".")))] if cap else [],
+            driver_runs=lambda needs: True))
+        monkeypatch.setattr(hwdetect, "_cuda_compute_capabilities",
+                            lambda: [tuple(map(int, cap.split(".")))] if cap else [])
         return out
     out.set = set_
     return out
@@ -98,8 +102,6 @@ CHIP = {"archs": ["gfx1201"]}
      "Your RTX 4070 is not used: LocaLM was set up for an AMD card and runs on the processor."),
     ("amd-rocm b1 for=gfx120x", (ARC,), {}, None,
      "Your Arc B580 is not used: LocaLM was set up for an AMD card and runs on the processor."),
-    ("cuda b1 for=cuda-12", ("NVIDIA GeForce RTX 5090",), {"cap": "12.0", "line": "cuda-13"}, None,
-     "Your RTX 5090 is not used: LocaLM was set up for another NVIDIA card."),
     ("cuda b1 for=cuda-13", ("NVIDIA GeForce GTX 1080",), {"cap": "6.1"}, None,
      "Your GTX 1080 is not used: LocaLM was set up for another NVIDIA card."),
     ("cpu b1", (RTX,), {}, [], "Your RTX 4070 is not used: LocaLM was set up for the processor."),
@@ -107,7 +109,7 @@ CHIP = {"archs": ["gfx1201"]}
      "Your RTX 4070 is not used: LocaLM was set up for the graphics inside the processor."),
     ("amd-rocm b1 for=gfx103x", (RX, "AMD Radeon RX 6800"), {"archs": ["gfx1201", "gfx1030"]}, None,
      f"Your RX 9070 XT {RX6000}"),
-    ("cuda b1 for=cuda-12", (RTX, "NVIDIA GeForce RTX 5090"), {"cap": "12.0", "line": "cuda-13"},
+    ("cuda b1 for=cuda-13", ("NVIDIA GeForce GTX 1080", "NVIDIA GeForce GTX 1070"), {"cap": "6.1"},
      None, "Your graphics card is not used: LocaLM was set up for another NVIDIA card."),
     ("amd-rocm b1 for=gfx120x", (RTX, RYZEN), {"archs": ["gfx1036"]}, None,
      "Your RTX 4070 is not used: LocaLM was set up for an AMD card and models stop at the first "
@@ -120,6 +122,8 @@ CHIP = {"archs": ["gfx1201"]}
     ("amd-rocm b1 for=gfx110x", (RTX, "AMD Radeon 780M Graphics"), {"archs": ["gfx1103"]}, ["amd"],
      "Your RTX 4070 is not used: LocaLM was set up for an AMD card."),
     # Quiet.
+    ("cuda b1 for=cuda-12", ("NVIDIA GeForce RTX 5090",), {"cap": "12.0", "line": "cuda-13"}, None,
+     ""),
     ("sycl b1", (RTX, UHD), {}, ["nvidia"], ""),
     ("amd-rocm b1 for=gfx110x", (RTX, "AMD Radeon 780M Graphics"), {"archs": ["gfx1103"]}, None, ""),
     ("cuda b1 for=cuda-13", ("NVIDIA GeForce RTX 5090",), {"cap": ""}, None, ""),
@@ -223,7 +227,7 @@ def test_a_pytorch_without_code_for_a_card_of_its_maker(install, monkeypatch, ca
                                                         speaks):
     monkeypatch.setattr(hwdetect, "_cuda_compute_capabilities", lambda: [cap])
     vars(install.set(f"cuda b1 for={runtime}", RTX, cap=".".join(map(str, cap)),
-                     line="cuda-13" if cap >= (12, 0) else "cuda-12")).update(torch=torch)
+                     line="cuda-12-upstream" if cap >= (12, 0) else "cuda-12")).update(torch=torch)
     fit = card_fit.misfit()
     assert bool(fit) == speaks
     if speaks:
@@ -557,7 +561,7 @@ def setup(monkeypatch, unused, pc):  # noqa: F811
     pc(RX)
     out = SimpleNamespace(steps=[], fail="", code=5, settings={"n_gpu_layers": 99},
                           pictures=False, held=[], state="updated", fit=unused, marker={},
-                          replaces=True, older=(False, False))
+                          replaces=True, older=(False, False), no_torch=False)
 
     def run(argv):
         name = next(a for a in argv if a in ("setup-llama", "comfy", "setup-sdcpp"))
@@ -575,6 +579,7 @@ def setup(monkeypatch, unused, pc):  # noqa: F811
     monkeypatch.setattr(setup_card.subprocess, "run", run)
     monkeypatch.setattr(setup_card, "_picture_engine_is_foreign", lambda: out.pictures)
     monkeypatch.setattr(setup_card, "_say_pytorch_that_stays", lambda: None)
+    monkeypatch.setattr(setup_card, "_no_pytorch", lambda: out.no_torch)
     monkeypatch.setattr(setup_card, "_pytorch_to_replace",
                         lambda fit, det, models: (bool(models and fit and fit.torch) or out.older[0],
                                                   bool(fit and fit.comfy) or out.older[1]))
@@ -750,6 +755,41 @@ def test_both_pytorches_are_asked_for_beside_a_runtime_that_fits(stacks, names, 
     assert ASKS_FOR_BOTH(None, hwdetect.detect(), False) == (False, answer[1])
 
 
+@pytest.mark.parametrize("names, backend, kw, source, asked", [
+    ((RX,), "amd-rocm", NEW, "provisioned", True), ((RTX,), "cuda", {}, "provisioned", True),
+    ((RX,), "amd-rocm", NEW, "binary_dir", False), ((UHD,), "sycl", {}, "provisioned", False)])
+def test_a_missing_pytorch_is_asked_for_again_beside_a_runtime_that_fits(stacks, monkeypatch, names,
+                                                                         backend, kw, source, asked):
+    """After a setup that changed the runtime and then failed at PyTorch."""
+    parts = stacks.set(names, backend, "2.9.1+cu126", **kw)
+    parts.there, parts.source, stacks.no_torch = {}, source, True
+    monkeypatch.setattr(updater_components, "torch_args",
+                        lambda tree, backend, venv: hwdetect.torch_pip_args(backend, hwdetect.detect()))
+    monkeypatch.setattr(updater_components, "torch_step", lambda tree, spec: (
+        updater_components._requirements_in(spec.split()), [], None))
+    assert ASKS_FOR_BOTH(None, hwdetect.detect(), True) == (asked, False)
+    assert ASKS_FOR_BOTH(None, hwdetect.detect(), False) == (False, False)
+    # It does not come along unasked when only ComfyUI's PyTorch is for other cards.
+    assert ASKS_FOR_BOTH(card_fit.Misfit("X", comfy="amd"), hwdetect.detect(), True)[0] is False
+
+
+def test_the_setup_says_that_pytorch_is_missing(setup):
+    setup.fit, setup.older, setup.no_torch = None, (True, False), True
+    done = CliRunner().invoke(main, ["setup-card", "--yes"])
+    assert "PyTorch is not installed, so HuggingFace models do not run." in done.output
+    assert "made for" not in done.output and "pytorch" in setup.steps
+
+
+def test_whether_an_install_has_no_pytorch(monkeypatch, tmp_path):
+    monkeypatch.setattr(updater, "repo_root", lambda: tmp_path)
+    assert setup_card._no_pytorch() is False   # no environment to look into
+    _amd_torch(tmp_path / ".venv" / "Lib" / "site-packages", "gfx120X")
+    assert setup_card._no_pytorch() is False
+    import shutil
+    shutil.rmtree(tmp_path / ".venv" / "Lib" / "site-packages" / f"torch-{ROCM}.dist-info")
+    assert setup_card._no_pytorch() is True
+
+
 def test_beside_a_new_runtime_the_pytorch_goes_with_it(stacks):
     parts = stacks.set((RTX, RX), "cuda", "2.9.1+cu126", **NEW)
     fit = card_fit.Misfit("X", "another card", backend="amd-rocm")
@@ -890,7 +930,8 @@ def test_which_cuda_13_builds_run_on(monkeypatch, tmp_path):
     (tmp_path / ".localm-backend").write_text("cuda b1 for=cuda-13", encoding="utf-8")
     for cap, moved in (("7.5", None), ("8.9", None), ("6.1", ("cuda-13", "cuda-12")), ("", None)):
         monkeypatch.setattr(sl, "nvidia_preflight", lambda c=cap: SimpleNamespace(
-            present=True, cuda_line="cuda-12", compute_capability=c))
+            present=True, cuda_line="cuda-12", compute_capability=c,
+            caps=[tuple(map(int, c.split(".")))] if c else [], driver_runs=lambda needs: True))
         assert card_family.moved_card(tmp_path, "cuda") == moved
 
 
@@ -1036,3 +1077,43 @@ def test_the_notice_names_the_cards_amds_pytorch_was_made_for(install, monkeypat
     monkeypatch.setattr("localm.card_setup.drop_misfit", lambda: None)
     monkeypatch.setattr(update_prepare, "other_runtime_note", lambda: "")
     assert setup_card._state(todo)["needed"]["torch_for"] == "RX 6000 cards"
+
+
+# ------------------------------------------------ PyTorch after a setup for the processor
+
+@pytest.fixture
+def without_torch(monkeypatch, tmp_path):
+    """An install without PyTorch, as a setup for the processor makes it, with a card in the
+    PC whose runtime takes the NVIDIA one."""
+    root = tmp_path / "inst"
+    (root / ".venv" / "Lib" / "site-packages").mkdir(parents=True)
+    (root / "VERSION").write_text("0.3.7", encoding="utf-8")
+    monkeypatch.setattr(updater, "repo_root", lambda: root)
+    monkeypatch.setattr(updater_components, "_updates_dir", lambda create=True: tmp_path)
+    monkeypatch.setattr(updater_components, "_llama_backend", lambda r: "cuda")
+    monkeypatch.setattr(updater_components, "torch_args",
+                        lambda *a: "torch torchvision --torch-backend=cu126")
+    monkeypatch.setattr(updater_components, "_extras", lambda tree, extras: ["transformers>=5"])
+    monkeypatch.setattr(updater_components, "comfy_info", lambda tree: None)
+    return root
+
+
+def test_the_setup_for_a_new_card_brings_a_missing_pytorch(without_torch):
+    plan = updater_components.plan_torch_for_card(without_torch, "cuda", new_maker=True)
+    assert plan["update"] and plan["installed"] is False and plan["wanted"] == "cu126"
+    assert "torch missing" in plan["note"] and "transformers missing" in plan["note"]
+    assert len(plan["items"]) == 2
+
+
+def test_the_runtime_for_the_processor_brings_none(without_torch, monkeypatch):
+    monkeypatch.setattr(updater_components, "torch_args", lambda *a: hwdetect.torch_pip_args("cpu", _pc(RTX)))
+    assert updater_components.plan_torch_for_card(without_torch, "cpu")["update"] is False
+
+
+def test_no_update_installs_a_missing_pytorch(without_torch):
+    """Neither one the person starts nor the check at a start."""
+    plans = {p["name"]: p for p in updater_components.plan(without_torch, without_torch, deep=True)}
+    assert plans["pytorch"] == updater_components._new("pytorch")   # nothing to do and nothing to say
+    updater_components.catch_up(without_torch)
+    pending = updater_components.read_pending() or {}
+    assert not [p for p in pending.get("components", []) if p.get("name") == "pytorch" and p.get("update")]

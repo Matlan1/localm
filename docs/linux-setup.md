@@ -14,6 +14,9 @@ virtual machine.
 
 You need `git` and `curl`. Setup brings its own Python and does not use `sudo`.
 
+On Red Hat Enterprise Linux 9, Rocky Linux 9 and AlmaLinux 9 the system's C++ library is older than the engine needs. Setup then
+downloads a newer one and puts it into the LocaLM folder. Your system stays as it is.
+
 The one-line installer uses `~/localm`. To install somewhere else, set `LOCALM_DIR` on the `bash` side of the pipe:
 
 ```bash

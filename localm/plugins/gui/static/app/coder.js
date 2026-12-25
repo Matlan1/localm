@@ -10,7 +10,7 @@ import { addMessageRow, isWarnStatus, lsSetScoped, statusLabel } from "./chat.js
 import { initCoderLanguages, languageRequestFields, refreshLanguages } from "./coder-languages.js";
 import { $, authHeaders, autoGrow, chooseAsync, closeModal, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, readSSE, renderMarkdown, toast } from "./helpers.js";
 import { currentLanguage, hasKey, t, tn } from "./i18n.js";
-import { TOOLS, argName, diffFiles, drawStep, foldSteps, newAnswer, newStep, newSteps, renderDiff, restOn, seen, slimArgs, stepWords } from "./coder-steps.js";
+import { TOOLS, argRow, diffFiles, drawStep, foldSteps, newAnswer, newStep, newSteps, renderDiff, restOn, seen, slimArgs, stepWords, warnStep } from "./coder-steps.js";
 import { emptyState, iconEl } from "./icons.js";
 import { confirmLoadLoop, confirmLoadText, maybeRoutePeer, modelCache, modelOptionText, refreshModels, warnOnModelPick } from "./models-sidebar.js";
 import { pickDirectory } from "./picker.js";
@@ -1170,14 +1170,14 @@ const askSizes = typeof ResizeObserver === "function"
 /** What a question is about, as text or as a unified diff. */
 const askBand = (text, isDiff) => (isDiff ? renderDiff(text) : el("pre", "diff", seen(text)));
 
-/** The arguments *args* as names and values, null without any. */
-function askArgs(args) {
+/** The arguments *args* of a call of *tool* as names and values, null without any. */
+function askArgs(tool, args) {
   const rows = Object.entries(args);
   if (!rows.length) return null;
   const list = el("dl", "ask-args");
   for (const [name, value] of rows) {
-    list.append(el("dt", "", seen(argName(name))),
-      el("dd", "", seen(typeof value === "string" ? value : JSON.stringify(value, null, 1))));
+    const [label, text] = argRow(tool, name, value);
+    list.append(el("dt", "", label), el("dd", "", text));
   }
   return list;
 }
@@ -1361,7 +1361,7 @@ export function buildConfirmCard(s, ev) {
   const offer = ev.search_offer;
   const offered = el("div", "ask-offer");
   if (offer) sayCoderSearchOffer(offered, offer);
-  const list = askArgs(rest);
+  const list = askArgs(ev.tool, rest);
   const [allow, allowLine] = askBox(t((ASKS[ev.tool] || [])[3] || "coder.ask.always", { tool: seen(ev.tool) }), false);
   const answer = async (approved, extra = {}) => {
     const always = approved && allow.checked;
@@ -1446,6 +1446,7 @@ export function handleCoderEvent(s, ev) {
       // the bubble as visible raw JSON once it has been executed. Usually a
       // no-op - the live stream already got the common <tool_call> shape
       // right, so this just re-sends the same text the bubble already shows.
+      if (ev.kept) flushAssistantBlock(s);
       if (!s.liveBody && !ev.text) break;   // nothing streamed, nothing to fix
       if (!s.liveBody) startAssistantBlock(s);
       s.liveText = ev.text || "";
@@ -1473,7 +1474,7 @@ export function handleCoderEvent(s, ev) {
       runAppend(s, step);
       s.pendingCards.push(step);
       if (ev.call_id) step.dataset.callId = ev.call_id;
-      if (!s.inlineBrowserAttempted && String(ev.tool || "").startsWith("browser_")) {
+      if (!ev.kept && !s.inlineBrowserAttempted && String(ev.tool || "").startsWith("browser_")) {
         s.inlineBrowserAttempted = true;
         maybeAttachInlineBrowser(s);
       }
@@ -1487,7 +1488,7 @@ export function handleCoderEvent(s, ev) {
         runAppend(s, step);
       }
       drawStep(step, ev);
-      if (ev.tool === "web_search") {
+      if (ev.tool === "web_search" && !ev.kept) {
         const trouble = !!searchTrouble(ev.notice || {});
         const ran = !["declined", "not_run"].includes(ev.outcome);
         if (!ran && !trouble) break;
@@ -1567,7 +1568,7 @@ export function handleCoderEvent(s, ev) {
       s.shownInfo = new Set();
       s.steps = null;
       const stick = feedFollows(s);
-      addMessageRow(s.feedEl, "user", ev.text,
+      addMessageRow(s.feedEl, "user", ev.keep_fixing ? t("coder.final.keepFixing") : ev.text,
         ev.queued ? { cls: "web-note", label: t("coder.task.queuedLabel") } : {});
       if (stick) s.feedEl.scrollTop = s.feedEl.scrollHeight;
       break;
@@ -1617,6 +1618,37 @@ export function handleCoderEvent(s, ev) {
       else addMessageRow(s.feedEl, "user", ev.keep_fixing ? t("coder.final.keepFixing") : ev.text || "");
       break;
     }
+    case "asked": {
+      // A question of a resumed conversation with its answer: its line only.
+      flushAssistantBlock(s);
+      const id = `kept-${s.eventLog.length}`;
+      if (!s.steps) foldRuns(s);
+      const card = buildConfirmCard(s, { ...ev, confirm_id: id });
+      const about = ev.call_id && s.pendingCards.find((step) => step.dataset.callId === ev.call_id);
+      if (about && ev.diff && !about.step.call.diff) about.step.call.diff = ev.diff;
+      if (s.steps) _appendTo(s, s.steps.lastChild, card);
+      else feedAppend(s, card);
+      resolveConfirmCard(s, id, ev.approved, ev.timed_out, ev.verdict, ev.extend_by);
+      break;
+    }
+    case "undone": {
+      const step = [...s.feedEl.querySelectorAll(".step")].find((n) => ev.call_id && n.dataset.callId === ev.call_id);
+      if (step) warnStep(step, ev.why);
+      flushAssistantBlock(s);
+      feedAppend(s, el("div", "feed-info", pageText(ev.text)));
+      break;
+    }
+    case "earlier": {
+      flushAssistantBlock(s);
+      s.steps = null;
+      feedAppend(s, el("div", "feed-info", t("coder.kept.from")));
+      break;
+    }
+    case "kept_end": {
+      flushAssistantBlock(s);
+      endRuns(s);
+      break;
+    }
     case "replay_done": {
       flushAssistantBlock(s);
       s.replaying = false;
@@ -1628,12 +1660,14 @@ export function handleCoderEvent(s, ev) {
     case "final": {
       flushAssistantBlock(s);
       endRuns(s);
-      s.busy = false;
-      _applyPendingModel(s);
-      s.info.turns = ev.turns;
-      s.info.total_tokens = ev.total_tokens;
-      if (s.info.id === coder.activeId) setCoderState("idle");
-      renderSessionSelect();
+      if (!ev.kept) {
+        s.busy = false;
+        _applyPendingModel(s);
+        s.info.turns = ev.turns;
+        s.info.total_tokens = ev.total_tokens;
+        if (s.info.id === coder.activeId) setCoderState("idle");
+        renderSessionSelect();
+      }
       // A run that ended without finishing says why when the reason was not
       // already shown as the model's reply (for example "[max_turns=5 reached]").
       if (!ev.ok) {
@@ -1649,7 +1683,7 @@ export function handleCoderEvent(s, ev) {
       }
       const line = finalLineEl(ev);
       feedAppend(s, line);
-      if (!s.replaying && s.info.id === coder.activeId) announce(line.textContent);
+      if (!ev.kept && !s.replaying && s.info.id === coder.activeId) announce(line.textContent);
       break;
     }
     case "keep_fixing": {
@@ -1663,12 +1697,14 @@ export function handleCoderEvent(s, ev) {
     }
     case "error": {
       flushAssistantBlock(s);
-      s.busy = false;
-      _applyPendingModel(s);
-      if (s.info.id === coder.activeId) setCoderState("error");
       endRuns(s);
+      if (!ev.kept) {
+        s.busy = false;
+        _applyPendingModel(s);
+        if (s.info.id === coder.activeId) setCoderState("error");
+      }
       feedAppend(s, el("div", "feed-final feed-error", t("coder.event.agentError") + ev.text));
-      toast(t("coder.event.agentError") + ev.text, true);
+      if (!ev.kept) toast(t("coder.event.agentError") + ev.text, true);
       break;
     }
     case "closed": {
@@ -1727,7 +1763,7 @@ async function _streamSessionLoop(s, replay, ctl) {
  * beyond that, the session on screen and the busy ones (or those waiting for
  * an approval) hold the streams and the rest are parked, then re-read in full
  * from the server (replay) when one of them is shown or becomes busy. A Run now
- * on a job's card holds a connection until the run ends, and takes one of them. */
+ * of a job holds a connection until the run ends, and takes one of them. */
 const MAX_LIVE_STREAMS = 3;
 let runsAwaited = 0;
 let _deferRebalance = false;
@@ -1790,6 +1826,19 @@ export function rebalanceStreams() {
     } else if (s.streamCtl) {
       _closeStream(s);
     }
+  }
+}
+
+/** What `start` answers: the request that starts a job, which ends with the job's run.
+ *  Until then it takes the place of one session's stream. */
+export async function awaitRun(start) {
+  runsAwaited += 1;
+  rebalanceStreams();
+  try {
+    return await start();
+  } finally {
+    runsAwaited -= 1;
+    rebalanceStreams();
   }
 }
 
@@ -2648,7 +2697,6 @@ $("coder-undo").onclick = async () => {
   const { s, r, data } = res;
   if (r.ok) {
     toast(data.summary);
-    feedAppend(s, el("div", "feed-info", data.summary));
   } else if (r.status === 409) {
     toast(t(s.busy ? "coder.undo.busy" : "coder.undo.nothing"), true);
   } else {
@@ -4013,15 +4061,19 @@ export function scheduleText(when) {
     .toLocaleTimeString(dateLanguage(), { hour: "2-digit", minute: "2-digit" });
   if (when.kind === "daily") return t("coder.schedule.daily", { time });
   if (when.kind === "weekly") {
-    // 1 January 2024 was a Monday.
-    const days = when.days.map((d) => new Date(2024, 0, 1 + d)
-      .toLocaleDateString(dateLanguage(), { weekday: "short" })).join(", ");
+    const days = when.days.join() === "0,1,2,3,4" ? t("coder.schedule.workdays")
+      : new Intl.ListFormat(currentLanguage()).format(when.days.map((d) => t(`coder.schedule.day.${d}`)));
     return t("coder.schedule.weekly", { days: days.charAt(0).toUpperCase() + days.slice(1), time });
   }
-  if (when.kind === "monthly") return t("coder.schedule.monthly", { day: when.day, time });
+  if (when.kind === "monthly") {
+    const day = when.day === 1 && currentLanguage() === "fr" ? "1er" : when.day;
+    return t(when.day > 28 ? "coder.schedule.monthlyLate" : "coder.schedule.monthly", { day, time });
+  }
   if (when.kind === "other") return t("jobs.cron", { expression: when.schedule });
+  if (when.kind === "seconds") return tn("coder.schedule.seconds", when.seconds);
+  if (when.minutes % 1440 === 0) return tn("coder.schedule.days", when.minutes / 1440);
   return when.minutes % 60 === 0 ? tn("coder.schedule.hours", when.minutes / 60)
-    : t("coder.schedule.minutes", { n: when.minutes });
+    : tn("coder.schedule.minutes", when.minutes);
 }
 
 /** The card of a scheduled job the coder set up in this session: what will run, when
@@ -4142,12 +4194,11 @@ export function buildScheduleCard(s, ev) {
   const runNow = async () => {
     started = true;
     draw();
-    runsAwaited += 1;
-    rebalanceStreams();
     const shown = setTimeout(read, 500);
     let failed = "";
     try {
-      const run = await ask("POST", undefined, `/api/jobs/${encodeURIComponent(ev.job_id)}/run`);
+      const run = await awaitRun(() =>
+        ask("POST", undefined, `/api/jobs/${encodeURIComponent(ev.job_id)}/run`));
       if (run.status === "error") {
         failed = t("jobs.jobFailed", { name: job.name, error: run.error || t("jobs.statusError") });
       } else if (run.status === "tests fail") {
@@ -4161,8 +4212,6 @@ export function buildScheduleCard(s, ev) {
     }
     clearTimeout(shown);
     started = false;
-    runsAwaited -= 1;
-    rebalanceStreams();
     if (failed) toast(failed, true);
     await read();
   };

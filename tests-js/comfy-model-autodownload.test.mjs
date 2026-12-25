@@ -103,7 +103,7 @@ test("missing WITHOUT a curated source: no modal, but an honest toast+log messag
   assert.ok(toastEl.textContent.includes("custom.safetensors"), "toast names the missing file");
   assert.ok(toastEl.textContent.includes("CheckpointLoaderSimple.ckpt_name"),
     "toast names the class_type/input_name generically, not LoRA-specific wording");
-  assert.ok(toastEl.textContent.toLowerCase().includes("no automatic download"),
+  assert.ok(toastEl.textContent.toLowerCase().includes("does not know where to get it"),
     "toast is honest that it cannot auto-fetch this file");
   assert.ok(toastEl.className.includes("error"), "surfaced as an error toast");
   assert.equal(win.document.querySelector("#toast-errors .toast-error-text").textContent,
@@ -226,7 +226,7 @@ test("searchable miss: nothing is sent until Search is clicked, then a found fil
     "the found file is offered in a second dialog");
   assert.ok(text.includes("Comfy-Org/Wan-2.1"), "shows the repository");
   assert.ok(text.includes("split_files/diffusion_models/"), "shows the path in the repository");
-  assert.ok(text.includes("not from localm's own catalog"), "says it is a search result");
+  assert.ok(text.includes("not from LocaLM's catalog"), "says it is a search result");
   assert.deepEqual(pulls, [], "finding a file does not download it");
 
   click(win, "Download");
@@ -281,7 +281,7 @@ for (const [status, phrase] of [
 }
 
 for (const [reason, phrase] of [
-  ["path", "cannot save a file under"],
+  ["path", "not allowed in file names"],
   ["format", ".safetensors, .sft and .gguf"],
   ["folder", "which comfyui models folder"],
   ["name", "too generic"],
@@ -387,5 +387,5 @@ test("an unsupported lookup result is explained by its reason", async () => {
   await tick(); await tick(); await tick();
   assert.equal(await proceedPromise, true);
   const toastEl = win.document.getElementById("toast");
-  assert.ok(toastEl.textContent.includes("cannot save a file under"), toastEl.textContent);
+  assert.ok(toastEl.textContent.includes("not allowed in file names"), toastEl.textContent);
 });

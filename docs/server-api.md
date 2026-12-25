@@ -958,7 +958,7 @@ inspected.
 | `sha256`, `size_bytes` | Of the file |
 | `aliases` | Its other names |
 | `model_type` | Such as `llm`. `model_type_recorded` is `false` when this is only assumed. |
-| `integrity` | The result of the model scan: `state`, and `verdict` (`clean`, `partial`, `findings`, `incomplete`), `severity`, `findings`, `incomplete`, `not_judged`, `scanned_at`, `acknowledged` |
+| `integrity` | The result of the model scan: `state`, and `verdict` (`clean`, `partial`, `findings`, `incomplete`), `severity`, `findings`, `finding_codes` (the kind of each finding), `incomplete`, `not_judged`, `scanned_at`, `acknowledged` |
 | `adapters` | The LoRA adapters in use |
 | `peer_route` | Set when [another LocaLM](#use-a-model-another-localm-has-loaded) answers for it |
 
@@ -1621,6 +1621,7 @@ When a chat uses memories, the reply has the header `X-Localm-Memory` with JSON 
 | `embedder_failed` | The embedding model is installed but could not be loaded |
 | `no_vectors`, `low_coverage` | None, or too few, of the memories are prepared for search by meaning yet |
 | `dim_mismatch` | The embedding model changed |
+| `model_language` | The embedding model was made for English, and the message is in German, French or Spanish |
 | `query_embed_failed` | This message could not be embedded |
 
 `saved` says what became of a "remember this". It is `{"text", "status"}`, or `{"status", "facts": [...]}` for several facts.

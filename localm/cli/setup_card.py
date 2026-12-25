@@ -103,6 +103,8 @@ def setup_card(yes: bool, later: bool, prepare: bool, state: bool) -> None:
         _say_pytorch_that_stays()
         return
     why = (fit.sentence() if fit else
+           "PyTorch is not installed, so HuggingFace models do not run." if torch and
+           _no_pytorch() else
            f"The installed PyTorch is not the one for your {todo.card}." if torch or comfy else
            "The engine for pictures and videos was made for another graphics card.")
     console.print(f"[yellow]{escape(why)}[/yellow]")
@@ -230,7 +232,8 @@ def _run(what: str, *args: str, also: int = 0) -> int:
 
 def _pytorch_to_replace(fit, det, models: bool) -> tuple:
     """Whether the PyTorch of LocaLM (never without *models*) and the one of ComfyUI are
-    replaced: one made for another maker, or for other cards of the same. Unless *fit* names
+    replaced: one made for another maker, or for other cards of the same, and LocaLM's also
+    where there is none and *fit* names no other part. Unless *fit* names
     a new runtime, one that runs on another card of this PC stays."""
     from localm import hwdetect, setup_llama as sl, updater, updater_components as uc
     from localm.media import managed_comfy, managed_comfy_packages
@@ -245,7 +248,15 @@ def _pytorch_to_replace(fit, det, models: bool) -> tuple:
     ours = new or (models and sl.runtime_in_use()["source"] == "provisioned"
                    and sl.installed_backend() not in (None, "custom"))
     return ours and bool(uc.plan_torch_for_card(
-        updater.repo_root(), fit.backend if new else None, new_maker=new)["update"]), comfy
+        updater.repo_root(), fit.backend if new else None,
+        new_maker=new or (fit is None and _no_pytorch()))["update"]), comfy
+
+
+def _no_pytorch() -> bool:
+    """Whether the install has no PyTorch at all."""
+    from localm import updater, updater_components as uc
+    site = uc.site_packages(updater.repo_root() / ".venv")
+    return site is not None and "torch" not in uc.dists(site)
 
 
 def _say_pytorch_that_stays() -> None:
