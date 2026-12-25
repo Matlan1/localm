@@ -467,10 +467,10 @@ class TestCatalogGate:
         assert catalog.offered("memory") is True
         assert catalog.offered("not-in-the-catalog") is True
 
-    def test_the_description_states_the_untested_gpu_fact(self):
+    def test_the_description_says_it_downloads_its_own_pytorch(self):
         from localm.plugins import catalog
         e = catalog.get("exllama")
-        assert "without a GPU" in e.description and "bug reports welcome" in e.description
+        assert "Downloads its own PyTorch" in e.description and "Linux x86-64" in e.description
         assert e.opt_in is True
 
     @pytest.mark.parametrize("plat,vendors,expected", [

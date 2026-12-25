@@ -2611,8 +2611,8 @@ class PluginManager:
         spec = self._spec_for(name)
         if spec and spec.environment and self._environment_fits(spec):
             env = spec.environment
-            if not own_env.current(spec.name, env, Path(spec.path) / env.requirements):
-                missing.append(f"{env.label or spec.name} ({own_env.gigabytes(env.download_bytes)})")
+            if not own_env.current(spec.name, env, Path(spec.path or ".") / env.requirements):
+                missing.append(f"{env.download_name or spec.name} ({own_env.gigabytes(env.download_bytes)})")
         return missing
 
     def _environment_fits(self, spec: PluginSpec) -> bool:
@@ -2620,7 +2620,8 @@ class PluginManager:
         from localm.plugins import catalog as _cat
         from localm.plugins import own_env
         entry = _cat.get(spec.name)
-        return own_env.supported(spec.environment) and (entry is None or _cat.runnable_here(entry))
+        env = spec.environment
+        return env is not None and own_env.supported(env) and (entry is None or _cat.runnable_here(entry))
 
     def plugin_environment(self, name: str) -> Optional[dict]:
         """``{"download": "4.7 GB", "disk": "8.5 GB"}`` for a plugin that downloads
@@ -2712,7 +2713,7 @@ class PluginManager:
         """Build *spec*'s own environment; a ``deps.InstallResult``."""
         from localm.plugins import deps, own_env
         env = spec.environment
-        if not self._environment_fits(spec):
+        if env is None or not self._environment_fits(spec):
             message = f"{spec.name} cannot run on this machine, so nothing was downloaded."
             deps._emit(on_progress, message)
             return deps.InstallResult(ok=False, failed=[spec.name], error=message)
@@ -2720,7 +2721,7 @@ class PluginManager:
             message = f"Install the {spec.name} plugin first, then its packages."
             deps._emit(on_progress, message)
             return deps.InstallResult(ok=False, failed=[spec.name], error=message)
-        folder = Path(spec.path)
+        folder = Path(spec.path or ".")
         finish = None
         if env.finish:
             finish = own_env.load_finish(folder / env.finish)

@@ -152,6 +152,8 @@ def _envsetup():
     import importlib.util
     spec = importlib.util.spec_from_file_location(
         "_localm_exllama_envsetup", Path(__file__).resolve().with_name("envsetup.py"))
+    if spec is None or spec.loader is None:
+        raise ImportError("cannot import the ExLlama plugin's envsetup.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module

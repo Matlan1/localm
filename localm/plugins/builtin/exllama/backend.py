@@ -89,7 +89,7 @@ def packages_folder() -> Optional[Path]:
     try:
         with open(manifest, "rb") as f:
             spec = own_env.parse(tomllib.load(f).get("environment"), manifest)
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, RecursionError) as e:
         logger.debug("exllama: cannot read %s: %s", manifest, e)
         return None
     if spec is None:

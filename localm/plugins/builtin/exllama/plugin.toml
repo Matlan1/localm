@@ -11,8 +11,8 @@ capabilities = ["inference-backend"]
 [environment]
 requirements = "requirements-linux-x64.txt"
 finish = "envsetup.py"
-# The names the page gives the download.
-label = "PyTorch, ExLlama"
+# What the page calls the download.
+download_name = "PyTorch, ExLlama"
 abi = 1
 download_bytes = 4657676512
 disk_bytes = 8476105047
