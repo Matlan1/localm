@@ -3040,6 +3040,7 @@
   "chat.knowledgeFailed": "Échec de la recherche dans les connaissances : {message}",
   "chat.stillLoading": "{model} est encore en cours de chargement - réessayez dans un instant.",
   "chat.noModelToast": "Aucun modèle chargé - chargez un modèle dans la barre latérale avant de discuter.",
+  "chat.noModelLimited": "Aucun modèle n'est chargé. Le propriétaire de ce LocaLM doit en charger un.",
   "chat.webStillRunning": "Une requête web est encore en cours - attendez son résultat avant d'envoyer",
   "chat.nothingToExport": "Rien à exporter",
   "chat.nothingToCompact": "Rien à résumer pour l'instant",

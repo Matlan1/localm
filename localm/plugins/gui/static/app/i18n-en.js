@@ -2779,6 +2779,7 @@ export const I18N_EN = {
   "chat.knowledgeFailed": "Knowledge retrieval failed: {message}",
   "chat.stillLoading": "{model} is still loading - try again in a moment.",
   "chat.noModelToast": "No model loaded - load a model on the sidebar before chatting.",
+  "chat.noModelLimited": "No model is loaded. The owner of this LocaLM has to load one.",
   "chat.webStillRunning": "A web request is still running - wait for its result before sending",
   "chat.nothingToExport": "Nothing to export",
   "chat.nothingToCompact": "Nothing to summarise yet",
