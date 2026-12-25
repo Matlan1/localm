@@ -126,7 +126,7 @@
   "chat.grammar": "Festes Format der Antwort (GBNF-Grammatik; nur lokale Modelle)",
   "chat.grammar.install": "Paket installieren",
   "chat.grammar.packages": "Für Antworten in einem festen Format braucht ein Modell im Hugging-Face-Format {packages}. LocaLM würde Folgendes in seine eigene Umgebung installieren, ohne vorhandene Pakete zu ändern:",
-  "chat.grammar.why": "Damit kann auch dieses Modell im festen Format antworten.",
+  "chat.grammar.why": "Oder installieren Sie das Paket xgrammar: Damit kann sich auch dieses Modell an das Format halten.",
   "chat.image.close": "Schließen",
   "chat.image.copied": "Bild kopiert",
   "chat.image.copy": "Bild kopieren",

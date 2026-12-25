@@ -124,14 +124,15 @@ test("install packages: a failed install is reported as an error with the reason
             JSON.stringify(toasts));
 });
 
-const NO_GRAMMAR = /GRAMMAR_UNSUPPORTED_MESSAGE = \(\n([\s\S]*?)\n\)/
-  .exec(readFileSync(new URL("../localm/inference/backends/base.py", import.meta.url), "utf-8").replace(/\r/g, ""))[1]
+const BASE = readFileSync(new URL("../localm/inference/backends/base.py", import.meta.url), "utf-8").replace(/\r/g, "");
+const NO_GRAMMAR = /GRAMMAR_UNSUPPORTED_MESSAGE = \(\n([\s\S]*?)\n\)/.exec(BASE)[1]
   .split("\n").map((line) => line.trim().slice(1, -1)).join("");
+const NO_PACKAGE = /GRAMMAR_PACKAGE_MISSING_MESSAGE = \(\n\s*"([^"]*)" \+ GRAMMAR_UNSUPPORTED_MESSAGE\)/.exec(BASE)[1] + NO_GRAMMAR;
 const XGRAMMAR = { plan_id: "g1", modules: ["xgrammar"], packages: ["xgrammar"],
                    adds: [{ name: "xgrammar", version: "0.2.9", source: "pypi.org" }] };
 
 /** A chat with a fixed format whose first request is refused for want of the package. */
-async function refusedFormat({ rights = { may: { plugins: true }, network_bind: false }, end, detail = NO_GRAMMAR } = {}) {
+async function refusedFormat({ rights = { may: { plugins: true }, network_bind: false }, end, detail = NO_PACKAGE, peers } = {}) {
   const calls = [];
   const packages = makeFetch([PLAIN], calls, end ? { end } : {});
   let asked = 0;
@@ -149,7 +150,8 @@ async function refusedFormat({ rights = { may: { plugins: true }, network_bind: 
   const doc = window.document;
   window.__rights = rights;
   window.__conv = { id: "c1", title: "t", messages: [{ role: "user", content: "yes or no?" }] };
-  runScript(window, `setRights(window.__rights); chat.conversations = [window.__conv]; chat.activeId = "c1";`);
+  window.__peers = peers;
+  runScript(window, `setRights(window.__rights); modelCache.active = "plain"; modelCache.peer_routes = window.__peers; chat.conversations = [window.__conv]; chat.activeId = "c1";`);
   for (const id of ["p-speak", "p-memory", "p-web"]) doc.getElementById(id).checked = false;
   doc.getElementById("p-grammar").value = 'root ::= "yes" | "no"';
   await window.runCompletion(window.__conv);
@@ -160,7 +162,8 @@ async function refusedFormat({ rights = { may: { plugins: true }, network_bind: 
 test("a fixed format the model cannot keep to: one button installs the package and the answer comes", async () => {
   const { window, doc, calls, conv, offer, sent } = await refusedFormat();
   assert.equal(offer?.textContent, "Install the package");
-  assert.equal(doc.querySelector(".media-offer-why").textContent, "With it, this model can answer in the fixed format, too.");
+  assert.equal(doc.querySelector(".media-offer-why").textContent, "This model cannot keep to a grammar at the moment, so nothing was generated. "
+    + "Choose a GGUF model: it needs nothing more for it. Or install the package xgrammar: with it, this model can keep to the format, too.");
   offer.click();
   await settle(10);
   const asks = doc.getElementById("modal").textContent;
@@ -190,9 +193,22 @@ test("a fixed format: cancelled or failed, nothing is sent again and the button 
   }
 });
 
-test("a fixed format: no button without the right, while other devices can connect, or for another refusal", async () => {
+test("a fixed format: who went on meanwhile gets no second answer, but reads that it is installed", async () => {
+  for (const meanwhile of ["renderChat();", "chat.busy = true;"]) {
+    const { window, doc, offer, sent } = await refusedFormat();
+    const clicked = offer.onclick();
+    await settle(10);
+    runScript(window, meanwhile);
+    modalButton(window, "Install").onclick();
+    await clicked;
+    assert.equal(sent().length, 1, meanwhile);
+    assert.match(doc.getElementById("toast").textContent, /^xgrammar is installed\.$/, meanwhile);
+  }
+});
+
+test("a fixed format: no button without the right, while other devices can connect, for another refusal, or for a model of another LocaLM", async () => {
   for (const how of [{ rights: { may: { plugins: false }, network_bind: false } }, { rights: { may: { plugins: true }, network_bind: true } },
-    { detail: "the grammar could not be parsed" }]) {
+    { detail: "the grammar could not be parsed" }, { detail: NO_GRAMMAR }, { peers: { plain: { instance_id: "x" } } }]) {
     assert.equal((await refusedFormat(how)).offer, null, JSON.stringify(how));
   }
 });

@@ -3254,10 +3254,10 @@ function showMediaOffer(conv, offer) {
   if (!offer.grammar) btn.appendChild(iconEl("models", "btn-ic"));
   btn.appendChild(document.createTextNode(offer.grammar ? t("chat.grammar.install") : t("chat.routed.answerWith", { model: offer.suggest })));
   btn.onclick = offer.grammar ? async () => {
-    if (await window.installModelPackages(t("chat.grammar").split(" (")[0], btn, true) && currentConv() === conv && !chat.busy) {
-      renderChat();
-      runCompletion(conv);
-    }
+    if (!(await window.installModelPackages(t("chat.grammar").split(" (")[0], btn, true))) return;
+    if (!btn.isConnected || chat.busy) { toast(t("plugins.done.install", { name: "xgrammar" })); return; }
+    renderChat();
+    runCompletion(conv);
   } : () => {
     row.remove();
     if (currentConv() !== conv || chat.busy) return;
@@ -3875,8 +3875,8 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
         : t("chat.requestFailed", { message: e.message }), true);
       const suggest = !pinnedModel && e.routing && e.routing.suggested;
       if (suggest) mediaOffer = { suggest, why: askReasonText(e.routing) };
-      else if (body.grammar && /install the grammar extra/.test(e.detail) && mayDo("packages")) {
-        mediaOffer = { grammar: true, why: t("chat.grammar.why") };
+      else if (/xgrammar, is not installed/.test(e.detail) && mayDo("packages") && !modelCache.peer_routes?.[modelName]) {
+        mediaOffer = { grammar: true, why: `${pageText(e.detail)} ${t("chat.grammar.why")}` };
       }
     }
   } finally {

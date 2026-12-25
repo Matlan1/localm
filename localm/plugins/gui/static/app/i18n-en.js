@@ -242,7 +242,7 @@ export const I18N_EN = {
   "chat.grammar": "Fixed format for the reply (GBNF grammar, local models only)",
   "chat.grammar.install": "Install the package",
   "chat.grammar.packages": "For an answer in a fixed format, a model in Hugging Face format needs {packages}. LocaLM would install the following into its own environment, without changing any package that is there:",
-  "chat.grammar.why": "With it, this model can answer in the fixed format, too.",
+  "chat.grammar.why": "Or install the package xgrammar: with it, this model can keep to the format, too.",
   "chat.image.close": "Close",
   "chat.image.copied": "Image copied",
   "chat.image.copy": "Copy image",

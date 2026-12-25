@@ -251,6 +251,7 @@ export const REMEDIES = {
     { "to": "remedy.manageHere", "says": [
       "Open-mode management requires the localm GUI shell on this machine, or an API key (run 'localm key generate')"] },
     { "to": "remedy.noGrammar", "says": [
+      "The package for grammars, xgrammar, is not installed. This model cannot constrain generation to a grammar, so the requested grammar would be ignored and the reply would not match it. Use a GGUF-format model (grammar support is built in), or install the grammar extra for HuggingFace-format models with: pip install 'localm[grammar]'",
       "This model cannot constrain generation to a grammar, so the requested grammar would be ignored and the reply would not match it. Use a GGUF-format model (grammar support is built in), or install the grammar extra for HuggingFace-format models with: pip install 'localm[grammar]'",
       "The grammar extra is installed but xgrammar failed to load, so the requested grammar would be ignored and the reply would not match it. Update the extra with: pip install -U 'localm[grammar]', or use a GGUF-format model (grammar support is built in)"] },
     { "to": "remedy.grammarOff", "says": [
