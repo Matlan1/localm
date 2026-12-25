@@ -2782,11 +2782,11 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
     # Point the user at the captured launcher log (when we managed to open one):
     # a ComfyUI that died on startup wrote its own error there, not to the window.
     tail = "" if launch_out == subprocess.DEVNULL else _launch_log_tail(api_url)
+    named = f" ({launch_log_path})" if launch_log_path else ""
     if tail:
-        named = f" ({launch_log_path})" if launch_log_path else ""
         log_hint = f" The launcher's own output{named}:\n{tail}"
-    elif launch_log_path:
-        log_hint = f" The launcher wrote nothing to its log ({launch_log_path})."
+    elif launch_out != subprocess.DEVNULL:
+        log_hint = f" The launcher wrote nothing to its log{named}."
     else:
         log_hint = ""
     redirect = _redirect_detail(api_url)
