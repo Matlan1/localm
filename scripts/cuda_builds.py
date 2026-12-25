@@ -111,16 +111,16 @@ def read(archive: Path) -> tuple[str, str, str, tuple]:
 
 
 def not_adaptable(archive: Path) -> list[str]:
-    """The libraries in *archive* that localm cannot adapt to an older glibc, and why."""
-    from localm.setup_llama import older_glibc
-    out = []
-    for name, data in members(archive):
+    """Why localm cannot adapt the libraries in *archive* to an older glibc, [] when it can."""
+    from localm.setup_llama import older_glibc, pins
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, data in members(archive):
+            (Path(tmp) / name).write_bytes(data)
         try:
-            if data[:4] == b"\x7fELF":
-                older_glibc.adapt(data, bool(older_glibc.OPENED.fullmatch(name)))
+            older_glibc.adapt_folder(Path(tmp), ".".join(map(str, pins._CUDA_LINUX_GLIBC_ADAPTED)))
         except older_glibc.Unknown as e:
-            out.append(f"{archive.name}: {name} cannot be adapted to an older glibc: {e}")
-    return out
+            return [f"{archive.name}: {e}"]
+    return []
 
 
 def archive_name(pattern: str, tag: str, toolkit: str, names) -> str:

@@ -32,7 +32,7 @@ _STREAMS_SET_UP, _STREAMS_SET_UP_IN = "_ZSt21ios_base_library_initv", "GLIBCXX_3
 _STREAM = re.compile(r"_ZSt[345]w?(?:cout|cerr|clog|cin)")
 _NEWEST = {"GLIBC": _CUDA_LINUX_GLIBC_ADAPTED, "GLIBCXX": elf_deps.LIBSTDCXX_HAS,
            "CXXABI": (1, 3, 13)}
-_VERSION = re.compile(rb"(?:GLIBC|GLIBCXX|CXXABI)_\d+(?:\.\d+)+")
+_VERSION = re.compile(rb"(GLIBC|GLIBCXX|CXXABI)_(\d+(?:\.\d+)+)")
 #: The libraries localm opens. The others belong to llama.cpp's own programs.
 OPENED = re.compile(r"lib(?:ggml[\w.-]*|llama|mtmd)\.so[\d.]*")
 
@@ -45,8 +45,10 @@ class Unknown(ArtifactError):
 
 
 def _too_new(version: str) -> bool:
-    family, _, number = version.partition("_")
-    return family in _NEWEST and tuple(map(int, number.split("."))) > _NEWEST[family]
+    known = _VERSION.fullmatch(version.encode())
+    if not known:
+        return version.startswith("GLIBC_ABI_")
+    return tuple(map(int, known[2].split(b"."))) > _NEWEST[known[1].decode()]
 
 
 def _elf_hash(name: str) -> int:
@@ -147,15 +149,12 @@ class _Library:
         takes the place of the text that is not needed any more; that text goes in any case."""
         start, end = self.texts[4], self.texts[4] + self.texts[5]
         for old in {n.text for n in changed}:
-            mine = [n for n in changed if n.text == old]
-            if any(n.text == old for n in self.needs.values() if n not in changed):
-                raise Unknown("a version text is used twice")
-            new = {n.version for n in mine
-                   if self.data.find(b"\0" + n.version.encode() + b"\0", start, end) < 0}
+            new = "".join({n.version for n in changed if n.text == old and
+                           self.data.find(b"\0" + n.version.encode() + b"\0", start, end) < 0})
             size = len(self.text(self.texts, old))
-            if len(new) > 1 or any(len(v) > size for v in new):
+            if len(new) > size:
                 raise Unknown("there is no room for a version text")
-            self.data[start + old:start + old + size] = "".join(new).encode().ljust(size, b"\0")
+            self.data[start + old:start + old + size] = new.encode().ljust(size, b"\0")
         for n in changed:
             at = self.data.find(b"\0" + n.version.encode() + b"\0", start, end) + 1 - start
             self.write("I", n.entry, _elf_hash(n.version))
@@ -191,18 +190,18 @@ def adapt(data: bytes, opened: bool = True) -> tuple[bytes, list]:
                 raise Unknown(f"it needs {lib.needs[number].version}")
             lib.ask_for(number, wanted[number])
         lib.write_needs([lib.needs[number] for number in new])
-        left = next((v for v in _VERSION.findall(lib.data[lib.texts[4]:lib.texts[4] + lib.texts[5]])
-                     if _too_new(v.decode())), None)
+        left = next((v[0].decode() for v in _VERSION.finditer(
+            lib.data, lib.texts[4], lib.texts[4] + lib.texts[5]) if _too_new(v[0].decode())), None)
     except (struct.error, ValueError, IndexError) as e:
         raise Unknown(f"it cannot be read ({e})") from e
     if left:
-        raise Unknown(f"it still names {left.decode()}")
+        raise Unknown(f"it still names {left}")
     return bytes(lib.data), renamed
 
 
 def adapt_folder(folder: Path, system: str) -> list:
     """:func:`adapt` every library in *folder* for a Linux with glibc *system*, and record the
-    sha256 of each changed file before and after in :data:`RECORD`. Returns the functions
+    sha256 of each changed file before and after in :data:`RECORD` (none changed: no record). Returns the functions
     renamed. Raises :class:`Unknown`, naming the file; the folder is then to be thrown away."""
     files, functions = {}, set()
     for path in sorted(p for p in folder.iterdir()
@@ -228,9 +227,10 @@ def adapt_folder(folder: Path, system: str) -> list:
         os.replace(temporary, path)
         files[path.name] = [hashlib.sha256(d).hexdigest() for d in (data, changed)]
         functions.update(renamed)
-    (folder / RECORD).write_text(json.dumps(
-        {"glibc": system, "functions": sorted(functions), "files": files}, indent=1),
-        encoding="utf-8")
+    if files:
+        (folder / RECORD).write_text(json.dumps(
+            {"glibc": system, "functions": sorted(functions), "files": files}, indent=1),
+            encoding="utf-8")
     return sorted(functions)
 
 
