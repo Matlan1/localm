@@ -420,15 +420,16 @@ def _picks(names: set, word: str) -> bool:
     return bool(_PICKS_BARE.fullmatch(word)) or any(_PICKS_SHORT.fullmatch(f"{name} {word}") for name in names)
 
 
-def _has_value(words: list[str], at: int) -> bool:
+def _has_value(words: list[str], at: int, before: bool = False) -> bool:
     """Whether the option at *at* of *words* has a value: behind ``=``, joined to one
-    letter (``-Dx``, ``-j4``), or in a next word that is no option."""
+    letter (``-Dx``, ``-j4``), or in a next word that is no option. In words that stand
+    *before* the test runner a goal of a build tool or the start of a program is no value."""
     word, rest = words[at], words[at + 1:at + 2]
     if "=" in word or re.match(r"-[A-Za-z].", word) and word not in _BUILD_VALUES:
         return True
     if not rest or rest[0].startswith("-"):
         return False
-    if word in _VALUE_OPTIONS or word in _BUILD_VALUES:
+    if not before or word in _VALUE_OPTIONS or word in _BUILD_VALUES:
         return True
     first = _name(rest[0])
     return not _BUILDS & set(map(_name, words[:at])) and first not in _STARTS_IT and not _PYTHON.fullmatch(first)
@@ -457,7 +458,7 @@ def _place(before: list[str]) -> tuple[list[str], list[str]]:
             unsure += [bare] if re.search(r"\bcd\s", bare) else []
             value = False
         elif word.startswith("-"):
-            value = _has_value(before, at) and not (_SHOWS_ONLY.fullmatch(word) or word in ("-m", "-u", "-B"))
+            value = _has_value(before, at, before=True) and not (_SHOWS_ONLY.fullmatch(word) or word in ("-m", "-u", "-B"))
             kept += [bare] if value else []
             unsure += [bare] if value and _ELSEWHERE.fullmatch(word) else []
             value = value and "=" not in word and (word in _BUILD_VALUES or not re.match(r"-[A-Za-z].", word))
@@ -506,7 +507,8 @@ def run_words(command: str) -> Optional[tuple[list[str], list[str]]]:
         if not skip and word.startswith("-") and not _has_value(after, at) and not (
                 _picks({call.runner.split()[0], *map(_name, before)}, word) or _SAME_TESTS.fullmatch(word)):
             continue
-        shows = skip == 1 or not skip and (_SHOWS_ONLY.fullmatch(word) or word in (".", "./", "run", "discover"))
+        shows = skip == 1 or not skip and (_SHOWS_ONLY.fullmatch(word) or word in (".", "./") or (
+            word in ("run", "discover") and not (at and after[at - 1].startswith("-"))))
         same = shows or skip or word in ("./...", "no:cacheprovider") or _SAME_TESTS.fullmatch(word) or (
             word == "-p" and call.runner == "pytest" and "no:cacheprovider" in after)
         kept += [] if shows else [word.strip("\"'")]

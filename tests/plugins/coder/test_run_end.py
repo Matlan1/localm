@@ -242,7 +242,7 @@ def test_a_run_that_stopped_early_takes_no_failure_back(tmp_path):
     ("npm run build && npm test", [], []), ("python test_a.py", ["test_a.py"], ["test_a.py"]),
     ("python tests.py", [], []), ("docker compose run web pytest", ["docker", "web"], ["docker", "web"]),
     ("make -C sub test", ["-C", "sub"], ["-C"]), ("go test ./...", ["./..."], []), ("pytest; rm x", [], []),
-    ("npm test -- --foo", [], []), ("npm test -- --foo bar", ["--foo", "bar"], ["--foo", "bar"]),
+    ("pytest -k run", ["-k", "run"], ["-k", "run"]), ("npm test -- --foo", [], []), ("npm test -- --foo bar", ["--foo", "bar"], ["--foo", "bar"]),
     ("yarn workspace api test", ["api"], ["api"]), ("gradle clean :api:test", [":api:test"], [":api:test"]),
     ("mvn clean test", [], []), ("python3.9 -m pytest", ["python3.9"], []), ("python manage.py test", [], []),
     ("uv run --python 3.9 pytest", ["--python", "3.9"], []), ("timeout 600 pytest", [], []), ("npx -y jest", [], []),
