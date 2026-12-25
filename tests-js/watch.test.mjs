@@ -84,7 +84,8 @@ function someLocks() {
         const robbed = held.filter((h) => h.name === name);
         held = held.filter((h) => h.name !== name);
         give(r);
-        for (const h of robbed) h.reject(lost());
+        // Another window hears of it a little later.
+        setTimeout(() => { for (const h of robbed) h.reject(lost()); }, 5);
       } else if (fits(r) && !waiting.some((w) => w.name === name)) give(r);
       else if (ifAvailable) Promise.resolve(run(null)).then(resolve, reject);
       else {
@@ -243,10 +244,15 @@ test("a request that lasts and answers with no event stream gives its place back
   const s = server();
   const locks = someLocks();
   const w = page(s, locks);
-  for (let i = 0; i < 7; i++) {
-    const r = await w.fetch("/api/models/load", { method: "POST" });
-    assert.equal(r.status, 200);
-  }
+  let answered = 0;
+  (async () => {
+    for (let i = 0; i < 7; i++) {
+      const r = await w.fetch("/api/models/load", { method: "POST" });
+      assert.equal(r.status, 200);
+      answered += 1;
+    }
+  })();
+  await until(() => answered === 7);
 });
 
 test("without navigator.locks a window's stream makes room for its own lasting request", LIMIT, async () => {
@@ -338,6 +344,22 @@ test("a request that lasts and is stopped gives its place back though nobody rea
   assert.equal(await lasting(), 0);
 });
 
+test("a window that does not answer holds up no request, and its place is not taken twice", LIMIT, async () => {
+  const s = server();
+  const locks = someLocks();
+  const never = () => new Promise(() => {});
+  locks.request("localm-place-0", () => locks.request("localm-watching-0", { mode: "shared" }, never)).catch(() => {});
+  const pages = Array.from({ length: 4 }, () => page(s, locks));
+  for (const w of pages) w.eval("WATCH_YIELD_MS = 50");
+  const all = pages.map((w) => reading(w, session("a")));
+  await until(() => all.every((r) => r.status === 200) && s.held.size === 4);
+  for (const w of pages.slice(0, 2)) w.fetch("/v1/chat/completions", { method: "POST", body: "{}" });
+  await until(() => s.lasting.length === 2);
+  await wait(30);
+  const lasting = (await locks.query()).held.filter((l) => l.name.startsWith("localm-lasting-")).map((l) => l.name);
+  assert.deepEqual(lasting.sort(), ["localm-lasting-0", "localm-lasting-1"]);
+});
+
 test("a window keeps its place when it follows one source more", LIMIT, async () => {
   const s = server();
   const locks = someLocks();
@@ -362,4 +384,12 @@ test("a window that follows nothing any more holds no place", LIMIT, async () =>
   await until(() => s.held.size === 0);
   await wait(60);
   assert.equal((await locks.query()).held.length, 0);
+  const b = reading(w, session("b"));
+  await until(() => b.status === 200);
+  const [c] = s.held;
+  c.send([0, { type: "ended", status: 200 }]);
+  c.end();
+  await until(() => b.ended === "end");
+  await wait(60);
+  assert.equal((await locks.query()).held.length, 0, "the server ended what it followed");
 });

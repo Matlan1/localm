@@ -11,7 +11,7 @@ import { authHeaders } from "./helpers.js";
 const WATCH_PLACES = 5;
 export let WATCH_ASK_MS = 3000;      // between two looks of a window without a place
 const WATCH_GATHER_MS = 20;          // sources that come together share one connection
-const WATCH_YIELD_MS = 2000;         // how long a request waits for a stream to close
+let WATCH_YIELD_MS = 2000;           // how long a request waits for a stream to close
 const WATCH_MOST = 250;              // sources of one window; the server takes 256
 const FOLLOWED = /^\/api\/(?:live$|coder\/sessions\/([\w-]+)\/events\?(?:after=(\d+)|replay=true)$|jobs\/([\w-]+)\/events(?:\?after=(\d+))?$)/;
 const LASTING_GET = /^\/api\/(models\/packages\/install|plugins\/[^/]+\/install-deps)\/events$/;
