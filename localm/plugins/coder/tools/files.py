@@ -1857,10 +1857,8 @@ def _edit_miss_message(path: str, old: str, text: str) -> str:
 def _restore_snapshots(snapshots: dict, written: list) -> list[str]:
     """Restore each already-written file from its pre-edit bytes.
 
-    Returns the paths that could NOT be restored and differ from those bytes (with the
-    reason), so a failed
-    rollback is surfaced rather than swallowed - a caller told "rolled back"
-    when a file is still half-edited is worse than no rollback at all.
+    Returns the paths that could NOT be restored and differ from those bytes, with the
+    reason.
     """
     failures: list[str] = []
     for p in written:
