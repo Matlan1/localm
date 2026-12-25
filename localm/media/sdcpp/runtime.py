@@ -404,8 +404,8 @@ def load_test_failed(backend: str) -> Optional[str]:
     meta = _read_json(runtime_dir(backend) / FAILED_MARKER)
     if not meta or meta.get("tag") != pins.TAG or not isinstance(meta.get("machine"), list):
         return None
-    now = machine_now()
-    if len(now) == len(meta["machine"]) and all(n in ("", was) for n, was in zip(now, meta["machine"])):
+    now, was = machine_now(), meta["machine"]
+    if len(now) == len(was) and all(n in ("", w) for n, w in zip(now, was, strict=True)):
         return str(meta.get("reason") or "load-test failed")
     return None
 

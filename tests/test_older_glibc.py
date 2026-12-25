@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from localm import elf_deps, setup_llama as sl
+from localm.hwdetect import Detection
 from localm.setup_llama import cuda, native_deps, older_glibc as og, pins, provision
 
 doctor = importlib.import_module("localm.cli.doctor")
@@ -370,6 +371,7 @@ def _picture_engine(monkeypatch, tmp_path, *functions, called=None):
     from localm.media.sdcpp import _binding, runtime
     monkeypatch.setattr(runtime.sys, "platform", "linux")
     monkeypatch.setattr(runtime, "platform_key", lambda: "linux")
+    monkeypatch.setattr(runtime, "_detected", lambda: Detection())
     monkeypatch.setattr(runtime, "runtimes_root", lambda: tmp_path / "sdcpp")
     monkeypatch.setattr(_binding, "lib_filename", lambda: "libstable-diffusion.so")
     monkeypatch.setattr(runtime, "_fetch_into", lambda name, sha, staging, tmp, say: (
