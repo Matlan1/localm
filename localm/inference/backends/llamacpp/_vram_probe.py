@@ -195,6 +195,11 @@ def main() -> int:
             if load_err:
                 print(_err_reply(), flush=True)
                 continue
+            # A reading needs a context on the card, which ends this process
+            # where there is no room for one.
+            if _loader.gpu_memory() == _loader.NO_ROOM:
+                print("ERR " + _loader.NO_ROOM_REASON, flush=True)
+                continue
             try:
                 request = json.loads(line[len("breakdown "):])
                 reply = json.dumps(_measure_breakdowns(request["params"], request["n_ctxs"],

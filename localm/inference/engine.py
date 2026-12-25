@@ -875,6 +875,9 @@ class Engine:
             read = getattr(self._backend, "moe_ram_read_bytes", None)
             if isinstance(read, int) and read > 0:
                 placement["moe_ram_read_bytes"] = read
+        held_by = getattr(self._backend, "held_by", None)
+        if isinstance(held_by, dict) and placement["degraded"]:
+            placement["held_by"] = dict(held_by)
         return placement
 
     @property

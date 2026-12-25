@@ -322,3 +322,34 @@ test("a cancelled (not superseded) load also skips the toast, not a false succes
   assert.equal(toastEl.textContent, "",
     "a load cancelled for a reason other than supersession must not read as a success");
 });
+
+test("a load pushed off the card by another LocaLM says which one holds it", async () => {
+  const { window } = loadApp();
+  stubLoad(window, {
+    status: "loaded", model: "big-model",
+    gpu_layers_offloaded: 0, gpu_layers_total: 32, degraded: true,
+    held_by: { port: 9111, model: "peer-model" },
+  });
+
+  await selectAndLoad(window, "big-model");
+
+  const toastEl = window.document.getElementById("toast");
+  assert.match(toastEl.textContent, /0\/32 layers on GPU, rest on CPU - slower/);
+  assert.match(toastEl.textContent,
+    /Another LocaLM on this computer holds the graphics card \(port 9111, peer-model\)\./);
+});
+
+test("an expert load that another LocaLM pushed off the card names it too", async () => {
+  const { window } = loadApp();
+  stubLoad(window, {
+    status: "loaded", model: "moe-model",
+    gpu_layers_offloaded: 48, gpu_layers_total: 48, moe_cpu_layers: 48, degraded: true,
+    held_by: { port: 9111, model: "peer-model" },
+  });
+
+  await selectAndLoad(window, "moe-model");
+
+  const toastEl = window.document.getElementById("toast");
+  assert.match(toastEl.textContent,
+    /Another LocaLM on this computer holds the graphics card \(port 9111, peer-model\)\./);
+});
