@@ -244,8 +244,9 @@ class TestTerminal:
         auth.create_key("phone", ["chat"])
         auth.create_key("pictures", ["image"])
         listed = cli_runner.invoke(main, ["key", "list"]).output
+        lines = listed.replace("\u2503", "\u2502").splitlines()
         table = [[cell.strip() for cell in line.split("\u2502")]
-                 for line in listed.splitlines() if "\u2502" in line]
+                 for line in lines if "\u2502" in line]
         column = {row[2]: row[table[0].index("Chat")] for row in table[1:]}
         assert column == {"phone": "yes", "pictures": "no"}, listed
 
