@@ -513,6 +513,26 @@ def test_a_slow_file_does_not_use_up_the_start(tmp_path, monkeypatch):
     assert not cache.exists()
 
 
+def test_many_files_changed_by_a_command_are_read_in_parts(tmp_path, monkeypatch):
+    now, read = [0.0], indexer._summarize
+
+    def slow(*args):
+        now[0] += 6.0
+        return read(*args)
+    pm = ProjectMap.build(_project(tmp_path, {f"m{n}.py": "def old(): pass\n" for n in range(5)}))
+    _project(tmp_path, {**{f"m{n}.py": "def renamed(): pass\n" for n in range(4)}, "z.py": "def added(): pass\n"})
+    (tmp_path / "m4.py").unlink()
+    monkeypatch.setattr(indexer.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(indexer, "_summarize", slow)
+    pm.mark_dirty()
+    first = pm.to_context_string()
+    assert first.count("- renamed") == 2 and first.count("- old") == 2 and "- added" not in first and "m4.py" not in first
+    assert "index truncated" in first and pm.dirty
+    assert pm.to_context_string().count("- renamed") == 4
+    last = pm.to_context_string()
+    assert "- added" in last and last.count("- renamed") == 4 and "truncated" not in last and not pm.dirty
+
+
 def _git_that_fails(monkeypatch, command="ls-files", **result):
     """Make git fail for *command* only."""
     real = git_tools.run_git
