@@ -26,7 +26,7 @@ def starts_localm():
     return False
 def go(root):
     here = os.path.join(root, ".localm-update", "next")
-    if os.environ.get("LOCALM_UPDATE_ID") or not starts_localm() or not os.path.exists(os.path.join(here, "state.json")) or os.path.exists(os.path.join(here, "stopped")): return
+    if os.environ.get("LOCALM_UPDATE_ID") or not starts_localm() or not os.path.exists(os.path.join(here, "press.json")) or os.path.exists(os.path.join(here, "stopped")): return
     line = server_line()
     if line and line[0] in ("gui", "serve"):
         name = os.path.join(here, "line-%d.json" % os.getpid())
@@ -263,7 +263,7 @@ def build(root, st, env, uv, update_id):
             count += 1
             try: disk._flush(Path(d) / f)
             except OSError: skipped += 1
-    log(root, f"on disk: {count} files, {skipped} not opened"); st.update(complete=True); save(n / "state.json", st); log(root, "the new environment is complete")
+    log(root, f"on disk: {count} files, {skipped} not opened"); st.update(complete=True); keep(n, st); log(root, "the new environment is complete")
 
 
 def parts(root, st, env, uv, update_id):
@@ -357,14 +357,34 @@ def spawn(root, *more, env=None):
 
 def start_again(root, st, env):
     """The person waits and LocaLM is closed: the version that is there starts, whatever went wrong."""
+    st = state(nxt(root)) or st                                       # a press since then counts
     if st["mode"] != "window" or not st["relaunch"]: log(root, f"nobody waits ({st['mode']}): nothing is started"); return
     end = time.monotonic() + 60
     while found := servers(root, st["home"]):                         # one that is closing is still in the list
         if any(ask(e, st["home"], "GET", "/whoami", t=3)[0] == 200 for e, _ in found): log(root, "LocaLM runs already"); return
         if time.monotonic() > end: log(root, "a server neither answers nor ends: nothing is started"); return
         time.sleep(0.5)
-    st["mode"] = "meanwhile"; save(nxt(root) / "state.json", st); log(root, "the version that is there starts again")
+    st["ended"] = st["press"]; keep(nxt(root), st); log(root, "the version that is there starts again")
     subprocess.Popen(st["relaunch"], cwd=st.get("cwd") or str(root), env={**env, "LOCALM_HOME": st["home"]}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **FLAGS)
+
+
+#: What the press on Update says. Only the press writes it (press.json), and only the program
+#: that builds writes state.json: a press can come while that one works.
+PRESS = ("press", "old", "new", "downgrade", "home", "relaunch", "watch", "mode", "cwd")
+
+
+def state(n):
+    """The newest press with what was built for it, {} without one. The person of a press waits until its first try ended."""
+    said = load(n / "press.json")
+    if not said: return {}
+    st = {**load(n / "state.json"), **said}
+    if st.get("ended") == st["press"]: st["mode"] = "meanwhile"
+    if st.get("tried") != st["press"]: st["tries"] = 0
+    return st
+
+
+def keep(n, st):
+    save(n / "state.json", {k: v for k, v in st.items() if k not in PRESS})
 
 
 def fetch(root, again=False):
@@ -376,11 +396,11 @@ def fetch(root, again=False):
         else:
             import fcntl; fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError: return 0
-    st = load(n / "state.json")
+    st = state(n)
     if not st: return 0
     (n / "builder").write_text(str(os.getpid()))
-    if again and st.get("begun") and st["mode"] == "window": st["mode"] = "meanwhile"      # the first try of this press ended
-    st["begun"] = True; save(n / "state.json", st)
+    if again and st.get("begun") == st["press"]: st["ended"] = st["press"]      # the first try of this press ended
+    st["begun"] = st["press"]; keep(n, st)
     os.environ["LOCALM_HOME"] = st["home"]; home = st["home"]; said = ""
     log(root, f"fetching begins: {st['old']} -> {st['new']}, {'complete' if st.get('complete') else 'not complete'}")
     while there(job.record_path(root)): time.sleep(0.3)      # a start puts something back
@@ -392,7 +412,7 @@ def fetch(root, again=False):
             parts(root, st, env, uv, update_id)
             quiet = 0
             while True:
-                st = load(n / "state.json")
+                st = state(n)
                 if not st: return 0                                   # the installation or the update is gone
                 if there(n / "stopped"): log(root, "stopped by the person"); return 0
                 found = servers(root, home); beside = others(root, {e['pid'] for e, _ in found})
@@ -428,7 +448,7 @@ def switch(root, st, running, env, uv, update_id, mine):
     old = f".venvs/{top + 1}" if real else os.path.relpath(os.path.realpath(root / ".venv"), os.path.realpath(root)).replace("\\", "/")
     if real or not to_real: here.mkdir(exist_ok=True)
     if there(n / "venv") and not to_real:
-        st["set"] = f".venvs/{top + (2 if real else 1)}"; save(n / "state.json", st); patient("the new set", lambda: os.rename(n / "venv", root / st["set"]))
+        st["set"] = f".venvs/{top + (2 if real else 1)}"; keep(n, st); patient("the new set", lambda: os.rename(n / "venv", root / st["set"]))
     e = {"old": old, "new": ".localm-update/next/venv" if there(n / "venv") else st["set"], "from_real": real, "to_real": to_real, "set": st["set_id"]}
     disk.write_json(work / "env.json", e); log(root, f"switch: {e}")
     lines = [(line_of(root, a) or st["relaunch"], a, p) for a, p in running]
@@ -474,10 +494,10 @@ def switch(root, st, running, env, uv, update_id, mine):
                 if u.let_through: u._end_new()
                 back = steps_update.put_back(lock, uv=uv, say=u.say, env=env, network=True); state = "failed" if back.errors else back.state; log(root, f"put back: {state} {back.errors}")
             except (No, *steps.STEP_ERRORS, steps.Failed, OSError, ValueError) as x: log(root, f"put back: failed {type(x).__name__}: {x}")
-            st = load(n / "state.json"); st["tries"] = st.get("tries", 0) + 1
+            st = state(n); st["tries"] = st.get("tries", 0) + 1; st["tried"] = st["press"]
             if there(n / "venv"): st.pop("set", None)
             if cannot_start: st["broken"] = True
-            save(n / "state.json", st)
+            keep(n, st)
             if cannot_start or st["tries"] >= 3: (n / "stopped").write_text(json.dumps({"version": st["new"], "why": why}), encoding="utf-8")
             if state == "old":
                 if u.server_ended: u._relaunch()
@@ -540,13 +560,13 @@ def main(argv):
         if command: u.primary = u._wait_for_primary()
         else: u._wait_for_starter()
         try:
-            st = load(n / "state.json")
+            st = state(n)
             if st.get("new") != handoff["new"] or st.get("broken"):
                 end_builder(n)
                 for p in ([root / st["set"]] if st.get("set") else []) + ([n] if there(n) else []): disk.remove_tree(p)
                 n.mkdir(); shutil.copytree(work / "new", n / "new"); shutil.copytree(HERE.parent, n / "applier"); st = {}
-            st.update(tries=0, begun=False, old=handoff["old"], new=handoff["new"], downgrade=bool(handoff.get("downgrade")), home=str(u.home), relaunch=list(argv[3:]), watch=handoff["watch"], mode=mode, cwd=u.cwd)
-            (n / "go.py").write_text(f"ROOT = {str(root)!r}\n" + GO, encoding="utf-8"); (n / "stopped").unlink(missing_ok=True); save(n / "state.json", st)
+            said = dict(press=uuid.uuid4().hex, old=handoff["old"], new=handoff["new"], downgrade=bool(handoff.get("downgrade")), home=str(u.home), relaunch=list(argv[3:]), watch=handoff["watch"], mode=mode, cwd=u.cwd)
+            (n / "go.py").write_text(f"ROOT = {str(root)!r}\n" + GO, encoding="utf-8"); (n / "stopped").unlink(missing_ok=True); save(n / "press.json", said)
             p = str(n / "go.py"); line = f"try:\n p = {p!r}\n exec(compile(open(p, encoding='utf-8').read(), p, 'exec'), {{}})\nexcept BaseException:\n pass"
             (site_of(root / ".venv") / "localm_fetch.pth").write_text(f"import sys; exec({line!r})\n", encoding="utf-8")
             waits = (root / ".localm-update" / f"waiting-{handoff['starter']}").exists()
