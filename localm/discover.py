@@ -3505,6 +3505,12 @@ def left_out_cards(devices) -> dict:
     return {buses[c.bus]: c for c in unfit_cards(_llama_engine()) if c.bus in buses}
 
 
+def left_out_sentences() -> list:
+    """Asks which cards the installed llama.cpp cannot compute on (blocks): a sentence for each."""
+    from localm.card_code import unfit_cards
+    return [c.sentence() for c in unfit_cards(_llama_engine(), ask=True)]
+
+
 def left_out_note() -> str:
     """At the start of a llama.cpp load: ask which cards the engine cannot compute on (blocks);
     the sentences about those the saved split or main GPU names, or ""."""

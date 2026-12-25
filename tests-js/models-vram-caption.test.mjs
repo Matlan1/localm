@@ -35,6 +35,23 @@ test("vramBasisCaption: multi-GPU, NO split configured -> combined across every 
   assert.doesNotMatch(msg, /main GPU/);
 });
 
+for (const [formats, said] of [[["gguf"], "your 16 GB VRAM"], [["gguf", "hf"], "combined across 2 GPUs"]]) {
+  test(`a search for ${formats} counts a card the engine cannot use: ${formats.length > 1}`, async () => {
+    const gpus = [{ index: 0, total: 16 * GIB }, { index: 1, total: 16 * GIB, left_out: "code" }];
+    const { window } = loadAppWithPages({ fetchImpl: async (url) => ({
+      ok: true, status: 200, text: async () => "",
+      json: async () => (String(url).includes("/api/gpus") ? { gpus, gpu_split_indices: [] }
+        : String(url).includes("/api/discover/search")
+          ? { results: [], vram: { total: (formats.length > 1 ? 32 : 16) * GIB }, hf_backend_available: true } : {}) }) });
+    const $ = (id) => window.document.getElementById(id);
+    $("disc-fmt-gguf").checked = true;
+    $("disc-fmt-hf").checked = formats.includes("hf");
+    $("disc-query").value = "x";
+    await window.discoverSearch();
+    assert.match($("disc-vram").textContent, new RegExp(said));
+  });
+}
+
 test("vramBasisCaption: no split but a main GPU chosen -> that GPU, not combined", () => {
   const cap = caption();
   // vram_capacity() answers for the chosen main GPU then (an HF load runs on it).

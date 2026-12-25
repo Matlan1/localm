@@ -8,12 +8,16 @@ from __future__ import annotations
 import ast
 import asyncio
 import importlib
+import json
 import os
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 import pytest
+from click.testing import CliRunner
+from fastapi.testclient import TestClient
 
 from localm import card_code, discover, vram
 from localm import setup_llama as sl
@@ -21,7 +25,7 @@ from localm.inference.backends.gguf import GgufBackend
 from localm.inference.backends.llamacpp import _gpu_targets, _loader
 from localm.media.sdcpp import _child, pins, runtime
 from localm.setup_llama import _hip_probe, card_family
-from tests import test_gpu_placement
+from tests import test_discover_route, test_gpu_placement
 from tests.test_implicit_split_fit import _config
 from tests.test_multigpu_config_placement import _backend, _box, _load, _worker_writes
 
@@ -680,13 +684,8 @@ def test_a_load_that_leaves_every_chosen_card_out_takes_the_lease_of_all(pc):
 
 #: The places that ask for the memory of every card, each with the reason in a word.
 _ASKS_FOR_EVERY_CARD = {
-    "cli/models.py::search_cmd": "badge",
     "inference/http_server.py::_do_restart": "release",
-    "plugins/builtin/jobs/runner.py::_load_engine": "backend-unknown",
     "plugins/builtin/music/backends/native.py::cpu_reason": "music",
-    "plugins/gui/routes/models/discovery.py::register": "badge",
-    "plugins/gui/routes/models/inventory.py::register": "estimate",
-    "plugins/mcpserver/tools/models.py::build": "badge",
     "sysstats.py::_compute_vram": "meter",
     "sysstats.py::_cheap_vram": "meter",
     "vram.py::decide_media_swap": "media",
@@ -714,6 +713,11 @@ def test_every_caller_that_loads_a_gguf_model_asks_for_the_memory_of_its_cards()
                         f"{path.relative_to(root).as_posix()}::{function.name}")
     assert without == set(_ASKS_FOR_EVERY_CARD)
     assert with_it == {
+        "cli/models.py::search_cmd",
+        "plugins/builtin/jobs/runner.py::_load_engine",
+        "plugins/gui/routes/models/discovery.py::register",
+        "plugins/gui/routes/models/inventory.py::register",
+        "plugins/mcpserver/tools/models.py::build",
         "inference/backends/llamacpp/_sizing.py::_split_free_total_bytes",
         "inference/embedder.py::_choose_embedder_gpu_layers",
         "inference/http_server.py::_probe_free_reader",
@@ -722,6 +726,127 @@ def test_every_caller_that_loads_a_gguf_model_asks_for_the_memory_of_its_cards()
         "inference/speech.py::_choose_gpu_layers",
         "plugins/mcpserver/server.py::_fits_alongside",
         "vram.py::decide_embedder_swap"}
+
+
+# ------------------------------------------------------------------ lists, estimate, scheduled jobs
+
+BIG = {"file": "m.gguf", "size_bytes": 30 * GIB}      # fits two cards of 24 GB, not one
+
+
+@pytest.fixture
+def two(pc, monkeypatch):
+    """A PC with a new and an old card, the settings of a new install."""
+    from localm.inference.backends.llamacpp._sizing import VramSizingMixin
+    pc(NEW, OLD)
+    monkeypatch.setattr(VramSizingMixin, "_idle_vram_cap", classmethod(lambda cls, total: None))
+    monkeypatch.setattr(discover, "hf_gguf_files", lambda repo, **kw: [dict(BIG)])
+    readings = _readings(NEW, OLD)
+    with _box(readings, _registry(readings, [0])), \
+            mock.patch("localm.config.load_config", return_value=_config(
+                gpu_split_indices=None, gpu_split_ratios=None, main_gpu_index=None)):
+        yield pc
+
+
+page = test_discover_route.gui_app
+
+
+def _get(page, path):
+    with TestClient(page[0]) as client:
+        r = client.get(path, headers=test_discover_route._hdr())
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_the_file_list_of_the_page_grades_against_the_card_with_code(two, page):
+    found = _get(page, "/api/discover/files?repo=o/r")
+    assert found["vram"]["total"] == 24 * GIB and found["files"][0]["fit"] == "too-big"
+
+
+@pytest.mark.parametrize("formats, total", [("gguf", 24), ("gguf,hf", 48), ("hf", 48)])
+def test_a_search_with_safetensors_counts_every_card(two, page, monkeypatch, formats, total):
+    monkeypatch.setattr(discover, "hf_search", lambda *a, **kw: [])
+    assert _get(page, f"/api/discover/search?q=x&formats={formats}")["vram"]["total"] == total * GIB
+
+
+@pytest.mark.parametrize("name, total", [("m.gguf", 24), ("folder", 48)])
+def test_the_estimate_counts_the_cards_of_the_engine_of_the_model(two, page, tmp_path, name, total):
+    with mock.patch("localm.config.load_registry", return_value={
+            "m": {"path": str(tmp_path / name), "source": "local"}}):
+        found = _get(page, "/api/vram-estimate?model=m&n_ctx=4096&n_gpu_layers=99")
+    assert found["total"] == total * GIB
+
+
+def test_the_estimate_without_a_model_counts_every_card(two, page):
+    with mock.patch("localm.config.load_registry", return_value={}):
+        assert _get(page, "/api/vram-estimate?model=gone")["total"] == 48 * GIB
+
+
+def test_the_card_list_of_the_page_says_what_is_known_and_never_asks(two, page):
+    assert ["left_out" in g for g in _get(page, "/api/gpus")["gpus"]] == [False, False]
+    assert not two.asked
+    discover.left_out_note()
+    assert [g.get("left_out") for g in _get(page, "/api/gpus")["gpus"]] == [None, "code"]
+    assert len(two.asked) == 1
+
+
+def test_the_mcp_file_list_grades_against_the_card_with_code(two):
+    from localm.plugins.mcpserver.tools import models
+    said = models.build(None)["list_model_files"]["handler"]({"repo": "o/r"})
+    assert json.loads(said["content"][0]["text"])[0]["fit"] == "too-big"
+
+
+@pytest.mark.parametrize("path, free", [("m.gguf", 20), ("folder", 40)])
+def test_a_scheduled_job_counts_the_cards_of_the_engine_of_its_model(two, monkeypatch, path, free):
+    from localm.plugins.builtin.jobs import runner
+    weighed = []
+    monkeypatch.setattr("localm.model_manager.unregistered_model_error", lambda name: None)
+    monkeypatch.setattr("localm.model_manager.get_model_info", lambda name: (path, name))
+    monkeypatch.setattr("localm.inference.engine.Engine", mock.MagicMock())
+    monkeypatch.setattr("localm.inference.http_server._engine",
+                        SimpleNamespace(loaded=True, display_name="other"))
+    monkeypatch.setattr(vram, "should_swap_for_media", lambda free, est: weighed.append(free))
+    runner._load_engine("m")
+    assert weighed == [free * GIB]
+
+
+# ------------------------------------------------------------------ said by its name
+
+@pytest.mark.parametrize("cards, said", [((NEW, OLD), True), ((NEW, NEWER), False)])
+def test_the_terminal_names_the_old_card(two, cards, said):
+    from localm.cli import main
+    two(*cards)
+    readings = _readings(*cards)
+    with _box(readings, _registry(readings, [0])):
+        shown = CliRunner().invoke(main, ["gpus"])
+        files = CliRunner().invoke(main, ["search", "--files", "o/r"])
+    assert shown.exit_code == files.exit_code == 0, shown.output + files.output
+    assert (NO_CODE in " ".join(shown.output.split())) is said
+    listed = " ".join(files.output.split())
+    assert ("needs partial CPU offload" in listed) is said and ("24 GB" in listed) is said
+
+
+@pytest.mark.parametrize("cards, said", [((NEW, OLD), [NO_CODE]), ((NEW, NEWER), [])])
+def test_doctor_and_the_start_of_the_server_name_the_old_card(pc, monkeypatch, capsys, cards, said):
+    from localm.plugins.gui import cli as gui
+    doctor = importlib.import_module("localm.cli.doctor")
+    pc(*cards)
+    monkeypatch.setattr(doctor, "_probe_gpu_devices", lambda: {
+        "loaded": True, "devices": [["CUDA0", _loader.GGML_DEV_TYPE_GPU]], "error": ""})
+    monkeypatch.setattr(doctor, "_provisioned_backend_name", lambda find: "cuda")
+    assert doctor._check_gpu_verdict(lambda: None, True, True, kernels_ok=True) is True
+    assert (NO_CODE in " ".join(capsys.readouterr().out.split())) is bool(said)
+    printed, looked = [], threading.Event()
+    monkeypatch.setattr(gui.card_fit, "notice", lambda: ["first"])
+    monkeypatch.setattr("socket.create_connection", lambda *a: SimpleNamespace(close=lambda: None))
+    real = discover.left_out_sentences
+    monkeypatch.setattr(discover, "left_out_sentences", lambda: (real(), looked.set())[0])
+    before = set(threading.enumerate())
+    gui._say_unused_card(SimpleNamespace(print=lambda text, **kw: printed.append(text)),
+                         "127.0.0.1", 1, threading.Event())
+    assert looked.wait(20)
+    for thread in set(threading.enumerate()) - before:
+        thread.join(20)
+    assert printed == ["first", *said]
 
 
 # ------------------------------------------------------------------ nothing changes

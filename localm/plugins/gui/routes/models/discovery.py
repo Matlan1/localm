@@ -76,8 +76,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         except (DiscoverError, ModelSourceError) as e:
             raise HTTPException(_discover_status(e), str(e)) from e
 
-    async def _vram_total():
-        """Off-thread vram_capacity() plus its extracted 'total' bytes, both
+    async def _vram_total(llama: bool):
+        """Off-thread vram_capacity(), of the cards llama.cpp uses with *llama*, plus its extracted 'total' bytes, both
         of which discover_search/discover_files feed into fit_label().
 
         The returned dict's `free` is withheld unless the reading is BOTH fresh
@@ -87,12 +87,11 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         value is the ceiling a fit badge grades against: `total` lowered to the
         video memory Windows lets a process keep resident
         (VramSizingMixin.fit_ceiling), the figure a load is planned against."""
-        from localm.discover import vram_capacity
+        from localm.discover import vram_capacity_joined
         from localm.sysstats import _vram_reading_trusted
         loop = asyncio.get_running_loop()
         info, status = await loop.run_in_executor(
-            get_plugin_executor(),
-            lambda: vram_capacity(return_status=True, wait_for_inflight=True))
+            get_plugin_executor(), lambda: vram_capacity_joined(llama=llama))
         vram = {"total": info.get("total")}
         if _vram_reading_trusted(info, status):
             vram["free"] = info.get("free")
@@ -137,7 +136,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         # with safetensors param metadata); GGUF results are sized per-file in the
         # /discover/files expander instead. fit_label yields "" when VRAM is unknown,
         # and a result with no size estimate keeps no fit.
-        vram, total = await _vram_total()
+        vram, total = await _vram_total("hf" not in wanted)
         ram = await asyncio.get_running_loop().run_in_executor(get_plugin_executor(), _total_ram)
         for r in results:
             if r.get("size_bytes"):
@@ -159,7 +158,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             return {"repo": repo.strip(), "source": "civitai", "files": files}
         from localm.discover import fit_label, hf_gguf_files
         files = await _run_discover(lambda: hf_gguf_files(repo, **_hf_credential(request)))
-        vram, total = await _vram_total()
+        vram, total = await _vram_total(True)
         models = []
         mmprojs = []
         drafts = []

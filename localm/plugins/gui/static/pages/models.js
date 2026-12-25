@@ -1702,6 +1702,7 @@ export async function discoverSearch() {
     // One GPU probe drives both the basis caption and the per-row split hint.
     const gpuInfo = await _gpuInfo();
     if (gen !== _discSearchGen) return;
+    if (!formats.includes("hf")) gpuInfo.gpus = gpuInfo.gpus.filter((g) => !g.left_out);
     $("disc-vram").textContent = data.vram.total
       ? vramBasisCaption(data.vram.fit_total || data.vram.total, gpuInfo)
       : t("models.disc.noGpuVram");
@@ -1776,6 +1777,7 @@ export async function discoverFiles(repo, filesBox, btn, gpus, detectedType) {
   btn.disabled = true;
   filesBox.replaceChildren(el("div", "sub", t("models.disc.loadingFiles")));
   if (!Array.isArray(gpus)) gpus = await _splitGpus();   // not supplied by the caller
+  gpus = gpus.filter((g) => !g.left_out);
   try {
     const r = await fetch("/api/discover/files?repo=" + encodeURIComponent(repo),
                           { headers: authHeaders() });

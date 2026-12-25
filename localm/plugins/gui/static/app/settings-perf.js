@@ -443,6 +443,12 @@ export function syncIndexSpaceHint(indexSpace) {
   }
 }
 
+/** ": not used for GGUF models, ..." for a card the installed engine cannot use, else "". */
+function _leftOut(g) {
+  return g.left_out ? ": " + t(g.left_out === "driver" ? "settings.perf.leftOutDriver"
+                                                       : "settings.perf.leftOutCode") : "";
+}
+
 /** Populate the "Main GPU" selector from GET /api/gpus: one option per detected
  *  device (name + total VRAM), pre-selected on the currently configured index.
  *  Hidden entirely on a single-GPU box (the common case) - there is nothing
@@ -469,7 +475,7 @@ export async function refreshMainGpuSelector() {
       const opt = document.createElement("option");
       opt.value = String(g.index);
       const gb = typeof g.total === "number" ? ` (${_perfGiB(g.total)} GB)` : "";
-      opt.textContent = `${g.index}: ${g.name || "GPU " + g.index}${gb}`;
+      opt.textContent = `${g.index}: ${g.name || "GPU " + g.index}${gb}${_leftOut(g)}`;
       sel.appendChild(opt);
     }
     const current = typeof data.main_gpu_index === "number" ? data.main_gpu_index : 0;
@@ -645,7 +651,7 @@ export async function refreshGpuSplitCheckboxes() {
       cb.onchange = onGpuSplitCheckboxChange;
       label.appendChild(cb);
       const gb = typeof g.total === "number" ? ` (${_perfGiB(g.total)} GB)` : "";
-      label.appendChild(document.createTextNode(` ${g.index}: ${g.name || "GPU " + g.index}${gb}`));
+      label.appendChild(document.createTextNode(` ${g.index}: ${g.name || "GPU " + g.index}${gb}${_leftOut(g)}`));
       list.appendChild(label);
     }
     // indices (not `current`, a Set) preserves the stored ORDER, which is what

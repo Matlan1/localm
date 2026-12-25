@@ -1162,7 +1162,7 @@ def search_cmd(query, limit, list_files, source, nsfw, legacy_formats):
                 console.print("[red]--files needs a repo id, e.g. "
                               "owner/repo[/red]")
                 sys.exit(1)
-            total = vram_capacity().get("total")
+            total = vram_capacity(llama=True).get("total")
             from localm.inference.backends.llamacpp._sizing import VramSizingMixin
             card_total, total = total or 0, VramSizingMixin.fit_ceiling(total)
             if total:
@@ -1172,8 +1172,8 @@ def search_cmd(query, limit, list_files, source, nsfw, legacy_formats):
                 # the DETECTED split device count, not the raw config length: a
                 # stale index or a GGUF-only box leaves a 2-entry split
                 # resolving to one device.
-                from ..discover import split_device_count
-                n_split = split_device_count()
+                from ..discover import llama_settings, split_device_count
+                n_split = split_device_count(llama_settings())
                 basis = (f"{total / 1024**3:.0f} GB combined across your "
                          f"{n_split}-GPU split"
                          if n_split >= 2
@@ -2771,6 +2771,8 @@ def gpus_cmd():
         console.print(
             f"[yellow]![/yellow]  configured gpu_split_indices={split} references a "
             "GPU not detected right now; that device is dropped from the split.")
+    for line in discover.left_out_sentences():
+        console.print(f"[yellow]![/yellow]  {escape(line)}")
     console.print("\n[dim]Set the main GPU:  localm config main_gpu_index <index>[/dim]")
     console.print("[dim]Split across GPUs:  localm config gpu_split_indices 0,1[/dim]")
 

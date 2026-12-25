@@ -732,7 +732,8 @@ def _load_engine(model: Optional[str]) -> tuple[Optional[object], bool]:
             # ceiling is the one switch_engine's eviction gate uses.
             from localm import vram as _vram
             from localm.discover import vram_capacity_joined
-            free = vram_capacity_joined()[0].get("free")
+            from localm.inference.engine import _is_gguf
+            free = vram_capacity_joined(llama=_is_gguf(str(model_path)))[0].get("free")
             est = _vram.media_estimate_bytes("chat")
             if _vram.should_swap_for_media(free, est):
                 _evict_shared_engine_for_media(_live)

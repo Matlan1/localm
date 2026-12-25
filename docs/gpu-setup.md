@@ -108,7 +108,8 @@ Setup installs `cuda` and downloads the CUDA libraries with it. Your driver must
 | RTX 20 and GTX 16 series | CUDA 12.4 or newer | CUDA 12.0 or newer |
 | GTX 900 and GTX 10 series, Titan V | CUDA 12.4 or newer | CUDA 12.8 or newer |
 
-With several NVIDIA cards, LocaLM takes a build that runs on all of them, if there is one for your driver. ARM computers need CUDA 13.5 or newer.
+With several NVIDIA cards, LocaLM takes a build that runs on all of them, if there is one for your driver. A card the engine cannot use is left out; `localm gpus` and
+the page Settings name it. ARM computers need CUDA 13.5 or newer.
 
 On Linux, the system must have glibc 2.34 or newer, as in Ubuntu 22.04, Debian 12 or Red Hat 9. `ldd --version` shows yours. The
 CUDA files are made for glibc 2.38. On an older system LocaLM gives a few system functions in them their older names, so that they
