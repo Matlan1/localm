@@ -51,12 +51,16 @@ def _call(agent, **args):
         ToolCall(name="find_references", args=args, raw="", start=0, end=0), interactive=False)
 
 
-def _project(root: Path, **files: str) -> Path:
+def _write(root: Path, files: dict[str, str]) -> Path:
     for name, text in files.items():
-        path = root / name.replace("__", "/").replace("_dot_", ".")
+        path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
     return root
+
+
+def _project(root: Path, **files: str) -> Path:
+    return _write(root, {name.replace("__", "/").replace("_dot_", "."): text for name, text in files.items()})
 
 
 _SHOP = {
@@ -86,36 +90,38 @@ def test_every_kind_of_place_stands_in_its_group(tmp_path):
     assert result.ok and not result.truncated and not result.warnings and result.summary == "4 use(s) of 'total'"
 
 
-# Ending -> a declaration of a function, one of a value and one of a class (``None``: the
-# language has none, or it is no declaration of its own), and the other spellings of each.
+# Ending -> a declaration of a function, one of a value and one of a class (None: the
+# language has none that counts as one).
 _DECLARED = {
-    ".c": (("int total(void) { return 1; }", []), ("int total = 1;", []), ("struct UserCard { int a; };", [])),
-    ".cpp": (("int total() { return 1; }", []), ("int total = 1;", []), ("class UserCard { int a; };", [])),
-    ".cs": (("class A { int total() => 1; }", []), ("class A { int total; }", []), ("class UserCard { }", [])),
-    ".go": (("func total() {}", []), ("var total = 1", []), ("type UserCard struct {}", [])),
-    ".java": (("class A { int total() { return 1; } }", []), ("class A { int total; }", ["getTotal", "setTotal"]), ("class UserCard { }", [])),
-    ".js": (("function total() {}", []), ("const total = 1;", []), ("class UserCard {}", ["user-card"])),
-    ".kt": (("fun total() = 1", []), ("class A { val total = 1 }", ["getTotal", "setTotal"]), ("class UserCard", [])),
-    ".php": (("<?php function total() {}", []), ("<?php const total = 1;", []), ("<?php class UserCard {}", [])),
-    ".py": (("def total(): pass", []), ("total = 1", []), ("class UserCard: pass", [])),
-    ".rb": (("def total; end", []), None, ("class UserCard; end", ["user_card"])),
-    ".rs": (("fn total() {}", []), ("const total: i32 = 1;", []), ("struct UserCard;", [])),
-    ".scala": (("object A { def total = 1 }", ["total_="]), ("class A { var total = 1 }", ["getTotal", "setTotal", "total_="]), ("class UserCard", [])),
-    ".swift": (("func total() {}", []), ("class A { var total = 1 }", ["setTotal"]), ("class UserCard {}", [])),
-    ".ts": (("function total() {}", []), ("const total = 1;", []), ("interface UserCard {}", ["user-card"])),
-    ".tsx": (("function total() {}", []), ("const total = 1;", []), ("function UserCard() {}", ["user-card"])),
+    ".c": ("int total(void) { return 1; }", "int total = 1;", "struct UserCard { int a; };"),
+    ".cpp": ("int total() { return 1; }", "int total = 1;", "class UserCard { int a; };"),
+    ".cs": ("class A { int total() => 1; }", "class A { int total; }", "class UserCard { }"),
+    ".go": ("func total() {}", "var total = 1", "type UserCard struct {}"),
+    ".java": ("class A { int total() { return 1; } }", "class A { int total; }", "class UserCard { }"),
+    ".js": ("function total() {}", "const total = 1;", "class UserCard {}"),
+    ".kt": ("fun total() = 1", "class A { val total = 1 }", "class UserCard"),
+    ".php": ("<?php function total() {}", "<?php const total = 1;", "<?php class UserCard {}"),
+    ".py": ("def total(): pass", "total = 1", "class UserCard: pass"),
+    ".rb": ("def total; end", None, "class UserCard; end"),
+    ".rs": ("fn total() {}", "const total: i32 = 1;", "struct UserCard;"),
+    ".scala": ("object A { def total = 1 }", "class A { var total = 1 }", "class UserCard"),
+    ".swift": ("func total() {}", "class A { var total = 1 }", "class UserCard {}"),
+    ".ts": ("function total() {}", "const total = 1;", "interface UserCard {}"),
+    ".tsx": ("function total() {}", "const total = 1;", "function UserCard() {}"),
 }
-# What can keep the search from knowing: files beside the declaration, arguments, and the
-# words the answer has for it.
-_DOUBTS = {
-    "": ({}, {}, ""),
-    "hidden": ({"_dot_github__w_dot_yml": "a"}, {}, "were not searched: .github"),
-    "installed": ({"node_modules__x_dot_js": "a"}, {}, "were not searched: node_modules"),
-    "ignored": ({"_dot_gitignore": "gen\n", "gen__a_dot_txt": "a"}, {}, "were not searched: gen"),
-    "binary": ({"a_dot_bin": "\0 total UserCard"}, {}, "binary files that hold it or are too large: a.bin"),
-    "large": ({"a_dot_txt": "x" * 3000 + " total UserCard"}, {}, "the search is not complete"),
-    "part": ({}, {"path": "src"}, "only src was searched"),
-    "scope": ({}, {"_allowed": lambda name: True}, "only the files of this session's scope were searched"),
+# Files beside the declaration, arguments, whether a use may be there that is not seen, and
+# the words the answer has for it.
+_BESIDE = {
+    "nothing else": ({}, {}, False, ""),
+    "packages": ({"node_modules/x.js": "total UserCard", ".env2/pyvenv.cfg": "", ".env2/a.py": "total UserCard"}, {}, False, ""),
+    "another project": ({".trees/x/.git": "gitdir: x", ".trees/x/a.py": "total UserCard"}, {}, False, ""),
+    "hidden without it": ({".github/w.yml": "a"}, {}, False, ""),
+    "binary": ({"a.bin": "\0 total UserCard"}, {}, False, "binary files hold the name: a.bin"),
+    "hidden": ({".github/w.yml": "run: total UserCard"}, {}, True, "hidden or ignored files hold the name: .github/w.yml"),
+    "ignored": ({".gitignore": "gen\n", "gen/a.txt": "total UserCard"}, {}, True, "hidden or ignored files hold the name: gen/a.txt"),
+    "large": ({"a.txt": "x" * 3000 + " total UserCard"}, {}, True, "the search is not complete"),
+    "part": ({}, {"path": "src"}, True, "only src was searched"),
+    "scope": ({}, {"_allowed": lambda name: True}, True, "only the files of this session's scope were searched"),
 }
 
 
@@ -124,32 +130,76 @@ def test_every_language_has_its_declarations_here():
     assert {known[ending][0] for ending in _DECLARED} == set(languages.grammar_names())
 
 
-@pytest.mark.parametrize("doubt", _DOUBTS)
+def _said(root: Path, name: str, **args) -> str:
+    """What is said about a declared name without a use: "" for "No use of it was found.",
+    else why that is not known."""
+    text = tool_find_references(root, name, **args).output
+    assert "Only its declaration was found." in text, text
+    assert "This does not mean that it can be deleted:" in text and "grep for it first." in text
+    why = re.search(r"It is not known whether it is used: (.*)\. This does not", text)
+    assert ("No use of it was found." in text) == (why is None)
+    return why[1] if why else ""
+
+
+@pytest.mark.parametrize("beside", _BESIDE)
 @pytest.mark.parametrize("ending", _DECLARED)
-def test_no_use_was_found_is_said_only_when_that_is_known(tmp_path, monkeypatch, ending, doubt):
+def test_no_use_was_found_is_said_only_when_that_is_known(tmp_path, monkeypatch, ending, beside):
     monkeypatch.setattr(references, "MAX_TREE_SITTER_BYTES", 2000)
-    files, args, words = _DOUBTS[doubt]
+    files, args, unsure, words = _BESIDE[beside]
     for at, declared in enumerate(_DECLARED[ending]):
-        if declared is None:
-            continue
-        root = tmp_path / str(at)
-        _project(root, **{f"src__a_dot_{ending[1:]}": declared[0] + "\n"}, **files)
-        text = tool_find_references(root, "UserCard" if at == 2 else "total", **args).output
-        assert "1 declaration(s)" in text and "Only its declaration was found." in text
-        assert ("No use of it was found." in text) == (not doubt and not declared[1]), text
-        assert ("It is not known whether it is used:" in text) == bool(doubt or declared[1])
-        assert words in text and (not declared[1] or f"also be written {', '.join(declared[1])}, ask" in text)
-        assert "This does not mean that it can be deleted:" in text and "grep for it first." in text
+        if declared is not None:
+            root, name = tmp_path / str(at), "UserCard" if at == 2 else "total"
+            _write(root, {f"src/a{ending}": declared + "\n", **files})
+            said = _said(root, name, **args)
+            assert (words in said and said) if unsure else not said, (name, said)
+            assert words in tool_find_references(root, name, **args).output
 
 
-@pytest.mark.parametrize("ending, text, name, spelled", [
-    (".kt", "class A { fun getTotal() = 1 }", "getTotal", "total"), (".java", "class A { boolean isOpen() { return true; } }", "isOpen", "open"),
-    (".py", "class A:\n    def __x(self): pass", "__x", "_ClassName__x"), (".cs", "class A { }", "Audit", "AuditAttribute"),
-    (".kt", "class A { val total = 1; fun f() = total }", "total", "getTotal, setTotal")])
-def test_another_spelling_is_named_and_can_be_asked_for(tmp_path, ending, text, name, spelled):
-    _project(tmp_path, **{f"a_dot_{ending[1:]}": text + "\n"})
-    assert f"may also be written {spelled}" in tool_find_references(tmp_path, name).output
-    assert all(_name_of(one)[0] for one in spelled.split(", "))
+@pytest.mark.parametrize("name, declared, other, spelled", [
+    ("total", ("a.kt", "class A { val total = 1 }"), ("B.java", "int f(A a) { return a.getTotal(); }"), "getTotal in B.java"),
+    ("getTotal", ("A.java", "class A { int sum; int getTotal() { return sum; } }"), ("b.kt", "val x = A().total"), "total in b.kt"),
+    ("total", ("a.scala", "class A { def total = 1 }"), ("b.scala", "class B { def total_=(v: Int) = {} }"), "total_= in b.scala"),
+    ("total", ("a.swift", "class A { var total = 1 }"), ("b.m", "[a setTotal:1];"), "setTotal in b.m"),
+    ("UserCard", ("a.ts", "export class UserCard {}"), ("b.vue", "<user-card />"), "user-card in b.vue"),
+    ("UserCard", ("a.rb", "class UserCard; end"), ("b.rb", "has_many :user_cards"), "user_card in b.rb"),
+    ("__total", ("a.py", "class A:\n    def __total(self): pass"), ("b.py", "a._A__total()"), "_ClassName__total in b.py")])
+def test_another_spelling_counts_only_where_it_occurs(tmp_path, name, declared, other, spelled):
+    _write(tmp_path, {declared[0]: declared[1] + "\n"})
+    assert _said(tmp_path, name) == ""
+    _write(tmp_path, {other[0]: other[1] + "\n"})
+    assert _said(tmp_path, name) == f"it is also written {spelled}, ask for these too"
+    assert _name_of(spelled.split(" in ")[0])[0]
+
+
+@pytest.mark.parametrize("ending, called, plain", [
+    (".py", "@app.get('/x')\n@staticmethod\ndef total(): pass", "@property\ndef total(): pass"),
+    (".cs", "class A { [Fact] public void total() {} }", "class A { [Obsolete] public void total() {} }"),
+    (".java", "class A { @Override public int total() { return 1; } }", "class A { @Deprecated public int total() { return 1; } }"),
+    (".kt", "class A { override fun total() = 1 }", "class A { @JvmStatic fun total() = 1 }"),
+    (".rs", "#[test]\n#[inline]\nfn total() {}", "#[inline]\nfn total() {}"),
+    (".ts", "class A { @Get('x')\n total() {} }", "class A { total() {} }"),
+    (".php", "<?php class A { #[Route('/x')]\n function total() {} }", "<?php class A { function total() {} }"),
+    (".swift", "class A { override func total() {} }", "class A { @discardableResult func total() -> Int { 1 } }"),
+    (".scala", "class A { @Test def total = 1 }", "class A { @deprecated def total = 1 }"),
+    (".cpp", "struct A { int total() override { return 1; } };", "struct A { int total() { return 1; } };"),
+    (".py", "class A(Model):\n    def total(self): pass", "class A(Own):\n    def total(self): pass\nclass Own: pass"),
+    (".java", "class A implements Priced { public int total() { return 1; } }", "class A implements Own { public int total() { return 1; } }\ninterface Own {}"),
+    (".rs", "impl Display for A { fn total() {} }", "impl Own for A { fn total() {} }\ntrait Own {}"),
+    (".py", "def total(): pass\ndef f(x, k): return getattr(x, 'to' + k)()", "def total(): pass\ndef f(x): return getattr(x, 'other')()"),
+    (".js", "class A { total() {} run(k) { return this[k](); } }", "class A { total() {} run(k) { return this.list; } }"),
+    (".php", "<?php class A { function total() {} function f($k) { return $this->$k(); } }", "<?php class A { function total() {} function f($k) { return $this->b($k); } }")])
+def test_what_may_call_a_name_all_the_same_is_said(tmp_path, ending, called, plain):
+    _write(tmp_path / "called", {f"a{ending}": called + "\n"})
+    _write(tmp_path / "plain", {f"a{ending}": plain + "\n"})
+    assert _said(tmp_path / "called", "total").startswith("it may be called through ")
+    assert _said(tmp_path / "plain", "total") == ""
+
+
+@pytest.mark.parametrize("name, outside", [("main", True), ("test_total", True), ("TotalTests", True), ("__call__", True),
+                                           ("domain", False), ("latest", False), ("contest", False)])
+def test_a_name_that_is_called_from_outside_is_told(tmp_path, name, outside):
+    _write(tmp_path, {"a.py": f"def {name}(): pass\n"})
+    assert bool(_said(tmp_path, name)) == outside
 
 
 def test_a_name_the_map_has_no_room_for_is_found(tmp_path):
@@ -231,8 +281,7 @@ def test_a_large_file_is_named_only_when_it_holds_the_name(tmp_path, monkeypatch
     (tmp_path / "big.wasm").write_bytes(b"\0asm" + b"total" * 900)
     result = tool_find_references(tmp_path, "total")
     assert "hold the name and are too large: with.js." in result.output and "ok.js:1" in result.output
-    assert "without.js" not in result.output and "wasm" not in result.output
-    assert "binary files that hold it or are too large: big.wasm." in tool_find_references(tmp_path, "asm").output
+    assert "without.js" not in result.output and "binary files hold the name: big.wasm" in result.output
 
 
 def test_a_file_that_never_ends_is_named_and_the_others_stay(tmp_path, monkeypatch):
@@ -301,7 +350,7 @@ def test_a_link_is_not_followed_and_that_is_said(tmp_path):
     except OSError:
         pytest.skip("this account may not make links")
     text = tool_find_references(tmp_path / "p", "total").output
-    assert "1 link(s) were not followed" in text and "b.py" not in text
+    assert "link(s) not followed: lib." in text and "b.py" not in text
 
 
 def test_a_file_that_takes_too_long_to_read_as_code_is_text(tmp_path, monkeypatch):
@@ -336,7 +385,7 @@ def test_a_path_out_of_the_project_or_to_nothing_is_refused(tmp_path, path):
 def test_a_restricted_session_searches_only_its_folder(tmp_path):
     agent = _agent(_project(tmp_path, **_SHOP), scope="src/**")
     text = _call(agent, symbol="total").output
-    assert "src/bill.cc:1" in text and "Only the files of this session's scope were searched" in text
+    assert "src/bill.cc:1" in text and "only the files of this session's scope were searched" in text
     assert not any(name in text for name in ("cart.h", "README.md", "page.phtml"))
     assert not _call(agent, symbol="total", path="page.phtml").ok
     assert "src/bill.cc:1" in _call(agent, symbol="total", path="src/bill.cc").output

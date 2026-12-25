@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Where a file uses a name, each place with what it is there: a declaration, a call,
-another use, text, a comment, or not known because the parser could not read it.
-
-Every loop asks *late* whether it has to stop, and none goes by recursion: the file may
-come from a stranger."""
+another use, text, a comment, or not known because the parser could not read it. Every
+loop asks *late* whether it has to stop, and none goes by recursion."""
 
 from __future__ import annotations
 
@@ -35,12 +33,14 @@ _NO_NAME = frozenset({"parenthesized_expression", "call_expression", "invocation
 _FIELDS = ("declarator", "field", "suffix", "property", "method", "name")
 
 _COMMENT = re.compile(r"comment|xml_doc")
-_STRING = re.compile(r"string|char_lit|regex|heredoc|nowdoc|encapsed|^text$|jsx_text")
+_STRING = re.compile(r"string|char_lit|regex|heredoc|nowdoc|encapsed|\btext\b|jsx_text")
+_BASE = re.compile(r"base_list|base_class|base_clause|interface_clause|superclass|super_interfaces|extends|heritage"
+                   r"|inheritance|delegation")
 # What another use is called, by the node around it; the first that fits.
 _WORDS = (
     ("attribute", re.compile(r"^attribute$")),
     ("import", re.compile(r"import|use_|using|include|package|require")),
-    ("base", re.compile(r"base_list|base_class|superclass|super_interfaces|extends|heritage|inheritance|delegation")),
+    ("base", _BASE),
     ("macro", re.compile(r"preproc|macro|token_tree")),
     ("type", re.compile(r"type|generic")),
     ("passed on", re.compile(r"argument")),
@@ -53,6 +53,12 @@ _ANNOUNCED = frozenset({"declaration", "field_declaration", "function_signature"
                         "abstract_method_signature", "function_signature_item"})
 # Endings whose names count in capital and small letters alike.
 _ANY_CASE = re.compile(r"\.ph(?:p\d?|tml)$")
+# A mark at a declaration, and those that only describe what they stand at.
+_MARK = re.compile(r"^(?:decorator|annotation|marker_annotation|attribute|attribute_list|attribute_item)$")
+_DESCRIBES = re.compile(r"static_?method|class_?method|property|setter|getter|dataclass|cache|wraps|context_?manager"
+                        r"|abstract|overload|final|deprecated|obsolete|inline|must_use|derive|allow|warn|\bdoc\b|\bcfg\b"
+                        r"|repr|suppress|null|jvm|serial|available|discardable|main_?actor|flags", re.I)
+_NO_BASE = frozenset({"extends", "implements", "public", "private", "virtual", "object", "ABC", "Protocol"})
 # A string or comment longer than this in a file with errors is taken for unread code.
 _RUNAWAY_LINES = 40
 
@@ -99,20 +105,49 @@ def pattern(name: str, ending: str = "") -> re.Pattern[bytes]:
     return re.compile(b"(?<!" + letter + b")(?:" + words + b")" + end, re.I if _ANY_CASE.search(ending) else 0)
 
 
-def other_spellings(name: str, ending: str, declared: Optional[str]) -> list[str]:
+def other_spellings(name: str, ending: str, declared: Optional[str]) -> list[tuple[str, str, str]]:
     """How another file may write *name* that :func:`find` does not look for, when a file
-    with *ending* declares it with the word *declared* (None: no declaration was found)."""
+    with *ending* declares it with the word *declared* (None: no declaration was found):
+    the spelling, a pattern for it, and the ending of the files it stands in ("" for all)."""
     key = _GRAMMARS.get(ending, ("",))[0]
     big, humps = name[:1].upper() + name[1:], re.split(r"(?<=[a-z0-9])(?=[A-Z])", name)
-    value, kind = declared in (None, VALUE), len(humps) > 1 and name[0].isupper()
     prop = re.sub(r"^(?:get|set|is)(?=[A-Z])", "", name)
-    ways = {"getter": [f"get{big}", f"set{big}"] if value else [], "setter": [f"{name}_="] if name[0].islower() else [],
-            "setter call": [f"set{big}"] if value else [],
-            "property": [prop[0].lower() + prop[1:]] if prop != name else [],
-            "tag": ["-".join(humps).lower()] if kind else [], "file": ["_".join(humps).lower()] if kind else [],
-            "attribute": [f"{name}Attribute"] if declared is None and name[0].isupper() else [],
-            "private": [f"_ClassName{name}"] if name.startswith("__") and not name.endswith("__") else []}
+    prop, tag, file = prop[0].lower() + prop[1:], "-".join(humps).lower(), "_".join(humps).lower()
+    value, kind = declared in (None, VALUE), len(humps) > 1 and name[0].isupper()
+    ways = {
+        "getter": [(f"{get}{big}", rf"\b{get}{re.escape(big)}\b", "") for get in ("get", "set", "is") if value],
+        "setter": [(f"{name}_=", rf"\b{re.escape(name)}_=", ".scala")],
+        "setter call": [(f"set{big}", rf"\bset{re.escape(big)}\b", ".m")] if value else [],
+        "property": [(prop, rf"\.{re.escape(prop)}\b(?!\s*\()", ".kt")] if name.endswith(prop[1:]) and prop != name else [],
+        "tag": [(tag, rf"<{re.escape(tag)}\b", "")] if kind else [],
+        "file": [(file, rf"\b{re.escape(file)}s?\b", "")] if kind else [],
+        "attribute": [(f"{name}Attribute", rf"\b{re.escape(name)}Attribute\b", ".cs")] if declared is None else [],
+        "private": [(f"_ClassName{name}", rf"\b_\w+{re.escape(name)}\b", ".py")] if name.startswith("__") else []}
     return [way for which in (QUERIES[key].also if key else ()) for way in ways[which]]
+
+
+def _mark_at(node: Any, name: Any, data: bytes) -> str:
+    """The decorator, attribute or annotation at the declaration *node* of *name* through
+    which something may call it (``@router.get``), ``override``, or ``base`` and the names
+    its class is derived from. "" for none, and for a mark that only describes."""
+    near = [*node.children, *(child for part in node.children if part.type == "modifiers" for child in part.children)]
+    before = node
+    while (before := before.prev_named_sibling) is not None and _MARK.search(before.type):
+        near.append(before)
+    for one in near:
+        text = data[one.start_byte:min(one.end_byte, one.start_byte + 60)].decode("utf-8", "replace").split("(")[0]
+        if _MARK.search(one.type) and not _DESCRIBES.search(text):
+            return text.strip()
+    if re.search(rb"\boverride\b", data[node.start_byte:name.end_byte + 200].split(b"{")[0]):
+        return "override"
+    for _level in range(3):
+        node = node.parent or node
+        bases = [node.child_by_field_name("superclasses"), node.child_by_field_name("trait"),
+                 *(child for child in node.children if _BASE.search(child.type))]
+        named = re.findall(r"[A-Za-z_]\w*", " ".join(base.text.decode("utf-8", "replace") for base in bases if base))
+        if named := [name for name in dict.fromkeys(named) if name not in _NO_BASE]:
+            return " ".join(["base", *named[:5]])
+    return ""
 
 
 def last_name(node: Any) -> Any:
@@ -171,19 +206,14 @@ def _parsed(key: str, data: bytes, late: Callable[[], bool], seconds: float) -> 
     """The root of *data* read with the grammar *key* and its unread rows; (None, set())
     when the grammar cannot be loaded."""
     tree = grammars.parse(key, data, seconds, late)
-    if tree is None:
-        return None, set()
-    root = tree.root_node
-    return root, unread_lines(root, late) if root.has_error else set()
+    root = tree and tree.root_node
+    return root, unread_lines(root, late) if root is not None and root.has_error else set()
 
 
 def _word(node: Any) -> str:
     """What another use at *node* is called."""
-    around = []
-    while node is not None and len(around) < 4:
-        around.append(node.type)
-        node = node.parent
-    return next((word for word, rx in _WORDS for kind in around[:3] if rx.search(kind)), "read")
+    around = [node, node.parent, node.parent and node.parent.parent]
+    return next((word for word, rx in _WORDS for one in around if one and rx.search(one.type)), "read")
 
 
 def _place(root: Any, start: int, end: int, rows: set[int]) -> tuple[str, str]:
@@ -191,12 +221,11 @@ def _place(root: Any, start: int, end: int, rows: set[int]) -> tuple[str, str]:
     node = root.descendant_for_byte_range(start, end)
     if node is None:
         return UNREAD, ""
-    kinds = [n.type for n in (node, node.parent) if n is not None]
+    kinds = " ".join(n.type for n in (node, node.parent) if n is not None)
     long = root.has_error and node.end_point.row - node.start_point.row > _RUNAWAY_LINES
-    if any(_COMMENT.search(kind) for kind in kinds):
-        return (UNREAD if long else COMMENT), ""
-    if any(_STRING.search(kind) for kind in kinds):
-        return (UNREAD if long else TEXT), ""
+    for kind, rx in ((COMMENT, _COMMENT), (TEXT, _STRING)):
+        if rx.search(kinds):
+            return (UNREAD if long else kind), ""
     if node.type == "preproc_else" or node.is_error or node.start_point.row in rows:
         return UNREAD, ""
     return OTHER, _word(node)
@@ -222,13 +251,12 @@ def _places(key: str, data: bytes, hits: list[tuple[int, int]], late: Callable[[
     kinds: dict[int, tuple[str, str]] = {}
     around: list[tuple[int, int, int, str]] = []       # start, end, start of the name, name
 
-    def mark(node: Any, kind: str, word: str = "") -> None:
+    def mark(node: Any, kind: str, word: str = "", declaration: Any = None) -> None:
         if bisect_left(starts, node.start_byte) < bisect_right(starts, node.end_byte):
             name = last_name(node)
-            if name is not None:
-                at = bisect_left(starts, name.start_byte)
-                if at < len(hits) and hits[at][1] <= name.end_byte:
-                    kinds[starts[at]] = kind, word
+            at = bisect_left(starts, name.start_byte) if name is not None else len(hits)
+            if at < len(hits) and hits[at][1] <= name.end_byte:
+                kinds[starts[at]] = kind, word or (_mark_at(declaration, name, data) if declaration else "")
 
     for node, _call in _named(key, "calls", root, late):
         mark(node, CALLED)
@@ -236,7 +264,7 @@ def _places(key: str, data: bytes, hits: list[tuple[int, int]], late: Callable[[
         for node, declaration in _named(key, which, root, late):
             announced = which == "definitions" and declaration.type in _ANNOUNCED
             if which != "owners":
-                mark(node, DECLARED, VALUE if which == "values" else NO_BODY if announced else "")
+                mark(node, DECLARED, VALUE if which == "values" else NO_BODY if announced else "", declaration)
             if which != "values":
                 name = last_name(node) if which == "definitions" else None
                 around.append((declaration.start_byte, declaration.end_byte, name.start_byte if name is not None else -1,
@@ -248,9 +276,7 @@ def _places(key: str, data: bytes, hits: list[tuple[int, int]], late: Callable[[
     for start, end in hits:
         if late():
             raise TimeoutError("the search took too long")
-        while at < len(around) and around[at][0] <= start:
-            if late():
-                raise TimeoutError("the search took too long")
+        while at < len(around) and around[at][0] <= start and not late():
             while inside and inside[-1][1] <= around[at][0]:
                 inside.pop()
             inside.append(around[at])

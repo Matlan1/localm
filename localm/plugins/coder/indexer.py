@@ -359,7 +359,8 @@ class _Found:
     others:   dict[str, int] = field(default_factory=dict)   # ending ("" for an odd one) -> files not known
     unknown:  list[str] = field(default_factory=list)        # the files counted in others, by name
     left_out: set[str] = field(default_factory=set)          # names of folders not entered
-    passed:   set[str] = field(default_factory=set)          # names of hidden and ignored files and all folders not entered
+    passed:   list[str] = field(default_factory=list)        # hidden and ignored files, and folders not entered
+    linked:   list[str] = field(default_factory=list)        # links of the project (with git: those it tracks)
     capped:   bool = False             # stopped early
     by_git:   bool = False             # git listed the files
     unopened: list[str] = field(default_factory=list)        # folders that could not be opened
@@ -377,9 +378,6 @@ class _Found:
             self.others[kind] = self.others.get(kind, 0) + 1
             self.unknown.append(name)
         return True
-
-
-_GIT_FILES = frozenset({".git", ".gitignore", ".gitattributes", ".gitmodules", ".gitkeep"})
 
 
 def _enters(name: str) -> bool:
@@ -404,7 +402,7 @@ def _walk(found: _Found, git: Optional[_Git], level: int = logging.DEBUG, on_pro
                 continue
             last = name.rpartition("/")[2]
             if name in ignored or (patterns and _is_ignored(last, patterns)):
-                found.passed.add(last)
+                found.passed.append(name)
                 if is_folder and patterns:
                     found.left_out.add(last)
             elif is_folder:
@@ -436,12 +434,14 @@ def _walk(found: _Found, git: Optional[_Git], level: int = logging.DEBUG, on_pro
                 if entry.is_symlink() or entry.is_junction():
                     if git and entry.name == ".gitignore":
                         raise OSError("a .gitignore is a link")
+                    if git is None or f"{folder}/{entry.name}".lstrip("/") in git.tracked:
+                        found.linked.append(f"{folder}/{entry.name}".lstrip("/"))
                     if _enters(entry.name):
                         found.others["links"] = found.others.get("links", 0) + 1
                     continue
                 is_folder = entry.is_dir(follow_symlinks=False)
                 if not _enters(entry.name) and (is_folder or entry.name.startswith(".")):
-                    found.passed.update({entry.name} - _HISTORY_DIRS - _GIT_FILES)
+                    found.passed.append(f"{folder}/{entry.name}".lstrip("/"))
                 if is_folder and not _enters(entry.name):
                     found.left_out.update({entry.name} - _HISTORY_DIRS)
                 elif is_folder or not entry.name.startswith("."):

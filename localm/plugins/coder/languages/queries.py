@@ -13,8 +13,8 @@ from dataclasses import dataclass
 class Queries:
     """The queries of one grammar: *definitions* of functions, classes and the like,
     *values* (constants, fields, members of an enum), *calls*, and *owners*: what a
-    definition belongs to when that is not written around it as one of its own. *also*
-    names the ways another file may spell a name declared here (``uses.other_spellings``)."""
+    definition belongs to where no definition around it says so. *also* names ways another
+    file may spell a name declared here (``uses.other_spellings``)."""
     definitions: str
     values: str
     calls: str
@@ -127,7 +127,7 @@ QUERIES = {
 (infix_expression . (_) . (identifier) @f)
 (binary_expression left:(binary_expression left:(_) @f operator:"<") operator:">"
   right:(parenthesized_expression))
-""", also=("getter", "property")),
+""", also=("getter",)),
     "php": Queries(_named(
         "class_declaration", "interface_declaration", "trait_declaration", "enum_declaration",
         "function_definition", "method_declaration"), """

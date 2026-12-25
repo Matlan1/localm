@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """find_references: who declares, calls or uses a name, in every file of the project.
 
-The files are read when the question is asked (``..uses`` sorts each place), so the
-answer is never older than the files. It says what it did not search, and never that
-something is unused."""
+The files are read when the question is asked; ``..uses`` sorts each place."""
 
 from __future__ import annotations
 
@@ -13,29 +11,33 @@ import stat
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterable, Iterator, Optional
 
 from .. import data_guard, uses
-from ..indexer import _find_files, _Found, _shown
+from ..indexer import _SKIP_DIRS, _find_files, _Found, _is_indexable_ext, _shown
 from ..spill import spill
 from ..syntaxcheck import MAX_TREE_SITTER_BYTES
 from .base import NOTHING, ToolResult, _confine, _read_budget, because
 
-# Seconds one search may take, and how many of them the look for files, reading one file
-# as code and searching one as text may.
+# Seconds one search may take, and how many of them: the look for files, reading one file as
+# code, searching one as text, and looking into the hidden and ignored files.
 SEARCH_S = 20.0
-_FIND_S = 8.0
-_PARSE_S = 5.0
-_TEXT_S = 5.0
+_FIND_S, _PARSE_S, _TEXT_S, _ASIDE_S = 8.0, 5.0, 5.0, 5.0
 _MAX_FILES = 20_000
-# With more places than this an answer also sums them up, by what stands before the name
-# and by folder.
-_MAX_LISTED = 200
+_MAX_LISTED = 200              # with more places than this an answer also sums them up
 _MAX_KEPT = uses.MOST
 _MAX_NAME = 200
 
-_NOT_SEEN = ("Not seen by this search: ignored and hidden files, folders such as node_modules, other "
-             "projects, and names put together at run time.")
+_NOT_SEEN = ("Not seen by this search: installed packages and build output, other projects, and names put "
+             "together at run time.")
+_SLOW, _BINARY = "not searched to the end", "binary files hold the name"
+_UNREAD = "could not be read, or hold the name and are too large"
+_WHY: dict[type, str] = {TimeoutError: _SLOW, ValueError: _BINARY}
+# Code that calls a name it puts together: getattr(x, "do_" + kind), this[name], $this->$name.
+_BUILT = (r"""\bgetattr\(\s*[\w.]+\s*,\s*(?:f["']|["']\w*["']\s*[+%]|[a-z]\w*\s*[,)+])|\bthis\[\s*[\w`]|->\$|::\$\w+\("""
+          r"""|\b(?:public_)?send\(?\s*["':]?\w+["']?\s*[+)#]|\b[gG]et(?:Declared)?Methods?\(""")
+# Names that a test program, the start of a program or the language itself calls.
+_BY_NAME = re.compile(r"(?i:main|init|setup|teardown)|[Tt]est.*|.*(?:Tests?|TestCase|Spec)|__\w+__")
 _NAME = re.compile(r"[\w$]+(?:-[\w$]+)*[!?]?")
 
 
@@ -56,40 +58,35 @@ def _name_of(symbol: str) -> tuple[str, str]:
     return name, parts[-2].lstrip("$") if len(parts) > 1 else ""
 
 
-def _text_of(path: Path, name: str, overlay, late: Callable[[], bool]) -> Optional[bytes]:
+def _text_of(path: Path, holds: Callable[[bytes, str], object], overlay, late: Callable[[], bool]) -> Optional[bytes]:
     """What *path* holds (a change of this session kept in *overlay* first) as UTF-8, or
-    None when *name* is not in it or it is no file. Raises OSError when it cannot be read,
-    or holds *name* and is too large, ValueError for a binary file that holds *name* or is
-    too large to look through, and TimeoutError when *late*."""
-    word, alike = uses.needle(name, path.suffix.lower())
-
-    def holds(data: bytes, code: str = "utf-8") -> bool:
-        return word.encode(code) in (data.lower() if alike else data)
-
+    None when *holds*, asked with bytes and their encoding, says no or it is no file. Raises
+    OSError when it cannot be read, or *holds* says yes and it is too large, ValueError for
+    such a binary file, and TimeoutError when *late*."""
     kept = overlay.current(path) if overlay is not None else None
     if kept is not None:
         data = kept.encode("utf-8", "replace")
-        return data if holds(data) else None
+        return data if holds(data, "utf-8") else None
     if not stat.S_ISREG(path.stat().st_mode):
         return None
     with open(path, "rb") as fh:
         data = fh.read(MAX_TREE_SITTER_BYTES + 1)
         code = {b"\xff\xfe": "utf-16-le", b"\xfe\xff": "utf-16-be"}.get(data[:2], "utf-8")
         if code == "utf-8" and b"\0" in data[:8192]:
-            if len(data) > MAX_TREE_SITTER_BYTES or holds(data) or holds(data, "utf-16-le"):
+            if holds(data, code) or holds(data, "utf-16-le"):
                 raise ValueError("binary")
             return None
         if len(data) <= MAX_TREE_SITTER_BYTES:
             if code != "utf-8":
                 data = data[2:].decode(code, "replace").encode("utf-8", "replace")
-            return data if holds(data) else None
+            return data if holds(data, "utf-8") else None
         while not holds(data, code):
             if late():
                 raise TimeoutError(path.name)
             more = fh.read(MAX_TREE_SITTER_BYTES)
             if not more:
                 return None
-            data = data[-4 * len(word):] + more
+            data = data[-4 * _MAX_NAME:] + more
     raise OSError("too large")
 
 
@@ -110,6 +107,41 @@ def _files(root: Path, base: Path, overlay, late: Callable[[], bool]) -> tuple[l
     if overlay is not None:
         names.update(p.relative_to(root).as_posix() for p in overlay.new_files(base, "**/*"))
     return sorted(names), found
+
+
+def _set_aside(root: Path, names: list[str], late: Callable[[], bool]) -> Iterator[Path]:
+    """The source and text files in *names*, the hidden and ignored files and folders of the
+    project at *root*, without installed packages, build output, other projects and links.
+    Raises TimeoutError when *late*."""
+    for top in (root / name for name in names):
+        if top.is_file() and not top.is_symlink():
+            yield top
+        for folder, folders, files in os.walk(top) if not (top.is_symlink() or top.is_junction()) else ():
+            if late():
+                raise TimeoutError
+            if os.path.basename(folder) in _SKIP_DIRS or {".git", "pyvenv.cfg"} & {*folders, *files}:
+                folders.clear()
+                continue
+            yield from (path for path in (Path(folder, file) for file in files)
+                        if _is_indexable_ext(path.suffix.lower()) and not path.is_symlink())
+
+
+def _holding(files: Iterable[Path], words: str, overlay, late: Callable[[], bool]) -> list[Path]:
+    """Those of the text *files* that hold the pattern *words*. Files that cannot be read or
+    are localm's own are left out. Raises TimeoutError when *late*."""
+    held, targets, rx = [], data_guard.protected_targets(), re.compile(words.encode("utf-8"))
+    for file in files:
+        if late():
+            raise TimeoutError
+        try:
+            data = _text_of(file, lambda data, _code: rx.search(data), overlay, late)
+        except TimeoutError:
+            raise
+        except (OSError, ValueError):
+            continue
+        if data is not None and not data_guard.protected_file(file, targets=targets):
+            held.append(file)
+    return held
 
 
 def tool_find_references(cwd: Path, symbol: str = "", path: str = ".", _overlay=None,
@@ -137,6 +169,10 @@ def tool_find_references(cwd: Path, symbol: str = "", path: str = ".", _overlay=
     return ToolResult.error("The search was stopped.") if stopped() else search.answer()
 
 
+def _names(root: Path, files: Iterable[Path]) -> list[str]:
+    return [file.relative_to(root).as_posix() for file in files]
+
+
 def _some(names: list[str], most: int = 5) -> str:
     """The first of *names* for an answer, and how many more there are."""
     return ", ".join(map(_shown, names[:most])) + (f" and {len(names) - most} more" if len(names) > most else "")
@@ -152,15 +188,17 @@ class _Search:
         self.look: Optional[_Found] = None     # how the files were looked for
         self.part = ""                         # the file or folder the search was limited to
         self.endings: set[str] = set()         # of the files searched
-        self.binary: list[str] = []            # binary files that hold the name or were not looked through
-        self.unread: list[str] = []            # files that could not be read, or hold the name and are too large
-        self.slow: list[str] = []              # files whose search did not end in time
+        self.aside: list[str] = []             # hidden and ignored files that hold the name
+        self.marks: list[str] = []             # through what it may be called although no use was found
+        self.spelled: list[str] = []           # other spellings that occur, each with a file
+        self.lost: dict[str, list[str]] = {}   # why files were not searched -> those files
         self.as_text: set[str] = set()         # files with the name that were not read as code
         self.many = self.scoped = False
 
     def run(self, root: Path, base: Path, overlay, stopped: Callable[[], bool],
             allowed: Optional[Callable[[str], bool]] = None) -> None:
-        """Search the files *allowed*, until the time is over or *stopped* says so."""
+        """Search the files *allowed*, until the time is over or *stopped* says so; then look
+        for the name in the hidden and ignored ones and for its other spellings."""
         end = time.monotonic() + SEARCH_S
 
         def late() -> bool:
@@ -177,45 +215,72 @@ class _Search:
                 return
             file = root / name
             try:
-                if data_guard.protected_file(file, targets=targets):
+                word, alike = uses.needle(self.name, file.suffix.lower())
+                data = _text_of(file, lambda data, code, word=word, alike=alike:
+                                word.encode(code) in (data.lower() if alike else data), overlay, late)
+                if data is not None and data_guard.protected_file(file, targets=targets):
                     self.localm += 1
                     continue
-                data = _text_of(file, self.name, overlay, late)
             except FileNotFoundError:
                 continue
-            except TimeoutError:
-                self.slow.append(name)
-                continue
-            except OSError:
-                self.unread.append(name)
-                continue
-            except ValueError:
-                self.binary.append(name)
+            except (OSError, ValueError) as e:
+                self.lost.setdefault(_WHY.get(type(e), _UNREAD), []).append(name)
                 continue
             self.searched += 1
             self.endings.add(file.suffix.lower())
             if data is not None:
                 self._sort(name, data, late)
+        soon = time.monotonic() + _ASIDE_S
+        try:
+            aside = _set_aside(root, self.look.passed if self.look and not self.part else [],
+                               lambda: late() or time.monotonic() > soon)
+            held = _holding(aside, rf"(?<![\w$]){re.escape(self.name)}(?!\w)", None, late)
+            self.aside = [name for name in _names(root, held) if allowed is None or allowed(name)]
+        except TimeoutError:
+            self.aside.append("not all were looked into")
+        try:
+            self._ways(root, names, overlay, late)
+        except TimeoutError:
+            self.lost.setdefault(_SLOW, []).append(f"the files, for other ways to {self.name}")
+
+    def _ways(self, root: Path, names: list[str], overlay, late: Callable[[], bool]) -> None:
+        """Look in the files *names* for other spellings of the name and, when no use of it
+        was found, for what may call it all the same. Raises TimeoutError when *late*."""
+        files, declared = [root / name for name in names], self._of(uses.DECLARED)
+        words = {(os.path.splitext(file)[1].lower(), use.word) for file, use in declared}
+        ways = {way for ending, word in words or {(ending, None) for ending in self.endings}
+                for way in uses.other_spellings(self.name, ending, word)}
+        for shown, rx, ending in sorted(ways):
+            held = _holding((file for file in files if file.name.lower().endswith(ending)), rx, overlay, late)
+            self.spelled += [f"{shown} in {name}" for name in _names(root, held[:1])]
+        if self._of(uses.CALLED, uses.OTHER, uses.TEXT, uses.UNREAD):
+            return
+        for mark in sorted({word for _ending, word in words} - {"", uses.NO_BODY, uses.VALUE}):
+            bases = mark.split()[1:] if mark.startswith("base ") else []
+            if not bases or not all(_holding(files, rf"\b(?:class|interface|trait|struct|protocol)\s+{base}\b", overlay, late)
+                                    for base in bases):
+                self.marks.append(mark)
+        if _holding(sorted({root / file for file, _use in declared}), _BUILT, overlay, late):
+            self.marks.append("a name that its file puts together at run time")
 
     def _sort(self, name: str, data: bytes, late: Callable[[], bool]) -> None:
         """Sort the places in the file *name*; as text only when reading it as code takes
         too long. Never raises for the time."""
         ending = os.path.splitext(name)[1].lower()
-        try:
-            places, code = uses.find(data, ending, self.name, late, _PARSE_S)
-        except TimeoutError:
+        for seconds, as_code in ((_PARSE_S, True), (_TEXT_S, False)):
             try:
-                places, code = uses.find(data, ending, self.name, late, _TEXT_S, as_code=False)
+                places, code = uses.find(data, ending, self.name, late, seconds, as_code)
+                break
             except TimeoutError:
-                self.slow.append(name)
-                return
+                continue
+        else:
+            self.lost.setdefault(_SLOW, []).append(name)
+            return
         if places and not code:
             self.as_text.add(name)
         room = _MAX_KEPT - len(self.found)
         self.many = len(places) > room
         self.found += [(name, use) for use in places[:room]]
-
-    # -- the answer ----------------------------------------------------------
 
     def _of(self, *kinds: str) -> list[tuple[str, uses.Use]]:
         return [(file, use) for file, use in self.found if use.kind in kinds]
@@ -229,12 +294,9 @@ class _Search:
             parts.append(f"{self.left} file(s) were left" + ("" if self.many else " when the time was over"))
         if self.look and (self.look.capped or self.look.unopened):
             parts.append("the look for files was cut short")
-        if self.slow:
-            parts.append(f"not searched to the end: {_some(self.slow)}")
-        if self.unread:
-            parts.append(f"could not be read, or hold the name and are too large: {_some(self.unread)}")
+        parts += [f"{why}: {_some(files)}" for why, files in self.lost.items() if why != _BINARY]
         if self.localm:
-            parts.append(f"{self.localm} file(s) with localm's own keys or settings")
+            parts.append(f"{self.localm} file(s) with localm's own keys or settings hold the name")
         return "; ".join(parts)
 
     def _things(self) -> list[str]:
@@ -242,8 +304,7 @@ class _Search:
         owner, and the file as well when one owner has it with a body in several."""
         files: dict[str, set[str]] = {}
         for file, use in self._of(uses.DECLARED):
-            owner = ".".join(filter(None, (use.where.replace("::", "."), use.before)))
-            files.setdefault(owner, set()).update({file} if use.word != uses.NO_BODY else ())
+            files.setdefault(".".join(filter(None, (use.where.replace("::", "."), use.before))), set()).update({file} if use.word != uses.NO_BODY else ())
         for owner in sorted(files, key=len):
             longer = next((o for o in files if o != owner and o.endswith(f".{owner}")), None)
             if owner and longer:
@@ -251,32 +312,24 @@ class _Search:
         return [f"{owner or 'outside of a class'}{' in ' + file if len(where) > 1 else ''}"
                 for owner, where in sorted(files.items()) for file in (sorted(where) if len(where) > 1 else [""])]
 
-    def _spellings(self) -> list[str]:
-        """Other ways to write the name in the languages that declare it, or without a
-        declaration in all that were searched."""
-        words = {(os.path.splitext(file)[1].lower(), use.word) for file, use in self._of(uses.DECLARED)}
-        return sorted({way for ending, word in words or {(ending, None) for ending in self.endings}
-                       for way in uses.other_spellings(self.name, ending, word)})
-
-    def _unused(self, declared: bool) -> str:
-        """What is said when no use was found. "No use of it was found" only when every file
-        of the project was read and its languages write the name in no other way."""
-        doubts = [self._missing() and "the search is not complete", self.part and f"only {_shown(self.part)} was searched"]
-        if not self.searched:
-            doubts.append("no file was searched, use grep or another `path`")
-        if self.scoped:
-            doubts.append("only the files of this session's scope were searched")
-        if self.look and self.look.others.get("links"):
-            doubts.append(f"{self.look.others['links']} link(s) were not followed")
-        if self.look and self.look.passed:
-            doubts.append(f"hidden, ignored or installed files were not searched: {_some(sorted(self.look.passed))}")
-        if self.binary:
-            doubts.append(f"binary files that hold it or are too large: {_some(self.binary)}")
-        if self._spellings():
-            doubts.append(f"it may also be written {', '.join(self._spellings())}, ask for these too")
-        only = "Only its declaration was found. " if declared else ""
-        doubts = [doubt for doubt in doubts if doubt]
-        return (only + (f"It is not known whether it is used: {'; '.join(doubts)}." if doubts else "No use of it was found.")
+    def _more(self, used: bool) -> str:
+        """What is said about uses that are not listed. "No use of it was found" only when none
+        is and nothing is known that can hold one."""
+        doubts = [
+            self.marks and f"it may be called through {_some(self.marks)}",
+            not used and _BY_NAME.fullmatch(self.name) and "tests and the start of a program are called by such a name",
+            self._missing() and "the search is not complete",
+            self.part and f"only {_shown(self.part)} was searched",
+            "" if self.searched else "no file was searched, use grep or another `path`",
+            self.scoped and "only the files of this session's scope were searched",
+            self.look and self.look.linked and f"link(s) not followed: {_some(self.look.linked)}",
+            self.aside and f"hidden or ignored files hold the name: {_some(self.aside)}",
+            self.spelled and f"it is also written {_some(self.spelled)}, ask for these too"]
+        said = "; ".join(doubt for doubt in doubts if doubt)
+        if used:
+            return said and f"There may be more uses: {said}."
+        return (("Only its declaration was found. " if self._of(uses.DECLARED) else "")
+                + (f"It is not known whether it is used: {said}." if said else "No use of it was found.")
                 + " This does not mean that it can be deleted: settings, templates and names put "
                   "together at run time are not seen. grep for it first.")
 
@@ -286,16 +339,14 @@ class _Search:
         text = whole = self._text(_MAX_KEPT)
         room = _read_budget()
         if len(whole) > room:
-            kept = spill(whole)
-            most = _MAX_LISTED
+            kept, most = spill(whole), _MAX_LISTED
             while len(text) > room and most > 2:
                 most = most * 4 // 5
                 text = self._text(most, kept)
-        missing = self._missing()
-        result = ToolResult(ok=True, output=text[:room], truncated=text != whole or bool(missing),
+        result = ToolResult(ok=True, output=text[:room], truncated=text != whole or bool(self._missing()),
                             summary=f"{len(self._of(uses.CALLED, uses.OTHER, uses.TEXT, uses.UNREAD))} use(s) of '{self.name}'",
                             outcome="" if self.found else NOTHING)
-        return result.noted("", "search not complete", because("search_cut")) if missing else result
+        return result.noted("", "search not complete", because("search_cut")) if self._missing() else result
 
     def _text(self, most: int, kept: Optional[str] = None) -> str:
         """The answer with at most *most* places of each group; *kept* is where all are."""
@@ -307,17 +358,11 @@ class _Search:
         out = [f"`{_shown(self.name)}`: {', '.join(counts) or 'not found'} in {self.searched} files searched."]
         if self._missing():
             out.append(f"NOT COMPLETE: {self._missing()}.")
-        things = self._things()
-        if len(things) > 1:
+        if len(things := self._things()) > 1:
             out.append(f"Several things have this name ({_some(things)}). Which one a call means is not known here: "
                        "look at what stands before the name.")
-        if not called + other + text:
-            out.append(self._unused(bool(declared)))
-        else:
-            if self.scoped:
-                out.append("Only the files of this session's scope were searched, others may use the name too.")
-            if self._spellings():
-                out.append(f"It may also be written {', '.join(self._spellings())}: ask for these too.")
+        if more := self._more(bool(called + other + text)):
+            out.append(more)
         if len(self.found) > _MAX_LISTED:
             out += self._summed(called)
         if kept:
@@ -333,6 +378,8 @@ class _Search:
             out.append("In comments: " + _some([f"{file}:{use.line}" for file, use in comment], 30))
         if self.as_text:
             out.append(f"Read as text, not as code: {_some(sorted(self.as_text), 8)}")
+        if _BINARY in self.lost:
+            out.append(f"Not looked into, {_BINARY}: {_some(self.lost[_BINARY])}")
         return "\n".join([*out, _NOT_SEEN])
 
     @staticmethod
@@ -340,9 +387,8 @@ class _Search:
         """The lines of one group with at most *most* of its *places*, none for an empty one."""
         lines = []
         for file, use in places[:most]:
-            where = f" in {_shown(use.where)}" if use.where else ""
-            word = f" [{use.word}]" if use.word else ""
-            lines.append(f"  {_shown(file)}:{use.line}{where}{word}: {_shown(use.line_text)}")
+            about = (f" in {use.where}" if use.where else "") + (f" [{use.word}]" if use.word else "")
+            lines.append(f"  {_shown(file)}:{use.line}{_shown(about)}: {_shown(use.line_text)}")
         if len(places) > most:
             lines.append(f"  ... and {len(places) - most} more")
         return [f"{title}:", *lines] if lines else []
@@ -351,5 +397,5 @@ class _Search:
         """The calls by what stands before the name, and all places by folder."""
         owners = Counter(use.before or "nothing" for _file, use in called).most_common(12)
         folders = Counter(file.rpartition("/")[0] or "." for file, _use in self.found).most_common(12)
-        return [*(["Before the name in calls: " + ", ".join(f"{_shown(o)} {n}" for o, n in owners)] if owners else []),
-                "By folder: " + ", ".join(f"{_shown(f)} {n}" for f, n in folders)]
+        return [f"{title}: " + ", ".join(f"{_shown(of)} {n}" for of, n in counted)
+                for title, counted in (("Before the name in calls", owners), ("By folder", folders)) if counted]
