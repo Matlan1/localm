@@ -4037,7 +4037,7 @@ export const I18N_EN = {
   "settings.feedback.empty": "Write something first",
   "settings.feedback.saveButton": "Save",
   "settings.feedback.reviewHelp": "This is the whole text as it will be sent. You can change it here before you press Send; the closing note about editing it is removed when it is sent. It becomes a public GitHub issue. Nothing has been sent yet.",
-  "settings.feedback.editChanged": "Not sent yet: a secret or a path was removed from your text. Read it again below, then press Send. Saved: {where}",
+  "settings.feedback.editChanged": "Not sent yet: a secret or a path was removed from your text. Read it again below, then send it. Saved: {where}",
   "settings.feedback.earlierKept": "The earlier text was not deleted ({message}): {where}. Delete that file yourself if it holds something you removed.",
   "settings.feedback.reviewPrompt": "Saved: {where}  -  review it below, then press Send.",
   "settings.feedback.previewLabel": "Text to send",
@@ -4204,12 +4204,12 @@ export const I18N_EN = {
   // ---- Settings > Updates > Roll back ----
   "settings.rollback.subHead": "Roll back",
   "settings.rollback.help":
-    "Go back to the version the last update replaced, then restart. This is for an update that applied cleanly but turned out worse. That version is downloaded and installed again, which needs a connection to the update server. If a backup of an older update is still on disk, it is restored from there.",
+    "Go back to the version the last update replaced, then restart. This is for an update that applied cleanly but turned out worse. If the backup of that last update is still on disk, it is restored from there; otherwise the version is downloaded and installed again, which needs a connection to the update server.",
   "settings.rollback.help.short": "Back to the version before the last update; restarts localm.",
   "settings.rollback.rollbackButton": "Roll back",
   "settings.rollback.confirmTitle": "Roll back to the previous build?",
   "settings.rollback.confirmBody":
-    "This replaces LocaLM with the version from before the last update, then restarts the server. That version is downloaded again, unless a backup is still on disk. Anything the newer version fixed comes back.",
+    "This replaces LocaLM with the version from before the last update, then restarts the server. That version is downloaded again, unless the backup of that last update is still on disk. Anything the newer version fixed comes back.",
   "settings.rollback.confirmLabel": "Roll back",
   "settings.rollback.availableBase": "This restores {version}",
   "settings.rollback.runningSuffix": " (you are running {current})",
