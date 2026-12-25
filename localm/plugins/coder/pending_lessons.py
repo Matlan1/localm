@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import uuid
 from pathlib import Path
@@ -20,8 +21,7 @@ from typing import Callable, Optional
 
 from localm.storekit import atomic_write, lock_create_refusal_is_transient
 
-from .episodes import (EpisodeStore, ReflectionAbandoned, _store_lock,
-                       reflect_and_store)
+from .episodes import EpisodeStore, ReflectionAbandoned, _key_for, reflect_and_store
 
 #: Times a pending lesson is handed to the model before it is set aside.
 MAX_ATTEMPTS = 3
@@ -49,10 +49,11 @@ def pending_root() -> Path:
 def write(*, cwd: Path, task: str, diff: str, outcome: str, files: list,
           turns: int, errors: str, ts: float,
           root: Optional[Path] = None, payer: str = "") -> Optional[Path]:
-    """Write one pending lesson atomically, under the store lock of its project's
-    episode log, and return its path; None (logged at WARNING) when it cannot be
-    written. The text is cut to the lengths the reflection prompt uses. *payer*
-    names the LocaLM key the session ran for, "" the owner."""
+    """Write one pending lesson atomically, under the lock of its project's episode log,
+    and return its path; None when the project's lessons were erased after *ts*, or
+    (logged at WARNING) when it cannot be written. The text is cut to the lengths the
+    reflection prompt uses. *payer* names the LocaLM key the session ran for, "" the
+    owner."""
     base = Path(root) if root is not None else pending_root()
     record = {"version": _VERSION, "task": (task or "")[:_MAX_TASK],
               "diff": (diff or "")[:_MAX_DIFF], "outcome": outcome,
@@ -62,7 +63,10 @@ def write(*, cwd: Path, task: str, diff: str, outcome: str, files: list,
     path = base / f"{int(ts * 1000):013d}-{uuid.uuid4().hex[:12]}{_SUFFIX}"
     try:
         base.mkdir(parents=True, exist_ok=True)
-        with _store_lock(EpisodeStore(Path(cwd), root=base).path):
+        store = EpisodeStore(Path(cwd), root=root)
+        with store._locked():
+            if store.erased(ts):
+                return None
             atomic_write(path, json.dumps(record))
     except OSError as e:
         from localm.debuglog import logger
@@ -86,6 +90,41 @@ def discard(path: Optional[Path]) -> None:
         logger.warning("episodic memory: the stored lesson's pending file %s could "
                        "not be deleted (%s); it is distilled again at the next "
                        "start", Path(path).name, e)
+
+
+def of_project(cwd: Path, *, root: Optional[Path] = None) -> list[Path]:
+    """The files of *cwd*'s unfinished lessons, those set aside and those a process did not
+    finish writing included, and every file that is no lesson any more: it names no project
+    and is never distilled. Raises OSError when the folder or a file cannot be read."""
+    from localm.procid import pid_alive
+    base = Path(root) if root is not None else pending_root()
+    key, found = _key_for(cwd), []
+    for name in sorted(os.listdir(base) if base.exists() else []):
+        writer = re.search(r"\.json\.(\d+)\.\d+\.tmp$", name)
+        if not writer and not name.endswith((_SUFFIX, _SUFFIX + _BAD_SUFFIX)):
+            continue
+        try:
+            project = json.loads((base / name).read_text(encoding="utf-8")).get("cwd")
+        except FileNotFoundError:
+            continue
+        except (ValueError, RecursionError, AttributeError):
+            project = None
+            if writer and pid_alive(int(writer[1])):
+                continue
+        try:
+            if not isinstance(project, str) or _key_for(Path(project)) == key:
+                found.append(base / name)
+        except OSError:
+            continue
+    return found
+
+
+def forget(cwd: Path, *, root: Optional[Path] = None) -> None:
+    """Delete the files of_project() names until it names none. The caller holds the lock of
+    *cwd*'s episode log. Raises OSError when one cannot be read or deleted."""
+    while files := of_project(cwd, root=root):
+        for path in files:
+            path.unlink(missing_ok=True)
 
 
 def _read(path: Path) -> dict:
@@ -226,8 +265,12 @@ def _recover_one(path: Path, complete: Callable[[str], str],
                          "a stored lesson")
         return 0
     data["attempts"] += 1
-    atomic_write(path, json.dumps(data))
     store = EpisodeStore(Path(data["cwd"]), root=store_root)
+    with store._locked():
+        if store.erased(data["ts"]) or not path.exists():
+            discard(path)
+            return 0
+        atomic_write(path, json.dumps(data))
     failed: list = []
 
     def _watched(prompt: str) -> str:

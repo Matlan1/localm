@@ -114,7 +114,7 @@ def test_an_update_uses_the_installs_cache_while_another_program_has_a_library_l
 
     assert result["state"] == "new", result
     assert versions(root)["alpha"] == "2.0" and imported(root, "import alpha; print(alpha.V)") == "2"
-    assert 0 < checked < len(calls), calls
+    assert checked == 0 < len(calls), calls
     assert {c[1:] for c in calls} == {(*expected, "copy")}, calls
     noted = json.loads((root / ".localm-install.json").read_text(encoding="utf-8"))
     assert noted["uv_cache_dir"] == expected[0]

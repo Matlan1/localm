@@ -18,6 +18,7 @@ from localm.plugins.coder.agent import Agent
 from localm.plugins.coder.parser import ToolCall
 from localm.plugins.coder.prompts import _full_tool_docs, build_system_prompt
 from localm.plugins.gui.web import attach_gui
+from tests._coder_agent import hold_the_real_agent
 
 
 pytestmark = pytest.mark.usefixtures("close_coder_sessions")
@@ -96,6 +97,7 @@ def test_spawned_child_inherits_disabled_tools(tmp_path, monkeypatch):
         def run_task(self, task):
             return "done"
 
+    hold_the_real_agent()
     monkeypatch.setattr(agent_mod, "Agent", _SpyChild)
     parent = Agent(_StubBackend(), cwd=tmp_path,
                    disabled_tools=frozenset({"run_shell"}))

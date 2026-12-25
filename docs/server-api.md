@@ -309,6 +309,7 @@ These work as with OpenAI, with the differences given here:
 | `messages` | Roles `system`, `developer` (read as `system`), `user`, `assistant`, `tool`. See [Images and audio](#images-and-audio) for other content. |
 | `stream`, `stream_options` | `{"include_usage": true}` puts the usage into a last chunk of its own. Without it, the chunk with `finish_reason` has it. |
 | `max_tokens`, `max_completion_tokens` | The longest reply. Without it, or with 0, the setting applies (4096). Two different values are a `400`. |
+| `no_reply_limit` | `true`: without a `max_tokens` the reply has no limit, whatever the setting |
 | `temperature`, `top_p`, `seed` | The same seed repeats the same random choices. A reply can [still differ](#behaviour-notes). |
 | `stop` | A string or up to 16, each up to 1024 characters. The reply is cut before the first match. Not applied inside reasoning. |
 | `presence_penalty`, `frequency_penalty` | -2 to 2. GGUF models look at the last 64 tokens. A text diffusion model answers `400` to these and to `min_p`. |
@@ -629,7 +630,7 @@ The text is in `choices[0].text`. Works with GGUF, Transformers and EXL2/EXL3 mo
 | `prompt` | A string, or a list with exactly one string |
 | `echo` | `true` puts the prompt in front of the reply |
 | `logprobs` | 0 to 20, GGUF only. Returns `tokens`, `token_logprobs`, `top_logprobs` and `text_offset` for the reply. |
-| `max_tokens`, `temperature`, `top_p`, `top_k`, `min_p`, `seed`, `stop`, `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `cache_prompt`, `stream`, `stream_options` | As on chat |
+| `max_tokens`, `no_reply_limit`, `temperature`, `top_p`, `top_k`, `min_p`, `seed`, `stop`, `repeat_penalty`, `presence_penalty`, `frequency_penalty`, `cache_prompt`, `stream`, `stream_options` | As on chat |
 | `grammar`, `grammar_lazy`, `grammar_triggers`, [optional samplers](#optional-samplers) | As on chat |
 
 - `tools`, `response_format`, `chat_template_kwargs` and the fields for [choosing a model](#which-model-answers) are ignored.
@@ -1738,7 +1739,7 @@ These routes need the [web page](#routes-of-the-web-page): start LocaLM with `lo
 | `GET /sessions/{id}/log`, `.../background` | Its log and background jobs |
 | `GET`, `POST /sessions/{id}/memory`, `POST .../memory/forget` | The project's notes |
 
-`POST /sessions` also takes `model`, `mode`, `auto_approve`, `max_turns` (40, 0 for no limit), `scope`, `dry_run`, `patch_mode`,
+`POST /sessions` also takes `model`, `mode`, `auto_approve`, `max_turns` (else what the project says, else 40; 0 for no limit), `scope`, `dry_run`, `patch_mode`,
 `verify`, `auto_verify`, `verify_max_retries`, `language`, `toolchains`, `temperature`, `max_tokens`, `seed`, `resume`,
 `resume_checkpoint_id`, `custom_instructions`, `interactive_confirm` and `native_tools`. For another model server use `backend`
 (`local`, `url`, `openai`, `anthropic`), `backend_url`, `backend_model` and `backend_api_key`.
@@ -1761,7 +1762,7 @@ routes take their values as a JSON body.
 | `GET /episodes?cwd=PATH`, `GET /episodes/archive?cwd=PATH` | The lessons of a project, and the archived ones |
 | `POST /episodes/{id}/forget`, `.../restore` | Archives a lesson, or brings it back: `cwd` |
 | `POST /episodes/consolidate` | Lets the model merge related lessons: `cwd`. The old ones are archived. Needs the web page, like sessions. |
-| `DELETE /episodes` | Deletes all lessons of a project, the archived ones too: `cwd` |
+| `DELETE /episodes` | Deletes all lessons of a project, the archived and the unfinished ones too: `cwd` |
 
 What a `DELETE` route removed cannot be restored.
 
@@ -1876,7 +1877,7 @@ reads the settings out of an image file.
 | | Required | Common | More |
 |---|---|---|---|
 | Image | `prompt` | `negative_prompt`, `size`, `seed`, `steps`, `cfg`, `guidance`, `batch` (1 to 16) | [Images](native-image.md) |
-| Video | `prompt` | `negative_prompt`, `seconds` (5; up to 20), `fps` (24; up to 60), `width`, `height`, `seed`, `steps`, `cfg`, `input_image`, `end_image` | [Video](video.md) |
+| Video | `prompt` | `negative_prompt`, `seconds` (5; up to 20), `fps` (the model's own; up to 60), `width`, `height`, `seed`, `steps`, `cfg`, `input_image`, `end_image` | [Video](video.md) |
 | Music | `tags` | `lyrics`, `duration_seconds` (120; up to 3600), `seed`, `steps`, `cfg`, `bpm`, `keyscale`, `language` | [Music](native-music.md) |
 
 While the plugin is active, `/openapi.json` of your LocaLM lists every field, see [API reference](api-reference.md).

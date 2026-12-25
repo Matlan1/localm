@@ -17,6 +17,7 @@ from localm.inference.backends.base import stream_stop_requested
 from localm.jobmanager import JobManager
 from localm.plugins.builtin.jobs import cli, plug, runner
 from localm.plugins.builtin.jobs.store import Job, JobStore, RunStopped
+from tests._coder_agent import hold_the_real_agent
 
 
 @pytest.fixture
@@ -175,6 +176,7 @@ def test_a_coder_run_is_cancelled_and_recorded_as_stopped(home, tmp_path, monkey
 
     monkeypatch.setattr(runner, "_coder_backend", lambda j: object())
     import localm.plugins.coder.agent as agent_mod
+    hold_the_real_agent()
     monkeypatch.setattr(agent_mod, "Agent", FakeAgent)
     result = runner.run_job(job, engine=None)
     assert result["status"] == "stopped"
@@ -204,6 +206,7 @@ def test_a_coder_run_stopped_before_it_starts_is_still_closed(home, tmp_path, mo
 
     monkeypatch.setattr(runner, "_coder_backend", lambda j: object())
     import localm.plugins.coder.agent as agent_mod
+    hold_the_real_agent()
     monkeypatch.setattr(agent_mod, "Agent", FakeAgent)
     assert runner.run_job(job, engine=None)["status"] == "stopped"
     assert "run" not in seen and seen[-1] == "close"

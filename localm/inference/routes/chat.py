@@ -1141,7 +1141,7 @@ def register(app: FastAPI, ctx) -> None:
 
             repeat_penalty = request_repeat_penalty(req.repeat_penalty, engine, tools=False)
             gen_kwargs = dict(
-                max_tokens=req.max_tokens,
+                max_tokens=max_tokens_of(req),
                 temperature=req.temperature,
                 top_p=req.top_p,
                 top_k=req.top_k,

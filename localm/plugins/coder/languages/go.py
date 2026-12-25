@@ -4,7 +4,7 @@
 from .spec import IDENT, NEVER, Language, Lexer
 
 GO = Language(
-    name="go", shown="Go", endings=(".go",), aliases=("golang",),
+    name="go", tests_in="*_test.go beside the code", shown="Go", endings=(".go",), aliases=("golang",),
     grammar="go", lexer=Lexer(backtick="raw"),
     project_files=("go.mod",),
     version_program=(("version",), r"go version go(\d+\.\d+(?:\.\d+)?)"),

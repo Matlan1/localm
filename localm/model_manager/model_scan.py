@@ -1465,13 +1465,21 @@ def _close_gui_job(flagged: int) -> None:
                       markup=False, highlight=False, soft_wrap=True)
 
 
+def ask_to_keep(name: str) -> bool:
+    """Ask at the terminal whether to keep the model *name* despite its findings; False
+    without a terminal."""
+    import click
+    import localm.model_manager as _mm
+    return _mm.can_prompt() and click.confirm(
+        f"Keep {name} as it is anyway? (asked again only when the file changes)", default=False)
+
+
 def offer_keep_anyway(names: list, path: Path, record: dict, keep_anyway: bool) -> bool:
     """Ask whether to keep the model *names* at *path* as it is despite the
     findings of *record*, and acknowledge them on a yes; *keep_anyway* is a yes
     given in advance. Without a terminal and without *keep_anyway* nothing is
     asked (the report already names ``--keep-anyway``). Returns True when the
     findings were acknowledged."""
-    import click
     import localm.model_manager as _mm
     from ._shared import console
     from rich.markup import escape
@@ -1479,8 +1487,7 @@ def offer_keep_anyway(names: list, path: Path, record: dict, keep_anyway: bool) 
     if not keep_anyway:
         if not _mm.can_prompt():
             return False
-        if not click.confirm(f"Keep {names[0]} as it is anyway? (asked again only when the "
-                             "file changes)", default=False):
+        if not ask_to_keep(names[0]):
             console.print(f"    [dim]{label} stays flagged.[/dim]")
             return False
     try:

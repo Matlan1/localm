@@ -81,7 +81,7 @@ ask you first. LocaLM itself does not ask.
 | Tool | What it does | |
 |---|---|---|
 | `chat` | Sends `prompt` to a local model. Optional: `model`, `system`, `images` (files up to 20 MiB, or `data:` URIs), `temperature`, `max_tokens`, `seed`. | |
-| `embed` | Turns texts into vectors. With a GGUF default model it is offered only when an embedding model is in your list: run `localm setup-embeddings` in a terminal. | |
+| `embed` | Turns texts into vectors. Needs an embedding model: `setup_embeddings` downloads one. | |
 | `rerank` | Sorts `documents` by how well they fit `query`; `top_n` limits the list. Needs a reranker model. | |
 | `memory_recall` | Searches what LocaLM remembers about you. Needs the [memory plugin](memory.md). | reads |
 | `memory_append` | Saves a fact about you, marked as unverified. Needs the memory plugin and `--memory-write`. | |
@@ -107,7 +107,7 @@ The two memory tools refuse in privacy mode, which is the default. Set **What is
 | `search_models` | Searches Hugging Face for GGUF models | reads |
 | `list_model_files` | The files of a repository, and whether each fits your graphics card | reads |
 | `pull_model` | Downloads a model, adds it under `name` and loads it, unless the call says `load: false` | |
-| `setup_embeddings` | Downloads the embedding model for memory and document search. It does not add it to your list. | |
+| `setup_embeddings` | Downloads the embedding model for `embed`, memory and document search, and adds it to your list. | |
 | `remove_model` | Takes a model off the list and deletes its file if it is in LocaLM's own models folder. `delete_file` also deletes one in a shared folder. | deletes |
 
 `pull_model` accepts only a repository you already have a model from, `bartowski/Qwen2.5-7B-Instruct-GGUF` and
@@ -128,7 +128,7 @@ loads it all the same.
 | `disable_plugin` | Turns it off | |
 | `uninstall_plugin` | Removes a plugin, with `delete_data` also its data | deletes |
 
-The list of tools is made when the server starts. After you install a plugin or an embedding model, restart the MCP program to see
+The list of tools is made when the server starts. After you install a plugin, restart the MCP program to see
 the new tools.
 
 ## Options
@@ -180,12 +180,11 @@ result. The task runs on until it ends or the MCP server stops. The results of t
 server stops, unless you keep media in [privacy mode](privacy.md) or the call has an `output_path`.
 
 Optional: `negative_prompt`, `seed`, `guidance`, and for a change to an existing picture `input_image` with `denoise` (how much to
-change, 0 to 1). The input picture must be in `uploads` or `gui_images` in your data
-folder.
+change, 0 to 1). The input picture must be in `uploads`, `gui_images` or `mcp-images` in
+your data folder, so you can change a picture this tool just made.
 
 `output_path` must be a new `.png`, `.jpg`, `.jpeg` or `.webp` file. A relative path goes into `mcp-images` in your data folder. An
-absolute path must be inside `mcp-images` or `gui_images` there. Choose `gui_images` if you want to use the picture as an
-`input_image` later.
+absolute path must be inside `mcp-images` or `gui_images` there.
 
 ## What uses the internet
 
@@ -258,7 +257,7 @@ A session opened with a shared `coder` key, or a scheduled job without shell acc
 | Problem | What to do |
 |---|---|
 | No LocaLM tools in Claude Desktop | Run `localm plugin status`: `mcp` must be on. Print the block again and compare it with the config file. Quit Claude Desktop completely and start it. |
-| One tool is missing | Its plugin is off, an option hides it, or `embed` has no embedding model, see [the tools](#the-tools). Restart the MCP program after a change. |
+| One tool is missing | Its plugin is off or an option hides it, see [the tools](#the-tools). Restart the MCP program after a change. |
 | "The image plugin is not installed" or similar | `localm plugin install image`. The message of `generate_image` names what else is missing. |
 | ComfyUI is on another address | `localm config comfy_api_url http://HOST:8188` |
 | The agent says a server's command was not found | Use the full path as `command`. |

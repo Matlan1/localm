@@ -311,10 +311,15 @@ def test_erase_removes_the_archive_too_and_counts_what_it_destroyed(
         client.post("/api/coder/episodes/%s/forget" % drop.id, headers=owner,
                     json={"cwd": str(proj)})
 
+        from localm.plugins.coder import pending_lessons
+        unfinished = pending_lessons.write(cwd=Path(proj), task="t", diff="d", outcome="ok",
+                                           files=[], turns=1, errors="", ts=1.0)
+        assert unfinished.exists()
         r = client.request("DELETE", "/api/coder/episodes", headers=owner,
                            json={"cwd": str(proj)})
         assert r.status_code == 200, r.text
         assert r.json() == {"erased": 1, "erased_archived": 1}
+        assert not unfinished.exists()
 
         store = EpisodeStore(Path(proj))
         assert store.all() == []

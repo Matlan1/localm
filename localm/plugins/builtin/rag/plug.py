@@ -2112,21 +2112,11 @@ async def rag_remove_gone(name: str, req: RagRemoveGoneRequest, request: Request
     return await _write_off_loop(lambda: coll.remove_gone(req.docs, req.folders if owner else []))
 
 
-def _extract_refusal(message: str, filename: str) -> str:
-    """The 422 text for /api/rag/extract. This route never describes images, so
-    an image refusal must not suggest loading a vision model."""
-    import os
-    from localm.rag.extract import _IMAGE_SUFFIXES
-    if os.path.splitext(filename)[1].lower() in _IMAGE_SUFFIXES and "vision" in message:
-        return (f"No extractable text in {filename}. Images are not converted to "
-                "text here; attach them in Chat with a vision model.")
-    return message
-
-
 @_router.post("/api/rag/extract")
 async def rag_extract(req: RagExtractRequest):
     """Uploaded chat attachment -> plain text, entirely in memory."""
     from localm.rag import ExtractError, extract_bytes
+    from localm.rag.attachment import refusal_text
     # Reject from the base64 string length before decoding, so a huge attachment
     # cannot double peak memory during b64decode.
     if len(req.content_b64) > 40_000_000:      # ~30 MB decoded
@@ -2146,7 +2136,7 @@ async def rag_extract(req: RagExtractRequest):
         text = await loop.run_in_executor(
             get_plugin_executor(), extract_bytes, data, req.filename)
     except ExtractError as e:
-        raise HTTPException(422, _extract_refusal(str(e), req.filename)) from e
+        raise HTTPException(422, refusal_text(e, req.filename)) from e
     # No cap unless one was asked for; the 30 MB byte guard above is the memory bound.
     if req.max_chars is None:
         return {"filename": req.filename, "text": text,

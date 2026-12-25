@@ -161,7 +161,7 @@ from localm.setup_llama.load_probe import (
     _EXC_HEADER_RE, _informative_error_line, _KNOWN_SHARED_LIB_PACKAGES, _MISSING_SO_RE,
     _name_missing_shared_lib, _PROBE_NO_BACKENDS, _PROBE_ABI_MISMATCH,
     _ABI_REJECT_PREFIX, _LOAD_PROBE_CODE, _is_abi_rejection, _native_loads_ok,
-    _PROBE_NO_GPU_DEVICE, _GPU_LOAD_PROBE_CODE, _native_gpu_loads_ok,
+    _PROBE_NO_GPU_DEVICE, _PROBE_ONLY_INTEGRATED, _GPU_LOAD_PROBE_CODE, _native_gpu_loads_ok,
     _PROBE_MODEL_FAILED, LoadTestNotRun,
 )
 from localm.setup_llama.rocm_cpu import (
@@ -229,7 +229,7 @@ __all__ = [
     "_pin_note_for_backend", "_PINNED_FALLBACK_SHA256", "_PINNED_TAG", "_MACOS_X64_TAG", "_HIP_LINUX_TAG", "pinned_tag",
     "is_macos_x64", "machine_release_tag",
     "_platform_key", "_machine_arch", "_PRESERVED_TARGET_FILES", "previous_tag", "_PROBE_ABI_MISMATCH",
-    "_PROBE_NO_BACKENDS", "_PROBE_NO_GPU_DEVICE", "_GPU_LOAD_PROBE_CODE",
+    "_PROBE_NO_BACKENDS", "_PROBE_NO_GPU_DEVICE", "_PROBE_ONLY_INTEGRATED", "_GPU_LOAD_PROBE_CODE",
     "_native_gpu_loads_ok", "_provision_backend", "_provision_lock_holder_pid",
     "_PROVISION_LOCK_OWNER", "_provision_lock_path", "_provision_with_fallback",
     "CARD_AWAY", "foreign_build", "moved_card", "moved_card_note", "replacement_backend", "_provisioned_backend", "_provisioned_build",

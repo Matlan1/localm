@@ -431,6 +431,8 @@ class PullRequest(BaseModel):
     # True when model_type is that suggestion and not the user's own choice, so
     # the registry sync may still correct it.
     type_is_hint: bool = False
+    # A CivitAI file in an older format, asked for on purpose. Owner only.
+    legacy_formats: bool = False
 
 
 class PullDiscardRequest(BaseModel):
@@ -442,8 +444,10 @@ class PullDiscardRequest(BaseModel):
 
 class InterruptedResumeRequest(BaseModel):
     """Body for POST /api/models/pulls/interrupted/{id}/resume. *fresh* True
-    deletes the partial data first and downloads from the start."""
+    deletes the partial data first and downloads from the start. *keep_anyway* True takes a
+    download into the models that the check kept out."""
     fresh: bool = False
+    keep_anyway: bool = False
 
 
 class InterruptedDismissRequest(BaseModel):

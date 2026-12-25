@@ -770,9 +770,13 @@ def spec_drafts(model):
               help="If the integrity scan finds hidden data or a suspicious chat "
                    "template, keep the model as it is without asking; the finding is "
                    "acknowledged until the file changes.")
+@click.option("--legacy-formats", "legacy_formats", is_flag=True,
+              help="(civitai: only) also download a file in an older format, such as .ckpt. "
+                   "Such a file can run code when it is loaded; it is checked before it "
+                   "goes into your models.")
 def pull(model_spec, name, sha256, redownload, mmproj, type, type_hint, store,
          comfy_dest_dir, register, remote_only, list_interrupted, resume, delete_id,
-         dismiss_id, keep_anyway):
+         dismiss_id, keep_anyway, legacy_formats):
     """Download a model from HuggingFace, CivitAI, or a URL.
 
     \b
@@ -826,7 +830,7 @@ def pull(model_spec, name, sha256, redownload, mmproj, type, type_hint, store,
         rec = _pick_interrupted(model_spec)
         if rec is None:
             sys.exit(1)
-        rc = _resume_interrupted(rec)
+        rc = _resume_interrupted(rec, keep_anyway)
     else:
         if not model_spec:
             raise click.UsageError("Missing argument 'MODEL_SPEC'.")
@@ -834,14 +838,14 @@ def pull(model_spec, name, sha256, redownload, mmproj, type, type_hint, store,
             _offer_interrupted(model_spec, name)
         rc = _run_pull(model_spec, name, sha256, redownload, mmproj, type, store,
                        comfy_dest_dir, register, type_hint, remote_only=remote_only,
-                       keep_anyway=keep_anyway)
+                       keep_anyway=keep_anyway, legacy_formats=legacy_formats)
     if rc:
         sys.exit(rc)
 
 
 def _run_pull(model_spec, name, sha256, redownload, mmproj, type, store,
               comfy_dest_dir, register, type_hint=False, remote_only=False,
-              keep_anyway=False) -> int:
+              keep_anyway=False, legacy_formats=False) -> int:
     """Run one pull as ``localm pull`` does; returns its exit code (0, 1, or
     130 when Ctrl+C stopped it)."""
     from ..model_manager.pull import forget_stopped_download
@@ -851,7 +855,8 @@ def _run_pull(model_spec, name, sha256, redownload, mmproj, type, store,
                         mmproj_spec=mmproj, model_type=type, store=store,
                         dest_dir=comfy_dest_dir, register=register,
                         type_is_hint=type_hint, allow_local=not remote_only,
-                        keep_anyway=keep_anyway)
+                        keep_anyway=keep_anyway,
+                        **({"legacy_formats": True} if legacy_formats else {}))
     except KeyboardInterrupt:
         click.echo("\n" + _stopped_pull_message(), err=True)
         return 130
@@ -886,6 +891,8 @@ def _print_interrupted(include_dismissed: bool) -> None:
         console.print(_interrupted_line(r))
         for u in r["urls"]:
             console.print(f"          [dim]{escape(u)}[/dim]")
+        for line in r.get("held") or []:
+            console.print(f"          [yellow]the check kept it out: {escape(line)}[/yellow]")
         if r.get("invalid"):
             console.print("          [yellow]it names a place that is not a download folder "
                           "of localm; nothing there is touched[/yellow]")
@@ -944,9 +951,9 @@ def _pick_interrupted(key: Optional[str]) -> Optional[dict]:
     return recs[n - 1]
 
 
-def _resume_interrupted(r: dict) -> int:
+def _resume_interrupted(r: dict, keep_anyway: bool = False) -> int:
     """Check the source of the interrupted download view *r* and run it
-    again with its options; returns the exit code."""
+    again with its options; returns the exit code. *keep_anyway* as in ``localm pull``."""
     from rich.markup import escape
 
     from localm.netpolicy import NetworkPolicyError
@@ -996,7 +1003,8 @@ def _resume_interrupted(r: dict) -> int:
                      bool(req.get("redownload")), req.get("mmproj"),
                      req.get("type") or "auto", None,
                      Path(req["dest_dir"]) if req.get("dest_dir") else None,
-                     req.get("register") is not False, bool(req.get("type_is_hint")))
+                     req.get("register") is not False, bool(req.get("type_is_hint")),
+                     keep_anyway=keep_anyway, legacy_formats=bool(req.get("legacy_formats")))
 
 
 def _delete_one(key: str) -> bool:

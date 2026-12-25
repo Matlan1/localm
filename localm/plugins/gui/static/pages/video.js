@@ -54,7 +54,7 @@ const videoGallery = createGallery({
     $("video-image").value = m.input_image || "";
     $("video-end-image").value = (m.input_files || {}).end_image || m.end_image || "";
     $("video-seconds").value = m.seconds ?? "";
-    $("video-fps").value = m.fps ?? "";
+    $("video-fps").value = m.fps <= Number($("video-fps").max) ? m.fps : "";
     $("video-width").value = m.width ?? "";
     $("video-height").value = m.height ?? "";
     $("video-seed").value = m.seed ?? "";
@@ -82,12 +82,31 @@ bindReloadToggle("video", "video-reload-llm");
 
 /* Which backend generates (from /api/video/backend). The native backend takes
    no workflow model picks; the note under the Generate heading says which
-   backend runs and which model it uses, and the size and CFG placeholders
-   show the defaults of the backend that will run. */
-export const videoBackend = { active: null, choice: null };
+   backend runs and which model it uses, and the placeholders show what an
+   empty box means for the backend that will run. */
+export const videoBackend = { active: null, choice: null, native: {} };
+
+/* Built-in engine: each box, and its value in a model's defaults. */
+const NATIVE_DEFAULTS = [["video-fps", "fps"], ["video-width", "width"],
+                         ["video-height", "height"], ["video-steps", "steps"],
+                         ["video-cfg", "cfg_scale"], ["video-flow-shift", "flow_shift"]];
+
+/* Show the values of the picked model in the empty boxes: from *data* (the model
+   picker's answer), else of the starter model when none is set. */
+function showNativeDefaults(data) {
+  if (videoBackend.active !== "native") return;
+  const { model, recommended = {} } = videoBackend.native;
+  let values = !model || model === recommended.name ? recommended : {};
+  if (data && data.preview) values = data.preview.defaults || {};
+  for (const [id, key] of NATIVE_DEFAULTS) {
+    const value = values[key] ?? null;
+    $(id).placeholder = value === null ? t("nativeWorkflows.modelDefault")
+      : t("video.defaultPlaceholder", { value });
+  }
+}
 
 export const videoModelPicker = createNativeModelPicker(
-  { media: "video", prefix: "video", mountId: "video-native-models" });
+  { media: "video", prefix: "video", mountId: "video-native-models", onData: showNativeDefaults });
 
 const videoGen = createNativeGenControls({ prefix: "video" });
 
@@ -112,7 +131,7 @@ export const videoWorkflowCard = createNativeWorkflowCard({
   fields: {
     read: () => ({
       negative_prompt: $("video-negative").value.trim() || null,
-      seconds: nwfNumber("video-seconds"), fps: nwfNumber("video-fps"),
+      seconds: nwfNumber("video-seconds"), fps: Math.round(nwfNumber("video-fps") ?? 0) || null,
       width: nwfNumber("video-width"), height: nwfNumber("video-height"),
       steps: nwfNumber("video-steps"), cfg: nwfNumber("video-cfg"),
       flow_shift: nwfNumber("video-flow-shift"),
@@ -127,14 +146,13 @@ export const videoWorkflowCard = createNativeWorkflowCard({
       if (p.prompt) nwfSetField("video-prompt", p.prompt);
       if (p.negative_prompt !== undefined) nwfSetField("video-negative", p.negative_prompt);
       for (const [key, id] of [["width", "video-width"], ["height", "video-height"],
-                               ["steps", "video-steps"], ["cfg", "video-cfg"],
+                               ["steps", "video-steps"], ["cfg", "video-cfg"], ["fps", "video-fps"],
                                ["flow_shift", "video-flow-shift"],
                                ["high_noise_steps", "video-high-noise-steps"],
                                ["seed", "video-seed"]]) {
         nwfSetField(id, p[key]);
       }
       if (p.seconds !== undefined) nwfSetField("video-seconds", p.seconds);
-      if (p.fps !== undefined) nwfSetField("video-fps", p.fps);
       nwfSetSelect($("video-sampler"), p.sample_method || "");
       nwfSetSelect($("video-scheduler"), p.scheduler || "");
       revealFilledAdvanced($("view-video"));
@@ -149,8 +167,10 @@ mountEnhanceButton({
 
 const videoLivePreview = createJobPreview("video-preview");
 
-const COMFY_PLACEHOLDERS = [["video-width", "video.widthPlaceholder"],
+const COMFY_PLACEHOLDERS = [["video-fps", "video.fpsPlaceholderWorkflow"],
+                            ["video-width", "video.widthPlaceholder"],
                             ["video-height", "video.heightPlaceholder"],
+                            ["video-steps", "video.stepsPlaceholder"],
                             ["video-cfg", "video.cfgPlaceholder"]];
 
 export async function refreshVideoBackend() {
@@ -164,6 +184,7 @@ export async function refreshVideoBackend() {
   videoBackend.choice = data.choice || null;
   const native = videoBackend.active === "native";
   const n = data.native || {};
+  videoBackend.native = n;
   const rec = n.recommended || {};
   const note = $("video-backend-note");
   if (note) {
@@ -193,9 +214,10 @@ export async function refreshVideoBackend() {
     workflows.hidden = !native;
     if (native) videoWorkflowCard.refresh();
   }
-  for (const [id, key] of COMFY_PLACEHOLDERS) {
-    const input = $(id);
-    if (input) input.placeholder = t(key);
+  if (native) {
+    showNativeDefaults(videoModelPicker.data);
+  } else {
+    for (const [id, key] of COMFY_PLACEHOLDERS) $(id).placeholder = t(key);
   }
   const comfyLoras = $("video-comfy-loras");
   if (comfyLoras) comfyLoras.hidden = native;
@@ -205,13 +227,6 @@ export async function refreshVideoBackend() {
   } else {
     refreshVideoWorkflowFields();
     videoModelPicker.lorasInto(comfyLoras);
-  }
-  if (native) {
-    $("video-width").placeholder = t("video.defaultPlaceholder", { value: rec.width });
-    $("video-height").placeholder = t("video.defaultPlaceholder", { value: rec.height });
-    if (!n.model || n.model === rec.name) {
-      $("video-cfg").placeholder = t("video.defaultPlaceholder", { value: rec.cfg_scale });
-    }
   }
 }
 

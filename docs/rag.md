@@ -94,7 +94,7 @@ no option: they use the embedding model if one is installed.
 | Audio | `.mp3`, `.wav`, `.ogg`, `.opus`, `.flac`, `.m4a`, `.aac` | Indexed by its transcript; see below |
 
 **Images and scanned pages** need an installed model that can read images. They are read only when you add them on the Knowledge
-page or over the HTTP API. The terminal commands and scheduled jobs cannot read them and list images as failed.
+page or over the HTTP API. The terminal commands and scheduled jobs skip images and say so.
 
 **Audio** needs the Voice plugin. The Knowledge page uses its speech model or, if its packages are missing, an installed model
 that hears audio. Terminal commands use the speech model only.

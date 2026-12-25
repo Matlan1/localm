@@ -12,7 +12,7 @@ _OFF = (r"\[[^\]]*\bSkip\s*=|[\[<,]\s*(?:Ignore|Explicit)\b|\bptest\w*\b|\bAsser
         r"|^\s*if\b[\s(]*false\s*(?:\)|then\b)")
 
 CSHARP = Language(
-    name="csharp", shown="C#", endings=(".cs",),
+    name="csharp", tests_in="a test project (*Tests.cs)", shown="C#", endings=(".cs",),
     aliases=("c#", "cs", "dotnet", ".net"),
     grammar="csharp",
     lexer=Lexer(preproc=True, triple=True, bail=re.compile(
@@ -28,7 +28,7 @@ _NOT_YET = "not known yet"
 _FSHARP_FILES = (".fs", ".fsi", ".fsx")
 _LET = r"(?:(?:inline|mutable|rec|private|internal|public|static|member|abstract|override|default|val)\s+)*"
 FSHARP = Language(
-    name="fsharp", shown="F#", endings=_FSHARP_FILES, aliases=("f#", "fs"),
+    name="fsharp", tests_in="a test project (*Tests.fs)", shown="F#", endings=_FSHARP_FILES, aliases=("f#", "fs"),
     not_in=left_out(_FSHARP_FILES, "text", "cut_off"),
     grammar="fsharp", grammars={".fsi": "fsharp_signature"},
     grammar_shown={"fsharp_signature": "F# (signature files)"}, only_changes=True,

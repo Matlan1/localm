@@ -90,6 +90,8 @@ class ToolResult:
     why: dict | None = None
     # A warning per code (:func:`because`) about a change that was made all the same.
     warnings: tuple[dict, ...] = ()
+    # run_tests with ``tests`` only: the arguments and the result of each run it made.
+    runs: tuple[tuple[dict, ToolResult], ...] = ()
     # The files this call made, for a tool that is not tracked for undo.
     files: tuple[str, ...] = ()
     # What a person sees of ``output``: without the tags and the notes written

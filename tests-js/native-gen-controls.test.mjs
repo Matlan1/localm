@@ -41,7 +41,7 @@ function sseResponse(events) {
 }
 
 function setup({ active = "native", importReply = null, jobEvents = [{ type: "end", status: "done", result: "a.png" }],
-                 options = OPTIONS, preview = null } = {}) {
+                 options = OPTIONS, preview = null, videoPreview = null } = {}) {
   const calls = [];
   const fetchImpl = async (url, opts = {}) => {
     const u = String(url);
@@ -50,7 +50,7 @@ function setup({ active = "native", importReply = null, jobEvents = [{ type: "en
       return { ok: true, status: 200, json: async () => ({ ...options, preview }) };
     }
     if (u.startsWith("/api/video/native-models")) {
-      return { ok: true, status: 200, json: async () => ({ ...options, preview: null }) };
+      return { ok: true, status: 200, json: async () => ({ ...options, preview: videoPreview }) };
     }
     if (u === "/api/imagine/import-params") {
       return { ok: true, status: 200, json: async () => importReply };
@@ -480,4 +480,37 @@ test("importing a localm image restores sampler, scheduler and hires; a foreign 
   runScript(win, `globalThis.__sk = applyImportedParams(${JSON.stringify(exact)});`);
   assert.deepEqual([...(await win.__sk)], []);
   assert.equal($("img-sampler").value, "euler_a");
+});
+
+const WAN_VALUES = { steps: 30, cfg_scale: 3.5, width: 832, height: 480, flow_shift: 5, fps: 16 };
+
+test("the video page shows the picked model's values in the empty boxes and sends none of them", async () => {
+  const { win, $, calls } = setup({ videoPreview: { defaults: WAN_VALUES } });
+  await settle(win, "await refreshVideoBackend();");
+  await tick(); await tick();
+  for (const [id, value] of [["fps", 16], ["steps", 30], ["cfg", 3.5], ["width", 832],
+                             ["height", 480], ["flow-shift", 5]]) {
+    assert.equal($(`video-${id}`).value, "");
+    assert.equal($(`video-${id}`).placeholder, `default (${value})`);
+  }
+  $("video-prompt").value = "waves";
+  $("video-generate").onclick();
+  await tick(); await tick(); await tick();
+  const body = JSON.parse(calls.find((c) => c.url === "/api/video").opts.body);
+  for (const key of ["fps", "steps", "cfg", "width", "height", "flow_shift"]) assert.ok(!(key in body));
+});
+
+test("a model without known values shows no numbers of another model", async () => {
+  const { win, $ } = setup({ videoPreview: { defaults: null } });
+  await settle(win, "await refreshVideoBackend();");
+  await tick(); await tick();
+  assert.equal($("video-fps").placeholder, "model default");
+  assert.equal($("video-width").placeholder, "model default");
+});
+
+test("with ComfyUI the frame rate box names the workflow's own rate", async () => {
+  const { win, $ } = setup({ active: "comfy" });
+  await settle(win, "await refreshVideoBackend();");
+  assert.equal($("video-fps").placeholder, "the workflow's own");
+  assert.equal($("video-fps").value, "");
 });

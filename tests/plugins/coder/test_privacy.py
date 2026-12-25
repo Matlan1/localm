@@ -139,17 +139,10 @@ from localm.plugins.coder.privacy import (
 
 
 class TestScrubHistoryFile:
-    def _pattern(self, name="localcoder"):
-        import re
-        return re.compile(
-            r"(^|[|&;`]\s*|sudo\s+)" + re.escape(name) + r"\b",
-            re.IGNORECASE,
-        )
-
     def test_removes_matching_line(self, tmp_path):
         f = tmp_path / "history.txt"
         f.write_text("git status\nlocalcoder --model x\ngit log\n")
-        changed = _scrub_history_file(f, self._pattern())
+        changed = _scrub_history_file(f)
         assert changed
         lines = f.read_text().splitlines()
         assert "localcoder --model x" not in lines
@@ -160,7 +153,7 @@ class TestScrubHistoryFile:
         f = tmp_path / "history.txt"
         original = "git status\ngit log\n"
         f.write_text(original)
-        changed = _scrub_history_file(f, self._pattern())
+        changed = _scrub_history_file(f)
         assert not changed
         assert f.read_text() == original
 
@@ -171,7 +164,7 @@ class TestScrubHistoryFile:
             ": 1718000000:0;localcoder --model gemma4-4b\n"
             "git log\n"
         )
-        changed = _scrub_history_file(f, self._pattern())
+        changed = _scrub_history_file(f)
         assert changed
         lines = f.read_text().splitlines()
         assert not any("localcoder" in l for l in lines)
@@ -180,32 +173,32 @@ class TestScrubHistoryFile:
     def test_case_insensitive(self, tmp_path):
         f = tmp_path / "history.txt"
         f.write_text("LOCALCODER --mode log\n")
-        changed = _scrub_history_file(f, self._pattern())
+        changed = _scrub_history_file(f)
         assert changed
         assert "LOCALCODER" not in f.read_text()
 
     def test_sudo_prefix_removed(self, tmp_path):
         f = tmp_path / "history.txt"
         f.write_text("sudo localcoder --model phi4\n")
-        changed = _scrub_history_file(f, self._pattern())
+        changed = _scrub_history_file(f)
         assert changed
 
     def test_does_not_remove_unrelated_lines_containing_substring(self, tmp_path):
         f = tmp_path / "history.txt"
         # "notlocalcoder" should NOT be removed (word boundary)
         f.write_text("notlocalcoder\npip install localcoderlib\n")
-        changed = _scrub_history_file(f, self._pattern())
+        changed = _scrub_history_file(f)
         assert not changed
 
     def test_returns_false_on_missing_file(self, tmp_path):
         f = tmp_path / "nonexistent.txt"
-        changed = _scrub_history_file(f, self._pattern())
+        changed = _scrub_history_file(f)
         assert not changed
 
     def test_preserves_crlf_line_endings(self, tmp_path):
         f = tmp_path / "history.txt"
         f.write_bytes(b"git status\r\nlocalcoder run\r\ngit log\r\n")
-        _scrub_history_file(f, self._pattern())
+        _scrub_history_file(f)
         content = f.read_bytes()
         # All remaining lines should use CRLF
         assert b"\r\n" in content
@@ -214,7 +207,7 @@ class TestScrubHistoryFile:
     def test_empty_file_after_all_removed(self, tmp_path):
         f = tmp_path / "history.txt"
         f.write_text("localcoder --model x\nlocalcoder --mode log\n")
-        _scrub_history_file(f, self._pattern())
+        _scrub_history_file(f)
         # File should exist but be effectively empty (or just a newline)
         assert f.exists()
 
@@ -224,11 +217,7 @@ class TestScrubHistoryFileFailureWarnings:
     read and the write path: a silent failure means secret-bearing command lines
     stay on disk with no indication anything went wrong."""
 
-    _PATCH = "localm.plugins.coder.privacy.console"
-
-    def _pattern(self):
-        import re
-        return re.compile(r"localcoder\b", re.IGNORECASE)
+    _PATCH = "localm.plugins.coder.privacy.err_console"
 
     def test_read_failure_prints_warning(self, tmp_path, monkeypatch):
         f = tmp_path / "history.txt"
@@ -240,7 +229,7 @@ class TestScrubHistoryFileFailureWarnings:
         monkeypatch.setattr(Path, "read_bytes", _raise_read)
 
         with patch(self._PATCH) as mock_console:
-            changed = _scrub_history_file(f, self._pattern())
+            changed = _scrub_history_file(f)
 
         assert changed is False
         mock_console.print.assert_called_once()
@@ -252,13 +241,17 @@ class TestScrubHistoryFileFailureWarnings:
         f = tmp_path / "history.txt"
         f.write_text("localcoder --model x\n")
 
-        def _raise_write(self, *a, **k):
-            raise PermissionError("denied")
+        real = Path.open
 
-        monkeypatch.setattr(Path, "write_bytes", _raise_write)
+        def _raise_write(self, mode="r", *a, **k):
+            if mode == "r+b":
+                raise PermissionError("denied")
+            return real(self, mode, *a, **k)
+
+        monkeypatch.setattr(Path, "open", _raise_write)
 
         with patch(self._PATCH) as mock_console:
-            changed = _scrub_history_file(f, self._pattern())
+            changed = _scrub_history_file(f)
 
         assert changed is False
         mock_console.print.assert_called_once()

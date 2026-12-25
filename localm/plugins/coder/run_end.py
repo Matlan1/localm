@@ -97,6 +97,8 @@ class Facts:
     made or called not needed, *left_asked* is True when the model was asked about one of them.
     *named* is where a name that was taken away still stands, which keeps no run from finishing.
     *by_check* holds, for each check during which files changed, its name, whether it goes through the build, and these files.
+    *not_built* holds the problems a compile check named that keep the code from compiling, and *not_checked* what the
+    checks of the project did not look at, each with why.
     *no_job* is not "" when regular work was asked for and nothing is set up: "other" when the
     model turned to the system's scheduler, else "none". *unneeded* names the scripts of the task
     that the job it set up does not need."""
@@ -122,6 +124,8 @@ class Facts:
     touched: tuple[str, ...] = ()
     unneeded: tuple[str, ...] = ()
     by_check: tuple[tuple[str, bool, tuple[str, ...]], ...] = ()
+    not_built: str = ""
+    not_checked: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -162,6 +166,8 @@ class RunEnd:
             missing.insert(0, "refused edits were never made, still with the old text: " + "; ".join(facts.left[:10])
                            + (f" and {len(facts.left) - 10} more" if len(facts.left) > 10 else ""))
         kept += missing
+        if facts.not_built:
+            kept.append(f"the code does not compile: {facts.not_built}")
         if self.answer:
             kept.append(_ANSWER[self.answer])
         if kept and self.end == NOT_FINISHED:
@@ -193,6 +199,8 @@ class RunEnd:
             said.append(f"a name that was taken away still stands at: {'; '.join(facts.named[:10])}"
                         + (f" and {len(facts.named) - 10} more" if len(facts.named) > 10 else ""))
         said += dict.fromkeys(changed_by_check(*one) for one in facts.by_check)
+        if facts.not_checked:
+            said.append(f"not checked: {'; '.join(facts.not_checked)}")
         return "".join(f"\n\n[{line}]" for line in said)
 
     def tests(self) -> dict:
@@ -205,7 +213,8 @@ class RunEnd:
                                        for name in vars(red)["tests"]]} for red in facts.red]
         return {"red": red, "cut": bool(facts.cut),
                 "gone": list(facts.deleted), "weaker": list(facts.weaker), "touched": list(facts.touched), "passed": facts.tests_pass, "unnamed": facts.tests_pass and facts.unnamed,
-                "answer": self.answer, "left": list(facts.left), "named": list(facts.named), "no_job": bool(facts.no_job),
+                "answer": self.answer, "left": list(facts.left), "named": list(facts.named), "no_job": bool(facts.no_job), "not_built": bool(facts.not_built),
+                "not_checked": list(dict.fromkeys(re.split(" did not check | was not started", said)[0] for said in facts.not_checked)),
                 "unneeded": list(facts.unneeded), "by_check": list(dict.fromkeys(file for *_, files in facts.by_check for file in files)),
                 "why": {"text": str(why), **getattr(why, "__dict__", {})} if why else None}
 
@@ -263,7 +272,7 @@ def decide(facts: Facts) -> RunEnd:
         end = NOT_FINISHED
     elif facts.red or facts.cut:
         end = TESTS_FAIL
-    elif facts.left_asked or facts.no_job == "other":
+    elif facts.left_asked or facts.no_job == "other" or facts.not_built:
         end = NOT_FINISHED
     elif facts.change_owed:
         end = NO_CHANGE

@@ -4,15 +4,17 @@ privacy-env hook) and ``run_tests`` (test-runner autodetection)."""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import sys
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Callable, Optional, Union
+from typing import Any, Callable, Optional, Sequence, Union
 
 from localm.pathsafe import is_unc_or_device_path
 from .. import languages
+from ..languages.getting import comes_from
 from ..pyenv import find_any_python, find_project_python
 from ..langdetect import package_manager as _package_manager
 from .base import (
@@ -474,7 +476,7 @@ def tool_run_shell(
 
     from ..testresults import NONE, NOT_BUILT, UNSURE, english_env, read_failed, read_run
     env = english_env(command, env)
-    from ..testcalls import is_test_command, runs_tests
+    from ..testcalls import entered_folder, is_test_command, runs_tests
     from ..testrunners import TEST_IDLE_TIMEOUT_S
     idle = None
     defaulted = timeout is None
@@ -516,7 +518,7 @@ def tool_run_shell(
     status = "ok" if rc == 0 else f"exit {rc}"
     state = why = ""
     if is_test_command(command):
-        state, why = read_failed(command, combined) if rc else read_run(command, combined)
+        state, why = read_failed(command, combined) if rc else read_run(command, combined, entered_folder(command, cwd)[0])
     said = _said(state, why)
     facts: dict = {"why": because("exit", n=rc)} if rc else {}
     if said or (rc and runs_tests(command)):
@@ -954,8 +956,25 @@ def _runner_path(name: str, cwd: Path) -> str:
         raise NotRunnable(
             f"{name} is not installed: it is not on PATH outside the project folder, so "
             f"the tests were not run. A {name} inside the project folder is never run; "
-            f"install {name} or put its folder on PATH.")
+            f"install {name} or put its folder on PATH." + comes_from(name))
     return found
+
+
+def runner_for(cwd: Path, entry) -> str:
+    """The test tool of the project in *cwd* for the language *entry*, by name. Raises ``testrunners.NotRunnable`` when
+    none can run. Starts no program."""
+    from ..testrunners import NotRunnable, tool_for
+    if entry.test_family == "python":
+        return "pytest or unittest of the project's Python"
+    if entry.test_family == "js":
+        if not _has_js_test_script(cwd):
+            raise NotRunnable("package.json has no test script")
+        _runner_path(manager := _package_manager(cwd), cwd)
+        return f"{manager} test"
+    tool, _plan = tool_for(cwd, f"x{entry.endings[0]}")
+    if tool in ("cargo", "go"):
+        _runner_path(tool, cwd)
+    return tool
 
 
 def resolve_tool(name: str, project: Optional[Path] = None) -> Optional[str]:
@@ -1506,13 +1525,13 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel, variables: di
     """Run a build-tool ``TestPlan``: its steps in order, stopping at the first
     that fails, with *variables* in their environment; *extra_args* go to the last (test) step. No
     step starts once *may_start* says no. A *path* other than
-    the whole project is refused with the runner's own way to pick tests."""
-    from ..testrunners import FILTER_HINTS, run_env
+    the whole project is refused."""
+    from ..testrunners import run_env
     if path and path not in (".", "./"):
-        return ToolResult.error(
-            f"{plan.runner} does not take a path. To run part of the tests, use "
-            f"{FILTER_HINTS.get(plan.runner, 'the runner options')} with the default path.")
-    from ..testresults import FAILED, NONE, NOT_BUILT, UNSURE, english_env, narrows, read_failed, read_run, test_program
+        return ToolResult.error(f"{plan.runner} does not take this path. " + (
+            "To run part of the tests, give a target of the Makefile as extra_args." if plan.runner == "make" else
+            "To run part of the tests, name them with tests= and leave path out."))
+    from ..testresults import FAILED, NONE, NOT_BUILT, RAN, UNSURE, english_env, narrows, read_failed, read_run, test_program
     program = test_program(plan.steps[-1][1])
     env = english_env(plan.steps[-1][1], run_env(plan))
     env = {**(os.environ if env is None else env), **variables} if variables else env
@@ -1552,14 +1571,14 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel, variables: di
         text = "\n".join(str(s) for s in (result.stdout, result.stderr) if s).strip()
         outputs.append(f"$ {' '.join(cmd)}\n{text or '(no output)'}")
         code = result.returncode
-        if result.returncode != 0:
+        if code and index == last:
+            state, why = read_failed(cmd, text, cwd)
+        if code and state != RAN:
             ok = False
-            if index == last:
-                state, why = read_failed(cmd, text)
             status = f"{label} failed (exit {code})" if index != last else _failed_status(state, why, code)
             break
         if index == last:
-            state, why = read_run(cmd, text)
+            state, why = (state, why) if code else read_run(cmd, text, cwd)
             if state == NONE:
                 narrowed = "" if "skipped" in why else narrowed
                 status, ok = "no tests found", not narrowed
@@ -1718,17 +1737,129 @@ def _cargo_path_args(cwd: Path, path: str) -> list[str]:
                      "tests/, or the name of a test or module as path.")
 
 
+_PLAN_NAMES = {"cmake": "ctest"}
+
+
+def _named(program: str, runner: str, names: Sequence[str]) -> list[str]:
+    """The arguments with which the test tool *program*, started as *runner* ("" for its own name), runs the tests *names*
+    (``TestTool.by_name``). Raises ``NotRunnable`` when it cannot pick single tests."""
+    from ..testrunners import NotRunnable
+    form = next((tool.by_name.get(runner or program) for tool in languages.TEST_TOOLS if tool.called == program), None)
+    if not form or not (args := form(list(names))):
+        raise NotRunnable(f"{runner or program} cannot be told to run {', '.join(names[:3])} alone. Run the file or folder "
+                          "with path, or all tests.")
+    return args
+
+
+def _runner_of(cmd: list[str], cwd: Path) -> tuple[str, str]:
+    """The test tool that *cmd* starts and the runner whose form of names it takes: pytest or unittest, that in which the
+    ``test`` script of *cwd* ends, else "" for the tool's own."""
+    from ..testresults import test_program
+    if _is_python_pytest(cmd) or _is_python_unittest(cmd):
+        return "python", cmd[2]
+    program = test_program(cmd) or _runner_basename(cmd[0])
+    if program != "js" or _runner_label(cmd) == "bun test" and "run" not in cmd:
+        return program, "bun" if program == "js" else ""
+    known = next(tool.by_name for tool in languages.TEST_TOOLS if tool.name == "js")
+    script = _last_command_of(_js_test_script(cwd) or "")
+    return program, next((name for name in map(_runner_basename, script.split()) if name in known and (
+        name != "node" or "--test" in script.split())), script or "the test script")
+
+
+def _run_named(cwd: Path, runner: str, path: str, extra_args: str, names: list[str], cancel, changed=None) -> ToolResult:
+    """Run the tests *names*, each as its tool printed it. pytest and Meson run nothing when one of them is not there:
+    the others then run without it. A green run that does not show which of them ran is repeated for each of
+    up to ``_ALONE_MAX`` names; with more the result says so. It names those that are missing."""
+    from ..languages import testpicks
+    from ..session_tests import _ALONE_MAX
+    from ..testresults import NONE, not_shown, not_there
+    from ..shown_tests import shown_tests
+    missing: list[str] = []
+    while True:
+        done = _run_tests(cwd, runner, path, extra_args, cancel, changed, names=names)
+        gone = not_there(done.test_output, names)
+        if not gone or len(gone) == len(names):
+            break
+        missing, names = missing + gone, [name for name in names if name not in gone]
+    listed = shown_tests(done.test_output) if done.tests_ran else None
+    if listed and 1 < len(names) <= _ALONE_MAX and not listed.passed:
+        results = [_run_named(cwd, runner, path, extra_args, [name], cancel, changed)
+                   for name in names if cancel is None or not cancel()]
+        notes = [f"No test found with the name: {', '.join(missing)}."] if missing else []
+        return _joined(results or [ToolResult.error("The run was stopped.")], notes, left=bool(missing) or len(results) < len(names))
+    nothing = done.tests_state == NONE or done.summary == "tests no tests found" or bool(listed and listed.parts and not listed.all)
+    missing += names if nothing else not_shown(done.test_output, names) if done.tests_ran else []
+    ran = {"runner": runner, "path": path, "extra_args": extra_args, "tests": "\n".join(n for n in names if n not in missing or nothing)}
+    said = f"No test found with the name: {', '.join(missing)}. Write a name as a run prints it." if missing else ""
+    as_class = [name for name in names if not (listed and name in listed.passed) and (re.search('["%]', name) or " > " in name and testpicks.gradle([name])[-1] == name.split(" > ")[0])]
+    if not said and as_class and done.tests_ran and "<runner>gradle</runner>" in done.output:
+        said = f"Gradle cannot pick a test by its display name, so its class ran. That does not show that {', '.join(as_class)} ran."
+    if not said and listed and not listed.passed and len(names) > _ALONE_MAX and (listed.left or not all(".py::" in name for name in names)):
+        if not 0 < listed.all < len(names):
+            note = f"The run of these {len(names)} tests passed, but does not show which of them ran. Run all tests to see that each passes."
+            return replace(done, summary="tests passed, not shown which", output=f"<note>{note}</note>\n{done.output}",
+                           shown=f"{note}\n\n{done.shown or done.output}", runs=((ran, done),))
+        said = f"Only {listed.all} of the {len(names)} named tests ran."
+    if not said:
+        return replace(done, runs=((ran, done),))
+    return replace(done, ok=False, tests_ran=False, summary=f"{done.summary}, but not every named test" if done.tests_ran else done.summary,
+                   output=f"<note>{said}</note>\n{done.output}",
+                   shown=f"{said}\n\n{done.shown or done.output}", runs=((ran, done),),
+                   **({"outcome": NOTHING, "why": because("no_tests")} if done.ok else {}))
+
+
+def _joined(results: list[ToolResult], notes: list[str], left: bool) -> ToolResult:
+    """*results* of several runs as one, the *notes* in front. *left* says that some of what was asked did not run."""
+    worst = next((done for done in results if not done.ok), next((done for done in results if not done.tests_ran), results[-1]))
+    notes = list(dict.fromkeys(notes))
+    joined = replace(worst, output="\n\n".join([*(f"<note>{note}</note>" for note in notes), *(done.output for done in results)]),
+                     runs=tuple(run for done in results for run in done.runs),
+                     shown="\n\n".join([*notes, *(done.shown or done.output for done in results)]),
+                     test_output="\n\n".join(done.test_output or "" for done in results))
+    return replace(joined, ok=False, tests_ran=False, summary="tests run, but not every one asked for") if left and joined.ok else joined
+
+
+def _run_failed(cwd: Path, groups: list[dict], cancel) -> ToolResult:
+    """Run the failed tests of the task again, one run for each of *groups* (``SessionTests.failed_again``)."""
+    if not groups:
+        return ToolResult(ok=True, summary="no failed tests", outcome=NOTHING, why=because("no_tests"),
+                          output="No test that failed in this task is still open. Leave tests out to run all of them.")
+    results, notes = [], []
+    for group in groups:
+        if cancel is not None and cancel():
+            break
+        if command := group["command"]:
+            notes.append(f"`{command}` failed too, and its tests cannot be picked here. Run that command again.")
+            continue
+        args = {key: group[key] for key in ("runner", "path", "extra_args")}
+        if group["names"]:
+            results.append(_run_named(cwd, args["runner"], args["path"], args["extra_args"], group["names"], cancel))
+        else:
+            done = _run_tests(cwd, args["runner"], args["path"], args["extra_args"], cancel)
+            results.append(replace(done, runs=((args, done),)))
+            notes.append("A failed run names no tests, so all of it ran again.")
+    if not results:
+        return ToolResult.error(" ".join(notes) or "The run was stopped.")
+    return _joined(results, notes, left=any(group["command"] for group in groups))
+
+
 def _run_build(cwd: Path, kind: str, path: str, extra_args: str, cancel,
-               plan=None, variables: dict | None = None, may_start: Optional[Callable[[], bool]] = None) -> ToolResult:
-    """Run the build-tool *kind*'s tests in *cwd* (*plan* when already built).
+               plan=None, variables: dict | None = None, may_start: Optional[Callable[[], bool]] = None,
+               names: Sequence[str] = ()) -> ToolResult:
+    """Run the build-tool *kind*'s tests in *cwd* (*plan* when already built), with *names* only these.
     A *path* inside a module folder of the build (``testrunners.module_of``)
-    runs only that module's tests from the root build."""
-    from ..testrunners import NotRunnable, build_plan, module_of, with_build_type
+    runs only that module's tests from the root build, the *path* of a test file those of its classes."""
+    from ..session_tests import test_file_kind
+    from ..testrunners import NotRunnable, build_plan, module_of, picked, with_build_type
     sub = module_of(cwd, kind, path)
     try:
-        if sub:
-            plan = build_plan(kind, cwd, subdir=sub)
-            path = "."
+        if not names and test_file_kind(path, cwd) and (cwd / path).is_file():
+            [(_, _, picks)] = picked(kind, cwd, [_project_path(cwd, path)])
+            path, extra_args = "." if picks else path, f"{extra_args} {picks}".strip()
+        chosen = _named(_PLAN_NAMES.get(kind, kind), "", names) if names else []
+        if sub or chosen:
+            plan = build_plan(kind, cwd, subdir=sub or "", picks=chosen)
+            path = "." if sub else path
         elif plan is None:
             plan = build_plan(kind, cwd)
     except NotRunnable as e:
@@ -1741,8 +1872,10 @@ def tool_run_tests(
     runner: str = "auto",
     path: str = ".",
     extra_args: str = "",
+    tests: str = "",
     _cancel=None,
     _changed: list | None = None,
+    _failed: list | None = None,
 ) -> ToolResult:
     """
     Run the project's test suite and return the result.
@@ -1759,6 +1892,11 @@ def tool_run_tests(
     extra_args:
         Additional arguments appended verbatim to the test command (for npm,
         past its ``--`` separator, or npm would swallow anything flag-shaped).
+    tests:
+        ``failed`` for the tests that failed in this task and did not pass since
+        (*_failed*, ``SessionTests.failed_again``), or the names of tests, one on a
+        line, as a run prints them. *path* then only says which part of the project
+        they are in.
 
     With ``runner=auto`` and no *path*, a project of several languages runs the
     suite of the language of the files in *_changed* (the files this run wrote)
@@ -1770,27 +1908,46 @@ def tool_run_tests(
     build.gradle or CMakeLists.txt under the root's) runs that module's tests
     from the root build.
     """
+    if isinstance(tests, (list, tuple)):
+        tests = "\n".join(map(str, tests))
+    names = list(dict.fromkeys(line.strip() for line in str(tests or "").splitlines() if line.strip()))
     try:
         _check_test_paths(cwd, path, extra_args)
+        for name in names:
+            _check_test_paths(cwd, name.split("::")[0], "")
     except ValueError as e:
         return ToolResult.error(str(e))
+    if names == ["failed"]:
+        return _run_failed(cwd, _failed or [], _cancel)
+    if any(name.startswith("-") for name in names):
+        return ToolResult.error("tests takes names of tests. Give options with extra_args.")
+    if names:
+        return _run_named(cwd, runner, path, extra_args, names, _cancel, _changed)
     return _run_tests(cwd, runner, path, extra_args, _cancel, _changed)
 
 
 def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _changed=None,
-               variables: dict | None = None, may_start: Optional[Callable[[], bool]] = None) -> ToolResult:
-    """:func:`tool_run_tests` for a *path* and *extra_args* that lie in the project, with *variables* in its environment.
-    No program starts once *may_start* says no."""
+               variables: dict | None = None, may_start: Optional[Callable[[], bool]] = None,
+               names: Sequence[str] = ()) -> ToolResult:
+    """:func:`tool_run_tests` for a *path* and *extra_args* that lie in the project, with *variables* in its environment,
+    with *names* only for these tests. No program starts once *may_start* says no."""
     part = _part_of(cwd, path)
     if part is not None:
         root, rel = part
-        inner = _run_tests(root, runner, rel, extra_args, _cancel, variables=variables, may_start=may_start)
+        inner = _run_tests(root, runner, rel, extra_args, _cancel, variables=variables, may_start=may_start, names=names)
         folder = root.relative_to(cwd.resolve()).as_posix()
         return replace(inner, output=f"<folder>{folder}/</folder>\n{inner.output}")
+    if names and (cwd / path).is_file():        # the file only says what language the names are of
+        from ..testrunners import NotRunnable, tool_for
+        _changed, path = [path], "."
+        if runner == "auto":
+            with contextlib.suppress(NotRunnable):
+                runner = tool_for(cwd, _changed[0])[0]
     if runner in _BUILD_RUNNERS:
-        return _run_build(cwd, _BUILD_RUNNERS[runner], path, extra_args, _cancel, variables=variables, may_start=may_start)
+        return _run_build(cwd, _BUILD_RUNNERS[runner], path, extra_args, _cancel, variables=variables, may_start=may_start, names=names)
     if runner == "auto":
-        own = _path_language(cwd, path, _changed)
+        file = names[0].split("::")[0] if names and path in (".", "./") else ""
+        own = _path_language(cwd, file if file and (cwd / file).is_file() else path, _changed)
         if own is not None:
             kind, value = own
         else:
@@ -1799,7 +1956,7 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
             return ToolResult.error(str(value))
         if kind == "plan":
             return _run_build(cwd, _BUILD_RUNNERS[value.runner], path, extra_args,
-                              _cancel, plan=value, may_start=may_start)
+                              _cancel, plan=value, may_start=may_start, names=names)
         cmd = value
         if _is_python_pytest(cmd):
             python = find_project_python(cwd)
@@ -1851,7 +2008,7 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
         try:
             if program == "go":
                 cmd = [a for a in cmd if a != "./..."]
-                caller_args += _go_path_args(cwd, path, extra_args)
+                caller_args += _go_path_args(cwd, path, "-run" if names else extra_args)
             else:
                 caller_args += _cargo_path_args(cwd, path)
         except (OSError, ValueError) as e:
@@ -1860,6 +2017,17 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
         caller_args.append(path)
     if extra_args:
         caller_args += extra_args.split()
+    if names:
+        from ..testrunners import NotRunnable
+        caller_args = [word for word in caller_args if word not in ("-q", "--quiet", "--exact")]      # the run names what ran
+        try:
+            picks = _named(*_runner_of(cmd, cwd), names)
+        except NotRunnable as e:
+            return ToolResult.error(str(e))
+        if "--" in caller_args and "--" in picks:       # one "--": cargo's options before it, the test program's behind it
+            at, split = caller_args.index("--"), picks.index("--")
+            caller_args[at:at], picks = picks[:split], picks[split + 1:]
+        caller_args += picks
     # Appended through one place, because npm drops flag-shaped arguments that
     # do not follow its `--` separator (see _append_caller_args).
     cmd = _append_caller_args(cmd, caller_args)
@@ -1906,7 +2074,7 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
         # run; one WITH test files the runner did not pick up has a test
         # command that did not work, and that is a failure the model must see.
         files = _python_test_files(cwd)
-        ok = not files
+        ok = not files and not names
         status = "no tests found"
         if files:
             note = _nothing_collected_note(cwd, cmd, files, combined)
@@ -1916,9 +2084,10 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
                     "program, or a short check of it, with run_shell.</note>")
     elif ok:
         status = "passed"
-        state, why = read_run(cmd, combined)
+        state, why = read_run(cmd, combined, cwd)
         if state == NONE:
             narrowed = "" if "skipped" in why else " ".join([
+                ", ".join(names),
                 path if path not in (".", "./") else "",
                 extra_args if narrows(program, extra_args) else ""]).strip()
             status, ok = "no tests found", not narrowed

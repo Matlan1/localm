@@ -13,6 +13,8 @@ import time
 
 import pytest
 
+from tests._coder_agent import hold_the_real_agent
+
 
 # --------------------------------------------------------------------------- #
 #  Fixtures                                                                    #
@@ -553,6 +555,7 @@ def test_runner_coder_best_effort_mocked(home, tmp_path, monkeypatch):
 
     monkeypatch.setattr(runner, "_coder_backend", lambda job: object())
     import localm.plugins.coder.agent as agent_mod
+    hold_the_real_agent()
     monkeypatch.setattr(agent_mod, "Agent", _FakeAgent)
 
     job = _make_job(task_kind="coder", prompt="refactor", cwd=str(work),
@@ -1072,6 +1075,7 @@ def _fake_agent_capture(monkeypatch):
 
     monkeypatch.setattr(runner, "_coder_backend", lambda job: object())
     import localm.plugins.coder.agent as agent_mod
+    hold_the_real_agent()
     monkeypatch.setattr(agent_mod, "Agent", _FakeAgent)
     return runner, captured
 

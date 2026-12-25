@@ -40,6 +40,8 @@ _ID_RE = re.compile(r"\A[0-9a-f]{32}\Z")
 _ORPHAN_ID_RE = re.compile(r"\Aorphan-[0-9a-f]{24}\Z")
 _REQUEST_KEYS = ("spec", "name", "sha256", "mmproj", "type", "redownload",
                  "dest_dir", "register", "type_is_hint")
+# Keys a record holds only when they are set.
+_OPTIONAL_KEYS = ("legacy_formats",)
 
 
 class UnknownPull(KeyError):
@@ -60,7 +62,8 @@ class _Active:
             "created": time.time(),
             "ended": False,
             "dismissed": False,
-            "request": {k: request.get(k) for k in _REQUEST_KEYS},
+            "request": {**{k: request.get(k) for k in _REQUEST_KEYS},
+                        **{k: request[k] for k in _OPTIONAL_KEYS if request.get(k)}},
             "owner": _owner_record(),
             "source": None,
             "repo": None,
@@ -266,6 +269,17 @@ def note_source(**fields: Any) -> None:
             act.rec[k] = v
     if act.written:
         _save_current(act)
+
+
+def note_held(lines: list[str]) -> Optional[str]:
+    """Record that the finished download was kept out of the models by the check whose
+    report is *lines*, and return the record's id. None outside :func:`tracking`."""
+    act = _CURRENT.get()
+    if act is None:
+        return None
+    act.rec["held"] = list(lines)
+    _save_current(act)
+    return act.id
 
 
 def note_hf_files(base: Path, files: list[dict]) -> None:
@@ -596,6 +610,7 @@ def describe(rec: dict) -> dict:
         "ended_at": rec.get("ended_at"),
         "dismissed": bool(rec.get("dismissed")),
         "resumable": resumable(rec, loc),
+        "held": [str(line) for line in rec.get("held") or []],
         "invalid": bool(loc.outside),
     }
 
@@ -670,6 +685,8 @@ def resume_args(rec: dict) -> list[str]:
         args += ["--comfy-dest-dir", str(req["dest_dir"])]
     if req.get("register") is False:
         args += ["--no-register"]
+    if req.get("legacy_formats"):
+        args += ["--legacy-formats"]
     return args + ["--", str(req["spec"])]
 
 

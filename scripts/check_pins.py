@@ -758,7 +758,22 @@ def _check_torch_lock(now):
         m = _LOCK_TORCH_RE.search(_read_text("uv.lock"))
         if not m:
             raise LocalReadError("uv.lock: no torch entry from the PyPI registry found")
-        pinned = m.group(1)
+    except FetchError as e:
+        return _unknown(name, group, advancer, e)
+    return _torch_row(name, group, advancer, m.group(1), "uv.lock pins", now)
+
+
+def _check_torch_new_installs(now):
+    """The PyTorch a new install on a Mac or an Intel card gets against the newest PyPI release."""
+    name, group, advancer = "PyTorch (new installs on Mac and Intel)", "tooling", "by hand, tried on both"
+    m = re.search(r'^_TORCH_RELEASE = \{"torch": "([^"]+)"', _read_text("localm/hwdetect.py"), re.MULTILINE)
+    if not m:
+        raise LocalReadError("localm/hwdetect.py: no _TORCH_RELEASE found")
+    return _torch_row(name, group, advancer, m.group(1), "hwdetect.py names", now)
+
+
+def _torch_row(name, group, advancer, pinned, says, now):
+    try:
         latest, stamp = _pypi_latest("torch")
     except FetchError as e:
         return _unknown(name, group, advancer, e)
@@ -772,7 +787,7 @@ def _check_torch_lock(now):
     status = STALE if days is not None and days > SLOW_TOLERANCE_DAYS else BEHIND
     return Row(name=name, status=status, pinned=pinned, latest=latest, days=days,
                tolerance=SLOW_TOLERANCE_DAYS, advancer=advancer, group=group,
-               detail=f"PyPI has torch {latest}; uv.lock pins {pinned}")
+               detail=f"PyPI has torch {latest}; {says} {pinned}")
 
 
 def _check_cuda_runtime_wheels(now):
@@ -1303,6 +1318,7 @@ def build_registry() -> list[PinSpec]:
         PinSpec("ROCm CPU archive", "rocm", "rides the ROCm pin", _check_rocm_cpu_asset),
         PinSpec("Linux CUDA runtime wheels", "cuda", "its bump script (review PR)", _check_cuda_runtime_wheels),
         PinSpec("torch (uv.lock)", "tooling", "by hand (dependabot ignores torch)", _check_torch_lock),
+        PinSpec("PyTorch (new installs on Mac and Intel)", "tooling", "by hand, tried on both", _check_torch_new_installs),
         *(PinSpec(f"{p} (held back)", "tooling", "by hand, once nothing holds it", _check_held(p, *held))
           for p, held in _HELD_BY.items()),
         PinSpec(_HF_PINS_NAME, "models", "by hand: re-read the digest on the hub and update the table",

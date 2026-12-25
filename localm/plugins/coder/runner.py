@@ -155,28 +155,17 @@ def resolve_task_config(work_dir: Path, *, model: Optional[str] = None,
 
     Raises ``ProjectConfigUnreadable`` when the project config exists but
     cannot be read, and ``InvalidSessionMode`` for an unknown mode."""
-    proj_cfg = load_project_config(work_dir)
+    from .demands import project_demands
+    proj_cfg, demands = load_project_config(work_dir), project_demands(work_dir)
     if model is None:
         model = _project_model(proj_cfg)
     if max_turns is None:
-        max_turns = int(proj_cfg.get("max_turns", DEFAULT_MAX_TURNS))
-    if max_tokens is None:
-        cfg_max_tokens = proj_cfg.get("max_tokens")
-        if cfg_max_tokens is not None:
-            max_tokens = int(cfg_max_tokens)
-    if temperature is None and "temperature" in proj_cfg:
-        temperature = float(proj_cfg["temperature"])
-    repeat_penalty = proj_cfg.get("repeat_penalty")
-    if seed is None and "seed" in proj_cfg:
-        seed = int(proj_cfg["seed"])
+        max_turns = int(demands.values.get("max_turns", DEFAULT_MAX_TURNS))
     if not yes and not unattended and proj_cfg.get("auto_approve"):
         yes = True
-    always_confirm: set = set()
+    always_confirm = set(demands.always_confirm)
     if interactive_confirm:
         always_confirm.add(EXECUTES_PROJECT_CODE)
-    cfg_confirm = proj_cfg.get("always_confirm", [])
-    if isinstance(cfg_confirm, list):
-        always_confirm.update(cfg_confirm)
     if mode is None and unattended:
         project_mode = proj_cfg.get("mode")
         if project_mode is not None:
@@ -195,12 +184,9 @@ def resolve_task_config(work_dir: Path, *, model: Optional[str] = None,
         session_mode = parse_mode(mode)
     except ValueError as exc:
         raise InvalidSessionMode(str(exc)) from exc
-    gen_kw = {k: v for k, v in [
-        ("temperature", temperature),
-        ("max_tokens", max_tokens),
-        ("seed", seed),
-        ("repeat_penalty", repeat_penalty),
-    ] if v is not None}
+    typed = {"temperature": temperature, "max_tokens": max_tokens, "seed": seed}
+    gen_kw = {**demands.values, **{k: v for k, v in typed.items() if v is not None}}
+    gen_kw.pop("max_turns", None)
     return TaskConfig(model=model, max_turns=max_turns, auto_approve=yes,
                       always_confirm=frozenset(always_confirm),
                       session_mode=session_mode, gen_kw=gen_kw)

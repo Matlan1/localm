@@ -6,11 +6,14 @@ the question "Try again" or "Cancel". A program, run by :class:`.window.Window` 
 to an earlier version); standard library only.
 
 Each line on its standard input is one JSON object: ``{"say": text}`` adds a line of
-progress, ``{"ask": text, "closing": answer}`` shows *text* with the buttons Try again
+progress, ``{"count": text}`` one that takes the place of the line counted last, ``{"ask": text, "closing": answer}`` shows *text* with the buttons Try again
 and Cancel and prints ``again`` or ``cancel`` on its standard output, ``{"unask": text}``
 takes the question back and adds *text* as progress, ``{"end": text}`` shows the outcome
-and closes the window after :data:`END_S` seconds. The end of its standard input before
-the outcome closes it at once. The window cannot be closed while the update runs; closing
+and closes the window after :data:`END_S` seconds. ``{"stoppable": true}`` heads the window
+as preparing and lets the person close it to stop the update, which it says with ``stop``;
+``{"stoppable": false}`` ends that and is answered ``kept``. The end of its standard input
+before the outcome closes it at once. The window cannot otherwise be closed while the update
+runs; closing
 it while it asks answers *closing* (``cancel`` when the message names none), and with
 *closing* null the window stays and asks on. Its first line on standard output is
 ``shown``, or ``{"error": reason}`` when no window can be shown here; ``{"note": text}``
@@ -42,6 +45,8 @@ def _words():
 _w = _words()
 END_S, AGAIN, CANCEL, SHOWN = _w.END_S, _w.AGAIN, _w.CANCEL, _w.SHOWN
 UPDATING, GOING_BACK, BACK = _w.UPDATING, _w.GOING_BACK, _w.BACK
+PREPARE = _w.PREPARE
+STOP, KEPT = _w.STOP, _w.KEPT
 #: The lines of progress the window keeps.
 LINES = 200
 TITLE = "LocaLM update"
@@ -161,6 +166,8 @@ class UpdateWindow:
         #: What closing the window answers to the question it shows; None: nothing.
         self.closing: str | None = CANCEL
         self.ended = False
+        self.stoppable = self.stopping = self.counting = False
+        self.running = heading
         self.theme = which or theme()
         c = self.colours = THEMES[self.theme]
         family = _family(tk_root)
@@ -193,6 +200,9 @@ class UpdateWindow:
                             font=(family, _px(SIZES["secondary"])), fg=c["text-dim"],
                             bg=c["bg"], padx=0, pady=0)
         self.text.pack(fill="both", expand=True, padx=16)
+        self.hint = tk.Label(tk_root, text=_w.STOP_HINT, anchor="w", justify="left",
+                             wraplength=540, font=(family, _px(SIZES["secondary"])),
+                             fg=c["text"], bg=c["bg"])
         self.question = tk.Label(tk_root, text="", anchor="w", justify="left",
                                  wraplength=540, font=body, fg=c["yellow"], bg=c["bg"])
         self.buttons = tk.Frame(tk_root, bg=c["bg"])
@@ -217,7 +227,16 @@ class UpdateWindow:
         """The lines of progress the window shows."""
         return [line for line in self.text.get("1.0", "end").split("\n") if line]
 
+    def count(self, text: str) -> None:
+        """Show *text* as the line that counts up: it takes the place of the last one."""
+        if self.counting:
+            self.text.configure(state="normal")
+            self.text.delete("end-2l", "end-1l")
+        self.say(text)
+        self.counting = True
+
     def say(self, text: str) -> None:
+        self.counting = False
         self.text.configure(state="normal")
         self.text.insert("end", text.rstrip("\n") + "\n")
         extra = int(self.text.index("end-1c").split(".")[0]) - 1 - LINES
@@ -225,6 +244,25 @@ class UpdateWindow:
             self.text.delete("1.0", f"{extra + 1}.0")
         self.text.configure(state="disabled")
         self.text.see("end")
+
+    def preparing(self) -> None:
+        """Head the window as preparing."""
+        back = self.running == GOING_BACK
+        self.heading.configure(text=_w.PREPARING_BACK if back else _w.PREPARING)
+
+    def stop_allowed(self, on: bool) -> None:
+        """Head the window as preparing and let closing it stop the update (*on*), or
+        head it as the update again and answer ``kept``."""
+        self.stoppable = on and not self.stopping
+        if self.stoppable:
+            self.preparing()
+            self.hint.pack(fill="x", padx=16, pady=(6, 12), side="bottom")
+            return
+        self.hint.pack_forget()
+        if not on:
+            if not self.stopping:
+                self.heading.configure(text=self.running)
+            self._answer(KEPT)
 
     def ask(self, text: str, closing: str | None = CANCEL) -> None:
         """Show *text* with the buttons; the answer goes to *answer*. Closing the window
@@ -252,6 +290,8 @@ class UpdateWindow:
         *close_after_s* seconds; the lines of progress stay as they are."""
         if self.asking:
             self._pressed(CANCEL)
+        self.hint.pack_forget()
+        self.stoppable = False
         self.ended = True
         self.heading.configure(text=text)
         self.root.after(int(close_after_s * 1000), self.close)
@@ -269,6 +309,11 @@ class UpdateWindow:
                 self._pressed(self.closing)
         elif self.ended:
             self.close()
+        elif self.stoppable:
+            self.stoppable, self.stopping = False, True
+            self.hint.pack_forget()
+            self.heading.configure(text=_w.STOPPING)
+            self._answer(STOP)
 
     def close(self) -> None:
         import tkinter as tk
@@ -337,6 +382,8 @@ def main() -> int:
 
     window = UpdateWindow(tk_root, out,
                           heading=GOING_BACK if BACK in sys.argv[1:] else UPDATING)
+    if PREPARE in sys.argv[1:]:
+        window.preparing()
     no_icon = _icon(tk_root)
     threading.Thread(target=read, daemon=True).start()
     out(SHOWN)
@@ -358,9 +405,13 @@ def main() -> int:
                 continue
             if isinstance(message.get("say"), str):
                 window.say(message["say"])
+            elif isinstance(message.get("count"), str):
+                window.count(message["count"])
             elif isinstance(message.get("ask"), str):
                 closing = message.get("closing", CANCEL)
                 window.ask(message["ask"], closing if closing in (AGAIN, CANCEL) else None)
+            elif isinstance(message.get("stoppable"), bool):
+                window.stop_allowed(message["stoppable"])
             elif isinstance(message.get("unask"), str):
                 window.unask(message["unask"])
             elif isinstance(message.get("end"), str):

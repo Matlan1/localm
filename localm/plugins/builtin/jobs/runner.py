@@ -1270,6 +1270,14 @@ def _run_coder(job: Job, *, engine=None) -> str:
             "the job with the owner key or a coder:full key to choose a "
             "directory.", job.id)
 
+    from localm.plugins.coder.demands import project_demands, unreadable
+    from localm.plugins.coder.hooks import ToolHooks
+    from localm.plugins.coder.project_config import ProjectConfigUnreadable
+    from localm.plugins.coder.runner import DEFAULT_MAX_TURNS
+    try:
+        demands = project_demands(cwd)
+    except ProjectConfigUnreadable as e:
+        raise JobError(unreadable(e)) from e
     backend = _coder_backend(job)
     # Resolved with the job's project dir, where a .localcoder/config.toml mode can
     # only reduce what the run persists. An invalid project mode is refused, as
@@ -1298,6 +1306,12 @@ def _run_coder(job: Job, *, engine=None) -> str:
             "repair it automatically, or re-create it with a live key.",
             job.id, _SHELL_DOWNGRADE_REASON)
 
+    # A project may give a job fewer turns; more, or no limit, only once it is trusted.
+    turns = demands.values.pop("max_turns", None)
+    if turns is not None and not 0 < turns <= DEFAULT_MAX_TURNS:
+        hooks = ToolHooks.load(cwd)
+        if hooks is None or not (hooks.needs_trust() and hooks.trusted):
+            turns = None
     from localm.plugins.coder.agent import Agent
     agent = Agent(
         backend,
@@ -1308,6 +1322,8 @@ def _run_coder(job: Job, *, engine=None) -> str:
         restricted=restricted,
         server_side=True,
         payer=_payer(job),
+        max_turns=DEFAULT_MAX_TURNS if turns is None else turns,
+        **demands.values,
     )
     from localm.plugins.coder.runner import unattended_network_setting
     from localm.plugins.coder.turn_limit import FOR_JOB
@@ -1352,6 +1368,7 @@ def _run_coder(job: Job, *, engine=None) -> str:
                          "creating key is not allowed to choose, so it ran in "
                          "the project root instead. Re-create it with the owner "
                          "key or a coder:full key to choose a directory.")
+        notes += [f"[jobs] {note}" for note in demands.mistakes]
         if notes:
             joined = "\n\n".join(notes)
             out = f"{joined}\n\n{out}" if out else joined

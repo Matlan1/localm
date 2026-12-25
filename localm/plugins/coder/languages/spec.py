@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Mapping, Optional
+from typing import Callable, Mapping, Optional
 
 # What the coder does with a file by its ending:
 #   counted   counted to order the languages of a mixed project
@@ -51,9 +51,9 @@ class TestTool:
     ``test``, ``own`` by a rule of its own in ``testresults.py``. ``labels``
     matches the start of the names its runs carry, ``covers`` holds the endings
     of the code such a run tests. ``project_files`` show that a folder uses it,
-    ``module_files`` that a folder below is a part of the same build. ``hint``
-    tells the model how to pick one test. ``by_class`` holds the option that picks test classes: the text before them,
-    for each one and between two. With the options ``offline`` and the variables ``offline_env`` it downloads nothing;
+    ``module_files`` that a folder below is a part of the same build. ``by_name``
+    maps each runner it starts to the function (``testpicks.py``) that turns the names of tests, as this runner prints them,
+    into its arguments. With the options ``offline`` and the variables ``offline_env`` it downloads nothing;
     with ``names_tests`` its output names each test, or holds the lines of the tests alone;
     with ``hides_passed`` it does not say which tests passed. ``picks`` matches an option that
     limits a run, ``value_options`` are those whose next word is a value, None
@@ -68,8 +68,7 @@ class TestTool:
     asks: str = ""
     project_files: tuple[str, ...] = ()
     module_files: tuple[str, ...] = ()
-    hint: str = ""
-    by_class: tuple[str, ...] = ()
+    by_name: Mapping[str, Callable[[list[str]], list[str]]] = field(default_factory=dict)
     offline: tuple[str, ...] = ()
     offline_env: tuple[tuple[str, str], ...] = ()
     names_tests: str = ""
@@ -115,6 +114,13 @@ class Linter:
     folder, or, for each unit of Rust in a line that ``units`` matches, as its first file or in the list beside it. An
     entry with neither does not say which files it looks at.
 
+    ``compiles`` marks a compile check: ``types`` looks at types, ``build`` builds the code. An exit code 0 says that all of
+    it was looked at. A problem counts in a changed file and, with ``types``, in a file that imports one, with ``build`` in
+    a file that uses a name whose declaration changed.
+
+    ``puts_back`` names the files the program writes by itself, each with ``*`` for any run of characters: they are put
+    back the way they were.
+
     ``code`` says whether it runs code of the project: ``always``, ``never``, or ``inside`` when the program lies in the
     project. ``builds`` is set when it runs through the build of the project."""
     name: str
@@ -144,6 +150,8 @@ class Linter:
     units: str = ""
     code: str = "always"
     builds: bool = False
+    compiles: str = ""
+    puts_back: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -165,6 +173,7 @@ class Language:
     that holds tests, ``asserts`` a line that asserts something, ``switches_off`` one that switches a test off. ``test_tools`` names those that run its tests
     (:class:`TestTool`), the one asked first in front. ``partly`` marks a language only some parts of the
     coder know: it is no language of a project and cannot be set.
+    ``tests_in`` says where its tests are, for the model.
     ``only_changes`` is True when the grammar does not know all of the language: a file without a text before its edit gets no
     note. ``without`` gives the reason for each point the entry leaves empty."""
     name: str
@@ -193,6 +202,7 @@ class Language:
     partly: bool = False
     only_changes: bool = False
     without: Mapping[str, str] = field(default_factory=dict)
+    tests_in: str = ""
 
     def used_in(self, use: str) -> tuple[str, ...]:
         """The endings *use* knows, in the entry's order."""

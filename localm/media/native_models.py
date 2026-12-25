@@ -624,9 +624,10 @@ def make_router(media: str, prefix: str, plugin_backend) -> APIRouter:
                 part = high_hook(model, high)
                 preview["components"]["high_noise_model"] = part["component"]
                 preview["notes"] = list(preview["notes"]) + part["notes"]
+                preview["defaults"] = part.get("defaults") or preview["defaults"]
             if preview and preview["defaults"]:
-                for key in ("steps", "cfg_scale"):
-                    if blk.get(key) is not None:
+                for key in ("steps", "cfg_scale", "flow_shift"):
+                    if key in preview["defaults"] and blk.get(key) is not None:
                         preview["defaults"][key] = blk[key]
             out = pairing.native_options(
                 media, cands, family=preview["family"] if preview else None,
