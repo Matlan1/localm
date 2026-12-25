@@ -682,8 +682,6 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             raise CollectionLockedError(self.name, None, _GONE_WAIT_S, same_process=True)
         try:
             with self._write_lock("a document removal"):
-                if not self.exists():
-                    return {"removed": 0, "kept": []}
                 self._load(use_cache=False)
                 here = [d for d in dict.fromkeys(docs) if d in self._meta["docs"]]
                 away = [f for f in dict.fromkeys(folders) if f in self.roots()]
