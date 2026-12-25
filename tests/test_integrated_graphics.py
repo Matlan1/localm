@@ -1,0 +1,104 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Graphics inside the processor count as a GPU: in the load test setup and an update
+run, and in ``localm doctor``. Not on a machine with a separate card, which is named
+instead."""
+
+import os
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+
+import localm.setup_llama as sl
+from localm import hwdetect
+from localm.cli import doctor as _doctor_command  # noqa: F401 - imports the module below
+
+doctor = sys.modules["localm.cli.doctor"]
+
+LAPTOP = hwdetect.Detection(vendors=["intel"], gpu_labels=["Intel(R) Iris(R) Xe Graphics"])
+HYBRID = hwdetect.Detection(vendors=["nvidia", "intel"],
+                            gpu_labels=["NVIDIA GeForce RTX 4070 Laptop GPU",
+                                        "Intel(R) Iris(R) Xe Graphics"])
+
+
+@pytest.mark.parametrize("det,cards", [
+    (LAPTOP, []),
+    (HYBRID, ["NVIDIA GeForce RTX 4070 Laptop GPU"]),
+    (hwdetect.Detection(vendors=["amd"], gpu_labels=["AMD Radeon 780M Graphics"]), []),
+    (hwdetect.Detection(vendors=["amd"], gpu_labels=["AMD Radeon RX 9070 XT"]),
+     ["AMD Radeon RX 9070 XT"]),
+    (hwdetect.Detection(vendors=["nvidia"]), ["NVIDIA"]),
+    (hwdetect.Detection(), []),
+])
+def test_separate_cards(det, cards):
+    assert hwdetect.separate_cards(det) == cards
+
+
+DRIVER = textwrap.dedent("""\
+    import sys
+    from localm.inference.backends.llamacpp import _loader
+    devices = {devices!r}
+    _loader.load_lib = lambda: None
+    _loader.compute_devices = lambda: [(name, kind) for name, kind, _ in devices]
+    _loader.has_gpu_device = lambda: _loader.classify_gpu_devices(
+        [(kind, backend) for _, kind, backend in devices])
+    exec(compile(sys.argv[1], "<probe>", "exec"))
+""")
+CPU = ("CPU", 0, "CPU")
+
+
+@pytest.mark.parametrize("devices,code", [
+    ([("Vulkan0", 2, "Vulkan"), CPU], "_PROBE_ONLY_INTEGRATED"),
+    ([("Vulkan0", 1, "Vulkan"), ("Vulkan1", 2, "Vulkan"), CPU], None),
+    ([("BLAS", 2, "BLAS"), CPU], "_PROBE_NO_GPU_DEVICE"),
+    ([("X", 2, None), CPU], "_PROBE_NO_GPU_DEVICE"),
+    ([CPU], "_PROBE_NO_GPU_DEVICE"),
+])
+def test_the_load_test_tells_integrated_graphics_from_an_accelerator(devices, code):
+    proc = subprocess.run(
+        [sys.executable, "-c", DRIVER.format(devices=devices), sl._GPU_LOAD_PROBE_CODE],
+        capture_output=True, text=True, timeout=120,
+        env={**os.environ, "PYTHONPATH": str(Path(sl.__file__).resolve().parents[2])})
+    assert proc.returncode == (getattr(sl, code) if code else 0), proc.stderr
+
+
+@pytest.mark.parametrize("det,ok", [(LAPTOP, True), (HYBRID, False)])
+def test_integrated_graphics_pass_only_without_a_separate_card(monkeypatch, det, ok):
+    monkeypatch.setattr(sl.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(
+        a, sl._PROBE_ONLY_INTEGRATED, stdout="Vulkan0, CPU", stderr=""))
+    monkeypatch.setattr(hwdetect, "detect", lambda *a, **k: det)
+    passed, detail = sl._native_gpu_loads_ok()
+    assert passed is ok
+    if not ok:
+        assert "registered no GPU device (registered: Vulkan0, CPU)" in detail
+        assert "NVIDIA GeForce RTX 4070 Laptop GPU" in detail
+
+
+def _verdict(monkeypatch, capsys, devices, has_gpu, det):
+    monkeypatch.setattr(doctor, "_provisioned_backend_name", lambda f: "vulkan")
+    monkeypatch.setattr(doctor, "_probe_gpu_devices", lambda: {
+        "loaded": True, "devices": devices, "has_gpu": has_gpu, "error": ""})
+    monkeypatch.setattr(hwdetect, "detect", lambda *a, **k: det)
+    used = doctor._check_gpu_verdict(lambda: None, True, False)
+    return used, " ".join(capsys.readouterr().out.split())
+
+
+def test_doctor_names_integrated_graphics_as_used(monkeypatch, capsys):
+    used, out = _verdict(monkeypatch, capsys, [["Vulkan0", 2], ["CPU", 0]], True, LAPTOP)
+    assert used is True
+    assert "GPU: Vulkan0 (vulkan) - used for inference" in out
+    assert "Graphics inside the processor" in out and "CPU mode only" not in out
+
+
+def test_doctor_names_the_separate_card_that_is_missing(monkeypatch, capsys):
+    _used, out = _verdict(monkeypatch, capsys, [["Vulkan0", 2], ["CPU", 0]], True, HYBRID)
+    assert "only the graphics inside the processor" in out
+    assert "does not find NVIDIA GeForce RTX 4070 Laptop GPU" in out
+
+
+@pytest.mark.parametrize("has_gpu", [False, None])
+def test_doctor_says_cpu_only_without_a_gpu(monkeypatch, capsys, has_gpu):
+    used, out = _verdict(monkeypatch, capsys, [["BLAS", 2], ["CPU", 0]], has_gpu, LAPTOP)
+    assert used is False and "CPU mode only" in out

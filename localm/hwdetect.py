@@ -452,6 +452,13 @@ def in_processor(label: str) -> bool:
         _marked(m, low) for fam in AMD_ROCM_FAMILIES.values() for m in fam.igpu_markers))
 
 
+def separate_cards(det: Detection) -> list:
+    """The display names of the graphics cards of *det* that are not graphics inside a
+    processor (:func:`in_processor`); ``["NVIDIA"]`` for an NVIDIA card without a name."""
+    cards = [label for label in det.gpu_labels if not in_processor(label)]
+    return cards or (["NVIDIA"] if "nvidia" in det.vendors else [])
+
+
 def _linux_probe_error() -> str:
     """Why the Linux display-adapter enumeration did not answer: ``lspci``
     is not installed, or it ran and failed."""

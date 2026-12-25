@@ -362,10 +362,11 @@ _GPU_BACKENDS = frozenset({"vulkan", "cuda", "sycl", "hip", "metal", "amd-rocm"}
 _GPU_PROBE_CODE = """
 import json
 from localm.inference.backends.llamacpp import _loader
-r = {"loaded": False, "devices": [], "error": ""}
+r = {"loaded": False, "devices": [], "has_gpu": None, "error": ""}
 try:
     r["loaded"] = bool(_loader.compute_backends_available())
     r["devices"] = [[n, t] for (n, t) in _loader.compute_devices()]
+    r["has_gpu"] = _loader.has_gpu_device()
 except Exception as e:
     r["error"] = repr(e)
 print("GPU_PROBE:" + json.dumps(r))
@@ -608,10 +609,10 @@ def _check_gpu_verdict(find_binary_dir, lib_healthy: bool, smi_or_torch_gpu: boo
 
     # (1) Ground truth: the runtime loaded and reported its real compute devices.
     if loaded and devices:
-        # Count only true GPU devices (ggml type GPU). ACCEL devices (BLAS / RPC)
-        # are CPU-side or remote accelerators, NOT a GPU, so they must not be
-        # labelled "GPU"; all of localm's GPU backends (Vulkan/Metal/CUDA/HIP/
-        # SYCL/bundled-ROCm) register as GPU type, so this loses no real GPU.
+        # Count true GPU devices (ggml type GPU). ACCEL devices (BLAS / RPC) are
+        # CPU-side or remote accelerators, NOT a GPU, so they must not be labelled
+        # "GPU". Graphics inside the processor have a type of their own, told from
+        # an ACCEL device by the backend's name (_loader.has_gpu_device).
         gpu = [name for (name, dtype) in devices
                if int(dtype) == _loader_gpu_type()]
         if gpu:
@@ -624,8 +625,20 @@ def _check_gpu_verdict(find_binary_dir, lib_healthy: bool, smi_or_torch_gpu: boo
             for line in left_out_sentences():
                 console.print(f"  {_WARN_SYM}  {escape(line)}")
             return True
-        console.print(f"  {_WARN_SYM}  GPU: none in the loaded runtime{tag} - CPU mode only")
         from localm import hwdetect
+        if probe.get("has_gpu"):
+            inside = ", ".join(escape(n) for n, t in devices if int(t) > _loader_gpu_type())
+            missing = hwdetect.separate_cards(hwdetect.detect())
+            if missing:
+                console.print(f"  {_WARN_SYM}  GPU: only the graphics inside the processor{tag}")
+                console.print(f"     LocaLM does not find {escape(', '.join(missing))}. "
+                              "Check its driver.")
+            else:
+                console.print(f"  {_OK_SYM}  GPU: {inside}{tag} - used for inference")
+                console.print("     [dim]Graphics inside the processor; they share the PC's "
+                              "memory.[/dim]")
+            return True
+        console.print(f"  {_WARN_SYM}  GPU: none in the loaded runtime{tag} - CPU mode only")
         if backend == "vulkan" and any(map(hwdetect.label_vendor, hwdetect.detect().other_gpus)):
             console.print("     Vulkan finds no card with Linux' own driver nouveau. Install NVIDIA's "
                           "driver, then LocaLM can use the card.")
