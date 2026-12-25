@@ -71,7 +71,7 @@ def _nvidia(chips=(), driver=""):
 
 
 @pytest.mark.parametrize("chips, driver, pictures, music", [
-    ([(8, 6)], "11.7", "vulkan", "vulkan"), ([(3, 5)], "11.4", "vulkan", "vulkan"),
+    ([(8, 6)], "11.7", "vulkan", "vulkan"), ([(3, 5)], "12.4", "vulkan", "vulkan"),
     ([(5, 2)], "12.4", "vulkan", "cuda"), ([(8, 6)], "12.0", "cuda", "cuda"),
     ([(8, 6), (3, 5)], "12.4", "cuda", "cuda"), ([(14, 0)], "14.0", "cuda", "cuda"),
     ([], "", "cuda", "cuda"), ([(8, 6)], "", "cuda", "cuda"), ([(8, 6)], "odd", "cuda", "cuda")])
