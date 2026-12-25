@@ -3869,7 +3869,7 @@ function drawButtons(n, list) {
   const before = [...n.buttons.children].map((b) => b.dataset.action).join();
   if (before && before !== list.map(([action]) => action).join()) holdCard(n.line);
   n.buttons.replaceChildren(...list.map(([action, label, run, danger]) => {
-    const b = el("button", `btn-secondary${danger ? " btn-danger" : ""}`, label);
+    const b = el("button", danger ? "btn-secondary btn-danger" : "btn-secondary", label);
     b.dataset.action = action;
     b.onclick = () => run(action);
     return b;
