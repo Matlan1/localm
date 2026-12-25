@@ -338,7 +338,8 @@ CORE_FIELDS: list = [
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.OWNER),
     SettingField("parallel_slots", Widget.SELECT, "Parallel requests",
                  "How many requests one GGUF model answers at once. They share its context "
-                 "window. \"Automatic\" is 4 or fewer. With \"Drafts\" it is always 1.",
+                 "window. \"Automatic\" is 4 or fewer. While drafting is switched on, it is "
+                 "always 1.",
                  group="Engine", applies=Applies.NEXT_LOAD,
                  options=["auto"] + [str(n) for n in range(1, 17)], tier=Tier.CONFIG_WRITE),
     SettingField("diffusion_steps", Widget.NUMBER, "Diffusion steps",

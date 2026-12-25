@@ -705,7 +705,7 @@ export const I18N_EN = {
   "coder.controls.cwdSetFailed": "Could not change directory: ",
   "coder.controls.cwdSetToast": "Working directory: ",
   "coder.controls.intro":
-    "Changes apply to this session at once, also while a task is running. Only the model and the working directory can be changed when the coder is done.",
+    "Changes apply to this session at once, also while a task is running. The model and the working directory can only be changed once the coder is done.",
   "coder.controls.modalTitle": "Session controls - {label}",
   "coder.controls.busyError": "Cannot switch model while coder session is busy.",
   "coder.controls.modelHint":
@@ -751,7 +751,7 @@ export const I18N_EN = {
     "Lessons land here when they are merged, evicted at the cap, or forgotten - so they can be brought back.",
   "coder.episodes.emptyDroppedTitle": "Nothing has been dropped for this project",
   "coder.episodes.emptyStoredHint":
-    "The coder writes one when a session that changed files or failed at something ends, outside privacy mode.",
+    "The coder writes one when a session ends in which it changed files or could not finish a task, outside privacy mode.",
   "coder.episodes.emptyStoredTitle": "No lessons stored for this project yet",
   "coder.episodes.enterDirectoryFirst": "Enter a project directory first",
   "coder.episodes.eraseAllBtn": "erase all",
@@ -1108,7 +1108,7 @@ export const I18N_EN = {
   "coder.setup.systemLabel": "Custom instructions (optional - conventions, style, constraints)",
   "coder.setup.systemPlaceholder": "e.g. Always run pytest before finishing. Prefer guard clauses.",
   "coder.setup.systemTitle":
-    "Overrides this project's .localcoder/system.md for this session; leave blank to use that file. Extra guidance prepended to the agent's system prompt: conventions, style, constraints.",
+    "Overrides this project's .localcoder/system.md for this session; leave blank to use that file. Extra guidance added to the agent's system prompt: conventions, style, constraints.",
   "coder.setup.temperatureLabel": "Temperature",
   "coder.setup.temperaturePlaceholder": "default",
   "coder.setup.title": "Coder session",
@@ -1117,7 +1117,7 @@ export const I18N_EN = {
   "coder.setup.verifyRetriesLabel": "Fix rounds without progress",
   "coder.setup.verifyRetriesPlaceholder": "default (2 in a row)",
   "coder.setup.verifyRetriesTitle":
-    "How many times in a row the project check may fail with the same failing tests before the agent stops asking for fixes and the task is reported as not verified. While the failing tests change, the agent keeps fixing, up to 8 rounds (or this number, when it is higher) or 20 minutes.",
+    "How many times in a row the project check may fail with the same failing tests before the agent stops asking for fixes and reports that the task does not pass the check. While the failing tests change, the agent keeps fixing, up to 8 rounds (or this number, when it is higher) or 20 minutes.",
   "coder.setup.verifyTitle":
     "The harness runs this command and reads its exit code before a turn that changed files may finish, so the agent cannot declare success the check does not agree with. Leave blank to use the project's detected check.",
   "coder.state.error": "error",
@@ -2881,7 +2881,7 @@ export const I18N_EN = {
   "settings.embeddingSwitch.title": "Switch embedding model to '{model}'?",
   "settings.embeddingSwitch.builtWith": "(built with {model})",
   "settings.embeddingSwitch.chunks": "- {count} passages",
-  "settings.embeddingSwitch.reembed": "If a collection then shows \"compute the search anew\" on the Knowledge page, click it. Until then the search in it finds only words, not meaning.",
+  "settings.embeddingSwitch.reembed": "If the Search column on the Knowledge page then says \"compute the search anew\" for a collection, click the button of that name in its row. Until then the search in it finds only words, not meaning.",
   "settings.embeddingSwitch.confirm": "Switch anyway",
   "settings.pluginSettings.loadFailed": "Could not load plugin-contributed settings ({message}).",
 
@@ -3401,7 +3401,7 @@ export const I18N_EN = {
 
   // ---- Settings > schema fields: reranker, diffusion, parallel slots, media plugins, tts ----
   "settings.field.parallelSlots.label": "Parallel requests",
-  "settings.field.parallelSlots.help": "How many requests one GGUF model answers at once. They share its context window. \"Automatic\" is 4 or fewer. With \"Drafts\" it is always 1.",
+  "settings.field.parallelSlots.help": "How many requests one GGUF model answers at once. They share its context window. \"Automatic\" is 4 or fewer. While drafting is switched on, it is always 1.",
   "settings.field.parallelSlots.short": "Requests answered at once; they share the context.",
   "settings.field.diffusionSteps.label": "Diffusion steps",
   "settings.field.diffusionSteps.help": "Steps per reply for diffusion language models such as Dream and LLaDA. More steps give better text and a slower reply. Blank uses 128, or the reply length if shorter.",

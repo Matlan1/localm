@@ -339,7 +339,7 @@
         <div id="setup-backend-hint" class="sub" style="display:none"></div>
         <label for="setup-scope" data-i18n="coder.setup.scopeLabel">Scope (optional glob - file tools are confined to matching paths)</label>
         <input type="text" id="setup-scope" placeholder="src/**/*.py" spellcheck="false">
-        <label for="setup-system" title="Overrides this project's .localcoder/system.md for this session; leave blank to use that file. Extra guidance prepended to the agent's system prompt: conventions, style, constraints." data-i18n-title="coder.setup.systemTitle" data-i18n="coder.setup.systemLabel">Custom instructions (optional - conventions, style, constraints)</label>
+        <label for="setup-system" title="Overrides this project's .localcoder/system.md for this session; leave blank to use that file. Extra guidance added to the agent's system prompt: conventions, style, constraints." data-i18n-title="coder.setup.systemTitle" data-i18n="coder.setup.systemLabel">Custom instructions (optional - conventions, style, constraints)</label>
         <textarea id="setup-system" placeholder="e.g. Always run pytest before finishing. Prefer guard clauses." spellcheck="false" rows="2" data-i18n-placeholder="coder.setup.systemPlaceholder"></textarea>
         <div class="grid2">
           <div>
@@ -347,7 +347,7 @@
             <input type="text" id="setup-verify" placeholder="detected automatically" spellcheck="false" data-i18n-placeholder="coder.setup.verifyPlaceholder">
           </div>
           <div>
-            <label for="setup-verify-retries" title="How many times in a row the project check may fail with the same failing tests before the agent stops asking for fixes and the task is reported as not verified. While the failing tests change, the agent keeps fixing, up to 8 rounds (or this number, when it is higher) or 20 minutes." data-i18n-title="coder.setup.verifyRetriesTitle" data-i18n="coder.setup.verifyRetriesLabel">Fix rounds without progress</label>
+            <label for="setup-verify-retries" title="How many times in a row the project check may fail with the same failing tests before the agent stops asking for fixes and reports that the task does not pass the check. While the failing tests change, the agent keeps fixing, up to 8 rounds (or this number, when it is higher) or 20 minutes." data-i18n-title="coder.setup.verifyRetriesTitle" data-i18n="coder.setup.verifyRetriesLabel">Fix rounds without progress</label>
             <input type="number" id="setup-verify-retries" placeholder="default (2 in a row)" min="1" max="50" step="1" data-i18n-placeholder="coder.setup.verifyRetriesPlaceholder">
           </div>
         </div>
