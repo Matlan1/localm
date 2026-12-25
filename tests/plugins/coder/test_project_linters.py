@@ -1649,7 +1649,7 @@ def test_an_old_problem_is_named_only_when_the_file_is_as_the_last_look_saw_it(b
         bench.write({"a.py": text + "y = 1\n"})
     elif since == "gone":
         (bench.folder / "a.py").unlink()
-    assert predone_checks.untouched_left(bench.folder, kept) == (
+    assert "".join(predone_checks.untouched_left(bench.folder, kept)) == (
         "\n\n[lint] mypy names 2 problems in lines this task did not change: a.py: error: empty  [x]; a.py: error: far down  [x]" if since == "nothing" else "")
 
 
@@ -1683,7 +1683,7 @@ def test_what_was_told_is_kept_over_looks_that_compile_errors_cut_short(bench):
         bench.says(1, said + "1 issues:\n")
         runs.append(bench.lint("a.go", task=(lambda rel: old, kept)))
     assert [[*run.once] for run in runs] == [["golangci-lint"], [], [], []] and [len(run.findings) for run in runs] == [1, 1, 0, 0]
-    assert "names 1 problem in lines this task did not change: a.go: the word BAD" in predone_checks.untouched_left(bench.folder, kept)
+    assert "names 1 problem in lines this task did not change: a.go: the word BAD" in "".join(predone_checks.untouched_left(bench.folder, kept))
 
 
 @pytest.mark.parametrize("start, now", [("x = '1\r2'\nb = 2\n", "x = '1\r2'\nNEW\nb = 2\n"), ("b = 2\nc = 3\n", "x = '1\r2'\nNEW\nb = 2\nc = 3\n")])
@@ -1693,3 +1693,52 @@ def test_every_problem_of_a_file_with_a_lone_carriage_return_counts(bench, start
     bench.says(1, "a.py:3:1: E1 in NEW\n1     total files processed\n")
     run = bench.lint("a.py", task=(lambda rel: start, {}))
     assert len(run.findings) == 1 and not run.once
+
+
+def _coded(agent) -> list[dict]:
+    """What was told with a code while *agent* worked, each once and in order."""
+    said = [{key: value for key, value in event.items() if key != "type"} for event in agent.on_event.__self__ if str(event.get("code")).startswith("lint_")]
+    return [one for n, one in enumerate(said) if one not in said[:n]]
+
+
+def test_the_lines_about_linters_carry_what_a_page_needs(bench):
+    agent, result, *_ = _checked_task(bench, _BAD_LINE, _BAD_LINE + "BAD = 3\n")
+    bad = "a.py: error: the word BAD  [bad]"
+    left = f"[lint] mypy names 1 problem in lines this task did not change: {bad}"
+    still = f"[lint] mypy still reports 1 problem(s) after 2 fix attempt(s): {bad}"
+    asks = [{"text": f"the project's linter (mypy) reports 1 problem(s); asking for a fix (round {n})", "code": "lint_fix", "name": "mypy", "count": 1, "round": n} for n in (1, 2)]
+    assert _coded(agent) == [
+        {"text": "running the project's linters over: a.py", "code": "lint_run", "files": "a.py"}, *asks,
+        {"text": still, "code": "lint_still", "name": "mypy", "count": 1, "attempts": 2, "problems": bad},
+        {"text": left, "code": "lint_left", "name": "mypy", "count": 1, "problems": bad}]
+    assert f"\n\n{left}\n\n{still}" in result
+
+
+def test_the_line_about_old_problems_carries_the_linters_that_name_them(bench):
+    agent, *_ = _checked_task(bench, _BAD_LINE, _BAD_LINE + "c = 3\n")
+    assert _coded(agent)[1] == {"text": "the project's linter names problems in lines this task did not change; telling the agent once", "code": "lint_once", "name": "mypy", "count": 0, "round": 0}
+
+
+@pytest.mark.parametrize("why", ["mypy: cannot start", "it is configured but not installed for this project", "files changed while it ran earlier in this session, so it is not started again"])
+def test_the_line_about_a_linter_that_did_not_check_carries_the_reason(bench, why):
+    bench.write({"mypy.ini": "[mypy]\n", "a.py": "a = 1\n"})
+    bench.says(2, "mypy: cannot start\n")
+    watch = predone_checks.Watch()
+    if "installed" in why:
+        bench.missing.add("mypy")
+    elif "session" in why:
+        watch.barred.add("mypy")
+    (note,) = bench.lint("a.py", watch=watch).notes
+    assert note == f"mypy did not check a.py: {why}" and vars(note) == {"code": "lint_skipped", "name": "mypy", "files": "a.py", "why": why}
+
+
+def test_the_line_about_a_linter_that_says_nothing_or_was_not_started_carries_its_name(bench):
+    file, _ = _case(bench, "clang-tidy", 1)
+    (silent,), (off,) = bench.lint(file).notes, bench.lint(file, may_start=lambda: False).notes
+    assert silent == f"clang-tidy reported nothing for {file}; it does not say which files it looks at" and vars(silent) == {"code": "lint_silent", "name": "clang-tidy", "files": file}
+    assert off == "clang-tidy was not started: running was switched off" and vars(off) == {"code": "lint_off", "name": "clang-tidy"}
+
+
+def test_the_code_of_a_linter_that_did_not_check_reaches_the_page(bench):
+    agent, *_ = _checked_task(bench, "a = 1\n", "a = 2\n", answer=lambda argv, given: (2, "mypy: cannot start\n"))
+    assert _coded(agent)[1:] == [{"text": "lint: mypy did not check a.py: mypy: cannot start", "code": "lint_skipped", "name": "mypy", "files": "a.py", "why": "mypy: cannot start"}]

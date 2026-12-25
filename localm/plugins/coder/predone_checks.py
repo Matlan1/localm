@@ -31,6 +31,7 @@ from localm.jsonreply import loads
 
 from . import languages, run_baseline
 from .own_run import NOT_FETCHED, telling_line
+from .run_end import Said
 from .session_tests import _SKIPPED_DIRS, files_state, test_file_kind
 from .testresults import _ANSI
 from .testrunners import NotRunnable, _java_env, gradle_projects, grouped, module_of, offline_build
@@ -638,12 +639,12 @@ def _untouched(spots: list, start: str, text: str, whole: bool, last: tuple) -> 
         spot for n, spot in enumerate(spots) if n not in left])
 
 
-def untouched_left(cwd: Path, kept: dict) -> str:
+def untouched_left(cwd: Path, kept: dict) -> list[Said]:
     """The lines of the answer about the problems of *kept* that do not count, of files that are as the last look saw them."""
     left = {by: sorted(f"{file}: {problem}" for (name, file), look in kept.items() if name == by
                        and look[3] == run_baseline.snapshot(cwd, {file: {}})[file] for problem in look[4]) for by, _ in kept}
-    return "".join(f"\n\n[lint] {name} names {len(said)} problem{'s'[:len(said) != 1]} in lines this task did not change: "
-                   + "; ".join(said[:5]) for name, said in left.items() if said)
+    return [Said(f"\n\n[lint] {name} names {len(said)} problem{'s'[:len(said) != 1]} in lines this task did not change: {'; '.join(said[:5])}",
+                 code="lint_left", name=name, count=len(said), problems="; ".join(said[:5])) for name, said in left.items() if said]
 
 
 def _checked(cwd: Path, linter: languages.Linter, command: list[str], files: list[str], before, cancel, may_start, task, looks) -> tuple[dict, list, list]:
@@ -677,9 +678,9 @@ def _checked(cwd: Path, linter: languages.Linter, command: list[str], files: lis
             states += ["unfinished"] if isinstance(e, TimeoutError) else []
             unknown |= dict.fromkeys(part, str(e))
     for why, those in grouped([*unknown], unknown.__getitem__).items():
-        notes.append(f"{name} reported nothing for {', '.join(those)}; {why}" if why == _SILENT
+        notes.append(Said(f"{name} reported nothing for {', '.join(those)}; {why}", code="lint_silent", name=name, files=", ".join(those)) if why == _SILENT
                      else f"{name} names {', '.join(those)} in a line that cannot be read: {why.removeprefix(_UNREAD)}" if why.startswith(_UNREAD)
-                     else f"{name} did not check {', '.join(those)}: {why}")
+                     else Said(f"{name} did not check {', '.join(those)}: {why}", code="lint_skipped", name=name, files=", ".join(those), why=why))
     if let_pass:
         notes.append(f"{name} names problems in {', '.join(let_pass)} that the settings of the project let pass")
     return found, states, notes
@@ -753,17 +754,18 @@ def run_lint(cwd: Path, files: list[str],
         if not mine:
             continue
         if name in watch.barred:
-            run.notes.append(f"{name} did not check {', '.join(mine)}: files changed while it ran earlier in this session, so it is not started again")
+            why = "files changed while it ran earlier in this session, so it is not started again"
+            run.notes.append(Said(f"{name} did not check {', '.join(mine)}: {why}", code="lint_skipped", name=name, files=", ".join(mine), why=why))
             continue
         if may_start is not None and not may_start():
-            run.notes.append(f"{name} was not started: running was switched off")
+            run.notes.append(Said(f"{name} was not started: running was switched off", code="lint_off", name=name))
             continue
         try:
             command = _tool_command(cwd, name, mine)
             if command is None:
                 raise NotRunnable("it is configured but not installed for this project")
         except (NotRunnable, OSError, subprocess.SubprocessError) as e:
-            run.notes.append(f"{name} did not check {', '.join(mine)}: {e}")
+            run.notes.append(Said(f"{name} did not check {', '.join(mine)}: {e}", code="lint_skipped", name=name, files=", ".join(mine), why=str(e)))
             continue
         if started is not None:
             started(name, mine)

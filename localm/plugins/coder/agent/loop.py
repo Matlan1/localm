@@ -3195,9 +3195,9 @@ class _LoopMixin:
                 "the content of the file it names"))
         not_run = f"\n\n[refused, not run: {refused}]" if refused else ""
         from ..predone_checks import untouched_left
-        if closing := untouched_left(self.cwd, self.__dict__.get("_lint_seen", ({}, {}))[1]):
-            self._emit("info", text=closing.strip())
-        closing += "".join(getattr(st, "closing_notices", ()))
+        for said in (left := untouched_left(self.cwd, self.__dict__.get("_lint_seen", ({}, {}))[1])):
+            self._emit("info", text=said.strip(), **vars(said))
+        closing = "".join([*left, *getattr(st, "closing_notices", ())])
         if unfinished:
             self._break_off("the work is left open")
         st.quoted_calls = bool(refused)
@@ -4539,7 +4539,7 @@ class _LoopMixin:
             notes = []
             st.closing_notices = notes
         notes.append(text)
-        self._emit("info", text=text.strip())
+        self._emit("info", text=text.strip(), **(vars(text) if isinstance(text, Said) else {}))
 
     def _run_late_gates(self, response, interactive, st, gated):
         """The lint and requirements gates after the test gates. With *gated*
@@ -4692,7 +4692,7 @@ class _LoopMixin:
                 f"the linter of this project was not run: it runs code the project "
                 f"controls and {refusal}"))
             return None
-        self._emit("info", text=f"running the project's linters over: {', '.join(written)}")
+        self._emit("info", text=f"running the project's linters over: {', '.join(written)}", code="lint_run", files=", ".join(written))
         held = self._bytes_of_own_files()
 
         def wrote(name: str, files: list[str]) -> None:
@@ -4712,7 +4712,7 @@ class _LoopMixin:
                     f"(running the project's linter: {name} over {', '.join(files)})"))
                 if interactive else None)
         for note in run.notes:
-            self._emit("info", text=f"lint: {note}")
+            self._emit("info", text=f"lint: {note}", **(vars(note) if isinstance(note, Said) else {}))
             if interactive:
                 print_info(f"(lint: {note})")
         if run.state != "failed" and not (run.once and self.verify_max_retries > 0):
@@ -4725,14 +4725,15 @@ class _LoopMixin:
             msg = (f"the project's linter ({', '.join(run.tools)}) reports "
                    f"{len(run.findings)} problem(s); asking for a fix (round {rounds.asked})" if rounds else
                    "the project's linter names problems in lines this task did not change; telling the agent once")
-            self._emit("info", text=msg)
+            self._emit("info", text=msg, code="lint_fix" if rounds else "lint_once", name=", ".join(run.tools if rounds else run.once),
+                       count=len(run.findings), round=rounds.asked if rounds else 0)
             if interactive:
                 _agent.print_warning(f"({msg})")
             return (False, "")
         st.lint_settled = True
-        self._closing_notice(st, (
+        self._closing_notice(st, Said(code="lint_still", name=", ".join(run.tools), count=len(run.findings), attempts=rounds.asked, sentence=(
             f"\n\n[lint] {', '.join(run.tools)} still reports {len(run.findings)} problem(s) "
-            f"after {rounds.asked} fix attempt(s): " + "; ".join(sorted(run.findings)[:5])))
+            f"after {rounds.asked} fix attempt(s): " + (left := "; ".join(sorted(run.findings)[:5]))), problems=left))
         return None
 
     def _request_task(self) -> str:
