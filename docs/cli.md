@@ -1106,7 +1106,8 @@ localm key list
 | `set KEY` | Sets your own owner key: at least 8 letters, digits, `-` or `_` |
 | `recover` | Makes a new owner key after you lost it, and signs out all browsers. Other keys keep working. |
 | `create NAME` | Makes a key with limited rights and prints it once |
-| `list` | Lists these keys with their IDs |
+| `list` | Lists these keys with their IDs, and whether they can chat |
+| `chat ID on`, `chat ID off` | Lets a key chat, or stops it. Its phone or browser stays signed in. |
 | `rm ID` | Revokes one |
 | `clear` | Removes all keys |
 

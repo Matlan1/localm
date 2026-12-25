@@ -444,6 +444,28 @@ def revoke_by_key_hash(key_hash: Optional[str]) -> Optional[int]:
         return None
 
 
+def set_scopes_by_key_hash(key_hash: Optional[str], scopes) -> Optional[int]:
+    """Set the recorded scopes of every session minted from the key with this hash.
+    Returns the count changed, or None when the store could not be written. Never
+    raises on a missing/unreadable store."""
+    if not key_hash:
+        return 0
+    wanted = sorted(scopes)
+    try:
+        with _store_lock():
+            records = _load_for_update()
+            changed = [r for r in records
+                       if r.get("key_hash") == key_hash and r.get("scopes") != wanted]
+            for r in changed:
+                r["scopes"] = wanted
+            if changed:
+                _save(records)
+            return len(changed)
+    except (OSError, ValueError) as e:
+        logger.warning("could not change the scopes of a key's sessions (%s)", e)
+        return None
+
+
 def relink_key_hash(old_hash: Optional[str], new_hash: Optional[str]) -> int:
     """Repoint every session recorded under *old_hash* to *new_hash*. Returns the
     count changed. Never raises on a missing/unreadable store.
