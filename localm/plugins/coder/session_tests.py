@@ -269,7 +269,7 @@ def _read(held: bytes) -> str:
 
 
 def _is_test(rel: str) -> bool:
-    return bool(test_file_kind(rel) or is_code(rel) and _TEST_WORD.search(rel))
+    return bool(test_file_kind(rel) or (is_code(rel) or rel.endswith((".groovy", ".scala", ".swift", ".dart"))) and _TEST_WORD.search(rel))
 
 
 def _test_lines(text: str, rel: str, whole: bool = False) -> list[str]:
@@ -430,7 +430,7 @@ class SessionTests:
     def reset(self, same: bool = False) -> None:
         """Start the record of a new task; that of a further round of the *same* one keeps how the files were and what failed."""
         names = ("job_starts", "whole", *(("start", "red", "kept", "baseline", "failed_before", "asked") if same else ()))
-        held, lost = {name: getattr(self, name) for name in names}, self.deleted() if same else set()
+        held, lost = {name: getattr(self, name) for name in names}, self.lost.union(*(red.failing for red in self.runs.values())) if same else set()
         self.__init__(self.cwd, self.written)
         vars(self).update(held, lost=lost)
 
