@@ -1790,7 +1790,7 @@ export async function refreshMediaRuntimes() {
 }
 
 /** What the page calls the runtime *name* of the server. */
-const engineName = (name) => t(/image/.test(name) ? "sidebar.media.pictures" : "sidebar.media.music");
+const engineName = (name) => t(/image/.test(name) ? "sidebar.media.pictures" : "sidebar.media.music") + (/ACE-Step/.test(name) ? " (ACE-Step v1)" : "");
 
 /** List *rows* (the runtimes of GET /api/media/runtimes: name, state "busy",
  *  "idle" or "unknown", idle_unload_seconds) under the model status, one line

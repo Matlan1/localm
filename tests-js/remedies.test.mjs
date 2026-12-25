@@ -17,7 +17,7 @@ const ALL = { owner: true, settings: true, models: true, plugins: true };
 const NONE = { owner: false, settings: false, models: false, plugins: false };
 const COMMAND = /localm (?:[a-z]+-)?(?:setup|pull|add|config|plugin|rerank|list|set|llama|embeddings)\b|pip install|(?:^|\s)--[a-z]/;
 const SAMPLE = { version: "0.3.8", backend: "cuda", tag: "latest", plugin: "voice", spec: "owner/repo:file.gguf", name: "my model",
-  type: "embedding", any: "x", count: "12", files: "a.dll, b.dll", path: "D:\\a b\\c.txt", package: "docs", why: "", key: "net_mode", rest: "Send the clip as WAV" };
+  type: "embedding", any: "x", count: "12", files: "a.dll, b.dll", path: "D:\\a b\\c.txt", package: "docs", why: "", line: " a (1 lines); b", key: "net_mode", rest: "Send the clip as WAV" };
 
 async function page(lang = "en", may = ALL, network_bind = false, load = loadApp) {
   const { window } = load();
@@ -447,7 +447,7 @@ test("whole sentences of the server are said whole in the language of the page",
     ["Resumed the interrupted session \u201cBoat\u201d (saved today 10:00, 4 turns). Continue where you left off.", "said.resumed"],
     ["Resumed your last finished session here (saved today 10:00, 4 turns). Your next message continues this conversation.", "said.resumed"],
     ["Waiting for ComfyUI\u2026 (45s)", "said.comfyWaits", { count: 45 }],
-    ["ComfyUI not running - launching: D:\\ComfyUI\\run.bat", "said.comfyStarts", { any: "D:\\ComfyUI\\run.bat" }],
+    ["ComfyUI not running - launching: D:\\ComfyUI\\run.bat", "said.comfyLaunch", { any: "D:\\ComfyUI\\run.bat" }],
     ["The Whisper 'base' speech model is not downloaded yet, and net_mode=ask does not download automatically. Use the one-time download action "
       + "(or set net_mode=allow); transcription itself runs fully offline afterwards.", "said.whisperMissing", { name: "base" }],
     ["Nothing was changed, because LocaLM could not read or write its files for lessons. Another program may keep one of them open, or the disk may be full. Try again.",
@@ -462,10 +462,17 @@ test("whole sentences of the server are said whole in the language of the page",
       + ". Or set Settings > Media > Video > Native model and its text encoder and VAE.", "remedy.videoModel", { name: "wan2.1" }],
     ["Native music generation is not available: the default ACE-Step text encoder, diffusion, VAE and planner models are not downloaded (3.1 GB): run 'localm setup-music', "
       + "or generate from the Music page, which offers the download", "remedy.musicModels", { any: "3.1 GB" }],
-    ["Embedding dimension changed (384 -> 768): collection 'kb' was built with a and its stored vectors cannot be mixed with a different model's. Re-embed it in place "
-      + "from the text already stored (no source files needed, nothing deleted):\n    localm rag reembed kb\nor use 'Re-embed' on the Knowledge page. To keep the existing "
+    ["Embedding dimension changed (384 -> 768): collection 'my B\u00fccher' was built with a and its stored vectors cannot be mixed with a different model's. Re-embed it in place "
+      + "from the text already stored (no source files needed, nothing deleted):\n    localm rag reembed my B\u00fccher\nor use 'Re-embed' on the Knowledge page. To keep the existing "
       + "index instead, switch the embedding model back with a.", "remedy.searchAnew"]])
     assert.equal(p.pageText(said), p.t(key, gaps), said);
+  const failed = "WARNING: the undo did NOT fully succeed: FAILED to restore a: locked - these files still hold the change.";
+  assert.equal(p.pageText(`Undid edit_file: 0 of 1 file(s) - \n${failed}`).replace(/\s+/g, " "),
+    `${p.t("said.undoneFiles", { count: 0 })} ${p.t("said.undoneNot", { any: "FAILED to restore a: locked" })}`);
+  assert.equal(p.pageText("RuntimeError: m.gguf stores its weights in a format llama.cpp cannot read. Convert it first, either in place or as a copy beside it: "
+    + "click Convert on the model's card on the Models page, or run: localm convert m"), `RuntimeError: ${p.t("remedy.convertFirst", { package: "m.gguf" })}`);
+  assert.equal(p.pageText("job_1 kept running; it runs until the localm server stops; stop it sooner with: localm coder jobs stop job_1."), p.t("remedy.stopJob"));
+  for (const lang of Object.keys(LANGS)) assert.notEqual(LANGS[lang]["said.comfyLaunch"], LANGS[lang]["said.comfyStarts"]);
   assert.equal(p.pageText("The native image runtime is not available: the download was refused: Network access is off (net_mode=off)."),
     `${p.t("said.engineMissing").slice(0, -1)}: ${p.t("said.netNoDownload")}`);
 });

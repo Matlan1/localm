@@ -27,6 +27,7 @@ export const REMEDIES = {
     "type": "[a-z][a-z-]+",
     "any": "[^\\n]{1,300}?",
     "count": "\\d{1,12}",
+    "line": "[^\\n]*",
     "key": "[a-z][a-z0-9_]*",
     "why": "[^\\n]{0,300}?",
     "rest": "[^\\n]{1,300}?",
@@ -265,7 +266,7 @@ export const REMEDIES = {
       "stable-diffusion.cpp runtime in {any} lacks a function localm binds ({name}). Reinstall it with 'localm setup-sdcpp --force'",
       "stable-diffusion.cpp runtime is commit {any}, but localm binds commit {name}. Reinstall it with 'localm setup-sdcpp --force'",
       "stable-diffusion.cpp {any}. Reinstall it with 'localm setup-sdcpp --force'",
-      "could not load the stable-diffusion.cpp runtime from {any}. Reinstall it with 'localm setup-sdcpp --force', or pick another runtime backend ('localm setup-sdcpp --backend vulkan')",
+      "could not load the stable-diffusion.cpp runtime from {any}{why}. Reinstall it with 'localm setup-sdcpp --force', or pick another runtime backend ('localm setup-sdcpp --backend vulkan')",
       "the stable-diffusion.cpp runtime at {any} loaded but reports no compute device, so nothing can run on it. Reinstall it with 'localm setup-sdcpp --force', or pick another runtime backend ('localm setup-sdcpp --backend vulkan')"] },
     { "to": "remedy.speechModel", "says": [
       "This model's architecture ('{any}') is {name}, not a chat model: use it with 'localm speak' or POST /v1/audio/speech",
@@ -274,17 +275,17 @@ export const REMEDIES = {
       "'{name}' is {any}, not a model that can be loaded or chatted with. Use it with 'localm speak'",
       "Detected as a text-to-speech model (GGUF metadata). Speak with it using 'localm speak'"] },
     { "to": "remedy.convertFirst", "says": [
-      "{name} stores its weights in a format llama.cpp cannot read. Convert it first, either in place or as a copy beside it: click Convert on the model's card on the Models page, or run: localm convert {any}"] },
+      "{package} stores its weights in a format llama.cpp cannot read. Convert it first, either in place or as a copy beside it: click Convert on the model's card on the Models page, or run: localm convert {any}"] },
     { "to": "remedy.addPackages", "says": [
       "`localm install-packages {name}`, or with Install packages on the Models page"] },
     { "to": "remedy.projectorKept", "says": [
-      "{name} was changed since it was downloaded from {any} and stays as it is; the published file gets another name. To use that one, attach it with localm attach-mmproj"] },
+      "{package} was changed since it was downloaded from {any} and stays as it is; the published file gets another name. To use that one, attach it with localm attach-mmproj"] },
     { "to": "remedy.projectorOfOther", "says": [
       "Give that model another projector first (localm attach-mmproj), then pull again with --redownload"] },
     { "to": "remedy.projectorWhich", "says": [
       "the registered name of {any} is not unambiguous. Run `localm attach-mmproj NAME FILE` with the name from `localm list`"] },
     { "to": "remedy.removeOther", "says": [
-      "To use this one instead, remove the other first, which deletes its file (localm rm {name}), then pull again",
+      "A file name holds one file, and --name only sets the registry name. To keep both, pull a file of this repository that has another name. To use this one instead, remove the other first, which deletes its file (localm rm {name}), then pull again",
       "Remove it from the registry first (localm rm {name}, which deletes that file unless you move it out of the folder before), then pull again with --redownload to replace the file"] },
     { "to": "remedy.noProjector", "says": [
       "This model cannot accept image input: '{name}' has no vision projector (mmproj) recorded. If it is a vision model whose repository publishes one, localm fetches it automatically the next time it starts (subject to your network setting) - restart localm, or reload the Models page. If network access off (net_mode=off): {any}; or pull the projector explicitly: `localm pull {spec} --mmproj <repo>:<file>`"] },
@@ -298,7 +299,7 @@ export const REMEDIES = {
     { "to": "remedy.searchAnew", "says": [
       "an earlier vector index was unusable and was set aside as {any} (nothing was deleted), and the current one does not cover every chunk; using BM25 lexical retrieval only - rebuild it with 'localm rag repair <name> --embed'",
       "NOTE: semantic search is degraded on this collection: {any}. The stored vector index was left in place, not deleted - rebuild it with 'localm rag repair {name} --embed'",
-      "Embedding dimension changed ({any}): collection {any} and its stored vectors cannot be mixed with a different model's. Re-embed it in place from the text already stored (no source files needed, nothing deleted): localm rag reembed {package} or use 'Re-embed' on the Knowledge page. To keep the existing index instead, switch the embedding model back{why}"] },
+      "Embedding dimension changed ({any}): collection {any} and its stored vectors cannot be mixed with a different model's. Re-embed it in place from the text already stored (no source files needed, nothing deleted): localm rag reembed {name} or use 'Re-embed' on the Knowledge page. To keep the existing index instead, switch the embedding model back{why}"] },
     { "to": "remedy.coderNoServer", "says": [
       "A coder job runs through a localm server and none answered. Start one for this folder ('localm serve' or 'localm gui') and run the job again"] },
     { "to": "remedy.videoModel", "says": [
@@ -312,6 +313,7 @@ export const REMEDIES = {
       "Start the server again, then run `localm coder --resume` to continue this session"] },
     { "to": "remedy.stopJob", "says": [
       "This run cannot stop them; the user can, with: localm coder jobs stop <id>",
+      "{package} kept running; it runs until the localm server stops; stop it sooner with: localm coder jobs stop {any}",
       "it runs until the localm server stops; stop it sooner with: localm coder jobs stop {any}"] },
     { "to": "remedy.trustProject", "says": [
       "The project's [toolchains] entry ({any}) in .localcoder/config.toml is ignored until you trust this project (localm coder --trust-hooks)"] },
@@ -333,7 +335,7 @@ export const REMEDIES = {
     { "to": "remedy.goneFolders", "says": [
       "If they are gone for good, localm removes them under \"info\" in the row of the collection on the Knowledge page"] },
     { "to": "remedy.nothingSynced", "says": [
-      "Nothing was synced: every indexed folder of '{name}' was skipped, so nothing under it was indexed or flagged ({any}). If they are gone for good, localm removes them under \"info\" in the row of the collection on the Knowledge page"] },
+      "Nothing was synced: every indexed folder of '{name}' was skipped, so nothing under it was indexed or flagged ({any}{why}). If they are gone for good, localm removes them under \"info\" in the row of the collection on the Knowledge page"] },
     { "to": "remedy.comfyNoVersion", "says": [
       "This managed ComfyUI has no recorded source commit (its source record is missing or unreadable), so a pinned-version update is not possible. Remove it and set it up again to move to the version localm ships"] },
     { "to": "remedy.setting", "key": "comfy_workdir", "group": "media", "may": "owner", "says": [
@@ -386,7 +388,7 @@ export const REMEDIES = {
       "Undid {key}: restored {path} ({count} lines)",
       "Undid {key}: deleted {path} (file was new)"] },
     { "to": "said.undoneFiles", "says": [
-      "Undid {key}: {count} of {count} file(s) - {any}"] },
+      "Undid {key}: {count} of {count} file(s) -{line}"] },
     { "to": "said.undoneNot", "says": [
       "WARNING: the undo did NOT fully succeed: {any} - these files still hold the change"] },
     { "to": "said.resumed", "says": [
@@ -394,7 +396,7 @@ export const REMEDIES = {
       "Resumed {any} (saved {path}). Continue where you left off"] },
     { "to": "said.comfyWaits", "says": [
       "Waiting for ComfyUI… ({count}s)"] },
-    { "to": "said.comfyStarts", "says": [
+    { "to": "said.comfyLaunch", "says": [
       "ComfyUI not running - launching: {any}"] },
     { "to": "said.comfyFolder", "says": [
       "Found a ComfyUI launcher in {path}",
@@ -415,6 +417,7 @@ export const REMEDIES = {
       "kept the {backend} runtime {name}: no graphics card it can use is in this PC now"] },
     { "to": "said.netNoDownload", "says": [
       "the download was refused: Network access is off (net_mode=off)",
+      "embedding model '{name}' not present and not auto-downloading (net_mode=off); download it once with the Download button on the Knowledge or memory page, or run localm setup-embeddings (with net_mode=off this also needs net_allow_model_downloads), or set net_mode=allow. Memory and Knowledge use keyword (BM25) search until then",
       "Network access is off (net_mode=off), so {any} was not downloaded",
       "Network access is off (net_mode=off), so the Whisper '{name}' speech model is not downloaded (transcription itself runs fully offline once it is)",
       "Network access is off (net_mode=off), so nothing was pulled",

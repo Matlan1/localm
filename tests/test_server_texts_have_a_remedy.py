@@ -584,7 +584,7 @@ PLACES = {
     "roleLater": ("models.col.role", "nav.models"),
     "otherName": ("nav.models",),
     "interrupted": ("nav.models", "models.interrupted.title"),
-    "setupRepairs": (),
+    "setupRepairs": ("settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.parts.subHead", "settings.parts.repairButton"),
     "tryChat": (),
     "noRollback": ("settings.runtime.rollbackButton",),
     "runtimePinned": ("settings.runtime.buildLabel", "settings.title", "settings.group.system", "settings.sectionHeading.updates", "settings.runtime.subHead"),

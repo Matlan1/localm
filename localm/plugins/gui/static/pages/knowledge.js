@@ -227,7 +227,7 @@ export async function refreshEmbeddingPanel() {
     statusEl.textContent = t("knowledge.embed.status.notSetUp", { model: st.model });
     statusEl.style.color = "var(--yellow)";
   }
-  if (st.error && !/ not present and not auto-downloading /.test(st.error)) {
+  if (st.error && !/ not auto-downloading \(net_mode=(?!off)/.test(st.error)) {
     statusEl.textContent += t("knowledge.embed.status.lastError", { error: pageText(st.error) });
     statusEl.style.color = "var(--yellow)";
   }

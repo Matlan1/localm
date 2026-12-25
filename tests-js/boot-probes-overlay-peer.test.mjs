@@ -335,14 +335,14 @@ test("the sidebar lists the media runtimes a job left loaded and unloads the idl
   await window.refreshMediaRuntimes();
   const box = window.document.getElementById("media-runtimes");
   assert.equal(box.hidden, false, "loaded runtimes are shown");
-  assert.match(box.textContent, /stable-diffusion\.cpp: loaded, not in use \(unloads itself after 10 min\)/);
+  assert.match(box.textContent, /Engine for pictures and videos: loaded, not in use \(unloads itself after 10 min\)/);
   assert.match(box.textContent, /Engine for music: loaded, a job is using it/);
   const btn = box.querySelector("button");
   assert.ok(btn, "an idle runtime offers Unload");
   await window.unloadMediaRuntimes(btn);
   assert.equal(calls.filter((c) => c.url === "/api/media/runtimes/unload" && c.method === "POST").length, 1);
   assert.match(window.document.getElementById("toast").textContent, /Engine for music is in use by a job and keeps running/);
-  assert.doesNotMatch(box.textContent, /stable-diffusion/, "the list is read again after the unload");
+  assert.doesNotMatch(box.textContent, /pictures and videos/, "the list is read again after the unload");
   assert.equal(box.querySelector("button"), null, "no Unload while nothing is idle");
 });
 
