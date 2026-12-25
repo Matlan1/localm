@@ -26,6 +26,7 @@ import threading
 import time
 import types
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -605,14 +606,40 @@ def _switches(sess):
             "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]
 
 
-def test_a_bundled_launch_passes_the_headless_setting_and_no_channel():
+def test_the_hidden_bundled_browser_is_launched_without_a_profile_or_channel():
     sentinel = object()
-    sess = _session("bundled", sentinel, headless=False)
+    sess = _session("bundled", sentinel)
 
     assert asyncio.run(sess._launch_bundled()) is sentinel
 
-    assert sess._pw.chromium.calls == [{"headless": False, "args": _switches(sess)}]
+    assert sess._pw.chromium.calls == [{"headless": True, "args": _switches(sess)}]
+    assert sess._pw.chromium.profiles == []
     assert sess.browser_name == "Bundled Chromium"
+
+
+def test_the_bundled_browser_with_a_window_gets_the_profile_preferences():
+    context = SimpleNamespace(browser=object())
+    sess = _session("bundled", context, headless=False)
+
+    try:
+        assert asyncio.run(sess._launch_bundled()) is context.browser
+    finally:
+        shutil.rmtree(sess._profile_dir, ignore_errors=True)
+
+    assert sess._pw.chromium.calls == [{"headless": False, "args": _switches(sess)}]
+    assert [json.loads(p) for p in sess._pw.chromium.profile_preferences] == [
+        bsession._PROFILE_PREFERENCES]
+    assert sess.browser_name == "Bundled Chromium"
+
+
+def test_a_bundled_browser_with_a_window_that_will_not_start_leaves_no_profile_folder():
+    sess = _session("bundled", RuntimeError(MISSING_LIBRARY_LINUX), headless=False)
+
+    with pytest.raises(bsession.BrowserUnavailableError):
+        asyncio.run(sess._launch_bundled())
+
+    (folder,) = sess._pw.chromium.profiles
+    assert not Path(folder).exists() and sess._profile_dir is None
 
 
 def test_the_system_engine_launches_chrome_by_its_channel(monkeypatch):

@@ -191,10 +191,17 @@ def origin():
 
 
 @pytest.fixture
-def browser(cfg_home):
+def browser(cfg_home, monkeypatch):
+    """``browser(...)``: a started session. The engine "window" is the bundled browser with a
+    window; the full browser it starts is told to draw none."""
     made = []
 
     def _make(**kw):
+        if kw.get("engine") == "window":
+            kw.update(engine="bundled", headless=False)
+            real = bsession.BrowserSession._launch_args
+            monkeypatch.setattr(bsession.BrowserSession, "_launch_args",
+                                lambda self: [*real(self), "--headless=new"])
         s = bsession.BrowserSession("test-live", **kw)
         s.start()
         made.append(s)
@@ -436,12 +443,12 @@ def test_a_worker_websocket_follows_the_rules(browser, origin, counter, kind, ho
     assert _wait_until(lambda: counter.accepted > 0), "the allowed host was not reached"
 
 
-@pytest.fixture(params=["bundled", "Google Chrome", "Microsoft Edge"])
+@pytest.fixture(params=["bundled", "window", "Google Chrome", "Microsoft Edge"])
 def engine(request, monkeypatch):
-    """The engine to start: the bundled browser, or the one installed browser the
-    parameter names."""
-    if request.param == "bundled":
-        return "bundled"
+    """The engine to start: the bundled browser, hidden or with a window, or the one
+    installed browser the parameter names."""
+    if request.param in ("bundled", "window"):
+        return request.param
     from localm.browser import discovery
     found = [b for b in discovery.find_system_browsers() if b.name == request.param]
     if not found:
@@ -475,20 +482,22 @@ def test_nothing_gets_out_past_the_proxy(browser, counter, engine):
 
 
 @pytest.fixture
-def branded(engine):
+def full_browser(engine):
+    """The engines that are a full browser with a profile folder."""
     if engine == "bundled":
-        pytest.skip("this test is about an installed browser")
+        pytest.skip("this test is about a full browser")
+    return engine
 
 
-def test_a_branded_browser_leaves_no_profile_folder_after_stop(
-        browser, origin, branded):
+def test_a_full_browser_leaves_no_profile_folder_after_stop(
+        browser, origin, full_browser):
     import glob
     import os
     import tempfile
     pattern = os.path.join(tempfile.gettempdir(), "localm-browser-*")
     before = set(glob.glob(pattern))
     _set(net_mode="allow", net_allow_private=True)
-    b = browser(engine="system")
+    b = browser(engine=full_browser)
     assert b.navigate("http://localhost:%d/index.html" % origin.server_address[1])["ok"]
     during = set(glob.glob(pattern)) - before
     assert len(during) == 1, during
@@ -1167,9 +1176,12 @@ def test_nothing_of_a_site_refused_now_is_shown_from_the_cache(browser, site):
     assert _js(b, "window.loaded") == 1
 
 
-def test_a_site_refused_now_is_not_shown_from_its_own_store(browser, site, engine):
-    """Its service worker answers every request with a page it stored."""
+@pytest.mark.parametrize("still_open", [True, False])
+def test_a_site_refused_now_is_not_shown_from_its_own_store(browser, site, engine, still_open):
+    """Its service worker answers every request with a page it stored. *still_open*: a
+    connection to it is open when the rule comes."""
     def app(h, path, body):
+        h.close_connection = not still_open
         if path == "/sw.js":
             h.out(b"self.addEventListener('install', e => { self.skipWaiting();"
                   b" e.waitUntil(caches.open('a').then(c => c.addAll(['/stored']))); });"
@@ -1188,6 +1200,9 @@ def test_a_site_refused_now_is_not_shown_from_its_own_store(browser, site, engin
     assert _wait_until(lambda: b.navigate(address + "/again")["ok"]
                        and "STORED PAGE" in b.read_text()), "its worker never answered"
     assert b.navigate(page.base + "/")["ok"]
+    if not still_open:
+        assert _wait_until(lambda: "localhost" not in [host for host, *_ in
+                                                       b._proxy._live.values()])
     _set(net_deny=["localhost"])
     b._call(b._proxy.look)
     b.click("a")
@@ -1245,13 +1260,13 @@ def test_a_session_starts_while_another_one_stops(browser, site, engine):
     assert second.navigate(one.base + "/again")["ok"]
 
 
-def test_an_installed_browser_asks_for_nothing_by_itself(browser, site, branded):
+def test_a_full_browser_asks_for_nothing_by_itself(browser, site, full_browser):
     """A page with a form to fill in is open for a while."""
     one = site("127.0.0.1", lambda h, p, b: h.out(
         b"<form><input name=email><input name=cc-number autocomplete=cc-number>"
         b"<input type=password name=p></form>"))
     _set(net_mode="allow", net_allow_private=True, net_allow=["127.0.0.1"])
-    b = browser(engine="system")
+    b = browser(engine=full_browser)
     assert b.navigate(one.base + "/")["ok"]
     b.fill("input[name=email]", "someone@example.com")
     time.sleep(10)
@@ -1325,6 +1340,20 @@ def test_many_refused_and_many_allowed_files_of_one_page_each_stand_in_their_lis
     assert denied.seen == []
 
 
+def test_a_browser_that_is_given_no_proxy_does_not_start(browser, engine, monkeypatch):
+    from localm.browser import launch_errors
+    from playwright.async_api import Browser
+    real = Browser.new_context
+
+    async def without_the_proxy(self, **kw):
+        kw.pop("proxy")
+        return await real(self, **kw)
+    monkeypatch.setattr(Browser, "new_context", without_the_proxy)
+    with pytest.raises(bsession.BrowserUnavailableError) as caught:
+        browser(engine=engine)
+    assert str(caught.value) in (launch_errors.OTHER_WAY_BUNDLED, launch_errors.OTHER_WAY_SYSTEM)
+
+
 def test_nothing_gets_out_once_the_proxy_has_ended(browser, counter, engine):
     _set(net_mode="allow", net_allow_private=True)
     b = browser(engine=engine)
@@ -1352,14 +1381,14 @@ def test_saving_the_settings_again_and_again_disturbs_nothing(browser, site):
     assert saves > 10 and b.blocked_requests() == []
 
 
-def test_a_killed_browser_leaves_no_page_text_on_the_disk(browser, site, branded):
+def test_a_killed_browser_leaves_no_page_text_on_the_disk(browser, site, full_browser):
     import os
     psutil = pytest.importorskip("psutil")
     marks = {b"UNIQUE-PAGE-TEXT": [], b"/unique-address": []}
     page = site("127.0.0.1", lambda h, p, b: h.out(
         b"UNIQUE-PAGE-TEXT" * 4000, headers=[("Cache-Control", "max-age=3600")]))
     _set(net_mode="allow", net_allow_private=True)
-    b = browser(engine="system")
+    b = browser(engine=full_browser)
     for i in range(3):
         assert b.navigate(page.base + "/unique-address%d" % i)["ok"]
     time.sleep(3)

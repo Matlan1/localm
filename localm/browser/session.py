@@ -94,11 +94,10 @@ _BLANK_WINDOW_WAIT_MS = 5000
 #: over UDP, connectivity checks). See test_webrtc_sends_nothing_to_an_ip_literal.
 _WEBRTC_SWITCH = "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"
 
-#: Preferences of an installed browser's throwaway profile: the same WebRTC policy (Chrome
-#: and Edge ignore the switch above), no filling in of forms and no saving of passwords.
-#: With those on, Chrome reports the fields of a page's forms to Google.
-#: See test_webrtc_sends_nothing_to_an_ip_literal and
-#: test_an_installed_browser_asks_for_nothing_by_itself.
+#: Preferences of the throwaway profile of a full browser, an installed one or the bundled
+#: one with a window: the same WebRTC policy, no filling in of forms and no saving of
+#: passwords. See test_webrtc_sends_nothing_to_an_ip_literal and
+#: test_a_full_browser_asks_for_nothing_by_itself.
 _PROFILE_PREFERENCES = {
     "webrtc": {"ip_handling_policy": "disable_non_proxied_udp"},
     "autofill": {"profile_enabled": False, "credit_card_enabled": False},
@@ -389,6 +388,8 @@ class BrowserSession:
         self._browser = None
         self._ctx = None
         self._profile_dir: Optional[str] = None
+        #: The browser context of that profile. No page of the session is in it.
+        self._outer = None
         self._listing = _Listing(self.state, self._refuse)
         self._proxy = proxy.Proxy(
             proxy.Rules(at_once=lambda host: netgate.addresses(host, look_up=False),
@@ -495,10 +496,8 @@ class BrowserSession:
         async_playwright = _require_playwright()
         await self._proxy.start()
         self._pw = await async_playwright().start()
-        outer = None
         if self.engine == "system":
-            outer = await self._launch_system()
-            self._browser = outer.browser
+            self._browser = (await self._launch_system()).browser
         else:
             self._browser = await self._launch_bundled()
         assert self._browser is not None
@@ -506,7 +505,7 @@ class BrowserSession:
             proxy={"server": f"socks5://{self._proxy.name}:{self._proxy.port}"})
         self._ctx.on("page", lambda page: page.on("websocket", self._on_websocket))
         page = await self._ctx.new_page()
-        for blank in list(outer.pages) if outer is not None else ():
+        for blank in list(self._outer.pages) if self._outer is not None else ():
             await self._close_quietly(blank)
         await self._check_way_out(page)
         self._ctx.on("request", self._on_request)
@@ -575,10 +574,11 @@ class BrowserSession:
                 _WEBRTC_SWITCH]
 
     async def _launch_bundled(self):
-        """Launch the Chromium build localm downloads, in a fresh profile."""
+        """Launch the Chromium build localm downloads, in a fresh profile. With a window it
+        is a full browser, without one a smaller build that has no profile preferences."""
         try:
-            browser = await self._pw.chromium.launch(
-                headless=self.headless, args=self._launch_args())
+            browser = (await self._pw.chromium.launch(headless=True, args=self._launch_args())
+                       if self.headless else (await self._launch_with_profile()).browser)
         except Exception as exc:
             logger.debug("bundled browser launch failed: %s", exc)
             provision.note_missing_executable(exc)
@@ -587,11 +587,23 @@ class BrowserSession:
         self.browser_name = "Bundled Chromium"
         return browser
 
+    async def _launch_with_profile(self, **options):
+        """Launch a full browser in a fresh profile folder that holds _PROFILE_PREFERENCES
+        and is removed when the session stops. Returns the browser context of that profile."""
+        profile = _new_profile_dir()
+        try:
+            self._outer = await self._pw.chromium.launch_persistent_context(
+                profile, headless=self.headless, args=self._launch_args(), **options)
+        except Exception:
+            await self._remove_profile(profile)
+            raise
+        self._profile_dir = profile
+        return self._outer
+
     async def _launch_system(self):
         """Launch the first browser already installed on this machine that
-        starts, in a fresh profile folder that holds _PROFILE_PREFERENCES and
-        is removed when the session stops: none of the user's own profile data
-        is used. Returns the browser context of that profile."""
+        starts: none of the user's own profile data is used. Returns the browser
+        context of its profile."""
         candidates = discovery.find_system_browsers()
         if not candidates:
             raise BrowserUnavailableError(
@@ -599,18 +611,13 @@ class BrowserSession:
                 launch_errors.SYSTEM_MISSING)
         attempts = []
         for candidate in candidates:
-            profile = _new_profile_dir()
             try:
-                ctx = await self._pw.chromium.launch_persistent_context(
-                    profile, headless=self.headless, args=self._launch_args(),
-                    **candidate.launch_options())
+                ctx = await self._launch_with_profile(**candidate.launch_options())
             except Exception as exc:
                 logger.debug("system browser %s launch failed: %s",
                              candidate.name, exc)
                 attempts.append((candidate.name, exc))
-                await self._remove_profile(profile)
                 continue
-            self._profile_dir = profile
             self.browser_name = candidate.name
             return ctx
         kind, message = launch_errors.system_launch_failure(attempts)

@@ -34,8 +34,8 @@ logger = logging.getLogger(__name__)
 GREETING_S, LOOKUP_S, CONNECT_S = 15, 15, 20
 #: Seconds until the next address of a host is tried beside the one before.
 NEXT_ADDRESS_S = 0.25
-#: Destinations whose last answering address is remembered.
-ANSWERED = 1000
+#: Seconds of silence after which a server's connection is probed, and between probes.
+KEEPALIVE_S = 45
 #: Seconds between two looks at the settings.
 RECHECK_S = 1.0
 #: Seconds the browser may go on sending after the server has ended its side.
@@ -115,7 +115,8 @@ class Proxy:
         self._broken: set = set()
         #: Look-ups under way: (host, settings) -> [future, connections waiting].
         self._asking: dict = {}
-        #: (host, port) -> the address that answered last. It is tried first.
+        #: (host, port) -> the address that answered last, for everything that was ever
+        #: reached. It is tried first.
         self._answered: dict = {}
         self._seen: Any = None
         self._turn = asyncio.Lock()
@@ -302,13 +303,11 @@ class Proxy:
         if reason is not None:
             self._events.refused(host, port, reason)
             return _REFUSED
-        last = self._answered.pop((host, port), None)
+        last = self._answered.get((host, port))
         opened = await self._dial(sorted(found, key=lambda a: a != last), port) if found else None
         if opened is None:
             self._events.failed(host, port, NO_ANSWER if found else NOT_FOUND)
             return _UNREACHABLE
-        while len(self._answered) >= ANSWERED:
-            del self._answered[next(iter(self._answered))]
         self._answered[host, port] = opened[1]
         return opened
 
@@ -382,6 +381,10 @@ class Proxy:
         try:
             sock.setblocking(False)
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            for name in ("TCP_KEEPIDLE", "TCP_KEEPALIVE", "TCP_KEEPINTVL"):
+                if hasattr(socket, name):
+                    sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, name), KEEPALIVE_S)
             await asyncio.get_running_loop().sock_connect(
                 sock, (address, port, 0, 0) if v6 else (address, port))
         except BaseException:

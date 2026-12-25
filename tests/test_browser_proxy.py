@@ -338,6 +338,53 @@ def test_a_new_rule_ends_the_open_connection_and_leaves_the_allowed_one(serve):
                           ("changed", [("a.test", streaming)])]
 
 
+@pytest.mark.parametrize("last_try", ["answered", "gave up", "no answer"])
+def test_a_site_that_was_reached_once_is_named_when_a_rule_refuses_it(serve, last_try):
+    """No connection to it is open any more, and the last one may have failed."""
+    port = serve(_echo)
+
+    async def scenario(server, rules):
+        reader, writer = await _ask(server, "a.test", port)
+        assert await _code(reader) == 0
+        writer.close()
+        await _until(lambda: not server._live)
+        if last_try == "no answer":
+            async def nobody(found, port):
+                return None
+            server._dial = nobody
+            assert await _code((await _ask(server, "a.test", port))[0]) == 4
+        elif last_try == "gave up":
+            dialling = asyncio.Event()
+
+            async def forever(found, port):
+                dialling.set()
+                await asyncio.sleep(3600)
+            server._dial = forever
+            _reader, writer = await _ask(server, "a.test", port)
+            await dialling.wait()
+            writer.close()
+            await _until(lambda: not server._clients)
+        rules.deny("now denied")
+        await server.look()
+    _, events = _run(scenario)
+    assert events[-1] == ("changed", [("a.test", port)])
+
+
+def test_a_silent_connection_to_a_server_is_probed(serve):
+    port = serve(_echo)
+
+    async def scenario(server, rules):
+        sock, _address = await server._connect("127.0.0.1", port)
+        with sock:
+            probed = sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE)
+            after = [sock.getsockopt(socket.IPPROTO_TCP, getattr(socket, name))
+                     for name in ("TCP_KEEPIDLE", "TCP_KEEPALIVE", "TCP_KEEPINTVL")
+                     if hasattr(socket, name)]
+        return probed, after
+    probed, after = _run(scenario)[0]
+    assert probed and after and set(after) == {proxy.KEEPALIVE_S}
+
+
 def test_nothing_a_page_sends_goes_out_after_a_new_rule(serve, monkeypatch):
     """The look once a second is off: the bytes themselves are the occasion."""
     monkeypatch.setattr(proxy, "RECHECK_S", 3600)
@@ -716,6 +763,47 @@ def test_a_session_whose_pages_go_another_way_does_not_start(shown, engine, mess
     assert str(caught.value) == message
     (said,) = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
     assert said.endswith("net::ERR_FAILED" if shown is None else "shows something else")
+
+
+def test_a_browser_whose_pages_go_another_way_is_closed_again(monkeypatch):
+    """The whole start, with a browser that cannot open the page of the start check."""
+    closed = []
+
+    class Part:
+        """A browser and its context."""
+
+        async def new_context(self, **kw):
+            assert kw["proxy"]["server"].startswith("socks5://")
+            return self
+
+        async def new_page(self):
+            return _Page(None)
+
+        def on(self, *a):
+            pass
+
+        async def close(self):
+            closed.append(self)
+
+    class Playwright:
+        def __init__(self):
+            self.chromium = self
+
+        async def start(self):
+            return self
+
+        async def launch(self, **kw):
+            return Part()
+
+        async def stop(self):
+            closed.append(self)
+    monkeypatch.setattr(bsession, "_require_playwright", lambda: Playwright)
+    session = bsession.BrowserSession("t-start")
+    with pytest.raises(bsession.BrowserUnavailableError) as caught:
+        session.start(timeout=30)
+    session._thread.join(30)
+    assert str(caught.value) == launch_errors.OTHER_WAY_BUNDLED
+    assert len(closed) == 3 and not session._proxy._clients
 
 
 def test_a_browser_that_is_only_slow_is_not_said_to_go_another_way():
