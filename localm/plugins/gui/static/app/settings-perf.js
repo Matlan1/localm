@@ -7,7 +7,7 @@
 
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
 import { iconEl } from "./icons.js";
-import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, currentConv, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedText, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
+import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, connectStore, currentConv, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedText, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshCtxLimit, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
 import { $, GIB, TOOL_CALL_DELIM, authHeaders, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
 import { fitTable } from "./table-fit.js";
 import { currentLanguage, hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
@@ -2647,30 +2647,44 @@ function _pluginNavButton(p, cls) {
     p.builtin && hasKey(key) ? key : "");
 }
 
+const CHAT_RIGHT_POLL_MS = 30000;
+let _chatRightTimer = null;
+
 /** In place of the message box, the page of a key that may not chat says so and who can
- *  allow it. Once it is allowed the page loads anew with all a chat needs. */
+ *  allow it, and asks again until it is allowed. Then the box is back and the page
+ *  reads what a chat needs. */
 export function syncChatAllowed(allowed) {
   const note = $("chat-not-allowed");
   if (!note) return;
-  if (allowed && !note.hidden) { reloadPage(); return; }
-  clearTimeout(_chatRightTimer);
-  if (!allowed) _chatRightTimer = setTimeout(refreshPluginCommands, CHAT_RIGHT_POLL_MS);
+  const changed = chat.allowed !== allowed;
+  chat.allowed = allowed;
   note.hidden = allowed;
   note.textContent = allowed ? "" : t("chat.notAllowed", { settings: t("nav.settings"),
     security: t("settings.group.security"), keys: t("settings.keys.title") });
-  for (const row of document.querySelectorAll(".composer-wrap .composer, .composer-wrap .composer-row")) {
+  for (const row of document.querySelectorAll("#view-chat .composer, #view-chat .composer-row")) {
     row.style.display = allowed ? "" : "none";
   }
+  if (!allowed) _askChatRightLater();
+  if (!changed) return;
+  if (!chatBusy()) renderChat();
+  if (allowed) {
+    refreshModels();
+    refreshCtxLimit().then(connectStore);
+  }
 }
-let reloadPage = () => window.location.reload();
-const CHAT_RIGHT_POLL_MS = 30000;
-let _chatRightTimer = null;
-onLanguageReload(() => { if (!$("chat-not-allowed")?.hidden) syncChatAllowed(false); });
 
-/** Rebuild the plugin portion of the nav rail from the active-with-a-tab
- *  plugins, then re-derive VIEWS and re-assert the active tab. */
+/** Reads the rights again after a while, for as long as the key may not chat. */
+function _askChatRightLater() {
+  clearTimeout(_chatRightTimer);
+  _chatRightTimer = setTimeout(async () => {
+    await refreshPluginCommands();
+    if (!chat.allowed) _askChatRightLater();
+  }, CHAT_RIGHT_POLL_MS);
+}
+onLanguageReload(() => { if (!chat.allowed) syncChatAllowed(false); });
+
 /* Show only the core tabs the current key's scopes grant. chat is the baseline
- * anchor and is NEVER hidden (chatting needs no scope); models/plugins/settings
+ * anchor and is NEVER hidden (syncChatAllowed says when the key may not chat); models/plugins/settings
  * render only when the key holds models:read / plugins:read / config:read. A tab
  * the key lacks is not shown at all (no show-then-"no access"). Driven by
  * /api/capabilities .core. If the active view becomes hidden (e.g. a remembered

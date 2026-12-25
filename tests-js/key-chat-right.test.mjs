@@ -13,10 +13,14 @@ const KEYS = [
   { id: "c", name: "laptop", scopes: ["admin"], can_chat: true },
 ];
 
-async function open({ keys = KEYS, isOwner = true, change = {}, status = 200 } = {}) {
-  const sent = [];
+async function open({ keys = KEYS, isOwner = true, change = {}, status = 200, capabilities = 200 } = {}) {
+  const sent = [], asked = [];
   const { window } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
     const u = String(url), method = (opts.method || "GET").toUpperCase();
+    asked.push(u);
+    if (u === "/api/capabilities" && capabilities !== 200) {
+      return { ok: false, status: capabilities, headers: { get: () => null }, text: async () => "", json: async () => ({}) };
+    }
     if (method !== "GET") sent.push([method, u, JSON.parse(opts.body || "null")]);
     const patched = method === "PATCH" && u.startsWith("/v1/keys/");
     const data = u === "/v1/keys" && method === "GET"
@@ -31,7 +35,7 @@ async function open({ keys = KEYS, isOwner = true, change = {}, status = 200 } =
   const box = (scope) => [...window.document.querySelectorAll(".key-scope-cb")].find((c) => c.value === scope);
   const rows = () => [...window.document.querySelectorAll("#keys-list .key-row")];
   const button = (row, label) => [...row.querySelectorAll("button")].find((b) => b.textContent === label);
-  return { window, sent, el, box, rows, button };
+  return { window, sent, asked, el, box, rows, button };
 }
 
 test("Chat is the first box and ticked, and the line follows ticks and presets", async () => {
@@ -84,18 +88,50 @@ test("who is not the owner sees the state without the button", async () => {
   assert.equal(button(rows()[1], "Allow chat"), undefined);
 });
 
-test("the page of a key that may not chat says who can allow it, and loads anew once allowed", async () => {
-  const { window, el } = await open();
-  let loads = 0;
-  window.__loaded__ = () => { loads += 1; };
-  runScript(window, "reloadPage = () => window.__loaded__();");
-  const composer = window.document.querySelector(".composer-wrap .composer");
-  window.applyCoreTabVisibility({ chat: true });
-  assert.deepEqual([el("chat-not-allowed").hidden, composer.style.display, loads], [true, "", 0]);
+test("the page of a key that may not chat says who can allow it, and has its box back once allowed", async () => {
+  const { window, el, asked } = await open();
+  const composer = window.document.querySelector("#view-chat .composer");
+  const coder = window.document.querySelector("#coder-composer .composer");
   window.applyCoreTabVisibility({ chat: false });
   assert.equal(el("chat-not-allowed").textContent, "This key may not chat. The owner of this LocaLM can allow it under "
     + "Settings > Security > Keys & devices. You do not have to pair this device again.");
-  assert.deepEqual([el("chat-not-allowed").hidden, composer.style.display], [false, "none"]);
+  assert.deepEqual([el("chat-not-allowed").hidden, composer.style.display, coder.style.display], [false, "none", ""]);
+  el("chat-input").value = "typed before";
+  asked.length = 0;
   window.applyCoreTabVisibility({ chat: true });
-  assert.equal(loads, 1);
+  assert.deepEqual([el("chat-not-allowed").hidden, composer.style.display, el("chat-input").value], [true, "", "typed before"]);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.ok(asked.some((u) => u.startsWith("/api/models")) && asked.includes("/v1/config"));
+});
+
+test("an answer without the flag leaves the message box alone", async () => {
+  const { window, el } = await open();
+  window.applyCoreTabVisibility({ models: true });
+  assert.equal(el("chat-not-allowed").hidden, true);
+});
+
+test("without the right a message offers no action that sends or takes back", async () => {
+  const { window } = await open();
+  window.__CONV__ = { id: "c1", title: "t", messages: [{ role: "user", content: "hi" }, { role: "assistant", content: "ok" }] };
+  runScript(window, "chat.conversations = [window.__CONV__]; chat.activeId = 'c1'; renderChat();");
+  const offered = () => ["Edit", "Revert", "Regenerate"].filter((name) =>
+    [...window.document.querySelectorAll("#chat-messages button")].some((b) => new RegExp(name, "i").test(b.textContent + b.title)));
+  assert.deepEqual(offered(), ["Edit", "Revert", "Regenerate"]);
+  window.applyCoreTabVisibility({ chat: false });
+  assert.deepEqual(offered(), []);
+  window.applyCoreTabVisibility({ chat: true });
+  assert.deepEqual(offered(), ["Edit", "Revert", "Regenerate"]);
+});
+
+test("the page goes on asking for the right after a read that failed", async () => {
+  const { window, asked } = await open({ capabilities: 500 });
+  const waits = [];
+  runScript(window, "window.__setTimeout__ = setTimeout;");
+  window.setTimeout = (fn, ms) => (ms === 30000 ? waits.push(fn) : window.__setTimeout__(fn, 0));
+  window.applyCoreTabVisibility({ chat: false });
+  assert.equal(waits.length, 1);
+  asked.length = 0;
+  await waits[0]();
+  assert.ok(asked.includes("/api/capabilities"));
+  assert.equal(waits.length, 2);
 });

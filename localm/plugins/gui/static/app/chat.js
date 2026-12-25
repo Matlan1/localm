@@ -166,6 +166,7 @@ export const chat = {
   activeId: null,
   abort: null,
   busy: false,
+  allowed: true,     // whether the key in use may chat (see syncChatAllowed)
   queue: [],
   webCall: null,     // the running tool event(s) while web lookups are in flight, else null
   attachments: [],   // image attachments: {name, dataUri}
@@ -4604,14 +4605,14 @@ export function renderChat() {
     }
     const tag = m.tag;
     const actions = [];
-    if (m.role === "user" && !tag && !chatBusy()) {
+    if (m.role === "user" && !tag && !chatBusy() && chat.allowed) {
       actions.push([t("chat.action.edit"), () => editMessage(conv, i)]);
       actions.push([t("chat.action.revert"), () => revertTo(conv, i)]);
     }
     if (m.role === "assistant" && !tag) {
       actions.push([t("chat.action.speak"), (btn) => speakToggle(btn, msgText(m)), "speak"]);
     }
-    if (m.role === "assistant" && i === conv.messages.length - 1 && !chatBusy()) {
+    if (m.role === "assistant" && i === conv.messages.length - 1 && !chatBusy() && chat.allowed) {
       actions.push([t("chat.action.regenerate"), () => regenerate(conv)]);
     }
     const noteSuffix = m.refused
