@@ -79,12 +79,11 @@ _SYMBOL_LANGS: dict[str, str] = languages.of_ending()
 _PLAIN_EXTS: frozenset[str] = frozenset(languages.endings("text"))
 
 # Extensions that are source/text but we don't extract symbols from
-_TEXT_EXTS: frozenset[str] = frozenset(
-    ".bat", ".cmd", ".ps1", ".psm1", ".zsh", ".fish",{
+_TEXT_EXTS: frozenset[str] = frozenset({
     ".md", ".txt", ".rst", ".toml", ".yaml", ".yml", ".json", ".xml",
     ".html", ".css", ".scss", ".sass", ".less", ".sql", ".graphql",
     ".proto", ".tf", ".hcl", ".dockerfile", ".gitignore", ".env.example",
-    ".lock", ".cfg", ".ini", ".conf",
+    ".lock", ".cfg", ".ini", ".conf", ".bat", ".cmd", ".ps1", ".psm1", ".zsh", ".fish",
 })
 
 _MAX_MAP_CHARS  = 3_000   # cap on the whole map string
