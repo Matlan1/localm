@@ -917,9 +917,11 @@ def _run_rag(job: Job) -> str:
     skipped = result["unavailable_roots"] + result["blocked_roots"]
     if result["roots"] and len(skipped) >= len(result["roots"]):
         why = "; ".join(f"{r['root']}: {r['reason']}" for r in skipped[:5])
+        gone = (" If they are gone for good, localm removes them under \"info\" in the row of the collection "
+                "on the Knowledge page.") if result["unavailable_roots"] else ""
         raise JobError(
             f"Nothing was synced: every indexed folder of '{name}' was "
-            f"skipped, so nothing under it was indexed or flagged ({why}).")
+            f"skipped, so nothing under it was indexed or flagged ({why}).{gone}")
     return _format_rag_result(name, result, lines,
                               embedded=embed_fn is not None,
                               had_vectors=had_vectors)

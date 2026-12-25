@@ -232,6 +232,8 @@ export const REMEDIES = {
     { "to": "remedy.setting", "key": "voice_stt_model", "group": "plugins", "may": "settings", "says": [
       ", or set a different model: localm config voice_stt_model tiny",
       ", or use a smaller model (localm config voice_stt_model tiny)"] },
+    { "to": "remedy.goneFolders", "says": [
+      "If they are gone for good, localm removes them under \"info\" in the row of the collection on the Knowledge page"] },
     { "to": "remedy.setting", "key": "comfy_workdir", "group": "media", "may": "owner", "says": [
       "Point localm at your ComfyUI install so it can start it for you: localm config comfy_workdir \"<path-to-your-ComfyUI-folder>\""] },
     { "to": "remedy.setting", "key": "comfy_launch_cmd", "group": "media", "may": "owner", "says": [
