@@ -358,7 +358,7 @@ def test_wan_umt5_is_never_given_to_flux_nor_t5xxl_to_wan(flux_set):
     assert m["ctx"]["t5xxl_path"] == str(flux_set["umt5-xxl-encoder-Q4_K_M"])
     assert m["ctx"]["vae_path"] == str(flux_set["wan_2.1_vae"])
     assert m["ctx"]["diffusion_flash_attn"] is True
-    assert m["defaults"].flow_shift == 3.0
+    assert m["defaults"].flow_shift == 8.0
 
 
 def test_a_component_chosen_as_the_model_is_refused_with_a_reason(flux_set):

@@ -177,9 +177,50 @@ def test_the_window_follows_the_theme_windows_gives_apps(light, want):
         c = window_tk.THEMES[want]
         assert root.cget("bg") == c["bg"] and shown.text.cget("fg") == c["text-dim"]
         assert shown.heading.cget("fg") == c["text"]
-        assert shown.again.cget("bg") == c["accent"] and shown.cancel.cget("fg") == c["text-dim"]
-        assert shown.cancel.master.cget("bg") == c[window_tk.EDGE[want]]
-        assert window_tk.EDGE == {"dark": "text-dim", "light": "border"}
+        assert shown.again.cget("bg") == c["bg"] and shown.cancel.cget("fg") == c["text-dim"]
+        shown.close()
+
+
+def test_the_buttons_are_rounded_alike_change_under_the_mouse_and_take_the_keyboard():
+    with allow_window():
+        root = _tk_root()
+        root.geometry("+-4000+-4000")
+        root.deiconify()
+        answers: list = []
+        shown = window_tk.UpdateWindow(root, answers.append, which="light")
+        shown.ask("Still held.")
+        root.update()
+        c, buttons = window_tk.THEMES["light"], (shown.again, shown.cancel)
+
+        def height(b) -> int:
+            return int(root.tk.call("image", "height", root.tk.splitlist(b.cget("image"))[0]))
+
+        def pixel(b, x: int, y: int) -> tuple:
+            return tuple(root.tk.call(root.tk.splitlist(b.cget("image"))[0], "get", x, y))
+
+        def rgb(colour: str) -> tuple:
+            return tuple(bytes.fromhex(colour[1:]))
+        assert shown.question.cget("fg") == c["text"]
+        assert height(shown.again) == height(shown.cancel) > 30
+        assert shown.again.cget("font") == shown.cancel.cget("font")
+        for button in buttons:
+            assert pixel(button, 0, 0) == rgb(c["bg"]), "the corner is not rounded away"
+        assert pixel(shown.again, 2, height(shown.again) // 2) == rgb(c["accent"])
+        assert pixel(shown.cancel, 0, height(shown.cancel) // 2) == rgb(c["border"])
+        for button in buttons:
+            rest = button.cget("image")
+            button.event_generate("<Enter>")
+            assert button.cget("image") != rest
+            button.event_generate("<Leave>")
+            assert button.cget("image") == rest
+        for button, key in ((shown.again, "<Return>"), (shown.cancel, "<space>")):
+            shown.ask("Still held.")
+            button.focus_force()
+            root.update()
+            before = len(answers)
+            button.event_generate(key)
+            _pump(root, lambda n=before: len(answers) > n)   # Tk presses 100 ms after Space
+        assert answers == [window_tk.AGAIN, window_tk.CANCEL]
         shown.close()
 
 
@@ -230,6 +271,7 @@ def test_the_window_uses_the_design_of_the_gui():
         assert float(css[name]["font-size"].removesuffix("px")) == window_tk.SIZES[name]
     for name in ("primary", "secondary"):
         assert css[name]["padding"] == "{}px {}px".format(*window_tk.PADDING[name])
+        assert css[name]["border-radius"] == f"{window_tk.RADIUS}px"
     assert css["primary"]["color"] == window_tk.ON_ACCENT
     assert css["primary"]["background"] == "var(--accent)"
 

@@ -247,8 +247,12 @@ def test_chat_route_attaches_memory_header_non_streaming(env):
     assert payload["items"][0]["id"] == "rec1"
 
 
-def test_chat_route_attaches_memory_header_streaming(env):
+@pytest.mark.parametrize("grace_s", [30.0, 0.0])
+def test_chat_route_sends_the_memory_note_with_a_stream(env, monkeypatch, grace_s):
+    """As a response header, or inside the stream when that opened before the preparation ended."""
+    from localm.inference import http_server as hs
     from localm.inference.http_server import create_app
+    monkeypatch.setattr(hs, "PREP_STATUS_GRACE_S", grace_s)
     app = create_app(_echo_engine())
     _make_plugin(env / "plugins", "memstash", MEMSTASH_PLUGIN)
     _install(app, env / "plugins", "memstash")
@@ -257,8 +261,11 @@ def test_chat_route_attaches_memory_header_streaming(env):
                    json={"model": "m", "stream": True,
                          "messages": [{"role": "user", "content": "units?"}]})
     assert r.status_code == 200
-    blob = r.headers.get("X-Localm-Memory")
-    assert blob, "streaming route did not attach the X-Localm-Memory header"
+    header = r.headers.get("X-Localm-Memory")
+    sent = [json.loads(line[6:]) for line in r.text.splitlines() if line.startswith("data: {")]
+    inside = [c["localm_headers"]["X-Localm-Memory"] for c in sent if "localm_headers" in c]
+    assert (bool(header), len(inside)) == ((True, 0) if grace_s else (False, 1))
+    blob = header or inside[0]
     assert json.loads(blob)["n"] == 1
 
 

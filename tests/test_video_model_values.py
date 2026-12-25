@@ -28,7 +28,7 @@ WAN22_A14B_IMAGE = dict(WAN21_T2V, **{_PATCH: (5120, 36, 1, 2, 2)})
 
 # shapes, with a high-noise model -> steps, CFG, size, flow shift, fps, boundary
 VALUES = {
-    "wan2.1-1.3b": (WAN21_T2V, False, (30, 6.0, 832, 480, 3.0, 16, None)),
+    "wan2.1-1.3b": (WAN21_T2V, False, (30, 6.0, 832, 480, 8.0, 16, None)),
     "wan2.1-14b": (WAN21_T2V_14B, False, (30, 5.0, 832, 480, 3.0, 16, None)),
     "wan2.1-14b-image": (WAN21_I2V, False, (30, 5.0, 832, 480, 3.0, 16, None)),
     "wan2.2-5b": (WAN22_5B, False, (30, 5.0, 1280, 704, 5.0, 24, None)),

@@ -104,16 +104,17 @@ The two memory tools refuse in privacy mode, which is the default. Set **What is
 | Tool | What it does | |
 |---|---|---|
 | `list_models` | Your models with size and source | reads |
-| `search_models` | Searches Hugging Face for GGUF models | reads |
-| `list_model_files` | The files of a repository, and whether each fits your graphics card | reads |
-| `pull_model` | Downloads a model, adds it under `name` and loads it, unless the call says `load: false` | |
+| `search_models` | Searches Hugging Face for GGUF models. `source: civitai` searches CivitAI for picture models and their parts. | reads |
+| `list_model_files` | The files of a repository, and whether each fits your graphics card, or the files of a CivitAI version | reads |
+| `pull_model` | Downloads a model and adds it under `name`. A chat model is loaded too, unless the call says `load: false`. | |
 | `setup_embeddings` | Downloads the embedding model for `embed`, memory and document search, and adds it to your list. | |
 | `remove_model` | Takes a model off the list and deletes its file if it is in LocaLM's own models folder. `delete_file` also deletes one in a shared folder. | deletes |
 
-`pull_model` accepts only a repository you already have a model from, `bartowski/Qwen2.5-7B-Instruct-GGUF` and
-`TheBloke/Mixtral-8x7B-v0.1-GGUF`. For any other, run `localm pull` yourself first. If the
-[model scan](models.md) finds something or cannot check everything, the model is added but not loaded. `keep_anyway: true`
-loads it all the same.
+`pull_model` takes any Hugging Face repository (`owner/name`) and any CivitAI version (`civitai:VERSION`). CivitAI files in older formats,
+such as `.ckpt`, need `legacy_formats: true`, because they can run code when they are loaded. LocaLM checks such a file before it adds it,
+and leaves it out when it finds something. If the
+[model scan](models.md) finds something or cannot check everything, any other model is added but not loaded. `keep_anyway: true`
+adds or loads it all the same.
 
 ### LocaLM itself
 
@@ -188,7 +189,7 @@ absolute path must be inside `mcp-images` or `gui_images` there.
 
 ## What uses the internet
 
-- `search_models` and `list_model_files` ask Hugging Face.
+- `search_models` and `list_model_files` ask Hugging Face or CivitAI.
 - `pull_model` and `setup_embeddings` download models. With **Network access** on **Allow**, `embed` and `memory_recall` also download the
   embedding model if it is missing.
 - `install_plugin` installs Python packages, and for `voice` also a speech model.
