@@ -795,8 +795,6 @@ def _sync_models_folder(console) -> None:
             _bits.append(f"{_sync.restored} restored")
         if _sync.pruned:
             _bits.append(f"{_sync.pruned} pruned")
-        if _sync.backfilled:
-            _bits.append(f"{_sync.backfilled} metadata backfilled")
         if _bits:
             console.print(f"[dim]Models folder synced: {', '.join(_bits)}.[/dim]")
     if _sync.note:
