@@ -40,8 +40,7 @@ APPLIER = Path("localm") / "update_mechanism" / "applier.py"
 #: an MCP server is started again by its client (``localm mcp``, and one the coder runs).
 COMES_BACK = frozenset({"mcp", "mcp server"})
 #: The purposes of the helpers a server starts and starts again when it needs them: its
-#: crash watchdog and its freeze helper (at every server start), the coder's syntax checker, the worker
-#: process of a loaded model and the graphics memory probe (at a load), and the media
+#: crash watchdog and freeze helper (at server start), the syntax checker, a loaded model's worker and probe, and the media
 #: runtimes it launches for a generation (a KoboldCpp with its exit watcher, a ComfyUI).
 #: One whose parent is a server that restarts into the update ends with that server; the
 #: restarted server starts it again, a generation running in it excepted.
@@ -428,7 +427,6 @@ def other_processes(root) -> list:
         above = by_key.get(tuple(e.parent or ()))
         up = above.parent if above and not above.recorded else e.parent
         return f"{up[0]}-{up[1]}" if up else None
-
     return [{"key": _key(e), "pid": e.pid, "purpose": e.purpose, "parent": starter(e)} for e in running
             if e.recorded and (e.pid, e.start) not in skip and not started_by_me(e)]
 
