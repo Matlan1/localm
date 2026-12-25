@@ -22,7 +22,7 @@
  "localm/model_manager/gguf.py": {"terminal": 1, "piece": 2},
  "localm/model_manager/missing_packages.py": {"terminal": 1},
  "localm/model_manager/model_scan.py": {"terminal": 9},
- "localm/model_manager/pull.py": {"piece": 3},
+ "localm/model_manager/pull.py": {"terminal": 1, "piece": 3},
  "localm/model_manager/registry.py": {"terminal": 7, "piece": 2},
  "localm/plugins/builtin/coder/plug.py": {"terminal": 3},
  "localm/plugins/builtin/image/plug.py": {"terminal": 1},

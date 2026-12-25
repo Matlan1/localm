@@ -15,7 +15,7 @@
  "localm/media/managed_comfy.py": 2,
  "localm/media/sdcpp/pairing.py": 3,
  "localm/media/sdcpp/runtime.py": 1,
- "localm/model_manager/pull.py": 7,
+ "localm/model_manager/pull.py": 9,
  "localm/model_manager/registry.py": 5,
  "localm/netname.py": 1,
  "localm/plugins/coder/agent/execution.py": 1,

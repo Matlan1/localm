@@ -194,6 +194,8 @@ function _syncViewOptControls() {
 // edit. {spec, type} - the Add handler attaches model_type only while spec
 // still matches exactly what was prefilled.
 let pendingPullTypeHint = null;
+// The CivitAI file in an older format chosen in the search: {spec, name, virus, pickle}.
+let pendingLegacyPull = null;
 
 // The source as pulled: "hf:owner/repo", followed by "@revision" when the model was pulled at a named branch, tag or commit.
 function modelSourceText(m) {
@@ -1619,6 +1621,15 @@ function civitaiScanBadge(status) {
   return badge;
 }
 
+// What CivitAI's own scans of a file say: {virus, pickle}, each "Success", "Danger" or
+// anything else for a scan without a result.
+function civitaiCheckText({ virus, pickle }) {
+  const found = [[virus, "models.civitai.foundVirus"], [pickle, "models.civitai.foundCode"]]
+    .filter(([result]) => result === "Danger").map(([, key]) => t(key));
+  if (found.length) return t("models.civitai.checkFound", { what: found.join(", ") });
+  return t(virus === "Success" && pickle === "Success" ? "models.civitai.checkNothing" : "models.civitai.checkNone");
+}
+
 export async function discoverCivitaiFiles(versionId, filesBox, btn) {
   if (filesBox.childElementCount) {            // toggle collapse
     filesBox.replaceChildren();
@@ -1649,6 +1660,9 @@ export async function discoverCivitaiFiles(versionId, filesBox, btn) {
       const pull = el("button", "btn-secondary", t("models.disc.pullButton"));
       pull.onclick = () => {
         $("pull-spec").value = `civitai:${versionId}:${f.id}`;
+        pendingLegacyPull = !f.legacy ? null
+          : { spec: $("pull-spec").value, name: f.name || String(f.id),
+              virus: f.virusScanResult, pickle: f.pickleScanResult };
         $("pull-name").value = (f.name || `civitai-${versionId}`).replace(/\.[^.]+$/, "");
         const nameInput = $("pull-name");
         if (typeof nameInput.scrollIntoView === "function") {
@@ -4525,6 +4539,14 @@ $("pull-start").onclick = async () => {
   if (pendingPullTypeHint && pendingPullTypeHint.spec === spec) {
     payload.model_type = pendingPullTypeHint.type;
     payload.type_is_hint = true;
+  }
+  if (pendingLegacyPull && pendingLegacyPull.spec === spec) {
+    const go = await confirmDangerAsync(
+      t("models.civitai.legacyTitle", { name: pendingLegacyPull.name }),
+      t("models.civitai.legacyBody", { check: civitaiCheckText(pendingLegacyPull) }),
+      t("models.civitai.legacyConfirm"));
+    if (!go) return;
+    payload.legacy_formats = true;
   }
   await runPull(payload);
 };

@@ -333,6 +333,7 @@ localm pull civitai:135867                       # a CivitAI version
 | `--redownload` | Downloads again and replaces the file once the new one is complete | |
 | `--store copy`, `--store move` | For a path on your disk: copies or moves it into the models folder | stays in place |
 | `--keep-anyway` | Keeps a model in which the [scan](#localm-scan) found something, without asking | asks |
+| `--legacy-formats` | CivitAI: also downloads a file in an [old format](managing-models.md#civitai) that can contain code | refused |
 | `--list-interrupted` | Lists downloads that stopped early | |
 | `--resume [ID]` | Continues one of them | the only one, or asks |
 | `--delete-interrupted ID` | Deletes its data | |
