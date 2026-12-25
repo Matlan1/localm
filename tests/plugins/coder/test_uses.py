@@ -192,6 +192,26 @@ def test_a_header_is_read_as_c_or_as_cpp_whichever_reads_more(text, kinds):
     assert _kinds(_find(text, ".h")) == kinds
 
 
+@pytest.mark.parametrize("ending, text, kinds", [
+    (".cpp", "void S::set(int v) {\n emit total(v);\n Q_EMIT total(v);\n}\n", [(2, "other"), (3, "other")]),
+    (".c", "int total(int a) { return a; }\nvoid f(int a) {\n  BEGIN\n  total(a);\n  END\n}\n", [(1, "declared"), (4, "other")]),
+    (".c", "#define total(p, h) for (;;)\nint f() { int n;\n total(p, h) {\n n++; }\n}\n", [(1, "declared"), (3, "other")]),
+    (".cpp", "total(Cart, one) { x(); }\n", [(1, "other")]),
+    (".cpp", "struct total {\n total() {}\n template <class U> total(U u) {} };\n", [(1, "declared"), (2, "declared"), (3, "declared")]),
+    (".cpp", "#ifdef X\nint total(int a);\n#endif\nint total(int a) { return a; }\n", [(2, "declared"), (4, "declared")]),
+    (".h", "class S { signals: void total(int v); };\n", [(1, "declared")])])
+def test_a_macro_before_a_call_or_a_block_is_no_declaration(ending, text, kinds):
+    found = _find(text, ending)
+    assert [place for place in _kinds(found) if place[1] != "called"] == [place for place in kinds if place in _kinds(found)]
+    assert all(place in _kinds(found) or (place[0], "called") in _kinds(found) for place in kinds)
+    assert [use.line for use in found if use.kind == "declared"] == [line for line, kind in kinds if kind == "declared"]
+
+
+def test_a_default_export_says_so():
+    found = _find("export default function total() {}\n", ".js") + _find("function total() {}\nexport default total;\n", ".ts")
+    assert [use.word for use in found] == ["default export", "", "default export"]
+
+
 # --- lines and names --------------------------------------------------------
 
 @pytest.mark.parametrize("text, line", [
@@ -265,6 +285,13 @@ def test_the_clock_is_asked_all_the_time(ending, text):
     asked = [time.monotonic()]
     uses.find(text.encode(), ending, "total", lambda: bool(asked.append(time.monotonic())), 60)
     assert len(asked) > 10_000
+
+
+def test_a_name_declared_in_thousands_of_classes_takes_no_long_time():
+    text = "".join(f"class C{n}(Base):\n    def total(self): pass\n" for n in range(6000)) + "x.total()\n"
+    start = time.monotonic()
+    found = _find(text, ".py")
+    assert len(found) == 6001 and found[-1].kind == "called" and found[0].word == "base Base" and time.monotonic() - start < 6
 
 
 def test_of_too_many_places_one_more_than_the_most_comes_back():

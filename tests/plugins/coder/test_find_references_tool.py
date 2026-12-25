@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
+import time
 from pathlib import Path
 from unittest.mock import patch
 
@@ -18,6 +20,7 @@ from localm.plugins.coder.patch_overlay import PatchOverlay
 from localm.plugins.coder.prompts import _rules_section
 from localm.plugins.coder.tools import references
 from localm.plugins.coder.tools.references import _name_of, tool_find_references
+from localm.plugins.coder.uses import Use
 
 
 class _Stub:
@@ -113,10 +116,15 @@ _DECLARED = {
 # the words the answer has for it.
 _BESIDE = {
     "nothing else": ({}, {}, False, ""),
+    "localm's own sessions": ({".localcoder/sessions/s1.md": "total UserCard"}, {}, False, ""),
+    "build output": ({"build/x.js": "total UserCard", "app/env/x.py": "total UserCard"}, {}, False,
+                     "Left out, but they hold the name: app/env/x.py, build/x.js"),
     "packages": ({"node_modules/x.js": "total UserCard", ".env2/pyvenv.cfg": "", ".env2/a.py": "total UserCard"}, {}, False, ""),
     "another project": ({".trees/x/.git": "gitdir: x", ".trees/x/a.py": "total UserCard"}, {}, False, ""),
     "hidden without it": ({".github/w.yml": "a"}, {}, False, ""),
-    "binary": ({"a.bin": "\0 total UserCard"}, {}, False, "binary files hold the name: a.bin"),
+    "binary": ({"a.sql": "\0 total UserCard"}, {}, True, "binary files hold the name: a.sql"),
+    "hidden template": ({".hid/page.phtml": "<?= total(UserCard) ?>"}, {}, True, "hidden or ignored files hold the name: .hid/page.phtml"),
+    "hidden and large": ({".hid/a.txt": "x" * 3000 + " total UserCard"}, {}, True, "hidden or ignored files hold the name: .hid/a.txt"),
     "hidden": ({".github/w.yml": "run: total UserCard"}, {}, True, "hidden or ignored files hold the name: .github/w.yml"),
     "ignored": ({".gitignore": "gen\n", "gen/a.txt": "total UserCard"}, {}, True, "hidden or ignored files hold the name: gen/a.txt"),
     "large": ({"a.txt": "x" * 3000 + " total UserCard"}, {}, True, "the search is not complete"),
@@ -131,19 +139,20 @@ def test_every_language_has_its_declarations_here():
 
 
 def _said(root: Path, name: str, **args) -> str:
-    """What is said about a declared name without a use: "" for "No use of it was found.",
-    else why that is not known."""
+    """What the answer for a declared name without a use names as a place where one may be,
+    "" for nothing. It says what was done and never that the name is not used."""
     text = tool_find_references(root, name, **args).output
-    assert "Only its declaration was found." in text, text
-    assert "This does not mean that it can be deleted:" in text and "grep for it first." in text
-    why = re.search(r"It is not known whether it is used: (.*)\. This does not", text)
-    assert ("No use of it was found." in text) == (why is None)
-    return why[1] if why else ""
+    assert re.search(r"Besides its declaration, the name stands (nowhere|only in comments) in the \d+ files searched\.", text), text
+    assert text.endswith("This search goes by the name. It does not see what the language, a library or another name calls, "
+                         "nor installed packages. Look for those too before you delete it.")
+    assert not re.search(r"(?i)no use|not used|unused|can be deleted|safe", text)
+    more = re.search(r"There may be uses that are not listed: (.*)\.\n", text)
+    return more[1] if more else ""
 
 
 @pytest.mark.parametrize("beside", _BESIDE)
 @pytest.mark.parametrize("ending", _DECLARED)
-def test_no_use_was_found_is_said_only_when_that_is_known(tmp_path, monkeypatch, ending, beside):
+def test_what_was_searched_is_said_and_what_may_hold_more(tmp_path, monkeypatch, ending, beside):
     monkeypatch.setattr(references, "MAX_TREE_SITTER_BYTES", 2000)
     files, args, unsure, words = _BESIDE[beside]
     for at, declared in enumerate(_DECLARED[ending]):
@@ -159,7 +168,6 @@ def test_no_use_was_found_is_said_only_when_that_is_known(tmp_path, monkeypatch,
     ("total", ("a.kt", "class A { val total = 1 }"), ("B.java", "int f(A a) { return a.getTotal(); }"), "getTotal in B.java"),
     ("getTotal", ("A.java", "class A { int sum; int getTotal() { return sum; } }"), ("b.kt", "val x = A().total"), "total in b.kt"),
     ("total", ("a.scala", "class A { def total = 1 }"), ("b.scala", "class B { def total_=(v: Int) = {} }"), "total_= in b.scala"),
-    ("total", ("a.swift", "class A { var total = 1 }"), ("b.m", "[a setTotal:1];"), "setTotal in b.m"),
     ("UserCard", ("a.ts", "export class UserCard {}"), ("b.vue", "<user-card />"), "user-card in b.vue"),
     ("UserCard", ("a.rb", "class UserCard; end"), ("b.rb", "has_many :user_cards"), "user_card in b.rb"),
     ("__total", ("a.py", "class A:\n    def __total(self): pass"), ("b.py", "a._A__total()"), "_ClassName__total in b.py")])
@@ -182,9 +190,17 @@ def test_another_spelling_counts_only_where_it_occurs(tmp_path, name, declared, 
     (".swift", "class A { override func total() {} }", "class A { @discardableResult func total() -> Int { 1 } }"),
     (".scala", "class A { @Test def total = 1 }", "class A { @deprecated def total = 1 }"),
     (".cpp", "struct A { int total() override { return 1; } };", "struct A { int total() { return 1; } };"),
-    (".py", "class A(Model):\n    def total(self): pass", "class A(Own):\n    def total(self): pass\nclass Own: pass"),
-    (".java", "class A implements Priced { public int total() { return 1; } }", "class A implements Own { public int total() { return 1; } }\ninterface Own {}"),
-    (".rs", "impl Display for A { fn total() {} }", "impl Own for A { fn total() {} }\ntrait Own {}"),
+    (".py", "class A(Model):\n    def total(self): pass", "class A:\n    def total(self): pass"),
+    (".py", "class Own(Model): pass\nclass A(Own):\n    def total(self): pass", "class A(object):\n    def total(self): pass"),
+    (".java", "class A implements Priced { public int total() { return 1; } }", "class A { public int total() { return 1; } }"),
+    (".rs", "impl Display for A { fn total() {} }", "impl A { fn total() {} }"),
+    (".py", "@app.get('/x')\n# all\ndef total(): pass", "@functools.lru_cache(maxsize=1)\n# all\ndef total(): pass"),
+    (".py", "@registry.serializer('x')\ndef total(): pass", "def total(base, override=None): \"Values override (the) rest.\""),
+    (".cs", "class A { [Obsolete, HttpPost] public void total() {} }", "class A { [Obsolete(\"x\"), Serializable] public void total() {} }"),
+    (".cs", "class A { [OnDeserialized] void total() {} }", "class A { void total() {} }"),
+    (".ts", "export default function total() {}", "export function total() {}"),
+    (".rb", "def total; end\nx.send(name)", "def total; end\nx.send_all(name)"),
+    (".js", "function total() {}\nx.run = k => this[k]();", "function total() {}\nws.send(message);"),
     (".py", "def total(): pass\ndef f(x, k): return getattr(x, 'to' + k)()", "def total(): pass\ndef f(x): return getattr(x, 'other')()"),
     (".js", "class A { total() {} run(k) { return this[k](); } }", "class A { total() {} run(k) { return this.list; } }"),
     (".php", "<?php class A { function total() {} function f($k) { return $this->$k(); } }", "<?php class A { function total() {} function f($k) { return $this->b($k); } }")])
@@ -220,7 +236,9 @@ def test_too_many_places_are_summed_up(tmp_path):
     ("router.Handle", ("Handle", "router")), (" save! ", ("save!", "")), ("a?.b", ("b", "a")), ("Cart#total", ("total", "Cart")), ("()", ("", "")),
     ("$format", ("$format", "")), ("Apply<Order>", ("Apply", "")), ("R.Apply<List<T>>()", ("Apply", "R")), ("Box<T>.Put", ("Put", "Box")),
     ("`total`", ("total", "")), ("'total'", ("total", "")), ("Cart.total=", ("total", "Cart")), ("~Cart", ("Cart", "")), ("@total", ("total", "")),
-    ("V::operator+", ("", "")), ("operator()", ("", "")), ("operator/", ("", "")), ("operators", ("operators", "")), ("user-card", ("user-card", "")), ("total_=", ("total_", ""))])
+    ("V::operator+", ("", "")), ("operator()", ("", "")), ("operator/", ("", "")), ("operators", ("operators", "")), ("user-card", ("user-card", "")), ("total_=", ("total_", "")),
+    ("def total", ("total", "")), ("async def total(x):", ("total", "")), ("class Cart", ("Cart", "")), ("shop/cart.py:total", ("total", "")),
+    ("src\\cart.py:Cart.total", ("total", "Cart")), ("define", ("define", "")), ("functional", ("functional", ""))])
 def test_a_symbol_is_understood_as_it_is_written(symbol, name):
     assert _name_of(symbol) == name
 
@@ -229,6 +247,14 @@ def test_a_symbol_is_understood_as_it_is_written(symbol, name):
 def test_what_is_no_name_is_refused(tmp_path, symbol):
     result = tool_find_references(tmp_path, symbol)
     assert not result.ok and "needs the name of a function" in result.output
+
+
+def test_the_name_of_a_file_is_no_name_to_ask_for(tmp_path):
+    _project(tmp_path, shop__util_dot_py="def total(): pass\n", router_dot_go="func (r *Router) go() {}\n")
+    for name in ("util.py", "shop/util.py"):
+        result = tool_find_references(tmp_path, name)
+        assert not result.ok and f"{name} looks like a file." in result.output and "grep for util" in result.output
+    assert "1 declaration(s)" in tool_find_references(tmp_path, "Router.go").output
 
 
 def test_marks_of_a_model_in_a_line_do_not_reach_the_answer(tmp_path):
@@ -271,7 +297,7 @@ def test_when_the_time_is_over_the_answer_says_so(tmp_path, monkeypatch):
     _project(tmp_path, **{f"m{n}_dot_txt": "nothing\n" for n in range(9)})
     result = tool_find_references(tmp_path, "total")
     assert "NOT COMPLETE: 6 file(s) were left when the time was over." in result.output
-    assert "It is not known whether it is used: the search is not complete." in result.output
+    assert "There may be uses that are not listed: the search is not complete." in result.output
     assert result.truncated and [w["code"] for w in result.warnings] == ["search_cut"]
 
 
@@ -282,6 +308,29 @@ def test_a_large_file_is_named_only_when_it_holds_the_name(tmp_path, monkeypatch
     result = tool_find_references(tmp_path, "total")
     assert "hold the name and are too large: with.js." in result.output and "ok.js:1" in result.output
     assert "without.js" not in result.output and "binary files hold the name: big.wasm" in result.output
+
+
+def test_a_cut_look_into_hidden_files_is_said(tmp_path, monkeypatch):
+    _project(tmp_path, a_dot_py="def total(): pass\n", _dot_github__w_dot_yml="a\n")
+    assert _said(tmp_path, "total") == ""
+    monkeypatch.setattr(references, "_ASIDE_S", -1.0)
+    assert _said(tmp_path, "total") == "hidden or ignored files hold the name: not all were looked into"
+
+
+def test_a_name_with_other_letters_is_found_in_an_old_encoding_or_that_is_said(tmp_path):
+    _write(tmp_path, {"a.php": "<?php function gr\u00f6\u00dfe() {}\nfunction \u00d6lpreis() {}\n"})
+    (tmp_path / "b.php").write_bytes("<?php gr\u00f6\u00dfe();\n".encode("cp1252"))
+    (tmp_path / "c.php").write_bytes("<?php // \u0446\u0435\u043d\u0430\n".encode("cp1251"))
+    text = tool_find_references(tmp_path, "gr\u00f6\u00dfe").output
+    assert "b.php:1: <?php gr\u00f6\u00dfe();" in text and "in an old encoding, not searched for this name: c.php." in text
+    assert "a.php:2" in tool_find_references(tmp_path, "\u00d6lpreis").output
+
+
+def test_many_owners_of_one_name_take_no_long_time():
+    search = references._Search("get", "")
+    search.found = [(f"m{n}.py", Use(1, "declared", "", f"shop.C{n}", "", "")) for n in range(20_000)]
+    start = time.monotonic()
+    assert len(search._things()) == 20_000 and time.monotonic() - start < 5
 
 
 def test_a_file_that_never_ends_is_named_and_the_others_stay(tmp_path, monkeypatch):
@@ -343,14 +392,22 @@ def test_a_folder_that_is_left_out_is_searched_when_it_is_named(tmp_path, folder
     assert "no file was searched, use grep" in tool_find_references(tmp_path / "empty", "total").output
 
 
-def test_a_link_is_not_followed_and_that_is_said(tmp_path):
-    _project(tmp_path, p__a_dot_py="x = 1\n", lib__b_dot_py="total(1)\n")
+def _link(at: Path, target: Path) -> None:
+    """A link to the folder *target* at *at*, on Windows a junction where links are not allowed."""
+    at.parent.mkdir(parents=True, exist_ok=True)
     try:
-        (tmp_path / "p" / "lib").symlink_to(tmp_path / "lib", target_is_directory=True)
+        at.symlink_to(target, target_is_directory=True)
     except OSError:
-        pytest.skip("this account may not make links")
-    text = tool_find_references(tmp_path / "p", "total").output
-    assert "link(s) not followed: lib." in text and "b.py" not in text
+        import _winapi
+        _winapi.CreateJunction(str(target), str(at))
+
+
+def test_links_are_not_followed_anywhere(tmp_path):
+    _project(tmp_path, p__a_dot_py="def total(): pass\n", p___dot_gitignore="gen\n", out__b_dot_py="total(1)\n")
+    for at in (".cache2/ext", "gen/ext", "build/ext", "lib"):
+        _link(tmp_path / "p" / at, tmp_path / "out")
+    assert _said(tmp_path / "p", "total") == "link(s) not followed: lib"
+    assert "b.py" not in tool_find_references(tmp_path / "p", "total").output
 
 
 def test_a_file_that_takes_too_long_to_read_as_code_is_text(tmp_path, monkeypatch):
@@ -359,11 +416,19 @@ def test_a_file_that_takes_too_long_to_read_as_code_is_text(tmp_path, monkeypatc
     assert "5000 in text or in code" in result.output and "Read as text, not as code: a.java" in result.output
 
 
-def test_localms_own_files_are_counted_not_shown(tmp_path, monkeypatch):
-    _project(tmp_path, keys_dot_json="total\n", a_dot_py="total(1)\n")
-    monkeypatch.setattr(references.data_guard, "protected_file", lambda path, targets=None: path.name == "keys.json")
-    text = tool_find_references(tmp_path, "total").output
-    assert "1 file(s) with localm's own keys or settings" in text and "keys.json" not in text
+def test_nothing_of_localms_own_files_shows(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOCALM_HOME", str(tmp_path / "data"))
+    _write(tmp_path, {"a.py": "def total(): pass\n", "data/auth.key": "lk_Ab7Zq9", "data/config.json": "{\"t\": \"tok_Q1\"}",
+                      "data/sessions.json": "x" * 5000 + " total"})
+    monkeypatch.setattr(references, "MAX_TREE_SITTER_BYTES", 2000)
+
+    def answer(name: str) -> str:
+        return tool_find_references(tmp_path, name).output.replace(name, "NAME")
+    assert answer("lk_Ab") == answer("lk_Ax") == answer("tok_Q") == answer("tok_X")
+    assert "3 file(s) with localm's own keys or settings were not searched." in answer("lk_Ab")
+    assert "data/" not in answer("total") and _said(tmp_path, "total") == ""
+    (tmp_path / ".gitignore").write_text("data\n", encoding="utf-8")
+    assert answer("lk_Ab") == answer("lk_Ax") and "data/" not in answer("total") and "lk_" not in answer("lk_A")
 
 
 # --- the ways to it ------------------------------------------------------------
@@ -387,10 +452,14 @@ def test_a_path_out_of_the_project_or_to_nothing_is_refused(tmp_path, path):
 
 
 def test_a_restricted_session_searches_only_its_folder(tmp_path):
-    agent = _agent(_project(tmp_path, **_SHOP), scope="src/**")
+    _write(_project(tmp_path, **_SHOP), {".github/w.yml": "total\n", "build/x.js": "total()\n"})
+    _link(tmp_path / "private" / "acme", tmp_path / "src")
+    _link(tmp_path / "src" / "linked", tmp_path / "src")
+    agent = _agent(tmp_path, scope="src/**")
     text = _call(agent, symbol="total").output
     assert "src/bill.cc:1" in text and "only the files of this session's scope were searched" in text
-    assert not any(name in text for name in ("cart.h", "README.md", "page.phtml"))
+    assert "link(s) not followed: src/linked." in text
+    assert not any(name in text for name in ("cart.h", "README.md", "page.phtml", "w.yml", "x.js", "acme"))
     assert not _call(agent, symbol="total", path="page.phtml").ok
     assert "src/bill.cc:1" in _call(agent, symbol="total", path="src/bill.cc").output
 
@@ -401,6 +470,22 @@ def test_patch_mode_searches_the_captured_changes(tmp_path):
     overlay.record(tmp_path / "new.py", "total(3)\n")
     text = tool_find_references(tmp_path, "total", _overlay=overlay).output
     assert "b.py:1" in text and "new.py:1: total(3)" in text and "a.py" not in text.replace("b.py", "")
+
+
+def test_patch_mode_sees_captured_changes_of_hidden_files(tmp_path):
+    _write(tmp_path, {"a.py": "def total(): pass\n", ".github/v.py": "x\n", ".github/w.py": "total()\n"})
+    overlay = PatchOverlay(tmp_path)
+    overlay.record(tmp_path / ".github/v.py", "total()\n")
+    overlay.record(tmp_path / ".github/w.py", "x\n")
+    assert _said(tmp_path, "total", _overlay=overlay) == "hidden or ignored files hold the name: .github/v.py"
+
+
+def test_a_file_git_tracks_in_a_left_out_folder_is_searched(tmp_path):
+    _write(tmp_path, {"a.py": "def total(): pass\n", "app/build/run.py": "total()\n", ".github/w.yml": "total\n", "node_modules/x.js": "total()\n"})
+    for args in (("init", "-q"), ("add", "-f", ".")):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True)
+    text = tool_find_references(tmp_path, "total").output
+    assert "app/build/run.py:1: total()" in text and ".github/w.yml:1: total" in text and "node_modules/x" not in text
 
 
 def test_the_dispatch_hands_over_patch_mode(tmp_path):

@@ -18,7 +18,7 @@ from .languages.queries import QUERIES
 # The kinds of a place, in the order an answer shows them.
 DECLARED, CALLED, OTHER, TEXT, UNREAD, COMMENT = "declared", "called", "other", "text", "unread", "comment"
 
-_GRAMMARS = languages.grammars()
+GRAMMARS = languages.grammars()
 _DOLLAR = frozenset(languages.endings("syntax", "js"))
 
 # A name stands in one of these nodes ...
@@ -55,9 +55,13 @@ _ANNOUNCED = frozenset({"declaration", "field_declaration", "function_signature"
 _ANY_CASE = re.compile(r"\.ph(?:p\d?|tml)$")
 # A mark at a declaration, and those that only describe what they stand at.
 _MARK = re.compile(r"^(?:decorator|annotation|marker_annotation|attribute|attribute_list|attribute_item)$")
-_DESCRIBES = re.compile(r"static_?method|class_?method|property|setter|getter|dataclass|cache|wraps|context_?manager"
-                        r"|abstract|overload|final|deprecated|obsolete|inline|must_use|derive|allow|warn|\bdoc\b|\bcfg\b"
-                        r"|repr|suppress|null|jvm|serial|available|discardable|main_?actor|flags", re.I)
+_DESCRIBES = re.compile(r"staticmethod|classmethod|(?:cached_)?property|setter|getter|deleter|dataclass|(?:lru_)?cache"
+                        r"|wraps|(?:async)?contextmanager|abstractmethod|overload|final|deprecated|obsolete|inline|must_use"
+                        r"|derive|allow|warn|deny|doc|cfg|repr|suppress\w*|null\w*|notnull|nonnull|jvm\w+|serializable|serial"
+                        r"|available|discardableresult|mainactor|flags|safevarargs|functionalinterface", re.I)
+_CLASS_LIKE = re.compile(r"^(?:class|struct|impl|object|interface|enum|trait|protocol|record)\w*(?<!body)(?<!list)$")
+# What a C or C++ function cannot be declared in.
+_INSIDE = re.compile(r"_statement$|^else_clause$")
 _NO_BASE = frozenset({"extends", "implements", "public", "private", "virtual", "object", "ABC", "Protocol"})
 # A string or comment longer than this in a file with errors is taken for unread code.
 _RUNAWAY_LINES = 40
@@ -85,11 +89,9 @@ def _written(name: str, ending: str) -> tuple[str, str]:
 
 
 def needle(name: str, ending: str) -> tuple[str, bool]:
-    """A text every file with *ending* that uses *name* holds, and whether capital and
-    small letters count alike in it (it is in small letters then)."""
+    """A text every file with *ending* that uses *name* holds, and whether its case does not count."""
     whole, short = _written(name, ending)
-    alike = bool(_ANY_CASE.search(ending))
-    return (short or whole).lower() if alike else (short or whole), alike
+    return short or whole, bool(_ANY_CASE.search(ending))
 
 
 def pattern(name: str, ending: str = "") -> re.Pattern[bytes]:
@@ -109,7 +111,7 @@ def other_spellings(name: str, ending: str, declared: Optional[str]) -> list[tup
     """How another file may write *name* that :func:`find` does not look for, when a file
     with *ending* declares it with the word *declared* (None: no declaration was found):
     the spelling, a pattern for it, and the ending of the files it stands in ("" for all)."""
-    key = _GRAMMARS.get(ending, ("",))[0]
+    key = GRAMMARS.get(ending, ("",))[0]
     big, humps = name[:1].upper() + name[1:], re.split(r"(?<=[a-z0-9])(?=[A-Z])", name)
     prop = re.sub(r"^(?:get|set|is)(?=[A-Z])", "", name)
     prop, tag, file = prop[0].lower() + prop[1:], "-".join(humps).lower(), "_".join(humps).lower()
@@ -117,7 +119,6 @@ def other_spellings(name: str, ending: str, declared: Optional[str]) -> list[tup
     ways = {
         "getter": [(f"{get}{big}", rf"\b{get}{re.escape(big)}\b", "") for get in ("get", "set", "is") if value],
         "setter": [(f"{name}_=", rf"\b{re.escape(name)}_=", ".scala")],
-        "setter call": [(f"set{big}", rf"\bset{re.escape(big)}\b", ".m")] if value else [],
         "property": [(prop, rf"\.{re.escape(prop)}\b(?!\s*\()", ".kt")] if name.endswith(prop[1:]) and prop != name else [],
         "tag": [(tag, rf"<{re.escape(tag)}\b", "")] if kind else [],
         "file": [(file, rf"\b{re.escape(file)}s?\b", "")] if kind else [],
@@ -126,28 +127,54 @@ def other_spellings(name: str, ending: str, declared: Optional[str]) -> list[tup
     return [way for which in (QUERIES[key].also if key else ()) for way in ways[which]]
 
 
-def _mark_at(node: Any, name: Any, data: bytes) -> str:
-    """The decorator, attribute or annotation at the declaration *node* of *name* through
-    which something may call it (``@router.get``), ``override``, or ``base`` and the names
-    its class is derived from. "" for none, and for a mark that only describes."""
+def _mark_at(node: Any, data: bytes) -> str:
+    """Through what the declaration *node* may be called without its name (``@router.get``, ``override``,
+    ``default export``, ``base Model``); "" for nothing, and for a mark that only describes."""
     near = [*node.children, *(child for part in node.children if part.type == "modifiers" for child in part.children)]
     before = node
-    while (before := before.prev_named_sibling) is not None and _MARK.search(before.type):
+    while (before := before.prev_named_sibling) is not None and (_MARK.search(before.type) or _COMMENT.search(before.type)):
         near.append(before)
     for one in near:
-        text = data[one.start_byte:min(one.end_byte, one.start_byte + 60)].decode("utf-8", "replace").split("(")[0]
-        if _MARK.search(one.type) and not _DESCRIBES.search(text):
-            return text.strip()
-    if re.search(rb"\boverride\b", data[node.start_byte:name.end_byte + 200].split(b"{")[0]):
+        if _MARK.search(one.type):
+            text = data[one.start_byte:min(one.end_byte, one.start_byte + 200)].decode("utf-8", "replace")
+            for name in re.sub(r"\([^()]*\)|\(.*", "", text, flags=re.S).strip("@#[]! \r\n").split(","):
+                if name.strip() and not _DESCRIBES.fullmatch(re.split(r"\.|::", name.strip())[-1]):
+                    return f"@{name.strip()}" if text[0] == "@" else f"[{name.strip()}]"
+    declarator = node.child_by_field_name("declarator") or node
+    if b"override" in (data[child.start_byte:child.end_byte] for child in (*near, *declarator.children)):
         return "override"
+    parent = node.parent
+    if parent is not None and _exports_default(parent):
+        return "default export"
     for _level in range(3):
-        node = node.parent or node
-        bases = [node.child_by_field_name("superclasses"), node.child_by_field_name("trait"),
-                 *(child for child in node.children if _BASE.search(child.type))]
-        named = re.findall(r"[A-Za-z_]\w*", " ".join(base.text.decode("utf-8", "replace") for base in bases if base))
-        if named := [name for name in dict.fromkeys(named) if name not in _NO_BASE]:
-            return " ".join(["base", *named[:5]])
+        if parent is None:
+            break
+        if _CLASS_LIKE.search(parent.type):
+            bases = [parent.child_by_field_name("superclasses"), parent.child_by_field_name("trait"),
+                     *(child for child in parent.children if _BASE.search(child.type))]
+            named = re.findall(r"[A-Za-z_]\w*", b" ".join(data[b.start_byte:b.end_byte] for b in bases if b).decode("utf-8", "replace"))
+            return " ".join(["base", *named[:5]]) if (named := [n for n in named if n not in _NO_BASE]) else ""
+        parent = parent.parent
     return ""
+
+
+def _exports_default(node: Any) -> bool:
+    return node.type == "export_statement" and any(child.type == "default" for child in node.children)
+
+
+def _is_macro(node: Any, name: Any, data: bytes) -> bool:
+    """Whether the C or C++ "declaration" *node* of *name* stands in a function, or has a body and no type."""
+    around = outer = node.parent
+    while around is not None and re.match(r"template_declaration|preproc_", around.type):
+        around = around.parent
+    while outer is not None and outer.type != "function_definition":
+        outer = outer.parent
+    inside = (around is not None and bool(_INSIDE.search(around.type))
+              and (outer is None or b"(" in data[outer.start_byte:node.start_byte].split(b"{")[0]))   # no class read as C
+    if node.type != "function_definition":
+        return inside and node.type == "declaration"
+    return inside or (node.child_by_field_name("type") is None and b"::" not in data[node.start_byte:name.start_byte]
+                      and (around is None or around.type != "field_declaration_list"))
 
 
 def last_name(node: Any) -> Any:
@@ -212,6 +239,8 @@ def _parsed(key: str, data: bytes, late: Callable[[], bool], seconds: float) -> 
 
 def _word(node: Any) -> str:
     """What another use at *node* is called."""
+    if node.parent is not None and _exports_default(node.parent):
+        return "default export"
     around = [node, node.parent, node.parent and node.parent.parent]
     return next((word for word, rx in _WORDS for one in around if one and rx.search(one.type)), "read")
 
@@ -256,7 +285,10 @@ def _places(key: str, data: bytes, hits: list[tuple[int, int]], late: Callable[[
             name = last_name(node)
             at = bisect_left(starts, name.start_byte) if name is not None else 0
             if name is not None and at < len(hits) and hits[at][1] <= name.end_byte:
-                kinds[starts[at]] = kind, word or (_mark_at(declaration, name, data) if declaration else "")
+                if word != VALUE and declaration and key in ("c", "cpp") and _is_macro(declaration, name, data):
+                    kinds[starts[at]] = OTHER, "macro"
+                else:
+                    kinds[starts[at]] = kind, word or (_mark_at(declaration, data) if declaration else "")
 
     for node, _call in _named(key, "calls", root, late):
         mark(node, CALLED)
@@ -310,7 +342,7 @@ def find(data: bytes, ending: str, name: str, late: Callable[[], bool], seconds:
     hits = [(m.start(), m.end()) for m in islice(pattern(name, ending).finditer(data), MOST + 1)]
     if not hits:
         return [], True
-    key = _GRAMMARS.get(ending, ("",))[0] if as_code else ""
+    key = GRAMMARS.get(ending, ("",))[0] if as_code else ""
     places = _places(key, data, hits, over, seconds) if key else None
     short = _written(name, ending)[1].encode("utf-8")
     ends, total = [], 0

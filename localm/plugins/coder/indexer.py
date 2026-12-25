@@ -360,6 +360,7 @@ class _Found:
     unknown:  list[str] = field(default_factory=list)        # the files counted in others, by name
     left_out: set[str] = field(default_factory=set)          # names of folders not entered
     passed:   list[str] = field(default_factory=list)        # hidden and ignored files, and folders not entered
+    tracked:  list[str] = field(default_factory=list)        # those of the passed that git tracks, files only
     linked:   list[str] = field(default_factory=list)        # links of the project (with git: those it tracks)
     capped:   bool = False             # stopped early
     by_git:   bool = False             # git listed the files
@@ -442,6 +443,7 @@ def _walk(found: _Found, git: Optional[_Git], level: int = logging.DEBUG, on_pro
                 is_folder = entry.is_dir(follow_symlinks=False)
                 if not _enters(entry.name) and (is_folder or entry.name.startswith(".")):
                     found.passed.append(f"{folder}/{entry.name}".lstrip("/"))
+                    found.tracked += git.below(found.passed[-1]) if git else []
                 if is_folder and not _enters(entry.name):
                     found.left_out.update({entry.name} - _HISTORY_DIRS)
                 elif is_folder or not entry.name.startswith("."):
@@ -571,6 +573,11 @@ class _Git:
         if result.returncode not in (0, 1) or "error:" in said or " bytes not kept] ..." in out:
             raise OSError(f"git ended with {result.returncode}")
         return out
+
+    def below(self, name: str) -> list[str]:
+        """What git tracks below the folder *name*, or *name* itself when that is a file it tracks."""
+        inside = self.in_order[bisect_left(self.in_order, f"{name}/"):bisect_left(self.in_order, f"{name}0")]
+        return inside or [one for one in (name,) if one in self.tracked]
 
     def _holds(self, folder: str) -> bool:
         """Whether git tracks a file below *folder*."""

@@ -193,7 +193,7 @@ QUERIES = {
 (call_expression . (_) @f)
 (constructor_expression constructed_type:(_) @f)
 (comparison_expression lhs:(_) @f op:"<" rhs:(comparison_expression op:">" rhs:(tuple_expression)))
-""", also=("setter call",)),
+"""),
     "tsx": Queries(_TS, _JS_VALUES, _JS_CALLS + """
 (jsx_opening_element name:(_) @f) (jsx_self_closing_element name:(_) @f)
 """, also=("tag",)),
