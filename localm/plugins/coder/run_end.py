@@ -81,7 +81,8 @@ class Facts:
     that are not there. *answer* is what is wrong with the final answer
     (:func:`broken_answer`), *delivered* is True when the run changed a file, and *acted*
     when it did something else for a request that is no question, or said something
-    before it ended without a word."""
+    before it ended without a word. *left* names the places of refused edits that nobody
+    made or called not needed."""
     broke_off: str = ""
     stopped: bool = False
     denied: str = ""
@@ -96,6 +97,7 @@ class Facts:
     answer: str = ""
     delivered: bool = False
     acted: bool = False
+    left: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -131,6 +133,8 @@ class RunEnd:
             kept.append(', '.join(facts.never_written)
                         + (" was cut off while it was written and does not exist" if one
                            else " were cut off while they were written and do not exist"))
+        if facts.left:
+            kept.append(f"refused edits were never made, still with the old text: {'; '.join(facts.left)}")
         if self.answer:
             kept.append(_ANSWER[self.answer])
         if kept and self.end == NOT_FINISHED:
@@ -159,14 +163,14 @@ class RunEnd:
     def tests(self) -> dict:
         """What the run knows about its tests, for a page: *red* (the parts of each), *cut*, *gone*
         and *weaker* (files), *passed*, and *why* it is not tested (its parts and its *text*);
-        *answer* is what is wrong with the final answer."""
+        *answer* is what is wrong with the final answer, *left* where refused edits are missing."""
         facts, why = self.facts, self.facts.not_tested
         short = [name.split("::", 1)[-1] for red in facts.red for name in vars(red)["tests"]]
         red = [{**vars(red), "tests": [tail if short.count(tail := name.split("::", 1)[-1]) == 1 else name
                                        for name in vars(red)["tests"]]} for red in facts.red]
         return {"red": red, "cut": bool(facts.cut),
                 "gone": list(facts.deleted), "weaker": list(facts.weaker), "passed": facts.tests_pass,
-                "answer": self.answer,
+                "answer": self.answer, "left": list(facts.left),
                 "why": {"text": str(why), **getattr(why, "__dict__", {})} if why else None}
 
 
@@ -217,7 +221,7 @@ def decide(facts: Facts) -> RunEnd:
     broken answer when nothing else came of the run; any other run is finished."""
     if facts.stopped:
         end = STOPPED
-    elif facts.broke_off or facts.denied or facts.never_written:
+    elif facts.broke_off or facts.denied or facts.never_written or facts.left:
         end = NOT_FINISHED
     elif facts.red or facts.cut:
         end = TESTS_FAIL

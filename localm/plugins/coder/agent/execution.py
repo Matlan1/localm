@@ -69,6 +69,7 @@ from .constants import (
     _WRITE_LOOP_WINDOW,
     HOOK_RUN_TOOL, confirm_forced,
 )
+from ..left_open import refused_edits
 from .planmode import INTERACTION_TOOLS, plan_mode_refusal
 from .scope import _scope_pattern
 
@@ -2776,6 +2777,9 @@ class _ExecutionMixin:
         self._reject_run = 0
         if call.name in _WRITE_LOOP_TOOLS:
             self._note_write_call(call, result)
+        if call.name == "edit_files" and not result.ok and result.output.startswith("Edits NOT applied"):
+            for key, edit in refused_edits(self.cwd, call.args.get("edits")).items():
+                self.__dict__.setdefault("_refused_edits", {}).setdefault(key, edit)
         # Track consecutive failures and inject escalating recovery hints;
         # at 4 identical failures the circuit breaker stops the task after
         # this batch (checked in _loop).

@@ -682,6 +682,7 @@
   "coder.final.weaker.one": "aber {files} wurde nach dem Fehlschlag geändert",
   "coder.final.weaker.other": "aber {files} wurden nach dem Fehlschlag geändert",
   "coder.final.changed": "geändert: {files}",
+  "coder.final.left": "nicht gemachte Änderungen: {places}",
   "coder.final.keepFixing": "Weiter reparieren",
   "coder.final.more": "{names} und {count} weitere",
   "coder.final.old": "schon vor dieser Aufgabe",
