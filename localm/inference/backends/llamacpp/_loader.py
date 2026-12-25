@@ -1005,6 +1005,27 @@ def has_gpu_device() -> Optional[bool]:
     """True when the loaded runtime registers a GPU device, False when it
     registers none, None when the device registry cannot be read. See
     :func:`classify_gpu_devices`. Loads the native library."""
+    devices = _device_backends()
+    if devices is None:
+        return None
+    result = classify_gpu_devices([(dev_type, backend) for _dev, dev_type, backend in devices])
+    if result is None:
+        logger.debug("has_gpu_device(): a non-CPU device has no readable backend name; "
+                     "the device check is skipped")
+    return result
+
+
+def integrated_gpu_names() -> list[str]:
+    """The names of the devices of a type past :data:`GGML_DEV_TYPE_GPU` that
+    :func:`classify_gpu_devices` counts as a GPU. Loads the native library."""
+    inside = {dev for dev, dev_type, backend in _device_backends() or ()
+              if dev_type > GGML_DEV_TYPE_GPU and classify_gpu_devices([(dev_type, backend)])}
+    return [name for name, _type, dev in _compute_device_entries() if dev in inside]
+
+
+def _device_backends() -> Optional[list[tuple]]:
+    """``(handle, type, backend name or None)`` of every device the runtime registers, or
+    None when the device registry cannot be read. Loads the native library."""
     load_lib()
     handles = _ggml_dev_handles()
     cnt = _ggml_sym(handles, "ggml_backend_dev_count")
@@ -1035,16 +1056,12 @@ def has_gpu_device() -> Optional[bool]:
             if reg_fn is not None and reg_name_fn is not None:
                 raw = reg_name_fn(reg_fn(dev))
                 backend = raw.decode("utf-8", "replace") if raw else None
-            devices.append((dev_type, backend))
+            devices.append((dev, dev_type, backend))
     except Exception as e:  # noqa: BLE001 - the caller falls back to the offload flag
         logger.debug("has_gpu_device(): the device registry could not be read (%s); "
                      "the device check is skipped", type(e).__name__)
         return None
-    result = classify_gpu_devices(devices)
-    if result is None:
-        logger.debug("has_gpu_device(): a non-CPU device has no readable backend name; "
-                     "the device check is skipped")
-    return result
+    return devices
 
 
 def native_device_inventory() -> Optional[list]:

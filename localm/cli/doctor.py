@@ -362,11 +362,12 @@ _GPU_BACKENDS = frozenset({"vulkan", "cuda", "sycl", "hip", "metal", "amd-rocm"}
 _GPU_PROBE_CODE = """
 import json
 from localm.inference.backends.llamacpp import _loader
-r = {"loaded": False, "devices": [], "has_gpu": None, "error": ""}
+r = {"loaded": False, "devices": [], "has_gpu": None, "inside": [], "error": ""}
 try:
     r["loaded"] = bool(_loader.compute_backends_available())
     r["devices"] = [[n, t] for (n, t) in _loader.compute_devices()]
     r["has_gpu"] = _loader.has_gpu_device()
+    r["inside"] = _loader.integrated_gpu_names()
 except Exception as e:
     r["error"] = repr(e)
 print("GPU_PROBE:" + json.dumps(r))
@@ -627,7 +628,7 @@ def _check_gpu_verdict(find_binary_dir, lib_healthy: bool, smi_or_torch_gpu: boo
             return True
         from localm import hwdetect
         if probe is not None and probe.get("has_gpu"):
-            inside = ", ".join(escape(n) for n, t in devices if int(t) > _loader_gpu_type())
+            inside = ", ".join(map(escape, probe.get("inside") or []))
             missing = hwdetect.separate_cards(hwdetect.detect())
             if missing:
                 console.print(f"  {_WARN_SYM}  GPU: only the graphics inside the processor{tag}")

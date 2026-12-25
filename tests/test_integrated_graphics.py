@@ -104,7 +104,8 @@ def test_setup_names_the_separate_card_that_is_missing(monkeypatch, capsys):
 def _verdict(monkeypatch, capsys, devices, has_gpu, det):
     monkeypatch.setattr(doctor, "_provisioned_backend_name", lambda f: "vulkan")
     monkeypatch.setattr(doctor, "_probe_gpu_devices", lambda: {
-        "loaded": True, "devices": devices, "has_gpu": has_gpu, "error": ""})
+        "loaded": True, "devices": devices, "has_gpu": has_gpu, "error": "",
+        "inside": [name for name, kind in devices if kind == 2] if has_gpu else []})
     monkeypatch.setattr(hwdetect, "detect", lambda *a, **k: det)
     used = doctor._check_gpu_verdict(lambda: None, True, False)
     return used, " ".join(capsys.readouterr().out.split())
@@ -127,3 +128,15 @@ def test_doctor_names_the_separate_card_that_is_missing(monkeypatch, capsys):
 def test_doctor_says_cpu_only_without_a_gpu(monkeypatch, capsys, has_gpu):
     used, out = _verdict(monkeypatch, capsys, [["BLAS", 2], ["CPU", 0]], has_gpu, LAPTOP)
     assert used is False and "CPU mode only" in out
+
+
+def test_an_accelerator_is_not_named_as_graphics(monkeypatch):
+    """The device list of a runtime with graphics inside the processor and a BLAS library."""
+    from localm.inference.backends.llamacpp import _loader
+    monkeypatch.setattr(_loader, "_compute_device_entries", lambda: [
+        ("Vulkan0", 2, 11), ("BLAS", 3, 12), ("CPU", 0, 13)])
+    monkeypatch.setattr(_loader, "_device_backends", lambda: [
+        (11, 2, "Vulkan"), (12, 3, "BLAS"), (13, 0, "CPU")])
+    assert _loader.integrated_gpu_names() == ["Vulkan0"] and _loader.has_gpu_device() is True
+    monkeypatch.setattr(_loader, "_device_backends", lambda: None)
+    assert _loader.integrated_gpu_names() == [] and _loader.has_gpu_device() is None
