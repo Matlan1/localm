@@ -696,6 +696,7 @@
   "coder.final.noAnswer": "il n'y a pas de réponse finale",
   "coder.final.gone": "en échec et disparu : {files}",
   "coder.final.testsPass": "les tests passent",
+  "coder.final.noneFailed": "les tests ont tourné et aucun n'a échoué",
   "coder.final.notTested": "non testé : {why}",
   "coder.final.weaker.one": "mais {files} a été modifié après son échec",
   "coder.final.weaker.other": "mais {files} ont été modifiés après leur échec",

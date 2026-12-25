@@ -43,7 +43,7 @@ from ..session_tests import is_code
 from ..left_behind import MAY, NAMES, LeftBehind
 from ..left_open import Place, Source, in_short, open_places, question
 from ..run_end import FINISHED, Facts, RunEnd, Said, broken_answer, changed_after_failing, decide, no_run_order, order_after, reason
-from ..run_end import NOT_FINISHED, TESTS_FAIL, named_order
+from ..run_end import NONE_FAILED, NOT_FINISHED, TESTS_FAIL, named_order
 from .constants import (
     _ACTION_VERBS, _IMPERATIVE_LEADS, _IMPERATIVE_ONLY_VERBS, _MAX_NOCALL_ESCALATIONS, _MAX_TOOL_REPAIRS,
     _NON_FILE_SUFFIXES, _STATEMENT_LINKS, _STATEMENT_PARTICIPLES, _STATEMENT_PREDICATES,
@@ -3672,7 +3672,7 @@ class _LoopMixin:
                      tuple(f for f in tests.weakened() if (self.cwd / f).is_file()),
                      tuple(f for f in self._never_written() if Place(f).key not in self._not_needed),
                      answer, delivered, acted,
-                     in_short(left), any(map(self._was_asked, left)),
+                     in_short(left), any(map(self._was_asked, left)), unnamed=tests.unnamed,
                      named=in_short([p for p in self._old_names(NAMES).places if p.key not in self._not_needed]),
                      no_job=self.schedules.missing() if getattr(st, "job_asked", False) and not st.nocall_declined else "")
 
@@ -3809,8 +3809,8 @@ class _LoopMixin:
     def _last_run_said(self) -> str:
         """The newest test run in one short phrase, "" when there was none."""
         unclear = list(self._session_tests.unclear)
-        return f"unknown (`{unclear[-1][:60]}`)" if unclear else describe_test_run(
-            self._last_test_run) if self._last_test_run else ""
+        said = f"unknown (`{unclear[-1][:60]}`)" if unclear else describe_test_run(self._last_test_run) if self._last_test_run else ""
+        return NONE_FAILED if said == "passed" and self._session_tests.newest_unnamed() else said
 
     def _session_tests_record(self) -> list[str]:
         """The session-record entries for the run's own tests: the result of the
@@ -3821,7 +3821,7 @@ class _LoopMixin:
         if result is not None:
             names = ", ".join(result["files"])
             if result["state"] == "passed":
-                parts.append(f"session tests passed: {names}")
+                parts.append(f"session tests ran and none failed: {names}" if result.get("unnamed") else f"session tests passed: {names}")
             elif result["state"] == "failed":
                 parts.append(f"session tests FAILED: {names}")
             elif result["state"] == "unfinished":

@@ -195,8 +195,7 @@ def _own_module(name: str, cwd: Path, root: Path) -> bool:
         return False
     if re.match(r"\.\.?/|/|[A-Za-z]:", name):
         return name.startswith(".") or Path(os.path.abspath(re.sub(r"^/(?=[A-Za-z]:)", "", name))).is_relative_to(cwd.resolve())
-    first = name.split(".")[0]
-    return any((base / f"{first}{end}").exists() for base in {cwd, root, cwd / "src"} for end in ("", ".py"))
+    return any((base / (name.split(".")[0] + end)).exists() for base in {cwd, root, cwd / "src"} for end in ("", ".py"))
 
 
 def places(text: str, cwd: Path, root: Path, known: Iterable[str], changed: Iterable[str] = ()) -> set[str]:
@@ -208,9 +207,8 @@ def places(text: str, cwd: Path, root: Path, known: Iterable[str], changed: Iter
     bases = [folder for folder in (root, *root.parents) if folder.is_relative_to(top)] + [
         Path(folder) for folder in dict.fromkeys(_ENTERED.findall(text)) if not is_unc_or_device_path(folder)]
     found = set()
-    for name in {re.sub(r"^/(?=[A-Za-z]:)", "", at.group("file")) for line in _PLACED for at in line.finditer(text)}:
-        if is_unc_or_device_path(name):
-            continue
+    for name in {re.sub(r"^/(?=[A-Za-z]:)", "", at.group("file")) for line in _PLACED for at in line.finditer(text)
+                 if not is_unc_or_device_path(at.group("file").strip())}:
         full = next((full for full in (Path(os.path.abspath(base / name)) for base in bases) if full.is_file()), None)
         rel = "" if full is None or not full.is_relative_to(top) else full.relative_to(top).as_posix()
         rel = rel if full or Path(name).is_absolute() else next((file for file in known if Path(file).name == Path(name).name), "")
@@ -284,7 +282,7 @@ def unproven(tool: str, root: Path, files: list[str], text: str) -> dict[str, st
     CTest and Meson only a skipped test named for the file counts, of the others nothing does."""
     from .shown_tests import shown_tests
     from .testresults import SKIPPED
-    if tool in ("gradle", "dotnet"):
+    if (entry := tool_named(tool)) and entry.hides_passed:
         return {}
     shown = shown_tests(text)
     passed, skipped = set(shown.passed), set(shown.skipped)
@@ -294,7 +292,7 @@ def unproven(tool: str, root: Path, files: list[str], text: str) -> dict[str, st
             r"(?i)^\S+$|\bskip|\bignored|\bpending|\.\w+:\d+|In file |\bcc\b|\bg?cc\b|\bclang\b|\bg\+\+|\becho\b", line[:_LINE_MAX])]
         return {file: "nothing shows that it ran" for file in files if not any(_mentions(root, file, name) for name in passed)
                 and not any(map(_file_word(file).search, lines))}
-    if (entry := tool_named(tool)) and ".c" in entry.covers:
+    if entry and ".c" in entry.covers:
         return {file: SKIPPED for file in files if any(Path(file).stem in name for name in skipped)
                 and not any(Path(file).stem in name for name in passed)}
     if tool == "maven":
@@ -319,12 +317,9 @@ def _file_word(file: str) -> re.Pattern:
 
 
 def _only_one(root: Path, rel: str, files: list[str], name: str, text: str) -> bool:
-    """Whether the passed test *name* of Rust is that of the file *rel* and not one of the same name in another program:
-    the output *text* shows it as often as there are files that can hold it."""
-    if not rel.endswith(".rs"):
-        return True
+    """Whether the output *text* shows the passed test *name* of Rust as often as there are files, *rel* or others, that can hold it."""
     there = {*files, *(p.relative_to(root).as_posix() for pattern in ("tests/*.rs", "src/lib.rs", "src/main.rs", "src/bin/*.rs") for p in root.glob(pattern))}
-    return len(re.findall(rf"^test {re.escape(name)} \.\.\. ok", text, re.M)) >= sum(_belongs(root, file, name) for file in there)
+    return not rel.endswith(".rs") or len(re.findall(rf"^test {re.escape(name)} \.\.\. ok", text, re.M)) >= sum(_belongs(root, file, name) for file in there)
 
 
 _RAN = re.compile("\u2713|\u2714|\u221a|\\b(?i:pass(?:ed|es)?|ran|ok)\\b")
@@ -336,11 +331,10 @@ def shown_files(files: list[str], text: str) -> list[str]:
     line that begins with ``>`` or ``$`` is a command."""
     from .shown_tests import shown_tests
     from .testresults import _ANSI
-    text = _ANSI.sub("", text)
+    text, head = _ANSI.sub("", text), ""
     names = {f: rf"(?:^|[\s(])(?:\./)?{re.escape(f)}" if sum(Path(f).name == Path(other).name for other in files) > 1
              else rf"(?<![\w.-]){re.escape(Path(f).name)}" for f in files}
     found = {name.replace("\\", "/").partition("::")[0] for name in shown_tests(text).passed if "::" in name}
-    head = ""
     for line in (line.replace("\\", "/") for line in text.splitlines() if len(line) <= _LINE_MAX and not re.match(r"[>$] |\s*\u2193", line)):
         if start := _HEAD.match(line):
             head = start.group(1) or start.group(2)
@@ -365,6 +359,5 @@ def others(cwd: Path, root: Path, files: list[str], changed: Iterable[str], text
     if _broken(text, cwd, root, [*asked, *changed], changed) or len(foreign) < len(names) or not names and _CRASHED.search(text):
         return False, foreign
     here = re.compile("|".join(rf"(?<![\w.-]){re.escape(Path(file).name)}(?::line |[:(\[])\d" for file in {*asked, *changed}) or r"(?!)")
-    if any(here.search(body) for _, body in _parse(text).sections):
-        return False, []
-    return True, foreign or ["a test that the output does not name"]
+    return (False, []) if any(here.search(body) for _, body in _parse(text).sections) else (
+        True, foreign or ["a test that the output does not name"])

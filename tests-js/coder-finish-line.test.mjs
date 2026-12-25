@@ -19,6 +19,7 @@ const line = (end, tests, changed = ["calc.py"], win = page) => {
 
 for (const [name, end, tests, expected] of [
   ["green", "finished", { passed: true }, "check | Task finished, tests pass"],
+  ["green without a name of a test", "finished", { passed: true, unnamed: true }, "check | Task finished, the tests ran and none failed"],
   ["red", "tests fail", { red: [red(["test_add", "test_sub"])] }, "close | Tests fail: test_add, test_sub"],
   ["a question cut off", "not finished", { answer: "cut" }, "warning | Task ended, the answer broke off"],
   ["a question without an answer", "not finished", { answer: "empty" }, "warning | Task ended, there is no final answer"],
@@ -97,6 +98,17 @@ for (const [code, expected] of [
     const words = readFileSync(new URL(`../localm/plugins/gui/static/i18n/${code}.json`, import.meta.url), "utf-8");
     runScript(win, `_catalog = ${words};`);
     assert.ok(line("tests fail", { red: [red(["test_add"], { old: true, stale: true })] }, ["calc.py"], win).startsWith(`close | ${expected}`));
+  });
+}
+
+for (const [code, expected] of [
+  ["de", "die Tests liefen und keiner schlug fehl"], ["es", "las pruebas se ejecutaron y ninguna falló"], ["fr", "les tests ont tourné et aucun n'a échoué"],
+]) {
+  test(`tests that ran without a name in ${code}`, () => {
+    const { window: win } = loadApp();
+    const words = readFileSync(new URL(`../localm/plugins/gui/static/i18n/${code}.json`, import.meta.url), "utf-8");
+    runScript(win, `_catalog = ${words};`);
+    assert.ok(line("finished", { passed: true, unnamed: true }, [], win).includes(`, ${expected} | `));
   });
 }
 

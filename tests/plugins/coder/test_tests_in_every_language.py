@@ -15,6 +15,7 @@ import pytest
 
 from localm.plugins.coder import languages, own_run, project_checks
 from localm.plugins.coder.review_guard import classify_sensitive_changes
+from localm.plugins.coder.run_end import end_of
 from localm.plugins.coder.session_tests import (
     SessionTests, covering_tests, lines_only_in, run_session_tests, test_file_kind as kind_of, tests_feedback)
 from localm.plugins.coder.testrunners import picked
@@ -697,6 +698,26 @@ def test_a_whole_task_in_go_runs_the_covering_test_until_it_passes(tmp_path, mon
         (1, red), (0, "--- PASS: TestA (0.00s)\nok  \tx\t0.1s\n")])
     assert agent.last_run_ok and "[tests pass]" in answer and "session tests passed: a_test.go" in answer
     assert len(backend.calls) == 4 and "a_test.go:5: 1" in str(backend.calls[2])
+
+
+_GRADLE_OK, _CLASS_OK = "> Task :test\n\nBUILD SUCCESSFUL in 1s\n", "[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0, Time elapsed: 0.1 s -- in p.ATest\n"
+_KT = {"build.gradle": "", "src/A.kt": "class A\n", "ATest.kt": "class ATest\n"}
+
+
+@pytest.mark.parametrize("files, edits, calls, outputs, end, unnamed", [
+    (_KT, ["src/A.kt"], [], [_GRADLE_OK], "the tests ran and none failed", True), (_NET, ["App/User.cs"], [], [_NET_OK], "the tests ran and none failed", True),
+    (_KT, ["src/A.kt"], [_xml("run_tests", runner="gradle")], [_GRADLE_OK], "the tests ran and none failed", True),
+    (_KT, ["src/A.kt"], [_xml("run_tests", runner="gradle")], ["> Task :test\n\nATest > good() PASSED\n\nBUILD SUCCESSFUL in 1s\n"], "tests pass", False),
+    (_JAVA, ["src/main/java/A.java"], [], [_CLASS_OK], "tests pass", False),
+    ({**{f"k/{name}": text for name, text in _KT.items()}, **{f"r/{name}": text for name, text in _RUST.items()}}, ["k/src/A.kt", "r/src/unit.rs"], [],
+     [_GRADLE_OK, _CARGO_OK], "the tests ran and none failed", True)])
+def test_the_end_says_no_more_than_the_tool_shows(tmp_path, monkeypatch, files, edits, calls, outputs, end, unnamed):
+    _put(tmp_path, files)
+    writes = [_xml("write_file", path=path, content=files[path] + "\n// changed\n") for path in edits]
+    agent, answer, _backend, _events = _session(tmp_path, monkeypatch, [*writes, *calls, "Done."], [(0, text) for text in outputs])
+    assert agent.last_run_ok and f"[{end}]" in answer and end_of(agent) == "finished"
+    assert agent._run_end.tests()["passed"] is True and agent._run_end.tests()["unnamed"] is unnamed
+    assert ("session tests passed:" in answer) is (not unnamed and not calls) and ("last test run: passed" in answer) is not unnamed
 
 
 def test_a_test_in_go_that_was_weakened_after_it_failed_is_asked_about(tmp_path, monkeypatch):

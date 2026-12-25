@@ -65,13 +65,13 @@ _GRADLE = TestTool(
     project_files=("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"),
     module_files=("build.gradle", "build.gradle.kts"),
     hint="extra_args=\"--tests ClassName\"", by_class=("", "--tests {}", " "), picks=r"--tests",
-    offline=("--offline", "-Porg.gradle.java.installations.auto-download=false"),
+    hides_passed=True, offline=("--offline", "-Porg.gradle.java.installations.auto-download=false"),
 )
 
 _DOTNET = TestTool(
     name="dotnet", labels="dotnet", covers=(".cs", ".fs", ".vb"), programs={"dotnet": "dotnet"},
     asks="word", hint="extra_args=\"--filter FullyQualifiedName~Name\"", picks=r"--filter[\w-]*",
-    by_class=("--filter ", "FullyQualifiedName~{}", "|"), offline=("--no-restore",),
+    by_class=("--filter ", "FullyQualifiedName~{}", "|"), offline=("--no-restore",), hides_passed=True,
     without={"project_files": _OWN_CHECK, "module_files": _NO_MODULES},
 )
 

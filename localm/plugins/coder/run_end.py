@@ -16,6 +16,7 @@ NOT_FINISHED = "not finished"
 STOPPED = "stopped"
 TESTS_FAIL = "tests fail"
 NO_CHANGE = "no file changed"
+NONE_FAILED = "the tests ran and none failed"
 
 
 class Said(str):
@@ -78,7 +79,7 @@ class Facts:
     *cut* says how the last test run was stopped before its end.
     *change_owed* is True when the task asks for a change and nothing that can
     make one ran. *tests_pass* and *not_tested* (a reason) describe the state of
-    the changed code. *never_written* names the files whose writing was cut off and
+    the changed code, *unnamed* is True when the tests ran without a word which of them passed. *never_written* names the files whose writing was cut off and
     that are not there. *answer* is what is wrong with the final answer
     (:func:`broken_answer`), *delivered* is True when the run changed a file, and *acted*
     when it did something else for a request that is no question, or said something
@@ -105,6 +106,7 @@ class Facts:
     left_asked: bool = False
     named: tuple[str, ...] = ()
     no_job: str = ""
+    unnamed: bool = False
 
 
 @dataclass(frozen=True)
@@ -157,7 +159,7 @@ class RunEnd:
             said.append(f"failed and is no longer there: {', '.join(facts.deleted)}")
         if self.end == FINISHED and not said:
             if facts.tests_pass:
-                said.append("tests pass")
+                said.append(NONE_FAILED if facts.unnamed else "tests pass")
             elif facts.not_tested:
                 said.append(f"not tested: {facts.not_tested}")
         if self.end == FINISHED and said and facts.weaker:
@@ -176,14 +178,14 @@ class RunEnd:
 
     def tests(self) -> dict:
         """What the run knows about its tests, for a page: *red* (the parts of each), *cut*, *gone*
-        and *weaker* (files), *passed*, and *why* it is not tested (its parts and its *text*);
+        and *weaker* (files), *passed*, *unnamed* (it is not known which passed), and *why* it is not tested (its parts and its *text*);
         *answer* is what is wrong with the final answer, *left* where refused edits are missing."""
         facts, why = self.facts, self.facts.not_tested
         short = [name.split("::", 1)[-1] for red in facts.red for name in vars(red)["tests"]]
         red = [{**vars(red), "tests": [tail if short.count(tail := name.split("::", 1)[-1]) == 1 else name
                                        for name in vars(red)["tests"]]} for red in facts.red]
         return {"red": red, "cut": bool(facts.cut),
-                "gone": list(facts.deleted), "weaker": list(facts.weaker), "passed": facts.tests_pass,
+                "gone": list(facts.deleted), "weaker": list(facts.weaker), "passed": facts.tests_pass, "unnamed": facts.tests_pass and facts.unnamed,
                 "answer": self.answer, "left": list(facts.left), "named": list(facts.named), "no_job": bool(facts.no_job),
                 "why": {"text": str(why), **getattr(why, "__dict__", {})} if why else None}
 

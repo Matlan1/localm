@@ -84,7 +84,7 @@ class TestRun:
     in all, as skipped and as run, over *parts* total lines, *empty* the Go packages without
     a test. *place* are the words that say where it ran, None when they do not
     tell, and *picked* those that pick tests. *again* are the failing tests that passed in later
-    runs of a part, the newest of which began with the files *again_at*."""
+    runs of a part, the newest of which began with the files *again_at*. *unnamed* is True when it does not say which tests passed."""
     __test__ = False
     tool: str
     args: dict
@@ -121,6 +121,7 @@ class TestRun:
     picked: set = field(default_factory=set)
     again: set = field(default_factory=set)
     again_at: Optional[dict] = None
+    unnamed: bool = False
 
     def languages(self) -> list[str]:
         """The suffixes of the code files its runner runs the tests of."""
@@ -180,6 +181,7 @@ _PICKS_BY_NAME = re.compile(_PICKS.pattern + "|-run|-R")
 _CHOOSES = re.compile(rf"(?:{_PICKS_BY_NAME.pattern}|--run|--tests?)(?:=.*)?|-Dtest=.*")
 # A command that runs what was built before, and the endings of what a build makes.
 _BUILDS_NOTHING = re.compile(r"(?:^|[\s/\\])ctest(?:\.exe)?(?=\s|$)(?!.*--build-and-test)|\s--no-(?:re)?build\b")
+_ALONE_MAX = 5      # test files that are run one by one
 _BUILT = re.compile(r"\.(?:o|obj|a|lib|so|dylib|dll|exe|pdb)$")
 
 
@@ -366,6 +368,7 @@ class SessionTests:
         self.result: Optional[dict] = None
         self.uncovered: list[str] = []
         self.unproven: list[str] = []      # what the green runs are not known to cover
+        self.unnamed = False               # whether some of it is covered only by runs that name no passed test
         self.last_run: Optional[tuple[str, str, Optional[str]]] = None
         self.last_began: Optional[dict] = None
         # The commands that ended so that it is not known whether tests failed, with why
@@ -593,6 +596,7 @@ class SessionTests:
         new.passed, new.skipped = here(listed.passed), here(listed.skipped)
         new.counted, new.left_out, new.parts, new.empty = listed.all, listed.left, listed.parts, listed.empty
         new.ran = listed.all - listed.left
+        new.unnamed = not listed.passed and any(tool.hides_passed and re.match(tool.labels, runner) for tool in languages.TEST_TOOLS)
         new.whole = listed.whole and "|" not in command
         early = new.state == "failed" and (_STOPS_EARLY.search(command) or re.search(
             r"!+ (?:Interrupted|stopping after)|INTERNALERROR", text))
@@ -809,10 +813,10 @@ class SessionTests:
                 found[rel] = removed
         return found
 
-    def _green(self, rel: str) -> bool:
+    def _green(self, rel: str, named: bool = False) -> bool:
         """Whether a run of the whole test file *rel* passed and no code changed
-        since it began."""
-        return any(run.state == "passed" and not run.part and self._covers(run, rel)
+        since it began, with *named* one that says which tests passed."""
+        return any(run.state == "passed" and not (run.part or named and run.unnamed) and self._covers(run, rel)
                    and not self.moved(run.began, code=True) for run in self.runs.values())
 
     def _needed(self, changed: list[str]) -> list[str]:
@@ -852,14 +856,20 @@ class SessionTests:
         changed = [p for p in self.changed() if _COUNTED.search(p)]
         needed = self._needed(changed)
         tested = {p for p in changed if test_file_kind(p)} | set(_code_files(changed)) - set(self.uncovered)
-        self.unproven = [f for f in needed if not self._green(f)] + [
-            p for p in changed if p not in tested and not self._in_full(p)]
+        rest = [p for p in changed if p not in tested]
+        self.unproven = [f for f in needed if not self._green(f)] + [p for p in rest if not self._in_full(p)]
+        self.unnamed = not all([self._green(f, True) for f in needed] + [self._in_full(p, True) for p in rest]) if (
+            needed or rest) else self.newest_unnamed()
         return not self.unproven
 
-    def _in_full(self, rel: str) -> bool:
-        """Whether a runner that ``reaches`` *rel* passed when called alone and no code changed since."""
+    def newest_unnamed(self) -> bool:
+        """Whether the newest run passed and does not say which tests did."""
+        return bool(self.runs) and next(reversed(self.runs.values())).unnamed
+
+    def _in_full(self, rel: str, named: bool = False) -> bool:
+        """:meth:`_green` for a file *rel* that is no test: a runner that ``reaches`` it passed when called alone."""
         path = (self.cwd / rel).resolve()
-        return any(run.state == "passed" and not run.part and run.reaches(path)
+        return any(run.state == "passed" and not (run.part or named and run.unnamed) and run.reaches(path)
                    and not self.moved(run.began, code=True) for run in self.runs.values())
 
     def settle(self, outcome: SessionRun, began: Optional[dict] = _NOW) -> None:
@@ -870,7 +880,7 @@ class SessionTests:
         began = ended if began is _NOW else began
         ran = {f for f in outcome.files if f not in outcome.unrun}
         self.result = {"state": outcome.state, "files": sorted(ran) or list(outcome.files),
-                       "unrun": list(outcome.unrun), "why": dict(outcome.why)}
+                       "unrun": list(outcome.unrun), "why": dict(outcome.why), "unnamed": bool(outcome.unnamed & ran)}
         if outcome.state in ("passed", "failed", "unfinished"):
             failed = "\n\n".join(text for _members, _code, text in outcome.failed_runs)
             self.last_run = (outcome.state, failed or outcome.output or "", None)
@@ -882,13 +892,13 @@ class SessionTests:
                                text=outcome.output or "")
         from .failure_report import failing_ids
         runs = outcome.failed_runs if outcome.state == "failed" else [
-            (sorted(ran), 0, "")] if outcome.state == "passed" else []
+            (sorted(part), 0, "") for part in (ran - outcome.unnamed, ran & outcome.unnamed) if part] if outcome.state == "passed" else []
         for members, code, text in runs:
             names = set(failing_ids(text)) if code else set()
             hit = {n.split("::", 1)[0] for n in names} & set(members) or set(members)
             self._take(TestRun(
                 "", {}, "", outcome.state, f"own {members}", self.cwd, set(members), names=names,
-                failing=hit if code else set(), detail=f"exit {code}", text=text, began=began, ended=ended))
+                unnamed=not code and set(members) <= outcome.unnamed, failing=hit if code else set(), detail=f"exit {code}", text=text, began=began, ended=ended))
 
 
 def cut_short(last_run: Optional[tuple]) -> str:
@@ -1022,7 +1032,7 @@ class SessionRun:
     ``unfinished`` (the tool stopped a run that printed nothing, which is no
     verdict on the tests) or ``inconclusive`` (nothing ran or nothing was
     collected). *why* tells for each file of *unrun* why nothing is known of it, and
-    *others* are failing tests of other files, in a run of all tests."""
+    *others* are failing tests of other files, in a run of all tests; *unnamed* the files whose tool does not say which tests passed."""
     state: str
     files: list = field(default_factory=list)
     unrun: list = field(default_factory=list)
@@ -1031,6 +1041,7 @@ class SessionRun:
     failed_runs: list = field(default_factory=list)
     why: dict = field(default_factory=dict)
     others: list = field(default_factory=list)
+    unnamed: set = field(default_factory=set)
 
     def leave(self, files: list[str], why: str) -> str:
         """Say of *files* that nothing is known of them, and *why*; the line that says so."""
@@ -1114,6 +1125,7 @@ def _run_part(cwd: Path, root: Path, files: list[str], cancel: Optional[Callable
         text, code, asked = done.test_output or done.output, (done.why or {}).get("code", ""), [inside[f] for f in mine]
         if done.tests_ran:
             left = own_run.unproven(tool, root, mine, text)
+            outcome.unnamed |= set(asked) if entry.hides_passed else set()
             runs += [("", outcome.leave([inside[file]], reason)) for file, reason in left.items()]
             runs += [("passed", text)] if len(left) < len(mine) else []
         elif code == "time_limit":
@@ -1144,12 +1156,8 @@ def _takes_files(cwd: Path, runners: str = r"\b(?:jest|vitest|mocha|ava|jasmine)
     return bool(re.search(runners, _last_command_of(str(script))))
 
 
-_ALONE_MAX = 5
-
-
 def _run_alone(cwd: Path, kind: str, files: list[str]) -> list[list[str]]:
-    """The test *files* of *kind* in the groups they are run in: one by one when their runner does not print which file a
-    test is in and they are at most ``_ALONE_MAX``."""
+    """The test *files* of *kind* in the groups they are run in: alone when their runner names no file and they are few."""
     from .tools import shell
     silent = _takes_files(cwd, r"\b(?:mocha|ava|jasmine)\b|\bnode\s.*--test\b") if kind == "js" else shell._is_python_unittest(
         shell._python_test_command(cwd))

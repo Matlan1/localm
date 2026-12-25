@@ -898,7 +898,7 @@ function fewNames(names, marks = []) {
 /** The last line of a task from its *final* event: the name of its icon (or ""), how it
  *  ended and what about the tests, and the details. */
 export function finalLine(ev) {
-  const { red = [], cut, gone = [], weaker = [], passed, why, answer, left = [], named = [], no_job: noJob } = ev.tests || {};
+  const { red = [], cut, gone = [], weaker = [], passed, unnamed, why, answer, left = [], named = [], no_job: noJob } = ev.tests || {};
   const parts = [];
   if (red.length) {
     const marks = red.flatMap((r) => {
@@ -911,7 +911,7 @@ export function finalLine(ev) {
   if (gone.length) parts.push(t("coder.final.gone", { files: fewNames(gone) }));
   if (ev.ok && !parts.length && (passed || why)) {
     const key = `coder.why.${why?.group}`;
-    parts.push(passed ? t("coder.final.testsPass") : t("coder.final.notTested", {
+    parts.push(passed ? t(unnamed ? "coder.final.noneFailed" : "coder.final.testsPass") : t("coder.final.notTested", {
       why: hasKey(key) ? t(key, { names: fewNames(why.names || []) }) : why.text }));
   }
   if (ev.ok && parts.length && weaker.length) {
