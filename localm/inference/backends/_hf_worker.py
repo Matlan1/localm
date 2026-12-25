@@ -310,11 +310,14 @@ def _suppress_offload_buffer_advisory():
 
 def _build_load_kwargs(tr, device_map_kwargs: dict, dtype, trust_remote_code: bool) -> dict:
     """Build kwargs for from_pretrained: ``dtype`` on transformers >= 4.56.0,
-    ``torch_dtype`` below it, plus ``offload_buffers=True``."""
+    ``torch_dtype`` below it, plus ``offload_buffers=True`` and
+    ``use_kernels=False`` (transformers 5.25 and newer replace layers by
+    kernels from the Hub without it)."""
     kwargs = {
         **device_map_kwargs,
         "trust_remote_code": trust_remote_code,
         "offload_buffers": True,
+        "use_kernels": False,
     }
     try:
         from packaging.version import Version
@@ -352,7 +355,7 @@ FP8_KERNEL_REPO = "kernels-community/finegrained-fp8"
 # that version points at. The kernel is fetched at that commit; a transformers
 # that requests another version gets no native FP8 kernel until this is moved.
 FP8_KERNEL_VERSION = 4
-FP8_KERNEL_REVISION = "0e5764aa5c27d0f005117a92645156481540950a"
+FP8_KERNEL_REVISION = "74154fb9fd5fd4ca01708e2748f4c055f728957a"
 
 
 def _fp8_kernel_cached() -> bool:

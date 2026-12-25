@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import io
 import json
+import pickle
 import struct
 import zipfile
 from pathlib import Path
 
 import pytest
 
-from localm.model_manager import model_scan
+from localm.model_manager import model_scan, template_lint, weight_scan
 from localm.model_manager.gguf import scan_gguf, write_gguf_sanitized
 from localm.model_manager.template_lint import lint_chat_template
 
@@ -1026,3 +1027,83 @@ def test_an_engine_load_of_a_flagged_model_prints_and_logs_a_warning(tmp_path, m
     out = capsys.readouterr().out
     assert "Warning: loading model eng-flag although its integrity scan found" in out
     assert any("eng-flag" in g for g in got)
+
+
+# ------------------------------------------------------------------ #
+#  Names the file holds, in the lines of the scan                     #
+# ------------------------------------------------------------------ #
+
+#: Every character that turns the reading direction, a clear-screen sequence and a bell.
+TURNING = "\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200e\u200f\u061c"
+HIDING = TURNING + "\x1b[2J\x07"
+
+
+def test_a_long_name_is_cut_and_says_its_length(tmp_path):
+    key = _s("k" * 100_000) + struct.pack("<I", _STR) + struct.pack("<Q", 100) + b"PK\x03\x04" + b"\0" * 96
+    (found,) = scan_gguf(write_gguf(tmp_path / "long.gguf", basic_tensors(), extra_kvs=(key,))).findings
+    assert found.message == f"the metadata value '{'k' * 120}'... (100,000 characters) starts like a ZIP archive; no loader needs it"
+    assert template_lint.from_file("k" * 120) == "k" * 120
+
+
+def test_no_invisible_character_of_a_name_reaches_a_line(tmp_path):
+    names = {str(i): f"{i}{HIDING}.safetensors" for i in range(1000)}
+    (tmp_path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": names}), encoding="utf-8")
+    report = template_lint.ScanReport(path=str(tmp_path))
+    model_scan._missing_shards(tmp_path, report)
+    (line,) = report.incomplete
+    assert line.endswith(" and 992 more") and len(line) < 2000
+    report.findings.append(template_lint.Finding("x", "high", f"a {HIDING} b"))
+    report.skip("y", f"c {HIDING} d")
+    stored = model_scan.result_record(report, None)
+    for text in (line, stored["findings"][0]["message"], *stored["incomplete"], *stored["not_judged"]):
+        assert not set(text) & set(HIDING.replace("[2J", "")), ascii(text)
+
+
+def test_a_result_an_older_localm_saved_is_cut_and_spelled_out_when_it_is_read(tmp_path, capsys):
+    path = write_gguf(tmp_path / "old.gguf", basic_tensors())
+    saved = {**model_scan.result_record(template_lint.ScanReport(path=str(path)), model_scan.file_stamp(path)), "scanner": 5}
+    entry = {model_scan.INTEGRITY_KEY: saved}
+    assert model_scan.integrity_summary(entry, path)["state"] == "fresh"
+    ends = "starts like a ZIP archive; no loader needs it"
+    long = {"code": "gguf-metadata-payload", "severity": "medium", "message": f"the metadata value {'k' * 100_000 + HIDING!r} {ends}"}
+    runs = {"code": "pickle-runs-code", "severity": "high", "message": "m.bin: unpickling it would call os." + "s" * 50_000}
+    saved |= {"verdict": "findings", "severity": "high", "findings": [long, runs], "finding_count": 2,
+              "codes": sorted((long["code"], runs["code"])), "incomplete": [f"a {HIDING} b"]}
+    shown = model_scan.integrity_summary(entry, path)
+    assert shown["state"] == "fresh" and shown["finding_codes"] == [runs["code"], long["code"]]
+    first, second = shown["findings"]
+    assert first.startswith("m.bin: unpickling it would call os.sss") and first.endswith("... (50,035 characters)") and len(first) < 600
+    assert second == f"the metadata value '{'k' * 120}'... (100,017 characters) {ends}"
+    assert not set("".join(shown["incomplete"])) & set(HIDING.replace("[2J", ""))
+    assert [template_lint.readable(line) for line in (first, second)] == [first, second]
+    model_scan.print_report("old", model_scan.integrity_state(entry, path)[1])
+    said = capsys.readouterr().out
+    assert len(said) < 4000 and not set(said) & set(HIDING.replace("[2J", ""))
+
+
+def test_twenty_findings_are_shown_the_worst_first_and_the_rest_is_counted(capsys):
+    report = template_lint.ScanReport(path="m.gguf")
+    report.findings.extend(template_lint.Finding("gguf-x", "medium", f"finding number {i}") for i in range(10_000))
+    report.findings.append(template_lint.Finding("gguf-y", "high", "the one that matters"))
+    record = model_scan.result_record(report, None)
+    assert record["findings"][0]["message"] == "the one that matters" and len(record["findings"]) == 20
+    model_scan.print_report("m", record, report=report)
+    said = capsys.readouterr().out
+    assert said.count("finding number") == 19 and said.index("the one that matters") < said.index("finding number")
+    assert "and 9,981 more" in said
+
+
+@pytest.mark.parametrize("name", ["\u0646\u0645\u0648\u0630\u062c.gguf", "\u05de\u05d5\u05d3\u05dc.gguf",
+                                  "\U0001f468\u200d\U0001f469\u200d\U0001f467 \u2764\ufe0f.gguf", "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645.gguf"])
+def test_a_name_in_another_script_or_an_emoji_stays_readable(name):
+    assert template_lint.visible(name) == name == template_lint.from_file(name)
+
+
+def test_the_names_of_a_pickle_stand_in_quotes(tmp_path):
+    name = "system: llama.cpp was not asked about this file"
+    data = b"\x80\x04" + b"".join(pickle.BINUNICODE + struct.pack("<I", len(s)) + s for s in (b"os", name.encode())) + pickle.STACK_GLOBAL + b"."
+    with zipfile.ZipFile(tmp_path / "m.bin", "w") as archive:
+        archive.writestr("archive/data.pkl", data)
+        archive.writestr("archive/version", "3")
+    found = [f.message for f in weight_scan.scan_checkpoint(tmp_path / "m.bin").findings if f.code == "pickle-runs-code"]
+    assert found == [f"m.bin: unpickling it would call 'os.{name}'"]
