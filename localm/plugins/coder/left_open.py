@@ -30,78 +30,119 @@ class Source(NamedTuple):
 
 
 class RefusedEdit(NamedTuple):
-    """An edit that was not made. *texts* are the lines it would take away or, when it takes
-    none away, those it would add (*adds*), each with how often it stood in the file then;
-    *new* is the text it would write and *near* the first line of the text it looks for."""
+    """An edit that was not made: *old* is the text of the file it would replace, which stood
+    there *times* times, or the text it looks for when the file has none (0). *gone* are the
+    lines it takes away, *added* those it adds when it takes none away, each with how often
+    it stood in the file then."""
     path: str
-    texts: dict[str, int]
-    adds: bool
+    old: str
     new: str
-    near: str
+    times: int
+    gone: dict[str, int]
+    added: dict[str, int]
 
 
-def _pattern(text: str) -> re.Pattern:
-    """*text* with any white space between its words, never inside a longer word."""
-    first, *rest = map(re.escape, text.split() or [""])
+def _lines(text: str) -> list[str]:
+    """The lines of *text* that hold a word, without the white space around them."""
+    return [ln.strip() for ln in text.splitlines() if re.search(r"\w", ln)]
+
+
+def _pattern(line: str) -> re.Pattern:
+    """*line* with any white space between its words, never inside a longer word."""
+    first, *rest = map(re.escape, line.split())
     # The look-behind stands after the first word: a pattern that begins with plain text is found faster.
-    return re.compile(first + (rf"(?<!\w{first})" if re.match(r"\w", text) else "")
-                      + "".join(rf"\s+{word}" for word in rest) + (r"(?!\w)" if re.search(r"\w\Z", text) else ""))
+    return re.compile(first + (rf"(?<!\w{first})" if re.match(r"\w", line) else "")
+                      + "".join(rf"\s+{word}" for word in rest) + (r"(?!\w)" if re.search(r"\w\Z", line) else ""))
 
 
-def _count(text: str, wanted: str, new: str = "") -> int:
-    """How often *wanted* stands in *text*, without those that *new* brought there."""
-    find = _pattern(wanted)
-    inside = len(find.findall(new))
-    return len(find.findall(text)) - (inside * len(_pattern(new).findall(text)) if inside else 0)
+def _without(text: str, old: str, new: list[str]) -> str:
+    """*text*, as long as before, with each part of *new* that holds *old* blanked out."""
+    for part in new:
+        if old in part:
+            text = text.replace(part, "\0" * len(part))
+    return text
 
 
-def _read(cwd: Path, path: str) -> str | None:
-    """The text of the file *path* in *cwd*, None when it is not there or outside of it."""
+def _file(cwd: Path, path: Any) -> tuple[str, str | None]:
+    """The name of the file *path* below *cwd* and its text, None when it is not there or
+    outside of *cwd*."""
     from .tools.base import _confine
     try:
-        return _confine(cwd, path).read_text(encoding="utf-8", errors="replace")
-    except OSError:      # PermissionError for a path outside of cwd is one of them
-        return None
+        found = _confine(cwd, str(path))
+        return found.relative_to(cwd.resolve()).as_posix(), found.read_text(encoding="utf-8", errors="replace")
+    except (OSError, ValueError):      # PermissionError for a path outside of cwd is one of them
+        return str(path), None
+
+
+def _usable(edits: Any) -> list[tuple[str, str, str]]:
+    """Path, old and new text of each of *edits* that has all three."""
+    parts = [tuple(e.get(k) for k in ("path", "old", "new")) for e in edits if isinstance(e, dict)] \
+        if isinstance(edits, list) else []
+    return [(path, *(re.sub(r"\r\n?", "\n", text) for text in texts)) for path, *texts in parts
+            if all(isinstance(part, str) for part in (path, *texts))]
 
 
 def refused_edits(cwd: Path, edits: Any) -> dict[tuple[str, str], RefusedEdit]:
-    """The edits of a refused ``edit_files`` call that can be looked for later, by path and
-    the text they look for. One edit alone, one without a file or without a change, one
-    whose lines are not in the file, and a line without a word (``}``) are left out."""
+    """The edits of a refused ``edit_files`` call that can be looked for later, by file and
+    the text they look for. One edit alone, one without a file or without a change, and one
+    of which nothing is in the file are left out."""
+    from .tools.files import _resolve_edit
     found: dict[tuple[str, str], RefusedEdit] = {}
-    texts: dict[str, str | None] = {}
-    for edit in edits if isinstance(edits, list) and len(edits) > 1 else ():
-        path, old, new = [edit.get(k) if isinstance(edit, dict) else None for k in ("path", "old", "new")]
-        if not (isinstance(path, str) and isinstance(old, str) and isinstance(new, str)):
+    files: dict[str, tuple[str, str | None]] = {}
+    for path, old, new in _usable(edits) if isinstance(edits, list) and len(edits) > 1 else ():
+        name, text = files[path] if path in files else files.setdefault(path, _file(cwd, path))
+        if text is None or not old.strip() or old == new:
             continue
-        text = texts[path] if path in texts else texts.setdefault(path, _read(cwd, path))
-        before, after = [[ln.strip() for ln in part.splitlines() if re.search(r"\w", ln)] for part in (old, new)]
-        if text is None or not before:
-            continue
-        gone = [ln for ln in before if ln not in after]
-        added = [] if gone else [ln for ln in after if ln not in before]
-        counts = {ln: _count(text, ln) for ln in added}
-        counts.update({ln: n for ln in gone if (n := _count(text, ln, new)) > 0})
-        if counts:
-            found[Path(path).as_posix(), old] = RefusedEdit(Path(path).as_posix(), counts, not gone, new, before[0])
+        place = _resolve_edit(text, old)
+        there = text[place[0]:place[1]] if place else old
+        times = _without(text, there, [new]).count(there)
+        before, after = _lines(old), _lines(new)
+        gone = {ln: len(_pattern(ln).findall(_without(text, ln, after))) for ln in before if ln not in after}
+        added = {} if gone else {ln: len(_pattern(ln).findall(text)) for ln in after if ln not in before}
+        if times or any(gone.values()) or added and before:
+            found[name, old] = RefusedEdit(name, there, new, times, {ln: n for ln, n in gone.items() if times or n}, added)
     return found
 
 
+def without_made(cwd: Path, kept: dict[tuple[str, str], RefusedEdit], edits: Any) -> dict[tuple[str, str], RefusedEdit]:
+    """*kept* without those that *edits*, which were made, stand for: the same text of the same
+    file, or a longer one around a text that was there once, whatever they write in its place."""
+    made = [(_file(cwd, path)[0], old) for path, old, _new in _usable(edits)] if kept else []
+    return {key: edit for key, edit in kept.items() if key not in made
+            and not any(path == edit.path and edit.times == 1 and edit.old in old for path, old in made)}
+
+
 def open_places(cwd: Path, edits: dict[tuple[str, str], RefusedEdit]) -> list[Place]:
-    """Where *edits* are still not made: each line that stands in its file as often as when
-    the edit was refused, and, not *sure*, each that was to be added and is not there."""
+    """Where *edits* are still not made. While the text an edit replaces stands in its file as
+    often as when it was refused, that is each of its lines; when it is gone, those of its lines
+    that still stand there as often. A line that was only to be added is not *sure*."""
     found: dict[Place, None] = {}
-    texts = {path: _read(cwd, path) for path in {edit.path for edit in edits.values()}}
+    texts = {path: _file(cwd, path)[1] for path in {edit.path for edit in edits.values()}}
     for edit in edits.values():
         text = texts[edit.path]
-        for wanted, then in edit.texts.items() if text is not None else ():
-            now = _count(text or "", wanted, "" if edit.adds else edit.new)
-            if (now > then) if edit.adds else (now < then):
-                continue
-            at = _pattern(edit.near if edit.adds else wanted).search(text or "")
-            line = (text or "").count("\n", 0, at.start()) + 1 if at else 0
-            shown = wanted if len(wanted) <= _SHOWN else wanted[:_SHOWN - 3] + "..."
-            found[Place(edit.path, line, f"not added: {shown}" if edit.adds else shown, not edit.adds)] = None
+        if text is None:
+            continue
+        rest = _without(text, edit.old, [edit.new])
+        now = rest.count(edit.old) if edit.times else 0
+        whole = 0 < edit.times <= now
+        if edit.times and not whole and (now or not edit.gone):
+            continue
+        before, after = _lines(edit.old), _lines(edit.new)
+        near = _pattern(before[0]).search(text) if before and not whole else None
+        start = rest.index(edit.old) if whole else near.start() if near else 0
+
+        def add(line: str, sure: bool = True, says: str = "", text=text, start=start, path=edit.path) -> None:
+            at = _pattern(line).search(text, start) or _pattern(line).search(text) if sure and line else None
+            shown = line if len(line) <= _SHOWN else line[:_SHOWN - 3] + "..."
+            found[Place(path, text.count("\n", 0, at.start() if at else start) + 1, says + shown, sure)] = None
+        for line, then in edit.gone.items():
+            if whole or len(_pattern(line).findall(_without(text, line, after))) >= then:
+                add(line)
+        for line, then in edit.added.items():
+            if len(_pattern(line).findall(text)) <= then:
+                add(line, False, "not added: ")
+        if whole and not edit.gone and not edit.added:
+            add(before[0] if before else "")
     return list(found)
 
 

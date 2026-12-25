@@ -1166,6 +1166,7 @@ class _LoopMixin:
         """
         self._last_user_request = message
         self._add_user_with_plan_note(message)
+        self._same_task = True             # see _start_run_record
         return self._with_kept_report(self._loop(interactive=interactive))
 
     def may_keep_fixing(self) -> bool:
@@ -1364,8 +1365,10 @@ class _LoopMixin:
                                      for f in self._written_files(keep_gone=True)}
         self._refused_tests = {}
         self._cut_in_run = set()           # see _never_written
-        self._refused_edits = {}           # see left_open.refused_edits
-        self._asked_open = self._not_needed = ()   # see _note_not_needed
+        if not self.__dict__.pop("_same_task", False) or "_questions" not in self.__dict__:
+            self._refused_edits = {}       # see left_open.refused_edits
+            self._questions = []           # the places of each question, see _note_not_needed
+            self._not_needed = set()
         self._review_partial = ""          # what the newest review did not read
         self._hook_objections = Objections(self.cwd)
         self._session_tests.reset()
@@ -3603,11 +3606,13 @@ class _LoopMixin:
         if self._user_stopped:
             return response
         red = Said(said, tests=[said], old=False, stale=False)
-        self._run_end = decide(Facts(red=old.facts.red or (red,)) if tests else Facts(broke_off=said))
+        self._run_end = decide(Facts(red=old.facts.red or (red,), left=old.facts.left) if tests
+                               else Facts(broke_off=said, left=old.facts.left))
         self._last_run_ok = self._run_end.ok
         if old.notes():
             response = response.replace(old.notes(), "")
-        return response + (self._run_end.notes() or f"\n\n[not finished: {said}]")
+        notes = self._run_end.notes() or f"\n\n[not finished: {said}]"
+        return response + (notes if said in notes or tests else notes.replace("not finished: ", f"not finished: {said}; ", 1))
 
     def _run_facts(self, st) -> Facts:
         """What the run recorded, for ``run_end.decide``."""
@@ -3654,7 +3659,7 @@ class _LoopMixin:
                      tuple(f for f in tests.weakened() if (self.cwd / f).is_file()),
                      tuple(f for f in self._never_written() if (f, "") not in self._not_needed),
                      answer, delivered, acted,
-                     in_short(left), any((p.path, p.text) in getattr(st, "left_open_asked", ()) for p in left))
+                     in_short(left), any(map(self._was_asked, left)))
 
     def _why_not_tested(self, changed: list[str]) -> str:
         """Why the tests are not known to pass, "" when none of the *changed* files
@@ -4436,29 +4441,34 @@ class _LoopMixin:
         left = [Source(says, [p for p in places if (p.path, p.text) not in self._not_needed]) for says, places in kinds]
         return [source for source in left if source.places]
 
+    def _was_asked(self, place: Place) -> bool:
+        """True when a question of this task named *place*."""
+        return any((place.path, place.text) in asked for asked in self._questions)
+
     def _note_not_needed(self, reply) -> None:
-        """Remember that *reply* calls what the model was asked about not needed."""
-        if self.__dict__.get("_asked_open") and without_not_needed(str(reply))[1]:
-            self._not_needed = self._asked_open
+        """Remember that *reply* calls what stood in the last question not needed."""
+        if self.__dict__.get("_questions") and without_not_needed(str(reply))[1]:
+            self._not_needed |= self._questions[-1]
 
     def _run_left_open_gate(self, response, interactive, st):
-        """Asks about everything of :meth:`_left_open` in one message, once per task
-        however much there is. ``[not needed]`` in a reply after that settles it
+        """Asks about everything of :meth:`_left_open` in one message, once per run
+        however much there is, and about no place twice in a task. ``[not needed]`` in a reply after that settles it
         (:func:`without_not_needed`); the marker is taken off, and a final answer that
         was nothing else becomes the answer the question was sent for.
 
         Returns ``(gated, response)``: *gated* as from the other gates, and the reply
         without the marker."""
         left = self._left_open()
-        if getattr(st, "left_open_asked", ()):
-            self._asked_open = {*self.__dict__.get("_asked_open", ()), *((p.path, p.text) for s in left for p in s.places)}
+        if getattr(st, "left_open_asked", False):
             self._note_not_needed(response)
             text, marked = without_not_needed(response)
             return None, text or st.answer_before if left or marked else response
+        left = [Source(says, new) for says, places in left
+                if (new := [p for p in places if not self._was_asked(p)])]
         if not left or not self._task_turns_left():
             return None, response
-        self._asked_open = st.left_open_asked = {(p.path, p.text) for source in left for p in source.places}
-        st.answer_before = response
+        self._questions.append({(p.path, p.text) for source in left for p in source.places})
+        st.left_open_asked, st.answer_before = True, response
         self._add_assistant(response)
         self._add_user(question(left))
         msg = f"left open: {', '.join(name for source in left for name in in_short(source.places))}; asking the agent for the rest"

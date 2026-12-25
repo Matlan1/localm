@@ -220,14 +220,16 @@ def broken_answer(text: str, finish: str) -> str:
 
 def decide(facts: Facts) -> RunEnd:
     """The end of a run with *facts*. The first that holds wins: stopped by the
-    person, broken off, a red or unfinished test run, a change that is owed, a
-    broken answer when nothing else came of the run; any other run is finished."""
+    person, broken off, a red or unfinished test run, an edit the model was asked about
+    and never made, a change that is owed, a broken answer when nothing else came of the run; any other run is finished."""
     if facts.stopped:
         end = STOPPED
-    elif facts.broke_off or facts.denied or facts.never_written or facts.left_asked:
+    elif facts.broke_off or facts.denied or facts.never_written:
         end = NOT_FINISHED
     elif facts.red or facts.cut:
         end = TESTS_FAIL
+    elif facts.left_asked:
+        end = NOT_FINISHED
     elif facts.change_owed:
         end = NO_CHANGE
     elif facts.answer and not (facts.delivered or facts.acted):

@@ -13,7 +13,7 @@ from localm.audit import SessionMode
 from localm.plugins.coder import left_open
 from localm.plugins.coder.left_open import (
     MOST_PLACES, Place, Source, in_short, open_places, question, refused_edits)
-from localm.plugins.coder.run_end import Facts, decide
+from localm.plugins.coder.run_end import TESTS_FAIL, Facts, Said, decide
 from localm.plugins.coder.tools.files import tool_edit_file
 
 
@@ -181,6 +181,61 @@ def test_stop_while_the_question_is_open_ends_as_stopped(make):
     assert len(_asked(agent)) == 1 and agent._run_end.end == "stopped"
 
 
+LATE = _call("edit_files", edits=[{"path": "c.txt", "old": "late total", "new": "late sum"}, MISS])
+
+
+def test_not_needed_settles_only_what_stood_in_the_question(make):
+    agent = make()
+    (agent.cwd / "c.txt").write_text("late total\n", encoding="utf-8")
+    answer = _run(agent, [REFUSED, "Done.", LATE], last="[not needed] The two quote the old name.")
+    assert f"\n\n[{NOT_MADE}c.txt:1]" in answer and agent.last_run_ok is True
+
+
+def test_keep_fixing_asks_about_new_places_and_keeps_what_was_not_needed(make):
+    agent = make()
+    (agent.cwd / "c.txt").write_text("late total\n", encoding="utf-8")
+    _run(agent, [REFUSED, "Done."], last="[not needed] The two quote the old name.")
+    left = iter([LATE, "Done.", "[not needed] That one too."])
+    with patch.object(agent, "_call_llm", side_effect=lambda *_a, **_k: next(left)):
+        answer = agent.keep_fixing()
+    assert len(_asked(agent)) == 2 and "c.txt" in _asked(agent)[1] and "a.txt" not in _asked(agent)[1]
+    assert NOT_MADE not in answer and agent.last_run_ok is True
+
+
+def test_an_edit_made_with_another_new_text_is_made(make):
+    agent = make()
+    (agent.cwd / "a.txt").write_text("return x\n", encoding="utf-8")
+    refused = _call("edit_files", edits=[{"path": "a.txt", "old": "return x", "new": "return x or 0"}, MISS])
+    answer = _run(agent, [refused, _call("edit_file", path="./a.txt", old="return x", new="return x or 1")])
+    assert _asked(agent) == [] and NOT_MADE not in answer
+
+
+def test_a_later_refusal_of_the_same_edit_replaces_the_first(make):
+    agent = make()
+    again = _call("edit_files", edits=[{**A, "new": "the grand total is one"}, MISS])
+    _run(agent, [REFUSED, again, "Done."])
+    assert {e.new for e in agent._refused_edits.values() if e.path == "a.txt"} == {"the grand total is one"}
+
+
+@pytest.mark.parametrize("tests, end", [(False, "not finished"), (True, "tests fail")])
+def test_the_rounds_of_a_goal_are_one_task(make, tests, end):
+    agent = make()
+    _run(agent, [REFUSED, MAKE_A, "Done."])
+    with patch.object(agent, "_call_llm", return_value="Still done."):
+        answer = agent.continue_task("The check fails, go on.")
+    assert len(_asked(agent)) == 1 and f"[not finished: {NOT_MADE}b.txt:2]" in answer
+    missed = agent.goal_missed(answer, "check.py (exit 1)", tests=tests)
+    assert agent._run_end.end == end
+    assert "check.py (exit 1)" in missed and missed.count(f"{NOT_MADE}b.txt:2]") == 1
+
+
+def test_failing_tests_decide_the_end_before_a_missing_edit():
+    red = Said("test_add", tests=["test_add"], old=False, stale=False)
+    ended = decide(Facts(red=(red,), left=("a.py:1",), left_asked=True))
+    assert ended.end == TESTS_FAIL
+    assert ended.notes() == f"\n\n[tests fail: test_add]\n\n[{NOT_MADE}a.py:1]"
+
+
 # ---------------------------------------------------------------------------
 #  Which places are open
 # ---------------------------------------------------------------------------
@@ -193,6 +248,46 @@ def _open(cwd, *edits, then=()):
 
 
 X = {"path": "x.py", "old": "no such line", "new": "y"}
+
+
+TWO = "def a():\n    timeout = 30\n\n\ndef b():\n    timeout = 30\n"
+IN_A = {"path": "m.py", "old": "def a():\n    timeout = 30", "new": "def a():\n    timeout = 60"}
+IN_B = {"path": "m.py", "old": "def b():\n    timeout = 30", "new": "def b():\n    timeout = 90"}
+
+
+def test_two_edits_that_share_a_line_are_open_each_at_its_own_place(tmp_path):
+    (tmp_path / "m.py").write_text(TWO, encoding="utf-8")
+    assert _open(tmp_path, IN_A, IN_B) == [("m.py", 2, "timeout = 30"), ("m.py", 6, "timeout = 30")]
+    assert _open(tmp_path, IN_A, IN_B, then=[("m.py", IN_A["old"], IN_A["new"])]) == [("m.py", 6, "timeout = 30")]
+    assert _open(tmp_path, IN_B, X, then=[("m.py", IN_B["old"], IN_B["new"])]) == []
+
+
+def test_an_edit_that_never_fitted_names_the_line_behind_its_first_one(tmp_path):
+    (tmp_path / "m.py").write_text(TWO.replace("def b():\n", "def b():\n    # wait\n"), encoding="utf-8")
+    assert _open(tmp_path, IN_B, X)[-1] == ("m.py", 7, "timeout = 30")
+
+
+@pytest.mark.parametrize("text, old, new, line", [
+    ("if x:\n  go()\n", "  go()", "    go()", 2),
+    ("one\ntwo\n", "one\ntwo", "two\none", 1),
+    ("a\nrun()\nrun()\n", "run()\nrun()", "run()", 2),
+], ids=["indented", "swapped", "one of two equal lines"])
+def test_an_edit_without_a_line_of_its_own(tmp_path, text, old, new, line):
+    (tmp_path / "m.py").write_text(text, encoding="utf-8")
+    edit = {"path": "m.py", "old": old, "new": new}
+    assert _open(tmp_path, edit, X) == [("m.py", line, old.splitlines()[0].strip())]
+    assert _open(tmp_path, edit, X, then=[("m.py", old, new)]) == []
+
+
+@pytest.mark.parametrize("made, still", [
+    ({"path": "m.py", "old": "a()", "new": "z()"}, 0), ({"path": "m.py", "old": "# call\na()", "new": "a()"}, 0),
+    ({"path": "n.py", "old": "a()", "new": "z()"}, 1), ({"path": "m.py", "old": "b()", "new": "z()"}, 1)],
+    ids=["the same text", "a longer text around it", "another file", "another text"])
+def test_which_edit_a_made_one_stands_for(tmp_path, made, still):
+    for name in ("m.py", "n.py"):
+        (tmp_path / name).write_text("# call\na()\nb()\n", encoding="utf-8")
+    kept = refused_edits(tmp_path, [{"path": "m.py", "old": "a()", "new": "c()"}, X])
+    assert len(kept) == 1 and len(left_open.without_made(tmp_path, kept, [made])) == still
 
 
 def test_a_line_that_is_there_twice_counts_as_made_once_one_is(tmp_path):
@@ -256,8 +351,8 @@ def test_the_question_names_a_place_once_and_a_long_list_ends(tmp_path):
 
 def test_each_file_is_read_once_however_many_edits_it_has(tmp_path, monkeypatch):
     (tmp_path / "m.py").write_text("".join(f"line_{i}\n" for i in range(20)), encoding="utf-8")
-    read, real = [], left_open._read
-    monkeypatch.setattr(left_open, "_read", lambda cwd, path: read.append(path) or real(cwd, path))
+    read, real = [], left_open._file
+    monkeypatch.setattr(left_open, "_file", lambda cwd, path: read.append(path) or real(cwd, path))
     kept = refused_edits(tmp_path, [{"path": "m.py", "old": f"line_{i}", "new": "z"} for i in range(20)])
     assert len(open_places(tmp_path, kept)) == 20 and read == ["m.py", "m.py"]
 
