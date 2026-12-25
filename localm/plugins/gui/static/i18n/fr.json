@@ -5320,7 +5320,7 @@
   "said.undoneNot": "Tout n'a pas pu être annulé. Ces fichiers contiennent encore la modification : {any}.",
   "said.resumed": "La conversation précédente reprend. Votre prochain message la poursuit.",
   "said.comfyWaits": "LocaLM attend ComfyUI ({count} s).",
-  "said.noRoomForPackages": "LocaLM ne peut pas installer ceci : il faut {need} libres sur le disque de son dossier de données, qui en a {free}. Rien n'a été téléchargé.",
+  "said.noRoomForPackages": "Le disque du dossier de données doit avoir {need} libres et en a {free}. Rien n'a été téléchargé.",
   "said.comfyLaunch": "LocaLM démarre ComfyUI : {any}.",
   "said.comfyFolder": "Dossier de ComfyUI : {path}.",
   "said.whisperMissing": "Le modèle pour la saisie vocale, {name}, n'est pas encore téléchargé.",
