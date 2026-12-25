@@ -98,6 +98,22 @@ def test_bat_a_step_tries_uvs_own_list_once(tmp_path, noting):
 
 
 @retry.needs_bash
+def test_sh_a_later_step_does_not_repeat_what_uvs_own_list_refused(tmp_path, noting, monkeypatch):
+    monkeypatch.setenv("UV_SYSTEM_CERTS", "false")
+    _clone, result = retry._run_sh(tmp_path, [[2, UNKNOWN]] * 9, answers="n\n")
+    assert "GAVE-UP" in result.stdout, (result.stdout, result.stderr)
+    assert retry._calls(tmp_path) == [["false"]]
+
+
+@retry.windows_only
+def test_bat_a_later_step_does_not_repeat_what_uvs_own_list_refused(tmp_path, noting, monkeypatch):
+    monkeypatch.setenv("UV_SYSTEM_CERTS", "false")
+    _clone, result = retry._run_bat(tmp_path, [[2, UNKNOWN]] * 9, answers="n\n")
+    assert "GAVE-UP" in result.stdout, (result.stdout, result.stderr)
+    assert retry._calls(tmp_path) == [["false"]]
+
+
+@retry.needs_bash
 def test_sh_making_the_environment_tries_uvs_own_list_once(tmp_path, noting):
     clone = retry._clone(tmp_path, [[2, UNKNOWN]] * 9)
     source = (retry.ROOT / "setup.sh").read_text(encoding="utf-8")
