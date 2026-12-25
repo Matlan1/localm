@@ -833,7 +833,7 @@
   "coder.schedule.placeAll": "todas las carpetas",
   "coder.schedule.generalNow": "Respuesta general: {answer}",
   "coder.schedule.aboveNow": "Como en una carpeta superior ({place}): {answer}",
-  "coder.setup.schedulesLabel": "Cuando el coder programa trabajos en esta carpeta",
+  "coder.setup.schedulesLabel": "Trabajos que el coder programa en esta carpeta",
   "coder.schedule.riskyHint": "Arriesgado: puede ejecutar programas o costar dinero.",
   "coder.schedule.startHint": "También los que pueden ejecutar programas. Un proyecto descargado podría hacer que el coder cree uno.",
   "coder.schedule.for": "Para",

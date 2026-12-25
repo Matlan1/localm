@@ -2315,7 +2315,13 @@ def load_config_checked() -> tuple:
 
 def config_is_current() -> bool:
     """Whether load_config() answers what was saved last: config.json can be read, or
-    nothing was saved yet. False when it answers the ``.bak`` copy or the defaults."""
+    nothing was saved yet. False when it answers the ``.bak`` copy or the defaults. On a
+    running event loop the read follows ``_loop_safe_read``."""
+    return _loop_safe_read("config.json (is it current)", _config_is_current_now)
+
+
+def _config_is_current_now() -> bool:
+    """``config_is_current()`` read on the calling thread."""
     if CONFIG_FILE.is_file():
         return _read_json_state(CONFIG_FILE, {})[1] == READ_CURRENT
     return not CONFIG_FILE.with_name(CONFIG_FILE.name + ".bak").is_file()
