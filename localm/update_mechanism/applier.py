@@ -273,6 +273,7 @@ class Applier:
             else:
                 self.primary = self._wait_for_primary()
             self._wait_for_restarts()
+            self._prepare(uv)
             while True:
                 try:
                     self._end_others()
@@ -283,7 +284,6 @@ class Applier:
                             f"{h['old']} as it is."):
                         raise
             self.server_ended = h["mode"] == SERVER
-            self._prepare(uv)
         except (Abandoned, OSError) as e:
             if h["mode"] == SERVER:
                 self._end_restarted()
@@ -444,13 +444,15 @@ class Applier:
         return bool(self.h.get("ask")) or time.monotonic() - begun < GIVES_UP_S
 
     def _end_preparing(self) -> None:
-        """End every process below this one but its window; one that cannot be ended
-        now is tried again at the next call."""
+        """End every process below this one but its window and the console hosts, whose
+        end would end their programs, this one among them; one that cannot be ended now
+        is tried again at the next call."""
         procs = _procs()
         try:
             table = procs._table()
             children = procs._children(table)
-            keep, todo = set(), [self.window.proc.pid] if self.window is not None else []
+            keep = {p for p, row in table.items() if row[2].lower() in procs._CONSOLE_HOSTS}
+            todo = [self.window.proc.pid] if self.window is not None else []
             while todo:
                 pid = todo.pop()
                 if pid not in keep:

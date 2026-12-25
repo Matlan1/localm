@@ -132,9 +132,11 @@ def test_a_preparing_that_cannot_be_made_starts_the_old_version_again(tmp_path, 
     assert [s["VERSION"] for s in _started(update)] == ["1"]
 
 
-def test_closing_the_window_while_it_prepares_stops_the_update(tmp_path):
+def test_closing_the_window_while_it_prepares_stops_the_update(tmp_path, monkeypatch):
     """The window is closed while a child of preparing runs: the child is ended, nothing
-    of the install changes and localm 1 is started again."""
+    of the install changes and localm 1 is started again. The applier runs as the base
+    Python, so that on Windows its console host is its own child."""
+    monkeypatch.setattr(sys, "executable", getattr(sys, "_base_executable", sys.executable))
     update = _unprepared(tmp_path, "hang")
     log = tmp_path / "window.log"
     program = update.root / ".localm-update" / ID / "applier" / "update_mechanism"
@@ -195,3 +197,23 @@ def test_check_prepares_nothing(tmp_path, monkeypatch):
     assert json.loads((work / applier.CHECK).read_text(encoding="utf-8")) == {
         "refused": None, "edited": [], "notes": []}
     assert not (work / steps_update.STEPS_FILE).exists()
+
+
+def test_a_preparing_that_fails_ends_no_other_process(tmp_path):
+    """A process the person agreed to end goes on running when the update is not made."""
+    update = _unprepared(tmp_path, "refuse")
+    other = subprocess.Popen([sys.executable, "-m", "localm", "stay"], cwd=str(update.root),
+                             env=update.env(), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, **HIDDEN)
+    try:
+        assert other.stdout is not None
+        assert other.stdout.readline().startswith("STARTED ")
+        key = procs.key_of(other.pid)
+        assert key is not None
+        proc = update.apply(mode=applier.SERVER, confirmed=[f"{key[0]}-{key[1]}"],
+                            relaunch=[sys.executable, "-m", "localm", "stay"])
+        (_, err), = _end(proc)
+        assert update.result()["note"].endswith("the disk is full"), err
+        assert other.poll() is None, "a process was ended for an update that was not made"
+    finally:
+        _end(other)
