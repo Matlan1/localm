@@ -305,9 +305,8 @@ def _embedder_download_status(request: Request | None) -> dict:
             if (load_config().get("memory_search_offer", True)
                     and model in KNOWN_EMBEDDING_MODELS and not configured_model_path()
                     and embedding_download_refusal() is None):
-                manager = getattr(request.app.state, "plugin_manager", None)
-                knowledge = "" if rag_mounted or manager is None else (
-                    "enable" if manager.is_installed("rag") else "install")
+                manager = None if rag_mounted else getattr(request.app.state, "plugin_manager", None)
+                knowledge = "" if manager is None else "enable" if manager.is_installed("rag") else "install"
                 return {"can_download_embedder": button,
                         "embedder_partial": partial_download_bytes(model) if button else 0,
                         "embedder_bytes": EMBEDDING_FILE_BYTES.get(model, 0) if button else 0,

@@ -528,7 +528,7 @@ def test_the_download_hint_waits_for_neither_the_embedder_nor_a_name_lookup(
     monkeypatch.setattr(hs, "caller_is_operator", lambda request: False)
     nobody = plug._embedder_download_status(request)
     assert nobody == {"can_download_embedder": False, "embedder_partial": 0, "embedder_bytes": 0,
-                      "embedder_model": None, "embedder_missing": None}
+                      "embedder_model": None, "embedder_missing": None, "knowledge": ""}
     assert asked == []
     monkeypatch.setattr(hs, "caller_grants", lambda request, scope: True)
     got = []
@@ -558,6 +558,31 @@ def test_the_download_button_state_follows_the_refusal(monkeypatch):
     offered = plug._embedder_download_status(request)
     assert offered["can_download_embedder"] is True
     assert offered["embedder_model"] == "bge-small-en-v1.5"
+
+
+@pytest.mark.parametrize("installed, says", [(False, "install"), (True, "enable")])
+def test_without_the_knowledge_plugin_the_answer_says_what_the_owner_can_do(monkeypatch, installed, says):
+    import localm.inference.http_server as hs
+    import localm.plugins.builtin.memory.plug as plug
+    from starlette.routing import NoMatchFound
+
+    def absent(name):
+        raise NoMatchFound(name, {})
+    stored = {}
+    monkeypatch.setattr(embedder, "configured_model_path", lambda: None)
+    monkeypatch.setattr(embedder, "embedding_download_refusal", lambda: None)
+    monkeypatch.setattr(config, "load_config", lambda: stored)
+    monkeypatch.setattr(hs, "caller_grants", lambda request, scope: True)
+    monkeypatch.setattr(hs, "caller_is_operator", lambda request: True)
+    request = types.SimpleNamespace(app=types.SimpleNamespace(
+        router=types.SimpleNamespace(url_path_for=absent),
+        state=types.SimpleNamespace(plugin_manager=types.SimpleNamespace(is_installed=lambda name: installed))))
+    offered = plug._embedder_download_status(request)
+    assert (offered["can_download_embedder"], offered["knowledge"]) == (False, says)
+    stored["memory_search_offer"] = False              # "Not now" was pressed
+    assert plug._embedder_download_status(request) == {
+        "can_download_embedder": False, "embedder_partial": 0, "embedder_bytes": 0,
+        "embedder_model": None, "embedder_missing": None, "knowledge": ""}
 
 
 def test_the_offer_follows_the_policy_lists_and_the_download_checks_the_address(monkeypatch):
