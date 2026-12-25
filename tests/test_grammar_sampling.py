@@ -111,8 +111,8 @@ def test_build_sampler_lazy_grammar_is_kept_beside_the_chain():
                                  grammar_triggers=["(<t>[\\s\\S]*)"], temperature=0.8,
                                  repeat_penalty=1.1)
 
-    assert isinstance(built, L._GrammarSampler)
-    assert built.grammar == 778
+    assert isinstance(built.inner, L._GrammarSampler)
+    assert built.inner.grammar == 778
     added = [c.args for c in mock_api.llama_sampler_chain_add.call_args_list]
     assert all(778 not in a for a in added), added
 
@@ -134,13 +134,13 @@ def test_build_sampler_without_the_exports_puts_the_grammar_first_in_the_chain()
     assert mock_api.llama_sampler_chain_add.call_args_list[0].args == (500, 777)
 
 
-def test_build_sampler_without_grammar_returns_the_bare_chain():
+def test_build_sampler_without_grammar_or_penalty_returns_the_bare_chain():
     from localm.inference.backends.llamacpp import llama as L
 
     mock_api = MagicMock()
     mock_api.llama_sampler_chain_init.return_value = 500
     with patch.object(L, "api", mock_api):
-        built = L._build_sampler(vocab=1, temperature=0.8, repeat_penalty=1.1)
+        built = L._build_sampler(vocab=1, temperature=0.8, repeat_penalty=1.0)
     assert built == 500
     mock_api.has_rejection_sampling.assert_not_called()
 

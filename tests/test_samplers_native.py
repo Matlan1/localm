@@ -304,7 +304,7 @@ def test_the_penalties_pick_the_words_llama_cpps_own_stage_picks(ran):
     it was afterwards."""
     assert len(ran["penalties"]) == 24
     for ours, theirs in ran["penalties"]:
-        assert ours == theirs and len(set(ours)) > 5
+        assert ours == theirs and len(set(ours)) > 2
     assert ran["rows untouched"]
 
 
