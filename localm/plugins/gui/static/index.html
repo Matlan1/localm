@@ -814,17 +814,11 @@
     <section id="view-knowledge" class="view">
       <div class="page">
         <h2 data-i18n="knowledge.title">Knowledge</h2>
-        <div class="sub" data-i18n-rich="knowledge.intro">Index folders or files into collections, then pick a collection in
-        the chat parameters drawer - replies get grounded in the most relevant excerpts;
-        the excerpts used are listed under the reply as its sources. Retrieval is BM25 (always works offline); when an embedding model is
-        set up, semantic (vector) search is blended in. Collections live in the
-        localm data directory under <code>rag/</code>.</div>
+        <div class="sub" data-i18n-rich="knowledge.intro">Add folders or files to a collection, then choose that collection in the settings of a chat. For each message, LocaLM then looks up fitting passages and gives them to the model; you see them above the reply. The search runs on this computer: always by keywords, and with an embedding model also by meaning.</div>
         <div class="card">
           <div class="card-head"><span class="ic cat-ic cat-amber" data-icon="book"></span>
             <div class="card-head-text"><h3 data-i18n="knowledge.embedCard.title">Embedding model</h3></div></div>
-          <div class="sub" data-i18n="knowledge.embedCard.intro">Semantic search uses a small embedding model, loaded separately from
-          your chat model. Choose the built-in one (downloaded once, on this machine) or any
-          model from your list. BM25 lexical search always works without one.</div>
+          <div class="sub" data-i18n="knowledge.embedCard.intro">To find text by meaning too, LocaLM needs a small embedding model, which runs beside your chat model. Choose a built-in one (downloaded once) or one from your list. Without it, LocaLM searches by keywords only.</div>
           <div id="kb-embed-status" class="sub" data-i18n="knowledge.embed.status.checking">Checking…</div>
           <div class="row" style="align-items:center;flex-wrap:wrap;gap:8px">
             <select id="kb-embed-model" style="max-width:min(340px,100%)"></select>
@@ -838,9 +832,7 @@
         <div class="card">
           <div class="card-head"><span class="ic cat-ic cat-amber" data-icon="book"></span>
             <div class="card-head-text"><h3 data-i18n="knowledge.rerankCard.title">Reranking</h3></div></div>
-          <div class="sub" data-i18n="knowledge.rerankCard.intro">After the first search, a reranker model re-scores the best
-          matches so the most relevant excerpts come first. It needs a reranker model installed
-          and runs on this machine; without one, results are returned as searched.</div>
+          <div class="sub" data-i18n="knowledge.rerankCard.intro">After the first search, a second model reads the best matches and puts those first that fit the question best. In chat it leaves out unfitting ones. It runs on this computer; without such a model the order of the search stays.</div>
           <div class="check-row"><label><input type="checkbox" id="kb-rerank" disabled>
             <span data-i18n="knowledge.rerankCard.toggle">Rerank Knowledge results</span></label></div>
           <select id="kb-rerank-model" aria-label="Reranker model" data-i18n-aria-label="knowledge.rerank.modelLabel"
@@ -859,8 +851,8 @@
         <div class="card">
           <div class="card-head"><span class="ic cat-ic cat-amber" data-icon="book"></span>
             <div class="card-head-text"><h3 data-i18n="knowledge.collectionsCard.title">Collections</h3></div></div>
-          <div class="check-row"><label title="Compute embeddings for semantic (vector) search in addition to BM25, when you add documents. Uses the embedding model set up above; BM25 lexical retrieval always works without one. Uncheck to index BM25-only (faster, no embedding model needed)."
-              data-i18n-title="knowledge.embedCheckbox.title" data-i18n="knowledge.embedCheckbox.label"><input type="checkbox" id="kb-embed" checked> Compute embeddings when indexing (semantic search)</label></div>
+          <div class="check-row"><label title="On: when you add documents, LocaLM uses the embedding model above so that it also finds them by meaning. Off: adding is faster, and LocaLM finds them by keywords only."
+              data-i18n-title="knowledge.embedCheckbox.title" data-i18n="knowledge.embedCheckbox.label"><input type="checkbox" id="kb-embed" checked> Also make it searchable by meaning</label></div>
           <div id="kb-table"></div>
           <pre id="kb-log" class="job-log" style="display:none"></pre>
           <div id="kb-left-out" class="kb-left-out" role="status"></div>
