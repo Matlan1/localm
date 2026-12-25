@@ -3,6 +3,8 @@ are not unused weights, a layer lacking one of them is a finding, and an index f
 the original model does not make a whole folder incomplete."""
 from __future__ import annotations
 
+import builtins
+import io
 import json
 import struct
 
@@ -222,3 +224,24 @@ def test_a_series_that_claims_a_huge_count_names_only_a_few(tmp_path):
     report = ScanReport(path=str(folder))
     assert model_scan._missing_parts_of_a_series(folder, report) is False
     assert len(report.incomplete[0]) < 2000
+
+
+@pytest.mark.parametrize("method,state", [("exl3", "stale"), ("gptq", "fresh")])
+def test_a_second_look_at_an_old_record_opens_nothing_in_the_folder(tmp_path, monkeypatch, method, state):
+    folder = _folder(tmp_path / "model", method)
+    entry = _stored(folder, True, "hf-unread-tensors")
+    opened: list = []
+    real = builtins.open
+
+    def recording(file, *args, **kwargs):
+        if str(folder) in str(file):
+            opened.append(str(file))
+        return real(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", recording)
+    monkeypatch.setattr(io, "open", recording)
+    assert model_scan.integrity_state(entry, folder)[0] == state
+    assert opened
+    opened.clear()
+    assert model_scan.integrity_state(entry, folder)[0] == state
+    assert opened == []

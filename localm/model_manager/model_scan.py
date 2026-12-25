@@ -652,12 +652,26 @@ def _keeps_a_problem(rec: dict, path: Optional[Path]) -> bool:
             and (path is None or stamp_current(path, rec.get("stamp"))))
 
 
+# (folder, stamp of a record) -> whether the folder is an EXL one, looked at once per process.
+_EXL_FOLDERS: dict = {}
+
+
+def _is_exl_folder(path: Path, stamp) -> bool:
+    """Whether *path* is an EXL2 or EXL3 model folder. The folder is read once per process
+    for each *stamp* of a record about it; later calls open nothing."""
+    from . import exl_layout, unread_tensors
+    key = (str(path), repr(stamp))
+    if key not in _EXL_FOLDERS:
+        _EXL_FOLDERS[key] = (path.is_dir()
+                             and unread_tensors.quantization_method(path) in exl_layout.METHODS)
+    return _EXL_FOLDERS[key]
+
+
 def _judged_by_plain_names(rec: dict, path: Path) -> bool:
     """Whether *rec*, written without ``exl_view``, reports about an EXL2 or EXL3 folder
     *path* only what a check that did not know how those store their weights says:
     ``hf-unread-tensors`` findings, files an index names that are missing, or a model
     transformers could not build."""
-    from . import exl_layout, unread_tensors
     findings, incomplete = rec.get("findings"), rec.get("incomplete")
     if rec.get("exl_view") or not isinstance(findings, list) or not isinstance(incomplete, list):
         return False
@@ -669,7 +683,7 @@ def _judged_by_plain_names(rec: dict, path: Path) -> bool:
                                           or ": transformers could not build this model" in line)
                for line in incomplete):
         return False
-    return path.is_dir() and unread_tensors.quantization_method(path) in exl_layout.METHODS
+    return _is_exl_folder(path, rec.get("stamp"))
 
 
 def integrity_state(entry: Optional[dict], path: Optional[Path] = None) -> tuple[str, Optional[dict]]:
