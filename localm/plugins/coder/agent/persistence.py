@@ -21,6 +21,7 @@ from ..indexer import ProjectMap
 from ..audit import SessionMode
 from ..backends.record import ProviderRecord
 from ..diffutil import unified_diff_lines
+from ..run_end import FINISHED, TESTS_FAIL, end_in, verdict
 from .checkpoint import (
     _checkpoint_path_for, _derive_title, _index_deadline,
     _legacy_checkpoint_path_for, _legacy_home_checkpoint_path_for,
@@ -91,6 +92,10 @@ class _PersistenceMixin:
 
     _activated_tools: frozenset
     _activated_lock: threading.Lock
+
+    def _created_files(self) -> list[str]:
+        """The paths of the files this session created that are still there."""
+        return [f["path"] for f in self.changed_files() if f.get("created") and f.get("exists")]
 
     def changed_files(self) -> list[dict]:
         """
@@ -364,15 +369,13 @@ class _PersistenceMixin:
                 # hit max_turns or tripped its circuit breaker. The child records
                 # its own verdict in the payload (background.py); the live child
                 # object is the fallback when the payload carries no verdict.
-                child_ok = result.get("ok")
-                if child_ok is None:
-                    child_ok = getattr(child, "last_run_ok", True) if child else True
+                end = end_in(result, child)
                 if state == "failed" and not st.get("error"):
                     status = "error"
                 elif state != "done":
                     status = state
                 else:
-                    status = "ok" if child_ok else "error"
+                    status = {FINISHED: "ok", TESTS_FAIL: TESTS_FAIL}.get(end, "error")
 
                 # A POINTER to the child's work, never a merge into the parent's
                 # own change map, for the same reason.
@@ -398,13 +401,11 @@ class _PersistenceMixin:
                     where = (f" Its changes are committed on branch '{branch}' "
                              f"({result.get('file_count', 0)} file(s)) and are NOT "
                              "in your working tree.") if branch else ""
-                    # Say plainly that it did not finish its task. The summary text
-                    # states it.
-                    verdict = "finished" if child_ok else "DID NOT COMPLETE its task"
+                    # Say plainly how it ended. The summary text states it.
                     from localm.textguard import compose, untrusted_span
                     notes.append(compose(
                         "Background sub-agent '", untrusted_span(label),
-                        f"' ({job_id}) {verdict} after "
+                        f"' ({job_id}) {verdict(end)} "
                         f"{result.get('turns', 0)} turn(s).{where}\n\n", body))
 
                 for w in (st.get("warnings") or []):
@@ -658,7 +659,8 @@ class _PersistenceMixin:
         p = self._checkpoint_path
         try:
             p.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write(p, json.dumps(data, indent=2, ensure_ascii=False))
+            # ASCII: a file name that is not valid Unicode is kept as it is.
+            atomic_write(p, json.dumps(data, indent=2))
         except Exception:
             logger.warning("save_checkpoint: failed to persist %s", p, exc_info=True)
             return False

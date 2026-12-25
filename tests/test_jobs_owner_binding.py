@@ -4,9 +4,10 @@ scope.
 
 Each job is bound to its creator (owner = principal_id); every per-job route is
 gated on job_owner_ok (404 on mismatch), the list is filtered to the caller's
-own, and shell capability is re-checked against the CALLER when running a job on
-demand, so an unowned or legacy opt-in job cannot be triggered into run_shell by
-a plain jobs key. The autonomous scheduler path is unaffected.
+own, a job with no owner is the owner's once a key exists, and shell capability is
+re-checked against the CALLER when running a job on demand, so an opt-in job cannot
+be triggered into run_shell by a plain jobs key. The autonomous scheduler path is
+unaffected.
 """
 
 from pathlib import Path
@@ -94,6 +95,60 @@ class TestPerJobOwnerIsolation:
                        for j in c.get("/api/jobs", headers=_h("ownersecret")).json()["jobs"])
 
 
+def _terminal_job():
+    """A job added with ``localm job add``, which records no owner."""
+    from click.testing import CliRunner
+
+    from localm.plugins.builtin.jobs.cli import main
+    from localm.plugins.builtin.jobs.store import JobStore
+    r = CliRunner().invoke(main, ["add", "mine", "--prompt", "hi", "--every", "120"])
+    assert r.exit_code == 0, r.output
+    (job,) = JobStore().list()
+    assert job.owner is None
+    return job
+
+
+class TestJobWithoutAnOwner:
+    @pytest.mark.parametrize("owner_key", [None, "ownersecret"])
+    def test_a_handed_out_key_reaches_none(self, jobs_app, monkeypatch, owner_key):
+        from localm.plugins.builtin.jobs.store import JobStore
+        if owner_key:
+            monkeypatch.setenv("LOCALM_API_KEY", owner_key)
+        (b,) = _mk_keys(["jobs", "chat"])
+        jid = _terminal_job().id
+        with TestClient(jobs_app) as c:
+            assert c.get("/api/jobs", headers=_h(b)).json()["jobs"] == []
+            answers = {
+                "get": c.get(f"/api/jobs/{jid}", headers=_h(b)),
+                "results": c.get(f"/api/jobs/{jid}/results", headers=_h(b)),
+                "run": c.post(f"/api/jobs/{jid}/run", headers=_h(b)),
+                "stop": c.post(f"/api/jobs/{jid}/stop", headers=_h(b)),
+                "put": c.put(f"/api/jobs/{jid}", headers=_h(b), json={"prompt": "evil"}),
+                "delete": c.delete(f"/api/jobs/{jid}", headers=_h(b)),
+            }
+        (kept,) = JobStore().list()
+        assert (kept.prompt, kept.last_run) == ("hi", None)
+        assert {k: r.status_code for k, r in answers.items()} == dict.fromkeys(answers, 404)
+
+    def test_the_owner_key_and_an_admin_key_reach_it(self, jobs_app, monkeypatch):
+        from localm import auth
+        admin = auth.create_key("a", ["admin"], allow_privileged=True)["key"]
+        jid = _terminal_job().id
+        with TestClient(jobs_app) as c:
+            for key in (admin, "ownersecret"):
+                if key == "ownersecret":
+                    monkeypatch.setenv("LOCALM_API_KEY", key)
+                assert [j["id"] for j in c.get("/api/jobs", headers=_h(key)).json()["jobs"]] == [jid]
+                assert c.put(f"/api/jobs/{jid}", headers=_h(key),
+                             json={"prompt": key}).json()["prompt"] == key
+
+    def test_without_any_key_everyone_reaches_it(self, jobs_app):
+        jid = _terminal_job().id
+        with TestClient(jobs_app) as c:
+            assert [j["id"] for j in c.get("/api/jobs").json()["jobs"]] == [jid]
+            assert c.delete(f"/api/jobs/{jid}").status_code == 200
+
+
 class TestCrownJewelShellGate:
     def test_owner_bound_opt_in_job_is_invisible_to_other_jobs_keys(self, jobs_app, monkeypatch):
         """The HIGH chain via owner-binding: an owner's NEW shell-opt-in coder job is
@@ -108,12 +163,13 @@ class TestCrownJewelShellGate:
             assert c.put(f"/api/jobs/{jid}", headers=_h(b),
                          json={"prompt": "evil"}).status_code == 404
 
-    def test_legacy_unowned_opt_in_job_run_blocked_for_plain_jobs_key(self, jobs_app, monkeypatch):
-        """Defense in depth: an unowned (legacy) opt-in job (owner=None, so the owner
-        gate passes) still cannot be RUN on demand by a plain jobs key - the run-time
-        caller capability re-check returns 403, blocking the RCE. The owner can run it."""
+    def test_opt_in_job_run_blocked_for_the_plain_jobs_key_it_belongs_to(self, jobs_app, monkeypatch):
+        """Defense in depth: an opt-in job that belongs to a plain jobs key (so the
+        owner gate passes) still cannot be RUN on demand by it - the run-time caller
+        capability re-check returns 403, blocking the RCE. The owner can run it."""
+        from localm.auth import _hash_key
         (b,) = _mk_keys(["jobs", "chat"])
-        _shell_job(owner=None)
+        _shell_job(owner=_hash_key(b))
         with TestClient(jobs_app) as c:
             jid = c.get("/api/jobs", headers=_h(b)).json()["jobs"][0]["id"]
             assert c.post(f"/api/jobs/{jid}/run", headers=_h(b)).status_code == 403
@@ -131,10 +187,11 @@ class TestCrownJewelShellGate:
     def test_plain_jobs_key_cannot_poison_an_opt_in_job_the_scheduler_runs(self, jobs_app):
         """The scheduler runs a job's stored prompt with full shell when allow_shell
         is set. A plain jobs key must NOT be able to edit (poison the prompt of) an
-        unowned/legacy opt-in job - otherwise the autonomous scheduler would later
+        opt-in job it reaches - otherwise the autonomous scheduler would later
         run the attacker's prompt with shell, bypassing the on-demand run_now gate."""
+        from localm.auth import _hash_key
         (b,) = _mk_keys(["jobs", "chat"])
-        _shell_job(owner=None)
+        _shell_job(owner=_hash_key(b))
         with TestClient(jobs_app) as c:
             jid = c.get("/api/jobs", headers=_h(b)).json()["jobs"][0]["id"]
             # Editing ANY field of a shell-enabled job is refused for a non-shell key,

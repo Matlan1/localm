@@ -173,6 +173,29 @@ def test_the_environment_of_the_cli_reaches_the_server_job(coder_app, tmp_path,
         host.close()
 
 
+@pytest.mark.parametrize("approved", [True, False])
+def test_the_users_approval_reaches_the_server_job(coder_app, tmp_path, approved):
+    """Only a command the user approved starts on the server without the mark that
+    makes localm refuse to change its keys and settings."""
+    from localm.config import CODER_COMMAND_ENV, approved_coder_command
+    host = RemoteJobs(coder_app.root, OWNER_KEY)
+    try:
+        code = f"import os; print('marked', '{CODER_COMMAND_ENV}' in os.environ, flush=True)"
+        with approved_coder_command(approved):
+            res = tool_run_shell_background(_project(tmp_path),
+                                            f'"{sys.executable}" -c "{code}"',
+                                            _owner="cli-ok", _jobs=host)
+        assert "cannot be kept" not in res.output, res.output
+        job = bg.get_registry().get(_job_id(res))
+        deadline = time.monotonic() + 20
+        while "marked" not in job.output()[0]:
+            assert time.monotonic() < deadline, job.output()
+            time.sleep(0.1)
+        assert f"marked {not approved}" in job.output()[0]
+    finally:
+        host.close()
+
+
 def test_the_end_of_a_cli_run_releases_its_jobs_on_the_server(coder_app, cli_side,
                                                             tmp_path):
     host = RemoteJobs(coder_app.root, OWNER_KEY)

@@ -16,6 +16,12 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from localm import debuglog
+from tests._web_retrieval_fixtures import (
+    FakeResponse,
+    Transport,
+    allow_public,
+    serve,
+)
 
 
 @pytest.fixture
@@ -102,14 +108,17 @@ class _Provider:
 
 @pytest.fixture
 def web_stubs(monkeypatch):
-    """netpolicy's search, fetch and page-read calls and the retrieval
-    provider, stubbed to answer without a network; each records its calls."""
+    """netpolicy's fetch and page-read calls and the retrieval provider, stubbed
+    to answer without a network, and two search services: Keenable refuses with
+    the query in its answer, Parallel gives one result. Each records its calls."""
     from localm import netpolicy
-    calls = {"search": [], "fetch": [], "page": []}
-
-    def _web_search(query, max_results=5):
-        calls["search"].append(query)
-        return [{"title": "t", "snippet": "s", "url": "https://example.test/a"}]
+    calls = {"fetch": [], "page": []}
+    allow_public(monkeypatch, web_search_services=["keenable", "parallel"])
+    transport = Transport().install(monkeypatch)
+    serve(transport, "keenable",
+          answer=lambda kw: FakeResponse(status=500, body=f"no: {_QUERY}"))
+    calls["search"] = serve(transport, "parallel",
+                            [("t", "https://example.test/a", "s")])
 
     def _fetch_text(url):
         calls["fetch"].append(url)
@@ -121,7 +130,6 @@ def web_stubs(monkeypatch):
 
     provider = _Provider()
     retrieve_mod = importlib.import_module("localm.web_retrieval.retrieve")
-    monkeypatch.setattr(netpolicy, "web_search", _web_search)
     monkeypatch.setattr(netpolicy, "fetch_text", _fetch_text)
     monkeypatch.setattr(netpolicy, "safe_fetch", _safe_fetch)
     monkeypatch.setattr(retrieve_mod, "provider_from_config", lambda *a, **k: provider)
@@ -156,10 +164,11 @@ def test_web_query_and_url_never_reach_the_activity_ring(
     assert f"web search: {len(_QUERY)}-char query (max_results=3)" in ring
     assert f"web fetch: {len(_URL)}-char url (max_chars=5000)" in ring
     assert "web retrieve: status=ok, sources=1" in ring
+    assert "web search: Keenable gave no result (refused, HTTP 500)" in ring
     assert "web search: returned 1 result(s)" in ring
     assert "web fetch: retrieved 17 chars (truncated=False)" in ring
     assert web_stubs["provider"] == [_QUERY]
-    assert web_stubs["search"] == [_QUERY]
+    assert [w["objective"] for w in web_stubs["search"].words] == [_QUERY]
     assert web_stubs["fetch"] == [_URL]
     assert [r.status_code for r in responses] == [200, 200, 200], \
         [r.text[:200] for r in responses]

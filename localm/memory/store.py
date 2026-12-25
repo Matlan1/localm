@@ -31,15 +31,17 @@ import re
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
 
-from localm.jsonl import split_jsonl
+from localm.jsonl import UNDECODED_BYTE, read_lines, split_jsonl
 from localm.rag import BM25
 from localm.rag.collection_lock import CollectionLockedError
 from localm.rag.bm25 import tokenize as _tokenize
 from localm.rag.store import _cosine
 from localm.storeformat import StoreFormatTooNew, check_stamp
 from localm.storekit import NamespaceLockRegistry, atomic_write as _storekit_atomic_write
+from localm.textlang import (MIN_COMPOUND_CHARS, foreign_language, has_foreign_word, one_in_other,
+                             small_words, telling_words, without_accents)
 
 from .corrections import PendingCorrection
 from .record import MemoryRecord
@@ -51,6 +53,13 @@ EmbedFn = Callable[[list[str]], list[list[float]]]
 class EmbedderUnavailable(Exception):
     """Raised by a DeferredEmbed that resolved to no embedding model. The store
     treats it as "no vector for this record", never as an error."""
+
+
+def english_only(embed_fn: Optional[EmbedFn]) -> bool:
+    """Whether the embedding model behind *embed_fn* tells only English texts apart
+    (``english_only`` of the callable or of the embedder it is a method of)."""
+    return bool(getattr(embed_fn, "english_only", False)
+                or getattr(getattr(embed_fn, "__self__", None), "english_only", False))
 
 
 class DeferredEmbed:
@@ -80,6 +89,10 @@ class DeferredEmbed:
     @property
     def resolved(self) -> bool:
         return self._resolved
+
+    @property
+    def english_only(self) -> bool:
+        return english_only(self._fn)
 
     def ensure(self) -> bool:
         if not self._resolved:
@@ -128,8 +141,9 @@ FORMAT_VERSION = 1
 # ---- bounds (DoS / poisoning / bloat) ------------------------------------- #
 MAX_TEXT_LEN = 500          # per-record text cap (truncate on store)
 
-# A byte that was not UTF-8, as decoded with surrogateescape.
-_UNDECODED_BYTE = re.compile("[\udc80-\udcff]")
+#: Vector files an older version made for the archive and for the pending corrections.
+SIDECAR_VECTORS = (".forgotten.vec.json", ".corrections.vec.json")
+
 N_MAX = 256                 # records per namespace; prune evicts the weakest
 K_CAP = 32                  # hard ceiling on a recall k
 
@@ -167,6 +181,17 @@ _STOPWORDS = frozenset(
     "this to too under up us very was we were what when where which who will with "
     "would you your".split()
 )
+
+
+def _shares_word(words: set, held: set, telling: frozenset) -> bool:
+    """Whether *held* has one of *words* that is no small word of the language of the two
+    texts, given by their *telling* words, with or without its accents; in a language other
+    than English also as part of a longer word. The only word of a message is never small."""
+    small = small_words(telling) if len(words) > 1 else frozenset()
+    asked = {without_accents(w) for w in words - small}
+    kept = {without_accents(h) for h in held - small}
+    return bool(asked & kept) or (foreign_language(telling) is not None and any(
+        one_in_other(w, h) for w in asked if len(w) >= MIN_COMPOUND_CHARS for h in kept))
 
 
 def _content_tokens(text: str) -> set:
@@ -220,14 +245,20 @@ def _names_another_person(possessive: str, word: str) -> bool:
                                      and possessive in _POSSESSIVE_DE)
 
 
+# "Erzähl mir": asks for something to be told, not about the asker.
+_TELL_ME_RE = re.compile(r"^\s*(?:erzähle?|hilf|sage?|zeige?|gib|nenne?|erkläre?|schreibe?)\s+mir\b",
+                         re.IGNORECASE)
+
+
 def _is_self_referential(text: str) -> bool:
     """True when *text* refers to the asker in the first person, i.e. the query is
     plausibly ABOUT the user rather than about the world.
 
     A possessive immediately followed by a word naming ANOTHER PERSON ("my friend",
     "my boss") does not count: that query is about them, not about the asker, so it
-    must not pull the asker's profile facts in behind it."""
-    toks = _tokenize(text or "")
+    must not pull the asker's profile facts in behind it. Nor does an "Erzähl mir" that
+    opens the text."""
+    toks = _tokenize(_TELL_ME_RE.sub("", text or ""))
     hits = _SELF_REF & set(toks)
     if not hits:
         return False
@@ -244,7 +275,7 @@ def _is_self_referential(text: str) -> bool:
 
 # ---- forgetting ----------------------------------------------------------- #
 PRUNE_FLOOR = 0.02         # decayed(importance*recency) below this is forgettable
-_FORGOTTEN_MAX = 1000      # cap on the recoverable-forgotten archive sidecar
+_FORGOTTEN_MAX = 1000      # forgotten-archive lines above which the oldest entries go
 _CORRECTIONS_MAX = 200     # cap on pending, un-reviewed supersede proposals
 _DAY = 86400.0
 
@@ -477,6 +508,7 @@ class MemoryStore:
         # User/import records evicted by the most recent prune (size cap), so a
         # caller can surface an otherwise-silent user-fact loss. See prune().
         self.last_evicted_user: list[MemoryRecord] = []
+        self.last_prune_kept = 0
         # namespace_file() and _load() must BOTH hold the lock, not just _load().
         # Every real call site constructs a fresh instance per call (see plug.py's
         # _chat_store), so an unlocked read here can overlap ANOTHER thread's
@@ -518,6 +550,7 @@ class MemoryStore:
         obj._dim = None
         obj._bm25 = None
         obj.last_evicted_user = []
+        obj.last_prune_kept = 0
         obj._file = path
         with _namespace_lock(obj._ns_hash):
             obj._load()
@@ -576,8 +609,24 @@ class MemoryStore:
     def _vec_file(self) -> Path:
         return self._file.with_suffix(".vec.json")
 
+    def _leftovers(self) -> list[Path]:
+        """Files of this namespace that nothing reads any more: the vectors of the
+        archive and the corrections, and temporary files of a write that was cut off."""
+        vectors = [self._file.with_suffix(suffix) for suffix in SIDECAR_VECTORS]
+        return [*(p for p in vectors if p.is_file()), *self._file.parent.glob(f"{self._file.stem}.*.tmp")]
+
+    def _remove(self, paths: Iterable[Path]) -> None:
+        """Delete *paths*; one that cannot be deleted is logged and the others still go."""
+        for path in paths:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                from localm.debuglog import logger as _dbg
+                _dbg.warning("memory store %s: could not delete %s (%s)", self._file, path, exc)
+
     def _load(self) -> None:
         self._records = []
+        self._telling_of: dict[str, frozenset] = {}
         self._carried = []
         if self._file.is_file():
             # split_jsonl, not splitlines(): splitlines() also breaks on
@@ -591,7 +640,7 @@ class MemoryStore:
                 line = line.strip()
                 if not line:
                     continue
-                if _UNDECODED_BYTE.search(line):
+                if UNDECODED_BYTE.search(line):
                     self._carried.append(line)
                     continue
                 try:
@@ -692,13 +741,13 @@ class MemoryStore:
         self._vec_fp.pop(mem_id, None)
 
     @staticmethod
-    def _atomic_write(path: Path, content: str) -> None:
+    def _atomic_write(path: Path, content: str, *, errors: str = "strict") -> None:
         # storekit.atomic_write: a unique per-writer temp name, so tmp+replace
         # stays crash-safe even for a caller that writes a sidecar file outside
         # the namespace lock, PLUS a Windows PermissionError retry (an AV
         # real-time scan / Search Indexer can transiently hold a handle to the
         # target, which would otherwise fail a good write).
-        _storekit_atomic_write(path, content)
+        _storekit_atomic_write(path, content, errors=errors)
 
     # ------------------------------------------------------------- basics -- #
     def all(self) -> list[MemoryRecord]:
@@ -808,6 +857,8 @@ class MemoryStore:
             return rec
 
     def delete(self, mem_id: str, *, save: bool = True) -> bool:
+        """Drop the record *mem_id*, and with it the temporary files of a write of this
+        namespace that was cut off, which can hold its text. False when there is none."""
         with self._wlock('a delete'):
             if save:
                 self._load()
@@ -818,6 +869,7 @@ class MemoryStore:
             removed = len(self._records) != before
             if removed and save:
                 self._save()
+                self._remove(self._file.parent.glob(f"{self._file.name}.*.tmp"))
             return removed
 
     def clear(self, *, include_forgotten: bool = False) -> None:
@@ -848,11 +900,12 @@ class MemoryStore:
                 self._forgotten_file().unlink(missing_ok=True)
                 self._corrections_file().unlink(missing_ok=True)
                 self._dismissed_file().unlink(missing_ok=True)
+            self._remove(self._leftovers())
 
     def remnants(self) -> list[str]:
         """Names of the parts of this namespace that still hold something on
         disk: any of "live records", "unreadable record lines", "forgotten
-        archive", "pending corrections", "dismissed corrections". Empty means
+        archive", "leftover files", "pending corrections", "dismissed corrections". Empty means
         genuinely nothing
         remains.
 
@@ -869,6 +922,8 @@ class MemoryStore:
             out.append("unreadable record lines")
         if self._forgotten_file().is_file():
             out.append("forgotten archive")
+        if self._leftovers():
+            out.append("leftover files")
         if self._corrections_file().is_file():
             out.append("pending corrections")
         if self._dismissed_file().is_file():
@@ -892,9 +947,13 @@ class MemoryStore:
         share few tokens ('lives in Berlin' vs 'moved to Munich'), which the
         lexical matcher misses, so they reach the ADD/UPDATE/DELETE decision
         instead of blind-accumulating. Compares against THIS store's cached
-        vectors keyed by record id."""
+        vectors keyed by record id. With an English-only model two texts that are
+        not in English are not compared."""
         if embed_fn is None or not self._vectors:
             return -1, 0.0
+        if isinstance(embed_fn, DeferredEmbed):
+            embed_fn.ensure()
+        asked = telling_words(text) if english_only(embed_fn) else None
         try:
             qvec = embed_fn([text])[0]
         except EmbedderUnavailable:
@@ -909,7 +968,8 @@ class MemoryStore:
         best_i, best_s = -1, 0.0
         for i, r in enumerate(records):
             vec = self._vectors.get(r.id)
-            if not vec or len(vec) != qdim:
+            if (not vec or len(vec) != qdim
+                    or (asked is not None and foreign_language(asked | self._telling(r)))):
                 continue
             s = _cosine(qvec, vec)
             if s > best_s:
@@ -1030,7 +1090,8 @@ class MemoryStore:
                 or self._vec_fp.get(r.id) != _text_fp(r.text)]
 
     # --------------------------------------------------------- retrieval -- #
-    def _vector_status(self, embed_fn: Optional[EmbedFn]) -> tuple[bool, Optional[str]]:
+    def _vector_status(self, embed_fn: Optional[EmbedFn],
+                       query: str = "") -> tuple[bool, Optional[str]]:
         """Whether the semantic (cosine) signal is usable for recall right now,
         and, when it is not, a short reason (surfaced to callers as the recall
         DEGRADE reason, mirroring RAG's lexical-only fallback). Single source of
@@ -1040,7 +1101,8 @@ class MemoryStore:
         Reasons: ``no_embedder`` (no embedding model resolved), ``no_vectors``
         (records not embedded yet, e.g. before ``setup-embeddings``),
         ``low_coverage`` (< VEC_COVERAGE of records carry a vector), ``dim_mismatch``
-        (mixed vector dimensions in the sidecar)."""
+        (mixed vector dimensions in the sidecar), ``model_language`` (*query* is in a
+        language the embedding model cannot tell apart)."""
         if embed_fn is None or getattr(embed_fn, "unavailable", False):
             return False, "no_embedder"
         if not self._vectors:
@@ -1050,7 +1112,41 @@ class MemoryStore:
             return False, "low_coverage"
         if len({len(v) for v in self._vectors.values()}) != 1:
             return False, "dim_mismatch"
+        if english_only(embed_fn) and foreign_language(telling_words(query)):
+            return False, "model_language"
         return True, None
+
+    def _cosines(self, query: str, qvec: list, embed_fn: Optional[EmbedFn]) -> list[float]:
+        """The cosine of *qvec*, the vector of *query*, to each record; 0.0 for a record
+        without a vector and, with an English-only model, for one that is not in English
+        together with *query*."""
+        asked = telling_words(query) if english_only(embed_fn) else None
+        return [_cosine(qvec, self._vectors[r.id])
+                if r.id in self._vectors
+                and not (asked is not None and foreign_language(asked | self._telling(r))) else 0.0
+                for r in self._records]
+
+    def _english_nearest(self, query: str, embed_fn: Optional[EmbedFn]) -> list[int]:
+        """The positions of the at most TRUST_FALLBACK_K records nearest in meaning to a
+        *query* in another language, among those whose own text shows no foreign word and
+        that clear REL_COS_MIN. What the assistant learned is often written in English."""
+        try:
+            qvec = embed_fn([query])[0] if embed_fn is not None else None
+        except Exception as e:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("memory query embed failed: %s", e)
+            return []
+        near = [(_cosine(qvec, self._vectors[r.id]), i) for i, r in enumerate(self._records)
+                if qvec and len(self._vectors.get(r.id, ())) == len(qvec)
+                and not has_foreign_word(r.text)]
+        return [i for cos, i in sorted(near, reverse=True)[:TRUST_FALLBACK_K] if cos >= REL_COS_MIN]
+
+    def _telling(self, record: MemoryRecord) -> frozenset:
+        """``telling_words`` of *record*, kept per text until the next load."""
+        words = self._telling_of.get(record.text)
+        if words is None:
+            words = self._telling_of[record.text] = telling_words(record.text)
+        return words
 
     def _relevance(self, query: str, embed_fn: Optional[EmbedFn],
                    diagnostics: Optional[dict] = None) -> list[float]:
@@ -1073,7 +1169,7 @@ class MemoryStore:
 
     def _vector_relevance(self, query: str, embed_fn: Optional[EmbedFn],
                           diagnostics: Optional[dict] = None) -> Optional[list[float]]:
-        usable, reason = self._vector_status(embed_fn)
+        usable, reason = self._vector_status(embed_fn, query)
         if not usable:
             if diagnostics is not None:
                 diagnostics["degrade_reason"] = reason
@@ -1094,10 +1190,7 @@ class MemoryStore:
             if diagnostics is not None:
                 diagnostics["degrade_reason"] = "dim_mismatch"
             return None
-        out = [
-            _cosine(qvec, self._vectors[r.id]) if r.id in self._vectors else 0.0
-            for r in self._records
-        ]
+        out = self._cosines(query, qvec, embed_fn)
         if diagnostics is not None:
             diagnostics["degrade_reason"] = None       # semantic signal active
         return _maxnorm(out)
@@ -1111,7 +1204,7 @@ class MemoryStore:
         embedded once here - a single short-string embed against the cached embedder
         singleton, negligible next to the turn's own inference."""
         q_tokens = _content_tokens(query)
-        usable, _reason = self._vector_status(embed_fn)
+        usable, _reason = self._vector_status(embed_fn, query)
         cos = None
         if usable:
             try:
@@ -1126,13 +1219,14 @@ class MemoryStore:
                 qv = None
             stored_dim = len(next(iter(self._vectors.values())))
             if qv and len(qv) == stored_dim:
-                cos = [(_cosine(qv, self._vectors[r.id]) if r.id in self._vectors
-                        else 0.0) for r in self._records]
+                cos = self._cosines(query, qv, embed_fn)
         # An EPISODIC synth summary must share distinctive content words with the
         # query (see relevance.lexical_match), so a generic word ("model", "local")
         # does not pull the same summaries into every turn. Trusted facts and
         # semantic records keep the single-word hit.
         rec_tokens = [_content_tokens(r.text) for r in self._records]
+        asked = telling_words(query)
+        telling = [asked | self._telling(r) for r in self._records]
         is_episode = [r.kind == "episodic" and r.source not in TRUSTED_SOURCES
                       for r in self._records]
         generic = generic_tokens([t for t, e in zip(rec_tokens, is_episode, strict=True) if e])
@@ -1141,8 +1235,10 @@ class MemoryStore:
         # query has no other content word.
         frequent = generic_tokens(rec_tokens)
         fact_tokens = (q_tokens - frequent) or q_tokens
-        lex_hits = [lexical_match(q_tokens, rec_tokens[i], generic) if is_episode[i]
-                    else bool(fact_tokens & rec_tokens[i])
+        lex_hits = [lexical_match(q_tokens - small_words(telling[i]),
+                                  rec_tokens[i], generic) if is_episode[i]
+                    else _shares_word(fact_tokens, rec_tokens[i] - (frequent - fact_tokens),
+                                      telling[i])
                     for i in range(len(self._records))]
         sem_hits = [cos is not None and cos[i] >= REL_COS_MIN
                     for i in range(len(self._records))]
@@ -1221,15 +1317,23 @@ class MemoryStore:
         # installed: low_coverage alone degrades any store whose backfill has not
         # caught up yet.
         hits = [(s, r) for s, i, r in scored if s > FLOOR and eligible[i]][:k]
-        usable, _reason = self._vector_status(embed_fn)
+        usable, reason = self._vector_status(embed_fn, query)
         promoted = 0
+        if reason == "model_language" and not hits:
+            for i in self._english_nearest(query, embed_fn):
+                eligible[i] = True
+            hits = [(s, r) for s, i, r in scored if eligible[i]][:k]
         # ONLY when the recall would otherwise be SILENT: an on-topic query that
         # already found a lexical hit must not have unrelated trusted facts dragged
         # in behind it. And only for a SELF-REFERENTIAL query - without that the
         # fallback cannot tell "what is my name" from "recommend a pasta recipe"
         # (identical zero-overlap inputs) and would re-inject unrelated profile
         # facts on every off-topic turn.
-        if not usable and not hits and _is_self_referential(query):
+        # In a language the embedding model does not know, only a query of one content
+        # word at most ("wie ist mein name") opens it.
+        few = (reason != "model_language"
+               or len(_content_tokens(query) - small_words(telling_words(query))) <= 1)
+        if not usable and not hits and few and _is_self_referential(query):
             for _s, i, r in scored:                    # score order: best trusted first
                 if promoted >= TRUST_FALLBACK_K:
                     break
@@ -1318,29 +1422,44 @@ class MemoryStore:
                 return False
             return self.delete(mem_id)
 
+    def _forgotten_lines(self) -> list[str]:
+        """The archive's non-empty lines, oldest first (``jsonl.read_lines``)."""
+        return read_lines(self._forgotten_file())
+
+    @staticmethod
+    def _forgotten_key(line: str) -> Optional[tuple]:
+        """``(id, text, forgotten_at)`` of an archive line, None for one that cannot
+        be read."""
+        try:
+            entry = json.loads(line)
+            return entry.get("id"), entry.get("text"), entry.get("forgotten_at")
+        except (ValueError, AttributeError, RecursionError):
+            return None
+
     def _archive_forgotten(self, records: list[MemoryRecord]) -> bool:
         """Append evicted records to a ``.forgotten.jsonl`` sidecar so forgetting
         is RECOVERABLE, not a silent hard delete. Returns True when the archive is
-        persisted (or there was nothing to archive), False when it failed. prune()
-        treats archival as best-effort (it logs and proceeds), but an interactive
-        accept of a supersession must NOT destroy the trusted record when this
-        returns False. The archive is capped so it cannot grow unbounded."""
+        persisted (or there was nothing to archive), False when it failed: the
+        caller must then keep the records. Past ``_FORGOTTEN_MAX`` lines the oldest
+        earlier entries go; every one of *records* is always written. An earlier
+        entry with the same id and text is replaced, and an earlier line that cannot
+        be read is written back byte for byte."""
         if not records:
             return True
         try:
             ff = self._forgotten_file()
-            prior = []
-            if ff.is_file():
-                prior = [ln for ln in split_jsonl(ff.read_text(encoding="utf-8"))
-                         if ln.strip()]
+            again = {(r.id, r.text) for r in records}
+            prior = [ln for ln in self._forgotten_lines()
+                     if (self._forgotten_key(ln) or ())[:2] not in again]
             # "v": FORMAT_VERSION mirrors the main record store's stamp - same
             # forward-tolerant from_dict pattern, so a future schema change has a
             # migration hook here too, not just on the primary store.
             new = [json.dumps({"v": FORMAT_VERSION, **r.to_dict(),
                                "forgotten_at": time.time()}, ensure_ascii=False)
                    for r in records]
-            lines = (prior + new)[-_FORGOTTEN_MAX:]
-            self._atomic_write(ff, "\n".join(lines) + "\n")
+            room = max(0, _FORGOTTEN_MAX - len(new))
+            lines = prior[max(0, len(prior) - room):] + new
+            self._atomic_write(ff, "\n".join(lines) + "\n", errors="surrogateescape")
             return True
         except OSError as e:
             from localm.debuglog import logger
@@ -1393,13 +1512,16 @@ class MemoryStore:
                 ff, skipped)
         return out
 
-    def _save_forgotten(self, entries: list[dict]) -> None:
+    def _drop_forgotten(self, entry: dict) -> None:
+        """Take *entry* out of the archive. Every other line stays byte for byte, also
+        one that cannot be read; the file goes with its last line."""
         ff = self._forgotten_file()
-        if not entries:
+        key = (entry.get("id"), entry.get("text"), entry.get("forgotten_at"))
+        lines = [ln for ln in self._forgotten_lines() if self._forgotten_key(ln) != key]
+        if not lines:
             ff.unlink(missing_ok=True)
             return
-        body = "\n".join(json.dumps(e, ensure_ascii=False) for e in entries)
-        self._atomic_write(ff, body + "\n")
+        self._atomic_write(ff, "\n".join(lines) + "\n", errors="surrogateescape")
 
     def forgotten(self) -> list[dict]:
         """Archived (forgotten) records for THIS namespace, newest-forgotten-first,
@@ -1462,9 +1584,8 @@ class MemoryStore:
             self._drop_vector(record.id)
             self._put_vector(record, embed_fn)
             self._save()
-            remaining = [e for e in entries if e is not entry]
             try:
-                self._save_forgotten(remaining)
+                self._drop_forgotten(entry)
             except OSError as e:
                 # The restore/revert above already succeeded and is persisted; only
                 # the archive-trim cleanup failed, so it must NOT surface as a
@@ -1483,8 +1604,10 @@ class MemoryStore:
         may evict them, weakest first); synth memories below ``PRUNE_FLOOR`` are
         forgotten. Evicted records are archived to a ``.forgotten.jsonl`` sidecar
         (recoverable, not a silent hard delete) and the user-sourced evictions are
-        exposed on ``last_evicted_user`` so a caller can surface them. Returns the
-        number removed."""
+        exposed on ``last_evicted_user`` so a caller can surface them. When the
+        archive could not be written nothing is removed, and ``last_prune_kept`` is
+        the number of records that would have gone (0 otherwise). Returns the number
+        removed."""
         # Locked and re-loaded like every other mutating method (the RLock lets the
         # nested self.replace() call below re-acquire without deadlocking), so
         # eviction is computed against the latest committed state,
@@ -1504,10 +1627,13 @@ class MemoryStore:
             evicted = [r for r in self._records if r.id not in kept_ids]
             # Exposed for callers (consolidation surfaces user-fact evictions in
             # its result); reset every prune so it reflects THIS run only.
+            self.last_prune_kept = 0
+            if not self._archive_forgotten(evicted):
+                self.last_prune_kept = len(evicted)
+                evicted = []
             self.last_evicted_user = [
                 r for r in evicted if r.source in ("user", "import")]
             if evicted:
-                self._archive_forgotten(evicted)
                 self.replace(kept)
             return len(evicted)
 

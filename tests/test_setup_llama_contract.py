@@ -230,8 +230,8 @@ class World:
             (self.lib / ".localm-backend").write_text(marker + "\n", encoding="utf-8")
 
     def files(self) -> list:
-        """The files in the runtime folder, the integrity check's list of the runtime
-        files aside. That list, when present, names exactly the runtime files there
+        """The files in the runtime folder, the record of the graphics cards (:meth:`cards`)
+        and the integrity check's list of the runtime files aside. That list, when present, names exactly the runtime files there
         (every file but localm's ``.localm-*`` records and the placeholders) with their
         size and sha256."""
         if not self.lib.exists():
@@ -248,7 +248,11 @@ class World:
                 data = (self.lib / rel).read_bytes()
                 assert (entry["size"], entry["sha256"]) == (
                     len(data), hashlib.sha256(data).hexdigest()), rel
-        return [f for f in found if f != runtime_files.NAME]
+        return [f for f in found if f not in (runtime_files.NAME, ".localm-backend-cards")]
+
+    def cards(self) -> dict | None:
+        p = self.lib / ".localm-backend-cards"
+        return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
 
     def marker(self) -> str | None:
         p = self.lib / ".localm-backend"
@@ -437,10 +441,10 @@ Options:
                                   on both Windows and Linux (self-contained, falls back to vulkan if
                                   the driver is too old); the self-contained ROCm build for AMD on
                                   Windows (RX 6000, 7000, 9000 and the other families it is built
-                                  for); hip for AMD elsewhere when a system ROCm/HIP toolkit is
-                                  detected; sycl for Intel on Windows (self-contained); vulkan for
-                                  Intel on Linux and for AMD with no toolkit detected; cpu if no
-                                  GPU.
+                                  for); hip for AMD elsewhere when a system ROCm 7 or newer is
+                                  installed; sycl for Intel on Windows (self-contained); vulkan for
+                                  Intel on Linux and for AMD without it, and when the GPU cannot be
+                                  read; cpu if no GPU.
   --url TEXT                      Override with an explicit prebuilt archive URL.
   --sha256 TEXT                   Expected sha256 of the downloaded archive. When given, the
                                   download is refused unless its digest matches (opt-in integrity
@@ -614,6 +618,7 @@ def test_linux_cpu_provision_copies_shared_objects_only(world):
                              "libggml-cpu.so", "libllama.so"]
     assert (world.lib / runtime_files.NAME).is_file(), "no list of the runtime files"
     assert world.marker() == f"cpu {PIN}\n"
+    assert world.cards()["later"] == [], "the graphics cards of the install were not recorded"
     assert world.requests == [f"{API}/{UPSTREAM}/releases/tags/{PIN}", url]
 
 
@@ -706,7 +711,7 @@ def test_windows_amd_rocm_provision_keeps_blas_kernel_layout(world, pin, note):
         _in_order(r.text, note, "Backend: amd-rocm")
     else:
         assert "Note:" not in r.text
-    _in_order(r.text, "Backend: amd-rocm (self-contained AMD ROCm build (RX 6000 / 7000 / 9000))",
+    _in_order(r.text, "Backend: amd-rocm (self-contained AMD ROCm build for this card's family)",
               f"Downloading {urls[name]}", f"Downloading {cpu_url}",
               f"CPU backend: ggml-cpu-haswell from llama.cpp {sl._ROCM_CPU_TAG} (SIMD), "
               "replacing the amd-rocm build's own", "OK - amd-rocm runtime loads on this machine.")
@@ -892,8 +897,8 @@ def test_amd_rocm_cpu_overlay_that_cannot_be_rolled_back_is_not_reported_as_load
 
 
 @pytest.mark.parametrize("cap, cuda, line, ver, need, blackwell", [
-    ("8.9", "12.5", "cuda-12", "12.4", "12.4", ""),
-    ("12.0", CUDA13, "cuda-13", W13, CUDA13, " (Blackwell)"),
+    ("8.9", "12.5", "cuda-12", "12.4", "12.0", ""),
+    ("12.0", CUDA13, "cuda-13", W13, "13.0", " (Blackwell)"),
 ])
 def test_windows_cuda_pairs_the_build_with_its_cudart_bundle(world, cap, cuda, line, ver, need,
                                                              blackwell):
@@ -1204,7 +1209,7 @@ def test_nothing_loading_raises_a_reportable_error_naming_every_attempt(world):
 
 
 @pytest.mark.parametrize("vendors, lines", [
-    (["amd"], ["Heads up: Picked cuda but detected amd. Proceeding. Hardware must be present.",
+    (["amd"], ["Heads up: cuda needs an NVIDIA card. This PC has: AMD graphics chip. Going on with your choice; it is tested after the download.",
                "Could not run nvidia-smi - this machine looks like AMD, not NVIDIA."]),
     ([], ["Could not run nvidia-smi - no NVIDIA driver detected here (or it is not on PATH)."]),
 ])

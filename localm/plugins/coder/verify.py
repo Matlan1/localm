@@ -20,8 +20,9 @@ import shutil
 import sys
 from contextlib import nullcontext as _nullcontext
 from pathlib import Path
-from typing import Optional, Union
+from typing import Callable, Optional, Union
 
+from .run_end import reason
 from .tools.base import _partial_on_timeout, run_subprocess
 
 # A command is either a shell string (user-supplied: pipes, &&, redirects all
@@ -30,12 +31,16 @@ from .tools.base import _partial_on_timeout, run_subprocess
 # spaces).
 VerifyCommand = Union[str, list]
 
-# How long a single verification run may take before it is killed.
-VERIFY_TIMEOUT_S = 600
+# A check that prints nothing and uses no CPU this long (seconds) is ended.
+CHECK_IDLE_TIMEOUT_S = 600
+# How a check that localm ended was ended.
+STOPPED = f"stopped after {CHECK_IDLE_TIMEOUT_S} s without output"
 
 
 class VerifyOutcome(tuple):
-    """``(exit_code, output)``, plus ``launch_failed``.
+    """``(exit_code, output)``, plus ``launch_failed``, ``stopped`` (the command was
+    ended by localm for printing nothing and using no CPU) and ``cancelled`` (it was
+    ended because the run was).
 
     Callers unpack it as a 2-tuple. ``launch_failed`` says the command never
     STARTED, which :func:`run_verify` knows directly (it caught the OSError) and
@@ -46,15 +51,32 @@ class VerifyOutcome(tuple):
     A plain tuple (a test double patching ``cli._run_verify``) has no such
     attribute, and :func:`launch_failed` reads it as False."""
 
-    def __new__(cls, code: int, output: str, launch_failed: bool = False):
+    stopped: bool
+    cancelled: bool
+
+    def __new__(cls, code: int, output: str, launch_failed: bool = False,
+                stopped: bool = False, cancelled: bool = False):
         outcome = super().__new__(cls, (code, output))
         outcome.launch_failed = launch_failed
+        outcome.stopped = stopped
+        outcome.cancelled = cancelled
         return outcome
 
 
 def launch_failed(outcome) -> bool:
     """Did *outcome*'s command fail to start? False for anything not saying so."""
     return bool(getattr(outcome, "launch_failed", False))
+
+
+def stopped(outcome) -> bool:
+    """Was *outcome*'s command ended by localm before it finished? It then says
+    nothing about the code."""
+    return bool(getattr(outcome, "stopped", False))
+
+
+def cancelled(outcome) -> bool:
+    """Was *outcome*'s command ended because the run was stopped?"""
+    return bool(getattr(outcome, "cancelled", False))
 
 
 _SHELL_BUILTINS = frozenset({
@@ -100,7 +122,7 @@ def _missing_program(command: VerifyCommand, work_dir: Path) -> Optional[str]:
 
 
 def run_verify(command: VerifyCommand, work_dir: Path,
-               timeout: int = VERIFY_TIMEOUT_S) -> VerifyOutcome:
+               cancel: Optional[Callable[[], bool]] = None) -> VerifyOutcome:
     """Run the verification *command* in *work_dir*; return (exit_code, output).
 
     A STRING command is run through the platform shell wrapper (the same list
@@ -109,18 +131,25 @@ def run_verify(command: VerifyCommand, work_dir: Path,
     auto-detected commands arrive (see :func:`detect_verify_command`) - joining
     them into a shell string would break on an interpreter path containing
     spaces. Either way the harness - not the model - runs it, so its exit code is
-    an un-gameable judge of success. On a timeout, any output the command
-    produced before the kill is preserved."""
+    an un-gameable judge of success.
+
+    There is no time limit. A command that prints nothing and uses no CPU for
+    ``CHECK_IDLE_TIMEOUT_S`` seconds is ended (:func:`stopped`), and so is one whose
+    run is stopped (*cancel* answers True, :func:`cancelled`); the output it
+    produced until then is preserved."""
     missing = _missing_program(command, work_dir)
     if missing is not None:
         return VerifyOutcome(125, "failed to run verification command: command "
                              "not found: %s" % missing, launch_failed=True)
-    result = run_subprocess(command, work_dir, timeout=timeout,
-                            shell_wrap=isinstance(command, str))
+    from .testresults import english_env
+    result = run_subprocess(command, work_dir, timeout=None, cancel=cancel,
+                            idle_timeout=CHECK_IDLE_TIMEOUT_S,
+                            shell_wrap=isinstance(command, str), env=english_env(command))
+    if result.cancelled:
+        return VerifyOutcome(124, "stopped with the run", cancelled=True)
     if result.timed_out:
-        return VerifyOutcome(124, (
-            "verification command timed out after %ds%s"
-            % (timeout, _partial_on_timeout(result))))
+        return VerifyOutcome(124, "verification command timed out: no output for %ds%s" % (
+            CHECK_IDLE_TIMEOUT_S, _partial_on_timeout(result)), stopped=True)
     if result.not_found or result.error is not None:
         # The launch itself raised, so this is the ONE place that knows, first
         # hand, that nothing ran. It is recorded on the outcome; 125 remains a
@@ -129,6 +158,21 @@ def run_verify(command: VerifyCommand, work_dir: Path,
             result.error or "command not found"), launch_failed=True)
     return VerifyOutcome(result.returncode,
                          (result.stdout or "") + (result.stderr or ""))
+
+
+def unproven(command: VerifyCommand, code: int, output: str) -> tuple[str, str]:
+    """``(state, reason)`` for a check that ended with exit code 0 and proves
+    nothing: ``testresults.NONE`` when no test ran, ``testresults.FAILED`` when
+    tests failed and the project's build lets that pass, ``testresults.UNSURE``
+    when the output casts doubt on it. ``("", "")`` for any other result."""
+    from .testcalls import all_skipped, runner_call
+    from .testresults import FAILED, NONE, UNSURE, read_run
+    if code != 0:
+        return "", ""
+    state, why = read_run(command, output)
+    if all_skipped(output) and runner_call(command if isinstance(command, str) else shlex.join(command)):
+        return NONE, reason("skipped")
+    return (state, why) if state in (NONE, FAILED, UNSURE) else ("", "")
 
 
 def command_text(command: VerifyCommand) -> str:
@@ -152,6 +196,17 @@ def verify_feedback(until_cmd: VerifyCommand, code: int, output: str) -> str:
     )
 
 
+def stopped_feedback(until_cmd: VerifyCommand, output: str) -> str:
+    """The message that tells the model its check was ended before it finished."""
+    tail = (output or "").strip()[-1500:]
+    return (
+        f"[check] The verification command `{command_text(until_cmd)}` was started and "
+        f"localm stopped it before it finished:\n{tail}\n\n"
+        "It gave no answer, so it says nothing about your change and is no failure. "
+        "Only if your change can make the program wait for ever, correct that. "
+        "Otherwise change nothing and give your final answer.")
+
+
 def is_inconclusive(command: VerifyCommand, code: int,
                     did_not_start: bool = False) -> bool:
     """True when the check did not actually run anything.
@@ -159,7 +214,7 @@ def is_inconclusive(command: VerifyCommand, code: int,
     Two cases. The command never STARTED - which the caller must pass in as
     *did_not_start*, from :func:`launch_failed` on the outcome, because it is
     knowledge only :func:`run_verify` has and no exit code reliably carries. And
-    pytest's exit 5 (no tests collected).
+    the exit 5 of pytest and unittest (no tests collected).
 
     Neither is a failure the model can fix by editing code, and neither is a
     pass. The caller settles the gate, says plainly that nothing was verified,
@@ -171,7 +226,7 @@ def is_inconclusive(command: VerifyCommand, code: int,
     well can return them - npm exits 127 when a test script's binary is missing,
     and `npm test` is exactly what auto-detection produces - so such a check is
     reported as the failure it looks like and the model gets its retries."""
-    return did_not_start or (code == 5 and "pytest" in command_text(command))
+    return did_not_start or (code == 5 and bool(re.search(r"\b(?:pytest|unittest)\b", command_text(command))))
 
 
 def inconclusive_reason(command: VerifyCommand, code: int,
@@ -242,14 +297,14 @@ def _has_project_check(cwd: Path) -> bool:
     answer is no oracle rather than one that returns 125 on every gated turn. A
     build-tool project whose run would first have to configure a new build
     folder is not a check either (the oracle runs every gated turn)."""
-    from .tools.shell import _detect_test
+    from .tools.shell import _detect_test, _has_js_test_script
     kind, value = _detect_test(cwd)
     if kind in ("cargo", "go"):
         # `cargo test` and `go test ./...` also compile, so they are never vacuous.
         return _runner_available(kind, cwd)
     if kind == "js":
         lock = "yarn" if (cwd / "yarn.lock").exists() else "npm"
-        return _npm_has_test_script(cwd) and _runner_available(lock, cwd)
+        return _has_js_test_script(cwd) and _runner_available(lock, cwd)
     if kind == "python":
         return _has_python_tests(cwd) and _project_pytest_available(cwd)
     if kind == "plan":
@@ -322,20 +377,6 @@ def _log_no_oracle(why: str) -> None:
     import logging
     logging.getLogger(__name__).debug(
         "no verification oracle: %s", why)
-
-
-def _npm_has_test_script(cwd: Path) -> bool:
-    """True when package.json actually defines a ``test`` script.
-
-    File existence is not enough: `npm test` on a package.json without one fails
-    with "missing script: test" on every run, which the model cannot fix."""
-    import json
-    try:
-        data = json.loads((cwd / "package.json").read_text(encoding="utf-8"))
-    except Exception:
-        return False         # unreadable/malformed -> no evidence, not a check
-    scripts = data.get("scripts")
-    return isinstance(scripts, dict) and bool(scripts.get("test"))
 
 
 def _has_python_tests(cwd: Path) -> bool:

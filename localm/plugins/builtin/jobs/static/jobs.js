@@ -60,17 +60,17 @@ function clear(node) {
 }
 
 // A colored run-status pill (.job-state st-<status>). Unknown statuses fall back to
-// the neutral base pill. Real backend statuses are ok / error / skipped / stopped;
+// the neutral base pill. Real backend statuses are ok / error / skipped / stopped / tests fail;
 // running is a transient UI state, pending / paused round out the vocabulary.
 const JOB_STATUS_CLASS = {
   ok: "st-ok", done: "st-done", error: "st-error", failed: "st-failed",
   skipped: "st-skipped", stopped: "st-stopped", running: "st-running", pending: "st-pending",
-  paused: "st-paused",
+  paused: "st-paused", "tests fail": "st-failed",
 };
 // The statuses the server reports, by the key that names each.
 const JOB_STATUS_TEXT = {
   ok: "jobs.statusOk", error: "jobs.statusError", skipped: "jobs.statusSkipped",
-  stopped: "jobs.stoppedStatus",
+  stopped: "jobs.stoppedStatus", "tests fail": "jobs.statusTestsFail",
 };
 function statusText(status) {
   const key = String(status || "").toLowerCase();
@@ -151,13 +151,11 @@ function confirmDangerous(title, message, confirmLabel, onConfirm) {
 }
 
 // --- schedule / time formatting -------------------------------------------
-function fmtSchedule(job) {
-  if (job.schedule_kind === "cron") return tr("jobs.cron", { expression: job.schedule });
-  const s = Number(job.schedule) || 0;
-  if (s % 86400 === 0 && s >= 86400) return tr("jobs.everyDays", { n: s / 86400 });
-  if (s % 3600 === 0 && s >= 3600) return tr("jobs.everyHours", { n: s / 3600 });
-  if (s % 60 === 0 && s >= 60) return tr("jobs.everyMinutes", { n: s / 60 });
-  return tr("jobs.everySeconds", { n: s });
+// The cell with the times of a job, in the words of the coder's card.
+function scheduleCell(job) {
+  const cell = el("td", "shrink-cell when-cell", window.scheduleText(job.when));
+  if (job.schedule_kind === "cron") cell.title = tr("jobs.cron", { expression: job.schedule });
+  return cell;
 }
 function fmtDuration(seconds) {
   const s = Math.max(0, Math.round(Number(seconds) || 0));
@@ -204,6 +202,8 @@ export function register(ctx) {
   page.appendChild(schedWarnEl);
 
   // Add-job form card.
+  // Draws the form's line about web search again.
+  let paintWeb = null;
   page.appendChild(buildForm());
   // Jobs list card.
   const listCard = el("div", "card");
@@ -364,8 +364,9 @@ export function register(ctx) {
     // pill (green ok / red error / amber skipped) - two independent facts, so
     // two pills rather than one merged word.
     const stateTd = el("td");
-    stateTd.appendChild(el("span", "job-state " + (job.enabled ? "on" : "off"),
-      tr(job.enabled ? "jobs.enabled" : "jobs.disabled")));
+    const waits = !job.enabled && job.waiting;
+    stateTd.appendChild(el("span", "job-state " + (job.enabled ? "on" : waits ? "st-pending" : "off"),
+      tr(job.enabled ? "jobs.enabled" : waits ? "jobs.waiting" : "jobs.disabled")));
     if (job.running) {
       stateTd.appendChild(el("span", "job-state st-running",
         tr("jobs.running", { time: fmtDuration(job.running.seconds) })));
@@ -374,7 +375,7 @@ export function register(ctx) {
     }
     row.appendChild(stateTd);
 
-    row.appendChild(el("td", "mono shrink-cell", fmtSchedule(job)));
+    row.appendChild(scheduleCell(job));
 
     // Which collection a rag job re-syncs is the one thing that distinguishes
     // two otherwise identical rows, so show it rather than making the user open
@@ -382,6 +383,13 @@ export function register(ctx) {
     const taskTd = el("td", "grow-cell", job.task_kind);
     if (job.task_kind === "rag" && job.collection) {
       taskTd.appendChild(el("div", "sub", tr("jobs.collectionLine", { name: job.collection })));
+    }
+    if (job.by_coder) {
+      const sub = el("div", "sub", tr("jobs.byCoder", { folder: job.cwd }));
+      const task = el("div", "sched-task", (job.prompt || "").trim().split(/\s+/).join(" "));
+      task.title = job.prompt || "";
+      sub.appendChild(task);
+      taskTd.appendChild(sub);
     }
     row.appendChild(taskTd);
 
@@ -421,12 +429,15 @@ export function register(ctx) {
     // Shortly after, the list shows the run with its Stop button.
     const shown = setTimeout(refresh, 500);
     try {
-      const res = await api(`/${encodeURIComponent(job.id)}/run`, { method: "POST" });
+      const start = () => api(`/${encodeURIComponent(job.id)}/run`, { method: "POST" });
+      const res = await (window.awaitRun ? window.awaitRun(start) : start());
       if (res && res.status === "stopped") {
         stopAsked.delete(job.id);
         toast(tr("jobs.stoppedToast", { name: job.name }));
       } else if (res && res.status === "error") {
         toast(tr("jobs.jobFailed", { name: job.name, error: res.error || tr("jobs.statusError") }), true);
+      } else if (res && res.status === "tests fail") {
+        toast(tr("jobs.testsFail", { name: job.name }), true);
       } else {
         toast(tr("jobs.ran", { name: job.name, status: statusText((res && res.status) || "ok") }));
       }
@@ -440,6 +451,25 @@ export function register(ctx) {
       if (btn) { btn.disabled = false; btn.textContent = prev; }
       refresh();
     }
+  }
+
+  // Run a chat job again for its web search; with how.offer the person first
+  // chooses who gets the search words.
+  async function searchAgain(job, how) {
+    if (how.offer && !await askForServices(job.name, true)) return;
+    panel.style.display = "none";
+    await runNow(job);
+  }
+
+  // Ask who gets the search words of the job called name when no choice was made
+  // yet, or, with again, when it is Wikipedia alone. False when the question was
+  // closed without an answer.
+  async function askForServices(name, again = false) {
+    if (!window.askWebServices) return true;
+    const info = await window.webServices();
+    if (!info || info.net_off || info.own_server || !info.can_change) return true;
+    if (info.chosen && !(again && !info.services.length)) return true;
+    return await window.askWebServices([{ name: "web_search", target: name, job: true }], info) !== "deny";
   }
 
   // Ask the server to end the run. It says "stopped" only once the list no
@@ -523,7 +553,7 @@ export function register(ctx) {
       body.appendChild(emptyStateEl("clock", tr("jobs.noRunsTitle"), tr("jobs.noRunsHint")));
       return;
     }
-    for (const r of results) {
+    for (const [at, r] of results.entries()) {
       const item = el("div", "job-result");
       const line = el("div", "job-meta sub");
       line.appendChild(el("span", null, fmtTime(r.finished || r.started)));
@@ -535,9 +565,21 @@ export function register(ctx) {
       }
       const pre = el("pre", "job-log");
       pre.textContent = r.status === "error"
-        ? (r.error || tr("jobs.noDetail"))
-        : (r.output || tr("jobs.noOutput"));
+        ? (window.pageText(r.error) || tr("jobs.noDetail"))
+        : ((job.task_kind === "rag" ? window.pageText(r.output) : r.output) || tr("jobs.noOutput"));
       item.appendChild(pre);
+      // Who answered the run's web searches; the newest run has the buttons for
+      // the first search that needs them.
+      const notices = (window.appendSearchOffer && r.web_notices) || [];
+      const help = at === 0 ? notices.find((n) => window.searchTrouble(n)) : null;
+      for (const notice of notices) {
+        const search = { tool: "search", status: notice.answered ? "done" : "failed", notice };
+        if (notice === help) {
+          window.appendSearchOffer(item, search, (how) => searchAgain(job, how));
+        } else {
+          item.appendChild(el("div", "search-offer", window.webSearchLines(search).join(" ")));
+        }
+      }
       if (r.answered_by) {
         item.appendChild(el("div", "job-meta sub", tr("jobs.answeredBy", { model: r.answered_by })));
       }
@@ -648,13 +690,32 @@ export function register(ctx) {
     const collection = inputRow("jobs.collectionLabel", "text", "jobs-collection");
     i18nPlaceholder(collection.querySelector("input"), "jobs.collectionPlaceholder");
 
+    // Where the searches of a chat job go, with the button that opens the list.
+    const web = el("div", "search-offer");
+    web.id = "jobs-web";
+    paintWeb = async () => {
+      const info = window.webServices ? await window.webServices() : null;
+      clear(web);
+      if (!info || info.net_off || taskKind.querySelector("select").value !== "chat") return;
+      web.appendChild(el("span", null, tr("chat.tool.search") + ": " + (info.own_server
+        ? tr("web.services.ownOnly")
+        : window.webAskServicesLine(info) || tr("web.services.wikipediaOnly"))));
+      if (!info.can_change) return;
+      const choose = el("button", "btn-secondary", tr("web.services.choose"));
+      choose.type = "button";
+      choose.onclick = () => window.openServicesWindow({ saved: paintWeb });
+      web.appendChild(choose);
+    };
+    taskKind.querySelector("select").onchange = paintWeb;
+    paintWeb();
+
     const actions = el("div", "actions");
     const add = i18n(el("button", "btn-primary"), "jobs.addTitle");
     add.id = "jobs-add";
     actions.appendChild(add);
 
     [name, taskKind, prompt, schedContainer, model, cwd, scope, collection,
-      actions].forEach((n) => card.appendChild(n));
+      web, actions].forEach((n) => card.appendChild(n));
 
     add.onclick = async () => {
       const preset = schedKind.querySelector("select").value;
@@ -715,6 +776,8 @@ export function register(ctx) {
       } else if (!String(payload.prompt).trim()) {
         toast(tr("jobs.promptRequired"), true); return;
       }
+      if (payload.task_kind === "chat" && !await askForServices(payload.name)) return;
+      paintWeb();
       try {
         await api("", { method: "POST", body: JSON.stringify(payload) });
         toast(tr("jobs.added", { name: payload.name }));
@@ -789,6 +852,7 @@ export function register(ctx) {
     if (paintList) paintList();
     paintWarning();
     if (shownResults) paintResults();
+    if (paintWeb) paintWeb();
     for (const opt of view.querySelectorAll("#jobs-sched-day option")) {
       opt.textContent = weekdayName(Number(opt.value));
     }
@@ -805,7 +869,7 @@ export function register(ctx) {
   const prev = window.onViewShown;
   window.onViewShown = (name) => {
     if (prev) prev(name);
-    if (name === "jobs") refresh();
+    if (name === "jobs") { refresh(); if (paintWeb) paintWeb(); }
   };
 
   // If the Jobs tab is already the active view at load (e.g. restored), populate

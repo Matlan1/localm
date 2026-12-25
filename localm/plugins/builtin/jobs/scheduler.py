@@ -15,6 +15,7 @@ wakeups (never a busy-loop). A disabled or not-due job is never run.
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from typing import Callable, Optional
 
@@ -166,6 +167,85 @@ def matches_cron(compiled: tuple, when: Optional[float] = None) -> bool:
     if dom_restricted and dow_restricted:
         return dom_ok or dow_ok
     return dom_ok and dow_ok
+
+
+_WEEKDAYS = ("Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays")
+
+
+def time_of(job: Job) -> dict:
+    """The times of *job* for a sentence: ``kind`` is ``daily``, ``weekly`` (``days``,
+    Monday 0) or ``monthly`` (``day``), each with ``time`` as HH:MM; ``minutes`` or
+    ``seconds`` with their number; or ``other`` with the ``schedule`` as it is stored."""
+    line = str(job.schedule).strip()
+    if job.schedule_kind == "interval":
+        minutes, rest = divmod(int(line), 60)
+        return {"kind": "seconds", "seconds": int(line)} if rest else {"kind": "minutes", "minutes": minutes}
+    other = {"kind": "other", "schedule": line}
+    try:
+        weekdays = parse_cron(line)[4]
+    except ValueError:
+        return other
+    if line.split() == ["*"] * 5:
+        return {"kind": "minutes", "minutes": 1}
+    step = re.fullmatch(r"\*/(\d+) \* \* \* \*|0 \*(?:/(\d+))? \* \* \*", line)
+    if step and not (60 % int(step[1]) if step[1] else 24 % int(step[2] or 1)):
+        return {"kind": "minutes", "minutes": int(step[1] or 60 * int(step[2] or 1))}
+    m = re.fullmatch(r"(\d+) (\d+) (\*|\d+) \* (\S+)", line)
+    if m is None or (m[3] != "*" and m[4] != "*"):
+        return other
+    at = {"time": f"{int(m[2]):02d}:{int(m[1]):02d}"}
+    if m[3] != "*":
+        return {"kind": "monthly", "day": int(m[3]), **at}
+    if len(weekdays) < 7:
+        return {"kind": "weekly", "days": sorted((d + 6) % 7 for d in weekdays), **at}
+    return {"kind": "daily", **at}
+
+
+def time_text(when: dict) -> str:
+    """:func:`time_of`'s answer as an English sentence; the page has its own in its
+    language (``scheduleText`` in coder.js)."""
+    kind = when["kind"]
+    if kind == "other":
+        return f"cron: {when['schedule']}"
+    if kind == "seconds":
+        return "Every second." if when["seconds"] == 1 else f"Every {when['seconds']} seconds."
+    if kind == "minutes":
+        hours, rest = divmod(when["minutes"], 60)
+        if rest:
+            return "Every minute." if when["minutes"] == 1 else f"Every {when['minutes']} minutes."
+        if hours > 24 and not hours % 24:
+            return f"Every {hours // 24} days."
+        return "Every hour." if hours == 1 else f"Every {hours} hours."
+    if kind == "monthly":
+        if when["day"] > 28:
+            return f"On day {when['day']} at {when['time']}, only in months that have it."
+        return f"On day {when['day']} of every month at {when['time']}."
+    if kind == "daily":
+        return f"Every day at {when['time']}."
+    *first, last = [_WEEKDAYS[d] for d in when["days"]]
+    days = f"{', '.join(first)}{',' * (len(first) > 1)} and {last}" if first else last
+    return f"{'Monday to Friday' if when['days'] == [0, 1, 2, 3, 4] else days} at {when['time']}."
+
+
+# How far next_run looks ahead for a cron time.
+_NEXT_RUN_DAYS = 400
+
+
+def next_run(job: Job, now: Optional[float] = None) -> Optional[float]:
+    """When *job* runs next (epoch seconds) if it is on and localm is open then, or
+    None when no time is found within ``_NEXT_RUN_DAYS``."""
+    now = time.time() if now is None else now
+    if job.schedule_kind == "interval":
+        return now if job.last_run is None else max(now, job.last_run + int(job.schedule))
+    compiled = compile_cron(str(job.schedule))
+    hours = compiled[0][1]
+    when = now // 60 * 60 + 60
+    while when < now + _NEXT_RUN_DAYS * 86400:
+        if matches_cron(compiled, when):
+            return when
+        at = time.localtime(when)
+        when += 60 if at.tm_hour in hours else (60 - at.tm_min) * 60
+    return None
 
 
 # --------------------------------------------------------------------------- #

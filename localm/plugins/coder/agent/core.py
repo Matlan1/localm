@@ -22,10 +22,14 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 import localm.plugins.coder.agent as _agent
-from localm.textguard import GuardedText, compose, compose_join, untrusted_span
+from localm.config import withheld_owner_keys
+from localm.textguard import GuardedText, compose, compose_join, untrusted_span, written_out
 from ..backends.base import BaseLLMBackend
+from ..display import print_info
+from ..hooks import Objections
 from ..indexer import ProjectMap
 from ..patch_overlay import PatchOverlay
+from ..providers import Payer, in_payers_environment
 from ..tools import SAFE_RESTRICTED_TOOLS
 from ..audit import AuditLogT, SessionMode, register_coder_session_mode
 from .constants import expand_shell_disable
@@ -132,6 +136,9 @@ class Agent(
         Offer ask_user and the plan-mode tools; otherwise they are disabled. A
         terminal session sets it, and a GUI session sets it with ask_user in
         *disabled_tools* (plan approval is an approval card there).
+    schedules:
+        ``coder.schedules.Schedules`` of a session whose user is asked about each
+        job; schedule_job is offered only with it.
     server_side:
         True for an agent that runs inside the server (a GUI coder session, a
         scheduled job): a backend 401/403 fails the turn instead of asking for an
@@ -168,13 +175,14 @@ class Agent(
         confirm_handler=None,
         custom_instructions: Optional[str] = None,
         interactive_tools: bool = False,
+        schedules=None,
         server_side: bool = False,
         language_context=None,
+        payer: Optional[Payer] = None,
         **gen_kwargs,
     ) -> None:
         # Live-attribute access, so a patched agent.load_memory /
         # load_custom_instructions / make_audit_log is honoured.
-        load_memory = _agent.load_memory
         load_custom_instructions = _agent.load_custom_instructions
         cap_user_instructions = _agent.cap_user_instructions
         make_audit_log = _agent.make_audit_log
@@ -243,6 +251,12 @@ class Agent(
         # network, env, or sub-agents) and given no external (MCP/plugin/skill)
         # tools. The effective disabled set is finalised after tool registration.
         self.restricted = restricted
+        # Whose Claude and OpenAI keys this agent may spend: its reviewer uses
+        # no provider key without one, and a payer not allowed the owner's keys
+        # keeps the server's provider variables out of the programs it starts.
+        self.payer = payer
+        self._provider_env_withheld = (payer is not None
+                                       and not payer.may_use_owner_keys())
         # The project's languages and toolchains (toolchains.LanguageContext);
         # resolved on first use when the caller passed none.
         self._language_context = language_context
@@ -259,6 +273,11 @@ class Agent(
         self.disabled_tools = expand_shell_disable(frozenset(disabled_tools or ()))
         if not interactive_tools:
             self.disabled_tools = self._disabled_tools | INTERACTION_TOOLS
+        from ..schedules import jobs_active
+        self.schedules = (schedules if schedules is not None and not (
+            restricted or dry_run or patch_mode) and jobs_active() else None)
+        if self.schedules is None:
+            self.disabled_tools = self._disabled_tools | {"schedule_job"}
         # Sub-agent role preset (reviewer / researcher / test-writer): a focused
         # mission plus a narrowed toolset. Resolved here so an unknown name fails
         # at construction rather than silently running a full-capability child.
@@ -285,12 +304,20 @@ class Agent(
         self.verify_cmd     = None if restricted else verify_cmd
         # True once the user turned verification off (--no-verify, /verify off),
         # as opposed to it having no command because none was detected.
-        self.verify_off     = False
+        self.verify_off     = getattr(parent, "verify_off", False) is True
+        # State of project_checks.py. A sub-agent keeps its session's folder and
+        # typed command; the answers and who to ask are on the top agent.
+        self.checks_folder: Path = cwd if parent is None else parent.checks_folder
+        self.typed_verify = getattr(parent, "typed_verify", None)
+        self.checks_session: dict[str, bool] = {}
+        self.checks_asker: Any = None
+        self.checks_unanswered = False
         self.verify_max_retries = verify_max_retries
         # /goal in cli/repl.py routes each plain-text message through
         # cli/goal.py's _run_goal_loop instead of a single chat() turn, using
         # this command and iteration cap.
-        self.goal_cmd: Optional[str] = None
+        self.goal_cmd: Any = None
+        self.goal_detected = False      # goal_cmd is the project's own check (/goal auto)
         self.goal_max_iters: int = 5
         # Per-task turn budget for uncertainty escalation. None -> 2/3 of
         # max_turns, and no budget when there is no turn limit.
@@ -440,9 +467,22 @@ class Agent(
         # answers. Consumers that want "was this verified" read this;
         # _last_run_ok keeps meaning "did the run itself complete".
         self._last_verify_state: Optional[str] = None
+        # Per-run: what the answer says when the newest check ended well and
+        # proved nothing, "" otherwise.
+        self._verify_unproven = ""
         # Per-run: the newest test run of this run (run_tests, or a run_shell
         # test command), as {"state", "detail"}; None when none ran.
         self._last_test_run: Optional[dict] = None
+        self._tests_not_begun = ""         # why the last test command began no test
+        self._checks_refused = False       # a check of the project was not allowed to run
+        self._no_run_order = ""            # run_end.no_run_order of the request
+        self._broke_off = ""               # why the run stopped before its end
+        self._review_partial = ""          # what the newest review did not read
+        self._hook_objections = Objections(self.cwd)
+        self._run_end: Any = None          # run_end.RunEnd once the run has ended
+        self._files_at_task_start: dict[str, int] = {}
+        self._refused_tests: dict = {}     # test runs that got no yes in this task: why
+        self._last_test_run_at = 0.0       # time.time() when it ended
         # Per-run: which tests failed, which the run wrote, and what a failing
         # test asserted (see session_tests.py).
         from ..session_tests import SessionTests
@@ -482,6 +522,10 @@ class Agent(
         # session: a tool name, or (tool, exact command) for shell-executing
         # tools. See _ExecutionMixin._session_allow_key.
         self._session_allowed: set = set()
+        # Whether the caller may choose the web search services (the owner), and
+        # the lock held while that question is asked. The top agent's count.
+        self.may_choose_search = True
+        self._search_lock = threading.Lock()
         # Full text of tool outputs too long to show, in memory only; read back
         # with read_output. One store per agent tree: a sub-agent shares its
         # parent's, so ids are unique and the size cap is one cap.
@@ -490,7 +534,13 @@ class Agent(
         self._spill_store = (inherited if inherited is not None
                              else SpillStore(ctx_window=self._known_ctx_window))
         self._undo_stack: list[dict] = []
+        # The diffs of the newest captured change (patch mode), one per file.
+        self._captured: list[str] = []
         self._unverified_writes: set[str] = set()  # code files changed since last test run
+        # Ids of the finished background jobs whose test run was taken in.
+        self._test_jobs_read: set[str] = set()
+        # Code files of the same kind that a check looked at without testing them.
+        self._checked_untested: set[str] = set()
         # Changed-files tracker: rel path -> {original: bytes|None, writes: int,
         # last_tool: str}. The first-seen original is kept so session_diff()
         # can show the cumulative change, not just the last edit.
@@ -611,7 +661,7 @@ class Agent(
         self._audit: AuditLogT = make_audit_log(
             mode, label=name, session_id=self._checkpoint_id)
         self._project_map: ProjectMap = self._build_project_map(cwd)
-        self._memory: str = load_memory(cwd)
+        self._load_notes()
         # User-authored custom instructions: an explicit string (CLI
         # --system) overrides the .localcoder/system.md file; None means "read the
         # file". The override is kept so it survives a later set_cwd (file re-read
@@ -637,7 +687,8 @@ class Agent(
         self._init_tool_hooks(cwd)
         _hooks = self._tool_hooks
         self._project_trust_loaded: bool = bool(_hooks is not None and _hooks.trusted)
-        self._init_mcp_tools(cwd)
+        with withheld_owner_keys(self._provider_env_withheld):
+            self._init_mcp_tools(cwd)
         self._init_plugin_tools()
         self._init_skill_tools(cwd)
         # Unconditional, unlike the narrowings below: browser automation is off
@@ -664,7 +715,8 @@ class Agent(
         # every later rebuild goes through the same helper so the kwargs - notably
         # the COMBINED mcp+plugin+skill tool docs - cannot drift.
         self._system_prompt: str = ""
-        self._rebuild_system_prompt()
+        with withheld_owner_keys(self._provider_env_withheld):
+            self._rebuild_system_prompt()
 
         # Register OpenAI-format tool definitions when the backend supports it
         # (excluding any tool disabled for this session, and every deferred tool
@@ -835,7 +887,8 @@ class Agent(
         try:
             from ..reviewer import reviewer_for_agent
             self._reviewer = reviewer_for_agent(
-                self.backend, self.mode, self.restricted, warn=self._warn_and_emit)
+                self.backend, self.mode, self.restricted, warn=self._warn_and_emit,
+                payer=self.payer)
         except Exception:
             self._reviewer = None
 
@@ -895,6 +948,7 @@ class Agent(
         _agent.print_warning(message, to_stderr=True)
         self._emit("info", text=message)
 
+    @in_payers_environment
     def start_deferred_mcp(self) -> list:
         """Start the MCP servers held back because they were not trusted, if
         they are trusted now (for this session, or in the trust store, which is
@@ -922,6 +976,19 @@ class Agent(
         return names
 
     def apply_project_trust(self, interactive: bool = False) -> bool:
+        """Bring the project's trust-gated files and the project notes in line with
+        its current trust, and, in a session that said what the model is given of
+        the notes, say a change. Returns whether anything was re-read."""
+        applied = self._apply_project_files(interactive)
+        applied = self._sync_notes() or applied
+        shown = interactive or self.on_event is not None
+        if shown and "_notes_said" in self.__dict__ and (notes := self.notes_news()):
+            if self.on_event is None:
+                print_info(notes[2])
+            self._emit("info", code=notes[0], file=notes[1], text=notes[2])
+        return applied
+
+    def _apply_project_files(self, interactive: bool) -> bool:
         """Bring the project's trust-gated files in line with its current trust
         (hook_trust.py): when that changed since they were last read, re-read
         the project memory, ``.localcoder/system.md`` (unless ``--system``
@@ -943,7 +1010,7 @@ class Agent(
         if trusted == getattr(self, "_project_trust_loaded", False):
             return False
         self._project_trust_loaded = trusted
-        self._memory = _agent.load_memory(self.cwd)
+        self._load_notes()
         if self._system_override is None:
             self._custom_instructions = _agent.load_custom_instructions(self.cwd)
         self._init_skill_tools(self.cwd)
@@ -1296,7 +1363,9 @@ class Agent(
         """Tool calls the LAST run denied for want of a confirmation, as
         ``(tool name, reason)`` in call order, minus any call that later ran
         with identical arguments. ``reason`` is ``"lenient"`` when only the
-        call's loose format required confirmation, else ``"unconfirmable"``.
+        call's loose format required confirmation, ``"localm-data"`` or
+        ``"localm-restricted"`` for a call reaching localm's own data,
+        ``"kept-job"``, ``"untrusted-content"``, else ``"unconfirmable"``.
         Per-run, like ``last_run_ok``."""
         return [(name, reason) for name, _key, reason in self._denied_unconfirmed]
 
@@ -1363,7 +1432,7 @@ class Agent(
             if call_id is not None:
                 data["call_id"] = call_id
         try:
-            self.on_event({"type": event_type, **data})
+            self.on_event({"type": event_type, **written_out(data)})
         except Exception as e:
             # A broken sink must not kill the agent loop, but dropping the event
             # in total silence hides the breakage: a consumer wired before it is

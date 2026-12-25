@@ -95,6 +95,14 @@ _PINNED_TAG = "b13361"
 _MACOS_X64_TAG = "b13170"
 
 
+# The upstream release the Linux ``hip`` backend installs in place of _PINNED_TAG:
+# a release that publishes a Linux ROCm archive (upstream publishes none after
+# b13468). versions.machine_release_tag() is where it replaces _PINNED_TAG, and
+# hip_sdk.HIP_LINUX_CHIPS lists the GPU chips its library has code for. It is out
+# of scope for _PIN_CONFIRMATION, whose hip entry is the Windows build.
+_HIP_LINUX_TAG = "b13361"
+
+
 # WHAT THE PIN RESTS ON, PER BACKEND. Not a boolean and not a single "confirmed"
 # flag: a confirmation job that is green because it SILENTLY SKIPPED the backends
 # it could not test would carry the word "confirmed" without the evidence.
@@ -200,7 +208,6 @@ _PINNED_FALLBACK_SHA256 = {
     "llama-b13361-bin-ubuntu-cuda-13.5-arm64.tar.gz": "f72c5973e43027fbb745aab500a0fc655a7f6bad3eec88d4d0d323395e18e7f5",
     "llama-b13361-bin-ubuntu-cuda-13.5-x64.tar.gz": "b30da7a6e668ab8fcf8058d45086cb9b8b61ffe3c5d5ff026d588738fcab19ab",
     "llama-b13361-bin-ubuntu-openvino-2026.5.1-x64.tar.gz": "db8adc47dc19b43f3991467456608a4eeae299c396ad91dcdba1cc408641a45c",
-    "llama-b13361-bin-ubuntu-rocm-10.0-x64.tar.gz": "3f162ab20a9771b0dbb544dc4b4f6214d9bbdc287c674c29f96cb4638b4f1b57",
     "llama-b13361-bin-ubuntu-s390x.tar.gz": "bfd906779a16c86a6345a23b141c444942fbe2c76449079683ca88dfe684bd68",
     "llama-b13361-bin-ubuntu-sycl-fp16-x64.tar.gz": "a698ae61985326096382ffdb0c856295245adf141e76853dc00d172b0538391c",
     "llama-b13361-bin-ubuntu-sycl-fp32-x64.tar.gz": "8b516504d446755c17cb6ae8663664cb6e9f874c036b46adf0d3b18315afac88",
@@ -247,6 +254,8 @@ _PINNED_FALLBACK_SHA256 = {
     # tag b13614 upstream Windows CPU archive (_ROCM_CPU_ASSET), the amd-rocm
     # build's SIMD CPU backend
     "llama-b13614-bin-win-cpu-x64.zip": "0ea7d7e3b26fe07c9c70a79937792c4a5c7c815061e6898fb8882103aa450d56",
+    # tag b13361 upstream Linux x64 ROCm archive (_HIP_LINUX_TAG), the Linux hip build
+    "llama-b13361-bin-ubuntu-rocm-10.0-x64.tar.gz": "3f162ab20a9771b0dbb544dc4b4f6214d9bbdc287c674c29f96cb4638b4f1b57",
     # tag b13170 upstream macOS x64 archive (_MACOS_X64_TAG), the Intel Mac build
     "llama-b13170-bin-macos-x64.tar.gz": "4cf88a6ee9c217901d6e7c574f6299acb85839a81bb8ea35678387f8bae35ddb",
 }
@@ -274,6 +283,32 @@ _CUDA_TOOLKIT = {os_fragment: {f"cuda-{major}": _pinned_cuda_toolkit(os_fragment
                  for os_fragment in ("win", "ubuntu")}
 
 
+# Upstream's own CUDA 12 build for Linux x64, beside the one of _CUDA_LINUX_REPO.
+_CUDA_UPSTREAM = "cuda-12-upstream"
+
+# The oldest glibc the Linux CUDA builds load with.
+_CUDA_LINUX_GLIBC = (2, 38)
+
+# The CUDA builds of _PINNED_TAG per (platform, architecture): the CUDA toolkit each was
+# made with, the GPU chips (compute capability) it has machine code for, and those it has
+# PTX for, which the driver compiles on the user's PC for any chip as new or newer.
+# cuda.pick_cuda_build takes the first one listed that fits. "cuda-13" on Linux x64 is the
+# one of the cuda13 container image. scripts/cuda_builds.py reads chips and glibc out of
+# the files; scripts/bump_llama_pin.py refuses a table that differs.
+_CUDA_BUILDS = {
+    ("win32", "x64"): {
+        "cuda-12": (_CUDA_TOOLKIT["win"]["cuda-12"], "8.6 8.9", "5.0 6.1 7.0 7.5 8.0 9.0"),
+        "cuda-13": (_CUDA_TOOLKIT["win"]["cuda-13"], "8.6 8.9 10.3 12.0 12.1", "7.5 8.0 9.0"),
+    },
+    ("linux", "x64"): {
+        "cuda-12": ("12.9", "7.5 8.0 8.6 8.9 9.0", "7.5 8.0 8.6 8.9 9.0"),
+        _CUDA_UPSTREAM: (_CUDA_TOOLKIT["ubuntu"]["cuda-12"], "8.6 8.9 12.0",
+                         "5.0 6.1 7.0 7.5 8.0 9.0"),
+        "cuda-13": ("13.0", "7.5 8.0 8.6 8.9 9.0", "7.5 8.0 8.6 8.9 9.0"),
+    },
+}
+
+
 # Per-backend asset matcher: substrings that must appear in the release asset
 # name for (platform, backend). Substring matching (not exact names) keeps this
 # robust to upstream version suffixes drifting (e.g. cuda-12.4, rocm-7.2).
@@ -284,10 +319,8 @@ _ASSET_MATCH = {
     "win32": {
         "cpu":    ["bin-win-cpu-{arch}"],
         "vulkan": ["bin-win-vulkan-{arch}"],
-        # Keyed by CUDA LINE (NvidiaInfo.cuda_line), not a flat preference
-        # list: a Blackwell-class GPU must never fall through to a 12.x asset
-        # even as a "closest match" fallback, since that build's fatbin has no
-        # kernels for it (see the _CUDA_LINE block for the full rationale).
+        # Keyed by CUDA line (NvidiaInfo.cuda_line), not a flat preference list: the
+        # lines have code for different chips (_CUDA_BUILDS).
         "cuda": {
             "cuda-12": [f"bin-win-cuda-{_CUDA_TOOLKIT['win']['cuda-12']}-{{arch}}",
                         "bin-win-cuda-12"],
@@ -312,12 +345,15 @@ _ASSET_MATCH = {
         "cuda": {
             "cuda-12": [f"bin-ubuntu-cuda-{_CUDA_TOOLKIT['ubuntu']['cuda-12']}-{{arch}}",
                         "bin-ubuntu-cuda-12"],
+            _CUDA_UPSTREAM: [f"bin-ubuntu-cuda-{_CUDA_TOOLKIT['ubuntu']['cuda-12']}-{{arch}}",
+                             "bin-ubuntu-cuda-12"],
             "cuda-13": [f"bin-ubuntu-cuda-{_CUDA_TOOLKIT['ubuntu']['cuda-13']}-{{arch}}",
                         "bin-ubuntu-cuda-13"],
         },
         "sycl":   ["bin-ubuntu-sycl-fp16-x64", "bin-ubuntu-sycl-fp16", "bin-ubuntu-sycl"],
-        # Same versioned-name drift as the Windows entry above: 7.2 at the old
-        # fallback tag, 7.14 at the pinned one. Newest first, generic last.
+        # Same versioned names as the Windows entry above. The last one matches
+        # any version: the pinned tag's archive is named rocm-10.0 and links the
+        # libraries in rocm_paths.HIP_LINUX_LIBRARIES (ROCm 7 and newer).
         "hip":    ["bin-ubuntu-rocm-7.14-x64", "bin-ubuntu-rocm-7.2-x64", "bin-ubuntu-rocm"],
     },
     "darwin": {

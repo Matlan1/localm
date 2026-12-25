@@ -105,6 +105,8 @@ _TOOL_EXAMPLES: dict = {
                                 "[ ] run the suite"]},
     "ask_user":      {"question": "Should the cache be per user or shared?",
                       "options": ["per user", "shared"]},
+    "schedule_job":  {"name": "Changelog check", "when": "every friday at 17:30", "programs": False,
+                      "task": "Compare CHANGELOG.md with the version in setup.py and note gaps in gaps.md"},
     "exit_plan_mode": {"plan": "1. Add a size limit to load_config in config.py\n"
                                "2. Test it in tests/test_config.py\n"
                                "3. Verify: pytest tests/test_config.py"},
@@ -393,7 +395,12 @@ _FILE_TOOLS = ("grep", "search_files", "list_dir", "read_file")
 def _display_cwd(cwd) -> str:
     """The working directory as shown to the model: home-anchored (``~/proj/app``)
     when under the user's home, else just the project folder name. Keeps the OS
-    username and absolute machine layout out of the prompt."""
+    username and absolute machine layout out of the prompt. Characters that are
+    not valid Unicode are shown as "?"."""
+    return _cwd_name(cwd).encode("utf-8", "replace").decode("utf-8")
+
+
+def _cwd_name(cwd) -> str:
     try:
         p = Path(cwd).resolve()
     except Exception:

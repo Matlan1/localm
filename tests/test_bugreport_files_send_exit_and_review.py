@@ -176,7 +176,7 @@ def test_a_cli_report_reads_the_log_of_the_pid_it_is_given(monkeypatch, tmp_path
     asked = []
     monkeypatch.setattr(persistence, "_recent_log_tail_result",
                         lambda **k: asked.append(k["pid"]) or ("", "none"))
-    monkeypatch.setattr(br, "save_report", lambda text: tmp_path / "bug.md")
+    monkeypatch.setattr(br, "save_report", lambda text, **k: tmp_path / "bug.md")
 
     br.save_user_report("x", include_log=True, log_pid=4242)
     br.save_user_report("x", include_log=True)

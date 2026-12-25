@@ -388,9 +388,9 @@ def test_two_revokes_at_once_cannot_remove_a_network_server_s_last_key(monkeypat
             second_guard.set()
         return real_guard(**kw)
 
-    def revoke(key_id):
+    def revoke(key_id, problems=None):
         second_guard.wait(1.0)
-        return real_revoke(key_id)
+        return real_revoke(key_id, problems=problems)
 
     monkeypatch.setattr(auth, "removal_leaves_no_key", guard)
     monkeypatch.setattr(auth, "revoke_key", revoke)

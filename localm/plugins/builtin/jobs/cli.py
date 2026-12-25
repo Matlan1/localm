@@ -42,16 +42,26 @@ def main() -> None:
     """Manage scheduled recurring jobs (run a chat/coder prompt on a schedule)."""
 
 
+def _stop_the_coder(by_its_tool: bool = False) -> None:
+    """Refuse a change of the jobs that the coder started without the user being
+    asked (``coder_started.stop_unasked_change``). *by_its_tool* True: the refusal
+    names the coder's own tool instead of the plain command."""
+    from localm.coder_started import stop_unasked_change
+    ends = {"instead": "Use schedule_job if you have it, otherwise tell the user what to "
+                       "schedule."} if by_its_tool else {}
+    stop_unasked_change("LocaLM's scheduled jobs", **ends)
+
+
 def _store():
     from localm.plugins.builtin.jobs.store import JobStore
     return JobStore()
 
 
-def _fmt_schedule(schedule_kind: str, schedule) -> str:
-    """One-line schedule rendering, shared so `list` and `show` never disagree
-    on how the same job reads."""
-    return (f"every {schedule}s" if schedule_kind == "interval"
-            else f"cron '{schedule}'")
+def _fmt_schedule(job) -> str:
+    """When *job* runs, in words; the cron line where there are none for it."""
+    from localm.plugins.builtin.jobs.scheduler import time_of, time_text
+    when = time_of(job)
+    return f"cron '{job.schedule}'" if when["kind"] == "other" else time_text(when)[:-1]
 
 
 def _fmt_ts(ts) -> str:
@@ -101,6 +111,7 @@ def _fmt_ts(ts) -> str:
 def job_add(name, prompt, cron, every, coder, memory, rag, collection, cwd,
             scope, allow_shell, model, disabled):
     """Add a new scheduled job."""
+    _stop_the_coder(by_its_tool=True)
     from localm.plugins.builtin.jobs.store import Job, cwd_unc_error
 
     # The THIRD write path into `model`, after POST and PUT /api/jobs. Checking
@@ -173,8 +184,8 @@ def job_list():
         click.echo("No jobs.")
         return
     for j in jobs:
-        sched = _fmt_schedule(j.schedule_kind, j.schedule)
-        state = "enabled" if j.enabled else "disabled"
+        sched = _fmt_schedule(j)
+        state = "enabled" if j.enabled else "waits for you" if j.waiting else "disabled"
         last = j.last_status or "never run"
         running = "  running" if claim_is_live(j.claim) else ""
         click.echo(f"  {j.id}  {j.name}  [{j.task_kind}, {sched}, {state}]  "
@@ -200,8 +211,13 @@ def job_show(job_id):
 
     click.echo(f"Job {d['id']}  ({d['name']})")
     click.echo(f"  kind:        {d['task_kind']}")
-    click.echo(f"  state:       {'enabled' if d['enabled'] else 'disabled'}")
-    click.echo(f"  schedule:    {_fmt_schedule(d['schedule_kind'], d['schedule'])}")
+    state = "enabled" if d["enabled"] else "waits for you" if d["waiting"] else "disabled"
+    click.echo(f"  state:       {state}")
+    if d["by_coder"]:
+        click.echo("  set up by:   the coder")
+    stored = f"  (cron '{job.schedule}')" if job.schedule_kind == "cron" else f"  ({job.schedule} s)"
+    words = _fmt_schedule(job)
+    click.echo(f"  schedule:    {words}{'' if words.startswith('cron') else stored}")
     click.echo(f"  model:       {d['model'] or '(default)'}")
     # Printed unconditionally rather than only for task_kind == 'coder'/'rag':
     # this command exists so an operator can AUDIT a job, and a stale or
@@ -326,6 +342,12 @@ def _say_stopped(name: str) -> NoReturn:
     """Say that the run was stopped and exit 130."""
     _safe_echo(f"Stopped this run of {name}. Its schedule is unchanged.", err=True)
     sys.exit(130)
+
+
+def _say_tests_fail(name: str) -> NoReturn:
+    """Say that the run ended with failing tests and exit 3."""
+    _safe_echo(f"Tests fail in this run of {name}.", err=True)
+    sys.exit(3)
 
 
 def _say_stopping(name: str) -> None:
@@ -457,6 +479,7 @@ def job_run(job_id):
     """
     from localm.plugins.builtin.jobs.runner import run_job
 
+    _stop_the_coder(by_its_tool=True)
     store = _store()
     job = store.get(job_id)
     if job is None:
@@ -479,9 +502,11 @@ def job_run(job_id):
             if result.get("status") == "stopped":
                 _safe_echo(result.get("output", ""))
                 _say_stopped(job.name)
-            if result.get("status") in ("ok", "skipped"):
+            if result.get("status") in ("ok", "skipped", "tests fail"):
                 _safe_echo(result.get("output", ""))
                 _echo_routing(result)
+                if result["status"] == "tests fail":
+                    _say_tests_fail(job.name)
                 return
             _safe_echo(f"Job failed: {result.get('error')}", err=True)
             sys.exit(1)
@@ -501,18 +526,23 @@ def job_run(job_id):
     if result.get("status") == "stopped":
         _safe_echo(result.get("output", ""))
         _say_stopped(job.name)
-    if result.get("status") in ("ok", "skipped"):
+    if result.get("status") in ("ok", "skipped", "tests fail"):
         _safe_echo(result.get("output", ""))
         _echo_routing(result)
+        if result["status"] == "tests fail":
+            _say_tests_fail(job.name)
     else:
         _safe_echo(f"Job failed: {result.get('error')}", err=True)
         sys.exit(1)
 
 
 def _echo_routing(result: dict) -> None:
-    """Print a run's model-routing note to stderr, when it has one."""
+    """Print a run's model-routing note and who answered its web searches to
+    stderr, when it has them."""
     if result.get("routing"):
         _safe_echo(f"(model routing: {result['routing']})", err=True)
+    if result.get("web_search"):
+        _safe_echo(f"(web search: {result['web_search']})", err=True)
 
 
 @main.command("results")
@@ -547,6 +577,8 @@ def job_results(job_id, limit, offset):
             _safe_echo(f"    (answered by: {r['answered_by']})")
         if r.get("routing"):
             _safe_echo(f"    (model routing: {r['routing']})")
+        if r.get("web_search"):
+            _safe_echo(f"    (web search: {r['web_search']})")
         click.echo()
 
 
@@ -554,6 +586,7 @@ def job_results(job_id, limit, offset):
 @click.argument("job_id")
 def job_remove(job_id):
     """Remove a job (and its stored results)."""
+    _stop_the_coder()
     if _store().remove(job_id):
         click.echo(f"Removed job {job_id}.")
     else:
@@ -576,6 +609,7 @@ def job_disable(job_id):
 
 
 def _set_enabled(job_id: str, on: bool) -> None:
+    _stop_the_coder(by_its_tool=on)
     try:
         _store().update(job_id, enabled=on)
     except KeyError:

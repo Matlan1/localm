@@ -12,12 +12,14 @@ decide the same way.
 from __future__ import annotations
 
 import glob
+import json
 import re
 import sys
 from pathlib import Path
 from typing import Optional
 
 from localm.debuglog import logger
+from localm.runtime_location import CARDS_RECORD as _CARDS_RECORD
 
 CARD_BACKENDS = frozenset({"amd-rocm", "hip", "cuda"})
 
@@ -73,7 +75,7 @@ def current_family(backend: str) -> str:
         if backend == "cuda":
             from localm import setup_llama as sl
             info = sl.nvidia_preflight()
-            return info.cuda_line if info.present else ""
+            return info.cuda_line if info.present and info.caps else ""
     except Exception as e:  # noqa: BLE001 - a failed card read keeps the install
         logger.warning("could not read the %s card family: %s: %s", backend,
                        type(e).__name__, e)
@@ -94,6 +96,62 @@ def replacement_backend(backend: Optional[str]) -> str:
     except Exception as e:  # noqa: BLE001 - a failed card read keeps the install
         logger.warning("could not read the AMD card: %s: %s", type(e).__name__, e)
         return ""
+
+
+#: The maker whose cards the build of a backend runs on.
+_BACKEND_MAKER = {"cuda": "nvidia", "amd-rocm": "amd", "hip": "amd", "sycl": "intel"}
+
+#: Answers of :func:`foreign_build`: no card of the build's maker is here, and no other
+#: graphics card either.
+CARD_AWAY = "away"
+
+
+# The words an ``lspci`` line has for a device its list of names does not know.
+_UNNAMED_CARD = re.compile(r"\bdevice [0-9a-f]{4}\b")
+
+
+def foreign_build(backend: Optional[str], det=None) -> str:
+    """Whether the *backend* build has code for no graphics chip of this machine: the
+    backend to install instead when a separate card is there, :data:`CARD_AWAY` when there
+    is none (only graphics inside a processor, or nothing), else "". "" also when the
+    adapters could not be listed or one has no name to judge it by. Detects the hardware
+    when *det* (``hwdetect.detect``) is not given."""
+    maker = _BACKEND_MAKER.get(backend or "")
+    if not maker:
+        return ""
+    try:
+        import dataclasses
+
+        from localm import hwdetect
+        det = det or hwdetect.detect()
+        if not det.probe_ok:
+            return ""
+        det = dataclasses.replace(det, vendors=hwdetect.named_vendors(det))
+        covers = {"amd-rocm": hwdetect.amd_rocm_covers, "hip": hwdetect.hip_covers,
+                  "sycl": hwdetect.intel_sycl_covers}.get(backend or "")
+        cards = hwdetect.separate_card_vendors(det)
+        fits = covers(det) if covers else True
+        if maker in det.vendors and (fits or (fits is None and (maker in cards or not cards))):
+            return ""
+        if not cards:
+            return "" if _UNNAMED_CARD.search(det.gpu_names) else CARD_AWAY
+        best = hwdetect.recommended_install_backend(det)
+        return best if best != backend else ""
+    except Exception as e:  # noqa: BLE001 - a failed card read keeps the install
+        logger.warning("could not compare the %s build with the graphics cards: %s: %s",
+                       backend, type(e).__name__, e)
+        return ""
+
+
+def lacks_kernels(backend: str, det=None) -> bool:
+    """Whether the *backend* build surely has no code for the AMD graphics of this machine,
+    which it finds all the same."""
+    from localm import hwdetect
+    covers = {"amd-rocm": hwdetect.amd_rocm_covers, "hip": hwdetect.hip_covers}.get(backend)
+    if covers is None:
+        return False
+    det = det or hwdetect.detect()
+    return "amd" in hwdetect.named_vendors(det) and covers(det) is False
 
 
 def _family_from_files(target: Path, backend: str, now: str) -> str:
@@ -129,13 +187,89 @@ def moved_card(target: Path, backend: Optional[str]) -> Optional[tuple]:
         return None
     import localm.setup_llama as _sl
     built = _sl._provisioned_family(target) or _family_from_files(target, backend, now)
-    if not built or built == now:
+    if not built or built == now or (backend == "cuda" and _runs_here(built)) or (
+            backend == "hip" and _has_kernels(target)):
         return None
     return built, now
 
 
+def _has_kernels(target: Path) -> bool:
+    """Whether the hip build in *target* has code for the card of this machine. The Linux
+    build has code for every family; the Windows one needs the ROCm libraries of the family."""
+    from localm import hwdetect
+    archs = hwdetect.amd_gpu_archs()
+    return sys.platform != "win32" and bool(archs) and (
+        hwdetect._discrete_first(archs)[0] in (runtime_kernel_targets(target) or ()))
+
+
+def _runs_here(line: str) -> bool:
+    """Whether the CUDA build *line* has code that runs with the driver for every NVIDIA card
+    of this machine that any build has code for; False also when the compute capability of the
+    cards cannot be read."""
+    import localm.setup_llama as _sl
+    from localm.setup_llama.cuda import cuda_build_on, served_caps
+    info = _sl.nvidia_preflight()
+    caps = served_caps(info.caps)
+    build = cuda_build_on(line, caps) if caps else None
+    return build is not None and info.driver_runs(build.needs)
+
+
+# ------------------------------------------------------------------ the record of the cards
+
+def read_cards(lib: Path) -> dict:
+    """``{"cards", "later", "idle"}`` of the runtime in *lib*. *cards*: the makers of the
+    separate graphics cards there when its build was chosen (None: not known); *later*: the
+    notices answered with "Not now"; *idle*: the parts and cards with which it was tried
+    and found no device."""
+    data = None
+    try:
+        data = json.loads((lib / _CARDS_RECORD).read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        pass
+    data = data if isinstance(data, dict) else {}
+    cards, later = data.get("cards"), data.get("later")
+    return {"cards": cards if isinstance(cards, list) else None,
+            "later": later if isinstance(later, list) else [], "idle": data.get("idle")}
+
+
+def write_cards(lib: Path, record: dict) -> None:
+    """Write what :func:`read_cards` reads. A failure is logged."""
+    from localm.update_mechanism import disk
+    try:
+        disk.write_json(lib / _CARDS_RECORD, record)
+    except (OSError, disk.Held) as e:
+        logger.warning("could not record the graphics cards of this install: %s", e)
+
+
+def idle(backend: str, cards: list) -> bool:
+    """Whether the *backend* build runs on no card of the makers *cards*."""
+    return backend == "cpu" or (backend in _BACKEND_MAKER and _BACKEND_MAKER[backend] not in cards)
+
+
+def note_cards(lib: Path, backend: str, *, chosen: bool) -> None:
+    """Record for the *backend* runtime in *lib* which separate graphics cards are there
+    now. *chosen*: somebody installs or picks the build; else what is recorded stays, and
+    nothing is recorded while a separate card is idle. A failure is logged."""
+    from localm import hwdetect
+    try:
+        was = {"later": [], "idle": None} if chosen else read_cards(lib)
+        if was.get("cards") is not None:
+            return
+        det = hwdetect.detect()
+        cards = hwdetect.separate_card_vendors(det)
+        if chosen or (det.probe_ok and not (cards and idle(backend, cards))):
+            write_cards(lib, {**was, "cards": cards if det.probe_ok else None})
+    except Exception as e:  # noqa: BLE001 - an install never fails over this record
+        logger.warning("could not record the graphics cards of this install: %s", e)
+
+
 def moved_card_note(backend: str, moved: tuple) -> str:
     """The sentence naming a moved card, for the command line and the updater."""
+    from localm import hwdetect
+
+    def cards(family: str) -> str:
+        fam = hwdetect.AMD_ROCM_FAMILIES.get(family)
+        return f"{fam.series} cards" if fam else family
     built, now = moved
-    return (f"the installed {backend} runtime was built for {built}, and this machine's "
-            f"GPU needs {now}")
+    return (f"the installed {backend} build was made for {cards(built)}, and this machine's "
+            f"card needs the one for {cards(now)}")

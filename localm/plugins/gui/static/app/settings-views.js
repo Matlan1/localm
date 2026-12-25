@@ -18,6 +18,7 @@ import { emptyState } from "./icons.js";
 //   t:<key>           a text-to-speech setting
 //   p:<plugin>:<key>  a setting an added plugin contributes
 //   r:<name>          a setting with its own markup (Appearance, Live tuning)
+//   s:<name>          the simple form of settings (settings-simple.js); never in Advanced
 //   c:<name>          a card, or a part of one, that is shown as a whole
 // data-view-with="<name> <name>" follows those items: it shows while one of them does.
 // data-view-box holds items and hides once none of them shows.
@@ -27,25 +28,30 @@ import { emptyState } from "./icons.js";
 /** The settings and cards of the Basic view. */
 export const SETTINGS_BASIC = [
   // Model
-  "f:unload_for_room", "f:idle_unload_seconds", "f:model_autoswitch",
-  "f:chat_system_prompt", "f:temperature", "f:max_tokens",
-  "f:models_show_scan_marks", "f:hf_token", "c:avatars",
+  "f:start_model", "s:context", "s:gpu", "s:mtp", "s:idle", "s:switch",
+  "f:chat_system_prompt", "f:thinking", "s:style", "s:length",
+  "f:models_show_scan_marks", "f:hf_token", "f:civitai_api_key", "c:avatars",
   // Server & network
-  "f:bind_host", "c:sec-companion", "c:sec-server", "f:net_mode",
+  "f:bind_host", "c:sec-companion", "c:sec-server", "f:net_mode", "f:net_allow_model_downloads",
+  "f:web_search_services",
   // Security
   "c:keys-card",
   // Plugins
-  "t:voice", "f:voice_stt_language",
+  "t:voice", "t:speed", "f:voice_stt_language", "f:voice_stt_model",
   // Privacy & data
   "f:mode", "f:privacy_keep", "f:memory_enabled", "f:memory_auto_consolidate",
   "f:keep_diagnostics", "c:sec-privacy-data",
   // System
   "f:desktop_window_mode", "f:desktop_window_quit_on_close",
-  "r:language", "r:theme", "r:chat-background", "c:app-update", "c:sec-bugreport",
+  "r:language", "r:theme", "r:chat-background", "c:app-update",
+  "f:update_ignore_net_policy", "c:sec-bugreport",
 ];
 
 /** Items of the Basic view that show there only while their plugin is active. */
-export const SETTINGS_BASIC_PLUGIN = { "f:voice_stt_language": "voice" };
+export const SETTINGS_BASIC_PLUGIN = {
+  "f:voice_stt_language": "voice", "f:voice_stt_model": "voice",
+  "f:memory_enabled": "memory", "f:memory_auto_consolidate": "memory",
+};
 
 export const SETTINGS_VIEWS = ["basic", "advanced", "custom"];
 
@@ -198,7 +204,8 @@ export function settingsViewStacked() {
 /** Whether the view in force contains the item *name*. *pluginOn(plugin)* tells
  *  whether a plugin is active. */
 export function settingsViewHas(name, pluginOn = () => true) {
-  if (_settingsView === "advanced" || _settingsViewEditing) return true;
+  if (_settingsView === "advanced") return !name.startsWith("s:");
+  if (_settingsViewEditing) return true;
   if (_settingsView === "custom") return _settingsTicks.has(name);
   const plugin = SETTINGS_BASIC_PLUGIN[name];
   return SETTINGS_BASIC.includes(name) && (!plugin || pluginOn(plugin));
@@ -273,11 +280,14 @@ function settingNotOffered(node, content, gated) {
 /**
  * Show and hide the items of *content* for the view in force.
  *
- * searching: every item shows, the ones outside the view carry a mark.
+ * searching: every item shows, the ones outside the view carry a mark; a simple form
+ *   outside the view stays hidden.
  * gated(el): whether an element is not offered to this user.
  * unsaved(el): whether an item holds an unsaved edit; such an item always shows.
  * pluginOn(name): whether a plugin is active.
  *
+ * The settings behind a simple form of the view neither show for an unsaved edit nor
+ * count as kept back.
  * A section with items of which nothing offered shows gets the class `view-empty`.
  * Returns `{groupId: n}`, the number of offered items each group keeps back.
  */
@@ -285,10 +295,15 @@ export function applySettingsView(content, { searching, gated, unsaved, pluginOn
   const shown = new Set();
   const kept = {};
   const sections = new Map();
+  const behind = new Set([...content.querySelectorAll("[data-simple-for]")]
+    .filter((n) => settingsViewHas(n.dataset.viewItem, pluginOn))
+    .flatMap((n) => n.dataset.simpleFor.split(" ")));
   for (const node of content.querySelectorAll("[data-view-item]")) {
     const name = node.dataset.viewItem;
     const inside = settingsViewHas(name, pluginOn);
-    const show = searching || inside || _settingsRevealed.has(name) || unsaved(node);
+    const hasForm = behind.has(node.dataset.fieldKey);
+    const show = inside || _settingsRevealed.has(name) || (searching && !node.dataset.simpleFor)
+      || (!hasForm && unsaved(node));
     const offered = !settingNotOffered(node, content, gated);
     node.classList.toggle("view-hidden", !show);
     node.classList.toggle("view-outside", show && !inside);
@@ -299,7 +314,7 @@ export function applySettingsView(content, { searching, gated, unsaved, pluginOn
     const sec = node.closest(".settings-section");
     if (!sec) continue;
     sections.set(sec, !!sections.get(sec) || (show && offered));
-    if (!show && offered) {
+    if (!show && offered && !hasForm && !node.dataset.simpleFor) {
       const group = sec.dataset.group || "system";
       kept[group] = (kept[group] || 0) + 1;
     }

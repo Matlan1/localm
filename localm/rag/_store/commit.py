@@ -39,7 +39,7 @@ _ID_RE = re.compile(r"\A[0-9a-f]{32}\Z")
 #: What an interrupted save or file write can leave behind.
 _LEFTOVER_RE = re.compile(
     r"\A(?:(?:meta\.json|chunks\.jsonl|vectors\.json)\.[0-9a-f]{32}\.next"
-    r"|(?:meta\.json|chunks\.jsonl|vectors\.json|save\.pending)"
+    r"|(?:meta\.json|chunks\.jsonl|vectors\.json|save\.pending|looked\.json)"
     r"(?:\.[0-9a-f]{32}\.next)?\.\d+\.\d+\.tmp)\Z")
 
 

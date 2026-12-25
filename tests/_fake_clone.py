@@ -39,6 +39,8 @@ _FAKE_CONFIG = (
     "import json, os\n"
     "def load_registry():\n"
     "    return json.loads(os.environ.get('LOCALM_PROBE_REG', '{}'))\n"
+    "def load_config():\n"
+    "    return {}\n"
 )
 _FAKE_MODEL_MANAGER = (
     "def is_llm(entry):\n"

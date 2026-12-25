@@ -16,7 +16,7 @@ from fastapi import Depends, FastAPI, Request
 import localm.plugins.gui.web as _web
 from localm import scopes
 from localm.inference.http_server import (_require_auth, caller_grants,
-                                          caller_scopes,
+                                          caller_is_operator, caller_scopes,
                                           effective_fs_access, preview_allowed,
                                           require_scope)
 from localm.executor import get_plugin_executor
@@ -170,6 +170,13 @@ def register(app: FastAPI, ctx) -> None:
                 # accepts this caller, and whether the server listens past
                 # loopback (a browser on another device may then be the caller).
                 "fs_save": fs_access == "host" and granted(scopes.CONFIG_WRITE),
+                # Whether POST /api/doctor/run accepts this caller.
+                "model_scan": granted(scopes.CONFIG_WRITE),
+                # What this caller may change, for the sentences that name a button.
+                "may": {"owner": caller_is_operator(request),
+                        "settings": granted(scopes.CONFIG_WRITE),
+                        "models": granted(scopes.MODELS_WRITE),
+                        "plugins": granted(scopes.PLUGINS_ADMIN)},
                 "network_bind": not _web._is_loopback_host(bind_host),
                 # Whether to offer the sandboxed artifact preview canvas to this
                 # caller (gui_preview_enabled, then gui_preview_owner_only).
@@ -184,7 +191,12 @@ def register(app: FastAPI, ctx) -> None:
         localm loads (``in_use``, ``in_use_source``: "provisioned", "binary_dir"
         or "LLAMA_CPP_LIB"), every detected GPU vendor (``vendors``; ``vendor``
         is the first), the user's chosen backend when a different one is
-        installed (``requested``, ``requested_reason``), plus enough hardware
+        installed (``requested``, ``requested_reason``), the display names of the
+        graphics cards (``cards``) and the makers of the ones without a name
+        (``unnamed_cards``), whether they could be read (``gpu_state``: "found",
+        "none" or "unknown"), every build this system can install judged for them
+        (``builds``: ``key``, ``verdict``, ``reason``, ``card``, ``found`` and
+        ``maker`` of ``localm.runtime_choice.Build``), plus enough hardware
         context for Settings to show it and, at most, offer a dismissable hint -
         NEVER to auto-switch anything. An update must never
         silently re-provision a different backend than the one already
@@ -194,7 +206,7 @@ def register(app: FastAPI, ctx) -> None:
         Runs off-thread: hwdetect.detect() shells out (nvidia-smi/wmic/lspci),
         same reason /api/gpus and /api/stats offload their own probes so a
         slow driver never blocks the event loop."""
-        from localm import hwdetect, setup_llama
+        from localm import hwdetect, runtime_choice, setup_llama
         from localm.inference.backends.llamacpp import _loader
         loop = asyncio.get_running_loop()
 
@@ -213,15 +225,27 @@ def register(app: FastAPI, ctx) -> None:
             use = setup_llama.runtime_in_use()
             vendor = recommended = None
             vendors: list = []
+            cards: list = []
+            unnamed: list = []
+            builds: list = []
+            gpu_state = "unknown"
             try:
                 det = hwdetect.detect()
                 vendors = list(det.vendors)
                 vendor = det.vendors[0] if det.vendors else None
                 recommended = hwdetect.recommended_install_backend(det)
+                gpu_state = det.gpu_state
+                cards = [*det.gpu_labels, *det.other_gpus]
+                named = {hwdetect.label_vendor(n) for n in det.gpu_labels}
+                unnamed = [hwdetect.vendor_label(v) for v in det.vendors if v not in named]
+                builds = [{"key": b.key, "verdict": b.verdict, "reason": b.reason, "card": b.card,
+                           "found": b.params.get("found", ""), "maker": b.params.get("maker", "")}
+                          for b in runtime_choice.judge_builds(det)]
             except Exception:
                 pass
             return {"installed": installed, "vendor": vendor, "vendors": vendors,
                     "recommended": recommended,
+                    "cards": cards, "unnamed_cards": unnamed, "gpu_state": gpu_state, "builds": builds,
                     "warning": _loader.last_runtime_resolution_warning(),
                     "requested": choice["requested"] if choice else None,
                     "requested_reason": choice["reason"] if choice else None,

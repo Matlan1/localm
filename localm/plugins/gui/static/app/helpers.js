@@ -9,6 +9,7 @@
 import { recordGuiError, setGuiErrorAuth } from "./client-log.js";
 import { t, tOr } from "./i18n.js";
 import { I18N_EN } from "./i18n-en.js";
+import { isProgress, pageText } from "./remedies.js";
 
 export const $ = (id) => document.getElementById(id);
 
@@ -132,6 +133,7 @@ export function reconcileInstanceId(serverInstanceId) {
 // rides the HttpOnly session cookie (opaque session id, auto-sent same-origin)
 // plus a session-DERIVED CSRF token authHeaders() reads from window.__LOCALM_CSRF__
 // (fetched from GET /api/session).
+// The page gets the token at its start, see _firstShellToken in init.js.
 export let SHELL_TOKEN = window.__LOCALM_SHELL_TOKEN__ || "";
 
 // Shell tokens this page sent before the current one.
@@ -241,6 +243,19 @@ export function setBusy(btn, busy) {
   else btn.removeAttribute("aria-busy");
 }
 
+/** The entry of the plugin *name* in /api/capabilities ({installed, enabled, active,
+ *  ...}), or null when the list does not name it or could not be read. Never throws. */
+export async function pluginEntry(name) {
+  try {
+    const r = await fetch("/api/capabilities", { headers: authHeaders() });
+    if (!r.ok) return null;
+    const data = await r.json();
+    return (data.plugins || []).find((p) => p && p.name === name) || null;
+  } catch {
+    return null;
+  }
+}
+
 /** Run the async *work* with *btn* disabled and showing *label*; the button's
  *  text and enabled state are restored afterwards, also when *work* throws, and
  *  left alone when the button has left the page. With no button, runs *work*
@@ -265,7 +280,7 @@ export async function whileBusy(btn, label, work) {
  *  error toast is recorded: the Recent errors list and the server log. Nothing is
  *  recorded when *target* already shows exactly this text. */
 export function showInlineError(target, text, source = "inline") {
-  const msg = String(text ?? "");
+  const msg = pageText(text);
   if (target) {
     if (target.textContent === msg) return;
     target.textContent = msg;
@@ -293,13 +308,6 @@ let _toastErrorAnnounce = null;
 // Whether the pointer is over, or focus is inside, the error stack.
 const _toastErrorHold = { hover: false, focus: false };
 
-/** *text* from the server with its English bundled-code notes in the GUI's language. */
-export function localizeServerNotes(text) {
-  return String(text ?? "")
-    .replace(I18N_EN["models.bundledCodeNote"], t("models.bundledCodeNote"))
-    .replace(I18N_EN["models.bundledCodeAlwaysNote"], t("models.bundledCodeAlwaysNote"));
-}
-
 /** How long, in ms, the error toast *text* stays on screen while nobody points
  *  at or focuses the error stack. Grows with the length of the text. */
 export function errorToastLifetimeMs(text) {
@@ -323,10 +331,13 @@ export function errorToastLifetimeMs(text) {
  *  The returned function, for a caller whose cause has passed, removes this
  *  toast if it is still shown: for an error, the stack entry with this text
  *  (whoever raised it); for an info toast, only while it is still the current
- *  one. */
-export function toast(msg, isError = false) {
+ *  one.
+ *
+ *  A message of the server in *msg* is shown as pageText() says it, unless *asIs*
+ *  is true: then *msg* holds words a person wrote. */
+export function toast(msg, isError = false, asIs = false) {
   const el = $("toast");
-  const text = localizeServerNotes(msg);
+  const text = asIs ? String(msg ?? "") : pageText(msg);
   el.textContent = text;
   clearTimeout(el._t);
   if (isError) {
@@ -2005,7 +2016,10 @@ export function autoGrow(textarea) {
  *  option does not count. */
 function foldFilledCount(fold) {
   let n = 0;
+  // A block with data-fold-count counts as that many, whatever its boxes hold.
+  for (const block of fold.querySelectorAll("[data-fold-count]")) n += Number(block.dataset.foldCount);
   for (const f of fold.querySelectorAll("input, select, textarea")) {
+    if (f.closest("[data-fold-count]")) continue;
     const set = (f.type === "checkbox" || f.type === "radio")
       ? f.checked !== f.defaultChecked : String(f.value ?? "").trim() !== "";
     if (set) n++;
@@ -2088,7 +2102,8 @@ export async function readSSE(response, onData, onAnyFrame) {
   }
 }
 
-/** Stream a background job's events. onLine gets text lines; the optional
+/** Stream a background job's events. onLine gets text lines, and as its
+ *  second value each line as the server wrote it; the optional
  *  onProgress gets {downloaded,total,pct,phase} events and the optional
  *  onFrame gets live-preview frames ({data, mime, step, steps}). Resolves with
  *  end. */
@@ -2160,10 +2175,10 @@ export function createJobLog(pre, maxLines = JOB_LOG_MAX_LINES) {
 
 /** streamJob(*jobId*) into the element *pre* through createJobLog, flushed
  *  when the job ends. Resolves with streamJob's end event. */
-export async function streamJobToLog(jobId, pre) {
+export async function streamJobToLog(jobId, pre, onEvent) {
   const log = createJobLog(pre);
   try {
-    return await streamJob(jobId, log.line, log.progress);
+    return await streamJob(jobId, log.line, log.progress, null, onEvent);
   } finally {
     log.flush();
   }
@@ -2207,7 +2222,7 @@ export async function streamJob(jobId, onLine, onProgress, onFrame, onEvent) {
           if (missed > 0 && onLine) onLine(t("jobLog.missed", { count: missed }));
           lastSeq = Math.max(lastSeq, ev.seq);
         }
-        if (ev.type === "line" && onLine) onLine(ev.text);
+        if (ev.type === "line" && onLine) onLine(pageText(ev.text), ev.text);
         if (ev.type === "progress" && onProgress) onProgress(ev);
         if (ev.type !== "line" && ev.type !== "progress" && ev.type !== "end" && onEvent) onEvent(ev);
         if (ev.type === "end") endEvent = ev;
@@ -2259,6 +2274,16 @@ export function createJobPreview(mountId) {
   };
 }
 
+/** Add *line* of a job's output to *tail*, its last six lines, which stand as the reason when
+ *  the job fails. Left out: blank lines, the records of localm's own log and lines that only tell how far it is.
+ *  "Sorry - " begins the message of an error that ends the command: what came before it goes. */
+export function keepReason(tail, line) {
+  if (!line || !line.trim() || /^(?:DEBUG|INFO|WARNING|ERROR|CRITICAL)\s+localm\b/.test(line) || isProgress(line)) return;
+  if (line.startsWith("Sorry - ")) tail.length = 0;
+  tail.push(line.trim());
+  if (tail.length > 6) tail.shift();
+}
+
 /** A streamJob() end status, worded for dropping into a "<Operation> " +
  *  jobStatusWord(status) style message (images.js/music.js/video.js/
  *  knowledge.js/slash.js all build their non-"done" message this way).
@@ -2269,8 +2294,8 @@ export function createJobPreview(mountId) {
  *  trying to avoid. "interrupted" drops into the same sentence shapes
  *  without claiming an outcome that was never observed. */
 export function jobStatusWord(status) {
-  if (status === "disconnected") return "interrupted";
-  return status;
+  const word = status === "disconnected" ? "interrupted" : status;
+  return tOr(`jobLog.status.${word}`, word);
 }
 
 // Sizes are shown in binary units (GiB/MiB/KiB) but labelled GB/MB/KB - the
@@ -2337,7 +2362,14 @@ export async function fetchImageURL(path) {
 
 /* ---- modal ---- */
 
-export function openModal(title, bodyBuilder) {
+// What closeModal runs in place of closing the open window, or null.
+let modalBack = null;
+
+/** Show the shared modal; *bodyBuilder(body)* fills it. With *back*, the x and
+ *  Escape run it and leave the modal open; it stays in force until the next
+ *  openModal. */
+export function openModal(title, bodyBuilder, back = null) {
+  modalBack = back;
   $("modal-title").textContent = title;
   const body = $("modal-body");
   body.innerHTML = "";
@@ -2347,6 +2379,7 @@ export function openModal(title, bodyBuilder) {
 /** Close the shared modal. A dialog waiting for an answer reads a close it did
  *  not make itself as a cancel. */
 export function closeModal() {
+  if (modalBack && $("modal").style.display !== "none") { modalBack(); return; }
   $("modal").style.display = "none";
 }
 $("modal-close").onclick = closeModal;
@@ -2382,7 +2415,7 @@ export function confirmDanger(title, message, confirmLabel, onConfirm) {
  *  confirmed, false if cancelled OR dismissed via the shared modal chrome
  *  (x / Escape) - same polling pattern as promptText above, since those
  *  handlers are not ours. */
-export function confirmDangerAsync(title, message, confirmLabel) {
+export function confirmDangerAsync(title, message, confirmLabel, okClass = "btn-secondary btn-danger") {
   return new Promise((resolve) => {
     let settled = false;
     let watch = null;
@@ -2398,7 +2431,7 @@ export function confirmDangerAsync(title, message, confirmLabel) {
       const row = el("div", "actions");
       const cancel = el("button", "btn-secondary", t("common.modal.cancel"));
       cancel.onclick = () => finish(false);
-      const ok = el("button", "btn-secondary btn-danger", confirmLabel);
+      const ok = el("button", okClass, confirmLabel);
       ok.onclick = () => finish(true);
       row.appendChild(cancel);
       row.appendChild(ok);
@@ -2997,13 +3030,13 @@ function _offerModelSearch(missingModel, log, plugin) {
   });
 }
 
-/** Report that the pre-check itself could not run for *kind* (the server's
+/** Report that the pre-check itself could not run (the server's
  *  status came back "unavailable", e.g. its workflow template failed to
  *  build): a distinct, honest state instead of silently reading as "nothing
  *  missing". Never blocks: the real generate call's own preflight_models()
  *  gate remains authoritative regardless of whether this pre-check ran. */
-function _reportPreflightUnavailable(kind, log) {
-  const msg = t("common.modelDownload.preflightUnavailable", { kind });
+function _reportPreflightUnavailable(log) {
+  const msg = t("common.modelDownload.preflightUnavailable");
   toast(msg, true);
   if (log) {
     log.style.display = "block";
@@ -3039,7 +3072,7 @@ export async function checkModelsBeforeGenerate(kind, log, overrides = {}) {
     return true;
   }
   if (data && data.status === "unavailable") {
-    _reportPreflightUnavailable(kind, log);
+    _reportPreflightUnavailable(log);
     return true;
   }
   const missing = (data && data.missing) || [];

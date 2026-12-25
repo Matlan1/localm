@@ -8,8 +8,12 @@
 // the model that answers the conversation.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import { loadApp, runScript } from "./harness.mjs";
+
+const DE = JSON.parse(readFileSync(
+  new URL("../localm/plugins/gui/static/i18n/de.json", import.meta.url), "utf-8"));
 
 function activateConv(window, conv) {
   window.__testConv = conv;
@@ -202,6 +206,40 @@ test("a suggestion chip's tooltip says why the server did not switch", async () 
   const reply = conv.messages[conv.messages.length - 1];
   assert.equal(reply.routed.askReason, "it would run on the CPU only");
   assert.match(doc.querySelector(".routed-suggest").title, /CPU only/);
+});
+
+test("the reason is worded in the language of the page, from the figures the server sends", async () => {
+  const { window, doc } = setup({ routingHeader: {
+    resolved: "plain", requested: "plain", routed: false, pinned: false,
+    gaps: { vision: "absent" }, unmet: [], suggested: "seer",
+    ask_reason: "loading it unloads plain", fit: "gpu", evicts: ["plain"] } });
+  const conv = { id: "c1", title: "t", messages: [{ role: "user", content: "hi" }] };
+  activateConv(window, conv);
+  await window.runCompletion(conv);
+  assert.match(doc.querySelector(".routed-suggest").title,
+    /Not switched automatically\. Loading it would unload 'plain'\.$/);
+  const inner = window.fetch;
+  window.fetch = async (url, opts) => (String(url).includes("/i18n/de.json")
+    ? { ok: true, status: 200, json: async () => DE } : inner(url, opts));
+  runScript(window, 'window.__p = applyLanguage("de");');
+  await window.__p;
+  const { title } = window.buildRoutedChip(conv.messages.at(-1).routed);
+  assert.ok(title.endsWith(DE["chat.routed.ask.unloads"].replace("{names}", "'plain'")), title);
+  assert.doesNotMatch(title, /unloads/);
+  const why = (askFacts) => {
+    const said = window.askReasonText({ askReason: "x", askFacts });
+    const start = DE["chat.routed.ask.notSwitched"] + " ";
+    assert.ok(said.startsWith(start), said);
+    return said.slice(start.length);
+  };
+  assert.equal(why({ fit: "disk", gb: 7.5 }), DE["chat.routed.ask.diskSized"].replace("{gb}", "7,5"));
+  assert.equal(why({ fit: "disk" }), DE["chat.routed.ask.disk"]);
+  assert.equal(why({ fit: "cpu_only", layers: 0 }), DE["chat.routed.ask.cpuBySetting"].replace("{layers}", "0"));
+  assert.equal(why({ fit: "cpu_only" }), DE["chat.routed.ask.cpu"]);
+  assert.equal(why({ fit: "unsized" }), DE["chat.routed.ask.unsized"]);
+  assert.equal(why({ fit: "disk", evicts: ["a"] }),
+    `${DE["chat.routed.ask.unloads"].replace("{names}", "'a'")} ${DE["chat.routed.ask.disk"]}`);
+  assert.equal(window.askReasonText({}), "");
 });
 
 test("a pinned chat never shows a suggestion chip", async () => {

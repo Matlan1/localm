@@ -18,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from localm.sampler_values import SAVED_DEFAULTS
 from localm.settings_schema import CORE_FIELDS, Widget
 
 STATIC = Path(__file__).resolve().parent.parent / "localm" / "plugins" / "gui" / "static"
@@ -69,7 +70,7 @@ GROUP_PLACEMENT = {
 
 # Every field the generic form renders -> the schema group whose card it sits in.
 VISIBLE_FIELD_GROUP = {
-    "binary_dir": "Engine", "n_ctx": "Engine", "n_ctx_max": "Engine",
+    "binary_dir": "Engine", "start_model": "Engine", "n_ctx": "Engine", "n_ctx_max": "Engine",
     "n_ctx_grow": "Engine", "ctx_auto": "Engine", "n_gpu_layers": "Engine",
     "ctx_reserve": "Engine", "unload_for_room": "Engine",
     "n_cpu_moe": "Engine", "moe_cache_mib": "Engine", "use_mmap": "Engine",
@@ -88,7 +89,7 @@ VISIBLE_FIELD_GROUP = {
     "confirm_remove": "Models", "models_show_scan_marks": "Models", "models_show_unsafe_flag": "Models", "autoprune_missing_models": "Models",
     "hf_token": "Models", "civitai_api_key": "Models",
     "anthropic_api_key": "Coder", "openai_api_key": "Coder",
-    "chat_system_prompt": "Chat", "temperature": "Chat", "top_p": "Chat",
+    "chat_system_prompt": "Chat", "thinking": "Chat", "temperature": "Chat", "top_p": "Chat",
     "top_k": "Chat", "repeat_penalty": "Chat", "coding_repeat_penalty": "Chat",
     "max_tokens": "Chat",
     "chat_tool_grammar": "Chat", "chat_web_max_lookups": "Chat", "chat_style_note": "Chat",
@@ -131,6 +132,7 @@ VISIBLE_FIELD_GROUP = {
     "net_mode": "Network", "net_allow": "Network", "net_deny": "Network",
     "net_allow_private": "Network", "net_allow_model_downloads": "Network",
     "net_search_url": "Network", "gui_proxy_remote_images": "Network",
+    "web_search_services": "Network",
     "browser_enabled": "Network", "browser_engine": "Network",
     "browser_headless": "Network", "browser_custom_domain_rules": "Network",
     "browser_allow": "Network", "browser_deny": "Network",
@@ -141,6 +143,7 @@ VISIBLE_FIELD_GROUP = {
 # Hidden fields -> the GUI file that edits them with its own control, or None when
 # the GUI does not edit them (CLI, launcher or a dedicated page owns the value).
 HIDDEN_RENDERED_BY = {
+    **dict.fromkeys(SAVED_DEFAULTS, "app/samplers.js"),
     "llama_runtime_pin": None, "llama_runtime_history": None,
     "main_gpu_index": "app/settings-perf.js", "gpu_split_indices": "app/settings-perf.js",
     "gpu_split_ratios": "app/settings-perf.js", "max_resident_models": "app/settings-perf.js",
@@ -153,6 +156,8 @@ HIDDEN_RENDERED_BY = {
     "plugins_enabled": None, "plugins": None,
     "bugreport_upload_url": None, "bugreport_upload_token": None,
     "update_url": None, "update_token": None,
+    "tavily_api_key": None, "exa_api_key": None, "keenable_api_key": None,
+    "brave_search_api_key": None,
 }
 
 MEDIA_GROUP = "Media"

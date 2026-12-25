@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 import copy
+import hashlib
 import json
 import os
 import shutil
@@ -9,10 +10,12 @@ import tempfile
 import threading
 import time
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Callable, Optional, TypeVar, cast
 
-from localm import _home_cfg, comgr_temp, hiprtc_std, mgmt_events
+from localm import _home_cfg, comgr_temp, hiprtc_std, mgmt_events, models_folder
 from localm.storekit import (  # noqa: F401  (re-exported: callers use config.<name>)
     READ_ABSENT,
     READ_CURRENT,
@@ -498,6 +501,90 @@ def contain_gpu_caches() -> None:
 # the user's project never gets one (``user_command_env``).
 LOCALM_ENV_PREFIX = "LOCALM_"
 
+# The variables holding the owner's Claude and OpenAI keys.
+PROVIDER_ENV_VARS = ("ANTHROPIC_API_KEY", "OPENAI_API_KEY")
+_provider_env_withheld: ContextVar[bool] = ContextVar("provider_env_withheld",
+                                                      default=False)
+
+
+@contextmanager
+def withheld_owner_keys(withheld: bool):
+    """While entered on this thread or task, *withheld* True says that what
+    runs here may not use the owner's Claude and OpenAI keys:
+    ``user_command_env`` leaves out the server's own ``PROVIDER_ENV_VARS``, and
+    a settings check asks no provider with the owner's key. A new thread starts
+    with False, so the thread that starts a program enters this itself."""
+    token = _provider_env_withheld.set(bool(withheld))
+    try:
+        yield
+    finally:
+        _provider_env_withheld.reset(token)
+
+
+def owner_keys_withheld() -> bool:
+    """True inside ``withheld_owner_keys(True)``."""
+    return _provider_env_withheld.get()
+
+
+def provider_env_withheld() -> bool:
+    """True when ``withheld_owner_keys`` is in effect here and the environment
+    holds a variable it would leave out."""
+    return (_provider_env_withheld.get()
+            and any(os.environ.get(name) for name in PROVIDER_ENV_VARS))
+
+
+# Set on every command the coder starts, unless the user approved that exact
+# call as one that reaches localm's own data: a fingerprint of the running
+# localm's data folder.
+CODER_COMMAND_ENV = "LOCALM_STARTED_BY_CODER"
+_coder_command_approved: ContextVar[bool] = ContextVar("coder_command_approved",
+                                                       default=False)
+
+
+@contextmanager
+def approved_coder_command(approved: bool):
+    """While entered on this thread or task, *approved* True says that the
+    user was asked about localm's own data for the call that runs here and
+    approved it, so its command is not marked. A new thread starts with False."""
+    token = _coder_command_approved.set(bool(approved))
+    try:
+        yield
+    finally:
+        _coder_command_approved.reset(token)
+
+
+def _home_fingerprint() -> str:
+    folder = os.path.normcase(os.path.realpath(home_dir()))
+    return hashlib.sha256(folder.encode("utf-8", "surrogatepass")).hexdigest()[:16]
+
+
+def coder_command_mark() -> dict:
+    """The variable that marks a command the coder starts, or ``{}`` inside
+    ``approved_coder_command(True)``."""
+    return ({} if _coder_command_approved.get()
+            else {CODER_COMMAND_ENV: _home_fingerprint()})
+
+
+def approved_command_home() -> dict:
+    """``LOCALM_HOME`` for a command inside ``approved_coder_command(True)`` when this
+    localm got its data folder from the environment, else ``{}``: the command the
+    user approved then works on this localm's data, not on the default folder's."""
+    if _coder_command_approved.get() and os.environ.get("LOCALM_HOME"):
+        return {"LOCALM_HOME": str(home_dir())}
+    return {}
+
+
+def coder_command_refusal(what: str = "LocaLM's keys or settings",
+                          instead: str = "Run it as a plain localm command of its own, "
+                                         "then the user is asked.") -> Optional[str]:
+    """Why this process may not change *what*, ending with *instead*: the coder
+    started it and the user was not asked about localm's own data, and it uses the data folder of the
+    localm the coder runs in, or was given none. Else None."""
+    mark = os.environ.get(CODER_COMMAND_ENV)
+    if not mark or (os.environ.get("LOCALM_HOME") and mark != _home_fingerprint()):
+        return None
+    return f"Not done: this would change {what}, and the coder started it. {instead}"
+
 
 def user_command_env(base: Optional[dict] = None, keep_localm: bool = False) -> dict:
     """*base* (default: a copy of the process environment) without the cache
@@ -514,8 +601,15 @@ def user_command_env(base: Optional[dict] = None, keep_localm: bool = False) -> 
 
     *keep_localm* True leaves the other ``LOCALM_*`` variables in place, for a
     process localm itself launches (an MCP server such as ``localm mcp``) that
-    needs the install's ``LOCALM_HOME``, ``LOCALM_API_KEY`` and ``LOCALM_URL``."""
+    needs the install's ``LOCALM_HOME``, ``LOCALM_API_KEY`` and ``LOCALM_URL``.
+
+    Inside ``withheld_owner_keys(True)`` each of ``PROVIDER_ENV_VARS`` holding
+    this process's own value is left out; a value *base* sets itself is kept."""
     env = dict(os.environ if base is None else base)
+    if _provider_env_withheld.get():
+        for name in [n for n in env if n.upper() in PROVIDER_ENV_VARS]:
+            if env[name] == os.environ.get(name.upper()):
+                del env[name]
     hf_pin = env.pop(_HF_PIN_MARKER, None)
     if hf_pin is not None and env.get("HF_HOME") == hf_pin:
         del env["HF_HOME"]
@@ -654,7 +748,8 @@ def temp_dir_in_use(home: Optional[Path] = None) -> Optional[Path]:
 
 
 HOME_DIR = _detect_home()
-MODELS_DIR = HOME_DIR / "models"
+# localm's own folder: <data>/models, or <data>/models/localm in a shared one.
+MODELS_DIR = models_folder.own_folder(HOME_DIR)
 REGISTRY_FILE = HOME_DIR / "registry.json"
 CONFIG_FILE = HOME_DIR / "config.json"
 contain_hf_cache()
@@ -683,6 +778,9 @@ DEFAULT_CONFIG: dict = {
     # than preference, but kept here because LOCALM_HOME outlives the venv the
     # runtime itself is installed into.
     "llama_runtime_history": [],
+    # The chat model a server started without a MODEL loads: a registered name,
+    # START_WITHOUT_MODEL for none, or None for the first one.
+    "start_model": None,
     "n_ctx": 4096,         # initial context window (grows on demand)
     "n_ctx_max": 16384,    # ceiling the window may grow to (0 = unlimited)
     "n_ctx_grow": 4096,    # growth step - window expands in multiples of this
@@ -865,11 +963,33 @@ DEFAULT_CONFIG: dict = {
     # Default system prompt for chat. The GUI's per-chat System prompt field
     # OVERRIDES this when set; a blank field inherits this. Empty by default.
     "chat_system_prompt": "",
+    # Whether a model thinks before it answers in localm's own chats: "auto" (as each
+    # model does by itself), "on" or "off".
+    "thinking": "auto",
     "temperature": 0.8,
     "top_p": 0.95,
     "top_k": 40,
     "repeat_penalty": 1.1,
     "coding_repeat_penalty": 1.0,
+    # The optional samplers of localm's own chat (the page, `localm run`, chat jobs),
+    # all off. The same values as sampler_values.SAVED_DEFAULTS.
+    "dry_multiplier": 0.0,
+    "dry_base": 1.75,
+    "dry_allowed_length": 2,
+    "dry_penalty_last_n": 1024,
+    "dry_sequence_breakers": ["\n", ":", "\"", "*"],
+    "top_n_sigma": -1.0,
+    "typical_p": 1.0,
+    "xtc_probability": 0.0,
+    "xtc_threshold": 0.1,
+    "dynatemp_range": 0.0,
+    "dynatemp_exponent": 1.0,
+    "adaptive_target": -1.0,
+    "adaptive_decay": 0.9,
+    "mirostat": 0,
+    "mirostat_tau": 5.0,
+    "mirostat_eta": 0.1,
+    "min_p": None,
     # Generation budget per reply. Thinking models (qwen3, deepseek-r1) spend
     # most of it reasoning, so 1024 cut answers mid-thought; this is a runaway
     # guard, not a cost control.
@@ -1255,7 +1375,11 @@ DEFAULT_CONFIG: dict = {
     "net_deny": [],             # domains always refused (wins over allow)
     "net_allow_private": False, # True = permit loopback/private targets (SSRF guard off)
     "net_allow_model_downloads": False,  # True = explicit downloads bypass net_mode=off
-    "net_search_url": None,     # SearXNG base URL; None = DuckDuckGo, then Brave (no key)
+    "net_search_url": None,     # SearXNG base URL; None = the services below
+    # The web search services to ask, in order (web_retrieval.services.SERVICE_IDS).
+    # None = no choice made yet: only Wikipedia is asked. Not read while
+    # net_search_url is set.
+    "web_search_services": None,
     # Display a remote image a model links in a reply, by fetching it SERVER-side
     # and streaming it back, so the browser never contacts the remote origin.
     # OFF by default and that is deliberate: a rendered remote image is the
@@ -1493,7 +1617,17 @@ def _mkdir_or_explain(path: Path, *, is_home: bool) -> None:
 
 
 def ensure_dirs() -> None:
+    """Make the data folder and localm's models folder, and keep whose models folder it
+    is before anything is written there. A models folder that is a link leading nowhere
+    is left as it is (:func:`models_folder.not_connected`)."""
     _mkdir_or_explain(HOME_DIR, is_home=True)
+    if (HOME_DIR, MODELS_DIR) not in _dirs_made:
+        try:
+            models_folder.remember(HOME_DIR, MODELS_DIR)
+        except OSError as e:
+            _logger().warning("could not write %s: %s", HOME_DIR / models_folder.FILE, e)
+    if models_folder.not_connected(HOME_DIR):
+        return
     _mkdir_or_explain(MODELS_DIR, is_home=False)
     _dirs_made.add((HOME_DIR, MODELS_DIR))
 
@@ -2605,6 +2739,7 @@ def update_registry(mutator: Callable[[dict], None]) -> dict:
     beyond the atomic write it already has.)"""
     from localm import model_ids
     ensure_dirs()
+    written = models_folder.through(MODELS_DIR)
     # LOCK ORDER: _rmw_lock -> registry.json.lock -> _write_lock -> _io_lock. See
     # test_reader_is_not_blocked_by_a_writer_waiting_on_the_cross_process_lock.
     with _rmw_lock, _cross_process_lock(REGISTRY_FILE) as lock, _write_lock, _io_lock:
@@ -2626,6 +2761,11 @@ def update_registry(mutator: Callable[[dict], None]) -> dict:
         previous = {name: {k: entry.get(k) for k in ("id", model_ids.FORMER_KEY)}
                     for name, entry in reg.items() if isinstance(entry, dict)}
         mutator(reg)
+        if written:
+            for entry in reg.values():
+                for field in ("path", "mmproj"):
+                    if isinstance(entry, dict) and isinstance(entry.get(field), str):
+                        entry[field] = written(entry[field])
         model_ids.ensure_ids(reg, previous)
         model_ids.follow_bases(reg, model_ids.build_index(reg))
         lock.assert_held()

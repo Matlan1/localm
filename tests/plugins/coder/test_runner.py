@@ -232,7 +232,7 @@ class TestRunSingleTask:
         assert result.total_tokens >= 5
         assert result.timed_out is False
         assert result.as_dict() == {
-            "success": True, "response": result.response,
+            "success": True, "end": "finished", "response": result.response,
             "turns": result.turns, "total_tokens": result.total_tokens,
             "denied": []}
 

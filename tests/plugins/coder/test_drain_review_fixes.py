@@ -147,7 +147,10 @@ def test_every_registry_tool_receives_its_hidden_args_through_the_real_dispatche
     ``git_push`` or ``run_shell`` for all 32 tools is not something a unit test
     should do. Everything up to and including the call is the real code path.
     """
-    agent = _agent(tmp_path, mode=SessionMode.PRIVACY)
+    # schedule_job is offered only with the Jobs plugin on and somebody to turn a job on.
+    from localm.plugins.coder import schedules
+    monkeypatch.setattr(schedules, "jobs_active", lambda: True)
+    agent = _agent(tmp_path, mode=SessionMode.PRIVACY, schedules=schedules.Schedules())
     # Pin the network policy to allow; every fn is a recorder.
     monkeypatch.setattr("localm.netpolicy.network_mode", lambda: "allow")
 
@@ -526,8 +529,7 @@ _REAL_NOT_OK_VERDICTS = [
         "conversation is intact; adjust the approach and continue.]",
         id="circuit_breaker"),
     pytest.param(
-        "some final answer\n\n[verification FAILED] `pytest` still exits 1 "
-        "after 2 fix attempt(s). This task is NOT verified.",
+        "some final answer\n\n[tests fail: test_a in test_x.py, after 2 attempts to fix it]",
         id="verification_failure"),
     pytest.param(
         "[stopped by user after 12 turns - task exceeded its turn budget]",

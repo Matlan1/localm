@@ -13,6 +13,7 @@ queue into the event loop.
 
 from __future__ import annotations
 
+import functools
 import queue
 import threading
 import time
@@ -23,14 +24,19 @@ from pathlib import Path
 from typing import Optional
 
 from localm.audit import SessionMode
+from localm.pathsafe import is_unc_or_device_path
 from .diffutil import (
     compute_multifile_diff,
     compute_search_replace_diff,
     compute_tool_diff,
-    read_old_content,
+    read_old_content_checked,
 )
 from .agent.checkpoint import STATE_FINISHED, checkpoint_state, register_live_checkpoint_ids
 from .agent.persistence import drop_created_and_deleted
+from .providers import in_payers_environment
+from .run_end import end_of
+from .session_tests import KEEP_FIXING
+from .turn_limit import FOR_PAGE
 from .parser import results_follow, strip_calls_made
 from .verify import VerifyCommand as _VerifyCommand, command_text as _verify_text
 
@@ -64,6 +70,21 @@ def _confirm_timeout() -> Optional[float]:
 # without limit. When full, oldest events are dropped (tokens are recoverable -
 # the final event always carries the full text).
 _QUEUE_MAX = 10_000
+
+# The most characters one kept event of streamed text holds.
+_JOINED_MAX = 2_000
+
+
+def _joined_text(last: dict, event: dict) -> Optional[dict]:
+    """A new event with the text of *last* and *event*, two pieces of the same
+    stream, or None when they are not that or would grow past ``_JOINED_MAX``.
+    Neither is changed: open streams and replays hold the same objects."""
+    if event.get("type") not in ("token", "reasoning"):
+        return None
+    if {**last, "text": ""} != {**event, "text": ""}:
+        return None
+    text = f"{last['text']}{event['text']}"
+    return {**event, "text": text} if len(text) <= _JOINED_MAX else None
 
 
 def _put_dropping_oldest(q: queue.Queue, event: dict) -> None:
@@ -150,6 +171,32 @@ class _PendingConfirm:
     feedback: str = ""
     # A turn-limit question only: the turns the user gave the task (0: no limit).
     extend_by: Optional[int] = None
+    # The first-time question about web search services, and the choice its
+    # answer names (display.SEARCH_ALL or SEARCH_WIKIPEDIA; "" for none).
+    search_offer: bool = False
+    search_choice: str = ""
+    # The project-checks question only: the answer (None: none yet), and whether to keep it.
+    run_checks: Optional[bool] = None
+    remember: bool = False
+
+    def stop(self) -> None:
+        """End the question as rejected, also when an answer to it has not been
+        read yet. Caller must hold the session's ``_lock``."""
+        self.approved = False
+        self.verdict = self.run_checks = None
+        self.answered.set()
+
+
+def _search_offer() -> dict:
+    """What the first-time question about web search offers, for its card: the
+    services "Allow" switches on (``id``, ``label``, ``words``), whether
+    Wikipedia is among them, and that a choice is needed."""
+    from localm.web_retrieval import consent, services
+    offered = [services.SERVICES[i] for i in consent.ALL_NO_ACCOUNT if i in services.SERVICES]
+    return {"choice_needed": True,
+            "services": [{"id": s.id, "label": s.label, "words": s.words}
+                         for s in offered if s.id != services.WIKIPEDIA],
+            "wikipedia": services.WIKIPEDIA in consent.ALL_NO_ACCOUNT}
 
 
 def format_saved_time(stamp) -> str:
@@ -233,8 +280,27 @@ def recap_rows(messages: list, tool_names: set, schemas: Optional[dict] = None) 
             text = _tool_only_recap(calls, malformed)
             if not text:
                 continue
-        rows.append({"role": role, "text": text[:4000]})
+        rows.append({"role": role, "text": text[:4000]} if not text.startswith(KEEP_FIXING)
+                    else {"role": role, "text": "Keep fixing", "keep_fixing": True})
     return rows
+
+
+def _holds_busy(refused):
+    """For a method that changes the session itself: it returns *refused* while a task
+    runs, and no task starts while it works; what is sent meanwhile runs after it."""
+    def holds(method):
+        @functools.wraps(method)
+        def held(self, *args):
+            with self._lock:
+                if self.busy:
+                    return refused
+                self.busy = True
+            try:
+                return method(self, *args)
+            finally:
+                self._free()
+        return held
+    return holds
 
 
 class CoderSession:
@@ -269,6 +335,10 @@ class CoderSession:
         # The session's toolchains.LanguageContext (toolchains.session_context);
         # None resolves it from the project on first use.
         language_context=None,
+        # providers.Payer: whose Claude and OpenAI keys this session may spend.
+        payer=None,
+        # schedules.Schedules of a session that may set up jobs, else None.
+        schedules=None,
         **gen_kwargs,
     ) -> None:
         from localm.plugins.coder.agent import Agent
@@ -354,8 +424,17 @@ class CoderSession:
         # does, the idle reaper leaves the session open.
         self._job_cards: dict[str, Optional[float]] = {}
         self._job_cards_lock = threading.Lock()
+        self.schedules = schedules
+        if schedules is not None:
+            from .schedules import when
+            schedules.show = lambda job: self._push(
+                {"type": "coder_schedule", "job_id": job.id, "name": job.name,
+                 "when": when(job)})
         self._lock = threading.Lock()
         self._thread: Optional[threading.Thread] = None
+        self._task_files: dict = {}        # path -> writes before the task of the last run
+        self._fix_open = False             # nothing happened since the last run ended
+        self._fix_id: Optional[str] = None     # the offer to keep fixing, see _say_offer
 
         # The exit-code oracle for this GUI session: an explicit command, else
         # the project's detected check. A RESTRICTED session gets none: those
@@ -402,10 +481,12 @@ class CoderSession:
             patch_mode=patch_mode,
             # Plan-mode tools ask on an approval card; ask_user is off.
             interactive_tools=True,
+            schedules=schedules,
             disabled_tools=frozenset(disabled_tools or ()) | {"ask_user"},
             restricted=restricted,
             browser_enabled=browser_enabled,
             language_context=language_context,
+            payer=payer,
             # None -> Agent reads .localcoder/system.md; a GUI-supplied string
             # (setup form) overrides it, mirroring the CLI --system flag.
             custom_instructions=custom_instructions,
@@ -426,6 +507,17 @@ class CoderSession:
             **gen_kwargs,
         )
         self.agent.turn_limit_asker = self._ask_turn_limit
+        self.agent.turn_limit_reader = FOR_PAGE
+        self.agent.checks_asker = self._ask_project_checks
+        self.agent.verify_off = self.verify_off
+        self.agent.typed_verify = None if restricted else verify
+        self._say_project_notes()
+
+    def _say_project_notes(self) -> None:
+        """Say in the feed when the model is given the project notes."""
+        if notes := self.agent.notes_news():
+            code, name, text = notes
+            self._push({"type": "info", "code": code, "file": name, "text": text})
 
     @staticmethod
     def _no_check_reason(cwd: Path, ctx=None):
@@ -464,12 +556,19 @@ class CoderSession:
 
     def _on_agent_event(self, event: dict) -> None:
         """Agent event hook: enrich write/edit/patch tool calls with a diff
-        preview so the GUI can render them even under auto-approve."""
-        if event.get("type") == "tool_call" and \
+        preview so the GUI can render them even under auto-approve. A call
+        refused unread gets none."""
+        if event.get("type") == "tool_call" and not event.get("refused") and \
                 event.get("tool") in ("write_file", "edit_file", "patch_file"):
             from types import SimpleNamespace
             call = SimpleNamespace(name=event["tool"], args=event.get("args", {}))
             diff = self._diff_preview(call)
+            if not diff and call.name == "patch_file":
+                # The hunks as the model wrote them, headed with the file of the
+                # call.
+                hunks = str(call.args.get("diff") or "")
+                path = call.args.get("path", "")
+                diff = f"--- a/{path}\n+++ b/{path}\n" + hunks[max(hunks.find("@@"), 0):]
             if diff:
                 event = {**event, "diff": diff}
         self._push(event)
@@ -477,10 +576,15 @@ class CoderSession:
     def _push(self, event: dict) -> None:
         """Record *event* in the history and put it on every open stream's
         queue, or on ``events`` when no stream is open, dropping a queue's
-        oldest event when it is full."""
+        oldest event when it is full. The history holds text that streams in
+        piece by piece in events of up to ``_JOINED_MAX`` characters."""
         self.last_activity_at = time.time()
         with self._events_lock:
-            self.history.append(event)
+            joined = _joined_text(self.history[-1], event) if self.history else None
+            if joined is not None:
+                self.history[-1] = joined
+            else:
+                self.history.append(event)
             if len(self.history) > _QUEUE_MAX:
                 del self.history[: _QUEUE_MAX // 10]
             for q in (self._subscribers or [self.events]):
@@ -529,12 +633,12 @@ class CoderSession:
         from .confirm import current_asker
         asker = current_asker() or (self.agent if own else None)
         if self.closed or bool(getattr(asker, "stop_pending", False)):
-            pending.approved = False
-            pending.answered.set()
-        answered = pending.answered.wait(timeout=_confirm_timeout())
+            with self._lock:
+                pending.stop()
+        pending.answered.wait(timeout=_confirm_timeout())
         with self._lock:
             self._pending.pop(pending.id, None)
-        return answered
+            return pending.answered.is_set()
 
     def _confirm(self, call, agent: Optional[str] = None) -> bool:
         """
@@ -550,8 +654,13 @@ class CoderSession:
         share its children's events), so the card is the only place that
         attribution appears.
         """
-        from .display import exact_approval_reason, exact_approval_required
+        from .agent.constants import HOOK_RUN_TOOL
+        from .agent.execution import current_call_id
+        from .display import (
+            exact_approval_reason, exact_approval_required, search_question,
+        )
         exact = exact_approval_required()
+        question = search_question() if call.name == "web_search" else None
         # Tools granted "always allow" earlier in the session skip the flow,
         # except for a call that needs an approval of its own.
         if call.name in self.allowed_tools and not exact:
@@ -566,6 +675,7 @@ class CoderSession:
             args=dict(call.args),
             diff=self._diff_preview(call),
             exact=exact,
+            search_offer=question is not None,
         )
         self._register_pending(pending)
         self._push({
@@ -574,12 +684,18 @@ class CoderSession:
             "tool": pending.tool,
             "args": pending.args,
             "diff": pending.diff,
+            # The step the question is about; None for a sub-agent's call and for
+            # a project hook, which is asked about inside another call.
+            "call_id": None if agent or call.name == HOOK_RUN_TOOL else current_call_id(),
             # Absent (None) for the session's own agent.
             "agent": agent,
             # True when the approval covers this call only ("always allow" is ignored).
             "exact": exact,
             # What this exact call does, for the card's banner; None for most.
             "exact_reason": exact_approval_reason() if exact else None,
+            # The same for a call that "always allow" may cover.
+            "note": None if exact else exact_approval_reason(),
+            "search_offer": _search_offer() if question is not None else None,
         })
         answered = self._await_answer(pending, own=agent is None)
         # Always record the outcome in the event stream, so a reloaded page
@@ -598,6 +714,8 @@ class CoderSession:
             from .confirm import mark_unanswered
             mark_unanswered()
             return False
+        if question is not None and pending.approved:
+            question.choice = pending.search_choice
         if pending.verdict is not None:
             from .confirm import mark_plan_verdict
             mark_plan_verdict(pending.verdict, pending.feedback)
@@ -644,26 +762,61 @@ class CoderSession:
             return None
         return extend_by if approved else STOP
 
+    def _ask_project_checks(self, names: list[str]) -> Optional[tuple[bool, bool]]:
+        """Ask the browser whether the project's own checks *names* may run (the
+        asker protocol of project_checks.py). Returns ``(run, keep)``, or None
+        when the question ended without an answer: the task was stopped, the
+        session closed, or a configured coder_confirm_timeout ran out."""
+        pending = _PendingConfirm(
+            id=uuid.uuid4().hex[:8], tool="project_checks",
+            args={"checks": names, "can_remember": self.principal is None}, diff=None)
+        self._register_pending(pending)
+        self._push({"type": "confirm_request", "confirm_id": pending.id, "tool": pending.tool,
+                    "args": pending.args, "diff": None, "agent": None, "exact": True})
+        self._await_answer(pending, own=True)
+        self._push({"type": "confirm_resolved", "confirm_id": pending.id, "tool": pending.tool,
+                    "approved": bool(pending.run_checks),
+                    "timed_out": pending.run_checks is None, "verdict": None})
+        if pending.run_checks is None:
+            return None
+        return pending.run_checks, pending.remember
+
     def _diff_preview(self, call) -> Optional[str]:
-        """Unified diff of what a write/edit/patch call would change, or None."""
+        """Unified diff of what a write/edit/patch call would change, in the
+        folder of the agent that asks for it (a sub-agent may work in one of its
+        own), or None: nothing would change, the patch does not apply, or the
+        file's present text cannot or may not be read."""
+        from .confirm import current_asker
         try:
-            if call.name == "patch_file":
-                return compute_tool_diff(call.name, call.args, "")
+            asker = current_asker() or self.agent
+            cwd = Path(getattr(asker, "cwd", None) or self.cwd)
+            restricted = bool(getattr(asker, "restricted", False))
             # edit_files spans several files, so it has no single old_content;
             # without a per-file diff the GUI approval card gets diff: null and
             # falls back to a raw JSON dump of the args.
             if call.name == "edit_files":
-                return compute_multifile_diff(self.cwd, call.args.get("edits"))
+                return compute_multifile_diff(cwd, call.args.get("edits"))
             if call.name == "search_replace":
                 return compute_search_replace_diff(
-                    self.cwd, str(call.args.get("pattern", "")),
+                    cwd, str(call.args.get("pattern", "")),
                     str(call.args.get("replacement", "")),
                     str(call.args.get("glob") or "**/*"),
-                    restricted=bool(getattr(self.agent, "restricted", False)))
+                    restricted=restricted)
             path_arg = call.args.get("path", "")
-            if not path_arg or call.name not in ("write_file", "edit_file"):
+            if not path_arg or call.name not in ("write_file", "edit_file", "patch_file"):
                 return None
-            old_text = read_old_content(self.cwd, path_arg)
+            # A network or device path is never opened for a preview.
+            if is_unc_or_device_path(str(path_arg)):
+                return None
+            # A restricted session is shown only what its read_file reads.
+            if restricted and asker._unasked_read_target(str(path_arg)) is None:
+                return None
+            if getattr(asker, "patch_mode", False) is True:
+                old_text, readable = asker._patch_overlay.read(path_arg), True
+            else:
+                old_text, readable = read_old_content_checked(cwd, path_arg)
+            if not readable:
+                return None
             return compute_tool_diff(call.name, call.args, old_text)
         except Exception:
             return None
@@ -691,10 +844,48 @@ class CoderSession:
                 return "queued"
             self.busy = True
 
+        self._drop_offer()
         # In the event stream (and replay buffer) so reloaded pages see it too
         if _echo:
             self._push({"type": "user", "text": text})
 
+        def _task():
+            self._task_files = {f["path"]: f["writes"] for f in self.agent.changed_files()}
+            return self.agent.run_task(text)
+        self._start(_task)
+        return "started"
+
+    def keep_fixing(self, offer: str) -> bool:
+        """Go on with the task of the last run until its tests pass. *offer* is the id of
+        the newest ``keep_fixing`` event; it starts one run. False, and nothing starts,
+        when it is not open any more."""
+        with self._lock:
+            if self.closed or self.busy or not offer or offer != self._fix_id or not self.agent.may_keep_fixing():
+                return False
+            self.busy, self._fix_id = True, None
+        self._fix_open = False
+        self._push({"type": "keep_fixing", "id": None, "started": True})
+        self._start(self.agent.keep_fixing)
+        return True
+
+    def _drop_offer(self) -> None:
+        """Take back the offer to keep fixing the tests of the last run."""
+        self._fix_open = False
+        self.say_offer()
+
+    def say_offer(self) -> None:
+        """Tell every page whether the newest end can be gone on with: an event
+        ``keep_fixing`` with the id ``keep_fixing()`` takes, or None once it is gone."""
+        with self._lock:
+            may = self._fix_open and not self.busy and not self.closed and self.agent.may_keep_fixing()
+            if may == bool(self._fix_id):
+                return
+            self._fix_id = uuid.uuid4().hex if may else None
+            self._push({"type": "keep_fixing", "id": self._fix_id})
+
+    def _start(self, work) -> None:
+        """Run *work*, which returns the agent's answer, on a thread of its own. The caller
+        holds ``busy``."""
         def _run():
             # This run's OWN result dict, captured at the point it is built so
             # persist_checkpoint() below always annotates it specifically -
@@ -703,12 +894,13 @@ class CoderSession:
             # already have replaced with its own.
             own_result: Optional[dict] = None
             try:
-                before = {f["path"]: f["writes"] for f in self.agent.changed_files()}
-                final = self.agent.run_task(text)
+                final = work()
                 payload = {
                     "type": "final",
                     "text": final,
                     "ok": self.agent.last_run_ok,
+                    "end": end_of(self.agent),
+                    "tests": self.agent._run_end.tests() if self.agent._run_end else {},
                     # "passed"/"failed"/"inconclusive"/null. Separate from
                     # "ok": a check that could not run is neither.
                     "verify_state": self.agent.last_verify_state,
@@ -716,7 +908,7 @@ class CoderSession:
                     "total_tokens": self.agent.total_tokens,
                     # The files this task wrote, not every file of the session.
                     "changed_files": [f["path"] for f in drop_created_and_deleted(self.agent.changed_files())
-                                      if f["writes"] != before.get(f["path"])],
+                                      if f["writes"] != self._task_files.get(f["path"])],
                     "untested": self.agent.untested_files(),
                 }
                 # Latch the same numbers for GET .../result BEFORE pushing, so
@@ -733,7 +925,7 @@ class CoderSession:
                 self._push({"type": "error", "text": f"{type(e).__name__}: {e}"})
             finally:
                 with self._lock:
-                    self.busy = False
+                    self.busy, self._fix_open = False, True
                 # Save the conversation so it can be resumed later. A run that
                 # ended normally was already kept as the finished checkpoint by
                 # the agent; this re-saves the current state after every task
@@ -746,10 +938,22 @@ class CoderSession:
                     self._push({"type": "info",
                                 "text": "running queued message(s) as a follow-up"})
                     self.send_message("\n\n".join(leftover), _echo=False)
+                self.say_offer()
 
         self._thread = threading.Thread(target=_run, daemon=True)
         self._thread.start()
-        return "started"
+
+    def _free(self) -> None:
+        """Give back ``busy`` after work that was no task, and run what was sent
+        meanwhile."""
+        with self._lock:
+            self.busy = False
+        leftover = self.agent._drain_queued()
+        if leftover and not self.closed:
+            self._push({"type": "info",
+                        "text": "running queued message(s) as a follow-up"})
+            self.send_message("\n\n".join(leftover), _echo=False)
+        self.say_offer()
 
     def run_estimate(self, task: str) -> dict:
         """One planning turn on this session, claimed like an ordinary task.
@@ -776,13 +980,7 @@ class CoderSession:
         try:
             result = estimate_task(self.agent, task)
         finally:
-            with self._lock:
-                self.busy = False
-            leftover = self.agent._drain_queued()
-            if leftover and not self.closed:
-                self._push({"type": "info",
-                            "text": "running queued message(s) as a follow-up"})
-                self.send_message("\n\n".join(leftover), _echo=False)
+            self._free()
         self.push_estimate(task, result)
         return result
 
@@ -801,19 +999,18 @@ class CoderSession:
             "total_tokens": result.get("total_tokens"),
         })
 
+    @_holds_busy(None)
     def undo(self) -> Optional[str]:
         """Revert the last undoable file operation. None when nothing to undo."""
-        with self._lock:
-            if self.busy:
-                return None
-        return self.agent.undo()
+        undone = self.agent.undo()
+        if undone is not None:
+            self._drop_offer()
+        return undone
 
+    @_holds_busy(False)
     def compact(self) -> bool:
         """Summarise old conversation history. False when nothing to compact
         or the agent is mid-task."""
-        with self._lock:
-            if self.busy:
-                return False
         return self.agent.compact()
 
     # ------------------------------------------------------------------ #
@@ -866,6 +1063,7 @@ class CoderSession:
                 pass
         return scope
 
+    @in_payers_environment
     def set_verify(self, command: Optional[str], *, detect: bool = False):
         """Set, re-detect, or turn off the exit-code oracle (the REPL's /verify).
 
@@ -878,13 +1076,16 @@ class CoderSession:
             raise SessionUnavailable(
                 "A restricted session runs no commands, so it has no "
                 "verification check to set.")
+        typed = None
         if detect:
             new = self._detect_verify(self.cwd, getattr(self.agent, "language_context", None))
         elif command is None:
             new = None
+        elif self.verify_cmd is not None and command.strip() == _verify_text(self.verify_cmd):
+            new, typed = self.verify_cmd, self.agent.typed_verify
         else:
-            new = command.strip() or None
-        self.agent.verify_cmd = new
+            new = typed = command.strip() or None
+        self.agent.verify_cmd, self.agent.typed_verify = new, typed
         self.verify_cmd = new
         self.verify_off = new is None and not detect
         self.agent.verify_off = self.verify_off
@@ -893,6 +1094,8 @@ class CoderSession:
                               if new is None and detect else None)
         return new
 
+    @in_payers_environment
+    @_holds_busy(False)
     def set_cwd(self, cwd: Path) -> bool:
         """Move a live session to another project directory (the REPL's /cd).
 
@@ -903,12 +1106,25 @@ class CoderSession:
         The CALLER owns the UNC/device refusal and must run this off the event
         loop, since it scans the project tree.
         """
-        with self._lock:
-            if self.busy:
-                return False
         self.agent.set_cwd(cwd)
         self.cwd = cwd
+        self._drop_offer()
+        self._say_project_notes()
+        self.verify_cmd = self.agent.verify_cmd
+        self.verify_reason = (
+            None if self.restricted or self.verify_off or self.verify_cmd is not None
+            else self._no_check_reason(cwd, self.agent.language_context))
         return True
+
+    def ask_checks_again(self) -> None:
+        """Forget the answer about this project's checks (the REPL's /verify ask).
+        Raises SessionUnavailable, saying why, when the answer stays."""
+        if self.restricted or self.principal is not None:
+            raise SessionUnavailable("Only the owner's own sessions can be asked again.")
+        from .project_checks import AGAIN, ask_again
+        line = ask_again(self.agent)
+        if line != AGAIN:
+            raise SessionUnavailable(line.replace(" (/approve)", ""))
 
     # ------------------------------------------------------------------ #
     #  Project memory (the REPL's /memory, /remember, /forget)             #
@@ -1146,7 +1362,7 @@ class CoderSession:
         import localm.plugins.coder.agent as _agent
         tool_names = set(_agent.TOOL_REGISTRY) - self.agent.disabled_tools
         for row in recap_rows(self.agent._messages, tool_names, self.agent._call_schemas()):
-            self._push({"type": "history", "role": row["role"], "text": row["text"]})
+            self._push({"type": "history", **row})
         return True
 
     def info(self) -> dict:
@@ -1155,6 +1371,12 @@ class CoderSession:
         "model" is whatever set_model() last set, or the creation-time model
         when it was never called: always the name this session's NEXT request
         uses."""
+        from .hook_trust import TrustStoreUnreadable
+        from .project_checks import answer as checks_answer, verify_declined
+        try:
+            checks_said = checks_answer(self.agent)
+        except TrustStoreUnreadable:
+            checks_said = None
         return {
             "id": self.id,
             # Which SAVED conversation is loaded here; "id" above names this
@@ -1215,6 +1437,12 @@ class CoderSession:
             # project simply has none), and whether it was turned off.
             "verify_reason": self.verify_reason,
             "verify_off": self.verify_off,
+            # Whether the person said no to the project's checks, whether that covers
+            # "verify" (not one they typed), and whether checks_ask_again works here.
+            "checks_declined": checks_said is False,
+            "verify_declined": checks_said is False and verify_declined(self.agent),
+            "checks_ask_again": (checks_said is not None and not self.restricted
+                                 and self.principal is None),
             # How many fix attempts the exit-code oracle gets before it reports
             # failure - the web equivalent of the CLI's --goal-max-iters.
             "verify_max_retries": self.agent.verify_max_retries,
@@ -1235,8 +1463,11 @@ class CoderSession:
                        always_allow: bool = False,
                        verdict: Optional[str] = None,
                        feedback: str = "",
-                       extend_by: Optional[int] = None) -> bool:
-        """Resolve a pending confirmation. False if id doesn't match.
+                       extend_by: Optional[int] = None,
+                       search_choice: Optional[str] = None,
+                       remember: bool = False) -> bool:
+        """Resolve a pending confirmation. False if id doesn't match or it has
+        an answer already: the first one stays.
 
         ``always_allow`` (only honoured on approval) whitelists the tool for
         the rest of the session - later calls skip the confirmation flow. It
@@ -1250,38 +1481,46 @@ class CoderSession:
 
         ``extend_by`` applies to a turn-limit question (``turn_limit``) only:
         the turns an approval gives the task, 0 for no limit; None gives the
-        number the question offered. A rejection stops the task."""
+        number the question offered. A rejection stops the task.
+
+        ``search_choice`` ("all" or "wikipedia") applies to the first-time web
+        search question only: what an approval switches on. An approval without
+        it keeps no choice, and that search asks Wikipedia only.
+
+        ``remember`` applies to the project-checks question only: the answer, yes
+        or no, is kept for the folder. Ignored in a session the owner did not
+        start."""
         with self._lock:
             pending = self._pending.get(confirm_id)
-        if pending is None:
-            return False
-        # A plan approval and a turn-limit question are never made automatic.
-        if (approved and always_allow and not pending.exact
-                and pending.tool not in ("exit_plan_mode", "turn_limit")):
-            self.allowed_tools.add(pending.tool)
-        pending.approved = approved
-        pending.verdict = None
-        pending.feedback = ""
-        pending.extend_by = None
-        if pending.tool == "turn_limit" and approved and extend_by is not None:
-            pending.extend_by = int(extend_by)
-        if pending.tool == "exit_plan_mode":
-            if approved and verdict == "autorun":
-                pending.verdict = "autorun"
-            elif not approved:
-                pending.verdict = "revise"
-                pending.feedback = (feedback or "").strip()
-        pending.answered.set()
-        return True
+            if pending is None or pending.answered.is_set():
+                return False
+            # A plan approval and a turn-limit question are never made automatic.
+            if (approved and always_allow and not pending.exact
+                    and pending.tool not in ("exit_plan_mode", "turn_limit", "project_checks")):
+                self.allowed_tools.add(pending.tool)
+            pending.approved = approved
+            pending.search_choice = (search_choice or "") if (
+                pending.search_offer and approved) else ""
+            if pending.tool == "project_checks":
+                pending.run_checks = bool(approved)
+                pending.remember = bool(remember) and self.principal is None
+            if pending.tool == "turn_limit" and approved and extend_by is not None:
+                pending.extend_by = int(extend_by)
+            if pending.tool == "exit_plan_mode":
+                if approved and verdict == "autorun":
+                    pending.verdict = "autorun"
+                elif not approved:
+                    pending.verdict = "revise"
+                    pending.feedback = (feedback or "").strip()
+            pending.answered.set()
+            return True
 
     def stop(self) -> None:
         """Request the agent to stop at the next safe point; unblock confirms."""
         self.agent.request_stop()
         with self._lock:
-            pendings = list(self._pending.values())
-        for pending in pendings:
-            pending.approved = False
-            pending.answered.set()
+            for pending in self._pending.values():
+                pending.stop()
 
     def hold_for_job_card(self, job_id: str) -> None:
         """Keep this session open for the card that asks what to do with the
@@ -1297,9 +1536,12 @@ class CoderSession:
             self._job_cards.pop(job_id, None)
 
     def holds_job_card(self) -> bool:
-        """Whether a job card of this session still waits for an answer. A card
+        """Whether a card of this session still waits for an answer: one of a
+        background job, or one of a scheduled job that is only in memory. A card
         whose job ended, was kept (here or from the CLI) or is no longer known,
         or whose hold ran out, no longer counts."""
+        if self.schedules is not None and self.schedules.unsaved():
+            return True
         from .jobctl import get as _get_job
         now = time.monotonic()
         with self._job_cards_lock:
@@ -1395,6 +1637,8 @@ class CoderSession:
             # background jobs that the user did not keep stop now; kept ones
             # run until the server stops.
             self._release_jobs()
+            if self.schedules is not None:
+                self.schedules.forget()
         # A browser this session opened outlives it otherwise: it is a real
         # Chromium plus its driver, holding the session's cookies and storage,
         # and nothing else ever closes it.

@@ -40,6 +40,7 @@ CASES = [  # (picked, installed, runtime_ok, swap reported)
     ("vulkan", "cpu", "1", True),
     ("vulkan", "vulkan", "1", False),
     ("own", "cpu", "1", False),
+    ("own-build", "custom", "1", False),
     ("vulkan", "cpu", "0", False),
     ("vulkan", None, "1", False),
 ]

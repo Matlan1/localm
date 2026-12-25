@@ -2940,12 +2940,13 @@ class VramSizingMixin:
         """Bytes the compute buffer of a context of *n_ctx* tokens adds to the
         live context's: the buffer llama.cpp reserves for *n_ctx* cells,
         measured before the context is created (``LlamaCpp.measure_compute_buffer``),
-        less the part of the live context's logged one that is in video memory
-        (the logged size, less what the video memory guard let be created outside
-        it that the free figure does not already leave out, the MoE expert cache
-        not counted; all of the target when the size was not logged),
-        never below 0. With *measure* False it creates no measuring context
-        when the sizes measured so far give an estimate
+        less the one measured the same way for the live context's cells while its
+        KV cache is in VRAM, else less the live context's logged one (all of the
+        target when that was not logged). What the video memory guard let be
+        created outside video memory, and the free figure does not already leave
+        out, is no part of the live one (the MoE expert cache is not counted).
+        Never below 0. With *measure* False it creates no measuring context when
+        the sizes measured so far give an estimate
         (``LlamaCpp.compute_buffer_estimate``). 0 when the target cannot be
         measured, with one WARNING per load: the charge is then the KV cache
         alone. Never raises."""
@@ -2957,12 +2958,19 @@ class VramSizingMixin:
         live: Optional[int]
         try:
             estimate = getattr(llm, "compute_buffer_estimate", None)
-            found = estimate(int(n_ctx)) if not measure and callable(estimate) else None
-            if found is None:
-                found = measure_fn(int(n_ctx))
-            logged = getattr(llm, "compute_buffer_bytes", lambda: None)()
+
+            def size(cells: int):
+                found = estimate(cells) if not measure and callable(estimate) else None
+                return measure_fn(cells) if found is None else found
+
+            found = size(int(n_ctx))
             target = found if isinstance(found, int) else None
-            live = logged if isinstance(logged, int) else None
+            cells = getattr(llm, "_ctx_capacity", None)
+            now = (size(cells) if target is not None and isinstance(cells, int) and cells > 0
+                   and getattr(llm, "_offload_kqv", True) is not False else None)
+            if not isinstance(now, int):
+                now = getattr(llm, "compute_buffer_bytes", lambda: None)()
+            live = now if isinstance(now, int) else None
         except Exception as exc:
             from localm.debuglog import logger as _dbg
             _dbg.debug("compute buffer of the %d-token context not measured (%s)",
@@ -2971,13 +2979,13 @@ class VramSizingMixin:
         moe = getattr(llm, "moe_cache_bytes", 0)
 
         def compute_outside(name: str) -> Optional[int]:
-            size = getattr(llm, name, None)
-            if not isinstance(size, int):
+            refused = getattr(llm, name, None)
+            if not isinstance(refused, int):
                 return None
             # A refused buffer of the MoE expert cache's size is that cache.
             is_cache = (isinstance(moe, int) and moe > 0
-                        and abs(size - moe) <= _REFUSED_CACHE_SLACK_BYTES)
-            return 0 if is_cache else size
+                        and abs(refused - moe) <= _REFUSED_CACHE_SLACK_BYTES)
+            return 0 if is_cache else refused
 
         outside = compute_outside("_born_outside") or 0
         at_load = compute_outside("_born_outside_at_baseline")

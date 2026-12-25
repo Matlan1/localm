@@ -759,7 +759,7 @@ const T_CALL_FILES = ["app/chat.js", "app/models-sidebar.js", "app/logo.js",
                       "app/tabs.js", "pages/video.js", "pages/music.js",
                       "pages/workflow.js", "app/native-workflows.js", "app/image-inputs.js",
                       "app/bugreport-attachments.js", "app/init.js",
-                      "app/settings-views.js"];
+                      "app/settings-views.js", "app/samplers.js", "app/setup-card.js"];
 
 /** Key-shaped string literals inside a balanced t(...) / tn(...) call. */
 function tCallKeys(src) {
@@ -931,7 +931,11 @@ test("the chat drawer's Max tokens field says what blank or 0 does, in every lan
   });
 
 test("no translation carries text that was encoded twice (a Ã or Â followed by a continuation byte)", () => {
-  const twice = /[\u00c2-\u00c5][\u0080-\u00bf]|\u00e2\u0080/;
+  // A continuation byte read as Latin-1, or as Windows-1252, which has other characters at 80 to 9f.
+  const twice = new RegExp("[\u00c2-\u00c5][\u0080-\u00bf\u20ac\u201a\u0192\u201e\u2026\u2020\u2021\u02c6" +
+    "\u2030\u0160\u2039\u0152\u017d\u2018\u2019\u201c\u201d\u2022\u2013\u2014\u02dc\u2122\u0161\u203a\u0153" +
+    "\u017e\u0178]|\u00e2[\u0080\u20ac]");
+  for (const text of ["\u00c3\u00bc", "\u00c3\u201e", "\u00e2\u20ac\u2122"]) assert.match(text, twice);
   for (const [id, cat] of Object.entries(CATALOGS)) {
     const bad = Object.entries(cat).filter(([, v]) => typeof v === "string" && twice.test(v)).map(([k]) => k);
     assert.deepEqual(bad, [], `${id} has double-encoded text`);

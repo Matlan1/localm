@@ -579,7 +579,7 @@ def run_smoke_phase(tag: str, commit: str, workdir: Path, receipt_path: Path) ->
 def _fetch_system_stats(api_url: str) -> dict | None:
     import urllib.request
     try:
-        req = urllib.request.Request(f"{api_url}/system_stats")
+        req = urllib.request.Request(f"{api_url}/api/system_stats")
         with urllib.request.urlopen(req, timeout=10) as r:  # noqa: S310 - loopback only
             return json.loads(r.read().decode("utf-8"))
     except Exception:

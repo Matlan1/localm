@@ -128,6 +128,21 @@ test("a failed start shows its reason without the job runner's prefix", async ()
   assert.deepEqual(toasts, ["Chromium is not installed."]);
 });
 
+test("a browser that ends without a reason is said in one sentence, without the job's state", async () => {
+  const { win } = makeEnv((u, m) => {
+    if (u.endsWith("/session") && m === "POST") return json({ job_id: "j1" });
+    if (u.includes("/api/jobs/j1/events")) return sse([{ type: "end", status: "error" }]);
+    return null;
+  });
+  const toasts = [];
+  const c = await mount(win, toasts);
+  c.url.value = "https://example.com/";
+  c.go.onclick();
+  await settle();
+  assert.equal(c.status(), "The browser stopped unexpectedly.");
+  assert.deepEqual(toasts, ["The browser stopped unexpectedly."]);
+});
+
 test("polling stops once the job has ended by itself", async () => {
   const { win, calls } = makeEnv((u, m) => {
     if (u.endsWith("/session") && m === "POST") return json({ job_id: "j1" });

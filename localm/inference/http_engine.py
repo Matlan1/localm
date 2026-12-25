@@ -87,6 +87,7 @@ class HttpEngine:
         self.answered_model: Optional[str] = None
         # The capability-routing object of the most recent request's refusal.
         self.refusal_routing: Optional[dict] = None
+        self.sampler_report: Optional[dict] = None
 
     # --- lifecycle (no-ops: the server owns the model) ---------------------- #
     @property
@@ -183,14 +184,21 @@ class HttpEngine:
                     on_status: Optional[Callable[[str], None]] = None,
                     thinking: Optional[bool] = None,
                     cache_prompt: Optional[bool] = None,
-                    model: Optional[str] = None) -> Iterator[str]:
+                    model: Optional[str] = None,
+                    min_p: Optional[float] = None,
+                    samplers: Optional[dict] = None,
+                    sampler_options: Optional[dict] = None) -> Iterator[str]:
         """Stream assistant tokens from the server's ``/v1/chat/completions``.
         *min_context* asks for a model whose trained window holds that many
         tokens; it only has an effect when ``pin_model`` is False. *model*
         names the model to answer this request instead of the engine's own,
         pinned.
         ``thinking=False`` is sent as ``chat_template_kwargs.enable_thinking``.
-        ``cache_prompt`` is sent when set.
+        ``cache_prompt`` is sent when set. *samplers* maps fields of
+        ``localm.inference.samplers.VALUES`` to values, sent as they are; what the
+        server made of them (``{"used": [...], "skipped": {...}}``) is then in
+        ``sampler_report``, None when it reported nothing. *sampler_options* is sent
+        as it is (``protocol.SamplerOptions``).
 
         Raises :class:`UnsupportedInputError` when the server refuses image input on
         a text-only model (so the REPL shows the same vision guidance as in-process),
@@ -216,7 +224,8 @@ class HttpEngine:
         for key, val in (("max_tokens", max_tokens), ("temperature", temperature),
                          ("top_p", top_p), ("top_k", top_k),
                          ("repeat_penalty", repeat_penalty), ("seed", seed),
-                         ("grammar", grammar), ("cache_prompt", cache_prompt)):
+                         ("grammar", grammar), ("cache_prompt", cache_prompt),
+                         ("min_p", min_p), ("sampler_options", sampler_options)):
             if val is not None:
                 body[key] = val
         if thinking is not None:
@@ -225,8 +234,10 @@ class HttpEngine:
             body["pin_model"] = False
             if min_context:
                 body["min_context"] = int(min_context)
+        body.update(samplers or {})
         self.answered_model = None
         self.refusal_routing = None
+        self.sampler_report = None
 
         try:
             resp = requests.post(f"{self._base}/chat/completions",
@@ -255,6 +266,9 @@ class HttpEngine:
                 raise PeerContextCapacityError(f"server error (HTTP 413): {detail}")
             raise RuntimeError(f"server error (HTTP {resp.status_code}): {detail}")
 
+        from localm.inference.samplers import HEADER, report_from_header, report_in
+        self.sampler_report = report_from_header(
+            (getattr(resp, "headers", None) or {}).get(HEADER))
         last_piece = ""
         for raw in resp.iter_lines(decode_unicode=True):
             if not raw:
@@ -272,6 +286,7 @@ class HttpEngine:
                 continue
             if isinstance(chunk.get("model"), str) and chunk["model"]:
                 self.answered_model = chunk["model"]
+            self.sampler_report = report_in(chunk) or self.sampler_report
             choices = chunk.get("choices") or [{}]
             delta = (choices[0] or {}).get("delta") or {}
             refusal = chunk.get("localm_error")

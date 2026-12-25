@@ -36,6 +36,10 @@ from localm.model_manager import PROGRESS_SENTINEL
 # Bound on the replay backlog; a subscriber's queue holds it plus the latest frame.
 _HISTORY_MAX = 10_000
 
+# The width (COLUMNS) a job's subprocess lays its output out for: wider than any sentence of
+# localm, so none is wrapped, while a frame or a rule, drawn at this width, stays small.
+UNWRAPPED_COLUMNS = "2000"
+
 #: Event type carrying one live-view frame. Only the most recent is kept.
 FRAME_EVENT = "frame"
 
@@ -975,7 +979,7 @@ _MANAGERS: weakref.WeakSet = weakref.WeakSet()
 _KEY_WATCH_SECONDS = 5.0
 
 # Kinds of job a revoked key does not stop once their command runs.
-_FINISHES_AFTER_REVOKE = frozenset({"comfy-update", "runtime-update", "remove"})
+_FINISHES_AFTER_REVOKE = frozenset({"comfy-update", "runtime-update", "setup-card", "remove"})
 
 # The sha256 hashes of the keystore keys revoked in this process.
 _revoked_hashes: set[str] = set()
@@ -1124,7 +1128,7 @@ def terminate_children_for_exit(*, grace: float = _CHILD_GRACE_S) -> int:
     many were signalled.
 
     Called from http_server._do_shutdown and _do_restart. Both end in a call that
-    bypasses atexit (os._exit / os.execv), the job worker threads are daemons so
+    bypasses atexit (debuglog.end_process / os.execv), the job worker threads are daemons so
     their ``finally`` may never run, and the Popen carries no creationflags.
 
     Termination is unconditional, so every child ends in one known state, which
@@ -1481,6 +1485,7 @@ class JobManager:
         result_path, when given, is stored on the job as the expected output
         artifact (e.g. the image file an imagine job writes). extra_env adds
         environment variables for the subprocess (e.g. progress reporting).
+        The subprocess prints each of its lines unwrapped.
         host_label, when given, mirrors the job's start/progress/end to the host
         console + debug log. owner, when given, is the creating key's principal
         id - only that key (or an admin/owner) may later stream or cancel the job.
@@ -1504,10 +1509,7 @@ class JobManager:
             # exit-code rule then applies.
             reported_outcome = None
             try:
-                env = None
-                if extra_env:
-                    env = os.environ.copy()
-                    env.update(extra_env)
+                env = {**os.environ, "COLUMNS": UNWRAPPED_COLUMNS, **(extra_env or {})}
                 job.raise_if_cancelled()
                 job._proc = subprocess.Popen(
                     job.argv,

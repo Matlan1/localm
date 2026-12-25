@@ -25,8 +25,10 @@ if sys.platform != "darwin":
 _ROOT = Path(__file__).resolve().parents[1]
 
 _RUNNER = """
-import os, signal, sys, webbrowser
+import faulthandler, os, signal, sys, webbrowser
 sys.path.insert(0, sys.argv.pop(1))
+# SIGUSR1 prints the stack of every thread to the terminal.
+faulthandler.register(signal.SIGUSR1, all_threads=True)
 install = signal.signal
 def watch(number, handler):
     if number == signal.SIGINT and str(getattr(handler, "__module__", "")).startswith("webview."):
@@ -100,7 +102,13 @@ def test_ctrl_c_stops_localm_with_the_app_window_open(tmp_path):
             "the app window did not load its page:\n" + tail())
         mark = len(output)
         os.write(terminal, b"\x03")
-        assert read_until(lambda: bool(ended), 40), "still running after Ctrl+C:\n" + tail()
+        if not read_until(lambda: bool(ended), 40):
+            said = tail()
+            stacks_from = len(output)
+            os.kill(pid, signal.SIGUSR1)
+            read_until(lambda: bool(ended), 3)
+            pytest.fail("still running after Ctrl+C:\n%s\n--- every thread's stack ---\n%s"
+                        % (said, output[stacks_from:].decode("utf-8", "replace")))
         read_until(lambda: False, 0.5)
         after = output[mark:].decode("utf-8", "replace")
         assert ended == [0], tail()
@@ -110,6 +118,11 @@ def test_ctrl_c_stops_localm_with_the_app_window_open(tmp_path):
         assert b"LIBRARY CTRL-C HANDLER INSTALLED" not in output, (
             "pywebview's own Ctrl+C handler still runs:\n" + tail())
     finally:
+        if not ended:
+            # A second Ctrl+C ends localm by itself; a killed one is restarted
+            # by its crash watchdog.
+            os.write(terminal, b"\x03")
+            read_until(lambda: bool(ended), 10)
         if not ended:
             os.killpg(pid, signal.SIGKILL)
             os.waitpid(pid, 0)

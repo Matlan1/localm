@@ -9,6 +9,7 @@ from typing import NoReturn, Optional
 import click
 from rich.panel import Panel
 
+from .. import card_fit
 from ..config import load_config
 from ..model_manager.registry import get_operator_model_info
 from ..console import show_url
@@ -468,6 +469,11 @@ def _load_options_given() -> list:
 @click.option("-s", "--system",       default=None,  help="System prompt.")
 @click.option("-m", "--max-tokens",   default=None,  type=int,   help="Max tokens to generate.")
 @click.option("-t", "--temperature",  default=None,  type=float, help="Sampling temperature.")
+@click.option("--sampler", "sampler_specs", multiple=True, metavar="NAME[=VALUE]",
+              help="Switch on an optional sampler for this run (repeat for more): dry, "
+                   "xtc, min_p, dynatemp, typical, top_n_sigma, mirostat, adaptive. "
+                   "NAME=off switches off one saved in Settings; "
+                   "dry_multiplier=1.2 sets one of its values.")
 @click.option("-c", "--ctx",          default=None,  type=int,   help="Context window (GGUF only).")
 @click.option("-g", "--gpu-layers",   default=None,  type=click.IntRange(0, 1000),   help="GPU layers (GGUF only, 99=all).")
 @click.option("--mmproj",             default=None,
@@ -500,7 +506,7 @@ def _load_options_given() -> list:
                    "handle (an attached image it cannot read, a longer "
                    "conversation than it was trained for) is answered by an "
                    "installed model that can, and says so.")
-def run(model, prompt, system, max_tokens, temperature, ctx, gpu_layers,
+def run(model, prompt, system, max_tokens, temperature, sampler_specs, ctx, gpu_layers,
         mmproj, device, images, audios, debug, mode, no_server, pin_model):
     """Run a model - interactive chat or single prompt.
 
@@ -524,10 +530,22 @@ def run(model, prompt, system, max_tokens, temperature, ctx, gpu_layers,
       /image D:\\photos\\cat.jpg
 
     \b
+    Stop a model that repeats itself:
+      localm run qwen2.5-7b --sampler dry
+
+    \b
     Pipe a prompt from stdin:
       echo "Explain RDNA2" | localm run qwen2.5-7b
     """
     from rich.markup import escape
+
+    from .samplers import change
+    given_samplers: dict = {}
+    for spec in sampler_specs:
+        try:
+            given_samplers = change(given_samplers, spec)
+        except ValueError as e:
+            raise click.BadParameter(str(e), param_hint="--sampler") from e
 
     if debug:
         from ..debuglog import enable_debug
@@ -539,6 +557,8 @@ def run(model, prompt, system, max_tokens, temperature, ctx, gpu_layers,
     if mode:
         os.environ[MODE_ENV_VAR] = mode.lower()
     _held.sweep_leftovers()
+    click.get_current_context().call_on_close(card_fit.look(
+        lambda text: err_console.print(text, style="yellow", markup=False)))
     session_mode = effective_mode("chat")
     if session_mode == SessionMode.PRIVACY:
         from ..readline_privacy import suppress_readline_history
@@ -754,6 +774,7 @@ def run(model, prompt, system, max_tokens, temperature, ctx, gpu_layers,
         "top_p":          cfg["top_p"],
         "top_k":          cfg["top_k"],
         "repeat_penalty": cfg["repeat_penalty"],
+        "samplers":       given_samplers,
     }
 
     # Accept piped stdin as the prompt
@@ -1070,6 +1091,7 @@ def _stream_once(engine, messages: list, *, suggested: Optional[str] = None,
     import time as _time
     from rich.markup import escape
 
+    from .samplers import reported, turn_options, unused_line
     from localm.inference.backends.base import (
         ChatTemplateMissingError,
         ImageDecodeUnavailable,
@@ -1079,7 +1101,8 @@ def _stream_once(engine, messages: list, *, suggested: Optional[str] = None,
     printer = _ThinkPrinter()
     t0 = _time.monotonic()
     first_at: Optional[float] = None
-    stream_kwargs = dict(kwargs)
+    given = kwargs.get("samplers") or {}
+    stream_kwargs, before = turn_options(kwargs, engine)
     status_lines = _StatusLines()
     if "on_status" not in stream_kwargs:
         stream_kwargs["on_status"] = status_lines.status
@@ -1128,6 +1151,9 @@ def _stream_once(engine, messages: list, *, suggested: Optional[str] = None,
         line = _perf_line(engine.count_tokens(full), t0, first_at, end)
         if line:
             console.print(f"[dim]{line}[/dim]")
+        unused = unused_line(reported(engine, before, given))
+        if unused:
+            console.print(f"[dim]({escape(unused)})[/dim]")
     return full
 
 
@@ -1157,8 +1183,11 @@ def _interactive(engine, system_prompt: Optional[str], gen_opts: dict,
                  images: Optional[list] = None,
                  audios: Optional[list] = None) -> None:  # noqa: C901
     from rich.markup import escape
+    from .samplers import reported, turn_options, unused_line
     from localm.inference.backends.base import (ImageDecodeUnavailable,
                                                 UnsupportedInputError)
+    sampler_report: dict = {}
+    said_unused: Optional[str] = None
     if router is None:
         router = _TurnRouter(engine, engine.display_name, pinned=True)
 
@@ -1183,6 +1212,7 @@ def _interactive(engine, system_prompt: Optional[str], gen_opts: dict,
         img_hint = f" [dim][{len(pending_images)} image(s) queued][/dim]" if pending_images else ""
         if pending_audio:
             img_hint += f" [dim][{len(pending_audio)} audio clip(s) queued][/dim]"
+        card_fit.say_found()
         try:
             user_input = console.input(f"\n[bold green]You[/bold green]{img_hint}: ").strip()
         except (KeyboardInterrupt, EOFError):
@@ -1199,7 +1229,7 @@ def _interactive(engine, system_prompt: Optional[str], gen_opts: dict,
 
         if user_input.startswith("/"):
             stop = _handle_command(user_input, messages, gen_opts, pending_images,
-                                   engine=engine)
+                                   engine=engine, sampler_report=sampler_report)
             if stop:
                 break
             continue
@@ -1259,7 +1289,7 @@ def _interactive(engine, system_prompt: Optional[str], gen_opts: dict,
         import time as _time
         t0 = _time.monotonic()
         first_at: Optional[float] = None
-        interactive_opts = dict(gen_opts)
+        interactive_opts, before = turn_options(gen_opts, engine)
         if router.min_context and not router.in_process:
             interactive_opts["min_context"] = router.min_context
         status_lines = _StatusLines(before_first=lambda: console.print(
@@ -1316,6 +1346,12 @@ def _interactive(engine, system_prompt: Optional[str], gen_opts: dict,
             note = router.note(engine)
             if note:
                 console.print(f"[dim]({escape(note)})[/dim]")
+            sampler_report.clear()
+            sampler_report.update(reported(engine, before, gen_opts.get("samplers") or {}))
+            unused = unused_line(sampler_report)
+            if unused and unused != said_unused:
+                console.print(f"[dim]({escape(unused)}; /sampler shows all)[/dim]")
+            said_unused = unused
         if response:
             # Resend and log only the visible answer, never the raw <think>
             # scratchpad (textnorm.strip_think's docstring: "the one helper every
@@ -1485,6 +1521,7 @@ def _handle_command(
     gen_opts: dict,
     pending_images: Optional[list] = None,
     engine=None,
+    sampler_report: Optional[dict] = None,
 ) -> bool:
     """Handle a /command. Returns True if the session should exit."""
     from rich.markup import escape
@@ -1581,6 +1618,18 @@ def _handle_command(
                 )
             else:
                 console.print(f"[dim]temperature = {clamped}[/dim]")
+    elif cmd in ("sampler", "samplers"):
+        from .samplers import change, listing
+        if arg:
+            try:
+                gen_opts["samplers"] = change(gen_opts.get("samplers") or {}, arg)
+            except ValueError as e:
+                console.print(f"[yellow]{escape(str(e))}[/yellow]")
+                return False
+            if sampler_report is not None:
+                sampler_report.clear()
+        for line in listing(gen_opts.get("samplers") or {}, sampler_report):
+            console.print(f"[dim]{escape(line)}[/dim]", soft_wrap=True)
     elif cmd == "tokens":
         try:
             requested = int(arg)
@@ -1614,6 +1663,7 @@ def _handle_command(
             "/generate-video <prompt> generate a clip (built in, or ComfyUI)\n"
             "/save-media \\[file]      keep the last generated file (privacy mode)\n"
             "/temp <float>           sampling temperature\n"
+            "/sampler \\[name]        show or switch optional samplers (DRY, XTC, min-p)\n"
             "/tokens <int>           max response tokens"
             "[/dim]"
         )

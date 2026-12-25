@@ -146,7 +146,7 @@ class Job:
     id: str = ""
     created: Optional[float] = None
     last_run: Optional[float] = None
-    last_status: Optional[str] = None      # "ok" | "error" | None (never run)
+    last_status: Optional[str] = None      # runner.run_job's status | None (never run)
     last_result_id: Optional[str] = None   # iso-ts stem of the last result file
     # Principal id (keystore hash of the creating key, or None for a tokenless /
     # open-mode creation) that OWNS this job. Per-job routes accept only the owner or
@@ -162,6 +162,14 @@ class Job:
     # back to the runner's key-value comparison. Internal, like `owner`: never
     # sent to a client.
     owner_is_owner_key: bool = False
+    # A job the coder set up (coder/schedules.py). It never runs at the moment it is
+    # turned on: JobStore writes that moment into ``last_run``, so ran_at() is
+    # what says when it last ran.
+    by_coder: bool = False
+    # Why such a job is off until the user turns it on, "" once they did.
+    waiting: str = ""
+    # The session mode it was set up in; a run saves no more than that allows.
+    session_mode: Optional[str] = None
     # Run claim ({"pid", "start", "token"}) written under the store lock before a
     # run starts and cleared when its result is recorded. Internal: never sent to
     # a client.
@@ -497,10 +505,17 @@ class JobStore:
                 jobs, extras = self._load()
                 self._write_all(jobs, extras)
 
-    def add(self, job: Job) -> Job:
+    def add(self, job: Job, check=None) -> Job:
+        """Save *job* and return it. *check*, when given, is called with the list of
+        saved jobs under the store's lock, which other processes honour too: what it
+        raises saves nothing, and a job it returns is returned instead of *job*."""
         job.validate()
         with self._locked():
             jobs, extras = self._load()
+            existing = check(list(jobs.values())) if check else None
+            if existing is not None:
+                return existing
+            _note_turned_on(job, job.id in jobs and jobs[job.id].enabled)
             jobs[job.id] = job
             self._write_all(jobs, extras)
         return job
@@ -513,10 +528,12 @@ class JobStore:
             job = jobs.get(job_id)
             if job is None:
                 raise KeyError(job_id)
+            was_on = job.enabled
             for key, value in changes.items():
                 if (key in Job.__dataclass_fields__
                         and key not in ("id", "claim")):   # never remap id or claim
                     setattr(job, key, value)
+            _note_turned_on(job, was_on)
             job.validate()
             jobs[job.id] = job
             self._write_all(jobs, extras)
@@ -699,7 +716,28 @@ class JobStore:
         return out
 
 
+_STAMP_FORMAT = "%Y-%m-%dT%H-%M-%S"
+
+
 def _iso_stamp(ts: float) -> str:
     """Filesystem-safe ISO-ish timestamp (no colons) for a result filename."""
     lt = time.localtime(ts)
-    return time.strftime("%Y-%m-%dT%H-%M-%S", lt)
+    return time.strftime(_STAMP_FORMAT, lt)
+
+
+def _note_turned_on(job: Job, was_on: bool) -> None:
+    """Clear ``waiting`` and set the start of a job of the coder that is on now and
+    was not before."""
+    if job.by_coder and job.enabled and not was_on:
+        job.waiting = ""
+        job.last_run = time.time()
+
+
+def ran_at(job: Job) -> Optional[float]:
+    """When *job* last ran, or None when it never did."""
+    if not job.by_coder:
+        return job.last_run
+    try:
+        return time.mktime(time.strptime((job.last_result_id or "")[:19], _STAMP_FORMAT))
+    except (ValueError, OverflowError):
+        return None

@@ -17,6 +17,7 @@ from fastapi.concurrency import run_in_threadpool
 
 import localm.inference.http_server as _hs
 from localm import scopes
+from localm.sampler_values import START
 from localm.storekit import _CROSS_LOCK_TIMEOUT, REPLACE_WAIT_S
 from localm.inference._threadpool_timeout import ThreadCallTimeout, run_in_threadpool_bounded
 
@@ -172,6 +173,8 @@ def register(app: FastAPI, ctx) -> None:
         cfg["effective_ctx_model"] = ctx_model if isinstance(ctx_model, str) else None
         ctx_key = _hs._active_model_name if _hs._engine else None
         cfg["effective_ctx_model_key"] = ctx_key if isinstance(ctx_key, str) else None
+        # What each value of an optional sampler starts with when a person adds it.
+        cfg["sampler_start"] = START
         # The tool-call format that model's chat template teaches, and whether
         # the template has a reasoning block.
         cfg["tool_format"], cfg["chat_template_reasoning"] = await run_in_threadpool(
@@ -226,7 +229,7 @@ def register(app: FastAPI, ctx) -> None:
                     "effective_ctx_max", "effective_ctx_model",
                     "effective_ctx_model_key", "instance_id",
                     "instance_port", "tool_format", "chat_template_reasoning",
-                    "tool_call_markers"}
+                    "tool_call_markers", "sampler_start"}
         # `confirm` is this route's own protocol flag, not a config key: stripped
         # here alongside the read-only extras so validate_update never sees it.
         confirm = bool(body.get("confirm"))
@@ -327,10 +330,27 @@ def register(app: FastAPI, ctx) -> None:
             raise HTTPException(400, str(e)) from e
         from localm.config import load_config as _stored_cfg
         stored_now = await run_in_threadpool(_stored_cfg)
-        refused, unchecked = await run_in_threadpool(
-            run_save_checks,
-            {**{k: v for k, v in validated.items() if v != stored_now.get(k)},
-             **cred_updates})
+        # Switching the cloud reviewer on, or changing it while it is on,
+        # spends the owner's key in the owner's runs.
+        after = {**stored_now, **validated}
+        if (any(k in validated and validated[k] != stored_now.get(k) for k in
+                ("coder_review", "coder_reviewer", "coder_reviewer_model"))
+                and after.get("coder_review")
+                and str(after.get("coder_reviewer") or "").strip().lower()
+                in ("openai", "anthropic")
+                and not await run_in_threadpool(_hs.caller_may_use_owner_keys, request)):
+            raise HTTPException(
+                403, "A Claude or OpenAI reviewer is billed to the owner, so this "
+                     "key may not set one up.")
+
+        def _checked():
+            from localm.config import withheld_owner_keys
+            with withheld_owner_keys(not _hs.caller_may_use_owner_keys(request)):
+                return run_save_checks(
+                    {**{k: v for k, v in validated.items() if v != stored_now.get(k)},
+                     **cred_updates})
+
+        refused, unchecked = await run_in_threadpool(_checked)
         if refused:
             raise HTTPException(400, refused)
         save_warnings.extend(unchecked)

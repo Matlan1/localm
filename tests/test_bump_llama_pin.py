@@ -252,7 +252,7 @@ def test_the_regions_match_exactly_once_on_the_real_tree(bump):
     assert m.group("tag") == sl._PINNED_TAG, "the upstream block is labelled with the pin"
     entries = m.group("entries").count("\n")
     elsewhere = bump._held_elsewhere(setup)
-    others = (sl._ROCM_TAG, sl._ROCM_CPU_TAG, sl._MACOS_X64_TAG)
+    others = (sl._ROCM_TAG, sl._ROCM_CPU_TAG, sl._MACOS_X64_TAG, sl._HIP_LINUX_TAG)
     assert all(any(tag in k for tag in others) for k in elsewhere)
     assert entries + len(elsewhere) == len(sl._PINNED_FALLBACK_SHA256), \
         "the block spans every entry the ROCm blocks do not hold, and no key is written twice"
@@ -386,7 +386,24 @@ def tree(bump, tmp_path, monkeypatch):
     monkeypatch.setattr(bump, "fetch_release_assets", lambda tag, opener=None: NEW_DIGESTS)
     monkeypatch.setattr(bump, "derive_mtp_architectures", lambda tag: {"qwen35", "glm4moe"})
     monkeypatch.setattr(bump, "check_pretokenizer_names", lambda tag: None)
+    monkeypatch.setattr(bump, "check_cuda_builds", lambda tag, names: None)
     return setup, api
+
+
+def test_a_write_stops_at_a_wrong_table_of_cuda_builds_and_a_dry_run_does_not_ask(
+        bump, tree, tmp_path, monkeypatch, capsys):
+    asked = []
+
+    def wrong(tag, names):
+        asked.append((tag, set(names)))
+        raise bump.Refused("the table is wrong")
+    monkeypatch.setattr(bump, "check_cuda_builds", wrong)
+    receipt = _receipt(tmp_path, "b200", {"cpu": "PASS", "vulkan": "PASS"})
+    before = tree[0].read_text(encoding="utf-8")
+    assert bump.main(["--tag", "b200"]) == 0 and not asked
+    assert bump.main(["--tag", "b200", "--receipt", str(receipt), "--write"]) == 1
+    assert asked == [("b200", set(NEW_DIGESTS))] and "the table is wrong" in capsys.readouterr().out
+    assert tree[0].read_text(encoding="utf-8") == before
 
 
 def test_dry_run_writes_nothing_and_write_needs_a_receipt(bump, tree, capsys):

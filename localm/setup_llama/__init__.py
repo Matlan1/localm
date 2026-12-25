@@ -11,15 +11,15 @@ Backends (``--backend``), so any machine has a working out-of-the-box path:
     with no user-installed toolkit: NVIDIA, any OS -> ``cuda`` (self-contained
     build + runtime fetch on both Windows and Linux, see below); AMD on Windows
     (RX 6000 / 7000 / 9000) -> the self-contained ROCm build; AMD elsewhere with a
-    system ROCm/HIP toolkit detected present -> ``hip``; Intel on Windows ->
-    ``sycl`` (self-contained); Intel on Linux, and AMD with no toolkit detected
+    system ROCm 7 or newer -> ``hip``; Intel on Windows ->
+    ``sycl`` (self-contained); Intel on Linux, and AMD without it
     -> ``vulkan`` (runs on NVIDIA/Intel/AMD through the normal display driver,
     no vendor toolkit); Apple Silicon -> ``metal``; no GPU -> ``cpu``. See
     ``hwdetect.recommended_install_backend`` for the full policy.
   * ``vulkan`` - universal GPU build from upstream llama.cpp (a no-toolkit
     fallback for any vendor; the default for Intel on Linux, and for AMD with
-    no ROCm/HIP toolkit detected).
-  * ``cuda`` - NVIDIA peak performance, self-contained on BOTH Windows and Linux:
+    no ROCm 7 or newer).
+  * ``cuda`` - NVIDIA, self-contained on BOTH Windows and Linux:
     the matching ``cudart`` runtime bundle (Windows) or CUDA runtime libraries
     (Linux, fetched from PyPI) are fetched alongside the build, so NO CUDA
     Toolkit is needed on either OS; a driver preflight + load-test fall back to
@@ -27,11 +27,11 @@ Backends (``--backend``), so any machine has a working out-of-the-box path:
     the detected GPU architecture on both platforms (Blackwell - sm_100/sm_120 -
     automatically gets the newer 13.x line; every older architecture stays on
     the broad-compatibility 12.x line).
-  * ``hip`` - AMD peak performance from upstream's ROCm build (a real
+  * ``hip`` - AMD, upstream's ROCm build (a real
     downloadable prebuilt binary on both Windows and Linux). On Windows setup
     adds the ROCm libraries it links and the kernels of this machine's GPUs from
-    AMD's own wheels (``hip_libraries.py``); on Linux it needs a system ROCm/HIP
-    toolkit present to load (see ``_rocm_toolkit_present`` in hwdetect.py).
+    AMD's own wheels (``hip_libraries.py``); on Linux it needs a system ROCm
+    7 or newer to load (see ``linux_rocm_state`` in hwdetect.py).
   * ``sycl`` / ``cpu`` - upstream llama.cpp prebuilts. ``sycl`` delivers peak
     Intel performance; the Windows build bundles the whole oneAPI DPC++
     runtime and is self-contained (the auto default on Windows), while the
@@ -93,7 +93,7 @@ from localm.setup_llama._common import (
 from localm.setup_llama.pins import (
     DEFAULT_URL, DEFAULT_URL_SHA256, _ROCM_TAG, _ROCM_BUILD, _ROCM_CPU_ASSET, _ROCM_CPU_TAG,
     _AMD_ROCM_ASSET_TAG, _UPSTREAM_REPO,
-    _PINNED_TAG, _MACOS_X64_TAG, _PIN_CONFIRMATION, _TRACK_LATEST, _TRACK_DEFAULT, _CUDA_LINUX_REPO,
+    _PINNED_TAG, _MACOS_X64_TAG, _HIP_LINUX_TAG, _PIN_CONFIRMATION, _TRACK_LATEST, _TRACK_DEFAULT, _CUDA_LINUX_REPO,
     _PINNED_FALLBACK_SHA256, _ASSET_MATCH, _UPSTREAM_BACKENDS, _HIP_SDK_INDEX, _HIP_SDK_WHEELS,
 )
 from localm.setup_llama.download import (
@@ -110,7 +110,8 @@ from localm.setup_llama.library_files import (
     LLAMA_CPP_LICENSE, _license_dest_name, _place_license_file, HIP_LIBRARIES_DIR,
     RUNTIME_SUBDIRS,
 )
-from localm.setup_llama.card_family import moved_card, moved_card_note, replacement_backend
+from localm.setup_llama.card_family import (CARD_AWAY, foreign_build, moved_card,
+                                            moved_card_note, replacement_backend)
 from localm.setup_llama.runtime_dir import (
     _platform_key, _machine_arch, _lib_name, _BACKEND_MARKER, _record_provisioned_backend,
     _read_marker, _provisioned_backend, _provisioned_build, _provisioned_family,
@@ -222,13 +223,13 @@ __all__ = [
     "_LOAD_PROBE_CODE", "main", "_MIN_ARTIFACT_BYTES", "_MIN_DRIVER_CUDA",
     "_MISSING_SO_RE", "_name_missing_shared_lib", "_native_loads_ok",
     "nvidia_preflight", "_nvidia_smi", "NvidiaInfo", "_pick_asset", "_PIN_CONFIRMATION",
-    "_pin_note_for_backend", "_PINNED_FALLBACK_SHA256", "_PINNED_TAG", "_MACOS_X64_TAG", "pinned_tag",
+    "_pin_note_for_backend", "_PINNED_FALLBACK_SHA256", "_PINNED_TAG", "_MACOS_X64_TAG", "_HIP_LINUX_TAG", "pinned_tag",
     "is_macos_x64", "machine_release_tag",
     "_platform_key", "_machine_arch", "_PRESERVED_TARGET_FILES", "previous_tag", "_PROBE_ABI_MISMATCH",
     "_PROBE_NO_BACKENDS", "_PROBE_NO_GPU_DEVICE", "_GPU_LOAD_PROBE_CODE",
     "_native_gpu_loads_ok", "_provision_backend", "_provision_lock_holder_pid",
     "_PROVISION_LOCK_OWNER", "_provision_lock_path", "_provision_with_fallback",
-    "moved_card", "moved_card_note", "replacement_backend", "_provisioned_backend", "_provisioned_build",
+    "CARD_AWAY", "foreign_build", "moved_card", "moved_card_note", "replacement_backend", "_provisioned_backend", "_provisioned_build",
     "_provisioned_family", "_provisioning_lock",
     "ProvisioningBusyError", "_pypi_wheel_url_and_sha", "_read_ar_archive",
     "_read_marker", "_recent_tags", "_record_provisioned_backend",

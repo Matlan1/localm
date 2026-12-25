@@ -2,10 +2,11 @@
 """Execute a single job and return a result record.
 
 ``run_job(job, *, engine=None)`` runs the job's prompt and returns a dict:
-    {status: "ok"|"error"|"skipped"|"stopped", output: str, error: str|None,
+    {status: "ok"|"error"|"skipped"|"stopped"|"tests fail", output: str, error: str|None,
      started: float, finished: float}
 ("skipped": the run had nothing to do, e.g. a memory job in privacy mode.
-"stopped": the user stopped it; output is what it had written so far.)
+"stopped": the user stopped it; output is what it had written so far.
+"tests fail": a coder run did its work and tests fail; output is its answer.)
 
 It NEVER raises - any failure is caught and reported as an ``error`` result, so
 a scheduler tick can safely run many jobs in a row.
@@ -64,6 +65,10 @@ _NO_MODEL = ("No model to run this job. Add one on the Models page, or with "
 
 class _Skipped(Exception):
     """A run that deliberately did nothing; its message is the run's output."""
+
+
+class _TestsFail(Exception):
+    """A coder run that ended with failing tests; its message is the run's output."""
 
 
 class _Explained:
@@ -303,6 +308,7 @@ def run_job(job: Job, *, engine=None) -> dict:
     started = time.time()
     owned_engine = None
     routing_notes: list[str] = []
+    search_notes: list[dict] = []
     live = None
     finished = None
     status = "error"
@@ -348,7 +354,7 @@ def run_job(job: Job, *, engine=None) -> dict:
         # A stop that arrived while the model loaded ends the run here.
         _raise_if_revoked()
         if job.task_kind == "chat":
-            output = _run_chat(job, engine=eng)
+            output = _run_chat(job, engine=eng, search_notes=search_notes)
         elif job.task_kind == "coder":
             output = _run_coder(job, engine=engine)
         elif job.task_kind == "memory":
@@ -366,9 +372,14 @@ def run_job(job: Job, *, engine=None) -> dict:
             record["answered_by"] = getattr(eng, "display_name", None)
         if routing_notes:
             record["routing"] = "; ".join(routing_notes)
+        if search_notes:
+            record["web_search"] = " ".join(n["text"] for n in search_notes)
+            record["web_notices"] = search_notes
         return record
     except _Skipped as e:
         return _record("skipped", str(e), None)
+    except _TestsFail as e:
+        return _record("tests fail", str(e), None)
     except (Exception, KeyboardInterrupt) as e:
         if live is not None and live.revoked is not None:
             if not isinstance(e, PermissionError):
@@ -467,14 +478,15 @@ def _unload_engine(eng) -> None:
 #  chat                                                                        #
 # --------------------------------------------------------------------------- #
 
-def _run_chat(job: Job, *, engine=None) -> str:
+def _run_chat(job: Job, *, engine=None, search_notes: Optional[list] = None) -> str:
     """Run the prompt through the inference engine and return the reply text.
 
     Scheduled chat jobs get the same web-search tool the interactive chat has; the
     bounded tool loop and the net_mode gating live in :mod:`webtool`. The chat path
     leaves no session trace of its own (no audit or transcript writes here), so it
     is privacy-safe regardless of mode; the explicit result is saved by the store
-    like any other generated artifact."""
+    like any other generated artifact. *search_notes* receives who answered the
+    run's web searches."""
     eng = engine
     if eng is None:
         raise JobError(_NO_MODEL)
@@ -485,7 +497,7 @@ def _run_chat(job: Job, *, engine=None) -> str:
     live = _current_live_run()
     with driving_engine(eng):
         return webtool.run_chat_with_web(
-            eng, job.prompt, check=_raise_if_revoked,
+            eng, job.prompt, check=_raise_if_revoked, notes=search_notes,
             stop_requested=None if live is None else live.stop_event.is_set)
 
 
@@ -780,7 +792,8 @@ def _run_memory(job: Job, *, engine=None) -> str:
         return ("memory synthesis stopped: a chat request was waiting for the model. "
                 "It will run again at the next scheduled time.")
     if result.get("status") == "skipped":
-        raise _Skipped(f"memory synthesis skipped ({result.get('reason')})")
+        raise _Skipped(result.get("warning")
+                       or f"memory synthesis skipped ({result.get('reason')})")
     if result.get("status") == "error":
         raise JobError("Memory synthesis failed: "
                        + memory._model_failed_detail(result))
@@ -790,6 +803,8 @@ def _run_memory(job: Job, *, engine=None) -> str:
     pending = result.get("pending", result.get("proposed", 0))
     suffix = ("\n%d suggested correction(s) to your saved facts await review in the "
               "memory panel" % pending) if pending else ""
+    if result.get("warning"):
+        suffix += "\n" + result["warning"]
     facts = result.get("facts") or []
     if not facts:
         return "memory synthesis: no new durable facts found" + suffix
@@ -844,7 +859,7 @@ def _run_rag(job: Job) -> str:
     (``indexing_policy(key_roots=...)``: the global policy for the owner and for a
     key without ``rag_roots``), so it never indexes a path an interactive add by
     that key would refuse, including a root that has since fallen outside the
-    allowed folders. A job whose creating key has ``rag_roots`` that do not cover
+    allowed folders. Only the owner's job reads key and password files again. A job whose creating key has ``rag_roots`` that do not cover
     the collection raises PermissionError and is not run. Deletion is non-destructive by design (see
     ``Collection.resync``).
 
@@ -889,7 +904,8 @@ def _run_rag(job: Job) -> str:
 
     try:
         result = coll.resync(embed_fn=embed_fn,
-                             policy=indexing_policy(key_roots=key_roots),
+                             policy=indexing_policy(key_roots=key_roots,
+                                                    owner=_created_by_owner(job)),
                              on_progress=_progress)
     except CollectionLockedError as e:
         # Another localm process (or a hand-run `localm rag add|resync`) holds this
@@ -917,7 +933,8 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
     and new documents indexed WITHOUT embeddings into a collection that had
     semantic search, which pushes vector coverage down and can drop the whole
     collection to BM25."""
-    from localm.rag._store.types import count_noun
+    from localm.rag._store.leftout import names_key_file
+    from localm.rag._store.types import count_noun, kept_for_owner_sentence
     out = [f"re-synced '{name}': {result['added']} added, "
            f"{result['updated']} updated, {result['skipped']} unchanged - "
            f"{count_noun(result['chunks'], 'chunk')} over "
@@ -946,14 +963,26 @@ def _format_rag_result(name: str, result: dict, lines: list, *,
     for r in result["unavailable_roots"] + result["blocked_roots"]:
         out.append(f"skipped folder {r['root']}: {r['reason']} "
                    f"(nothing under it was indexed or flagged)")
-    not_indexed = result.get("not_indexed") or []
+    # Every key may be able to read this text: nothing about a single key file.
+    not_indexed = [i for i in result.get("not_indexed") or []
+                   if not names_key_file(i["path"])]
+    failed = [f for f in result["failed"] if not names_key_file(f["path"])]
+    if len(failed) < len(result["failed"]):
+        out.append("Files that look like keys, passwords or certificates could not be read.")
     if not_indexed:
         from localm.rag._store.types import not_indexed_summary
         out.append(f"{len(not_indexed)} skipped (nothing to index):")
         out.extend(f"  {line}" for line in not_indexed_summary(not_indexed))
-    if result["failed"]:
-        out.append(f"{len(result['failed'])} file(s) failed:")
-        out.extend(f"  {f['path']}: {f['error']}" for f in result["failed"][:10])
+    if result.get("new_left_out_keys"):
+        # No names and no number.
+        out.append("New files that look like keys, passwords or certificates were "
+                   "left out. The Knowledge page lists them under Info.")
+    kept = kept_for_owner_sentence(result.get("key_files_kept_for_owner") or 0)
+    if kept:
+        out.append(kept)
+    if failed:
+        out.append(f"{len(failed)} file(s) failed:")
+        out.extend(f"  {f['path']}: {f['error']}" for f in failed[:10])
     if result.get("vector_degrade_reason"):
         out.append(
             f"NOTE: semantic search is degraded on this collection: "
@@ -1034,6 +1063,45 @@ def _created_by_owner(job: Job) -> bool:
         _remember_owner_key_job(job)
         return True
     return False
+
+
+def _payer(job: Job):
+    """Whose Claude and OpenAI keys *job*'s run may spend
+    (``providers.Payer``): the owner's for an ownerless or owner-key job, else
+    the creating key's."""
+    from localm.plugins.coder.providers import OWNER, Payer
+    return OWNER if _created_by_owner(job) else Payer(job.owner)
+
+
+def coder_mode(job: Job, cwd):
+    """The session mode a coder run of *job* in *cwd* has: today's unattended mode, or
+    the one the job was set up in when that is more private."""
+    from localm.audit import SessionMode, effective_unattended_mode, most_private, parse_mode
+    mode = effective_unattended_mode("coder", cwd=cwd)
+    if job.session_mode is None:
+        return mode
+    try:
+        return most_private(mode, parse_mode(str(job.session_mode)))
+    except ValueError:
+        return SessionMode.PRIVACY
+
+
+def reviewer_key_source(job: Job, changes: Optional[dict] = None) -> Optional[str]:
+    """Whose key *job*'s review spends: "own", "saved", "env" (owner's) or None."""
+    changes = changes or {}
+    shapes = ((job.task_kind, job.allow_shell),
+              (changes.get("task_kind", job.task_kind),
+               changes.get("allow_shell", job.allow_shell)))
+    if not any(kind == "coder" and shell for kind, shell in shapes):
+        return None
+    from localm.config import load_config
+    cfg = load_config()
+    reviewer = str(cfg.get("coder_reviewer") or "").strip().lower()
+    if not cfg.get("coder_review") or reviewer not in ("openai", "anthropic"):
+        return None
+    from localm.plugins.coder.providers import saved_key
+    key = saved_key(reviewer, _payer(job))
+    return key.source() if key() else None
 
 
 def _creator_rag_roots(job: Job) -> Optional[list]:
@@ -1159,7 +1227,6 @@ def _run_coder(job: Job, *, engine=None) -> str:
     The agent always talks to an OpenAI-compatible HTTP endpoint, so a job run
     needs a localm server (``self_url``) reachable; without one this raises and
     the run is recorded as an error (never crashing the tick)."""
-    from localm.audit import effective_unattended_mode
     from localm.plugins.builtin.jobs.store import cwd_unc_error
 
     # AUTHORITATIVE check, re-validated at RUN time and not only at the write: a row
@@ -1206,7 +1273,7 @@ def _run_coder(job: Job, *, engine=None) -> str:
     _bad_mode = _project_mode_error(cwd)
     if _bad_mode:
         raise JobError(_bad_mode)
-    mode = effective_unattended_mode("coder", cwd=cwd)
+    mode = coder_mode(job, cwd)
 
     # Safe-by-default: an unattended scheduled run has nobody to approve a destructive
     # tool, so it runs RESTRICTED (read plus confined edit, no run_shell, no network,
@@ -1236,6 +1303,7 @@ def _run_coder(job: Job, *, engine=None) -> str:
         scope=job.scope,
         restricted=restricted,
         server_side=True,
+        payer=_payer(job),
     )
     from localm.plugins.coder.runner import unattended_network_setting
     agent.unattended_network = unattended_network_setting()
@@ -1288,7 +1356,10 @@ def _run_coder(job: Job, *, engine=None) -> str:
         if live is not None and live.stopped:
             raise RunStopped(out)
         denied = tuple(getattr(agent, "denied_unconfirmed", ()))
-        if denied or getattr(agent, "last_run_ok", True) is False:
+        from localm.plugins.coder.run_end import TESTS_FAIL, end_of
+        if end_of(agent) == TESTS_FAIL:
+            raise _TestsFail(out)
+        if getattr(agent, "last_run_ok", True) is False:
             from localm.plugins.coder.runner import describe_denied
             raise JobError("The coder run did not finish its task.\n\n" + "\n\n".join(
                 part for part in (out, describe_denied(denied)) if part))

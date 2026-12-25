@@ -87,10 +87,25 @@ def check_model(backend) -> Check:
     if models is None:
         return Check("model", OK, f"{model}: server reachable")
     if model not in models and model not in ("", "localm"):
+        source_of = getattr(backend, "provider_key_source", None)
+        if callable(source_of) and source_of() is not None:
+            return _provider_model_line(backend, model)
         return Check("model", WARN,
                      f"{model}: server reachable but does not list this model "
                      f"({len(models)} listed)")
     return Check("model", OK, f"{model}: server reachable")
+
+
+def _provider_model_line(backend, model: str) -> Check:
+    """The model line for a provider whose first list page lacks *model*: the
+    provider is asked about that one name."""
+    result = backend.provider_model_check(model)
+    if result.found:
+        return Check("model", OK, f"{model}: server reachable")
+    if result.found is False:
+        return Check("model", WARN,
+                     f"{model}: the provider does not list this model for your key")
+    return Check("model", WARN, f"{model}: not checked. {result.problem}")
 
 
 def check_key(backend) -> Optional[Check]:
@@ -209,6 +224,10 @@ def _check_git(work_dir: Path) -> Check:
     branch = _git(work_dir, "symbolic-ref", "--short", "-q", "HEAD")
     label = (branch.stdout.strip() if branch.returncode == 0
              else "detached HEAD")
+    from .tools.git import repo_runs_programs
+    if repo_runs_programs(work_dir):
+        return Check("git", INFO, f"branch {label}; changes not counted: this "
+                     "repository's configuration or hooks can run programs")
     status = _git(work_dir, "status", "--porcelain")
     if status.returncode != 0:
         return Check("git", WARN,

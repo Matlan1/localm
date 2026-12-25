@@ -4,17 +4,24 @@ privacy-env hook) and ``run_tests`` (test-runner autodetection)."""
 
 from __future__ import annotations
 
+import os
 import re
 import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Optional, Union
 
+from localm.pathsafe import is_unc_or_device_path
+from .. import languages
 from ..pyenv import find_any_python, find_project_python
 from .base import (
+    DONE,
+    FAILED as CALL_FAILED,
+    NOTHING,
     ToolResult,
     _partial_on_timeout,
     _truncate,
+    because,
     platform_shell,
     run_subprocess,
 )
@@ -429,12 +436,12 @@ def _privacy_env(_privacy: bool) -> dict | None:
 DEFAULT_SHELL_TIMEOUT_S = 30
 
 
-def _idle_cut_message(what: str, idle_s: int) -> str:
+def _idle_cut_message(what: str, idle_s: int, way_out: str = "") -> str:
     """The result text of a test run stopped for printing nothing and using no CPU for *idle_s* seconds."""
     return (f"{what} timed out: no output for {idle_s}s. This is a limit of the tool, "
             "not a test failure: the run did not finish and says nothing about your "
             "change. localm stops a test run only when it prints nothing and uses no CPU for that long; "
-            "run a smaller selection, or pass timeout=N to set a wall-clock limit.")
+            f"run a smaller selection{way_out}.")
 
 
 def tool_run_shell(
@@ -464,7 +471,10 @@ def tool_run_shell(
         return ToolResult.error(str(e))
     env = _privacy_env(_privacy)
 
-    from ..testrunners import TEST_IDLE_TIMEOUT_S, runs_tests
+    from ..testresults import NONE, NOT_BUILT, UNSURE, english_env, read_failed, read_run
+    env = english_env(command, env)
+    from ..testcalls import is_test_command, runs_tests
+    from ..testrunners import TEST_IDLE_TIMEOUT_S
     idle = None
     defaulted = timeout is None
     if defaulted:
@@ -477,15 +487,18 @@ def tool_run_shell(
 
     if result.cancelled:
         return ToolResult.error(
-            f"Command killed: the run was stopped or cancelled{_partial_on_timeout(result)}")
+            f"Command killed: the run was stopped or cancelled{_partial_on_timeout(result)}",
+            why=because("stopped"))
     if result.timed_out:
         if result.idle_timed_out:
             return ToolResult.error(
-                f"{_idle_cut_message('Command', idle or TEST_IDLE_TIMEOUT_S)}{_partial_on_timeout(result)}")
+                f"{_idle_cut_message('Command', idle or TEST_IDLE_TIMEOUT_S, ', or pass timeout=N to set a wall-clock limit')}{_partial_on_timeout(result)}",
+                why=because("time_limit"))
         hint = (" (the default limit for a command; pass timeout=N for more)"
                 if defaulted else "")
         return ToolResult.error(
-            f"Command timed out after {timeout}s{hint}{_partial_on_timeout(result)}")
+            f"Command timed out after {timeout}s{hint}{_partial_on_timeout(result)}",
+            why=because("time_limit"))
     if result.error is not None:
         return ToolResult.error(result.error)
 
@@ -495,16 +508,30 @@ def tool_run_shell(
     if result.stderr:
         combined += ("\n" if combined else "") + "STDERR:\n" + result.stderr
 
-    combined = combined.strip() or "(no output)"
+    shown = combined.strip()
+    combined = shown or "(no output)"
     output, trunc = _truncate(combined)
     rc = result.returncode
     status = "ok" if rc == 0 else f"exit {rc}"
+    state = why = ""
+    if is_test_command(command):
+        state, why = read_failed(command, combined) if rc else read_run(command, combined)
+    said = _said(state, why)
+    facts: dict = {"why": because("exit", n=rc)} if rc else {}
+    if said or (rc and runs_tests(command)):
+        facts = _test_facts({NONE: "no tests found", UNSURE: _UNCLEAR, NOT_BUILT: NOT_BUILT}.get(
+            state, "failed"), combined, rc)
 
     return ToolResult(
         ok=(rc == 0),
-        output=f"<exit_code>{rc}</exit_code>\n<output>\n{output}\n</output>",
+        output=(f"<exit_code>{rc}</exit_code>\n" + (f"<note>{said}{_LOOK_AGAIN if state == UNSURE else ''}</note>\n" if said else "")
+                + f"<output>\n{output}\n</output>"),
         summary=f"$ {command[:60]}  [{status}]",
         truncated=trunc,
+        tests_state=state if said else "",
+        test_output=combined if runs_tests(command) else "",
+        shown=f"{said}\n\n{shown}".strip(),
+        **facts,
     )
 
 
@@ -571,8 +598,17 @@ def _find_job(job_id: str, owner, host, *,
     return None, _job_not_found(registry, job_id, owner, host)
 
 
+def _job_text(out: str, err: str) -> str:
+    """What a job printed, its error output last under a line of its own."""
+    body = out.strip()
+    if err.strip():
+        body += ("\n" if body else "") + "STDERR:\n" + err.strip()
+    return body
+
+
 def _render_job(job) -> tuple[str, str, bool, dict]:
-    """Render a job as ``(output, summary, truncated, status)`` for a ToolResult.
+    """Render a job as ``(output, summary, truncated, status)`` for a ToolResult;
+    ``status["shown"]`` is what a person sees of it.
 
     The status snapshot is RETURNED rather than left for the caller to re-read:
     a second ``job.status()`` is an independent read of state the watcher thread
@@ -582,9 +618,12 @@ def _render_job(job) -> tuple[str, str, bool, dict]:
     st = job.status()
     out, err, dropped = job.output()
 
-    body = out.strip()
-    if err.strip():
-        body += ("\n" if body else "") + "STDERR:\n" + err.strip()
+    body = _job_text(out, err)
+    st["shown"] = "\n".join([
+        *([st["error"]] if st["error"] else []), *st["warnings"],
+        *(re.sub(r"</?\w+>", "", line) for line in _job_lifetime_lines(st)),
+        *([f"[... {dropped} characters not shown here ...]"] if dropped else []),
+        *([body] if body else [])])
     if not body:
         body = "(no output yet)" if st["state"] == "running" else "(no output)"
     body, trunc = _truncate(body)
@@ -635,6 +674,9 @@ KEPT_STOP_HINT = ("it runs until the localm server stops; stop it sooner with: "
 def kept_stop_hint(job_id) -> str:
     """:data:`KEPT_STOP_HINT` for the job *job_id*."""
     return KEPT_STOP_HINT.format(job_id=job_id)
+
+
+_NO_SECOND_COPY = " Do not start a second copy."    # advice for the model
 
 
 def _port_text(port: dict) -> str:
@@ -752,7 +794,7 @@ def tool_run_shell_background(
             share(_owner, job.id)
             kept = f" The user kept it running: {kept_stop_hint(job.id)}."
         notes.insert(0, f"This command already runs in this folder as {job.id}; "
-                        f"nothing new was started. Do not start a second copy.{kept}")
+                        f"nothing new was started.{_NO_SECOND_COPY}{kept}")
     elif how.get("inherited_keep"):
         notes.insert(0, "The user kept an earlier copy of this command, so this "
                         f"one is kept too: {kept_stop_hint(job.id)}.")
@@ -774,7 +816,26 @@ def tool_run_shell_background(
             f"{extra}"
         ),
         summary=f"{job.id} started $ {command[:50]}",
+        shown="\n".join(notes).replace(_NO_SECOND_COPY, "", 1),
+        **({"outcome": NOTHING, "why": because("already_running")} if how.get("duplicate") else {}),
     )
+
+
+def _job_facts(st: dict, tests: bool) -> dict:
+    """The outcome and the reason of looking up a job with the status *st* of
+    _render_job, whose command runs tests with *tests*. The lookup itself
+    worked; the reason tells how the job stands."""
+    code = (st["result"] or {}).get("exit_code")
+    if st["state"] in ("running", "killed"):
+        return {"why": because("job_running" if st["state"] == "running" else "stopped")}
+    if st["state"] == "failed" or code is None:
+        why = because("job_failed")
+    elif code == 0:
+        why = because("job_done")
+    else:
+        why = (_test_facts("failed", st["shown"], code)["why"] if tests
+               else because("exit", n=code))
+    return {"outcome": DONE, "why": why}
 
 
 def tool_check_shell_job(cwd: Path, job_id: str, _owner: str | None = None,
@@ -803,7 +864,16 @@ def tool_check_shell_job(cwd: Path, job_id: str, _owner: str | None = None,
         hint = sysprog.folder_hint(sysprog.quoted_names(output), getattr(job, "cwd", cwd))
         if hint:
             output += f"\n<note>{hint}</note>"
-    return ToolResult(ok=ok, output=output, summary=summary, truncated=trunc)
+    from ..testcalls import runs_tests
+    command = str(st.get("label") or "")
+    result = ToolResult(ok=ok, output=output, summary=summary, truncated=trunc,
+                        shown=st["shown"], **_job_facts(st, runs_tests(command)))
+    if (st["state"] not in ("running", "killed") and runs_tests(command)
+            and (st["result"] or {}).get("exit_code") is not None):
+        out, err, _dropped = job.output()
+        result.test_command, result.test_output = command, _job_text(out, err)
+        result.test_started = float(st.get("started_at") or 0)
+    return result
 
 
 def tool_kill_shell_job(cwd: Path, job_id: str, _owner: str | None = None,
@@ -838,13 +908,13 @@ def tool_kill_shell_job(cwd: Path, job_id: str, _owner: str | None = None,
         status = tool_check_agent_job(cwd, job_id)
         return ToolResult(ok=not outcome.startswith("kill FAILED"),
                           output=f"<kill_result>{outcome}</kill_result>\n" + status.output,
-                          summary=f"{job_id} {outcome}")
-    output, summary, trunc, _st = _render_job(job)
+                          summary=f"{job_id} {outcome}", shown=status.output)
+    output, summary, trunc, st = _render_job(job)
     output = f"<kill_result>{outcome}</kill_result>\n" + output
     # A kill that could not stop the process must never report success.
     ok = not outcome.startswith("kill FAILED")
     return ToolResult(ok=ok, output=output,
-                      summary=f"{job_id} {outcome}", truncated=trunc)
+                      summary=f"{job_id} {outcome}", truncated=trunc, shown=st["shown"])
 
 
 def resolve_runner(name: str) -> str | None:
@@ -931,20 +1001,26 @@ def _runner_basename(token: str) -> str:
     return name
 
 
+def _js_test_script(cwd: Path) -> Optional[str]:
+    """The ``test`` script in *cwd*'s ``package.json``, "" when it names none or is
+    the stub ``npm init`` writes, None when the file is missing or cannot be read."""
+    import json
+    try:
+        data = json.loads((cwd / "package.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    scripts = data.get("scripts") if isinstance(data, dict) else None
+    script = scripts.get("test") if isinstance(scripts, dict) else None
+    if not isinstance(script, str) or script.strip() == 'echo "Error: no test specified" && exit 1':
+        return ""
+    return script.strip()
+
+
 def _script_runner_takes_no_tests_flag(cwd: Path) -> bool:
     """True when this package's ``test`` script ends in a runner that has a
     ``--passWithNoTests`` flag (see :data:`_NO_TESTS_OK_RUNNERS`)."""
-    import json
-    try:
-        data = json.loads((cwd / "package.json").read_text(encoding="utf-8"))
-    except Exception:                                          # noqa: BLE001
-        return False        # unreadable or malformed: no evidence, so no flag
-    scripts = data.get("scripts")
-    script = scripts.get("test") if isinstance(scripts, dict) else None
-    if not isinstance(script, str):
-        return False
     return any(_runner_basename(token) in _NO_TESTS_OK_RUNNERS
-               for token in _last_command_of(script).split())
+               for token in _last_command_of(_js_test_script(cwd) or "").split())
 
 
 def _js_test_command(cwd: Path, package_manager: str) -> list[str]:
@@ -1023,7 +1099,7 @@ def _append_caller_args(cmd: list[str], args: list[str]) -> list[str]:
 
 _PYTHON_PROJECT_FILES = ("pyproject.toml", "setup.py", "setup.cfg", "tox.ini",
                          "pytest.ini", "conftest.py", "Pipfile")
-_PY_SCAN_SKIP = {"node_modules", "venv", "env", "build", "dist", "target", "__pycache__"}
+_PY_SCAN_SKIP = languages.folders("python_files")
 
 
 def _has_py_file(folder: Path, depth: int) -> bool:
@@ -1078,16 +1154,8 @@ def _is_python_project(cwd: Path) -> bool:
 
 def _has_js_test_script(cwd: Path) -> bool:
     """True when *cwd*'s ``package.json`` declares a ``test`` script other than
-    the stub ``npm init`` writes (``echo "Error: no test specified" && exit 1``)."""
-    import json
-    try:
-        data = json.loads((cwd / "package.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError, RecursionError):
-        return False
-    scripts = data.get("scripts") if isinstance(data, dict) else None
-    script = scripts.get("test") if isinstance(scripts, dict) else None
-    return isinstance(script, str) and bool(script.strip()) and \
-        "no test specified" not in script
+    the stub ``npm init`` writes (:func:`_js_test_script`)."""
+    return bool(_js_test_script(cwd))
 
 
 def _part_of(cwd: Path, path: str) -> Optional[tuple[Path, str]]:
@@ -1181,7 +1249,7 @@ def _detect_test(cwd: Path) -> tuple[str, Any]:
     return "none", _no_runner_message(cwd)
 
 
-_JS_TEST_SUFFIXES = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx")
+_JS_TEST_SUFFIXES = languages.endings("tests", "js")
 
 
 def _file_language(name: str) -> Optional[str]:
@@ -1347,13 +1415,8 @@ def _unittest_target(cwd: Path, path: str) -> list[str]:
     against the project folder first; a path outside it raises ``ValueError``."""
     if not path or path == ".":
         return ["discover"]
-    root = cwd.resolve()
-    target = (root / path).resolve()
-    try:
-        rel = target.relative_to(root)
-    except ValueError:
-        raise ValueError(
-            f"The test path '{path}' is outside the project folder.") from None
+    rel = Path(_project_path(cwd, path))
+    target = cwd.resolve() / rel
     if rel == Path("."):
         return ["discover"]
     if target.is_file() and target.suffix == ".py":
@@ -1426,12 +1489,19 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
         return ToolResult.error(
             f"{plan.runner} does not take a path. To run part of the tests, use "
             f"{FILTER_HINTS.get(plan.runner, 'the runner options')} with the default path.")
-    env = run_env(plan)
+    from ..testresults import FAILED, NONE, NOT_BUILT, UNSURE, english_env, narrows, read_failed, read_run, test_program
+    program = test_program(plan.steps[-1][1])
+    env = english_env(plan.steps[-1][1], run_env(plan))
+    narrowed = extra_args if narrows(program, extra_args) else ""
+    state = why = ""
     outputs: list[str] = []
     status = "passed"
     ok = True
     last = len(plan.steps) - 1
+    code: Optional[int] = None
+    building: dict = {}    # a value of the reason while the tests themselves have not begun
     for index, (label, argv) in enumerate(plan.steps):
+        building = {"building": True} if index != last else {}
         cmd = list(argv) + (extra_args.split() if index == last and extra_args else [])
         try:
             launch = _launch_form(cmd)
@@ -1443,25 +1513,40 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
                                     "it is installed and on PATH.")
         if result.cancelled:
             return ToolResult.error(f"Test run killed during the {label} step: the run "
-                                    f"was stopped or cancelled{_partial_on_timeout(result)}")
+                                    f"was stopped or cancelled{_partial_on_timeout(result)}",
+                                    why=because("stopped", **building))
         if result.timed_out:
             return ToolResult.error(
                 f"The {label} step timed out after {plan.timeout:g}s"
                 f"{_partial_on_timeout(result)}. Run the command with run_shell and a "
-                "longer timeout if it needs more time.")
+                "longer timeout if it needs more time.",
+                why=because("time_limit", **building))
         if result.error is not None:
             return ToolResult.error(result.error)
         text = "\n".join(str(s) for s in (result.stdout, result.stderr) if s).strip()
         outputs.append(f"$ {' '.join(cmd)}\n{text or '(no output)'}")
+        code = result.returncode
         if result.returncode != 0:
             ok = False
-            status = (f"{label} failed (exit {result.returncode})" if index != last
-                      else f"failed (exit {result.returncode})")
+            if index == last:
+                state, why = read_failed(cmd, text)
+            status = f"{label} failed (exit {code})" if index != last else _failed_status(state, why, code)
             break
-        if index == last and plan.runner == "ctest" and "No tests were found" in text:
-            status = "no tests found"
+        if index == last:
+            state, why = read_run(cmd, text)
+            if state == NONE:
+                narrowed = "" if "skipped" in why else narrowed
+                status, ok = "no tests found", not narrowed
+            elif state == FAILED:
+                status, ok = f"failed ({why})", False
+            elif state == UNSURE:
+                status = _UNCLEAR
     output, trunc = _truncate("\n\n".join(outputs))
     note = f"\n<note>{plan.note}</note>" if plan.note else ""
+    if state == NONE:
+        note += _no_test_ran_note(why, narrowed)
+    elif state == UNSURE:
+        note += f"\n<note>{_said(state, why)}{_LOOK_AGAIN}</note>"
     return ToolResult(
         ok=ok,
         output=f"<runner>{plan.runner}</runner>\n<status>{status}</status>{note}\n"
@@ -1469,7 +1554,142 @@ def _run_plan(cwd: Path, plan, path: str, extra_args: str, cancel) -> ToolResult
         summary=f"tests {status}",
         truncated=trunc,
         tests_ran=status == "passed",
+        tests_state=state if state in (NONE, FAILED, UNSURE, NOT_BUILT) else "",
+        test_output="\n\n".join(outputs),
+        shown="\n\n".join([*([_said(state, why)] if state in (NONE, UNSURE, NOT_BUILT) else []), *outputs]),
+        **({"outcome": CALL_FAILED, "why": because("build_failed")} if building
+           else _test_facts(state if state == NOT_BUILT else status, "\n\n".join(outputs), code)),
     )
+
+
+_UNCLEAR = "finished, result unclear"
+_LOOK_AGAIN = " Read the output, and run the tests another way."
+
+
+def _failed_status(state: str, why: str, code: Optional[int]) -> str:
+    """The status of a test run that ended with the exit *code*, for what
+    ``testresults.read_failed`` says about it."""
+    from ..testresults import NONE, NOT_BUILT
+    return {NONE: "no tests found", NOT_BUILT: f"failed ({why})"}.get(state, f"failed (exit {code})")
+
+
+def _said(state: str, why: str) -> str:
+    """The sentence about a test run that *state* and its reason *why*
+    (``testresults.read_run``, ``read_failed``) say more about than its exit
+    code, "" for any other state."""
+    from ..testresults import FAILED, NONE, NOT_BUILT, UNSURE
+    return {NONE: f"No test ran: {why}.", FAILED: f"Tests failed: {why}.",
+            NOT_BUILT: f"{why[:1].upper()}{why[1:]}.",
+            UNSURE: f"The exit code is 0, but that does not show that all tests passed: {why}."}.get(state, "")
+
+
+def _test_facts(status: str, printed: str, code: Optional[int]) -> dict:
+    """The outcome and the reason of a test run that ended with *status* and
+    the exit *code* and *printed*: how many tests failed, when it names them."""
+    if status == "passed":
+        return {}
+    if status == "no tests found":
+        return {"outcome": NOTHING, "why": because("no_tests")}
+    if status == _UNCLEAR:
+        return {"why": because("tests_unclear")}
+    from ..testresults import NOT_BUILT
+    if status == NOT_BUILT:
+        return {"outcome": CALL_FAILED, "why": because("build_failed")}
+    from ..failure_report import failing_ids
+    red = len(failing_ids(printed))
+    return {"outcome": CALL_FAILED,
+            "why": because("tests_failed", n=red) if red
+            else because("exit", n=code) if code else because("tests_red")}
+
+
+def _no_test_ran_note(why: str, narrowed: str) -> str:
+    """The ``<note>`` of a run in which no test ran, for the reason *why*;
+    *narrowed* is the path or the arguments the run was limited to, "" for
+    none."""
+    then = (f"Nothing matched {narrowed!r}. Correct it, or run all tests."
+            if narrowed else "Check the change another way: run the program, or a short "
+            "check of it, with run_shell.")
+    return (f"\n<note>No test ran: {why}. This run checked nothing, so the code is not "
+            f"verified. {then}</note>")
+
+
+_RE_GO_TEST = re.compile(r"^func\s+((?:Test|Example|Fuzz)\w*)\s*\(", re.MULTILINE)
+
+
+def _project_path(cwd: Path, path: str, shown: str = "") -> str:
+    """*path* relative to the project folder *cwd* with ``/``; a link that leads out of it is inside.
+    Raises ``ValueError`` naming *shown* for a path outside it. A network path is not looked up."""
+    base, top = cwd.resolve(), Path(os.path.abspath(cwd))
+    spelled = Path(os.path.abspath(top / path))
+    for target in ((spelled,) if is_unc_or_device_path(path) else ((base / path).resolve(), spelled)):
+        for root in (base, top):
+            if target.is_relative_to(root):
+                return target.relative_to(root).as_posix()
+    raise ValueError(f"The test path '{shown or path}' is outside the project folder. To run "
+                     "those tests, use run_shell with the test command.")
+
+
+# Options of test programs that name settings or a place for results.
+_TEST_SETTINGS = re.compile(
+    r"-[co]|-D.*|--?(?:rootdir|confcutdir|basetemp|config\S*|cov|cov-\S+|coverprofile|coverage[A-Z.]\S*"
+    r"|junit-?xml|log-?file|outputFile|results-directory|settings|ignore\S*|deselect|exclude\S*)")
+
+
+def _check_test_paths(cwd: Path, path: str, extra_args: str) -> None:
+    """Raise ``ValueError`` when *path* or a word of *extra_args*, but none after a settings
+    option, names a file or folder outside the project *cwd* or leads there with ``..``."""
+    def check(folder: Path, word: str) -> None:
+        place = re.sub(r"[/\\]?\.\.\.$", "", word.split("::")[0]) or "."
+        named = os.path.abspath(folder / place)
+        if place.startswith("..") or is_unc_or_device_path(word) or os.path.exists(named):
+            _project_path(cwd, named, word)
+
+    check(cwd, path or ".")
+    part, before = _part_of(cwd, path), ""
+    for word in (extra_args or "").replace("=", " ").split():
+        if not word.startswith("-") and not _TEST_SETTINGS.fullmatch(before):
+            check(part[0] if part else cwd, word)
+        before = word
+
+
+def _go_path_args(cwd: Path, path: str, extra_args: str) -> list[str]:
+    """The arguments of ``go test`` for *path*: the packages of a folder, or
+    for a ``_test.go`` file its package and a ``-run`` naming its tests (left
+    out when *extra_args* has a ``-run``). Raises ``ValueError`` for a file
+    that holds no Go test."""
+    rel = _project_path(cwd, re.sub(r"[/\\]?\.\.\.$", "", path) or ".")
+    target = cwd / rel
+    if not target.is_file():
+        return [f"./{rel}/..." if rel != "." else "./..."]
+    folder = target.relative_to(cwd).parent.as_posix()
+    names = (_RE_GO_TEST.findall(target.read_text(encoding="utf-8", errors="replace"))
+             if target.name.endswith("_test.go") else [])
+    if not names:
+        raise ValueError(f"{path} holds no Go test. Give a _test.go file or a folder.")
+    package = [f"./{folder}" if folder != "." else "."]
+    if re.search(r"(?:^|\s)--?run\b", extra_args or ""):
+        return package
+    return package + ["-run", f"^({'|'.join(names)})$"]
+
+
+def _cargo_path_args(cwd: Path, path: str) -> list[str]:
+    """The arguments of ``cargo test`` for *path*: ``--test <name>`` for a file
+    in ``tests/``, all of them for ``tests`` itself; a *path* that does not
+    exist is a test name. Raises ``ValueError`` for any other file or folder."""
+    if not (cwd / path).exists():
+        return [path]
+    target = cwd / _project_path(cwd, path)
+    parts = target.relative_to(cwd).parts
+    if not parts:
+        return []
+    if parts == ("tests",):
+        return ["--test", "*"]
+    if parts[0] == "tests" and (
+            (len(parts) == 2 and target.suffix == ".rs")
+            or (len(parts) == 3 and parts[2] == "main.rs")):
+        return ["--test", Path(parts[1]).stem]
+    raise ValueError(f"cargo cannot run the tests of {path} by its path. Give a file in "
+                     "tests/, or the name of a test or module as path.")
 
 
 def _run_build(cwd: Path, kind: str, path: str, extra_args: str, cancel,
@@ -1477,7 +1697,7 @@ def _run_build(cwd: Path, kind: str, path: str, extra_args: str, cancel,
     """Run the build-tool *kind*'s tests in *cwd* (*plan* when already built).
     A *path* inside a module folder of the build (``testrunners.module_of``)
     runs only that module's tests from the root build."""
-    from ..testrunners import NotRunnable, build_plan, module_of
+    from ..testrunners import NotRunnable, build_plan, module_of, with_build_type
     sub = module_of(cwd, kind, path)
     try:
         if sub:
@@ -1487,7 +1707,7 @@ def _run_build(cwd: Path, kind: str, path: str, extra_args: str, cancel,
             plan = build_plan(kind, cwd)
     except NotRunnable as e:
         return ToolResult.error(str(e))
-    return _run_plan(cwd, plan, path, extra_args, cancel)
+    return _run_plan(cwd, with_build_type(plan, extra_args), path, extra_args, cancel)
 
 
 def tool_run_tests(
@@ -1524,11 +1744,19 @@ def tool_run_tests(
     build.gradle or CMakeLists.txt under the root's) runs that module's tests
     from the root build.
     """
+    try:
+        _check_test_paths(cwd, path, extra_args)
+    except ValueError as e:
+        return ToolResult.error(str(e))
+    return _run_tests(cwd, runner, path, extra_args, _cancel, _changed)
+
+
+def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _changed=None) -> ToolResult:
+    """:func:`tool_run_tests` for a *path* and *extra_args* that lie in the project."""
     part = _part_of(cwd, path)
     if part is not None:
         root, rel = part
-        inner = tool_run_tests(root, runner=runner, path=rel, extra_args=extra_args,
-                               _cancel=_cancel)
+        inner = _run_tests(root, runner, rel, extra_args, _cancel)
         folder = root.relative_to(cwd.resolve()).as_posix()
         return replace(inner, output=f"<folder>{folder}/</folder>\n{inner.output}")
     if runner in _BUILD_RUNNERS:
@@ -1575,11 +1803,28 @@ def tool_run_tests(
             f"Unknown runner '{runner}'. Use: auto, pytest, unittest, cargo, go, npm, "
             "yarn, maven, gradle, dotnet, ctest, meson, make")
 
+    from ..testresults import (
+        FAILED, NO_SCRIPT, NONE, NOT_BUILT, UNSURE, narrows, read_failed, read_run, test_program,
+    )
+    program = test_program(cmd)
+    if program == "js" and _js_test_script(cwd) == "":
+        return ToolResult(ok=True, summary="tests no tests found", tests_state=NONE, shown=_said(NONE, NO_SCRIPT),
+                          output=f"<runner>{_runner_label(cmd)}</runner>\n<status>no tests found</status>"
+                                 f"{_no_test_ran_note(NO_SCRIPT, '')}", **_test_facts("no tests found", "", 0))
     caller_args: list[str] = []
     if _is_python_unittest(cmd):
         try:
             caller_args += _unittest_target(cwd, path)
         except ValueError as e:
+            return ToolResult.error(str(e))
+    elif path and path not in (".", "./") and program in ("go", "cargo"):
+        try:
+            if program == "go":
+                cmd = [a for a in cmd if a != "./..."]
+                caller_args += _go_path_args(cwd, path, extra_args)
+            else:
+                caller_args += _cargo_path_args(cwd, path)
+        except (OSError, ValueError) as e:
             return ToolResult.error(str(e))
     elif path and path != ".":
         caller_args.append(path)
@@ -1604,10 +1849,12 @@ def tool_run_tests(
         )
     if result.cancelled:
         return ToolResult.error(
-            f"Test run killed: the run was stopped or cancelled{_partial_on_timeout(result)}")
+            f"Test run killed: the run was stopped or cancelled{_partial_on_timeout(result)}",
+            why=because("stopped"))
     if result.timed_out:
         return ToolResult.error(
-            f"{_idle_cut_message('Test run', TEST_IDLE_TIMEOUT_S)}{_partial_on_timeout(result)}")
+            f"{_idle_cut_message('Test run', TEST_IDLE_TIMEOUT_S)}{_partial_on_timeout(result)}",
+            why=because("time_limit"))
     if result.error is not None:
         return ToolResult.error(result.error)
 
@@ -1616,11 +1863,12 @@ def tool_run_tests(
         combined += result.stdout
     if result.stderr:
         combined += ("\n" if combined else "") + result.stderr
-    combined = combined.strip() or "(no output)"
+    shown = combined.strip()
+    combined = shown or "(no output)"
     output, trunc = _truncate(combined)
 
     ok = result.returncode == 0
-    note = ""
+    note = state = why = ""
     if _collected_nothing(cmd, result.returncode, combined):
         # Nothing was collected. A project without test files has nothing to
         # run; one WITH test files the runner did not pick up has a test
@@ -1636,8 +1884,20 @@ def tool_run_tests(
                     "program, or a short check of it, with run_shell.</note>")
     elif ok:
         status = "passed"
+        state, why = read_run(cmd, combined)
+        if state == NONE:
+            narrowed = "" if "skipped" in why else " ".join([
+                path if path not in (".", "./") else "",
+                extra_args if narrows(program, extra_args) else ""]).strip()
+            status, ok = "no tests found", not narrowed
+            note = _no_test_ran_note(why, narrowed)
+        elif state == FAILED:
+            status, ok = f"failed ({why})", False
+        elif state == UNSURE:
+            status, note = _UNCLEAR, f"\n<note>{_said(state, why)}{_LOOK_AGAIN}</note>"
     else:
-        status = f"failed (exit {result.returncode})"
+        state, why = read_failed(cmd, combined)
+        status = _failed_status(state, why, result.returncode)
     return ToolResult(
         ok=ok,
         output=f"<runner>{_runner_label(cmd)}</runner>\n"
@@ -1646,4 +1906,8 @@ def tool_run_tests(
         summary=f"tests {status}",
         truncated=trunc,
         tests_ran=status == "passed",
+        tests_state=state if state in (NONE, FAILED, UNSURE, NOT_BUILT) else "",
+        test_output=combined,
+        shown=f"{_said(state, why)}\n\n{shown}".strip() if state in (NONE, UNSURE, NOT_BUILT) else shown,
+        **_test_facts(state if state == NOT_BUILT else status, combined, result.returncode),
     )

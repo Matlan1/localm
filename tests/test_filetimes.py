@@ -177,10 +177,14 @@ def test_the_standard_library_uses_it_once_installed(restored, file, tmp_path, m
     assert len(calls) == 4
 
 
-def test_off_windows_nothing_is_installed(restored, monkeypatch):
-    monkeypatch.setattr(filetimes.sys, "platform", "linux")
+@pytest.mark.skipif(os.name == "nt", reason="os.utime is replaced on Windows")
+@pytest.mark.parametrize("platform", ["linux", "win32"])
+def test_off_windows_nothing_is_installed(restored, monkeypatch, file, platform):
+    monkeypatch.setattr(filetimes.sys, "platform", platform)
     assert filetimes.install() is False
     assert os.utime is filetimes._original
+    filetimes.utime(file, (10, 20))
+    assert file.stat().st_mtime == 20
 
 
 @windows

@@ -31,19 +31,18 @@ function fetchWith(routes) {
   };
 }
 
-test("a result whose call id has no card gets its own line, not another card", () => {
+test("a result whose call was never told becomes a step of its own, not another one's", () => {
   const { window } = loadApp();
   const s = session(window);
   window.handleCoderEvent(s, { type: "tool_call", tool: "run_shell", args: {}, call_id: "c1" });
   window.handleCoderEvent(s, { type: "tool_result", tool: "read_file", ok: false,
     summary: "not run: the run was stopped", call_id: "c9" });
-  const state = s.feedEl.querySelector(".tool-card .state").textContent;
-  assert.equal(state, "…", "the running card was not touched");
-  assert.ok(feedText(s).some((t) => t === "read_file: not run: the run was stopped"),
-    JSON.stringify(feedText(s)));
+  const lines = [...s.feedEl.querySelectorAll(".step > summary")].map((n) => n.textContent);
+  assert.match(lines[0], /…$/, "the running step was not touched");
+  assert.match(lines[1], /^read_file.*not run: the run was stopped$/);
 });
 
-test("a write card keeps its diff and shows the tool's result text below it", () => {
+test("a step keeps its diff and shows the tool's result text below it", () => {
   const { window } = loadApp();
   const s = session(window);
   window.handleCoderEvent(s, { type: "tool_call", tool: "write_file", call_id: "c1",
@@ -51,7 +50,7 @@ test("a write card keeps its diff and shows the tool's result text below it", ()
   window.handleCoderEvent(s, { type: "tool_result", tool: "write_file", ok: true,
     summary: "wrote a.py", output: "Wrote a.py\n\n[syntax check] Python syntax error: x",
     call_id: "c1" });
-  const body = s.feedEl.querySelector(".tool-card .body");
+  const body = s.feedEl.querySelector(".step-body");
   assert.ok(body.querySelector(".diff"), "the diff stays");
   assert.match(body.querySelector(".tool-output").textContent, /\[syntax check\]/);
 });
@@ -65,7 +64,7 @@ test("a run stopped by max turns says so, and one turn reads as one turn", () =>
   const lines = feedText(s);
   assert.ok(lines.includes("[max_turns=1 reached]"), JSON.stringify(lines));
   const final = lines[lines.length - 1];
-  assert.match(final, / - 1 turn, 10 tokens/);
+  assert.equal(final, "Task ended 1 turn, 10 tokens");
   assert.doesNotMatch(final, /1 turns/);
 });
 
@@ -169,10 +168,10 @@ test("a finished run names the code files it did not test", () => {
   const { window } = loadApp();
   const s = session(window);
   window.handleCoderEvent(s, { type: "final", ok: true, text: "All done.",
-    turns: 4, total_tokens: 10, changed_files: ["src/game.py"], untested: ["src/game.py"] });
-  const final = feedText(s).at(-1);
-  assert.match(final, /^Task finished/);
-  assert.match(final, / · not tested: src\/game\.py$/);
+    turns: 4, total_tokens: 10, changed_files: ["src/game.py"],
+    tests: { why: { group: "uncovered", names: ["src/game.py"], text: "no test found for src/game.py" } } });
+  assert.equal(feedText(s).at(-1),
+    "Task finished, not tested: no test found for src/game.py changed: src/game.py · 4 turns, 10 tokens");
 });
 
 test("a finished run whose code was tested has no untested note", () => {

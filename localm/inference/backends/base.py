@@ -826,6 +826,7 @@ def messages_contain_audio(messages: list[dict]) -> bool:
     return False
 
 
+_THINK_OPEN = "<think>"
 _EMPTY_THINK_BLOCK = "<think>\n\n</think>\n\n"
 _HARMONY_ASSISTANT = "<|start|>assistant"
 _HARMONY_FINAL = "<|channel|>final<|message|>"
@@ -872,12 +873,38 @@ def no_think_prompt(prompt: str, template: Optional[str]) -> str:
     return prompt
 
 
+def thinking_prompt(prompt: str, template: Optional[str], thinking: Optional[bool]) -> str:
+    """*prompt* (a rendered chat prompt ending in the assistant generation prefix) for a
+    reply with *thinking*: False as :func:`no_think_prompt` says, None unchanged. True
+    opens a ``<think>`` block for the reply when *template* (the chat template source)
+    has one that ``enable_thinking`` switches, unless the prompt ends in a think block,
+    open or closed, already."""
+    import re
+    if thinking is False:
+        return no_think_prompt(prompt, template)
+    if (thinking and template and _THINK_OPEN in template and "enable_thinking" in template
+            and not re.search(r"<think>\s*(</think>\s*)?$", prompt)):
+        return prompt + _THINK_OPEN + "\n"
+    return prompt
+
+
+def reply_opener_of(prompt: str) -> str:
+    """``"<think>"`` when the rendered chat *prompt* ends inside an open
+    ``<think>`` block (only white space after its last ``<think>``), so the
+    reply starts in the reasoning; else ``""``."""
+    _head, sep, tail = prompt.rpartition(_THINK_OPEN)
+    return _THINK_OPEN if sep and not tail.strip() else ""
+
+
 class BaseBackend(ABC):
     """Loaded model that can stream chat completions."""
 
     # Whether this backend class can ever handle images (warrants loading the
     # model to find out for sure). GGUF is text-only; HF may be multimodal.
     can_be_multimodal: bool = False
+
+    # What a load says about the context size it was given; empty for nothing.
+    context_note: str = ""
 
     @property
     def supports_images(self) -> bool:
@@ -940,10 +967,17 @@ class BaseBackend(ABC):
 
     def unsupported_sampling(self, options: dict) -> list:
         """The names of the sampling *options* (``{name: value}`` for ``min_p``,
-        ``presence_penalty``, ``frequency_penalty``) this backend cannot apply, in
+        ``presence_penalty``, ``frequency_penalty`` and the fields of the optional
+        samplers in use, ``samplers.Resolution.values``) this backend cannot apply, in
         order. Default: all of them, so a backend that never declared support
         refuses them rather than generating as if they were not set."""
         return list(options)
+
+    def sampler_refusal(self, names: list) -> Optional[str]:
+        """The whole message for optional samplers *names* that
+        :meth:`unsupported_sampling` listed, when something other than the model
+        is the cause; None otherwise."""
+        return None
 
     def validate_grammar(self, grammar: Optional[str], *, lazy: bool = False) -> None:
         """Check *grammar* against this backend before generation starts.
@@ -1035,6 +1069,7 @@ class BaseBackend(ABC):
         presence_penalty: Optional[float] = None,
         frequency_penalty: Optional[float] = None,
         cache_prompt: bool = True,
+        samplers: Optional[dict] = None,
     ) -> Iterator[str]:
         """
         Yield text tokens one at a time.
@@ -1063,9 +1098,14 @@ class BaseBackend(ABC):
             exception raised by this callback interrupt generation.
         thinking:
             ``False`` asks a reasoning model to answer without its reasoning
-            channel (see :func:`no_think_prompt`); ``None`` and ``True`` leave
-            the model's default.  A model with no ``<think>`` or harmony
+            channel (see :func:`no_think_prompt`), ``True`` asks a model whose
+            template can switch it to reason; ``None`` leaves the model's
+            default.  A model with no ``<think>``, harmony or Gemma 4
             convention is unaffected.
+        samplers:
+            The optional samplers in use (``samplers.Resolution.values``), passed
+            only when there are any and only to a backend whose
+            :meth:`unsupported_sampling` lists none of them.
         min_p, presence_penalty, frequency_penalty:
             OpenAI sampling options, passed only when the caller set them and
             only to a backend whose :meth:`unsupported_sampling` does not list

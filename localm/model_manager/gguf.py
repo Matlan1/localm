@@ -29,6 +29,7 @@ from ..kv_cache import kv_bytes_for_type
 from . import gguf_dead_bytes as _dead_bytes
 from . import placing
 from ._shared import console
+from .media_parts import ACE_STEP, part_words
 from .unsupported import GGUF_IMATRIX_REFUSAL, gguf_file_refusal, gguf_header_refusal, gguf_version_supported
 
 
@@ -876,7 +877,7 @@ _GGUF_MUSIC_ARCHITECTURES = {
     "acestep-lm": "planner",
 }
 _GGUF_NON_CHAT_ARCHITECTURES.update(
-    {arch: "a music generation model component" for arch in _GGUF_MUSIC_ARCHITECTURES})
+    {arch: part_words(kind, ACE_STEP) for arch, kind in _GGUF_MUSIC_ARCHITECTURES.items()})
 
 
 # llama.cpp's own errors when a GGUF needs something the runtime does not have:
@@ -908,14 +909,12 @@ def newer_runtime_need(reason: str) -> Optional[str]:
 def gguf_other_loader(architecture: Optional[str]) -> Optional[str]:
     """What a GGUF file with this ``general.architecture`` is when another runtime than
     llama.cpp loads it (stable-diffusion.cpp, ComfyUI, KoboldCpp, acestep.cpp), in words
-    that end "a model for another runtime"; None for an architecture llama.cpp may load.
+    that follow the file's name; None for an architecture llama.cpp may load.
     A file with no architecture at all is the format stable-diffusion.cpp reads."""
     if architecture is None:
-        return "a file with no general.architecture, which stable-diffusion.cpp reads"
-    if architecture in _GGUF_IMAGE_ARCHITECTURES:
-        return "an image or video generation model, which another runtime loads"
-    if architecture in _GGUF_MUSIC_ARCHITECTURES:
-        return "a music generation model component, which another runtime loads"
+        return "does not say what kind of model it is (no general.architecture)"
+    if architecture in _GGUF_IMAGE_ARCHITECTURES or architecture in _GGUF_MUSIC_ARCHITECTURES:
+        return f"is {_GGUF_NON_CHAT_ARCHITECTURES[architecture]}"
     return None
 
 
@@ -4208,6 +4207,7 @@ def _scan_tensor_data(f, regions, rules, report, advance, Finding, HIGH: str) ->
     """Read the tensors of *regions* (``(start, end, info)``) that have a rule in
     *rules* and add to *report* what the rules find, what was read, and the types
     that were not judged. *advance* is called with the bytes of each chunk read."""
+    from .template_lint import SKIP_FORMAT
     cap = _dead_bytes.MAX_HITS_PER_TENSOR
     stats: dict = {}
     for start, end, t in regions:
@@ -4266,7 +4266,7 @@ def _scan_tensor_data(f, regions, rules, report, advance, Finding, HIGH: str) ->
         elif rule.every_bit_live:
             report.checked.append(f"{label}: {rule.describe}")
         else:
-            report.not_judged.append(f"{label}: {rule.not_judged}")
+            report.skip(SKIP_FORMAT + rule.name, f"{label}: {rule.not_judged}")
 
 
 def write_gguf_sanitized(src: Path, dst: Path, *, chat_template: "Optional[str]",

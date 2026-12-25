@@ -12,13 +12,14 @@ worked, what failed, the single most useful lesson, and the files touched) and
 retrieves the most relevant past episodes for a new task with the same
 embedding-free BM25 ranker the RAG plugin uses.
 
-Episodes have a LIFECYCLE, not a FIFO queue. ``add()`` merges a near-identical
-restatement into the record it repeats, then, at the cap, evicts by VALUE (what
-the episode teaches, decayed by age) rather than by arrival order, and ARCHIVES
-whatever it drops to a capped ``.forgotten.jsonl`` sidecar, so forgetting is
-recoverable. An LLM merge of merely *related* lessons is available too, but it
-is strictly OPT-IN (``consolidate``): it never runs on a timer or at session
-close, and it archives its inputs so it is reversible.
+Episodes have a LIFECYCLE, not a FIFO queue. ``add()`` appends the new one, takes
+out an older one with exactly the same words, then, at the cap, evicts by VALUE
+(what the episode teaches, decayed by age) rather than by arrival order. An
+episode leaves the log only when its copy is in the capped ``.forgotten.jsonl``
+sidecar; when that copy cannot be written the episode stays. An LLM merge of
+merely *related* lessons is available too, but it is strictly OPT-IN
+(``consolidate``): it never runs on a timer or at session close, and it archives
+its inputs so it is reversible.
 
 Every episode carries a stable ``id``, so a run can record WHICH lessons it
 recalled (the agent surfaces them on an ``episodes_recalled`` event and in the
@@ -38,34 +39,36 @@ logic here is unit-testable without a model.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
-import os
 import re
-import threading
 import time
 from dataclasses import asdict, dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Callable, Optional
 
-from localm.jsonl import dumps_line, dumps_lines, split_jsonl
-from localm.storekit import NamespaceLockRegistry, retry_refused
+from localm.jsonl import (UNDECODED_BYTE, append_lines, dumps_line, read_lines,
+                          write_lines)
+from localm.storekit import NamespaceLockRegistry, atomic_write, store_lock
 
 from localm.textguard import compose, compose_join, untrusted_span
+from localm.textlang import foreign_language, small_words, telling_words
 
 # Cap on the per-project log. At the cap the LEAST VALUABLE episode is dropped,
 # not the oldest (see _episode_value), and it is archived first (see _archive).
 _MAX_EPISODES = 200
 # Cap on the recoverable-forgotten sidecar.
 _ARCHIVE_MAX = 500
-# Similarity (difflib ratio over the content-word signature) at which a new
-# episode counts as a RESTATEMENT of an existing one and the two collapse into
-# one record. What is collapsed is archived first, so a merge is reversible.
-_DEDUP_RATIO = 0.90
-# The looser band consolidate() works on: RELATED lessons a model merges, but not
-# near-identical ones, which are already merged deterministically.
+# What a person is told when a change was refused. True for forget, restore and
+# consolidate: each raises OSError with the log as it was.
+NOT_WRITTEN = ("Nothing was changed, because LocaLM could not read or write its files for "
+               "lessons. Another program may keep one of them open, or the disk may be "
+               "full. Try again.")
+# Similarity (difflib ratio over the content-word signature) from which
+# consolidate() hands lessons to a model as RELATED.
 _RELATE_RATIO = 0.60
 # Recency e-folding time for the eviction value: 30d -> 0.37, 90d -> 0.05.
 _VALUE_TAU_DAYS = 30.0
@@ -76,11 +79,6 @@ _LEGACY_AGE_DAYS = 90.0
 # BM25 relevance floor: below this, nothing is injected.
 _MIN_SCORE = 0.10
 _RETRIEVE_K = 3
-# Retry schedule for a transient Windows PermissionError (a sharing violation)
-# when add()'s atomic replace or all()'s read races a concurrent holder of the
-# same file. First retry after 20ms, bounded at about 1.55s in total, after which
-# the error is raised rather than waited on further.
-_PERMISSION_RETRY_DELAYS = (0.02, 0.04, 0.08, 0.16, 0.25, 0.25, 0.25, 0.25, 0.25)
 
 # Absolute cosine floor for the SEMANTIC half of recall, used when an on-device
 # embedding model is available. A past lesson is recalled when it matches the
@@ -98,14 +96,28 @@ _STOPWORDS = frozenset(
     "this to too under up us very was we were what when where which who will with "
     "would you your".split()
 )
-_WORD_RE = re.compile(r"[a-z0-9]+")
+
+
+_HIRAGANA_RE = re.compile("[\u3040-\u309f]+")
+#: A run of kanji, katakana or hangul, which are written without spaces between words.
+_NO_SPACES_RE = re.compile("([\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]+)")
 
 
 def _content_tokens(text: str) -> str:
-    """Lowercased content words (stopwords removed), space-joined, for the lexical
-    relevance gate. Empty when *text* is all stopwords/punctuation."""
-    return " ".join(t for t in _WORD_RE.findall((text or "").lower())
-                    if t not in _STOPWORDS)
+    """Lowercased content words (stopwords and the small words of the language *text* is
+    in removed), space-joined, for the lexical relevance gate; an underscore separates
+    words. In scripts without spaces two neighbouring characters are a word; hiragana and
+    other words of one or two letters that are not ASCII are left out. Empty when *text* is
+    all stopwords/punctuation."""
+    small = _STOPWORDS | small_words(telling_words(text))
+    words: list[str] = []
+    for word in re.findall(r"\w+", (text or "").lower().replace("_", " ")):
+        for part in _NO_SPACES_RE.split(_HIRAGANA_RE.sub(" ", word)):
+            if _NO_SPACES_RE.fullmatch(part):
+                words.extend(part[i:i + 2] for i in range(len(part) - 1))
+            else:
+                words.extend(w for w in part.split() if w not in small and (w.isascii() or len(w) > 2))
+    return " ".join(words)
 
 
 def _embed_fn():
@@ -136,18 +148,31 @@ class Episode:
     # lessons it recalled, and what targeted forget/restore address. Assigned by
     # add(); derived on load for a record written before ids existed.
     id: str = ""
-    # How many near-identical predecessors this record absorbed. Raises the
+    # How many earlier records with the same words this one replaced. Raises the
     # record's value at eviction time.
     merged: int = 0
+    # Stored fields this version does not know, written back as they were. No
+    # annotation: not a dataclass field.
+    extra = {}
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        return {**self.extra, **asdict(self)}
 
     @classmethod
     def from_dict(cls, data: dict) -> Episode:
-        # Keep only known fields so a forward-compat record with extra keys loads.
+        # A record with extra keys loads; they are kept in ``extra``. One with a value
+        # of the wrong kind raises TypeError or ValueError.
         known = set(cls.__dataclass_fields__)        # type: ignore[attr-defined]
         ep = cls(**{k: v for k, v in data.items() if k in known})
+        ep.extra = {k: v for k, v in data.items() if k not in known}
+        ep.files = ep.files or []
+        for k in ("task", "outcome", "summary", "what_worked", "what_failed", "lesson", "id"):
+            setattr(ep, k, getattr(ep, k) or "")
+            if not isinstance(getattr(ep, k), str):
+                raise TypeError(f"{k} is not a text")
+        if not isinstance(ep.files, list) or not all(isinstance(f, str) for f in ep.files):
+            raise TypeError("files is not a list of texts")
+        ep.ts, ep.merged, ep.turns = float(ep.ts or 0), int(ep.merged or 0), int(ep.turns or 0)
         if not ep.id:
             # A record stored before ids existed still needs one. The derivation is
             # pure content, so the same record always resolves to the same id
@@ -175,15 +200,56 @@ def _derive_id(ep: Episode) -> str:
         "%.6f" % (ep.ts or 0.0), ep.task or "", ep.summary or "",
         ep.what_worked or "", ep.what_failed or "", ep.lesson or "",
     ])
-    return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:12]
+    return hashlib.sha1(raw.encode("utf-8", "surrogatepass")).hexdigest()[:12]
+
+
+def _words(fields: dict) -> tuple:
+    """What two episodes, given as their *fields*, must have in common to be the same
+    one: every text, word for word. Only the spacing may differ."""
+    return tuple(" ".join(str(fields.get(k) or "").split()) for k in (
+        "task", "outcome", "summary", "what_worked", "what_failed", "lesson"))
+
+
+def _whole(text: str) -> str:
+    """*text* with every half of a surrogate pair (half an emoji) replaced by U+FFFD;
+    two halves that belong together become their character."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
+    return text
+
+
+def _record(line: str) -> Optional[dict]:
+    """The JSON object in *line*, its text ``_whole``; None when there is none that can
+    be read."""
+    if UNDECODED_BYTE.search(line):
+        return None
+    try:
+        rec = json.loads(line)
+        if "\\ud" in line.lower():
+            rec = json.loads(_whole(json.dumps(rec, ensure_ascii=False)))
+    except (ValueError, RecursionError):
+        return None
+    return rec if isinstance(rec, dict) else None
+
+
+def _episode(record: Optional[dict]) -> Optional[Episode]:
+    """The episode in *record*, None when it holds none."""
+    try:
+        return None if record is None else Episode.from_dict(record)
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        return None
+
+
+def _line(record: dict) -> str:
+    """*record* as one line, its text ``_whole``."""
+    return _whole(dumps_line(record))
 
 
 def _dedup_signature(ep: Episode) -> str:
-    """The content-word text near-duplicate detection compares.
-
-    Task AND distilled lesson: a duplicate restates both. Comparing the lesson
-    alone would collapse two different tasks that happened to yield the same
-    generic advice."""
+    """The content-word text consolidate() compares to find related lessons: task
+    AND distilled lesson."""
     return _content_tokens(" ".join(p for p in (ep.task, ep.lesson or ep.summary)
                                     if p))
 
@@ -227,26 +293,6 @@ def _episode_value(ep: Episode, now: float) -> float:
     return imp * math.exp(-age_days / _VALUE_TAU_DAYS)
 
 
-def _absorb(new: Episode, dupes: list) -> None:
-    """Fold near-identical predecessors *dupes* into *new*, in place.
-
-    *new* keeps its own (newer) wording, but INHERITS any field the newer
-    reflection left blank and the union of the file lists, so collapsing a
-    restatement never loses evidence the older record happened to carry. The merge
-    count it accumulates is what makes a repeatedly-relearned lesson outrank a
-    one-off at eviction time."""
-    for d in dupes:
-        for f in ("summary", "what_worked", "what_failed", "lesson"):
-            if not getattr(new, f) and getattr(d, f):
-                setattr(new, f, getattr(d, f))
-        for p in (d.files or []):
-            if p not in new.files:
-                new.files.append(p)
-    # The field loop above carries a failed predecessor's what_failed into a later
-    # successful restatement. The merged record's OUTCOME stays the newer one's.
-    new.merged += sum(1 + max(0, d.merged) for d in dupes)
-
-
 def _episodes_root() -> Path:
     """The episodes data dir, resolved at call time so a test that monkeypatches
     the home dir is honoured."""
@@ -259,35 +305,18 @@ def _key_for(cwd: Path) -> str:
 
     A hash (not the raw path) keeps the filename short, filesystem-safe, and free
     of any local path detail."""
-    return hashlib.sha1(str(Path(cwd).resolve()).encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha1(str(Path(cwd).resolve()).encode("utf-8", "surrogatepass")).hexdigest()[:16]
 
 
-# Per-project-file locks. add()/forget()/restore()/consolidate() each do
-# all() -> mutate -> _write_all(), so two stores for the SAME project have to be
-# serialised or the loser's write is clobbered outright. Keyed by the resolved
-# log file path, so two stores pointing at the same file (including a test's
-# custom root=) share one lock; an RLock, because restore() calls add() on the
-# same key from the same thread.
-#
-# Per-process only: a CLI invocation racing a running server is two OS processes
-# and they do not see each other's lock. Every write is temp+replace under a
-# per-(pid, thread) unique temp name (see _tmp_for), so the residual risk is a
-# lost update, not a half-written log.
+# Per-project-file locks inside this process, keyed by the resolved log file path,
+# so two stores pointing at the same file (including a test's custom root=) share
+# one. Every read-mutate-write also holds the lock across processes, see
+# EpisodeStore._locked.
 _STORE_LOCKS = NamespaceLockRegistry()
 
 
 def _store_lock(file_path: Path):
     return _STORE_LOCKS.get(str(file_path))
-
-
-def _tmp_for(path: Path) -> Path:
-    """A temp-file name unique to this (process, thread), like
-    storekit.atomic_write's. The per-store lock above serialises writers INSIDE one
-    process, but two localm processes touching the same project would otherwise
-    both write and rename the same fixed ``<name>.tmp``, so one could replace the
-    target with the other's half-written body - corrupting the very log the lock
-    exists to protect. A unique name makes that impossible even unserialised."""
-    return path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
 
 
 class EpisodeStore:
@@ -297,9 +326,11 @@ class EpisodeStore:
         self.cwd = Path(cwd)
         base = Path(root).resolve() if root is not None else _episodes_root()
         self._file = base / f"{_key_for(self.cwd)}.jsonl"
-        # What the LAST add() did to the log, for the caller to report.
+        # What the LAST add() took out of the log, for the caller to report.
         self.last_evicted: list = []
         self.last_merged: list = []
+        # Set by add(): False when the episodes that were to go are still in the log,
+        # because a file could not be written.
         self.last_archive_ok: bool = True
         # Set by forgotten(): False when the archive sidecar EXISTS but could not be
         # read, as distinct from a genuinely empty archive.
@@ -318,106 +349,66 @@ class EpisodeStore:
         (merged, evicted at the cap, or forgotten by id) lands here first."""
         return self._file.with_suffix(".forgotten.jsonl")
 
+    @contextlib.contextmanager
+    def _locked(self):
+        """This project's store for one read-mutate-write, against other threads and
+        other localm processes. Not reentrant."""
+        with _store_lock(self._file):
+            self._file.parent.mkdir(parents=True, exist_ok=True)
+            with store_lock(self._file):
+                yield
+
+    def _rows(self) -> list:
+        """``(line, episode)`` for every line of the log, oldest first; the episode is
+        None for a line that cannot be read. Raises OSError when the file cannot be
+        read."""
+        rows = [(line, _episode(_record(line))) for line in read_lines(self._file)]
+        damaged = sum(1 for _line_, ep in rows if ep is None)
+        if damaged:
+            from localm.debuglog import logger
+            logger.warning("episodic memory: %d line(s) of %s cannot be read; they are "
+                           "kept as they are", damaged, self._file.name)
+        return rows
+
     def all(self) -> list:
-        """Every stored episode, oldest first. Malformed lines are skipped (a
-        partial write must not break recall). Retries with backoff on a transient
-        PermissionError: on Windows, a concurrent add()'s atomic replace can
-        momentarily deny an open of the same path while the rename is in flight."""
-        if not self._file.is_file():
-            return []
-        text = None
-        for delay in (*_PERMISSION_RETRY_DELAYS, None):
-            try:
-                text = self._file.read_text(encoding="utf-8")
-                break
-            except FileNotFoundError:
-                return []          # removed/replaced between the is_file() check and the read
-            except PermissionError:
-                if delay is None:
-                    raise
-                time.sleep(delay)
-        out: list = []
-        # split_jsonl, NOT str.splitlines(): JSONL is delimited by line feed only,
-        # while splitlines() also breaks on U+0085/U+2028/U+2029, which
-        # json.dumps(ensure_ascii=False) writes raw.
-        for line in split_jsonl(text):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-                if isinstance(rec, dict):
-                    out.append(Episode.from_dict(rec))
-            except (ValueError, TypeError, RecursionError):
-                continue
-        return out
+        """Every stored episode, oldest first. A line that cannot be read is left out
+        here and stays in the file."""
+        return [ep for _line_, ep in self._rows() if ep is not None]
 
-    def _write_all(self, eps: list) -> None:
-        """Persist *eps* (oldest first) as the whole log. Written atomically (temp
-        + replace) so a crash mid-write cannot corrupt it. Retries with backoff on
-        a transient PermissionError: on Windows, a concurrent reader with the
-        destination open can momentarily deny the rename."""
-        self._file.parent.mkdir(parents=True, exist_ok=True)
-        # dumps_lines escapes the line-break-alikes (U+0085/U+2028/U+2029) that
-        # json.dumps(ensure_ascii=False) would otherwise emit raw.
-        body = dumps_lines(e.to_dict() for e in eps)
-        tmp = _tmp_for(self._file)
-        tmp.write_text(body + "\n", encoding="utf-8")
-        for delay in (*_PERMISSION_RETRY_DELAYS, None):
-            try:
-                tmp.replace(self._file)
-                break
-            except PermissionError:
-                if delay is None:
-                    raise
-                time.sleep(delay)
-
-    def _archive(self, episodes: list, reason: str) -> bool:
-        """Append *episodes* to the capped ``.forgotten.jsonl`` sidecar BEFORE
-        they leave the live log, so a drop is recoverable.
-
-        Returns True when persisted, or when there was nothing to archive. On
-        failure it returns False and the caller logs and proceeds."""
+    def _archive(self, episodes: list, reason: str) -> None:
+        """Append *episodes* to the ``.forgotten.jsonl`` sidecar BEFORE they leave the
+        live log. One whose copy is already there is not added again. Raises OSError,
+        with nothing archived, when the copies cannot be written: the episodes have to
+        stay."""
         if not episodes:
-            return True
+            return
+        af = self.archive_path
+        lines = read_lines(af)
+        staying = lines[-max(1, _ARCHIVE_MAX - len(episodes)):]
+        have = {repr((r.get("id"), r.get("ts"))) for r in map(_record, staying) if r}
+        now = time.time()
+        new = [_line({**e.to_dict(), "forgotten_at": now, "reason": reason})
+               for e in episodes if repr((e.id, e.ts)) not in have]
+        append_lines(af, new)
+
+    def _rewrite(self, lines: list) -> None:
+        """Replace the log with *lines*. Only then the archive loses its oldest lines
+        past ``_ARCHIVE_MAX``, so a refused change costs no dropped episode."""
+        write_lines(self._file, lines)
         try:
-            af = self.archive_path
-            prior = []
-            if af.is_file():
-                # split_jsonl, NOT str.splitlines(): the archive is delimited by
-                # line feed only.
-                text = retry_refused(lambda: af.read_text(encoding="utf-8"), path=af)
-                prior = [ln for ln in split_jsonl(text) if ln.strip()]
-            now = time.time()
-            # dumps_line, NOT json.dumps: escapes the same line-break-alikes on the
-            # way out, so an archived episode cannot be split by a line reader.
-            new = [dumps_line({**e.to_dict(), "forgotten_at": now, "reason": reason})
-                   for e in episodes]
-            lines = (prior + new)[-_ARCHIVE_MAX:]
-            af.parent.mkdir(parents=True, exist_ok=True)
-            tmp = _tmp_for(af)
-            tmp.write_text("\n".join(lines) + "\n", encoding="utf-8")
-            for delay in (*_PERMISSION_RETRY_DELAYS, None):
-                try:
-                    tmp.replace(af)
-                    break
-                except PermissionError:
-                    if delay is None:
-                        raise
-                    time.sleep(delay)
-            return True
+            kept = read_lines(self.archive_path)
+            if len(kept) > _ARCHIVE_MAX:
+                write_lines(self.archive_path, kept[-_ARCHIVE_MAX:])
         except OSError as e:
             from localm.debuglog import logger
-            logger.warning(
-                "episodic memory: could not archive %d dropped episode(s) (%s): "
-                "%s; they are being removed WITHOUT a recovery copy",
-                len(episodes), reason, e)
-            return False
+            logger.debug("episodic memory: %s could not be cut to its limit now (%s); "
+                         "the next change tries again", self.archive_path.name, e)
 
     def forgotten(self) -> list:
         """Everything this store has dropped, oldest first, as raw dicts carrying
-        their ``forgotten_at`` and ``reason``. Malformed lines are skipped, exactly
-        like all(): a partial write must not break recovery either.
+        their ``forgotten_at`` and ``reason``. Lines that cannot be read are left out,
+        like in all(), and so is the copy of an episode that is still in the log
+        because taking it out failed.
 
         Sets ``last_forgotten_ok`` to False when the archive EXISTS but could not
         be read (as opposed to genuinely absent/empty), so a caller like the CLI
@@ -428,9 +419,7 @@ class EpisodeStore:
         if not af.is_file():
             return []
         try:
-            text = retry_refused(lambda: af.read_text(encoding="utf-8"), path=af)
-        except FileNotFoundError:
-            return []                    # removed between the check and the read
+            lines = read_lines(af)
         except OSError as e:
             # ABSENT and UNREADABLE are different: warn and flag rather than
             # returning an empty list as if nothing had been archived.
@@ -439,183 +428,147 @@ class EpisodeStore:
                            "(%s); recovery list is INCOMPLETE", e)
             self.last_forgotten_ok = False
             return []
-        out: list = []
-        # split_jsonl, NOT str.splitlines(): the archive is delimited by line feed
-        # only, and splitlines() would also break on U+0085/U+2028/U+2029.
-        for line in split_jsonl(text):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except (ValueError, RecursionError):
-                continue
-            if isinstance(rec, dict):
-                out.append(rec)
-        return out
+        rows = [r for r in map(_record, lines) if r is not None and _episode(r) is not None]
+        if len(rows) < len(lines):
+            from localm.debuglog import logger
+            logger.warning("episodic memory: %d line(s) of %s cannot be read; they are "
+                           "kept as they are", len(lines) - len(rows), af.name)
+        try:
+            live = {repr((e.id, e.ts)) for e in self.all()}
+        except OSError:
+            return rows
+        return [r for r in rows if repr((r.get("id"), r.get("ts"))) not in live]
 
     def add(self, ep: Episode, *, dedup: bool = True) -> Episode:
-        """Store *ep*, running the episode lifecycle: merge a near-identical
-        restatement into it, then evict by VALUE (not arrival order) at the cap,
-        archiving anything dropped first.
+        """Store *ep*: append it to the log, then take out an earlier episode with the
+        same words and, over the cap, the ones of least VALUE (not the oldest),
+        archiving each first.
 
-        What the write did is left on ``last_merged`` / ``last_evicted`` /
-        ``last_archive_ok`` and logged, so an eviction is reportable. *dedup* is
-        False only for restore(), where collapsing the record back into the one
-        that superseded it would undo the restore.
+        The append alone saves the lesson; OSError is raised when it fails. When a
+        file cannot be written after that, the others stay in the log, and the next
+        add() tries again. What was taken out is left on ``last_merged`` /
+        ``last_evicted``, a failure on ``last_archive_ok``. *dedup* False keeps an
+        episode with the same words."""
+        with self._locked():
+            return self._add(ep, dedup=dedup)
 
-        The whole read-mutate-write sequence runs under this project's lock (see
-        _store_lock), so a concurrent add() elsewhere cannot clobber it."""
-        with _store_lock(self._file):
-            eps = self.all()
-            now = time.time()
-            ep.files = list(ep.files or [])
-            if not ep.ts:
-                ep.ts = now
+    def _add(self, ep: Episode, *, dedup: bool = True, keep: bool = False) -> Episode:
+        """``add`` under the lock the caller holds. With *keep* the cap never takes
+        out *ep* itself."""
+        self.last_archive_ok, self.last_merged, self.last_evicted = True, [], []
+        rows = self._rows()
+        now = time.time()
+        ep.files = list(ep.files or [])
+        if not ep.ts:
+            ep.ts = now
+        # The caller's object gets the text and the id as they are stored.
+        vars(ep).update(vars(Episode.from_dict(_record(_line(ep.to_dict())) or {})))
 
-            merged: list = []
-            if dedup:
-                sig = _dedup_signature(ep)          # hoisted: compared against every episode
-                kept = []
-                for e in eps:
-                    if _similarity(_dedup_signature(e), sig) >= _DEDUP_RATIO:
-                        merged.append(e)
-                    else:
-                        kept.append(e)
-                if merged:
-                    _absorb(ep, merged)
-                eps = kept
+        words = _words(vars(ep))
+        merged = [e for _line_, e in rows
+                  if dedup and e is not None and _words(vars(e)) == words]
+        for d in merged:
+            ep.files += [p for p in (d.files or []) if p not in ep.files]
+            ep.merged = max(ep.merged, 1 + d.merged)
 
-            if not ep.id:
-                ep.id = _derive_id(ep)
-            taken = {e.id for e in eps if e.id}
-            if ep.id in taken:                      # same content AND timestamp; keep ids unique
-                base, n = ep.id[:10], 1
-                while ep.id in taken:
-                    ep.id = "%s-%d" % (base, n)
-                    n += 1
+        taken = {e.id for _line_, e in rows if e is not None}
+        if ep.id in taken:                      # same content AND timestamp; keep ids unique
+            base, n = ep.id[:10], 1
+            while ep.id in taken:
+                ep.id = "%s-%d" % (base, n)
+                n += 1
 
-            eps.append(ep)
-            evicted: list = []
-            if len(eps) > _MAX_EPISODES:
-                # Rank by value, newest-first on a tie, and keep the top N. The
-                # survivors are written back in their original CHRONOLOGICAL order.
-                order = sorted(range(len(eps)),
-                               key=lambda i: (-_episode_value(eps[i], now), -i))
-                keep = set(order[:_MAX_EPISODES])
-                evicted = [e for i, e in enumerate(eps) if i not in keep]
-                eps = [e for i, e in enumerate(eps) if i in keep]
+        line = _line(ep.to_dict())
+        append_lines(self._file, [line])
+        rows.append((line, ep))
 
-            # Archive BEFORE the live log loses them, per reason, so the sidecar
-            # records why each one went.
-            ok_m = self._archive(merged, "merged")
-            ok_e = self._archive(evicted, "cap")
-            self.last_archive_ok = ok_m and ok_e
+        gone = {id(e) for e in merged}
+        live = [e for _line_, e in rows if e is not None and id(e) not in gone]
+        evicted: list = []
+        if len(live) > _MAX_EPISODES:
+            # Rank by value, newest-first on a tie, and keep the top N.
+            order = sorted(range(len(live)),
+                           key=lambda i: (not (keep and live[i] is ep),
+                                          -_episode_value(live[i], now), -i))
+            evicted = [live[i] for i in sorted(order[_MAX_EPISODES:])]
+        gone |= {id(e) for e in evicted}
+        if gone:
+            from localm.debuglog import logger
+            try:
+                self._archive(merged, "merged")
+                self._archive(evicted, "cap")
+                self._rewrite([ln for ln, e in rows if id(e) not in gone])
+            except OSError as e:
+                logger.warning("episodic memory: the lesson is saved, but %d older "
+                               "episode(s) could not be archived and taken out of the "
+                               "log, so they stay (%s)", len(gone), e)
+                self.last_archive_ok = False
+                return ep
             self.last_merged, self.last_evicted = merged, evicted
-            self._write_all(eps)
-            if merged or evicted:
-                from localm.debuglog import logger
-                logger.debug(
-                    "episodic memory: %d merged as restatements, %d evicted at the "
-                    "%d cap%s", len(merged), len(evicted), _MAX_EPISODES,
-                    "" if self.last_archive_ok else " (ARCHIVE FAILED - not recoverable)")
-            return ep
+            logger.debug("episodic memory: %d with the same words replaced, %d evicted "
+                         "at the %d cap", len(merged), len(evicted), _MAX_EPISODES)
+        return ep
 
     def forget(self, episode_id: str) -> bool:
-        """Drop ONE episode by id - what stable ids are for. Returns False when no
-        episode has that id. The removed record is archived like any other drop so
-        an accidental forget is recoverable; clear() is the erase-everything path
-        and takes the archive with it.
-
-        Locked like add() (see _store_lock): a concurrent add()/restore() on the
-        same project cannot read a stale pre-forget snapshot and write it back,
-        which would silently resurrect the very episode this just dropped."""
-        with _store_lock(self._file):
-            eps = self.all()
-            gone = [e for e in eps if e.id == episode_id]
+        """Drop ONE episode by id, archiving it first. Returns False when no episode has
+        that id. Raises OSError, with the log unchanged, when a file could not be read
+        or written. clear() is the erase-everything path and takes the archive with
+        it."""
+        if not self._file.is_file():
+            return False
+        with self._locked():
+            rows = self._rows()
+            gone = [e for _line_, e in rows if e is not None and e.id == episode_id]
             if not gone:
                 return False
-            self.last_archive_ok = self._archive(gone, "forget")
-            self._write_all([e for e in eps if e.id != episode_id])
+            self._archive(gone, "forget")
+            self._rewrite([ln for ln, e in rows if e is None or e.id != episode_id])
             return True
 
     def restore(self, episode_id: str) -> Optional[Episode]:
         """Put an archived episode back into the live log, or None when the archive
-        has no such id.
+        has no such id. Raises OSError, with the log unchanged, when it cannot be read
+        or written.
 
         The restored copy keeps its id (so an old citation still resolves) but is
-        re-stamped to now: the user is re-asserting this lesson TODAY, and leaving
-        the original age on it would let the very decay that evicted it evict it
-        again on the next write, making restore a silent no-op. Dedup is skipped
-        for the same reason - a record superseded by a restatement must not be
-        folded straight back into it.
-
-        Locked across the WHOLE method (see _store_lock), not just the add() it
-        calls: this does its own read-modify-write of the archive on top of that
-        add (re-entering the same RLock harmlessly), and a writer interleaved
-        anywhere in that span could resurrect what was just forgotten or discard
-        the recovery copies add() had only just written for what it evicted."""
-        with _store_lock(self._file):
-            self.last_restore_archive_ok = True
+        re-stamped to now. It is not compared with the other episodes, and a full log
+        drops another one for it. The whole method runs under the store's lock."""
+        self.last_forgotten_ok = self.last_restore_archive_ok = True
+        if not self.archive_path.is_file():
+            return None
+        with self._locked():
             rows = self.forgotten()
             hit = next((r for r in reversed(rows) if r.get("id") == episode_id), None)
             if hit is None:
                 return None
-            # Exactly which archive entries this restore supersedes, pinned by
-            # (id, forgotten_at) rather than by id alone: the add() below can evict
-            # the restored record again and write a new recovery copy under the same
-            # id, which must survive.
-            superseded = {(r.get("id"), r.get("forgotten_at")) for r in rows
-                          if r.get("id") == episode_id}
-            live = {e.id for e in self.all()}
-            if episode_id in live:
-                # Already live: a previous restore put it back but could not clean
-                # the archive, so this is a retry. Re-adding would append a second
-                # copy under a mangled id, so skip the add and reconcile the archive.
-                ep = next(e for e in self.all() if e.id == episode_id)
-            else:
-                data = {k: v for k, v in hit.items()
-                        if k not in ("forgotten_at", "reason")}
-                ep = Episode.from_dict(data)
+            # An id alone can stand for two different episodes.
+            back = (episode_id, _words(hit))
+            ep = next((e for e in self.all() if (e.id, _words(vars(e))) == back), None)
+            if ep is None:
+                ep = Episode.from_dict({k: v for k, v in hit.items()
+                                        if k not in ("forgotten_at", "reason")})
                 ep.ts = time.time()
-                self.add(ep, dedup=False)
-            # It is live again, so drop it from the archive. Re-read the archive
-            # first: the add() above can have pushed the store over the cap and
-            # archived whatever it evicted.
-            rows_after = self.forgotten()
-            if not self.last_forgotten_ok:
-                # The re-read FAILED, so rows_after is an empty stand-in rather
-                # than an empty archive, and rewriting from it would erase every
-                # remaining recovery copy. Skip the rewrite and warn: the restored
-                # episode is live, but stays listed as forgotten until a later
-                # restore of the same id reconciles it.
-                from localm.debuglog import logger
+                self._add(ep, dedup=False, keep=True)
+            # It is live again, so drop it from the archive, read again after the
+            # _add() above. Every other line stays as it is.
+            from localm.debuglog import logger
+            try:
+                lines = read_lines(self.archive_path)
+            except OSError as e:
                 logger.warning(
-                    "episodic memory: archive unreadable after restoring %s; "
-                    "leaving the archive untouched rather than rewriting it from "
-                    "an empty read (%s stays listed as forgotten until a later "
-                    "restore of the same id reconciles it)", episode_id, episode_id)
+                    "episodic memory: archive unreadable after restoring %s (%s); it is "
+                    "left untouched, and %s stays listed as forgotten until a later "
+                    "restore of the same id reconciles it", episode_id, e, episode_id)
                 self.last_restore_archive_ok = False
                 return ep
-            # Drop only the entries this restore supersedes, NOT every row sharing
-            # the id: a recovery copy add() just wrote has to survive.
-            keep = [r for r in rows_after
-                    if (r.get("id"), r.get("forgotten_at")) not in superseded]
+            keep = [ln for ln in lines if (r := _record(ln)) is None
+                    or (r.get("id"), _words(r)) != back]
             try:
-                # temp + replace, like every other write here. dumps_line escapes
-                # the same line-break-alikes as _archive() for the entries carried
-                # forward.
-                af = self.archive_path
-                tmp = _tmp_for(af)
-                tmp.write_text(
-                    "".join(dumps_line(r) + "\n" for r in keep),
-                    encoding="utf-8")
-                tmp.replace(af)
+                write_lines(self.archive_path, keep)
             except OSError as e:
                 # The episode IS live, so the restore succeeded; the archive just
                 # still lists it. Flagged for the caller.
                 self.last_restore_archive_ok = False
-                from localm.debuglog import logger
                 logger.warning("episodic memory: archive rewrite after restoring %s "
                                "failed (%s); it is live but still listed as "
                                "forgotten", episode_id, e)
@@ -626,7 +579,7 @@ class EpisodeStore:
         sidecar keyed by a content hash so they are recomputed only when the
         episodes change (a new episode, or the cap dropping the oldest)."""
         import hashlib
-        h = hashlib.sha1("\x00".join(texts).encode("utf-8")).hexdigest()
+        h = hashlib.sha1("\x00".join(texts).encode("utf-8", "surrogatepass")).hexdigest()
         vf = self._file.with_suffix(".vec.json")
         if vf.is_file():
             try:
@@ -642,9 +595,7 @@ class EpisodeStore:
         if not vecs or len(vecs) != len(texts):
             return None
         try:
-            tmp = _tmp_for(vf)
-            tmp.write_text(json.dumps({"hash": h, "vectors": vecs}), encoding="utf-8")
-            tmp.replace(vf)
+            atomic_write(vf, json.dumps({"hash": h, "vectors": vecs}))
         except OSError:
             pass
         return vecs
@@ -675,12 +626,16 @@ class EpisodeStore:
             except Exception:
                 qv = None
             evs = self._vectors(texts, ef) if qv else None
+            from localm.memory.store import english_only
+            asked = telling_words(task) if english_only(ef) else None
             if evs and all(len(v) == len(qv) for v in evs if v):
                 # Reuse the memory library's cosine. Guarded so a missing or
                 # renamed helper degrades recall to lexical-only instead of raising.
                 try:
                     from localm.memory.store import _cosine
-                    cos = [(_cosine(qv, v) if v else 0.0) for v in evs]
+                    cos = [(_cosine(qv, v) if v and not (
+                        asked is not None and foreign_language(asked | telling_words(t))) else 0.0)
+                           for v, t in zip(evs, texts, strict=True)]
                 except Exception:
                     cos = []
 
@@ -705,9 +660,10 @@ class EpisodeStore:
         """Erase everything this project remembers, ARCHIVE INCLUDED.
 
         The archive goes too, so no lesson text survives in a sidecar."""
-        self._file.unlink(missing_ok=True)
-        self._file.with_suffix(".vec.json").unlink(missing_ok=True)
-        self.archive_path.unlink(missing_ok=True)
+        with self._locked():
+            self._file.unlink(missing_ok=True)
+            self._file.with_suffix(".vec.json").unlink(missing_ok=True)
+            self.archive_path.unlink(missing_ok=True)
 
 
 def render_for_prompt(episodes: list):
@@ -796,16 +752,15 @@ def _build_consolidate_prompt(members: list):
 
 def consolidate(store: EpisodeStore, *, complete: Callable[[str], str],
                 max_groups: int = 5, group_max: int = 6) -> dict:
-    """OPT-IN: ask a model to merge RELATED (not near-identical) lessons into one.
+    """OPT-IN: ask a model to merge RELATED lessons into one.
 
-    Never automatic - not on a timer, not at session close. Near-identical
-    records are already collapsed deterministically by add(); this only touches
-    the looser related band, and it ARCHIVES every input, so a merge it gets
-    wrong is reversible via restore().
+    Never automatic - not on a timer, not at session close. It ARCHIVES every
+    input, so a merge it gets wrong is reversible via restore(). Raises OSError, with
+    the log unchanged, when a file could not be read or written.
 
-    Returns a report ({groups, merged, replaced, skipped, archived, warning}) so
+    Returns a report ({groups, merged, replaced, skipped, archived}) so
     the caller can tell the user what happened. A group whose merge comes back
-    unusable is LEFT ALONE, never dropped."""
+    unusable, or that lost a lesson meanwhile, is LEFT ALONE, never dropped."""
     from localm.debuglog import logger
     eps = store.all()
     out = {"groups": 0, "merged": 0, "replaced": 0, "skipped": 0, "archived": 0}
@@ -816,8 +771,7 @@ def consolidate(store: EpisodeStore, *, complete: Callable[[str], str],
     if not groups:
         return out
 
-    consumed: set = set()
-    produced: list = []
+    produced: list = []                 # (merged episode, ids of its members)
     for g in groups:
         members = [eps[i] for i in g[:group_max]]
         try:
@@ -855,27 +809,25 @@ def consolidate(store: EpisodeStore, *, complete: Callable[[str], str],
             ts=max((m.ts or 0.0) for m in members) or time.time(),
             merged=sum(1 + max(0, m.merged) for m in members) - 1,
         )
-        produced.append(merged_ep)
-        consumed.update(g[:group_max])
-        out["merged"] += 1
-        out["replaced"] += len(members)
+        produced.append((merged_ep, {m.id for m in members}))
 
     if not produced:
         return out
-    # Apply under the lock, reconciled BY ID. The model calls above ran OFF the
-    # lock, so the *eps* snapshot may be stale by now: re-read fresh here and drop
-    # the consumed records by id rather than by their index into the old snapshot.
-    consumed_ids = {eps[i].id for i in consumed if eps[i].id}
-    with _store_lock(store._file):
-        current = store.all()
-        # Archive only what is still live: a record evicted during the model
-        # window is already archived by whoever dropped it.
-        archived = [e for e in current if e.id in consumed_ids]
-        ok = store._archive(archived, "consolidated")
-        out["archived"] = len(archived) if ok else 0
-        survivors = [e for e in current if e.id not in consumed_ids]
-        taken = {e.id for e in survivors if e.id}
-        for m in produced:
+    # Apply under the lock, reconciled BY ID: the model calls above ran OFF the
+    # lock, so the log is read again here.
+    with store._locked():
+        rows = store._rows()
+        live = {e.id for _line_, e in rows if e is not None}
+        ready = [(m, ids) for m, ids in produced if ids <= live]
+        out["skipped"] += len(produced) - len(ready)
+        if not ready:
+            return out
+        consumed = set().union(*(ids for _m, ids in ready))
+        inputs = [e for _line_, e in rows if e is not None and e.id in consumed]
+        store._archive(inputs, "consolidated")
+        rows = [(ln, e) for ln, e in rows if e is None or e.id not in consumed]
+        taken = set(live)
+        for m, _ids in ready:
             m.id = _derive_id(m)
             if m.id in taken:
                 base, n = m.id[:10], 1
@@ -883,12 +835,11 @@ def consolidate(store: EpisodeStore, *, complete: Callable[[str], str],
                     m.id = "%s-%d" % (base, n)
                     n += 1
             taken.add(m.id)
-        survivors.extend(produced)
-        survivors.sort(key=lambda e: e.ts or 0.0)      # keep the log a timeline
-        store._write_all(survivors)
-    if not ok:
-        out["warning"] = ("%d lesson(s) were merged but could NOT be archived; "
-                          "that merge is not reversible" % len(archived))
+            rows.append((_line(m.to_dict()), m))
+        # keep the log a timeline
+        rows.sort(key=lambda r: (r[1].ts or 0.0) if r[1] is not None else 0.0)
+        store._rewrite([ln for ln, _e in rows])
+        out.update(merged=len(ready), replaced=len(inputs), archived=len(inputs))
     return out
 
 

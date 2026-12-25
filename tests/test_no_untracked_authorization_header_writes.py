@@ -104,6 +104,13 @@ latter would flag these two as violations:
                                  sent through the same host-pinned
                                  safe_fetch_bytes.
 
+  localm/web_retrieval/services.py, _tavily()
+                                 the user's own Tavily key, sent to the fixed
+                                 address of that search service in the service
+                                 table through netpolicy.pinned_request, which
+                                 follows no redirect. Not a localm route, so
+                                 the owner key does not apply.
+
   localm/peer_routing.py, _auth_headers()
                                  the header for forward(), which forwards a
                                  chat/completion request to a SIBLING instance
@@ -218,6 +225,7 @@ _REVIEWED_SITES = {
     ("localm/plugins/gui/cli.py", "_mount_remote_gui", "f'Bearer {token}'"),
     ("localm/discover.py", "_hf_auth_headers", "f'Bearer {token}'"),
     ("localm/model_manager/sources.py", "_civitai_get", "f'Bearer {api_key}'"),
+    ("localm/web_retrieval/services.py", "_tavily", "f'Bearer {key}'"),
     ("localm/peer_routing.py", "_auth_headers", "f'Bearer {api_key}'"),
     ("localm/media/koboldcpp/server.py", "_Server.request", "'Bearer ' + self.password"),
     ("localm/gpu_registry.py", "_get_status", "f'Bearer {token}'"),

@@ -996,7 +996,7 @@ class TestPausedLoadKeepsNativeLinesOffTheTerminal:
         log = tmp_path / "debug.log"
         monkeypatch.setattr(
             debuglog, "native_stderr_target",
-            lambda: os.open(str(log), os.O_WRONLY | os.O_APPEND | os.O_CREAT))
+            lambda: debuglog.open_log_append(log))
         monkeypatch.setattr("localm.inference.embedder.GGUFEmbedder", embedder_cls)
         params = dict(model_path=model_path, n_gpu_layers=0, n_ctx=512,
                       pooling_type=1)

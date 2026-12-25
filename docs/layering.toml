@@ -51,6 +51,16 @@ role = "Model inference (engine, backends, the HTTP server and its routes) and G
 units = ["inference", "discover"]
 
 [[tier]]
+name = "card-setup"
+role = "The setup for another graphics card in two halves: the parts made ready beside the installed ones, and their exchange during a restart. Above the updater and the runtime setup whose steps it uses, below the engine, whose restart calls it."
+units = ["card_setup"]
+
+[[tier]]
+name = "card-fit"
+role = "Whether the installed runtimes and PyTorch builds use the graphics card of this machine, and the sentences that say so. Above everything it judges, below the engine, whose crash report names the card."
+units = ["card_fit"]
+
+[[tier]]
 name = "jobs"
 role = "The background job manager: job subprocesses, their event stream, the job registry and the exit-time child cleanup. Below the server, the engine and every plugin that reports progress, above the model registry whose progress markers it parses."
 units = ["jobmanager"]
@@ -70,11 +80,22 @@ units = [
 
 [[tier]]
 name = "services"
-role = "Host services composed from one or more platform units: browser sessions over the key store, the cross-install GPU registry over instance discovery, agent memory over the rag store, the self-updater and the proxy client over failure reporting, the native app identity, the remote-model gate, the LOCALM_URL reader over instance discovery, the issue tracker, web retrieval (search providers, page reading and evidence selection) over the network policy."
+role = "Host services composed from one or more platform units: browser sessions over the key store, the cross-install GPU registry over instance discovery, agent memory over the rag store, the self-updater and the proxy client over failure reporting, the native app identity, the remote-model gate, the LOCALM_URL reader over instance discovery, the issue tracker, web retrieval (search providers, page reading and evidence selection) over the network policy, the second local port that gives a browser on this computer its token over the key store, what a command does that the coder started unasked."
 units = [
-    "sessions", "gpu_registry", "memory", "updater", "_apply_update", "_finish_update", "_proxy",
+    "coder_started", "sessions", "gpu_registry", "memory", "updater", "_apply_update", "_finish_update", "_proxy",
     "issue_tracker", "applaunch", "remotegate", "web_retrieval", "config_write", "localm_url",
+    "local_door",
 ]
+
+[[tier]]
+name = "setup"
+role = "What every setup variant asks and installs, as data: the questions with their defaults, the wording of the list of llama.cpp builds, the plugin list. Above the judgement it words, below the services, the runtime installer and the cli that read it."
+units = ["setup_spec"]
+
+[[tier]]
+name = "choice"
+role = "Which of the prebuilt llama.cpp builds fits this machine, judged from the hardware facts below, without any wording."
+units = ["runtime_choice"]
 
 [[tier]]
 name = "platform"
@@ -83,7 +104,6 @@ units = [
     "auth", "audit", "tls", "http_ssl", "netpolicy", "netpin", "netname", "portmux",
     "peer_routing", "selfclient", "instances", "listeners", "gpu_usage", "hwdetect", "linux_gpus",
     "cpu_backend_select", "_torch_gpu_probe", "vram", "appface", "install_manifest", "uv_tool", "update_package", "pyinstall",
-    "setup_spec",
     "globalcmd", "winconsole", "settings_schema", "model_meta", "rag",
     "bugreport", "folder_swap", "vc_runtime", "native_stdio",
 ]
@@ -97,8 +117,8 @@ units = ["model_source_credentials"]
 name = "foundation"
 role = "Primitives that import nothing from localm at module level: configuration, the debug log, the shared console, JSONL helpers, path and text helpers, what a thread is doing from the code it stands on, ELF and PE dependency inspection, the bounded thread pool, the bind-host and listening-socket helpers, scopes, readline privacy, the version, the venv guard, the localm update that waits for an update it handed over, the spawn fix, the standard-stream setup, the multipart upload parser, the transcription output formats, WAV reading, the KV cache element type, the status-bar sampler that tabs subscribe to, the streaming response every route returns, the list of the native runtime's files, localm's wording for the Hugging Face Hub server's warnings, the bug report's log digest (which names the debug log's content logger), the rule for credentials on redirects, the base of the exceptions that end cancelled work."
 units = [
-    "config", "debuglog", "console", "hip_sdk", "jsonl", "jsonreply", "storeformat", "pathsafe", "pathscrub", "thread_places",
-    "textguard", "textnorm", "elf_deps", "pe_deps", "executor", "bindhost", "netlisten", "scopes",
+    "config", "debuglog", "console", "hip_sdk", "rocm_paths", "jsonl", "jsonreply", "storeformat", "pathsafe", "pathscrub", "thread_places",
+    "textguard", "textlang", "textnorm", "elf_deps", "pe_deps", "executor", "bindhost", "netlisten", "scopes",
     "readline_privacy", "_version", "_venvguard", "_update_parent", "_mp_spawn", "stdio", "kv_cache",
     "multipartform", "voice_formats", "wav_audio", "livefeed", "loopback_http",
     "streaming_response", "runtime_files", "hf_output", "credential_redirects",
@@ -112,13 +132,18 @@ units = ["typedtext"]
 
 [[tier]]
 name = "identity"
-role = "Stable model identity: the ID every registry entry carries and the model_refs map a stored reference keeps beside a model name. Stdlib only, so configuration reads and writes references through it."
-units = ["model_ids"]
+role = "Stable model identity: the ID every registry entry carries and the model_refs map a stored reference keeps beside a model name; and whose folder the models folder is. Below configuration, which reads both; above the stores."
+units = ["model_ids", "models_folder"]
 
 [[tier]]
 name = "stores"
 role = "Store mechanics every JSON and JSONL store shares: atomic writes, the checked read that tells a current file from a backup or an unreadable one, the owner-restricted write, and the cross-process store lock whose staleness follows whether the holder is still running. Below configuration, which keeps its settings through it."
 units = ["storekit"]
+
+[[tier]]
+name = "sampler-values"
+role = "The optional samplers' names, defaults, limits and the check of one value. Stdlib only, so configuration takes its defaults, the settings schema its checks and the engine its request fields from one table."
+units = ["sampler_values"]
 
 [[tier]]
 name = "runtime-location"

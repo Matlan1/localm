@@ -36,6 +36,8 @@ def gui(tmp_path, monkeypatch):
     monkeypatch.setattr(mod, "ROOT", tmp_path)
     for name in (mod.STORE_ENV, mod.UV_ENV, mod.UV_INSTALLED_ENV):
         monkeypatch.delenv(name, raising=False)
+    from localm import runtime_location
+    monkeypatch.setattr(runtime_location, "installed_record", runtime_location.Installed)
     return mod
 
 
@@ -559,12 +561,30 @@ def test_an_entry_whose_folder_only_shares_a_prefix_is_left_alone(gui, tmp_path,
     assert old.exists()
 
 
-def test_the_window_lists_the_recommendation_first(gui):
-    offered = [k for _, k, _ in gui.spec.backend_menu("x")[1:-1]]
-    rec = offered[-1]
-    keys = [k for k, _ in gui.backend_choices(rec)]
+def test_the_window_lists_the_recommendation_first(gui, monkeypatch):
+    from localm import hwdetect, runtime_location
+    monkeypatch.setattr(runtime_location, "installed_record", lambda: ("", ""))
+    det = hwdetect.Detection(vendors=["nvidia"])
+    rec = gui.recommended_backend(det)
+    keys = [k for k, _ in gui.backend_choices(det)]
     assert keys[0] == rec and keys.count(rec) == 1
-    assert sorted(keys[:-1]) == sorted(offered) and keys[-1] == "own"
+    assert sorted(keys[:-1]) == sorted(gui.spec.offered_backends()) and keys[-1] == "own"
+
+
+def test_a_detection_that_fails_counts_as_a_card_that_was_not_read(gui, monkeypatch):
+    from localm import hwdetect
+
+    def broken(venv=None):
+        raise OSError("no answer")
+    monkeypatch.setattr(hwdetect, "detect", broken)
+    det = gui.detect_machine()
+    assert det.gpu_state == "unknown" and det.probe_error == "no answer"
+
+
+def test_the_window_looks_for_rocm_in_the_venv_it_installs_into(gui, monkeypatch):
+    from localm import hwdetect
+    monkeypatch.setattr(hwdetect, "detect", lambda venv=None: venv)
+    assert gui.detect_machine() == gui.ROOT / ".venv"
 
 
 @pytest.mark.skipif(sys.platform == "darwin", reason="macOS builds no launcher")

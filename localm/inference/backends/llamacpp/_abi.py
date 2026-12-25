@@ -249,6 +249,10 @@ def _fingerprint_moe_layout(raw: bytes) -> Optional[str]:
 _PENALTIES_5ARG_GGML = (0, 18, 1)
 _PENALTIES_4ARG_GGML_BELOW = (0, 18, 0)
 
+# llama_sampler_init_dry lost its n_ctx_train argument inside ggml 0.18.1: every
+# older ggml has the 8-argument form, every newer one the 7-argument form.
+_DRY_ARITY_UNKNOWN_GGML = (0, 18, 1)
+
 
 class _RawParams(ctypes.Structure):
     """A size-agnostic receptacle for a by-value *_default_params() return.
@@ -797,6 +801,50 @@ def penalties_arity(lib: Optional[ctypes.CDLL] = None) -> int:
         else:
             _detected_arity = 0      # ggml 0.18.0 alone straddles it
     return _detected_arity
+
+
+_detected_dry_arity: Optional[int] = None
+
+
+def _installed_by_localm(lib: ctypes.CDLL) -> bool:
+    """True when the folder *lib* was loaded from records a runtime build that
+    ``localm setup-llama`` chose and downloaded; False for the user's own build
+    (``--from``, ``--url``, a hand-placed library) and when nothing is recorded."""
+    from pathlib import Path
+
+    from localm.setup_llama.runtime_dir import _provisioned_backend
+    name = getattr(lib, "_name", None)
+    if not isinstance(name, str) or not name:
+        return False
+    return _provisioned_backend(Path(name).parent) not in (None, "custom")
+
+
+def dry_arity(lib: Optional[ctypes.CDLL] = None) -> int:
+    """Argument count of ``llama_sampler_init_dry``: 7, 8, or 0 = unknown.
+
+    The 8-argument form takes ``int32_t n_ctx_train`` second. The two differ in
+    no symbol, and a call with the wrong one hands the library a length to
+    allocate and a pointer to read from the wrong places, so a caller must not
+    call it on 0. Known only for a runtime ``localm setup-llama`` installed
+    whose ggml version is below or above 0.18.1; 0 for ggml 0.18.1, for a
+    runtime that reports no version, and for the user's own build. Cached per
+    process."""
+    global _detected_dry_arity
+    if _detected_dry_arity is not None:
+        return _detected_dry_arity
+    if lib is None:
+        from ._loader import load_lib
+        lib = load_lib()
+    ver = _ggml_version(lib) if _installed_by_localm(lib) else None
+    if ver is None:
+        _detected_dry_arity = 0
+    elif ver > _DRY_ARITY_UNKNOWN_GGML:
+        _detected_dry_arity = 7
+    elif ver < _DRY_ARITY_UNKNOWN_GGML:
+        _detected_dry_arity = 8
+    else:
+        _detected_dry_arity = 0
+    return _detected_dry_arity
 
 
 def _remember(verdict: AbiVerdict) -> AbiVerdict:

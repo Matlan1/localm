@@ -13,6 +13,7 @@ from typing import Optional, cast
 
 import click
 
+from localm import card_fit
 from localm.audit import mode_at_least_as_private
 
 from .. import model_catalog
@@ -31,6 +32,7 @@ from ..display import (
     print_warning,
     safe_markup,
 )
+from .. import project_checks
 from ..review_guard import classify_sensitive_changes, render_warning
 from ..tools.git import ensure_private_state_ignored
 from .goal import _run_goal_loop
@@ -73,6 +75,7 @@ def _read_input() -> tuple[str, list[str]]:
     lines: list[str] = []
     extra_lines: list[str] = []
     first = True
+    card_fit.say_found()
     while True:
         prompt = "\n[bold green]You[/bold green]: " if first else "[dim]...[/dim] "
         try:
@@ -294,9 +297,25 @@ def _warn_goal_run_sensitive_changes(agent: Agent, before: dict) -> None:
         logger.debug("sensitive-changes warning skipped: %r", e)   # See test_classify_sensitive_changes_tolerates_malformed_entries.
 
 
+def _asks_keep_fixing(agent: Agent) -> bool:
+    """Ask, above the next input line, whether to go on until the tests of the last run
+    pass. Returns whether it was asked: not with a goal of its own, not without a
+    terminal, and not when the person has typed something already."""
+    if (agent.goal_cmd is not None or not agent.may_keep_fixing()
+            or not sys.stdin.isatty() or _stdin_has_buffered_data()):
+        return False
+    names = [name for red in agent._run_end.tests()["red"] for name in red["tests"]]
+    more = f" and {len(names) - 3} more" if len(names) > 3 else ""
+    said = f"Tests fail: {', '.join(names[:3])}{more}" if names else "The last test run did not finish"
+    print_info(f"{said}. Keep fixing? [y/N]")
+    return True
+
+
 def _repl(agent: Agent) -> None:
     _setup_readline(agent)
+    seen = agent._run_end
     while True:
+        asked, seen = agent._run_end is not seen and _asks_keep_fixing(agent), agent._run_end
         try:
             typed, pasted = _read_input()
         except (KeyboardInterrupt, EOFError):
@@ -305,6 +324,10 @@ def _repl(agent: Agent) -> None:
 
         user_input = typed.strip()
         if not user_input and not any(p.strip() for p in pasted):
+            continue
+
+        fixing = asked and not pasted and user_input.lower() in ("y", "yes")
+        if asked and not pasted and user_input.lower() in ("n", "no"):
             continue
 
         if user_input.lower() in ("exit", "quit", "q", "bye"):
@@ -317,7 +340,19 @@ def _repl(agent: Agent) -> None:
             stop = _handle_command(user_input, agent)
             if stop:
                 break
+            _ask_about_jobs(agent)
             continue
+
+        if agent.goal_cmd is not None and agent.goal_detected and not agent.plan_mode:
+            refused = project_checks.goal_refusal(agent, agent.goal_cmd)
+            if refused:
+                print_warning(refused)
+                if agent.quit_requested:
+                    console.print("[dim]Bye.[/dim]")
+                    break
+                if agent.checks_unanswered:
+                    continue
+                agent.goal_cmd = None
 
         attachments = _at_attachments(
             user_input, agent.cwd,
@@ -328,7 +363,9 @@ def _repl(agent: Agent) -> None:
             # The saved checkpoint is not cleared before the turn; the turn
             # itself clears or rewrites it. See
             # test_a_failed_turn_after_an_interrupted_one_keeps_the_saved_progress.
-            if agent.goal_cmd is not None and not agent.plan_mode:
+            if fixing:
+                agent.keep_fixing(interactive=True)
+            elif agent.goal_cmd is not None and not agent.plan_mode:
                 before = {f["path"]: f["writes"] for f in agent.changed_files()}
                 try:
                     if attachments:
@@ -356,6 +393,7 @@ def _repl(agent: Agent) -> None:
             raise
         except Exception as e:
             print_error(f"Agent error: {e}")
+            seen = None if fixing else seen
             import traceback
             if agent.verbose:
                 traceback.print_exc()
@@ -364,10 +402,15 @@ def _repl(agent: Agent) -> None:
             console.print("[dim]Bye.[/dim]")
             break
 
-        # A background job that opened a port during that turn is asked about
-        # now, while the user is at the prompt.
-        from .job_prompt import ask_pending
-        ask_pending(agent)
+        _ask_about_jobs(agent)
+
+
+def _ask_about_jobs(agent: Agent) -> None:
+    """Ask about the background jobs that opened a port and the scheduled jobs that
+    were set up since the last question, while the user is at the prompt."""
+    from .job_prompt import ask_pending, ask_schedules
+    ask_pending(agent)
+    ask_schedules(agent)
 
 
 def _project_path(agent: Agent, arg: str) -> Path:
@@ -397,9 +440,9 @@ def _print_model_list(provider, listed, current: str) -> None:
 def _picked(backend, provider, answer: str, choices: list) -> str:
     """The model *answer* names: a number of *choices*, or a name the provider
     does not refuse. "" with a line saying why when it names none."""
-    if answer.isdigit():
+    if answer.isdecimal():
         if not 1 <= int(answer) <= len(choices):
-            print_warning(f"There is no model number {answer}; /model lists them.")
+            print_warning(f"There is no model number {answer} in the list.")
             return ""
         return choices[int(answer) - 1]
     result = backend.provider_model_check(answer)
@@ -426,11 +469,15 @@ def _remember_model(provider, model: str, private: bool) -> None:
         print_warning(f"The pick was not saved: {e}")
 
 
-def ask_for_model(provider, backend, private: bool) -> str:
-    """List the models the key offers and ask which to use now, until the answer
-    names one. Returns it, remembered unless *private*; "" for a blank answer,
-    an interrupted one, or when there is no list."""
+def ask_for_model(provider, backend, private: bool,
+                  question: str = "Which model now (number or name, blank to stop)"
+                  ) -> str:
+    """List the models the key offers and ask *question* until the answer names
+    one. Returns it, remembered unless *private*; "" for a blank answer, an
+    interrupted one, or when there is no list, which is said."""
     listed = backend.provider_models()
+    if listed.problem:
+        print_warning(listed.problem)
     if listed.problem or not listed.entries:
         return ""
     _print_model_list(provider, listed, "")
@@ -439,8 +486,7 @@ def ask_for_model(provider, backend, private: bool) -> str:
     while not model:
         try:
             answer = click.prompt(
-                "Which model now (number or name, blank to stop)",
-                default="", show_default=False).strip()
+                question, default="", show_default=False).strip()
         except click.Abort:
             return ""
         if not answer:
@@ -555,10 +601,21 @@ def _handle_command(raw: str, agent: Agent) -> bool:
                 if refusal:
                     print_warning(refusal)
                 else:
+                    had_goal, had_typed = agent.goal_cmd, agent.typed_verify
                     agent.set_cwd(new_dir)
                     print_info(f"Working directory: {new_dir}")
+                    if had_goal is not None and agent.goal_cmd is None:
+                        print_info("Goal mode off: the folder changed. Set it again with /goal.")
                     from .hooks_cli import resolve_hook_trust
                     resolve_hook_trust(agent, trust_flag=False, can_prompt=True)
+                    if notes := agent.notes_news():
+                        print_info(notes[2])
+                    if agent.typed_verify is None:
+                        project_checks.follow_folder(agent)
+                    if agent.verify_cmd is not None:
+                        print_info(project_checks.status_line(agent))
+                    elif had_typed is not None:
+                        print_info("No check in this folder. Set one with /verify <command>.")
 
     elif cmd == "verbose":
         agent.verbose = not agent.verbose
@@ -911,12 +968,20 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
         if not arg:
             current = (command_text(agent.verify_cmd)
                        if agent.verify_cmd is not None else "(off)")
+            if agent.verify_cmd is not None and project_checks.verify_declined(agent):
+                current = f"{project_checks.check_name(agent.verify_cmd)} (not run: you said no)"
             print_info(
                 f"Verification: {current}\n"
                 "  /verify <command>  check this instead\n"
                 "  /verify auto       re-detect the project's check\n"
+                "  /verify ask        be asked about this project's checks again\n"
                 "  /verify off        no exit-code check")
+        elif agent.restricted:
+            print_warning("A restricted session runs no checks.")
+        elif arg == "ask":
+            print_info(project_checks.ask_again(agent))
         elif arg == "off":
+            agent.typed_verify = None
             agent.verify_cmd = None
             agent.verify_off = True
             print_info("Verification off - turns finish without an exit-code "
@@ -925,6 +990,7 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
             detected = detect_verify_command(agent.cwd, agent.language_context)
             agent.verify_cmd = detected
             agent.verify_off = False
+            agent.typed_verify = None
             reason = None if detected else no_check_reason(agent.cwd, agent.language_context)
             if reason:
                 print_warning("This project has a pytest setup but no check "
@@ -936,9 +1002,9 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
                     "a package.json test script, and a pytest setup). "
                     "Set one with /verify <command>.")
             else:
-                print_success(f"Verification: `{command_text(detected)}`")
+                print_info(project_checks.status_line(agent))
         else:
-            agent.verify_cmd = arg
+            agent.verify_cmd = agent.typed_verify = arg
             agent.verify_off = False
             print_success(f"Verification: `{arg}` must exit 0 before a turn "
                           "that changed files finishes.")
@@ -962,7 +1028,9 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
                        "chat turn again.")
         elif arg == "auto":
             detected = detect_verify_command(agent.cwd, agent.language_context)
-            agent.goal_cmd = detected
+            refused = project_checks.goal_refusal(agent, detected) if detected else ""
+            agent.goal_cmd = None if refused else detected
+            agent.goal_detected = True
             reason = None if detected else no_check_reason(agent.cwd, agent.language_context)
             if reason:
                 print_warning("This project has a pytest setup but no check "
@@ -973,12 +1041,16 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
                     "verify key in .localcoder/config.toml, Cargo.toml, go.mod, "
                     "a package.json test script, and a pytest setup). "
                     "Set one with /goal <command>.")
+            elif refused:
+                print_warning(refused)
+                return agent.quit_requested
             else:
                 print_success(
                     f"Goal mode: `{command_text(detected)}` must exit 0, up "
                     f"to {agent.goal_max_iters} iteration(s) per task.")
         else:
             agent.goal_cmd = arg
+            agent.goal_detected = False
             print_success(
                 f"Goal mode: `{arg}` must exit 0, up to "
                 f"{agent.goal_max_iters} iteration(s) per task, with each "
@@ -994,7 +1066,8 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
                 # No reviewer configured (coder_review is off) - build one now.
                 from ..reviewer import reviewer_for_agent
                 reviewer = reviewer_for_agent(
-                    agent.backend, agent.mode, agent.restricted, force=True)
+                    agent.backend, agent.mode, agent.restricted, force=True,
+                    payer=agent.payer)
             if reviewer is None:
                 print_warning(
                     "No reviewer available for this session "
@@ -1029,6 +1102,8 @@ def _handle_command_extended(cmd: str, arg: str, agent: Agent) -> bool:
     elif cmd == "hooks":
         from .hooks_cli import handle_hooks_command
         handle_hooks_command(arg, agent)
+        if notes := agent.notes_news():
+            print_info(notes[2])
 
     elif cmd == "scope":
         if not arg:

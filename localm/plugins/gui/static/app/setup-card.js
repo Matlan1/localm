@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+/* localm GUI - the setup for another graphics card.
+ *
+ * What GET /api/setup-card says becomes one card above the failed loads in Chat and
+ * Models, a line in Settings (Inference runtime) and the words of an answer that failed
+ * for it. The page only draws the last answer; the server knows how far a setup is.
+ */
+"use strict";
+
+// --- ES module imports ---
+import { $, authHeaders, confirmDangerAsync, el, okToQuit, toast } from "./helpers.js";
+import { currentLanguage, hasKey, onLanguageReload, t, tn } from "./i18n.js";
+import { pageText } from "./remedies.js";
+
+const POLL_MS = 2000;
+// The mark of this tab that a setup was asked for here and its end was not told yet.
+const ASKED = "localm.setupCard.restart";
+
+let _setup = null;
+let _timer = null;
+const _drawers = new Set();
+
+/** Call *draw* after every change of the state. */
+export function onSetupCard(draw) {
+  _drawers.add(draw);
+}
+
+/** Read the state and show it; again soon while a setup runs or the server still looks,
+ *  unless the tab is hidden or the page locked. A read that fails keeps what is shown. */
+export async function pollSetupCard() {
+  clearTimeout(_timer);
+  let next = null;
+  try {
+    const r = await fetch("/api/setup-card", { headers: authHeaders() });
+    if (r.ok) next = await r.json();
+  } catch { /* transient */ }
+  if (next) {
+    const before = setupCardKey() + setupCardUpdateLine();
+    _setup = next;
+    if (setupCardKey() + setupCardUpdateLine() !== before) _drawers.forEach((draw) => draw());
+    for (const log of document.querySelectorAll(".setup-card-log")) {
+      if (log.textContent !== next.running?.log) log.textContent = next.running?.log || "";
+    }
+    _sayDone();
+  }
+  if (_setup && (_setup.running || !_setup.judged || _setup.exchanging) && !document.hidden
+      && !window.__localmLocked) _timer = setTimeout(pollSetupCard, POLL_MS);
+}
+
+/** All that is drawn of the state, as text, but for the last lines of the setup's output,
+ *  which are written into the card that is there. */
+export function setupCardKey() {
+  const kind = setupCardKind();
+  return kind && JSON.stringify([kind, _setup.later, _setup.owner, _words(kind)]);
+}
+
+function _sayDone() {
+  if (!_setup.judged || _setup.exchanging || _setup.running || _setup.ready.length) return;
+  try {
+    if (!sessionStorage.getItem(ASKED)) return;
+    sessionStorage.removeItem(ASKED);
+  } catch { return; }
+  if (_setup.last?.status === "done" && !_setup.needed) toast(t("setupCard.done", { card: _card() }));
+}
+
+/** What stands below an update that exchanges the runtime for this card, "" for none. */
+export function setupCardUpdateLine() {
+  return _setup?.needed?.update_brings ? t("setupCard.updateBrings", { card: _card() }) : "";
+}
+
+/** What there is to show: "running", "ready", "failed", "offer" or "" for nothing. */
+export function setupCardKind() {
+  const s = _setup;
+  if (!s || !s.judged || s.exchanging) return "";
+  if (s.running) return "running";
+  if (s.last?.status === "failed" && (s.needed || s.ready.length)) return "failed";
+  if (s.ready.length) return "ready";
+  if (!s.needed) return "";
+  return s.needed.made_for || s.needed.torch_for ? "offer" : "";
+}
+
+const _card = () => (_setup.card === "graphics card" ? t("setupCard.graphicsCard") : _setup.card);
+const _part = (part) => t(`setupCard.part.${part}`);
+const _upper = (text) => text.charAt(0).toLocaleUpperCase(currentLanguage()) + text.slice(1);
+const _list = (items) => new Intl.ListFormat(currentLanguage()).format(items);
+
+/** The hardware *text* of the server ("an NVIDIA card", "RX 6000 cards") in this language. */
+function _madeFor(text) {
+  const key = `setupCard.madeFor.${text.replace(/\W+/g, "_")}`;
+  if (hasKey(key)) return t(key);
+  const series = /^(.+) cards$/.exec(text);
+  return series ? t("setupCard.madeFor.series", { series: series[1] }) : text;
+}
+
+const _stops = () => (_setup.needed?.effect || "").startsWith("models stop");
+
+function _why() {
+  const { made_for: made, torch_for: torch, effect } = _setup.needed;
+  if (!made) return t("setupCard.why.torch", { made: _madeFor(torch) });
+  return t(_stops() ? "setupCard.why.stops" : effect ? "setupCard.why.slow" : "setupCard.why.plain",
+    { made: _madeFor(made) });
+}
+
+function _title() {
+  if (_setup.needed.made_for) return t("setupCard.title.offer", { card: _card() });
+  const who = _setup.needed.parts.some((p) => p.part === "pytorch")
+    ? t("setupCard.huggingface") : "ComfyUI";
+  return t("setupCard.title.part", { card: _card(), who });
+}
+
+function _cost() {
+  const { parts, back_to_automatic: settings } = _setup.needed;
+  const said = [t("setupCard.cost.downloads", { parts: _list(parts.map((p) =>
+    p.gb ? t(p.part === "runtime" ? "setupCard.cost.about" : "setupCard.cost.orMore",
+      { part: _part(p.part), gb: p.gb.toLocaleString(currentLanguage()) }) : _part(p.part))) })];
+  if (settings.length) {
+    const names = [...new Set(settings.map((key) => t(key === "main_gpu_index"
+      ? "settings.perf.mainGpuLabel" : "settings.perf.splitLabel")))];
+    said.push(tn("setupCard.cost.automatic", names.length, { settings: _list(names) }));
+  }
+  return [...said, t("setupCard.cost.stay")].join(" ");
+}
+
+/** The [title, text, small line] of the card for *kind*. */
+function _words(kind) {
+  const { running, ready, last } = _setup;
+  if (kind === "offer") return [_title(), _why(), _cost()];
+  if (kind === "running") {
+    const step = running.part ? `${t("setupCard.running.step",
+      { number: running.number, of: running.of, part: _part(running.part) })} ` : "";
+    return [t("setupCard.title.running", { card: _card() }),
+      step + t("setupCard.running.goOn"), ""];
+  }
+  if (kind === "ready") {
+    return [t("setupCard.title.ready"), t(ready.includes("pytorch") ? "setupCard.ready.minutes"
+      : "setupCard.ready.seconds", { card: _card() }), ""];
+  }
+  // ComfyUI comes after all other parts.
+  const key = last.part === "comfyui" ? "comfyui" : last.when === "prepare" ? "prepare" : last.backend && last.part !== "runtime" ? "exchangeRest" : "exchange";
+  return [t("setupCard.title.failed", { card: _card() }), t(`setupCard.failed.${key}`,
+    { part: _upper(last.part ? _part(last.part) : t("setupCard.part.runtime")) }), pageText(last.detail)];
+}
+
+async function _postSetup(body) {
+  const r = await fetch("/api/setup-card", { method: "POST", body: JSON.stringify(body),
+    headers: { ...authHeaders(), "Content-Type": "application/json" } });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.detail || r.statusText);
+  return d;
+}
+
+/** What a restart ends now, as text; "" for nothing. */
+function _ends() {
+  const { replies, coder, jobs } = _setup.ends || {};
+  return [["replies", replies], ["coder", coder], ["jobs", jobs]].filter(([, n]) => n)
+    .map(([what, n]) => tn(`setupCard.ends.${what}`, n)).join(", ");
+}
+
+function _mark() {
+  try { sessionStorage.setItem(ASKED, "1"); } catch { /* the end is not told */ }
+}
+
+async function _restart() {
+  await pollSetupCard();
+  const ends = _ends();
+  if (ends && !(await confirmDangerAsync(t("setupCard.confirm.title"),
+    t("setupCard.confirm.text", { ends }), t("setupCard.action.restart"), "btn-primary"))) return;
+  if (!(await okToQuit())) return;
+  const before = await window.fetchWhoami?.();
+  if ((await _postSetup({ restart: true })).status !== "restarting") return;
+  _mark();
+  window.onServerUnreachable?.({ priorInstanceId: before?.instance_id });
+}
+
+const _RUN = { setUp: () => _postSetup({}).then(_mark), restart: _restart, later: () => _postSetup({ later: true }) };
+
+function _button(action, label, cls) {
+  const b = el("button", cls, label);
+  b.onclick = async () => {
+    b.disabled = true;
+    try {
+      await _RUN[action]();
+    } catch (e) {
+      toast(t("setupCard.notStarted", { message: e.message }), true);
+    }
+    b.disabled = false;
+    await pollSetupCard();
+  };
+  return b;
+}
+
+/** The main button of what there is to show, null for none and for who may not press it. */
+export function setupCardButton() {
+  const kind = setupCardKind();
+  if (!_setup?.owner || !kind || kind === "running") return null;
+  return _button(_setup.ready.length ? "restart" : "setUp", t(kind === "failed"
+    ? "loadNotice.action.tryAgain" : kind === "ready" ? "setupCard.action.restart"
+      : "setupCard.action.setUp"), "btn-primary");
+}
+
+/** The card for Chat and Models, null when there is nothing to show or it was put off. */
+export function setupCardNode() {
+  const kind = setupCardKind();
+  if (!kind || (_setup.later && kind !== "running")) return null;
+  const card = el("div", "load-notice");
+  card.dataset.setup = kind;
+  const [title, text, small] = _words(kind);
+  card.append(el("h4", "", title), el("p", "load-notice-reason", text));
+  if (small) card.appendChild(el("p", "sub", small));
+  if (kind === "running") {
+    const log = el("pre", "comfy-managed-log setup-card-log", _setup.running.log);
+    log.setAttribute("aria-live", "off");
+    card.appendChild(log);
+  }
+  const main = setupCardButton();
+  if (main) {
+    const actions = el("div", "actions");
+    actions.append(main, _button("later", t(kind === "ready" ? "setupCard.action.later"
+      : "setupCard.action.notNow"), "btn-secondary"));
+    card.appendChild(actions);
+  } else if (kind !== "running") card.appendChild(el("p", "sub", t("loadNotice.askOwner")));
+  return card;
+}
+
+/** Whether the server named an unused graphics card in *text* of a failed answer. */
+export const namesUnusedCard = (text) => text.includes(" is not used: LocaLM was set up for ");
+
+/** Why an answer failed when models stop on this card, else "". */
+export function setupCardNoAnswer() {
+  return setupCardKind() && _stops() ? t("setupCard.noAnswer",
+    { card: _card(), made: _madeFor(_setup.needed.made_for) }) : "";
+}
+
+/** Draw the line and the button of Settings, Inference runtime. */
+function _drawSettings() {
+  const box = $("runtime-setup-card");
+  if (!box) return;
+  const kind = setupCardKind();
+  box.hidden = !kind;
+  if (!kind) return;
+  const [title, text] = _words(kind);
+  const slow = kind === "offer" && _setup.needed.made_for && _setup.needed.effect && !_stops();
+  const actions = el("div", "actions");
+  const main = setupCardButton();
+  if (main) actions.appendChild(main);
+  else if (kind !== "running") actions.appendChild(el("p", "sub", t("loadNotice.askOwner")));
+  box.replaceChildren(el("div", "key-warn", `${title}: ${slow
+    ? t("setupCard.why.line", { made: _madeFor(_setup.needed.made_for) }) : text}`), actions);
+}
+onSetupCard(_drawSettings);
+onLanguageReload(_drawSettings);

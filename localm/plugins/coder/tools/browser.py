@@ -25,7 +25,7 @@ from typing import Optional
 
 from localm.storekit import replace_file
 
-from .base import ToolResult, _confine
+from .base import NOTHING, ToolResult, _confine, because
 
 #: Live browser sessions by agent job_owner.
 _OWNED: dict = {}
@@ -224,7 +224,7 @@ def tool_browser_screenshot(cwd: Path, output_path: str = "screenshot.png",
         return ToolResult.error(f"The screenshot was not saved: {exc}")
     rel = out.relative_to(cwd) if out.is_relative_to(cwd) else out
     return ToolResult.success("Saved screenshot to " + str(rel),
-                              summary="screenshot " + str(rel))
+                              summary="screenshot " + str(rel), files=(str(rel),))
 
 
 def tool_browser_console(cwd: Path, _session=None) -> ToolResult:
@@ -274,7 +274,8 @@ def tool_browser_close(cwd: Path, _session=None) -> ToolResult:
         return ToolResult.success("Cancelled the browser that was starting.",
                                   summary="cancelled start")
     return ToolResult.success("No browser session was open.",
-                              summary="nothing to close")
+                              summary="nothing to close", outcome=NOTHING,
+                              why=because("no_browser"))
 
 
 def _close(owner: str) -> tuple:

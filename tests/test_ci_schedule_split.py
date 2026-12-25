@@ -17,12 +17,15 @@ from pathlib import Path
 import pytest
 import yaml
 
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 _CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 
 NIGHTLY = "7 0 * * 0,2-6"
 WEEKLY = "7 0 * * 1"
 
+#: The jobs a pull request starts only when scripts/ci_scope.py says so.
+SCOPED_JOBS = {"gui-tests", "optional-stacks", "lint", "voice-stack", "proxy-tests", "native-decode"}
 NIGHTLY_JOBS = {"test-shard", "test", "gui-tests", "optional-stacks", "lint", "voice-stack",
                 "proxy-tests", "native-decode"}
 GATE = "changes"
@@ -138,8 +141,10 @@ class _Eval:
 
 
 def _scenario(event: str, schedule: str = "", labels: tuple = (), run_abi: bool = False,
-              nightly: str = "") -> dict:
+              nightly: str = "", needed: str = '["ubuntu-latest"]') -> dict:
+    """*needed*: what scripts/ci_scope.py wrote for each job on a pull request."""
     return {
+        **{f"needs.mutation-scope.outputs.{job.replace('-', '_')}": needed for job in SCOPED_JOBS},
         "github.event_name": event,
         "github.event.schedule": schedule,
         "github.event.pull_request.labels.*.name": list(labels),
@@ -160,8 +165,8 @@ def _ancestors(jobs: dict, name: str) -> set[str]:
     return found
 
 
-def _jobs_that_run(scenario: dict) -> set[str]:
-    """The jobs that start. An `if` without a status function carries an implicit
+def _jobs_that_run(scenario: dict, failed: str = "") -> set[str]:
+    """The jobs that start when the job *failed* fails. An `if` without a status function carries an implicit
     success(): every job before it in the needs chain must have run."""
     jobs = _load()["jobs"]
     ran: set[str] = set()
@@ -171,7 +176,8 @@ def _jobs_that_run(scenario: dict) -> set[str]:
                 continue
             ctx = dict(scenario)
             for need in _needs(job):
-                ctx[f"needs.{need}.result"] = "success" if need in ran else "skipped"
+                ctx[f"needs.{need}.result"] = (
+                    "skipped" if need not in ran else "failure" if need == failed else "success")
             cond = job.get("if")
             checks_status = re.search(r"(cancelled|always)\(\)", str(cond))
             if not checks_status and not _ancestors(jobs, name) <= ran:
@@ -278,6 +284,20 @@ def test_pull_request_behaviour_is_unchanged_by_the_schedule_split(labels, expec
     assert not (expected_absent & ran)
 
 
+def test_a_pull_request_starts_no_job_it_does_not_need():
+    everything = _jobs_that_run(_scenario("pull_request"))
+    assert SCOPED_JOBS <= everything
+    assert _jobs_that_run(_scenario("pull_request", needed="[]")) == everything - SCOPED_JOBS
+    for needed in ("", '["ubuntu-latest"]'):
+        assert not SCOPED_JOBS & _jobs_that_run(_scenario("pull_request", needed=needed), failed="mutation-scope")
+
+
+@pytest.mark.parametrize("start", sorted(_DAILY_STARTS))
+def test_the_nightly_run_asks_no_pull_request_scope(start):
+    scenario = {k: v for k, v in _DAILY_STARTS[start].items() if "mutation-scope" not in k}
+    assert _jobs_that_run(scenario) == NIGHTLY_JOBS | {GATE}
+
+
 def test_the_concurrency_group_separates_the_two_crons():
     group = _load()["concurrency"]["group"]
     assert "github.event.schedule" in group
@@ -291,69 +311,14 @@ def test_the_evaluator_fires_a_job_that_runs_on_every_schedule():
         "github.event_name == 'schedule' && github.event.schedule == '7 0 * * 1'", ctx).run()
 
 
-def test_the_voice_stack_runs_its_steps_on_a_pull_request_only_for_voice_changes():
-    steps = _load()["jobs"]["voice-stack"]["steps"]
-    scope = next(s for s in steps if s.get("id") == "scope")
-    assert steps[0]["with"]["fetch-depth"] == 2
-    assert "git diff --name-only HEAD^1 HEAD" in scope["run"]
-    for path in (r"localm/voice\.py", "localm/plugins/builtin/voice/", r"pyproject\.toml", r"uv\.lock"):
-        assert path in scope["run"], path
-    after = steps[steps.index(scope) + 1:]
-    gated = [s for s in after if s.get("if") == "steps.scope.outputs.run == 'true'"]
-    assert len(gated) == len(after) - 1, "every step after the scope check is gated, except the whisper smoke"
-
-
-def test_the_optional_stacks_run_their_steps_on_a_pull_request_for_dependency_changes():
-    steps = _load()["jobs"]["optional-stacks"]["steps"]
-    scope = next(s for s in steps if s.get("id") == "scope")
-    assert steps[0]["with"]["fetch-depth"] == 2
-    assert "git diff --name-only HEAD^1 HEAD" in scope["run"]
-    assert scope["env"]["FULL_CI"] == "${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}"
-    assert '[ "$FULL_CI" = "true" ]' in scope["run"]
-    for path in (r"pyproject\.toml", r"uv\.lock", ".github/requirements/", r"\.github/workflows/ci\.yml"):
-        assert path in scope["run"], path
-    after = steps[steps.index(scope) + 1:]
-    assert after and all(s.get("if") == "steps.scope.outputs.run == 'true'" for s in after)
-
-
-def test_the_proxy_tests_run_on_a_pull_request_only_for_proxy_changes():
-    steps = _load()["jobs"]["proxy-tests"]["steps"]
-    scope = next(s for s in steps if s.get("id") == "scope")
-    assert steps[0]["with"]["fetch-depth"] == 2
-    assert "tools/bugreport-proxy/" in scope["run"]
-    for path in (r"localm/bugreport/assembly\.py", r"scripts/report_issue\.(py|ps1)", r"report-issue\.sh",
-                 "tests/fixtures/bugreport_contract/"):
-        assert path in scope["run"], path
-    run = next(s for s in steps if s.get("name") == "Proxy tests")
-    assert run["if"] == "steps.scope.outputs.run == 'true'"
+def test_the_proxy_tests_run_the_worker_and_the_contract():
+    run = next(s for s in _load()["jobs"]["proxy-tests"]["steps"] if s.get("name") == "Proxy tests")
     assert "tools/bugreport-proxy/worker.test.mjs" in run["run"]
     assert "tests-js/bugreport-proxy-worker.test.mjs" in run["run"]
 
-def test_the_gui_tests_run_on_an_unlabelled_pull_request_only_for_gui_changes_on_linux():
-    steps = _load()["jobs"]["gui-tests"]["steps"]
-    scope = next(s for s in steps if s.get("id") == "scope")
-    assert steps[0]["with"]["fetch-depth"] == 2
-    assert "git diff --name-only HEAD^1 HEAD" in scope["run"]
-    for path in ("localm/plugins/gui/static/", "tests-js/", r"package\.json"):
-        assert path in scope["run"], path
-    assert '"$FULL_CI" = "true"' in scope["run"]
-    assert '"$HOST_OS" != "Linux"' in scope["run"]
-    after = steps[steps.index(scope) + 1:]
-    assert after and all("steps.scope.outputs.run == 'true'" in s.get("if", "") for s in after)
 
-
-def test_the_native_decode_runs_its_steps_on_a_pull_request_only_for_gguf_backend_changes():
-    job = _load()["jobs"]["native-decode"]
-    assert job["strategy"]["matrix"]["os"] == ["windows-latest", "ubuntu-latest"]
-    steps = job["steps"]
-    scope = next(s for s in steps if s.get("id") == "scope")
-    assert steps[0]["with"]["fetch-depth"] == 2
-    assert "git diff --name-only HEAD^1 HEAD" in scope["run"]
-    for path in ("localm/inference/backends/llamacpp/", r"tests/test_abort_callback_real_gguf\.py",
-                 r"\.github/workflows/ci\.yml"):
-        assert path in scope["run"], path
-    after = steps[steps.index(scope) + 1:]
-    assert after and all(s.get("if") == "steps.scope.outputs.run == 'true'" for s in after)
-    run = next(s for s in after if s.get("name") == "A real prompt decode survives the abort callback")
+def test_the_native_decode_fails_on_a_skipped_test():
+    steps = _load()["jobs"]["native-decode"]["steps"]
+    run = next(s for s in steps if s.get("name") == "A real prompt decode survives the abort callback")
     assert "tests/test_abort_callback_real_gguf.py -m integration" in run["run"]
     assert "sys.exit(1 if tests == 0 or skipped else 0)" in run["run"]

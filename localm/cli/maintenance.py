@@ -441,7 +441,7 @@ def _attachments_from_paths(paths: tuple) -> list:
                    "not (a script, a non-tty launcher, an SSH session).")
 @click.option("--send-anyway", "send_anyway", is_flag=True,
               help="Send it immediately, as --send does, also with Network access "
-                   "off: one connection to the bug-report server for this report "
+                   "off: a connection to the bug-report server for this report "
                    "only. Network access stays off.")
 @click.option("--attach", "attach", multiple=True, type=click.Path(dir_okay=False),
               help="Attach a picture (PNG, JPEG, GIF, WebP) or a text, JSON, YAML, log, "
@@ -558,7 +558,7 @@ def _say_attachments_saved(path, attachments, noun: str) -> None:
                    "no GitHub account needed.")
 @click.option("--send-anyway", "send_anyway", is_flag=True,
               help="Send it immediately, as --send does, also with Network access "
-                   "off: one connection to the bug-report server for this report "
+                   "off: a connection to the bug-report server for this report "
                    "only. Network access stays off.")
 @click.option("--attach", "attach", multiple=True, type=click.Path(dir_okay=False),
               help="Attach a picture (PNG, JPEG, GIF, WebP), or a text, JSON, YAML, log, "
@@ -701,6 +701,15 @@ def _install_with_applier(asset_id, signature, *, yes: bool, target_version=None
     sys.exit(updater_handoff.HANDED_OFF)
 
 
+def _say_other_runtime() -> None:
+    """Say before the question of an update that it exchanges the runtime for the card."""
+    from .update_prepare import other_runtime_note
+    console.print("[dim]Checking whether the runtime fits the graphics card ...[/dim]")
+    note = other_runtime_note()
+    if note:
+        console.print(note, style="yellow", markup=False)
+
+
 def _update_to(updater, version: str, *, yes: bool, allow_unverified: bool) -> None:
     """Install the release *version* (``localm update --to``)."""
     from localm import _version
@@ -731,6 +740,8 @@ def _update_to(updater, version: str, *, yes: bool, allow_unverified: bool) -> N
     elif direction == "unknown":
         console.print(f"[yellow]Could not tell whether {escape(rel['version'])} is older or "
                       f"newer than {escape(cur)}.[/yellow]")
+    if direction != "older":
+        _say_other_runtime()
     if not yes and not click.confirm(f"  Install {rel['version']}?", default=False):
         console.print("[dim]Not installed.[/dim]")
         return
@@ -932,6 +943,7 @@ def update_cmd(check_only: bool, yes: bool, do_rollback: bool, list_only: bool,
                   f"[dim](you have {escape(cur)})[/dim]")
     if info.get("notes"):
         console.print(f"[dim]{escape(str(info['notes'])[:500])}[/dim]")
+    _say_other_runtime()
     if check_only:
         console.print("[dim]Run `localm update` to apply it.[/dim]")
         return

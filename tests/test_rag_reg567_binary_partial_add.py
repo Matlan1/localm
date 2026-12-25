@@ -26,17 +26,11 @@ from __future__ import annotations
 
 import pytest
 
-from localm.rag.extract import (BLACKLISTED_SUFFIXES, SECRET_SUFFIXES,
-                                UNINDEXABLE_SUFFIXES)
+from localm.rag.extract import SECRET_SUFFIXES, UNINDEXABLE_SUFFIXES
 from localm.rag.store import Collection, ConfinementError, confine_index_path
 
 
 class TestSuffixSetsAreDisjointAndComplete:
-    def test_union_is_unchanged(self):
-        """The folder walk filters on BLACKLISTED_SUFFIXES; splitting the set must
-        not change WHAT a walk skips, only how an explicit pick is reported."""
-        assert BLACKLISTED_SUFFIXES == SECRET_SUFFIXES | UNINDEXABLE_SUFFIXES
-
     def test_the_two_categories_do_not_overlap(self):
         assert SECRET_SUFFIXES & UNINDEXABLE_SUFFIXES == set()
 

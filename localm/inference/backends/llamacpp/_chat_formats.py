@@ -22,6 +22,7 @@ _G4_TURN_CLOSE = "<turn|>\n"
 _G4_CHANNEL_OPEN = "<|channel>"
 _G4_CHANNEL_CLOSE = "<channel|>"
 _G4_EMPTY_THOUGHT = "<|channel>thought\n<channel|>"
+_G4_THINK = "<|think|>"
 
 
 def is_gemma4_template(template: Optional[str]) -> bool:
@@ -46,14 +47,16 @@ def _gemma4_strip_thinking(text: str) -> str:
     return "".join(kept).strip(_TRIM_CHARS)
 
 
-def format_gemma4(messages: Sequence[tuple[str, str]], template: str) -> str:
+def format_gemma4(messages: Sequence[tuple[str, str]], template: str,
+                  thinking: Optional[bool] = None) -> str:
     """Render *messages*, ``(role, text)`` pairs, as a Gemma 4 prompt with the
-    generation prompt appended and thinking off, as the official Gemma 4 chat
-    template renders a conversation without tools.
+    generation prompt appended, as the official Gemma 4 chat template renders a
+    conversation without tools. Thinking is off unless *thinking* is True.
 
     - The prompt starts with ``<bos>``.
     - A first message with role ``system`` or ``developer`` becomes the
-      ``<|turn>system`` turn.
+      ``<|turn>system`` turn. With thinking on, that turn starts with ``<|think|>``
+      and is there without such a message too.
     - Every other message is a ``<|turn>{role}`` turn closed by ``<turn|>``,
       ``assistant`` written as ``model``. Its text is trimmed; the text of a
       ``model`` turn also loses its ``<|channel>...<channel|>`` blocks.
@@ -76,11 +79,13 @@ def format_gemma4(messages: Sequence[tuple[str, str]], template: str) -> str:
 
     out = ["<bos>"]
     loop = list(messages)
-    if loop and loop[0][0] in ("system", "developer"):
+    system = loop.pop(0)[1] if loop and loop[0][0] in ("system", "developer") else None
+    if system is not None or thinking:
         out.append(_G4_TURN_OPEN + "system\n")
-        out.append(loop[0][1].strip(_TRIM_CHARS))
+        if thinking:
+            out.append(_G4_THINK + ("\n" if _G4_THINK + "\\n" in template else ""))
+        out.append((system or "").strip(_TRIM_CHARS))
         out.append(_G4_TURN_CLOSE)
-        loop = loop[1:]
 
     prev_role = None
     for i, (role, text) in enumerate(loop):
@@ -98,7 +103,7 @@ def format_gemma4(messages: Sequence[tuple[str, str]], template: str) -> str:
         prev_role = role
 
     out.append(_G4_TURN_OPEN + "model\n")
-    if empty_thought:
+    if empty_thought and not thinking:
         out.append(_G4_EMPTY_THOUGHT)
     return "".join(out)
 
@@ -226,13 +231,13 @@ def render_known_family(template: Optional[str],
                         messages: Sequence[tuple[str, str]],
                         thinking: Optional[bool] = None) -> Optional[str]:
     """The prompt for *messages* when *template* belongs to a family rendered
-    here, else ``None``. *thinking* False asks for a reply without reasoning
-    where the family's template takes that as a setting (Qwen 4); ``None``
-    keeps the template's default."""
+    here, else ``None``. *thinking* asks for a reply without reasoning (False)
+    or with it (True) where the family's template takes that as a setting (Qwen 4,
+    Gemma 4); ``None`` keeps the template's default."""
     if is_qwen4_template(template):
         return format_qwen4(messages, thinking)
     if is_gemma4_template(template):
-        return format_gemma4(messages, template or "")
+        return format_gemma4(messages, template or "", thinking)
     if is_harmony_template(template):
         return format_harmony(messages)
     return None

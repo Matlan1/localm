@@ -38,7 +38,19 @@ def test_the_shard_count_is_written_the_same_everywhere():
     shard, gather = jobs["test-shard"], jobs["test"]
     assert shard["name"].endswith(f"shard ${{{{ matrix.shard }}}}/{count})")
     assert f"--shard ${{{{ matrix.shard }}}}/{count}" in _norm(_step(shard, "Tests")["run"])
+    assert f"--every-file ${{{{ matrix.shard }}}}/{count} " in _step(shard, "Test files")["run"]
     assert f"--count {count} --coverage-files" in _step(gather, "exactly one shard")["run"]
+
+
+def test_every_shard_loads_only_its_own_files_and_the_gathering_job_checks_all_of_them():
+    shard = _jobs()["test-shard"]
+    files = _step(shard, "Test files")["run"].split(f"/{_shard_count()} ")[1].strip()
+    run = _norm(_step(shard, "Tests")["run"])
+    assert run.startswith("python -m pytest tests -p tests._shard") and f"--shard-files {files} " in run
+    names = [s.get("name", "") for s in shard["steps"]]
+    assert names.index("Create the results directory") < names.index("Test files of this shard") \
+        < names.index("Tests (this shard)")
+    assert _step(_jobs()["test"], "exactly one shard")["run"].endswith("--every-file")
 
 
 def test_every_shard_runs_xdist_auto():

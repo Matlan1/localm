@@ -211,9 +211,10 @@ def _runtime_label() -> str:
 def _runtime_in_use() -> str:
     """A sentence naming the llama.cpp runtime in use (:func:`_runtime_label`)
     and the release this localm ships."""
+    from localm.setup_llama.runtime_dir import runtime_in_use
     from localm.setup_llama.versions import machine_release_tag
     return (f"The runtime in use is {_runtime_label()}; this localm ships llama.cpp "
-            f"{machine_release_tag()}")
+            f"{machine_release_tag(runtime_in_use().get('backend'))}")
 
 
 def _load_failure_message(exc: BaseException, hint: str = "") -> str:
@@ -514,6 +515,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         self._supports_images = False
         self._supports_audio = False
         self._supports_mtp = False
+        # The optional sampler families the runtime can run; None until a load says.
+        self._samplers: Optional[frozenset] = None
         # True once loaded with an encoder-decoder model (T5), from the child's
         # load response.
         self.encoder_decoder = False
@@ -1493,6 +1496,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         self._supports_images = bool(meta.get("supports_images"))
         self._supports_audio = bool(meta.get("supports_audio"))
         self._supports_mtp = bool(meta.get("supports_mtp"))
+        self._take_sampler_report(meta)
         slots = meta.get("parallel_slots")
         self.parallel_slots = slots if isinstance(slots, int) and slots > 0 else 1
         self.parallel_note = str(meta.get("parallel_note") or "")
@@ -2172,14 +2176,36 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         its reply all at once and has no per-token distribution to report."""
         return not self.is_diffusion
 
+    def _take_sampler_report(self, meta: dict) -> None:
+        """Remember the optional sampler families the load reply *meta* says the
+        runtime can run; None when it says nothing."""
+        families = meta.get("samplers")
+        self._samplers = frozenset(families) if isinstance(families, list) else None
+
     def unsupported_sampling(self, options: dict) -> list:
         """For a diffusion language model, every option in *options* whose value
         is not 0 (its sampler has no min_p or penalties stage, which is what 0
-        asks for); none otherwise: llama.cpp's sampler chain applies min_p and the
-        presence and frequency penalties."""
-        if not self.is_diffusion:
+        asks for) and every field of an optional sampler. Otherwise the fields of
+        the optional samplers the runtime reported at the last load that it cannot
+        run; llama.cpp's sampler chain applies min_p and the presence and frequency
+        penalties. Before the first load nothing is known and none is named."""
+        from localm.inference.samplers import family_of
+        if self.is_diffusion:
+            return [name for name, value in options.items()
+                    if value != 0 or family_of(name)]
+        known = getattr(self, "_samplers", None)
+        if known is None:
             return []
-        return [name for name, value in options.items() if value != 0]
+        return [name for name in options if family_of(name) and family_of(name) not in known]
+
+    def sampler_refusal(self, names: list) -> Optional[str]:
+        """Names the model as the cause for a diffusion one, else the runtime."""
+        from localm.inference.samplers import runtime_refusal, switches
+        if not self.is_diffusion:
+            return runtime_refusal(names)
+        listed = " and ".join(switches(names))
+        return (f"A text diffusion model cannot use {listed}. Leave {listed} out, or "
+                f"choose another kind of model.")
 
     def _note_grammar_fault(self, done: dict, grammar: Optional[str],
                             grammar_lazy: bool) -> bool:
@@ -2395,6 +2421,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         on_logprobs: Optional[Callable[[list], None]] = None,
         cache_prompt: bool = True,
         raw_prompt: Optional[str] = None,
+        samplers: Optional[dict] = None,
     ) -> Iterator[str]:
         self.last_grammar_dropped = False
         # Image and audio input: with an mmproj loaded they flow through to
@@ -2414,6 +2441,9 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         if refused:
             raise UnsupportedInputError(
                 f"{', '.join(refused)} cannot be applied by a diffusion language model")
+        refused = self.unsupported_sampling(samplers or {})
+        if refused:
+            raise UnsupportedInputError(self.sampler_refusal(refused))
         if logprobs is not None:
             if on_logprobs is None:
                 raise ValueError("logprobs needs on_logprobs to receive them")
@@ -2455,6 +2485,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             kwargs["cache_prompt"] = False
         if raw_prompt is not None:
             kwargs["raw_prompt"] = raw_prompt
+        if samplers:
+            kwargs["samplers"] = samplers
         kwargs.update(sampling)
 
         # The grammar-fault retry-without-grammar logic runs inside the isolated

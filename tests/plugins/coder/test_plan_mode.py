@@ -386,11 +386,10 @@ def test_exit_plan_mode_unattended_and_misuse(tmp_path, monkeypatch):
 
 def test_gui_always_allow_is_never_kept_for_a_plan_approval():
     import threading
-    from localm.plugins.coder.sessions import CoderSession
+    from localm.plugins.coder.sessions import CoderSession, _PendingConfirm
 
     def fake(tool):
-        pending = SimpleNamespace(tool=tool, approved=None, exact=False,
-                                  answered=threading.Event())
+        pending = _PendingConfirm(id="c", tool=tool, args={}, diff=None)
         return SimpleNamespace(_lock=threading.Lock(), _pending={"c": pending},
                                allowed_tools=set())
 
@@ -543,7 +542,7 @@ def test_verify_gate_does_not_run_in_plan_mode(tmp_path):
     st = SimpleNamespace(verify_settled=False, verify_checked_at=0, verify_retries=0)
     calls = []
 
-    def fake_run(cmd, cwd):
+    def fake_run(cmd, cwd, **_kwargs):
         calls.append(cmd)
         raise RuntimeError("verify ran")
 

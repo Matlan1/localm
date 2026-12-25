@@ -61,6 +61,7 @@ localm-home.cfg
 .localm-install.json
 .localm-uninstall-pending
 .localm-setup-journal
+.localm-setup-failure.log
 .localm-setup-tmp/
 .localm-update/
 .localm-old/

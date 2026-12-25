@@ -30,6 +30,7 @@ from pydantic import BaseModel, Field
 
 from localm import pathsafe
 from localm.bindhost import is_loopback_host as _is_loopback_host  # noqa: F401  (re-export for back-compat)
+from localm.bindhost import is_loopback_name
 from localm.debuglog import logger
 from localm.plugins.coder.sessions import SessionManager
 
@@ -111,26 +112,23 @@ async def _missing_endpoint_detail(scope, path: str) -> str:
 
 
 # The literal that every inline <script> in index.html carries in place of a real
-# nonce. Substituted per request by _index_html_with_shell_token below.
+# nonce. Substituted per request by _index_html below.
 #
 # The braces are load-bearing: they keep this out of JS-identifier shape, so the
 # plain str.replace cannot also rewrite a JS global that shares the name.
 CSP_NONCE_PLACEHOLDER = "{{LOCALM_CSP_NONCE}}"
 
 
-def _index_html_with_shell_token(token: str, nonce: str = "") -> str:
-    """The SPA shell, optionally seeding the per-process open-mode *token* (the
-    shell token) as a JS global so a loopback launch can still perform management
-    when no API key is configured. The protected-mode API key is NOT injected
-    here - the shell route sets it as an HttpOnly cookie instead, so it never
-    reaches page JS / localStorage. An empty *token* injects nothing.
-
-    The token is embedded only in same-origin HTML served to a trusted loopback
-    client and is a short-lived per-process secret, not the durable API key.
+def _index_html(door: dict | None = None, nonce: str = "") -> str:
+    """The SPA shell. *door* is put into it as the JS global ``__LOCALM_DOOR__``:
+    None for a server that has or demands an API key or is open to the network
+    (no global), {} for a page that may not know the door, else its ``port`` and
+    ``value`` (see localm/local_door.py). No token and no API key is
+    ever in it.
 
     *nonce* is this request's CSP nonce (see _security_headers in
     localm/inference/app_assembly/security.py).
-    Every inline <script> in the shell, including the injected token snippet,
+    Every inline <script> in the shell, including the injected snippet,
     must carry it or the enforcing Content-Security-Policy blocks it."""
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     # json.dumps escapes quotes and backslashes; "<" is escaped as well so neither
@@ -138,10 +136,10 @@ def _index_html_with_shell_token(token: str, nonce: str = "") -> str:
     # escaping rather than being trusted for its shape.
     safe_nonce = json.dumps(nonce).replace("<", "\\u003c")[1:-1]
     html = html.replace(CSP_NONCE_PLACEHOLDER, safe_nonce)
-    if not token:
+    if door is None:
         return html
-    snippet = ('<script nonce="' + safe_nonce + '">window.__LOCALM_SHELL_TOKEN__='
-               + json.dumps(token).replace("<", "\\u003c")
+    snippet = ('<script nonce="' + safe_nonce + '">window.__LOCALM_DOOR__='
+               + json.dumps(door).replace("<", "\\u003c")
                + ";</script>")
     lower = html.lower()
     i = lower.find("<head>")
@@ -167,38 +165,19 @@ def _host_header_hostname(host: str) -> str:
 
 
 def _is_same_origin_document_request(request: Request) -> bool:
-    """True when *request* is same-origin with the loopback GUI shell.
+    """True when *request* names this server by a loopback ``Host`` (127.0.0.1,
+    localhost, *.localhost, ::1) and an ``Origin``, when there is one, is that same address.
 
-    An ``Origin`` header, when present, must match ``Host`` (a same-origin
-    fetch/reload); a mismatch is refused outright. When ``Origin`` is
-    ABSENT - an ordinary top-level browser navigation/reload never sends
-    one, which is the legitimate loopback GUI shell case - the ``Host``
-    header itself must ALSO be a loopback literal (127.0.0.1/localhost/::1).
-    This is not redundant with the ``loopback`` check the caller already did
-    on ``app.state.bind_host``: a DNS-rebinding attack (attacker registers a
-    domain, serves an initial page from their own IP, then repoints that
-    domain's DNS to this machine's loopback address) makes a follow-up
-    navigation that the BROWSER considers same-origin with the attacker's
-    opener page - Same-Origin Policy is computed from the URL STRING the
-    browser navigated to, never the resolved IP - so it carries no Origin
-    header at all, while its Host header is still the ATTACKER'S domain
-    string, never a literal ``127.0.0.1``/``localhost`` regardless of what
-    it resolves to. Requiring Host to be loopback-shaped in the no-Origin
-    case closes that gap without needing to know the server's own bind
-    address here.
-
-    Checked WITHOUT regard to the server's CORS config (``cors_origins``,
-    including ``"*"``): CORS decides whether a cross-origin caller may READ a
-    response body, it says nothing about whether embedding the shell token in
-    that body was safe to begin with. A wildcard or allow-listed
-    ``cors_origins`` must not change this answer - the token must never ride
-    on a response reachable from another origin, independent of what that
-    origin is later permitted to read."""
+    An ordinary navigation or reload sends no ``Origin``. A page of another
+    origin, also one whose domain was pointed at this computer afterwards (DNS
+    rebinding), shows its own name in one of the two. A proxy in front of the
+    server can make both look right: what this function guards must be useless on
+    another computer. The CORS settings are not consulted."""
     origin = request.headers.get("origin")
     host = request.headers.get("host", "")
-    if not origin:
-        return _is_loopback_host(_host_header_hostname(host))
-    return origin.split("://", 1)[-1] == host
+    if not is_loopback_name(_host_header_hostname(host)):
+        return False
+    return not origin or origin.split("://", 1)[-1] == host
 
 
 # Mirrors sw.js's own fetch()-handler regex for API-shaped paths that are never
@@ -553,7 +532,15 @@ class ComfySourceLookupRequest(BaseModel):
 
 
 class RemoveModelRequest(BaseModel):
-    model: str
+    model: str | None = None
+    models: list[str] = []
+    delete_file: bool | None = None   # also in a shared models folder; false: no file
+    preview: bool = False             # only say what would happen
+    always: bool | None = None        # remember delete_file=true for this models folder
+
+
+class PutBackModelRequest(BaseModel):
+    key: str
 
 
 class UnloadModelRequest(BaseModel):
@@ -860,6 +847,8 @@ def attach_gui(
     _routes_comfy.register(app, ctx)
     from .routes import runtime as _routes_runtime
     _routes_runtime.register(app, ctx)
+    from .routes import setup_card as _routes_setup_card
+    _routes_setup_card.register(app, ctx)
     from .routes import doctor as _routes_doctor
     _routes_doctor.register(app, ctx)
     from .routes import instances as _routes_instances
@@ -891,13 +880,8 @@ def attach_gui(
     @app.get("/index.html", include_in_schema=False)
     async def _gui_index(request: Request):
         from localm import auth
-        # Only a loopback BIND (the default `localm gui`, reachable solely from this
-        # machine) enables the open-mode seed below. request.client.host is not
-        # consulted: behind a same-host reverse proxy it reads as loopback for remote
-        # users. On a non-loopback bind nothing is seeded and the user enters the key
-        # in the page, which POSTs it to /api/session to set the session cookie.
-        loopback = _is_loopback_host(
-            getattr(request.app.state, "bind_host", "127.0.0.1"))
+        from fastapi.concurrency import run_in_threadpool
+        from localm.local_door import keyless_here
         key = auth.get_api_key() or ""
         # This request's CSP nonce, minted by _security_headers
         # (localm/inference/app_assembly/security.py) before it called us. Empty for a standalone mount that has no such middleware,
@@ -920,22 +904,17 @@ def attach_gui(
             q = {k: v for k, v in request.query_params.items() if k != "localm_token"}
             clean = request.url.path + (("?" + urlencode(q)) if q else "")
             resp = RedirectResponse(url=clean, status_code=303, headers=headers)
-            from fastapi.concurrency import run_in_threadpool
             await run_in_threadpool(_set_session_cookies, request, resp, key)
             return resp
         # There is no keyed auto-seed branch: a credential-free GET / on a keyed
         # instance is served without a session, and the page shows its key gate.
-        if not key and loopback and _is_same_origin_document_request(request):
-            # Open mode on loopback: seed the per-process shell token as a JS global
-            # so the loopback SPA can still manage. app.js sends it as a bearer
-            # HEADER (the open-mode gate is header-based); it is never persisted.
-            # Gated on same-origin, because "loopback" describes what the SERVER
-            # BOUND TO, not who is asking.
-            token = getattr(request.app.state, "shell_token", "") or ""
-            return HTMLResponse(
-                _index_html_with_shell_token(token, nonce), headers=headers)
-        return HTMLResponse(
-            _index_html_with_shell_token("", nonce), headers=headers)
+        door = {} if keyless_here(request.app) else None
+        if door is not None and _is_same_origin_document_request(request):
+            local = getattr(request.app.state, "local_door", None)
+            port = await run_in_threadpool(local.open) if local else None
+            if local and port:
+                door = {"port": port, "value": local.value}
+        return HTMLResponse(_index_html(door, nonce), headers=headers)
 
     @app.get("/sw.js", include_in_schema=False)
     async def _service_worker(request: Request):

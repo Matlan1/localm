@@ -642,11 +642,13 @@ LOADING_ROUTED_STATUS = "Loading '{model}' for this request: '{current}' lacks {
 def loading_routed_status(model: str, current: Optional[str], needs: list[str]) -> StatusText:
     """LOADING_ROUTED_STATUS for routing loading *model* because *current*
     lacks *needs* (capability names), as a StatusText with code
-    ``loading_routed`` and args ``model``, ``current`` and ``needs``."""
+    ``loading_routed`` and args ``model``, ``current``, ``needs`` (the words)
+    and ``caps`` (the names)."""
     words = {"vision": "image input", "audio_input": "audio input",
              "tool_use": "tool calls", "context_length": "a long enough context window"}
     args = {"model": model, "current": current or "",
-            "needs": ", ".join(words.get(n, n) for n in needs) or "what this request needs"}
+            "needs": ", ".join(words.get(n, n) for n in needs) or "what this request needs",
+            "caps": ",".join(needs)}
     return StatusText(LOADING_ROUTED_STATUS.format(**args), "loading_routed", args)
 
 
@@ -4576,7 +4578,8 @@ async def rename_registered_model(model: str, new_name_raw: str) -> dict:
             "notes": notes}
 
 
-def loaded_engine_holding_model_file(model: str, registry: dict | None = None):
+def loaded_engine_holding_model_file(model: str, registry: dict | None = None,
+                                     going=(), delete_file: bool | None = None):
     """Whether removing registry entry *model* would delete a file that a LOADED
     engine in THIS PROCESS is holding. Returns None only when that is
     POSITIVELY RULED OUT; otherwise a
@@ -4590,8 +4593,9 @@ def loaded_engine_holding_model_file(model: str, registry: dict | None = None):
     single implementation shared with the MCP server's own ``EngineCache``,
     so the two processes cannot independently drift on the same question.
 
-    Pass *registry* to reuse a load the caller has already done. Does
-    filesystem I/O, so callers on the event loop run it in the executor.
+    Pass *registry* to reuse a load the caller has already done. *going* and
+    *delete_file* go to that function. Does filesystem I/O, so callers on the event loop
+    run it in the executor.
     """
     from localm.config import load_registry
     from localm.model_manager.registry import engine_holding_model_file
@@ -4608,7 +4612,7 @@ def loaded_engine_holding_model_file(model: str, registry: dict | None = None):
             and not any(e is _engine for _, e in engines)):
         engines.append((getattr(_engine, "display_name", "") or model, _engine))
     candidates = [(k, getattr(e, "model_path", None)) for k, e in engines]
-    return engine_holding_model_file(model, reg, candidates)
+    return engine_holding_model_file(model, reg, candidates, going, delete_file)
 
 
 def _sanitize_client_context(raw) -> dict:
@@ -4751,7 +4755,13 @@ async def _idle_unload_loop() -> None:
     Opt-in (default 0 = disabled). Runs as a lifespan background task; the actual
     decision lives in `_idle_unload_once`. A transient error is logged (RULE 5:
     surface, do not swallow) instead of killing the loop."""
+    from localm import auth
     while True:
+        try:
+            await asyncio.get_running_loop().run_in_executor(None, auth.drop_dead_own_keys)
+        except Exception as e:
+            from localm.debuglog import logger as _dbg
+            _dbg.warning("saved keys of ended LocaLM keys not removed (%s)", type(e).__name__)
         ttl = _idle_unload_ttl()
         if ttl <= 0:
             # Disabled: poll occasionally so enabling it at runtime takes effect.
@@ -5080,6 +5090,8 @@ def _hang_restart_action(app) -> None:
                          daemon=True)
     t.start()
     t.join(45.0)
+    if card_restart.is_set():
+        return
     # _do_restart ends in os.execv, which never returns - so reaching this
     # line at all means the graceful path raised or wedged. Force it.
     from localm.debuglog import logger as _dbg
@@ -5817,6 +5829,22 @@ LAST_KEY_NETWORK_DETAIL = (
     "restart the server bound to 127.0.0.1 first.")
 
 
+#: On the 409 for a removal that would lock everybody out: what demands a key,
+#: ``auth.require_auth_source``.
+LAST_KEY_HEADER = "X-Localm-Last-Key"
+
+
+def last_key_refusal(source: str) -> HTTPException:
+    """The 409 for removing the last API key while *source*
+    (``auth.require_auth_source``) refuses everyone without one."""
+    what = ("the environment variable LOCALM_REQUIRE_AUTH" if source == "environment"
+            else "the setting Require an API key")
+    return HTTPException(
+        409, f"This is the last API key, and {what} refuses everyone while there is "
+             "none. Set a new key instead, or switch that off first.",
+        headers={LAST_KEY_HEADER: source})
+
+
 CONFIG_UNREADABLE_HEADER = "X-Localm-Config-Unreadable"
 
 
@@ -5922,6 +5950,18 @@ def caller_is_admin_key(request: Request) -> bool:
     mode, for a scoped key, and for a request presenting no valid key."""
     held = caller_scopes(request)
     return held is not None and scopes.ADMIN in held
+
+
+def caller_may_use_owner_keys(request: Request) -> bool:
+    """True when this caller may spend the owner's Claude and OpenAI keys: open
+    mode, the owner key or a session it minted, or a key created with that
+    permission."""
+    if request_is_open(request) or caller_minted_by_owner_key(request):
+        return True
+    from localm import auth
+    principal = principal_id(request)
+    return (auth.is_owner_identity(principal)
+            or auth.may_use_owner_provider_keys(principal))
 
 
 def path_formatter(request: Request) -> Callable[[object], str]:
@@ -6200,6 +6240,8 @@ def mount_gui_surface(app) -> bool:
                     del app.state[key]
             for key, value in state_before.items():
                 app.state[key] = value
+    from localm.inference.app_assembly.mounting import drop_api_landing
+    drop_api_landing(app)
     # attach_gui re-affirms app.state.gui_mounted; reflect the surface change in
     # discovery so /whoami and the registry report this is now a full instance.
     app.state.coder_sessions = manager
@@ -6352,7 +6394,7 @@ def _shutdown_teardown(*, instance_id: Optional[str] = None) -> None:
     _end_private_media_runs()
     # Stop the child processes of any in-flight background job FIRST. A start_cli
     # job runs `python -m localm <cmd>` as a real child (a model pull, a runtime
-    # provision, a ComfyUI setup): os._exit below bypasses atexit, the job worker
+    # provision, a ComfyUI setup): the exit below bypasses atexit, the job worker
     # thread is a daemon so its finally may never run, and the Popen carries no
     # creationflags - so without this the child is simply ABANDONED: a child
     # that writes nothing to stdout survives and keeps working untracked, while
@@ -6378,7 +6420,7 @@ def _shutdown_teardown(*, instance_id: Optional[str] = None) -> None:
                      "(non-fatal); a child may be left running")
     # The coder plugin's own background shell/agent jobs are a SEPARATE
     # registry (localm.plugins.coder.background.JobRegistry) that reaps
-    # itself through an atexit hook, same as the one above - and os._exit
+    # itself through an atexit hook, same as the one above - and the exit below
     # bypasses atexit exactly the same way. Left uncalled, a coder background
     # shell command or sub-agent outlives the server that started it.
     try:
@@ -6446,7 +6488,7 @@ def _shutdown_teardown(*, instance_id: Optional[str] = None) -> None:
         # the worker teardown. release_for_exit() makes the whole decision
         # without that lock: it terminates a busy worker outright (the pinned
         # request cannot be served either way once this process exits) and closes
-        # an idle one politely. It must run: os._exit below bypasses atexit, and
+        # an idle one politely. It must run: the exit below bypasses atexit, and
         # multiprocessing's daemon-child reclamation IS an atexit hook, so a
         # skipped release leaves the worker orphaned with its model resident in
         # VRAM.
@@ -6530,17 +6572,14 @@ def _do_shutdown(*, instance_id: Optional[str] = None) -> None:
     """The full stop: _shutdown_teardown, then exit the process. Used by the
     GUI/tray Stop button and the shutdown route. Separated from the route so it
     can be tested without exiting."""
-    import os
-
-    from localm.debuglog import flush_log_handlers
+    from localm.debuglog import end_process
     from localm.vram import PROCESS_ENDING
     # The teardown lets loads run again when it does not end the process; this
     # one does, so nothing may start one from before the teardown to the exit.
     PROCESS_ENDING.set()
     try:
         _shutdown_teardown(instance_id=instance_id)
-        flush_log_handlers()
-        os._exit(0)
+        end_process(0)
     finally:
         PROCESS_ENDING.clear()  # reached only when a test stubs the exit
 
@@ -6669,7 +6708,7 @@ def _mark_fds_noninheritable() -> None:
 
 @_media_runs_again()
 def _do_restart(*, port: Optional[int] = None,
-                instance_id: Optional[str] = None, update=None) -> None:
+                instance_id: Optional[str] = None, update=None, card: bool = False) -> None:
     """Restart this server IN PLACE. Unload the model FIRST (clean native
     teardown, like _do_shutdown - a hard re-exec while it is loaded can segfault),
     clear the crash marker so this intentional restart is not reported as a crash,
@@ -6691,11 +6730,18 @@ def _do_restart(*, port: Optional[int] = None,
     ships as the last act before the re-exec (:func:`_hand_off_update`); the re-exec'd
     process waits for it at the gate of ``localm/__init__.py``.
 
+    *card* exchanges what ``card_setup`` prepared, which can take minutes; no other restart
+    begins meanwhile.
+
     Free VRAM is captured BEFORE the teardown below so the wait after it (once
     every native free has been issued) can confirm the releases actually landed
     before re-exec spawns a fresh worker into them. Best-effort: an
     unmeasurable or wedged probe must not block a restart the user asked for,
     and vram_capacity() is itself deadline-bounded."""
+    if card_restart.is_set() and not card:
+        from localm.debuglog import logger as _dbg
+        _dbg.info("already restarting, with the setup for another graphics card")
+        return
     _end_private_media_runs()
     # Stop the child processes of any in-flight background job FIRST. A start_cli
     # job runs `python -m localm <cmd>` as a real child (a model pull, a runtime
@@ -6830,7 +6876,7 @@ def _do_restart(*, port: Optional[int] = None,
     try:
         from localm.inference import embedder as _embedder_mod
         # Lock-free release, as in _do_shutdown above. os.execv is the same case
-        # as os._exit: it replaces this process image but does NOT touch the
+        # as the exit there: it replaces this process image but does NOT touch the
         # separate worker child, and bypasses atexit, so without this the old
         # worker survives the restart holding VRAM while the restarted server
         # spawns a second one.
@@ -6873,7 +6919,7 @@ def _do_restart(*, port: Optional[int] = None,
     from localm import updater as _updater
     deferred = _updater.newer_version_installed()
     if not deferred:
-        _finish_pending_runtime_update()
+        _finish_pending_runtime_update(**({"card": True} if card else {}))
 
     try:
         from localm import bugreport
@@ -6944,7 +6990,7 @@ def _hand_off_update(prepared, port: Optional[int]) -> None:
     os.environ["LOCALM_UPDATE_PRIMARY"] = prepared.id
 
 
-def _finish_pending_runtime_update() -> bool:
+def _finish_pending_runtime_update(card: bool = False) -> bool:
     """Carry out the native runtime re-provision an applied update left pending
     (``updater_runtime.finish_pending``), once this server's models, workers and
     jobs are stopped: stops the runtime probe daemon, then this install's other
@@ -6963,11 +7009,14 @@ def _finish_pending_runtime_update() -> bool:
     (``discover.torch_probes_held``, which also waits for running ones) and no
     runtime probe daemon (``_loader.probe_daemon_held``, which also stops a
     running one), so no process of this install holds PyTorch's libraries or the
-    native runtime for it."""
+    native runtime for it. With *card* the prepared setup for another graphics card
+    (``card_setup.finish``) comes first."""
     try:
-        from localm import discover
+        from localm import card_setup, discover
         from localm.inference.backends.llamacpp._loader import probe_daemon_held
         with discover.torch_probes_held(), probe_daemon_held():
+            if card:
+                card_setup.finish()
             return _finish_pending_update_steps()
     except Exception:
         _dbg_swallow("the pending runtime update or its rollback could not be carried out "
@@ -7128,18 +7177,29 @@ def _execv_restart(port: Optional[int], instance_id: Optional[str], *,
         raise
 
 
+#: Set while a restart exchanges the parts for another graphics card.
+card_restart = threading.Event()
+
+
 def _request_restart(delay: float = 0.25, *, port: Optional[int] = None,
-                     instance_id: Optional[str] = None, update=None) -> None:
+                     instance_id: Optional[str] = None, update=None, card: bool = False) -> None:
     """Run _do_restart shortly after returning, so the 200 response flushes to the
     client before the process re-execs (mirrors _request_shutdown). *port*,
-    *instance_id* and *update* are forwarded to _do_restart unchanged - see its
+    *instance_id*, *update* and *card* are forwarded to _do_restart unchanged - see its
     docstring."""
     import threading
     import time as _t
+    if card:
+        card_restart.set()
 
     def _run():
         _t.sleep(delay)
-        _do_restart(port=port, instance_id=instance_id, update=update)
+        try:
+            _do_restart(port=port, instance_id=instance_id, update=update,
+                        **({"card": True} if card else {}))
+        finally:
+            if card:
+                card_restart.clear()
 
     threading.Thread(target=_run, daemon=True).start()
 
@@ -7584,7 +7644,7 @@ def create_app(engine: Optional[Engine], *, api_landing: bool = False) -> FastAP
     tests/test_create_app_characterization.py and tests/test_app_assembly.py
     pin the resulting stack."""
     from localm.inference.app_assembly import (
-        context, diagnostics, errors, mounting, security, transport)
+        api_pages, context, diagnostics, errors, mounting, security, transport)
     from localm.inference.app_assembly import metrics as metrics_assembly
 
     # 1. Process state: the engine registry and the server's session audit.
@@ -7596,6 +7656,8 @@ def create_app(engine: Optional[Engine], *, api_landing: bool = False) -> FastAP
         title="localm inference server",
         version=_LOCALM_VERSION,
         lifespan=_make_lifespan(),
+        docs_url=None,
+        redoc_url=None,
         **diagnostics.fastapi_telemetry_off(),
     )
 
@@ -7605,6 +7667,7 @@ def create_app(engine: Optional[Engine], *, api_landing: bool = False) -> FastAP
     metrics_assembly.configure_metrics()
 
     # 4. Kernel routes and middleware, innermost middleware first.
+    api_pages.add_api_docs(app)
     if api_landing:
         mounting.add_api_landing(app)
     transport.add_coder_requests(app)       # innermost
@@ -10145,7 +10208,9 @@ def _capability_route_header(route, placement=None) -> dict:
     or ``"accepted":true`` with that ``"ask_reason"`` when the request agreed in
     advance and the model answered anyway,
     plus ``"fit"``, the fit class name of the model that answered or is
-    suggested when one was measured, plus ``"load_errors":[...]`` (each cut to 200
+    suggested when one was measured, with ``"evicts"`` (the user's models its
+    load would unload), ``"configured_layers"`` and ``"disk_read_gb"`` beside
+    an ``"ask_reason"`` they are part of, plus ``"load_errors":[...]`` (each cut to 200
     characters) when every capable model failed to load, and, when a model was
     left out because its last load failed, ``"skipped":[{"model","failed_at",
     "retry_at","reason"}]`` (the times in epoch seconds). ``"note"`` carries
@@ -10179,6 +10244,12 @@ def _capability_route_header(route, placement=None) -> dict:
     if measured is not None:
         from localm.inference.capability_routing import FIT_NAMES
         payload["fit"] = FIT_NAMES.get(measured.cls, str(measured.cls))
+        if (suggested or accepted) and measured.evicts_user:
+            payload["evicts"] = list(measured.evicts_user)
+        if (suggested or accepted) and measured.configured_layers is not None:
+            payload["configured_layers"] = measured.configured_layers
+        if (suggested or accepted) and measured.disk_read_bytes:
+            payload["disk_read_gb"] = round(measured.disk_read_bytes / 1024 ** 3, 1)
     load_errors = getattr(route, "load_errors", ())
     if load_errors:
         payload["load_errors"] = [str(e)[:200] for e in load_errors]
@@ -10760,7 +10831,9 @@ def run_advertised(app, host: str, port: int, *, mode: str,
 
     Turns on the Host header guard (``app.state.host_header_guard``,
     ``security.HostHeaderGuard``) and records *ssl_certfile* in
-    ``app.state.tls_certfile`` for it.
+    ``app.state.tls_certfile`` for it. On a loopback bind, also keeps a
+    ``LocalDoor`` in ``app.state.local_door``, which the first request for the page
+    opens and the end of serving closes.
     """
     from localm import instances, portmux
     from localm.config import home_dir
@@ -10771,6 +10844,10 @@ def run_advertised(app, host: str, port: int, *, mode: str,
     remount_gui = os.environ.pop(_GUI_MOUNTED_ENV, None) == "1"
     app.state.host_header_guard = True
     app.state.tls_certfile = ssl_certfile
+    if _is_loopback_host(host):
+        from localm.local_door import LocalDoor, token_for
+        app.state.local_door = LocalDoor(port, token_for(app),
+                                         "https" if ssl_certfile else "http")
     if log_level is None:
         from localm.debuglog import uvicorn_log_level
         log_level = uvicorn_log_level()
@@ -10805,6 +10882,8 @@ def run_advertised(app, host: str, port: int, *, mode: str,
             # process here: the caller's own finally still closes a tray icon
             # and an mDNS advertisement.
             _announce_stopping()
+            if getattr(app.state, "local_door", None) is not None:
+                app.state.local_door.close()
             _stopping_announced.clear()
             _shutdown_teardown(
                 instance_id=getattr(getattr(app, "state", None),

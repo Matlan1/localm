@@ -606,7 +606,8 @@ def test_the_gui_keep_anyway_route_acknowledges_and_the_list_shows_it(tmp_path):
     with TestClient(app) as client:
         before = {m["name"]: m for m in client.get("/api/models").json()["models"]}
         assert before["gk"]["integrity"]["acknowledged"] is None
-        assert client.post("/api/models/integrity/keep", json={"model": "gclean"}).status_code == 409
+        refused = client.post("/api/models/integrity/keep", json={"model": "gclean"})
+        assert refused.status_code == 409 and refused.json()["detail"].endswith("run the model scan again.")
         r = client.post("/api/models/integrity/keep", json={"model": "gk"})
         assert r.status_code == 200, r.text
         after = {m["name"]: m for m in client.get("/api/models").json()["models"]}
@@ -816,7 +817,7 @@ def test_a_medium_finding_is_a_doctor_warning_not_a_failure(tmp_path, capsys, mo
     doc._check_model_integrity()
     out = capsys.readouterr().out
     assert doc._failures == []
-    assert "thing(s) to check" in out and "model md" in out
+    assert "found 1 thing to check" in out and "model md" in out
     (_n, _p, rec), = model_scan.scan_registered(["md"])
     assert rec["verdict"] == "findings" and rec["severity"] == "medium"
     from localm.config import load_registry
@@ -837,8 +838,8 @@ def test_doctor_names_a_registered_model_the_scan_does_not_cover(tmp_path, capsy
     doc._check_model_integrity()
     out = capsys.readouterr().out
     assert doc._failures == []
-    assert "in 1 model(s)" in out
-    assert "1 model(s) are of a kind the scan does not check" in out and "onnx-voice" in out
+    assert "nothing found in 1 model." in out
+    assert "1 model is of a kind the scan does not check" in out and "onnx-voice" in out
 
 
 def test_a_numeric_array_that_starts_like_a_program_is_not_a_metadata_finding(tmp_path):
@@ -922,7 +923,8 @@ def test_a_hostile_template_folder_stays_within_the_lint_budget(tmp_path, monkey
     real_read = _P.read_text
 
     def _counting_read(self, *a, **k):
-        reads.append(self.name)
+        if folder in self.parents:
+            reads.append(self.name)
         return real_read(self, *a, **k)
     monkeypatch.setattr(_P, "read_text", _counting_read)
     rep = model_scan.scan_model_path(folder)

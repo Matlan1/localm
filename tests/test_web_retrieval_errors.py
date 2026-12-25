@@ -287,9 +287,9 @@ class TestDescribeFailure:
             "host", None, 10054, None)
         exc = requests.ConnectionError(
             urllib3.exceptions.ProtocolError("Connection aborted.", inner),
-            request=_prepared("https://html.duckduckgo.com/html/"))
+            request=_prepared("https://search.example/html/"))
         assert describe_failure(exc) == \
-            "html.duckduckgo.com closed the connection before answering"
+            "search.example closed the connection before answering"
         assert is_transient(exc)
 
     def test_read_timeout_inside_a_streamed_body(self):

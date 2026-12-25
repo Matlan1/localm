@@ -6,8 +6,9 @@ from __future__ import annotations
 import uuid
 from typing import Annotated, Any, Literal, Optional, Union
 
-from pydantic import BaseModel, Field, StrictBool, field_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
 
+from localm.inference import samplers
 from localm.inference.backends.base import (
     AUDIO_CPU_FALLBACK_STATUS, GROWING_CONTEXT_STATUS, LOADING_MODEL_STATUS,
     VISION_CPU_FALLBACK_STATUS, WAITING_FOR_MODEL_STATUS)
@@ -171,12 +172,43 @@ class SamplingFields(BaseModel):
     frequency_penalty: Optional[float] = Field(None, ge=-2.0, le=2.0, allow_inf_nan=False)
     # Drops tokens whose probability is below min_p times the top token's.
     min_p: Optional[float] = Field(None, ge=0.0, le=1.0, allow_inf_nan=False)
+    # The optional samplers (localm.inference.samplers), with the names and
+    # meanings of llama.cpp's server. All are off unless set.
+    dry_multiplier: Optional[float] = Field(None, ge=0.0, allow_inf_nan=False)
+    dry_base: Optional[float] = Field(None, allow_inf_nan=False)
+    dry_allowed_length: Optional[int] = Field(None, ge=0, le=2147483647)
+    dry_penalty_last_n: Optional[int] = Field(None, ge=-1, le=2147483647)
+    dry_sequence_breakers: Optional[list[str]] = None
+    top_n_sigma: Optional[float] = Field(None, allow_inf_nan=False)
+    typical_p: Optional[float] = Field(None, ge=0.0, le=1.0, allow_inf_nan=False)
+    xtc_probability: Optional[float] = Field(None, ge=0.0, le=1.0, allow_inf_nan=False)
+    xtc_threshold: Optional[float] = Field(None, ge=0.0, le=1.0, allow_inf_nan=False)
+    dynatemp_range: Optional[float] = Field(None, ge=0.0, allow_inf_nan=False)
+    dynatemp_exponent: Optional[float] = Field(None, ge=0.0, allow_inf_nan=False)
+    adaptive_target: Optional[float] = Field(None, le=1.0, allow_inf_nan=False)
+    adaptive_decay: Optional[float] = Field(None, ge=0.0, le=0.99, allow_inf_nan=False)
+    mirostat: Optional[int] = Field(None, ge=0, le=2)
+    mirostat_tau: Optional[float] = Field(None, ge=0.0, allow_inf_nan=False)
+    mirostat_eta: Optional[float] = Field(None, ge=0.0, allow_inf_nan=False)
     # ``{"include_usage": true}`` adds a final chunk with empty ``choices`` and
     # the usage, before ``[DONE]``.
     stream_options: Optional[Any] = None
     # Choices per request: only 1 is served.
     n: Optional[int] = None
     logit_bias: Optional[Any] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _off_samplers_have_no_values(cls, data):
+        return samplers.without_unused_companions(data) if isinstance(data, dict) else data
+
+    @field_validator("dry_sequence_breakers")
+    @classmethod
+    def _breakers_are_usable(cls, v):
+        problem = None if v is None else samplers.breakers_problem(v)
+        if problem:
+            raise ValueError(problem)
+        return v
 
 
 class CompletionRequest(SamplingFields):
@@ -240,12 +272,21 @@ def _zero_cap_as_omitted(v):
     return v
 
 
+class SamplerOptions(BaseModel):
+    """How a chat request wants its samplers handled. ``use_saved`` adds the sampler
+    values saved in Settings where the request names none of that sampler;
+    ``skip_unsupported`` leaves out what the model cannot run instead of a 400."""
+    use_saved: bool = False
+    skip_unsupported: bool = False
+
+
 class ChatRequest(SamplingFields):
     # None, not "localm": "localm" is truthy, so it must not also be the
     # field's own default, or an omitted field is indistinguishable from an
     # explicit "localm" request.
     model: Optional[str] = None
     messages: list[Message]
+    sampler_options: Optional[SamplerOptions] = None
     stream: bool = False
     # A request cap is >= 1, or 0 for "no request cap" (read as omitted: the
     # configured default applies); temperature/top_p/penalty must be finite (a
@@ -595,7 +636,7 @@ STATUS_CODE_BY_TEXT: dict[str, str] = {
 # StatusText), each with the names of the ``status_args`` it carries.
 STATUS_ARGS_BY_CODE: dict[str, tuple[str, ...]] = {
     "loading_beside": ("model", "resident"),
-    "loading_routed": ("model", "current", "needs"),
+    "loading_routed": ("model", "current", "needs", "caps"),
     "processing_progress": ("done", "total"),
     "processing_layers": ("done", "total"),
     "load_degraded": ("model", "offloaded", "total"),

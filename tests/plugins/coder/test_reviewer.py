@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from localm.audit import SessionMode
+from localm.plugins.coder.providers import OWNER
 from localm.plugins.coder.reviewer import (
     Reviewer,
     build_review_prompt,
@@ -277,10 +278,12 @@ def test_factory_cloud_reviewer_skipped_in_privacy(monkeypatch):
 
 def test_factory_cloud_reviewer_used_outside_privacy(monkeypatch):
     _cfg(monkeypatch, coder_reviewer="openai", coder_reviewer_model="gpt-4o")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test-reviewer")
     fake = MagicMock()
     with patch("localm.plugins.coder.backends.http.make_openai_backend",
                return_value=fake) as mk:
-        rv = reviewer_for_agent(_backend_returning(""), SessionMode.FULL, False)
+        rv = reviewer_for_agent(_backend_returning(""), SessionMode.FULL, False,
+                                payer=OWNER)
     assert rv.heterogeneous is True and rv.backend is fake
     mk.assert_called_once()
 
@@ -373,11 +376,12 @@ def _http_backends(monkeypatch):
 
 class TestReviewerNetworkPolicy:
     def _build(self, monkeypatch, **cfg):
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-test-reviewer")
         _cfg(monkeypatch, **cfg)
         built = _http_backends(monkeypatch)
         backend = _backend_returning("")
         with patch("localm.plugins.coder.display.print_warning") as warn:
-            rv = reviewer_for_agent(backend, SessionMode.FULL, False)
+            rv = reviewer_for_agent(backend, SessionMode.FULL, False, payer=OWNER)
         return rv, backend, built, warn
 
     def test_cloud_reviewer_refused_when_net_mode_off(self, monkeypatch):
@@ -600,9 +604,10 @@ def _run_with_truncated_diff_reviewer(tmp_path, *, approved: bool = True):
 def test_pre_done_review_surfaces_a_partial_warning_for_an_approved_huge_diff(tmp_path):
     """The exact reported bug: 'Approved' for a diff the reviewer only partly
     saw, with nothing telling the user that happened."""
-    _, warnings, _, _, _ = _run_with_truncated_diff_reviewer(tmp_path, approved=True)
+    result, warnings, _, _, _ = _run_with_truncated_diff_reviewer(tmp_path, approved=True)
     hits = [w for w in warnings if "only saw" in w.lower()]
     assert hits, f"a truncated-but-approved review produced no warning; got {warnings}"
+    assert "[the reviewer only saw " in result
 
 
 def test_pre_done_review_partial_warning_is_recorded_in_the_audit_trail(tmp_path):

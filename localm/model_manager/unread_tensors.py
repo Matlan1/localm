@@ -11,13 +11,15 @@ from __future__ import annotations
 import os
 import re
 import subprocess
-import tempfile
 import time
 from pathlib import Path
 from typing import NamedTuple, Optional, Sequence
 
 from ..debuglog import logger
+from . import media_parts
 from .gguf import _fmt_bytes, newer_runtime_need
+from .template_lint import (SKIP_BAD_LLAMA, SKIP_NO_LLAMA, SKIP_NO_TRANSFORMERS, SKIP_OLD_LLAMA,
+                            SKIP_OLD_TRANSFORMERS, SKIP_UNUSED)
 
 # Seconds a metadata-only load of a GGUF file may take before it is abandoned.
 DRY_LOAD_TIMEOUT = 120
@@ -27,8 +29,12 @@ HF_DRY_LOAD_TIMEOUT = 300
 DRY_LOAD_MAX_BYTES = 6 << 30
 # Largest working set, in bytes, a no-weights model build may grow to.
 HF_DRY_LOAD_MAX_BYTES = 8 << 30
+# Seconds a stopped child and everything it started may take, together, to end.
+STOP_WAIT = 10.0
 # Most tensor names a finding lists.
 MAX_LISTED = 20
+# How a line ends about a model whose loader cannot be asked which weights it uses.
+CANNOT_TELL = "whether it holds weights that nothing uses was not checked, localm has no way to tell"
 # Hides every GPU from the child: it reads metadata and needs none.
 _NO_GPU_ENV = {"CUDA_VISIBLE_DEVICES": "-1", "HIP_VISIBLE_DEVICES": "-1", "ROCR_VISIBLE_DEVICES": "-1",
                "GGML_VK_VISIBLE_DEVICES": "-1", "ONEAPI_DEVICE_SELECTOR": "none"}
@@ -59,9 +65,10 @@ def run_bounded(cmd: list, timeout: float, max_bytes: int, env: Optional[dict] =
     seconds or its working set (with its children's) passes *max_bytes*. Never raises for the
     child: a command that cannot start gives ``stopped`` naming why."""
     import psutil
-    scratch = tempfile.TemporaryDirectory(prefix="localm-dry-load-")
-    with scratch:
-        out_path, err_path = Path(scratch.name, "out"), Path(scratch.name, "err")
+
+    from .. import install_manifest
+    with install_manifest.scratch_folder("localm-dry-load-") as scratch:
+        out_path, err_path = Path(scratch, "out"), Path(scratch, "err")
         try:
             with open(out_path, "wb") as out, open(err_path, "wb") as err:
                 proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=out, stderr=err,
@@ -91,29 +98,20 @@ def _watch(psutil, proc, timeout: float, max_bytes: int) -> tuple:
             used = 0
         peak = max(peak, used)
         if used > max_bytes:
-            _stop_tree(psutil, ps)
+            _stop(proc)
             return f"it used more than {max_bytes >> 20} MiB of memory", peak
         if time.monotonic() > deadline:
-            _stop_tree(psutil, ps)
+            _stop(proc)
             return f"it took longer than {int(timeout)} seconds", peak
         time.sleep(0.05)
     return "", peak
 
 
-def _stop_tree(psutil, ps) -> None:
-    try:
-        victims = [*ps.children(recursive=True), ps]
-    except psutil.Error:
-        victims = [ps]
-    for p in victims:
-        try:
-            p.kill()
-        except psutil.Error:
-            pass
-    try:
-        ps.wait(10)
-    except psutil.Error:
-        pass
+def _stop(proc) -> None:
+    """End *proc* and everything it started and wait for all of it, at most ``STOP_WAIT`` seconds."""
+    from .. import install_manifest
+    install_manifest.end_child(proc.pid, STOP_WAIT)
+    proc.poll()
 
 
 class LoaderAnswer(NamedTuple):
@@ -204,6 +202,10 @@ def unused_candidates(names: Sequence[str]) -> list[str]:
     return out
 
 
+# ``loader_identity`` when no llama.cpp runtime resolves.
+NO_LLAMA = "llama.cpp none"
+
+
 def loader_identity() -> str:
     """What the GGUF answers of this module depend on: the llama.cpp runtime the check loads
     (backend, build, and the size and time of its library), as a short string; ``none`` when no
@@ -212,7 +214,7 @@ def loader_identity() -> str:
     from localm.setup_llama import runtime_in_use_identity
     parts = runtime_in_use_identity()
     if parts is None:
-        return "llama.cpp none"
+        return NO_LLAMA
     return "llama.cpp " + "/".join("-" if p is None else str(p) for p in parts)
 
 
@@ -243,8 +245,8 @@ def check_gguf(path, names: Sequence[str], architecture: Optional[str], report, 
     try:
         report.loader = loader_identity()
     except OSError as exc:
-        report.not_judged.append(f"{label}: tensors the loader does not use were not checked (the llama.cpp "
-                                 f"runtime could not be identified: {type(exc).__name__})")
+        report.skip(SKIP_BAD_LLAMA, f"{label}: tensors the loader does not use were not checked (the llama.cpp "
+                    f"runtime could not be identified: {type(exc).__name__})")
         return
     answer = ask_loader(path)
     if answer.status == "accepted":
@@ -260,13 +262,14 @@ def check_gguf(path, names: Sequence[str], architecture: Optional[str], report, 
             f"not use, so llama.cpp refuses it (the file lists {answer.expected} tensors, the loader builds "
             f"{answer.built}){hint}"))
     elif answer.status == "unknown_model":
-        report.not_judged.append(f"{label}: the installed llama.cpp does not know this model type yet "
-                                 f"({answer.reason}), so which tensors it uses could not be compared; this says "
-                                 "nothing about the file")
+        report.skip(SKIP_OLD_LLAMA, f"{label}: the installed llama.cpp does not know this model type yet "
+                    f"({answer.reason}), so which tensors it uses could not be compared; this says "
+                    "nothing about the file")
     elif answer.status == "scale" and answer.scale is not None:
         _scale_refusal(path, answer.scale, report)
     elif answer.status == "unavailable":
-        report.not_judged.append(f"{label}: tensors the loader does not use were not checked ({answer.reason})")
+        report.skip(SKIP_NO_LLAMA if report.loader == NO_LLAMA else SKIP_BAD_LLAMA,
+                    f"{label}: tensors the loader does not use were not checked ({answer.reason})")
     else:
         logger.debug("unread tensors: %s could not be read: %s", label, answer.reason)
         report.incomplete.append(f"{label}: the loader could not read this file ({answer.reason})")
@@ -291,8 +294,8 @@ def _scale_refusal(path, scale: tuple, report) -> None:
             except (gguf_scale_repair.ScaleRepairImpossible, OSError) as exc:
                 lacking, note = [], f"localm tried to repair it, but {exc}"
             if lacking:
-                report.not_judged.append(
-                    f"{path.name}: llama.cpp refuses this file because {len(lacking)} weights have no scale "
+                report.skip(
+                    SKIP_UNUSED, f"{path.name}: llama.cpp refuses this file because {len(lacking)} weights have no scale "
                     "tensor; localm adds the missing scale values when it loads the file, so the tensors it "
                     "uses were not compared for this file (they are once a repaired copy exists)")
                 return
@@ -365,27 +368,32 @@ def check_hf_folder(folder, runs_folder_code: bool, report, Finding, severity: s
     fails on another model. Sets ``report.loader`` to the transformers version."""
     name = folder.name
     if not (folder / "config.json").is_file():
-        report.not_judged.append(f"{name}: no config.json, so the weights its loader uses cannot be named")
+        report.skip(SKIP_UNUSED, f"{name}: no config.json, so the weights its loader uses cannot be named")
         return
     if runs_folder_code:
-        report.not_judged.append(f"{name}: its loader is the folder's own code, which the scan does not run, "
-                                 "so the weights it uses cannot be named")
+        report.skip(SKIP_UNUSED, f"{name}: its loader is the folder's own code, which the scan does not run, "
+                    "so the weights it uses cannot be named")
         return
     report.loader = transformers_identity()
     answer = ask_transformers(folder)
     if answer.status == "unavailable":
-        report.not_judged.append(f"{name}: weights the loader does not use were not checked ({answer.reason})")
+        report.skip(SKIP_NO_TRANSFORMERS, f"{name}: weights the loader does not use were not checked ({answer.reason})")
     elif answer.status == "stopped":
         report.incomplete.append(f"{name}: {answer.reason}")
     elif answer.status == "failed" and _UNKNOWN_TYPE.search(answer.reason):
-        report.not_judged.append(f"{name}: the installed transformers does not know this model type yet "
-                                 f"({answer.reason}), so which weights it uses could not be compared; this says "
-                                 "nothing about the files")
+        part = media_parts.hf_media_part(folder)
+        if part is not None:
+            report.skip(SKIP_UNUSED,
+                        f"{name} is {media_parts.part_words(part.model_type, part.part_of)}; {CANNOT_TELL}")
+        else:
+            report.skip(SKIP_OLD_TRANSFORMERS, f"{name}: the installed transformers does not know this model type yet "
+                        f"({answer.reason}), so which weights it uses could not be compared; this says "
+                        "nothing about the files")
     elif answer.status == "failed" and (method := _quantization_method(folder)):
-        report.not_judged.append(f"{name}: this model is stored quantized ({method}) and the installed "
-                                 "transformers could not build it here without that quantizer's own hardware or "
-                                 f"packages ({answer.reason}), so which weights it uses could not be compared; "
-                                 "this says nothing about the files")
+        report.skip(SKIP_UNUSED, f"{name}: this model is stored quantized ({method}) and the installed "
+                    "transformers could not build it here without that quantizer's own hardware or "
+                    f"packages ({answer.reason}), so which weights it uses could not be compared; "
+                    "this says nothing about the files")
     elif answer.status == "failed":
         report.incomplete.append(f"{name}: transformers could not build this model ({answer.reason})")
     elif answer.unexpected:
@@ -402,6 +410,6 @@ def check_hf_folder(folder, runs_folder_code: bool, report, Finding, severity: s
             f"{count} weight{'s' if count != 1 else ''}, {_fmt_bytes(answer.unused_bytes)}, belong to other "
             f"parts of this model type or are older stored buffers and are not used here: {_listed(answer.unused)}")
     if answer.auxiliary:
-        report.not_judged.append(f"{name}: {len(answer.auxiliary)} weights belong to the extra next-token "
-                                 "prediction layers the config declares; transformers does not read them, so they "
-                                 f"were not compared: {_listed(answer.auxiliary)}")
+        report.skip(SKIP_UNUSED, f"{name}: {len(answer.auxiliary)} weights belong to the extra next-token "
+                    "prediction layers the config declares; transformers does not read them, so they "
+                    f"were not compared: {_listed(answer.auxiliary)}")

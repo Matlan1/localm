@@ -19,6 +19,14 @@ def _x64_process(monkeypatch):
     monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
 
 
+@pytest.fixture(autouse=True)
+def _nvidia_smi_is_the_faked_one(monkeypatch):
+    """The nvidia-smi a test sees is the one its ``shutil.which`` names."""
+    real = hwdetect.sysprog.find
+    monkeypatch.setattr(hwdetect.sysprog, "find", lambda name: (
+        hwdetect.shutil.which(name) if name == "nvidia-smi" else real(name)))
+
+
 # --------------------------- _run (never raises) ---------------------------
 
 def test_run_returns_empty_on_missing_tool(monkeypatch):
@@ -413,7 +421,7 @@ def test_install_backend_win_amd_unsupported_family_without_rocm_is_vulkan(monke
         Detection(vendors=["amd"], gpu_names=name)) == "vulkan"
 
 
-@pytest.mark.parametrize("name", ["", "amd radeon(tm) graphics", "amd radeon rx 580"])
+@pytest.mark.parametrize("name", ["", "amd radeon(tm) graphics", "amd radeon rx 5700"])
 def test_install_backend_win_amd_unknown_name_with_rocm_is_hip(monkeypatch, name):
     monkeypatch.setattr(hwdetect.sys, "platform", "win32")
     monkeypatch.setattr(hwdetect, "_rocm_toolkit_present", lambda: True)
@@ -440,10 +448,11 @@ def test_install_backend_linux_amd_without_rocm_is_vulkan(monkeypatch):
 
 def test_install_backend_linux_amd_with_rocm_is_hip(monkeypatch):
     # hip is a real downloadable binary on Linux too
-    # (setup_llama._BACKEND_ASSETS), viable the moment a working system ROCm
-    # install is detected.
+    # (setup_llama._BACKEND_ASSETS), viable the moment a system ROCm it can load is
+    # detected.
     monkeypatch.setattr(hwdetect.sys, "platform", "linux")
     monkeypatch.setattr(hwdetect, "_rocm_toolkit_present", lambda: True)
+    monkeypatch.setattr(hwdetect.rocm_paths, "hip_libraries_load", lambda venv: True)
     d = Detection(vendors=["amd"], gpu_names="amd radeon rx 6800")
     assert hwdetect.recommended_install_backend(d) == "hip"
 

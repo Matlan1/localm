@@ -126,7 +126,7 @@ def test_an_update_moves_an_amd_rocm_install_on_a_hip_chip_to_hip(windows, monke
     monkeypatch.setattr(card_family.sys, "platform", "win32")
     inst = _tree(tmp_path / "inst", _PINS_032)
     _provision(inst, "amd-rocm", "b1355-cpu-b11908")
-    plan = updater_runtime.plan(_tree(tmp_path / "s", _PINS_032), inst)
+    plan = updater_runtime.plan(_tree(tmp_path / "s", _PINS_032), inst, updating=True)
     assert (plan["reprovision"], plan["backend"], plan["current"], plan["target"],
             plan["replaces"]) == (True, "hip", "b1355-cpu-b11908", "b11928", "amd-rocm")
     assert "no kernels for this GPU" in plan["note"]
@@ -155,7 +155,9 @@ def test_the_pending_move_to_hip_is_carried_out(windows, monkeypatch, tmp_path, 
     monkeypatch.setattr(_version, "read_version", lambda: "0.3.2")
     inst = _tree(tmp_path / "inst", _PINS_032, "0.3.2")
     _provision(inst, "amd-rocm", "b1355-cpu-b11908")
-    assert updater_runtime.catch_up(inst)["backend"] == "hip"
+    assert updater_runtime.catch_up(inst) is None
+    updater_runtime.write_pending(updater_runtime.plan(inst, inst, updating=True), root=inst,
+                                  version="0.3.2")
     calls = []
     status = updater_runtime.finish_pending(
         root=inst, runner=_fake_setup_llama(inst, "b11928", calls=calls), env={})

@@ -8,7 +8,8 @@ run-name: >-
 # auto-pick (Metal), a server that starts with no model and answers
 # /v1/models, a tiny GGUF model that loads and generates on the CPU, a small
 # platform-neutral test selection, and the tests of the macOS process start
-# identity, host id and local-disk check the download locks rely on.
+# identity, host id and local-disk check the download locks rely on, and of
+# stopping a program with all it started and a server with open connections.
 #
 # Not a required check: it is not in the merge-policy job's needs. It joins
 # that list only after it has been green on several consecutive scheduled runs
@@ -17,7 +18,9 @@ on:
   pull_request:
     paths:
       - "localm/hwdetect*"
+      - "localm/install_manifest.py"
       - "localm/instances.py"
+      - "localm/model_manager/unread_tensors.py"
       - "localm/procs.py"
       - "localm/plugins/coder/mcp*.py"
       - "localm/selfcmd.py"
@@ -249,13 +252,16 @@ jobs:
           tests/test_selfcmd.py
           -m "not integration" -q -rs
 
-      - name: Process record, start identity, host id and download locks on macOS
+      - name: Process record, start identity, host id, download locks and stopping on macOS
         run: >-
           .venv/bin/python -m pytest
           tests/test_procs.py
           tests/test_instances.py
           tests/test_pull_part_lock.py
           tests/test_hf_pull_resume.py
+          tests/test_process_tree_guard.py
+          tests/test_unread_tensors.py
+          tests/test_portmux_stop.py
           -m "not integration" -q -rs
 
       - name: What a coder MCP server left behind is ended on macOS

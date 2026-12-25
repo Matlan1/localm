@@ -88,11 +88,22 @@ def test_every_console_setup_installs_the_coupled_packages_after_the_hf_install(
     text = (ROOT / script).read_text(encoding="utf-8")
     lines = (_logical_lines(text) if script.endswith(".sh")
              else [ln.strip() for ln in text.splitlines()])
-    hf = [i for i, ln in enumerate(lines) if 'uv pip install -p .venv -e ".[hf,audio]"' in ln]
-    mine = [i for i, ln in enumerate(lines)
-            if f"{python} -m localm.hwdetect torch-coupled --out {coupled} && "
-               f"uv pip install -p .venv -r {coupled} -c {pins} ||" in ln]
+    hf = [i for i, ln in enumerate(lines) if 'pip install -p .venv -e ".[hf,audio]"' in ln]
+    install = f"pip install -p .venv -r {coupled} -c {pins}"
+    mine = [i for i, ln in enumerate(lines) if install in ln]
     assert len(hf) == 1 and len(mine) == 1 and hf[0] < mine[0], (hf, mine)
+    at = mine[0]
+    if script.endswith(".sh"):
+        step = (f"{python} -m localm.hwdetect torch-coupled --out {coupled} && "
+                f'uv_step "Installing timm and open_clip" no-offer {install} ||')
+        assert lines[at].startswith(step), lines[at]
+    else:
+        assert lines[at - 3:at + 2] == [
+            f"{python} -m localm.hwdetect torch-coupled --out {coupled}",
+            'if "!errorlevel!"=="0" (',
+            'set "UVNAME=Installing timm and open_clip"',
+            f'set "UVARGS={install}"',
+            "call :uv_step"], lines[at - 3:at + 2]
 
 
 def test_the_gui_installer_installs_the_coupled_packages_after_the_hf_install():

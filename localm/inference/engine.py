@@ -282,6 +282,15 @@ def backend_plugin_of(backend: Any) -> Optional[str]:
         return None
 
 
+def held_to_training(n_ctx: int, model_path: str) -> int:
+    """*n_ctx*, or the context window the GGUF model at *model_path* was trained for
+    where its file states a smaller one."""
+    from localm.model_manager.gguf import _gguf_capability_probe, gguf_window_limit
+    meta = _gguf_capability_probe(Path(model_path))
+    limit = gguf_window_limit(Path(model_path), meta) or (None,)
+    return min([int(n_ctx)] + [w for w in (meta["context_length"], limit[0]) if w])
+
+
 def create_backend(
     model_path: str,
     *,
@@ -306,6 +315,9 @@ def create_backend(
                                          that claims it (backend_registry),
                                          built with ``device`` and ``n_ctx``
 
+    n_ctx:        None reads the ``n_ctx`` config key, held to the window a GGUF
+                  model was trained for once somebody set it; an int is used as
+                  it is.
     mtp_enabled:  None reads the ``mtp_enabled`` config key; True or False
                   overrides it for this backend only, leaving the stored
                   setting untouched.
@@ -349,10 +361,14 @@ def create_backend(
         source = resolve_spec_source(cfg, mtp_enabled, spec_source)
         if n_gpu_layers is None and (device or "").strip().lower() == "cpu":
             n_gpu_layers = 0   # --device cpu: nothing is offloaded to a GPU
+        saved_ctx = config_key_stored("n_ctx")
+        window = n_ctx or cfg["n_ctx"]
+        if not n_ctx and saved_ctx:
+            window = held_to_training(window, model_path)
         backend = GgufBackend(
             model_path,
             mmproj_path=mmproj_path,
-            n_ctx=n_ctx or cfg["n_ctx"],
+            n_ctx=window,
             n_gpu_layers=n_gpu_layers if n_gpu_layers is not None else cfg["n_gpu_layers"],
             n_ctx_max=cfg.get("n_ctx_max", 16384),
             n_ctx_grow=cfg.get("n_ctx_grow", 4096),
@@ -373,8 +389,11 @@ def create_backend(
             ctx_reserve=_resolve_ctx_reserve(cfg, ctx_reserve),
             vram_margin=vram_margin,
         )
-        backend.context_set_by_user = (n_ctx is not None or config_key_stored("n_ctx")
+        backend.context_set_by_user = (n_ctx is not None or saved_ctx
                                        or config_key_stored("ctx_reserve"))
+        if window < (n_ctx or cfg["n_ctx"]):
+            backend.context_note = (f"context {cfg['n_ctx']} held to the {window} "
+                                    "the model was trained for")
         return backend
 
     raise ValueError(
@@ -689,6 +708,10 @@ class Engine:
         integrity_warning = unchecked_load_warning(self.model_path, self.display_name)
         if integrity_warning:
             console.print(f"[yellow]Warning: {escape(integrity_warning)}[/yellow]")
+        note = getattr(self._backend, "context_note", "")
+        if note:
+            logger.info("%s: %s", self.display_name, note)
+            console.print(f"[dim]  {note}[/dim]")
         self._attach_registered_adapters()
         for path, scale in getattr(self._backend, "adapters", None) or ():
             console.print(f"[dim]  with LoRA adapter {escape(Path(path).name)} "
@@ -1312,9 +1335,13 @@ class Engine:
 
     def unsupported_sampling(self, options: dict) -> list:
         """The names of the sampling *options* (``{name: value}`` for ``min_p``,
-        ``presence_penalty``, ``frequency_penalty``) the active backend cannot
-        apply."""
+        ``presence_penalty``, ``frequency_penalty`` and the fields of the optional
+        samplers in use) the active backend cannot apply."""
         return self._backend.unsupported_sampling(options)
+
+    def sampler_refusal(self, names: list) -> Optional[str]:
+        """See ``BaseBackend.sampler_refusal``."""
+        return self._backend.sampler_refusal(names)
 
     def validate_grammar(self, grammar: Optional[str], *, lazy: bool = False) -> None:
         """Up-front grammar validation, delegated to the backend.
@@ -1357,6 +1384,7 @@ class Engine:
         cache_prompt: Optional[bool] = None,
         raw_prompt: Optional[str] = None,
         repeat_penalty_source: Optional[str] = None,
+        samplers: Optional[dict] = None,
     ) -> Iterator[str]:
         """Stream the reply to *messages*, or with *raw_prompt* the continuation
         of that text, tokenised as given with no chat template (*messages* are
@@ -1367,13 +1395,16 @@ class Engine:
         model's default. *min_p*, *presence_penalty* and *frequency_penalty* are
         passed to the backend only when set; check :meth:`unsupported_sampling`
         first. *logprobs* and *on_logprobs* are passed only when *logprobs* is
-        set; check :attr:`supports_logprobs` first. ``cache_prompt=False`` is
+        set; check :attr:`supports_logprobs` first. *samplers* holds the optional
+        samplers in use (``samplers.Resolution.values``) and is passed on only when
+        not empty; none is ever added here. ``cache_prompt=False`` is
         passed on (see the backend's ``chat_stream``); ``None`` and ``True`` keep
         the prompt cache. The other parameters default to the config values.
 
         Each call writes one DEBUG line with the sampling the backend gets:
         ``sampling: model=<name> temperature=<t> top_p=<p> top_k=<k>
-        repeat_penalty=<r> (<source>)``, where *source* is
+        repeat_penalty=<r> (<source>)`` (then `` samplers=<fields>`` when there are
+        any), where *source* is
         *repeat_penalty_source* when given, else ``client`` for a given
         *repeat_penalty* and ``server default`` for the configured one."""
         if raw_prompt is not None and not self.supports_raw_prompt:
@@ -1399,8 +1430,11 @@ class Engine:
             "client" if repeat_penalty is not None else "server default")
         repeat_penalty = repeat_penalty if repeat_penalty is not None else cfg["repeat_penalty"]
         logger.debug("sampling: model=%s temperature=%s top_p=%s top_k=%s "
-                     "repeat_penalty=%s (%s)", self.display_name, temperature,
-                     top_p, top_k, repeat_penalty, source)
+                     "repeat_penalty=%s (%s)%s", self.display_name, temperature,
+                     top_p, top_k, repeat_penalty, source,
+                     f" samplers={samplers}" if samplers else "")
+        if thinking and grammar and not grammar_lazy:
+            thinking = None   # a grammar from the first token leaves no room for reasoning
         extra: dict = {"thinking": thinking} if thinking is not None else {}
         for key, value in (("min_p", min_p), ("presence_penalty", presence_penalty),
                            ("frequency_penalty", frequency_penalty)):
@@ -1413,6 +1447,8 @@ class Engine:
             extra["cache_prompt"] = False
         if raw_prompt is not None:
             extra["raw_prompt"] = raw_prompt
+        if samplers:
+            extra["samplers"] = samplers
         # Normalise model-internal control markers (harmony and Gemma channel
         # tags, and similar) once here, so every backend inherits it. The GGUF
         # backend also scrubs internally and scrub_stream is idempotent; the HF

@@ -10,7 +10,7 @@ import pytest
 from localm.media.sdcpp import _child, pins
 
 # The digest of the release tag whose LOG_ calls _LIBRARY_LINES copies.
-_READ_TAG_DIGEST = "0d9e17113b616676"
+_READ_TAG_DIGEST = "6ceb5b56b9340f4d"
 SHORT = "Zqx"
 LONG = "Zqx vandermeulen harvest"
 
@@ -201,19 +201,21 @@ def test_a_log_over_two_million_characters_keeps_its_first_and_last_error(tmp_pa
     assert "the last error of the run" in digest
 
 
-def test_the_log_takes_the_room_the_server_leaves(tmp_path):
+def test_a_long_log_goes_whole_as_a_file_and_the_issue_stays_short(tmp_path):
     from localm import bugreport
-    from localm.bugreport.assembly import build_report
-    from localm.bugreport.attachments import REPORT_MAX_CHARS
+    from localm.bugreport import layout
+    from localm.bugreport.assembly import build_sections
 
     _big_log(tmp_path, 222)
     digest, _ = bugreport._recent_log_tail_result(tmp_path, pid=222)
-    report = build_report("it failed", context={"recent_log_tail": digest},
-                          error=_deep_failure())
-    assert REPORT_MAX_CHARS - 3000 < len(report) <= REPORT_MAX_CHARS
-    assert "the first error of the run" in report
-    assert "the last error of the run" in report
-    assert report.rstrip().splitlines()[-2] == "---"
+    sections = build_sections("it failed", context={"recent_log_tail": digest},
+                              error=_deep_failure())
+    body, files = layout.upload_parts(sections)
+    assert layout.utf16_len(body) <= layout.ISSUE_CHARS
+    log = b"".join(data for name, data in files if name.startswith("log")).decode("utf-8")
+    assert "the first error of the run" in log
+    assert "the last error of the run" in log
+    assert log.strip() == digest.strip()
 
 
 def test_a_small_log_is_in_the_report_as_it_is(tmp_path):

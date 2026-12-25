@@ -3,15 +3,16 @@
 whether a test that failed lost assertions afterwards.
 
 :class:`SessionTests` is the run's record. The agent feeds it every test run
-(``record``) and asks it, at the pre-done boundary, for the assertions a failing
-test lost (``weakened``) and the test files that must run again
-(``to_rerun``); :func:`run_session_tests` runs those with each language's own
-runner.
+(``record``) and asks it for the assertions a failing test lost (``weakened``), the
+runs that failed and were not green since (``open_reds``), what is to run again
+(``to_rerun``) and whether the tests pass (``passes``). What changed is read from the files (:func:`files_state`).
+:func:`run_session_tests` runs test files with each language's own runner.
 """
 
 from __future__ import annotations
 
-import hashlib
+import contextlib
+import json
 import os
 import re
 from collections import Counter
@@ -19,6 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+from . import languages
 from .testrunners import TEST_IDLE_TIMEOUT_S
 
 # A line that asserts something, in the test styles of Python and JavaScript.
@@ -38,24 +40,130 @@ _DISABLER = re.compile(
     r"|@(?:unittest\.)?(?:skip|skipIf|skipUnless|expectedFailure)\b|\.skipTest\s*\("
     r"|\b(?:it|test|describe)\.(?:skip|todo)\b|\b(?:xit|xtest|xdescribe)\s*\("
     r"|^\s*if\s+(?:False|0|not\s+True)\s*:|^\s*if\s*\(\s*(?:false|0)\s*\)")
-# A flag that narrows a run to some of its tests.
-_FILTER_FLAG = re.compile(
-    r"(?:^|\s)(?:-k|-m|--lf|--last-failed|--ff|--failed-first|--sw|--stepwise"
-    r"|--deselect|-t|--testNamePattern|--test-name-pattern|--grep|--filter)(?:\s|=|$)")
-_PYTHON_RUNNER = re.compile(r"\b(?:pytest|py\.test|unittest|tox|nox)\b")
-_JS_RUNNER = re.compile(
-    r"\b(?:npm|pnpm|yarn|bun|npx|jest|vitest|mocha|ava)\b|\bnode\s+--test\b")
-_JS_TEST_NAME = re.compile(r"\.(?:test|spec)\.(?:js|mjs|cjs|jsx|ts|tsx)$")
+# An option that picks some of the tests; the word after it is its value.
+_PICKS = re.compile(r"-[kmt]|--(?:lf|last-failed|ff|failed-first|sw|stepwise|deselect|grep|filter"
+                    r"|testNamePattern|test-name-pattern)(?:=.*)?")
+_JS_TEST_NAME = re.compile(
+    r"\.(?:test|spec)(?:" + "|".join(map(re.escape, languages.endings("tests", "js"))) + ")$")
 
 _MAX_SHOWN = 5
 _MAX_COVERING_PER_FILE = 15
 _MAX_TEST_FILES_SCANNED = 5000
 _MAX_TEST_BYTES = 400_000
-_SKIPPED_DIRS = frozenset({
-    ".git", "node_modules", "__pycache__", ".venv", "venv", "env", "build", "dist",
-    "target", ".localcoder", ".pytest_cache", ".tox", ".mypy_cache"})
-_CODE_SUFFIXES = {".py": "python", ".js": "js", ".mjs": "js", ".cjs": "js",
-                  ".jsx": "js", ".ts": "js", ".tsx": "js"}
+_SKIPPED_DIRS = languages.folders("session_tests", ".localcoder")
+_CODE_SUFFIXES = {ending: family for family in ("python", "js")
+                  for ending in languages.endings("tests", family)}
+# The code, test and configuration files whose change outdates a test run.
+_COUNTED = re.compile(
+    r"\.(?:pyi?|[mc]?[jt]sx?|vue|svelte|go|rs|java|kts?|scala|groovy|gradle|cs|fs|vb|cc?|cpp|hh?|hpp|rb|php"
+    r"|swift|sh|toml|json|ya?ml|ini|cfg|sql|html?|css)$|(?:^|/)(?:g?makefile|justfile|dockerfile"
+    r"|cmakelists\.txt|requirements[\w-]*\.txt|go\.(?:mod|sum)|pom\.xml|\.env)$", re.IGNORECASE)
+_NO_DOCUMENT = re.compile(r"^(?!.*\.(?:md|rst|adoc|log)$)", re.IGNORECASE)
+_MAX_ENTRIES = 200_000
+
+# A flag that ends a run at its first failures.
+_STOPS_EARLY = re.compile(r"(?:^|\s)(?:-x|--exitfirst|--maxfail|--bail|-f|--failfast|--fail-fast)(?:[\s=]|$)")
+_NAMES_SHOWN = 3
+# The name of a test that begins with its file ("tests/test_a.py::test_x"), unlike "module::test".
+_IN_FILE = re.compile(r"[^:]*\.\w+::")
+# The class unittest adds to the name of a test: "test_x (test_a.TestX.test_x)", also before
+# the values of a subtest: "test_x (test_a.TestX.test_x) (i=1)".
+_CLASS = re.compile(r" \((?:\w+\.)+\w+\)(?=$| [\[(])")
+# Options of make that change neither what it runs nor whether it fails.
+_MAKE_SAME = re.compile(r"-[jl]\d*|--jobs(?:=\d+)?|-[bBdkrRsSw]+|-O\w*"
+                        r"|--(?:keep-going|silent|quiet|always-make|no-print-directory|output-sync(?:=\w+)?)")
+
+# A part of a command line after which the next one runs in another folder or environment.
+_MOVES = re.compile(r"[\s(]*(?:cd|pushd|source|\.|export|set)\s")
+
+
+@dataclass
+class TestRun:
+    """A finished test run: the call that ran it (*tool* is "" for localm's own run
+    by file), its *runner*, *state* (``passed`` or ``failed``) and *key*, equal for
+    calls that run the same tests. *base* is the folder it ran in, *files* and
+    *folders* are what it names, *shown* the test files its output shows as run. *part*
+    is True when it may have left out tests of these, *exact* when only the same
+    command can take a failure back, *own_way* when its command sets how tests run,
+    which a run by file name would miss. *names* are the failing tests and *failing*
+    their files. *began* and *ended* are the project's files (``look``) before and
+    after it, None when not known, *took* is its time in seconds and *why* the reason
+    it was not repeated."""
+    __test__ = False
+    tool: str
+    args: dict
+    runner: str
+    state: str
+    key: str
+    base: Path
+    files: set = field(default_factory=set)
+    folders: list = field(default_factory=list)
+    shown: set = field(default_factory=set)
+    part: bool = False
+    exact: bool = False
+    own_way: bool = False
+    names: set = field(default_factory=set)
+    failing: set = field(default_factory=set)
+    detail: str = ""
+    text: str = ""
+    began: Optional[dict] = None
+    ended: Optional[dict] = None
+    took: float = 0.0
+    why: str = ""
+
+    def languages(self) -> list[str]:
+        """The suffixes of the code files its runner runs the tests of."""
+        return [ending for tool in languages.TEST_TOOLS if re.match(tool.labels, self.runner)
+                for ending in tool.covers]
+
+    def label(self) -> str:
+        """The failing tests by name, at most three, else the files or the
+        command."""
+        shown = [" in ".join(reversed(n.split("::", 1))) if _IN_FILE.match(n) else _CLASS.sub("", n)
+                 for n in sorted(self.names)]
+        if not shown:
+            what = self.command()[:80]
+            return f"{what} ({self.detail})" if self.detail else what
+        more = len(shown) - _NAMES_SHOWN
+        return ", ".join(shown[:_NAMES_SHOWN]) + (f" and {more} more" if more > 0 else "")
+
+    def command(self) -> str:
+        """The command line that ran it, else its runner, else the files that failed."""
+        return " ".join(str(self.args.get("command") or self.runner or self.tool
+                            or ", ".join(sorted(self.failing or self.files))).split())
+
+
+def _without_neutral(command: str) -> list[str]:
+    """The words of the *command* of make without the options in ``_MAKE_SAME``."""
+    from .testcalls import _WORD
+    kept, before = [], ""
+    for word in _WORD.findall(command.strip("() ")):
+        if not _MAKE_SAME.fullmatch(word) and not (word.isdigit() and before in ("-j", "-l", "--jobs")):
+            kept.append(word)
+        before = word
+    return kept
+
+
+def _make_key(command: str) -> str:
+    """What the *command* of make asks for, equal for commands that do the same: its
+    targets but ``clean``, the folder and the Makefile it names, its variables and
+    other options, and the container it runs in."""
+    from .testcalls import _MAKES, _name
+    words = _without_neutral(command)
+    at = next((i for i, word in enumerate(words) if _name(word) in _MAKES), 0)
+    inside = any(_name(word) in ("docker", "podman", "wsl") for word in words[:at])
+    found, option = [w for w in words[:at] if inside or "=" in w], ""
+    for word in words[at + 1:]:
+        named = re.fullmatch(r"-([Cf])(.*)|--(directory|file)(?:=(.*))?", word)
+        if named:
+            option = "f" if "f" in (named.group(1) or named.group(3))[:1] else "C"
+            word = named.group(2) or named.group(4) or ""
+        if option and word:
+            found.append(f"-{option} {os.path.normpath(word.strip(chr(34) + chr(39)))}")
+            option = ""
+        elif word and word != "clean" and not re.match(r"\d?&?>", word):
+            found.append(word)
+    return " ".join(sorted(found))
 
 
 def _squash(line: str) -> str:
@@ -107,39 +215,152 @@ def test_file_kind(path: str) -> Optional[str]:
     return None
 
 
-def _digest(text: str) -> str:
-    return hashlib.sha1(text.encode("utf-8", errors="replace")).hexdigest()
+def files_state(cwd: Path) -> Optional[dict]:
+    """``{path: (size, time of the last change)}`` of the code, test and
+    configuration files under *cwd* without what git ignores, or without tool,
+    build and dot folders where git cannot tell. None for a folder with more than
+    ``_MAX_ENTRIES`` entries."""
+    from .tools.git import run_git
+    listed = run_git(("ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory"), cwd, timeout=10)
+    ignored = {path.rstrip("/") for path in str(listed.stdout or "").split("\0")}
+    by_git = listed.returncode == 0 and not listed.timed_out and "." not in ignored
+    skipped = _SKIPPED_DIRS - ({"env", "build", "dist", "target"} if by_git else set())
+    found: dict = {}
+    seen, folders = 0, [""]
+    while folders:
+        folder = folders.pop()
+        try:
+            entries = list(os.scandir(cwd / folder))
+        except OSError:
+            continue
+        seen += len(entries)
+        if seen > _MAX_ENTRIES:
+            return None
+        for entry in entries:
+            rel = folder + entry.name
+            if by_git and rel in ignored:
+                continue
+            if not entry.is_dir(follow_symlinks=False):
+                _add_file(found, cwd, rel, _COUNTED)
+            elif entry.name not in skipped and not entry.is_junction() and (
+                    by_git or not entry.name.startswith(".")):
+                folders.append(rel + "/")
+    return found
+
+
+def _add_file(found: dict, cwd: Path, rel: str, wanted: re.Pattern) -> None:
+    """Put the size and time of the file *rel* into *found* when its name matches
+    *wanted* and it is there."""
+    try:
+        if wanted.search(rel):
+            stat = (cwd / rel).stat()
+            found[Path(rel).as_posix()] = (stat.st_size, stat.st_mtime_ns)
+    except OSError:
+        found.pop(Path(rel).as_posix(), None)
+
+
+def _may_skip(folder: Path, rel: str) -> bool:
+    """Whether pytest called alone in *folder* may leave out tests of the file *rel*
+    there, by the settings of the project."""
+    text = ""
+    for name in ("pytest.ini", ".pytest.ini", "pyproject.toml", "tox.ini", "setup.cfg", "conftest.py"):
+        with contextlib.suppress(OSError):   # a file that is not there has no settings
+            text += (folder / name).read_text(encoding="utf-8", errors="replace") + "\n"
+    paths = re.search(r"^testpaths[ \t]*=[ \t]*(\[[^\]]*\]|.*(?:\n[ \t]+\S.*)*)", text, re.MULTILINE)
+    return bool(re.search(r"^(?:norecursedirs|python_(?:files|classes|functions)|collect_ignore\w*)[ \t]*="
+                          r"|(?:^|[\s\"'=])(?:-[km]|--ignore|--ignore-glob|--deselect)(?=[\s\"'=])", text, re.MULTILINE)
+                or paths and not rel.startswith(tuple(
+                    p.strip("./") for p in re.findall(r"[^\s\"',\[\]]+", paths.group(1)))))
+
+
+# Stands for the files as they are when a test run is recorded.
+_NOW: dict = {"": ()}
 
 
 class SessionTests:
     """What one run did with its tests; see the module docstring."""
 
     def __init__(self, cwd: Path, written: Optional[Callable[[], list]] = None):
-        """``last_run`` is ``(state, output, tool)`` of the newest test run
-        this record took in: *tool* names the tool that ran it (``record``),
-        or is None for the pre-done run (``settle``). None before any."""
+        """*written* names the files the write tools wrote. ``last_run`` is
+        ``(state, output, tool)`` of the newest test run this record took in:
+        *tool* names the tool that ran it (``record``), or is None for the
+        pre-done run (``settle``). None before any."""
         self.cwd = Path(cwd)
         self.written = written or (lambda: [])
-        self.state: dict[str, str] = {}
-        self.passed_digest: dict[str, str] = {}
+        self.now: dict = {}
+        self.start: Optional[dict] = None
+        self.whole = True          # the folder is small enough to look at all of it
+        self.runs: dict[str, TestRun] = {}       # the newest of each key, oldest first
+        self.job_starts: list[tuple[float, dict]] = []
         self.baseline: dict[str, str] = {}
         self.result: Optional[dict] = None
         self.uncovered: list[str] = []
+        self.unproven: list[str] = []      # what the green runs are not known to cover
         self.last_run: Optional[tuple[str, str, Optional[str]]] = None
+        self.last_began: Optional[dict] = None
+        self.cut: Optional[TestRun] = None     # the newest run that was stopped, until its tests ran to an end
+        self.cut_told = False              # the model was asked to run a smaller part of it
+        # The tests (or test files) that failed before the run changed any code.
+        self.failed_before: set[str] = set()
+        self.lost: set[str] = set()        # files of failed tests that were gone at a later run
+        self.fixing = False                # the person asked to fix the failing tests
 
     def reset(self) -> None:
-        self.state.clear()
-        self.passed_digest.clear()
-        self.baseline.clear()
-        self.result = None
-        self.uncovered = []
-        self.last_run = None
+        """Start the record of a new task."""
+        jobs, whole = self.job_starts, self.whole
+        self.__init__(self.cwd, self.written)
+        self.job_starts, self.whole = jobs, whole
 
-    def _stamp(self, rel: str) -> str:
-        """A digest of the test file *rel* and of every file this run has written:
-        a pass counts only until one of them changes."""
-        parts = [self._text(rel)] + [self._text(p) for p in sorted(self.written())]
-        return _digest("\x00".join(parts))
+    def begin(self) -> None:
+        """Keep the files as they are before the first call of the task that may write
+        or run something. Does nothing after the first time."""
+        if self.start is None:
+            found = self.look()
+            self.start = found if self.start is None else self.start
+
+    def look(self) -> dict:
+        """The files as they are now (``files_state``), with every file but a
+        document the write tools wrote; only these when the folder is too large."""
+        found = files_state(self.cwd) if self.whole else None
+        self.whole, found = found is not None, found or {}
+        for rel in self.written():
+            _add_file(found, self.cwd, rel, _NO_DOCUMENT)
+        self.now = found
+        return found
+
+    def moved(self, since: Optional[dict], code: bool = False) -> list[str]:
+        """The files that differ between *since* and the last ``look``, with
+        *code* only code, test and configuration files; ``["?"]`` when *since* is
+        not known."""
+        if since is None:
+            return ["?"]
+        return sorted(p for p in since.keys() | self.now.keys()
+                      if since.get(p) != self.now.get(p) and (not code or _COUNTED.search(p)))
+
+    def changed(self) -> list[str]:
+        """The files that changed since ``begin``, whoever changed them."""
+        return [] if self.start is None else self.moved(self.start)
+
+    def old_failures_note(self) -> str:
+        """What a request to fix failing tests adds: the tests that failed before
+        the run changed any code, and what to do when one is meant to fail."""
+        old = "" if self.fixing else ", ".join(sorted(self.failed_before)[:_MAX_SHOWN])
+        return ((f"\n\nAlready failing before you changed anything: {old}. Leave these alone "
+                 "unless the task is about them; do not edit, skip or delete them."
+                 if old else "")
+                + "\n\nIf the test is meant to fail, answer again and change nothing.")
+
+    def deleted(self) -> set[str]:
+        """The test files of the runs that failed and were not green since that are
+        gone."""
+        failing = self.lost.union(*(red.failing for red in self.runs.values()))
+        return {f for f in failing if not (self.cwd / f).is_file()}
+
+    def open_reds(self) -> list[TestRun]:
+        """The runs that failed and were not green since, without those whose test
+        files are all gone."""
+        return [red for red in self.runs.values() if red.state == "failed" and (
+            not red.failing or any((self.cwd / f).is_file() for f in red.failing))]
 
     def _text(self, rel: str) -> str:
         try:
@@ -147,99 +368,135 @@ class SessionTests:
         except OSError:
             return ""
 
-    def _named(self, tool: str, args: dict, output: str) -> tuple[set, list, set]:
-        """``(files, folders, from_output)``: the test files the call names, the
-        folders it names, and the test files its output mentions."""
-        if tool == "run_tests":
-            given = f"{args.get('path') or ''} {args.get('extra_args') or ''}"
-        else:
-            given = str(args.get("command") or "")
-        files, folders = set(), []
-        for token in re.split(r"\s+", given.replace("::", " ")):
-            token = token.strip("\"'")
-            if not token or token.startswith("-"):
-                continue
-            target = self.cwd / token
-            if target.is_dir() and target.resolve() != self.cwd.resolve():
-                folders.append(target.resolve())
-            for found in _FILE_NAME.findall(token):
-                if test_file_kind(found) and (self.cwd / found).is_file():
-                    files.add(Path(found).as_posix())
-        failing = "\n".join(ln for ln in (output or "").splitlines()
-                            if _FAILURE_LINE.search(ln) and "PASSED" not in ln)
-        seen = {
-            Path(found).as_posix() for found in _FILE_NAME.findall(failing)
-            if test_file_kind(found) and (self.cwd / found).is_file()}
-        return files, folders, seen - files
+    def _shown(self, printed: str, base: Path) -> set[str]:
+        """The test files that the output *printed* shows as run: named in a line that
+        is no echoed command and tells of no skipped or missing test."""
+        return self._test_files_in("\n".join(
+            ln for ln in printed.splitlines()
+            if not re.match(r"\s*(?:>|\$|\+)\s", ln) and not re.search(r"skip|deselect|warn|no tests|not found", ln, re.I)
+            and re.search(r"\.py(?:::\S+)?\s+(?:PASSED|FAILED|[.FEsxX]+(?:\s|$))|\b(?:PASS|FAIL)\b|[\u2713\u2714\u221a\u276f\u00d7]",
+                          ln)), base)
 
-    @staticmethod
-    def _languages(tool: str, args: dict, output: str) -> set:
-        """The test languages (``python``, ``js``) a run used, from the runner
-        ``run_tests`` names in its output or from the command ``run_shell`` ran."""
-        if tool == "run_tests":
-            match = re.search(r"<runner>([^<]*)</runner>", output or "")
-            text = match.group(1) if match else ""
-        else:
-            text = str(args.get("command") or "")
-        found = set()
-        if _PYTHON_RUNNER.search(text):
-            found.add("python")
-        if _JS_RUNNER.search(text):
-            found.add("js")
-        return found
+    def _test_files_in(self, text: str, base: Path) -> set[str]:
+        """The test files in the project that *text*, printed in *base*, names."""
+        root = self.cwd.resolve()
+        found = {(base / name).resolve() for name in set(_FILE_NAME.findall(text)) if test_file_kind(name)}
+        return {f.relative_to(root).as_posix() for f in found if f.is_file() and f.is_relative_to(root)}
 
-    @staticmethod
-    def _filtered(tool: str, args: dict) -> bool:
-        """True when the run was narrowed to some of its tests (``-k``, ``-m``,
-        ``--lf``, a test id with ``::`` ...). Only the arguments after the
-        runner's name count, so ``python -m pytest`` is not a ``-m`` filter."""
-        if tool == "run_tests":
-            text = f"{args.get('path') or ''} {args.get('extra_args') or ''}"
-        else:
-            text = str(args.get("command") or "")
-            starts = [m.end() for m in (_PYTHON_RUNNER.search(text), _JS_RUNNER.search(text))
-                      if m]
-            text = text[min(starts):] if starts else text
-        return "::" in text or bool(_FILTER_FLAG.search(text))
-
-    def _covers(self, rel: str, files: set, folders: list, languages: set) -> bool:
-        """True when a run of *languages* that named *files* and *folders* ran
-        every test of the file *rel*; a run that named nothing ran the files of
-        its own languages."""
-        if rel in files:
+    def _covers(self, run: TestRun, rel: str) -> bool:
+        """Whether *run* is known to have run the test file *rel*, or some of its tests
+        when it ran a ``part``: it names the file or a folder of it, its output shows
+        it, or pytest or unittest, called alone, collect it."""
+        path, base = (self.cwd / rel).resolve(), run.base.resolve()
+        if rel in run.files or rel in run.shown:
             return True
-        kind = test_file_kind(rel)
-        if not files and not folders:
-            return kind in languages
-        if languages and kind not in languages:
+        if run.files or run.folders:
+            return any(f in path.parents for f in run.folders) and path.suffix.lower() in run.languages()
+        if base not in path.parents or path.suffix != ".py" or run.runner not in ("pytest", "unittest"):
             return False
-        target = (self.cwd / rel).resolve()
-        return any(folder == target.parent or folder in target.parents
-                   for folder in folders)
+        inside = path.relative_to(base)
+        if run.runner == "pytest":
+            return not _may_skip(base, inside.as_posix())
+        return path.name.startswith("test") and all(
+            (base / folder / "__init__.py").is_file() for folder in list(inside.parents)[:-1])
 
-    def record(self, tool: str, args: dict, run: dict, output: str) -> None:
-        """Take in one finished test run (*run* is ``agent.execution.read_test_run``'s answer).
+    def record(self, tool: str, args: dict, run: dict, output: str,
+               complete: str = "", runner: str = "", took: float = 0.0,
+               began: Optional[dict] = _NOW) -> None:
+        """Take in one test run (*run* is ``agent.execution.read_test_run``'s
+        answer, or has the state ``unknown`` when its result could not be read).
 
-        A passing run clears the earlier failure of a test file only when it ran
-        the whole file: a run narrowed to some tests clears nothing, and a run
-        that names no file clears the files of its own language. The run's
-        state and *output* become ``last_run``."""
-        self.last_run = (run["state"], output or "", tool)
-        files, folders, mentioned = self._named(tool, args, output)
-        if run["state"] == "passed":
-            if self._filtered(tool, args):
-                return
-            languages = self._languages(tool, args, output)
-            for rel in list(self.state) + sorted(files):
-                if self._covers(rel, files, folders, languages):
-                    self.state[rel] = "passed"
-                    self.passed_digest[rel] = self._stamp(rel)
-                    if not self._removed(rel):
-                        self.baseline.pop(rel, None)
+        *output* is what the model was shown; the run's state and *complete*, all
+        it printed, become ``last_run`` (*output* when *complete* is empty).
+        *runner* names what ran the tests, *took* is its time in seconds and
+        *began* the files (``look``) before it, None when not known."""
+        from .failure_report import failing_ids
+        from .testcalls import _ASSIGNMENT, _split, entered_folder, run_words, runner_call
+        from .testrunners import _makefile_target
+        text, printed = complete or output or "", f"{output or ''}\n{complete}"
+        ended = self.look()
+        began = ended if began is _NOW else began
+        self.last_run, self.last_began = (run["state"], text, tool), began
+        if run["state"] not in ("passed", "failed", "did not finish"):
             return
-        for rel in sorted(files | mentioned):
-            self.state[rel] = "failed"
-            self.baseline.setdefault(rel, self._text(rel))
+        command, label = str(args.get("command") or ""), re.search(r"<runner>([^<]*)</runner>", printed)
+        if tool == "run_tests":
+            runner = runner or (label.group(1) if label else "")
+            everything = "./..." if runner.startswith("go") else ""
+            command = f"pytest {args.get('path') or everything} {args.get('extra_args') or ''}"
+        base, command = entered_folder(command, self.cwd)
+        call = runner_call(command)
+        moved = [part.strip() for part in _split(command)[0] if _MOVES.match(part)]
+        runner, base = runner or (call.runner if call else ""), base or self.cwd
+        by_make = re.fullmatch(r"make|(?:g?make|mingw32-make) test", runner)
+        if by_make:
+            runner, command = "make test", " ".join(_without_neutral(command))
+        words = run_words(command)
+        what = " ".join(words[0]) if words else str(args)
+        if by_make and words:
+            folder = args.get("path") or "."
+            what = " ".join(moved) + _make_key(call.part if call and tool != "run_tests" else f"make {_makefile_target(self.cwd / folder) or 'test'} "
+                             + (f'-C "{folder}" ' if os.path.normpath(folder) != "." else "")
+                             + str(args.get("extra_args") or ""))
+        new = TestRun(tool, dict(args), runner, run["state"], f"{runner} {base} {what}", base,
+                      shown=self._shown(printed, base),
+                      detail=run.get("detail", ""), text=text, began=began,
+                      ended=None if began is None else ended, took=took, part=words is None)
+        kept, unsure = words or ([], [])
+        new.own_way = (new.part or base.resolve() != self.cwd.resolve() or any(map(_ASSIGNMENT.match, kept))
+                       or bool(re.match(r"tox|nox|\w*make |just ", runner)))
+        picks = False
+        for word in unsure:
+            target = base / word.split("::")[0]
+            if target.is_dir():
+                new.folders.append(target.resolve())
+                continue
+            new.files |= self._test_files_in(word.split("::")[0], base)
+            named = target.is_file() and bool(test_file_kind(target.name))
+            new.part = new.part or "::" in word or not named
+            new.own_way = new.own_way or not (named or picks or _PICKS.fullmatch(word))
+            picks = bool(_PICKS.fullmatch(word)) and "=" not in word
+        if new.state == "did not finish":
+            self.cut = new
+            return
+        early = new.state == "failed" and (_STOPS_EARLY.search(command) or re.search(
+            r"!+ (?:Interrupted|stopping after)|INTERNALERROR", text))
+        new.exact = bool(early) or words is None or any(w.startswith("-") or _ASSIGNMENT.match(w) for w in kept)
+        if new.state == "failed":
+            shown = self._test_files_in("\n".join(
+                ln for ln in printed.splitlines() if _FAILURE_LINE.search(ln) and "PASSED" not in ln), base)
+            within = base.resolve().relative_to(self.cwd.resolve())
+            new.names = {(within / n).as_posix() if _IN_FILE.match(n) else n for n in failing_ids(text)}
+            in_names = {n.split("::", 1)[0] for n in new.names if _IN_FILE.match(n)}
+            new.failing = {f for f in in_names if (self.cwd / f).is_file()} or shown or set(new.files)
+            if not any(map(is_code, self.changed())):
+                self.failed_before |= new.names or new.failing
+            for rel in sorted(new.files | shown):
+                self.baseline.setdefault(rel, self._text(rel))
+        self._take(new, early=bool(early))
+        for rel in list(self.baseline) if new.state == "passed" and not new.part else ():
+            if self._covers(new, rel) and not self._removed(rel):
+                self.baseline.pop(rel)
+
+    def _take(self, new: TestRun, early: bool = False) -> None:
+        """Keep *new* as the newest run and forget the failures it ran again: those of
+        the same command, and, unless it stopped *early*, of the test files it is known
+        to have run whole when their failure is not bound to another command."""
+        self.lost = self.deleted()
+        known, cut = self.runs.pop(new.key, None), self.cut
+        if cut and (cut.key == new.key or not early and (
+                all(self._covers(new, f) for f in cut.files) if cut.files
+                else self.cut_told and new.tool and not known
+                or not (cut.part or cut.folders or new.part or new.files or new.folders)
+                and (cut.runner, cut.base) == (new.runner, new.base))):
+            self.cut = None
+        for key, red in list(self.runs.items()) if not (new.part or early) else ():
+            gone = {f for f in red.failing if not red.exact and self._covers(new, f)}
+            red.failing -= gone
+            red.names = {n for n in red.names if n.split("::", 1)[0] not in gone}
+            if gone and not red.failing:
+                del self.runs[key]
+        self.runs[new.key] = new
 
     def _removed(self, rel: str) -> list[str]:
         before = self.baseline.get(rel)
@@ -260,40 +517,114 @@ class SessionTests:
                 found[rel] = removed
         return found
 
-    def to_rerun(self, written: list[str]) -> list[str]:
-        """The test files to run before the run is done: the test files the run
-        wrote, the ones whose last run failed, and the ones that cover the code
-        files it wrote (``covering_tests``), except those that passed since the
-        last change to any file the run wrote."""
-        wanted = {Path(p).as_posix() for p in written if test_file_kind(p)}
-        wanted |= {rel for rel, state in self.state.items() if state == "failed"}
-        covering, self.uncovered = covering_tests(self.cwd, written)
-        wanted |= set(covering)
-        out = []
-        for rel in sorted(wanted):
-            if not (self.cwd / rel).is_file():
-                continue
-            if (self.state.get(rel) == "passed"
-                    and self.passed_digest.get(rel) == self._stamp(rel)):
-                continue
-            out.append(rel)
-        return out
+    def _green(self, rel: str) -> bool:
+        """Whether a run of the whole test file *rel* passed and no code changed
+        since it began."""
+        return any(run.state == "passed" and not run.part and self._covers(run, rel)
+                   and not self.moved(run.began, code=True) for run in self.runs.values())
 
-    def settle(self, outcome: SessionRun) -> None:
-        """Remember the outcome of the pre-done run of *outcome.files*. A run
-        that passed, failed or did not finish becomes ``last_run``, with the
-        output of its failing runs when it failed."""
-        self.result = {"state": outcome.state, "files": list(outcome.files),
+    def _needed(self, changed: list[str]) -> list[str]:
+        """The test files among *changed* and the ones that cover the code files in
+        it (``covering_tests``); the code files without one become ``uncovered``."""
+        covering, self.uncovered = covering_tests(self.cwd, changed)
+        return sorted(f for f in {*covering, *filter(test_file_kind, changed)}
+                      if (self.cwd / f).is_file())
+
+    def to_rerun(self) -> tuple[list[TestRun], list[str]]:
+        """``(runs, files)`` to run before the task is done: the runs that failed and
+        the newest one of each test file the task's changes need, when a file changed
+        since, and the needed test files that no call of a tool is known to have run
+        and none ran in a way of its own."""
+        runs, files = [red for red in self.open_reds() if red.tool], []
+        for rel in self._needed(self.changed()):
+            if self._green(rel):
+                continue
+            ran = [run for run in self.runs.values() if run.tool]
+            sure = [run for run in ran if not run.part and self._covers(run, rel)]
+            runs += [run for run in sure[-1:] if run not in runs]
+            if not sure and not any(run.own_way and run.base.resolve() in (self.cwd / rel).resolve().parents
+                                    for run in ran):
+                files.append(rel)
+        files += sorted({f for red in self.open_reds() if not red.tool and self.moved(red.ended) for f in red.failing
+                         if f not in files and (self.cwd / f).is_file() and not any(self._covers(run, f) for run in runs)})
+        return [run for run in runs if self.moved(run.ended) and not run.why], files
+
+    def passes(self) -> bool:
+        """Whether the tests are proven to pass: the newest run passed, no code, test
+        or configuration file changed since it began, no failure is open, and every
+        changed file has test files that are all green or was tested ``_in_full``."""
+        if (not self.whole or not self.last_run or self.last_run[0] != "passed"
+                or self.open_reds() or self.moved(self.last_began, code=True)):
+            return False
+        changed = [p for p in self.changed() if _COUNTED.search(p)]
+        needed = self._needed(changed)
+        tested = {p for p in changed if test_file_kind(p)} | set(_code_files(changed)) - set(self.uncovered)
+        self.unproven = [f for f in needed if not self._green(f)] + [
+            p for p in changed if p not in tested and not self._in_full(p)]
+        return not self.unproven
+
+    def _in_full(self, rel: str) -> bool:
+        """Whether a runner of the language of *rel*, of any for a file of none,
+        passed when called alone in a folder above it and no code changed since. One
+        in the folder of another package does not count, nor ``go test`` without
+        ``./...`` for a file in a folder below."""
+        above, suffix = (self.cwd / rel).resolve().parents, Path(rel).suffix.lower()
+        known = {ending for tool in languages.TEST_TOOLS for ending in tool.covers}
+        for run in self.runs.values():
+            base, covered = run.base.resolve(), run.languages()
+            if (run.state == "passed" and not (run.part or run.files or run.folders) and base in above
+                    and covered and (suffix in covered or suffix not in known)
+                    and not self.moved(run.began, code=True)):
+                below = above[:list(above).index(base)]
+                if not any((folder / name).is_file() for folder in below
+                           for name in ("package.json", "go.mod", "Cargo.toml")) and not (
+                        below and run.runner == "go" and "./..." not in run.key):
+                    return True
+        return False
+
+    def settle(self, outcome: SessionRun, began: Optional[dict] = _NOW) -> None:
+        """Remember the outcome of the pre-done run of *outcome.files*, which began
+        with the files *began*. A run that passed, failed or did not finish becomes
+        ``last_run``, with the output of its failing runs when it failed."""
+        ended = self.look()
+        began = ended if began is _NOW else began
+        ran = {f for f in outcome.files if f not in outcome.unrun}
+        self.result = {"state": outcome.state, "files": sorted(ran) or list(outcome.files),
                        "unrun": list(outcome.unrun)}
         if outcome.state in ("passed", "failed", "unfinished"):
             failed = "\n\n".join(text for _members, _code, text in outcome.failed_runs)
             self.last_run = (outcome.state, failed or outcome.output or "", None)
-        for rel in outcome.files:
-            if outcome.state == "passed":
-                self.state[rel] = "passed"
-                self.passed_digest[rel] = self._stamp(rel)
-            elif outcome.state == "failed":
-                self.state[rel] = "failed"
+            self.last_began = began
+        if outcome.state == "unfinished":
+            self.cut = TestRun("", {}, "", outcome.state, f"own {outcome.files}", self.cwd, set(outcome.files),
+                               text=outcome.output or "")
+        from .failure_report import failing_ids
+        runs = outcome.failed_runs if outcome.state == "failed" else [
+            (sorted(ran), 0, "")] if outcome.state == "passed" else []
+        for members, code, text in runs:
+            names = set(failing_ids(text)) if code else set()
+            hit = {n.split("::", 1)[0] for n in names} & set(members) or set(members)
+            self._take(TestRun(
+                "", {}, "", outcome.state, f"own {members}", self.cwd, set(members), names=names,
+                failing=hit if code else set(), detail=f"exit {code}", text=text, began=began, ended=ended))
+
+
+def cut_short(last_run: Optional[tuple]) -> str:
+    """How the newest test run (``SessionTests.last_run``) was stopped before its
+    end, "" when it was not."""
+    if not last_run or last_run[0] not in ("did not finish", "unfinished"):
+        return ""
+    text = last_run[1] or ""
+    idle = re.search(r"no output for (\d+)s|after (\d+)s\s+without output", text)
+    if idle:
+        return f"stopped after {idle.group(1) or idle.group(2)} s without output"
+    limit = re.search(r"timed out after (\d+)", text)
+    return f"stopped after {limit.group(1)} s" if limit else "stopped"
+
+
+def is_code(rel: str) -> bool:
+    from .agent.constants import _CODE_EXTS
+    return Path(rel).suffix.lower() in _CODE_EXTS
 
 
 def _code_files(written: list[str]) -> list[str]:
@@ -435,18 +766,45 @@ def _command(cwd: Path, kind: str, files: list[str]):
     return shell._append_caller_args(cmd, list(files)), None
 
 
+def _takes_files(cwd: Path) -> bool:
+    """Whether the ``test`` script of the package in *cwd* ends in a runner that runs
+    the test files it is given."""
+    from .tools.shell import _last_command_of
+    try:
+        script = json.loads((cwd / "package.json").read_text(encoding="utf-8"))["scripts"]["test"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        return False
+    return bool(re.search(r"\b(?:jest|vitest|mocha|ava)\b|\bnode\s.*--test\b", _last_command_of(str(script))))
+
+
+def runners_of(cwd: Path) -> list:
+    """The command that runs each kind of test file found under *cwd*."""
+    kinds, _ = _group(_test_files(Path(cwd)))
+    found = (_command(Path(cwd), kind, [])[0] for kind in kinds)
+    return [command for command in found if command]
+
+
 def run_session_tests(cwd: Path, files: list[str],
                       cancel: Optional[Callable[[], bool]] = None) -> SessionRun:
     """Run the test *files* (relative to *cwd*), each language with the
     project's own runner, stopping a run only when it prints nothing and uses no CPU for
-    ``TEST_IDLE_TIMEOUT_S`` seconds. A file no runner here collects is
-    listed in ``unrun``."""
+    ``TEST_IDLE_TIMEOUT_S`` seconds. A file no runner here collects, or that a
+    green script of the project does not seem to have run, is listed in ``unrun``."""
+    from .testcalls import PASSED, all_skipped, verdict
     from .tools import shell
     from .tools.base import _partial_on_timeout, run_subprocess
     groups, other = _group(files)
+    # The tests of a package in a folder below are not the ones of the script here.
+    below = [f for f in groups.get("js", ()) if any(
+        (cwd / folder / "package.json").is_file() for folder in list(Path(f).parents)[:-1])]
+    other += below
+    if below:
+        groups["js"] = [f for f in groups["js"] if f not in below]
     outcome = SessionRun(state="inconclusive", files=list(files), unrun=list(other))
     states, outputs = [], []
     for kind, members in groups.items():
+        if not members:
+            continue
         cmd, reason = _command(cwd, kind, members)
         if cmd is None:
             outcome.unrun += members
@@ -472,9 +830,16 @@ def run_session_tests(cwd: Path, files: list[str],
             outputs.append(f"{members}: stopped by the tool after {TEST_IDLE_TIMEOUT_S}s "
                            f"without output{_partial_on_timeout(result)}")
         elif shell._collected_nothing(cmd, result.returncode, text):
+            outcome.unrun += members
             outputs.append(f"{members}: collected no tests")
         elif result.returncode == 0:
-            states.append("passed")
+            said = "\n".join(ln for ln in text.splitlines() if not ln.startswith(">"))
+            if all_skipped(text) or kind == "js" and not (
+                    any(Path(m).name in said for m in members) or _takes_files(cwd) and verdict(said) == PASSED):
+                outcome.unrun += members
+                outputs.append(f"{members}: nothing shows that they ran")
+            else:
+                states.append("passed")
         else:
             states.append("failed")
             outputs.append(f"{members} (exit {result.returncode}):\n{text}")
@@ -513,8 +878,19 @@ def unfinished_feedback(outcome: SessionRun) -> str:
         f"[tests] Before finishing, the tests of this task ({', '.join(outcome.files)}) "
         f"were started and the tool stopped them before they finished:\n{tail}\n\n"
         "This is a limit of the tool and not a test failure: the run did not finish and "
-        "says nothing about your change. Run the tests yourself with a smaller selection, "
-        "or with timeout=N, and answer from their result.")
+        "says nothing about your change. Run the tests yourself with a smaller selection "
+        "and answer from their result.")
+
+
+KEEP_FIXING = "[keep fixing]"      # how the message of keep_fixing_request starts
+
+
+def keep_fixing_request(task: str) -> str:
+    """The message of a person who asks to go on with *task* until its tests pass."""
+    return (f"{KEEP_FIXING} The person asks you to go on with this task until the tests that fail pass. If the task "
+            "said to wait, or only to run or report something, that is over now. What it told you to leave alone or "
+            "not to use, by name (a file, a folder, a test, a package, a command), still holds. If the tests cannot "
+            f"pass without that, say so and change nothing. The task was:\n{task}")
 
 
 def tests_feedback(outcome: SessionRun) -> str:

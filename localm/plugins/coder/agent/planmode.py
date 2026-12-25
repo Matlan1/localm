@@ -104,6 +104,7 @@ class _PlanModeMixin:
         cwd: Path
         restricted: bool
         verify_cmd: Any
+        verify_off: bool
         language_context: Any
         _auto_approve: bool
 
@@ -182,7 +183,7 @@ class _PlanModeMixin:
         if self._plan_autorun_saved is None:
             self._plan_autorun_saved = (self._auto_approve, self.verify_cmd)
         self._auto_approve = True
-        if self.verify_cmd is None and not self.restricted:
+        if self.verify_cmd is None and not (self.restricted or self.verify_off):
             try:
                 from ..verify import detect_verify_command
                 self.verify_cmd = detect_verify_command(self.cwd, self.language_context)

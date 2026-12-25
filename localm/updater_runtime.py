@@ -32,6 +32,9 @@ PENDING_FILE = "pending-runtime.json"
 STATUS_FILE = "runtime-update.json"
 
 KEPT_RECORD = au.RUNTIME_KEPT_RECORD
+#: The ``why`` of a record made because the card of the runtime was not in the machine.
+NO_CARD = "no graphics card it can use is in this PC now"
+NO_CARD_NOTE = "its graphics card was not in the PC at the last update; once the card is back"
 
 # Files that carried the runtime pins, newest layout first.
 _RELEASE_TREE_FILES = ("localm/setup_llama/pins.py", "localm/setup_llama/__init__.py",
@@ -57,11 +60,12 @@ def _const(text: str, name: str) -> Optional[str]:
 
 def staged_pins(root) -> dict:
     """The runtime pins of the localm tree at *root*, read as text (never
-    imported): ``{"pinned_tag", "macos_x64_tag", "rocm_tag", "rocm_cpu_tag",
-    "rocm_build"}``, each None when that tree does not pin it. ``rocm_build`` is the build identity
+    imported): ``{"pinned_tag", "macos_x64_tag", "hip_linux_tag", "rocm_tag",
+    "rocm_cpu_tag", "rocm_build"}``, each None when that tree does not pin it. ``rocm_build`` is the build identity
     that tree's setup-llama records for amd-rocm: its ``_ROCM_BUILD``, or its
     ``_ROCM_TAG`` for a tree from before the SIMD CPU backend."""
     pins: dict[str, Optional[str]] = {"pinned_tag": None, "macos_x64_tag": None,
+                                      "hip_linux_tag": None,
                                       "rocm_tag": None, "rocm_cpu_tag": None,
                                       "rocm_build": None}
     for rel in _RELEASE_TREE_FILES:
@@ -73,6 +77,7 @@ def staged_pins(root) -> dict:
             continue
         pins["pinned_tag"] = _const(text, "_PINNED_TAG")
         pins["macos_x64_tag"] = _const(text, "_MACOS_X64_TAG")
+        pins["hip_linux_tag"] = _const(text, "_HIP_LINUX_TAG")
         pins["rocm_tag"] = _const(text, "_ROCM_TAG")
         pins["rocm_cpu_tag"] = _const(text, "_ROCM_CPU_TAG")
         literal = _const(text, "_ROCM_BUILD")
@@ -133,10 +138,10 @@ def _cuda_state(lib: Path, staged_root, installed_root) -> Optional[tuple]:
     the ones the install at *installed_root* pins; the wanted ones those the
     tree at *staged_root* pins. None when the runtime holds no PyPI CUDA
     libraries."""
-    from localm.setup_llama.cuda import read_cuda_runtime
+    from localm.setup_llama.cuda import pypi_libraries, read_cuda_runtime
     rec = read_cuda_runtime(lib)
     line = (rec or {}).get("line") or _cuda_line_of(lib)
-    if not line:
+    if not line or not pypi_libraries(lib):
         return None
     have = (rec or {}).get("packages")
     if have is None:
@@ -174,23 +179,25 @@ def _is_current(lib: Path, backend: str, build: Optional[str], target: str, pins
     return True
 
 
-def release_tag_here(pins: dict, sl) -> Optional[str]:
+def release_tag_here(pins: dict, sl, backend: Optional[str]) -> Optional[str]:
     """The upstream release the tree whose *pins* (:func:`staged_pins`) these are
-    installs on this machine, *sl* being ``localm.setup_llama``: its
-    ``_MACOS_X64_TAG`` on an Intel Mac, else its ``_PINNED_TAG``; a tree from
-    before ``_MACOS_X64_TAG`` installs its ``_PINNED_TAG`` everywhere. None when
-    the tree pins neither."""
+    installs for *backend* on this machine, *sl* being ``localm.setup_llama``: its
+    ``_MACOS_X64_TAG`` on an Intel Mac, its ``_HIP_LINUX_TAG`` for ``hip`` on Linux,
+    else its ``_PINNED_TAG``; a tree from before one of the first two installs its
+    ``_PINNED_TAG`` there. None when the tree pins none."""
     if not pins.get("pinned_tag"):
         return None
-    return sl.machine_release_tag(pins["pinned_tag"],
-                                  pins.get("macos_x64_tag") or pins["pinned_tag"])
+    return sl.machine_release_tag(backend, pinned=pins["pinned_tag"],
+                                  macos_x64=pins.get("macos_x64_tag") or pins["pinned_tag"],
+                                  hip_linux=pins.get("hip_linux_tag") or pins["pinned_tag"])
 
 
 def _manual_command(backend: str) -> str:
     return f"localm setup-llama --backend {backend} --force"
 
 
-def plan(staged_root, installed_root) -> dict:
+def plan(staged_root, installed_root, *, updating: bool = False,
+         finds_device: bool = False) -> dict:
     """Whether applying the tree at *staged_root* over the install at
     *installed_root* must re-provision the native runtime.
 
@@ -201,7 +208,15 @@ def plan(staged_root, installed_root) -> dict:
     or "latest" choice, see ``setup_llama.versions.runtime_target``), and it
     differs from the installed one, or it is an amd-rocm runtime missing its
     ROCm kernel packs (``kernel_packs`` True, see
-    ``setup_llama.kernel_packs_missing``). ``note`` is a one-line, user-facing
+    ``setup_llama.kernel_packs_missing``). With *updating* (an update the user started)
+    it is also True for a build no graphics card of this machine can use: ``backend`` is
+    then the fitting one, ``replaces`` the installed one and ``foreign`` its target.
+    ``away`` names the backend to install by hand when there is no other card to change
+    to, or the build to change to is not known (``setup_llama.foreign_build``).
+    ``card`` is True when the change is made for the graphics card, which only happens
+    with *updating*, or when the build is not the release's anyway; *finds_device*: the
+    installed runtime finds a device, so that maker's cards are not in question. ``card_back``
+    is True for a runtime kept without its card once that card is there. ``note`` is a one-line, user-facing
     sentence for the update summary, or None. Never raises: a failure to read the marker or the
     configuration answers ``reprovision`` False with a note saying so."""
     out = {"reprovision": False, "backend": None, "current": None, "target": None,
@@ -215,19 +230,34 @@ def plan(staged_root, installed_root) -> dict:
             return out
         current = sl._provisioned_build(lib)
         pins = staged_pins(staged_root)
-        release_build = pins["rocm_build"] if backend == "amd-rocm" else release_tag_here(pins, sl)
+        release_build = (pins["rocm_build"] if backend == "amd-rocm"
+                         else release_tag_here(pins, sl, backend))
         if backend == "custom":
             out.update(backend=backend, pins=pins)
             if release_build:
                 out["note"] = ("kept the llama.cpp build you installed yourself (--from or "
                                f"--url); this release ships {release_build}")
             return out
-        replaced, installed = sl.replacement_backend(backend), backend
+        foreign = (sl.foreign_build(backend) if updating and not finds_device and runtime_target(
+            backend, pin=sl.pinned_tag(), tracking=sl.tracks_latest())[1] == "release" else "")
+        separate = foreign and foreign != sl.CARD_AWAY
+        replaced, installed = "" if separate else sl.replacement_backend(backend), backend
+        moved = None if replaced else sl.moved_card(lib, backend)
+        if (replaced or moved) and not updating:
+            own, source = runtime_target(backend, pin=sl.pinned_tag(), tracking=sl.tracks_latest(),
+                                         release_tag=release_tag_here(pins, sl, backend),
+                                         rocm_build_id=pins["rocm_build"])
+            kept = kept_runtime(lib) or {}
+            if (source != "release" or not own or current is None
+                    or (kept.get("target"), kept.get("kept")) == (own, current)
+                    or _is_current(lib, backend, current, own, pins)):
+                out.update(backend=backend, current=current, target=own, source=source, pins=pins)
+                return out
         if replaced:
-            backend, release_build = replaced, release_tag_here(pins, sl)
+            backend, release_build = replaced, release_tag_here(pins, sl, replaced)
         pin = sl.pinned_tag()
         target, source = runtime_target(backend, pin=pin, tracking=sl.tracks_latest(),
-                                        release_tag=release_tag_here(pins, sl),
+                                        release_tag=release_tag_here(pins, sl, backend),
                                         rocm_build_id=pins["rocm_build"])
         out.update(backend=backend, current=current, target=target, source=source, pins=pins)
         if replaced and target:
@@ -239,13 +269,16 @@ def plan(staged_root, installed_root) -> dict:
                                f"({kept['why']}); to use the GPU: localm setup-llama "
                                "--backend vulkan --force")
                 return out
-            out.update(reprovision=True, replaces=installed,
+            out.update(reprovision=True, card=True, replaces=installed,
                        note=(f"moves the runtime from {installed} to {backend}: the "
                              f"{installed} build has no kernels for this GPU"))
             return out
-        moved = sl.moved_card(lib, backend)
+        if separate and _exchange(out, foreign, sl, runtime_target):
+            return out
+        if foreign:
+            out["away"] = foreign if separate else backend
         if moved and source == "release" and target:
-            out["reprovision"] = True
+            out["reprovision"] = out["card"] = True
             out["note"] = (f"re-provisions the {backend} runtime: "
                            f"{sl.moved_card_note(backend, moved)}")
             return out
@@ -274,10 +307,12 @@ def plan(staged_root, installed_root) -> dict:
             return out
         kept = kept_runtime(lib)
         if (kept is not None and kept["backend"] == backend and kept["target"] == target
-                and kept["kept"] == current and current != target):
-            out["note"] = (f"kept the {backend} runtime {current}: this release's {target} did "
-                           f"not work here ({kept['why']}); to try it again: "
-                           f"{_manual_command(backend)}")
+                and kept["kept"] == current and (current != target or kept["why"] == NO_CARD)
+                and not (updating and kept["why"] == NO_CARD)):
+            why = (NO_CARD_NOTE if kept["why"] == NO_CARD else
+                   f"this release's {target} did not work here ({kept['why']}); to try it again")
+            out["note"] = f"kept the {backend} runtime {current}: {why}: {_manual_command(backend)}"
+            out["card_back"] = kept["why"] == NO_CARD and _card_is_back(backend, sl)
             return out
         out["reprovision"] = True
         if current == target and cuda is not None:
@@ -316,6 +351,14 @@ def kept_runtime(lib) -> Optional[dict]:
             isinstance(data.get(k), str) for k in ("backend", "kept", "target", "why")):
         return None
     return {k: data[k] for k in ("backend", "kept", "target", "why")}
+
+
+def _card_is_back(backend: str, sl) -> bool:
+    """Whether a separate card the *backend* build has code for is surely in this PC."""
+    from localm import hwdetect
+    det = hwdetect.detect()
+    return (det.probe_ok and not sl.foreign_build(backend, det)
+            and sl.card_family._BACKEND_MAKER.get(backend) in hwdetect.separate_card_vendors(det))
 
 
 def _record_kept(lib: Path, backend: str, kept: str, target: str, why: str) -> None:
@@ -538,24 +581,10 @@ def classify_holders(found: list, root, *, home=None, procs=None,
 def _stop_tree(tree: list, deadline: float, starts: Optional[dict] = None) -> list:
     """Terminate every pid of *tree* (deepest first) and wait, until *deadline*,
     for each to exit; a pid with a start time in *starts* is ended only while it
-    is still that process (``install_manifest._stop``). Returns the pids still
+    is still that process (``install_manifest.stop_tree``). Returns the pids still
     running."""
-    import time
-
     from localm import install_manifest
-    starts = starts or {}
-    left = []
-    for pid in tree:
-        budget = max(0.1, min(_STOP_WAIT_S, deadline - time.monotonic()))
-        try:
-            gone = install_manifest._stop(pid, timeout=budget, start=starts.get(pid))
-        except Exception as e:
-            from localm.debuglog import logger
-            logger.warning("update: could not stop process %s: %s", pid, e)
-            gone = False
-        if not gone:
-            left.append(pid)
-    return left
+    return install_manifest.stop_tree(tree, deadline, starts, each=_STOP_WAIT_S)
 
 
 # Seconds a background server asked to stop (POSIX) gets to finish its own
@@ -869,6 +898,25 @@ def replacing_runtime_now(root=None) -> bool:
         return False
 
 
+def _exchange(out: dict, backend: str, sl, runtime_target: Callable) -> bool:
+    """Change the plan *out* of an install whose build no graphics card of this machine
+    can use to install the *backend* build instead (*sl* is ``localm.setup_llama``,
+    *runtime_target* its ``versions.runtime_target``). False, with *out* unchanged, when
+    the user follows upstream's newest build for *backend*, whose tag is not known here."""
+    pins = out["pins"]
+    target, source = runtime_target(backend, pin=sl.pinned_tag(), tracking=sl.tracks_latest(),
+                                    release_tag=release_tag_here(pins, sl, backend),
+                                    rocm_build_id=pins["rocm_build"])
+    if not target:
+        return False
+    replaced = out["backend"]
+    out.update(reprovision=True, card=True, backend=backend, target=target, source=source,
+               replaces=replaced, foreign=out["target"],
+               note=(f"moves the runtime from {replaced} to {backend}: the {replaced} build "
+                     "cannot use a graphics card of this PC"))
+    return True
+
+
 def catch_up(root=None, *, repair: bool = False) -> Optional[dict]:
     """Record a pending re-provision when none is pending and the runtime
     installed at *root* (default the running install) is not the build that
@@ -1016,7 +1064,7 @@ def finish_pending(*, root=None, runner: Optional[Callable] = None,
             **{k: v for k, v in staged_pins(root).items() if v}}
     release_target, source = runtime_target(backend, pin=sl.pinned_tag(),
                                             tracking=sl.tracks_latest(),
-                                            release_tag=release_tag_here(pins, sl),
+                                            release_tag=release_tag_here(pins, sl, backend),
                                             rocm_build_id=pins.get("rocm_build"))
     if source == "release" and release_target:
         target = release_target

@@ -11,8 +11,12 @@ import { restoreRecentGuiErrors, setRecentGuiErrorStore } from "./client-log.js"
 import { t, tn, tOr } from "./i18n.js";
 import { emptyState, iconEl } from "./icons.js";
 import { modelCache, modelSelect, warnOnModelPick } from "./models-sidebar.js";
-import { openMemoryModal, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, toolEventPrompt } from "./settings-perf.js";
+import { askReasonText, openMemoryModal, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, stripInferenceError, toolEventPrompt, webNameList } from "./settings-perf.js";
+import { appendSearchOffer } from "./search-services.js";
+import { namesUnusedCard, onSetupCard, setupCardButton, setupCardNoAnswer } from "./setup-card.js";
+import { chatSamplers, mountChatSamplers, showSamplerReport } from "./samplers.js";
 import { showView } from "./tabs.js";
+import { runWebInChat } from "./slash.js";
 import { applyCoderRailSide } from "./coder.js";
 
 /* ================================================================ */
@@ -750,6 +754,7 @@ export async function refreshCtxLimit() {
       // field inherits this (the per-chat drawer overrides it).
       chat.systemDefault = (cfg.chat_system_prompt || "").trim();
       chat.toolGrammar = cfg.chat_tool_grammar !== false;
+      if (chatSamplers) chatSamplers.config(cfg);
       applyWebPolicy(cfg);
       chat.userAvatar = cfg.user_avatar || "";
       chat.userName = (cfg.user_name || "").trim();
@@ -1536,7 +1541,7 @@ function applyConvMeta(conv, meta) {
   }
   if (meta.params && Object.keys(meta.params).length) conv.params = { ...meta.params };
   else delete conv.params;
-  if (conv.id === _paramsOwner) showConvParams(conv.params);
+  if (conv.id === _paramsOwner) showConvParams(conv.params, true);
 }
 
 const _sameJSON = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -1886,6 +1891,7 @@ function dropDeletedElsewhere(conv, { quiet = false } = {}) {
     // What is typed for it stays in the message box.
     if (conv.id === _composerOwner && !draftIsEmpty(liveDraft())) _composerOwner = null;
     forgetDrafts([conv.id]);
+    endTurnOfRemovedChat();
     if (!quiet) toast(t("chat.conv.deletedElsewhere", { name }));
   }
   saveConversations();
@@ -1904,6 +1910,15 @@ for (const [event, value] of [["beforeunload", true], ["pagehide", true], ["page
   window.addEventListener(event, () => { _leaving = value; });
 }
 
+/** Ends the running turn when the chat it writes into is no longer listed. */
+function endTurnOfRemovedChat() {
+  const turn = chat.abort;
+  if (!turn?.conv || turn.signal.aborted) return;
+  if (chat.conversations.some((c) => c === turn.conv || c.id === turn.conv.id)) return;
+  turn.chatRemoved = true;
+  turn.abort();
+}
+
 /** Takes a chat deleted here out of the list, its drafts and its queued
  *  messages. */
 function removeDeleted(conv) {
@@ -1913,6 +1928,7 @@ function removeDeleted(conv) {
   chat.conversations = chat.conversations.filter((c) => c.id !== conv.id);
   if (wasActive) chat.activeId = chat.conversations[0]?.id || null;
   chat.queue = chat.queue.filter((q) => q.convId !== conv.id);
+  endTurnOfRemovedChat();
   forgetDrafts([conv.id]);
   saveConversations();
   renderConvList();
@@ -1994,7 +2010,11 @@ export async function deleteAllServerConversations() {
     if (!data.enabled) return result(true);
     const listed = [...(data.conversations || []).map((c) => c.id), ...(data.unreadable || [])];
     for (const id of listed) {
-      if (deleted.delete(id)) failed.add(id);
+      if (!deleted.delete(id)) continue;
+      failed.add(id);
+      // Still stored after all, so it is saved again.
+      const back = chat.conversations.find((c) => c.id === id);
+      if (back) back.deleted = false;
     }
     const todo = [...new Set([...listed, ...onTheirWay.keys()])].filter((id) => !failed.has(id));
     if (!todo.length) return result(false);
@@ -2004,15 +2024,15 @@ export async function deleteAllServerConversations() {
           method: "DELETE",
           headers: { ...authHeaders(), ...storeHeader({ inst: data.instance, prin: data.principal }) },
         });
+        // A chat is not saved again once its own delete has succeeded.
+        const gone = r.ok && (onTheirWay.get(id) || chat.conversations.find((c) => c.id === id));
+        if (gone) gone.deleted = true;
         return r.ok;
       } catch {
         return false;
       }
     }));
-    todo.forEach((id, i) => {
-      (outcomes[i] ? deleted : failed).add(id);
-      if (outcomes[i] && onTheirWay.has(id)) onTheirWay.get(id).deleted = true;
-    });
+    todo.forEach((id, i) => (outcomes[i] ? deleted : failed).add(id));
     onTheirWay.clear();
   }
 }
@@ -2020,12 +2040,13 @@ export async function deleteAllServerConversations() {
 /** Keep only the conversations *keep* accepts, here and in this browser's cache,
  *  and repaint the list and the chat. */
 export function retainConversations(keep) {
-  for (const c of chat.conversations) if (!keep(c)) _deletedHere.add(c.id);
+  for (const c of chat.conversations) if (!keep(c)) { c.deleted = true; _deletedHere.add(c.id); }
   chat.conversations = chat.conversations.filter(keep);
   if (!chat.conversations.some((c) => c.id === chat.activeId)) {
     chat.activeId = chat.conversations[0]?.id || null;
   }
   chat.queue = chat.queue.filter((q) => chat.conversations.some((c) => c.id === q.convId));
+  endTurnOfRemovedChat();
   forgetDrafts(null, (id) => !chat.conversations.some((c) => c.id === id));
   saveConversations();
   renderConvList();
@@ -2541,6 +2562,7 @@ export function captureConvParams(conv) {
     const f = $(id);
     if (f && String(f.value ?? "").trim() !== "") next[key] = f.value;
   }
+  for (const [name, text] of chatSamplers ? chatSamplers.entries() : []) next[name] = text;
   const had = conv.params ? JSON.stringify(conv.params) : "";
   const has = Object.keys(next).length ? JSON.stringify(next) : "";
   if (had === has) return false;
@@ -2551,8 +2573,8 @@ export function captureConvParams(conv) {
 
 /** Shows *params* (a conv.params object, or none for a blank panel) in the
  *  drawer fields and refreshes the Advanced fold's badge; a fold holding a
- *  value opens. */
-function showConvParams(params) {
+ *  value opens. With *keepFocus* a sampler box being typed in keeps its text. */
+function showConvParams(params, keepFocus = false) {
   const p = params || {};
   for (const [key, id] of Object.entries(CONV_PARAM_FIELDS)) {
     const f = $(id);
@@ -2561,6 +2583,7 @@ function showConvParams(params) {
     f.value = v;
     if (f.tagName === "SELECT" && f.value !== v) f.value = "";
   }
+  if (chatSamplers) chatSamplers.set(p, { keepFocus });
   const drawer = document.getElementById("params");
   if (drawer) revealFilledAdvanced(drawer);
   const fold = document.getElementById("p-advanced");
@@ -3198,6 +3221,11 @@ for (const evt of ["input", "change"]) {
     if (Object.values(CONV_PARAM_FIELDS).includes(e.target.id)) persistChatParams();
   });
 }
+mountChatSamplers($("p-samplers"), {
+  onChange: () => { persistChatParams(); updateAdvancedCount($("p-advanced")); },
+  onConfig: (first) => (first ? revealFilledAdvanced($("params")) : updateAdvancedCount($("p-advanced"))),
+  model: () => modelSelect.value || modelCache.active,
+});
 
 /** Open a new, empty chat. An untouched empty "New chat" already in the list
  *  (no messages, default title, no folder, pin or model pin) is reused and
@@ -3733,6 +3761,7 @@ const MEMORY_DEGRADE_LABELS = {
   no_vectors: "chat.memoryChip.noVectors",
   low_coverage: "chat.memoryChip.lowCoverage",
   dim_mismatch: "chat.memoryChip.dimMismatch",
+  model_language: "chat.memoryChip.modelLanguage",
   query_embed_failed: "chat.memoryChip.queryEmbedFailed",
 };
 
@@ -3754,7 +3783,7 @@ export function buildRoutedChip(routed) {
     chip.title = t("chat.routed.suggestTitle", {
       from: routed.from || "?", needs, model: routed.suggest });
     if (routed.askReason) {
-      chip.title += " " + t("chat.routed.askReason", { reason: routed.askReason });
+      chip.title += " " + askReasonText(routed);
     }
     chip.onclick = () => {
       if ([...modelSelect.options].some((o) => o.value === routed.suggest)) {
@@ -3974,6 +4003,7 @@ export function addMessageRow(container, role, text, opts = {}) {
     renderMarkdown(body, text,
                    { final: opts.final, imageScope: "chat:" + (chat.activeId || "") });
   }
+  if (opts.button) body.appendChild(el("div", "actions")).appendChild(opts.button);
   for (const url of opts.images || []) {
     const img = document.createElement("img");
     img.className = "msg-img";
@@ -4139,6 +4169,74 @@ export function toolEventNotice(ev) {
   return ev.reason === "ignored" ? t("chat.tool.notice.ignored") : "";
 }
 
+// Reasons of a search service (web_retrieval.services) that pass by themselves.
+const WEB_PASSING = ["busy", "silent", "refused"];
+// The line for a reason that the person can act on, by reason.
+const WEB_REASON_KEYS = {
+  bad_key: "chat.web.badKey", used_up: "chat.web.usedUp",
+  no_key: "chat.web.noKey", denied: "chat.web.notAllowed",
+};
+
+/** The sentence that says how a search with *notice* (SearchNotice) ended. */
+function webOutcomeLine(notice) {
+  const asked = notice.asked || [];
+  const others = asked.filter((a) => a.service !== "wikipedia");
+  if (notice.answered && !notice.only_wikipedia) {
+    return t("chat.web.answeredBy", { service: notice.answered_label });
+  }
+  if (notice.only_wikipedia) {
+    if (!notice.chosen) return t("chat.web.noChoice");
+    if (others.some((a) => WEB_PASSING.includes(a.reason))) return t("chat.web.busyWikipedia");
+    if (!others.length) return t("chat.web.chosenWikipedia");
+    if (others.every((a) => a.reason === "unreachable")) return t("chat.web.unreachableWikipedia");
+    if (others.some((a) => a.reason === "nothing")) return t("chat.web.nothingWikipedia");
+    return t(others.some((a) => a.got_words) ? "chat.web.resultsWikipedia" : "chat.web.onlyWikipedia");
+  }
+  if (asked.length && asked.every((a) => a.reason === "unreachable")) return t("chat.web.noInternet");
+  if (asked.length && asked.every((a) => a.reason === "nothing")) {
+    return t(others.length ? "chat.web.nothing" : "chat.web.wikipediaNothing");
+  }
+  if (asked.some((a) => WEB_PASSING.includes(a.reason))) {
+    if ((notice.services || []).length) return t("chat.web.busy");
+    return t(asked.some((a) => a.reason === "busy" && !a.got_words)
+      ? "chat.web.wikipediaBusy" : "chat.web.wikipediaUnavailable");
+  }
+  return t("chat.web.noService");
+}
+
+/** The lines under a search's card, in the UI language, built from the codes of
+ *  the event's notice (never its text): how it ended, what the person can act
+ *  on, and every service that got the search words without answering. [] when
+ *  there is nothing to say, as for a search at the person's own server. */
+export function webSearchLines(ev) {
+  if (ev.tool !== "search") return [];
+  if (ev.status !== "done" && ev.status !== "failed") return [];
+  const notice = ev.notice;
+  if (!notice) return [];
+  const asked = notice.asked || [];
+  const lines = [webOutcomeLine(notice)];
+  for (const [reason, key] of Object.entries(WEB_REASON_KEYS)) {
+    for (const a of asked) if (a.reason === reason) lines.push(t(key, { service: a.label }));
+  }
+  for (const a of asked) {
+    if (a.reason !== "no_page") continue;
+    lines.push(t(a.got_words ? "chat.web.pagesUnread" : "chat.web.findsOnly", { service: a.label }));
+  }
+  const got = asked.filter((a) => a.got_words && a.service !== "wikipedia");
+  const say = (key, entries) => {
+    if (!entries.length) return;
+    lines.push(tn(key, entries.length,
+      { names: webNameList(entries.map((a) => a.label), "web.services.andList") }));
+  };
+  if (notice.answered && !notice.only_wikipedia) {
+    say("chat.web.wasBusy", got.filter((a) => a.reason === "busy"));
+    say("chat.web.gaveNothing", got.filter((a) => a.reason !== "busy"));
+  } else {
+    say("chat.web.gotWords", got);
+  }
+  return lines;
+}
+
 /** Render a tool event: a control note as a one-line notice, anything else as
  *  a collapsed activity-and-sources card whose summary line (tool, query or
  *  URL, status, grounding, source count, elapsed time) expands to the source
@@ -4156,12 +4254,14 @@ export function addToolEventRow(container, ev, opts = {}) {
     return { row, card: null, body: null };
   }
   const card = el("details", "tool-card");
-  card.dataset.status = ev.status || "done";
+  const onlyWikipedia = ev.status === "done" && !!(ev.notice && ev.notice.only_wikipedia);
+  card.dataset.status = onlyWikipedia ? "skipped" : ev.status || "done";
   const summary = el("summary", "tool-summary");
   summary.appendChild(iconEl(ev.tool === "fetch" ? "file" : "web", "ic"));
   summary.appendChild(el("span", "tool-title", toolEventTitle(ev)));
   summary.appendChild(el("span", "tool-status",
-    t(TOOL_STATUS_KEYS[ev.status] || TOOL_STATUS_KEYS.done)));
+    t(onlyWikipedia ? "chat.tool.status.onlyWikipedia"
+      : TOOL_STATUS_KEYS[ev.status] || TOOL_STATUS_KEYS.done)));
   if (ev.status === "done" && TOOL_GROUNDING_KEYS[ev.grounding]) {
     summary.appendChild(el("span", "tool-grounding", t(TOOL_GROUNDING_KEYS[ev.grounding])));
   }
@@ -4224,6 +4324,7 @@ export function addToolEventRow(container, ev, opts = {}) {
   if (notice) body.appendChild(el("div", "tool-notice", notice));
   card.appendChild(body);
   row.appendChild(card);
+  appendSearchOffer(row, ev, (how) => runWebInChat(ev.query, how));
   appendToolEventMeta(row, ev, opts);
   container.appendChild(row);
   return { row, card, body };
@@ -4400,6 +4501,7 @@ export function renderChat() {
   pruneClipUrls(conv);
   syncPinModelToggle(conv);
   syncChatParams(conv);
+  showSamplerReport(conv && conv.messages);
   syncComposer(conv);
   // R40: a not-yet-loaded conversation (server index row) hydrates its body on
   // first render, then re-renders. Try once per row (a failed/offline load sets
@@ -4476,7 +4578,10 @@ export function renderChat() {
     const evidenceSuffix = m.noWebEvidence
       ? "\n\n*[" + t("chat.web.noEvidence") + "]*"
       : "";
-    addMessageRow(box, m.role, msgText(m) + noteSuffix + evidenceSuffix, {
+    const noAnswer = failedForCard(m) ? setupCardNoAnswer() : "";
+    const said = noAnswer ? `${stripInferenceError(msgText(m))}\n\n*[${noAnswer}]*`
+      : (m.failed ? pageInferenceError(msgText(m)) : msgText(m)) + noteSuffix + evidenceSuffix;
+    addMessageRow(box, m.role, said, {
       images: msgImages(m),
       clips: msgAudioClips(m),
       audio: m.audio ? [m.audio] : [],
@@ -4488,6 +4593,7 @@ export function renderChat() {
       routed: m.routed,
       cls: tag ? "web-note" : "",
       label: noteLabel(m) || undefined,
+      button: noAnswer ? setupCardButton() : null,
       // A settled turn from history: let renderMarkdown surface a "(no reply
       // text)" note if this message rendered to a blank body (empty ```fence).
       final: true,
@@ -4507,6 +4613,13 @@ export function renderChat() {
   updateUsageDisplay(lastMsg && lastMsg.role === "assistant" ? lastMsg.usage : null);
   if (typeof renderQueuedIndicator === "function") renderQueuedIndicator();
 }
+
+/** Whether reply *m* failed with the server naming a graphics card that is not used. */
+const failedForCard = (m) => !!m.failed && namesUnusedCard(msgText(m));
+
+onSetupCard(() => {
+  if (!chatBusy() && currentConv()?.messages.some(failedForCard)) renderChat();
+});
 
 /** The fork at the end of the live timeline of *conv* (an edit that parked the
  *  old messages and is not sent yet) as { k, n, prev, next }, or null. */
@@ -4770,6 +4883,7 @@ export function chatParams() {
     seed: num("p-seed"),
     system: $("p-system").value.trim() || null,
     grammar: $("p-grammar").value.trim() || null,
+    samplers: chatSamplers ? chatSamplers.body() : {},
   };
 }
 
@@ -5206,6 +5320,10 @@ function statusIndicatorI18nKey(code) {
  *  does not fill is not used. */
 export function statusLabel(text, code = null, args = null) {
   if (!code) return text;
+  if (code === "loading_routed" && args && args.caps) {
+    args = { ...args, needs: args.caps.split(",")
+      .map((cap) => tOr("chat.routed.cap." + cap, cap)).join(", ") };
+  }
   const label = tOr(statusIndicatorI18nKey(code), text, args || undefined);
   return /\{\w+\}/.test(label) ? text : label;
 }

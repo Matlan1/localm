@@ -350,6 +350,8 @@ def test_a_vision_model_that_needs_asking_is_offered_not_loaded(vision_server, m
     assert blob["ask_reason"] == cr.Fit(cls, disk_read_bytes=7 << 30 if cls == cr.FIT_DISK
                                         else 0).ask_reason()
     assert blob["fit"] == cr.FIT_NAMES[cls]
+    assert blob.get("disk_read_gb") == (7.0 if cls == cr.FIT_DISK else None)
+    assert "evicts" not in blob
     assert not getattr(engines.get("seer"), "loaded", False)
     assert engines["plain"].loaded and _answering_model(engines) == []
 
@@ -362,7 +364,7 @@ def test_a_vision_model_that_needs_the_users_model_unloaded_is_offered(
     assert r.status_code == 400
     blob = json.loads(r.headers["X-Localm-Model-Routing"])
     assert blob["suggested"] == "seer"
-    assert blob["ask_reason"] == "loading it unloads plain"
+    assert blob["ask_reason"] == "loading it unloads plain" and blob["evicts"] == ["plain"]
     assert engines["plain"].loaded
     assert not getattr(engines.get("seer"), "loaded", False)
 
@@ -402,6 +404,7 @@ def test_the_load_time_measurement_can_refuse_a_planned_route(vision_server, mon
     assert r.status_code == 400
     blob = json.loads(r.headers["X-Localm-Model-Routing"])
     assert blob["suggested"] == "seer" and blob["ask_reason"] == late.ask_reason()
+    assert blob["disk_read_gb"] == 9.0
     assert blob["fit"] == "disk", "the header carries the fit measured at load time"
     assert not getattr(engines.get("seer"), "loaded", False)
     assert "seer" not in hs._routing_loaded
@@ -556,6 +559,7 @@ def test_a_routed_load_reports_which_model_and_why(vision_server, monkeypatch):
     text = real("seer", "plain", ["vision"])
     assert text == "Loading 'seer' for this request: 'plain' lacks image input..."
     assert text.code == "loading_routed"
+    assert real("a", "b", ["vision", "tool_use"]).args["caps"] == "vision,tool_use"
 
 
 def test_a_context_overflow_carries_the_routing_header(vision_server, monkeypatch):
@@ -822,7 +826,8 @@ def test_a_job_record_carries_the_routing_note(job_world, monkeypatch):
     monkeypatch.setattr(runner, "_creator_refusal", lambda job: None)
     monkeypatch.setattr(runner, "_served_engine",
                         lambda job, live, notes=None: notes.append("why not") or "eng")
-    monkeypatch.setattr(runner, "_run_chat", lambda job, engine=None: "answer")
+    monkeypatch.setattr(runner, "_run_chat",
+                        lambda job, engine=None, search_notes=None: "answer")
     record = runner.run_job(job_world)
     assert record["status"] == "ok", record
     assert record["routing"] == "why not"

@@ -100,8 +100,7 @@ def test_a_red_test_that_is_never_fixed_ends_the_run_not_ok(tmp_path):
         _call("write_file", path="mod.py", content="def value():\n    return 2\n"),
         _call("write_file", path="test_mod.py", content=_COUNTING_TEST),
     ])
-    assert "\n\n[session tests FAILED]" in result
-    assert "test_mod.py" in result
+    assert "\n\n[tests fail: test_value in test_mod.py, after 1 attempt to fix it]" in result
     assert agent._last_run_ok is False
 
 
@@ -160,7 +159,7 @@ def test_a_test_weakened_after_it_failed_is_refused_once(tmp_path):
     result, used = _run(agent, "add value()", _weakening_script(),
                         then="The assertion was wrong.")
     assert used == 7
-    assert "test_mod.py was weakened after it failed" in result
+    assert "test_mod.py was changed after it failed" in result
     assert "assert mod.value() == 1" in result
 
 
@@ -299,7 +298,7 @@ def test_a_test_switched_off_after_it_failed_is_refused_once(tmp_path, switched_
     result, used = _run(_make_agent(tmp_path), "add value()", _skipped_script(switched_off),
                         then="The test was wrong.")
     assert used == 7
-    assert "test_mod.py was weakened after it failed" in result
+    assert "test_mod.py was changed after it failed" in result
     assert "switched off by" in result
 
 
@@ -322,7 +321,7 @@ def _failed_record(tmp_path: Path) -> SessionTests:
     record = SessionTests(tmp_path)
     record.record("run_shell", {"command": "pytest test_mod.py"}, {"state": "failed"},
                   "FAILED test_mod.py::test_value")
-    assert record.to_rerun([]) == ["test_mod.py"]
+    assert [red.failing for red in record.open_reds()] == [{"test_mod.py"}]
     return record
 
 
@@ -340,7 +339,7 @@ def test_a_green_run_that_did_not_run_a_failed_python_test_does_not_clear_it(
         tmp_path, tool, args, output):
     record = _failed_record(tmp_path)
     record.record(tool, args, {"state": "passed"}, output)
-    assert record.to_rerun([]) == ["test_mod.py"]
+    assert [red.failing for red in record.open_reds()] == [{"test_mod.py"}]
 
 
 @pytest.mark.parametrize("tool, args, output", [
@@ -354,7 +353,7 @@ def test_a_green_run_of_the_whole_python_suite_clears_a_failed_python_test(
         tmp_path, tool, args, output):
     record = _failed_record(tmp_path)
     record.record(tool, args, {"state": "passed"}, output)
-    assert record.to_rerun([]) == []
+    assert record.open_reds() == []
 
 
 def test_a_filtered_green_run_does_not_hide_a_failed_test_from_the_end_check(tmp_path):
@@ -368,8 +367,8 @@ def test_a_filtered_green_run_does_not_hide_a_failed_test_from_the_end_check(tmp
         "Done.",
         _call("write_file", path="mod.py", content=_PASSING_MOD),
     ])
-    assert _runs(tmp_path) == 3
-    assert "FAILED" not in result
+    assert _runs(tmp_path) == 2
+    assert "FAILED" not in result and "[tests pass]" in result
 
 
 def test_a_weakened_test_is_refused_even_when_the_project_check_passes(tmp_path):
@@ -377,4 +376,4 @@ def test_a_weakened_test_is_refused_even_when_the_project_check_passes(tmp_path)
     result, used = _run(agent, "add value()", _weakening_script(),
                         then="The assertion was wrong.")
     assert used == 7
-    assert "test_mod.py was weakened after it failed" in result
+    assert "test_mod.py was changed after it failed" in result

@@ -6,6 +6,8 @@ former single-file agent.py."""
 
 from __future__ import annotations
 
+from .. import languages
+
 # Tools that mutate files - trigger a project map refresh after they run
 # (execution.py's _refresh_map_for_tool, the only consumer of this set).
 # search_replace is included, but its paths come from ToolResult.changes
@@ -393,6 +395,27 @@ _IMPERATIVE_ONLY_VERBS: frozenset[str] = frozenset({
     "locate", "review", "scan", "summarise", "summarize", "take", "try", "use",
 })
 
+# Verbs that can ask for words about something instead of the thing itself.
+_EXPLAINING_VERBS: frozenset[str] = frozenset({
+    "compare", "define", "describe", "explain", "give", "how", "list", "print", "show",
+    "summarise", "summarize", "tell", "translate", "what",
+})
+
+# Words that make what follows them a subject, with one of _SUBJECT_LINKS between
+# ("an example of a run configuration", "the command to run one test").
+_SUBJECT_WORDS: frozenset[str] = frozenset({
+    "command", "commands", "difference", "differences", "example", "examples",
+    "meaning", "syntax", "way", "ways",
+})
+_SUBJECT_LINKS: frozenset[str] = frozenset({"between", "for", "of", "to"})
+
+# Words that ask for what comes out of it all the same.
+_OUTCOME_WORDS: frozenset[str] = frozenset({
+    "after", "from", "happens", "if", "once", "output", "outputs", "prints", "reports",
+    "result", "results", "says", "when", "while",
+})
+_AMOUNT_WORDS: frozenset[str] = frozenset({"long", "many", "much", "often"})
+
 # Words that may precede an imperative verb without changing what it is
 # ("please run the tests", "then fix it").
 _IMPERATIVE_LEADS: frozenset[str] = frozenset({
@@ -463,10 +486,4 @@ _UNCHANGED_READ_RESEND_TOKENS = 512
 _MAX_ERROR_TRACE = 20
 
 # Code file extensions that should be verified (tests / syntax) after writes
-_CODE_EXTS: frozenset[str] = frozenset({
-    ".py", ".js", ".ts", ".jsx", ".tsx", ".rs", ".go", ".java",
-    ".c", ".h", ".cpp", ".hpp", ".cs", ".rb", ".php",
-})
-
-# run_shell commands containing one of these substrings count as verification
-_TEST_COMMAND_MARKERS: tuple[str, ...] = ("pytest", "unittest", "npm test", "cargo test", "go test")
+_CODE_EXTS: frozenset[str] = frozenset(languages.endings("reminded"))

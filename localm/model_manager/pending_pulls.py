@@ -30,7 +30,7 @@ from pathlib import Path
 from typing import Any, Iterator, NamedTuple, Optional
 
 import localm.model_manager as _mm
-from localm import instances
+from localm import instances, models_folder
 
 from ..debuglog import logger
 
@@ -100,8 +100,8 @@ def _same_pull(old: dict, request: dict, target: Optional[tuple]) -> bool:
 
 
 def records_dir() -> Path:
-    """The folder holding the records: beside the models folder."""
-    return _mm.MODELS_DIR.parent / RECORDS_DIR_NAME
+    """The folder holding the records, in the data folder."""
+    return models_folder.data_folder(_mm.MODELS_DIR) / RECORDS_DIR_NAME
 
 
 def _record_path(pull_id: str) -> Path:
@@ -837,6 +837,9 @@ def _delete_partials(rec: dict) -> tuple[int, list[Path]]:
                     or current.name.lower() != name.lower()):
                 logger.warning("not deleting %s: it is no longer a folder in the "
                                "models folder", folder)
+            elif (models_folder.became_link(models_folder.data_folder(_mm.MODELS_DIR))
+                  and not (folder / _mm.registry.SNAPSHOT_CLAIM).is_file()):
+                logger.warning("not deleting %s: localm's marker is not in it", folder)
             elif created and folder.is_dir() and not _snapshot_is_registered(folder):
                 if _snapshot_looks_complete(folder, (rec.get("snapshot") or {}).get("size")):
                     raise DownloadComplete(
@@ -906,11 +909,11 @@ def records_for_request(spec: str, name: Optional[str]) -> list[dict]:
 def check_upstream(rec: dict) -> dict:
     """Compare what the source serves now with what the record holds.
 
-    Returns ``{"changed": True|False|None, "detail": str, "refused": bool}``:
+    Returns ``{"changed": True|False|None, "compared": bool, "detail": str, "refused": bool}``:
     True when the partial data cannot be continued safely (a recorded file's
     etag or size, a direct URL's size or etag, or a full repo's commit differs
     now, or a direct URL with no expected digest has neither size nor etag to
-    compare), None when the check could not be made. ``refused`` is True when
+    compare: ``compared`` is False then), None when the check could not be made. ``refused`` is True when
     the network policy refuses the Hugging Face endpoint of a full-repo check,
     so the resumed pull is refused too. Raises ``netpolicy.NetworkPolicyError``
     when the policy refuses a file or URL request."""
@@ -919,6 +922,7 @@ def check_upstream(rec: dict) -> dict:
     changed: list[str] = []
     unchecked: list[str] = []
     refused = False
+    compared = True
     for f in rec.get("files") or []:
         url, etag, size = f.get("check_url") or f.get("url"), f.get("etag"), f.get("size")
         if not url:
@@ -955,6 +959,7 @@ def check_upstream(rec: dict) -> dict:
                 target = changed if not rec.get("sha256") else unchecked
                 target.append(rec["url"] + " cannot be compared (the server reports no "
                               "size or etag)" if target is changed else rec["url"])
+                compared = target is not changed
         except netpolicy.NetworkPolicyError:
             raise
         except Exception as e:
@@ -981,12 +986,12 @@ def check_upstream(rec: dict) -> dict:
                 logger.debug("upstream commit check of %s failed: %s", rec.get("repo"), e)
                 unchecked.append(str(rec.get("repo")))
     if changed:
-        return {"changed": True, "refused": refused,
+        return {"changed": True, "compared": compared, "refused": refused,
                 "detail": "cannot be continued: " + "; ".join(changed)}
     if unchecked:
-        return {"changed": None, "refused": refused,
+        return {"changed": None, "compared": True, "refused": refused,
                 "detail": "could not check the source of: " + ", ".join(unchecked)}
-    return {"changed": False, "detail": "", "refused": False}
+    return {"changed": False, "compared": True, "detail": "", "refused": False}
 
 
 # ------------------------------------------------------------------ #

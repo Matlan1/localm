@@ -138,10 +138,10 @@ def _describe(keys) -> str:
 # Expected route tables
 # --------------------------------------------------------------------------- #
 
-# FastAPI's own docs routes.
+# The API docs.
 _DOCS_ROUTES = {
     ("route", method, path): ()
-    for path in ("/openapi.json", "/docs", "/docs/oauth2-redirect", "/redoc")
+    for path in ("/openapi.json", "/docs", "/docs/swagger-ui.js", "/docs/swagger-ui.css", "/redoc")
     for method in ("GET", "HEAD")
 }
 
@@ -184,6 +184,7 @@ _KERNEL_ROUTES = {
     ("api", "GET", "/v1/keys"): ("scope:keys:admin",),
     ("api", "POST", "/v1/keys"): ("scope:keys:admin",),
     ("api", "DELETE", "/v1/keys/{key_id}"): ("scope:keys:admin",),
+    ("api", "DELETE", "/v1/keys/{key_id}/provider-keys"): ("scope:keys:admin",),
     # routes/gpu.py
     ("api", "POST", "/v1/instances/cooperate-unload"): (),
     ("api", "POST", "/v1/instances/vouch"): (),
@@ -201,6 +202,7 @@ _KERNEL_ROUTES = {
     ("api", "GET", "/v1/server/stall-stacks"): ("scope:admin",),
     ("api", "POST", "/api/bug-report"): ("scope:config:write",),
     ("api", "POST", "/api/feedback"): ("scope:config:write",),
+    ("api", "POST", "/api/bug-report/edit"): ("scope:config:write",),
     ("api", "POST", "/api/bug-report/send"): ("scope:config:write",),
     ("api", "GET", "/api/bug-report/attachments/capability"): ("scope:config:write",),
     ("api", "POST", "/api/bug-report/attachments"): ("scope:config:write",),
@@ -712,7 +714,7 @@ def test_docs_and_debug_stacks_follow_app_state_bind_host(bind_host, served):
         app.state.bind_host = bind_host
         app.state.insecure_bind = True
     client = TestClient(app)
-    for path in ("/openapi.json", "/docs", "/redoc", "/docs/oauth2-redirect"):
+    for path in ("/openapi.json", "/docs", "/redoc", "/docs/swagger-ui.js", "/docs/swagger-ui.css"):
         response = client.get(path)
         if served:
             assert response.status_code == 200, path

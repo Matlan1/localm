@@ -479,12 +479,10 @@ test("a failed update shows the job's OWN reason as page text, not just 'update 
   const { window: win } = loadAppWithPages({
     fetchImpl: makeFetch(calls, { installed: true, statusExtra: UPDATE_DUE }) });
   await render(win);
-  // A failing job whose output is the wrapped rollback-also-failed message.
+  // A failing job whose old files could not be put back either.
   runScript(win, `streamJob = (id, onLine) => {
-    onLine("Fetching ComfyUI updates ...");
-    onLine("The rollback to 8f40b43e0204 ALSO failed (fatal: bad object); the");
-    onLine("managed ComfyUI may be in a mixed state - reinstall it with");
-    onLine("'localm comfy remove' then 'localm comfy setup'.");
+    for (const line of ["Fetching ComfyUI updates ...", "Could not update ComfyUI to 8f40b43e0204: bad object. Files could not be "
+      + "put back; the managed ComfyUI may be in a mixed state until the next update or use of it puts them back."]) onLine(line, line);
     return Promise.resolve({ status: "failed" });
   };`);
   win.document.querySelector(".comfy-managed-update-btn").onclick();
@@ -492,9 +490,7 @@ test("a failed update shows the job's OWN reason as page text, not just 'update 
 
   const err = win.document.querySelector(".comfy-managed-update-error");
   assert.ok(err, "a failure must render its reason on the page");
-  assert.ok(err.textContent.includes("ALSO failed"),
-            "the real cause must survive the console's line wrapping: " + err.textContent);
-  assert.ok(err.textContent.includes("mixed state"), err.textContent);
+  assert.match(err.textContent, /ComfyUI could not be updated: bad object\. Some files could not be put back/);
 });
 
 test("a retried update does not stack the previous failure's reason", async () => {
@@ -502,10 +498,10 @@ test("a retried update does not stack the previous failure's reason", async () =
   const { window: win } = loadAppWithPages({
     fetchImpl: makeFetch(calls, { installed: true, statusExtra: UPDATE_DUE }) });
   await render(win);
-  runScript(win, `streamJob = (id, onLine) => { onLine("first failure reason"); return Promise.resolve({ status: "failed" }); };`);
+  runScript(win, `streamJob = (id, onLine) => { onLine("first failure reason", "first failure reason"); return Promise.resolve({ status: "failed" }); };`);
   win.document.querySelector(".comfy-managed-update-btn").onclick();
   for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
-  runScript(win, `streamJob = (id, onLine) => { onLine("second failure reason"); return Promise.resolve({ status: "failed" }); };`);
+  runScript(win, `streamJob = (id, onLine) => { onLine("second failure reason", "second failure reason"); return Promise.resolve({ status: "failed" }); };`);
   win.document.querySelector(".comfy-managed-update-btn").onclick();
   for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0));
 
@@ -649,4 +645,20 @@ test("Reattach to an in-progress setup (installing state): a spinner appears nex
   assert.ok(pill.querySelector(".comfy-managed-spinner"),
     "spinner shown next to the pill (there is no button in this state)");
   assert.match(win.document.querySelector(".comfy-managed-elapsed").textContent, /still working/i);
+});
+
+test("a PyTorch made for Intel graphics is named above the tick box, a fitting one is not", async () => {
+  const { window: win } = loadAppWithPages({ fetchImpl: makeFetch([], {
+    installed: true, statusExtra: { updatable: true, torch_unfit: { build: "2.16.0+xpu", card: "RX 9070 XT" } } }) });
+  await render(win);
+  const line = win.document.querySelector(".comfy-managed-torch");
+  assert.ok(line, "the line is shown");
+  assert.match(line.textContent, /made for Intel graphics and cannot use your RX 9070 XT/);
+  assert.ok(line.nextElementSibling.classList.contains("comfy-managed-reinstall"), "the tick box follows it");
+
+  const { window: fits } = loadAppWithPages({ fetchImpl: makeFetch([], {
+    installed: true, statusExtra: { updatable: true, torch_unfit: null } }) });
+  await render(fits);
+  assert.equal(fits.document.querySelector(".comfy-managed-torch"), null);
+  assert.ok(fits.document.querySelector(".comfy-managed-reinstall"));
 });

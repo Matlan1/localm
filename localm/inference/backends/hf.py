@@ -319,9 +319,11 @@ class HFBackend(BaseBackend):
         return self._can_embed
 
     def unsupported_sampling(self, options: dict) -> list:
-        """None: transformers applies min_p, and the worker adds a logits
-        processor for the presence and frequency penalties."""
-        return []
+        """Every field of an optional sampler except ``typical_p``: transformers
+        applies min_p and typical_p, and the worker adds a logits processor for the
+        presence and frequency penalties."""
+        from localm.inference.samplers import VALUES
+        return [name for name in options if name in VALUES and name != "typical_p"]
 
     @property
     def supports_raw_prompt(self) -> bool:
@@ -660,6 +662,7 @@ class HFBackend(BaseBackend):
         frequency_penalty: Optional[float] = None,
         cache_prompt: bool = True,
         raw_prompt: Optional[str] = None,
+        samplers: Optional[dict] = None,
     ) -> Iterator[str]:
         # This backend keeps no prompt cache, so cache_prompt changes nothing.
         # Checked before the loaded-state gate below and before touching
@@ -675,6 +678,10 @@ class HFBackend(BaseBackend):
         # text. Placed before the loaded-state gate and the runner, so any caller is
         # refused, including one that skipped the routes' up-front
         # validate_grammar and one whose model is not loaded yet.
+        refused = self.unsupported_sampling(samplers or {})
+        if refused:
+            raise UnsupportedInputError(
+                f"{', '.join(refused)} cannot be applied by a Hugging Face model")
         if grammar and grammar_lazy:
             from .base import GRAMMAR_LAZY_UNSUPPORTED_MESSAGE, GrammarUnsupportedError
             raise GrammarUnsupportedError(GRAMMAR_LAZY_UNSUPPORTED_MESSAGE)
@@ -696,6 +703,9 @@ class HFBackend(BaseBackend):
                 extra[key] = value
         if raw_prompt is not None:
             extra["raw_prompt"] = raw_prompt
+        if samplers:
+            # transformers wants more than 0; this keeps one token, as llama.cpp does at 0.
+            extra["typical_p"] = max(samplers["typical_p"], 1e-6)
         try:
             yield from self._runner.chat_stream(
                 first_chunk_timeout=self._first_token_timeout_seconds(),

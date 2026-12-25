@@ -103,14 +103,14 @@ class TestLiveCeiling:
         ram["available"] = 0
         ram["vram"] = GIB // 2
         w = _worker(tmp_path, n_ctx=8192, window=16384,
-                    measure_compute_buffer=lambda n: n * 5000,
+                    measure_compute_buffer=lambda n: n * 50_000,
                     compute_buffer_bytes=lambda: 0)
         window = _kib(8192 + (GIB // 2) // PER_TOKEN)
-        over = (window - 8192) * PER_TOKEN + window * 5000 - GIB // 2
+        over = (window - 8192) * (PER_TOKEN + 50_000) - GIB // 2
         assert over > 0
         got = w.live_context["ctx_ceiling"]
         assert got == _kib(window - (over + PER_TOKEN - 1) // PER_TOKEN) < window
-        assert (got - 8192) * PER_TOKEN + got * 5000 <= GIB // 2
+        assert (got - 8192) * (PER_TOKEN + 50_000) <= GIB // 2
 
     def test_the_charge_for_the_window_comes_from_the_growth_charge(self, tmp_path, ram,
                                                                     monkeypatch):

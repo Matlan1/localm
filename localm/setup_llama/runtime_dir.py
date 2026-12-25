@@ -50,13 +50,13 @@ def _lib_name() -> str:
 # `setup-llama --backend cuda` on a box that already has a vulkan/cpu build must
 # still fetch CUDA, instead of short-circuiting on the mere presence of a
 # library. A dotfile, like the venv's .localm-venv marker; never loaded as code.
-_BACKEND_MARKER = ".localm-backend"
+_BACKEND_MARKER = runtime_location.BACKEND_MARKER
 
 # The backend the user explicitly chose, written only while a DIFFERENT backend
 # is installed (the chosen one could not be used here), with the reason. JSON:
 # {"requested": "<backend>", "reason": "<text>"}. Kept across _clear_target, so a
 # re-provision of the installed fallback does not erase the user's choice.
-_CHOICE_MARKER = ".localm-backend-choice"
+_CHOICE_MARKER = runtime_location.CHOICE_MARKER
 
 # Prefix of the marker token that records the card family a build was chosen for.
 _FAMILY_KEY = "for="
@@ -401,8 +401,9 @@ def _install_runtime_wheel(pkg_dir: Path) -> bool:
 # directory would stage the freshly-downloaded DLLs straight into git.
 _PRESERVED_TARGET_FILES = (".gitignore", ".gitkeep")
 
-# Files _clear_target never deletes: the git sentinels and the user's choice record.
-_KEPT_ON_CLEAR = frozenset((*_PRESERVED_TARGET_FILES, _CHOICE_MARKER))
+# Files _clear_target never deletes: the git sentinels and the records of the user's choice.
+_KEPT_RECORDS = (_CHOICE_MARKER, runtime_location.CARDS_RECORD)
+_KEPT_ON_CLEAR = frozenset((*_PRESERVED_TARGET_FILES, *_KEPT_RECORDS))
 
 
 class RuntimeInUseError(Exception):
@@ -625,7 +626,7 @@ def staged_runtime(live: Path, into: Optional[Path] = None):
     """Provision into a folder of its own, with the runtime in *live* in use: yields
     that folder, *into* or ``<live>.incoming``, and makes this process and its children
     load the runtime in it (``LLAMA_CPP_LIB``). It starts empty but for the user's
-    backend choice of *live* and is removed at the end; *into* stays when the block
+    choice records of *live* and is removed at the end; *into* stays when the block
     succeeds, and must not exist before (FileExistsError). The caller must hold the
     provisioning lock of *live*."""
     folder = (Path(into) if into is not None
@@ -633,9 +634,9 @@ def staged_runtime(live: Path, into: Optional[Path] = None):
     if folder.exists() and into is None:
         shutil.rmtree(folder)
     folder.mkdir(parents=True)
-    choice = live / _CHOICE_MARKER
-    if choice.is_file():
-        shutil.copy2(choice, folder / _CHOICE_MARKER)
+    for name in _KEPT_RECORDS:
+        if (live / name).is_file():
+            shutil.copy2(live / name, folder / name)
     before = os.environ.get("LLAMA_CPP_LIB")
     os.environ["LLAMA_CPP_LIB"] = str(folder / _sl._lib_name())
     done = False
@@ -664,9 +665,8 @@ def refuse_runtime_in_use(live: Path) -> None:
 
 def _files_to_replace(live: Path) -> list[Path]:
     """The files of the runtime in *live* a new one replaces: :func:`_clearable_files`
-    and the choice record."""
-    choice = live / _CHOICE_MARKER
-    return _clearable_files(live) + ([choice] if choice.is_file() else [])
+    and the records kept with it."""
+    return _clearable_files(live) + [live / n for n in _KEPT_RECORDS if (live / n).is_file()]
 
 
 def put_in_place(live: Path, staged: Path) -> None:

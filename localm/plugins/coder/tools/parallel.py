@@ -43,10 +43,12 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError as _FuturesTimeo
 from pathlib import Path
 from typing import Any, Optional
 
+from ..providers import in_payers_environment
 from .. import child_limit
 from .. import delegated as _delegated
 from ..confirm import invoke_confirm
-from .base import ToolResult, _truncate
+from ..run_end import FINISHED, TESTS_FAIL, end_of
+from .base import INCOMPLETE, ToolResult, _truncate, because
 from .git import (
     WORKTREE_PREFIX,
     WORKTREE_SUBDIR,
@@ -329,7 +331,7 @@ class _ChildOutcome:
 
     def __init__(self, name: str) -> None:
         self.name = name
-        # ok | error | timeout | interrupted | not_started | rejected. "timeout"
+        # ok | tests fail | error | timeout | interrupted | not_started | rejected. "timeout"
         # means the child was RUNNING when the batch deadline expired and was
         # abandoned; "interrupted" means it was running when Ctrl+C ended the
         # parent's wait, and was stopped and abandoned; "not_started" means it
@@ -428,6 +430,7 @@ def _child_backend(backend: Any, model: Any) -> tuple:
     return child, detail
 
 
+@in_payers_environment
 def _run_one_child(parent: Any, spec: dict, child_cwd: Path, branch: str,
                    max_turns: int, outcome: _ChildOutcome) -> None:
     """Run one child agent to completion inside its own worktree.
@@ -528,7 +531,7 @@ def _run_one_child(parent: Any, spec: dict, child_cwd: Path, branch: str,
     # parent state.
     outcome.publish(
         turns=getattr(child, "turns", 0),
-        status="ok" if getattr(child, "last_run_ok", True) else "error",
+        status={FINISHED: "ok", TESTS_FAIL: TESTS_FAIL}.get(end_of(child), "error"),
         errors=list(getattr(child, "_error_trace", None) or []),
         denied=list(getattr(child, "_denied_unconfirmed", None) or []),
         detail=detail,
@@ -575,6 +578,7 @@ def tool_dispatch_parallel(
     if _parent_agent is None:
         return ToolResult.error("dispatch_parallel requires a running parent agent")
     from .agents import patch_mode_refusal
+    from .agents import unapproved_programs
     refusal = patch_mode_refusal(_parent_agent, "dispatch_parallel")
     if refusal is not None:
         return refusal
@@ -803,6 +807,10 @@ def tool_dispatch_parallel(
         for worktree, _branch, outcome in created:
             if outcome.status in ("timeout", "interrupted", "not_started"):
                 continue
+            refusal = unapproved_programs(_parent_agent, worktree)
+            if refusal:
+                outcome.cleanup_warning = refusal
+                continue
             msg = f"coder child '{outcome.name}' ({run_id})"
             out, ok = git_commit_all_in(worktree, msg)
             if not ok:
@@ -850,6 +858,10 @@ def tool_dispatch_parallel(
                     f"worktree left in place at {worktree} (a live process still "
                     f"holds it); branch '{branch}' keeps any committed work"
                 )
+                continue
+            refusal = unapproved_programs(_parent_agent, worktree)
+            if refusal:
+                outcome.cleanup_warning = refusal
                 continue
             out, ok = git_worktree_remove(repo, worktree)
             if not ok:
@@ -922,16 +934,23 @@ def tool_dispatch_parallel(
                 lambda _f, _tok=tok: child_limit.release(_tok))
 
     from localm.textguard import compose
+    ended = sum(o.status in ("ok", TESTS_FAIL) for o in outcomes)
+    red = sum(o.status == TESTS_FAIL for o in outcomes)
     return ToolResult(
-        ok=any(o.status == "ok" for o in outcomes),
+        ok=ended > 0,
         output=compose(degraded, residency_note, _render_report(outcomes, repo)),
         summary=_render_summary(outcomes),
+        outcome=INCOMPLETE if 0 < ended < len(outcomes) else "",
+        why=because("agents_tests_fail", n=ended, of=len(outcomes), red=red) if red
+        else because("agents_finished", n=ended, of=len(outcomes)),
     )
 
 
 def _render_summary(outcomes: list[_ChildOutcome]) -> str:
     done = sum(1 for o in outcomes if o.status == "ok")
-    return (f"dispatch_parallel: {done}/{len(outcomes)} child(ren) finished; "
+    red = sum(1 for o in outcomes if o.status == TESTS_FAIL)
+    return (f"dispatch_parallel: {done}/{len(outcomes)} child(ren) finished"
+            + (f", {red} with failing tests; " if red else "; ") +
             "diffs returned for review, nothing merged")
 
 

@@ -37,6 +37,7 @@ setup-gui.sh, which remove it after the window closes (exit code 42).
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import queue
@@ -175,15 +176,20 @@ EXIT_UNINSTALL_FAILED = 45
 BASE_EXTRAS = spec.BASE_EXTRAS
 
 
-def backend_choices(recommended: Optional[str] = None, family: str = "") -> list[tuple]:
-    """The runtime menu for this machine, from localm.setup_spec: the console
-    menu's entries in its order (*recommended* first, when given), each listed
-    once, then "own"."""
-    keys = [k for _, k, _ in spec.backend_menu(recommended or "", family=family)[1:-1]]
-    if recommended and recommended in dict(spec.BACKENDS):
-        keys = [recommended] + [k for k in keys if k != recommended]
-    return ([(key, f"{key} - {spec.backend_label(key, family=family)}") for key in keys]
-            + [(spec.OWN, spec.OWN_LABEL)])
+def backend_rows(det=None) -> list:
+    """The list of runtimes for the machine *det* (an ``hwdetect.Detection``; None:
+    one whose card could not be read), from localm.setup_spec: the console list's
+    entries and headings, with the recommended entry named instead of numbered."""
+    from localm import hwdetect, runtime_location
+    det = hwdetect.Detection(probe_ok=False) if det is None else det
+    return spec.backend_rows(det, installed=runtime_location.installed_record(), numbered=False)
+
+
+def backend_choices(det=None) -> list[tuple]:
+    """``(backend, text)`` for every entry of :func:`backend_rows`, in its order."""
+    return [(r.key, r.text if r.key == spec.OWN else
+             f"{r.key} - {r.text}" + (f"   {r.mark}" if r.mark else ""))
+            for r in backend_rows(det) if r.key]
 
 
 RECOMMENDED_PLUGINS = spec.RECOMMENDED_PLUGINS
@@ -305,21 +311,21 @@ def _tooling_fields(root: Path, portable: bool = True) -> dict:
     return fields
 
 
-def detect_recommendation() -> tuple:
-    """(vendor, recommended_backend, amd_family) from localm.hwdetect, imported
-    straight out of this source tree; amd_family names the AMD card's family for
-    the amd-rocm label and is "" when none is recognised. Never raises: an
-    undetectable machine offers the same menu with vulkan preselected, which is
-    the universal fallback."""
+def detect_machine():
+    """This machine's ``hwdetect.Detection``, imported straight out of this source
+    tree. Never raises: a detection that fails is one whose card could not be read."""
+    sys.path.insert(0, str(ROOT))
+    from localm import hwdetect
     try:
-        sys.path.insert(0, str(ROOT))
-        from localm import hwdetect
-        det = hwdetect.detect()
-        vendor = det.vendors[0] if det.vendors else None
-        return (vendor, hwdetect.recommended_install_backend(det),
-                hwdetect.amd_rocm_family(det))
-    except Exception:
-        return None, "vulkan", ""
+        return hwdetect.detect(venv=ROOT / ".venv")
+    except Exception as e:
+        return hwdetect.Detection(probe_ok=False, probe_error=str(e))
+
+
+def recommended_backend(det) -> str:
+    """The backend localm recommends for the machine *det*."""
+    from localm import hwdetect
+    return hwdetect.recommended_install_backend(det)
 
 
 def torch_spec_for(backend: str) -> tuple:
@@ -363,6 +369,7 @@ class Plan:
     plugin_deps: bool = True          # install the pip extras those need
     replace_venv: bool = False        # recreate an existing .venv
     own_build_dir: str = ""           # with backend "own": the build to copy in
+    keep_choice: bool = False         # setup-llama --keep-choice
 
     @property
     def extras(self) -> str:
@@ -451,6 +458,7 @@ def _env_for(plan: Plan) -> dict:
     same containment setup.bat's Portable option gives."""
     env = dict(os.environ)
     env["LOCALM_SETUP"] = "1"
+    env["LOCALM_SETUP_FAILURE_LOG"] = str(failure_log())
     if _CERTS["system"]:
         env["UV_SYSTEM_CERTS"] = "1"
     else:
@@ -606,6 +614,7 @@ def run_steps(steps: list[Step], emit: Callable[[str], None],
     the end). A step that fails stays open in the journal; ``complete`` is written
     only when the run reaches the end."""
     failures: list[str] = []
+    _RECORDED.clear()
     for i, step in enumerate(steps):
         on_step(i, len(steps), step.label)
         if step.key:
@@ -621,6 +630,11 @@ def run_steps(steps: list[Step], emit: Callable[[str], None],
             if step.key:
                 journal(emit, "done", step.key)
     journal(emit, "complete")
+    if not failures and not _RECORDED:
+        try:
+            failure_log().unlink(missing_ok=True)
+        except OSError as e:
+            emit(f"[!] could not remove the record of an earlier failure: {e}")
     return failures, None
 
 
@@ -646,6 +660,7 @@ def contained_uv_step(plan: Plan) -> Optional[Step]:
         try:
             exe = tool.bootstrap_uv(ROOT, emit=emit)
         except tool.UvBootstrapError as e:
+            failure_tools().record(failure_log(), "Installing uv", 1, "unknown", str(e))
             raise StepFailed(str(e)) from None
         emit(f"uv is installed in the folder: {exe}")
     return Step("Installing uv into this folder", install, key="uv-portable")
@@ -727,7 +742,8 @@ def create_venv(plan: Plan, emit: Callable[[str], None]) -> None:
     attrib_tried = wait_tried = False
     while True:
         lines: list = []
-        if _run(uv_argv(*args), emit, plan, allow_fail=True, collect=lines) == 0:
+        code = _run(uv_argv(*args), emit, plan, allow_fail=True, collect=lines)
+        if code == 0:
             return
         text = "\n".join(lines)
         if _CERTS["system"] and "certificate" in text.lower():
@@ -766,6 +782,14 @@ def create_venv(plan: Plan, emit: Callable[[str], None]) -> None:
             else:
                 reason = "unknown_lock"
         emit("[!] Could not create the environment.")
+        tools = failure_tools()
+        cause = tools.classify(tools.clean_text(text), code)
+        if cause not in ("file_in_use", "unknown", "stop"):
+            # No try by itself has happened for a broken download here.
+            words_ = ("The download broke off." if cause == "download_broke"
+                      else tools.describe(cause, text, again=True))
+            for words in words_.splitlines():
+                emit("    " + words)
         if reason == "lockers_declined":
             emit("    A LocaLM process from this folder was still running and "
                  "holding .venv locked. Close it, then try again.")
@@ -781,6 +805,8 @@ def create_venv(plan: Plan, emit: Callable[[str], None]) -> None:
         # SETUP-Q: venv-retry
         if ASK is None or not ask_yes("venv-retry",
                                       "Could not create the environment. Try again?"):
+            _RECORDED.append("venv")
+            tools.record(failure_log(), "Creating .venv", code, tools.classify(text, code), text)
             raise StepFailed("the Python environment could not be created")
         attrib_tried = wait_tried = False
 
@@ -830,12 +856,108 @@ _SAVED_REPORT_PREFIX = "SAVED_REPORT="
 _NET_OFF_EXIT = 3
 
 
+def failure_tools():
+    """scripts/setup_failure.py of this clone: it names the cause of a failed uv
+    command and keeps its output for the report."""
+    name = "localm_setup_failure"
+    module = sys.modules.get(name)
+    if module is None:
+        spec_ = importlib.util.spec_from_file_location(name, _SRC / "scripts" / "setup_failure.py")
+        module = importlib.util.module_from_spec(spec_)
+        spec_.loader.exec_module(module)
+        sys.modules[name] = module
+    return module
+
+
+# Whether a step of this run has written to the record of failed steps.
+_RECORDED: list = []
+# Whether this run resumes an unfinished setup or repairs an install.
+_REPAIR = {"on": False}
+# The uv steps of this run that were given up.
+_GAVE_UP: list = []
+
+# Shown under the summary when a uv step was given up; {script} is report-issue's file.
+MISSING_HINT = ("To add what is missing, run setup again and pick install again / repair. "
+                "If that fails too, please send a report with {script}, it helps us fix this.")
+
+
+# A timm / open_clip install that is given up leaves its step successful; this names it.
+COUPLED_FAILED = "timm / open_clip install failed. Image and CLIP models need them."
+
+
+def missing_hint() -> str:
+    """:data:`MISSING_HINT` for this platform when a uv step was given up, else ""."""
+    if not _GAVE_UP:
+        return ""
+    return MISSING_HINT.format(script="report-issue.bat" if IS_WINDOWS else "report-issue.sh")
+
+
+def unfinished_lines() -> list:
+    """What the window adds under its summary for the uv steps that were given up."""
+    note = COUPLED_FAILED if "Installing timm and open_clip" in _GAVE_UP else ""
+    return [line for line in (note, missing_hint()) if line]
+
+
+def failure_log() -> Path:
+    """Where the output of a failed step is kept for the problem report."""
+    return ROOT / ".localm-setup-failure.log"
+
+
+def run_uv(args: list[str], emit: Callable[[str], None], plan: Plan, *, step: str,
+           allow_fail: bool = False) -> int:
+    """``uv ARGS`` for the step named *step*, as :func:`_run` runs it. Each try
+    also reinstalls the packages that are only partly there. After a failure the
+    cause is named in the log and recorded, and the command is tried again: by
+    itself when waiting can help, else when the person says yes. Returns 0 when
+    it worked. When it
+    is given up: the exit code with *allow_fail*, else raises StepFailed."""
+    tools = failure_tools()
+    again = False
+    while True:
+        lines: list = []
+        broken_possible = _REPAIR["on"] or failure_log().is_file()
+        extra = tools.repair_args(["uv", *args], ROOT) if broken_possible else []
+        code = _run(uv_argv(*args, *extra), emit, plan, allow_fail=True, collect=lines)
+        if code == 0:
+            return 0
+        text = tools.clean_text("\n".join(lines))
+        cause = tools.classify(text, code)
+        if cause == "cert_unknown_issuer" and not _CERTS["system"]:
+            again = True
+        _RECORDED.append(step)
+        if not tools.record(failure_log(), step, code, cause, text):
+            emit(tools.NOT_RECORDED)
+        words = tools.describe(cause, text, again=again, offer=not allow_fail)
+        for line in words.splitlines():
+            emit(line)
+        action = tools.action(cause, again)
+        if action == tools.EXIT_CERT:
+            _CERTS["system"] = False
+        if action in (tools.EXIT_AUTO, tools.EXIT_CERT):
+            again = True
+            continue
+        if action in (tools.EXIT_ASK_YES, tools.EXIT_ASK_NO) and ASK is not None:
+            if action == tools.EXIT_ASK_YES:
+                # SETUP-Q: step-retry
+                retry = ask_yes("step-retry", f"{words}\n\nTry again?")
+            else:
+                # SETUP-Q: step-retry-unsure
+                retry = ask_yes("step-retry-unsure", f"{words}\n\nTry again?")
+            if retry:
+                continue
+        _GAVE_UP.append(step)
+        if allow_fail:
+            return code
+        said = tools.describe(cause, text, again=True, yes=True)
+        raise StepFailed(" ".join(said.split()) or f"uv exited {code}")
+
+
 def reporter_script() -> Path:
     """The standalone problem reporter of this clone, scripts/report_issue.py."""
     return ROOT / "scripts" / "report_issue.py"
 
 
-def report_problem(summary: str, detail: str, confirm: Callable[[str, bool], bool],
+def report_problem(summary: str, detail: str, confirm: Callable[..., bool],
                    emit: Callable[[str], None]) -> Optional[int]:
     """Offer to file a bug report for a setup that could not finish, as the
     console installers do: on yes, scripts/report_issue.py (stdlib only) builds
@@ -843,8 +965,9 @@ def report_problem(summary: str, detail: str, confirm: Callable[[str, bool], boo
     to *emit*, and a second question sends that saved file as it is
     (``--send-saved``), so one report is saved. When Network access is off that
     send is refused, and a third question (default no) sends it anyway
-    (``--send-anyway``). *confirm(text, default)* asks a
-    yes/no question. Runs the reporter in a subprocess and waits for it, so
+    (``--send-anyway``). *confirm(text, default, buttons)* asks a
+    yes/no question; *buttons* are the words for yes and no, "Yes" and "No"
+    when it is not given. Runs the reporter in a subprocess and waits for it, so
     call it off the window thread. Returns the reporter's last exit code, or
     None when nothing ran (no reporter, or the person declined)."""
     script = reporter_script()
@@ -862,6 +985,8 @@ def report_problem(summary: str, detail: str, confirm: Callable[[str, bool], boo
             out = subprocess.run([sys.executable, str(script), "--summary", summary,
                                   "--detail", detail, *extra], cwd=str(ROOT),
                                  capture_output=True, text=True, timeout=180,
+                                 encoding="utf-8", errors="replace",
+                                 env={**os.environ, "PYTHONIOENCODING": "utf-8"},
                                  stdin=subprocess.DEVNULL,
                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except (OSError, subprocess.SubprocessError) as e:
@@ -881,10 +1006,10 @@ def report_problem(summary: str, detail: str, confirm: Callable[[str, bool], boo
         emit("[!] the problem reporter did not say where it saved the report, so it "
              "cannot be sent from here.")
         return 1
-    if not confirm("The report above was saved on this computer. Send it to the "
-                   "maintainer now?", True):
+    if not confirm("Send this report so the problem can be fixed? It will be public: "
+                   "anyone can read it on GitHub.", False, ("Send", "Only save")):
         return code
-    code = reporter("--send-saved", saved[-1])
+    code = reporter("--send-saved", saved[-1], "--confirmed")
     if code != _NET_OFF_EXIT:
         return code
     if not confirm("Network access is off, so the report was not sent. Send this one "
@@ -936,6 +1061,11 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
     journal state of an interrupted earlier run (see begin_journal)."""
     steps: list[Step] = []
     cut_short = set((resume or {}).get("started") or [])
+    _GAVE_UP.clear()
+    _REPAIR["on"] = bool((resume or {}).get("exists")
+                         or (ROOT / ".localm-install.json").is_file()
+                         or (ROOT / ".venv" / ".localm-venv").is_file()
+                         or venv_is_ours(ROOT))
     # What earlier steps created, so the manifest records exactly that.
     state: dict = {}
 
@@ -944,6 +1074,11 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
     left = os.path.lexists(left_update)
 
     def venv(emit):
+        # A .venv file can point uv at another environment.
+        if (ROOT / ".venv").is_file():
+            raise StepFailed(".venv in this folder is a file, not a folder. Setup stops "
+                             "so that the environment it may point to is not changed. "
+                             "Move or delete the file, then run setup again.")
         if left:
             emit("An update of LocaLM was interrupted: .venv is made again.")
         elif (ROOT / ".venv").exists() and not plan.replace_venv and not (
@@ -993,15 +1128,16 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
             if locked is None:
                 emit("uv.lock was not found in this folder: installing the newest "
                      "versions the project allows instead of the locked set.")
-                _run(uv_argv("pip", "install", "-p", ".venv", "-e", f".[{plan.extras}]"),
-                     emit, plan)
+                run_uv(["pip", "install", "-p", ".venv", "-e", f".[{plan.extras}]"],
+                       emit, plan, step="Installing LocaLM")
             else:
-                _run(uv_argv(*locked), emit, plan)
+                run_uv(locked, emit, plan, step="Installing LocaLM")
         except StepFailed as e:
-            raise StepFailed(f"{str(e).rstrip('.')}. If a LocaLM program is still running from this "
-                             "folder, close it and run setup again and pick install "
-                             "again / repair; until then this folder is partly "
-                             "updated. Your chats, settings and models are untouched."
+            said = str(e).rstrip('.')
+            # The cause's own words may already say to run setup again.
+            how = ("In setup, pick" if "run setup again" in said else "Run setup again and pick")
+            raise StepFailed(f"{said}. {how} install again / repair; until then this folder is "
+                             "partly updated. Your chats, settings and models are untouched."
                              ) from None
         if left and _run([str(venv_python(ROOT)), "-I", "-S", str(ROOT / "localm" / "update_mechanism"),
                           "setup-done", str(ROOT)], emit, plan, allow_fail=True):
@@ -1010,7 +1146,8 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
 
     def install_runtime_pkg(emit):
         # Carries llama.dll + ggml inside the venv; setup-llama fills it below.
-        _run(uv_argv("pip", "install", "-p", ".venv", "-e", "./runtime"), emit, plan)
+        run_uv(["pip", "install", "-p", ".venv", "-e", "./runtime"],
+               emit, plan, step="Installing the native runtime package")
     steps.append(Step("Installing the native runtime package", install_runtime_pkg,
                       key="runtime-package"))
 
@@ -1021,25 +1158,26 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
         if not spec:
             emit("No PyTorch stack needed for this backend (GGUF chat does not use it).")
             return
+        def torch_uv(args: list[str], step: str) -> int:
+            return run_uv(args, emit, plan, step=step, allow_fail=True)
+
         if spec == "-e .[gpu]":
-            codes = [_run(uv_argv("pip", "install", "-p", ".venv", "-e", ".[gpu,audio]"),
-                          emit, plan, allow_fail=True)]
+            codes = [torch_uv(["pip", "install", "-p", ".venv", "-e", ".[gpu,audio]"],
+                              "Installing PyTorch")]
         else:
-            codes = [_run(uv_argv("pip", "install", "-p", ".venv", *spec.split()),
-                          emit, plan, allow_fail=True)]
+            codes = [torch_uv(["pip", "install", "-p", ".venv", *spec.split()],
+                              "Installing PyTorch")]
             codes.append(_run([str(venv_python(ROOT)), "-m", "localm.hwdetect", "torch-pins",
                                "--out", TORCH_PINS_FILE], emit, plan, allow_fail=True))
-            codes.append(_run(uv_argv("pip", "install", "-p", ".venv", "-e", ".[hf,audio]",
-                                      "-c", TORCH_PINS_FILE),
-                              emit, plan, allow_fail=True))
+            codes.append(torch_uv(["pip", "install", "-p", ".venv", "-e", ".[hf,audio]",
+                                   "-c", TORCH_PINS_FILE], "Installing transformers"))
             coupled = [_run([str(venv_python(ROOT)), "-m", "localm.hwdetect", "torch-coupled",
                              "--out", TORCH_COUPLED_FILE], emit, plan, allow_fail=True)]
-            coupled.append(_run(uv_argv("pip", "install", "-p", ".venv", "-r",
-                                        TORCH_COUPLED_FILE, "-c", TORCH_PINS_FILE),
-                                emit, plan, allow_fail=True))
+            coupled.append(torch_uv(["pip", "install", "-p", ".venv", "-r",
+                                     TORCH_COUPLED_FILE, "-c", TORCH_PINS_FILE],
+                                    "Installing timm and open_clip"))
             if any(coupled):
-                emit("[!] timm / open_clip install failed. Image and CLIP models need them. "
-                     "(see docs/gpu-setup.md)")
+                emit(f"[!] {COUPLED_FAILED} (see docs/gpu-setup.md)")
         if any(codes):
             raise StepFailed("the PyTorch stack did not install; GGUF chat still "
                              "works, models that need PyTorch will not")
@@ -1052,17 +1190,28 @@ def build_steps(plan: Plan, resume: Optional[dict] = None) -> list[Step]:
     if plan.backend != spec.OWN:
         def provision(emit):
             force = ["--force"] if "native-runtime" in cut_short else []
-            code = _run([localm_exe, "setup-llama", "--backend", plan.backend, *force],
+            args = ["--backend", plan.backend, *force]
+            if plan.keep_choice:
+                args.append("--keep-choice")
+            if plan.backend == spec.OWN_INSTALLED:
+                args = ["--yes"]
+            code = _run([localm_exe, "setup-llama", *args],
                         emit, plan, allow_fail=True, answers=True)
             if code == spec.VC_RUNTIME_ABSENT_EXIT:
                 vc_runtime_absent(localm_exe)
+            if code != 0 and plan.backend == spec.OWN_INSTALLED:
+                runtime_failed(
+                    emit, f'"{localm_exe}" setup-llama --backend '
+                          f"{recommended_backend(detect_machine())}",
+                    "Your own llama.cpp build did not pass the load test. It stays installed.")
             if code != 0:
                 runtime_failed(
-                    emit, f'"{localm_exe}" setup-llama --backend {plan.backend} --force',
+                    emit, f'"{localm_exe}" setup-llama --backend {plan.backend} --force'
+                          + (" --keep-choice" if plan.keep_choice else ""),
                     f"Provisioning the native llama.cpp runtime (--backend "
                     f"{plan.backend}) failed during setup.")
             installed = installed_backend(ROOT)
-            if installed and installed != plan.backend:
+            if installed and plan.backend not in (installed, spec.OWN_INSTALLED):
                 raise StepFailed(
                     f"the {plan.backend} runtime did not load here; {installed} is "
                     f"installed and in use. Retry: \"{localm_exe}\" setup-llama "
@@ -1537,7 +1686,11 @@ class Wizard:
         self.messagebox = messagebox
         self.theme = detect_theme() if theme is None else theme
         self.palette = PALETTES[self.theme]
-        self.vendor, self.recommended, self.amd_family = detect_recommendation()
+        self.machine = detect_machine()
+        self.recommended = recommended_backend(self.machine)
+        entries = [r for r in backend_rows(self.machine) if r.key]
+        self.first_backend = entries[0].key
+        self.keep_choice_for = {r.key for r in entries if r.keep_choice}
         self.plugin_rows = plugin_choices()
         self.index = 0
         self.installing = False
@@ -1556,9 +1709,10 @@ class Wizard:
         self.container.pack(fill="both", expand=True)
 
         # SETUP-Q: backend
-        self.backend_var = tk.StringVar(value=self.recommended)
+        self.backend_var = tk.StringVar(value=self.first_backend)
         # SETUP-Q: gpu-use
         self.gpu_var = tk.BooleanVar(value=spec.default_yes("gpu-use"))
+        self.backend_var.trace_add("write", self._on_backend_picked)
         # SETUP-Q: data-folder
         self.portable_var = tk.BooleanVar(
             value=spec.default_choice("data-folder") == "portable")
@@ -1804,21 +1958,23 @@ class Wizard:
     def _build_runtime_page(self):
         ttk = self.ttk
         page = self._page("Inference runtime")
-        detected = (f"Detected: {self.vendor.upper()} graphics" if self.vendor
-                    else "No GPU detected")
-        self._heading(page, "Inference runtime", f"{detected}.")
-        if self.recommended != "cpu":
-            ttk.Checkbutton(page, text=f"Use GPU acceleration ({self.vendor or 'GPU'}) - "
-                                       "clear for CPU only",
+        self._heading(page, "Inference runtime")
+        if self.machine.vendors and self.recommended != "cpu":
+            ttk.Checkbutton(page, text="Use GPU acceleration - clear for CPU only",
                             variable=self.gpu_var,
-                            command=self._on_gpu_toggled).pack(anchor="w", pady=(0, 8))
+                            command=self._on_gpu_toggled).pack(anchor="w", pady=(4, 4))
         ttk.Label(page, text="Which inference runtime should LocaLM use?",
                   font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        for key, desc in backend_choices(self.recommended, self.amd_family):
-            suffix = (f"   {spec.RECOMMENDED_SUFFIX}"
-                      if key == self.recommended else "")
-            ttk.Radiobutton(page, text=desc + suffix, value=key,
-                            variable=self.backend_var).pack(anchor="w")
+        ttk.Style(self.root).configure("Wrap.TRadiobutton", wraplength=560)
+        texts = dict(backend_choices(self.machine))
+        for entry in backend_rows(self.machine):
+            if entry.key:
+                ttk.Radiobutton(page, text=texts[entry.key], value=entry.key,
+                                variable=self.backend_var, style="Wrap.TRadiobutton").pack(
+                    anchor="w", pady=(8 if entry.key == spec.OWN else 0, 0))
+            else:
+                ttk.Label(page, text=entry.text, wraplength=590,
+                          style="Dim.TLabel").pack(anchor="w", pady=(6, 0))
         row = ttk.Frame(page)
         ttk.Label(row, text="Your build folder (with the last option; blank = "
                             "skip):").pack(side="left")
@@ -1826,13 +1982,18 @@ class Wizard:
         ttk.Button(row, text="Browse...", command=self._browse_build).pack(side="left")
         row.pack(anchor="w", pady=(6, 0), padx=(22, 0))
 
+    def _on_backend_picked(self, *_event) -> None:
+        """The GPU box is ticked for every runtime but cpu."""
+        self.gpu_var.set(self.backend_var.get() != "cpu")
+
     def _on_gpu_toggled(self) -> None:
         """CPU only selects the cpu runtime; GPU again selects the recommendation
         when cpu was selected."""
         if not self.gpu_var.get():
             self.backend_var.set("cpu")
         elif self.backend_var.get() == "cpu":
-            self.backend_var.set(self.recommended)
+            self.backend_var.set(self.first_backend if self.first_backend != "cpu"
+                                 else self.recommended)
 
     def _build_location_page(self):
         ttk = self.ttk
@@ -2026,7 +2187,7 @@ class Wizard:
         """Why the current page cannot be left, or empty."""
         if (self.pages[self.index][0] == "Inference runtime"
                 and self.own_dir_var.get().strip() and self.backend_var.get() != spec.OWN):
-            return ("A build folder is set: choose 'I will build / provide my own', "
+            return ("A build folder is set: choose 'I will build or provide my own', "
                     "or clear the folder.")
         if self.pages[self.index][0] == "Where things live":
             if not self.portable_var.get() and not self.path_var.get().strip():
@@ -2094,6 +2255,7 @@ class Wizard:
             plugin_deps=bool(self.deps_var.get()),
             replace_venv=bool(self.replace_venv_var.get()),
             own_build_dir=self.own_dir_var.get().strip(),
+            keep_choice=self.backend_var.get() in self.keep_choice_for,
         )
 
     def _browse_build(self) -> None:
@@ -2162,7 +2324,7 @@ class Wizard:
         done = threading.Event()
         self.lines.put(("ask", (question, box, done)))
         done.wait()
-        return box[0] if box else str(question.get("default", ""))
+        return box[0] if box else str(question.get("unanswered", question.get("default", "")))
 
     def _show_question(self, question: dict) -> str:
         """Ask *question* in a dialog and return the answer; its default when
@@ -2173,6 +2335,8 @@ class Wizard:
             return default
         if question.get("kind") == "choose":
             return self._choose_dialog(text, question.get("choices") or [], default)
+        if question.get("buttons"):
+            return self._button_dialog(text, question["buttons"], default)
         yes = self.messagebox.askyesno(f"{APP_NAME} Setup", text,
                                        default="yes" if default == "y" else "no")
         return "y" if yes else "n"
@@ -2196,6 +2360,33 @@ class Wizard:
             top.destroy()
         ttk.Button(top, text="OK", command=ok).pack(anchor="e", padx=14, pady=12)
         top.protocol("WM_DELETE_WINDOW", top.destroy)
+        top.grab_set()
+        self.root.wait_window(top)
+        return result[0]
+
+    def _button_dialog(self, text: str, buttons: tuple, default: str) -> str:
+        """A modal question with *buttons*, the words for "y" and for "n". The one
+        for *default* has the focus; closing the dialog or Esc is "n"."""
+        tk, ttk = self.tk, self.ttk
+        top = tk.Toplevel(self.root)
+        top.title(f"{APP_NAME} Setup")
+        top.transient(self.root)
+        ttk.Label(top, text=text, wraplength=420).pack(anchor="w", padx=14, pady=(12, 6))
+        result = ["n"]
+
+        def answer(value: str) -> None:
+            result[0] = value
+            top.destroy()
+        row = ttk.Frame(top)
+        row.pack(anchor="e", padx=14, pady=12)
+        for value, label in zip("yn", buttons, strict=True):
+            button = ttk.Button(row, text=label, command=lambda v=value: answer(v),
+                                default="active" if value == default else "normal")
+            button.bind("<Return>", lambda _e, v=value: answer(v))
+            button.pack(side="left", padx=(8, 0))
+            if value == default:
+                button.focus_set()
+        top.bind("<Escape>", lambda _e: answer("n"))
         top.grab_set()
         self.root.wait_window(top)
         return result[0]
@@ -2343,7 +2534,7 @@ class Wizard:
                     text="\n".join(install_manifest().data_dir_lines(own)))
         if error is None:
             self.step_label.configure(text=f"{APP_NAME} is installed.")
-            self.status.configure(text="Done.")
+            self.status.configure(text="\n".join(["Done.", *unfinished_lines()]))
             self.action.configure(text=f"Start {APP_NAME}", state="normal",
                                   command=self._launch)
         elif str(error).startswith("PARTIAL:"):
@@ -2351,7 +2542,7 @@ class Wizard:
             self.step_label.configure(
                 text=f"{APP_NAME} is installed, but some optional steps did "
                      "not finish.")
-            self.status.configure(text=detail)
+            self.status.configure(text="\n".join([detail, *unfinished_lines()]))
             self.action.configure(text=f"Start {APP_NAME}", state="normal",
                                   command=self._launch)
         else:
@@ -2369,10 +2560,12 @@ class Wizard:
         threading.Thread(target=self._report_worker, args=(error,), daemon=True).start()
         self.root.after(80, self._pump)
 
-    def _confirm_from_worker(self, text: str, default: bool) -> bool:
-        """A yes/no question for a worker thread, asked on the window thread."""
+    def _confirm_from_worker(self, text: str, default: bool, buttons: tuple = ()) -> bool:
+        """A yes/no question for a worker thread, asked on the window thread. A
+        question that could not be shown counts as no."""
         return self._ask_from_worker(
-            {"kind": "yesno", "text": text, "default": "y" if default else "n"}) == "y"
+            {"kind": "yesno", "text": text, "default": "y" if default else "n", "buttons": buttons,
+             "unanswered": "n"}) == "y"
 
     def _report_worker(self, error: str) -> None:
         try:

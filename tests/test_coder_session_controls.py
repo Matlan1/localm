@@ -962,6 +962,7 @@ def test_a_background_shell_job_is_stamped_with_the_running_sessions_owner(
     from localm.plugins.coder.background import get_registry, reset_registry
     from localm.plugins.coder.parser import ToolCall
 
+    reset_registry()
     app, proj, owner = _owner(tmp_path, monkeypatch)
     with TestClient(app) as client:
         sid = _start(client, owner, proj, auto_approve=True)
@@ -1013,9 +1014,14 @@ def test_the_repl_cd_refuses_the_same_move(tmp_path, monkeypatch):
             self.cwd = proj
             self.mode = SessionMode.FULL
             self.moved_to = None
+            self.verify_cmd = self.typed_verify = self.goal_cmd = None
+            self.verify_off = True
 
         def set_cwd(self, d):
             self.moved_to = d
+
+        def notes_news(self):
+            return None
 
     agent = _Agent()
     warned: list = []
@@ -1165,6 +1171,11 @@ def test_session_set_model_remote_backend(tmp_path, monkeypatch):
         raise socket.gaierror("test forbids real DNS resolution")
 
     monkeypatch.setattr(socket, "getaddrinfo", _spy_getaddrinfo)
+    # Remembering the owner's named model asks the provider, after the start.
+    from localm.plugins.coder import model_catalog
+    from localm.plugins.coder.backends.http import HTTPBackend
+    monkeypatch.setattr(HTTPBackend, "provider_model_check",
+                        lambda self, model: model_catalog.ModelCheck(False))
     app, proj, owner = _owner(tmp_path, monkeypatch)
     with TestClient(app) as client:
         sid = _start(client, owner, proj, backend="openai", backend_model="gpt-4o",

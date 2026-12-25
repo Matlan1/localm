@@ -40,6 +40,7 @@ from localm.inference.backends.base import (
 from localm.inference.chat_pipeline import ChatHookContext
 from localm.inference.code_sampling import coding_default_source, request_repeat_penalty
 from localm.inference.load_lease import LoadBusyError
+from localm.inference import samplers
 from localm.inference.gbnf import check_grammar_structure, validate_trigger_patterns
 from localm.inference.inference_gate import InferenceGate, exclusively
 from localm.inference.openai_compat import (
@@ -58,8 +59,9 @@ from localm.inference.tool_calling import (
 from localm.inference.protocol import (
     CHECKING_GRAMMAR_STATUS, LOADING_MODEL_STATUS, PROCESSING_PROMPT_STATUS,
     RUNNING_CHAT_HOOKS_STATUS, ChatRequest, CompletionRequest, EmbeddingRequest,
-    RerankRequest, grammar_field, make_chunk_id,
+    RerankRequest, SamplerOptions, grammar_field, make_chunk_id,
 )
+from localm.inference.saved_samplers import SamplerUnsupportedError, choose, saved_thinking
 from localm.streaming_response import StreamingResponse
 
 
@@ -176,6 +178,48 @@ def register(app: FastAPI, ctx) -> None:
                 400, f"{', '.join(refused)} cannot be applied by model "
                      f"{engine.display_name!r}; omit {pronoun}")
 
+    def _name_unused_samplers(reply: Response, req) -> Response:
+        """*reply*, which another localm sent for *req*, saying that it used none of
+        the optional samplers when it is a complete answer that says nothing."""
+        kind = reply.headers.get("content-type", "")
+        if (reply.status_code == 200 and samplers.HEADER not in reply.headers
+                and not kind.startswith("text/event-stream")):
+            reply.headers.update(samplers.unreported_by_peer(
+                {name: getattr(req, name) for name in samplers.NAMES}).header())
+        return reply
+
+    async def _resolve_samplers(engine, req, sampling: dict, *, tools: bool = False,
+                                strict: bool = False) -> samplers.Resolution:
+        """What the samplers of *req* come to on *engine* (``saved_samplers.choose``),
+        with the ``min_p`` to use put into *sampling*. *tools*: the request carries
+        callable tools; *strict*: the reply is bound to a format. 400 for two that
+        cannot run together and for one the engine cannot run. The settings are read
+        off the event loop, so a slow read is waited for; hold the engine's pin."""
+        options = getattr(req, "sampler_options", None) or SamplerOptions()
+        requested = {name: getattr(req, name) for name in samplers.NAMES
+                     if getattr(req, name) is not None}
+        if not requested and "min_p" not in sampling and not options.use_saved:
+            return samplers.Resolution()
+        temperature = req.temperature
+        cfg = None
+        if temperature is None or options.use_saved:
+            from localm.config import load_config
+            cfg = await asyncio.get_running_loop().run_in_executor(None, load_config)
+            if temperature is None:
+                temperature = cfg["temperature"]
+        try:
+            found = choose(
+                engine, requested, temperature=temperature,
+                truncation={name: getattr(req, name) for name in ("top_k", "top_p", "min_p")},
+                use_saved=options.use_saved, skip_unsupported=options.skip_unsupported,
+                coding=tools, strict=strict, cfg=cfg)
+        except (samplers.SamplerConflictError, SamplerUnsupportedError) as e:
+            raise HTTPException(400, str(e)) from e
+        sampling.pop("min_p", None)
+        if found.min_p is not None:
+            sampling["min_p"] = found.min_p
+        return found
+
     def _check_logprobs(engine, stream_pipeline) -> None:
         """400 when *engine* cannot report token log probabilities, or when
         *stream_pipeline* (a streamed request's chat pipeline) has a stream hook
@@ -285,6 +329,11 @@ def register(app: FastAPI, ctx) -> None:
         _hs._pin(engine)
         try:
             _touch_activity(engine.display_name)
+            asked_thinking = thinking_of(req)
+            if (asked_thinking is None and req.reasoning_effort is None
+                    and req.sampler_options and req.sampler_options.use_saved):
+                asked_thinking = await asyncio.get_running_loop().run_in_executor(
+                    None, saved_thinking)
 
             # Chat-pipeline hooks. The inlet runs here, so token counting and
             # inference see the transformed messages. The per-request context is
@@ -305,6 +354,7 @@ def register(app: FastAPI, ctx) -> None:
                 )
                 ctx.state["client_id"] = request.headers.get("x-client-id", "")
                 ctx.state["capacity"] = engine.context_capacity()
+                ctx.state["thinking"] = asked_thinking
                 ctx.on_status = say
                 if pipeline.has("inlet"):
                     say(RUNNING_CHAT_HOOKS_STATUS)
@@ -375,7 +425,12 @@ def register(app: FastAPI, ctx) -> None:
                                                               **_capability_route_header(route)})
 
             sampling = _sampling_kwargs(req)
-            _check_sampling(engine, sampling)
+            skipping = bool(req.sampler_options and req.sampler_options.skip_unsupported)
+            _check_sampling(engine, {k: v for k, v in sampling.items()
+                                     if not (skipping and k == "min_p")})
+            resolved_samplers = await _resolve_samplers(
+                engine, req, sampling, tools=bool(tools) and choice.kind != "none",
+                strict=fmt is not None or bool(req.grammar and not req.grammar_lazy))
             logprobs = logprobs_of(req)
             if logprobs is not None:
                 _check_logprobs(engine, pipeline if req.stream else None)
@@ -393,7 +448,9 @@ def register(app: FastAPI, ctx) -> None:
                         list(tools), choice, parallel=req.parallel_tool_calls is not False)
                 except ToolsError as e:
                     raise HTTPException(400, str(e)) from e
-            thinking = thinking_of(req)
+            thinking = asked_thinking
+            if thinking_of(req) is None and thinking and fmt is not None:
+                thinking = None   # a saved "on" gives way to a fixed answer format
             from_format = fmt is not None and (not from_tools or choice.kind == "auto")
             if from_format and fmt is not None:
                 format_text = fmt
@@ -420,6 +477,7 @@ def register(app: FastAPI, ctx) -> None:
                 stop=req.stop,
                 thinking=thinking,
                 cache_prompt=False if req.cache_prompt is False else None,
+                samplers=resolved_samplers.values or None,
                 tool_names=tool_names,
                 max_tool_calls=1 if tool_names and req.parallel_tool_calls is False else None,
                 logprobs=logprobs,
@@ -584,6 +642,7 @@ def register(app: FastAPI, ctx) -> None:
             prompt_tokens=prompt_tokens, compact_in_stream=compact_in_stream,
             compacted_here=compacted_here, route=route, grammar_dropped=grammar_dropped,
             routed_placement=routed_placement, include_usage=include_usage(req),
+            sampler_headers=resolved_samplers.header(),
             recorder=_caller_recorder(request), show_path=_hs.path_formatter(request))
 
     def _prepared_engine(prepared) -> object:
@@ -598,6 +657,8 @@ def register(app: FastAPI, ctx) -> None:
             # Which model answered and why, when the choice needed explaining.
             **_capability_route_header(prepared.route, prepared.routed_placement),
             **_compacted_header(prepared.compacted_here),
+            # Which optional samplers were used, and which were not and why.
+            **prepared.sampler_headers,
         }
 
     def _start_stream(prepared, chunk_id):
@@ -635,6 +696,8 @@ def register(app: FastAPI, ctx) -> None:
         for _hk, _hv in _capability_route_header(route, prepared.routed_placement).items():
             resp.headers[_hk] = _hv
         for _hk, _hv in _compacted_header(compacted_here).items():
+            resp.headers[_hk] = _hv
+        for _hk, _hv in prepared.sampler_headers.items():
             resp.headers[_hk] = _hv
         return resp
 
@@ -685,10 +748,10 @@ def register(app: FastAPI, ctx) -> None:
                 from localm.debuglog import logger as _dbg
                 _dbg.info("capability routing: %s (answered by peer %s)",
                           route.describe(), _peer.instance_id)
-            return await peer_routing.forward(
+            return _name_unused_samplers(await peer_routing.forward(
                 _peer, request, "/v1/chat/completions",
                 body=peer_routing.forward_body(_peer, await request.body()),
-                headers=_capability_route_header(route))
+                headers=_capability_route_header(route)), req)
 
         try:
             tools = validate_tools(req.tools)
@@ -989,7 +1052,8 @@ def register(app: FastAPI, ctx) -> None:
         }
 
     @app.post("/v1/completions", dependencies=[Depends(_require_chat)])
-    async def completions(req: CompletionRequest, request: Request):
+    async def completions(req: CompletionRequest, request: Request,
+                          response: Response = None):  # pyright: ignore[reportArgumentType]
         # Same peer-routing short-circuit as /v1/chat/completions above.
         from localm import peer_routing
         try:
@@ -1001,9 +1065,9 @@ def register(app: FastAPI, ctx) -> None:
             _routed_name = _hs._resolve_unnamed_model_name() or ""
         _route = peer_routing.get_route(_routed_name) if _routed_name else None
         if _route is not None:
-            return await peer_routing.forward(
+            return _name_unused_samplers(await peer_routing.forward(
                 _route, request, "/v1/completions",
-                body=peer_routing.forward_body(_route, await request.body()))
+                body=peer_routing.forward_body(_route, await request.body())), req)
 
         # Same resolution as /v1/chat/completions: an empty model is "no preference",
         # refused only when there is nothing to fall back to.
@@ -1027,6 +1091,9 @@ def register(app: FastAPI, ctx) -> None:
             messages = [{"role": "user", "content": prompt}]
             sampling = _sampling_kwargs(req)
             _check_sampling(engine, sampling)
+            resolved_samplers = await _resolve_samplers(engine, req, sampling)
+            if response is not None:
+                response.headers.update(resolved_samplers.header())
 
             pipeline = getattr(request.app.state, "chat_pipeline", None)
             ctx = None
@@ -1063,6 +1130,7 @@ def register(app: FastAPI, ctx) -> None:
                 stop=req.stop,
                 logprobs=n_logprobs,
                 cache_prompt=False if req.cache_prompt is False else None,
+                samplers=resolved_samplers.values or None,
                 raw_prompt=prompt,
                 **sampling,
             )
@@ -1144,7 +1212,8 @@ def register(app: FastAPI, ctx) -> None:
                         echo=prompt if req.echo else None,
                         show_path=_hs.path_formatter(request), **gen_kwargs)),
                     media_type="text/event-stream",
-                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no",
+                             **resolved_samplers.header()},
                 )
 
             gen_error: Exception | None = None

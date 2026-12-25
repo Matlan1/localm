@@ -48,6 +48,37 @@ _exact_reason: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "coder_exact_reason", default=None)
 
 
+class SearchQuestion:
+    """The first-time question about web search services that a confirmation
+    for ``web_search`` puts. The handler that showed it sets ``choice`` to
+    ``SEARCH_ALL`` or ``SEARCH_WIKIPEDIA``; "" keeps no choice."""
+
+    def __init__(self) -> None:
+        self.choice = ""
+
+
+SEARCH_ALL = "all"
+SEARCH_WIKIPEDIA = "wikipedia"
+
+_search_question: contextvars.ContextVar[SearchQuestion | None] = contextvars.ContextVar(
+    "coder_search_question", default=None)
+
+
+@contextlib.contextmanager
+def offering_search_choice(question: SearchQuestion):
+    """Within the block, the confirmation being asked is *question*."""
+    token = _search_question.set(question)
+    try:
+        yield
+    finally:
+        _search_question.reset(token)
+
+
+def search_question() -> SearchQuestion | None:
+    """The question of the enclosing ``offering_search_choice`` block, or None."""
+    return _search_question.get()
+
+
 def consume_confirm_always() -> bool:
     """Return and clear the session auto-approve flag set by the last
     confirmation prompt asked in the calling thread."""
@@ -508,8 +539,9 @@ def print_task_footer(
 #  Status messages
 # ---------------------------------------------------------------------------
 
-def print_info(msg: str) -> None:
-    console.print(_sanitized_text(msg, style="dim"))
+def print_info(msg: str, *, to_stderr: bool = False) -> None:
+    """Print *msg* dimmed, on stderr when *to_stderr* is set."""
+    (err_console if to_stderr else console).print(_sanitized_text(msg, style="dim"))
 
 
 def print_warning(msg: str, *, to_stderr: bool = False) -> None:
@@ -629,6 +661,67 @@ def _parse_confirm_answer(raw: str) -> tuple[str, str]:
     return "no", s
 
 
+def confirm_search() -> str:
+    """Show who gets the search words and ask. Returns ``SEARCH_ALL`` (y),
+    ``SEARCH_WIKIPEDIA`` (w) or "" (n, or a prompt that ended without an
+    answer). Any other input is asked again."""
+    from localm.web_retrieval.consent import OFFER_LINES
+
+    _last_confirm_always.set(False)
+    _last_reject_reason.set("")
+    _prompt_ended.set("")
+    try:
+        for text in OFFER_LINES:
+            console.print(_sanitized_text(f"  {text}", style="yellow"))
+        prompt = _sanitized_text(
+            "  [y] search the web  [w] only Wikipedia  [n] answer without searching ",
+            style="yellow")
+        while True:
+            answer = console.input(prompt).strip()
+            lower = answer.lower()
+            if lower in ("y", "yes"):
+                return SEARCH_ALL
+            if lower in ("w", "wikipedia"):
+                return SEARCH_WIKIPEDIA
+            if lower in ("n", "no"):
+                return ""
+            if answer.startswith("/") and _command_at_prompt(answer, "y, w or n"):
+                return ""
+    except (KeyboardInterrupt, EOFError):
+        _prompt_ended.set(PROMPT_NO_ANSWER)
+        return ""
+
+
+def ask_project_checks(names: list[str]) -> tuple[bool, bool] | None:
+    """Ask at the terminal whether the project's checks *names* may run. Returns
+    ``(run, keep)``, or None when the prompt ended without an answer (/exit,
+    Ctrl+C, end of input)."""
+    answers = {"a": (True, True), "y": (True, False), "n": (False, True), "": (False, False)}
+    answers |= {"always": answers["a"], "yes": answers["y"], "no": answers["n"]}
+    for text in (
+            f"This project has its own checks: {', '.join(names)}",
+            "LocaLM can run them, and checks added later, after each task that changes "
+            "files. They are programs from this project: they can do anything you can do "
+            "on this PC.",
+            "Say yes if this is your project or you trust the people who made it."):
+        console.print(_sanitized_text(f"  {text}", style="yellow"))
+    prompt = _sanitized_text(
+        "  [a] yes, and don't ask again here   [y] yes, this session   "
+        "[n] no, and don't ask again here   (Enter: not now) ", style="yellow")
+    try:
+        while True:
+            typed = console.input(prompt).strip()
+            if typed.lower() in answers:
+                return answers[typed.lower()]
+            if not typed.startswith("/"):
+                print_info("  Answer a, y or n, or press Enter for not now.")
+            elif _command_at_prompt(typed, "a, y or n"):
+                return None
+    except (KeyboardInterrupt, EOFError):
+        _prompt_ended.set(PROMPT_NO_ANSWER)
+        return None
+
+
 def reset_diff_preview() -> None:
     """Forget the stored preview so a later prompt cannot offer [f]ull for it."""
     global _last_diff_preview
@@ -651,10 +744,10 @@ def requiring_exact_approval(required: bool, reason: str | None = None):
     """Within the block, an approval with *required* true covers only the call
     being asked about: a confirm handler must not answer it from, or add it
     to, an allow-list kept by tool name. See exact_approval_required. *reason*
-    says what this exact call does, for a handler to show the person
+    says what this call does, for a handler to show the person
     (exact_approval_reason)."""
     token = _exact_approval.set(bool(required))
-    reason_token = _exact_reason.set(reason if required else None)
+    reason_token = _exact_reason.set(reason)
     try:
         yield
     finally:
@@ -668,8 +761,8 @@ def exact_approval_required() -> bool:
 
 
 def exact_approval_reason() -> str | None:
-    """The *reason* of the ``requiring_exact_approval(True, reason)`` block
-    this runs in, or None."""
+    """The *reason* of the ``requiring_exact_approval`` block this runs in, or
+    None."""
     return _exact_reason.get()
 
 
@@ -799,6 +892,7 @@ HELP_TEXT = """\
   [bold]/scope clear[/bold]          remove the active scope restriction
   [bold]/verify \\[cmd|auto|off][/bold] command that must exit 0 before a turn that
                         changed files may finish (run by the harness, not the model)
+  [bold]/verify ask[/bold]           be asked about this project's checks again
   [bold]/goal \\[cmd|auto|off][/bold] iterate the next task until this command exits 0,
                         re-running the whole task with each failure fed back
   [bold]/review[/bold]               a reviewer model checks the current diff for blocking

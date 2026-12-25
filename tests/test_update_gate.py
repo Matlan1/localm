@@ -408,7 +408,7 @@ def test_rollback_bat_with_yes_ends_with_the_real_exit_code_and_no_key_press(tmp
     inst = Install(make_windows_clone(tmp_path, "rollback.bat"))
     done = subprocess.run(["cmd", "/d", "/c", "call", str(inst.root / "rollback.bat"), "--yes"], env=inst.env(),
                           text=True, stdin=subprocess.DEVNULL, capture_output=True, timeout=120, **HIDDEN)
-    assert done.returncode == 1 and "No update backup" in done.stderr
+    assert done.returncode == 1 and "No backup found in" in done.stderr
     assert "press any key" not in done.stdout.lower()
 
 
@@ -1037,7 +1037,8 @@ def test_the_new_environment_ends_it_in_every_setup(inst, monkeypatch):
     done = 'localm\\update_mechanism setup-done . || echo  [^^!] Setup goes on.'
     assert bat.index(":install_ok") < bat.index(
         'if defined LEFTUPDATE ".venv\\Scripts\\python.exe" -I -S ' + done) < bat.index("call :step_done install-localm")
-    assert sh.index('elif [ "$LEFTUPDATE" = 1 ]') < sh.index("install_localm_packages || {") < sh.index(
+    assert sh.index('elif [ "$LEFTUPDATE" = 1 ]') < sh.index(
+        'install_localm_packages uv_step "Installing localm" offer || {') < sh.index(
         'if [ "${LEFTUPDATE:-0}" = 1 ]; then\n  .venv/bin/python -I -S localm/update_mechanism setup-done . \\\n'
         '    || say "  [!] Setup goes on.') < sh.index("step_done install-localm")
     gui = runpy.run_path(str(REPO / "installer" / "gui.py"), run_name="gui")

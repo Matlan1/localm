@@ -5,7 +5,8 @@
 // --- ES module imports ---
 import { clearRecentGuiErrors, dismissRecentGuiError, onRecentGuiErrorsChange, recentGuiErrors } from "../app/client-log.js";
 import { pickDirectory } from "../app/picker.js";
-import { $, GIB, askAndConvert, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, copyTextWithFeedback, downloadRate, el, fmtBytes, fmtDuration, okToQuit, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
+import { $, GIB, askAndConvert, authHeaders, cancelJob, confirmDanger, confirmDangerAsync, copyTextWithFeedback, downloadRate, el, fmtBytes, fmtDuration, keepReason, okToQuit, openModal, promptText, readSSE, renderMarkdown, showInlineError, streamJob, toast, setBusy, whileBusy } from "../app/helpers.js";
+import { initModelRemoval, keepTicks, openRemoveWindow, refreshOffList, removalTick } from "./models-remove.js";
 import { onLanguageReload, t, tn } from "../app/i18n.js";
 import { onServerUnreachable } from "../app/init.js";
 import { bugAttachmentIds, bugAttachmentsBlocked, offerBugLeaveOut, clearBugAttachments, createAttachmentArea, initBugAttachments, showReviewFiles, stagedFiles } from "../app/bugreport-attachments.js";
@@ -14,6 +15,8 @@ import { fitTable } from "../app/table-fit.js";
 import { refreshModels, scanMarkShown, setScanMarkSettings, showKeyGate, switchModel, toastLoadFailure, toastLoadResult } from "../app/models-sidebar.js";
 import { deleteInterrupted, findInterrupted, interruptedState, loadInterrupted, onInterruptedChange, renderInterrupted, setResumeHandler, startResume } from "../app/interrupted-pulls.js";
 import { PLAIN_RELOAD_KEYS, backendOverrideNote, caps, capsLoaded, refreshBackendInfo, refreshPerfEstimate, reloadWithToasts } from "../app/settings-perf.js";
+import { failureText, mayDo, pageText, partsText, scanText, updateText } from "../app/remedies.js";
+import { onSetupCard, setupCardUpdateLine } from "../app/setup-card.js";
 
 /* ================================================================ */
 /*  Models page                                                      */
@@ -466,6 +469,7 @@ export async function refreshModelsPage() {
     const data = await r.json();
     models = (data && Array.isArray(data.models)) ? data.models : [];
     _modelsSnapshot = models;
+    refreshOffList();
     setScanMarkSettings(data);
   } catch (e) {
     if (myGen !== _modelsRenderGen) return;
@@ -474,6 +478,7 @@ export async function refreshModelsPage() {
   }
 
   if (myGen !== _modelsRenderGen) return;
+  keepTicks(models.filter((m) => !m.active).map((m) => m.name));
   // Counts come from the WHOLE registry (narrowed by the search text), so a tab
   // keeps showing how many it holds while a different one is active.
   const searching = currentSearchQuery.trim() !== "";
@@ -585,6 +590,7 @@ export async function refreshModelsPage() {
     // its own content rather than at the row's foot.
     const nameLine = el("span", "cell-line");
     nameTd.appendChild(nameLine);
+    if (!m.active) nameLine.appendChild(removalTick(m.name));
     nameLine.appendChild(iconEl("models", "ic ic-model"));
     nameLine.appendChild(el("span", "name", m.name));
     // Architecture/MoE badges from the model's own file header, read at
@@ -957,7 +963,7 @@ export async function installModelPackages(name, btn) {
       await readSSE(stream, (payload) => {
         let ev;
         try { ev = JSON.parse(payload); } catch { return; }
-        if (ev.type === "log" && ev.line) btn.title = ev.line;
+        if (ev.type === "log" && ev.line) btn.title = pageText(ev.line);
         if (ev.type === "end") end = ev;
       });
     }
@@ -974,10 +980,12 @@ export async function installModelPackages(name, btn) {
   else toast(t("models.packages.incomplete"), true);
 }
 
-export async function showModelDetail(name) {
+/** Opens the details of the model *name*, unless *wanted* says no once they are read. */
+export async function showModelDetail(name, wanted = () => true) {
   const r = await fetch(`/v1/models/${encodeURIComponent(name)}`, {
     headers: authHeaders() });
   const data = await r.json().catch(() => ({}));
+  if (!wanted()) return;
   if (!r.ok) { toast(data.detail || t("models.detail.lookupFailed"), true); return; }
   openModal(t("models.detail.title", { name }), (body) => {
     // Same three-state read as the list: `model_type` alone would render the
@@ -1129,15 +1137,15 @@ function integrityDescribe(m) {
   if (res.state === "stale") return d("stale", "models.integrity.notScanned", [], "models.integrity.staleHint");
   if (res.state === "pending") return d("pending", "models.integrity.pending", [], "models.integrity.pendingHint");
   if (res.state !== "fresh") return d("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint");
-  if (res.verdict === "incomplete") return d("incomplete", "models.integrity.incomplete", res.incomplete || [], "models.integrity.incompleteHint");
+  if (res.verdict === "incomplete") return d("incomplete", "models.integrity.incomplete", (res.incomplete || []).map((line) => scanText(line, "not checked")), "models.integrity.incompleteHint");
   if (res.verdict === "clean") {
     const on = scannedOn(res.scanned_at);
     return d("clean", "models.integrity.clean", on ? [t("models.integrity.scannedOn", { when: on })] : [],
       "models.integrity.cleanHint");
   }
-  if (res.verdict === "partial") return d("partial", "models.integrity.partial", res.not_judged || [], "models.integrity.partialHint");
+  if (res.verdict === "partial") return d("partial", "models.integrity.partial", (res.not_judged || []).map((line) => scanText(line, "left out")), "models.integrity.partialHint");
   if (res.verdict !== "findings") return d("unreadable", "models.integrity.unreadable", [], "models.integrity.unreadableHint");
-  const lines = res.findings || [];
+  const lines = (res.findings || []).map((line, i) => scanText(line, (res.finding_codes || [])[i]));
   if (res.acknowledged) return d("kept", "models.integrity.kept", lines, "models.integrity.keptHint");
   return res.severity !== "medium"
     ? d("unsafe", "models.integrity.findings", lines, "models.integrity.findingsHint")
@@ -1156,21 +1164,39 @@ function integrityBadgeFor(m, always) {
   const badge = el("button", "job-state " + (d.state === "unsafe" ? "st-error" : "st-warn"), t(d.labelKey));
   badge.type = "button";
   badge.title = d.lines.join("\n") + "\n\n" + t(d.hintKey, d.vars);
-  badge.onclick = async () => {
-    const ok = await confirmDangerAsync(t("models.integrity.keepTitle", { name: m.name }),
-      d.lines.join("\n") + "\n\n" + t("models.integrity.keepMessage"),
-      t("models.integrity.keepConfirm"));
-    if (!ok) return;
+  badge.onclick = () => keepModelAsItIs(m.name);
+  return badge;
+}
+
+/** Show what the last scan of the model *name* found, ask whether to keep it as it is, and
+ *  keep it on a yes. */
+export async function keepModelAsItIs(name) {
+  try {
+    const now = await fetch(`/v1/models/${encodeURIComponent(name)}`, { headers: authHeaders() });
+    const model = await now.json().catch(() => ({}));
+    if (!now.ok) { toast(model.detail || t("models.detail.lookupFailed"), true); return; }
+    const d = integrityDescribe({ name, integrity: model.integrity });
+    if (!d || (d.state !== "unsafe" && d.state !== "check")) {
+      toast(t("models.integrity.nothingToKeep", { name }), true);
+      return;
+    }
+    if (!await confirmDangerAsync(t("models.integrity.keepTitle", { name }),
+      [d.lines.join("\n"), t("models.integrity.keepMessage"), t(d.state === "unsafe"
+        ? "settings.diagnostics.scanAdviceProblem" : "settings.diagnostics.scanAdviceCheck")].join("\n\n"),
+      t("models.integrity.keepConfirm"))) return;
     const r = await fetch("/api/models/integrity/keep", {
-      method: "POST", headers: authHeaders(), body: JSON.stringify({ model: m.name }),
+      method: "POST", headers: authHeaders(), body: JSON.stringify({ model: name }),
     });
     const data = await r.json().catch(() => ({}));
     if (!r.ok) { toast(data.detail || t("models.integrity.keepFailed"), true); return; }
-    toast(t("models.integrity.keptToast", { name: m.name }));
-    refreshModelsPage();
-  };
-  return badge;
+  } catch (e) {
+    toast(e.message, true);
+    return;
+  }
+  toast(t("models.integrity.keptToast", { name }));
+  refreshModelsPage();
 }
+window.keepModelAsItIs = keepModelAsItIs;
 
 /** A Convert button for a model llama.cpp cannot read until it is converted,
  *  or null for every other model. */
@@ -1203,6 +1229,25 @@ function scanDetailRow(name, integrity) {
   if (badge.tagName !== "BUTTON") row.appendChild(document.createTextNode(" " + t(d.labelKey)));
   for (const line of d.lines) row.appendChild(el("div", "sub", line));
   row.appendChild(el("div", "sub", t(d.hintKey, d.vars)));
+  if (!caps.modelScan) return row;
+  const again = el("button", "btn-secondary scan-again", t("settings.diagnostics.scanAgain"));
+  again.type = "button";
+  const open = () => row.isConnected && $("modal").style.display !== "none";
+  // Says that the *scan* runs, and shows the model anew after it.
+  const wait = async (scan) => {
+    const focused = document.activeElement === again;
+    await whileBusy(again, t("settings.diagnostics.scanRunning"), () => scan);
+    if (!open()) return;
+    await showModelDetail(name, open);
+    const next = $("modal-body").querySelector(".scan-again");
+    if (focused && next && document.activeElement === document.body) next.focus();
+  };
+  again.onclick = () => wait(window.scanModelAgain(name).then((error) => {
+    toast(error || t("settings.diagnostics.scanAgainDone", { name }), !!error);
+    refreshModelsPage();
+  }));
+  row.appendChild(again);
+  window.modelScanUnderWay().then((scan) => { if (scan && open() && !again.disabled) wait(scan.ended); });
   return row;
 }
 
@@ -2132,12 +2177,86 @@ function _showBugActions({ retry, download }) {
   if (d) d.hidden = !download;
 }
 
-// Show (markdown) or close (null) the review panel. While it is open the
+const _BUG_FILES = { freeze: "freeze-lists.txt", log: "log.txt" };
+// What an emptied section says in the saved report.
+const _BUG_REMOVED = "(removed by the reporter)";
+
+// The report on review as its sections: each heading fixed, the text under it
+// editable; the title's words in a one-line box.
+function _renderBugSections(sections) {
+  const box = $("bug-preview");
+  if (!box) return;
+  box.replaceChildren(...(sections || []).map((s) => {
+    const part = el("div", "bug-section");
+    part.appendChild(el("div", "bug-section-head", s.heading));
+    if (s.heading.startsWith("# ")) {
+      const line = document.createElement("input");
+      line.type = "text";
+      line.value = s.text;
+      line.setAttribute("aria-label", s.heading.replace(/^#+ /, ""));
+      line.addEventListener("input", () => _countBugSections(sections));
+      part.appendChild(line);
+    } else {
+      part.appendChild(el("div", "sub", t("settings.bug.place." + s.place)));
+      const area = document.createElement("textarea");
+      area.value = s.text;
+      area.rows = Math.min(12, s.text.split("\n").length + 1);
+      area.setAttribute("aria-label", s.heading.replace(/^#+ /, ""));
+      area.addEventListener("input", () => _countBugSections(sections));
+      part.appendChild(area);
+    }
+    return part;
+  }));
+  _countBugSections(sections);
+}
+
+// The text of every section as the boxes hold it, in order.
+function _bugSectionTexts(sections) {
+  const parts = $("bug-preview") ? [...$("bug-preview").children] : [];
+  return sections.map((s, i) => {
+    const box = parts[i] && parts[i].querySelector("textarea, input");
+    return box ? box.value : s.text;
+  });
+}
+
+// The lines above the sections: what becomes public, under which names, and
+// how long it is.
+function _countBugSections(sections) {
+  const texts = _bugSectionTexts(sections);
+  let issue = 0, files = 0;
+  const names = new Set();
+  sections.forEach((s, i) => {
+    const length = s.heading.length + 1 + texts[i].length;
+    if (_BUG_FILES[s.place]) {
+      files += length;
+      if (texts[i].trim() && texts[i].trim() !== _BUG_REMOVED) names.add(_BUG_FILES[s.place]);
+    } else issue += length;
+  });
+  const help = $("bug-review-help"), chars = $("bug-review-chars");
+  if (help) {
+    const files = [...names].join(" " + t("settings.bug.and") + " ");
+    const key = names.size > 1 ? "reviewHelpFiles" : names.size ? "reviewHelpFile" : "reviewHelpIssue";
+    help.textContent = t("settings.bug." + key, { files });
+  }
+  if (chars) chars.textContent = t("settings.bug.chars", { chars: issue + files, issue, files });
+}
+
+// The report as the boxes hold it, as one markdown text.
+function _bugReviewText(rep) {
+  const texts = _bugSectionTexts(rep.sections);
+  return rep.sections.map((s, i) => {
+    if (s.heading.startsWith("# ")) return s.heading + " " + texts[i] + "\n";
+    const body = s.fenced ? "```\n" + texts[i] + "\n```" : texts[i];
+    return body ? s.heading + "\n" + body + "\n" : s.heading + "\n";
+  }).join("\n");
+}
+
+// Show (the sections) or close (null) the review panel. While it is open the
 // "Send to maintainer" button is hidden, so the card has one primary button.
-function _showBugReview(markdown) {
-  const panel = $("bug-review"), preview = $("bug-preview"), upBtn = $("bug-upload");
-  if (markdown != null) {
-    if (preview) preview.value = markdown;
+function _showBugReview(sections) {
+  const panel = $("bug-review"), upBtn = $("bug-upload");
+  if (sections != null) {
+    _renderBugSections(sections);
     if (panel) panel.hidden = false;
     if (upBtn && _bugUploadWasHidden === null) {
       _bugUploadWasHidden = upBtn.hidden;
@@ -2145,9 +2264,10 @@ function _showBugReview(markdown) {
     }
   } else {
     _showBugSendAnyway(false);
+    _showBugDropFiles(false);
     if (panel) panel.hidden = true;
     showReviewFiles(null);
-    if (preview) preview.value = "";
+    if ($("bug-preview")) $("bug-preview").replaceChildren();
     if (upBtn && _bugUploadWasHidden !== null) upBtn.hidden = _bugUploadWasHidden;
     _bugUploadWasHidden = null;
   }
@@ -2160,6 +2280,33 @@ function _showBugSendAnyway(show) {
   if (box) box.hidden = !show;
 }
 
+// The offer to send without the log and freeze lists, for a server that cannot
+// take files.
+function _showBugDropFiles(show) {
+  const button = $("bug-drop-files"), confirm = $("bug-confirm-send");
+  if (button) button.hidden = !show;
+  if (confirm) confirm.hidden = show;
+}
+
+// Empty the boxes that go as files, then send.
+function dropBugFilesAndSend() {
+  const rep = _reviewedBugReport;
+  if (!rep) return;
+  const parts = [...$("bug-preview").children];
+  rep.sections.forEach((s, i) => {
+    const area = parts[i] && parts[i].querySelector("textarea");
+    if (area && _BUG_FILES[s.place]) area.value = "";
+  });
+  _countBugSections(rep.sections);
+  sendReviewedBugReport(false, rep);
+}
+
+// Lock or unlock every box of the report on review.
+function _lockBugSections(locked) {
+  for (const box of $("bug-preview") ? $("bug-preview").querySelectorAll("textarea, input") : [])
+    box.readOnly = locked;
+}
+
 function _clearBugFields() {
   clearBugAttachments();
   $("bug-desc").value = "";
@@ -2170,7 +2317,8 @@ function _clearBugFields() {
 // Download the last saved report as a .md.
 function downloadBugReport() {
   if (!_lastBugReport || !_lastBugReport.markdown) return;
-  const blob = new Blob([_lastBugReport.markdown], { type: "text/markdown" });
+  const text = _reviewedBugReport ? _bugReviewText(_reviewedBugReport) : _lastBugReport.markdown;
+  const blob = new Blob([text], { type: "text/markdown" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -2228,10 +2376,12 @@ export async function submitBugReport(review) {
       ? { markdown: data.report_markdown, filename: data.filename || "bug-report.md" }
       : null;
     _showBugActions({ retry: false, download: !!_lastBugReport });
-    if (review && data.report_markdown && data.report_sha256 && data.filename) {
-      _reviewedBugReport = { filename: data.filename, sha256: data.report_sha256, where };
-      _showBugReview(data.report_markdown);
+    if (review && data.sections && data.report_sha256 && data.filename) {
+      _reviewedBugReport = { filename: data.filename, sha256: data.report_sha256, where,
+        sections: data.sections };
+      _showBugReview(data.sections);
       showReviewFiles(sentFiles);
+      _showBugSendAnyway(data.can_send_anyway === true);
       if (out) {
         out.hidden = false;
         out.textContent = t("settings.bug.reviewPrompt", { where }) + filesNote;
@@ -2267,11 +2417,14 @@ export async function sendReviewedBugReport(isRetry = false, rep = _reviewedBugR
   anyway = false) {
   if (!rep || rep !== _reviewedBugReport) return;
   const buttons = ["bug-confirm-send", "bug-cancel-send", "bug-retry", "bug-send", "bug-upload",
-    "bug-send-anyway"].map((id) => $(id)).filter(Boolean);
+    "bug-send-anyway", "bug-drop-files"].map((id) => $(id)).filter(Boolean);
   for (const b of buttons) b.disabled = true;
+  _lockBugSections(true);
   _showBugSendAnyway(false);
+  _showBugDropFiles(false);
   const out = $("bug-result");
   try {
+    if (!await _saveBugEdits(rep, out)) return;
     const payload = { filename: rep.filename, sha256: rep.sha256 };
     if (anyway) payload.send_anyway = true;
     const r = await fetch("/api/bug-report/send", {
@@ -2291,14 +2444,16 @@ export async function sendReviewedBugReport(isRetry = false, rep = _reviewedBugR
     }
     const sent = !!data.uploaded;
     const uploadFailed = !sent && data.upload_error && !data.rate_limited;
-    const refused = data.upload_stage === "not_filed" || data.upload_stage === "network_off";
+    const refused = ["not_filed", "network_off", "parts_unsupported", "too_long"].includes(data.upload_stage);
+    _showBugDropFiles(!sent && data.upload_stage === "parts_unsupported");
     _showBugActions({ retry: !sent && !refused, download: !sent && !!_lastBugReport });
     _showBugSendAnyway(!sent && data.upload_stage === "network_off" && data.can_send_anyway === true);
     if (out) {
       out.hidden = false;
       if (sent) {
         out.textContent = t("settings.bug.sent") +
-          (data.issue_url ? t("settings.bug.trackingIssue", { url: data.issue_url }) : "");
+          (data.issue_url ? t("settings.bug.trackingIssue", { url: data.issue_url }) : "") +
+          (data.inline ? " " + t("settings.bug.sentInline") : "");
       } else if (data.rate_limited) {
         out.textContent = t("settings.bug.savedRateLimited", { where: rep.where });
       } else {
@@ -2327,12 +2482,46 @@ export async function sendReviewedBugReport(isRetry = false, rep = _reviewedBugR
     toast(t("settings.bug.fileFailed", { message: e.message }), true);
   } finally {
     for (const b of buttons) b.disabled = false;
+    _lockBugSections(false);
   }
+}
+
+// Save the boxes' text when it was changed. True when rep now names exactly
+// what the boxes show; false when the text must be read again first.
+async function _saveBugEdits(rep, out) {
+  const texts = _bugSectionTexts(rep.sections);
+  if (texts.every((text, i) => text === rep.sections[i].text)) return true;
+  const r = await fetch("/api/bug-report/edit", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...authHeaders() },
+    body: JSON.stringify({ filename: rep.filename, sha256: rep.sha256, texts }),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.detail || r.statusText);
+  Object.assign(rep, { filename: data.filename, sha256: data.report_sha256,
+    where: data.path || data.filename, sections: data.sections });
+  _lastBugReport = { markdown: data.report_markdown, filename: data.filename };
+  // A closed review has no boxes to show the saved text in.
+  if ($("bug-review") && $("bug-review").hidden) return false;
+  // The boxes show the saved text, which is what gets sent.
+  _renderBugSections(rep.sections);
+  if (!data.text_changed) return true;
+  if (out) {
+    out.hidden = false;
+    out.textContent = t("settings.feedback.editChanged", { where: rep.where });
+  }
+  return false;
 }
 
 // Close the review panel without sending. The saved report stays on disk.
 function cancelBugReview() {
   const rep = _reviewedBugReport;
+  if (rep && _lastBugReport) {
+    // What the boxes hold is what Download gives and what stays saved.
+    _lastBugReport = { markdown: _bugReviewText(rep), filename: _lastBugReport.filename };
+    _saveBugEdits(rep, null).catch((e) =>
+      toast(t("settings.bug.fileFailed", { message: e.message }), true));
+  }
   _reviewedBugReport = null;
   _showBugReview(null);
   _showBugActions({ retry: false, download: !!_lastBugReport });
@@ -2460,6 +2649,7 @@ if ($("bug-retry")) $("bug-retry").onclick = () => sendReviewedBugReport();
 if ($("bug-send-anyway")) $("bug-send-anyway").onclick = () =>
   sendReviewedBugReport(false, _reviewedBugReport, true);
 if ($("bug-download")) $("bug-download").onclick = () => downloadBugReport();
+if ($("bug-drop-files")) $("bug-drop-files").onclick = () => dropBugFilesAndSend();
 
 // Release notes longer than this (characters or lines) start collapsed behind
 // "Show all".
@@ -2505,6 +2695,15 @@ document.addEventListener("localm:language", () => {
   }
 });
 
+/** The line about the graphics card below an update that is offered. */
+function _drawUpdateCardLine() {
+  $("update-card-line")?.remove();
+  const line = el("div", "sub", setupCardUpdateLine());
+  line.id = "update-card-line";
+  if (line.textContent && $("update-apply")?.hidden === false) $("update-status")?.after(line);
+}
+for (const again of [onSetupCard, onLanguageReload]) again(() => { _drawUpdateCardLine(); _renderVersionInfo(); });
+
 // Updates: a check-only auto-surface (a throttled startup check in app.js calls
 // __localmUpdateCheck) plus an explicit "Update now". The apply runs only on
 // that click; the server rolls back and reports on failure.
@@ -2519,7 +2718,7 @@ export async function updateCheck() {
     const d = await r.json().catch(() => ({}));
     if (out) out.hidden = false;
     if (!r.ok) throw new Error(d.detail || r.statusText);
-    if (d.error) { showInlineError(out, t("settings.update.checkFailed", { message: d.error })); return; }
+    if (d.error) { showInlineError(out, t("settings.update.checkFailed", { message: updateText(d.error) })); return; }
     if (!d.available) { if (out) out.textContent = t("settings.update.notConfigured"); return; }
     if (d.newer && d.asset && d.asset.id) {
       if (out) out.textContent = t("settings.update.available",
@@ -2544,8 +2743,9 @@ export async function updateCheck() {
     }
   } catch (e) {
     if (out) out.hidden = false;
-    showInlineError(out, t("settings.update.checkFailed", { message: e.message }));
+    showInlineError(out, t("settings.update.checkFailed", { message: updateText(e.message) }));
   } finally {
+    _drawUpdateCardLine();
     setBusy(checkBtn, false);
   }
 }
@@ -2576,7 +2776,7 @@ function _overlayAfterUpdate(d, before) {
 // The server names the other processes of LocaLM an update restarts or ends; the same
 // request again is the agreement to that.
 async function _agreeToProcesses(d, out) {
-  const ok = await confirmDangerAsync(t("settings.update.processesTitle"), d.error || "",
+  const ok = await confirmDangerAsync(t("settings.update.processesTitle"), updateText(d.error),
     t("settings.update.processesConfirm"));
   if (!ok && out) out.textContent = t("settings.update.notInstalled");
   return ok;
@@ -2601,18 +2801,16 @@ export async function updateApply() {
       if (out) {
         out.textContent = (d.restarting
           ? t("settings.update.updatedRestarting", { version })
-          : (d.klass === "setup"
-            ? t("settings.update.updatedSetup", { version })
-            : t("settings.update.updatedPlain", { version }))) + _updateExtras(d);
+          : t("settings.update.updatedPlain", { version })) + _updateExtras(d);
       }
       if (btn) btn.hidden = true;
       _overlayAfterUpdate(d, before);
     } else if (d.error) {
-      showInlineError(out, t("settings.update.failedRolledBack", { error: d.error }));
+      showInlineError(out, t("settings.update.failedRolledBack", { error: updateText(d.error) }));
     } else {
-      if (out) out.textContent = d.reason || t("settings.update.nothingToApply");
+      if (out) out.textContent = updateText(d.reason) || t("settings.update.nothingToApply");
     }
-  } catch (e) { showInlineError(out, t("settings.update.applyFailed", { message: e.message })); }
+  } catch (e) { showInlineError(out, t("settings.update.applyFailed", { message: updateText(e.message) })); }
   finally { if (btn) btn.disabled = false; }
 }
 if ($("update-check")) $("update-check").onclick = updateCheck;
@@ -2638,8 +2836,9 @@ function _renderVersionInfo() {
   if (!rel) { info.textContent = ""; return; }
   const lines = [];
   if (rel.published_at) lines.push(t("settings.update.versionPublished", { date: String(rel.published_at).slice(0, 10) }));
-  if (!rel.installable) lines.push(t("settings.update.versionNotInstallable", { reason: rel.reason || "" }));
-  for (const w of rel.warnings || []) lines.push(w);
+  if (!rel.installable) lines.push(t("settings.update.versionNotInstallable", { reason: updateText(rel.reason) }));
+  for (const w of rel.warnings || []) lines.push(updateText(w));
+  if (rel.installable && rel.direction !== "older" && setupCardUpdateLine()) lines.push(setupCardUpdateLine());
   info.textContent = lines.join(" · ");
 }
 
@@ -2653,7 +2852,7 @@ export async function updateListVersions() {
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.detail || r.statusText);
     if (!d.available) { if (out) out.textContent = t("settings.update.notConfigured"); return; }
-    if (d.error) { showInlineError(out, t("settings.update.versionsFailed", { message: d.error })); return; }
+    if (d.error) { showInlineError(out, t("settings.update.versionsFailed", { message: updateText(d.error) })); return; }
     _updateReleases = Array.isArray(d.releases) ? d.releases : [];
     _updateCurrent = d.current || "";
     if (!_updateReleases.length) {
@@ -2680,7 +2879,7 @@ export async function updateListVersions() {
     _renderVersionInfo();
   } catch (e) {
     if (out) out.hidden = false;
-    showInlineError(out, t("settings.update.versionsFailed", { message: e.message }));
+    showInlineError(out, t("settings.update.versionsFailed", { message: updateText(e.message) }));
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -2701,10 +2900,10 @@ async function _postSelectedVersion(rel, extra) {
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.detail || r.statusText);
     if (d.needs_confirmation === "unverified" && !extra.allow_unverified) {
-      if (out) out.textContent = t("settings.update.unverifiedStatus", { version: rel.version, reason: d.reason || "" });
+      if (out) out.textContent = t("settings.update.unverifiedStatus", { version: rel.version, reason: updateText(d.reason) });
       const ok = await confirmDangerAsync(
         t("settings.update.unverifiedTitle", { version: rel.version }),
-        t("settings.update.unverifiedBody", { reason: d.reason || "" }),
+        t("settings.update.unverifiedBody", { reason: updateText(d.reason).replace(/\.$/, "") }),
         t("settings.update.unverifiedConfirm"));
       if (!ok) { if (out) out.textContent = t("settings.update.notInstalled"); return; }
       return await _postSelectedVersion(rel, { allow_unverified: true, sha256: d.sha256 });
@@ -2718,21 +2917,19 @@ async function _postSelectedVersion(rel, extra) {
       if (out) {
         out.textContent = (d.restarting
           ? t("settings.update.installedRestarting", { version })
-          : (d.klass === "setup"
-            ? t("settings.update.updatedSetup", { version })
-            : t("settings.update.updatedPlain", { version })))
+          : t("settings.update.updatedPlain", { version }))
           + (d.data_backup ? "  " + t("settings.update.dataBackup", { path: d.data_backup }) : "")
           + _updateExtras(d);
       }
       if (btn) btn.hidden = true;
       _overlayAfterUpdate(d, before);
     } else if (d.error) {
-      showInlineError(out, t("settings.update.failedRolledBack", { error: d.error }));
+      showInlineError(out, t("settings.update.failedRolledBack", { error: updateText(d.error) }));
     } else {
-      if (out) out.textContent = d.reason || t("settings.update.nothingToApply");
+      if (out) out.textContent = updateText(d.reason) || t("settings.update.nothingToApply");
     }
   } catch (e) {
-    showInlineError(out, t("settings.update.applyFailed", { message: e.message }));
+    showInlineError(out, t("settings.update.applyFailed", { message: updateText(e.message) }));
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -2795,10 +2992,10 @@ async function _postRollback(out, extra) {
   if (!r.ok) throw new Error(d.detail || r.statusText);
   if (d.needs_confirmation === "unverified" && !extra.allow_unverified) {
     const version = d.version || "";
-    if (out) out.textContent = t("settings.update.unverifiedStatus", { version, reason: d.reason || "" });
+    if (out) out.textContent = t("settings.update.unverifiedStatus", { version, reason: updateText(d.reason) });
     const ok = await confirmDangerAsync(
       t("settings.update.unverifiedTitle", { version }),
-      t("settings.update.unverifiedBody", { reason: d.reason || "" }),
+      t("settings.update.unverifiedBody", { reason: updateText(d.reason).replace(/\.$/, "") }),
       t("settings.update.unverifiedConfirm"));
     if (!ok) { if (out) out.textContent = t("settings.update.notInstalled"); return null; }
     return await _postRollback(out, { allow_unverified: true, sha256: d.sha256 });
@@ -2832,7 +3029,7 @@ export async function updateRollback() {
         if (btn) btn.hidden = true;
         if (window.onServerUnreachable) setTimeout(() => onServerUnreachable(), 800);
       } catch (e) {
-        showInlineError(out, t("settings.rollback.failed", { message: e.message }));
+        showInlineError(out, t("settings.rollback.failed", { message: updateText(e.message) }));
         if (btn) btn.disabled = false;
       }
     });
@@ -2894,7 +3091,8 @@ export async function updatePartsCheck() {
     const d = await r.json().catch(() => ({}));
     const steps = (r.ok && d.last_steps) || [];
     const differs = r.ok && d.consistent === false;
-    if (!differs && !steps.length) { block.hidden = true; return; }
+    const kept = r.ok && d.runtime_to_update;
+    if (!differs && !steps.length && !kept) { block.hidden = true; return; }
     block.hidden = false;
     const item = (text) => {
       const li = document.createElement("li");
@@ -2904,15 +3102,37 @@ export async function updatePartsCheck() {
     for (const id of ["update-parts-help", "update-repair-actions"]) {
       if ($(id)) $(id).hidden = !differs;
     }
-    if (list) list.replaceChildren(...(differs ? d.problems || [] : []).map(item));
-    if ($("update-parts-steps-head")) $("update-parts-steps-head").hidden = !steps.length;
-    if ($("update-parts-steps")) $("update-parts-steps").replaceChildren(...steps.map((s) => item(s.note)));
+    if (list) list.replaceChildren(...(differs ? d.problems || [] : []).map((p) => item(partsText(p))));
+    const notes = steps.map((s) => partsText(s.note));
+    const away = kept && t("said.runtimeCardAway", { backend: kept.backend, name: kept.build });
+    if (away && !notes.some((note) => note.includes(away))) notes.push(`${away} ${t("said.runtimeCardBack")}`);
+    if ($("update-parts-steps-head")) $("update-parts-steps-head").hidden = !notes.length;
+    if ($("update-parts-steps")) $("update-parts-steps").replaceChildren(...notes.map(item));
+    if (kept && mayDo("settings")) $("update-parts-steps")?.appendChild(_updateKeptRuntime());
   } catch (e) {
     block.hidden = true;
     console.warn("could not read the installed parts:", e);
   }
 }
 window.__localmPartsCheck = updatePartsCheck;
+onLanguageReload(() => { if ($("app-parts-block")?.hidden === false) updatePartsCheck(); });
+
+let _keptUpdating = false;
+
+/** The button that updates the runtime an update kept. */
+function _updateKeptRuntime() {
+  const btn = el("button", "btn-secondary", t("settings.parts.updateRuntime"));
+  btn.disabled = _keptUpdating;
+  btn.onclick = async () => {
+    btn.disabled = _keptUpdating = true;
+    $("runtime-update-status")?.scrollIntoView?.({ block: "center" });
+    // No backend named: the installed one, and the recorded choice stays.
+    await runtimeProvision("", "");
+    _keptUpdating = false;
+    await updatePartsCheck();
+  };
+  return btn;
+}
 
 export async function updateRepair() {
   const out = $("update-repair-status"), btn = $("update-repair");
@@ -2934,7 +3154,7 @@ export async function updateRepair() {
       await updatePartsCheck();
     }
   } catch (e) {
-    showInlineError(out, t("settings.parts.failed", { message: e.message }));
+    showInlineError(out, t("settings.parts.failed", { message: updateText(e.message) }));
     if (btn) btn.disabled = false;
   }
 }
@@ -2958,7 +3178,7 @@ export function renderIntegrity(state) {
   } else if (!r) {
     status.textContent = t(state && state.pending ? "settings.integrity.pending" : "settings.integrity.notChecked");
   } else if (!r.available) {
-    status.textContent = t("settings.integrity.unavailable", { reason: r.reason || "" });
+    status.textContent = t("settings.integrity.unavailable", { reason: updateText(r.reason) });
   } else {
     const rt = r.runtime || {};
     differs = r.count > 0;
@@ -3055,7 +3275,7 @@ export async function integrityRun(full) {
     renderIntegrity({ result });
     if (out) out.hidden = true;
   } catch (e) {
-    showInlineError(out, t("settings.integrity.failed", { message: e.message }));
+    showInlineError(out, t("settings.integrity.failed", { message: updateText(e.message) }));
   } finally {
     buttons.forEach((b) => (b.disabled = false));
   }
@@ -3072,22 +3292,22 @@ export async function integrityRepair() {
     const lines = [];
     if (!d.repaired) {
       if (!(rt && rt.needed)) throw new Error(d.error || t("settings.integrity.notRepairedAny"));
-      lines.push(t("settings.integrity.failed", { message: d.error || t("settings.integrity.notRepairedAny") }));
+      lines.push(t("settings.integrity.failed", { message: updateText(d.error) || t("settings.integrity.notRepairedAny") }));
     } else if ((d.files || []).length || (d.failed || []).length || !(rt && rt.needed)) {
       lines.push(t("settings.integrity.repaired", { count: (d.files || []).length }));
     }
-    for (const f of d.failed || []) lines.push(t("settings.integrity.notRepaired", { path: f.path, reason: f.reason }));
+    for (const f of d.failed || []) lines.push(t("settings.integrity.notRepaired", { path: f.path, reason: updateText(f.reason) }));
     if (rt && rt.needed && rt.repaired) {
       lines.push(t("settings.integrity.runtimeRepaired",
         { backend: rt.backend || "", build: rt.build || "", count: (rt.files || []).length }));
       if (rt.note) lines.push(rt.note);
     } else if (rt && rt.needed) {
-      lines.push(t("settings.integrity.runtimeNotRepaired", { error: rt.error || "", fix: rt.fix || "" }));
+      lines.push(t("settings.integrity.runtimeNotRepaired", { error: rt.error || "", fix: pageText(rt.fix) }));
     }
-    if (out) out.textContent = lines.join(" ");
+    if (out) out.textContent = pageText(lines.join(" "));
     if (d.result) renderIntegrity({ result: d.result });
   } catch (e) {
-    showInlineError(out, t("settings.integrity.failed", { message: e.message }));
+    showInlineError(out, t("settings.integrity.failed", { message: updateText(e.message) }));
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -3102,7 +3322,7 @@ export async function integrityKeep() {
     if (out) out.textContent = t("settings.integrity.kept", { count: (d.kept || []).length });
     renderIntegrity({ result: d.result });
   } catch (e) {
-    showInlineError(out, t("settings.integrity.failed", { message: e.message }));
+    showInlineError(out, t("settings.integrity.failed", { message: updateText(e.message) }));
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -3266,37 +3486,94 @@ export async function runtimeKeepInstalled(installed) {
   refreshBackendInfo();
 }
 
-// What each vendor-specific backend needs, by detected GPU vendor.
-const BACKEND_VENDOR = { cuda: "nvidia", "amd-rocm": "amd", hip: "amd", sycl: "intel", metal: "apple" };
-const VENDOR_NAMES = { nvidia: "NVIDIA", amd: "AMD", intel: "Intel", apple: "Apple" };
+// The last /api/backend payload, null until one arrived.
+let backendInfo = null;
 
-/** Whether installing *wanted* on a machine whose detected GPU vendors are
- *  *vendors* (an array, or one vendor string) needs a warning first: a
- *  vendor-specific backend whose vendor is not among the detected ones.
- *  Unknown hardware (no vendor) never warns. Pure. */
-export function backendVendorMismatch(wanted, vendors) {
-  const needs = BACKEND_VENDOR[wanted];
-  const seen = (Array.isArray(vendors) ? vendors : [vendors]).filter(Boolean);
-  return !!(needs && seen.length && !seen.includes(needs));
+/** The judged row (`builds` of an /api/backend payload) of backend *key*, or
+ *  null when the payload has none. Pure. */
+export function runtimeBuild(data, key) {
+  return ((data && data.builds) || []).find((b) => b.key === key) || null;
 }
 
-/** Run *proceed* after confirming a vendor mismatch, or straight away when
- *  /api/backend shows none (or cannot be read). */
+/** Whether *build* is the sycl build installed on Intel graphics older than the
+ *  ones it is made for: it counts as one that runs here. */
+function keepsOlderSycl(data, build) {
+  return build.reason === "intel-older" && build.key === data.installed;
+}
+
+/** The sentence saying what *build* (a `builds` row of *data*) is for on this
+ *  machine, in the page's language. */
+export function runtimeBuildText(data, build) {
+  const best = data.builds.find((b) => b.verdict === "best");
+  const card = build.card || (build.maker
+    ? t("settings.runtime.unnamedCard", { maker: build.maker }) : t("settings.runtime.noCardName"));
+  const reason = keepsOlderSycl(data, build) ? "intel-older-installed" : build.reason;
+  const text = t(`settings.runtime.reason.${reason}`, { card, first: best ? best.key : "" });
+  return build.found ? text + t("settings.runtime.foundSuffix", { found: build.found }) : text;
+}
+
+/** Word and group the Backend select for this machine from an /api/backend
+ *  payload: the card above it, the builds that run here, then the ones for other
+ *  hardware, in the payload's order; without headings when the card could not be
+ *  read. The selection stays. A payload without `builds` changes nothing. */
+export function syncRuntimeBuilds(data) {
+  const sel = $("runtime-backend"), cardEl = $("runtime-card");
+  if (!sel || !data || !(data.builds || []).length) return;
+  const unread = data.gpu_state === "unknown";
+  const cards = [...(data.cards || []), ...(data.unnamed_cards || [])
+    .map((maker) => t("settings.runtime.unnamedCard", { maker }))];
+  if (cardEl) {
+    cardEl.hidden = !unread && !cards.length;
+    cardEl.textContent = unread ? t("settings.runtime.cardUnread")
+      : t(cards.length > 1 ? "settings.runtime.cards" : "settings.runtime.card",
+        { card: cards.join(", ") });
+  }
+  const chosen = sel.value;
+  const options = new Map([...sel.options].map((o) => [o.value, o]));
+  const groups = { runs: document.createElement("optgroup"), other: document.createElement("optgroup") };
+  groups.runs.label = t("settings.runtime.groupRuns");
+  groups.other.label = t("settings.runtime.groupOther");
+  for (const build of data.builds) {
+    const opt = options.get(build.key);
+    if (!opt) continue;
+    const installed = build.key === data.installed, marks = [];
+    if (build.key === data.requested && !installed) marks.push(t("settings.runtime.markChosen"));
+    if (installed) marks.push(t("settings.runtime.markInstalled"));
+    if (build.verdict === "best" && !unread) marks.push(t("settings.runtime.markRecommended"));
+    opt.textContent = `${build.key} - ${runtimeBuildText(data, build)}`
+      + (marks.length ? ` (${marks.join(", ")})` : "");
+    const other = build.verdict === "other" && !keepsOlderSycl(data, build);
+    (other ? groups.other : unread ? sel : groups.runs).append(opt);
+  }
+  sel.querySelectorAll("optgroup").forEach((g) => g.replaceWith(...g.children));
+  for (const g of [groups.runs, groups.other]) if (g.children.length) sel.append(g);
+  sel.value = chosen;
+}
+/** Word the Backend select again, then the button for what is picked in it. */
+function syncRuntimeCard() {
+  syncRuntimeBuilds(backendInfo);
+  syncRuntimeApply();
+}
+window.addEventListener("localm:backend-info", (e) => {
+  backendInfo = e.detail;
+  syncRuntimeCard();
+});
+document.addEventListener("localm:language", syncRuntimeCard);
+
+/** Run *proceed* after confirming a build made for other hardware than this
+ *  machine's, or straight away when /api/backend judges it otherwise (or cannot
+ *  be read). */
 async function confirmBackendHardware(wanted, proceed) {
-  let vendors = [];
+  let data = null;
   try {
     const r = await fetch("/api/backend", { headers: authHeaders() });
-    if (r.ok) {
-      const d = await r.json();
-      vendors = Array.isArray(d.vendors) ? d.vendors : [d.vendor].filter(Boolean);
-    }
+    if (r.ok) data = await r.json();
   } catch { /* unreadable: treated as unknown hardware */ }
-  if (!backendVendorMismatch(wanted, vendors)) { proceed(); return; }
+  const build = runtimeBuild(data, wanted);
+  if (!build || build.verdict !== "other" || keepsOlderSycl(data, build)) { proceed(); return; }
   confirmDanger(
     t("settings.runtime.mismatchTitle", { wanted }),
-    t("settings.runtime.mismatchBody", {
-      wanted, vendor: vendors.map((v) => VENDOR_NAMES[v] || v).join(" + "),
-      needs: VENDOR_NAMES[BACKEND_VENDOR[wanted]] + " graphics" }),
+    t("settings.runtime.mismatchBody", { wanted, why: runtimeBuildText(data, build) }),
     t("settings.runtime.mismatchConfirm", { wanted }), proceed);
 }
 
@@ -3392,17 +3669,17 @@ export async function runtimeProvision(backend, tag, rollback) {
     return;
   }
   const tail = [];
-  const end = await streamJob(jobId, (line) => {
+  const end = await streamJob(jobId, (line, raw) => {
     if (log) { log.textContent += line + "\n"; log.scrollTop = log.scrollHeight; }
     // A short tail, not just the last line: setup-llama's failure messages wrap
     // across several printed lines.
-    if (line && line.trim()) { tail.push(line.trim()); if (tail.length > 6) tail.shift(); }
+    keepReason(tail, raw);
   });
   const ok = !!(end && end.status === "done");
   if (out) {
     out.textContent = ok
       ? (rollback ? t("settings.runtime.rolledBack") : t("settings.runtime.provisioned"))
-      : (tail.join(" ").trim() || t("settings.runtime.didNotFinish"));
+      : (failureText(tail) || t("settings.runtime.didNotFinish"));
   }
   setBusy(btn, false);
   setBusy(rbBtn, false);
@@ -3758,7 +4035,7 @@ if ($("logs-export")) {
           ? tn("settings.logs.exported", data.copied, { dest: data.dest })
           : t("settings.logs.none");
         // A partial export names which files failed.
-        if (data.warning) out.textContent += `  (${data.warning})`;
+        if (data.warning) out.textContent += `  (${pageText(data.warning)})`;
       }
       if (data.copied) toast(tn("settings.logs.exportedToast", data.copied), !!data.warning);
     } catch (e) {
@@ -4087,30 +4364,13 @@ async function runPull(payload, start = () => postPull(payload)) {
       pct.textContent = t("models.pull.disconnectedStatus");
       toast(t("models.pull.disconnectedToast"), true);
     } else {
-      // Surface the failure: red bar, exit code, and the inputs kept for a
+      // Surface the failure: red bar, and the inputs kept for a
       // retry.
       bar.classList.remove("indeterminate");
       bar.classList.add("failed");
       setPullButtons("idle");
-      const code = end.returncode != null ? `, exit ${end.returncode}` : "";
-      pct.textContent = t("models.pull.failedStatus", { code });
-      toast(t("models.pull.failedToast", { status: end.status, code }), true);
-      // The job's own log is the CLI's console output verbatim (it streams a
-      // spawned `localm pull`), so a net_mode=off refusal in there names a
-      // terminal command a browser cannot run. Never rewritten in place
-      // (the log is a faithful transcript) - append a GUI-native pointer
-      // instead, whenever that state is actually true right now. Silently
-      // skipped without config:read scope; this is a hint, not the failure.
-      try {
-        const cr = await fetch("/v1/config", { headers: authHeaders() });
-        if (cr.ok) {
-          const c = await cr.json();
-          if (c.net_mode === "off" && !c.net_allow_model_downloads) {
-            log.textContent += t("models.pull.netOffHint") + "\n";
-            log.scrollTop = log.scrollHeight;
-          }
-        }
-      } catch { /* best-effort hint only */ }
+      pct.textContent = t("models.pull.failedStatus");
+      toast(t("models.pull.failedToast"), true);
     }
   } catch (e) {
     activePull = null;
@@ -4540,7 +4800,7 @@ export function openImportComfyModal(initialPath = "") {
         });
         const data = await r.json().catch(() => ({}));
         if (!r.ok) {
-          previewBox.replaceChildren(el("span", "", data.detail || t("models.importComfy.previewFailedFallback")));
+          previewBox.replaceChildren(el("span", "", pageText(data.detail) || t("models.importComfy.previewFailedFallback")));
           return;
         }
         const errMsg = importComfyPreviewMessage(data);
@@ -4731,31 +4991,11 @@ onLanguageReload(() => {
 });
 
 
-/** Confirm, then remove the model *name* as the Models page's Remove button does.
- *  *btn* shows the progress. */
+initModelRemoval(() => refreshModelsPage());
+
+/** Show the Remove window for the model *name*. *btn* shows the progress. */
 export function removeModelWithConfirm(name, btn) {
-  confirmDanger(t("models.remove.confirmTitle", { name }),
-    t("models.remove.confirmBody"), t("models.remove.confirmLabel"),
-    () => whileBusy(btn, t("models.remove.working"), async () => {
-      const r = await fetch("/api/models/remove", {
-        method: "POST", headers: authHeaders(),
-        body: JSON.stringify({ model: name }),
-      });
-      const data = await r.json().catch(() => ({}));
-      if (!r.ok) { toast(data.detail || t("models.remove.failed"), true); return; }
-      const end = await streamJob(data.job_id, null);
-      // "disconnected" (streamJob gave up reconnecting, or the job was already
-      // gone) is not the same outcome as the remove having failed.
-      // refreshModelsPage() below shows the current state either way.
-      if (end.status === "done") {
-        toast(t("models.remove.toast", { name }));
-      } else if (end.status === "disconnected") {
-        toast(t("models.remove.disconnected"), true);
-      } else {
-        toast(t("models.remove.failed"), true);
-      }
-      refreshModelsPage();
-    }));
+  return openRemoveWindow([name], btn);
 }
 window.removeModelWithConfirm = removeModelWithConfirm;
 

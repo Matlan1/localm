@@ -24,6 +24,7 @@ import threading
 import time
 from typing import Optional
 
+from localm.config import user_command_env
 from localm.debuglog import logger
 
 REQUEST_TIMEOUT_S = 10.0
@@ -90,7 +91,8 @@ class _Checker:
             self.proc = procs.start(
                 [self.exe, *flags, "-u", "-c", CHECKER_SOURCE], purpose="python syntax checker",
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                cwd=os.path.dirname(self.exe) or None, creationflags=_NO_WINDOW)
+                cwd=os.path.dirname(self.exe) or None, creationflags=_NO_WINDOW,
+                env=user_command_env())
         except OSError as e:
             raise CheckUnavailable(f"could not start {self.exe} ({e.strerror or e})") from None
         self.lines = queue.Queue()

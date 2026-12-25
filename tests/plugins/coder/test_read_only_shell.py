@@ -348,7 +348,7 @@ def test_a_git_hook_script_is_not_read_only(tmp_path):
     assert is_read_only("git status", proj) is False
 
 
-def test_a_gitdir_outside_the_project_is_not_read(tmp_path, monkeypatch):
+def test_a_gitdir_outside_the_project_that_git_rejects_is_not_read(tmp_path, monkeypatch):
     proj = tmp_path / "proj"
     proj.mkdir()
     outside = tmp_path / "elsewhere-w20"

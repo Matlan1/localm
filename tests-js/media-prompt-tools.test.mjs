@@ -262,8 +262,8 @@ test("importing a foreign image matches the model by file stem and reports what 
   const toast = $("toast").textContent;
   assert.match(toast, /A1111\/Forge/);
   assert.equal($("img-steps").value, "30", "steps fill the Steps field");
-  assert.match(toast, /Not applied: sampler/);
-  assert.doesNotMatch(toast, /steps/);
+  assert.match(toast, /Not applied: Sampler/);
+  assert.doesNotMatch(toast, /steps/i);
   assert.match(toast, /LoRA not-installed/);
 });
 
@@ -336,7 +336,7 @@ test("a foreign image without prompt text keeps the user's prompt and says it wa
   assert.equal(app.$("img-prompt").value, "keep me");
   assert.equal(app.$("img-negative").value, "keep neg");
   assert.equal(app.$("img-seed").value, "5");
-  assert.match(app.$("toast").textContent, /Not applied: prompt/);
+  assert.match(app.$("toast").textContent, /Not applied: Prompt/);
 });
 
 test("a localm record clears the fields it does not hold, and finds its model by file name", async () => {

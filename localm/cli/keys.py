@@ -6,7 +6,9 @@ from datetime import datetime
 
 import click
 
-from ._core import console, main
+from localm.coder_started import stop_unasked_change
+
+from ._core import HELP_REQUESTED, console, main
 from .errors import _note_env_override
 
 
@@ -125,7 +127,8 @@ def _fmt_expires(ts) -> str:
 
 
 @main.group("key")
-def key_group():
+@click.pass_context
+def key_group(ctx):
     """View and manage the API key that protects localm's HTTP surface.
 
     localm has no accounts: "auth" is one shared owner key, presented as
@@ -139,6 +142,8 @@ def key_group():
       localm key generate
       localm key create dashboard --scope models:read
     """
+    if ctx.invoked_subcommand != "list" and not ctx.meta.get(HELP_REQUESTED):
+        stop_unasked_change()
 
 
 
@@ -267,8 +272,8 @@ def key_clear(yes):
         for item in failed:
             console.print(f"  [yellow]-[/yellow] {escape(item['what'])}: "
                           f"{escape(item['path'])} ({escape(item['error'])})")
-        console.print("[dim]Delete the listed file(s) by hand, then run "
-                      "'localm key clear' again to confirm.[/dim]")
+        console.print("[dim]Delete the listed file(s) by hand (not the saved keys file, "
+                      "which holds yours too), then run 'localm key clear' again.[/dim]")
     elif revoked is not None:
         locked = _keyless_locked_text()
         console.print(f"[green]✓[/green] API key cleared - {locked or 'open mode.'}")
@@ -372,6 +377,7 @@ def key_list():
     table.add_column("Scopes")
     table.add_column("FS access")
     table.add_column("RAG roots")
+    table.add_column("Your keys")
     table.add_column("Age")
     table.add_column("Expires")
     table.add_column("Used")
@@ -382,6 +388,7 @@ def key_list():
                       escape(str(k.get("fs_access", "none"))),
                       (", ".join(escape(r) for r in rag_roots)
                        if rag_roots else "(unrestricted)"),
+                      "yes" if k.get("owner_provider_keys") else "no",
                       _fmt_since(k.get("created")),
                       _fmt_expires(k.get("expires")),
                       _fmt_since(k.get("last_used")))
@@ -416,7 +423,13 @@ def key_list():
                    "an owner-equivalent credential; pass this to mint one "
                    "deliberately instead of always reaching for the wildcard "
                    "owner key.")
-def key_create(name, scopes, fs_access, rag_roots, expires_in, allow_privileged):
+@click.option("--allow-owner-provider-keys", "owner_provider_keys", is_flag=True,
+              default=False,
+              help="Let this key's coder sessions and jobs use your Claude and "
+                   "OpenAI keys, billed to you, when its holder has not saved one. "
+                   "Off by default; cannot be changed later.")
+def key_create(name, scopes, fs_access, rag_roots, expires_in, allow_privileged,
+               owner_provider_keys):
     """Mint a named key limited to SCOPES; print the secret once.
 
     Privileged scopes (admin, keys:admin, plugins:admin, config:write,
@@ -454,7 +467,8 @@ def key_create(name, scopes, fs_access, rag_roots, expires_in, allow_privileged)
         rec = auth.create_key(name, list(scopes), allow_privileged=allow_privileged,
                               fs_access=fs_access,
                               rag_roots=list(rag_roots) or None,
-                              expires=expires, plugin_scopes=plugin_scopes)
+                              expires=expires, plugin_scopes=plugin_scopes,
+                              owner_provider_keys=owner_provider_keys)
     except PermissionError:
         refused = [s for s in S.normalize(scopes) if s in S.PRIVILEGED_SCOPES]
         console.print(f"[red]Refusing to grant privileged scope(s): "
@@ -486,6 +500,8 @@ def key_create(name, scopes, fs_access, rag_roots, expires_in, allow_privileged)
                   f"fs-access {escape(rec['fs_access'])}"
                   f"{rag_note}{expires_note}{priv_note}) - shown once:[/green]")
     console.print(f"  [bold]{escape(rec['key'])}[/bold]")
+    if rec["owner_provider_keys"]:
+        console.print("This key may use your Claude and OpenAI keys.")
     console.print(f"[dim]id {escape(rec['id'])}; revoke with: "
                   f"localm key rm {escape(rec['id'])}[/dim]")
     if not auth.get_api_key():
@@ -541,12 +557,17 @@ def key_rm(key_id, yes):
     # key_id is an unvalidated CLI argument, only ever compared by equality
     # against stored records - escape it for both console.print() sites below.
     try:
-        revoked = auth.revoke_key(key_id)
+        problems: list = []
+        revoked = auth.revoke_key(key_id, problems=problems)
     except ConfigUnreadable as e:
         console.print(f"[red]{escape(str(e))}[/red]")
         sys.exit(1)
     if revoked:
         console.print(f"[green]✓[/green] Revoked {escape(key_id)}.")
+        for problem in problems:
+            console.print(f"[red]{escape(problem)}[/red]")
+        if problems:
+            sys.exit(1)
     else:
         console.print(f"[red]No such key:[/red] {escape(key_id)}")
         sys.exit(1)

@@ -205,6 +205,9 @@ _NO_WINDOW = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 # Times a load test that could not be made is tried, and the seconds in between.
 _TRIES, _PAUSE_S = 3, 2.0
 
+#: Everything the last failed load test of :func:`_native_loads_ok` wrote, or "".
+last_failed_output = ""
+
 
 class LoadTestNotRun(click.ClickException):
     """The load test could not be made; nothing is known about the build."""
@@ -281,6 +284,8 @@ def _native_loads_ok(env: Optional[dict] = None) -> tuple:
         return False, str(e)
     if r.returncode == 0:
         return True, ""
+    global last_failed_output
+    last_failed_output = f"{r.stdout or ''}{r.stderr or ''}".strip()
     if r.returncode == _PROBE_NO_BACKENDS:
         return False, ('runtime loaded but registered no compute backends '
                        '("no backends are loaded") - this build does not fit this machine')

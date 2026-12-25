@@ -80,12 +80,22 @@ def _strip_unreleased(markdown: str) -> str:
     return "".join(ln for ln in kept if not _UNRELEASED_LINKDEF.match(ln))
 
 
-async def _saved_report_response(save, show, what: str) -> dict:
+def _section_json(section) -> dict:
+    """*section* for the window: the title's words are its text."""
+    from localm.bugreport import layout
+    heading, text = section.heading, section.text
+    if heading.startswith(layout.TITLE):
+        heading, text = layout.TITLE, layout.title_words(heading)
+    return {"heading": heading, "text": text, "place": section.place, "fenced": section.fenced}
+
+
+async def _saved_report_response(save, show, what: str, *, operator: bool = False) -> dict:
     """Run *save* (blocking; returns the saved path or None) off the event loop and
     return the save routes' response: the file's name, path and text, with the
     digest the send route checks. When the file cannot be read back, its text and
     digest are left out. HTTPException 500 when nothing was saved, 504 when saving
-    took too long, both naming *what* was being saved."""
+    took too long, both naming *what* was being saved. A report with sections
+    carries ``can_send_anyway`` when Network access is off and *operator* is True."""
     from localm import bugreport
     try:
         path = await run_in_threadpool_bounded(save, timeout=_BUG_REPORT_SAVE_TIMEOUT_S)
@@ -103,6 +113,12 @@ async def _saved_report_response(save, show, what: str) -> dict:
         return result
     result["report_markdown"] = text
     result["report_sha256"] = bugreport.report_digest(text)
+    sections = bugreport.report_sections(path, text) if path.name.startswith("bug-") else None
+    if sections is not None:
+        result["sections"] = [_section_json(s) for s in sections]
+        from localm import config
+        if operator and config.network_mode() == "off":
+            result["can_send_anyway"] = True
     return result
 
 
@@ -226,7 +242,8 @@ def register(app: FastAPI, ctx) -> None:
                 scrub=None if show is str else show, attachments=attached)
 
         try:
-            result = await _saved_report_response(_save, show, "bug report")
+            result = await _saved_report_response(_save, show, "bug report",
+                                                  operator=_hs.caller_is_operator(request))
         except bugreport.AttachmentRefused as e:
             raise HTTPException(400, e.reason) from e
         folder = bugreport.saved_files_folder(result["filename"]) if result.get("filename") else None
@@ -444,6 +461,49 @@ def register(app: FastAPI, ctx) -> None:
                                removal["error"])
         return result
 
+    @app.post("/api/bug-report/edit",
+              dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
+    async def edit_bug_report_ep(body: dict, request: Request):
+        """Save a bug report again with the section texts edited on review.
+
+        *body* is ``{"filename", "sha256", "texts"}``: the draft, the digest it
+        was shown with and one text per section, in order. The headings are the
+        ones localm kept for the draft. Returns what ``POST /api/bug-report``
+        returns, and ``text_changed``: True when cleaning removed something from a
+        text, so it must be reviewed again. 400 for anything else, 409 when the
+        draft changed after it was shown."""
+        from localm import bugreport
+        filename, digest, texts = body.get("filename"), body.get("sha256"), body.get("texts")
+        if not (isinstance(filename, str) and isinstance(digest, str) and isinstance(texts, list)
+                and all(isinstance(t, str) for t in texts)):
+            raise HTTPException(400, "Expected filename, sha256 and texts.")
+        try:
+            current = bugreport.read_saved_report(filename)
+        except ValueError as e:
+            raise HTTPException(400, "Not a saved bug report file name.") from e
+        except OSError as e:
+            raise HTTPException(404, "That saved bug report could not be read.") from e
+        if bugreport.report_digest(current) != digest.strip().lower():
+            raise HTTPException(
+                409, "The saved report changed after it was shown. Review it again "
+                     "before sending.")
+        show = _hs.path_formatter(request)
+
+        changed: list = []
+
+        def _save():
+            return bugreport.save_edited_report(filename, texts,
+                                                scrub=None if show is str else show,
+                                                changed=changed)
+
+        try:
+            result = await _saved_report_response(_save, show, "bug report",
+                                                  operator=_hs.caller_is_operator(request))
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        result["text_changed"] = bool(changed)
+        return result
+
     @app.post("/api/bug-report/send",
               dependencies=[Depends(require_scope(scopes.CONFIG_WRITE))])
     async def send_bug_report_ep(body: dict, request: Request):
@@ -497,20 +557,24 @@ def register(app: FastAPI, ctx) -> None:
             raise HTTPException(409, e.reason) from e
         # With pictures the send has its own deadline (send_budget_s), and the offload
         # waits five seconds longer so that deadline, not this clock, ends the send.
-        upload_budget = (bugreport.send_budget_s(pictures) + 5.0 if pictures
+        saved = bugreport.saved_report_path(filename)
+        _, parts = await asyncio.to_thread(bugreport.split_for_upload, saved, text)
+        upload_budget = (bugreport.send_budget_s(pictures + parts) + 10.0 if pictures or parts
                          else _BUG_REPORT_UPLOAD_TIMEOUT_S)
 
         # Off the event loop: a blocking HTTPS POST to the upload proxy on
         # upload_report's own 15s socket timeout.
         def _upload():
-            return bugreport.upload_report(title, text, send_anyway=send_anyway, kind=kind,
-                                           attachments=pictures)
+            return bugreport.upload_saved_report(title, saved, text, pictures,
+                                                 send_anyway=send_anyway, kind=kind)
 
         try:
             up = await run_in_threadpool_bounded(_upload, timeout=upload_budget)
             result["uploaded"] = True
             if isinstance(up, dict) and up.get("url"):
                 result["issue_url"] = up["url"]
+            if isinstance(up, dict) and up.get("inline"):
+                result["inline"] = True
         except bugreport.RateLimitedError as e:
             # Rate limited: hand the GUI a structured signal so it can count down
             # and auto-retry. The file is still saved.
@@ -641,7 +705,8 @@ def register(app: FastAPI, ctx) -> None:
         """:func:`_hand_over` for one press at a time: 409 while another press is
         preparing an update or one was handed over, with the reply's notes, files and
         error shown to this caller as :func:`path_formatter` does."""
-        if _handing.locked() or getattr(app.state, "update_handed_off", False):
+        if (_handing.locked() or getattr(app.state, "update_handed_off", False)
+                or _hs.card_restart.is_set()):
             raise HTTPException(409, "An update of localm is already being started.")
         async with _handing:
             res = await _hand_over(request, asset_id, **kwargs)

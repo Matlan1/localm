@@ -86,7 +86,7 @@ def utime(path, times=None, *, ns=_UNSET, dir_fd=None, follow_symlinks=True):
     steps: list | None = None
     given = times if times is not None else None if ns is _UNSET else ns
     text = _text(path)
-    usable = (sys.platform == "win32" and text is not None and dir_fd is None
+    usable = (os.name == "nt" and text is not None and dir_fd is None
               and follow_symlinks is True and (times is None or ns is _UNSET))
     if usable and (times is not None or ns is not _UNSET):
         if type(given) is tuple and len(given) == 2:
@@ -127,7 +127,7 @@ def _error(path=None) -> OSError:
 def install() -> bool:
     """Make ``os.utime`` of this process :func:`utime`. Returns whether it is now;
     False off Windows, where nothing is changed. Calling it again changes nothing."""
-    if sys.platform != "win32":
+    if os.name != "nt":
         return False
     if str(getattr(os.utime, "__module__", "")).endswith("filetimes"):
         return True

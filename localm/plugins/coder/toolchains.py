@@ -28,6 +28,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Iterator, Optional
 
+from localm.config import user_command_env
+
+from . import languages
 from .langdetect import (DISPLAY_NAMES, PROJECT_VENV_NAMES, ProjectLanguage,
                          canonical_name, detect_languages, parse_language_spec)
 
@@ -39,18 +42,7 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 # The executable each language's toolchain path is expected to be, and the
 # pattern its version output must match.
 _PROBES: dict[str, tuple[tuple[str, ...], str]] = {
-    "python": (("--version",), r"Python\s+(\d+\.\d+(?:\.\d+)?)"),
-    "java": (("-version",), r"(?:javac|version)\s+\"?(\d+(?:\.\d+)*)"),
-    "kotlin": (("-version",), r"(?:kotlinc-jvm|Kotlin)\D*(\d+\.\d+(?:\.\d+)?)"),
-    "c": (("--version",), r"(?:gcc|clang|cc|GCC)[^\n]*?(\d+\.\d+(?:\.\d+)?)"),
-    "cpp": (("--version",), r"(?:g\+\+|clang|c\+\+|GCC)[^\n]*?(\d+\.\d+(?:\.\d+)?)"),
-    "csharp": (("--version",), r"^(\d+\.\d+\.\d+)"),
-    "fsharp": (("--version",), r"^(\d+\.\d+\.\d+)"),
-    "javascript": (("--version",), r"^v(\d+\.\d+\.\d+)"),
-    "typescript": (("--version",), r"^v(\d+\.\d+\.\d+)"),
-    "go": (("version",), r"go version go(\d+\.\d+(?:\.\d+)?)"),
-    "rust": (("--version",), r"^(?:rustc|rustfmt|cargo)\s+(\d+\.\d+\.\d+)"),
-}
+    lang.name: lang.version_program for lang in languages.KNOWN if lang.version_program}
 
 _MSVC_RE = r"Microsoft \(R\) C/C\+\+ Optimizing Compiler Version (\d+\.\d+(?:\.\d+)?)"
 
@@ -86,7 +78,7 @@ def _run(argv: list[str], timeout: float = PROBE_TIMEOUT_S) -> tuple[int, str]:
     cwd = os.path.dirname(argv[0]) or None
     done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True,
                           timeout=timeout, creationflags=_NO_WINDOW, cwd=cwd,
-                          check=False)
+                          check=False, env=user_command_env())
     out = (done.stdout or b"") + b"\n" + (done.stderr or b"")
     return done.returncode, out.decode("utf-8", "replace")
 
@@ -1176,7 +1168,7 @@ def install_python(version: str) -> Toolchain:
         raise ToolchainError("Python was not installed: localm's home folder is unknown")
     target = base / "python"
     target.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ)
+    env = user_command_env()
     env["UV_PYTHON_INSTALL_DIR"] = str(target)
     env.pop("UV_PYTHON_DOWNLOADS", None)
     from localm.debuglog import logger

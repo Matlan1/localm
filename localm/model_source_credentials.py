@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Owner-only credential store for optional third-party tokens and API keys
-(Hugging Face, CivitAI, Anthropic, OpenAI).
+(Hugging Face, CivitAI, Anthropic, OpenAI, and the web search services).
 
 Values never live in config.json: PATCH /v1/config and `localm config` both
 intercept these keys before they reach validate_update/update_config and route
@@ -29,6 +29,10 @@ _ENV_FALLBACK = {
     "civitai_api_key": "CIVITAI_API_KEY",
     "anthropic_api_key": "ANTHROPIC_API_KEY",
     "openai_api_key": "OPENAI_API_KEY",
+    "tavily_api_key": "TAVILY_API_KEY",
+    "exa_api_key": "EXA_API_KEY",
+    "keenable_api_key": "KEENABLE_API_KEY",
+    "brave_search_api_key": "BRAVE_API_KEY",
 }
 
 CREDENTIAL_KEYS = frozenset(_ENV_FALLBACK)
@@ -37,7 +41,18 @@ CREDENTIAL_KEYS = frozenset(_ENV_FALLBACK)
 # spaces (see provider_key_problem).
 PROVIDER_CREDENTIAL_KEYS = frozenset({"anthropic_api_key", "openai_api_key"})
 
+# The API keys of web search services. A search uses the saved one only
+# (stored_credential), never one found in the environment.
+SEARCH_CREDENTIAL_KEYS = frozenset({
+    "tavily_api_key", "exa_api_key", "keenable_api_key", "brave_search_api_key"})
+
+# Keys sent in a request header: printable ASCII only, and removed from reports.
+HEADER_CREDENTIAL_KEYS = PROVIDER_CREDENTIAL_KEYS | SEARCH_CREDENTIAL_KEYS
+
 _MAX_CREDENTIAL_LEN = 4096
+
+# LocaLM keys' own saved keys: {key record id: {credential name: value}}.
+OWN_KEYS_ENTRY = "localm_keys"
 
 
 def credentials_path() -> Path:
@@ -96,6 +111,58 @@ def get_credential(key: str) -> Optional[str]:
     return None
 
 
+def stored_credential(key: str) -> Optional[str]:
+    """The saved value for *key*, or None; the environment is not read. A
+    value that cannot be sent in a header (see ``provider_key_problem``)
+    counts as unset."""
+    value = _blank_to_none(_read_all().get(key))
+    return value if value and not provider_key_problem(value) else None
+
+
+def _own_entries(records: dict) -> dict:
+    """The per-key entries of *records*, those that are objects."""
+    entries = records.get(OWN_KEYS_ENTRY)
+    if not isinstance(entries, dict):
+        return {}
+    return {key_id: saved for key_id, saved in entries.items() if isinstance(saved, dict)}
+
+
+def own_credential(key_id: str, key: str) -> tuple:
+    """``(value or None, read_ok)`` of *key* as LocaLM key *key_id* saved it."""
+    records, read_ok = _read_all_checked()
+    return _blank_to_none(_own_entries(records).get(key_id, {}).get(key)), read_ok
+
+
+def own_credential_names() -> tuple:
+    """``({key id: providers it saved a key for}, read_ok)``; never a value."""
+    records, read_ok = _read_all_checked()
+    return {key_id: sorted(name.split("_", 1)[0] for name in saved
+                           if name in PROVIDER_CREDENTIAL_KEYS)
+            for key_id, saved in _own_entries(records).items()}, read_ok
+
+
+def drop_own_credentials(keep) -> int:
+    """Delete entries not in ``keep()`` (None: none), under the store lock; the count."""
+    if not credentials_path().exists():
+        return 0
+    from localm.storekit import store_lock
+    path = credentials_path()
+    with _CRED_LOCK, store_lock(path):
+        records, read_ok = _read_all_checked()
+        if not read_ok:
+            raise _unreadable_store_error(path)
+        entries = _own_entries(records)
+        live = keep() if entries else None
+        if live is None:
+            return 0
+        kept = {key_id: saved for key_id, saved in entries.items() if key_id in live}
+        if len(kept) == len(entries):
+            return 0
+        records[OWN_KEYS_ENTRY] = kept
+        _write_all(records)
+        return len(entries) - len(kept)
+
+
 def get_credential_source(key: str) -> Optional[str]:
     """Return 'unreadable' if the credentials file exists but could not be
     read (so whether *key* is stored there is unknown), 'stored' if *key* is
@@ -110,6 +177,18 @@ def get_credential_source(key: str) -> Optional[str]:
     if env_name and _blank_to_none(os.environ.get(env_name)) is not None:
         return "env"
     return None
+
+
+def credential_variable(key: str) -> str:
+    """The environment variable *key* can stand in, or ""."""
+    return _ENV_FALLBACK.get(key, "")
+
+
+def environment_credential(key: str) -> Optional[str]:
+    """The value of *key*'s environment variable, or None. The saved value is
+    not read."""
+    name = credential_variable(key)
+    return _blank_to_none(os.environ.get(name)) if name else None
 
 
 def is_credential_set(key: str) -> bool:
@@ -168,7 +247,8 @@ def _saved_provider_keys() -> tuple:
     if cached_stamp == stamp:
         return True, keys
     records, read_ok = _read_all_checked()
-    found = (_blank_to_none(records.get(k)) for k in PROVIDER_CREDENTIAL_KEYS)
+    held = [records, *_own_entries(records).values()]
+    found = (_blank_to_none(one.get(k)) for one in held for k in HEADER_CREDENTIAL_KEYS)
     keys = tuple(value for value in found if value)
     if read_ok:
         _saved_keys_cache = (stamp, keys)
@@ -177,8 +257,8 @@ def _saved_provider_keys() -> tuple:
 
 def known_secrets() -> list:
     """Every provider API key this process can name, to remove from text that
-    leaves it: the remembered ones, and the saved and environment Anthropic and
-    OpenAI keys. Longest first. A saved key in an unreadable store file is not
+    leaves it: the remembered ones, and the saved and environment keys named in
+    HEADER_CREDENTIAL_KEYS. Longest first. A saved key in an unreadable store file is not
     included."""
     global _unreadable_warned
     with _held_secrets_lock:
@@ -189,7 +269,7 @@ def known_secrets() -> list:
         from localm.debuglog import logger
         logger.warning("%s cannot be read, so the keys saved in it are not removed "
                        "from reports", credentials_path().name)
-    from_env = (os.environ.get(_ENV_FALLBACK[k]) for k in PROVIDER_CREDENTIAL_KEYS)
+    from_env = (os.environ.get(_ENV_FALLBACK[k]) for k in HEADER_CREDENTIAL_KEYS)
     for value in (*saved, *from_env):
         text = str(value or "").strip()
         if len(text) >= _MIN_SECRET_LEN:
@@ -229,7 +309,7 @@ def validate_credential_updates(updates: dict) -> dict:
         if len(s) > _MAX_CREDENTIAL_LEN:
             raise ValueError(
                 f"{key}: too long ({len(s)} characters, max {_MAX_CREDENTIAL_LEN})")
-        if key in PROVIDER_CREDENTIAL_KEYS:
+        if key in HEADER_CREDENTIAL_KEYS:
             problem = provider_key_problem(s)
             if problem:
                 raise ValueError(f"{key}: {problem}")
@@ -255,15 +335,22 @@ def check_credentials_readable() -> None:
         raise _unreadable_store_error(credentials_path())
 
 
-def set_credentials(updates: dict) -> list[str]:
+def set_credentials(updates: dict, key_id: Optional[str] = None) -> list[str]:
     """Apply *updates* (a subset of CREDENTIAL_KEYS -> str | None) as one
     read-modify-write. A blank or None value clears that key. Raises
     ValueError (see validate_credential_updates) before anything is written,
     and ``storekit.ConfigUnreadable``, writing nothing, if the store file exists
     but could not be read or does not hold a JSON object.
 
+    With *key_id* the values are saved for that LocaLM key alone, and only the
+    two provider names are accepted.
+
     Returns warnings for the caller to show: one when the file written could
     not be limited to the current user, else an empty list."""
+    if key_id is not None:
+        others = sorted(set(updates) - PROVIDER_CREDENTIAL_KEYS)
+        if others:
+            raise ValueError(f"unknown credential key: {others[0]!r}")
     checked = validate_credential_updates(updates)
     from localm.config import ensure_dirs
     from localm.storekit import is_owner_only, store_lock
@@ -273,11 +360,18 @@ def set_credentials(updates: dict) -> list[str]:
         records, read_ok = _read_all_checked()
         if not read_ok:
             raise _unreadable_store_error(path)
+        entries = _own_entries(records)
+        target = records if key_id is None else dict(entries.get(key_id, {}))
         for key, s in checked.items():
             if s:
-                records[key] = s
+                target[key] = s
             else:
-                records.pop(key, None)
+                target.pop(key, None)
+        if key_id is not None:
+            entries.pop(key_id, None)
+            if target:
+                entries[key_id] = target
+            records[OWN_KEYS_ENTRY] = entries
         _write_all(records)
         if is_owner_only(path) is False:
             return [f"{path.name} could not be limited to your account, so other "

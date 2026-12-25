@@ -126,7 +126,7 @@ def _release_view(answers: dict) -> dict:
 
 
 MANDATORY = ("isolation", "release_assets", "header_layout", "download_cpu", "abi_cpu",
-             "device_cpu", "generate_cpu")
+             "device_cpu")
 
 
 def _receipt(bump, tmp_path: Path, answers=None, tag=NEW_TAG, mutate=None) -> Path:
@@ -490,8 +490,13 @@ def _drop(name):
     ("no checks", _set(checks=None), "no checks"),
     ("required check FAILED but verdict says PASS", _check("abi_cpu", status="FAIL"),
      "abi_cpu"),
-    ("generation SKIP (not measured)", _check("generate_cpu", status="SKIP"),
-     "generate_cpu: SKIP"),
+    ("generation SKIP (not measured)", _check("generate_vulkan", status="SKIP"),
+     "generate_vulkan: SKIP"),
+    ("no picture at all", _drop("generate_vulkan"), "no generated image of a GPU backend"),
+    ("a picture that did not count", _check("generate_vulkan", required=False),
+     "no generated image of a GPU backend"),
+    ("a picture on the processor of a GPU box", lambda r: r["checks"].update(
+        generate_cpu=r["checks"].pop("generate_vulkan")), "no generated image of a GPU backend"),
     ("mandatory check missing", _drop("header_layout"), "header_layout: not in the receipt"),
     ("mandatory check demoted to optional", _check("device_cpu", required=False),
      "device_cpu"),

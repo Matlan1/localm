@@ -14,7 +14,7 @@ from pathlib import Path
 
 import click
 
-from localm import procs
+from localm import card_fit, procs
 from localm.netlisten import is_wildcard_host
 
 
@@ -802,6 +802,32 @@ def _sync_models_folder(console) -> None:
         console.print(f"[yellow]{_sync.note}[/yellow]")
 
 
+def _model_from_settings(console, registry) -> str | None:
+    """The model a start that names none loads, from the ``start_model`` setting:
+    ``""`` for a start without a model, else the registered name when chat can load it,
+    else the first of auto_chat_candidates (by name, speech-to-text models last) that
+    get_model_info resolves, or None. A set model that is gone or that chat cannot
+    load is said on the console and kept as a load notice for the page."""
+    from localm.config import load_config
+    from localm.model_ids import START_WITHOUT_MODEL
+    from localm.model_manager import auto_chat_candidates, get_model_info
+    from localm.model_manager.registry import chat_load_refusal
+    wanted = load_config().get("start_model") or ""
+    if wanted == START_WITHOUT_MODEL:
+        return ""
+    if (wanted in registry and get_model_info(wanted)
+            and chat_load_refusal(wanted, registry) is None):
+        return wanted
+    first = next((n for n in auto_chat_candidates(registry) if get_model_info(n)), None)
+    if wanted:
+        from rich.markup import escape
+        from localm.inference import load_notices
+        gone = load_notices.StartModelGone(wanted, first)
+        load_notices.record_now(wanted, gone, kind="start", momentary=False)
+        console.print(f"[yellow]{escape(str(gone))}[/yellow]")
+    return first
+
+
 def _select_startup_model(console, model, *, no_model: bool, pull_spec,
                           api_mode: bool):
     """Choose the model this server starts with. Returns
@@ -809,14 +835,12 @@ def _select_startup_model(console, model, *, no_model: bool, pull_spec,
 
     --no-model: model "" and model_less True. No MODEL argument and an empty
     registry: model unchanged and model_less True. No MODEL argument otherwise:
-    the first of auto_chat_candidates (by name, speech-to-text models last) that
-    get_model_info resolves, or None with model_less True when none does.
+    what _model_from_settings says, with model_less True for "" and None.
     A MODEL argument is returned with model_less False, a ``localm pull``
     shortcut as the name of the model its pull registered
     (registry.operator_model_name). Each model-less outcome prints its console
     hint."""
     from localm.config import load_registry
-    from localm.model_manager import auto_chat_candidates, get_model_info
     registry = load_registry()
     model_less = False
     if no_model:
@@ -828,10 +852,11 @@ def _select_startup_model(console, model, *, no_model: bool, pull_spec,
             model_less = True
             console.print(_empty_registry_hint(api_mode, pull_spec))
         else:
-            model = next((n for n in auto_chat_candidates(registry) if get_model_info(n)), None)
-            if model is None:
+            model = _model_from_settings(console, registry)
+            if not model:
                 model_less = True
-                console.print(_no_loadable_model_hint(api_mode))
+                console.print(_no_model_flag_hint(api_mode) if model == ""
+                              else _no_loadable_model_hint(api_mode))
     else:
         from localm.model_manager.registry import operator_model_name
         model = operator_model_name(model, reg=registry)
@@ -1239,6 +1264,24 @@ def _start_preload(console, engine) -> None:
     threading.Thread(target=_preload, daemon=True, name="preload").start()
 
 
+def _say_unused_card(console, self_host: str, port: int, stopped: threading.Event) -> None:
+    """Once ``(self_host, port)`` accepts a connection, say on *console* and in the log
+    that a graphics card of this PC is not used (``card_fit.notice``), from a daemon thread
+    that ends when the server is *stopped* before that."""
+    import socket
+
+    def look() -> None:
+        while not stopped.wait(0.25):
+            try:
+                socket.create_connection((self_host, port), 0.5).close()
+            except OSError:
+                continue
+            for line in card_fit.notice():
+                console.print(line, style="yellow", markup=False)
+            return
+    threading.Thread(target=look, daemon=True, name="card-fit").start()
+
+
 def _open_when_ready(url: str, self_host: str, port: int, timeout: float = 20.0) -> None:
     """Open *url* in a browser tab once ``(self_host, port)`` accepts a TCP
     connection, polling every 0.25 s, or after *timeout* seconds regardless. A
@@ -1372,9 +1415,7 @@ _END_NOW_S, _END_NOW_STEP_S = 3.0, 0.6
 def _end_now() -> None:
     """Exit at once: clear the crash marker, end child processes, private media
     runs and ComfyUI, remove held media, all within _END_NOW_S seconds."""
-    import os
-
-    from localm.debuglog import flush_log_handlers, logger
+    from localm.debuglog import end_process, logger
 
     def media():
         from localm.inference import http_server as hs
@@ -1406,11 +1447,7 @@ def _end_now() -> None:
         started[-1].join(max(0.0, min(_END_NOW_STEP_S, deadline - time.monotonic())))
     for thread in started:
         thread.join(max(0.0, deadline - time.monotonic()))
-    flush_log_handlers()
-    if sys.platform == "win32":
-        import _winapi
-        _winapi.ExitProcess(130)  # ends without the .NET runtime's 2 s exit step
-    os._exit(130)
+    end_process(130)
 
 
 class _CtrlC:
@@ -1630,10 +1667,10 @@ def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, de
     """Open the localm web GUI - chat and the coder agent in your browser.
 
     \b
-    MODEL is optional; defaults to the first registered model. With no model
-    registered at all (or with --no-model), the GUI still opens so you can add
-    or switch models from the Models page (or pass --pull SPEC to start a
-    download immediately):
+    MODEL is optional; defaults to the model set in Settings (Model at start),
+    else the first registered one. With no model registered at all (or with
+    --no-model), the GUI still opens so you can add or switch models from the
+    Models page (or pass --pull SPEC to start a download immediately):
       localm gui
       localm gui gemma4-4b
       localm gui --no-model
@@ -1699,6 +1736,9 @@ def main(model, host, port, ctx, gpu_layers, no_browser, no_model, pull_spec, de
 
     # Server start; everything above is released once serving ends.
     server_stopped = threading.Event()
+    _say_unused_card(console, plan.self_host, plan.port, server_stopped)
+    from localm.plugins.gui.routes import setup_card
+    setup_card.after_start(app)
     release = functools.partial(_release_after_serving, app_face, mdns_advertiser,
                                 server_stopped)
     serve = functools.partial(_serve_then_release, app, plan, api_mode=api_mode,

@@ -353,10 +353,14 @@ def _extras(root: Path, names) -> list:
 
 _COMFY_INFO = (
     "import json\n"
+    "from localm import hwdetect\n"
     "from localm.media import managed_comfy_fresh as f\n"
-    "spec = f.comfy_torch_spec()\n"
+    "det = hwdetect.detect()\n"
+    "spec = f.comfy_torch_spec(det)\n"
+    "card = getattr(f, 'amd_card', lambda d: '')(det)\n"
     "nodes = [[n.name, n.repo, n.commit] for n in f.required_custom_nodes().nodes]\n"
-    "print(json.dumps({'torch': f.comfy_torch_install_args(spec), 'nodes': nodes}))\n")
+    "print(json.dumps({'torch': f.comfy_torch_install_args(spec), 'nodes': nodes,\n"
+    "                  'vendors': det.vendors, 'card': card}))\n")
 
 
 def _ask_tree(root: Path, argv: list) -> Optional[str]:
@@ -381,19 +385,22 @@ def _ask_tree(root: Path, argv: list) -> Optional[str]:
     return r.stdout
 
 
-def torch_args(root: Path, backend: str) -> Optional[str]:
+def torch_args(root: Path, backend: str, venv: Optional[Path] = None) -> Optional[str]:
     """What the setup of the tree at *root* installs PyTorch with for the
-    llama.cpp *backend* on this machine (``python -m localm.hwdetect
-    torch-args``): pip arguments, "" for no PyTorch, None when it cannot be asked."""
+    llama.cpp *backend* on this machine in the environment *venv* (``python -m
+    localm.hwdetect torch-args``): pip arguments, "" for no PyTorch, None when it
+    cannot be asked."""
     from localm import selfcmd
-    out = _ask_tree(root, selfcmd.module_argv("localm.hwdetect", "torch-args", backend))
+    where = [str(venv)] if venv is not None else []
+    out = _ask_tree(root, selfcmd.module_argv("localm.hwdetect", "torch-args", backend, *where))
     return None if out is None else (out.strip().splitlines() or [""])[-1].strip()
 
 
 def comfy_info(root: Path) -> Optional[dict]:
     """The managed ComfyUI's PyTorch install arguments and pinned custom nodes
-    the tree at *root* chooses on this machine: ``{"torch": [args], "nodes":
-    [[name, repo, commit]]}``, or None when it cannot be asked."""
+    the tree at *root* chooses on this machine, with the makers of its graphics and the
+    name of its AMD card: ``{"torch": [args], "nodes": [[name, repo, commit]],
+    "vendors": [...], "card": name}``, or None when it cannot be asked."""
     from localm import selfcmd
     out = _ask_tree(root, selfcmd.code_argv(_COMFY_INFO))
     if out is None:
@@ -492,6 +499,28 @@ def unsatisfied(reqs, installed: dict) -> list:
     return out
 
 
+#: What the names of AMD's library packages begin with, one package per family of cards.
+_AMD_LIBRARIES = "rocm-sdk-libraries-"
+
+
+def other_amd_family(reqs, site: Path) -> list:
+    """What :func:`unsatisfied` cannot see of AMD's PyTorch in *site*: one built for another
+    family of cards than the library package among *reqs*, whose versions are the same."""
+    from localm import hwdetect
+    built = hwdetect.amd_torch_built_for(site)
+    wanted = [_canon(re.split(r"[=<>;\s]", str(r))[0]) for r in reqs]
+    return [f"torch for {hwdetect.AMD_ROCM_FAMILIES[built].series} cards"] if amd_libraries_left(
+        wanted, built) else []
+
+
+def amd_libraries_left(installed, built: str) -> list:
+    """The AMD library packages among the names *installed* that are not for the family *built*."""
+    from localm import hwdetect
+    fam = hwdetect.AMD_ROCM_FAMILIES.get(built)
+    own = {f"{_AMD_LIBRARIES}{f.lower()}" for f in (fam.win_torch, fam.linux_torch) if f} if fam else None
+    return [n for n in installed if own and n.startswith(_AMD_LIBRARIES) and n not in own]
+
+
 def _requirements_in(args) -> list:
     """The requirement strings among pip install *args* (not options or their
     values)."""
@@ -568,7 +597,7 @@ def _current_tag(entries: list, preferred: Optional[str]) -> Optional[str]:
 def _new(name: str) -> dict:
     return {"name": name, "label": LABELS[name], "installed": False, "current": None,
             "target": None, "update": False, "check": False, "items": [], "kept": False,
-            "note": None}
+            "stays": None, "note": None}
 
 
 def _plan_tagged(name: str, staged: Optional[dict], installed_pin: Optional[dict],
@@ -636,25 +665,51 @@ def _comfy_installed(root: Path) -> bool:
             and (root / _COMFY_MARKER).is_file())
 
 
-def _comfy_extra_changes(tree: Path, root: Path) -> Optional[list]:
+def keeps_intel_torch(version: str, torch_args, vendors) -> bool:
+    """Whether an update leaves the installed PyTorch *version* as it is because it is
+    Intel's build ("2.9.1+xpu"), Intel graphics are among the *vendors* of this PC, and
+    *torch_args* (``managed_comfy_fresh.comfy_torch_install_args``) pins another maker's. Only a user's
+    own ``comfy update --reinstall-requirements`` replaces it."""
+    return (version.endswith("+xpu") and "intel" in vendors
+            and any(str(a).startswith("torch==") and not str(a).endswith("+xpu")
+                    for a in torch_args))
+
+
+#: What is said about a PyTorch :func:`keeps_intel_torch` leaves in place.
+INTEL_TORCH_SWITCH = ("it cannot use your {card}. To switch: localm comfy update "
+                      "--reinstall-requirements (downloads several GB)")
+INTEL_TORCH_STATUS = "{build}, made for Intel graphics; " + INTEL_TORCH_SWITCH
+INTEL_TORCH_KEPT = ("kept the PyTorch of the managed ComfyUI ({build}, made for Intel graphics); "
+                    + INTEL_TORCH_SWITCH)
+
+
+def _comfy_extra_changes(tree: Path, root: Path) -> Optional[tuple]:
     """What of the managed ComfyUI at *root* differs from the pinned PyTorch
-    and custom nodes the tree at *tree* chooses: a list of short descriptions,
-    or None when the tree cannot be asked."""
+    and custom nodes the tree at *tree* chooses: a list of short descriptions, and the
+    sentence about a PyTorch that stays (:func:`keeps_intel_torch`) or
+    None. None when the tree cannot be asked."""
     info = comfy_info(tree)
     if info is None:
         return None
-    out = []
+    out: list = []
+    kept = None
     site = site_packages(_comfy_venv(root))
-    pinned = [r for r in _requirements_in(info.get("torch") or []) if "==" in r]
+    torch = info.get("torch") or []
+    pinned = [r for r in _requirements_in(torch) if "==" in r]
     if site is not None and pinned:
-        out += [f"PyTorch: {u}" for u in unsatisfied(pinned, dists(site))]
+        installed = dists(site)
+        build = (installed.get("torch") or {}).get("version") or ""
+        if keeps_intel_torch(build, torch, info.get("vendors") or []):
+            kept = INTEL_TORCH_KEPT.format(build=build, card=info.get("card") or "AMD Radeon")
+        else:
+            out += [f"PyTorch: {u}" for u in unsatisfied(pinned, installed) + other_amd_family(pinned, site)]
     for name, _repo, commit in info.get("nodes") or []:
         node = root / "custom_nodes" / str(name)
         if node.is_dir():
             head = _git_head(node)
             if head is not None and head != commit:
                 out.append(f"custom node {name}: {head[:12]} (wants {str(commit)[:12]})")
-    return out
+    return out, kept
 
 
 def _plan_comfy(staged: Optional[dict], home, tree: Path, deep: bool) -> dict:
@@ -693,7 +748,8 @@ def _plan_comfy(staged: Optional[dict], home, tree: Path, deep: bool) -> dict:
             out["note"] = ("could not ask this release which PyTorch and custom nodes the "
                            "managed ComfyUI uses; they were left as they are")
         else:
-            changes += extra
+            changes += extra[0]
+            out.update(kept=extra[1] is not None, stays=extra[1], note=extra[1])
     if changes:
         out["update"] = True
         out["items"] = changes
@@ -773,11 +829,31 @@ def _describe_torch(installed: dict) -> str:
     return ", ".join(parts)
 
 
-def _plan_torch(tree: Path, installed_root: Path, deep: bool) -> dict:
+def plan_torch_for_card(root: Path, backend: Optional[str] = None,
+                        new_maker: bool = True) -> dict:
+    """The plan (:func:`plan`) that brings the PyTorch stack of the install at *root* to
+    the one for the card of this machine, with *new_maker* also from another maker's, beside
+    the *backend* runtime (default the installed one). ``wanted`` is the label of the new
+    build."""
+    return _plan_torch(Path(root), Path(root), True, new_maker=new_maker, backend=backend)
+
+
+def _newer_cuda_line_works(label: Optional[str], line: str) -> bool:
+    """Whether the installed CUDA build *label* ("cu130") is of the newer line, the wanted
+    *line* is not, and the installed one has code for a card of this machine."""
+    from localm import hwdetect
+    have, wanted = (int(x[2:]) if x and re.fullmatch(r"cu\d+", x) else 0 for x in (label, line))
+    return (0 < wanted < hwdetect._CUDA_BLACKWELL_FIRST_LINE <= have
+            and not hwdetect.cuda_line_unfit(have, wanted))
+
+
+def _plan_torch(tree: Path, installed_root: Path, deep: bool, new_maker: bool = False,
+                backend: Optional[str] = None) -> dict:
     """The PyTorch stack's plan. The installed torch counts as the one setup
     installed when its build label is one either tree's setup installs from
     its wheel sources (:func:`torch_labels`), or, against an exact pin, a build
-    of the pin's family; any other build is the user's and is kept."""
+    of the pin's family; any other build is the user's and is kept, and so is one for
+    another maker's cards unless *new_maker*."""
     out = _new("pytorch")
     site = site_packages(Path(installed_root) / ".venv")
     if site is None:
@@ -789,10 +865,10 @@ def _plan_torch(tree: Path, installed_root: Path, deep: bool) -> dict:
     if not deep:
         out["check"] = True
         return out
-    backend = _llama_backend(installed_root)
+    backend = backend or _llama_backend(installed_root)
     if not backend:
         return out
-    spec = torch_args(tree, backend)
+    spec = torch_args(tree, backend, Path(installed_root) / ".venv")
     if spec is None:
         out["note"] = ("could not ask this release which PyTorch it installs here; the "
                        "PyTorch stack was left as it is")
@@ -802,18 +878,18 @@ def _plan_torch(tree: Path, installed_root: Path, deep: bool) -> dict:
     reqs, commands, line = torch_step(tree, spec)
     have = installed["torch"]["version"]
     label = _local_label(have)
-    wanted = line or _torch_req_label(reqs)
+    wanted = out["wanted"] = line or _torch_req_label(reqs)
     known = torch_labels(tree) | torch_labels(Path(installed_root))
     ours = label is not None and (label in known or (
         line is None and wanted is not None and _family(label) == _family(wanted)))
-    if not ours or (wanted and _family(label) != _family(wanted)):
+    if not ours or (not new_maker and wanted and _family(label) != _family(wanted)):
         if wanted and label != wanted:
             out["kept"] = True
             out["note"] = (f"kept your PyTorch {have}; this release installs the "
                            f"{wanted} build for the {backend} runtime")
         return out
-    problems = unsatisfied(reqs, installed)
-    if line and label != line:
+    problems = unsatisfied(reqs, installed) + other_amd_family(reqs, site)
+    if line and label != line and not _newer_cuda_line_works(label, line):
         problems.append(f"torch {have} (wants the {line} build)")
     if not problems:
         return out
@@ -848,24 +924,27 @@ def _plan_uv(staged: Optional[str], installed_root: Path) -> dict:
     return out
 
 
-def plan(staged_root, installed_root, *, home=None, deep: bool = True) -> list:
+def plan(staged_root, installed_root, *, home=None, deep: bool = True,
+         new_maker: bool = False) -> list:
     """What applying the tree at *staged_root* over the install at
     *installed_root* (data dir *home*, default the configured one) must do to
     each component, in :data:`ORDER`: a list of ``{"name", "label",
     "installed", "current", "target", "update", "check", "items", "kept",
-    "note"}``.
+    "stays", "note"}``.
 
     ``update`` is True only for an installed component whose installed version
     differs from the staged tree's pin and that the user did not choose
     themselves (``kept`` True, named in ``note``). ``items`` are the sd.cpp
     backends or KoboldCpp builds to install, the PyTorch step's argv lists, or
-    the ComfyUI changes. ``note`` is a one-line, user-facing sentence for the
-    update summary, or None.
+    the ComfyUI changes. ``stays`` is the sentence about a part of an updated
+    component that is left as it is, or None (:func:`remarks`). ``note`` is a
+    one-line, user-facing sentence for the update summary, or None.
 
     The PyTorch stack and the managed ComfyUI's PyTorch and custom nodes are
     decided by running the staged tree's own code (:func:`_ask_tree`); with
     *deep* False that is skipped and ``check`` is True for an installed one,
-    meaning only :func:`finish_pending` can tell. Never raises: a component
+    meaning only :func:`finish_pending` can tell. *new_maker*: PyTorch may change to the
+    build for another maker's cards. Never raises: a component
     that cannot be read is reported in its note and not updated."""
     staged_root, installed_root = Path(staged_root), Path(installed_root)
     staged = staged_pins(staged_root)
@@ -873,7 +952,7 @@ def plan(staged_root, installed_root, *, home=None, deep: bool = True) -> list:
     home = _home(home)
     plat = _platform()
     makers = {
-        "pytorch": lambda: _plan_torch(staged_root, installed_root, deep),
+        "pytorch": lambda: _plan_torch(staged_root, installed_root, deep, new_maker),
         "sdcpp": lambda: _plan_tagged(
             "sdcpp", staged["sdcpp"], installed["sdcpp"], home / "runtimes" / "sdcpp",
             _SDCPP_MARKER, "backend", plat, failed_marker=_SDCPP_FAILED),
@@ -901,6 +980,13 @@ def summary(plans) -> Optional[str]:
     """The notes of *plans* as one line, or None when none has one."""
     notes = [p["note"] for p in plans or [] if p.get("note")]
     return "; ".join(notes) or None
+
+
+def remarks(plans) -> list:
+    """What to say about *plans* besides the updates they make: the note of each one that
+    updates nothing, and what another leaves in place (its ``stays``)."""
+    said = [p.get("stays") if p["update"] else p["note"] for p in plans]
+    return [s for s in said if s]
 
 
 def needs_finish(plans) -> bool:
@@ -956,18 +1042,25 @@ def _stop_comfy(root: Path, say: Callable) -> list:
     return [{"pid": pid, "name": "the managed ComfyUI"} for pid in left]
 
 
-def _stop_torch_holders(installed_root: Path, say: Callable) -> list:
-    """Stop this install's own processes that hold the PyTorch stack's native
-    libraries (``updater_runtime.stop_own_holders``). Returns the holders left."""
-    updater_runtime = _runtime()
+def _torch_folders(installed_root: Path) -> list:
+    """The folders with the PyTorch stack's native libraries of the install."""
     site = site_packages(installed_root / ".venv")
     if site is None:
         return []
-    left = []
-    for d in [site / rel for rel in _TORCH_HELD] + sorted(site.glob(_TORCH_HELD_GLOB)):
-        if d.is_dir():
-            left += updater_runtime.stop_own_holders(d, installed_root, say=say)
-    return left
+    return [d for d in [site / rel for rel in _TORCH_HELD] + sorted(site.glob(_TORCH_HELD_GLOB))
+            if d.is_dir()]
+
+
+def torch_holders(installed_root: Path) -> list:
+    """The processes that hold the PyTorch stack (``updater_runtime.holders``)."""
+    return [h for d in _torch_folders(installed_root) for h in _runtime().holders(d)]
+
+
+def _stop_torch_holders(installed_root: Path, say: Callable) -> list:
+    """Stop this install's own processes that hold the PyTorch stack's native
+    libraries (``updater_runtime.stop_own_holders``). Returns the holders left."""
+    return [h for d in _torch_folders(installed_root)
+            for h in _runtime().stop_own_holders(d, installed_root, say=say)]
 
 
 # ------------------------------ pending marker -------------------------------
@@ -977,12 +1070,13 @@ def _updates_dir(create: bool = True) -> Path:
     return updater._updates_dir(create=create)
 
 
-def write_pending(plans, *, root, version: str, repair: bool = False) -> None:
+def write_pending(plans, *, root, version: str, repair: bool = False,
+                  new_maker: bool = False) -> None:
     """Record that the components of *plans* (:func:`needs_finish`) must be
     finished in the install at *root*, for :func:`finish_pending`; *repair*
-    marks a repair of the installed version (a failure rolls nothing back).
-    Raises OSError."""
-    data = {"root": str(Path(root).resolve()), "version": version,
+    marks a repair of the installed version (a failure rolls nothing back),
+    *new_maker* as in :func:`plan`. Raises OSError."""
+    data = {"root": str(Path(root).resolve()), "version": version, "new_maker": new_maker,
             "components": [p["name"] for p in plans if p["update"] or p.get("check")],
             "repair": bool(repair)}
     path = _updates_dir() / PENDING_FILE
@@ -2301,6 +2395,8 @@ def _commands(p: dict, root: Path):
         cmd = selfcmd.argv("comfy", "update")
         if '"--reinstall-requirements"' in _tree_text(root, "localm/cli/comfy.py"):
             cmd.append("--reinstall-requirements")
+            if '"--keep-torch"' in _tree_text(root, "localm/cli/comfy.py"):
+                cmd.append("--keep-torch")
         yield cmd
 
 
@@ -2324,9 +2420,9 @@ def fetch_pytorch(future, commands, say: Callable) -> list:
     *future* (``update_mechanism.steps_packages.Future``). Returns the commands for
     the install's venv, with the torch versions they were fetched with pinned. Raises
     ``mover.Refused``, also for an install the network policy refuses, and OSError."""
-    from localm import pyinstall
+    from localm import hwdetect, pyinstall
     from localm.hwdetect import TORCH_PINS_FILE
-    from localm.update_mechanism import mover
+    from localm.update_mechanism import mover, packages
     say("Fetching the PyTorch packages...")
     ready = []
     for command in commands:
@@ -2339,6 +2435,10 @@ def fetch_pytorch(future, commands, say: Callable) -> list:
             raise mover.Refused(str(e)) from e
         future.add([future.uv, *command])
         ready.append(command)
+    if future.staged:
+        built = hwdetect.amd_torch_built_for(site_packages(future.stage) or future.stage)
+        packages.stage_leaving(future.root, future.id, amd_libraries_left(
+            dists(site_packages(future.venv) or future.venv), built))
     return ready
 
 
@@ -2352,22 +2452,44 @@ def _update_pytorch(p: dict, root: Path, env: dict, say: Callable) -> Optional[s
     fetched first, then the packages it replaces are moved aside and the new ones
     installed and tested (``update_mechanism.steps``). None on success, else what
     failed, with the old packages in place."""
-    from localm import updater
-    from localm.update_mechanism import steps, steps_packages, steps_update
-    uv = updater._uv_for_deps(root)
+    from localm.update_mechanism import steps
     try:
         with steps.Work(root) as work:
-            future = steps_packages.Future(root, work.id, uv, env=env, say=say, tree=root)
-            ready = fetch_pytorch(future, p["items"], say)
-            if not future.staged:
-                return None
-            say("Replacing the PyTorch packages...")
-            steps.change(work, [lambda: steps_packages.run_packages(
-                root, work.id, None, ready, uv, env=env)],
-                prove=lambda: steps_update.why_torch_fails(root / ".venv", env=env),
-                reinstall=steps_packages.reinstaller(
-                    root, uv, env=env, say=say,
-                    options=lambda _id, _part: {"indexes": steps_packages.index_args(p["items"])}))
+            ready = stage_pytorch(work, p["items"], env, say)
+            return exchange_pytorch(work, ready, p["items"], env, say) if ready else None
+    except steps.STEP_ERRORS as e:
+        return str(e)
+
+
+def stage_pytorch(work, items: list, env: dict, say: Callable) -> list:
+    """Fetch what the PyTorch commands *items* install beside the install of *work*
+    (``steps.Work``), which stays as it is. Returns the commands for
+    :func:`exchange_pytorch`, empty when nothing changes. Raises ``steps.STEP_ERRORS``."""
+    from localm import updater
+    from localm.update_mechanism import steps_packages
+    future = steps_packages.Future(work.root, work.id, updater._uv_for_deps(work.root), env=env,
+                                   say=say, tree=work.root)
+    ready = fetch_pytorch(future, items, say)
+    return ready if future.staged else []
+
+
+def exchange_pytorch(work, ready: list, items: list, env: dict, say: Callable, *,
+                     network: bool = True) -> Optional[str]:
+    """Move the packages staged in *work* in, without a network, and test them. None on
+    success, else what failed, with the old packages in place. An old package that is not
+    complete any more is fetched again, without *network* only from uv's cache."""
+    from localm import updater
+    from localm.update_mechanism import steps, steps_packages, steps_update
+    root, uv = work.root, updater._uv_for_deps(work.root)
+    say("Replacing the PyTorch packages...")
+    try:
+        steps.change(work, [lambda: steps_packages.run_packages(
+            root, work.id, None, ready, uv, env=env)],
+            prove=lambda: steps_update.why_torch_fails(root / ".venv", env=env),
+            reinstall=steps_packages.reinstaller(
+                root, uv, env=env, say=say,
+                options=lambda _id, _part: {"indexes": steps_packages.index_args(items)},
+                network=network))
     except (steps.Failed, *steps.STEP_ERRORS) as e:
         return str(e)
     return None
@@ -2510,7 +2632,7 @@ def finish_pending(*, root=None, home=None, runner: Optional[Callable] = None,
     why = steps.unsettled(root, wait_s=steps.SETTLE_WAIT_S)
     if why:
         _warn("update: %s", why)
-    plans = plan(root, root, home=home)
+    plans = plan(root, root, home=home, new_maker=bool(pending.get("new_maker")))
     todo = [p for p in plans if p["update"]]
     status = {"state": None, "components": plans, "note": summary(plans), "error": None}
     if not todo:
@@ -2607,7 +2729,7 @@ def finish_pending(*, root=None, home=None, runner: Optional[Callable] = None,
             except OSError as e:
                 _warn("update: could not record which packages the PyTorch step changed: %s; "
                       "a rollback puts back every package that differs", e)
-        rest = summary([p for p in plans if not p["update"]])
+        rest = "; ".join(remarks(plans))
         status.update(state="updated", note="; ".join(
             ("updated the " + p["label"] + (f": {p['current']} -> {p['target']}"
                                             if p["name"] in ("sdcpp", "koboldcpp", "uv")

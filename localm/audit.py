@@ -407,6 +407,15 @@ def automatic_write_allowed(surface: str, cwd=None) -> bool:
         return False
 
 
+def mode_writes(mode) -> bool:
+    """:func:`automatic_write_allowed` for a session that runs already, by its own
+    *mode* (a :class:`SessionMode` or its value). An unknown mode writes nothing."""
+    try:
+        return SessionMode(mode) != SessionMode.PRIVACY
+    except ValueError:
+        return False
+
+
 PRIVACY_KEEP_KINDS = ("media",)
 
 

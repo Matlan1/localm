@@ -1,39 +1,51 @@
-# Ollama-compatible API
+# Ollama API
 
-localm answers the Ollama HTTP API on the same server and port as its
-OpenAI-compatible API, so a tool that speaks Ollama can use a localm model
-without an adapter. The routes follow the wire format of the official `ollama`
-Python client, which other clients (Open WebUI, Home Assistant, Continue, Zed)
-use too. Tool calling is supported on `/api/chat`.
+LocaLM answers the Ollama API, so a program made for Ollama can use your models. It runs on the same address and port as the
+rest of the server. No setting turns it on.
 
 ```bash
-localm serve <model> --port 11434     # Ollama's default port, for clients that assume it
+localm pull llama3.2-3b      # once
+localm serve llama3.2-3b --port 11434
 ```
 
-Point the client at `http://127.0.0.1:<port>` and use a model name from
-`GET /api/tags`. The `ollama` command-line tool checks that a server is there
-with `HEAD /` before every command: `localm serve` and `localm gui` both answer
-it with 200, and `HEAD` works on `/api/version`, `/api/tags` and `/api/ps` too.
+Port 11434 is Ollama's own, for programs that do not let you change it. Otherwise leave `--port` out and point the program at
+`http://127.0.0.1:8642`. A request needs the model's full name, as `localm list` shows it:
 
-## How it is mounted
+```bash
+curl http://127.0.0.1:11434/api/chat -d '{
+  "model": "Llama-3.2-3B-Instruct-Q4_K_M",
+  "messages": [{"role": "user", "content": "Say hello."}],
+  "stream": false
+}'
+```
 
-Each Ollama route is an exact path on the existing server: there is no prefix,
-no second listener and no proxy. localm's own routes also live under `/api/`
-(for example `/api/session`, `/api/plugins` and the GUI's `/api/models`); none
-uses an Ollama path, and a test fails if one ever does. The origin and
-open-mode exemptions are exact paths too, so `/api/embed` being callable by
-local apps does not extend to the GUI's `/api/embedding/warmup`.
+The reply, without its timing fields:
 
-Chat and generate requests are translated to a `/v1/chat/completions` request
-(a generate request with `raw: true` to a `/v1/completions` request) and
-answered by the same code path, so capability routing, routing to another
-instance, context compaction, audit and the per-model request queue behave
-exactly as they do on `/v1`.
+```json
+{"model": "Llama-3.2-3B-Instruct-Q4_K_M", "created_at": "...",
+ "message": {"role": "assistant", "content": "Hello!"},
+ "done": true, "done_reason": "stop", "prompt_eval_count": 12, "eval_count": 3}
+```
 
-## Authentication
+A client in Python is in [Connect other programs](connect-apps.md).
 
-The same API keys and scopes apply. With no key configured the server is open,
-like the rest of the API.
+## What works
+
+| Route | What it does |
+|---|---|
+| `POST /api/chat`, `POST /api/generate` | [Chat and complete text](#chat-and-generate), with images, tools and JSON output |
+| `POST /api/embed`, `POST /api/embeddings` | [Embeddings](#embeddings) |
+| `GET /api/tags`, `GET /api/ps`, `POST /api/show`, `GET /api/version` | [List and inspect models](#list-and-inspect-models) |
+| `POST /api/copy` | Give a model a second name |
+| `POST /api/pull`, `/api/push`, `/api/create`, `DELETE /api/delete`, `/api/blobs/{digest}` | Not served: `501` with the LocaLM command to use |
+
+The `ollama` command-line tool can talk to LocaLM too. It checks for a server with `HEAD /`, which LocaLM answers. `HEAD` also
+works on `/api/version`, `/api/tags` and `/api/ps`.
+
+## Keys
+
+Send the key as `Authorization: Bearer KEY`. Most Ollama clients have a field for it, and the Python client also reads
+`OLLAMA_API_KEY`.
 
 | Route | Needs |
 |---|---|
@@ -42,125 +54,155 @@ like the rest of the API.
 | `GET /api/tags`, `GET /api/ps`, `POST /api/show` | `models:read` |
 | `POST /api/copy`, `POST /api/pull`, `/api/push`, `/api/create`, `DELETE /api/delete`, `/api/blobs/{digest}` | `models:write` |
 
-In open mode the inference routes, `/api/show` and the three read-only GETs are
-callable by any local app, like their `/v1` counterparts. The model-management
-routes keep the open-mode requirement of the GUI shell token (or an API key).
-
-Send the key as `Authorization: Bearer <key>`. Most Ollama clients support this
-(`OLLAMA_API_KEY` for the Python client, the API key field in Open WebUI).
-
-## Errors
-
-Errors on these routes are `{"error": "<message>"}`, the shape Ollama clients
-read. A malformed request (including a body that fails validation) is a 400, an
-unknown model a 404, a refused credential a 401 or 403, a taken name or a model
-in use a 409, a model-management route localm does not serve a 501, and a failed
-generation a 500. A chat, generate or embedding request that the OpenAI-shaped
-route behind it refuses keeps that route's status (for example 413 for a prompt
-longer than the context window, 422 for a model that cannot embed, 503 while a
-model cannot be loaded). A reply from that route that is not JSON, and an
-embedding model that returns the wrong number of vectors, are a 502. A stream
-that fails after it has started ends with one `{"error": "..."}` line. The
-open-mode origin and shell-token refusal of an Ollama route, the management
-routes (`/api/pull`, `/api/push`, `/api/delete`, `/api/create`) included, carries
-the same message as both `"error"` and `"detail"`.
+In open mode (no key is set up) any program on this computer can use all routes except those in the last row.
 
 ## Chat and generate
 
-`POST /api/chat` and `POST /api/generate` stream NDJSON by default (`stream`
-defaults to true, as in Ollama); send `"stream": false` for one JSON document.
+`POST /api/chat` and `POST /api/generate` stream one JSON object per line. Send `"stream": false` for a single object.
 
-| Request field | Behaviour |
+| Field | What it does |
 |---|---|
-| `model` | Required. A trailing `:latest` is dropped when the bare name is registered. |
-| `messages`, `prompt`, `system` | Mapped to a chat conversation. `/api/generate` sends `system`, then `prompt`, as a chat. |
-| `images` | Base64 images, on a message or on `/api/generate`. Needs a vision model. |
-| `options.temperature`, `top_p`, `top_k`, `repeat_penalty`, `seed` | Passed to the sampler. With no `repeat_penalty`, a request with `tools` or one answered by a code model uses the Coding repeat penalty setting, 1.0 by default (see `repeat_penalty` in [server-api.md](server-api.md)). |
-| `options.num_predict` | A cap of 1 or more sets the maximum number of new tokens; -1 and -2 mean no cap. |
-| `options.stop` | A string or a list. Sent as the request's `stop` (see [server-api.md](server-api.md)): the reply is cut before the first match, the generation ends there and `done_reason` is `stop`. |
-| `format` | `"json"` constrains the reply to a JSON object. A JSON schema constrains it to that schema. The reply ends where the JSON value ends, with no whitespace after it. Supported schema keywords: `type`, `enum`, `const`, `properties`, `required`, `additionalProperties`, `items`, `prefixItems`, `minItems`, `maxItems`, `minLength`, `maxLength`, integer `minimum` and `maximum`, `format` (`date`, `time`, `date-time`, `uuid`), `anyOf`, `oneOf`, `allOf` and local `$ref` (recursive schemas included). Properties come out in the order the schema lists them, and an object with listed properties has no others unless `additionalProperties` allows it. A keyword the grammar cannot enforce (`pattern`, `multipleOf`, `not`, number bounds, ...) is a 400 naming it. |
-| `tools` | `/api/chat` only. Function tools, as Ollama sends them. The model's calls come back in `message.tool_calls` (`function.name`, `function.arguments` as an object, `id`, `function.index`); a streamed call is its own line before the `done` line, and `done_reason` is `stop`. An earlier turn's `assistant` message with `tool_calls` and the `tool` messages after it are given back to the model; they are matched to the calls by order, so `tool_name` is accepted and not needed. The rules in [Tool calling](server-api.md#tool-calling) apply, with `tool_choice` always `auto`. |
-| `think` | `true` (or a level string) returns the model's reasoning in `message.thinking` (`thinking` on generate); `false` turns reasoning off. |
-| `keep_alive` | On `/api/chat` with no messages, or `/api/generate` with no prompt and no images: a zero (`0`, `"0"`, or a zero duration such as `"0s"`) unloads the model, anything else loads it. The reply is `{"model", "created_at", "message": {"role": "assistant", "content": ""}, "done": true, "done_reason": "unload"}` (`"load"` for a load; `"response": ""` in place of `message` on generate). A model that another instance serves is left to that instance: a load answers as usual, an unload is a 409 naming the other instance. Unloading needs `models:write` (a 403 without it; with no API key configured it needs the GUI shell token, like `POST /v1/models/unload`), an unknown model is a 404, and a model still in use (a chat model after a short grace period) a 409 that leaves it loaded. Add `"force": true` (a localm extension) to the unload request to stop the model's requests in flight and unload it anyway; a reply in progress is cut off. On a normal request with a zero `keep_alive`, the model is unloaded once the reply has been sent (needs `models:write`; a caller without it gets the reply and the model stays loaded, with an `x-localm-keep-alive` response header saying so). Any other `keep_alive` on a normal request is ignored; localm manages residency itself (`idle_unload_seconds`). |
-| other `options` keys, unknown request keys | Accepted and ignored (named in the debug log). |
+| `model` | Required. `name:latest` works for a model called `name`. |
+| `messages` | `/api/chat`: the conversation. Roles are `system`, `user`, `assistant` and `tool`. |
+| `prompt`, `system` | `/api/generate`: sent to the model as a chat with one message. |
+| `raw` | `/api/generate`: `true` sends `prompt` as it is, without the chat template. |
+| `images` | Base64 images, on a message or on `/api/generate`. Needs a model that reads images. |
+| `tools` | `/api/chat`: function tools, see [Tools](#tools). |
+| `format` | `"json"` or a JSON schema, see [JSON output](#json-output). |
+| `think` | `true` or a level returns the reasoning in `thinking`. `false`, `"off"` or `"none"` turns reasoning off. |
+| `keep_alive` | See [Load and unload](#load-and-unload). |
+| `options` | See below. |
 
-`raw: true` on `/api/generate` sends `prompt` to the model exactly as given,
-with no chat template, as `POST /v1/completions` does. `system`, `template` and
-`think` have nothing to apply to then and are ignored (named in the debug log);
-`images` with `raw: true` is a 400.
+These `options` are applied:
 
-Refused with a 400 on `/api/generate`, rather than silently dropped: `suffix`,
-a request-level `template` (without `raw`), and a non-empty `context`
-(`/api/chat` has no such fields and ignores them like any unknown key). Also a
-400: a missing
-`model`, a `format` string other than `"json"`, an `options.stop` that is not a
-string or a list of strings, a `think` that is not a boolean or a string, a
-message with a role other than `system`, `user`, `assistant` or `tool`,
-`tool_calls` on a message that is not from the assistant (or one without a
-function name), and `images` that are not base64 image data.
+| Option | What it does |
+|---|---|
+| `temperature`, `top_p`, `top_k`, `min_p`, `seed` | Sampling |
+| `typical_p`, `mirostat`, `mirostat_tau`, `mirostat_eta` | [Optional samplers](server-api.md#optional-samplers) |
+| `repeat_penalty` | Without it the setting applies: 1.1, or 1.0 for a request with tools or a code model |
+| `num_predict` | The most tokens to write. Without it, or with -1 or -2, the setting `max_tokens` applies (4096; if you set it to 0, there is no limit). |
+| `stop` | A string or a list. The reply is cut before the first match. |
 
-Each reply object carries `model` (as the request named it), `created_at`, the
-content (`message` or `response`) and `done`. A stream is `application/x-ndjson`,
-one object per line. The last object adds `done_reason` (`stop` or `length`)
-and the timing fields `total_duration`, `prompt_eval_count`,
-`prompt_eval_duration`, `eval_count` and `eval_duration` (the durations in
-nanoseconds). `prompt_eval_duration` is the time to the first token and
-`eval_duration` the decode time implied by the measured tokens per second; a
-field with no measurement behind it is left out. `load_duration` is never sent.
-The `X-Localm-*` response headers of the underlying chat route (for example
-`X-Localm-Model-Routing`) are forwarded as HTTP headers on both streamed and
-non-streamed replies. When a request spends a long time being prepared, the
-stream opens before those headers are known and they are not sent: NDJSON has
-no place to carry them.
+Every other option is ignored, `num_ctx` included. LocaLM sizes the context window itself, see
+[model tuning](model-tuning.md). Unknown request fields are ignored too.
+
+With `raw: true`, `system`, `template` and `think` are ignored.
+
+### The reply
+
+Each object has `model`, `created_at`, `done`, and the text in `message` (chat) or `response` (generate). The last one adds:
+
+| Field | Meaning |
+|---|---|
+| `done_reason` | `stop`, or `length` when the limit was reached |
+| `prompt_eval_count`, `eval_count` | Tokens read and written |
+| `total_duration`, `prompt_eval_duration`, `eval_duration` | Nanoseconds. `prompt_eval_duration` is the time to the first token. |
+| `localm_samplers` | Which optional samplers were used, in a stream that opened before the header could say it |
+
+A field that could not be measured is left out. `load_duration` is never sent.
+
+The [`X-Localm-*` headers](server-api.md#response-headers) are sent too. They are missing when a stream had to open before
+they were known.
+
+### Tools
+
+Tools work with any chat model, as described in [Tool calling](server-api.md#tool-calling). The model always decides itself
+whether to call one.
+
+- Calls come back in `message.tool_calls`, with `function.name`, `function.arguments` (an object), `function.index` and `id`.
+- A streamed call is a line of its own before the `done` line. `done_reason` is `stop`.
+- Send earlier calls and their `tool` messages back in order. `tool_name` is accepted and not needed.
+
+### JSON output
+
+`"format": "json"` gives one JSON object. A JSON schema gives JSON that fits the schema. The reply ends where the value ends.
+
+These schema keywords are enforced:
+
+- `type`, `enum`, `const`, `anyOf`, `oneOf`, `allOf`, and `$ref` inside the schema (recursion works)
+- objects: `properties`, `required`, `additionalProperties`
+- arrays: `items`, `prefixItems`, `minItems`, `maxItems`
+- strings: `minLength`, `maxLength`, `format` (`date`, `time`, `date-time`, `uuid`)
+- integers: `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`
+
+Properties come in the order the schema lists them. An object has no others unless `additionalProperties` allows it.
+
+Any other keyword, such as `pattern`, `multipleOf`, `not` or limits on a non-integer number, is a `400` that names it. These are
+ignored: `uniqueItems`, other values of `format`, and descriptions such as `title` or `default`.
+
+### Load and unload
+
+Send `/api/chat` without messages, or `/api/generate` without a prompt and images, to load or unload a model:
+
+```bash
+curl http://127.0.0.1:11434/api/generate -H "Authorization: Bearer KEY" \
+  -d '{"model": "Llama-3.2-3B-Instruct-Q4_K_M", "keep_alive": 0}'
+```
+
+- `keep_alive` of 0 (also `"0"` or `"0s"`) unloads the model. Anything else loads it.
+- The reply has `"done": true` and `done_reason` `load` or `unload`.
+- Unloading needs a key with the scope `models:write`. Without any key set up, it is refused.
+- A model in use is a `409` and stays loaded. `"force": true` unloads it anyway and cuts off replies that are being written.
+- A model that another LocaLM serves is a `409` on unload.
+
+On a normal request, a `keep_alive` of 0 unloads the model after the reply. Without `models:write` the model stays loaded, and
+the header `x-localm-keep-alive` says so. Other values are ignored: the setting `idle_unload_seconds` decides how long a
+model stays loaded.
 
 ## Embeddings
 
-`POST /api/embed` takes `input` (a string or a list) and returns `{"model",
-"embeddings", "total_duration"}`, plus `prompt_eval_count` when the backend
-counted the input tokens. `POST /api/embeddings` takes `prompt` and returns
-`{"embedding": [...]}` only. The vectors are whatever the embedding model
-produces; they are not renormalised. A missing `model`, `input` or `prompt` is a
-400, as is `dimensions`; `truncate` is accepted and ignored. An empty `input` list
-returns `{"model", "embeddings": []}` without loading the model, but it still
-refuses `dimensions` and answers 404 for a model that is not registered (a model
-served by another instance and the configured `embedding_model` count as registered).
+Install an embedding model once with `localm setup-embeddings`. Then:
 
-## Listings
+```bash
+curl http://127.0.0.1:11434/api/embed -d '{"model": "MODEL", "input": ["text one", "text two"]}'
+```
 
-- `GET /api/tags` returns `{"models": [...]}`: the registered chat and embedding
-  models (and the startup model when it is not registered), each with
-  `name`, `model`, `size` (the weights' size in bytes, 0 when unreadable),
-  `modified_at` (the weights file's modification time, or
-  `1970-01-01T00:00:00Z` when it cannot be read), `digest` (the recorded SHA-256, or
-  one derived from the model's registry ID, which stays the same across renames;
-  never empty) and `details`: `parent_model` (empty), `format`, `family` (the model's
-  architecture when recorded, else empty), `families` (a list holding `family`,
-  or null), `parameter_size` (the parameter count in the weights' file or
-  folder name, such as `8B`, `8x7B` or `135M`, else empty) and `quantization_level` (the
-  quantization in that name, such as `Q4_K_M`, else empty).
-- `GET /api/ps` returns `{"models": [...]}`: the loaded models, each with the
-  `name`, `model`, `size`, `digest` and `details` of a tag (no `modified_at`),
-  `expires_at` (the idle-unload time, or a date in 2318 when no idle
-  timeout is set) and `context_length` (the loaded window, when known).
-  `size_vram` is not reported.
-- `POST /api/show` takes `model` (or `name`; `verbose` is accepted and ignored)
-  and returns `details`, `model_info` (`general.architecture` and
-  `<architecture>.context_length` when recorded), `modified_at`, `capabilities`
-  (`completion` for a chat model, plus `tools` when its chat template renders
-  tool calls and `thinking` when its chat template is built for a reasoning
-  model, both read from the model file itself and never from its name; `vision`
-  when a projector is present; `embedding` for an embedding model) and empty `modelfile`,
-  `parameters` and `template`. A missing model name is a 400 and an unknown
-  model a 404.
-- `GET /api/version` returns `{"version": "<localm's own version>"}`.
+- `POST /api/embed` takes `input`, a string or a list. It returns `model`, `embeddings`, `total_duration` and, if known,
+  `prompt_eval_count`. With LocaLM's embedding model that count is an estimate.
+- `POST /api/embeddings` takes `prompt` and returns `{"embedding": [...]}`.
+- `dimensions` is a `400`. `truncate` is ignored.
+- The vectors are returned as the model produces them. They are not normalised.
+- An empty `input` list returns an empty `embeddings` list.
 
-## Model management
+## List and inspect models
 
-`POST /api/copy` takes `source` and `destination`, registers a second name for a
-model (an alias, the same file) and returns `{"status": "success"}`. A missing
-field or a destination that is not a usable name (letters, digits, `.`, `_` and
-`-`) is a 400, an unknown source a 404 and a destination that already exists a
-409.
-`POST /api/pull`, `POST /api/push`, `POST /api/create`, `DELETE /api/delete` and
-`POST` or `HEAD /api/blobs/{digest}` answer 501 with the localm equivalent in the
-message: `localm pull`, `localm rm`, or the GUI.
+| Route | Returns |
+|---|---|
+| `GET /api/tags` | `models`: every chat and embedding model with `name`, `model`, `size`, `modified_at`, `digest` and `details` |
+| `GET /api/ps` | `models`: the loaded ones, with `expires_at` and `context_length` in place of `modified_at` |
+| `POST /api/show` | One model, named in `model` or `name`: `details`, `model_info`, `modified_at`, `capabilities` |
+| `GET /api/version` | `{"version": "..."}`, the version of LocaLM |
+
+- `details` holds `format`, `family`, `families`, `parameter_size` (such as `8B`) and `quantization_level` (such as `Q4_K_M`).
+  The last two are read from the file or folder name and are empty when it does not say. `parent_model` is always empty.
+- `digest` is the file's SHA-256 when it is recorded, or else an ID that stays the same when you rename the model.
+- `size` is 0 and `modified_at` is `1970-01-01T00:00:00Z` when the file cannot be read.
+- `expires_at` is when the setting `idle_unload_seconds` unloads the model. If that is 0 (the default), it is a date in 2318.
+- `size_vram` is not reported.
+- `capabilities` can be `completion`, `tools`, `thinking`, `vision` and `embedding`.
+- In `/api/show`, `modelfile`, `parameters` and `template` are empty. `verbose` is ignored.
+
+## Copy a model
+
+`POST /api/copy` with `source` and `destination` gives a model a second name for the same file. Nothing is copied. The name may
+have letters, digits, `.`, `_` and `-`.
+
+## Errors
+
+An error is `{"error": "MESSAGE"}`. A stream that fails after it started ends with such a line.
+
+| Status | Meaning |
+|---|---|
+| `400` | A malformed request, or something LocaLM cannot do for you (see below) |
+| `401`, `403` | The key is missing or wrong, or lacks the scope |
+| `404` | No such model |
+| `409` | The model is in use, or the new name is taken |
+| `413` | The prompt is longer than the context window |
+| `422` | The model cannot do this, for example a reranker asked for embeddings |
+| `500` | The generation failed |
+| `501` | Downloading, creating and deleting models. Use `localm pull` and `localm rm`. |
+| `502` | The model gave an unusable answer |
+| `503` | The model cannot be loaded now |
+
+`/api/generate` refuses these with a `400` that names the field: `suffix`, a `template` without `raw`, a `context` that is not
+empty, and `images` together with `raw`. `/api/chat` ignores `suffix`, `template` and `context`.

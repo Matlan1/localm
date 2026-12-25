@@ -10,7 +10,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Optional
 
-from .base import ToolResult
+from ..run_end import FINISHED, STOPPED, TESTS_FAIL, end_in, end_of, verdict
+from .base import INCOMPLETE, ToolResult, because
 from .files import tool_read_file
 
 # Sentinel: "no explicit scope given, inherit the parent's". A plain None cannot
@@ -72,6 +73,8 @@ def _isolated_verify_cmd(parent: Any, child_cwd: Path):
     Best-effort: a child that cannot be given a verify_cmd should still be
     spawned rather than fail the whole dispatch over this convenience.
     """
+    if getattr(parent, "verify_off", False) is True:
+        return None
     inherited = getattr(parent, "verify_cmd", None)
     if inherited is not None:
         return inherited
@@ -158,6 +161,7 @@ def inherited_child_kwargs(
         parent=parent,
         mode=getattr(parent, "mode", _SessionMode.PRIVACY),
         restricted=getattr(parent, "restricted", False),
+        payer=getattr(parent, "payer", None),
         disabled_tools=getattr(parent, "disabled_tools", frozenset()),
         # A live SKILL.md allowed-tools restriction on the parent narrows the
         # child too, or a skill declaring spawn_agent would delegate its way out
@@ -470,9 +474,6 @@ def tool_spawn_agent(
     # False, so a failed child never counts toward the parent's failure breaker;
     # the child's own text carries the cause, and the summary must not claim an
     # outcome the child did not reach.
-    child_ok = getattr(child, "last_run_ok", True)
-    verdict = ("finished in" if child_ok else
-               "DID NOT COMPLETE its task, stopping after")
     denied = list(getattr(child, "denied_unconfirmed", None) or [])
     note = _override_note_line(child, name)
     if denied:
@@ -480,9 +481,19 @@ def tool_spawn_agent(
         note += f"[sub-agent '{name}': {describe_denied(denied)}]\n\n"
     return ToolResult.success(
         compose(note, untrusted_span(result_text)),
-        summary=f"sub-agent '{name}' {verdict} {turns_used} turn(s)"
+        summary=f"sub-agent '{name}' {verdict(end_of(child))} {turns_used} turn(s)"
                 + (f", {len(denied)} tool call(s) denied" if denied else ""),
+        **agent_facts(end_of(child), turns_used),
     )
+
+
+def agent_facts(end: str, turns: int) -> dict:
+    """The outcome and the reason of a sub-agent that ended with *end* after
+    *turns*."""
+    code = {FINISHED: "agent_finished", TESTS_FAIL: "agent_tests_fail",
+            STOPPED: "agent_stopped"}.get(end, "agent_not_finished")
+    return {"outcome": "" if end in (FINISHED, TESTS_FAIL) else INCOMPLETE,
+            "why": because(code, n=turns)}
 
 
 def _override_note_line(child: Any, name: str) -> str:
@@ -579,9 +590,25 @@ def _drop_empty_child_branch(repo: Path, branch: str, base: str, out: dict) -> N
     out["branch_deleted"] = branch
 
 
-def _finalize_isolated_child(info: dict):
+def unapproved_programs(parent, worktree: Path) -> str:
+    """Why no git may run in a finished child's *worktree*, "" when it may: its
+    git settings now start programs *parent* has no approval for. Without a
+    *parent* nobody approved any."""
+    from .git import git_programs, git_start_note
+    programs = git_programs(worktree)
+    if not programs or (parent is not None and parent.git_programs_allowed(programs, worktree)):
+        return ""
+    return (f"the work was not committed and stays in {worktree}: "
+            f"{git_start_note(programs)} Nobody approved that. Look at that folder's "
+            "git settings before you use git there.")
+
+
+def _finalize_isolated_child(info: dict, parent=None):
     """Teardown closure: commit the child's work, capture its diff, remove its
-    worktree. Runs on the JOB's worker thread; touches no parent state.
+    worktree. Runs on the JOB's worker thread; touches no parent state. A
+    worktree whose git settings start unapproved programs is left as it is
+    (:func:`unapproved_programs`), unless a person approved *parent*'s dispatch,
+    which covers everything the child does.
 
     Branch durable, worktree transient - the same contract dispatch_parallel uses:
     returning a path to a directory we just deleted would be useless, and leaving
@@ -597,6 +624,11 @@ def _finalize_isolated_child(info: dict):
         out: dict = {"branch": info["branch"], "base": base,
                      "worktree": str(worktree), "file_count": 0, "diff": ""}
 
+        refusal = "" if parent is not None and not parent.auto_approve else (
+            unapproved_programs(parent, worktree))
+        if refusal:
+            out["cleanup_warning"] = refusal
+            return out
         msg = f"coder background child '{info['name']}' ({info['run_id']})"
         committed, ok = git_commit_all_in(worktree, msg)
         if not ok:
@@ -749,7 +781,7 @@ def tool_spawn_agent_background(
         job = get_registry().submit(
             lambda: AgentJob(child, full_task, label=name, token=token,
                              fallback=_fallback,
-                             finalize=_finalize_isolated_child(info),
+                             finalize=_finalize_isolated_child(info, _parent_agent),
                              # Attributed to the PARENT's session, not the
                              # child's own agent: the child is an implementation
                              # detail of this call, and the session that asked
@@ -808,13 +840,13 @@ def tool_check_agent_job(cwd: Path, job_id: str) -> ToolResult:
         return ToolResult.success(
             f"sub-agent '{st['label']}' ({job_id}) is still running "
             f"({job.elapsed():.0f}s so far).",
-            summary=f"{job_id}: running")
+            summary=f"{job_id}: running", why=because("job_running"))
 
     result = st.get("result") or {}
     if st.get("error"):
         return ToolResult.success(
             f"sub-agent '{st['label']}' ({job_id}) FAILED: {st['error']}",
-            summary=f"{job_id}: {state}")
+            summary=f"{job_id}: {state}", why=because("agent_failed"))
 
     body = result.get("summary") or "(no output)"
     warn = ("\nwarnings: " + "; ".join(st["warnings"])) if st.get("warnings") else ""
@@ -830,15 +862,13 @@ def tool_check_agent_job(cwd: Path, job_id: str) -> ToolResult:
     # "finished" would be a false ok.
     # The ToolResult itself stays a success - the POLL worked; it is the child
     # that did not - so a poll never counts toward the tool-failure breaker.
-    child_ok = result.get("ok", True)
-    if state == "killed":
-        verdict = "was stopped (kill_shell_job) after"
-    else:
-        verdict = ("finished in" if child_ok else
-                   "DID NOT COMPLETE its task, stopping after")
+    said = ("was stopped (kill_shell_job) after" if state == "killed"
+            else verdict(end_in(result)))
     from localm.textguard import compose, untrusted_span
     return ToolResult.success(
         compose("sub-agent '", untrusted_span(st["label"]),
-                f"' ({job_id}) {verdict} {result.get('turns', 0)} turn(s):\n\n",
+                f"' ({job_id}) {said} {result.get('turns', 0)} turn(s):\n\n",
                 body, warn),
-        summary=f"{job_id}: {state}")
+        summary=f"{job_id}: {state}",
+        why=agent_facts(STOPPED if state == "killed" else end_in(result),
+                        result.get("turns", 0))["why"])

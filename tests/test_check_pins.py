@@ -413,6 +413,46 @@ def test_cuda_linux_source_stale_when_it_lacks_the_pinned_tag(monkeypatch):
     assert row.status == cp.STALE and "fall back to vulkan" in row.detail
 
 
+@pytest.mark.parametrize("releases, status, latest", [
+    ([("b99990", 1, "bin-win-rocm-10.0-x64.zip"), ("b99980", 3, "bin-ubuntu-x64.tar.gz")],
+     "CURRENT", None),
+    ([("b99990", 1, "bin-ubuntu-x64.tar.gz"), ("b99980", 3, "bin-ubuntu-rocm-10.4-x64.tar.gz")],
+     "BEHIND", "b99980"),
+    ([("b99990", 1, "bin-ubuntu-rocm-10.4-x64.tar.gz"),
+      ("b99980", 3, "bin-ubuntu-rocm-10.4-x64.tar.gz")], "STALE", "b99990"),
+    ([("b100", 1, "bin-ubuntu-rocm-10.4-x64.tar.gz")], "CURRENT", None),
+])
+def test_linux_rocm_build_is_behind_only_when_upstream_publishes_one_again(
+        monkeypatch, releases, status, latest):
+    pinned = cp._read_const("localm/setup_llama/pins.py", r'^_HIP_LINUX_TAG = "([^"]+)"')
+    _router(monkeypatch, {"llama.cpp/releases?per_page": [
+        _rel(t, d, assets=[f"llama-{t}-{n}"]) for t, d, n in releases],
+                          f"llama.cpp/releases/tags/{pinned}": _rel(pinned, 10)})
+    row = next(s for s in cp.build_registry() if s.name == "Linux ROCm llama.cpp build").check(NOW)
+    assert (row.status, row.pinned, row.latest) == (getattr(cp, status), pinned, latest or pinned)
+
+
+def test_the_checksum_row_looks_the_linux_rocm_archive_up_under_its_own_release(monkeypatch, tmp_path):
+    (tmp_path / "localm" / "setup_llama").mkdir(parents=True)
+    names = {"b1": "llama-b1-bin-win-cpu-x64.zip", "b5": "llama-b5-bin-ubuntu-rocm-10.0-x64.tar.gz"}
+    table = "".join(f'    "{n}": "{"a" * 64}",\n' for n in names.values())
+    (tmp_path / "localm" / "setup_llama" / "pins.py").write_text(
+        '_PINNED_TAG = "b1"\n_ROCM_TAG = "b2"\n_ROCM_CPU_TAG = "b3"\n_MACOS_X64_TAG = "b4"\n'
+        '_HIP_LINUX_TAG = "b5"\n_UPSTREAM_REPO = "o/r"\n_CUDA_LINUX_REPO = "o/c"\n'
+        f"_PINNED_FALLBACK_SHA256 = {{\n{table}}}\n"
+        f'_CUDA_LINUX_PINNED_SHA256 = {{\n    "llama-b1-bin-ubuntu-cuda-x64.tar.gz": "{"a" * 64}",\n}}\n',
+        encoding="utf-8")
+    monkeypatch.setattr(cp, "REPO", tmp_path)
+
+    def assets(*names_):
+        return {"assets": [{"name": n, "digest": "sha256:" + "a" * 64} for n in names_]}
+    _router(monkeypatch, {"o/r/releases/tags/b1": assets(names["b1"]),
+                          "o/r/releases/tags/b5": assets(names["b5"]),
+                          "o/c/releases/tags/b1": assets("llama-b1-bin-ubuntu-cuda-x64.tar.gz")})
+    row = _checksum_row()
+    assert (row.status, row.detail[:2]) == (cp.CURRENT, "3 "), row
+
+
 def _cuda_linux_table():
     text = cp._read_text("localm/setup_llama/pins.py")
     return dict(cp._ASSET_ENTRY_RE.findall(cp._CUDA_LINUX_TABLE_RE.search(text).group(1)))
@@ -734,22 +774,25 @@ def test_a_fourth_component_bump_of_a_cuda_wheel_is_seen(monkeypatch):
     assert row.status == cp.BEHIND and newer in row.detail
 
 
+_BLOCKER = {"vendored marked": ("2026-12-31", "a reason long enough to be read by somebody")}
+
+
 def test_an_accepted_blocker_turns_a_stale_row_into_blocked_until_it_expires():
     rows = [cp.Row(name="vendored marked", status=cp.STALE, detail="56 newer release(s)")]
-    cp.apply_blockers(rows, NOW)
+    cp.apply_blockers(rows, NOW, _BLOCKER)
     assert rows[0].status == cp.BLOCKED and "accepted until" in rows[0].detail and "56 newer" in rows[0].detail
     assert cp.exit_code(rows) == cp.EXIT_OK
 
 
 def test_an_expired_blocker_is_stale_again():
     rows = [cp.Row(name="vendored marked", status=cp.STALE)]
-    cp.apply_blockers(rows, dt.datetime(2027, 6, 1, tzinfo=dt.UTC))
+    cp.apply_blockers(rows, dt.datetime(2027, 6, 1, tzinfo=dt.UTC), _BLOCKER)
     assert rows[0].status == cp.STALE and cp.exit_code(rows) == cp.EXIT_STALE
 
 
 def test_a_blocker_never_hides_a_row_that_is_not_stale_or_behind():
     rows = [cp.Row(name="vendored marked", status=cp.UNKNOWN), cp.Row(name="vendored marked", status=cp.INCONSISTENT)]
-    cp.apply_blockers(rows, NOW)
+    cp.apply_blockers(rows, NOW, _BLOCKER)
     assert [r.status for r in rows] == [cp.UNKNOWN, cp.INCONSISTENT]
 
 
@@ -892,7 +935,7 @@ def test_an_unreadable_release_listing_is_unknown_for_the_checksums(monkeypatch)
 def test_an_empty_or_missing_checksum_table_is_inconsistent_not_current(monkeypatch, tmp_path):
     (tmp_path / "localm" / "setup_llama").mkdir(parents=True)
     head = "\n".join(['_PINNED_TAG = "b1"', '_ROCM_TAG = "b2"', '_ROCM_CPU_TAG = "b3"',
-                      '_MACOS_X64_TAG = "b4"',
+                      '_MACOS_X64_TAG = "b4"', '_HIP_LINUX_TAG = "b5"',
                       '_UPSTREAM_REPO = "o/r"', ''])
     monkeypatch.setattr(cp, "REPO", tmp_path)
     for body in ("_PINNED_FALLBACK_SHA256 = {\n}\n", "# no table here\n"):

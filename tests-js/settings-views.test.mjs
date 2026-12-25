@@ -21,12 +21,14 @@ function fields(view, custom, help = "full") {
     F("n_ctx", "Engine", { widget: "number", default: 4096 }),
     F("idle_unload_seconds", "Engine", { widget: "number", default: 0 }),
     F("temperature", "Chat", { widget: "number", default: 0.8 }),
+    F("chat_system_prompt", "Chat"),
     F("port", "Server", { widget: "number", default: 8642 }),
     F("bind_host", "Server"),
     F("net_mode", "Network", { widget: "select", options: ["off", "ask"], default: "ask" }),
     F("mode", "Privacy", { widget: "select", options: ["privacy", "full"], default: "privacy" }),
     F("update_allow_prerelease", "Updates", { widget: "toggle", default: false }),
     F("voice_stt_language", "Voice"),
+    F("memory_enabled", "Privacy", { widget: "toggle", default: true }),
     F("comfy_target", "Media", { widget: "select", options: ["own", "user"], default: "own" }),
   ];
   if (view !== undefined) {
@@ -155,8 +157,8 @@ test("every card of index.html is an item, holds items, or is a notice", async (
 test("Basic shows its settings, keeps the others back and says how many", async () => {
   const { shown, group, groups, $ } = await setup({ view: "basic" });
 
-  assert.ok(shown("f:idle_unload_seconds"));
-  assert.ok(shown("f:temperature"));
+  assert.ok(shown("s:idle") && !shown("f:idle_unload_seconds"));
+  assert.ok(shown("s:style") && !shown("f:temperature"));
   assert.equal(shown("f:n_ctx"), false);
   assert.equal(shown("r:perf-load"), false, "a card without a Basic setting is gone");
   assert.equal(groups().includes("media"), false, "a section with nothing in it is not offered");
@@ -183,12 +185,15 @@ test("the number of further settings is the number that Advanced adds", async ()
   assert.equal($("settings-view-foot").hidden, true);
 });
 
-test("dictation is in Basic only while its plugin is active", async () => {
+test("dictation and memory are in Basic only while their plugin is active", async () => {
   const off = await setup({ view: "basic" });
+  assert.ok(off.item("f:memory_enabled").classList.contains("view-hidden"));
   assert.ok(off.item("f:voice_stt_language").classList.contains("view-hidden"));
 
   const on = await setup({ view: "basic",
-    plugins: [{ name: "voice", active: true, installed: true, enabled: true }] });
+    plugins: ["voice", "memory"].map((name) => ({ name, active: true, installed: true, enabled: true })) });
+  on.group("privacy");
+  assert.ok(on.shown("f:memory_enabled"));
   on.group("plugins");
   assert.ok(on.shown("f:voice_stt_language"));
   assert.equal(on.doc.querySelector(".voice-model-setup-box").classList.contains("view-hidden"), false,
@@ -234,7 +239,7 @@ test("a caller who may not store it keeps the view in this browser", async () =>
 
   const again = await setup({ seedLocalStorage: { "localm.settingsView": kept } });
   assert.equal(again.shown("f:n_ctx"), false);
-  assert.ok(again.shown("f:temperature"));
+  assert.ok(again.shown("s:style"));
   assert.equal(again.$("settings-help").value, "short");
 });
 
@@ -242,14 +247,17 @@ test("a search finds every setting in every view and marks what is outside it", 
   for (const view of ["basic", "advanced", "custom"]) {
     const { doc, shown, search, item } = await setup({ view, custom: ["f:mode"] });
     const all = [...doc.querySelectorAll("#settings-content [data-field-key]")]
-      .filter((n) => n.dataset.viewItem);
+      .filter((n) => n.dataset.viewItem && !n.dataset.simpleFor);
+    // A setting is found as itself, or as its simple form where the view has that.
+    const form = (key) => view === "basic"
+      && doc.querySelector(`[data-simple-for~="${key}"]:not(.filter-hidden)`);
     for (const node of all) {
       const name = node.dataset.viewItem;
       for (const q of [node.dataset.fieldKey, node.querySelector("label").textContent,
         (node.querySelector(".sub") || {}).textContent]) {
         if (!q) continue;
         search(q);
-        assert.ok(shown(name), `${view}: "${q}" finds ${name}`);
+        assert.ok(shown(name) !== !!form(node.dataset.fieldKey), `${view}: "${q}" finds ${name} once`);
       }
     }
     search("n_ctx");
@@ -312,21 +320,23 @@ test("an unsaved edit stays visible in every view until it is saved", async () =
 });
 
 test("Custom without a tick says what to do and can start from Basic", async () => {
-  const { press, shown, $, doc } = await setup({ view: "basic" });
+  const { win, press, shown, $, doc } = await setup({ view: "basic" });
 
   press("custom");
   assert.match($("settings-view-note").textContent, /Nothing chosen yet/);
-  assert.equal(shown("f:temperature"), false);
+  assert.equal(shown("s:style"), false);
   assert.equal(cards(doc).length, 0,
     "no card is left without its settings");
   assert.equal($("settings-view-foot").hidden, true);
   $("settings-view-note").querySelector("button").click();
   assert.equal(doc.activeElement.dataset.view, "custom", "the keyboard focus is not lost");
   await drain();
-  assert.ok(shown("f:temperature") && shown("f:net_mode") && shown("r:theme"));
+  assert.ok(shown("s:style") && shown("f:net_mode") && shown("r:theme"));
   const last = PATCHES[PATCHES.length - 1];
   assert.equal(last.settings_view, "custom");
-  assert.equal(last.settings_custom.length, 29);
+  runScript(win, "window.__basic = [...SETTINGS_BASIC];");
+  assert.ok(win.__basic.includes("s:style"));
+  assert.deepEqual([...last.settings_custom].sort(), [...win.__basic].sort());
 });
 
 test("Edit shows every setting with a tick box, locked, and Done stores the ticks", async () => {
@@ -524,7 +534,10 @@ test("the texts on cards follow the length too, and what is about to be sent alw
   const visible = withStyles(doc);
   const text = (key) => doc.querySelector(`#view-settings .sub[data-i18n="${key}"]`);
   assert.equal(visible(text("settings.changelog.help")), false);
-  for (const key of ["settings.bug.attach.warning", "settings.bug.reviewHelp", "settings.bug.sendAnywayHelp"]) {
+  for (const id of ["bug-review-help", "bug-review-chars"]) {
+    assert.equal($(id).classList.contains("setting-help"), false, `${id} is never shortened or hidden`);
+  }
+  for (const key of ["settings.bug.attach.warning", "settings.bug.sendAnywayHelp"]) {
     assert.ok(text(key), key);
     assert.equal(text(key).classList.contains("setting-help"), false, `${key} is never shortened or hidden`);
   }

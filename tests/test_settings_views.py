@@ -97,6 +97,33 @@ def test_a_text_that_is_no_name_of_a_setting_is_refused(bad):
         ss.validate_update({"settings_custom": [bad]})
 
 
+def _simple_forms():
+    """The simple forms of the page, by name, as their source text."""
+    static = Path(ss.__file__).parent / "plugins" / "gui" / "static"
+    js = (static / "app" / "settings-simple.js").read_text(encoding="utf-8")
+    table = re.search(r"const SIMPLE_FORMS = \[(.*?)\n\];", js, re.S).group(1)
+    return {re.search(r'name: "(\w+)"', form).group(1): form
+            for form in re.split(r"\n  \},\n", table) if "name:" in form}
+
+
+def test_a_simple_form_saves_only_what_the_server_takes():
+    """The forms name settings and values by hand: each must be one the server saves
+    unchanged, and each setting's shipped value must be one of its form's choices."""
+    import json
+    choices = {}
+    for form in _simple_forms().values():
+        block = re.search(r"choices: \{(.*?)\n    (?:\},|now|also|other)|choices: (.*)", form, re.S).group(0)
+        for key, value in re.findall(r'(\w+): (null|true|false|[\d.]+|"\w+")', block):
+            choices.setdefault(key, []).append(json.loads(value))
+    assert {"n_ctx", "n_gpu_layers", "mtp_enabled", "idle_unload_seconds",
+            "model_autoswitch", "temperature", "max_tokens"} <= set(choices)
+    for key, values in choices.items():
+        for value in values:
+            sent = cfg.DEFAULT_CONFIG[key] if value is None else value
+            assert ss.validate_update({key: sent}) == {key: sent}
+        assert None in values or cfg.DEFAULT_CONFIG[key] in values
+
+
 def test_every_name_of_the_basic_view_is_on_the_page():
     """The Basic list is written by hand: a renamed setting or card must not silently
     drop out of it."""
@@ -109,9 +136,10 @@ def test_every_name_of_the_basic_view_is_on_the_page():
 
     known = {f"f:{f.key}" for f in ss.CORE_FIELDS if f.widget != ss.Widget.HIDDEN}
     known |= {f"t:{f.key}" for f in ss.TTS_FIELDS if f.gui}
+    known |= {f"s:{name}" for name in _simple_forms()}
     known |= set(re.findall(r'data-view-item="([^"]+)"', page))
     known |= set(re.findall(r'dataset\.viewItem = "([^"]+)"', page))
-    assert len(basic) == len(set(basic)) and 20 <= len(basic) <= 30
+    assert len(basic) == len(set(basic)) and 20 <= len(basic) <= 40
     assert set(basic) - known == set()
 
 

@@ -80,8 +80,18 @@ class TestLoad:
                          "mmap": None, "adapters": [], "encoder_decoder": False,
                          "encoder_input_limit": 0, "diffusion": False,
                          "parallel_slots": 1, "parallel_note": "",
-                         "speculation": None, "context": None}
+                         "speculation": None, "context": None, "samplers": []}
         assert w._loaded is True
+
+    def test_load_reports_the_sampler_families_of_the_model(self, tmp_path):
+        w = _worker(str(tmp_path / "m.gguf"))
+        llm = _StubLlm()
+        llm.sampler_families = ("dry", "xtc")
+        module = MagicMock()
+        module.LlamaCpp.return_value = llm
+        with patch("localm.inference.backends.llamacpp._loader.load_lib"), \
+             patch.dict(sys.modules, {"localm.inference.backends.llamacpp": module}):
+            assert w.load()["samplers"] == ["dry", "xtc"]
 
     def test_load_passes_through_weight_placement_from_llamacpp(self, tmp_path):
         """GgufWorker is the only process that can see llama.cpp's own

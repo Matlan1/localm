@@ -11,6 +11,8 @@ import os
 from pathlib import Path
 from typing import Callable, Optional
 
+from localm.debuglog import logger
+
 Say = Callable[[str], None]
 
 
@@ -44,13 +46,13 @@ def prepare(root: Path, update_id: str, uv: str, *, say: Say) -> int:
 
 
 def _prepare(root: Path, update_id: str, uv: str, say: Say) -> dict:
-    from localm import updater, updater_components as uc, updater_runtime as ur
+    from localm import updater, updater_components as uc
     from localm.update_mechanism import steps_update
     tree = Path(__file__).resolve().parents[2]
     out: dict = {"format": steps_update.FORMAT, "torch": [], "uv": None, "parts": [], "kept": [], "notes": []}
     plans = {p["name"]: p for p in uc.plan(tree, root, deep=True)}
-    out["notes"] += [p["note"] for p in plans.values() if p["note"] and not p["update"]]
-    runtime = ur.plan(tree, root)
+    out["notes"] += uc.remarks(plans.values())
+    runtime = _runtime_plan(tree, root)
     if runtime["note"] and not runtime["reprovision"]:
         out["notes"].append(runtime["note"])
     env = updater._deps_env(root)
@@ -70,6 +72,39 @@ def _prepare(root: Path, update_id: str, uv: str, say: Say) -> dict:
     if plans["comfyui"]["update"]:
         out["parts"].append(_prepare_comfyui(root, update_id, plans["comfyui"], say))
     return out
+
+
+def _runtime_plan(tree: Path, root: Path) -> dict:
+    """``updater_runtime.plan`` of this update. The answer about the graphics cards
+    counts only while the installed runtime finds no device itself."""
+    from localm import setup_llama as sl, updater_runtime as ur
+    from localm.setup_llama import card_family
+    plan = ur.plan(tree, root, updating=True)
+    if not (plan["reprovision"] and (plan.get("away") or plan.get("foreign"))):
+        return plan
+    installed = plan.get("replaces") or plan["backend"]
+    if plan.get("away") or not card_family.lacks_kernels(installed):
+        works, _why = ur._runtime_loads(ur.runtime_lib(root), installed, sl)
+        if works:
+            return ur.plan(tree, root, updating=True, finds_device=True)
+    return plan
+
+
+def other_runtime_note() -> str:
+    """What the question of an update says when the update exchanges the runtime for the
+    graphics card of this machine, else "". Can take seconds: the installed runtime is
+    loaded once. Never raises."""
+    from localm import card_fit, hwdetect, runtime_choice, updater
+    try:
+        root = updater.repo_root()
+        if not _runtime_plan(root, root).get("card"):
+            return ""
+        det = hwdetect.detect()
+        return (f"Your {card_fit._name(det, runtime_choice.main_vendor(det))} needs another runtime "
+                "than the one installed. The update brings it along.")
+    except Exception as e:  # noqa: BLE001 - the question is asked without it
+        logger.warning("could not tell whether the update exchanges the runtime: %s", e)
+        return ""
 
 
 def _located(root: Path, folder: Path) -> str:
@@ -105,6 +140,15 @@ def _prepare_runtime(root: Path, update_id: str, plan: dict, out: dict, say: Say
     from localm.update_mechanism import job, steps
     live = Path(os.path.realpath(ur.runtime_lib(root)))
     folder, backend = live.parent, plan["backend"]
+    if plan.get("away") and ur._runtime_loads(live, "cpu", sl)[0]:
+        kept = f"kept the {backend} runtime {plan['current']}: no graphics card it can use is in this PC now."
+        out["notes"].append(
+            f"{kept} When the card is back: localm setup-llama --backend {backend} --force"
+            if plan["away"] == backend else
+            f"{kept} For the card that is here: localm setup-llama --backend {plan['away']} --force")
+        out["kept"].append({"backend": backend, "kept": plan["current"] or "",
+                            "target": plan["target"], "why": ur.NO_CARD})
+        return None
     why = steps.unsettled(folder, wait_s=steps.SETTLE_WAIT_S)
     if why:
         raise PrepareFailed(f"the native runtime cannot be replaced now: {why}")
@@ -129,19 +173,24 @@ def _prepare_runtime(root: Path, update_id: str, plan: dict, out: dict, say: Say
                 staged, backend, built, plan["target"], plan["pins"], after=True):
             raise PrepareFailed(f"setup-llama provided the {sl._provisioned_backend(staged)} "
                                 f"runtime {built}, not {backend} {plan['target']}")
+        if plan.get("foreign"):
+            out["notes"].append(plan["note"])
         return part
     job.discard(folder, update_id)
     if code != sl.BUILD_UNUSABLE_EXIT:
         raise PrepareFailed(f"the {backend} runtime {plan['target']} could not be fetched: {last}")
-    loads, why_not = ur._runtime_loads(live, backend, sl)
-    if not loads and not plan.get("replaces"):
+    foreign = plan.get("foreign")
+    loads, why_not = ur._runtime_loads(live, "cpu" if foreign else backend, sl)
+    if not loads and (foreign or not plan.get("replaces")):
         raise PrepareFailed(f"the {backend} runtime {plan['target']} does not work here ({last}), "
                             f"and the installed one does not work with the new version "
                             f"({why_not})")
-    out["notes"].append(f"kept the {backend} runtime {plan['current']}: this release's "
+    out["notes"].append(f"kept the {plan['replaces'] if foreign else backend} runtime "
+                        f"{plan['current']}: this release's {backend + ' ' if foreign else ''}"
                         f"{plan['target']} did not work here ({last})")
-    out["kept"].append({"backend": backend, "kept": plan["current"] or "",
-                        "target": plan["target"], "why": last})
+    out["kept"].append({"backend": plan["replaces"] if foreign else backend,
+                        "kept": plan["current"] or "",
+                        "target": foreign or plan["target"], "why": last})
     return None
 
 
@@ -221,7 +270,7 @@ def _prepare_comfyui(root: Path, update_id: str, plan: dict, say: Say) -> dict:
         job.own_part(root, update_id, folder)
         prepared = mcu.prepare(steps.Place(folder, update_id), folder, repo=mcu.COMFYUI_REPO,
                                target=mcu.COMFYUI_PINNED_COMMIT, version=None, reinstall=True,
-                               on_progress=say, say=say)
+                               on_progress=say, say=say, keep_torch=True)
     except mcu.PrepareError as e:
         raise PrepareFailed(f"the managed ComfyUI could not be prepared: {e}") from e
     finally:
@@ -239,6 +288,7 @@ def record(old: str, new: str, kept: list) -> list:
     runtimes *kept* (``steps_update.Run.kept``). Returns one line per record that could not be written."""
     from localm import install_manifest, updater, updater_parts, updater_runtime as ur
     from localm import setup_llama as sl
+    from localm.setup_llama.card_family import note_cards
     root = updater.repo_root()
     lib = ur.runtime_lib(root)
     problems: list = []
@@ -255,6 +305,9 @@ def record(old: str, new: str, kept: list) -> list:
         attempt("the kept runtime", lambda e=entry: ur._record_kept(
             lib, e["backend"], e["kept"], e["target"], e["why"]))
     backend, build = sl._provisioned_backend(lib), sl._provisioned_build(lib)
+    if backend:
+        attempt("the record of the graphics cards",
+                lambda: note_cards(lib, backend, chosen=False))
     if backend and build:
         attempt("the runtime history", lambda: sl._record_runtime_history(backend, build))
     return problems

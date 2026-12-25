@@ -86,8 +86,8 @@ uv_manual_hint() {  # the manual uv-install command; used from two call sites be
 }
 # The uv release this setup installs; its installer script runs only when its
 # sha256 matches UV_INSTALLER_SHA256.
-UV_INSTALLER_VERSION="0.13.16"
-UV_INSTALLER_SHA256="dfc0f16c69c46a5c94a153d6f77c36705a272dbb98b0ec6ce5dcfc0d6bf3742a"
+UV_INSTALLER_VERSION="0.13.17"
+UV_INSTALLER_SHA256="36f357cce9558b7679f91d20c67afb0f8d48f5d782c377683ce72bf85f1142bc"
 file_sha256() {  # file_sha256 FILE  ->  prints the hex sha256, or nothing when no hashing tool exists
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
   elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d' ' -f1
@@ -96,7 +96,9 @@ file_sha256() {  # file_sha256 FILE  ->  prints the hex sha256, or nothing when 
 }
 fetch_uv_installer() {  # fetch_uv_installer DEST  ->  0 only when DEST holds the checksum-verified installer
   local dest="$1" got
-  if ! curl -fsSL -o "$dest" "https://github.com/astral-sh/uv/releases/download/${UV_INSTALLER_VERSION}/uv-installer.sh"; then
+  if ! curl -fsSL -o "$dest" "https://github.com/astral-sh/uv/releases/download/${UV_INSTALLER_VERSION}/uv-installer.sh" 2>"$dest.err"; then
+    UV_FETCH_ERROR="$(cat "$dest.err" 2>/dev/null || true)"
+    printf '%s\n' "$UV_FETCH_ERROR" >&2
     say "  [!] Could not download the uv ${UV_INSTALLER_VERSION} installer."
     return 1
   fi
@@ -195,14 +197,80 @@ offer_report() {  # offer_report "summary" "detail"
   # (report-issue.sh), which works even though setup did not finish (it needs no
   # working install). The caller still exits non-zero afterwards - reporting never
   # masks the failure ("we do not hide problems"). Skipped in --yes mode (no prompt).
-  local here ans
-  here="$(cd "$(dirname "$0")" && pwd)"
+  local here="$PWD" ans shown
   [ -f "$here/report-issue.sh" ] || return 0
-  [ "$YES" = 1 ] && return 0
+  if [ "$YES" = 1 ]; then
+    shown="$here/report-issue.sh"
+    # Quoted only where the shell would otherwise split or read the path.
+    case "$shown" in *[!A-Za-z0-9_./+-]*) shown="\"$shown\"" ;; esac
+    say "  If running setup again does not help, please send a report:  bash $shown"
+    return 0
+  fi
   # SETUP-Q: report-problem
   ans="$(ask "  Report this problem to the maintainer (no GitHub account needed)? [Y/n]: " Y)"
   case "$ans" in [Nn]*) return 0 ;; esac
   bash "$here/report-issue.sh" --summary "$1" --detail "$2" || true
+}
+
+# ---- a step that fails ------------------------------------------------------
+# The output of a failed step is kept here for report-issue, and by setup-llama.
+FAILLOG=".localm-setup-failure.log"
+STEP_FAILED=0
+export LOCALM_SETUP_FAILURE_LOG="$PWD/$FAILLOG"
+record_text() {  # record_text STEP CODE TEXT  ->  keeps text captured by this script
+  { printf '=== setup step: %s\nwhen: %s\nexit code: %s\n\n%s\n\n' \
+      "$1" "$(date +%Y-%m-%dT%H:%M:%S%z)" "$2" "$3" >> "$FAILLOG"; } 2>/dev/null \
+    || say "  This step's output could not be recorded."
+}
+# uv_step NAME offer|no-offer|quiet ARGS...  ->  runs `uv ARGS`; 0 when it worked.
+# After a failure scripts/setup_failure.py names the cause; the step is tried
+# again when it says so or when the person answers yes. "offer" means setup offers
+# the report next; "quiet" shows nothing unless it fails.
+GAVE_UP=""   # the uv steps given up, for the closing lines
+gave_up() { GAVE_UP="${GAVE_UP:+$GAVE_UP, }${1#Installing }"; return 1; }
+uv_step() {
+  local name="$1" how="$2" flags="" again="" rc retry asked=0
+  shift 2
+  case "$how" in
+    no-offer) flags="--no-offer" ;;
+    quiet)    flags="--no-offer --quiet" ;;
+  esac
+  [ "$YES" = 1 ] && flags="$flags --yes"
+  while : ; do
+    rc=0
+    if .venv/bin/python -I -S scripts/setup_failure.py probe >/dev/null 2>&1; then
+      # shellcheck disable=SC2086
+      .venv/bin/python -I -S scripts/setup_failure.py run --log "$FAILLOG" --step "$name" \
+        $again $flags -- uv "$@" || rc=$?
+    else
+      if [ "$how" = quiet ]; then
+        # shellcheck disable=SC2086
+        uv "$@" >/dev/null 2>&1 || rc=12
+      else
+        # shellcheck disable=SC2086
+        uv "$@" || rc=12
+      fi
+      [ "$rc" = 0 ] || record_text "$name" "?" "This step's output could not be recorded."
+    fi
+    [ "$rc" = 0 ] && return 0
+    STEP_FAILED=1
+    case "$rc" in
+      10) again="--again"; continue ;;
+      13) exit 130 ;;
+      14) unset UV_SYSTEM_CERTS; again="--again"; continue ;;
+    esac
+    [ "$YES" = 1 ] && { gave_up "$name"; return; }
+    asked=$((asked + 1))   # input that has ended reads as Enter: stop at 10
+    [ "$asked" -le 10 ] || { gave_up "$name"; return; }
+    if [ "$rc" = 11 ]; then
+      # SETUP-Q: step-retry
+      retry="$(ask "  Try again? [Y/n]: " Y)"
+    else
+      # SETUP-Q: step-retry-unsure
+      retry="$(ask "  Try again? [y/N]: " N)"
+    fi
+    case "$retry" in [Yy]*) ;; *) gave_up "$name"; return ;; esac
+  done
 }
 
 # ---- uninstall ----------------------------------------------------------------
@@ -343,6 +411,12 @@ if [ "$UNINSTALL" = 1 ]; then
 fi
 
 # ---- LocaLM is already set up here: install again, uninstall, or cancel -------
+# LOCALM_SETUP_REPAIR makes the uv steps look for half-installed packages: set
+# for an install again / repair and for a resumed setup.
+unset LOCALM_SETUP_REPAIR
+if [ -f .localm-install.json ] || [ -f .venv/.localm-venv ] || [ -x .venv/bin/localm ]; then
+  export LOCALM_SETUP_REPAIR=1
+fi
 if [ "$YES" != 1 ] && { [ -f .localm-install.json ] || [ -f .venv/.localm-venv ]; }; then
   say "  LocaLM is already set up in this folder. What would you like to do?"
   say "    [1] Install again / repair - your chats, settings and models are kept"
@@ -446,6 +520,7 @@ if [ -f "$JOURNAL" ]; then
     OPEN_STEP="${jopen%%$(printf '\t')*}"
     OPEN_STEPS="${jopen#*$(printf '\t')}"
     RESUMING=1
+    export LOCALM_SETUP_REPAIR=1
     say ""
     if [ -n "$jlast" ]; then
       say "  A previous setup in this folder stopped after '$jlast'${OPEN_STEP:+, while running '$OPEN_STEP'}."
@@ -598,6 +673,7 @@ if [ "$uv_present" != 1 ]; then
     say ""
     say "  uv was not installed. Install it yourself, then re-run setup.sh:"
     uv_manual_hint
+    record_text "Installing uv" "1" "${UV_FETCH_ERROR:-The uv installer could not be verified.}"
     offer_report "localm setup could not install uv" "setup.sh refused the uv installer: it could not be downloaded or did not match its pinned checksum."
     exit 1
   fi
@@ -642,8 +718,14 @@ if [ "$CONTAINED" != 1 ]; then UVEXE="$(command -v uv || true)"; fi
 # SAME vendor priority as hwdetect.py's VENDORS ("nvidia", "amd", "intel"):
 # nvidia-smi first, so leftover ROCm tooling on an NVIDIA box never shadows the
 # real GPU.
+nvidia_smi_has_no_card() {  # true when nvidia-smi itself says there is no NVIDIA GPU
+  case "$(timeout 5 nvidia-smi -L 2>&1 || true)" in
+    *"o devices were found"*|*"couldn't communicate with the NVIDIA driver"*) return 0 ;;
+  esac
+  return 1
+}
 detect_gpu() {
-  if command -v nvidia-smi >/dev/null 2>&1; then
+  if command -v nvidia-smi >/dev/null 2>&1 && ! nvidia_smi_has_no_card; then
     echo cuda
   elif command -v rocminfo >/dev/null 2>&1 || command -v rocm-smi >/dev/null 2>&1 || [ -d /opt/rocm ]; then
     echo rocm
@@ -721,14 +803,30 @@ create_venv() {
     say ""
     if [ "$YES" = 1 ]; then
       say "  Setup aborted (--yes mode cannot wait for retry). Please stop processes and try again."
+      record_text "Creating .venv" "1" "$errtext"
+      offer_report "localm setup could not create the environment" "uv venv failed during setup."
       exit 1
     fi
     # SETUP-Q: venv-retry
     retry="$(ask "  Try again? [Y/n]: " Y)"
-    case "$retry" in [Nn]*) say "  Setup aborted."; exit 1 ;; esac
+    case "$retry" in
+      [Nn]*)
+        say "  Setup aborted."
+        record_text "Creating .venv" "1" "$errtext"
+        offer_report "localm setup could not create the environment" "uv venv failed during setup."
+        exit 1 ;;
+    esac
   done
 }
 
+# A .venv file can point uv at another environment.
+if [ -f .venv ]; then
+  say ""
+  say "  [!] .venv in this folder is a file, not a folder. Setup stops so that the"
+  say "      environment it may point to is not changed. Move or delete the file,"
+  say "      then run setup again."
+  exit 1
+fi
 if [ "$RESUMING" = 1 ] && step_was_open venv && [ -d .venv ] && ! is_our_venv; then
   step_begin venv
   say ""
@@ -918,22 +1016,22 @@ say "  Installing localm into .venv ..."
 # the create_venv retry loop above. Do not copy it back here.
 # The packages come from the uv.lock in this folder (exact versions, each file
 # checked against its sha256); localm.setup_spec install-args says how.
-install_localm_packages() {
+install_localm_packages() {  # $@ = how uv is run
   local insargs
   if insargs="$(.venv/bin/python -m localm.setup_spec install-args "${EXTRAS}")"; then
     # shellcheck disable=SC2086
-    uv $insargs
+    "$@" $insargs
   else
     say "  [!] Installing the newest versions the project allows instead of the locked set."
-    uv pip install -p .venv -e ".[${EXTRAS}]"
+    "$@" pip install -p .venv -e ".[${EXTRAS}]"
   fi
 }
-install_localm_packages || {
+install_localm_packages uv_step "Installing localm" offer || {
   say "  [!] Installing localm failed - see the error above."
   say "      If a LocaLM program is still running from this folder, close it, run setup.sh again"
   say "      and pick [1] Install again / repair. Until then this folder is partly updated."
   say "      Your chats, settings and models are untouched."
-  offer_report "localm install failed during setup" "installing localm and its packages failed - see the error output above."
+  offer_report "localm install failed during setup" "installing localm and its packages failed."
   exit 1
 }
 if [ "${LEFTUPDATE:-0}" = 1 ]; then
@@ -959,7 +1057,7 @@ if [ ! -x .venv/bin/localm ]; then
   # fix), and the rest of this script does not depend on the entry point (see the
   # block comment above). Without this guard, a non-zero retry under
   # `set -euo pipefail` kills setup mid-way and that warning never prints.
-  install_localm_packages || true
+  install_localm_packages uv || true
   if [ ! -x .venv/bin/localm ]; then
     say ""
     say "  [!!] .venv/bin/localm is STILL missing after a retry."
@@ -990,13 +1088,13 @@ if [ "$RESUMING" = 1 ] && step_was_open native-runtime; then
 fi
 # (The PyTorch/transformers stack is installed further down, AFTER the backend
 # pick, so the HF torch variant can FOLLOW the chosen runtime - see SETUP-1.)
-uv pip install -p .venv -e ./runtime >/dev/null 2>&1 || true
+uv_step "Installing the runtime package" quiet pip install -p .venv -e ./runtime || true
 
 # ---- provision the native library (official llama.cpp prebuilt) -------------
 # The RECOMMENDED backend comes from the SAME tested policy the Windows installer
 # uses (`python -m localm.hwdetect` -> "<vendor> <backend>"), so the two installers
 # can never drift: NVIDIA -> cuda (self-contained on both OSes), AMD -> hip when a
-# system ROCm/HIP toolkit is detected present, else vulkan (on Windows the pick
+# system ROCm 7 or newer is installed, else vulkan (on Windows the pick
 # follows the card's chip and needs no toolkit), Intel -> sycl on
 # Windows (self-contained) or vulkan on Linux (sycl there needs a separate
 # oneAPI install), Apple Silicon -> metal, no GPU -> cpu.
@@ -1027,11 +1125,13 @@ fi
 # Plain-language opt-out before the numbered menu below: on Enter that menu
 # defaults to REC, so a GPU box would otherwise fetch and load-test a GPU
 # runtime by default even for someone who wants CPU only. Changes the DEFAULT
-# the menu offers; cpu is still in the menu regardless.
-if [ "$YES" != 1 ] && [ "$REC" != cpu ]; then
+# the menu offers; cpu is still in the menu regardless. Not asked when the
+# graphics card could not be read (VENDOR unknown).
+CPU_ONLY=""
+if [ "$YES" != 1 ] && [ "$REC" != cpu ] && [ "$VENDOR" != unknown ]; then
   # SETUP-Q: gpu-use
   pick="$(ask "  GPU acceleration looks available ($VENDOR). Use it? [Y/n] (n = CPU only): " Y)"
-  case "$pick" in [Nn]*) REC=cpu ;; esac
+  case "$pick" in [Nn]*) REC=cpu; CPU_ONLY=cpu ;; esac
 fi
 # The "provision later" hint.
 case "$BACKEND_HINT" in
@@ -1039,18 +1139,26 @@ case "$BACKEND_HINT" in
   ""|backend) SL_BACKENDS="<backend>" ;;
   *)     SL_BACKENDS="$BACKEND_HINT" ;;
 esac
-# The menu: `python -m localm.setup_spec backend-menu REC` prints one
-# "number<TAB>key<TAB>label" row per entry: [1] is REC, then each backend
-# setup-llama has a build of for this OS and CPU architecture, then "own".
-BACKEND_MENU="$(.venv/bin/python -m localm.setup_spec backend-menu "$REC" 2>/dev/null || true)"
-BACKEND_MENU="${BACKEND_MENU//$'\r'/}"
+# The menu: `python -m localm.setup_spec backend-menu [cpu] --keys FILE` prints
+# the list every setup variant shows and writes one "number key" line per entry to
+# FILE: the builds setup-llama has for this OS and CPU architecture, worded for the
+# card of this machine, then "own". A further word on a line is an option for
+# setup-llama ("--keep-choice"). "own-build" is the user's own build that is
+# installed and stays.
+MENU_KEYS=.venv/localm-menu-keys.txt
+rm -f "$MENU_KEYS"
 say ""
-say "  Native inference runtime (llama.cpp). Recommended for your hardware: $REC"
+say "  Native inference runtime (llama.cpp) - press Enter for [1]:"
+# shellcheck disable=SC2086
+.venv/bin/python -m localm.setup_spec backend-menu $CPU_ONLY --keys "$MENU_KEYS" 2>/dev/null || true
+BACKEND_MENU="$(cat "$MENU_KEYS" 2>/dev/null || true)"
+BACKEND_MENU="${BACKEND_MENU//$'\r'/}"
+rm -f "$MENU_KEYS"
 BACKEND=""
+SL_OPT=""
 _last=""
-while IFS=$'\t' read -r _n _k _l; do
+while read -r _n _k _o; do
   [ -n "$_n" ] || continue
-  say "    [$_n] $_l"
   _last="$_n"
 done <<< "$BACKEND_MENU"
 if [ -z "$_last" ]; then
@@ -1062,8 +1170,8 @@ else
   say "     silent swap to a different backend)"
   # SETUP-Q: backend
   bpick="$(ask_pick "  Pick 1-$_last [1]: " 1 "$_last")"
-  while IFS=$'\t' read -r _n _k _l; do
-    if [ -n "$_n" ] && [ "$_n" = "$bpick" ]; then BACKEND="$_k"; fi
+  while read -r _n _k _o; do
+    if [ -n "$_n" ] && [ "$_n" = "$bpick" ]; then BACKEND="$_k"; SL_OPT="$_o"; fi
   done <<< "$BACKEND_MENU"
   # A number the menu did not list on this machine falls back to the recommendation.
   if [ -z "$BACKEND" ]; then
@@ -1091,12 +1199,16 @@ elif [ "$BACKEND" = own ]; then
     RUNTIME_OK=0
     RETRY_HINT=".venv/bin/localm setup-llama --backend $SL_BACKENDS"
   fi
+elif [ "$BACKEND" = own-build ]; then
+  .venv/bin/localm setup-llama --yes || handle_provision_failure \
+    ".venv/bin/localm setup-llama --backend $REC" \
+    "Your own llama.cpp build did not pass the load test. It stays installed."
 else
   SL_YES=""
   if [ "$YES" = 1 ]; then SL_YES="--yes"; fi
   # shellcheck disable=SC2086
-  .venv/bin/localm setup-llama --backend "$BACKEND" $SL_FORCE $SL_YES || handle_provision_failure \
-    ".venv/bin/localm setup-llama --backend $BACKEND --force" \
+  .venv/bin/localm setup-llama --backend "$BACKEND" $SL_FORCE $SL_OPT $SL_YES || handle_provision_failure \
+    ".venv/bin/localm setup-llama --backend $BACKEND --force${SL_OPT:+ $SL_OPT}" \
     "Provisioning the native llama.cpp runtime (--backend $BACKEND) failed during setup."
 fi
 
@@ -1122,13 +1234,13 @@ if [ -n "$TORCHSPEC" ]; then
   # TORCHSPEC is a multi-token pip arg list (e.g. "torch torchvision --torch-backend=...");
   # it is intentionally left unquoted so the words split into separate arguments.
   # shellcheck disable=SC2086
-  uv pip install -p .venv $TORCHSPEC \
+  uv_step "Installing PyTorch" no-offer pip install -p .venv $TORCHSPEC \
     || say "  [!] torch install failed - install a matching torch manually (see docs/gpu-setup.md)."
   .venv/bin/python -m localm.hwdetect torch-pins --out .venv/localm-torch-pins.txt \
-    && uv pip install -p .venv -e ".[hf,audio]" -c .venv/localm-torch-pins.txt \
+    && uv_step "Installing transformers" no-offer pip install -p .venv -e ".[hf,audio]" -c .venv/localm-torch-pins.txt \
     || say "  [!] transformers install failed. GGUF chat still works. (see docs/gpu-setup.md)"
   .venv/bin/python -m localm.hwdetect torch-coupled --out .venv/localm-torch-coupled.txt \
-    && uv pip install -p .venv -r .venv/localm-torch-coupled.txt -c .venv/localm-torch-pins.txt \
+    && uv_step "Installing timm and open_clip" no-offer pip install -p .venv -r .venv/localm-torch-coupled.txt -c .venv/localm-torch-pins.txt \
     || say "  [!] timm / open_clip install failed. Image and CLIP models need them. (see docs/gpu-setup.md)"
 else
   say ""
@@ -1282,6 +1394,8 @@ step_begin record
   >/dev/null || say "  [!] Could not record the install manifest (uninstall will be conservative)."
 step_done record
 jr complete
+# A run in which nothing failed leaves no record of an earlier failure.
+if [ "$STEP_FAILED" = 0 ] && [ "$RUNTIME_OK" = 1 ]; then rm -f "$FAILLOG"; fi
 
 say ""
 if [ "$LOCALM_BIN_OK" = 1 ]; then
@@ -1302,7 +1416,8 @@ if [ "$LOCALM_BIN_OK" = 1 ]; then
   # The backend setup-llama recorded as installed, when it differs from the pick.
   INSTALLED_BACKEND="$(cut -d' ' -f1 runtime/localm_llama_runtime/lib/.localm-backend 2>/dev/null || true)"
   INSTALLED_BACKEND="${INSTALLED_BACKEND%$'\r'}"
-  if [ "$RUNTIME_OK" = 1 ] && [ "$BACKEND" != own ] && [ -n "$INSTALLED_BACKEND" ] \
+  if [ "$RUNTIME_OK" = 1 ] && [ "$BACKEND" != own ] && [ "$BACKEND" != own-build ] \
+      && [ -n "$INSTALLED_BACKEND" ] \
       && [ "$INSTALLED_BACKEND" != "$BACKEND" ]; then
     say ""
     say "  [!] The $BACKEND runtime did not load here; $INSTALLED_BACKEND is installed and in use."
@@ -1315,6 +1430,11 @@ else
   say "    ./localm.sh <args>      will NOT work until it is fixed"
   say "    .venv/bin/localm ...    will NOT work until it is fixed"
   say "  Fix it with:  uv pip install -p .venv -e \".[${EXTRAS}]\" --reinstall"
+fi
+if [ -n "$GAVE_UP" ]; then
+  say ""
+  say "  [!] Setup finished without: $GAVE_UP. To add them, run bash setup.sh again and pick install again / repair."
+  say "      If that fails too, please send a report with report-issue.sh, it helps us fix this."
 fi
 if [ -n "$SHORTCUT" ]; then
   say "    A LocaLM entry was also added to your application menu."

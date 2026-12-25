@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import difflib
 from pathlib import Path
-from typing import Optional
+from typing import Iterable, Optional
 
 
 _NO_NEWLINE_MARKER = "\\ No newline at end of file\n"
@@ -31,6 +31,26 @@ def unified_diff_lines(old: str, new: str, fromfile: str, tofile: str) -> list[s
             fromfile=fromfile, tofile=tofile):
         out.append(line if line.endswith("\n") else line + "\n" + _NO_NEWLINE_MARKER)
     return out
+
+
+def line_feeds(text: str) -> str:
+    """*text* with every line ending written as a line feed, as the file tools
+    read it, so a file with other line endings does not diff line by line."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def leading_diffs(diffs: Iterable[str], limit: int) -> tuple[str, int]:
+    """The first of *diffs*, one per file, that together hold at most *limit*
+    characters, joined, and how many they are. No further one is taken from
+    *diffs* after the first that does not fit."""
+    taken: list[str] = []
+    size = 0
+    for diff in diffs:
+        size += len(diff)
+        if size > limit:
+            break
+        taken.append(diff)
+    return "".join(taken), len(taken)
 
 
 def read_old_content_checked(cwd: Path, path_arg: str) -> tuple[str, bool]:
@@ -69,13 +89,14 @@ def read_old_content(cwd: Path, path_arg: str) -> str:
 
 
 def resolve_new_content(tool_name: str, args: dict, old_content: str) -> Optional[str]:
-    """The new_content a write_file/edit_file call would produce, given the
-    file's old_content. For edit_file this is the tool's own resolution
+    """The new_content a write_file/edit_file/patch_file call would produce,
+    given the file's old_content. For edit_file this is the tool's own resolution
     (``planned_edit_text``: an exact match first, else a single
     whitespace-tolerant one, re-indented when that keeps the file parsing),
-    and *old_content* unchanged when the tool would refuse the call. None for
-    patch_file (no new_content concept - the diff is supplied directly) or any
-    other tool name."""
+    and *old_content* unchanged when the tool would refuse the call. For
+    patch_file it is what the hunks make of *old_content*, whatever file the
+    diff's own header names, and None when they do not apply. None for any other
+    tool name."""
     if tool_name == "write_file":
         return args.get("content", "")
     if tool_name == "edit_file":
@@ -84,6 +105,12 @@ def resolve_new_content(tool_name: str, args: dict, old_content: str) -> Optiona
                                     str(args.get("old", "") or ""),
                                     str(args.get("new", "") or ""))
         return old_content if planned is None else planned
+    if tool_name == "patch_file":
+        from ._patch import PatchError, apply_diff
+        try:
+            return apply_diff(old_content, str(args.get("diff") or ""))
+        except PatchError:
+            return None
     return None
 
 
@@ -138,12 +165,8 @@ def compute_search_replace_diff(cwd: Path, pattern: str, replacement: str,
         return None
     chunks = []
     for rel, old_bytes, new_text in result.changes:
-        old_text = old_bytes.decode("utf-8", errors="replace")
-        # ToolResult.changes carries old_bytes RAW (the changed-files/undo
-        # tracker needs the exact on-disk bytes) while new_text is always
-        # LF-only, having been produced from a normalised read. Normalise here
-        # so a CRLF file does not diff as though every line ending changed.
-        old_text = old_text.replace("\r\n", "\n").replace("\r", "\n")
+        # old_bytes are the raw bytes on disk, new_text has line feeds only.
+        old_text = line_feeds(old_bytes.decode("utf-8", errors="replace"))
         diff_lines = unified_diff_lines(
             old_text, new_text, f"a/{rel}", f"b/{rel}")
         if diff_lines:
@@ -154,17 +177,13 @@ def compute_search_replace_diff(cwd: Path, pattern: str, replacement: str,
 def compute_tool_diff(tool_name: str, args: dict, old_content: str) -> Optional[str]:
     """
     Unified diff a write_file/edit_file/patch_file tool call would produce
-    against *old_content*, or None when nothing would change or the tool
-    isn't one of the three diff-producing writes.
+    against *old_content*, or None when nothing would change, a patch does not
+    apply, or the tool isn't one of the three diff-producing writes.
 
     ``args["path"]`` is used only for the diff's a/ and b/ file labels.
     ``edit_files`` is not handled here - it spans several files, so it has no
     single *old_content*; use :func:`compute_multifile_diff` for it.
     """
-    if tool_name == "patch_file":
-        diff = args.get("diff", "")
-        return diff if diff else None
-
     new_content = resolve_new_content(tool_name, args, old_content)
     if new_content is None:
         return None

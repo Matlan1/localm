@@ -58,7 +58,7 @@ dispatch thread is blocked on ``req_q.get()`` or forwarding chunks):
     ("chat_stream", {messages, max_tokens, temperature, top_p, top_k,
                       repeat_penalty, grammar, grammar_lazy,
                       grammar_triggers, seed, thinking?, min_p?,
-                      presence_penalty?, frequency_penalty?}, seq)
+                      presence_penalty?, frequency_penalty?, typical_p?}, seq)
     ("count_tokens", text)
     ("count_messages_tokens", messages)
     ("count_messages_tokens_exact", messages)

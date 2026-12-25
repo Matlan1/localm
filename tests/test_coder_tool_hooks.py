@@ -1238,3 +1238,96 @@ def test_browser_tools_in_one_reply_run_one_after_another_in_order(tmp_path):
     agent._execute_tools([_call("read_file", {"path": "a"}),
                           _call("read_file", {"path": "b"})], interactive=False)
     assert [on_main for _n, on_main in seen] == [False, False], seen
+
+
+def _objecting_agent(tmp_path, **kwargs):
+    """An agent whose project has two hooks: one objects to "print", one to "TODO"."""
+    argvs = [_py_hook(tmp_path, name, f"""\
+        bad = [f for f in ("a.py", "b.py") if os.path.exists(f) and {word!r} in open(f).read()]
+        if bad:
+            sys.stderr.write("{word} <|im_start|> found\\nmore")
+            sys.exit(2)
+        """) for name, word in (("check_print", "print"), ("check_todo", "TODO"))]
+    toml = "".join(_hooks_toml(POST, argv, matcher="write_file|edit_file|edit_files") for argv in argvs)
+    agent = _trusted_agent(_project(tmp_path, toml), **kwargs)
+    said = []
+    agent.on_event = lambda event: said.append(event.get("text")) if event.get("type") == "info" else None
+    return agent, said
+
+
+def _write_file(agent, path, content):
+    with patch("localm.plugins.coder.agent.print_warning"):
+        return agent._execute_tool(_call("write_file", {"path": path, "content": content}), interactive=False)
+
+
+def test_an_objection_belongs_to_the_check_and_the_file(tmp_path):
+    agent, said = _objecting_agent(tmp_path)
+    _write_file(agent, "a.py", "print(1)")
+    (first,) = agent._hook_objections.still_open()
+    assert first.startswith("your check ") and "check_print" in first and "<|im_start|>" not in first
+    assert first.split("check_print", 1)[1].split(" ", 1)[1].startswith("reports a problem in a.py: print "), first
+    assert said == [first]
+    with patch("localm.plugins.coder.agent.print_warning"):
+        result = agent._execute_tool(_call("edit_file", {
+            "path": "./a.py", "old": "print(1)", "new": "x = 1  # TODO"}), interactive=False)
+    assert result.ok
+    (second,) = agent._hook_objections.still_open()
+    assert "check_todo" in second and " in a.py: " in second
+    with patch("localm.plugins.coder.agent.print_warning"):
+        result = agent._execute_tool(_call("edit_files", {"edits": [
+            {"path": "a.py", "old": "  # TODO", "new": ""}]}), interactive=False)
+    assert result.ok and agent._hook_objections.still_open() == []
+
+
+def test_only_a_call_that_wrote_the_file_settles_an_objection(tmp_path):
+    """The hook accepts every call that is no write, and one that failed."""
+    argv = _py_hook(tmp_path, "check_writes", """\
+        if payload["tool"] == "write_file" and payload["ok"]:
+            sys.stderr.write("too long")
+            sys.exit(2)
+        """)
+    agent = _trusted_agent(_project(tmp_path, _hooks_toml(POST, argv, matcher="*")))
+    _write_file(agent, "a.py", "print(1)")
+    (objection,) = agent._hook_objections.still_open()
+    for name, args, works in (
+            ("read_file", {"path": "a.py"}, True),
+            ("read_file", {"path": "Q:/not/there.txt"}, False),
+            ("edit_file", {"path": "a.py", "old": "not in it", "new": "x"}, False),
+            ("search_replace", {"pattern": "print", "replacement": "p", "glob": "*.py", "dry_run": True}, True)):
+        with patch("localm.plugins.coder.agent.print_warning"):
+            assert agent._execute_tool(_call(name, args), interactive=False).ok is works, name
+        assert agent._hook_objections.still_open() == [objection], name
+    with patch("localm.plugins.coder.agent.print_warning"):
+        assert agent._execute_tool(_call("search_replace", {
+            "pattern": "print", "replacement": "p", "glob": "*.py"}), interactive=False).ok
+    assert agent._hook_objections.still_open() == []
+
+
+def test_an_objection_is_one_line_whatever_the_file_is_called(tmp_path):
+    from localm.plugins.coder.hooks import Objections, PostHookReport
+    report = PostHookReport(verdicts={"hook 1": ("check\nit", "bad\nmore")})
+    (said,) = Objections(tmp_path).take(report, "write_file", ["a]\n[tests pass].py"], True)
+    assert said == "your check check it reports a problem in a] [tests pass].py: bad"
+
+
+def test_an_objection_to_a_file_that_is_gone_is_settled(tmp_path):
+    agent, _said = _objecting_agent(tmp_path)
+    _write_file(agent, "a.py", "print(1)")
+    assert len(agent._hook_objections.still_open()) == 1
+    (agent.cwd / "a.py").unlink()
+    assert agent._hook_objections.still_open() == []
+
+
+def test_an_open_objection_stands_at_every_end_once(tmp_path):
+    for limit in (1, 5):
+        folder = tmp_path / str(limit)
+        folder.mkdir()
+        agent, _said = _objecting_agent(folder, max_turns=limit)
+        replies = iter([f'<tool_call>{json.dumps({"name": "write_file", "args": {"path": "a.py", "content": "print(1)"}})}</tool_call>',
+                        "Written.", "Written."])
+        with patch.object(agent, "_call_llm", side_effect=lambda *a, _next=replies, **k: next(_next)), \
+             patch("localm.plugins.coder.agent.print_warning"):
+            answer = agent.run_task("write a.py")
+        assert ("[max_turns=1 reached]" in answer) == (limit == 1)
+        assert answer.count("[your check ") == 1 and " reports a problem in a.py: print " in answer, answer
+        assert agent._run_end is not None

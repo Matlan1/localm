@@ -405,6 +405,15 @@ def clear_api_key() -> list[dict[str, str]]:
         failures.append({"what": "the keystore (scoped device keys)",
                          "path": str(keystore_file()),
                          "error": f"{type(e).__name__}: {e}"})
+    try:
+        drop_dead_own_keys()
+    except Exception as e:
+        from localm.model_source_credentials import credentials_path
+        logger.warning("the Claude and OpenAI keys saved by key holders could not "
+                       "be removed (%s)", type(e).__name__)
+        failures.append({"what": "the Claude and OpenAI keys saved by key holders",
+                         "path": str(credentials_path()),
+                         "error": f"{type(e).__name__}: {e}"})
     # The derivation records describe credentials that no longer exist. They hold
     # no plaintext and authenticate nothing, but a stale salt would re-link a
     # future identical key to the cleared install's identities.
@@ -494,6 +503,15 @@ def require_auth_state() -> tuple:
             "config unreadable; cannot confirm require_auth - treating as "
             "required (fail closed) until it can be read")
         return True, True
+
+
+def require_auth_source() -> Optional[str]:
+    """What makes this server refuse everyone while no API key exists:
+    "environment" (LOCALM_REQUIRE_AUTH), "setting" (``require_auth`` in config.json,
+    also when config.json cannot be read), or None when nothing does."""
+    if os.environ.get(REQUIRE_ENV_VAR, "").strip().lower() in _TRUTHY:
+        return "environment"
+    return "setting" if require_auth_state()[0] else None
 
 
 def locked_by_unreadable_config() -> bool:
@@ -1204,13 +1222,18 @@ def norm_rag_roots(roots) -> list:
 
 
 def list_keys() -> list:
-    """Public metadata for every named key (never the hash)."""
+    """Public metadata for every named key (never the hash); ``own_provider_keys``
+    is the providers it saved a key for, or None when that file is unreadable."""
+    from localm import model_source_credentials
+    saved, read_ok = model_source_credentials.own_credential_names()
     return [
         {"id": r.get("id"), "name": r.get("name", ""),
          "scopes": r.get("scopes", []), "created": r.get("created"),
          "expires": r.get("expires"), "last_used": r.get("last_used"),
          "fs_access": norm_fs_access(r.get("fs_access", "none")),
-         "rag_roots": norm_rag_roots(r.get("rag_roots", []))}
+         "rag_roots": norm_rag_roots(r.get("rag_roots", [])),
+         "owner_provider_keys": r.get("owner_provider_keys") is True,
+         "own_provider_keys": saved.get(r.get("id"), []) if read_ok else None}
         for r in _load_keystore()
     ]
 
@@ -1218,7 +1241,7 @@ def list_keys() -> list:
 def create_key(name: str, scope_list, *, allow_privileged: bool = False,
                expires: Optional[float] = None, fs_access: str = "none",
                rag_roots: Optional[list] = None,
-               plugin_scopes=()) -> dict:
+               plugin_scopes=(), owner_provider_keys: bool = False) -> dict:
     """Mint a named key with *scope_list*, persist its hash, and return a record
     INCLUDING the plaintext key once - the caller must surface it now, it cannot
     be recovered. Raises ValueError on a scope that is neither localm's own nor in
@@ -1247,7 +1270,12 @@ def create_key(name: str, scope_list, *, allow_privileged: bool = False,
     self-escalation).
 
     *expires* is an optional epoch-seconds deadline after which verify() rejects
-    the key; None (default) never expires."""
+    the key; None (default) never expires.
+
+    *owner_provider_keys* True lets this key's coder sessions and jobs use the
+    owner's Claude and OpenAI keys (``may_use_owner_provider_keys``). It is set
+    here and nowhere else. Callers must only pass True for the owner, or for an
+    admin key that has the permission itself."""
     from localm import scopes as S
     clean = S.normalize(scope_list)
     refusal = S.unknown_scope_refusal(clean, plugin_scopes)
@@ -1278,6 +1306,7 @@ def create_key(name: str, scope_list, *, allow_privileged: bool = False,
         "expires": float(expires) if expires is not None else None,
         "fs_access": norm_fs_access(fs_access),
         "rag_roots": norm_rag_roots(rag_roots),
+        "owner_provider_keys": owner_provider_keys is True,
     }
     from localm.config import ensure_dirs
     from localm.storekit import store_lock
@@ -1290,7 +1319,7 @@ def create_key(name: str, scope_list, *, allow_privileged: bool = False,
     return {"id": record["id"], "name": record["name"],
             "scopes": record["scopes"], "expires": record["expires"],
             "fs_access": record["fs_access"], "rag_roots": record["rag_roots"],
-            "key": key}
+            "owner_provider_keys": record["owner_provider_keys"], "key": key}
 
 
 def is_owner_identity(key_hash: Optional[str]) -> bool:
@@ -1310,7 +1339,7 @@ def key_hash_of(key_id: str) -> Optional[str]:
                 None)
 
 
-def revoke_key(key_id: str) -> bool:
+def revoke_key(key_id: str, problems: Optional[list] = None) -> bool:
     """Delete a named key by id. Returns True if it existed. The revoke listeners
     (:func:`add_revoke_listener`) end its coder sessions and running jobs.
 
@@ -1330,6 +1359,15 @@ def revoke_key(key_id: str) -> bool:
             return False
         _save_keystore(remaining)
     _record_event("key_revoked", principal=key_id)
+    try:
+        drop_dead_own_keys()
+    except Exception as e:
+        logger.warning("key %s was revoked, but the Claude and OpenAI keys saved "
+                       "for it could not be deleted (%s)", key_id, type(e).__name__)
+        if problems is not None:
+            problems.append("The key is revoked, but the Claude and OpenAI keys its "
+                            "holder saved could not be deleted: "
+                            f"{type(e).__name__}: {e}")
     revoked_hash = (target or {}).get("hash") or None
     _credentials_changed(revoked_hash, notify=revoked_hash is not None)
     if target and target.get("hash"):
@@ -1444,6 +1482,48 @@ def scopes_for_key_hash(key_hash: Optional[str]) -> Optional[set]:
                 return None
             return set(r.get("scopes", []))
     return None
+
+
+def may_use_owner_provider_keys(key_hash: Optional[str]) -> bool:
+    """True when a LIVE keystore key with this sha256 *key_hash* was created with
+    the permission to use the owner's Claude and OpenAI keys. False for a key
+    without it, a missing or expired key, an unreadable keystore, and None. Does
+    not resolve the owner key: a caller asks ``is_owner_identity`` for that."""
+    return (_live_record(key_hash) or {}).get("owner_provider_keys") is True
+
+
+def _live_record(key_hash: Optional[str]) -> Optional[dict]:
+    """The keystore record of the LIVE key with this sha256 *key_hash*, or None."""
+    if not key_hash:
+        return None
+    now = time.time()
+    for r in _load_keystore():
+        if r.get("hash") == key_hash:
+            exp = r.get("expires")
+            return None if exp is not None and now > float(exp) else r
+    return None
+
+
+def live_key_id(key_hash: Optional[str]) -> Optional[str]:
+    """The record id of the LIVE named key with this sha256 *key_hash*, or None."""
+    return (_live_record(key_hash) or {}).get("id")
+
+
+def _live_key_ids() -> Optional[set]:
+    """The ids of every live named key, or None when the keystore cannot be read."""
+    records, read_ok = _load_keystore_checked()
+    if not read_ok:
+        return None
+    now = time.time()
+    return {r.get("id") for r in records
+            if r.get("expires") is None or now <= float(r["expires"])}
+
+
+def drop_dead_own_keys() -> int:
+    """Delete the saved keys of revoked or expired LocaLM keys; returns how many
+    entries went. Raises as ``model_source_credentials.drop_own_credentials``."""
+    from localm import model_source_credentials
+    return model_source_credentials.drop_own_credentials(_live_key_ids)
 
 
 def rag_roots_for_key_hash(key_hash: Optional[str]) -> Optional[list]:

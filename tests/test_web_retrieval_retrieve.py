@@ -21,17 +21,16 @@ from localm.web_retrieval import (
 )
 from tests._web_retrieval_fixtures import (
     ANSWER,
-    DDG_ENDPOINT,
+    ONE_SERVICE,
     QUERY,
     FakeResponse,
     Transport,
     allow_public,
-    ddg_html,
-    ddg_no_results,
     html_page,
     html_response,
     nav_heavy_page,
     searx_json,
+    serve,
 )
 from tests._net_config import set_config
 
@@ -48,7 +47,8 @@ def _page(text: str, title: str = "Page") -> str:
 
 
 def _search_route(t: Transport, rows) -> None:
-    t.route("POST", DDG_ENDPOINT, FakeResponse(text=ddg_html(rows)))
+    """The one search service of ``ONE_SERVICE`` answers *rows*."""
+    serve(t, "keenable", rows)
 
 
 class _StubProvider:
@@ -69,7 +69,7 @@ class TestEvidenceStatesAndDuplicates:
 
     @pytest.fixture
     def bundle(self, monkeypatch):
-        allow_public(monkeypatch)
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search_route(t, [
             ("Broken", "https://a.example/down", "Snippet for the broken page"),
@@ -96,7 +96,7 @@ class TestEvidenceStatesAndDuplicates:
 
     def test_per_source_status_and_grounding(self, bundle):
         s1, s2, s3, s4, s5 = bundle.sources
-        assert (s1.retrieval_status, s1.grounding) == ("failed", GROUNDING_FAILED)
+        assert (s1.retrieval_status, s1.grounding) == ("failed", GROUNDING_SNIPPET_ONLY)
         assert "HTTP 503" in s1.error
         assert (s2.retrieval_status, s2.grounding) == ("fetched", GROUNDING_PAGE_BACKED)
         assert (s3.retrieval_status, s3.grounding) == ("fetched", GROUNDING_PAGE_BACKED)
@@ -140,7 +140,7 @@ class TestEvidenceStatesAndDuplicates:
     def test_prompt_text_names_sources_and_states(self, bundle):
         text = bundle.to_prompt_text()
         assert text.startswith("Grounding: page-backed: 2 of 5 sources read\n")
-        assert ("[S1] Broken - https://a.example/down (failed, a.example had a "
+        assert ("[S1] Broken - https://a.example/down (snippet-only, a.example had a "
                 "server error, HTTP 503)") in text
         assert "[S2] Good B - https://b.example/page (page-backed)" in text
         assert "[S1 snippet] Snippet for the broken page" in text
@@ -235,7 +235,7 @@ class TestWebFunc002EndToEnd:
 
     @pytest.mark.parametrize("mode", ["semantic", "menus", "plain"])
     def test_answer_present_in_bundle(self, monkeypatch, mode):
-        allow_public(monkeypatch)
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search_route(t, [("City guide", "https://city.example/guide", "guide")])
         t.route("GET", "https://city.example/guide",
@@ -255,7 +255,7 @@ class TestCharset:
     """Acceptance: text declared as iso-8859-1 round-trips unchanged."""
 
     def test_iso_8859_1_page_text_reaches_the_bundle(self, monkeypatch):
-        allow_public(monkeypatch)
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search_route(t, [("Linz", "https://linz.example/", "Linz page")])
         markup = html_page(f"<main><p>{_LONG} Grüße aus Linz, {ANSWER}</p></main>",
@@ -268,7 +268,7 @@ class TestCharset:
 
     def test_declared_codec_that_is_not_a_text_encoding_falls_back_to_utf8(
             self, monkeypatch):
-        allow_public(monkeypatch)
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search_route(t, [("Linz", "https://linz.example/", "Linz page")])
         markup = html_page(f"<main><p>{_LONG} Grüße aus Linz. {ANSWER}</p></main>")
@@ -280,7 +280,7 @@ class TestCharset:
         assert "Grüße aus Linz" in b.evidence_text()
 
     def test_meta_charset_used_when_header_has_none(self, monkeypatch):
-        allow_public(monkeypatch)
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search_route(t, [("Linz", "https://linz.example/", "Linz page")])
         markup = html_page(f"<main><p>{_LONG} Grüße aus Linz. {ANSWER}</p></main>",
@@ -293,7 +293,7 @@ class TestCharset:
 
 
 class TestSearchFailures:
-    def test_configured_searxng_failure_is_explicit_and_never_duckduckgo(
+    def test_configured_searxng_failure_is_explicit_and_uses_no_service(
             self, monkeypatch):
         allow_public(monkeypatch, net_search_url="https://searx.example")
         t = Transport().install(monkeypatch)
@@ -331,24 +331,20 @@ class TestSearchFailures:
         assert b.search_status == "empty" and b.sources == []
         assert b.grounding == GROUNDING_FAILED
 
-    def test_duckduckgo_no_results_page_is_empty(self, monkeypatch):
-        allow_public(monkeypatch)
-        Transport().install(monkeypatch).route(
-            "POST", DDG_ENDPOINT, FakeResponse(text=ddg_no_results()))
+    def test_a_service_that_found_nothing_is_an_empty_search(self, monkeypatch):
+        allow_public(monkeypatch, **ONE_SERVICE)
+        serve(Transport().install(monkeypatch), "keenable", [])
         assert retrieve(QUERY).search_status == "empty"
 
-    def test_duckduckgo_unreadable_page_is_not_reported_as_empty(
-            self, monkeypatch):
-        allow_public(monkeypatch)
-        Transport().install(monkeypatch).route(
-            "POST", DDG_ENDPOINT,
-            FakeResponse(text="<html><body>captcha</body></html>"))
+    def test_an_unreadable_answer_is_not_reported_as_empty(self, monkeypatch):
+        allow_public(monkeypatch, **ONE_SERVICE)
+        serve(Transport().install(monkeypatch), "keenable",
+              answer=lambda kw: FakeResponse(text="<html>captcha</html>",
+                                             body="<html>captcha</html>"))
         b = retrieve(QUERY)
-        assert b.search_error.startswith(
-            "Web search failed on every search service localm tried (DuckDuckGo: "
-            "it answered with a page localm could not read results from;")
         assert b.search_status == "failed"
-
+        assert b.search_error == ("No search service gave a result. Keenable got "
+                                  "your search words.")
     def test_policy_off_raises(self, monkeypatch):
         set_config(monkeypatch, lambda: {"net_mode": "off"})
         with pytest.raises(netpolicy.NetworkPolicyError):
@@ -361,7 +357,8 @@ class TestSearchFailures:
 
 class TestPageFailures:
     def test_denied_domain_is_a_per_source_policy_failure(self, monkeypatch):
-        allow_public(monkeypatch, net_deny=["denied.example"])
+        allow_public(monkeypatch, net_deny=["denied.example"],
+                     **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search_route(t, [("Denied", "https://denied.example/x", "sd"),
                           ("Ok", "https://ok.example/", "so")])
@@ -374,7 +371,7 @@ class TestPageFailures:
         assert "https://denied.example/x" not in t.urls("GET")
 
     def test_redirect_into_private_space_is_a_per_source_failure(self, monkeypatch):
-        allow_public(monkeypatch)
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search_route(t, [("Jump", "https://jump.example/", "sj"),
                           ("Ok", "https://ok.example/", "so")])
@@ -382,12 +379,12 @@ class TestPageFailures:
                 FakeResponse(status=302, redirect="http://127.0.0.1/admin"))
         t.route("GET", "https://ok.example/", html_response(_page(_LONG)))
         b = retrieve(QUERY)
-        assert b.sources[0].grounding == GROUNDING_FAILED
+        assert b.sources[0].grounding == GROUNDING_SNIPPET_ONLY
         assert "refused by policy" in b.sources[0].error
         assert b.sources[1].grounding == GROUNDING_PAGE_BACKED
 
     def test_all_reads_fail_is_snippet_only(self, monkeypatch):
-        allow_public(monkeypatch)
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search_route(t, [("A", "https://a.example/", "snippet a"),
                           ("B", "https://b.example/", "snippet b")])
@@ -400,14 +397,15 @@ class TestPageFailures:
         assert b.grounding == GROUNDING_SNIPPET_ONLY
         assert b.page_backed is False
         assert all(c.kind == "snippet" for c in b.chunks)
-        assert all(s.grounding == GROUNDING_FAILED for s in b.sources)
+        assert all(s.retrieval_status == "failed" for s in b.sources)
+        assert all(s.grounding == GROUNDING_SNIPPET_ONLY for s in b.sources)
         assert b.sources[0].error == "a.example had a server error, HTTP 500"
         assert b.sources[1].error ==             "b.example closed the connection before answering"
         assert t.urls("GET").count("https://a.example/") == 1
         assert t.urls("GET").count("https://b.example/") == 2
 
     def test_page_without_text_is_snippet_only(self, monkeypatch):
-        allow_public(monkeypatch)
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search_route(t, [("Empty", "https://empty.example/", "the snippet")])
         t.route("GET", "https://empty.example/",
@@ -419,7 +417,7 @@ class TestPageFailures:
         assert [c.kind for c in b.chunks] == ["snippet"]
 
     def test_two_urls_resolving_to_one_final_page_keep_one(self, monkeypatch):
-        allow_public(monkeypatch)
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search_route(t, [("X", "https://a.example/x", "sx"),
                           ("Y", "https://a.example/y", "sy")])
@@ -440,7 +438,7 @@ class TestPageFailures:
         assert sum(1 for c in b.chunks if c.kind == "page" and ANSWER in c.text) == 1
 
     def test_straggler_past_deadline_is_failed_not_blocking(self, monkeypatch):
-        allow_public(monkeypatch)
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search_route(t, [("Slow", "https://slow.example/", "ss"),
                           ("Fast", "https://fast.example/", "sf")])
@@ -453,7 +451,7 @@ class TestPageFailures:
         started = time.monotonic()
         b = retrieve(QUERY, deadline_seconds=0.4)
         assert time.monotonic() - started < 2.5
-        assert b.sources[0].grounding == GROUNDING_FAILED
+        assert b.sources[0].retrieval_status == "failed"
         assert b.sources[0].error ==             "slow.example did not finish loading within 0.4s"
         assert b.sources[1].grounding == GROUNDING_PAGE_BACKED
 
@@ -472,7 +470,7 @@ class TestStaleSnippetVsFreshPage:
                      "discount ended.")
 
     def test_fresh_page_evidence_replaces_the_stale_snippet(self, monkeypatch):
-        allow_public(monkeypatch)
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search_route(t, [("Tickets", "https://tix.example/", self._STALE_SNIPPET)])
         t.route("GET", "https://tix.example/",
@@ -486,24 +484,22 @@ class TestStaleSnippetVsFreshPage:
     def test_stale_snippet_still_used_when_the_page_read_fails(self, monkeypatch):
         # The same stale snippet is legitimate evidence once the fresh page
         # could not be read at all - it is the ONLY thing left to show, not a
-        # preference over fresher text. The per-source label is "failed" (the
-        # read attempt failed, per mark_failed - see
-        # TestPageFailures.test_all_reads_fail_is_snippet_only for the same
-        # per-source/bundle-level split), while the bundle-level grounding is
-        # still snippet-only because the snippet did make it into evidence.
-        allow_public(monkeypatch)
+        # preference over fresher text. The source's read is "failed", while
+        # the bundle-level grounding is snippet-only because the text the
+        # service sent did make it into evidence.
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search_route(t, [("Tickets", "https://tix.example/", self._STALE_SNIPPET)])
         t.route("GET", "https://tix.example/", FakeResponse(status=503))
         b = retrieve(QUERY)
-        assert b.sources[0].grounding == GROUNDING_FAILED
+        assert b.sources[0].retrieval_status == "failed"
         assert b.grounding == GROUNDING_SNIPPET_ONLY
         assert self._STALE_SNIPPET in b.evidence_text()
 
 
 class TestConcurrencyAndOptions:
     def test_top_pages_are_read_concurrently(self, monkeypatch):
-        allow_public(monkeypatch)
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         urls = [f"https://p{i}.example/" for i in range(3)]
         _search_route(t, [(f"P{i}", u, f"s{i}") for i, u in enumerate(urls)])
@@ -518,7 +514,7 @@ class TestConcurrencyAndOptions:
         assert [s.grounding for s in b.sources] == [GROUNDING_PAGE_BACKED] * 3
 
     def test_fetch_top_zero_reads_nothing(self, monkeypatch):
-        allow_public(monkeypatch)
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search_route(t, [("A", "https://a.example/", "sa")])
         b = retrieve(QUERY, fetch_top=0)
@@ -527,7 +523,7 @@ class TestConcurrencyAndOptions:
         assert b.grounding == GROUNDING_SNIPPET_ONLY
 
     def test_non_html_body_used_verbatim(self, monkeypatch):
-        allow_public(monkeypatch)
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search_route(t, [("Txt", "https://t.example/notes.txt", "st")])
         t.route("GET", "https://t.example/notes.txt", FakeResponse(
@@ -539,7 +535,7 @@ class TestConcurrencyAndOptions:
         assert ANSWER in b.evidence_text()
 
     def test_html_sniffed_when_content_type_missing(self, monkeypatch):
-        allow_public(monkeypatch)
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search_route(t, [("H", "https://h.example/", "sh")])
         t.route("GET", "https://h.example/",
@@ -548,7 +544,7 @@ class TestConcurrencyAndOptions:
         assert b.sources[0].region == "main"
 
     def test_page_title_fills_an_empty_provider_title(self, monkeypatch):
-        allow_public(monkeypatch)
+        allow_public(monkeypatch, **ONE_SERVICE)
         t = Transport().install(monkeypatch)
         _search_route(t, [("", "https://a.example/", "sa")])
         t.route("GET", "https://a.example/", html_response(_page(_LONG, "Real Title")))

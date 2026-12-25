@@ -37,13 +37,14 @@ uninstall treats a journaled shortcut or command it never got to record as if it
 been recorded (through the same checks). A step that was begun but never finished
 while it could touch the user's profile is reported as a note.
 
-Stdlib only, plus ``localm._home_cfg`` and, inside the functions that read the manifest
-and list the files to remove, ``localm.storekit`` and ``localm.procs`` (stdlib only
-themselves).
+Stdlib only, plus ``localm._home_cfg``, ``localm.models_folder`` (the names localm uses in
+its data folder) and, inside the functions that read the manifest and list the files to
+remove, ``localm.storekit`` and ``localm.procs``; these need the stdlib only themselves.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -51,17 +52,21 @@ import socket
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Iterable, Optional
 
-from localm import _home_cfg
+from localm import _home_cfg, models_folder
+from localm.models_folder import (  # noqa: F401  (re-exported)
+    DATA_DIRS, DATA_ENTRIES, DATA_FILES, DATA_MARKER, is_data_entry)
 
 MANIFEST_NAME = ".localm-install.json"
 PENDING_NAME = ".localm-uninstall-pending"
 JOURNAL_NAME = ".localm-setup-journal"
 SETUP_TMP_NAME = ".localm-setup-tmp"
-DATA_MARKER = ".localm-data"
+#: Where setup keeps the output of a failed step for the problem report.
+SETUP_FAILURE_NAME = ".localm-setup-failure.log"
 HOME_CFG_NAME = _home_cfg.NAME
 PORTABLE_HOME = "home"
 SCHEMA_VERSION = 3
@@ -94,32 +99,12 @@ _SHORTCUT_NAMES = ("localm.lnk", "localm.desktop")
 _SHIM_NAMES = ("localm", "localm.cmd")
 _LAUNCHER_DESKTOP = "LocaLM.desktop"
 
-# The top-level names localm itself creates inside its data folder. In a data
-# folder that already existed before setup, only these (and the marker) are
-# removed by "delete saved data". Kept in sync with the package by
-# test_data_entries_cover_every_data_dir_child.
-DATA_FILES = frozenset({
-    "config.json", "registry.json", "instance_id.txt", "auth.key", "auth.json",
-    "auth.kdf.json", "sessions.json", "model_source_credentials.json",
-    "model_meta.json", "runtime_breakdowns.json", "coder-projects.json", "coder-hook-trust.json",
-    "coder-job-choices.json", "prompts.json",
-    "launcher.json", "chat-memory.md", "model_refs.migrated",
-})
-DATA_DIRS = frozenset({
-    "models", "cache", "logs", "run", "sessions", "bug-reports", "tls", "updates",
-    "plugins", "rag", "memory", "chats", "coder", "checkpoints", "jobs",
-    "activity", "uploads", "share_inbox", "gui_images", "gui_video", "gui_music",
-    "gallery_index", "workflows", "mcp-images", "comfyui", "comfyui-models",
-    "skills", "app-window", "runtimes", "voices",
-})
-DATA_ENTRIES = frozenset({DATA_MARKER}) | DATA_FILES | DATA_DIRS
-_DATA_PATTERNS = ("comfy-launch-*.log", "comfy-launched-*.json")
 # LocaLM entries whose names other programs use too. In a data folder with no
 # record of what was in it before LocaLM ("legacy"), these are kept.
 _LEGACY_KEPT = frozenset({
     "models", "cache", "logs", "plugins", "workflows", "skills", "memory",
     "comfyui", "run", "jobs", "checkpoints", "uploads", "updates", "tls",
-    "runtimes", "voices", "config.json", "registry.json",
+    "runtimes", "voices", "tmp", "locks", "config.json", "registry.json",
 })
 
 _ALL_KEYS = ("venv", "lib_dir", "lib_entries", "home_cfg", "data_dir",
@@ -129,22 +114,6 @@ _ALL_KEYS = ("venv", "lib_dir", "lib_entries", "home_cfg", "data_dir",
              "uv_cache_dir",
              "uv_dir", "uv_exe", "uv_shared_installed", "path_dir", "command_shim",
              "path_modified")
-
-
-def is_data_entry(name: str) -> bool:
-    """Whether *name* is a top-level entry localm creates in its data folder:
-    one of DATA_ENTRIES, a ``comfy-launch-*.log`` or ``comfy-launched-*.json``, or the ``.lock`` / ``.bak`` /
-    ``.<suffix>.tmp`` companion of one of localm's own files."""
-    import fnmatch
-    if name in DATA_ENTRIES:
-        return True
-    if any(fnmatch.fnmatchcase(name, p) for p in _DATA_PATTERNS):
-        return True
-    for f in DATA_FILES:
-        if name in (f + ".lock", f + ".bak") or (
-                name.startswith(f + ".") and name.endswith(".tmp")):
-            return True
-    return False
 
 
 def manifest_path(root) -> Path:
@@ -806,6 +775,7 @@ def prepare_data(root, *, data_dir="", portable=False) -> Path:
                               and _uses_folder(i["path"], target))]
     marker["installs"].append({"path": str(root), "host": _this_host()})
     target.mkdir(parents=True, exist_ok=True)
+    models_folder.remember(target, models_folder.own_folder(target))
     _write_marker(target, marker)
     if portable:
         if cfg.exists():
@@ -917,6 +887,20 @@ def _rmtree(path: Path) -> None:
         shutil.rmtree(target, onexc=_retry)
     else:  # pragma: no cover - older interpreters
         shutil.rmtree(target, onerror=lambda f, p, e: _retry(f, p, e[1]))
+
+
+@contextlib.contextmanager
+def scratch_folder(prefix: str, parent=None):
+    """A new temporary folder (in *parent*, else where the system keeps them), deleted
+    afterwards; gives its path. One that cannot be deleted stays and is named in the debug log."""
+    folder = tempfile.TemporaryDirectory(prefix=prefix, dir=parent, ignore_cleanup_errors=True)
+    try:
+        with folder:
+            yield folder.name
+    finally:
+        if os.path.exists(folder.name):
+            from localm.debuglog import logger
+            logger.debug("the temporary folder %s could not be deleted", folder.name)
 
 
 def _remove_entry(p: Path) -> None:
@@ -1441,6 +1425,50 @@ def _stop(pid: int, timeout: float = 8.0, *, start=None) -> bool:
     return not _alive(pid)
 
 
+def stop_tree(tree: Iterable, deadline: float, starts: Optional[dict] = None, *,
+              each: float = 5.0) -> list:
+    """Terminate every pid of *tree* in its order and wait for each to exit, at most *each*
+    seconds and not past *deadline* (``time.monotonic``; a pid whose turn comes later still
+    gets a tenth of a second; outside Windows one that has to be killed gets up to two seconds
+    more). A pid with a start time in *starts* is ended only while it is
+    still that process (:func:`_stop`). Returns the pids still running. Never raises for one."""
+    starts = starts or {}
+    left = []
+    for pid in tree:
+        budget = max(0.1, min(each, deadline - time.monotonic()))
+        try:
+            gone = _stop(pid, timeout=budget, start=starts.get(pid))
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.warning("could not stop process %s: %s", pid, e)
+            gone = False
+        if not gone:
+            left.append(pid)
+    return left
+
+
+def end_child(pid: int, timeout: float) -> list:
+    """End *pid*, a child of this process that it has not waited on yet, and every process
+    below it, deepest first, and wait until all of them have ended, with the one limit of
+    *timeout* seconds that :func:`stop_tree` keeps. Returns the pids still running then, which the debug
+    log names too. When the processes of this system cannot be listed, only *pid* is ended and
+    the debug log says so. A child that is not listed any more has ended: nothing is ended."""
+    from localm.debuglog import logger
+    rows = list_processes()
+    by_pid = {row[0]: row for row in rows or ()}
+    if rows and pid not in by_pid:
+        return []
+    if not rows:
+        logger.debug("the running processes cannot be listed: only process %s is ended, not "
+                     "what it started", pid)
+    left = stop_tree(descendants(by_pid, pid), time.monotonic() + timeout,
+                     {p: row[3] for p, row in by_pid.items()})
+    if left:
+        logger.debug("still running after process %s and what it started were ended: %s", pid,
+                     ", ".join(map(str, left)))
+    return left
+
+
 def _alive(pid: int) -> bool:
     """Whether *pid* is still running. An exited process its parent has not
     reaped yet (a zombie) counts as gone."""
@@ -1748,12 +1776,18 @@ def _plan(root: Path, m: Optional[dict], *, purge_data: bool,
             items.append(_Item(d, "data", "refuse", reason))
             info["delete"] = False
             continue
-        if mode == "owned":
+        own_models = models_folder.own_folder(dp)
+        # A folder made for localm with nothing kept about its models folder is localm's.
+        shared = models_folder.is_shared(own_models) and (
+            mode != "owned" or models_folder.is_kept(dp))
+        if shared and own_models.is_dir():
+            items.append(_Item(own_models, "data-entry", "remove"))
+        if mode == "owned" and not shared:
             items.append(_Item(d, "data", "remove"))
             for par in sorted(parents, key=len, reverse=True):
                 items.append(_Item(par, "empty-dir", "remove"))
             continue
-        foreign = set(pre or [])
+        foreign = set(pre or []) | ({models_folder.MODELS} if shared else set())
         try:
             names = sorted(e.name for e in os.scandir(dp))
         except OSError as e:
@@ -1815,7 +1849,7 @@ def _plan(root: Path, m: Optional[dict], *, purge_data: bool,
     # Scratch files setup.bat keeps in the clone while it runs, and the files that
     # name the running processes.
     from localm import procs
-    for scratch in (root / SETUP_TMP_NAME, root / procs.FOLDER):
+    for scratch in (root / SETUP_TMP_NAME, root / procs.FOLDER, root / SETUP_FAILURE_NAME):
         if scratch.exists() or _is_link(scratch):
             items.append(_Item(scratch, "data-entry", "remove"))
 
@@ -2741,6 +2775,9 @@ def main(argv=None) -> int:
             return 1
         for line in data_dir_lines(target):
             print(f"  {line}")
+        own = models_folder.own_folder(target)
+        if models_folder.is_shared(own):
+            print(f"  Models in this folder stay where they are. New ones go into {own}.")
         return 0
     if args.cmd == "journal":
         if args.action == "reset":

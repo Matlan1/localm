@@ -18,8 +18,8 @@ from localm.inference import http_server as hs
 
 @pytest.fixture
 def steps(monkeypatch):
-    """_do_restart with nothing loaded, the re-exec replaced by SystemExit, and
-    the update steps recorded instead of carried out."""
+    """_do_restart with nothing loaded, the re-exec and the environment it hands over
+    replaced, and the update steps recorded instead of carried out."""
     monkeypatch.setattr(hs, "_engine", None)
     monkeypatch.setattr(hs, "_engines", {})
     monkeypatch.setattr(emb, "active_requests", lambda: 1)
@@ -32,6 +32,7 @@ def steps(monkeypatch):
     def execv_restart(port, instance_id, *, update_steps_done=False):
         raise SystemExit(0)
     monkeypatch.setattr(hs, "_execv_restart", execv_restart)
+    monkeypatch.setattr(hs, "_set_restart_env", lambda: None)
     return calls
 
 

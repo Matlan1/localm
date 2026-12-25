@@ -60,7 +60,7 @@ def _job(cwd):
 
 
 @pytest.mark.parametrize("ok,denied,named", [
-    (True, (), None), (False, (), "ran"), (True, (("run_shell", "lenient"),), "run_shell")])
+    (True, (), None), (False, (), "ran"), (False, (("run_shell", "unconfirmable"),), "run_shell")])
 def test_a_coder_run_that_did_not_finish_is_an_error(home, tmp_path, agent_spy, monkeypatch,
                                                      ok, denied, named):
     runner, _built = agent_spy

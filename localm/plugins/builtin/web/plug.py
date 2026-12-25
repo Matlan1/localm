@@ -9,6 +9,10 @@ Routes (mounted by the engine, auto-scoped to the ``web`` capability):
                            each one's start and result as server-sent events
   POST /api/web/search   - run a web search, return ranked results
   POST /api/web/fetch    - fetch a URL and return readable text
+  GET  /api/web/services - the names of the search services in use; for the
+                           owner every service, its key state and the order
+  POST /api/web/services/key - try a key of a search service and save it when
+                           the service accepts it (owner only)
 
 Every request is enforced by ``localm.netpolicy`` (net_mode, net_allow/
 net_deny, and the private-address SSRF guard). "off" blocks; "allow" permits;
@@ -142,6 +146,12 @@ class WebSearchRequest(BaseModel):
     max_results: int = 5
 
 
+class WebServiceKeyRequest(BaseModel):
+    service: str
+    key: str = Field("", max_length=4096)
+    from_environment: bool = False
+
+
 class WebFetchRequest(BaseModel):
     url: str
     max_chars: int = 8000
@@ -245,6 +255,8 @@ def _outcome_event(outcome) -> dict:
     else:
         ev["error"] = neutralise(outcome.error)
         ev["refused"] = outcome.refused
+        if outcome.bundle is not None and outcome.bundle.notice is not None:
+            ev["notice"] = outcome.bundle.notice.to_dict()
         if outcome.extra.get("reply_cap"):
             ev["reply_cap"] = batch.MAX_LOOKUPS
     return ev
@@ -321,8 +333,12 @@ async def web_lookups_endpoint(req: WebLookupsRequest):
     Exception: lambda e: (502, _search_detail(e)),
 })
 async def web_search_endpoint(req: WebSearchRequest):
+    """Search and return ``{"query", "results", "notice"}``: titles, addresses
+    and snippets, no page is read. ``notice`` says who answered and who else got
+    the search words (``SearchNotice.to_dict``), or is None for a search at the
+    configured SearXNG instance."""
     from localm.debuglog import logger
-    from localm.netpolicy import web_search
+    from localm.web_retrieval.providers import search_addresses
     if not req.query.strip():
         raise HTTPException(400, "Empty query")
     logger.info("web search: %d-char query (max_results=%d)",
@@ -330,12 +346,116 @@ async def web_search_endpoint(req: WebSearchRequest):
     loop = asyncio.get_running_loop()
     # Defanging runs INSIDE the executor with the search itself: it is unbounded
     # CPU over remote-controlled text and must not run on the event loop.
-    results = await loop.run_in_executor(
-        get_plugin_executor(),
-        lambda: _neutralise_results(
-            web_search(req.query, max_results=req.max_results)))
+    def _search_and_defang():
+        found, notice = search_addresses(req.query, req.max_results)
+        return (_neutralise_results([r.to_legacy() for r in found]),
+                notice.to_dict() if notice is not None else None)
+
+    results, notice = await loop.run_in_executor(
+        get_plugin_executor(), _search_and_defang)
     logger.info("web search: returned %d result(s)", len(results))
-    return {"query": req.query, "results": results}
+    return {"query": req.query, "results": results, "notice": notice}
+
+
+#: The question a key is tried with.
+_KEY_TEST_WORDS = "Wikipedia"
+
+
+def _is_owner(request: Request) -> bool:
+    return bool(_host is not None and _host.caller_is_owner(request))
+
+
+@_router.get("/api/web/services")
+def web_services_endpoint(request: Request):
+    """Who gets the search words: ``own_server`` (a SearXNG address is set and
+    is the only one asked), ``net_off`` (network access is off), ``chosen`` (a
+    choice of services was made), ``services`` (those switched on that a search
+    can ask, or, without a choice, those "Allow" would switch on), each with
+    ``id``, ``label`` and ``words`` (what the company may do with the words),
+    ``needs_key`` (the labels of those switched on whose key is missing),
+    ``wikipedia``, and ``can_change`` (the caller is the owner). Names only: no
+    address and no key.
+
+    The owner also gets ``order`` (the saved ids, in order), ``own_address``
+    (the SearXNG address, or "") and ``all``: every service with ``id``,
+    ``label``, ``words``, ``takes_key``, ``needs_key``, ``key`` (``stored``,
+    ``env``, ``unreadable`` or ""), ``key_setting`` (the setting that holds the
+    key), ``key_variable`` (the environment variable it can stand in) and
+    ``key_page`` (where a key is made). No key is in the answer."""
+    from localm import netpolicy
+    from localm.model_source_credentials import (credential_variable,
+                                                 get_credential_source,
+                                                 stored_credential)
+    from localm.web_retrieval import providers, services
+    cfg = netpolicy._config()
+    chosen = providers.chosen_services(cfg)
+    ids = chosen or [*services.NO_ACCOUNT, services.WIKIPEDIA]
+    listed = [s for s in map(services.SERVICES.get, ids) if s is not None]
+    no_key = [s.label for s in listed
+              if s.needs_key and not stored_credential(s.key or "")]
+    answer = {"own_server": bool(cfg.get("net_search_url")),
+              "net_off": netpolicy.network_mode() == "off",
+              "chosen": bool(chosen),
+              "services": [{"id": s.id, "label": s.label, "words": s.words}
+                           for s in listed if s.label not in no_key],
+              "needs_key": no_key,
+              "wikipedia": services.WIKIPEDIA in ids,
+              "can_change": _is_owner(request)}
+    if answer["can_change"]:
+        answer["order"] = chosen
+        answer["own_address"] = str(cfg.get("net_search_url") or "")
+        answer["all"] = [
+            {"id": s.id, "label": s.label, "words": s.words,
+             "takes_key": s.key is not None, "needs_key": s.needs_key,
+             "key": (get_credential_source(s.key) or "") if s.key else "",
+             "key_setting": s.key or "",
+             "key_variable": credential_variable(s.key) if s.key else "",
+             "key_page": s.key_page}
+            for s in services.SERVICES.values()]
+    return answer
+
+
+@_router.post("/api/web/services/key")
+async def web_service_key_endpoint(req: WebServiceKeyRequest, request: Request):
+    """Try *key* (with *from_environment*, the one in the service's environment
+    variable) at *service* with one harmless search and save it when the service
+    accepts it. Returns ``{"ok", "reason"}``; ``reason`` is one of
+    ``services.REASONS`` when it did not. 403 for a caller who is not the
+    owner and with network access off, 400 for a service that takes no key or
+    a key that cannot be one."""
+    from localm import netpolicy
+    from localm.config import ConfigUnreadable
+    from localm.model_source_credentials import (environment_credential,
+                                                 provider_key_problem,
+                                                 remember_secret, set_credentials)
+    from localm.web_retrieval import providers, services
+    if not _is_owner(request):
+        raise HTTPException(403, "Only the owner can change search services.")
+    if netpolicy.network_mode() == "off":
+        raise HTTPException(403, netpolicy.off_refusal())
+    service = services.SERVICES.get(req.service)
+    if service is None or service.key is None:
+        raise HTTPException(400, "This service takes no key.")
+    credential = service.key
+    key = (environment_credential(credential) or "" if req.from_environment
+           else req.key.strip())
+    remember_secret(key)
+    problem = "the key is empty" if not key else provider_key_problem(key)
+    if problem:
+        raise HTTPException(400, problem)
+
+    def _try_and_save() -> dict:
+        reason = providers.try_key(service, key, _KEY_TEST_WORDS)
+        if reason:
+            return {"ok": False, "reason": reason}
+        warnings = set_credentials({credential: key})
+        return {"ok": True, "reason": "", "warnings": warnings}
+
+    loop = asyncio.get_running_loop()
+    try:
+        return await loop.run_in_executor(get_plugin_executor(), _try_and_save)
+    except ConfigUnreadable as exc:
+        raise HTTPException(503, str(exc)) from exc
 
 
 @_router.post("/api/web/fetch")
@@ -376,9 +496,15 @@ async def web_fetch_endpoint(req: WebFetchRequest):
             "untrusted_fields": list(_UNTRUSTED_FETCH_FIELDS)}
 
 
+_host = None
+
+
 def register(host) -> None:
+    global _host
+    _host = host
     host.mount_router(_router)
 
 
 def unregister() -> None:
-    pass
+    global _host
+    _host = None

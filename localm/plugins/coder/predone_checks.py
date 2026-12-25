@@ -16,6 +16,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+from localm.config import coder_command_mark, user_command_env
+
+from . import languages
 from .session_tests import test_file_kind
 
 _SCRATCH_SUFFIXES = frozenset({
@@ -24,22 +27,20 @@ _SCRATCH_SUFFIXES = frozenset({
 _MAX_REFERENCE_BYTES = 400_000
 _MAX_LINT_FINDINGS_SHOWN = 40
 LINT_IDLE_TIMEOUT_S = 120.0
-_PYTHON_SUFFIXES = (".py",)
-_JS_SUFFIXES = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx")
 
-_GIT_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
-def _git(cwd: Path, *args: str) -> Optional[str]:
-    """The stdout of ``git *args`` in *cwd*, or None when git is missing or
-    fails."""
-    try:
-        done = subprocess.run(
-            ["git", *args], cwd=cwd, capture_output=True, text=True, timeout=30,
-            creationflags=_GIT_NO_WINDOW)
-    except (OSError, subprocess.SubprocessError):
+def _listed(cwd: Path, *args: str) -> Optional[list[str]]:
+    """The paths ``git ls-files *args`` prints in *cwd*, relative to *cwd*, or
+    None when git is missing or fails. Runs no program the repository names:
+    ``ls-files`` compares no file contents, so it starts no filter, and the
+    hardened git starts no fsmonitor."""
+    from .tools.git import run_git
+    done = run_git(("ls-files", "-z", *args), cwd, timeout=30)
+    if done.error is not None or done.returncode != 0:
         return None
-    return done.stdout if done.returncode == 0 else None
+    return [p for p in str(done.stdout).split("\0") if p]
 
 
 def _read(path: Path) -> str:
@@ -61,25 +62,12 @@ def scratch_candidates(cwd: Path, written: list[str], task: str = "") -> list[st
                        if (cwd / p).is_file() and Path(p).suffix in _SCRATCH_SUFFIXES})
     if not existing:
         return []
-    status = _git(cwd, "status", "--porcelain=v1", "-uall", "--", *existing)
-    if status is None:
-        return []
-    prefix = (_git(cwd, "rev-parse", "--show-prefix") or "").strip()
-    untracked = []
-    for line in status.splitlines():
-        if not line.startswith("??"):
-            continue
-        rel = line[3:].strip().strip('"')
-        if prefix:
-            if not rel.startswith(prefix):
-                continue
-            rel = rel[len(prefix):]
-        untracked.append(rel)
+    untracked = [p for p in _listed(cwd, "--others", "--exclude-standard", "--", *existing) or []
+                 if not p.startswith("../")]
     if not untracked:
         return []
-    tracked = _git(cwd, "ls-files") or ""
     tracked_tests_by_dir: set[str] = {
-        Path(t).parent.as_posix() for t in tracked.splitlines() if test_file_kind(t)}
+        Path(t).parent.as_posix() for t in _listed(cwd) or [] if test_file_kind(t)}
     texts = {p: _read(cwd / p) for p in existing}
     found = []
     for rel in untracked:
@@ -119,49 +107,46 @@ class LintRun:
     notes: list = field(default_factory=list)
 
 
-def _has_section(text: str, *names: str) -> bool:
-    return any(re.search(rf"^\s*\[{re.escape(n)}[\].]", text, re.MULTILINE) for n in names)
+def _has_section(text: str, name: str) -> bool:
+    return re.search(rf"^\s*\[{re.escape(name)}[\].]", text, re.MULTILINE) is not None
+
+
+def _has_key(text: str, key: str) -> bool:
+    try:
+        data = json.loads(text or "{}")
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(data, dict) and key in data
 
 
 def configured_linters(cwd: Path) -> list[str]:
-    """The linters *cwd* configures: ``ruff``, ``flake8``, ``basedpyright``,
-    ``pyright``, ``eslint``, in that order. A linter counts only when the
-    project has configuration for it."""
+    """The linters *cwd* configures, in the order of ``languages.LINTERS``. A
+    linter counts only when the project has configuration for it."""
     cwd = Path(cwd)
-    pyproject = _read(cwd / "pyproject.toml")
-    found = []
-    if (cwd / "ruff.toml").is_file() or (cwd / ".ruff.toml").is_file() \
-            or _has_section(pyproject, "tool.ruff"):
-        found.append("ruff")
-    if ((cwd / ".flake8").is_file() or _has_section(_read(cwd / "setup.cfg"), "flake8")
-            or _has_section(_read(cwd / "tox.ini"), "flake8")):
-        found.append("flake8")
-    if (cwd / "basedpyrightconfig.json").is_file() or _has_section(
-            pyproject, "tool.basedpyright"):
-        found.append("basedpyright")
-    if (cwd / "pyrightconfig.json").is_file() or _has_section(pyproject, "tool.pyright"):
-        found.append("pyright")
-    if _eslint_configured(cwd):
-        found.append("eslint")
-    return found
+    return [linter.name for linter in languages.LINTERS
+            if any((cwd / name).is_file() for name in linter.files)
+            or any(_has_section(_read(cwd / file), name) for file, name in linter.sections.items())
+            or any(_has_key(_read(cwd / file), key) for file, key in linter.keys.items())]
 
 
-def _eslint_configured(cwd: Path) -> bool:
-    names = [*(f"eslint.config.{e}" for e in ("js", "mjs", "cjs", "ts")),
-             *(f".eslintrc{e}" for e in ("", ".js", ".cjs", ".json", ".yml", ".yaml"))]
-    if any((cwd / n).is_file() for n in names):
-        return True
-    try:
-        data = json.loads(_read(cwd / "package.json") or "{}")
-    except (ValueError, RecursionError):
-        return False
-    return isinstance(data, dict) and "eslintConfig" in data
-
+_ESLINT_PROGRAMS = ("node_modules/.bin/eslint.cmd", "node_modules/.bin/eslint")
 
 _FINDING_PATTERNS = (
     re.compile(r"^(?P<file>(?:[A-Za-z]:)?[^\s:][^:]*):(?P<line>\d+):(?P<col>\d+)[: -]+(?P<rest>.+)$"),
     re.compile(r"^\s+(?P<line>\d+):(?P<col>\d+)\s+(?P<rest>(?:error|warning)\s.+)$"),
 )
+
+
+def project_linters(cwd: Path) -> list[str]:
+    """The configured linters that are a program of the project: all but a ruff
+    on PATH outside *cwd*, and eslint only where the project has it installed."""
+    from .tools.diagnostics import find_ruff
+    cwd = Path(cwd).resolve()
+    ruff = find_ruff()
+    skip = {"ruff"} if ruff and not Path(ruff).resolve().is_relative_to(cwd) else set()
+    if not any((cwd / rel).is_file() for rel in _ESLINT_PROGRAMS):
+        skip.add("eslint")
+    return [name for name in configured_linters(cwd) if name not in skip]
 
 
 def _finding(line: str, context: str) -> Optional[str]:
@@ -199,7 +184,7 @@ def _tool_command(cwd: Path, name: str, files: list[str]) -> Optional[list[str]]
     from .pyenv import find_any_python
     from .tools.diagnostics import find_ruff
     if name == "eslint":
-        for rel in ("node_modules/.bin/eslint.cmd", "node_modules/.bin/eslint"):
+        for rel in _ESLINT_PROGRAMS:
             exe = cwd / rel
             if exe.is_file():
                 return [str(exe), "--quiet", *files]
@@ -213,7 +198,8 @@ def _tool_command(cwd: Path, name: str, files: list[str]) -> Optional[list[str]]
         return None
     probe = subprocess.run(
         [python, "-m", name, "--version"], cwd=cwd, capture_output=True, text=True,
-        timeout=60, creationflags=_GIT_NO_WINDOW)
+        timeout=60, creationflags=_NO_WINDOW,
+        env={**user_command_env(), **coder_command_mark()})
     if probe.returncode != 0:
         return None
     base = [python, "-m", name]
@@ -223,11 +209,13 @@ def _tool_command(cwd: Path, name: str, files: list[str]) -> Optional[list[str]]
 
 
 def run_lint(cwd: Path, files: list[str],
-             cancel: Optional[Callable[[], bool]] = None) -> LintRun:
+             cancel: Optional[Callable[[], bool]] = None,
+             started: Optional[Callable[[str, list[str]], None]] = None) -> LintRun:
     """Run each linter *cwd* configures over the files in *files* it reads
     (relative to *cwd*, existing files only). A linter that is not installed
     or that stops without naming a problem is left out with a note in *notes*,
-    and never counts as a failure of the change."""
+    and never counts as a failure of the change. *started* gets each linter's
+    name and files right before it runs."""
     from .tools.base import run_subprocess
     cwd = Path(cwd)
     present = sorted({Path(f).as_posix() for f in files if (cwd / f).is_file()})
@@ -236,9 +224,9 @@ def run_lint(cwd: Path, files: list[str],
     if not linters or not present:
         return run
     outputs, states = [], []
+    families = {linter.name: linter.family for linter in languages.LINTERS}
     for name in linters:
-        suffixes = _JS_SUFFIXES if name == "eslint" else _PYTHON_SUFFIXES
-        mine = [f for f in present if f.endswith(suffixes)]
+        mine = [f for f in present if f.endswith(languages.endings("lint", families[name]))]
         if not mine:
             continue
         try:
@@ -249,6 +237,8 @@ def run_lint(cwd: Path, files: list[str],
         if argv is None:
             run.notes.append(f"{name} is configured but not installed for this project")
             continue
+        if started is not None:
+            started(name, mine)
         result = run_subprocess(argv, cwd, timeout=None, cancel=cancel,
                                 idle_timeout=LINT_IDLE_TIMEOUT_S)
         text = f"{result.stdout or ''}{result.stderr or ''}".strip()

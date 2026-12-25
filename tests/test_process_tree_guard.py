@@ -15,6 +15,7 @@ import sys
 import time
 from datetime import datetime, UTC
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -103,6 +104,39 @@ def test_the_comfy_stop_walks_the_same_guarded_tree(tmp_path, monkeypatch):
                         lambda pid, timeout=0, start=None: stopped.append((pid, start)) or True)
     assert updater_components._stop_comfy(root, lambda m: None) == []
     assert stopped == [(51, 110), (50, 100)]
+
+
+def test_stopping_a_tree_keeps_one_limit_for_all_and_names_what_is_left(monkeypatch):
+    now, given = [100.0], []
+
+    def stuck(pid, timeout=0, start=None):
+        given.append((pid, start, round(timeout, 3)))
+        now[0] += timeout
+        return False
+
+    monkeypatch.setattr(install_manifest, "_stop", stuck)
+    monkeypatch.setattr(install_manifest, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    assert install_manifest.stop_tree([52, 51, 50], 107.0, {51: 9}) == [52, 51, 50]
+    assert given == [(52, None, 5.0), (51, 9, 2.0), (50, None, 0.1)]
+
+
+@pytest.mark.parametrize("rows, ended, said", [
+    ([(50, 1, None, 100), (51, 50, None, 110), (52, 51, None, 120), (60, 1, None, 90)],
+     [(52, 120), (51, 110), (50, 100)], "still running after process 50 and what it started were ended: 51"),
+    (None, [(50, None)], "the running processes cannot be listed: only process 50 is ended, "
+                         "not what it started"),
+    ([(60, 1, None, 90)], [], ""),
+])
+def test_ending_a_child_ends_all_below_it_and_says_what_it_could_not(monkeypatch, rows, ended, said):
+    from localm.debuglog import logger
+    stopped, lines = [], []
+    monkeypatch.setattr(install_manifest, "list_processes", lambda: rows)
+    monkeypatch.setattr(install_manifest, "_stop",
+                        lambda pid, timeout=0, start=None: stopped.append((pid, start)) or pid != 51)
+    monkeypatch.setattr(logger, "debug", lambda msg, *args: lines.append(msg % args))
+    left = install_manifest.end_child(50, 10)
+    assert stopped == ended and left == [pid for pid, _ in ended if pid == 51]
+    assert lines == ([said] if said else [])
 
 
 def test_ps_elapsed_times_become_start_times():

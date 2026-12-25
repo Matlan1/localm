@@ -92,6 +92,8 @@ _GUI_ROUTES = {
     ('api', 'POST', '/api/models/pulls/interrupted/{pull_id}/resume'): ('scope:models:write',),
     ('api', 'POST', '/api/models/pulls/orphans/{orphan_id}/delete'): ('scope:models:write',),
     ('api', 'POST', '/api/models/relocate'): ('scope:models:write',),
+    ('api', 'GET', '/api/models/off-list'): ('scope:models:read',),
+    ('api', 'POST', '/api/models/put-back'): ('scope:models:write',),
     ('api', 'POST', '/api/models/remove'): ('scope:models:write',),
     ('api', 'POST', '/api/models/rename'): ('scope:models:write',),
     ('api', 'GET', '/api/models/roles'): ('scope:models:read',),
@@ -105,6 +107,8 @@ _GUI_ROUTES = {
     ('api', 'GET', '/api/runtime/check'): ('scope:config:read',),
     ('api', 'POST', '/api/runtime/keep'): ('scope:config:write',),
     ('api', 'POST', '/api/runtime/update'): ('scope:config:write',),
+    ('api', 'GET', '/api/setup-card'): ('scope:models:read',),
+    ('api', 'POST', '/api/setup-card'): ('scope:config:write',),
     ('api', 'POST', '/api/share/clear'): ('auth',),
     ('api', 'GET', '/api/share/pending'): ('auth',),
     ('api', 'GET', '/api/stats'): ('auth',),
@@ -153,6 +157,9 @@ _CODER_PLUGIN_ROUTES = {
     ('api', 'GET', '/api/coder/jobs'): ('scope:coder', '_require_coder_full'),
     ('api', 'GET', '/api/coder/languages'): ('scope:coder',),
     ('api', 'GET', '/api/coder/model-suggestions/{setting}'): ('scope:coder', '_require_owner'),
+    ('api', 'GET', '/api/coder/provider-keys'): ('scope:coder',),
+    ('api', 'PUT', '/api/coder/provider-keys/{provider}'): ('scope:coder',),
+    ('api', 'POST', '/api/coder/providers/{server}/models'): ('scope:coder',),
     ('api', 'POST', '/api/coder/languages/install-python'): ('scope:coder', '_require_owner'),
     ('api', 'POST', '/api/coder/languages/probe'): ('scope:coder',),
     ('api', 'POST', '/api/coder/jobs'): ('scope:coder', '_require_coder_full'),
@@ -172,6 +179,10 @@ _CODER_PLUGIN_ROUTES = {
     ('api', 'POST', '/api/coder/sessions/{session_id}/confirm'): ('scope:coder', '_bind_session'),
     ('api', 'POST', '/api/coder/sessions/{session_id}/cwd'): ('scope:coder', '_bind_session'),
     ('api', 'POST', '/api/coder/sessions/{session_id}/estimate'): ('scope:coder', '_bind_session'),
+    ('api', 'POST', '/api/coder/sessions/{session_id}/keep-fixing'): ('scope:coder', '_bind_session'),
+    ('api', 'DELETE', '/api/coder/sessions/{session_id}/schedules/{job_id}'): ('scope:coder', '_bind_session'),
+    ('api', 'GET', '/api/coder/sessions/{session_id}/schedules/{job_id}'): ('scope:coder', '_bind_session'),
+    ('api', 'POST', '/api/coder/sessions/{session_id}/schedules/{job_id}'): ('scope:coder', '_bind_session'),
     ('api', 'GET', '/api/coder/sessions/{session_id}/events'): ('scope:coder', '_bind_session'),
     ('api', 'GET', '/api/coder/sessions/{session_id}/files'): ('scope:coder', '_bind_session'),
     ('api', 'GET', '/api/coder/sessions/{session_id}/files/diff'): ('scope:coder', '_bind_session'),
@@ -284,6 +295,7 @@ _RAG_PLUGIN_ROUTES = {
     ('api', 'DELETE', '/api/rag/collections/{name}'): ('scope:rag',),
     ('api', 'GET', '/api/rag/collections/{name}'): ('scope:rag',),
     ('api', 'POST', '/api/rag/collections/{name}/add'): ('scope:rag',),
+    ('api', 'POST', '/api/rag/collections/{name}/look'): ('scope:rag',),
     ('api', 'POST', '/api/rag/collections/{name}/query'): ('scope:rag',),
     ('api', 'POST', '/api/rag/collections/{name}/reembed'): ('scope:rag',),
     ('api', 'POST', '/api/rag/collections/{name}/remove-doc'): ('scope:rag',),
@@ -341,6 +353,8 @@ _WEB_PLUGIN_ROUTES = {
     ('api', 'POST', '/api/web/lookups'): ('scope:web',),
     ('api', 'POST', '/api/web/retrieve'): ('scope:web',),
     ('api', 'POST', '/api/web/search'): ('scope:web',),
+    ('api', 'GET', '/api/web/services'): ('scope:web',),
+    ('api', 'POST', '/api/web/services/key'): ('scope:web',),
 }
 
 
@@ -355,6 +369,9 @@ _PLUGIN_TABLES = (
 _CODER_SAFE = {
     ("GET", "/api/coder/sessions"),
     ("POST", "/api/coder/sessions"),
+    ("GET", "/api/coder/provider-keys"),
+    ("PUT", "/api/coder/provider-keys/{provider}"),
+    ("POST", "/api/coder/providers/{server}/models"),
 }
 
 _CODER_ANSWERS_NON_OWNER_ITSELF = {

@@ -107,13 +107,13 @@ def test_the_only_heartbeat_left_is_the_captured_venv_creation(
 def test_the_torch_and_base_installs_print_their_own_progress():
     """The two sites from the bug report must have no heartbeat around them."""
     for path, installs in (
-        (BAT, ['uv pip install -p .venv -e ".[%EXTRAS%]"',
-               'uv pip install -p .venv -e ".[gpu,audio]"',
-               'uv pip install -p .venv -e ".[hf,audio]"',
-               "uv pip install -p .venv %TORCHSPEC%"]),
-        (SH, ['uv pip install -p .venv -e ".[${EXTRAS}]"',
-              'uv pip install -p .venv -e ".[hf,audio]"',
-              "uv pip install -p .venv $TORCHSPEC"]),
+        (BAT, ['pip install -p .venv -e ".[%EXTRAS%]"',
+               'pip install -p .venv -e ".[gpu,audio]"',
+               'pip install -p .venv -e ".[hf,audio]"',
+               "pip install -p .venv %TORCHSPEC%"]),
+        (SH, ['pip install -p .venv -e ".[${EXTRAS}]"',
+              'pip install -p .venv -e ".[hf,audio]"',
+              "pip install -p .venv $TORCHSPEC"]),
     ):
         text = path.read_text(encoding="utf-8", errors="replace")
         for cmd in installs:

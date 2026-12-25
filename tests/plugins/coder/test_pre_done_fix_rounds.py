@@ -33,7 +33,7 @@ def test_a_falling_failure_count_gets_a_round_per_fix(tmp_path):
     replies = _start("abc") + [_write_mod("bc"), "Done.", _write_mod("c"), "Done.",
                                _write_mod(""), ]
     result, _ = _run(agent, "add a, b and c", replies)
-    assert "[session tests FAILED]" not in result
+    assert "[tests fail" not in result and "[tests pass]" in result
     assert agent._last_run_ok is not False
 
 
@@ -42,15 +42,15 @@ def test_a_changing_failing_set_gets_more_rounds_than_the_old_fixed_two(tmp_path
     replies = (_start("a") + [_write_mod("b"), "Done.", _write_mod("c"), "Done.",
                               _write_mod("a"), "Done.", _write_mod("")])
     result, _ = _run(agent, "add a, b and c", replies)
-    assert "[session tests FAILED]" not in result
+    assert "[tests fail" not in result and "[tests pass]" in result
     assert agent._last_run_ok is not False
 
 
-def test_the_same_failing_result_again_ends_the_run_as_not_verified(tmp_path):
+def test_a_round_that_changes_nothing_is_the_last_one(tmp_path):
     agent = _make_agent(tmp_path)
     result, _ = _run(agent, "add a, b and c", _start("abc"))
-    assert "[session tests FAILED]" in result
-    assert "after 2 fix attempt(s)" in result
+    assert "[tests fail: " in result
+    assert "after 1 attempt to fix it" in result
     assert agent._last_run_ok is False
 
 

@@ -513,11 +513,13 @@ def _tool_call_grammar(engine):
 
 def _complete(engine, messages: list, *, grammar_pair=None,
               stop_requested=None) -> str:
-    kwargs = {}
+    """One reply of *engine*, with the samplers saved in Settings that it can run."""
+    from localm.inference.saved_samplers import reply_options
+    kwargs, _ = reply_options(engine)
     if grammar_pair:
         grammar, triggers = grammar_pair
         engine.validate_grammar(grammar, lazy=True)
-        kwargs = {"grammar": grammar, "grammar_triggers": triggers, "grammar_lazy": True}
+        kwargs.update(grammar=grammar, grammar_triggers=triggers, grammar_lazy=True)
     if stop_requested is None:
         return "".join(engine.chat_stream(messages, **kwargs)).strip()
     parts: list[str] = []
@@ -610,8 +612,19 @@ def _short_of_room(engine, messages: list) -> bool:
     return capacity - used < reserve
 
 
+def _note_searches(outcomes: list, notes) -> None:
+    """Append the notice (``SearchNotice.to_dict``) of every search in
+    *outcomes* to the list *notes* (None for no list), each text once."""
+    if notes is None:
+        return
+    for outcome in outcomes:
+        notice = outcome.bundle.notice if outcome.bundle is not None else None
+        if notice is not None and notice.text() not in [n["text"] for n in notes]:
+            notes.append(notice.to_dict())
+
+
 def run_chat_with_web(engine, prompt: str, *, max_rounds=None,
-                      check=None, stop_requested=None) -> str:
+                      check=None, stop_requested=None, notes=None) -> str:
     """Run a scheduled chat *prompt* against *engine*, giving it the web tool when
     network access is on. Returns the model's final answer.
 
@@ -625,7 +638,8 @@ def run_chat_with_web(engine, prompt: str, *, max_rounds=None,
     reply. In the
     last case, and when the final turn does not fit, the oldest results are
     shortened until it does; raises ``ContextCapacityExceededError`` when it
-    still does not."""
+    still does not. *notes*, when a list is given, receives who answered the
+    searches (``SearchNotice.to_dict``), each text once."""
     if not web_enabled():
         messages = [{"role": "system", "content": OFFLINE_SYSTEM},
                     {"role": "user", "content": prompt}]
@@ -698,6 +712,7 @@ def run_chat_with_web(engine, prompt: str, *, max_rounds=None,
         text, next_source = run_web_calls(
             calls, first_source=next_source, seen=seen, put_off=put_off,
             limit=lookups_left, check=check, results=results)
+        _note_searches(results, notes)
         if lookups_left is not None:
             lookups_left = max(0, lookups_left - (len(seen) - before))
         messages.append({"role": "user", "content": text})

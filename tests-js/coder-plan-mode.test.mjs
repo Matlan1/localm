@@ -102,7 +102,7 @@ test("an exit_plan_mode request renders the plan as a card, not as JSON args", (
   assert.equal(card.querySelector("pre.diff"), null, "the plan is shown as raw JSON");
   assert.match(card.querySelector(".plan-body").textContent, /run the tests/);
   assert.equal(card.querySelector(".always-allow"), null, "a plan approval is never made automatic");
-  const labels = [...card.querySelectorAll("button")].map((b) => b.textContent);
+  const labels = [...card.querySelectorAll("button")].filter((b) => !b.hidden).map((b) => b.textContent);
   assert.deepEqual(labels, ["Approve plan", "Approve and auto-run", "Send back"]);
 });
 
@@ -115,7 +115,7 @@ test("FIRES-CONTROL: any other tool still gets the ordinary approval card", () =
   assert.ok(s.feedEl.querySelector(".confirm-card .always-allow"));
 });
 
-test("Approve plan answers approved with the approve verdict and settles the card", async () => {
+test("Approve plan answers approved with the approve verdict and leaves a line that holds the plan", async () => {
   const calls = [];
   const { window: win } = loadApp({ fetchImpl: makeFetch(calls) });
   const s = seed(win);
@@ -123,9 +123,9 @@ test("Approve plan answers approved with the approve verdict and settles the car
   s.feedEl.querySelector(".plan-card .btn-primary").click();
   await ticks();
   assert.deepEqual(calls[0].body, { confirm_id: "p1", approved: true, verdict: "approve", feedback: "" });
-  const card = s.feedEl.querySelector(".plan-card");
-  assert.ok(card.classList.contains("answered"));
-  assert.equal(card.querySelector(".title").textContent, "Plan approved");
+  assert.equal(s.feedEl.querySelector(".plan-card"), null);
+  assert.equal(s.feedEl.querySelector(".answer > summary").textContent, "Plan approved");
+  assert.match(s.feedEl.querySelector(".answer .plan-body").textContent, /run the tests/);
 });
 
 test("Approve and auto-run answers with the autorun verdict", async () => {
@@ -139,7 +139,7 @@ test("Approve and auto-run answers with the autorun verdict", async () => {
   await ticks();
   assert.equal(calls[0].body.verdict, "autorun");
   assert.equal(calls[0].body.approved, true);
-  assert.match(s.feedEl.querySelector(".plan-card .title").textContent, /auto-run/);
+  assert.match(s.feedEl.querySelector(".answer > summary").textContent, /auto-run/);
 });
 
 test("Send back rejects the plan and carries the typed note", async () => {
@@ -152,7 +152,7 @@ test("Send back rejects the plan and carries the typed note", async () => {
   await ticks();
   assert.deepEqual(calls[0].body,
     { confirm_id: "p1", approved: false, verdict: "revise", feedback: "also add a test" });
-  assert.equal(s.feedEl.querySelector(".plan-card .title").textContent, "Plan sent back for revision");
+  assert.equal(s.feedEl.querySelector(".answer > summary").textContent, "Plan sent back for revision");
 });
 
 test("a plan answered elsewhere keeps its buttons usable and settles from confirm_resolved", async () => {
@@ -168,7 +168,7 @@ test("a plan answered elsewhere keeps its buttons usable and settles from confir
   win.handleCoderEvent(s, { type: "confirm_resolved", confirm_id: "p1", tool: "exit_plan_mode",
                             approved: true, timed_out: false, verdict: "autorun" });
   assert.ok(card.classList.contains("answered"));
-  assert.match(card.querySelector(".title").textContent, /auto-run/);
+  assert.match(s.feedEl.querySelector(".answer > summary").textContent, /auto-run/);
 });
 
 test("a replayed resolved plan and a timed-out plan say what happened", () => {
@@ -180,7 +180,7 @@ test("a replayed resolved plan and a timed-out plan say what happened", () => {
   win.handleCoderEvent(s, planRequest({ confirm_id: "b" }));
   win.handleCoderEvent(s, { type: "confirm_resolved", confirm_id: "b", approved: false,
                             timed_out: false, verdict: "revise" });
-  const titles = [...s.feedEl.querySelectorAll(".plan-card .title")].map((n) => n.textContent);
+  const titles = [...s.feedEl.querySelectorAll(".answer > summary")].map((n) => n.textContent);
   assert.deepEqual(titles, ["Plan approval timed out; plan mode stays on",
                             "Plan sent back for revision"]);
 });

@@ -77,8 +77,8 @@ class TestOneShotThatDoesNotFinish:
         monkeypatch.setattr(_main, "_build_backend", lambda *a, **k: backend)
         r = _invoke(proj, "--yes", "now add tests")
         assert r.exit_code == 1, r.output
-        assert ("Task not finished (exit 1): nothing was written to any file"
-                in _flat(r.output))
+        assert ("Task not finished (exit 1): no file changed, although the task asks "
+                "for a change" in _flat(r.output))
 
     def test_a_finished_run_exits_0_without_the_line(self, proj, monkeypatch):
         backend = _Scripted(["All done."])
@@ -90,6 +90,7 @@ class TestOneShotThatDoesNotFinish:
     def test_a_run_the_user_stopped_still_exits_0(self, proj, monkeypatch):
         agent = MagicMock()
         agent._patch_chunks = []
+        agent.notes_news.return_value = None
         agent.has_patch.return_value = False
         agent._user_stopped = True
         backend = MagicMock()
@@ -140,14 +141,14 @@ class TestEpisodeArchiveExitCodes:
         assert r.exit_code == 1, r.output
         assert "No archived episode with id nope" in r.output
 
-        real_read = Path.read_text
+        real_read = Path.read_bytes
 
         def locked(self, *a, **k):
             if self.name == store.archive_path.name:
                 raise PermissionError("locked by another process")
             return real_read(self, *a, **k)
 
-        monkeypatch.setattr(Path, "read_text", locked)
+        monkeypatch.setattr(Path, "read_bytes", locked)
         r = _invoke(proj, "--restore-episode", "nope", with_model=False)
         assert r.exit_code == 3, r.output
         assert "Could not read the episode archive" in _flat(r.output)

@@ -21,6 +21,7 @@ helpers below.
 
 from __future__ import annotations
 
+import contextlib
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -48,7 +49,8 @@ from ..backends.http import (
     CoderAuthError,
     CoderServerError,
 )
-from ..providers import PROVIDERS, saved_key
+from ..providers import OWNER, PROVIDERS, saved_key
+from .. import project_checks
 from .. import providers
 from .. import model_catalog
 from ..agent.checkpoint import STATE_FINISHED, describe_saved_session
@@ -76,6 +78,8 @@ from ..runner import (
     warn_sensitive_changes as _warn_sensitive_changes,  # noqa: F401  (re-exported by the cli package)
     warn_unfinished_background as _warn_unfinished_background,
 )
+from ..run_end import TESTS_FAIL, end_of
+from ..schedules import Schedules
 from ..display import (
     console,
     print_banner,
@@ -247,7 +251,8 @@ def _resolve_languages(work_dir: Path, languages, toolchains, ci: bool,
 @click.option("--ci",               is_flag=True,
               help=(
                   "CI mode: auto-approve all, no colors, structured exit codes. "
-                  "Exit 0 = success, 1 = task incomplete (max turns), 2 = startup error."
+                  "Exit 0 = finished, 1 = not finished (max turns), 2 = startup error, "
+                  "3 = tests fail."
               ))
 @click.option("--output-format",    "output_format", default="text",
               type=click.Choice(["text", "json", "jsonl"], case_sensitive=False),
@@ -398,6 +403,9 @@ def main(
     # episodic recall uses) go to the debug log, not into the session.
     from localm.debuglog import native_console_paused
     click.get_current_context().with_resource(native_console_paused())
+    from localm import card_fit
+    click.get_current_context().call_on_close(
+        card_fit.look(lambda text: click.echo(text, err=True)))
 
     if output_format == "jsonl" and not task:
         click.echo("--output-format jsonl needs a TASK to run.", err=True)
@@ -426,10 +434,11 @@ def main(
     # The project's trust decides which of its settings and files apply, so it
     # is settled before they are read.
     from .hooks_cli import settle_project_trust
-    settle_project_trust(
+    checks_said = settle_project_trust(
         work_dir, trust_flag=trust_hooks,
         can_prompt=(not ci and output_format != "json"
-                    and sys.stdin.isatty() and sys.stdout.isatty()))
+                    and sys.stdin.isatty() and sys.stdout.isatty()),
+        list_checks=not (task or yes or no_verify), typed_verify=verify_cmd)
 
     # Resolve CI defaults, project config (.localcoder/config.toml), the session
     # mode plus privacy setup, and the LLM gen kwargs.
@@ -517,13 +526,14 @@ def main(
     if output_format == "jsonl":
         from ..eventstream import JsonlEventWriter
         events = JsonlEventWriter(sys.stdout)
+    asks_about_jobs = job_prompt.can_ask(ci=ci, output_format=output_format)
     agent = build_agent(
         backend, work_dir,
         task=task,
         max_turns=max_turns,
         auto_approve=yes,
         always_confirm=always_confirm,
-        session_mode=session_mode,
+        session_mode=session_mode, payer=OWNER,
         gen_kw=gen_kw,
         verbose=verbose,
         dry_run=dry_run,
@@ -534,6 +544,7 @@ def main(
         on_event=events,
         allow_network=allow_network,
         language_context=language_context,
+        schedules=Schedules() if asks_about_jobs and not task and not patch_mode else None,
     )
     if events is not None:
         # The close-time reflection runs synchronously, so a one-shot process
@@ -541,13 +552,18 @@ def main(
         agent.reflect_in_background = False
         agent.share_child_events = True
     agent.job_host = _job_host(backend, provider, own_server=force_new)
-    asks_about_jobs = job_prompt.can_ask(ci=ci, output_format=output_format)
     agent.job_questions = asks_about_jobs
     if asks_about_jobs and not yes:
         from ..turn_limit import ask_on_terminal
         agent.turn_limit_asker = ask_on_terminal
 
     agent.verify_off = bool(no_verify)
+    agent.typed_verify = verify_cmd if session_verify else None
+    if asks_about_jobs and not task:
+        from ..display import ask_project_checks
+        agent.checks_asker = ask_project_checks
+        if checks_said is not None:
+            project_checks.settle(agent, *checks_said)
 
     if patch_mode:
         agent.patch_mode = True
@@ -557,6 +573,10 @@ def main(
         agent, trust_flag=trust_hooks,
         can_prompt=(not ci and output_format != "json"
                     and sys.stdin.isatty() and sys.stdout.isatty()))
+    if notes := agent.notes_news():
+        print_info(notes[2], to_stderr=bool(task))
+    if not task and agent.verify_cmd is not None:
+        print_info(project_checks.status_line(agent))
 
     try:
         if estimate:
@@ -605,6 +625,7 @@ def main(
                 import json as _json
                 result = {
                     "success":      success,
+                    "end":          end_of(agent),
                     "response":     response,
                     "turns":        agent.turns,
                     "total_tokens": agent.total_tokens,
@@ -615,17 +636,18 @@ def main(
                 else:
                     sys.stdout.write(_json.dumps(result, indent=2) + "\n")
 
-            # A one-shot that did not finish exits 1 (the --ci contract: 1 =
-            # incomplete) and says how it ended and how to go on. A run the
+            # A one-shot that did not finish exits 1, one whose tests fail exits 3
+            # (the --ci contract), and it says how it ended and how to go on. A run the
             # user stopped is not a failure of the task: exit 0 unless --ci or
             # --until asked for the strict code.
             if not success:
                 stopped = bool(getattr(agent, "_user_stopped", False))
                 if not stopped:
-                    print_warning(_incomplete_summary(response, denied),
+                    print_warning(_incomplete_summary(response, denied, end_of(agent),
+                                                      bool(agent.changed_files())),
                                   to_stderr=True)
                 if until_cmd or ci or not stopped:
-                    sys.exit(1)
+                    sys.exit(3 if end_of(agent) == TESTS_FAIL else 1)
         else:
             # Interactive REPL
             print_banner(backend.model_id, work_dir,
@@ -720,24 +742,32 @@ def _refuse_resume_misuse(resume: str) -> None:
     sys.exit(2)
 
 
-def _incomplete_summary(response, denied) -> str:
-    """The one line a one-shot prints when it did not finish: what ended it
-    (the first line of its last message) and how to go on."""
-    lines = [ln.strip() for ln in str(response or "").splitlines() if ln.strip()]
-    notes = [ln for ln in lines if ln.startswith("[")
-             and not ln.startswith("[session record")]
-    first = (notes or lines or [""])[-1]
+def _incomplete_summary(response, denied, end="", changed=True) -> str:
+    """The one line a one-shot prints when it did not finish or its tests fail
+    (*end*): what ended it (the note of its last message) and how to go on. The
+    files stand in it only when the run *changed* some."""
+    lines = [ln.strip() for ln in str(response or "").splitlines()
+             if ln.strip() and not ln.strip().startswith("[session record")]
+    notes = [ln for ln in lines if ln.startswith("[")]
+    red = [ln for ln in notes if ln.startswith(("[tests fail: ", "[the tests did not finish: "))]
+    others = [ln for ln in notes if ln not in red]
+    broke = [ln for ln in others if ln.startswith("[not finished: ")]
+    first = (end == TESTS_FAIL and red or broke or others[-1:] or red or lines[-1:] or [""])[0]
     if first.startswith("[") and first.endswith("]"):
         first = first[1:-1]
+    head = "Task not finished (exit 1)"
+    if end == TESTS_FAIL:
+        said, _, why = first.partition(": ") if red else ("tests fail", "", first)
+        head, first = f"{said[:1].upper()}{said[1:]} (exit 3)", why
     first = first.strip().removeprefix("not finished:").strip().rstrip(".")
     if len(first) > 200:
         first = first[:197].rstrip() + "..."
     why = first or "the run ended without a final answer"
     if denied:
         why += f" ({len(denied)} tool call(s) were denied)"
-    return (f"Task not finished (exit 1): {why}. To continue, run localm coder "
-            "again in this folder with a task that says what is left; the "
-            "files the run changed stay as they are.")
+    return (f"{head}: {why}. To continue, run localm coder "
+            "again in this folder with a task that says what is left"
+            + ("; the files the run changed stay as they are." if changed else "."))
 
 
 def _run_doctor(work_dir: Path, model, url, api_key, native_tools, port,
@@ -769,6 +799,58 @@ def _run_doctor(work_dir: Path, model, url, api_key, native_tools, port,
         sys.exit(1)
 
 
+@contextlib.contextmanager
+def _lessons_written(work_dir: Path):
+    """A change of the lessons of *work_dir* that could not be written ends with one
+    plain message and exit code 3."""
+    from localm.plugins.coder.episodes import NOT_WRITTEN, EpisodeStore
+    try:
+        yield
+    except OSError as e:
+        click.echo(f"{NOT_WRITTEN}\nFolder: {EpisodeStore(work_dir).path.parent}\n"
+                   f"Reason: {e}", err=True)
+        sys.exit(3)
+
+
+def _change_one_episode(work_dir: Path, store, forget_episode_id,
+                        restore_episode_id) -> None:
+    """``--forget-episode`` or ``--restore-episode``."""
+    if forget_episode_id:
+        if store.forget(forget_episode_id):
+            click.echo(f"Forgot episode {forget_episode_id} (archived; restore it "
+                       f"with --restore-episode {forget_episode_id}).")
+        else:
+            click.echo(f"No episode with id {forget_episode_id} for {work_dir}.",
+                       err=True)
+            sys.exit(1)
+        return
+
+    if restore_episode_id:
+        ep = store.restore(restore_episode_id)
+        if ep is not None:
+            _safe_echo(f"Restored episode {ep.id}: {ep.lesson or ep.summary}")
+            if not store.last_restore_archive_ok:
+                # The lesson IS live again, so this is a caveat and not a failure.
+                click.echo(
+                    "Note: the archive could not be updated, so this lesson is "
+                    "also still listed by --episodes-archive. Re-run this command "
+                    "once the archive is writable to tidy that up.", err=True)
+        elif not store.last_forgotten_ok:
+            # The archive EXISTS but could not be read, so no-such-id cannot be
+            # claimed: the episode may still be in there, recoverable.
+            click.echo(
+                f"Could not read the episode archive for {work_dir}, so episode "
+                f"{restore_episode_id} could not be looked up. The archive file "
+                f"exists ({store.archive_path.name}); it may be locked by another "
+                f"process. Nothing was changed - try again.", err=True)
+            # Exit 3: the lookup did not happen, which a script must be able to
+            # tell apart from a genuine no-such-episode (exit 1).
+            sys.exit(3)
+        else:
+            click.echo(f"No archived episode with id {restore_episode_id}.", err=True)
+            sys.exit(1)
+
+
 def _handle_episode_flags(work_dir: Path, show_episodes: bool,
                           forget_episodes: bool, forget_episode_id=None,
                           show_archive: bool = False,
@@ -787,47 +869,9 @@ def _handle_episode_flags(work_dir: Path, show_episodes: bool,
         click.echo(f"Cleared episodic memory for {work_dir} (archive included).")
         return True
 
-    if forget_episode_id:
-        if store.forget(forget_episode_id):
-            click.echo(f"Forgot episode {forget_episode_id} (archived; restore it "
-                       f"with --restore-episode {forget_episode_id}).")
-        else:
-            click.echo(f"No episode with id {forget_episode_id} for {work_dir}.",
-                       err=True)
-            sys.exit(1)
-        return True
-
-    if restore_episode_id:
-        ep = store.restore(restore_episode_id)
-        if ep is not None:
-            _safe_echo(f"Restored episode {ep.id}: {ep.lesson or ep.summary}")
-            if not store.last_restore_archive_ok:
-                # The lesson IS live again, so this is a caveat and not a failure.
-                click.echo(
-                    "Note: the archive could not be updated, so this lesson is "
-                    "also still listed by --episodes-archive. Re-run this command "
-                    "once the archive is writable to tidy that up.", err=True)
-            if any(e.id == ep.id for e in store.last_evicted):
-                # It came back and went straight out again at the cap.
-                click.echo(
-                    "Note: the store is at its episode cap and this lesson ranked "
-                    "lowest, so it was dropped again immediately (a recovery copy "
-                    "was kept). Forget a lesson you no longer need first, with "
-                    "--forget-episode.", err=True)
-        elif not store.last_forgotten_ok:
-            # The archive EXISTS but could not be read, so no-such-id cannot be
-            # claimed: the episode may still be in there, recoverable.
-            click.echo(
-                f"Could not read the episode archive for {work_dir}, so episode "
-                f"{restore_episode_id} could not be looked up. The archive file "
-                f"exists ({store.archive_path.name}); it may be locked by another "
-                f"process. Nothing was changed - try again.", err=True)
-            # Exit 3: the lookup did not happen, which a script must be able to
-            # tell apart from a genuine no-such-episode (exit 1).
-            sys.exit(3)
-        else:
-            click.echo(f"No archived episode with id {restore_episode_id}.", err=True)
-            sys.exit(1)
+    if forget_episode_id or restore_episode_id:
+        with _lessons_written(work_dir):
+            _change_one_episode(work_dir, store, forget_episode_id, restore_episode_id)
         return True
 
     if show_archive:
@@ -874,7 +918,8 @@ def _run_episode_consolidation(work_dir: Path, backend) -> None:
                                         max_tokens=1024) or "")
 
     store = EpisodeStore(work_dir)
-    rep = consolidate(store, complete=_complete)
+    with _lessons_written(work_dir):
+        rep = consolidate(store, complete=_complete)
     if not rep.get("groups"):
         click.echo("Nothing to consolidate: no related lessons found.")
         return
@@ -882,10 +927,8 @@ def _run_episode_consolidation(work_dir: Path, backend) -> None:
                "(restore any with --restore-episode)."
                % (rep["groups"], rep["replaced"], rep["merged"], rep["archived"]))
     if rep.get("skipped"):
-        click.echo("%d group(s) left untouched (the model returned no usable merge)."
+        click.echo("%d group(s) left untouched (no usable merge)."
                    % rep["skipped"])
-    if rep.get("warning"):
-        print_warning(rep["warning"])
 
 
 def _detect_verify(work_dir: Path, language_context=None):
@@ -897,7 +940,7 @@ def _detect_verify(work_dir: Path, language_context=None):
     quietly did not is exactly the kind of hidden problem that wastes their
     time."""
     try:
-        from ..verify import command_text, detect_verify_command, no_check_reason
+        from ..verify import detect_verify_command, no_check_reason
         cmd = detect_verify_command(work_dir, language_context)
         reason = None if cmd else no_check_reason(work_dir, language_context)
     except Exception as exc:                                   # noqa: BLE001
@@ -907,9 +950,6 @@ def _detect_verify(work_dir: Path, language_context=None):
     if reason:
         print_warning("This project has a pytest setup but no check can run. "
                       + reason)
-    if cmd is not None:
-        print_info(f"Verification: `{command_text(cmd)}` must exit 0 before a "
-                   "turn that changed files finishes (/verify off to disable).")
     return cmd
 
 

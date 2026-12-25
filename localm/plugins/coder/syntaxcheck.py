@@ -28,8 +28,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
 
+from localm.config import user_command_env
 from localm.debuglog import logger
 
+from . import languages
 from .toolchains import LanguageContext, PythonJudge, active_context
 
 TOOL_TIMEOUT_S = 10.0
@@ -39,30 +41,12 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _OWN = f"{sys.version_info[0]}.{sys.version_info[1]}"
 
 # Extension -> (tree-sitter grammar key, language name).
-_GRAMMARS = {
-    ".java": ("java", "java"), ".c": ("c", "c"), ".h": ("c", "c"),
-    ".cpp": ("cpp", "cpp"), ".cc": ("cpp", "cpp"), ".cxx": ("cpp", "cpp"),
-    ".hpp": ("cpp", "cpp"), ".hh": ("cpp", "cpp"), ".hxx": ("cpp", "cpp"),
-    ".cs": ("csharp", "csharp"), ".ts": ("typescript", "typescript"),
-    ".mts": ("typescript", "typescript"), ".cts": ("typescript", "typescript"),
-    ".tsx": ("tsx", "typescript"), ".js": ("javascript", "javascript"),
-    ".mjs": ("javascript", "javascript"), ".cjs": ("javascript", "javascript"),
-    ".jsx": ("javascript", "javascript"), ".go": ("go", "go"), ".rs": ("rust", "rust"),
-    ".py": ("python", "python"),
-    ".kt": ("kotlin", "kotlin"), ".kts": ("kotlin", "kotlin"),
-    ".php": ("php", "php"), ".rb": ("ruby", "ruby"), ".rake": ("ruby", "ruby"),
-    ".gemspec": ("ruby", "ruby"), ".swift": ("swift", "swift"),
-    ".scala": ("scala", "scala"),
-}
+_GRAMMARS = languages.grammars()
 
 # The extensions :func:`other_syntax_note` and the Python checks look at.
 CHECKED_SUFFIXES = frozenset(_GRAMMARS)
 
-_DISPLAY = {"java": "Java", "c": "C", "cpp": "C++", "csharp": "C#",
-            "typescript": "TypeScript", "tsx": "TypeScript (TSX)",
-            "javascript": "JavaScript", "go": "Go", "rust": "Rust", "python": "Python",
-            "kotlin": "Kotlin", "php": "PHP", "ruby": "Ruby", "swift": "Swift",
-            "scala": "Scala"}
+_DISPLAY = languages.grammar_names()
 
 
 # --------------------------------------------------------------------------- #
@@ -346,7 +330,8 @@ def _run_formatter(argv: list[str], text: str) -> tuple[Optional[str], Optional[
     accept), ``subprocess.TimeoutExpired`` when it did not finish."""
     done = subprocess.run(argv, input=text.encode("utf-8"), capture_output=True,
                           timeout=TOOL_TIMEOUT_S, creationflags=_NO_WINDOW,
-                          cwd=os.path.dirname(argv[0]) or None, check=False)
+                          cwd=os.path.dirname(argv[0]) or None, check=False,
+                          env=user_command_env())
     if done.returncode == 0:
         return None, None
     err = (done.stderr or b"").decode("utf-8", "replace")

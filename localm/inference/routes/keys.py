@@ -40,6 +40,7 @@ def register(app: FastAPI, ctx) -> None:
         if warning is not None:
             warning = _hs.path_formatter(request)(warning)
         return {"keys": list_keys(), "is_owner": is_owner, "presets": presets,
+                "may_grant_owner_keys": is_owner and _hs.caller_may_use_owner_keys(request),
                 "owner_key_warning": warning}
 
     @app.post("/v1/keys", dependencies=[Depends(require_scope(scopes.KEYS_ADMIN))])
@@ -94,6 +95,15 @@ def register(app: FastAPI, ctx) -> None:
                 "Refusing to set rag_roots: only the owner key may confine a "
                 "new key's RAG-indexing reach to specific folders."
             )
+        # The owner's Claude and OpenAI keys: the owner grants them, and so does
+        # an admin key that has them itself.
+        owner_keys = body.get("owner_provider_keys", False)
+        if not isinstance(owner_keys, bool):
+            raise HTTPException(400, "'owner_provider_keys' must be true or false")
+        if owner_keys and not (is_owner and _hs.caller_may_use_owner_keys(request)):
+            raise HTTPException(
+                403, "Only the owner, or an admin key that may use them itself, "
+                     "can let a new key use the owner's Claude and OpenAI keys.")
         if not is_owner:
             beyond = [s for s in scopes.normalize(scope_list)
                       if not _hs.caller_grants(request, s)]
@@ -115,7 +125,8 @@ def register(app: FastAPI, ctx) -> None:
             created = create_key(body.get("name", ""), scope_list,
                                  allow_privileged=is_owner, expires=expires,
                                  fs_access=fs_access, rag_roots=rag_roots or None,
-                                 plugin_scopes=plugin_scopes)
+                                 plugin_scopes=plugin_scopes,
+                                 owner_provider_keys=owner_keys)
         except PermissionError as e:
             raise HTTPException(403, str(e)) from e
         except ValueError as e:
@@ -173,7 +184,7 @@ def register(app: FastAPI, ctx) -> None:
         return created
 
     @app.delete("/v1/keys/{key_id}", dependencies=[Depends(require_scope(scopes.KEYS_ADMIN))])
-    async def revoke_key_ep(key_id: str, request: Request):
+    async def revoke_key_ep(key_id: str, request: Request, last_key: str = ""):
         """Revoke a named key and end what runs under it: its browser sessions,
         the coder sessions it created, its running jobs and its open streams.
         ``jobs`` in the reply lists those jobs (``{"id", "kind", "label",
@@ -181,19 +192,28 @@ def register(app: FastAPI, ctx) -> None:
         end, ``ended`` is False for one whose work has not stopped yet, and
         ``label`` is null for a caller other than the operator.
         Answers 409 when the server is reachable from the network, must hold a
-        key, and this is its last one."""
+        key, and this is its last one. With ``?last_key=ask`` it also answers 409,
+        with ``LAST_KEY_HEADER``, when this is the last key and ``require_auth``
+        would then refuse everyone."""
         from fastapi.concurrency import run_in_threadpool
 
         from localm import auth
         from localm.config import ConfigUnreadable
         needs_key = _hs.network_bind_needs_key(request.app)
 
+        problems: list = []
+
         def _revoke():
             with _REVOKE_LOCK:
-                if needs_key and auth.removal_leaves_no_key(revoke_id=key_id):
-                    return None, []
+                if ((needs_key or last_key == "ask")
+                        and auth.removal_leaves_no_key(revoke_id=key_id)):
+                    if needs_key:
+                        raise HTTPException(409, _hs.LAST_KEY_NETWORK_DETAIL)
+                    demands = auth.require_auth_source()
+                    if demands:
+                        raise _hs.last_key_refusal(demands)
                 key_hash = auth.key_hash_of(key_id)
-                done = auth.revoke_key(key_id)
+                done = auth.revoke_key(key_id, problems=problems)
             jobs = getattr(request.app.state, "jobs", None)
             if not done or key_hash is None or jobs is None:
                 return done, []
@@ -203,10 +223,37 @@ def register(app: FastAPI, ctx) -> None:
             revoked, ran = await run_in_threadpool(_revoke)
         except ConfigUnreadable as e:
             raise HTTPException(409, str(e)) from e
-        if revoked is None:
-            raise HTTPException(409, _hs.LAST_KEY_NETWORK_DETAIL)
         if not revoked:
             raise HTTPException(404, f"No such key: {key_id}")
         if not _hs.caller_is_operator(request):
             ran = [{**row, "label": None} for row in ran]
-        return {"status": "revoked", "id": key_id, "jobs": ran}
+        reply = {"status": "revoked", "id": key_id, "jobs": ran}
+        if problems:
+            show = _hs.path_formatter(request)
+            reply["warnings"] = [show(problem) for problem in problems]
+        return reply
+
+    @app.delete("/v1/keys/{key_id}/provider-keys",
+                dependencies=[Depends(require_scope(scopes.KEYS_ADMIN))])
+    async def remove_provider_keys_ep(key_id: str, request: Request):
+        """Delete the provider keys the key *key_id* saved. Owner or admin only."""
+        from fastapi.concurrency import run_in_threadpool
+
+        from localm import model_source_credentials as msc
+        from localm.auth import list_keys
+        from localm.config import ConfigUnreadable
+        if not _hs.caller_is_operator(request):
+            raise HTTPException(403, "Only the owner or an admin key can remove "
+                                     "another key's saved keys.")
+
+        def _remove():
+            if key_id not in {k["id"] for k in list_keys()}:
+                raise HTTPException(404, f"No such key: {key_id}")
+            msc.set_credentials(
+                {name: "" for name in msc.PROVIDER_CREDENTIAL_KEYS}, key_id=key_id)
+
+        try:
+            await run_in_threadpool(_remove)
+        except ConfigUnreadable as e:
+            raise HTTPException(409, str(e)) from e
+        return {"status": "removed", "id": key_id}

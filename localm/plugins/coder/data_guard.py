@@ -3,11 +3,12 @@
 
 :func:`check` names the first protected target a call reaches, or returns None:
 
-* a file in localm's data folder (``config.home_dir()``) that holds a credential
-  or the settings: the owner key, the scoped key store, the owner key records,
-  the browser session store, ``config.json`` and its ``.bak``, the model-source
-  credentials, the running-instance registry (attach tokens), the TLS
-  private keys and the coder's hook and MCP server trust store;
+* a file in localm's data folder (``config.home_dir()``) that holds a credential,
+  the settings or the scheduled jobs: the owner key, the scoped key store, the
+  owner key records, the browser session store, ``config.json`` and its
+  ``.bak``, the model-source credentials, the running-instance registry (attach
+  tokens), the TLS private keys, the coder's hook and MCP server trust store and
+  everything under ``jobs/``;
 * the data folder itself (listing, reading or archiving it whole);
 * a shell command naming one of those paths (also as ``$LOCALM_HOME/...`` and
   in a ``--opt=value`` flag), deleting, moving or changing the permissions of a
@@ -20,7 +21,8 @@
 sweep tools (grep, search_replace) skip such files.
 
 The agent requires an explicit approval of the exact call for a hit, under
-``auto_approve`` too, and denies it when no one can be asked. A best-effort
+``auto_approve`` too, and denies it when no one can be asked; a restricted
+session is refused a hit and never asked. A best-effort
 lexical check (plus ``os.path.realpath`` for file-tool paths and for the path
 operands and redirect targets of a shell command, never for a UNC or device
 path), not a
@@ -34,21 +36,10 @@ import os
 from pathlib import Path
 from typing import Iterable, Optional
 
+from localm.models_folder import SECRET_ENTRIES
+
 from . import shell_guard as _sg
 
-_FILE_LABELS: tuple[tuple[str, str], ...] = (
-    ("auth.key", "localm's owner API key"),
-    ("auth.json", "localm's API key store"),
-    ("auth.kdf.json", "localm's owner key records"),
-    ("sessions.json", "localm's browser session store"),
-    ("config.json", "localm's settings"),
-    ("config.json.bak", "localm's settings backup"),
-    ("model_source_credentials.json", "localm's model-source credentials"),
-    ("run", "localm's running-instance registry"),
-    ("tls/ca.key", "localm's local CA private key"),
-    ("tls/server.key", "localm's TLS server private key"),
-    ("coder-hook-trust.json", "localm's coder hook and MCP server trust store"),
-)
 _FOLDER_LABEL = "localm's data folder"
 
 _TREE_VERBS = _sg._SECRET_DELETERS | _sg._SECRET_DEST_WRITERS | _sg._SECRET_PERM_WRITERS
@@ -103,7 +94,7 @@ def protected_targets(home: Optional[Path] = None) -> Targets:
     out = Targets()
     out.folders = [_norm(b) for b in bases]
     for base in bases:
-        for name, label in _FILE_LABELS:
+        for name, label in SECRET_ENTRIES:
             out.append((_norm(base.rstrip("/") + "/" + name), label))
     return out
 
@@ -327,8 +318,9 @@ def protected_file(path: Path, home: Optional[Path] = None, *,
 
 def _localm_command(name: str, args: list[str]) -> Optional[str]:
     """A label when *name* (a shell_guard ``_argv`` base name) with *args* runs
-    ``localm key <sub>`` (not ``list``), ``localm config <key> <value>`` or
-    ``localm config <credential key>``, also through ``python -m localm`` and ``uv run``."""
+    ``localm key <sub>`` (not ``list``), ``localm config <key> <value>``,
+    ``localm config <credential key>``, ``localm job disable`` or ``remove``, also
+    through ``python -m localm`` and ``uv run``."""
     argv = list(args)
     if name == "uv" and argv[:1] == ["run"] and len(argv) > 1:
         return _localm_command(_sg._base(argv[1]), argv[2:])
@@ -352,6 +344,8 @@ def _localm_command(name: str, args: list[str]) -> Optional[str]:
         # for it at a terminal.
         if len(ops) >= 3 or ops[1] in CREDENTIAL_KEYS:
             return "localm's settings (localm config)"
+    if ops[0].casefold() == "job" and ops[1:2] and ops[1].casefold() in ("disable", "remove"):
+        return "localm's scheduled jobs"
     return None
 
 

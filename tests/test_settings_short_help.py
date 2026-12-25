@@ -11,8 +11,10 @@ from localm import settings_schema as ss
 
 STATIC = Path(ss.__file__).parent / "plugins" / "gui" / "static"
 LIMIT = {"en": 60, "de": 80, "es": 80, "fr": 80}
-# Wordings chosen although they are a little longer than the limit.
-LONGER = {("en", "settings.field.privacyKeep.short")}
+# Wordings chosen although they are longer than the limit.
+LONGER = {("en", "settings.field.privacyKeep.short"),
+          *((lang, f"settings.simple.{form}.short") for lang in LIMIT for form in ("context", "gpu")),
+          *((lang, "settings.field.thinking.short") for lang in LIMIT)}
 
 
 def _english():
@@ -52,7 +54,7 @@ def test_every_explanation_has_a_short_form(lang):
 # Texts under a card or a hand-built setting that are no explanation and so have no
 # short form: what is about to be sent or handed over, a state, a heading or a label.
 NOT_AN_EXPLANATION = {
-    "settings.bug.attach.warning", "settings.bug.reviewHelp", "settings.bug.sendAnywayHelp",
+    "settings.bug.attach.warning", "settings.bug.sendAnywayHelp",
     "settings.feedback.reviewHelp", "settings.perf.backendLabel", "settings.recentErrors.empty",
     "settings.companion.installHint", "settings.companion.pairingHelp",
     "settings.parts.help", "settings.parts.lastSteps",

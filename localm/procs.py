@@ -59,7 +59,7 @@ COMMANDS = frozenset({
     "add", "bench-mtp", "bench-spec", "benchmark", "coder", "comfy", "doctor", "gui",
     "image", "install-packages", "job", "mcp", "memory", "models", "music", "plugin",
     "pull", "rag", "relocate", "rerank", "run", "search", "serve", "setup-browser",
-    "setup-embeddings", "setup-llama", "setup-music", "setup-sdcpp", "speak", "status",
+    "setup-card", "setup-embeddings", "setup-llama", "setup-music", "setup-sdcpp", "speak", "status",
     "stop", "update", "video",
 })
 SCRIPTS = {"localm": "", "localm.exe": "", "localm.py": "", "localcoder": "coder",
@@ -1267,6 +1267,21 @@ def _starters(pid: int, install: str, table: dict) -> dict:
     return found
 
 
+def _unrecorded_above(pid: int, recorded: dict, table: dict) -> set:
+    """Windows: the pids above *pid* up to the next process of *recorded*, that one left
+    out. The program in a venv, wherever that lies, that started *pid* and takes it along
+    when it is ended is among them. Empty elsewhere, and for a *pid* not in *table*."""
+    found: set = set()
+    while sys.platform == "win32" and pid in table:
+        above = table[pid][0]
+        if (above not in table or above in found or above in recorded
+                or not _proven(above, pid, table)):
+            break
+        found.add(above)
+        pid = above
+    return found
+
+
 def _sorted(entries: dict):
     return sorted(entries.values(), key=lambda e: (_number(e.start) or 0, e.pid))
 
@@ -1380,10 +1395,12 @@ def end_others(install=None, *, timeout: float = 20.0,
     Watchdogs end first. An MCP process watcher (:data:`WATCHER_MODULE`) is left to do
     its work and end by itself; it is ended only if it still runs
     :data:`_WATCHER_GRACE_S` after everything else has gone, or through most of
-    *timeout*. A process that starts meanwhile is
-    ended as well, unless its starter was ended in the same moment and it has no file:
-    then nothing names it. A process whose file cannot be read is waited for through most
-    of *timeout* and then ended alone: what it started may be a program of the user.
+    *timeout*. A process whose file cannot be read is waited for through most of
+    *timeout* and then ended alone: what it started may be a program of the user. On
+    Windows the unrecorded programs a spared or awaited process was started through
+    (:func:`_unrecorded_above`) are left alone as long as it is. A process that starts
+    meanwhile is ended as well, unless its starter was ended in the same moment and it
+    has no file: then nothing names it.
 
     Returns the entries that still run after *timeout* seconds of those it tried to end,
     each with what is in the way (:class:`Entry`); *holders* is as in :func:`list`.
@@ -1406,19 +1423,24 @@ def end_others(install=None, *, timeout: float = 20.0,
         spared = named | _ancestors(me, table) | set(_below(
             me, install, recorded, table, _children(table), lambda *_: False))
         for pid in named:
-            spared.update(_starters(pid, install, table))
+            spared |= _unrecorded_above(pid, recorded, table)
         rest = [e for e in entries if e.pid not in spared]
         now = time.monotonic()
-        # A watcher and the venv program that ends it when it is ended.
+        # A watcher and what it was started through.
         held = {e.pid for e in rest if e.purpose == WATCHER_MODULE}
         for pid in tuple(held):
-            held.update(_starters(pid, install, table))
+            held |= _unrecorded_above(pid, recorded, table)
         if any(e.pid not in held for e in rest):
             quiet = now
         if now - quiet >= _WATCHER_GRACE_S or now - begun >= 0.7 * timeout:
             held = set()
+        if now - begun < 0.7 * timeout:
+            # A process whose file cannot be read and what it was started through.
+            for entry in rest:
+                if entry.users is None:
+                    held |= {entry.pid} | _unrecorded_above(entry.pid, recorded, table)
         for entry in sorted(rest, key=lambda e: "watchdog" not in e.purpose):
-            if entry.pid in held or (entry.users is None and now - begun < 0.7 * timeout):
+            if entry.pid in held:
                 continue
             first = asked.setdefault(entry.key, now)
             _end(entry, now - first >= _POSIX_GRACE_S)

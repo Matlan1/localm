@@ -482,7 +482,8 @@ def _check_runtime_matches_release(build) -> None:
     if (kept is not None and kept["backend"] == backend and kept["target"] == target
             and kept["kept"] == build and not current):
         console.print(f"  {_WARN_SYM}  kept the {escape(str(backend))} runtime {escape(build)}: "
-                      f"this release's {escape(str(target))} did not work here "
+                      f"this release's {escape(str(target))} "
+                      f"{'was not installed' if kept['why'] == updater_runtime.NO_CARD else 'did not work here'} "
                       f"({escape(kept['why'])})")
         console.print(f"     [dim]to try it again: {escape(fix)}[/dim]")
         return
@@ -667,10 +668,21 @@ def _check_gpu_verdict(find_binary_dir, lib_healthy: bool, smi_or_torch_gpu: boo
     return False
 
 
+def _check_card_fit() -> None:
+    """Name the parts of localm that leave a graphics card unused, and the command."""
+    from rich.markup import escape
+
+    from localm import card_fit
+    fit = card_fit.misfit(asked=True)
+    if fit is not None:
+        console.print(f"  {_WARN_SYM}  {escape(fit.sentence())}")
+        console.print(f"       [dim]set it up for this card: {card_fit.COMMAND}[/dim]")
+
+
 def _check_adapter_probe() -> None:
     """Say so when the install-time graphics-adapter detection
-    (``hwdetect.detect``) could not run, which leaves the backend choice of
-    setup at ``cpu`` for lack of an answer. Silent when it ran."""
+    (``hwdetect.detect``) could not run, so setup recommends ``vulkan`` without
+    knowing the card. Silent when it ran."""
     from rich.markup import escape
     try:
         from localm import hwdetect
@@ -681,11 +693,14 @@ def _check_adapter_probe() -> None:
         return
     if det.gpu_state != "unknown":
         return
+    by_hand = [b for b in hwdetect.prebuilt_backends() if b not in ("vulkan", "cpu")]
+    choose = (f"; 'localm setup-llama --backend {by_hand[0]}'"
+              + (f" (or {', '.join(by_hand[1:])})" if by_hand[1:] else "")
+              + " chooses one by hand") if by_hand else ""
     console.print(f"  {_WARN_SYM}  graphics adapters could not be listed: "
                   f"{escape(det.probe_error or 'the probe did not run')}")
-    console.print("       [dim]setup cannot tell which GPU this machine has and picks the "
-                  "cpu backend; 'localm setup-llama --backend vulkan' (or cuda, hip, "
-                  "metal) chooses one by hand[/dim]")
+    console.print("       [dim]setup cannot tell which GPU this machine has and recommends the "
+                  f"vulkan backend, which runs on the CPU without a usable card{choose}[/dim]")
 
 
 def _loader_gpu_type() -> int:
@@ -942,6 +957,8 @@ def _check_components() -> None:
             console.print(f"  {_OK_SYM}  {label}: {escape(p['note'] or '')}")
         else:
             console.print(f"  {_OK_SYM}  {label}: {current} (this release's pin)")
+        if p["update"] and p.get("stays"):
+            console.print(f"     [dim]{escape(p['stays'])}[/dim]")
         if p["note"] and not p["update"] and not p["kept"]:
             console.print(f"     [dim]{escape(p['note'])}[/dim]")
     if pending is not None:
@@ -1059,6 +1076,7 @@ def doctor(scan_models):
                                     gpu_found or torch_gpu_found, kernels_ok=kernels_ok)
     if not gpu_in_use:
         _check_adapter_probe()
+    _check_card_fit()
     modules = _check_packages()
     _check_hf_backend_usable(modules.get("torch"), modules.get("transformers"))
     _check_plugin_deps()

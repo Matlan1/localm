@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """GET /api/load-notices: the model loads that failed or were refused.
 
-The body is ``{"notices": [{model, code, reason, detail, fix, at, stale, owner, previous}]}``. The same
+The body is ``{"notices": [{model, code, reason, detail, fix, at, stale, owner, previous, other}]}``. The same
 list is pushed as ``{"type": "load_notices", "notices": [...]}`` on ``/api/live``.
 ``reason`` and ``detail`` are path-scrubbed for a caller other than the local operator; ``owner`` says
 whether the caller may change the setting a ``fix`` names; ``stale`` marks a notice whose
 load settings or model files changed since it was recorded; ``previous`` names the model
 the failed switch unloaded, when it is not loaded now (only for a ``kind`` "chat" notice).
+A ``kind`` "start" notice shows while the ``start_model`` setting names its model; ``other`` is
+the model loaded in its place.
 ``POST /api/load-notices/dismiss`` with ``{"model": ...}`` forgets one notice.
 """
 
@@ -38,16 +40,21 @@ def notices_for(request: Request) -> list[dict]:
     show = hs.path_formatter(request)
     previous = hs._last_active_model_name
     previous_gone = bool(previous) and not hs._is_reusable(hs._engines.get(previous))
+    from localm.config import load_config
+    start_model = load_config().get("start_model")
     out = []
     for notice in load_notices.snapshot(load_fingerprint):
         if notice.stale and get_model_info(notice.model) is None:
             continue
         if notice.kind == "embedder" and notice.model != embedding_model:
             continue
+        if notice.kind == "start" and notice.model != start_model:
+            continue
         item = notice.as_dict()
         item["reason"] = show(item["reason"])
         item["detail"] = show(item["detail"]) if item["detail"] else ""
         item["model"] = show(item["model"])
+        item["other"] = show(item["other"]) if item["other"] else ""
         item["owner"] = owner
         shown_previous = (previous if previous_gone and previous != notice.model
                           and notice.kind == "chat" else None)

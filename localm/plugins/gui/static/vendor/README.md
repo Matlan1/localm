@@ -72,9 +72,9 @@ upstream ever adds one the guard fails and gets upgraded to a real floor.
 
 It also pins the pipeline's actual contract: marked does NOT sanitize. It passes
 raw HTML through by design, which is why DOMPurify has to run on its OUTPUT.
-Advisory status for 18.1.2 was established from OSV (0 vulns; control queries
+Advisory status for 18.4.4 was established from OSV (0 vulns; control queries
 18.0.1 and 4.0.0 return their known advisories) and the repository's advisory
-list (no range contains 18.1.2; GHSA-6v9c-7cg6-27q7 covers 18.0.0 to 18.0.1).
+list (no range contains 18.4.4; GHSA-6v9c-7cg6-27q7 covers 18.0.0 to 18.0.1).
 
 ### Two things the KaTeX guard had to do differently
 
@@ -133,6 +133,20 @@ cp package/dist/jsQR.js  localm/plugins/gui/static/vendor/jsQR.js
 cp package/LICENSE       localm/plugins/gui/static/vendor/LICENSE.jsqr
 npm test    # then update VENDORED_VERSION + PINNED_JSQR in tests-js/vendor-jsqr.test.mjs
 ```
+
+```
+npm pack swagger-ui-dist@<version>
+tar -xzf swagger-ui-dist-<version>.tgz
+cp package/swagger-ui-bundle.js              localm/plugins/gui/static/vendor/swagger-ui-bundle.js
+cp package/swagger-ui.css                    localm/plugins/gui/static/vendor/swagger-ui.css
+cp package/LICENSE                           localm/plugins/gui/static/vendor/LICENSE.swagger-ui
+cp package/NOTICE                            localm/plugins/gui/static/vendor/NOTICE.swagger-ui
+cp package/swagger-ui-bundle.js.LICENSE.txt  localm/plugins/gui/static/vendor/swagger-ui-bundle.js.LICENSE.txt
+npm test    # then update VENDORED_VERSION + PINNED in tests-js/vendor-swagger-ui.test.mjs
+```
+
+`index.html` does not load Swagger UI. The server gives both files to its own `/docs` page
+(`localm/inference/app_assembly/api_pages.py`).
 
 KaTeX is three files that MUST move together, from one release. A half-bump
 renders visibly broken: 0.18.0's one breaking change prefixed the structural CSS

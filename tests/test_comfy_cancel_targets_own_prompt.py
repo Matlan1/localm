@@ -35,7 +35,7 @@ class _FakeComfy:
                 self.wfile.write(data)
 
             def do_GET(self):
-                if self.path == "/queue":
+                if self.path == "/api/queue":
                     self._reply({
                         "queue_running": [[i, pid, {}, {}, []] for i, pid in enumerate(fake.running)],
                         "queue_pending": [[10 + i, pid, {}, {}, []] for i, pid in enumerate(fake.pending)],
@@ -57,7 +57,7 @@ class _FakeComfy:
                     fake.pending = [p for p in fake.pending if p != pid]
                     self._reply({"cancelled": cancelled})
                     return
-                if self.path == "/queue":
+                if self.path == "/api/queue":
                     if body.get("clear"):
                         fake.pending.clear()
                     for pid in body.get("delete") or []:
@@ -65,7 +65,7 @@ class _FakeComfy:
                             fake.pending.remove(pid)
                             if fake.starts_on_delete:
                                 fake.running.append(pid)
-                elif self.path == "/interrupt":
+                elif self.path == "/api/interrupt":
                     target = body.get("prompt_id")
                     fake.running = [p for p in fake.running if target not in (None, p)]
                 self._reply({})
@@ -108,7 +108,7 @@ def test_cancel_of_a_queued_prompt_leaves_the_running_job_alone(comfy_factory, j
     assert status == comfy_client.POLL_CANCELLED
     assert fake.running == ["other"]
     assert fake.pending == ["later"]
-    assert not any(path == "/interrupt" for path, _ in fake.posts)
+    assert not any(path == "/api/interrupt" for path, _ in fake.posts)
 
 
 @pytest.mark.parametrize("jobs_api", [True, False])
@@ -118,7 +118,7 @@ def test_cancel_of_the_running_prompt_stops_only_it(comfy_factory, jobs_api):
     assert status == comfy_client.POLL_CANCELLED
     assert fake.running == [] and fake.pending == ["later"]
     if not jobs_api:
-        assert ("/interrupt", {"prompt_id": "mine"}) in fake.posts
+        assert ("/api/interrupt", {"prompt_id": "mine"}) in fake.posts
 
 
 @pytest.mark.parametrize("jobs_api", [True, False])
@@ -146,7 +146,7 @@ def test_the_atomic_jobs_route_is_used_when_comfyui_has_it(comfy_factory):
 def test_a_prompt_that_starts_while_being_dequeued_is_interrupted(comfy_factory):
     fake = comfy_factory(running=[], pending=["mine"], jobs_api=False, starts_on_delete=True)
     assert comfy_client.cancel_comfy_prompt(fake.url, "mine") is True
-    assert ("/interrupt", {"prompt_id": "mine"}) in fake.posts
+    assert ("/api/interrupt", {"prompt_id": "mine"}) in fake.posts
     assert fake.running == [] and fake.pending == []
 
 

@@ -318,7 +318,7 @@ def test_scan_json_holds_only_json(tmp_path, cli_runner, monkeypatch):
     p = write_st(tmp_path / "j.safetensors", TENSORS)
     monkeypatch.setattr(model_scan, "_PROGRESS_MIN_BYTES", 1)
     result = cli_runner.invoke(cli.main, ["scan", str(p), "--json"])
-    assert json.loads(result.output)[0]["verdict"] == "clean", result.output
+    assert json.loads(result.output)[0]["verdict"] == "partial", result.output
 
 
 def test_a_quiet_command_is_ended_and_a_talking_one_is_not():

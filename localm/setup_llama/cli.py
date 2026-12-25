@@ -5,7 +5,14 @@
 from __future__ import annotations
 
 import contextlib
+import datetime
+import functools
+import hashlib
+import io
+import os
+import re
 import sys
+import traceback
 from pathlib import Path
 from typing import Optional
 
@@ -23,13 +30,15 @@ from localm.setup_llama.runtime_dir import (_exit_provisioning_busy, _exit_runti
                                             ProvisioningBusyError, RuntimeInUseError)
 from localm.setup_llama.versions import (_apply_version_request, _pin_note_for_backend,
                                          _record_runtime_history)
-from localm.setup_llama.card_family import (current_family, moved_card, moved_card_note,
-                                          replacement_backend)
+from localm.setup_llama.card_family import (CARD_AWAY, current_family, foreign_build, moved_card,
+                                          moved_card_note, note_cards, replacement_backend)
 from localm.setup_llama.cuda import _ARM64_CUDA_LINES, _CUDA_LINE
 from localm.setup_llama.provision import (BUILD_UNUSABLE_EXIT, _provision_with_fallback,
                                           _refuse_other_backend)
 from localm.setup_llama.rocm_cpu import installed_cpu_overlay
 import localm.setup_llama as _sl
+from localm.console import SafeConsole
+from localm.setup_llama import load_probe
 
 # The complete set of values --backend accepts, and the ONE place that decides
 # it. Public and module-level rather than inline in the click.Choice below,
@@ -40,6 +49,107 @@ import localm.setup_llama as _sl
 # _auto_backend, and it is the right default for a first provision.
 BACKENDS: tuple[str, ...] = ("auto", "vulkan", "cuda", "sycl", "hip", "cpu",
                                "metal", "amd-rocm")
+
+
+def _describe_build(folder: Path) -> list:
+    """Name, size, date and sha256 of the llama libraries in *folder*; no folder
+    path. A file that cannot be read is listed with the reason."""
+    lines = []
+    for lib in sorted(folder.glob("*llama*")):
+        try:
+            stat = lib.stat()
+            digest = hashlib.sha256(lib.read_bytes()).hexdigest()
+            when = datetime.datetime.fromtimestamp(stat.st_mtime).date().isoformat()
+            lines.append(f"{lib.name}: {stat.st_size} bytes, {when}, sha256 {digest}")
+        except OSError as e:
+            lines.append(f"{lib.name}: could not be read ({e.__class__.__name__})")
+    return lines
+
+
+def _without_folder(text: str, folder: str) -> str:
+    """*text* with every spelling of *folder* replaced by ``<own-build>``."""
+    spellings = set()
+    given = [folder] if os.path.isabs(folder) or "/" in folder or "\\" in folder else []
+    # A bare relative name ("build") is an ordinary word in the text around it.
+    for form in (*given, str(Path(folder).absolute()), str(Path(folder).resolve())):
+        spellings.update((form, form.replace("\\", "/"), form.replace("\\", "\\\\")))
+    flags = re.IGNORECASE if sys.platform == "win32" else 0
+    for form in sorted(spellings, key=len, reverse=True):
+        if len(form) > 3:
+            text = re.sub(re.escape(form), "<own-build>", text, flags=flags)
+    return text
+
+
+def _record_failure(log: str, code, printed: str, own_build: bool, from_dir=None,
+                    error: str = "") -> None:
+    """Append *printed* (what this command printed), *error*, the last load test's
+    whole output and, for a build the user supplied, that build's libraries to
+    *log*. A log that cannot be written is said on the console."""
+    parts = [printed.strip(), error, load_probe.last_failed_output]
+    if own_build:
+        folder = Path(from_dir) if from_dir else _sl._repo_runtime_lib()
+        parts.append("Own llama.cpp build:\n" + "\n".join(_describe_build(folder)))
+    body = "\n\n".join(p for p in parts if p)
+    if from_dir:
+        body = _without_folder(body, str(from_dir))
+    entry = (f"=== setup step: setup-llama\nwhen: {datetime.datetime.now().astimezone().isoformat(timespec='seconds')}\n"
+             f"exit code: {code}\n\n{body}\n\n")
+    try:
+        Path(log).parent.mkdir(parents=True, exist_ok=True)
+        with open(log, "a", encoding="utf-8", errors="replace", newline="\n") as out:
+            out.write(entry)
+    except OSError as e:
+        console.print(f"[yellow]This step's output could not be recorded "
+                      f"({e.__class__.__name__}).[/yellow]")
+
+
+def _keeps_failure(command):
+    """When $LOCALM_SETUP_FAILURE_LOG names a file (setup sets it), a run that
+    fails appends its output there for the problem report."""
+    @functools.wraps(command)
+    def run(*args, **kwargs):
+        log = os.environ.get("LOCALM_SETUP_FAILURE_LOG")
+        if not log:
+            return command(*args, **kwargs)
+        def own_build() -> bool:
+            return (bool(kwargs.get("from_dir"))
+                    or _sl._provisioned_backend(_sl._repo_runtime_lib()) == "custom")
+
+        # Everything printed is also written unwrapped, so no path is split.
+        printed = io.StringIO()
+        kept = SafeConsole(file=printed, width=4096, force_terminal=False, highlight=False)
+        previous = console.__dict__.get("print")
+        show = console.print
+
+        def both(*objects, **options):
+            show(*objects, **options)
+            kept.print(*objects, **options)
+
+        def failed(code, error: str = "") -> None:
+            _record_failure(log, code, printed.getvalue(), own_build(), from_dir, error)
+
+        console.print = both
+        from_dir = kwargs.get("from_dir")
+        try:
+            return command(*args, **kwargs)
+        except SystemExit as e:
+            if e.code not in (None, 0):
+                failed(e.code)
+            raise
+        except (click.Abort, click.exceptions.Exit):
+            raise
+        except click.ClickException as e:
+            failed(e.exit_code, e.format_message())
+            raise
+        except Exception:
+            failed(1, traceback.format_exc())
+            raise
+        finally:
+            if previous is None:
+                del console.__dict__["print"]
+            else:
+                console.print = previous
+    return run
 
 
 @click.command("setup-llama", context_settings={"help_option_names": ["-h", "--help"]})
@@ -53,9 +163,9 @@ BACKENDS: tuple[str, ...] = ("auto", "vulkan", "cuda", "sycl", "hip", "cpu",
                    "back to vulkan if the driver is too old); the self-contained "
                    "ROCm build for AMD on Windows (RX 6000, 7000, 9000 and the other "
                    "families it is built for); hip for AMD elsewhere "
-                   "when a system ROCm/HIP toolkit is detected; sycl for Intel on "
+                   "when a system ROCm 7 or newer is installed; sycl for Intel on "
                    "Windows (self-contained); vulkan for Intel on Linux and for "
-                   "AMD with no toolkit detected; cpu if no GPU.")
+                   "AMD without it, and when the GPU cannot be read; cpu if no GPU.")
 @click.option("--url", default=None, help="Override with an explicit prebuilt archive URL.")
 @click.option("--sha256", "sha256", default=None,
               help="Expected sha256 of the downloaded archive. When given, the "
@@ -99,6 +209,7 @@ BACKENDS: tuple[str, ...] = ("auto", "vulkan", "cuda", "sycl", "hip", "cpu",
               help="Non-interactive: accept the recommended action at every prompt "
                    "(e.g. fetch the self-contained CUDA runtime). Used by the "
                    "one-click installer and for scripted setups.")
+@_keeps_failure
 def main(from_dir: Optional[str], backend: str, url: Optional[str],
          sha256: Optional[str], force: bool, tag: Optional[str],
          rollback: bool, assume_yes: bool, cuda_line: Optional[str] = None,
@@ -175,7 +286,8 @@ def main(from_dir: Optional[str], backend: str, url: Optional[str],
     if into is None and _settle(target):
         force = True
 
-    if _keeps_existing_install(target, lib_name, backend, force, assume_yes, from_dir):
+    if _keeps_existing_install(target, lib_name, backend, force, assume_yes, from_dir,
+                               keep_choice):
         return
     if not from_dir:
         _refuse_when_net_off()
@@ -436,10 +548,12 @@ def _say_staged_cuda(cuda_line: str, target: Path) -> None:
 
 
 def _keeps_existing_install(target: Path, lib_name: str, backend: str, force: bool,
-                            assume_yes: bool, from_dir: Optional[str] = None) -> bool:
+                            assume_yes: bool, from_dir: Optional[str] = None,
+                            keep_choice: bool = False) -> bool:
     """Whether the runtime already in *target* is kept, which ends the command.
     False means provisioning goes ahead; what it replaces has then been
-    printed."""
+    printed. *keep_choice* leaves a recorded choice of another backend in place.
+    Exits 1 when the kept runtime is the user's own build and does not load."""
     already = (target / lib_name).exists()
     if already and not force:
         # Backend-aware guard: 'auto' means "give me something that works",
@@ -459,6 +573,11 @@ def _keeps_existing_install(target: Path, lib_name: str, backend: str, force: bo
         if replaced:
             console.print(f"[yellow]Not keeping it: the {have} build has no kernels for this "
                           f"GPU. Installing the {replaced} build.[/yellow]")
+        if want == "auto" and not moved and not replaced:
+            replaced = _fitting_build(have)
+            if replaced:
+                console.print(f"[yellow]Not keeping it: the {have} build cannot use a graphics "
+                              f"card of this PC. Installing the {replaced} build.[/yellow]")
         if not moved and not replaced and (want == "auto" or (have is not None and have == want)):
             # Name the BUILD as well as the backend when it is recorded, so
             # "which llama.cpp is on this box" is answerable without inspecting
@@ -478,12 +597,14 @@ def _keeps_existing_install(target: Path, lib_name: str, backend: str, force: bo
                 force = True
                 console.print("[yellow]Replacing existing build...[/yellow]")
             else:
-                if want != "auto":
+                if want != "auto" and not keep_choice:
                     _accept_installed_backend(target, want)
                 else:
                     _print_pending_choice(target)
                 _sl._ensure_importable()
                 _vc_runtime_for_kept_install(target, have)
+                if have == "custom":
+                    _prove_own_build()
                 return True
         if not from_dir:
             _refuse_when_net_off()
@@ -531,9 +652,39 @@ def _keeps_existing_install(target: Path, lib_name: str, backend: str, force: bo
     return False
 
 
+def _fitting_build(have: Optional[str]) -> str:
+    """The backend that replaces the installed *have* build, which finds no device here
+    and can use no graphics card of this machine (:func:`foreign_build`), when automatic
+    setup picks the same one; else ""."""
+    fitting = foreign_build(have)
+    if not fitting or fitting == CARD_AWAY or fitting != _sl._auto_backend():
+        return ""
+    try:
+        return "" if _sl._native_gpu_loads_ok()[0] else fitting
+    except _sl.LoadTestNotRun:
+        return ""
+
+
+def _prove_own_build() -> None:
+    """Load-test the installed build the user supplied. When it does not load, it
+    stays installed, the reason and the recommended backend are printed, and the
+    command exits 1."""
+    from localm import hwdetect
+    loaded, detail = _sl._native_loads_ok()
+    if loaded:
+        console.print("[green]OK - your own build loads on this machine.[/green]")
+        return
+    console.print(f"[red]Your own build does not load here:[/red] {escape(str(detail))}")
+    console.print("[yellow]It stays installed, but no model can load with it. The build "
+                  "recommended for this machine: localm setup-llama --backend "
+                  f"{hwdetect.recommended_install_backend()}[/yellow]")
+    sys.exit(1)
+
+
 def _accept_installed_backend(target: Path, installed: str) -> None:
     """The user explicitly asked for the backend already installed: drop any
     recorded choice of a different backend, and say so."""
+    note_cards(target, installed, chosen=True)
     rec = _read_backend_choice(target)
     if rec and rec["requested"] != installed:
         _record_backend_choice(target, None)
@@ -598,6 +749,9 @@ def _provision_from_dir(from_dir: str, target: Path, lib_name: str) -> None:
         console.print(f"[red]No {lib_name} found in the source directory.[/red] "
                       f"Point --from at the build output containing {lib_name}. "
                       "The installed runtime was left as it was.")
+        sys.exit(1)
+    except ArtifactError as e:
+        console.print(f"[red]{escape(str(e))}[/red] The installed runtime was left as it was.")
         sys.exit(1)
     console.print(f"[green]Copied {n} file(s)[/green] into "
                   f"{escape(str(_sl._repo_runtime_lib()))}")
@@ -759,6 +913,7 @@ def _provision_release(backend: str, target: Path, sha256: Optional[str],
     _record_provisioned_backend(target, result, build=build,
                                 family=(cuda_line if result == "cuda"
                                         else current_family(result)))
+    note_cards(target, result, chosen=not keep_choice)
     if keep_choice and _read_backend_choice(target) is not None:
         if not_used_reason:
             console.print(f"[yellow]{result} installed:[/yellow] {escape(not_used_reason)}")

@@ -58,7 +58,7 @@ test("Choose a version: lists releases, disables one with no build, explains the
   const sel = doc.getElementById("update-version-select");
   sel.value = "v0.2.0";
   sel.onchange();
-  assert.match(doc.getElementById("update-version-info").textContent, /downgrade/);
+  assert.match(doc.getElementById("update-version-info").textContent, /older than the installed version 0\.3\.0/);
   assert.equal(posts.length, 0, "listing never installs anything");
 });
 

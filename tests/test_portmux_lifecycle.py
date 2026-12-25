@@ -1159,6 +1159,7 @@ def test_run_server_plain_falls_back_to_uvicorns_own_bind_on_unexpected_error(
         # stop as the primary path; without it a Ctrl+C on the degraded path
         # waits for the longest open response.
         "timeout_graceful_shutdown": portmux.GRACEFUL_SHUTDOWN_TIMEOUT,
+        "http": portmux._http_protocol_ignoring_closed_connections(),
     }, None)]
     assert calls[-1] == ("cleared", None)
     assert ("portmux: could not build the listening socket for 127.0.0.1:8002 "
@@ -1262,12 +1263,14 @@ def test_the_prepared_socket_bind_applies_an_earlier_stop(_stop_state, monkeypat
     monkeypatch.setattr(portmux, "_stop_requested", True)
     fake = _fake_uvicorn("started")
 
+    monkeypatch.setattr(portmux, "_direct", False)
     portmux._run_uvicorn_on_socket(fake, _bare_app, "127.0.0.1", _free_port(),
                                    log_level="warning")
 
     for _kwargs, sockets in fake.runs:
         for sock in sockets or []:
             sock.close()
+    assert portmux._direct is True
     assert fake.exits == [True], "a stop requested earlier in the run did not reach the server"
     assert portmux._stop_hooks == []
 
@@ -1348,6 +1351,7 @@ def test_run_server_tls_falls_back_to_uvicorns_own_bind_on_unexpected_error(
     assert runs == [({
         "app": _bare_app, "host": "0.0.0.0", "port": 8443, "log_level": "warning",
         "timeout_graceful_shutdown": portmux.GRACEFUL_SHUTDOWN_TIMEOUT,
+        "http": portmux._http_protocol_ignoring_closed_connections(),
         "ssl_certfile": "cert.pem", "ssl_keyfile": "key.pem",
     }, None)]
     assert calls[-1] == ("cleared", None)

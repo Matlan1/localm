@@ -62,7 +62,7 @@ _STANDIN = textwrap.dedent('''
             self.wfile.write(data)
 
         def do_GET(self):
-            if self.path == "/system_stats":
+            if self.path == "/api/system_stats":
                 if broken["on"]:
                     self._send(500, {"error": "HIP error: unspecified launch failure"})
                 else:
@@ -70,7 +70,7 @@ _STANDIN = textwrap.dedent('''
             elif self.path == "/crash":
                 broken["on"] = True
                 self._send(200, {})
-            elif self.path.startswith("/history/"):
+            elif self.path.startswith("/api/history/"):
                 pid = self.path.rsplit("/", 1)[1]
                 self._send(200, {pid: {"outputs": {}, "status": {
                     "status_str": "error",
@@ -189,7 +189,7 @@ def test_own_comfy_answering_500_is_restarted_not_duplicated(standin, monkeypatc
     assert restart_lines == [
         "The ComfyUI localm launched stopped working (it answers HTTP 500); "
         "restarting it."]
-    assert _get(s["url"] + "/system_stats") == 200
+    assert _get(s["url"] + "/api/system_stats") == 200
 
 
 def test_device_error_in_a_job_restarts_own_comfy_before_the_next_job(standin):
@@ -204,7 +204,7 @@ def test_device_error_in_a_job_restarts_own_comfy_before_the_next_job(standin):
     assert status == cc.POLL_EXEC_ERROR
     assert "HIP error: unspecified launch failure" in detail
     assert cc.comfy_device_error(s["url"]) == "HIP error: unspecified launch failure"
-    assert _get(s["url"] + "/system_stats") == 200
+    assert _get(s["url"] + "/api/system_stats") == 200
 
     lines.clear()
     ok, msg = _ensure(s, lines)

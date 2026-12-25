@@ -65,6 +65,7 @@ _CLASSIFIED = {
     ("plugins/gui/cli.py", "_running_session_modes"): "operator-cli",
     ("plugins/gui/cli.py", "_open_when_ready"): "fixed-host",
     ("plugins/gui/cli.py", "_mark_ready_when_listening"): "fixed-host",
+    ("plugins/gui/cli.py", "_say_unused_card.look"): "fixed-host",
     ("plugins/gui/cli.py", "_serve_beside_native_window"): "fixed-host",
     ("selfclient.py", "read_activity"): "self",
     ("selfclient.py", "read_model_file_hold"): "self",

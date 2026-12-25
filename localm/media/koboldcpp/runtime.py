@@ -19,7 +19,6 @@ import shutil
 import stat
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import urllib.request
@@ -44,6 +43,8 @@ _DOWNLOAD_STALL_TIMEOUT = 60
 # How long a recorded backend crash keeps ``auto`` from trying that backend.
 FAILED_TTL = 24 * 3600
 UNPACK_TIMEOUT = 600
+# Seconds a stopped unpack and everything it started may take, together, to end.
+STOP_WAIT = 10.0
 VERSION_TIMEOUT = 60
 
 Progress = Callable[[str], None]
@@ -246,16 +247,11 @@ def _make_executable(path: Path) -> None:
 
 
 def _kill_tree(proc: subprocess.Popen) -> None:
-    if sys.platform == "win32":
-        from localm import sysprog
-        taskkill = sysprog.find("taskkill")
-        try:
-            if taskkill:
-                subprocess.run([taskkill, "/F", "/T", "/PID", str(proc.pid)],
-                               capture_output=True, timeout=15)
-        except (OSError, subprocess.SubprocessError):
-            pass
-    else:
+    """End *proc* and everything it started and wait for all of it, at most ``STOP_WAIT``
+    seconds. Outside Windows what is left of its process group is killed too."""
+    from localm import install_manifest
+    install_manifest.end_child(proc.pid, STOP_WAIT)
+    if sys.platform != "win32":
         try:
             os.killpg(proc.pid, 9)
         except OSError:
@@ -450,7 +446,7 @@ def _install(build: str, *, force: bool, say: Progress,
         rt = installed(build)
         if rt is not None:
             return rt
-    from localm import netpolicy
+    from localm import install_manifest, netpolicy
     name, size, sha = pins.ASSETS[(plat, build)]
     root = runtimes_root()
     dest = runtime_dir(build)
@@ -461,7 +457,7 @@ def _install(build: str, *, force: bool, say: Progress,
                 return rt
         for old in root.glob(".koboldcpp-*"):
             shutil.rmtree(old, ignore_errors=True)
-        with tempfile.TemporaryDirectory(prefix=".koboldcpp-", dir=root) as tmp_s:
+        with install_manifest.scratch_folder(".koboldcpp-", root) as tmp_s:
             tmp = Path(tmp_s)
             binary = tmp / name
             staging = tmp / "staging"

@@ -46,6 +46,7 @@ import platform
 import re
 import socket
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -515,16 +516,20 @@ _keys_warning_shown = False
 
 
 def saved_and_env_keys() -> list:
-    """The Anthropic and OpenAI keys in the environment and in the data dir's
-    model_source_credentials.json, longest first, those of 8 characters or more.
-    Warns once on stderr when that file exists and cannot be read."""
+    """The Anthropic, OpenAI and web search keys in the environment and in the data
+    dir's model_source_credentials.json, longest first, those of 8 characters or
+    more. Warns once on stderr when that file exists and cannot be read."""
     global _keys_warning_shown
-    found = [os.environ.get("ANTHROPIC_API_KEY"), os.environ.get("OPENAI_API_KEY")]
+    found = [os.environ.get(name) for name in (
+        "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "TAVILY_API_KEY", "EXA_API_KEY",
+        "KEENABLE_API_KEY", "BRAVE_API_KEY")]
     try:
         path = localm_home() / "model_source_credentials.json"
         if path.exists():
             data = json.loads(path.read_text(encoding="utf-8-sig"))
-            found += [data.get("anthropic_api_key"), data.get("openai_api_key")]
+            found += [data.get(name) for name in (
+                "anthropic_api_key", "openai_api_key", "tavily_api_key",
+                "exa_api_key", "keenable_api_key", "brave_search_api_key")]
     except (OSError, ValueError, AttributeError, RecursionError):
         if not _keys_warning_shown:
             _keys_warning_shown = True
@@ -535,7 +540,7 @@ def saved_and_env_keys() -> list:
 
 
 def scrub(text: str) -> str:
-    """Strip the Anthropic and OpenAI keys, the account name from any path, any
+    """Strip the saved and environment API keys, the account name from any path, any
     obvious credential and every email address other than MAINTAINER_EMAIL from
     free text before it is shown or sent. A privacy scrub must fail safe: if it
     cannot run it must NOT pass the text through as if scrubbed, so the
@@ -578,6 +583,250 @@ def scrub(text: str) -> str:
     # Machine names.
     text = _scrub_hosts(text)
     return text
+
+
+# --------------------------------------------------------------------------- #
+#  The output of a setup step that failed                                      #
+# --------------------------------------------------------------------------- #
+
+#: Where setup.bat, setup.sh, the setup window and setup-llama keep the output
+#: of a failed step.
+SETUP_FAILURE_LOG = REPO_ROOT / ".localm-setup-failure.log"
+
+_PUBLIC_HOSTS = ("pypi.org", "files.pythonhosted.org", "download.pytorch.org",
+                 "download-r2.pytorch.org", "github.com", "objects.githubusercontent.com",
+                 "release-assets.githubusercontent.com", "huggingface.co", "api.github.com",
+                 "repo.amd.com", "snapshot.debian.org")
+#: Standard system folders: a path under one of these is kept whole.
+_SYSTEM_ROOTS = ("c:/windows", "c:/program files", "/usr/", "/bin/", "/sbin/", "/lib/",  # hygiene-ok
+                 "/lib64/", "/etc/", "/opt/")
+_URL_RE = re.compile(r"(?i)\b(?:git\+)?(?:https?|ssh|git|ftp|socks5h?)://[^\s\"'`<>)]+")
+#: What every server outside the public list is called in a report.
+_OTHER_SERVER = "<other server>"
+_LOOPBACK = ("localhost", "127.0.0.1", "::1")
+#: ``user@server:path``, the short form of a git or ssh address.
+_SCP_RE = re.compile(r"(?<![\w.+-])[\w.+-]{1,64}@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+):(?!\d)[\w./~-]+")
+#: A server named alone by the words before it.
+_NAMED_SERVER_RE = re.compile(
+    r"(?i)(lookup address information:\s*|tcp connect error:\s*|not valid for name [\\\"']*|DnsName\([\\\"']*)"
+    r"((?:\*\.)?[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)+)(?::\d+)?")
+#: A one-word server name that ends the line of a lookup or connect error. The
+#: system's own words there ("Name or service not known") are more than one.
+_LONE_SERVER_RE = re.compile(
+    r"(?im)((?:lookup address information|tcp connect error):[ \t]*)([A-Za-z0-9_-]+)(?::\d+)?(?=[ \t]*$)")
+#: A word that can be a server's name, with its port when it has one.
+_WORD_RE = re.compile(r"(?<![\w.-])(\w(?:[\w.-]*\w)?)(:\d+(?![\w-]|\.\w))?")
+#: A run that can hold an IPv6 address written without brackets, with whatever
+#: colon or port is stuck to it; only a known server inside it is replaced.
+_IPV6_RUN_RE = re.compile(
+    r"(?<![0-9A-Fa-f:])(?=[0-9A-Fa-f]{0,4}:[0-9A-Fa-f]{0,4}:)[0-9A-Fa-f:]+(?:%\w+)?")
+#: Words that come right before or after a server's name; a one-word name is one
+#: only there, or with a port.
+_BEFORE_SERVER = ("cannot find ", "cannot reach ", "address information: ", 'for name "', 'DnsName("')
+_AFTER_SERVER = (" did not answer", " has a problem", " refused access", " does not have", " has no version")
+#: An IPv4 or bracketed IPv6 address. A version number after =, - or a letter is not one.
+_ADDRESS_RE = re.compile(
+    r"(?<![\w.=<>~!+-])(?!127\.|0\.0\.0\.0)(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)"
+    r"(?::\d+)?(?![\w-]|\.\d)"
+    r"|\[(?!::1\])(?=[0-9A-Fa-f.%]*:[0-9A-Fa-f.%]*:)[0-9A-Fa-f:.%]+\](?::\d+)?")
+_INDEX_OR_PROXY_RE = re.compile(r"(?i)^(?:(?:UV|PIP)_\w*(?:INDEX|LINKS)\w*|(?:https?|all)_proxy)$")
+#: The ``\\?\`` and ``\\?\UNC\`` prefixes of a Windows path.
+_VERBATIM_RE = re.compile(r"(?<![\\/])[\\/]{2,}\?[\\/]+(UNC[\\/]+)?", re.IGNORECASE)
+#: A quoted absolute path of at most 1024 characters after its start. A quote
+#: mark followed by a letter does not close it. The bound keeps the search linear.
+_QUOTED_PATH_RE = re.compile(
+    r"""([`"'])((?:[A-Za-z]:[\\/]|\\\\|//|/|~[\\/])(?:(?!\1(?![A-Za-z]))[^\n]){0,1024})\1""")
+#: A folder name in a path, spaces allowed inside it but not at its end.
+_SEGMENT = r"[^\\/\r\n\"`<>|:]*[^\\/\r\n\"`<>|:\s]"
+_BARE_PATH_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9])[A-Za-z]:[\\/]+"
+    r"|(?<![A-Za-z0-9:/\\.>_-])(?:(?:\\\\+|//)(?=[^\\/\s\"'`<>|])|/(?=[^\s/\"'`<>|:]+/)|~[\\/]))"
+    r"(?:" + _SEGMENT + r"[\\/]+)*[^\s\"`<>|]*")
+_FILE_URL_RE = re.compile(r"file:/{2,}[^\s\"'`<>)]+")
+_UV_HEADS = ("error: ", "  cause: ", "hint: ")
+
+
+def _file_url_path(match) -> str:
+    """The path a ``file:`` address names, decoded and in backticks; a network
+    share stays ``//server/...``."""
+    path = match.group(0)[len("file:"):]
+    path = re.sub(r"^/+(?=[A-Za-z]:)", "", path)
+    path = re.sub(r"^////+", "//", path)
+    path = urllib.parse.unquote(re.sub(r"^///(?!/)", "/", path))
+    # Backticks keep a path with spaces in one piece for the quoted-path rule.
+    return "`" + path + "`" if " " in path else path
+
+
+def _join_wrapped(text: str) -> str:
+    """*text* with every line uv broke put back together: a line starting with
+    "error: ", "  cause: " or "hint: " takes on the indented lines after it."""
+    lines: list = []
+    open_line = False
+    for line in text.splitlines():
+        if line.startswith(_UV_HEADS):
+            lines.append(line.rstrip())
+            open_line = True
+        elif open_line and line.startswith("   ") and line.strip():
+            lines[-1] += " " + line.strip()
+        else:
+            lines.append(line)
+            open_line = False
+    return "\n".join(lines)
+
+
+def _short_url(url: str) -> str:
+    """A public server's URL without its query or account; a loopback URL as
+    scheme and host; any other URL as ``scheme://<other server>``."""
+    try:
+        parts = urllib.parse.urlsplit(url)
+        host = parts.hostname or ""
+    except ValueError:
+        return _OTHER_SERVER
+    if host in _PUBLIC_HOSTS:
+        return f"{parts.scheme}://{host}{parts.path}"
+    return f"{parts.scheme}://{host if host in _LOOPBACK else _OTHER_SERVER}"
+
+
+def _private_servers(text: str) -> list:
+    """Every server *text*, or a package-index or proxy setting of this process,
+    names in an address and that is neither public nor this machine itself."""
+    addresses = [m.group(0) for m in _URL_RE.finditer(text)]
+    for key, value in os.environ.items():
+        if _INDEX_OR_PROXY_RE.match(key):
+            values = (raw.strip("\"'<>") for raw in value.split())
+            addresses += [a if "://" in a else "//" + a for a in values if a]
+    found = set()
+    for address in addresses:
+        try:
+            host = (urllib.parse.urlsplit(address).hostname or "").lower()
+        except ValueError:
+            continue
+        # An address can end in the punctuation of its sentence, and a relative
+        # folder setting parses as the server "." or "..".
+        host = host.rstrip(".,;}")
+        if host and host not in _PUBLIC_HOSTS and host not in _LOOPBACK:
+            found.add(host)
+    return sorted(found, key=len, reverse=True)
+
+
+def _hide_servers(text: str, servers: list) -> str:
+    """*text* with every server outside the public list replaced: in addresses,
+    in ``user@server:path``, after the words that name one, *servers* wherever
+    they stand, and IP addresses other than this machine's."""
+    def named(match) -> str:
+        if match.group(match.lastindex).lower() in _PUBLIC_HOSTS:
+            return match.group(0)
+        return (match.group(1) if match.re is _NAMED_SERVER_RE else "") + _OTHER_SERVER
+
+    text = _URL_RE.sub(lambda m: _short_url(m.group(0)), text)
+    text = _SCP_RE.sub(named, text)
+    text = _NAMED_SERVER_RE.sub(named, text)
+    text = _LONE_SERVER_RE.sub(
+        lambda m: m.group(0) if m.group(2).lower() in _LOOPBACK else m.group(1) + _OTHER_SERVER, text)
+    known = set(servers)
+    whole = text
+
+    def word(match) -> str:
+        name, port = match.group(1), match.group(2)
+        if name.lower() not in known:
+            return match.group(0)
+        if "." in name or port:
+            return _OTHER_SERVER
+        # A one-word name is an ordinary word unless words that come with a
+        # server's name stand right before or after it.
+        start, end = match.span()
+        named_here = any(whole[max(start - len(words), 0):start].lower() == words.lower()
+                         for words in _BEFORE_SERVER)
+        named_here = named_here or any(whole[end:end + len(words)].lower() == words
+                                       for words in _AFTER_SERVER)
+        return _OTHER_SERVER if named_here else match.group(0)
+
+    def bare_ipv6(match) -> str:
+        token = match.group(0)
+        lead = 1 if token.startswith(":") and not token.startswith("::") else 0
+        body = token[lead:]
+        forms = [body]
+        if body.endswith(":"):
+            forms.append(body[:-1])
+        head, _colon, tail = forms[-1].rpartition(":")
+        if tail.isdigit():
+            forms.append(head)
+        for form in forms:
+            if form.lower() in known:
+                return token[:lead] + _OTHER_SERVER + body[len(form):]
+        return token
+
+    if known:
+        # One pass over the words, however many servers there are.
+        text = _WORD_RE.sub(word, text)
+    # A name the word pattern cannot hold whole (combining marks) is replaced by itself.
+    for server in known:
+        if ":" not in server and not _WORD_RE.fullmatch(server):
+            text = re.sub(r"(?<![\w.-])" + re.escape(server) + r"(?![\w-]|\.\w)", _OTHER_SERVER, text,
+                          flags=re.IGNORECASE)
+    text = _ADDRESS_RE.sub(_OTHER_SERVER, text)
+    return _IPV6_RUN_RE.sub(bare_ipv6, text) if any(":" in server for server in known) else text
+
+
+def _short_path(path: str) -> str:
+    """A system path as it is; any other absolute path as its last name, a
+    network server alone as ``<host>``."""
+    stripped = path.rstrip(":,.;)]'")
+    path, tail = stripped, path[len(stripped):]
+    if path.replace("\\", "/").lower().startswith(_SYSTEM_ROOTS):
+        return path + tail
+    names = [name for name in re.split(r"[\\/]+", path) if name]
+    if not names:
+        return path + tail
+    if len(names) == 1 and path[:2] in ("\\\\", "//"):
+        return "<host>" + tail
+    return f"<folder>/{names[-1]}{tail}"
+
+
+def clean_setup_output(text: str, context: str = "") -> str:
+    """*text* a setup step printed, made safe to publish: the localm folder and
+    the temporary folder become labels, other paths outside the system keep only
+    their last name, every server outside the public list becomes
+    ``<other server>``, and :func:`scrub` runs over the rest. *context* is more
+    output of the same run; a server it names in an address is hidden in *text*
+    too."""
+    text = _join_wrapped(text)
+    text = _VERBATIM_RE.sub(lambda m: "\\\\" if m.group(1) else "", text)
+    servers = _private_servers(text + "\n" + _join_wrapped(context))
+    flags = re.IGNORECASE if sys.platform == "win32" else 0
+    text = _FILE_URL_RE.sub(_file_url_path, text)
+    labels = [(str(REPO_ROOT), "<localm>"), (tempfile.gettempdir(), "<temp>")]
+    try:
+        labels.append((str(Path.home()), "~"))
+    except (OSError, RuntimeError):
+        pass  # scrub() still removes the account name from a path under a home root
+    for folder, label in labels:
+        for form in (folder, folder.replace("\\", "/"), folder.replace("\\", "\\\\")):
+            if len(form) > 3:
+                text = re.sub(re.escape(form), lambda _m, l=label: l, text, flags=flags)
+    text = _hide_servers(text, servers)
+    text = _QUOTED_PATH_RE.sub(lambda m: m.group(1) + _short_path(m.group(2)) + m.group(1), text)
+    text = _BARE_PATH_RE.sub(lambda m: _short_path(m.group(0)), text)
+    return scrub(text)
+
+
+def setup_failure_text(room: int) -> str:
+    """The recorded output of failed setup steps, cleaned, at most *room*
+    characters with the end kept. "" when nothing was recorded; a one-line note
+    when it cannot be read or cleaned."""
+    try:
+        raw = SETUP_FAILURE_LOG.read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        return "The recorded output of the failed step could not be read."
+    try:
+        cleaned = clean_setup_output(raw).strip()
+    except Exception:
+        return "The output of the failed step was left out because it could not be cleaned."
+    if len(cleaned) > room:
+        cleaned = "(The beginning was cut to fit.)\n" + cleaned[-max(room, 1000):]
+    return cleaned
 
 
 # --------------------------------------------------------------------------- #
@@ -638,12 +887,20 @@ def _digest_log(path: Path, digest_mod, max_chars: int) -> str:
     return scrub(digest.strip())[-max_chars:] if digest else ""
 
 
+def _modified(path: Path) -> float:
+    """When *path* was last written, or 0.0 when that cannot be read."""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def _newest_log(explicit: str | None = None,
-                max_chars: int = _REPORT_MAX_CHARS) -> tuple:
+                max_chars: int = _REPORT_MAX_CHARS, after: float = 0.0) -> tuple:
     """``(path, scrubbed digest, note)`` for a relevant log.
 
     Looks at an explicit path first, else the newest *.log under the clone's
-    home/logs, then home. The digest comes from localm/_log_digest.py, the same
+    home/logs, then home, written after *after* (a file time). The digest comes from localm/_log_digest.py, the same
     filter the in-app reporter uses, so records that carry chat content are
     dropped. *note* is a one-line reason when no log is attached although one
     was found (the digest module did not load, or no candidate could be read);
@@ -663,6 +920,7 @@ def _newest_log(explicit: str | None = None,
                                          reverse=True)
             except OSError:
                 continue
+        candidates = [p for p in candidates if _modified(p) >= after]
     if not candidates:
         return None, "", ""
     digest_mod = _load_log_digest()
@@ -715,7 +973,7 @@ def collect_diagnostics() -> dict:
 # --------------------------------------------------------------------------- #
 
 def build_body(summary: str, description: str, diag: dict,
-               log_path, log_tail: str, log_note: str = "") -> str:
+               log_path, log_tail: str, log_note: str = "", failure: str = "") -> str:
     """Render the editable markdown report (already-scrubbed inputs)."""
     lines = [
         f"# localm bug report: {summary}",
@@ -723,6 +981,11 @@ def build_body(summary: str, description: str, diag: dict,
         "## What happened",
         (description.strip() or "(no description given)"),
         "",
+    ]
+    if failure:
+        fence = "````" if "```" in failure else "```"
+        lines += ["## What the failed step printed", fence, failure, fence, ""]
+    lines += [
         "## How it was filed",
         "- Filed via the standalone report-issue tool (localm could not start, so "
         "the normal in-app reporter was unavailable).",
@@ -821,17 +1084,23 @@ def _timestamp() -> str:
     return time.strftime("%Y%m%d-%H%M%S")
 
 
+#: Said with every question that can send a report. report_issue.ps1,
+#: report-issue.sh and installer/gui.py say the same.
+PUBLIC = "It will be public: anyone can read it on GitHub."
+
 #: The start of the line ``--save-only`` ends with, followed by the saved path.
 SAVED_REPORT_PREFIX = "SAVED_REPORT="
 
 
-def send_saved(path: Path, summary: str, send_anyway: bool = False) -> int:
+def send_saved(path: Path, summary: str, send_anyway: bool = False,
+               confirmed: bool = False) -> int:
     """Send the report saved at *path* as it is, titled *summary*: the second
     step of a caller that first had the report saved (no terminal) and then
     asked whether to send it. Nothing new is built or saved. Network access off
     sends nothing and returns :data:`NET_OFF_EXIT` unless *send_anyway*; a
-    setting that cannot be read sends nothing unless *send_anyway* (no one here
-    can confirm). Returns 0 when it was sent, else 1."""
+    setting that cannot be read sends nothing unless *send_anyway* or
+    *confirmed* (the person saw this report and said yes to sending it). Returns
+    0 when it was sent, else 1."""
     try:
         body = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as e:
@@ -849,7 +1118,12 @@ def send_saved(path: Path, summary: str, send_anyway: bool = False) -> int:
         print(f"  The report is saved at {path}; email it to {MAINTAINER_EMAIL} if you "
               "prefer.")
         return NET_OFF_EXIT
-    if mode is None and not send_anyway:
+    if mode is None and confirmed and not send_anyway and not why.endswith(" does not exist"):
+        # A settings file that is there but unreadable: localm itself reads it as off.
+        print(f"  localm's Network access setting could not be read: {why}. localm treats "
+              f"that as off, so nothing was sent. The report is saved at {path}.")
+        return NET_OFF_EXIT
+    if mode is None and not (send_anyway or confirmed):
         print(f"  localm's Network access setting could not be read: {why}. No one can "
               f"confirm sending here, so nothing was sent. The report is saved at {path}; "
               f"email it to {MAINTAINER_EMAIL}.")
@@ -871,7 +1145,8 @@ def main(argv=None) -> int:
     ap.add_argument("--summary", default="")
     ap.add_argument("--detail", default="")
     ap.add_argument("--log", default="")
-    ap.add_argument("--yes", action="store_true")
+    ap.add_argument("--yes", action="store_true",
+                    help="send the report without asking; it becomes public on GitHub")
     ap.add_argument("--save-only", action="store_true",
                     help="save the report and send nothing; the last line of the "
                          f"output is {SAVED_REPORT_PREFIX}<path>")
@@ -879,6 +1154,9 @@ def main(argv=None) -> int:
                     help="send the report already saved at this path, without "
                          "building or saving another one; exits "
                          f"{NET_OFF_EXIT} when Network access is off")
+    ap.add_argument("--confirmed", action="store_true",
+                    help="with --send-saved: the person saw this report and said "
+                         "yes to sending it")
     ap.add_argument("--send-anyway", action="store_true",
                     help="send the report now, also while Network access is off: "
                          "one connection to the bug-report server for this report "
@@ -887,7 +1165,7 @@ def main(argv=None) -> int:
 
     if args.send_saved:
         return send_saved(Path(args.send_saved), args.summary.strip(),
-                          send_anyway=args.send_anyway)
+                          send_anyway=args.send_anyway, confirmed=args.confirmed)
 
     interactive = stdin_is_interactive()
 
@@ -915,9 +1193,20 @@ def main(argv=None) -> int:
     # The log gets the room the rest of the report leaves.
     room = _REPORT_MAX_CHARS - _REPORT_MARGIN_CHARS - len(
         build_body(scrub(summary), scrub(description), diag, None, "", ""))
-    log_path, log_tail, log_note = _newest_log(args.log or None, max(room, 4000))
+    failure = setup_failure_text(room - 200)
+    if failure:
+        # What setup passed as the detail can quote the same output.
+        try:
+            recorded = SETUP_FAILURE_LOG.read_text(encoding="utf-8", errors="replace")
+            summary = clean_setup_output(summary, recorded)
+            description = clean_setup_output(description, recorded)
+        except Exception:
+            description = "The description was left out because it could not be cleaned."
+    log_path, log_tail, log_note = _newest_log(args.log or None,
+                                               max(room - len(failure), 4000),
+                                               after=_modified(SETUP_FAILURE_LOG) if failure else 0.0)
     body = build_body(scrub(summary), scrub(description), diag, log_path, log_tail,
-                      log_note)
+                      log_note, failure)
 
     # Resolved before the preview so the destination is shown in it.
     url, token = read_proxy()
@@ -948,12 +1237,15 @@ def main(argv=None) -> int:
 
     mode, why = network_mode() if url else ("ask", "")
     anyway = args.send_anyway
+    if mode is None and interactive and why.endswith(" does not exist"):
+        # A new install has no settings yet: the usual question, also with --yes.
+        mode, args.yes = "ask", False
     if mode == "off" and anyway:
         print(f"  Network access is off; sending this report anyway (--send-anyway). "
               f"{SEND_ANYWAY_EFFECT}")
     elif mode == "off" and interactive and not args.yes:
         print(f"  {NET_OFF_REFUSAL}")
-        print(f"  {SEND_ANYWAY_EFFECT}")
+        print(f"  {SEND_ANYWAY_EFFECT} {PUBLIC}")
         try:
             ans = input("  Send this one report anyway? [y/N]: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
@@ -982,6 +1274,7 @@ def main(argv=None) -> int:
             print(f"  No one can confirm that here, so nothing was sent. The report is "
                   f"saved at {where}; email it to {MAINTAINER_EMAIL}.")
             return 1
+        print(f"  {PUBLIC}")
         try:
             ans = input("  Send it anyway? [y/N]: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
@@ -1005,10 +1298,11 @@ def main(argv=None) -> int:
             print(f"  Send it by running report-issue again, or email {MAINTAINER_EMAIL}.")
             return 0
         try:
-            ans = input("  Send this to the maintainer now? [Y/n]: ").strip().lower()
+            print(f"  Send this report so the problem can be fixed? {PUBLIC}")
+            ans = input("  Type y to send, or press Enter to only save it. [y/N]: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
-            ans = "n"
-        do_send = not ans.startswith("n")
+            ans = ""
+        do_send = ans in ("y", "yes")
 
     if not do_send:
         path = save_report(body, when)

@@ -120,6 +120,17 @@ def test_the_model_detail_route_carries_the_scan_summary_the_list_carries(v1_cli
     assert data["integrity"] == model_scan.integrity_summary(entry, Path(entry["path"]))
 
 
+def test_a_folder_has_an_integrity_field_only_when_the_scan_covers_it(v1_client, tmp_path):
+    (tmp_path / "voice").mkdir()
+    (tmp_path / "voice" / "config.json").write_text("{}")
+    (tmp_path / "hf").mkdir()
+    (tmp_path / "hf" / "tokenizer_config.json").write_text("{}")
+    models = {n: {"path": str(tmp_path / n), "source": "local"} for n in ("voice", "hf")}
+    with patch("localm.config.load_registry", return_value=models):
+        assert "integrity" not in v1_client.get("/v1/models/voice").json()
+        assert v1_client.get("/v1/models/hf").json()["integrity"] == {"state": "missing"}
+
+
 def test_a_model_the_scan_does_not_cover_has_no_integrity_field(v1_client, tmp_path):
     f = tmp_path / "a.bin"
     f.write_bytes(b"x" * 16)
@@ -241,10 +252,11 @@ def test_a_gui_model_row_names_its_scan_problem_only_when_it_has_one(gui_rows, s
 @pytest.mark.parametrize("state", sorted(WARNING_TEXT := {
     "unsafe-file": "its integrity scan found", "check-file": "its integrity scan found",
     "incomplete": "could not check everything", "not-finished": "did not finish",
-    "unreadable": "scan record unreadable; details: localm scan unreadable",
-    "kept": "kept as is; details: localm scan kept"}))
-def test_a_gui_model_row_carries_the_warning_the_load_prints(gui_rows, state):
+    "unreadable": "scan record unreadable; details: the info button on the Models page",
+    "kept": "kept as is; details: the info button on the Models page"}))
+def test_a_gui_model_row_carries_the_warning_the_load_prints_with_the_page_s_own_way_to_more(gui_rows, state):
     assert WARNING_TEXT[state] in gui_rows[state]["load_warning"]
+    assert gui_rows[state]["load_warning"].endswith("details: the info button on the Models page")
 
 
 @pytest.mark.parametrize("state", ["not-scanned", "changed-since", "clean"])

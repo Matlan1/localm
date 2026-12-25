@@ -8,13 +8,16 @@
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
 import { iconEl } from "./icons.js";
 import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, currentConv, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedText, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showPinnedGone, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, wireHasImageAndAudio, wireParts } from "./chat.js";
-import { $, GIB, TOOL_CALL_DELIM, authHeaders, localizeServerNotes, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
+import { $, GIB, TOOL_CALL_DELIM, authHeaders, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
 import { fitTable } from "./table-fit.js";
-import { hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
+import { currentLanguage, hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
 import { announcedLoadingModel, isPeerSelected, modelCache, modelOptionText, modelSelect, refreshModels, reloadModel, toastLoadResult, waitForModelLoad, warnOnModelPick } from "./models-sidebar.js";
 import { pickPath, saveTextFs } from "./picker.js";
+import { openServicesWindow, searchWordsLines } from "./search-services.js";
+import { chatSamplers, parseSamplerHeader, unreportedSamplers } from "./samplers.js";
 import { execChatCommand, handleSlashSubmit } from "./slash.js";
 import { CORE_VIEWS, VIEWS, _applyActiveClasses, closeNav, showView } from "./tabs.js";
+import { pageText, setRights } from "./remedies.js";
 
 /* ================================================================ */
 /*  Settings: performance sliders (GPU layers + context) + VRAM est  */
@@ -261,6 +264,8 @@ export function setupPerfCard() {
     }
     touched.gl = false;
     touched.ctx = false;
+    // The settings above show the values saved here.
+    if (typeof window.refreshSettingsPage === "function") window.refreshSettingsPage();
     await reloadActiveModelAfterSave();
   };
   const reload = $("perf-reload");
@@ -359,11 +364,12 @@ export async function refreshBackendInfo() {
       return;
     }
     const data = await r.json();
+    window.dispatchEvent(new CustomEvent("localm:backend-info", { detail: data }));
     // Independent of "installed": a runtime-resolution warning (a broken
     // localm_llama_runtime install, a bad LLAMA_CPP_LIB override) can be set
     // even before setup-llama has ever provisioned a marker.
     if (warnEl) {
-      warnEl.textContent = data.warning || "";
+      warnEl.textContent = pageText(data.warning);
       warnEl.hidden = !data.warning;
     }
     if (choiceEl) {
@@ -845,74 +851,286 @@ export async function webModeIsAsk() {
 }
 window.webModeIsAsk = webModeIsAsk;
 
-// Approval dialog for model-initiated web requests under net_mode=ask: *call*
-// is one web tool call, or a list of lookups ({name, target}, expandWebCalls)
-// that are all asked about in this one dialog. Returns a promise<boolean>.
-// Uses the in-page modal (window.confirm/prompt are suppressed in some
-// PWA/mobile browsers, the NET-1 class of bug). Overridable in tests.
-export function confirmWebRequest(call) {
-  // R27: a remembered choice short-circuits the modal for the rest of the session.
-  if (webAskSession !== null) return Promise.resolve(webAskSession);
+// The answer of GET /api/web/services last read by this page, and a read of it
+// still under way.
+let lastWebServices = null;
+let readingWebServices = null;
+
+/** Who gets the search words: the GET /api/web/services body, or null when it
+ *  cannot be read, which callers treat as "a choice is made". */
+export async function webServices() {
+  try {
+    const r = await fetch("/api/web/services", { headers: authHeaders() });
+    if (r.ok) {
+      const data = await r.json();
+      if (data && typeof data.chosen === "boolean" && Array.isArray(data.services)) {
+        lastWebServices = data;
+        return data;
+      }
+    }
+  } catch { /* unreadable: null */ }
+  lastWebServices = null;
+  return null;
+}
+
+/** As webServices, answered from the last read when there is one. Reads that
+ *  overlap share one request. */
+export function webServicesKnown() {
+  if (lastWebServices) return Promise.resolve(lastWebServices);
+  readingWebServices = readingWebServices ||
+    webServices().finally(() => { readingWebServices = null; });
+  return readingWebServices;
+}
+
+/** True when a search waits for the person to choose services first: *info*
+ *  (webServices) says network access is on, no SearXNG address is set, no
+ *  choice is made and this caller may make it. */
+export function needsWebChoice(info) {
+  return !!(info && !info.net_off && !info.own_server && !info.chosen && info.can_change);
+}
+
+// The services that need no account, for a window opened while the saved choice
+// is Wikipedia alone (GET /api/web/services then names none).
+const NO_ACCOUNT_OFFER = [
+  { id: "parallel", label: "Parallel", words: "train" },
+  { id: "keenable", label: "Keenable", words: "train" },
+  { id: "exa", label: "Exa", words: "train" }, { id: "you", label: "You.com", words: "train" },
+];
+
+/** The model-directed text of a web request the person denied. */
+export const WEB_DENIED_NOTE =
+  "[web access denied] The user declined this web request, so nothing " +
+  "was looked up. Do not claim you searched or browsed.";
+
+/** *names* as one phrase, the last two joined by the catalog entry *key*. */
+export function webNameList(names, key) {
+  if (names.length < 2) return names.join("");
+  return t(key, { head: names.slice(0, -1).join(", "), last: names[names.length - 1] });
+}
+
+/** The line of the approval dialog that says where a search goes, for *info*
+ *  (webServices); "" when there is nothing to say. */
+export function webAskServicesLine(info) {
+  if (!info || info.own_server) return "";
+  if (!info.chosen) {
+    return info.can_change ? "" : t("web.services.wikipediaOnly") + " " + t("web.services.askOwner");
+  }
+  const names = info.services.map((s) => s.label);
+  if (!names.length) {
+    return info.wikipedia ? t("web.services.wikipediaOnly")
+      : (info.needs_key || []).map((service) => t("chat.web.noKey", { service })).join(" ");
+  }
+  const first = names[0];
+  if (names.length === 1) {
+    return t(info.wikipedia ? "web.services.laterOneWikipedia" : "web.services.laterOne", { first });
+  }
+  return t(info.wikipedia ? "web.services.laterThenWikipedia" : "web.services.later",
+    { first, others: webNameList(names.slice(1), "web.services.orList") });
+}
+
+/** Show a question in the shared modal: *build(body, finish, redraw)* draws it.
+ *  Resolves with the first value given to *finish*, or with *dismissed* when the
+ *  modal is closed any other way (x, Escape). *finish* returns false once it is
+ *  settled; *redraw* puts the question back after another window took its place. */
+function webDialog(build, dismissed) {
   return new Promise((resolve) => {
     let settled = false;
     let watch = null;
     const finish = (value) => {
-      if (settled) return;
+      if (settled) return false;
       settled = true;
       if (watch) clearInterval(watch);
       $("modal").style.display = "none";
       resolve(value);
+      return true;
     };
-    const many = Array.isArray(call) && call.length > 1;
-    const one = Array.isArray(call) ? call[0] || {} : call || {};
-    const args = one.args || {};
-    const target = one.target || args.query || args.url || "";
-    const ask = one.name === "fetch_url" ? "web.ask.fetch" : "web.ask.search";
-    openModal(t("web.ask.title"), (body) => {
-      if (many) {
-        body.appendChild(el("p", "", t("web.ask.many", { count: call.length })));
-        const list = el("ul", "web-ask-list");
-        for (const lk of call) {
-          const li = el("li", "web-ask-target");
-          li.appendChild(el("span", "web-ask-tool",
-            t(lk.name === "fetch_url" ? "chat.tool.fetch" : "chat.tool.search") + ": "));
-          li.appendChild(document.createTextNode(lk.target));
-          list.appendChild(li);
-        }
-        body.appendChild(list);
-      } else {
-        body.appendChild(el("p", "", t(ask)));
-        body.appendChild(el("p", "web-ask-target", target));
-      }
-      // R27: "don't ask again this session" - remember Allow/Deny so the popup
-      // does not fire on every model-initiated request for the rest of the session.
-      const remember = el("label", "web-ask-remember");
-      const cb = el("input");
-      cb.type = "checkbox";
-      remember.appendChild(cb);
-      remember.appendChild(document.createTextNode(" " + t("web.ask.remember")));
-      body.appendChild(remember);
-      const row = el("div", "actions");
-      const deny = el("button", "btn-secondary", t("web.ask.deny"));
-      deny.onclick = () => {
-        if (cb.checked) webAskSession = false;
-        finish(false);
-      };
-      const allow = el("button", "btn-primary", t("web.ask.allow"));
-      allow.onclick = () => {
-        if (cb.checked) webAskSession = true;
-        finish(true);
-      };
-      row.appendChild(deny);
-      row.appendChild(allow);
-      body.appendChild(row);
-    });
+    const draw = () => {
+      if (!settled) openModal(t("web.ask.title"), (body) => build(body, finish, draw));
+    };
+    draw();
     watch = setInterval(() => {
-      if ($("modal").style.display === "none") finish(false);
+      if ($("modal").style.display === "none") finish(dismissed);
     }, 200);
   });
 }
+
+/** Append what *call* (one web tool call, or a list of lookups) wants to do. */
+function appendWebAskTargets(body, call) {
+  const many = Array.isArray(call) && call.length > 1;
+  const one = Array.isArray(call) ? call[0] || {} : call || {};
+  const args = one.args || {};
+  const target = one.target || args.query || args.url || "";
+  const ask = one.name === "fetch_url" ? "web.ask.fetch" : one.typed ? "web.ask.typed"
+    : one.job ? "web.ask.job" : "web.ask.search";
+  if (many) {
+    body.appendChild(el("p", "", t("web.ask.many", { count: call.length })));
+    const list = el("ul", "web-ask-list");
+    for (const lk of call) {
+      const li = el("li", "web-ask-target");
+      li.appendChild(el("span", "web-ask-tool",
+        t(lk.name === "fetch_url" ? "chat.tool.fetch" : "chat.tool.search") + ": "));
+      li.appendChild(document.createTextNode(lk.target));
+      list.appendChild(li);
+    }
+    body.appendChild(list);
+  } else {
+    body.appendChild(el("p", "", t(ask)));
+    body.appendChild(el("p", "web-ask-target", target));
+  }
+}
+
+/** Append the "don't ask again this session" box, ticked when *ticked*, and
+ *  return its checkbox. */
+function appendWebAskRemember(body, ticked) {
+  const remember = el("label", "web-ask-remember");
+  const cb = el("input");
+  cb.type = "checkbox";
+  cb.checked = ticked;
+  remember.appendChild(cb);
+  remember.appendChild(document.createTextNode(" " + t("web.ask.remember")));
+  body.appendChild(remember);
+  return cb;
+}
+
+/** The button that opens the list of services (openServicesWindow with *opts*)
+ *  from the question whose buttons are in *row*. They are locked until the list
+ *  is there; a question closed meanwhile opens none. */
+function chooseServicesButton(row, opts) {
+  const b = el("button", "btn-secondary svc-text", t("web.services.choose"));
+  b.type = "button";
+  b.onclick = async () => {
+    const buttons = [...row.querySelectorAll("button")];
+    for (const x of buttons) x.disabled = true;
+    await openServicesWindow({
+      ...opts(), wanted: () => row.isConnected && $("modal").style.display !== "none",
+    });
+    for (const x of buttons) x.disabled = false;
+  };
+  return b;
+}
+
+// Approval dialog for model-initiated web requests under net_mode=ask: *call*
+// is one web tool call, or a list of lookups ({name, target}, expandWebCalls)
+// that are all asked about in this one dialog. *info* (webServices) adds where
+// a search goes. Returns a promise<boolean>.
+// Uses the in-page modal (window.confirm/prompt are suppressed in some
+// PWA/mobile browsers, the NET-1 class of bug). Overridable in tests.
+export function confirmWebRequest(call, info = null) {
+  // R27: a remembered choice short-circuits the modal for the rest of the session.
+  if (webAskSession !== null) return Promise.resolve(webAskSession);
+  let remember = false;
+  return webDialog((body, finish, redraw) => {
+    appendWebAskTargets(body, call);
+    const searches = [].concat(call).some((c) => c && c.name !== "fetch_url");
+    const line = searches ? webAskServicesLine(info) : "";
+    if (line) body.appendChild(el("p", "web-ask-say", line));
+    // R27: "don't ask again this session" - remember Allow/Deny so the popup
+    // does not fire on every model-initiated request for the rest of the session.
+    const cb = appendWebAskRemember(body, remember);
+    const row = el("div", line ? "actions web-ask-actions" : "actions");
+    const deny = el("button", "btn-secondary", t("web.ask.deny"));
+    deny.onclick = () => {
+      if (cb.checked) webAskSession = false;
+      finish(false);
+    };
+    const allow = el("button", "btn-primary", t("web.ask.allow"));
+    allow.onclick = () => {
+      if (cb.checked) webAskSession = true;
+      finish(true);
+    };
+    if (line && info.can_change) {
+      const again = () => { info = lastWebServices; redraw(); };
+      row.appendChild(chooseServicesButton(row, () => {
+        remember = cb.checked;
+        return { back: again, saved: again };
+      }));
+    }
+    row.appendChild(deny);
+    row.appendChild(allow);
+    body.appendChild(row);
+  }, false);
+}
 window.confirmWebRequest = confirmWebRequest;
+
+/** Save *ids* as the services web search asks, and *address* as the person's own
+ *  SearXNG server ("" for none, undefined to leave it as it is). Throws when it
+ *  is not saved. */
+export async function saveWebServices(ids, address = undefined) {
+  const r = await fetch("/v1/config", {
+    method: "PATCH", headers: authHeaders(),
+    body: JSON.stringify({ web_search_services: ids,
+                           ...(address === undefined ? {} : { net_search_url: address }) }),
+  });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+}
+
+/** The first-time window: who gets the search words of *call* (as for
+ *  confirmWebRequest), for *info* (webServices). Resolves "allow" (the services
+ *  are saved, or a choice made in the list), "wiki" (Wikipedia alone is saved) or
+ *  "deny" (closing it too). A save that fails is shown in the window, which stays
+ *  open. For a scheduled job (`job: true` in *call*) it has no Deny button. */
+export function askWebServices(call, info) {
+  const offered = info.chosen ? NO_ACCOUNT_OFFER : info.services;
+  const forJob = [].concat(call).some((c) => c && c.job);
+  let remember = false;
+  return webDialog((body, finish, redraw) => {
+    appendWebAskTargets(body, call);
+    for (const line of [...searchWordsLines(offered, true), t("web.services.kept")]) {
+      body.appendChild(el("p", "web-ask-say", line));
+    }
+    const cb = forJob ? { checked: false } : appendWebAskRemember(body, remember);
+    const failed = el("p", "modal-warn");
+    failed.setAttribute("role", "alert");
+    body.appendChild(failed);
+    const row = el("div", "actions web-ask-actions");
+    row.appendChild(chooseServicesButton(row, () => {
+      remember = cb.checked;
+      return {
+        first: [...offered.map((s) => s.id), "wikipedia"], search: !forJob, back: redraw,
+        saved: () => { if (finish("allow") && remember) webAskSession = true; },
+      };
+    }));
+    const button = (cls, label, sub, onClick) => {
+      const b = el("button", cls, t(label));
+      b.appendChild(el("span", "bsub", t(sub)));
+      b.onclick = onClick;
+      row.appendChild(b);
+      return b;
+    };
+    const keep = async (answer) => {
+      const services = answer === "allow" ? offered : [];
+      const locked = row.querySelectorAll("button");
+      for (const b of locked) b.disabled = true;
+      failed.textContent = "";
+      try {
+        await saveWebServices([...services.map((s) => s.id), "wikipedia"]);
+      } catch (e) {
+        failed.textContent = t("settings.perf.saveFailedToast", { message: e.message });
+        for (const b of locked) b.disabled = false;
+        return;
+      }
+      if (!finish(answer)) {
+        // Closed while it was being saved: the choice from before counts.
+        await saveWebServices(info.chosen
+          ? [...info.services.map((s) => s.id), ...(info.wikipedia ? ["wikipedia"] : [])] : [])
+          .catch((e) => toast(t("settings.perf.saveFailedToast", { message: e.message }), true));
+        return;
+      }
+      lastWebServices = { ...info, chosen: true, services, wikipedia: true };
+      if (cb.checked) webAskSession = true;
+    };
+    if (!forJob) {
+      button("btn-secondary", "web.ask.deny", "web.services.denySub", () => {
+        if (cb.checked) webAskSession = false;
+        finish("deny");
+      });
+    }
+    button("btn-secondary", "web.services.wikipedia", "web.services.wikipediaSub",
+      () => keep("wiki"));
+    button("btn-primary", "web.ask.allow", "web.services.allowSub", () => keep("allow"));
+    body.appendChild(row);
+  }, "deny");
+}
 
 // Lazy tool-call grammar: once the model starts a <tool_call>, force it to be
 // one or more valid tool-call blocks, after which only end of generation is
@@ -1302,6 +1520,13 @@ const _TOOL_CALL_TAGS = new RegExp(TOOL_CALL_DELIM, "g");
 // localm/inference/http_server.py).
 const _INFERENCE_ERROR_MARK = "[inference error:";
 
+/** *text* of a failed reply with its last "[inference error: ...]" block as
+ *  pageText() says it; what the model wrote before it stays as it is. */
+export function pageInferenceError(text) {
+  const at = text.lastIndexOf(_INFERENCE_ERROR_MARK);
+  return at < 0 ? text : text.slice(0, at) + pageText(text.slice(at));
+}
+
 /** *text* without its last "[inference error: ...]" block and anything after
  *  it, trimmed at the end. */
 export function stripInferenceError(text) {
@@ -1570,7 +1795,9 @@ export async function requestWebTool(call, firstSource = 1, signal = undefined) 
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || r.statusText);
     if (data.search_status === "failed") {
-      throw new Error("Search failed: " + (data.search_error || "no results"));
+      const failed = new Error("Search failed: " + (data.search_error || "no results"));
+      failed.notice = data.notice;
+      throw failed;
     }
     return {
       tool: "search", status: "done", query: a.query || "",
@@ -1582,6 +1809,7 @@ export async function requestWebTool(call, firstSource = 1, signal = undefined) 
       sources: Array.isArray(data.sources) ? data.sources : [],
       chunks: Array.isArray(data.chunks) ? data.chunks : [],
       prompt_text: typeof data.prompt_text === "string" ? data.prompt_text : "",
+      ...(data.notice ? { notice: data.notice } : {}),
     };
   }
   if (call.name === "fetch_url") {
@@ -1797,7 +2025,7 @@ export async function refreshVoiceStatus(isCurrent = () => true) {
     const data = await r.json();
     if (!isCurrent()) return;
     voice.available = data.available;
-    voice.reason = data.reason || "";
+    voice.reason = pageText(data.reason);
     voice.modelCached = data.model_cached !== false;
     voice.model = data.model || "";
     voice.canDownload = !!data.can_download;
@@ -1809,7 +2037,7 @@ export async function refreshVoiceStatus(isCurrent = () => true) {
     // it needs the extra forever, since nothing ever wrote over the stale text.
     btn.title = data.available
       ? t("voice.micReadyTitle")
-      : (data.reason || "") + (voice.canDownload
+      : voice.reason + (voice.canDownload
           ? " " + t("voice.micDownloadSuffix")
           : "");
   } catch { /* server unreachable - status refreshes on next load */ }
@@ -2177,7 +2405,7 @@ export const pluginCommands = { map: {}, suggest: true };
 // whether the GUI shows host-path config fields and the host file browser. The
 // server ALWAYS enforces - this only avoids rendering dead controls. Defaults to
 // "none" (safe) until the first capabilities load resolves it.
-export const caps = { fsAccess: "none", fsSave: false, networkBind: false };
+export const caps = { fsAccess: "none", fsSave: false, networkBind: false, modelScan: false };
 
 // Resolves once the FIRST /api/capabilities load has finished, whatever it found.
 // `caps` starts at the SAFE default, so a consumer that reads it before that load
@@ -2291,6 +2519,8 @@ export async function refreshPluginCommands() {
     caps.fsAccess = data.fs_access || "none";
     caps.fsSave = data.fs_save === true;
     caps.networkBind = data.network_bind === true;
+    caps.modelScan = data.model_scan === true;
+    setRights(data);
     // The rail comes first, from the plugins whose tab needs no client module, so
     // nothing below can keep an entry such as Coder from appearing.
     _step("render the sidebar", renderNav);
@@ -2665,8 +2895,11 @@ export async function synthesizeMemoryNow(statusEl) {
     const msg = data.status === "skipped"
       ? t(data.reason === "privacy" ? "memory.synth.privacy" : "memory.synth.nothingNew")
       : (n ? tn("memory.synth.added", n) : t("memory.synth.noFacts"));
-    if (statusEl) statusEl.textContent = msg;
-    toast(msg);
+    const note = data.archive_failed ? t("memory.synth.archiveFailed")
+      : data.evicted_user ? tn("memory.synth.evicted", data.evicted_user) : "";
+    const shown = data.reason === "archive" ? note : [msg, note].filter(Boolean).join(" ");
+    if (statusEl) statusEl.textContent = shown;
+    toast(shown, !!data.archive_failed);
     return data;
   } catch (e) {
     const msg = t("memory.synth.failed", { message: e.message });
@@ -2891,6 +3124,7 @@ export function applyPersona(name) {
   for (const [key, id] of Object.entries(PERSONA_PARAM_IDS)) {
     $(id).value = p.params?.[key] ?? "";
   }
+  if (chatSamplers) chatSamplers.set(p.params);
   $("p-persona").value = name;
   // Four of those five ids live behind the drawer's Advanced fold. Without this
   // the toast below claims the persona was applied while its top-k / top-p /
@@ -2915,6 +3149,7 @@ $("persona-save").onclick = async () => {
     const v = $(id).value.trim();
     if (v !== "" && !Number.isNaN(Number(v))) params[key] = Number(v);
   }
+  if (chatSamplers) Object.assign(params, Object.fromEntries(chatSamplers.entries()));
   try {
     const r = await fetch("/api/prompts/" + encodeURIComponent(name.trim()), {
       method: "PUT", headers: authHeaders(),
@@ -2972,7 +3207,7 @@ const LIVE_RENDER_MS = 50;
 
 /** After a refusal that names a model the server did not switch to on its
  *  own: a button under the chat that selects offer.suggest and sends the
- *  conversation again, with offer.reason (why the server did not switch) shown
+ *  conversation again, with offer.why (why the server did not switch) shown
  *  beside it when present. Returns the row, or null when there is no chat to
  *  show it in. The row is not saved with the chat; a later re-render or
  *  another send removes it. */
@@ -2995,12 +3230,44 @@ function showMediaOffer(conv, offer) {
     runCompletion(conv);
   };
   row.appendChild(btn);
-  if (offer.reason) {
-    row.appendChild(el("div", "media-offer-why", t("chat.routed.askReason", { reason: offer.reason })));
+  if (offer.why) {
+    row.appendChild(el("div", "media-offer-why", offer.why));
   }
   box.appendChild(row);
   box.scrollTop = box.scrollHeight;
   return row;
+}
+
+/** Why routing asked before using another model, in the interface language: from the
+ *  figures in *askFacts*, or the server's own words (*askReason*) when it has none.
+ *  "" when there is neither. */
+export function askReasonText({ askReason, askFacts } = {}) {
+  if (!askReason) return "";
+  const { fit, evicts, layers, gb } = askFacts || {};
+  const why = [];
+  if (evicts && evicts.length) {
+    why.push(t("chat.routed.ask.unloads", { names: evicts.map((n) => `'${n}'`).join(", ") }));
+  }
+  if (fit === "disk") {
+    why.push(gb ? t("chat.routed.ask.diskSized", { gb: gb.toLocaleString(currentLanguage()) })
+      : t("chat.routed.ask.disk"));
+  } else if (fit === "cpu_only") {
+    why.push(Number.isFinite(layers) ? t("chat.routed.ask.cpuBySetting", { layers })
+      : t("chat.routed.ask.cpu"));
+  } else if (fit === "unsized") {
+    why.push(t("chat.routed.ask.unsized"));
+  }
+  return why.length ? [t("chat.routed.ask.notSwitched"), ...why].join(" ") : t("chat.routed.askReason", { reason: askReason });
+}
+
+/** The figures of a routing object that askReasonText words. */
+function askFactsOf(data) {
+  return {
+    ...(typeof data.fit === "string" ? { fit: data.fit } : {}),
+    ...(Array.isArray(data.evicts) && data.evicts.length ? { evicts: data.evicts.map(String) } : {}),
+    ...(Number.isFinite(data.configured_layers) ? { layers: data.configured_layers } : {}),
+    ...(Number.isFinite(data.disk_read_gb) ? { gb: data.disk_read_gb } : {}),
+  };
 }
 
 /** parseRoutingHeader for an already-parsed routing object (the `routing`
@@ -3019,7 +3286,8 @@ export function parseRoutingData(data) {
         ? Object.keys(data.gaps).filter((g) => !unmet.includes(g)) : [],
       unmet,
       ...(typeof data.suggested === "string" && data.suggested ? { suggested: data.suggested } : {}),
-      ...(typeof data.ask_reason === "string" && data.ask_reason ? { askReason: data.ask_reason } : {}),
+      ...(typeof data.ask_reason === "string" && data.ask_reason 
+        ? { askReason: data.ask_reason, askFacts: askFactsOf(data) } : {}),
       ...(typeof data.note === "string" && data.note ? { note: data.note } : {}),
       ...(data.placement && typeof data.placement === "object"
         && Number.isFinite(data.placement.gpu_layers) && Number.isFinite(data.placement.total_layers)
@@ -3064,7 +3332,7 @@ export function parseMemoryHeader(resp) {
  *  request. */
 export async function runCompletion(conv, webDepth = 0, web = null) {
   if (!chat.busy || !chat.abort) {
-    return runChatTurn(() => runCompletion(conv, webDepth, web));
+    return runChatTurn(() => runCompletion(conv, webDepth, web), conv);
   }
   const signal = chat.abort.signal;
   if (signal.aborted) return { stopped: true, liveRow: null };
@@ -3074,6 +3342,8 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // the sources and pages already returned, `lookups` the calls run, `stale`
   // the consecutive lookups that added nothing new, `formatRepairs` the
   // consecutive botched calls already re-prompted, `ask` the cached net policy,
+  // `services` the last webServices answer (unset until a search is asked for),
+  // `searchDenied` whether the question about services was denied in this send,
   // `repaired` whether the pending-action repair ran, and `final` that the next
   // completion is the tool-free last one of this send.
   if (!web) {
@@ -3215,11 +3485,15 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   const pinnedModel = pinnedModelName(conv);
   const modelName = pinnedModel || modelSelect.value || modelCache.active || modelCache.resumable || "";
   const body = { model: modelName, messages, stream: true, pin_model: !!pinnedModel };
+  // The samplers saved in Settings count in this chat; one the answering model
+  // cannot run is left out.
+  body.sampler_options = { use_saved: true, skip_unsupported: true };
   if (contextRouting && contextRouting.minContext) body.min_context = contextRouting.minContext;
   for (const k of ["temperature", "top_p", "top_k", "repeat_penalty",
                    "max_tokens", "seed"]) {
     if (params[k] !== null && !Number.isNaN(params[k])) body[k] = params[k];
   }
+  Object.assign(body, params.samplers);
   if (params.grammar) {
     body.grammar = params.grammar;
   } else if (webEnabled && !web.final && chat.toolGrammar && !chat.toolGrammarUnsupported) {
@@ -3265,6 +3539,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   let requestFailed = false;   // a generic (non-vision, non-abort) send failure
   let unreachable = false;   // the request or its stream ended without an answer from the server
   let pinGone = false;   // the chat's pinned model is no longer registered
+  let samplerReport = null;   // what became of the samplers (X-Localm-Samplers)
   let memUsed = null;   // F11: server's "used N memories" summary (X-Localm-Memory)
   let routing = null;   // which model answered, when not the one asked for
   let serverCompacted = false;
@@ -3320,6 +3595,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     const r = await postChatCompletions(reqBody);
     memUsed = parseMemoryHeader(r);   // F11: read before the body stream
     routing = parseRoutingHeader(r);
+    samplerReport = parseSamplerHeader(r);
     serverCompacted = !!(r.headers && typeof r.headers.get === "function"
         && r.headers.get("X-Localm-Context-Compacted"));
     let streamErr = null;
@@ -3349,6 +3625,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
           };
           memUsed = parseMemoryHeader(inStream) || memUsed;
           routing = parseRoutingHeader(inStream) || routing;
+          samplerReport = parseSamplerHeader(inStream) || samplerReport;
           if (inStream.headers.get("X-Localm-Context-Compacted")) serverCompacted = true;
         }
         if (chunk.localm_error) {
@@ -3470,7 +3747,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
         : markNotSent(conv, "input_audio");
       saveConversations(conv);
       if (suggest && n) {
-        mediaOffer = { suggest, reason: e.routing.askReason || "" };
+        mediaOffer = { suggest, why: askReasonText(e.routing) };
         toast(t("chat.audio.rejectedSuggest", { model: modelName, suggest }), true);
       } else {
         toast(n
@@ -3515,7 +3792,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
       const n = markRefusedBy(conv, "image_url", modelName);
       saveConversations(conv);
       if (suggest && n) {
-        mediaOffer = { suggest, reason: e.routing.askReason || "" };
+        mediaOffer = { suggest, why: askReasonText(e.routing) };
         toast(t("chat.vision.rejectedSuggest", { model: modelName, suggest }), true);
       } else {
         toast(n
@@ -3535,12 +3812,12 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     } else {
       requestFailed = true;
       unreachable = e.status === undefined;
-      renderMarkdown(liveBody, full + "\n\n*[error: " + localizeServerNotes(e.message) + "]*");
+      renderMarkdown(liveBody, full + "\n\n*[error: " + pageText(e.message) + "]*");
       toast(e.status === 400 && e.refusal === "input"
         ? t("chat.input.refusedEarlier", { detail: e.detail || e.message })
         : t("chat.requestFailed", { message: e.message }), true);
       const suggest = !pinnedModel && e.routing && e.routing.suggested;
-      if (suggest) mediaOffer = { suggest, reason: e.routing.askReason || "" };
+      if (suggest) mediaOffer = { suggest, why: askReasonText(e.routing) };
     }
   } finally {
     signal.removeEventListener("abort", forwardAbort);
@@ -3586,7 +3863,8 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     : (routing && !routing.pinned && routing.suggested
       ? { from: routing.requested || modelName, suggest: routing.suggested,
           gaps: [...routing.gaps, ...routing.unmet],
-          ...(routing.askReason ? { askReason: routing.askReason } : {}) }
+          ...(routing.askReason
+            ? { askReason: routing.askReason, askFacts: routing.askFacts } : {}) }
       : (routing && !routing.pinned && routing.note
         ? { fallback: routing.note, gaps: [] } : null));
   if (aborted) {
@@ -3602,6 +3880,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
         stopped: true,
       };
       if (routedNote) reply.routed = routedNote;
+      if (samplerReport) reply.samplers = samplerReport;
       if (memUsed && (memUsed.n > 0 || memUsed.saved)) reply.memory = memUsed;
       conv.messages.push(reply);
       saveConversations(conv);
@@ -3680,6 +3959,8 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     model: answeredBy || undefined,
   };
   if (routedNote) reply.routed = routedNote;
+  if (!samplerReport && finishReason) samplerReport = unreportedSamplers(params.samplers);
+  if (samplerReport) reply.samplers = samplerReport;
   if (finishReason === "length") {
     // The reply was cut by the max-tokens budget, not finished by the model.
     reply.truncated = true;
@@ -3696,7 +3977,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   if (memUsed && memUsed.saved) {
     const unsaved = (memUsed.saved.facts || [memUsed.saved])
       .some((f) => f.status !== "saved" && f.status !== "exists");
-    toast(memorySavedText(memUsed.saved), unsaved);
+    toast(memorySavedText(memUsed.saved), unsaved, true);
     if (memUsed.saved.status === "saved") refreshMemory();
   }
   // Save usage on the reply itself, not just the DOM, so tok/s and the context
@@ -3758,20 +4039,38 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
           { limit: web.max })));
       }
       // net_mode=ask: approve MODEL-INITIATED requests before they run (WEB-ask),
-      // every lookup of this reply in one question. The explicit /web command
-      // is direct consent and is NOT routed through here. The policy is cached
-      // for this send.
+      // every lookup of this reply in one question. A search with no choice of
+      // services made asks for that choice first, whatever the net mode. The
+      // policy is cached for this send.
       if (web.ask === null) web.ask = await webModeIsAsk();
-      const approved = web.ask ? await confirmWebRequest(fresh) : true;
-      if (!approved) {
-        return endWebLookups(fresh.map((lk) => webCallOutcomeEvent(
-          { name: lk.name, args: lk.name === "fetch_url" ? { url: lk.target } : { query: lk.target } },
-          "denied",
-          "[web access denied] The user declined this web request, so nothing " +
-          "was looked up. Do not claim you searched or browsed.")));
+      const searches = fresh.filter((lk) => lk.name !== "fetch_url");
+      // Read again for each question, so that it names who is asked now.
+      if (searches.length && webAskSession !== false) web.services = await webServices();
+      let refused = [];
+      if (webAskSession === false) {
+        refused = fresh;
+      } else if (searches.length && needsWebChoice(web.services)) {
+        // Under net_mode=allow the page reads of this reply are not asked about.
+        const listed = web.ask ? fresh : searches;
+        const answer = web.searchDenied ? "deny" : await askWebServices(listed, web.services);
+        if (signal.aborted) return { stopped: true, liveRow: null };
+        if (answer === "deny") {
+          web.searchDenied = true;
+          refused = listed;
+        }
+      } else if (web.ask && !await confirmWebRequest(fresh, web.services)) {
+        refused = fresh;
       }
+      const refusals = refused.map((lk) => webCallOutcomeEvent(
+        { name: lk.name, args: lk.name === "fetch_url" ? { url: lk.target } : { query: lk.target } },
+        "denied", WEB_DENIED_NOTE));
+      if (refused.length === fresh.length) return endWebLookups(refusals);
+      conv.messages.push(...refusals);
+      // Calls left after refused searches are the page reads.
+      const runnable = refused.length
+        ? webCalls.filter((c) => c.name === "fetch_url") : webCalls;
       web.formatRepairs = 0;
-      const { events, stopped } = await runWebLookups(conv, webCalls, {
+      const { events, stopped } = await runWebLookups(conv, runnable, {
         signal, firstSource: nextSourceId(conv), seen: [...web.seen],
         putOff: [...web.putOff],
         limit: web.max > 0 ? web.max - web.lookups : null, max: web.max,
@@ -4164,15 +4463,17 @@ export async function processChatQueue() {
 let _claiming = false;
 
 /** Runs one chat turn. The turn owns a single AbortController (chat.abort,
- *  aborted by Stop) and chat.busy from the moment Stop is shown until
+ *  aborted by Stop or chat removal) and chat.busy while Stop is shown, until
  *  `work(signal)` settles; every phase (knowledge retrieval, compaction,
  *  streaming, web rounds) uses that one signal. Afterwards it clears both,
  *  restores Send and re-renders the transcript, keeping an unsaved live
  *  bubble (an error or an empty stopped reply) on screen. A finished turn
  *  then dispatches the next queued message; a stopped turn, and one that did
- *  not reach the server, leaves the queue as it is. Returns `{ stopped }`. */
-export async function runChatTurn(work) {
+ *  not reach the server, leaves the queue as it is; one ended by its chat's
+ *  removal dispatches too. Returns `{ stopped }`. */
+export async function runChatTurn(work, conv) {
   const ctrl = new AbortController();
+  ctrl.conv = conv;
   chat.busy = true;
   chat.abort = ctrl;
   const sendBtn = $("chat-send");
@@ -4209,7 +4510,7 @@ export async function runChatTurn(work) {
       sendBtn.title = t("chat.send");
     }
     document.querySelectorAll(".message-actions button").forEach((b) => (b.disabled = false));
-    if (!stopped && !unreachable) processChatQueue();
+    if ((!stopped || ctrl.chatRemoved) && !unreachable) processChatQueue();
   }
   return { stopped };
 }
@@ -4267,7 +4568,7 @@ export async function dispatchChatTurn(conv, text, attachments = [], docs = [], 
       if (signal.aborted) return { stopped: true };
     }
     return runCompletion(conv);
-  });
+  }, conv);
 }
 
 /** Holds a chat turn while a model load is announced, under a "waiting for
@@ -4566,7 +4867,7 @@ $("compact-conv").onclick = async () => {
   }
   if (chatBusy()) { toast(t("chat.waitForReply"), true); return; }
   // A turn of its own: a message sent meanwhile is queued, and Stop cancels it.
-  await runChatTurn(async (signal) => { await compactConversation(conv, signal); });
+  await runChatTurn(async (signal) => { await compactConversation(conv, signal); }, conv);
 };
 $("new-conv").onclick = () => { newConversation(); showView("chat"); };
 // Mobile top-bar new-chat button mirrors the sidebar +; also closes the drawer

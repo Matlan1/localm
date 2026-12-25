@@ -238,7 +238,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
     async def interrupted_pull_resume(pull_id: str, req: InterruptedResumeRequest,
                                       request: Request):
         """Start the recorded pull again with its options as a job. Unless
-        *fresh*, the source is checked first: {"status": "changed", "detail"}
+        *fresh*, the source is checked first: {"status": "changed", "detail", "compared"}
         when it changed (nothing is started), else {"status": "started",
         "job_id", "spec", "note"}. *fresh* deletes the partial data first."""
         from localm.model_manager import pending_pulls
@@ -291,7 +291,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             if check.get("refused"):
                 raise HTTPException(403, f"Network policy refused the check: {check['detail']}")
             if check["changed"]:
-                return {"status": "changed", "detail": check["detail"], "spec": spec}
+                return {"status": "changed", "detail": check["detail"], "spec": spec,
+                        "compared": check["compared"]}
             note = check["detail"]
         job = jobs.start_cli("pull", ["pull", *_remote_only_args(request),
                                       *pending_pulls.resume_args(rec)], extra_env={

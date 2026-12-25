@@ -26,6 +26,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from localm.inference.app_assembly.api_pages import DOCS_FILES
 from localm.inference.app_assembly.errors import error_body
 
 import localm.inference.http_server as _hs
@@ -477,7 +478,7 @@ def add_security_headers(app: FastAPI) -> None:
         # server-side, but the tts plugin fetches Kokoro's ~86 MB ONNX in the
         # browser and caches it there). The onnxruntime RUNTIME is vendored and
         # same-origin, so no CDN origin belongs here either.
-        "connect-src 'self' blob: https://huggingface.co https://*.hf.co; "
+        "connect-src 'self' blob: https://huggingface.co https://*.hf.co@DOOR@; "
         "media-src 'self' blob:; "
         "worker-src 'self' blob:; "
     )
@@ -508,13 +509,17 @@ def add_security_headers(app: FastAPI) -> None:
         request.state.csp_nonce = nonce
         resp = await call_next(request)
         resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        # The page asks the second local port for its token (localm/local_door.py).
+        port = getattr(getattr(request.app.state, "local_door", None), "port", None)
+        door = f" http://127.0.0.1:{port}" if port else ""
         frame_src = _CSP_FRAME_SRC_DEFAULT
         if (resp.headers.get("content-type", "").startswith("text/html")
                 and canvas_navigation_allowed()):
             frame_src = _CSP_FRAME_SRC_NAVIGATE
         resp.headers.setdefault(
             "Content-Security-Policy",
-            _CSP_PREFIX + nonce + _CSP_SUFFIX + frame_src + _CSP_TAIL)
+            _CSP_PREFIX + nonce + _CSP_SUFFIX.replace("@DOOR@", door)
+            + frame_src + _CSP_TAIL)
         # CROSS-ORIGIN ISOLATION, so onnxruntime-web can use more than one
         # thread. Without both of these the document is not isolated,
         # SharedArrayBuffer is unavailable, and onnxruntime falls back to
@@ -534,7 +539,7 @@ def add_security_headers(app: FastAPI) -> None:
 
 def add_docs_loopback_gate(app: FastAPI) -> None:
     """Serve /docs, /redoc and /openapi.json only on a loopback bind."""
-    # API-surface disclosure guard. FastAPI's built-in docs (/docs, /redoc,
+    # API-surface disclosure guard. The API docs (/docs, /redoc,
     # /openapi.json) enumerate every route + schema. Fine on a loopback bind, but
     # on a NETWORK bind it hands an unauthenticated remote a full attack-surface
     # map (every endpoint stays scope-gated, so no access is granted, but it is
@@ -543,7 +548,7 @@ def add_docs_loopback_gate(app: FastAPI) -> None:
     # loopback). 404 not 403, so they simply do not exist off-loopback. bind_host
     # unset in tests / standalone mount -> default loopback -> docs stay available.
     _DOCS_PATHS = frozenset(
-        {"/openapi.json", "/docs", "/redoc", "/docs/oauth2-redirect"})
+        {"/openapi.json", "/docs", "/redoc", *DOCS_FILES})
 
     @app.middleware("http")
     async def _docs_loopback_only(request, call_next):

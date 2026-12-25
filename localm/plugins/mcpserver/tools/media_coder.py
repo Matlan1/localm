@@ -269,6 +269,7 @@ class _CoderJob:
         self._progress = ""
         self._text = ""
         self.is_error = False
+        self.end = ""                  # run_end.end_of, once a run has ended
         self._loading = True
 
     def note_progress(self, text: str) -> None:
@@ -286,11 +287,11 @@ class _CoderJob:
         with self._lock:
             return self._loading
 
-    def finish(self, text: str, is_error: bool) -> None:
+    def finish(self, text: str, is_error: bool, end: str = "") -> None:
         """Record the result and let go of the agent."""
         with self._lock:
             self._text = text
-            self.is_error = is_error
+            self.is_error, self.end = is_error, end
             if self._agent is not None:
                 self._turns = self._agent.turns
             self._agent = None
@@ -306,12 +307,13 @@ class _CoderJob:
         return _minutes(end - self.started_at), turns
 
     def state(self) -> str:
-        """"running", "cancelling", "done", "failed" or "cancelled"."""
+        """"running", "cancelling", "done", "tests fail", "failed" or "cancelled"."""
         if not self.ended.is_set():
             return "cancelling" if self.cancel.is_set() else "running"
         if self.cancel.is_set():
             return "cancelled"
-        return "failed" if self.is_error else "done"
+        from localm.plugins.coder.run_end import TESTS_FAIL
+        return self.end if self.end == TESTS_FAIL else "failed" if self.is_error else "done"
 
     def summary(self) -> str:
         """One line: id, state, time, turns and the start of the task."""
@@ -627,6 +629,7 @@ def build(engines: EngineCache, coder_shell: bool = False,
         nothing stays pinned."""
         from localm.plugins.coder import runner as coder_runner
         from localm.plugins.coder.backends.shared_engine import SharedEngineBackend
+        from localm.plugins.coder.providers import OWNER
         task, work_dir, cfg = checked.task, checked.work_dir, checked.cfg
         timeout, started = checked.timeout, checked.started
         language_context = checked.language_context
@@ -689,7 +692,8 @@ def build(engines: EngineCache, coder_shell: bool = False,
                     always_confirm=cfg.always_confirm,
                     session_mode=cfg.session_mode, gen_kw=cfg.gen_kw,
                     browser_enabled=coder_runner.browser_enabled(),
-                    server_side=True, language_context=language_context)
+                    server_side=True, language_context=language_context,
+                    payer=OWNER)
             from localm.plugins.coder.turn_limit import FOR_MCP
             agent.turn_limit_reader = FOR_MCP
         except Exception as e:
@@ -718,9 +722,10 @@ def build(engines: EngineCache, coder_shell: bool = False,
         return _load_coder_run(checked)
 
     def _execute(run: _CoderRun, cancel, tick=None):
-        """Run *run* to its end, its timeout or *cancel*; the result text and
-        whether it is an error."""
+        """Run *run* to its end, its timeout or *cancel*; the result text, whether
+        it is an error (one whose tests fail is none) and how the run ended."""
         from localm.plugins.coder import runner as coder_runner
+        from localm.plugins.coder.run_end import NOT_FINISHED, TESTS_FAIL
         try:
             with _quiet_stdout():
                 result = coder_runner.run_task_with_timeout(
@@ -728,16 +733,16 @@ def build(engines: EngineCache, coder_shell: bool = False,
                     requested_timeout=run.timeout, cancel=cancel, tick=tick,
                     tick_s=_HEARTBEAT_S)
         except Exception as e:
-            return f"coder task failed to run: {e}", True
+            return f"coder task failed to run: {e}\n\n[end={NOT_FINISHED}]", True, NOT_FINISHED
         denied = coder_runner.describe_denied(result.denied)
         meta = (f"\n\n[turns={result.turns} tokens={result.total_tokens} "
-                f"success={result.success} denied={len(result.denied)}]")
+                f"success={result.success} denied={len(result.denied)} end={result.end}]")
         from .chat import routing_note
         note = routing_note(run.decision)
         if note:
-            meta += "\n" + note
+            meta = "\n\n" + note + meta[1:]
         text = result.response + ("\n\n[denied] " + denied if denied else "") + meta
-        return text, not result.success
+        return text, not (result.success or result.end == TESTS_FAIL), result.end
 
     def run_coder_task(args: dict) -> dict:
         cancel = _srv.call_cancel_event()
@@ -762,7 +767,7 @@ def build(engines: EngineCache, coder_shell: bool = False,
                 report(f"still working: {_minutes(waited)} so far, {run.agent.turns} turns")
 
         try:
-            text, is_error = _execute(run, cancel, _heartbeat)
+            text, is_error, _end = _execute(run, cancel, _heartbeat)
         finally:
             call_open.clear()
         return _text_result(text, is_error=is_error)
@@ -778,11 +783,11 @@ def build(engines: EngineCache, coder_shell: bool = False,
         job = jobs.add(checked.task)
         job.note_progress("loading the model")
 
-        def _run_job() -> tuple[str, bool]:
+        def _run_job() -> tuple[str, bool, str]:
             with _srv.progress_to(job.note_progress):
                 run, error = _load_coder_run(checked)
             if error is not None:
-                return error["content"][0]["text"], True
+                return error["content"][0]["text"], True, ""
             assert run is not None
             if job.cancel.is_set():
                 try:
@@ -791,23 +796,23 @@ def build(engines: EngineCache, coder_shell: bool = False,
                         coder_runner.finish_agent(run.agent)
                 finally:
                     run.release()
-                return "coder task cancelled by the caller before it started", True
+                return "coder task cancelled by the caller before it started", True, ""
             job.attach(run.agent)
             run.agent.report_progress = True
             run.agent.progress_sink = job.note_progress
             return _execute(run, job.cancel)
 
         def _work() -> None:
-            text, is_error = "coder task ended without a result", True
+            text, is_error, end = "coder task ended without a result", True, ""
             try:
-                text, is_error = _run_job()
+                text, is_error, end = _run_job()
             except BaseException as e:
                 _srv._log(f"coder task {job.id} failed: {e!r}")
                 text, is_error = f"coder task failed: {e}", True
                 if not isinstance(e, Exception):
                     raise
             finally:
-                job.finish(text, is_error)
+                job.finish(text, is_error, end)
 
         try:
             threading.Thread(target=_work, name=f"coder-job-{job.id}",
@@ -947,7 +952,11 @@ def build(engines: EngineCache, coder_shell: bool = False,
                 "requests while the task runs. Cancelling the call stops the task. "
                 "Nobody can confirm a tool call during the run: a call "
                 "the agent makes that needs a confirmation is denied, the result "
-                "names it and reports success=False."
+                "names it and reports success=False. "
+                "The last line of the result says how a task that ran has ended: "
+                "end=finished; end=tests fail (the work is there, the failing tests "
+                "are named: ask for them to be fixed, do not start the same task "
+                "again); end=not finished or end=stopped, both reported as an error."
             ),
             "inputSchema": coder_task_schema,
             "handler": run_coder_task,
@@ -967,7 +976,7 @@ def build(engines: EngineCache, coder_shell: bool = False,
         "coder_task_status": {
             "description": (
                 "The state of a task started with start_coder_task (running, "
-                "cancelling, done, failed or cancelled), its latest progress, and "
+                "cancelling, done, tests fail, failed or cancelled), its latest progress, and "
                 "once it has ended its result, in the same form run_coder_task "
                 "returns. Without task_id: one line per task started on this server."
             ),

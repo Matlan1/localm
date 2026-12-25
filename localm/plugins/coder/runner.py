@@ -22,7 +22,9 @@ from .agent import Agent
 from .agent.persistence import drop_created_and_deleted
 from .agent.constants import EXECUTES_PROJECT_CODE
 from .audit import SessionMode, parse_mode
+from .providers import Payer
 from .display import print_warning
+from .run_end import NOT_FINISHED, STOPPED, end_of
 from .project_config import load_project_config
 
 DEFAULT_MAX_TURNS = 40
@@ -52,11 +54,16 @@ class TaskConfig:
 class TaskResult:
     """Outcome of one task: the agent's final text plus its counters.
 
-    ``success`` is True only when the run completed normally AND no tool call
-    was denied for want of a confirmation (see ``denied``). ``denied`` lists
+    ``end`` says how it ended (``run_end.end_of``) and ``success`` is True only
+    for ``finished``. ``denied`` lists the tool calls denied for want of a
+    confirmation:
     those calls as ``(tool name, reason)``, reason ``"lenient"`` (the call was
-    not in the <tool_call> format) or ``"unconfirmable"`` (the tool always
-    needs a confirmation this run could not give); a denied call that later
+    not in the <tool_call> format), ``"unconfirmable"`` (the tool always
+    needs a confirmation this run could not give), ``"kept-job"``,
+    ``"repository-programs"`` (git would start programs the repository names),
+    ``"localm-data"`` (it reaches localm's own data, which needs an approval)
+    or ``"localm-restricted"`` (a restricted session, refused that data);
+    ``"untrusted-content"`` too. A denied call that later
     ran with identical arguments is not listed. A sub-agent's denied calls
     are listed with their tool name prefixed ``sub-agent:``."""
     success: bool
@@ -65,10 +72,12 @@ class TaskResult:
     total_tokens: int
     timed_out: bool = False
     denied: tuple[tuple[str, str], ...] = ()
+    end: str = NOT_FINISHED
 
     def as_dict(self) -> dict:
         return {
             "success": self.success,
+            "end": self.end,
             "response": self.response,
             "turns": self.turns,
             "total_tokens": self.total_tokens,
@@ -82,8 +91,14 @@ _DENIED_REASONS = {
                 "run cannot give"),
     "unconfirmable": ("the tool needs a confirmation an unattended run cannot "
                       "give"),
+    "repository-programs": ("this repository's git settings start programs on it, "
+                            "which needs your yes (--yes, or yes with --coder-shell "
+                            "in an MCP task)"),
     "kept-job": ("stopping a background job the user kept running needs the "
                  "user's approval, which an unattended run cannot give"),
+    "localm-data": ("the call reaches LocaLM's own data and needs an approval "
+                    "an unattended run cannot give"),
+    "localm-restricted": "a restricted session may not touch LocaLM's own data",
 }
 
 
@@ -206,7 +221,8 @@ def build_agent(backend, work_dir: Path, *, task: str, max_turns: int,
                 browser_enabled: bool = False, on_event=None,
                 server_side: bool = False,
                 allow_network: bool = False,
-                language_context=None) -> Agent:
+                language_context=None,
+                payer: Optional[Payer] = None, schedules=None) -> Agent:
     """Construct the Agent for a session the way the CLI does.
 
     A one-shot task auto-approves file writes; without ``auto_approve``
@@ -227,7 +243,13 @@ def build_agent(backend, work_dir: Path, *, task: str, max_turns: int,
 
     ``language_context`` is the session's ``toolchains.LanguageContext``
     (``toolchains.session_context``); None resolves it from the project on
-    first use."""
+    first use.
+
+    ``schedules`` (``schedules.Schedules``) lets the model set up jobs; pass it only
+    when somebody answers the questions about them.
+
+    ``payer`` (``providers.Payer``) is whose Claude and OpenAI keys the agent
+    may spend; None gives its reviewer no provider key."""
     always_confirm = set(always_confirm or ())
     if unattended_shell_gated(task, auto_approve):
         always_confirm = set(always_confirm) | {EXECUTES_PROJECT_CODE}
@@ -249,7 +271,9 @@ def build_agent(backend, work_dir: Path, *, task: str, max_turns: int,
         server_side=server_side,
         # Only the interactive REPL (no task) can answer a question or approve a plan.
         interactive_tools=not task,
+        schedules=schedules,
         language_context=language_context,
+        payer=payer,
         **(gen_kw or {}),
     )
     agent.taint_rearms_confirm = not auto_approve
@@ -393,11 +417,11 @@ def run_single_task(agent: Agent, task: str) -> TaskResult:
     cancelled."""
     response = agent.run_task(task)
     denied = tuple(agent.denied_unconfirmed)
-    success = agent.last_run_ok and not denied
+    success = agent.last_run_ok
     warn_unfinished_background(agent)
     stop_unfinished_background(agent)
     return TaskResult(success=success, response=response, turns=agent.turns,
-                      total_tokens=agent.total_tokens, denied=denied)
+                      total_tokens=agent.total_tokens, denied=denied, end=end_of(agent))
 
 
 def finish_agent(agent: Agent) -> Optional[Path]:
@@ -496,7 +520,8 @@ def run_task_with_timeout(agent: Agent, task: str, timeout: Optional[float],
     return TaskResult(success=False, response=response, turns=agent.turns,
                       total_tokens=agent.total_tokens,
                       timed_out=given_up == "timeout",
-                      denied=tuple(agent.denied_unconfirmed))
+                      denied=tuple(agent.denied_unconfirmed),
+                      end=NOT_FINISHED if given_up == "timeout" else STOPPED)
 
 
 # Seconds between two checks of a run's cancel event.

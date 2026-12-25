@@ -53,8 +53,8 @@ from localm.media.managed_comfy_provision import (
 # A tagged, known-version ComfyUI to fetch fresh. A fixed CONSTANT here; advancing
 # it and carrying localm's own patches on top of it is stage S4's job.
 COMFYUI_REPO = "https://github.com/comfyanonymous/ComfyUI.git"
-COMFYUI_PINNED_COMMIT = "81ede5430d11d1b4020e8bf0d84fbf990896696e"
-COMFYUI_PINNED_VERSION = "v0.49.0"
+COMFYUI_PINNED_COMMIT = "908b255d84823bcd8449ce149bdd1ef3706a6490"
+COMFYUI_PINNED_VERSION = "v0.50.0"
 
 # The FIRST upstream release tag carrying comfy_extras/nodes_multigpu.py, i.e. the
 # per-component placement nodes (SelectModelDevice/SelectCLIPDevice/SelectVAEDevice).
@@ -97,6 +97,10 @@ def _cpu_spec(note: str = "") -> ComfyTorchSpec:
                           index_url=hwdetect.pytorch_index_url("cpu"), note=note)
 
 
+NO_AMD_TORCH_NOTE = ("there is no PyTorch for your AMD card; using Intel's, so ComfyUI runs "
+                     "on the Intel graphics")
+
+
 def comfy_torch_spec(det=None) -> ComfyTorchSpec:
     """Map detected hardware -> the PyTorch spec for a FRESH ComfyUI venv. THE single
     hardware->torch function (decision 4), reusing hwdetect for GPU detection, the AMD
@@ -108,15 +112,21 @@ def comfy_torch_spec(det=None) -> ComfyTorchSpec:
     FRESH ComfyUI has no such prior choice, so AMD maps to ROCm torch directly. And
     unlike the HF path, where "none" means SKIP torch, ComfyUI CANNOT run without
     torch, so any combo with no verified GPU wheel degrades to CPU torch (with a
-    note), never to nothing."""
+    note), never to nothing.
+
+    An AMD card of its own that AMD publishes a PyTorch for comes before Intel
+    graphics; AMD graphics inside a processor, and a card without one, come after."""
     det = det or hwdetect.detect()
     vendors = det.vendors or []
     if "nvidia" in vendors:
         return ComfyTorchSpec("cuda", ("torch", "torchvision"),
                               index_url=hwdetect.pytorch_index_url("cuda"))
-    if "intel" in vendors:
+    own_amd_card = "amd" in vendors and hwdetect.amd_card_is_discrete(det)
+    amd_torch = own_amd_card and hwdetect.amd_rocm_index(hwdetect.amd_torch_family(det))
+    if "intel" in vendors and not amd_torch:
         return ComfyTorchSpec("xpu", ("torch", "torchvision"),
-                              index_url=hwdetect.pytorch_index_url("xpu"))
+                              index_url=hwdetect.pytorch_index_url("xpu"),
+                              note=NO_AMD_TORCH_NOTE if own_amd_card else "")
     if "amd" in vendors:
         fam = hwdetect.amd_torch_family(det)
         index = hwdetect.amd_rocm_index(fam)
@@ -158,6 +168,14 @@ def comfy_torch_install_args(spec: ComfyTorchSpec) -> list:
     if spec.find_links:
         args += ["--find-links", spec.find_links]
     return args
+
+
+def amd_card(det) -> str:
+    """The short name of the AMD card of *det* that AMD's PyTorch is for ("RX 9070 XT"),
+    or "AMD Radeon"."""
+    from localm import runtime_choice
+    card = runtime_choice._amd_card(det, hwdetect.amd_rocm_covers)
+    return runtime_choice.short_card(card) or "AMD Radeon"
 
 
 # --------------------------------------------------------------------------- #

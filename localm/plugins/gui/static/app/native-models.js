@@ -10,6 +10,7 @@
 import { authHeaders, el, fmtBytes, offerNativeDownloads, toast } from "./helpers.js";
 import { t } from "./i18n.js";
 import { modelCache, refreshModels } from "./models-sidebar.js";
+import { pageText } from "./remedies.js";
 
 const NM_SLOT_KEYS = {
   clip_l: "nativeModels.slot.clipL",
@@ -222,7 +223,7 @@ export function createNativeModelPicker({ media, prefix, mountId, onData }) {
         };
         err.appendChild(dl);
       } else {
-        err.append(prev.error);
+        err.append(pageText(prev.error));
       }
       box.appendChild(err);
     }
@@ -658,7 +659,7 @@ export function createMusicModelPicker({ mountId, onChange = () => {} }) {
       list.appendChild(el("div", null, t("nativeModels.music.unsupported")));
       for (const u of unsupported) {
         const file = u.file && u.file !== u.name ? ` (${u.file})` : "";
-        list.appendChild(el("div", null, `${u.name}${file}: ${u.reason}`));
+        list.appendChild(el("div", null, `${u.name}${file}: ${pageText(u.reason)}`));
       }
       box.appendChild(list);
     }

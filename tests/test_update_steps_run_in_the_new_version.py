@@ -58,6 +58,7 @@ def restart(tmp_path, monkeypatch, updates_dir):
         seen["steps_done"] = update_steps_done
         raise SystemExit(0)
     monkeypatch.setattr(hs, "_execv_restart", execv_restart)
+    monkeypatch.setattr(hs, "_set_restart_env", lambda: None)
     monkeypatch.setattr(_version, "AT_START", "0.3.4")
     return hs, seen
 

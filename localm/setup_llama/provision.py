@@ -18,6 +18,7 @@ from localm.setup_llama.download import _human_mb, ArtifactError
 from localm.setup_llama.runtime_dir import _exit_runtime_in_use, RuntimeInUseError
 from localm.setup_llama.versions import _tag_for, machine_release_tag, tracks_latest
 from localm.setup_llama.cuda import _CUDA_LINE
+from localm.setup_llama.pins import _CUDA_UPSTREAM
 from localm.setup_llama.load_probe import _is_abi_rejection, _name_missing_shared_lib
 import localm.setup_llama as _sl
 
@@ -89,8 +90,8 @@ def _provision_backend(chosen: str, target: Path, sha256: Optional[str],
             console.print("[yellow]No cudart bundle found; CUDA Toolkit may be required.[/yellow]")
         return tag
     if (chosen == "cuda" and with_cudart and sys.platform not in ("win32", "darwin")
-            and _sl._machine_arch() == "arm64"):
-        # Linux ARM64: both the build and the runtime bundle come from upstream's
+            and (_sl._machine_arch() == "arm64" or cuda_line == _CUDA_UPSTREAM)):
+        # Linux ARM64 and upstream's own x64 build: both the build and the runtime bundle come from upstream's
         # release at one tag. A line with no ARM64 build raises from
         # _resolve_backend_asset, and a missing runtime bundle raises from
         # _resolve_linux_cudart_asset; either becomes the vulkan fallback.
@@ -145,9 +146,9 @@ def _provision_backend(chosen: str, target: Path, sha256: Optional[str],
 
 
 def _warn_off_profile(chosen: str):
-    """One-line heads-up when a vendor-specific backend was chosen for a vendor
-    we did NOT detect. We respect the user's choice - no block, no nag, no
-    re-prompt - just flag it once so a misclick is visible.
+    """One-line heads-up when the chosen backend is made for other hardware than
+    the detected card, by its maker or by its chip. We respect the user's choice -
+    no block, no nag, no re-prompt - just flag it once so a misclick is visible.
 
     Returns the ``hwdetect.Detection`` used for the check (or ``None`` if it
     was never computed, or detection failed), so a caller that needs the SAME
@@ -155,21 +156,19 @@ def _warn_off_profile(chosen: str):
     present instead of a generic "not found" hedge - does not need a second,
     redundant ``hwdetect.detect()`` call, and the two can never see different
     hardware if detection is non-deterministic (e.g. a flaky WMI query)."""
-    vendor_specific = {"cuda": "nvidia", "amd-rocm": "amd", "hip": "amd",
-                       "sycl": "intel", "metal": "apple"}
-    owner = vendor_specific.get(chosen)
-    if not owner:
+    if chosen not in ("cuda", "amd-rocm", "hip", "sycl", "metal"):
         return None
     try:
-        from localm import hwdetect
+        from localm import hwdetect, runtime_choice, setup_spec
         det = hwdetect.detect()
+        verdict, why = setup_spec.build_text(chosen, det)
     except Exception:
         return None
-    vendors = det.vendors or []
-    if vendors and owner not in vendors:
-        seen = ", ".join(vendors)
-        console.print(f"[yellow]Heads up:[/yellow] Picked [bold]{chosen}[/bold] but detected [bold]{seen}[/bold].\n"
-                      "[yellow]Proceeding. Hardware must be present.[/yellow]")
+    if det.vendors and verdict == runtime_choice.OTHER:
+        seen = ", ".join(setup_spec.card_names(det))
+        console.print(f"[yellow]Heads up:[/yellow] [bold]{chosen}[/bold] {escape(why)}. "
+                      f"This PC has: {escape(seen)}.\n"
+                      "[yellow]Going on with your choice; it is tested after the download.[/yellow]")
     return det
 
 
@@ -193,8 +192,7 @@ _FLOOR_TAG_DESCRIPTION = "the confirmed build localm ships"
 def _floor_at_pinned_tag(chosen: str, with_cudart: bool, rejected_tag: str,
                          try_fn, detail: str) -> tuple:
     """After our own ABI gate refused *rejected_tag*, fall back to the one build
-    we confirmed for this machine (``machine_release_tag()``: _PINNED_TAG, or
-    _MACOS_X64_TAG on an Intel Mac) - and only from an install that had opted OUT of
+    we ship for *chosen* on this machine (``machine_release_tag(chosen)``) - and only from an install that had opted OUT of
     it. Returns ``(ok, tag)``.
 
     LOUD IN EVERY BRANCH, including the ones that do nothing. That is the point:
@@ -220,7 +218,7 @@ def _floor_at_pinned_tag(chosen: str, with_cudart: bool, rejected_tag: str,
         replace a loud localm bug with a quiet unconfirmed runtime.
       * the pin itself then fails to load - reported with both causes."""
     pin = _sl.pinned_tag()
-    floor = machine_release_tag()
+    floor = machine_release_tag(chosen)
     if pin:
         console.print(
             f"[red]The pinned llama.cpp build {pin} does not load on this "
@@ -296,7 +294,7 @@ def _hip_backend_note() -> str:
     build needs a system ROCm/HIP runtime."""
     if sys.platform == "win32":
         return "AMD ROCm build + ROCm libraries from AMD's packages"
-    return "AMD ROCm build (needs the ROCm/HIP runtime present)"
+    return "AMD ROCm build (needs AMD's ROCm 7 or newer on this machine)"
 
 
 # Backends that only make sense on their GPU: a build that loads but registers
@@ -394,7 +392,7 @@ def _provision_with_fallback(chosen: str, target: Path, sha256: Optional[str],
 
     notes = {
         "vulkan": "universal GPU build (AMD/NVIDIA/Intel via the display driver)",
-        "amd-rocm": "self-contained AMD ROCm build (RX 6000 / 7000 / 9000)",
+        "amd-rocm": "self-contained AMD ROCm build for this card's family",
         "cuda": "NVIDIA CUDA build + self-contained runtime",
         "sycl": _sycl_backend_note(),
         "hip": _hip_backend_note(),

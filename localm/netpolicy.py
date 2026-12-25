@@ -23,10 +23,10 @@ net_deny           same format; matches are always refused (wins over allow).
 net_allow_private  False (default) blocks loopback/private/link-local targets
                    (SSRF guard). True restores access to local dev services;
                    link-local and cloud-metadata addresses stay blocked.
-net_search_url     None = the built-in search: DuckDuckGo, then Brave Search
-                   when DuckDuckGo fails (no API key). Or the base URL of a
-                   SearXNG instance (its JSON API, or its HTML results page
-                   when JSON is off); only that instance is then used.
+net_search_url     None = the search services in web_search_services. Or the
+                   base URL of a SearXNG instance (its JSON API, or its HTML
+                   results page when JSON is off); only that instance is then
+                   used.
 
 What this module does NOT govern
 --------------------------------
@@ -156,15 +156,16 @@ def automatic_download_allowed() -> bool:
 def _canonical_host(host: str) -> str:
     """*host* lowercased, without a trailing dot, and with a non-ASCII name
     converted to its IDNA A-label form (UTS #46 mapping, the same encoding
-    ``requests`` applies to the host it connects to). An ASCII host is
-    returned unchanged apart from case and the trailing dot. Raises
+    ``requests`` applies to the host it connects to). A dot the mapping leaves
+    at the end (U+3002, or a dot before a soft hyphen) goes too. An ASCII host
+    is returned unchanged apart from case and the trailing dot. Raises
     NetworkPolicyError when a non-ASCII name has no valid A-label form."""
     host = host.lower().rstrip(".")
     if host.isascii():
         return host
     import idna
     try:
-        return idna.encode(host, uts46=True).decode("ascii").lower()
+        return idna.encode(host, uts46=True).decode("ascii").lower().rstrip(".")
     except (idna.IDNAError, UnicodeError) as exc:
         raise NetworkPolicyError(
             f"'{host}' is not a valid internationalised host name; "
@@ -193,9 +194,12 @@ def _domain_list(value) -> list[str]:
 
 
 def _host_matches(host: str, pattern: str) -> bool:
-    """Suffix match: "example.com" covers example.com and api.example.com."""
+    """Suffix match: "example.com" covers example.com and api.example.com. An address
+    matches in every spelling, an IPv4 address also inside an IPv6 one."""
     host = host.lower().rstrip(".")
-    return host == pattern or host.endswith("." + pattern)
+    number = _literal_ip(host)
+    return (host == pattern or host.endswith("." + pattern)
+            or number is not None and number == _literal_ip(pattern))
 
 
 def _config() -> dict:
@@ -496,6 +500,13 @@ def _check_policy(url: str, *, allow_when_off: bool = False) -> tuple:
     return cfg, host
 
 
+def check_lists(url: str) -> None:
+    """:func:`check_url` without its resolved-IP check, so without DNS: the
+    mode, the URL's shape and the deny and allow lists. Raises
+    ``NetworkPolicyError``. It does not permit a connection to *url*."""
+    _check_policy(url)
+
+
 def _only_link_local(host: str) -> bool:
     """True when *host* is a link-local or cloud-metadata address
     (:func:`is_link_local_or_metadata_ip`, every numeric IPv4 spelling
@@ -614,6 +625,16 @@ def _literal_ipv4(host: str) -> Optional[ipaddress.IPv4Address]:
         return ipaddress.IPv4Address(packed)
     except ValueError:
         return None
+
+
+def _literal_ip(host: str):
+    """The address *host* writes as a number, for an IPv6 address that carries an IPv4
+    one that one. None for a name."""
+    try:
+        ip = _literal_ipv4(host) or ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        return None
+    return _embedded_ipv4(ip) or ip
 
 
 def _check_public_address(host: str) -> None:
@@ -805,7 +826,8 @@ class UnresolvableHost(NetworkPolicyError):
     no connection was opened."""
 
 
-def _session_for(url: str, *, search_backend: bool = False):
+def _session_for(url: str, *, search_backend: bool = False,
+                 ipv4_only: bool = False):
     """A ``requests.Session`` whose socket is pinned to *url*'s pre-validated
     IPs (``_resolve_pinned_all``: the next one is dialled only when the TCP
     connect to the previous one fails). ``check_url`` MUST already have
@@ -821,12 +843,15 @@ def _session_for(url: str, *, search_backend: bool = False):
     reach an internal service unvalidated.
 
     *search_backend*: see :func:`check_url`. It permits a private address only
-    when *url* is on the configured ``net_search_url`` origin."""
+    when *url* is on the configured ``net_search_url`` origin. With *ipv4_only*
+    no IPv6 address is dialled."""
     from localm import netpin
     parsed = urllib.parse.urlparse(url)
     exempt = search_backend and is_search_backend_origin(url, _config())
     host = _canonical_host(parsed.hostname or "")
     ips = _resolve_pinned_all(host, search_backend=True) if exempt else _resolve_pinned_all(host)
+    if ipv4_only:
+        ips = [ip for ip in ips if ":" not in ip]
     if not ips:
         raise UnresolvableHost(
             f"Could not resolve '{parsed.hostname}' to an address; refusing the "
@@ -840,7 +865,8 @@ class ResponseTooLarge(Exception):
 
 def pinned_request(method: str, url: str, *, max_bytes: Optional[int] = None,
                    search_backend: bool = False, allow_redirects: bool = False,
-                   allow_when_off: bool = False, cancelled=None, **kwargs):
+                   allow_when_off: bool = False, ipv4_only: bool = False,
+                   cancelled=None, **kwargs):
     """A single policy-pinned HTTP request for callers that manage their own
     response (streamed downloads, HEAD probes) instead of going through
     safe_fetch_bytes. Runs :func:`check_url` on *url* first (with
@@ -865,15 +891,16 @@ def pinned_request(method: str, url: str, *, max_bytes: Optional[int] = None,
     advertises only ``PER_READ_ACCEPT_ENCODING``. Raises ``ResponseTooLarge``
     when the decoded body is longer than *max_bytes*.
 
-    *search_backend* is passed to :func:`_session_for` (see :func:`check_url`).
+    *search_backend* is passed to :func:`_session_for` (see :func:`check_url`),
+    and so is *ipv4_only*.
 
     With *cancelled* (see ``check_cancelled``), ``RequestCancelled`` is raised
     before the request is sent and, with *max_bytes*, between the reads of the
     body; the connection is closed on the way out."""
     check_cancelled(cancelled)
     check_url(url, allow_when_off=allow_when_off, search_backend=search_backend)
-    session = (_session_for(url, search_backend=True) if search_backend
-               else _session_for(url))
+    session = _session_for(url, **({"search_backend": True} if search_backend else {}),
+                           **({"ipv4_only": True} if ipv4_only else {}))
     headers = {**(kwargs.pop("headers", None) or {}),
                "Host": _host_header(urllib.parse.urlparse(url))}
     kwargs["allow_redirects"] = allow_redirects
@@ -1293,18 +1320,18 @@ def web_search(query: str, max_results: int = 5) -> list[dict]:
 
     Backend: the SearXNG instance set in net_search_url (its JSON API, or
     its HTML results page when the instance refuses JSON), otherwise the
-    built-in chain of DuckDuckGo's HTML page, DuckDuckGo's lite page and
-    Brave Search. The providers live in ``localm.web_retrieval.providers``
+    search services set in web_search_services, or Wikipedia alone when none
+    was chosen. The providers live in ``localm.web_retrieval.providers``
     and send every request through this module's policy check and pinned
     transport.
     Raises NetworkPolicyError when the policy refuses; SearchProviderError
-    (a RuntimeError) when the search returns no results, every built-in
+    (a RuntimeError) when the search returns no results, every
     service failed, or a SearXNG instance's answer is unusable; and a
     configured SearXNG instance's transport failure as the ``requests``
     exception.
     """
-    from localm.web_retrieval.providers import search
-    return [r.to_legacy() for r in search(query, max_results)]
+    from localm.web_retrieval.providers import search_addresses
+    return [r.to_legacy() for r in search_addresses(query, max_results)[0]]
 
 
 def format_results(results: list[dict]) -> str:
