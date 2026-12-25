@@ -2716,7 +2716,48 @@ def _saved_header(facts: list, statuses: list, rest: str = "") -> dict:
     return {**out, "rest": {"text": rest}} if rest else out
 
 
-def _remember_explicit(messages, ctx, before_embed=None) -> None:
+def _asked_of_the_model(messages, text: str, announce) -> list:
+    """What the message *text* of the chat page or ``localm run`` wants remembered where the
+    rules find no fact, by the judgement of the loaded chat model: ``[fact]``, [] when nothing
+    is asked, ``[""]`` when "remember that" names nothing the model finds. *announce*, when given,
+    gets ``CHECKING_MEMORY_STATUS`` before the model is asked. A model that fails leaves the
+    result to the rules: a piece without a sentence is kept whole."""
+    from localm.debuglog import logger
+    from localm.inference.protocol import CHECKING_MEMORY_STATUS, user_turns
+    from localm.memory import asked
+    back = asked.refers_back(text)
+    if not back and not asked.worth_asking(text):
+        return []
+
+    def complete(prompt: str, grammar: str) -> str:
+        eng = _live_engine()
+        if eng is None or not getattr(eng, "loaded", False):
+            raise RuntimeError("no chat model is loaded")
+        if announce is not None:
+            announce(CHECKING_MEMORY_STATUS)
+        extra = {"grammar": grammar} if getattr(eng, "supports_grammar", False) else {}
+        from localm.textnorm import strip_think
+        return strip_think("".join(eng.chat_stream(
+            [{"role": "user", "content": prompt}], max_tokens=asked.MAX_ANSWER_TOKENS, temperature=0.0,
+            thinking=False, **extra)))
+
+    try:
+        if back:
+            *before, turn = user_turns(messages)
+            if len(turn.parts) > 1:              # sent right after a message without a reply
+                said, reply = turn.parts[-2], ""
+            else:
+                said, reply = before[-1].text if before else "", turn.reply
+            return [asked.ask_back(complete, text, said, reply) or ""]
+        kept = asked.ask(complete, text)
+        return [kept] if kept else []
+    except Exception as e:
+        logger.warning("memory: the model could not say what to remember: %s", e)
+        piece = asked.loose_piece(text)
+        return [""] if back else [piece] if piece else []
+
+
+def _remember_explicit(messages, ctx, before_embed=None, announce=None) -> None:
     """Store the fact the latest user message asks to remember ("remember that
     ...", "merk dir ..."), without the model. The outcome goes to
     ``ctx.state["memory_saved"]`` for the response header: ``{"text", "status"}``
@@ -2724,7 +2765,8 @@ def _remember_explicit(messages, ctx, before_embed=None) -> None:
     store is at its cap), "too_long" or "failed", or, with several facts, each one's own status
     (see _saved_header); "off" is set by the caller. Only the user's
     own words count; a user row the client marked with an ``origin`` is not
-    examined. Blocking (embedder); the caller runs it off the loop. Nothing is
+    examined. Where the rules find no fact, the chat model is asked (see _asked_of_the_model).
+    Blocking (embedder, model); the caller runs it off the loop. Nothing is
     stored in privacy mode. *before_embed*, when given, is called before the
     embedder is first resolved; it must not block."""
     if ctx is None or not _persist_enabled():
@@ -2735,9 +2777,13 @@ def _remember_explicit(messages, ctx, before_embed=None) -> None:
     if last is None or not is_user_written(last):
         return
     facts, rest = explicit_request(user_written_text(last))
+    if not facts and ctx.state.get("client_id") == "chat":
+        facts, rest = _asked_of_the_model(messages, user_written_text(last), announce), ""
     if not facts:
         return
     ctx.state["memory_saved"] = _saved_header(facts, ["failed"] * len(facts))
+    if facts == [""]:
+        return
     store = _chat_store(_ctx_principal(ctx))
     if before_embed is not None:
         before_embed()
@@ -2800,7 +2846,7 @@ def _memory_inlet(messages, ctx, announce=None):
 
     if writes_ok:
         try:
-            _remember_explicit(messages, ctx, before_embed=before_embed)
+            _remember_explicit(messages, ctx, before_embed=before_embed, announce=announce)
         except Exception as e:
             from localm.debuglog import logger
             logger.warning("memory: could not store a remember request: %s", e)

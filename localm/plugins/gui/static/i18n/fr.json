@@ -324,6 +324,7 @@
   "chat.status.processingLayers": "Traitement du prompt… (couche {done} sur {total})",
   "chat.status.processingProgress": "Le modèle lit votre message… ({done} sur {total} tokens)",
   "chat.status.recallingMemory": "Recherche des souvenirs utiles…",
+  "chat.status.checkingMemory": "Vérification de ce qu'il faut retenir…",
   "chat.status.searchingKnowledge": "Recherche dans « Connaissances »…",
   "chat.status.visionCpuRetry": "La carte graphique n'a pas pu préparer l'image ; nouvel essai sur le processeur (cela peut prendre plus de temps)…",
   "chat.status.waiting": "Une autre requête passe d'abord…",

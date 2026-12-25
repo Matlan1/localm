@@ -451,6 +451,7 @@ export const I18N_EN = {
   "chat.status.processingProgress": "Processing prompt… ({done} of {total} tokens)",
   "chat.status.processingLayers": "Processing prompt… (layer {done} of {total})",
   "chat.status.recallingMemory": "Recalling memories…",
+  "chat.status.checkingMemory": "Checking what to remember…",
   "chat.status.searchingKnowledge": "Searching knowledge base…",
   "chat.status.visionCpuRetry": "GPU vision encode failed; retrying on CPU (this may take longer)…",
   "chat.status.waiting": "Waiting for another request to finish…",

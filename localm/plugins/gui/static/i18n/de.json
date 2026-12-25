@@ -329,6 +329,7 @@
   "chat.status.processingLayers": "Prompt wird verarbeitet… (Layer {done} von {total})",
   "chat.status.processingProgress": "Das Modell liest Ihre Nachricht… ({done} von {total} Tokens)",
   "chat.status.recallingMemory": "Passende Erinnerungen werden gesucht…",
+  "chat.status.checkingMemory": "Es wird geprüft, was gemerkt werden soll…",
   "chat.status.searchingKnowledge": "„Wissen“ wird durchsucht…",
   "chat.status.visionCpuRetry": "Die Grafikkarte konnte das Bild nicht vorbereiten; neuer Versuch auf dem Prozessor (kann länger dauern)…",
   "chat.status.waiting": "Wartet auf eine andere Anfrage…",

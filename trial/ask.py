@@ -9,7 +9,6 @@ from localm.memory.explicit import explicit_request
 
 def main():
     model, name, show = sys.argv[1], sys.argv[2], len(sys.argv) < 5
-    prompt = {"many": A.QUESTION, "few": A.QUESTION_SHORT}[sys.argv[3]]
     data = json.loads(Path(name).read_text(encoding="utf-8"))
     from localm.inference.engine import Engine
     engine = Engine(model, n_ctx=8192, n_gpu_layers=0)
@@ -31,8 +30,9 @@ def main():
             return "rules", facts[0], ""
         if not A.worth_asking(text):
             return "none", None, ""
-        raw = complete(A.question(text, prompt))
-        return "model", A.read_answer(raw, text), raw
+        raw = complete(A.question(text))
+        kept = A.read_answer(raw, text)
+        return "model", (A.loose_piece(text) or kept) if kept else None, raw
 
     def words(t):
         return {w.lower() for w in A._WORD_RE.findall(t) if len(w) > 2 or w.isdigit()}

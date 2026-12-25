@@ -121,6 +121,12 @@ _DE_ASKS_RE = re.compile(
 # A remember request without anything to save in it ("merk dir das").
 _ONLY_THIS_RE = re.compile(
     r"^(?:this|that|it|these|das|dies|es|ceci|cela|ça|[cç]a|esto|eso|lo)?(?:\s+(?:bitte|please|gut))?$", re.IGNORECASE)
+_WHAT_I_SAID_RE = re.compile(
+    r"^(?:(?:what|everything|all)\s+(?:that\s+)?i(?:['\u2019]ve|\s+have)?\s+(?:just\s+)?(?:said|told\s+you|wrote|written)|"
+    r"(?:alles,?\s+)?was\s+ich\s+(?:(?:dir|gerade|eben|vorhin)\s+)*(?:gesagt|geschrieben|erzählt)\s+habe?|"
+    r"(?:de\s+)?(?:tout\s+)?ce\s+que\s+je\s+(?:viens\s+de\s+(?:te\s+)?(?:dire|écrire)|t['\u2019]ai\s+dit|(?:vous\s+)?ai\s+dit)|"
+    r"(?:todo\s+)?lo\s+que\s+(?:te\s+)?(?:dije|he\s+dicho|acabo\s+de\s+decir(?:te)?|escribí))"
+    r"(?:\s+(?:bitte|please|before|earlier|gerade|eben))?$", re.IGNORECASE)
 _FIRST_PERSON_RE = re.compile(
     r"^(?:i|i'm|i\u2019m|i've|i'll|i'd|my|me|we|we're|our|mine|ich|mein\w*|meine\w*|wir|unser\w*)\b",
     re.IGNORECASE)
@@ -419,6 +425,10 @@ _POINTS_RE = {
         r"est[ea]s?(?:\s+" + _W + r"){1,2}?|(?:el|las?|los|mis?|nuestra)\s+(?:(?:últim|primer|segund)\w*\s+)?"
         r"(?:reglas?|formato|instrucci(?:ón|ones)|conversaci(?:ón|ones)|preguntas?|mensajes?|textos?|respuestas?|lista|contexto))"
         r"(?:\s+(?:siguiente|anterior)\w*|\s+de\s+arriba|\s+para\s+(?:luego|después|más\s+tarde|la\s+próxima\s+vez))*$", re.IGNORECASE)}
+# "Don't forget the imports": a part of the work at hand.
+_PART_RE = re.compile(
+    r"^(?:(?:don['\u2019]?t|do\s+not)\s+(?:ever\s+)?forget\s+the|vergiss\s+(?:bitte\s+)?nicht\s+(?:die|das|den)|(?:n['\u2019]?\s?)?oublie[sz]?\s+pas\s+(?:les?|la|l['\u2019])|"
+    r"no\s+(?:te\s+)?olvides\s+(?:el|la|los|las))\s*[^\W\d_]+$", re.IGNORECASE)
 # "Can you remember my name"
 _ABLE_RE = re.compile(r"^(?:remember|memori|dir\s+merken|souvenir|(?:te|vous)\s+(?:souvenir|rappeler)|retenir|m[eé]moriser|recordar|acord|memorizar)", re.IGNORECASE)
 _PLEASE_RE = re.compile(r"\b(?:please|bitte|pla[iî]t|stp|svp|por\s+favor)\b", re.IGNORECASE)
@@ -676,6 +686,40 @@ def refused(message: str) -> bool:
     return _one_request(_list_spread(text)) == _NEVER
 
 
+def is_statement(text: str) -> bool:
+    """True when *text* is a sentence that says something and tells the model nothing to do."""
+    return any(rx.search(text) for rx in _SENTENCE.values()) and not (
+        _LATER_TASK_RE.match(text) or _opens_request(text)
+        or any(rx.match(text) for group in (_ADDRESSES_ASSISTANT, _HOW_TO_ANSWER_RE, _FROM_NOW_RE) for rx in group.values()))
+
+
+def loose_piece(message: str) -> str:
+    """*message* when it opens with remember words and has neither a sentence nor something to
+    go by behind them ("remember my nut allergy"), without a further paragraph; else ""."""
+    if not isinstance(message, str):
+        return ""
+    text = _without_opening(_plain_breaks(message).strip())
+    if len(text) > _MAX_BEFORE_CHARS or "\n" in text or not _opens_request(text) or explicit_request(text)[0]:
+        return ""
+    return "" if refused(text) else text.rstrip(_FACT_END)
+
+
+def refers_back(message: str) -> str:
+    """"said" when *message* asks to keep what the person said before ("merk dir, was ich gesagt
+    habe"), "this" when it asks to keep something it does not name ("remember that"), else ""."""
+    if not isinstance(message, str) or len(message) > _MAX_BEFORE_CHARS or message.rstrip().endswith("?"):
+        return ""
+    text = _without_opening(_plain_breaks(message).strip())
+    for rx in (_EN_RE, _DE_RE, _FR_RE, _ES_RE):
+        m = rx.match(text)
+        named = _bare(m.group("rest")).strip(" ,") if m else ""
+        if named and _ONLY_THIS_RE.match(named):
+            return "this"
+        if named and _WHAT_I_SAID_RE.match(named):
+            return "said"
+    return ""
+
+
 def explicit_request(message: str) -> tuple[list[str], str]:
     """``(facts, rest)`` of a chat *message*. *rest* is what the paragraph of the last
     fact goes on with and no fact holds (see :func:`_unsaved`), "" when nothing is left.
@@ -861,7 +905,7 @@ def _read_as(lang: str, m: re.Match, connect_rx: re.Pattern, text: str, beyond: 
             romance and "," in connect.group(0) or _SENTENCE[lang].search(fact))):
         # No sentence. With something to go by in it, the person's own words are kept whole.
         if not colon and not _NAMED_RE.search(fact):
-            points = _POINTS_RE[lang].match(fact) or asked and _ABLE_RE.search(verb) and not _PLEASE_RE.search(m.group(0)[:m.start("verb")])
+            points = _POINTS_RE[lang].match(fact) or not first_person and _PART_RE.match(verb + " " + fact) or asked and _ABLE_RE.search(verb) and not _PLEASE_RE.search(m.group(0)[:m.start("verb")])
             return _NEVER if points else None
         fact = " ".join((m.group("verb") + m.group("rest")[:connect.end()] + said).split()).rstrip(_FACT_END)
     if _ends_chain(sentence) or _PARAGRAPH_RE.search(m.group("rest")[:connect.end()]):
