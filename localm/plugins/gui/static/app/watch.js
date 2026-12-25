@@ -53,17 +53,18 @@ async function lastingPlace(signal) {
   signal?.addEventListener("abort", () => settled.abort(), { once: true });
   if (signal?.aborted) throw aborted();
   // One request of all windows chooses at a time: no place is taken over twice.
+  let closing = null;
   const now = await watchLocks.request("localm-choosing", async () => {
     const free = await freePlace("lasting");
     if (free) return free;
     const names = new Set((await watchLocks.query()).held.map((lock) => lock.name));
     const i = placeNumbers.find((n) => names.has(`localm-watching-${n}`) && !names.has(`localm-lasting-${n}`));
     if (i === undefined) return null;
-    const taken = await takePlace(i, "lasting", { steal: true });
-    // The stream's window frees this lock once it has closed its connection.
-    await watchLocks.request(`localm-watching-${i}`, { signal: AbortSignal.timeout(WATCH_YIELD_MS) }, () => {}).catch(() => {});
-    return taken;
+    closing = `localm-watching-${i}`;
+    return takePlace(i, "lasting", { steal: true });
   });
+  // The stream's window frees this lock once it has closed its connection.
+  if (closing) await watchLocks.request(closing, { signal: AbortSignal.timeout(WATCH_YIELD_MS) }, () => {}).catch(() => {});
   if (now) return now;
   return Promise.any(placeNumbers.map(async (n) => {
     const free = await takePlace(n, "lasting", { signal: settled.signal });
