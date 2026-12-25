@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 import time
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from dataclasses import dataclass
 from itertools import islice
 from typing import Any, Callable, Iterator, Optional
@@ -60,8 +61,24 @@ _DESCRIBES = re.compile(r"staticmethod|classmethod|(?:cached_)?property|setter|g
                         r"|derive|allow|warn|deny|doc|cfg|repr|suppress\w*|null\w*|notnull|nonnull|jvm\w+|serializable|serial"
                         r"|available|discardableresult|mainactor|flags|safevarargs|functionalinterface", re.I)
 _CLASS_LIKE = re.compile(r"^(?:class|struct|impl|object|interface|enum|trait|protocol|record)\w*(?<!body)(?<!list)$")
+# A header that is C++ and no C.
+_CPP = re.compile(rb"^[ \t]*(?:class|namespace|template|public|private|protected|using)\b[^=\n]*[{<:;]|^[ \t]*(?:class|namespace)[ \t]+\w+", re.M)
+# A declaration that only its own body can use.
+_FUNCTION = re.compile(r"function|method|constructor|arrow|lambda|^init_declaration$|^func")
+# What gives a value to the name that stands first in it.
+_GIVES = re.compile(r"parameter|declarator$|variable_declaration|let_declaration|short_var|^assignment|keyword_argument|name_colon"
+                    r"|^for|foreach|^enhanced_for|binding|^pair$|^arrow_function$|^lambda_expression$|^named_expression$|^(?:if|guard)_statement$"
+                    r"|^declaration|^instanceof_expression$|^lambda_capture_initializer$|^catch_block$|^keyed_element$|^field_initializer$|^initializer_pair$")
+# What gives one to every name that stands right in it.
+_GIVES_ALL = re.compile(r"^(?:implicit_parameter|parenthesized_variable_designation|catch_declaration|inferred_parameters|resource|value_argument_label"
+                        r"|case_class_pattern|typed_pattern|enumerator|exception_variable|keyword_pattern|field_designator|as_pattern_target"
+                        r"|case_pattern|jsx_attribute|property_signature|pair_pattern|enum_body|pattern|list_pattern|tuple_pattern)$")
+_FIRST = ("name", "pattern", "left", "declarator", "bound_identifier", "parameter", "parameters", "key")
 # What a C or C++ function cannot be declared in.
 _INSIDE = re.compile(r"_statement$|^else_clause$")
+# A module of Ruby or a trait of PHP that a class takes in, looked for in the first bytes of its body.
+_MIXED = re.compile(rb"^[ \t]*(?:include|extend|prepend|use)[ \t]+([A-Z\\][\w:\\, ]*)\s*[;\n{]", re.M)
+_BODY = 20_000
 _NO_BASE = frozenset({"extends", "implements", "public", "private", "virtual", "object", "ABC", "Protocol"})
 # A string or comment longer than this in a file with errors is taken for unread code.
 _RUNAWAY_LINES = 40
@@ -71,13 +88,15 @@ _RUNAWAY_LINES = 40
 class Use:
     """One place: its *line* as read_file counts, the *kind*, one *word* for another use,
     *where* it stands (the definitions around it), the *line_text* and what is written
-    right *before* the name there (``cart`` in ``cart->total()``)."""
+    right *before* the name there (``cart`` in ``cart->total()``). *binds*: what gives the name a
+    value of its own there, a parameter, a variable, an argument or the ``pair`` of an object; "" for nothing."""
     line: int
     kind: str
     word: str
     where: str
     line_text: str
     before: str
+    binds: str = ""
 
 
 def _written(name: str, ending: str) -> tuple[str, str]:
@@ -150,12 +169,19 @@ def _mark_at(node: Any, data: bytes) -> str:
         if parent is None:
             break
         if _CLASS_LIKE.search(parent.type):
-            bases = [parent.child_by_field_name("superclasses"), parent.child_by_field_name("trait"),
-                     *(child for child in parent.children if _BASE.search(child.type))]
-            named = re.findall(r"[A-Za-z_]\w*", b" ".join(data[b.start_byte:b.end_byte] for b in bases if b).decode("utf-8", "replace"))
-            return " ".join(["base", *named[:5]]) if (named := [n for n in named if n not in _NO_BASE]) else ""
+            return " ".join(["base", *named[:5]]) if (named := _bases(parent, data)) else ""
         parent = parent.parent
     return ""
+
+
+def _bases(node: Any, data: bytes) -> list[str]:
+    """The names in the head of the class *node*: what it extends, implements or is an ``impl`` of."""
+    bases = [node.child_by_field_name("superclasses"), node.child_by_field_name("trait"),
+             *(child for child in node.children if _BASE.search(child.type))]
+    named = re.findall(r"[A-Za-z_]\w*", b" ".join(data[b.start_byte:b.end_byte] for b in bases if b).decode("utf-8", "replace"))
+    for mixed in _MIXED.findall(data, node.start_byte, min(node.end_byte, node.start_byte + _BODY)):
+        named += re.findall(r"[A-Za-z_]\w*", mixed.decode("utf-8", "replace"))
+    return [name for name in named if name not in _NO_BASE]
 
 
 def _exports_default(node: Any) -> bool:
@@ -245,6 +271,23 @@ def _word(node: Any) -> str:
     return next((word for word, rx in _WORDS for one in around if one and rx.search(one.type)), "read")
 
 
+def _binds(node: Any) -> str:
+    """What gives the name *node* a value of its own: a parameter, a variable, an argument, the pair of an object."""
+    if node.type == "implicit_parameter" or node.parent and node.parent.type == "value_argument" and node.next_sibling and node.next_sibling.type == "=":
+        return node.type
+    for around in (node.parent, node.parent and node.parent.parent):
+        if around is not None and (_GIVES.search(around.type) or _GIVES_ALL.search(around.type)):
+            kind = around.child_by_field_name("type")
+            if kind is not None and kind.start_byte <= node.start_byte < kind.end_byte:
+                return ""
+            if _GIVES_ALL.search(around.type) and around == node.parent:
+                return around.type
+            first = next((c for field in _FIRST if (c := around.child_by_field_name(field)) is not None), around.named_children[0])
+            if first.start_byte <= node.start_byte < first.end_byte:
+                return around.type
+    return ""
+
+
 def _place(root: Any, start: int, end: int, rows: set[int]) -> tuple[str, str]:
     """Kind and word of the name at *start* that is neither declared nor called there."""
     node = root.descendant_for_byte_range(start, end)
@@ -266,9 +309,9 @@ def _owner(text: str) -> str:
 
 
 def _places(key: str, data: bytes, hits: list[tuple[int, int]], late: Callable[[], bool],
-            seconds: float) -> Optional[list[tuple[str, str, str]]]:
-    """Kind, word and the definitions around it for each of *hits* (start and end in
-    *data*, in order), or None when the grammar *key* cannot be loaded."""
+            seconds: float) -> Optional[list[tuple[str, str, str, str]]]:
+    """Kind, word, the definitions around it and what :func:`_binds` it for each of *hits*
+    (start and end in *data*, in order), or None when the grammar *key* cannot be loaded."""
     root, rows = _parsed(key, data, late, seconds)
     if root is not None and key == "c" and rows:
         other, fewer = _parsed("cpp", data, late, seconds)
@@ -302,7 +345,7 @@ def _places(key: str, data: bytes, hits: list[tuple[int, int]], late: Callable[[
                 around.append((declaration.start_byte, declaration.end_byte, name.start_byte if name is not None else -1,
                                data[node.start_byte:min(node.end_byte, node.start_byte + 120)].decode("utf-8", "replace")))
     around.sort(key=lambda d: (d[0], -d[1]))
-    found: list[tuple[str, str, str]] = []
+    found: list[tuple[str, str, str, str]] = []
     inside: list[tuple[int, int, int, str]] = []       # the definitions open at this place, the outer first
     at = 0
     for start, end in hits:
@@ -317,8 +360,50 @@ def _places(key: str, data: bytes, hits: list[tuple[int, int]], late: Callable[[
             inside.pop()
         kind, word = kinds.get(start) or _place(root, start, end, rows)
         names = [_owner(d[3]) for d in inside[-3:] if d[2] != start]
-        found.append((kind, word, ".".join(n for n in names[-2:] if n)))
+        node = root.descendant_for_byte_range(start, end) if kind == OTHER else None
+        found.append((kind, word, ".".join(n for n in names[-2:] if n), _binds(node) if node is not None else ""))
     return found
+
+
+def declared(data: bytes, ending: str, late: Callable[[], bool], seconds: float) -> Optional[tuple[Counter, int, dict[str, set[str]]]]:
+    """How often the file text *data* declares each name, as (the class around it, name, whether it is only
+    announced), without what lies in a function, how many lines could not be read, and the names in the
+    head of each class. None for a file that is not read as code or takes too long."""
+    key = GRAMMARS.get(ending, ("",))[0]
+    if key == "c" and _CPP.search(data):
+        key = "cpp"
+    end = time.monotonic() + seconds
+    try:
+        root, rows = _parsed(key, data, late, seconds) if key else (None, set())
+        if root is None:
+            return None
+        spans, names, heads = [], [], {}
+        for which in ("owners", "definitions", "values"):
+            for node, declaration in _named(key, which, root, lambda: late() or time.monotonic() > end):
+                name = last_name(node)
+                text = data[node.start_byte:node.end_byte].decode("utf-8", "replace")
+                if which != "values":
+                    if _CLASS_LIKE.search(declaration.type):
+                        heads.setdefault(_owner(text), set()).update(_bases(declaration, data))
+                    spans.append((declaration.start_byte, declaration.end_byte, name.start_byte if name and which != "owners" else -1,
+                                  "(" if which != "owners" and _FUNCTION.search(declaration.type) else _owner(text)))
+                if which != "owners" and name:
+                    ahead = data[node.start_byte:name.start_byte].decode("utf-8", "replace").rstrip(": ")
+                    names.append((name.start_byte, re.split(r"\W+", ahead)[-1], data[name.start_byte:name.end_byte].decode("utf-8", "replace"),
+                                  which == "definitions" and declaration.type in _ANNOUNCED))
+    except TimeoutError:
+        return None
+    found: Counter = Counter()
+    waiting = sorted(spans, key=lambda span: (-span[0], span[1]))      # the outer first from the end
+    inside: list[tuple[int, int, int, str]] = []
+    for at, ahead, name, head in sorted(set(names)):
+        while waiting and waiting[-1][0] <= at:
+            inside.append(waiting.pop())
+        inside = [span for span in inside if span[1] > at]
+        around = next((span[3] for span in reversed(inside) if span[2] != at), "")
+        if around != "(":
+            found[ahead or around, name, head] += 1
+    return found, len(rows), heads
 
 
 # The name before the one that was found: ``cart`` in ``cart->``, ``cart().`` or ``Cart<T>::``.
@@ -359,11 +444,11 @@ def find(data: bytes, ending: str, name: str, late: Callable[[], bool], seconds:
         before = _BEFORE.search(prefix) if prefix.rstrip().endswith((".", ">", ":", "\\")) else None
         if before and before.group(2) and key not in _ARROWS:
             before = None
-        kind, word, where = places[i] if places else (TEXT, "", "")
+        kind, word, where, binds = places[i] if places else (TEXT, "", "", "")
         if short and data[start:stop] == short and word != "attribute":
             continue
         uses.append(Use(at + 1, kind, word, where, _shown_part(data, begin, ends[at], start),
-                        before.group(1).lstrip("$") if before else ""))
+                        before.group(1).lstrip("$") if before else "", binds))
     return uses, places is not None
 
 

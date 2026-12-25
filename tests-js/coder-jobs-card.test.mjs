@@ -212,6 +212,12 @@ const STATES = [
   ["was stopped", { state: "killed", result: { exit_code: 1 } }, {}, "stop", "Server stopped", [CMD], []],
   ["ended by itself", { state: "done", result: { exit_code: 0 } }, {}, "stop", "The server has ended", [CMD], []],
   ["ended with an error", { state: "done", result: { exit_code: 3 } }, {}, "stop", "The server has ended", [CMD, "exit 3"], []],
+  ["outlived its start command", { state: "done", left: 2, result: { exit_code: 0 } }, {}, "web",
+    "Server running", [AT, CMD, "stops with this session", "?"], ["keep", "stop"]],
+  ["outlived its start command and is kept", { state: "done", left: 1, disposition: "keep", result: { exit_code: 0 } }, {}, "web",
+    "Server kept running", [AT, CMD, "until LocaLM stops", "?"], ["unkeep", "stop"]],
+  ["ended, and what it left could not be checked", { state: "done", left: null, result: { exit_code: 0 } }, {}, "stop",
+    "The server has ended", [CMD, "It could not be checked whether all its programs have ended."], []],
   ["was not fully stopped", { state: "killed", left: 1 }, {}, "warning", "The server was not fully stopped",
     [CMD, "1 program still runs"], ["stop"]],
   ["could not be stopped", { state: "failed", left: 2 }, {}, "warning", "The server was not fully stopped",
@@ -267,6 +273,25 @@ test("a sub-agent in the window says what it is and that it failed or was stoppe
   assert.deepEqual(facts({ state: "failed", result: { turns: 5 } }), ["sub-agent", "job_a", "2 s", "failed", "5 turns"]);
   assert.deepEqual(facts({ state: "killed" }), ["sub-agent", "job_a", "2 s", "stopped"]);
   assert.deepEqual(facts({ state: "done", result: { turns: 1, branch: "b1" } }), ["sub-agent", "job_a", "2 s", "1 turn", "branch b1"]);
+});
+
+test("a server that outlived its start command stands under Running, and has ended when it is gone", async () => {
+  const left = { ...RECORD, state: "done", left: 1, result: { exit_code: 0 } };
+  const v = await serverLine({ job: left });
+  v.server.job = { ...left, left: 0 };
+  await v.tell({ type: "job_changed", job_id: "job_p", state: "done", left: 0 });
+  assert.deepEqual([v.title(), v.buttons()], ["The server has ended", []]);
+  const gone = await serverLine({ job: left });
+  gone.server.job = 404;
+  await gone.tell({ type: "job_port", job_id: "job_p", open: false });
+  assert.deepEqual([gone.title(), gone.facts(), gone.buttons()], ["The server has ended", [CMD], []]);
+  const { window } = loadApp({ fetchImpl: async (url) => ({ ok: true, status: 200, statusText: "", text: async () => "",
+    json: async () => (String(url).endsWith("/background") ? { jobs: [left, { ...left, id: "job_q", left: 0 }], supported: true } : { jobs: [] }) }) });
+  await window.openBackgroundModal({ info: { id: "sid1", cwd: "/p" }, closed: false });
+  await tick();
+  const seen = [...window.document.querySelectorAll("#modal .media-sub-head, #modal .coder-job")]
+    .map((n) => n.dataset.jobId || n.textContent);
+  assert.deepEqual(seen.slice(0, 4), ["Running", "job_p", "Finished", "job_q"]);
 });
 
 test("a server whose record is gone has ended", async () => {

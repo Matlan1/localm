@@ -23,8 +23,8 @@ If you do not see a setting named here, choose **Advanced** at the top of the Se
    ```
 
    This also saves your chats and a log of requests from other programs. [Privacy](privacy.md#1-session-modes) explains the modes.
-   With only **Saved from chats** set, LocaLM uses facts and saves what you ask it to remember, but it does not learn
-   from chats on the page by itself.
+   With only **Saved from chats** set, LocaLM remembers and learns too, but it keeps no log of other programs and learns
+   nothing from them.
 
 3. Recommended: install the small model that compares meanings. Without it, memory mostly finds a fact only if your message shares
    a word with it. This model understands English only. Facts in German, French or Spanish are found by a shared word. A long
@@ -45,8 +45,12 @@ The same fact is not stored twice.
 
 ## See and change what it knows
 
-Type `/memory` in the chat. A window shows all facts, one per line. Edit them and press **Save**; a line you remove is deleted. If a
-fact has several lines, the further ones begin with two spaces. In privacy mode the window is read-only.
+Type `/memory` in the chat. A window shows each fact with a line below it: whether you typed it or LocaLM learned it, and since when.
+
+- **Add** opens a box for a new one. **Edit** changes one, and saves only that one. If you close the window with text you have not saved,
+  it asks first.
+- **Delete** deletes at once. **Undo** brings it back as it was, until you close the window.
+- In privacy mode you can only delete. The window asks first, because this cannot be undone.
 
 A reply that used remembered facts shows how many. Point at the mark to read them, or click it to open the window.
 
@@ -74,6 +78,9 @@ After a reply, at most every 15 minutes, the model reads what was added to the s
 It also stores one line about each session, such as "Debugged a flaky upload test". Chats from before LocaLM 0.3.7, and what you say
 while **Memory** or **Grow memory automatically** is off, are not read by themselves later.
 
+When only your chats are kept (**Saved from chats**), it reads your saved chats and the logs of the terminal and the coder instead.
+The top of `/memory` says what it learns from at the moment, or why it learns nothing.
+
 The logs contain your chats, your coding sessions and requests from other programs. They also contain what other API keys wrote, so
 facts from one person's chat can end up in the memory of another.
 
@@ -86,10 +93,11 @@ facts from one person's chat can end up in the memory of another.
 - A fact it learned by itself is updated or deleted when you say something else later. The old text is not kept. A fact it once learned
   in another language can stay beside the new one; delete the old one then.
 - It does not change a fact you typed, and removes one only when memory is full (see [Limits](#limits)). If it finds a contradiction,
-  you get a **suggested correction** in `/memory`. Choose **Apply** or **Keep as is**. A suggestion you turned down is not shown again
-  in the same words.
-- To start it at once, press **Learn from conversations now** in `/memory`. This reads what is new in the chat on the screen. A long
-  chat is read in parts, one each time you press.
+  the fact stands first in `/memory`, with the old and the new text. Choose **Change**, **Leave as it is** or **Edit it myself**. If a
+  fact no longer seems true, the first button is **Delete**. A suggestion you turned down is not shown again in the same words.
+- To start it at once, press **Learn from conversations now** in `/memory`. This reads what is new in the chat on the screen, a long one
+  part by part until you press **Stop** or close the window. If nothing is new, it asks whether to read everything once more. Facts you deleted can come back
+  then.
 - To run it on a schedule, install the Jobs plugin and add a [job](jobs.md):
 
   ```bash
@@ -122,7 +130,7 @@ Memory then matches words. What happens next depends on [Network access](network
 | Network access | Missing model |
 |---|---|
 | allow | Downloaded when memory first needs it. If you have not chosen a model and another suitable one is installed, it is not downloaded; choose one or press **Download**. |
-| ask (default) | Not downloaded. `/memory` names it and shows a **Download** button if the Knowledge plugin is installed. `localm setup-embeddings` always works. |
+| ask (default) | Not downloaded. `/memory` offers it with a **Download** button if the Knowledge plugin is installed. You can stop the download and continue it later. `localm setup-embeddings` always works. |
 | off | Not downloaded. The button and the command work only if `net_allow_model_downloads` is on. |
 
 Facts you stored earlier are prepared for the new model in the background.
@@ -143,6 +151,7 @@ Facts you stored earlier are prepared for the new model in the background.
   says so.
 - A fact you delete yourself is not in the archive.
 - You, the owner, have one memory. Each other API key has its own, but [learning](#how-it-learns-by-itself) reads the same logs for all.
+  Only your own memory learns from your saved chats, never that of another key.
 
 ## Privacy
 

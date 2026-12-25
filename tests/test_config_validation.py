@@ -419,6 +419,39 @@ class TestGpusCli:
         {"index": 1, "name": "RTX 3060", "total": 12 * 1024 ** 3, "free": 10 * 1024 ** 3},
     ]
 
+    @pytest.fixture(autouse=True)
+    def _runtime_counts_as_localm(self, monkeypatch):
+        monkeypatch.setattr("localm.discover._native_gpu_index_space_is_opaque", lambda: False)
+
+    @pytest.mark.parametrize("native, shown", [
+        ([{"index": 0, "name": "RTX 3060", "total": 12 * 1024 ** 3}, {"index": 1, "name": "RTX 4090"}],
+         "1 RTX 4090 (configured)"),
+        (None, "1 RTX 3060 10.0 GB free / 12.0 GB total (configured)")])
+    def test_a_runtime_that_numbers_the_cards_itself_shows_its_own_list(
+            self, cli_runner, monkeypatch, native, shown):
+        from localm.cli import main
+        cli_runner.invoke(main, ["config", "main_gpu_index", "1"])
+        monkeypatch.setattr("localm.discover._native_gpu_index_space_is_opaque", lambda: True)
+        monkeypatch.setattr("localm.discover.native_gpu_devices", lambda: native)
+        gpus = [dict(g, free_scope=FREE_SCOPE_DEVICE) for g in self._GPUS]
+        with patch("localm.discover.list_gpus", return_value=(gpus, GPU_PROBE_OK)):
+            r = cli_runner.invoke(main, ["gpus"])
+        assert r.exit_code == 0, r.output
+        assert shown in self._flat(r.output)
+
+    def test_the_number_the_card_has_now_is_marked_and_said(self, cli_runner, monkeypatch):
+        from localm import config, gpu_choice
+        from localm.cli import main
+        monkeypatch.setattr(gpu_choice, "_settled", None)
+        monkeypatch.setattr(gpu_choice, "_VISIBILITY", ())
+        config.update_config(lambda cfg: cfg.update(
+            main_gpu_index=1, gpu_choice={"names": {"1": "RTX 4090"}}))
+        gpus = [dict(g, free_scope=FREE_SCOPE_DEVICE) for g in self._GPUS]
+        with patch("localm.discover.list_gpus", return_value=(gpus, GPU_PROBE_OK)):
+            said = [self._flat(cli_runner.invoke(main, ["gpus"]).output) for _ in range(2)]
+        assert "it is GPU 0 now and was GPU 1" in said[0] and "is GPU 0 now" not in said[1]
+        assert all("0 RTX 4090 20.0 GB free / 24.0 GB total (configured)" in s for s in said)
+
     def test_lists_detected_gpus(self, cli_runner):
         from localm.cli import main
         with patch("localm.discover.list_gpus",

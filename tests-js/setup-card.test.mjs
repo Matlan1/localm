@@ -74,7 +74,7 @@ test("a card that ran with Vulkan and can have CUDA now", async () => {
   assert.match(p.box().textContent, /^LocaLM can now use your RTX 3060 with CUDAIt then usually reads long texts.*ran with Vulkan\.Setting it up downloads the runtime for models \(about 0\.8 GB\)/);
   assert.doesNotMatch(p.box().textContent, /not used|set up for Vulkan/);
   assert.deepEqual(buttons(p.box()), ["Set up for this card", "Not now"]);
-  for (const [lang, words] of [["de", /^LocaLM kann Ihre RTX 3060 jetzt mit CUDA nutzenDamit liest es/],
+  for (const [lang, words] of [["de", /^LocaLM kann Ihre RTX 3060 jetzt mit CUDA nutzenDamit liest LocaLM lange Texte/],
     ["es", /^LocaLM ya puede usar tu RTX 3060 con CUDAAsí suele leer/],
     ["fr", /^LocaLM peut maintenant utiliser votre RTX 3060 avec CUDAIl lit alors/]]) {
     const texts = JSON.parse(readFileSync(new URL(`../localm/plugins/gui/static/i18n/${lang}.json`, import.meta.url), "utf8"));
@@ -204,7 +204,7 @@ test("Choose a version says it too, but not before a downgrade", async () => {
   }
 });
 
-const KEPT = "The runtime for models (cuda, b13361) was not updated: its graphics card was not in the PC.";
+const KEPT = "The runtime for models (cuda, b13361) was not updated: LocaLM did not find its graphics card.";
 const NOTE = "kept the cuda runtime b13361: no graphics card it can use is in this PC now. "
   + "When the card is back: localm setup-llama --backend cuda --force";
 const parts = (note, back) => ({ consistent: true, problems: [], last_steps: note ? [{ part: "update", note }] : [],
@@ -405,4 +405,49 @@ test("a runtime kept because the driver was missing says that", async () => {
   also["/api/update/parts"] = answer([], true);
   await p.w.updatePartsCheck();
   assert.equal(p.box("update-parts-steps").textContent, `${kept}Update the runtime`);
+});
+
+const MOVED = [{ number: 0, card: "RTX 3060", before: 1 }];
+const quiet = (extra) => state({ needed: null, ...extra });
+
+test("a chosen card with another number is said until it was read", async () => {
+  const p = await page(quiet({ moved: MOVED }));
+  assert.match(p.box().textContent, /other numbers now.*still uses the card you chose: RTX 3060\. Its number is now 0, before it was 1\.Under Settings > Model/);
+  assert.deepEqual(buttons(p.box("models-load-notice")), ["OK"]);
+  p.s = quiet({ moved: [{ number: 1, card: "RTX 4090", was: "RTX 3060" }] });
+  await p.w.pollSetupCard();
+  assert.match(p.box().textContent, /Number 1, which you chose, is now your RTX 4090\. Before it was your RTX 3060\.Under Settings > Model/);
+  p.onPost = () => { p.s = quiet({ moved: [] }); };
+  await p.press("OK");
+  assert.equal(p.box().hidden, true);
+  assert.deepEqual(p.posts, [{ moved: true }]);
+});
+
+test("the news about numbers waits for the setup of a card, not for one that was put off", async () => {
+  assert.equal((await page(state({ moved: MOVED }))).box().firstElementChild.dataset.setup, "offer");
+  assert.equal((await page(state({ moved: MOVED, later: true }))).box().firstElementChild.dataset.setup, "moved");
+});
+
+test("the news about numbers is in the language of the page", async () => {
+  for (const lang of ["de", "es", "fr"]) {
+    const table = JSON.parse(readFileSync(new URL(`../localm/plugins/gui/static/i18n/${lang}.json`, import.meta.url), "utf-8"));
+    for (const key of ["gpuMoved.card", "gpuMoved.number"]) {
+      assert.match(table[key], /\{number\}/);
+      assert.match(table[key], /\{card\}/);
+      assert.match(table[key], key.endsWith("card") ? /\{before\}/ : /\{was\}/);
+    }
+  }
+});
+
+test("the page asks again while the numbers of the cards are compared", async () => {
+  const p = await page(quiet({ comparing: true, moved: [] }));
+  const waits = [];
+  p.w.setTimeout = (f, ms) => (f.name === "pollSetupCard" && waits.push(ms), 0);
+  await p.w.pollSetupCard();
+  assert.equal(waits.at(-1), 2000);
+  p.s = quiet({ comparing: false, moved: [] });
+  await new Promise((r) => setTimeout(r, 30));
+  waits.length = 0;
+  await p.w.pollSetupCard();
+  assert.deepEqual(waits, []);
 });

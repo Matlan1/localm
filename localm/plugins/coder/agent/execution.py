@@ -70,6 +70,7 @@ from .constants import (
     _WRITE_LOOP_WINDOW,
     HOOK_RUN_TOOL, confirm_forced,
 )
+from ..left_behind import LeftBehind
 from ..left_open import refused_edits, without_made
 from .planmode import INTERACTION_TOOLS, plan_mode_refusal
 from .run_nothing import refusal as run_nothing_refusal
@@ -1195,6 +1196,25 @@ class _ExecutionMixin:
             f"a/{path}", f"b/{path}")) for path, old, new in changes)
         return outcome, {**facts, **self._shown_diff(call, diffs, len(changes))}
 
+    def _with_names_left(self, call: ToolCall, result: ToolResult, snapshots: dict[str, bytes | None]) -> ToolResult:
+        """*result* with what this change left behind in the project (``left_behind``)."""
+        kept = self.__dict__.setdefault("_names_left", LeftBehind())
+        changes = [] if call.args.get("dry_run") else [(str(rel), old, new.encode("utf-8")) for rel, old, new in result.changes or ()]
+        changes += [(path, old, self._bytes_now(path)) for path, old in snapshots.items()]
+        texts = [(rel, (old or b"").decode("utf-8", "replace"), (new or b"").decode("utf-8", "replace"))
+                 for path, old, new in changes if old != new and (rel := self._scope_rel(path))]
+        if not texts:
+            return result
+        try:
+            said = kept.after(self.cwd, texts, self._scope_filter(), self._cancel_check)
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.warning("coder: the look for names left behind by %s failed: %r", call.name, e)
+            return result
+        if not said or all(line.endswith("none left.") for line in said.split("\n")):
+            return result.noted(f"\n\n{said}") if said else result
+        return result.noted(f"\n\n{said}", "a definition is gone", because("definition_gone"))
+
     def _bytes_now(self, path: str) -> bytes | None:
         """What *path* holds, or None when it is no file or cannot be read."""
         try:
@@ -2024,6 +2044,7 @@ class _ExecutionMixin:
 
         if call.name in _LANGUAGE_NOTE_TOOLS and result.ok:
             result = self._with_language_note(call, result)
+        result = self._with_names_left(call, result, snapshots)
         result = self._run_post_tool_hooks(call, result, interactive)
         result = self._track_tool_failure(call, result)
         if self._denied_unconfirmed:

@@ -31,7 +31,7 @@ WHAT IT CHECKS BEFORE WRITING:
   * the release has a sha256 digest for every asset and at least
     ``MIN_ASSETS`` of them;
   * with ``--write``: the CUDA builds of the target tag have code for the GPU chips
-    localm's table states (``cuda_builds.check``, downloads about 1.1 GB);
+    localm's table states (``cuda_builds.check``, downloads about 2.5 GB);
   * every ``tokenizer.ggml.pre`` string the target tag accepts is covered by the
     pre-tokenizer guard (``check_pretokenizer_redos.check_names``);
   * each edited region is found exactly once.
@@ -401,7 +401,9 @@ def checklist(tag: str) -> str:
         "       must pass; if it fails, update _structs.py/_abi.py first, then rerun this script",
         "  2. python scripts/check_mtp_arch_allowlist.py --gate",
         "       must pass against the rewritten allowlist",
-        f"  3. python scripts/check_pretokenizer_redos.py --ref {tag}",
+        f"  3. python scripts/check_pretokenizer_redos.py --ref {tag}; then tokenize runs of 65536 and",
+        "     1000000 characters of every kind with every name of pretokenizer_guard.UNSAFE_PRE_TYPES, on",
+        f"     every system of CLEAN_BUILDS, and enter {tag} there where none crashes",
         "       needs MSVC: run it on a Windows box with Build Tools, or dispatch",
         "       .github/workflows/pin-currency.yml with candidate_tag",
         "  4. _PIN_CONFIRMATION in localm/setup_llama/pins.py: re-read every entry against the receipt",

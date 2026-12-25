@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Settings > Keys & devices, Owner key and Sign in: expiry and last-used tags,
-// refusals shown with their reason as errors, the chat-only key line, the
+// refusals shown with their reason as errors, the line of a key without rights, the
 // server's grant warnings, the first key's owner key, why owner-only scopes are
 // disabled, the scopes offered, revoking the key shown, the preset note, the sign-in refusal reason, and the reason a
 // configured bind address is not in effect.
@@ -120,10 +120,10 @@ async function createKey(made, extraRoutes = {}, calls = []) {
   return ctx;
 }
 
-test("a chat-only key's line has no empty brackets", async () => {
+test("the line of a key without rights has no empty brackets", async () => {
   const { window } = await createKey({ id: "n", name: "phone", scopes: [], key: "K" });
   const text = window.document.getElementById("key-secret").textContent;
-  assert.match(text, /New chat-only key "phone"/);
+  assert.match(text, /New key "phone" without permissions/);
   assert.doesNotMatch(text, /\(\)/);
 });
 

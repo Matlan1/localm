@@ -407,6 +407,7 @@ changed. To avoid doing this again every turn, shorten your copy when you see th
 | `origin` | `"tool"` or `"client"`: the user did not write this message. It is not used to look up memories, and not saved as the user's words. |
 | `user_spans` | `[[start, end], ...]`: the only parts of a mixed `user` message the user wrote. Works like `origin` for the rest. |
 | `again` | `true` on the last `user` message when it was sent before, for a reply made anew. Memory does not learn from it twice. |
+| `turns` | Names of the messages answered now, on the last `user` message. A client that stores its chats with `PUT /api/conversations/{id}` gives each `user` message there the same name as `turn`; memory then finds it in the stored chat. Up to 20 texts of letters, digits, `.`, `_` and `-`, each up to 40 characters; anything else is ignored. |
 
 ### Images and audio
 
@@ -1204,7 +1205,7 @@ Scope: `admin`.
 
 **rotate** returns `rotated`, `key` (shown once), `active` and `warnings`. `active` is `false` when the server still uses another
 key, for example the one in `LOCALM_API_KEY`. Browsers stay signed in. If somebody else had the key, use `localm key recover`
-in a terminal, which signs them out. A key that is too short or has unusual characters is a `400`.
+in a terminal or send `"sign_out": true` too: both sign them out, and `signed_out` is how many (`null`: nobody, try again). A key that is too short or has unusual characters is a `400`.
 
 **clear** returns `cleared`, `warnings` and `still_protected`. `cleared` is `true` only if all keys and sessions are gone.
 `still_protected` is `null` when the server is now open, `"key"` when a key is left, for example the one in `LOCALM_API_KEY`, or
@@ -1598,10 +1599,10 @@ is refused (`403`).
 
 | Route under `/api/memory` | What it does | Returns |
 |---|---|---|
-| `GET` | All facts, and suggested corrections | `text`, `items`, `corrections`, `writable`, `recall` and others |
+| `GET` | All facts, and suggested corrections | `text`, `items`, `corrections`, `writable`, `recall`, `limit` and others |
 | `PUT` | Saves an edited list: `{"text", "base"}` | `status`, `count`, `kept_newer` |
 | `POST /append` | Adds one: `{"text"}` | `status` (`appended` or `exists`), `id` |
-| `PATCH /{id}` | Changes its `text` or `importance` | `status`, `item` |
+| `PATCH /{id}` | Changes its `text` or `importance`. A changed text counts as typed by you. With `base`, the text you started from, a fact that was changed meanwhile stays (`409`, with the fact in `changed`). | `status`, `item` |
 | `DELETE /{id}` | Deletes it. Works in privacy mode. | `status` (`deleted` or `absent`), `id`, `item`, `next` |
 | `POST /back` | Undoes a delete. Send the fields of the `item` that `DELETE` returned, and its `next`. | `status` (`back` or `exists`), `item` |
 | `POST /corrections/{id}/accept`, `.../reject` | Applies or drops a suggestion | `status`, `id`, `target_id`, `action` |
@@ -1613,9 +1614,13 @@ is refused (`403`).
   facts you did not change are not touched. A line that begins with two spaces belongs to the fact above it.
 - An item has `id`, `text`, `importance`, `source`, `kind`, `uses`, `created` and `updated`. A correction has `id`, `action`,
   `proposed_text`, `target_id`, `target_text`, `confidence`, `created` and `target_updated`.
-- `recall` says whether chats get the facts. That is a setting, and privacy mode has one of its own.
-- `embedder_missing` in the list names an embedding model that is not installed. `embedder_partial` is how many bytes of it a stopped
-  download has left.
+- `recall` says whether chats get the facts. That is a setting, and privacy mode has one of its own. `limit` is the number of characters
+  a fact can have.
+- `learning` in the list says what this memory learns from by itself: `logs` (all that is said to this server) or `saved` (the owner's
+  saved chats, the terminal and the coder). Or why it does not: `not_kept` (what this key says is not kept for it), `recall_off`,
+  `grow_off` or `privacy`.
+- `embedder_missing` in the list names an embedding model that is not installed. `embedder_bytes` is its size, and `embedder_partial` how
+  many bytes of it a stopped download has left.
 - `POST /consolidate` with `messages` leaves out what LocaLM has already learned from. When nothing is left, `status` is `ask`. Send
   `again: true` to have it read once more; facts that were deleted can come back then.
 - One request reads up to about 8,000 characters. `more` in the answer says that some is left. `read` holds a mark for each user message

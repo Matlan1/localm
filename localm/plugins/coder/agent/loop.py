@@ -40,6 +40,7 @@ from .. import project_checks
 from .. import run_baseline as _run_baseline
 from ..hooks import Objections
 from ..session_tests import is_code
+from ..left_behind import MAY, NAMES, LeftBehind
 from ..left_open import Place, Source, in_short, open_places, question
 from ..run_end import FINISHED, Facts, RunEnd, Said, broken_answer, changed_after_failing, decide, no_run_order, order_after, reason
 from ..run_end import Order
@@ -933,6 +934,7 @@ class _LoopMixin:
         def _file_problem(self, path: Path) -> str: ...
         def _unasked_read_target(self, path: str) -> Optional[Path]: ...
         def _newest_run(self) -> tuple: ...
+        def _scope_filter(self) -> Any: ...
         def _note_only_checks(self, command: str, before: tuple) -> None: ...
 
         # Set by Agent (core.py).
@@ -1402,6 +1404,7 @@ class _LoopMixin:
         self._cut_in_run = set()           # see _never_written
         if not self.__dict__.pop("_same_task", False) or "_questions" not in self.__dict__:
             self._refused_edits = {}       # see left_open.refused_edits
+            self._names_left = LeftBehind()
             self._questions = []           # the places of each question, see _note_not_needed
             self._not_needed = set()
         self._review_partial = ""          # what the newest review did not read
@@ -3707,7 +3710,8 @@ class _LoopMixin:
                      tuple(f for f in self._never_written() if Place(f).key not in self._not_needed),
                      answer, delivered, acted,
                      in_short(left), any(map(self._was_asked, left)),
-                     self.schedules.missing() if getattr(st, "job_asked", False) and not st.nocall_declined else "")
+                     named=in_short([p for p in self._old_names(NAMES).places if p.key not in self._not_needed]),
+                     no_job=self.schedules.missing() if getattr(st, "job_asked", False) and not st.nocall_declined else "")
 
     def _why_not_tested(self, changed: list[str]) -> str:
         """Why the tests are not known to pass, "" when none of the *changed* files
@@ -4489,9 +4493,20 @@ class _LoopMixin:
                  Source("These edits were refused together with others and never made. The places still have their old text:",
                         [p for p in edits if p.sure]),
                  Source("These belong to refused edits too and may be done in another way. Look whether each is done, and "
-                        "leave the same text alone where it belongs to something else:", [p for p in edits if not p.sure]))
+                        "leave the same text alone where it belongs to something else:", [p for p in edits if not p.sure]),
+                 self._old_names(NAMES, "You took {} away, and these places still use the old name. Change them, but none that the task "
+                                        "tells you to leave alone:"),
+                 self._old_names(MAY, "These may mean {}, which you took away, or something else with that name. Look at each, and "
+                                      "change only those that mean what you took away and that the task lets you change:"))
         left = [Source(says, [p for p in places if p.key not in self._not_needed]) for says, places in kinds]
         return [source for source in left if source.places]
+
+    def _old_names(self, means: str, says: str = "") -> Source:
+        """Where a name an edit of this task took away still stands, as *means* says; *says* with those names in it."""
+        kept = self.__dict__.get("_names_left") if self._predone_checks_apply() else None
+        places = [Place(*spot[:3], of=spot.name) for spot in kept.places(self.cwd, means, self._scope_filter())] if kept else []
+        names = list(dict.fromkeys(f"`{place.of}`" for place in places))
+        return Source(says.format(", ".join(names[:8]) + (f" and {len(names) - 8} more" if len(names) > 8 else "")), places)
 
     def _was_asked(self, place: Place) -> bool:
         """True when a question of this task named *place*."""

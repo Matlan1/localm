@@ -11,7 +11,7 @@ from typing import Any, Callable, Iterator, Optional
 
 
 #: What a message carries for the server's own record of it, and no model gets.
-MESSAGE_NOTES = frozenset({"origin", "user_spans", "again", "learn"})
+MESSAGE_NOTES = frozenset({"origin", "user_spans", "again", "turns", "learn"})
 
 
 def without_notes(messages: list[dict]) -> list[dict]:
@@ -720,6 +720,11 @@ GRAMMAR_UNSUPPORTED_MESSAGE = (
     "GGUF-format model (grammar support is built in), or install the grammar "
     "extra for HuggingFace-format models with: pip install 'localm[grammar]'"
 )
+
+# The same for a HuggingFace-format model that lacks nothing but the package. The GUI
+# offers to install it by the first sentence.
+GRAMMAR_PACKAGE_MISSING_MESSAGE = (
+    "The package for grammars, xgrammar, is not installed. " + GRAMMAR_UNSUPPORTED_MESSAGE)
 
 
 # Shown when the grammar extra is installed but xgrammar fails to load. A

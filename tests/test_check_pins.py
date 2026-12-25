@@ -828,6 +828,7 @@ def _asset_router(monkeypatch, *, change=None, drop=None, undigested=None):
     rocm = cp._read_const("localm/setup_llama/pins.py", r'^_ROCM_TAG = "([^"]+)"')
     cpu = cp._read_const("localm/setup_llama/pins.py", r'^_ROCM_CPU_TAG = "([^"]+)"')
     mac = cp._read_const("localm/setup_llama/pins.py", r'^_MACOS_X64_TAG = "([^"]+)"')
+    hip = cp._read_const("localm/setup_llama/pins.py", r'^_HIP_LINUX_TAG = "([^"]+)"')
 
     cuda_table = _cuda_linux_table()
     digests = {**table, **cuda_table}
@@ -840,8 +841,9 @@ def _asset_router(monkeypatch, *, change=None, drop=None, undigested=None):
     rocm_names = [n for n in table if n.startswith(f"llama-{rocm}-")]
     cpu_names = [n for n in table if n.startswith(f"llama-{cpu}-")]
     mac_names = [n for n in table if n.startswith(f"llama-{mac}-") and n not in cpu_names]
+    hip_names = [n for n in table if n.startswith(f"llama-{hip}-") and hip != tag]
     upstream_names = [n for n in table
-                      if n not in rocm_names and n not in cpu_names and n not in mac_names]
+                      if n not in [*rocm_names, *cpu_names, *mac_names, *hip_names]]
     if cpu == tag:
         upstream_names += cpu_names
     if mac == cpu:
@@ -850,6 +852,7 @@ def _asset_router(monkeypatch, *, change=None, drop=None, undigested=None):
         f"ggml-org/llama.cpp/releases/tags/{mac}": published(mac_names),
         f"ggml-org/llama.cpp/releases/tags/{cpu}": published(cpu_names),
         f"llamacpp-rocm/releases/tags/{rocm}": published(rocm_names),
+        f"ggml-org/llama.cpp/releases/tags/{hip}": published(hip_names),
         f"ggml-org/llama.cpp/releases/tags/{tag}": published(upstream_names),
         f"llama-cpp-builder/releases/tags/{tag}": published(list(cuda_table)),
     }

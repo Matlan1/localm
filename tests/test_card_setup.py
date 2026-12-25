@@ -525,6 +525,24 @@ def test_only_the_owner_starts_a_setup_and_only_with_a_known_body(page):
     assert state["owner"] is False and state["ends"] is None
 
 
+def test_only_the_owner_reads_the_news_about_gpu_numbers(page, monkeypatch):
+    from localm import discover, gpu_choice
+    monkeypatch.setattr(gpu_choice, "_settled", None)
+    monkeypatch.setattr(discover, "_cards_by_number", lambda: {0: "RTX 3060", 1: "RTX 4090"})
+    monkeypatch.setattr(gpu_choice, "_VISIBILITY", ())
+    update_config(lambda cfg: cfg.update(main_gpu_index=1, gpu_choice={"names": {"1": "RTX 3060"}}))
+    for _ in range(200):
+        if page.judged()["moved"]:
+            break
+        threading.Event().wait(0.02)
+    assert page.get()["moved"] == [{"number": 0, "card": "RTX 3060", "before": 1}]
+    page.owner = False
+    assert page.get()["moved"] == [] and page.post({"moved": True}).status_code == 403
+    page.owner = True
+    assert page.post({"moved": True}).json() == {"status": "saved"} and page.started == []
+    assert page.get()["moved"] == [] and load_config()["main_gpu_index"] == 0
+
+
 def test_the_restart_needs_something_ready(page, pc):
     assert page.post({"restart": True}).json() == {"status": "nothing"} and page.restarts == []
     _prepare(pc, torch=False)
@@ -567,6 +585,38 @@ def test_the_page_reads_the_sentence_about_a_driver(page):
     page.answer.update(needed=None, driver="There is an NVIDIA card in this PC.")
     now = page.judged()
     assert (now["driver"], now["needed"]) == ("There is an NVIDIA card in this PC.", None)
+
+
+def test_comparing_the_numbers_holds_nothing_back_and_is_said(page, monkeypatch):
+    from localm import discover
+    go = threading.Event()
+    monkeypatch.setattr(discover, "settle_gpu_choice", lambda: go.wait(20))
+    page.answer.update(needed=None, driver="There is an NVIDIA card in this PC.")
+    now = page.judged()
+    assert (now["driver"], now["comparing"]) == ("There is an NVIDIA card in this PC.", True)
+    go.set()
+    for _ in range(200):
+        if not page.get()["comparing"]:
+            return
+        threading.Event().wait(0.02)
+    raise AssertionError("still comparing")
+
+
+def test_an_answer_is_not_judged_while_the_look_ends_beside_it(page, app, monkeypatch):  # noqa: F811
+    go, command, show = threading.Event(), routes._command, hs.path_formatter
+    monkeypatch.setattr(routes, "_command", lambda *args: (go.wait(20), command(*args))[1])
+
+    def formatter(request):
+        go.set()
+        for _ in range(500):
+            if app.state.card_setup["look"] is not None:
+                break
+            threading.Event().wait(0.02)
+        return show(request)
+    monkeypatch.setattr(hs, "path_formatter", formatter)
+    page.answer.update(needed=None, driver="There is an NVIDIA card in this PC.")
+    assert page.get()["judged"] is False
+    assert page.get()["driver"] == "There is an NVIDIA card in this PC."
 
 
 def test_nothing_to_set_up_starts_nothing(page):

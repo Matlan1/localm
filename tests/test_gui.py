@@ -1553,6 +1553,18 @@ class TestGpusEndpoint:
         # JS can trust an empty/short list as a real "that is all there is".
         assert data["probe_status"] == GPU_PROBE_OK
 
+    def test_the_number_shown_is_the_one_the_card_has_now(self, gui_app):
+        from localm import config, discover
+        app, _ = gui_app
+        settled = []
+        with patch("localm.discover.list_gpus", new=probe_double([])), \
+             patch.object(discover, "settle_gpu_choice", lambda: settled.append(1)), \
+             patch.object(config, "load_config", lambda: {"main_gpu_index": len(settled),
+                                                          "gpu_choice_follows": "number"}):
+            with TestClient(app) as client:
+                data = client.get("/api/gpus").json()
+        assert (data["main_gpu_index"], data["gpu_choice_follows"]) == (1, "number")
+
     def test_nvidia_smi_numbering_is_reported_as_the_index_space(self, gui_app):
         app, _ = gui_app
         fake_gpus = [
@@ -1686,7 +1698,8 @@ class TestGpusEndpointNativeIndexSpace:
 
     def test_vulkan_build_serves_native_devices_with_index_space(self, gui_app):
         app, _ = gui_app
-        with patch("localm.discover._native_backend_has_vulkan", return_value=True), \
+        with patch("localm.discover.settle_gpu_choice"), \
+             patch("localm.discover._native_backend_has_vulkan", return_value=True), \
              patch("localm.discover.native_gpu_devices",
                    return_value=list(self._NATIVE)) as native, \
              patch("localm.discover.list_gpus", new=probe_double([])), \
@@ -1768,7 +1781,8 @@ class TestGpusEndpointNativeIndexSpace:
         leaf unpinned would let a vulkan-provisioned host mask a broken sycl
         leaf here."""
         app, _ = gui_app
-        with patch("localm.discover._native_backend_has_vulkan", return_value=False), \
+        with patch("localm.discover.settle_gpu_choice"), \
+             patch("localm.discover._native_backend_has_vulkan", return_value=False), \
              patch("localm.discover._native_backend_has_sycl", return_value=True), \
              patch("localm.discover.native_gpu_devices",
                    return_value=list(self._NATIVE)) as native, \
@@ -1961,7 +1975,8 @@ class TestBackendEndpoint:
         assert body == {"installed": "amd-rocm", "vendor": "amd", "vendors": ["amd"],
                             "recommended": "vulkan",
                             "warning": None, "requested": None,
-                            "requested_reason": None, "in_use": None, "in_use_source": None}
+                            "requested_reason": None, "driver_prepares_engine": False,
+                            "in_use": None, "in_use_source": None}
 
     def test_nothing_detected_reports_nulls_not_an_error(self, gui_app, monkeypatch):
         """A total detection failure (no marker, hwdetect raises) must still
@@ -1978,7 +1993,8 @@ class TestBackendEndpoint:
                             "recommended": None, "cards": [], "unnamed_cards": [],
                             "gpu_state": "unknown", "builds": [],
                             "warning": None, "requested": None,
-                            "requested_reason": None, "in_use": None, "in_use_source": None}
+                            "requested_reason": None, "driver_prepares_engine": False,
+                            "in_use": None, "in_use_source": None}
 
     def test_the_builds_are_judged_for_the_detected_card(self, gui_app, monkeypatch):
         """Settings words its list from these rows: codes and card names, the ones
@@ -2020,7 +2036,8 @@ class TestBackendEndpoint:
         assert body == {"installed": "vulkan", "vendor": "nvidia", "vendors": ["nvidia"],
                             "recommended": "cuda",
                             "warning": None, "requested": None,
-                            "requested_reason": None, "in_use": None, "in_use_source": None}
+                            "requested_reason": None, "driver_prepares_engine": False,
+                            "in_use": None, "in_use_source": None}
 
     def test_reports_runtime_resolution_warning(self, gui_app, monkeypatch):
         """A latched _loader warning (a broken localm_llama_runtime install, or

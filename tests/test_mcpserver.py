@@ -14,6 +14,7 @@ from localm.plugins.mcpserver.server import (
     MCPStdioServer,
     build_tools,
 )
+from tests.conftest import probe_double
 
 
 @pytest.fixture(autouse=True)
@@ -423,6 +424,7 @@ class TestEngineCache:
         cache = EngineCache("m", engine_factory=_stub_engine_factory)
         cache.get("a")
         with patch("localm.discover.list_gpus", side_effect=_list_gpus), \
+             patch("localm.discover.settle_gpu_choice"), \
              patch("localm.config.load_config",
                    return_value={**base_cfg, "gpu_split_indices": [0, 1]}), \
              patch("localm.plugins.mcpserver.server._log", logged.append):
@@ -1752,10 +1754,10 @@ class TestModelDiscoveryTools:
         from localm.config import load_config as real_load_config
         base_cfg = real_load_config()
         with patch("localm.discover.hf_gguf_files", return_value=files), \
-             patch("localm.discover.list_gpus", return_value=[
+             patch("localm.discover.list_gpus", probe_double([
                  {"index": 0, "name": "A", "total": 16_000_000_000, "free": 16_000_000_000},
                  {"index": 1, "name": "B", "total": 8_000_000_000, "free": 8_000_000_000},
-             ]), \
+             ])), \
              patch("localm.config.load_config",
                    return_value={**base_cfg, "gpu_split_indices": [0, 1]}):
             r = self._call(server, "list_model_files", {"repo": "owner/repo"})
@@ -1770,9 +1772,9 @@ class TestModelDiscoveryTools:
         files = [{"file": "model.Q8_0.gguf", "quant": "Q8_0",
                   "size_bytes": 11_400_000_000, "n_parts": 1}]
         with patch("localm.discover.hf_gguf_files", return_value=files), \
-             patch("localm.discover.list_gpus", return_value=[
+             patch("localm.discover.list_gpus", probe_double([
                  {"index": 0, "name": "A", "total": 16_000_000_000,
-                  "free": 16_000_000_000}]):
+                  "free": 16_000_000_000}])):
             with patch.object(VramSizingMixin, "_idle_vram_cap",
                               classmethod(lambda cls, total: None)):
                 plain = self._call(server, "list_model_files", {"repo": "owner/repo"})

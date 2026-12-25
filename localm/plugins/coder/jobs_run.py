@@ -70,9 +70,14 @@ def run_jobs(agent) -> tuple[list[dict], Optional[str]]:
     return found, problem
 
 
+def runs(rec: dict) -> bool:
+    """The command of the job *rec* runs, or something it started still does."""
+    return rec.get("state") == "running" or bool(rec.get("left"))
+
+
 def running_commands(agent) -> int:
     """How many background commands of *agent*'s run are running."""
-    return sum(rec.get("state") == "running" for rec in run_jobs(agent)[0])
+    return sum(runs(rec) for rec in run_jobs(agent)[0])
 
 
 def _urls(rec: dict) -> list[str]:
@@ -119,7 +124,7 @@ def port_notes(agent) -> list[str]:
     answered = agent.__dict__.pop("_job_answer_notes", [])
     notes.extend(f"The user answered about a background job: {a}" for a in answered)
     for rec in jobs:
-        if rec.get("state") != "running":
+        if not runs(rec):
             continue
         urls = _urls(rec)
         key = (tuple(urls), rec.get("disposition"))
@@ -144,7 +149,7 @@ def record_entries(agent) -> list[str]:
         return []
     out = []
     for rec in jobs:
-        if rec.get("state") != "running":
+        if not runs(rec):
             continue
         where = ", ".join(_urls(rec))
         parts = [_label(rec), *([where] if where else []), lifetime_text(rec, agent)]
@@ -162,7 +167,7 @@ def questions(agent) -> list[dict]:
     asked: set = agent.__dict__.setdefault("_jobs_asked", set())
     out = []
     for rec in jobs:
-        if (rec.get("state") != "running" or not _urls(rec)
+        if (not runs(rec) or not _urls(rec)
                 or rec.get("disposition") == "keep" or rec.get("id") in asked):
             continue
         if not _host_keeps(agent, rec.get("_host")):
@@ -278,7 +283,7 @@ def finish(agent, *, ask: Optional[AskFn] = None) -> list[str]:
     bound: dict = {}
     asked = agent.__dict__.get("_jobs_asked", ())
     for rec in jobs:
-        if rec.get("state") != "running" or rec.get("disposition") == "keep":
+        if not runs(rec) or rec.get("disposition") == "keep":
             continue
         if not _host_keeps(agent, rec.get("_host")):
             bound[rec.get("id")] = getattr(rec.get("_host"), "why", None)
@@ -306,7 +311,7 @@ def finish(agent, *, ask: Optional[AskFn] = None) -> list[str]:
         log_stopped(stopped, "its run ended")
         outcomes.update(dict(stopped))
     for rec in jobs:
-        if rec.get("state") != "running":
+        if not runs(rec):
             continue
         label = _label(rec)
         urls = ", ".join(_urls(rec))
@@ -373,7 +378,7 @@ def folder_jobs(agent) -> list[dict]:
         jobs = (list_jobs() if viewer is ANY
                 else list_jobs(principal=viewer, owners=_owners_of(viewer)))
     return [j for j in jobs
-            if j.get("state") == "running" and j.get("owner") != owner
+            if runs(j) and j.get("owner") != owner
             and _same_folder(j.get("cwd") or "", agent.cwd)]
 
 
@@ -442,7 +447,7 @@ def interrupted(agent) -> list[str]:
             else:
                 lines.append(f"{what} stopped")
     for rec in jobs:
-        if rec.get("state") == "running" and rec.get("disposition") == "keep":
+        if runs(rec) and rec.get("disposition") == "keep":
             urls = ", ".join(_urls(rec))
             lines.append(f"{rec['id']} ({_label(rec)}{', ' + urls if urls else ''}) "
                          f"kept running by your choice; {kept_stop_hint(rec['id'])}")
@@ -468,7 +473,7 @@ def kept_kill_target(agent, job_id) -> Optional[str]:
     except Exception as e:                                  # noqa: BLE001
         return (f"background job {job_id}, whose state could not be read "
                 f"({type(e).__name__}), so it may be one the user kept running")
-    if st.get("state") != "running":
+    if not runs(st):
         return None
     kept = st.get("disposition") == "keep"
     if not kept and getattr(job, "owner", owner) == owner:

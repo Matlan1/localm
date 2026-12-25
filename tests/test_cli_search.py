@@ -8,6 +8,7 @@ from unittest.mock import patch
 from click.testing import CliRunner
 
 from localm.cli import main
+from tests.conftest import probe_double
 
 
 def test_search_files_shows_fit_badge(cli_runner):
@@ -40,10 +41,10 @@ def test_search_files_fit_reflects_combined_split_capacity(cli_runner):
     from localm.config import load_config as real_load_config
     base_cfg = real_load_config()
     with patch("localm.discover.hf_gguf_files", return_value=files), \
-         patch("localm.discover.list_gpus", return_value=[
+         patch("localm.discover.list_gpus", probe_double([
              {"index": 0, "name": "A", "total": 16 * gib, "free": 16 * gib},
              {"index": 1, "name": "B", "total": 8 * gib, "free": 8 * gib},
-         ]), \
+         ])), \
          patch("localm.config.load_config",
                return_value={**base_cfg, "gpu_split_indices": [0, 1]}):
         result = CliRunner().invoke(main, ["search", "owner/repo", "--files"])
@@ -65,8 +66,8 @@ def test_search_files_fit_is_graded_against_the_budget_windows_offers_the_card(c
     files = [{"file": "model.Q8_0.gguf", "quant": "Q8_0",
               "size_bytes": 11 * gib + gib // 2, "n_parts": 1}]
     with patch("localm.discover.hf_gguf_files", return_value=files), \
-         patch("localm.discover.list_gpus", return_value=[
-             {"index": 0, "name": "A", "total": 16 * gib, "free": 16 * gib}]), \
+         patch("localm.discover.list_gpus", probe_double([
+             {"index": 0, "name": "A", "total": 16 * gib, "free": 16 * gib}])), \
          patch.object(VramSizingMixin, "_idle_vram_cap",
                       classmethod(lambda cls, total: (15 * gib, "this process"))):
         result = CliRunner().invoke(main, ["search", "owner/repo", "--files"])
@@ -88,11 +89,11 @@ def test_search_files_stale_split_does_not_claim_combined(cli_runner):
     from localm.config import load_config as real_load_config
     base_cfg = real_load_config()
     with patch("localm.discover.hf_gguf_files", return_value=files), \
-         patch("localm.discover.list_gpus", return_value=[
+         patch("localm.discover.list_gpus", probe_double([
              {"index": 0, "name": "A", "total": 16 * gib, "free": 16 * gib},
-         ]), \
+         ])), \
          patch("localm.discover.vram_info",
-               return_value={"total": 16 * gib, "free": 16 * gib}), \
+               probe_double({"total": 16 * gib, "free": 16 * gib})), \
          patch("localm.config.load_config",
                return_value={**base_cfg, "gpu_split_indices": [0, 1]}):
         result = CliRunner().invoke(main, ["search", "owner/repo", "--files"])
