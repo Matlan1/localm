@@ -26,8 +26,6 @@ import ntpath
 import os
 from pathlib import Path
 
-from fastapi import HTTPException
-
 # Characters Windows refuses in a filename, plus the C0 control range.
 # '/' and '\' are excluded: the confinement functions below handle separators
 # themselves, per platform.
@@ -58,6 +56,7 @@ def check_plain_name(name: str) -> None:
     """Raise HTTPException(400) unless *name* is a single path component with
     no reserved character and, on Windows, no device name. Pure string work:
     no filesystem call. The lexical half of :func:`confined_name`."""
+    from fastapi import HTTPException
     if name != Path(name).name or name in ("", ".", ".."):
         raise HTTPException(400, "Invalid file name")
     if set(name) & WINDOWS_RESERVED_NAME_CHARS or (
@@ -92,6 +91,7 @@ def confined_name(base: Path, name: str) -> Path:
     CONTRACT: *base* itself must ALREADY be trusted: a localm-owned folder, or
     one chosen by a caller with host filesystem access. Only *name* is
     validated here; *base* is resolved as given."""
+    from fastapi import HTTPException
     check_plain_name(name)
     try:
         resolved = (base / name).resolve()
@@ -104,6 +104,7 @@ def confined_name(base: Path, name: str) -> Path:
 
 def confined_file(base: Path, name: str, kind: str) -> Path:
     """confined_name plus an existence check - for files being read."""
+    from fastapi import HTTPException
     resolved = confined_name(base, name)
     if not resolved.is_file():
         raise HTTPException(404, f"No such {kind}")
