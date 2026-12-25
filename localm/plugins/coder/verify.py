@@ -150,7 +150,7 @@ def run_verify(command: VerifyCommand, work_dir: Path,
                              "not found: %s" % missing, launch_failed=True)
     from . import own_run
     from .testresults import test_env, test_program
-    own, variables = isinstance(command, FoundCommand) or not isinstance(command, str) and bool(command), {}
+    own, variables, tool = isinstance(command, FoundCommand) or not isinstance(command, str) and bool(command), {}, ""
     if own:
         tool, words = test_program(command) or "", [str(part) for part in (command if isinstance(command, list) else (
             word.strip("\"'") for word in shlex.split(str(command).rpartition(" && ")[2], posix=sys.platform != "win32")))]
@@ -171,7 +171,7 @@ def run_verify(command: VerifyCommand, work_dir: Path,
         # display code, never the evidence.
         return VerifyOutcome(125, "failed to run verification command: %s" % (
             result.error or "command not found"), launch_failed=True)
-    output = (result.stdout or "") + (result.stderr or "")
+    output = f"{result.stdout or ''}{result.stderr or ''}"
     if own and result.returncode and own_run.NOT_FETCHED.search(output) and not own_run.failed(tool, output, work_dir, work_dir, ()):
         return VerifyOutcome(125, output, launch_failed=True, why=own_run.telling_line(output))
     return VerifyOutcome(result.returncode, output)

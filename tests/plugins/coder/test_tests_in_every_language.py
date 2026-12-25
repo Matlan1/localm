@@ -17,7 +17,7 @@ from localm.plugins.coder import languages, own_run, project_checks, verify
 from localm.plugins.coder.review_guard import classify_sensitive_changes
 from localm.plugins.coder.run_end import end_of
 from localm.plugins.coder.session_tests import (
-    SessionRun, SessionTests, covering_tests, lines_only_in, run_session_tests, test_file_kind as kind_of, tests_feedback)
+    SessionRun, SessionTests, covering_tests, lines_only_in, run_session_tests, test_file_kind as kind_of, tests_feedback as feedback)
 from localm.plugins.coder.testrunners import picked
 from localm.plugins.coder.tools import base, shell
 from localm.plugins.coder.tools.base import SubprocessResult
@@ -76,7 +76,7 @@ _LINES = {
     "a_test.cc": (["EXPECT_EQ(1, x);", "REQUIRE(x);"], ["GTEST_SKIP();", "TEST(A, DISABLED_b) {"], ["TEST(A, b) {", "/* EXPECT_EQ(1, x); */"]),
     "a.test.ts": (["expect(x).toBe(1);", "assert.equal(1, x);"],
                   ["it.skip('a', f);", "xit('a', f);", "test('a', { skip: true }, f);", "Deno.test.ignore('a', f);", "Deno.test({ name: 'a', ignore: true, fn });",
-                   "  ignore: true,", "if (false) {"],
+                   "ignore: true,", "if (false) {"],
                   ["run(x);", "const s = add([], { todo: 'buy milk' });", "const o = { skip: true, take: 1 };", "it('a', f);", "// expect(x).toBe(1);"]),
     "test_a.py": (["assert x == 1", "with pytest.raises(E):", "self.assertEqual(1, x)"], ["@pytest.mark.skip", "if False:", "self.skipTest('x')"],
                   ["run(x)", "# assert x", "# @pytest.mark.skip"]),
@@ -278,7 +278,7 @@ def test_a_green_run_counts_only_for_the_files_whose_tests_it_shows(tmp_path, pr
     ({"go.mod": "module x\n", "a_test.go": "func TestA(t *testing.T) { t.Skip() }\n"}, "a_test.go", "--- SKIP: TestA (0.00s)\nPASS\nok  \tx\t0.002s\n",
      "every test was skipped"),
     (_NET, "App.Tests/UserTests.cs", "Test run summary: Zero tests ran\n  total: 1\n  failed: 0\n  succeeded: 0\n  skipped: 1\n", "dotnet skipped every test"),
-    (_NET, "App.Tests/UserTests.cs", "", "The exit code is 0, but that does not show that all tests passed: it printed nothing"),
+    (_NET, "App.Tests/UserTests.cs", "", "The exit code is 0, but that does not show that all tests passed: it showed no output"),
     ({**_C, "Makefile": "test:\n\t@./other\n"}, "tests/test_all.c", "", "The exit code is 0, but that does not show that all tests passed: make printed nothing"),
     ({**_C, "Makefile": "test:\n\t@./other\n"}, "tests/test_all.c", "other: 3 passed\n", "nothing shows that it ran")])
 def test_a_green_run_that_shows_no_test_of_the_file_is_not_passed(tmp_path, programs, files, test, output, why):
@@ -552,16 +552,22 @@ def test_an_old_failure_in_a_run_of_all_tests_is_no_order_to_repair(tmp_path, pr
     outcome = run_session_tests(_put(tmp_path, files), [test])
     assert (outcome.state, outcome.others) == (state, others)
     if state == "failed" and others:
-        assert "They may have failed before this task" in tests_feedback(outcome)
+        assert "They may have failed before this task" in feedback(outcome)
 
 
 def test_the_agent_hears_once_of_an_old_failure_and_the_task_ends_unproven(tmp_path, monkeypatch):
     _put(tmp_path, _OLD)
-    edit = _xml("write_file", path="src/unit.rs", content="#[test]\nfn u() { assert!(true) }\n")
+    edit = _xml("edit_file", path="src/unit.rs", old="fn u() {}", new="fn u() { assert!(true) }")
     agent, answer, backend, _events = _session(tmp_path, monkeypatch, [edit, "Done.", "It is older."], [(101, _RUST_RED.format("ok"))])
-    assert len(backend.calls) == 3 and "They may have failed before this task" in str(backend.calls[2])
+    assert len(backend.calls) == 3 and "They may have failed before this task" in _said(backend, 2)
     assert "[tests fail" not in answer and "[tests pass]" not in answer
     assert "not known to pass: src/unit.rs (all tests ran, and failed: old::o)" in answer
+
+
+def _said(backend, n: int) -> str:
+    """The last message of the call *n* of the model."""
+    messages, _options = backend.calls[n]
+    return messages[-1]["content"]
 
 
 # --- nothing is downloaded --------------------------------------------------------------------------------- #
@@ -641,7 +647,7 @@ def test_only_a_package_that_is_needed_and_not_there_keeps_dotnet_from_starting(
 @pytest.mark.parametrize("task, refused", [
     ('"deno test -A"', False), ('"DENO_ENV=test deno test -A"', False), ('{"description": "runs tests", "command": "deno test -A"}', False),
     ('"deno test --allow-read=\\"./a\\""', False), ('"deno test $(deno run npm:x)"', True), ('"deno test -A && deno lint"', True),
-    ('{"command": "deno test", "dependencies": ["b"]}', True), ('"deno test > out.txt"', True), ('"deno test src/*_test.ts"', True)])
+    ('{"command": "deno test", "dependencies": ["b"]}', True), ('"deno test > out.txt"', True), ('"deno test src/*_test.ts"', True), ('"deno testing"', True)])
 def test_a_task_of_deno_that_only_tests_is_started(tmp_path, task, refused):
     _put(tmp_path, {"deno.jsonc": '{\n  // the tasks\n  "tasks": {"dev": "deno run a.ts", "test": %s,},\n}' % task})
     assert bool(own_run.cannot_start(tmp_path, "deno", "task test a_test.ts")) is refused
@@ -772,9 +778,9 @@ def test_a_test_the_task_makes_wrong_follows_the_task(tmp_path, monkeypatch, fil
     steps = [_xml("edit_file", path=path, old=old, new=new) for path, old, new in (code, edit)]
     command = {"verify_cmd": ["/bin/make", "test"] if files is _RING else ["/bin/go", "test", "./..."]} if check else {}
     agent, answer, backend, _events = _session(tmp_path, monkeypatch, [steps[0], "Done.", steps[1], "Done."], [red, (0, green)], **command)
-    asked = str(backend.calls[2][-1])
+    asked = _said(backend, 2)
     assert "comes from LocaLM, not from the person" in asked and "What the person asked for goes first" in asked
-    assert len(backend.calls) == 4 and "[tests weakened]" not in str(backend.calls[3]) and agent.last_run_ok
+    assert len(backend.calls) == 4 and "[tests weakened]" not in _said(backend, 3) and agent.last_run_ok
     assert f"with what a failed test expects changed in {at}: check that it is what you asked for]" in answer
     assert "was changed after it failed" not in answer and agent._run_end.tests()["expects"] == [at]
 
@@ -786,7 +792,7 @@ def test_a_test_made_easier_to_get_green_is_asked_about(tmp_path, monkeypatch, f
     easier = "\tput(9);" if files is _RING else "f() < 0"
     steps = [_xml("edit_file", path=code[0], old=code[1], new=code[2]), "Done.", _xml("edit_file", path=path, old=old, new=easier), "Done.", "It was wrong."]
     agent, answer, backend, _events = _session(tmp_path, monkeypatch, steps, [red, (0, green)])
-    assert len(backend.calls) == 5 and "[tests weakened]" in str(backend.calls[4][-1]) and "goes first" in str(backend.calls[4][-1])
+    assert len(backend.calls) == 5 and "[tests weakened]" in _said(backend, 4) and "goes first" in _said(backend, 4)
     assert f"{path} was changed after it failed" in answer and agent._run_end.tests()["expects"] == []
 
 

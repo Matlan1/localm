@@ -92,7 +92,7 @@ def offline(command: Union[list, str], root: Path) -> tuple[Union[list, str], di
     return " ".join([command, *tool.offline]) if isinstance(command, str) else [*command, *tool.offline], dict(tool.offline_env)
 
 
-def cannot_start(root: Path, tool: str, program: str, changed: Iterable[str] = ()) -> str:
+def cannot_start(root: Path, tool: str, program: str, changed: Iterable[Path] = ()) -> str:
     """Why the *tool* cannot run the tests in *root* without a download, "" when nothing speaks against it: the wrapper
     *program* has no copy of its build tool, a package of a .NET project is not restored, a task of Deno starts more
     than its tests, or a build file of C or C++ in *changed* fetches code."""
@@ -162,13 +162,12 @@ def _deno_task(root: Path) -> str:
 def _deno_test(root: Path) -> Optional[tuple[dict, list[str]]]:
     """The variables and the arguments with which the ``test`` task in *root* starts ``deno test``, None when it does more
     or a shell would change its words."""
-    task = _deno_task(root)
-    try:
-        words = shlex.split(task) if re.fullmatch(r"(?:\w+=[^\s$`(&|;<>*?\[{~]* +)*deno test(?:(?! -- )[^&|;$`(\n<>*?\[{~])*", task) else []
-    except ValueError:
+    task, plain = _deno_task(root), r"[^\s$`(&|;<>*?\[{~\"'\\]"
+    if not re.fullmatch(rf"(?:\w+={plain}* +)*deno test(?![^ ])(?:(?! -- )(?:{plain}| |\"[^\"$`\\\n]*\"|'[^'\n]*'))*", task):
         return None
-    at = words.index("deno") if "deno" in words else 0
-    return (dict(word.split("=", 1) for word in words[:at]), words[at + 2:]) if words else None
+    words = shlex.split(task)
+    at = words.index("deno")
+    return dict(word.split("=", 1) for word in words[:at]), words[at + 2:]
 
 
 def _fetches(file: Path) -> bool:

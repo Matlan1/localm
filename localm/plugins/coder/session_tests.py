@@ -12,7 +12,6 @@ runs that failed and were not green since (``open_reds``), what is to run again
 from __future__ import annotations
 
 import contextlib
-import json
 import os
 import re
 from collections import Counter
@@ -911,8 +910,7 @@ class SessionTests:
         gone, came = ([(number, f"if {part}" if n and part.endswith("{") and _BRANCH.match(line) else part)
                        for number, line in lines_only_in(a, b, rel, "asserts") for n, part in enumerate(re.split(r"(?<=;)\s+", line))]
                       for a, b in ((before, text), (text, before)))
-        lost: list[str] = []
-        other: list[int] = []
+        lost, other = [], []
         coded = any(is_code(p) and not test_file_kind(p) for p in self.changed())
         left = Counter(line for _, line in gone) - Counter(line for _, line in came)
         came = [new for new in came if new[1] not in {line for _, line in gone}]
@@ -1199,7 +1197,7 @@ def _group(cwd: Path, files: list[str]) -> tuple[dict[str, list[str]], list[str]
     return groups, other
 
 
-def _command(cwd: Path, kind: str, files: list[str]):
+def _command(cwd: Path, kind: str, files: list[str]) -> tuple[Optional[list[str]], Optional[str]]:
     """``(argv, None)`` that runs *files* with the project's runner of *kind*, or
     ``(None, reason)``."""
     from .tools import shell
@@ -1270,7 +1268,7 @@ def _run_part(cwd: Path, root: Path, files: list[str], cancel: Optional[Callable
         elif code == "time_limit":
             runs.append(("unfinished", text))
         elif done.tests_state in (NONE, UNSURE):
-            runs.append(("", outcome.leave(asked, done.shown.partition("\n")[0].removeprefix("No test ran: ").rstrip("."))))
+            runs.append(("", outcome.leave(asked, (done.shown or "").partition("\n")[0].removeprefix("No test ran: ").rstrip("."))))
         elif done.tests_state != FAILED and not own_run.failed(tool, text, cwd, root, asked, changed):
             runs.append(("", outcome.leave(asked, own_run.telling_line(text))))
         else:
@@ -1287,23 +1285,18 @@ def _run_part(cwd: Path, root: Path, files: list[str], cancel: Optional[Callable
 def _takes_files(cwd: Path, runners: str = r"\b(?:jest|vitest|mocha|ava|jasmine)\b|\bnode\s.*--test\b") -> bool:
     """Whether the ``test`` script of the package in *cwd* ends in a runner that runs
     the test files it is given, one that the pattern *runners* matches."""
-    from .tools.shell import _last_command_of
-    try:
-        script = json.loads((cwd / "package.json").read_text(encoding="utf-8"))["scripts"]["test"]
-    except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        return False
-    return bool(re.search(runners, _last_command_of(str(script))))
+    from .tools.shell import _js_test_script, _last_command_of
+    return bool(re.search(runners, _last_command_of(_js_test_script(cwd) or "")))
 
 
 def _others_ran(cwd: Path, file: str, text: str) -> bool:
     """Whether the green output *text* of a JavaScript run speaks against the test *file*: it names other test files as run,
     or it counts tests that did not run and the script runs files or folders of its own."""
     from .testresults import _ANSI
-    from .tools.shell import _last_command_of
+    from .tools.shell import _js_test_script, _last_command_of
     if re.search(r"^\s*(?:PASS|[\u2713\u2714\u221a]) +\S+\.(?:test|spec)\.\w+\b", _ANSI.sub("", text), re.M):
         return True
-    script = json.loads((cwd / "package.json").read_text(encoding="utf-8"))["scripts"]["test"]
-    words = ["", *re.split(r"\b(?:jest|vitest|mocha|ava|jasmine)\b|--test\b", _last_command_of(str(script)), maxsplit=1)[-1].split()]
+    words = ["", *re.split(r"\b(?:jest|vitest|mocha|ava|jasmine)\b|--test\b", _last_command_of(_js_test_script(cwd) or ""), maxsplit=1)[-1].split()]
     return shown_tests(text).left > 0 and any(
         word not in ("run", "") and word[0] != "-" and (before[:1] != "-" or (cwd / word).exists()) for before, word in zip(words, words[1:], strict=False))
 
@@ -1361,11 +1354,13 @@ def run_session_tests(cwd: Path, files: list[str], cancel: Optional[Callable[[],
             continue
         if not members:
             continue
-        cmd, reason = _command(cwd, kind, members)
-        if reason := reason or own_run.cannot_start(cwd, test_program(cmd) or "", " ".join(cmd[1:])):
-            outputs.append(outcome.leave(members, reason))
+        found, missing = _command(cwd, kind, members)
+        reason = missing if found is None else own_run.cannot_start(cwd, test_program(found) or "", " ".join(found[1:]))
+        if found is None or reason:
+            outputs.append(outcome.leave(members, reason or ""))
             continue
-        cmd, variables = own_run.offline(cmd, cwd)
+        words, variables = own_run.offline(found, cwd)
+        cmd = list(words)
         try:
             launch = shell._launch_form(cmd)
         except shell.CommandNotRunnable as e:

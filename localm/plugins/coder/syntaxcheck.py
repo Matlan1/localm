@@ -235,8 +235,11 @@ def _new_tree_errors(key: str, text: str, before: Optional[str]) -> Optional[lis
     old, new = (before or "").split("\n"), text.split("\n")
     same, rows = line_map(old, new), range(len(new))
 
+    def indent(line: str) -> int:
+        return len(line) - len(line.lstrip())
+
     def said(found: list[_Error], lines: list[str]) -> list[tuple[int, str]]:
-        return [(e.line, e.missing or f"at {e.column - len(line) + len(line.lstrip())}") for e in found for line in [lines[e.line - 1]]]
+        return [(e.line, e.missing or f"at {e.column - indent(lines[e.line - 1])}") for e in found]
     fresh = [errors[n] for n in not_there(said(errors, new), said(had, old), old, new, same)]
 
     def beside(row: int, among: list[int]) -> list[int]:
@@ -248,10 +251,9 @@ def _new_tree_errors(key: str, text: str, before: Optional[str]) -> Optional[lis
     gaps = [row for row in rows if row in same and (row - 1 in same or not row) and same[row] != same.get(row - 1, -1) + 1]
     near = {*written, *said_rows[-1:], *(at for row in written for at in beside(row + 1, said_rows) if at > row),
             *(at for row in gaps for at in beside(row, said_rows))}
-    if told := [e for e in fresh if e.line - 1 in near or e.line > len(new) - 1]:
+    told = [e for e in fresh if e.line - 1 in near or e.line > len(new) - 1]
+    if told or len(old) + len(new) - 2 * len(same) > MAPPED_MAX:
         return told[:_NOTE_ERRORS]
-    if len(old) + len(new) - 2 * len(same) > MAPPED_MAX:
-        return []
     end = time.monotonic() + _COMPARE_S
     try:
         now, was = (parsed(key, source.encode("utf-8", "replace"), lambda: time.monotonic() > end, _COMPARE_S)[1] for source in (text, before or ""))
@@ -259,7 +261,10 @@ def _new_tree_errors(key: str, text: str, before: Optional[str]) -> Optional[lis
         return []
     kept, dark = [row for row in said_rows if row in same], [row for row in said_rows if row in now]
     moved = {old[row].strip() for row in was - set(same.values())}
-    lost = [row for row in dark if row not in same and new[row].strip() not in moved and any(same[at] not in was for at in beside(row, kept))] or [
+    # Behind the last kept line, when that held an error itself, begins a line that is not indented more.
+    behind = kept[-1] if kept and same[kept[-1]] in {e.line - 1 for e in had} else len(new)
+    lost = [row for row in dark if row not in same and new[row].strip() not in moved and (
+        any(same[at] not in was for at in beside(row, kept)) or row > behind and indent(new[row]) <= indent(new[behind]))] or [
         row for row in dark if len(new) < len(old) and row in same and same[row] not in was]
     return [_Error(row + 1, 0, "") for row in lost[:_NOTE_ERRORS]]
 

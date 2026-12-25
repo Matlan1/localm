@@ -124,8 +124,11 @@ def narrows(program: Optional[str], extra_args: str) -> bool:
 
 def _go(text: str) -> tuple[str, str]:
     if text.startswith('{"'):                                                      # go test -json: the lines it holds
-        text = "".join(json.loads(said) for said in re.findall(
-            r'"Output":("(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9A-Fa-f]{4}))*")\}$', text, re.M))
+        try:
+            text = "".join(json.loads(said) for said in re.findall(
+                r'"Output":("(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9A-Fa-f]{4}))*")\}$', text, re.M))
+        except (ValueError, RecursionError):
+            return UNREAD, ""
     if re.search(r"^\s*--- SKIP: ", text, re.M) and not re.search(r"^\s*--- (?:PASS|FAIL): ", text, re.M):
         return NONE, SKIPPED
     lines = re.findall(r"^(?:ok[ \t]|\?[ \t]).*$", text, re.M)
@@ -511,7 +514,7 @@ def read_tests(program: Optional[str], output: str) -> tuple[str, str]:
         return UNREAD, ""
     text = re.sub(r"\n{3,}", "\n\n", _ANSI.sub("", (output or "").replace("\r\n", "\n")))
     if program not in ("js", "make") and text.strip() in ("", "(no output)"):
-        return UNSURE, "it printed nothing"
+        return UNSURE, "it showed no output"
     state, why = reader(text)
     if state == NONE and "bytes not kept" in text:
         return UNREAD, ""

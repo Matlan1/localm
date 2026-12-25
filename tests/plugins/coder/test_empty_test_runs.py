@@ -268,9 +268,11 @@ def test_the_output_tells_whether_a_test_ran(program, state, output):
 
 
 @pytest.mark.parametrize("program", sorted(testresults._READERS))
-def test_an_output_nobody_can_read_is_never_called_empty(program):
-    for text in ("", "BUILD OK\n", "Alles erfolgreich, 3 Tests\n"):
+def test_an_output_nobody_can_read_is_unread_and_none_at_all_is_unsure(program):
+    for text in ("BUILD OK\n", "Alles erfolgreich, 3 Tests\n"):
         assert read_tests(program, text) == (UNREAD, "")
+    for text in ("", "(no output)", " \n"):
+        assert read_tests(program, text) == ((UNREAD, "") if program in ("js", "make") else (UNSURE, "it showed no output"))
 
 
 @pytest.mark.parametrize("command, program", [

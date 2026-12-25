@@ -85,7 +85,8 @@ def test_an_edit_that_repairs_one_error_and_drops_a_brace_is_told(name):
     ("a.c", "FOO(a, int b) BAR\nint a(void) { return 1; }\n", "int z(void) { f(1) g(2); }"), ("A.java", "class Q { int q = ;\n}\n", "class Z { void f() { g(1) h(2); } }"),
     ("a.js", "let q = ;\n", "function z() { f(1) g(2); }"), ("a.ts", "let q = ;\n", "function z() { f(1) g(2); }"),
     ("P.cs", "class Q { int q = ; }\n", "class Z { void F() { G(1) H(2); } }"), ("a.go", "var q = \n", "func z() { f(1) g(2) }"),
-    ("a.rs", "const Q: i32 = ;\n", "fn z() { f(1) g(2); }"), ("a.fsx", "let q = 1\n", 'printfn "%d" (1 + 2')])
+    ("a.rs", "const Q: i32 = ;\n", "fn z() { f(1) g(2); }"), ("A.fs", "let q = \n", "let z = f (1"),
+    ("A.fsi", "module A\nval q: (int\n", "val z: (int -> int"), ("a.fsx", "let q = 1\n", 'printfn "%d" (1 + 2')])
 def test_a_new_line_with_an_error_is_told_whatever_stood_before(name, before, line):
     assert line in (other_syntax_note(Path(name), before + line + "\n", before=before) or "")
 
@@ -172,7 +173,8 @@ def test_every_error_of_rustfmt_is_read_with_its_words(monkeypatch):
     ([(2, "m"), (3, "m")], "b\nz", [(1, "m")], [(3, "m")]), ([(2, "m"), (2, "m")], "b\nz", [(1, "m")], [(2, "m")]),
     ([(4, "open")], "a\nlast", [(2, "open")], []), ([(9, "open")], "a\nlast", [(2, "open")], []),
     ([(2, "open")], "a\nlast", [(2, "open")], [(2, "open")]), ([(2, "found 5")], "b\nz", [(1, "found 4")], [(2, "found 5")]),
-    ([(1, "m")], "z\nb\nc\na", [(4, "m")], []), ([(3, "m x"), (4, "m y")], "import y\na\nb\nc\nend", [(4, "m x")], [(4, "m y")])])
+    ([(1, "m")], "z\nb\nc\na", [(4, "m")], []), ([(1, "m")], "b\na\nz\nc\nend", [(2, "m")], []), ([(4, "m")], "a\nb\nc\nend\nlast", [(5, "m")], []),
+    ([(3, "m x"), (4, "m y")], "import y\na\nb\nc\nend", [(4, "m x")], [(4, "m y")])])
 def test_which_errors_are_new(errors, before, had, new):
     assert versioncheck.new_errors(errors, "a\nb\nc\nend", before, lambda old: had) == new
 
@@ -302,7 +304,9 @@ _TS_ROWS = "export const T = {\n" + "".join(f"  k{n}: 'word',\n" for n in range(
     ("a.go", _GO.format("", "a * 2"), _GO.format("a + b", ""), (10,)), ("a.ts", _LET.format("", "1"), _LET.format("1", ""), (5,)),
     ("m.rs", _RUST_ROWS, _RUST_ROWS.replace("  5,", "  55555,"), ()), ("m.rs", _RUST_ROWS, _RUST_ROWS.replace("  5,", "  5,\n  77,"), ()),
     ("w.ts", _TS_ROWS, _TS_ROWS.replace("k5:", "k55555:"), ()), ("w.ts", _TS_ROWS, _TS_ROWS.replace("  k5:", "  k77: 'word',\n  k5:"), ()),
-    ("m.rs", _RUST_ROWS[:40], _RUST_ROWS[:40] + "  77,\n", ())])
+    ("m.rs", _RUST_ROWS.partition("}")[0], _RUST_ROWS.partition("}")[0] + "  77,\n", ()),
+    ("m.rs", _RUST_ROWS.partition("  0")[0], _RUST_ROWS.partition("  0")[0] + "  77,\n", ()), ("A.fs", "let q = \n", "let q = \nlet z = f (1)\n", ()),
+    ("a.kt", "fun q( { return 1 }\n", "fun q( { return 1 }\nfun z() { }\n", ())])
 def test_a_note_names_the_place_of_a_new_error_and_never_a_right_line(name, before, after, lines):
     note = other_syntax_note(Path(name), after, before=before) or ""
     assert tuple(int(line) for line in re.findall(r" at line (\d+) ", note)) == lines
@@ -318,7 +322,7 @@ def test_a_closing_bracket_that_is_deleted_is_told(name, word, broken):
     for start in ("", broken):
         before = start + _THREE.format(word)
         assert other_syntax_note(Path(name), before.replace("  return 2;\n}\n", "  return 2;\n"), before=before)
-        assert not start or other_syntax_note(Path(name), before.replace("  return 2;\n", ""), before=before) is None
+        assert other_syntax_note(Path(name), before.replace("  return 2;\n", ""), before=before) is None
 
 
 def test_a_deleted_import_is_told_at_the_call_far_below(monkeypatch):
@@ -334,9 +338,9 @@ def test_a_long_file_with_an_old_error_is_compared_quickly():
     old = "export const T = {\n" + "".join(f"  k{n}: 'word',\n" for n in range(20_000)) + "];\nlet q = 1;\n"
     began = time.process_time()
     assert other_syntax_note(Path("w.ts"), old.replace("k5:", "k55555:"), before=old) is None
-    assert time.process_time() - began < 5
     rows = old.splitlines(keepends=True)
     assert other_syntax_note(Path("w.ts"), "".join([rows[0], *rows[1:-2:2], *rows[-2:]]), before=old) is None
+    assert time.process_time() - began < 5
 
 
 def test_no_line_is_named_when_comparing_takes_too_long(monkeypatch):

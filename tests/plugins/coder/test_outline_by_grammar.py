@@ -627,7 +627,7 @@ def test_without_its_grammar_a_file_is_scanned_and_the_answer_says_why(tmp_path,
     assert sorted(names(text, ending, 12)) == ["Cart", "total"]
     warned = " ".join(r.getMessage() for r in caplog.records)
     assert f"find_references searches {key} files as text and their outline is made by pattern" in warned
-    assert ("no syntax note" in warned) == (ending == ".go")
+    assert "no syntax note" in warned
 
 
 def test_a_grammar_whose_queries_do_not_load_is_not_taken_for_a_file_without_declarations(monkeypatch):
