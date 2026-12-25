@@ -604,6 +604,55 @@
       "score": 0.9691,
       "source": "upload:cr\u00e8me.txt",
       "text": "Cr\u00e8me br\u00fbl\u00e9e notes from the river caf\u00e9.\u2028A second line after a line separator."
+     },
+     {
+      "format": "text",
+      "pos": 1,
+      "score": 0.9082,
+      "source": "upload:pay.txt",
+      "text": "Salary review notes for the river team."
+     },
+     {
+      "format": "markdown",
+      "pos": 1,
+      "score": 0.7482,
+      "source": "upload:fruit.md",
+      "text": "# Fruit\n\nApple and banana and cherry are fruit.\n\nBanana bread notes."
+     },
+     {
+      "format": "text",
+      "pos": 3,
+      "score": 0.7294,
+      "source": "upload:turbines.txt",
+      "text": "Section 2. Inspection log for unit 2. The turbine spins. The turbine spins. The gearbox hums. The gearbox hums. The gearbox hums. The gearbox hums. The gearbox hums. River notes describe the cooling loop. River notes describe the cooling loop. River notes describe the cooling loop. An apple orchard grows nearby. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. "
+     },
+     {
+      "format": "text",
+      "pos": 9,
+      "score": 0.714,
+      "source": "upload:turbines.txt",
+      "text": "Section 5. Inspection log for unit 5. The turbine spins. The turbine spins. The turbine spins. The turbine spins. The turbine spins. The gearbox hums. The gearbox hums. River notes describe the cooling loop. River notes describe the cooling loop. River notes describe the cooling loop. An apple orchard grows nearby. An apple orchard grows nearby. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. "
+     },
+     {
+      "format": "text",
+      "pos": 7,
+      "score": 0.5625,
+      "source": "upload:turbines.txt",
+      "text": "Section 4. Inspection log for unit 4. The turbine spins. The turbine spins. The turbine spins. The turbine spins. The gearbox hums. The gearbox hums. The gearbox hums. River notes describe the cooling loop. River notes describe the cooling loop. An apple orchard grows nearby. An apple orchard grows nearby. An apple orchard grows nearby. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. "
+     },
+     {
+      "format": "text",
+      "pos": 1,
+      "score": 0.5526,
+      "source": "upload:turbines.txt",
+      "text": "Section 1. Inspection log for unit 1. The turbine spins. The gearbox hums. The gearbox hums. The gearbox hums. The gearbox hums. The gearbox hums. The gearbox hums. River notes describe the cooling loop. River notes describe the cooling loop. An apple orchard grows nearby. An apple orchard grows nearby. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. "
+     },
+     {
+      "format": "text",
+      "pos": 5,
+      "score": 0.3859,
+      "source": "upload:turbines.txt",
+      "text": "Section 3. Inspection log for unit 3. The turbine spins. The turbine spins. The turbine spins. The gearbox hums. The gearbox hums. The gearbox hums. The gearbox hums. River notes describe the cooling loop. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. Filler text about maintenance windows and shift handover. "
      }
     ],
     "q": [
