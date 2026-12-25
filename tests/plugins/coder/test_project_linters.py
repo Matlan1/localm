@@ -834,13 +834,15 @@ def test_one_look_reads_only_so_much(bench, monkeypatch):
     assert sorted(isinstance(content, bytes) for content in seen) == [False, True]
 
 
-@pytest.mark.parametrize("late", ["the first look", "the last look", "what git keeps"])
+@pytest.mark.parametrize("late", ["the first look", "the last look", "what git keeps", "a repository inside"])
 def test_two_looks_that_git_answered_differently_are_not_compared(bench, monkeypatch, late):
     file, _ = _case(bench, "mypy")
-    bench.write({".env": "x\n"})
+    bench.write({".env": "x\n", "inner/.git/HEAD": "x\n", "inner/notes.txt": "x\n"})
     asked = []
 
     def git(args, cwd, **kwargs):
+        if "-i" in args and Path(cwd).name == "inner":
+            return SimpleNamespace(returncode=0, timed_out=late == "a repository inside", stdout="")
         if "-i" in args:
             asked.append(1)
             slow = late == ("the first look" if len(asked) == 1 else "the last look")

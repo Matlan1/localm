@@ -34,6 +34,7 @@ from ..display import (
     SEARCH_WIKIPEDIA, SearchQuestion, confirm_search, offering_search_choice,
     search_question,
 )
+from .. import textfile
 from ..diffutil import (
     compute_multifile_diff, compute_tool_diff, leading_diffs, line_feeds, unified_diff_lines,
     read_old_content_checked, resolve_new_content,
@@ -1192,7 +1193,7 @@ class _ExecutionMixin:
                 if now != old:
                     if old is None:
                         created.append(path)
-                    changes.append((path, old or b"", (now or b"").decode("utf-8", "replace")))
+                    changes.append((path, old or b"", textfile.decode(now or b"")))
         if not result.outcome and result.ok and not changes:
             outcome = NOTHING
         facts: dict[str, Any] = {"files": [path for path, _, _ in changes[:_EVENT_FILES_MAX]]}
@@ -1201,7 +1202,7 @@ class _ExecutionMixin:
         if created:
             facts["created"] = created[:_EVENT_FILES_MAX]
         diffs = ("".join(unified_diff_lines(
-            line_feeds(old.decode("utf-8", "replace")), line_feeds(new),
+            line_feeds(textfile.decode(old)), line_feeds(new),
             f"a/{path}", f"b/{path}")) for path, old, new in changes)
         return outcome, {**facts, **self._shown_diff(call, diffs, len(changes))}
 
@@ -1210,7 +1211,7 @@ class _ExecutionMixin:
         kept = self.__dict__.setdefault("_names_left", LeftBehind())
         changes = [] if call.args.get("dry_run") else [(str(rel), old, new.encode("utf-8")) for rel, old, new in result.changes or ()]
         changes += [(path, old, self._bytes_now(path)) for path, old in snapshots.items()]
-        texts = [(rel, (old or b"").decode("utf-8", "replace"), (new or b"").decode("utf-8", "replace"))
+        texts = [(rel, textfile.decode(old or b""), textfile.decode(new or b""))
                  for path, old, new in changes if old != new and (rel := self._scope_rel(path))]
         if not texts:
             return result
@@ -2117,7 +2118,7 @@ class _ExecutionMixin:
         text = self._patch_overlay.current(path) if self.patch_mode else None
         if text is None:
             try:
-                text = path.read_text(encoding="utf-8", errors="replace")
+                text = textfile.read_text(path)
             except (OSError, ValueError) as e:
                 from localm.debuglog import logger
                 logger.debug("coder: no syntax check of %r, it cannot be read: %s", str(path), e)
@@ -2403,7 +2404,7 @@ class _ExecutionMixin:
             if not target.is_file():
                 return None
             try:
-                before = target.read_text(encoding="utf-8", errors="replace")
+                before = textfile.read_text(target)
             except OSError as e:
                 return (f"write_file was NOT run: {path} could not be read ({e}), "
                         "so what the write would replace is not known.")
@@ -2427,6 +2428,16 @@ class _ExecutionMixin:
         if call.name == "write_file":
             from ..tools.files import write_call_refusal
             return write_call_refusal(self.cwd, call.args)
+        if call.name in ("search_replace", "edit_notebook_cell"):
+            from ..tools.files import notebook_call_refusal, search_replace_call_refusal
+            try:
+                if call.name == "edit_notebook_cell":
+                    return notebook_call_refusal(self.cwd, call.args)
+                return search_replace_call_refusal(self.cwd, call.args, self.restricted, self._scope_filter())
+            except Exception as e:
+                # The call goes on to the tool, which raises and reports the same.
+                from localm.debuglog import logger
+                logger.debug("coder: %s was not checked before approval: %r", call.name, e)
         if call.name == "spawn_agent_background":
             from ..tools.agents import background_terminal_refusal
             return background_terminal_refusal(self)
@@ -3045,6 +3056,7 @@ class _ExecutionMixin:
         job = call.name == "check_shell_job"
         tests, args = self._session_tests, {"command": command} if job else call.args
         if job:
+            took = result.test_took
             began = next((files for at, files in reversed(tests.job_starts)
                           if at <= result.test_started), None)
         elif began is None:
@@ -3221,6 +3233,14 @@ class _ExecutionMixin:
         this call added, or None when no file differs from what a tool sees now.
         ``_captured`` holds the same diff file by file."""
         overlay = self._patch_overlay
+        for path_arg, _new in changes:
+            target = self.cwd / str(path_arg)
+            try:
+                loaded = textfile.load(target.read_bytes()) if target.is_file() else None
+            except OSError as e:
+                raise _CaptureRefused(f"{path_arg} could not be read: {e}") from e
+            if target.is_file() and (loaded is None or loaded.codec != "utf-8"):
+                raise _CaptureRefused(f"{path_arg} is not a UTF-8 file, and patch mode makes patches of UTF-8 files only.")
         chunks = []
         for path_arg, new_text in changes:
             path_arg = str(path_arg)

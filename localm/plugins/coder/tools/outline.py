@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
+from .. import textfile
 from ..indexer import _shown
 from ..outline import format_outline, outline_source, supported_suffixes
 from .base import _MAX_OUTPUT, ToolResult, _confine
@@ -56,7 +57,7 @@ def tool_outline_file(cwd: Path, path: str, from_line: int = 0, _overlay=None) -
             return ToolResult.error(
                 f"{path} is {size} bytes, over the {_MAX_OUTLINE_BYTES}-byte outline "
                 "limit; use grep to find what you need.")
-        text = p.read_text(encoding="utf-8-sig", errors="replace") if text is None else text
+        text = textfile.read_text(p) if text is None else text
     except OSError as e:
         return ToolResult.error(str(e))
 
