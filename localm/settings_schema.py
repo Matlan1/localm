@@ -775,7 +775,7 @@ CORE_FIELDS: list = [
     # HIDDEN: "Not now" in the memory window.
     SettingField("memory_search_offer", Widget.HIDDEN, "Offer search by meaning",
                  "Whether the memory window offers the search by meaning.",
-                 group="General"),
+                 group="General", tier=Tier.CONFIG_WRITE),
     # HIDDEN: ticked on the Settings page itself while Custom is being edited.
     SettingField("settings_custom", Widget.HIDDEN, "Settings in the Custom view",
                  "The settings and cards the Custom view shows, by their name on the page.",
