@@ -938,7 +938,7 @@ async def memory_consolidate(req: MemoryConsolidate | None = None,
         with driving_engine(eng):
             res = synthesize_memory(complete, principal=principal,
                                     conversation=conversation, again=True)
-        if conversation and res.get("status") == "ok":
+        if req and req.messages and conversation and res.get("status") == "ok":
             # The session logs hold the same words: the next pass does not read them again.
             from localm.inference.protocol import user_written_text
             from localm.memory import position
@@ -1151,7 +1151,7 @@ def _unread_sessions_text(after: float, max_chars: int = 8000, known: frozenset 
             if not isinstance(rec, dict) or rec.get("type") not in ("user", "llm"):
                 continue
             t, data = rec.get("t"), rec.get("data")
-            at = float(t) if type(t) in (int, float) else min(changed, now)
+            at = float(t) if isinstance(t, (int, float)) and not isinstance(t, bool) else min(changed, now)
             text = data.get("content") if isinstance(data, dict) else None
             if not isinstance(text, str) or not after < at <= now:
                 continue
