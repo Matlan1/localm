@@ -8,6 +8,7 @@ come from a stranger."""
 from __future__ import annotations
 
 import re
+import time
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from typing import Any, Callable, Iterator, Optional
@@ -32,13 +33,13 @@ _NO_NAME = frozenset({"parenthesized_expression", "call_expression", "invocation
 _FIELDS = ("declarator", "field", "suffix", "property", "method", "name")
 
 _COMMENT = re.compile(r"comment|xml_doc")
-_STRING = re.compile(r"string|char_lit|regex|heredoc|nowdoc|encapsed")
+_STRING = re.compile(r"string|char_lit|regex|heredoc|nowdoc|encapsed|^text$|jsx_text")
 # What another use is called, by the node around it; the first that fits.
 _WORDS = (
     ("import", re.compile(r"import|use_|using|include|package|require")),
     ("base", re.compile(r"base_list|base_class|superclass|super_interfaces|extends|heritage|inheritance|delegation")),
     ("macro", re.compile(r"preproc|macro|token_tree")),
-    ("type", re.compile(r"type|generic|cast")),
+    ("type", re.compile(r"type|generic")),
     ("passed on", re.compile(r"argument")),
 )
 # A string or comment longer than this in a file with errors is taken for unread code.
@@ -203,14 +204,19 @@ _BEFORE = re.compile(r"([\w$]+)\s*(?:\(\s*\))?\s*(?:\?\.|!\.|\.|->|::|\\)\s*$")
 def find(data: bytes, ending: str, name: str, late: Callable[[], bool], seconds: float) -> tuple[list[Use], bool]:
     """The places where the file text *data* (its name ends in *ending*) has the word
     *name*, and whether it was read as code; without that all are ``TEXT``. Raises
-    TimeoutError when *late* or when parsing takes longer than *seconds*."""
+    TimeoutError when *late* or after *seconds*."""
+    end = time.monotonic() + seconds
+
+    def over() -> bool:
+        return time.monotonic() > end or late()
+
     text = data.decode("utf-8", "replace").removeprefix("\ufeff")
     data = text.encode("utf-8")
     hits = [(m.start(), m.end()) for m in pattern(name, ending).finditer(data)]
     if not hits:
         return [], True
     key = _GRAMMARS.get(ending, ("",))[0]
-    places = _places(key, data, hits, late, seconds) if key else None
+    places = _places(key, data, hits, over, seconds) if key else None
     lines = text.splitlines(keepends=True)
     ends, total = [], 0
     for line in lines:
@@ -218,7 +224,7 @@ def find(data: bytes, ending: str, name: str, late: Callable[[], bool], seconds:
         ends.append(total)
     uses = []
     for i, (start, _end) in enumerate(hits):
-        if late():
+        if over():
             raise TimeoutError("the search took too long")
         at = bisect_right(ends, start)
         begin = ends[at - 1] if at else 0

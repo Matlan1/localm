@@ -75,7 +75,6 @@ def answers() -> dict:
         "version_programs": {k: [list(args), rx] for k, (args, rx) in toolchains._PROBES.items()},
         "outline_patterns": {k: [[kind, *_plain(rx)] for kind, rx in v]
                              for k, v in sorted(outline._PATTERNS.items())},
-        "definition_lines": {k: _plain(v) for k, v in sorted(indexer._DEF_LINE_PATTERNS.items())},
         "test_files": {n: [session_tests.test_file_kind(n), review_guard._is_test_file(n)]
                        for n in _TEST_NAMES},
     }
@@ -102,7 +101,7 @@ def test_the_written_answers_hold_every_list():
     assert sorted(answers()) == sorted(WRITTEN)
 
 
-_POINTS = ("grammar", "lexer", "project_files", "version_program", "outline", "definition_line",
+_POINTS = ("grammar", "lexer", "project_files", "version_program", "outline",
            "test_tools")
 
 

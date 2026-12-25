@@ -152,7 +152,7 @@ class _Search:
         try:
             places, code = uses.find(data, ending, self.name, late, seconds)
         except TimeoutError:
-            places, code = uses.find(data, "", self.name, lambda: False, 0.0)
+            places, code = uses.find(data, "", self.name, lambda: False, _PARSE_S)
         if places and not code:
             self.as_text.add(name)
         self.found += [(name, use) for use in places[:_MAX_KEPT]]
