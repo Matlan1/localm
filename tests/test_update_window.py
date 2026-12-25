@@ -193,10 +193,10 @@ def test_the_buttons_are_rounded_alike_change_under_the_mouse_and_take_the_keybo
         c, buttons = window_tk.THEMES["light"], (shown.again, shown.cancel)
 
         def height(b) -> int:
-            return int(root.tk.call("image", "height", b.cget("image")[0]))
+            return int(root.tk.call("image", "height", root.tk.splitlist(b.cget("image"))[0]))
 
         def pixel(b, x: int, y: int) -> tuple:
-            return tuple(root.tk.call(b.cget("image")[0], "get", x, y))
+            return tuple(root.tk.call(root.tk.splitlist(b.cget("image"))[0], "get", x, y))
 
         def rgb(colour: str) -> tuple:
             return tuple(bytes.fromhex(colour[1:]))
