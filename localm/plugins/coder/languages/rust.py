@@ -23,7 +23,7 @@ RUST = Language(
              ("function", rf"{_PUB}(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+({IDENT})")),
     folders=("target",), test_tools=("cargo",),
     test_family="rust", test_files=r"(?:^|/)tests/(?:[^/]+|[^/]+/main)\.rs$|(?:^|/)tests?\.rs$",
-    test_inside=r"^\s*#\[(?:\w+::)*test\b", asserts=r"\w*assert\w*!|\bpanic!",
+    test_inside=r"^\s*#\[(?:\w+::)*test\b", test_part=r"^\s*#\[(?:cfg\(test\)|(?:\w+::)*test\b)", asserts=r"\w*assert\w*!|\bpanic!",
     switches_off=r"#\[(?:ignore|should_panic|cfg_attr\(.*\bignore)\b" + NEVER,
 )
 

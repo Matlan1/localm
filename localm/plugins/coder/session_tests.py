@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Callable, Iterable, NamedTuple, Optional
 
 from . import languages
+from .shown_tests import Shown, shown_tests
 from .testrunners import TEST_IDLE_TIMEOUT_S
 
 # The code whose covering tests are looked up: ending -> test family.
@@ -254,75 +255,118 @@ def _squash(line: str) -> str:
     return " ".join(line.split())
 
 
-def lines_only_in(text: str, other: str, rel: str, what: str) -> list[str]:
+# A text in quotes on one line.
+_QUOTED = r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'"""
+
+
+def _code_lines(text: str, rel: str) -> list[str]:
+    """The lines of *text*, that of the file *rel*, each empty when it is no code of a test: it begins inside a block comment or
+    a text over several lines (``Language.no_code``), or the tests of a file of code begin below it (``Language.test_part``)."""
+    lang, lines, at = languages.of_file(rel), text.splitlines(), 0
+    if lang is None:
+        return lines
+    marks = "|".join(map(re.escape, lang.lexer.line_comments if lang.lexer else ("//",)))
+    raw = r"|`(?:\\.|[^`\\])*`" if lang.lexer and lang.lexer.backtick else ""
+    for found in re.finditer(rf"(?P<none>{lang.no_code})|{_QUOTED}{raw}|(?:{marks})[^\n]*", text):
+        if found.group("none"):
+            first = at = text.count("\n", 0, found.start())
+            at += found.group(0).count("\n")
+            lines[first + 1:at + 1] = [""] * (at - first)
+    if lang.test_part and not test_file_kind(rel) and (part := re.search(lang.test_part, text, re.M)):
+        before = text.count("\n", 0, part.start())
+        lines[:before] = [""] * before
+    return lines
+
+
+def lines_only_in(text: str, other: str, rel: str, what: str) -> list[tuple[int, str]]:
     """The lines of *text* that match the pattern *what* (``asserts`` or ``switches_off``) of the language of the
-    file *rel* and that *other* does not have, each as the stripped line, in order. A line counts once per occurrence,
+    file *rel* and that *other* does not have, each with its number and stripped, in order. A line counts once per occurrence,
     whitespace differences do not matter, and a comment line counts only when the pattern matches from its start."""
+    from .versioncheck import line_map
     lang = languages.of_file(rel)
     if lang is None or not getattr(lang, what):
         return []
     pattern = re.compile(getattr(lang, what))
     marks = lang.lexer.line_comments if lang.lexer else ("#", "//")
     comment = re.compile(rf"\s*(?:{'|'.join(map(re.escape, marks))}|/\*|\*[\s/])")
-    remaining, found = Counter(map(_squash, other.splitlines())), []
-    for line in text.splitlines():
-        if not pattern.search(line) or comment.match(line) and not pattern.match(line):
+    lines, there = _code_lines(text, rel), list(map(_squash, _code_lines(other, rel)))
+    said = list(map(_squash, lines))
+    same, remaining, found = line_map(there, said), Counter(there), []
+    remaining.subtract(said[row] for row in same)
+    for row, line in enumerate(lines):
+        if row in same or not pattern.search(line) or comment.match(line) and not pattern.match(line):
             continue
-        key = _squash(line)
-        if remaining[key] > 0:
-            remaining[key] -= 1
+        if remaining[said[row]] > 0:
+            remaining[said[row]] -= 1
         else:
-            found.append(line.strip())
+            found.append((row + 1, line.strip()))
     return found
 
 
 # A value: a number, a text, a truth value, nothing, a constant.
-_VALUE = r"""-?\b\d[\w.]*|(?P<q>["'`])(?:\\.|(?!(?P=q))[^\\])*(?P=q)|\b(?:[Tt]rue|TRUE|[Ff]alse|FALSE|None|NULL|null|nullptr|nil)\b""" \
+_VALUE = r"""-?\b\d[\w.]*|(?P<q>["'`])(?:\\.|(?!(?P=q))[^\\])*(?P=q)|\b(?:[Tt]rue|TRUE|[Ff]alse|FALSE|None|NULL|null|nullptr|nil|undefined)\b""" \
          r"|\b(?!ANY\b)[A-Z][A-Z\d_]+\b|\b[A-Z]\w*(?:(?:::|\.)[A-Z]\w*)+\b"
 _VALUE_OR_BRACKET = re.compile(rf"(?P<value>{_VALUE})|(?P<open>[(\[{{])|(?P<close>[)\]}}])")
+_GENERIC = r"<[\w:.,\s*&\[\]?]*>"
+# The name that stands before a bracket, with what it is called on: ".not.toBe", "Is.Not.EqualTo", "std::string".
+_CALLED = re.compile(rf"([\w.:?$]*\w[!']?)(?:{_GENERIC})?\s*$")
 # What a value may stand in as the expected one: an assertion, a comparison, a condition, a list, a wrapper.
-_HOLDS = re.compile(r"(?i)(?:\w*(?:assert|expect|require|check|equal|fail)\w*|(?:to|should)?_?(?:be|is|eq|that)|deepeq\w*|if|and|or|not|test|it"
-                    r"|ok|err|some|of|\w*list(?:of)?|set(?:of)?|tuple|vec|array\w*|fatal\w*|error\w*)!?")
+_HOLDS = re.compile(r"(?i)(?:\w*(?:assert|expect|require|check|equal|fail)\w*|(?:to|should)?_?(?:be|is|eq|that)|(?:to_?)?ha(?:s|ve)_?(?:size|length|count)"
+                    r"|deepeq\w*|str(?:case)?n?cmp|if|elif|else|return|new|and|or|not|in|test|it|ok|err|some|of|from|\w*list(?:of)?|set(?:of)?|tuple|vec|vector"
+                    r"|array\w*|string|(?:big)?decimal|date(?:time)?|fatal\w*|error\w*)[!']?")
 _LISTS = re.compile(r"#(?:\s*[,:]\s*#)+|([\[{])\s*#?\s*(?=[\]}])|\b(?:Ok|Err|Some)\(\s*(?:#|\(\)|)\s*\)")
 _NOTHING = r"(?:None|nil|null|nullptr|NULL)\b"
-# A comparison that another value can make easier to meet: a bound, a tolerance, a part of a text, "not equal".
-_LOOSE = re.compile(r"(?<![-=<>|])[<>](?![<>])|[<>]=|\b(?:in|rel|abs|places|delta|eps\w*|near)\b|(?i:tol\w*\s*=|not_?equal|_ne\b|(?:almost|close|near|greater"
-                    r"|less|range|between|within|contain|includ|match|start|end|prefix|suffix|has|throw|rais)\w*[(!])")
+_BRANCH = re.compile(r"(?:\} else )?if\b")            # one that fails the test
+# The words in the name of an assertion that another value can make easier to meet: a bound, a tolerance, a part of a text, "not equal".
+_LOOSE = frozenset("not ne strne strcasene ge gt le lt almost close near nearly approx greater less more range between within delta in contain contains "
+                   "containing include includes match matches start starts end ends prefix suffix".split())
 
 
-def _what_it_checks(line: str) -> str:
-    """The assertion *line* with ``#`` for each value it expects. One that goes into what is checked stays."""
+def _what_it_checks(line: str) -> tuple[str, bool]:
+    """The assertion *line* with ``#`` for each value it expects, and whether one of them stands in a loose comparison.
+    What goes into the thing that is checked stays: the argument of its call, an index, and so does a tolerance."""
     line = re.sub(r"(?i)\b((?:assert|expect)\w*?[._]?(?:is)?_?|is[._])(?:true|false)\b|\b(is_)(?:ok|err)\b", r"\1\2#", line)
-    said, at, holds = "", 0, []
+    said, at, loose = "", 0, False
+    inside: list[list] = [[True, "", 0, False]]     # of each open bracket: may it hold a value, its name, its commas, a number before
     for m in _VALUE_OR_BRACKET.finditer(line):
-        before, after = line[:m.start()], line[m.end():]
-        said, at, word = said + line[at:m.start()], m.end(), m.group(0)
+        before, after, gap = line[:m.start()], line[m.end():], line[at:m.start()]
+        said, at, word = said + gap, m.end(), m.group(0)
+        inside[-1][2] += gap.count(",")
         if m.group("open"):
-            name = re.search(r"[\w!]+\s*$", before)
-            holds.append(word == "{" or not name or word == "(" and bool(_HOLDS.fullmatch(name.group(0).strip()))
-                         or word == "[" and name.group(0).strip() in ("vec!", "return", "equal", "is", "in"))
+            name = found.group(1) if (found := _CALLED.search(before)) else ""
+            last = re.split(r"[.:]+", name)[-1]
+            inside.append([word == "{" or (last == "vec!" or not re.search(r"[\w)\]\"']$", before) if word == "[" else not name or bool(_HOLDS.fullmatch(last))), name, 0, False])
         elif m.group("close"):
-            holds = holds[:-1]
-        elif all(holds) and not re.search(r"(?:[-+*/%^~]|(?<!&)&)\s*$", before) and not re.match(r"\s*(?:[-+*/%^(\[]|[.:]\w)", after):
-            word = "#"
+            inside = inside[:-1] if len(inside) > 1 else inside
+        else:
+            number, infix, (_, name, commas, counted) = word[-1].isalnum() and word.lstrip("-")[0].isdigit(), re.search(r"([\w']+) $", before), inside[-1]
+            if all(ok for ok, *_ in inside) and not re.search(r"(?:[-+*/%^~]|(?<!&)&|\w=)\s*$", before) and not re.match(
+                    r"\s*(?:[-+*/%^(\[]|:\w|\.(?!(?:to_string|to_owned|into|toString)\(\))\w)", after) and (not infix or _HOLDS.fullmatch(infix.group(1))) and not (
+                    number and commas >= 2 and counted and after.startswith(")") and re.search(r"(?i)equal|eq\b", name)):
+                word = "#"
+                loose = loose or any({w.lower() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+", called)} & _LOOSE for _, called, *_ in inside)
+                inside[-1][3] = counted or number and commas < 2
         said += word
     said, before = said + line[at:], ""
     while said != before:
         said, before = _LISTS.sub(lambda m: m.group(1) or "#", said), said
-    return re.sub(r"\bis (?=#)", "== ", said)
+    return re.sub(r"\bis (?=#)", "== ", said), loose
 
 
 def _expects_other(old: str, new: str) -> bool:
     """Whether the assertion *new* checks the same as *old*, as strictly, and only expects another value."""
-    old, new = (_squash(line)[:1000] for line in (old, new))
-    condition = old.startswith("if")            # a branch that fails the test
-    exact, other = ("!=", "==") if condition else ("==", "!=")
-    old = re.sub(rf"(?:{other}=?|{'(?!)' if condition else 'is not'}) (?={_NOTHING})", f"{exact} ", old)
+    old, new = (re.sub(rf"({_QUOTED})|\s(?:#|//)\s.*", r"\1", _squash(line)[:1000]) for line in (old, new))      # without the comment behind
+    branch = _BRANCH.match(old)
+    exact, other = ("!=", "==") if branch else ("==", "!=")
+    old = re.sub(rf"(?:{other}=?|{'(?!)' if branch else 'is not'}) (?={_NOTHING})", f"{exact} ", old)
     if not re.search(r"[=!<>]=|[<>]|\b(?:in|is)\b", new):
         new = re.sub(r"(\bassert(?:!\(|(?!!)\s*\(?)\s*)(?:not\s+|!)", r"\1", new)
-    was, now = map(_what_it_checks, (old, new))
-    checked = [w for w in re.findall(r"[A-Za-z_]\w*", was) if w == "err" or not _HOLDS.fullmatch(w)]
-    return was == now and bool(checked) and not _LOOSE.search(was) and other not in was
+    (was, loose), (now, _) = map(_what_it_checks, (old, new))
+    checked = old.startswith(".") or any(w == "err" or not _HOLDS.fullmatch(w) for w in re.findall(r"[A-Za-z_]\w*", was))
+    bare = re.sub(rf"{_QUOTED}|(?<=\w){_GENERIC}(?=\s*[({{])", "", was)
+    return was == now and checked and not (loose or other in bare or re.search(
+        r"(?<![-=|<>@])[<>](?![-<>@|])|\bin\b", bare) or not branch and re.search(r"\bnot\b(?!')|(?<![\w=!])!(?=[\w(])", bare) or re.search(
+        r"(?i)(?:assert|expect|require|check|is)\w*?[._]?(?:is)?_?false\W.*(?:==|equal)", old))
 
 
 def test_file_kind(path: str, cwd: Optional[Path] = None) -> Optional[str]:
@@ -574,9 +618,8 @@ class SessionTests:
         *runner* names what ran the tests, *took* is its time in seconds and
         *began* the files (``look``) before it, None when not known. *found* is True for the command localm found for
         the project, which runs all its tests whatever its words are."""
-        from .failure_report import failing_ids, named_failures
+        from .failure_report import failing_ids
         from .testcalls import _ASSIGNMENT, _split, entered_folder, run_words, runner_call
-        from .shown_tests import shown_tests
         from .testrunners import _makefile_target
         text, printed = complete or output or "", f"{output or ''}\n{complete}"
         ended = self.look()
@@ -641,13 +684,7 @@ class SessionTests:
         if new.state == "did not finish":
             self.cut = new
             return
-        within, listed = base.resolve().relative_to(self.cwd.resolve()), shown_tests(text)
-
-        def here(names) -> set[str]:
-            return {(within / n).as_posix() if _IN_FILE.match(n) else n for n in names}
-        new.passed, new.skipped = here(listed.passed), here(listed.skipped)
-        new.counted, new.left_out, new.parts, new.empty = listed.all, listed.left, listed.parts, listed.empty
-        new.ran = listed.all - listed.left
+        listed, here = self._count(new, text)
         new.unnamed = not listed.passed and any(tool.hides_passed and re.match(tool.labels, runner) for tool in languages.TEST_TOOLS)
         new.whole = listed.whole and "|" not in command
         early = new.state == "failed" and (_STOPS_EARLY.search(command) or re.search(
@@ -657,21 +694,45 @@ class SessionTests:
             shown = self._test_files_in("\n".join(
                 ln for ln in printed.splitlines() if _FAILURE_LINE.search(ln) and "PASSED" not in ln), base)
             names = failing_ids(text)
-            new.names = here(names)
-            new.single = {n for n in new.names if ("::" in n or n in here(listed.failed)) and not _NO_TEST.search(n)}
-            new.more = listed.red > max(len(names), named_failures(text))
-            new.ran -= 0 if new.more else max(0, listed.red - len(names))         # one that failed twice
+            self._name(new, names, listed, here, text)
             in_names = {n.split("::", 1)[0] for n in new.names if _IN_FILE.match(n)}
             new.failing = {f for f in in_names if (self.cwd / f).is_file()} or shown or set(new.files)
             if not any(map(is_code, self.changed())):
                 self.failed_before |= new.names or new.failing
-            for rel in sorted(new.files | shown):
+            for rel in sorted(new.files | shown or self._files_of(new)):
                 self.baseline.setdefault(rel, self._text(rel))
         new.early = bool(early)
         self._take(new)
         for rel in list(self.baseline) if new.state == "passed" and not new.part else ():
             if self._covers(new, rel) and not any(self._checks_since(rel)):
                 self.baseline.pop(rel)
+
+    def _count(self, new: TestRun, text: str) -> tuple[Shown, Callable[[Iterable[str]], set[str]]]:
+        """Put what the output *text* of *new* shows and counts into it. ``(listed, here)``: that, and what gives names of tests
+        their folder in the project."""
+        within, listed = new.base.resolve().relative_to(self.cwd.resolve()), shown_tests(text)
+
+        def here(names: Iterable[str]) -> set[str]:
+            return {(within / n).as_posix() if _IN_FILE.match(n) else n for n in names}
+        new.passed, new.skipped = here(listed.passed), here(listed.skipped)
+        new.counted, new.left_out, new.parts, new.empty = listed.all, listed.left, listed.parts, listed.empty
+        new.ran, new.whole = listed.all - listed.left, listed.whole
+        return listed, here
+
+    def _name(self, new: TestRun, names: Iterable[str], listed: Shown, here: Callable[[Iterable[str]], set[str]], text: str) -> None:
+        """Put the failing tests *names* of the output *text* of *new* into it."""
+        from .failure_report import named_failures
+        new.names = here(names)
+        new.single = {n for n in new.names if ("::" in n or n in here(listed.failed)) and not _NO_TEST.search(n)}
+        new.more = listed.red > max(len(new.names), named_failures(text))
+        new.ran -= 0 if new.more else max(0, listed.red - len(new.names))         # one that failed twice
+
+    def _files_of(self, red: TestRun) -> set[str]:
+        """The test files a failed run is about that names none: those its failing tests are named for, else those the task needs."""
+        def plain(name: str) -> str:
+            return re.sub(r"[\W_]", "", name).lower()
+        names = set(map(plain, red.names))
+        return {f for f in _test_files(self.cwd) if plain(Path(f).stem) in names} or set(self._needed(self.changed()))
 
     def _changed_since_built(self) -> bool:
         """Whether a code file the run changed is newer than all that a build made in the project."""
@@ -846,29 +907,30 @@ class SessionTests:
                 del self.runs[key]
         self.runs[new.key] = new
 
-    def _checks_since(self, rel: str) -> tuple[list[str], list[str]]:
+    def _checks_since(self, rel: str) -> tuple[list[str], list[int]]:
         """What became of the assertions the test file *rel* had when it failed: the lines that are gone, with
-        ``switched off by: <line>``, and those of now that only expect another value than they did. One that does so in
+        ``switched off by: <line>``, and the numbers of those of now that only expect another value than they did. One that does so in
         a task that changed no code is gone: nothing but the test made it hold."""
         before = self.baseline.get(rel)
         if before is None:
             return [], []
         text = self._text(rel)
-        gone, came = ([part for line in lines_only_in(a, b, rel, "asserts") for part in re.split(r"(?<=;)\s+", line)]
+        gone, came = ([(number, f"if {part}" if n and part.endswith("{") and _BRANCH.match(line) else part)
+                       for number, line in lines_only_in(a, b, rel, "asserts") for n, part in enumerate(re.split(r"(?<=;)\s+", line))]
                       for a, b in ((before, text), (text, before)))
-        lost, other = [], []
+        lost: list[str] = []
+        other: list[int] = []
         coded = any(is_code(p) and not test_file_kind(p) for p in self.changed())
-        for line in [line for line in gone if line in came]:
-            gone.remove(line)
-            came.remove(line)
-        for line in gone:
-            now = next((new for new in came if coded and _expects_other(line, new)), "")
-            if now:
-                came.remove(now)
-                other.append(now)
-            else:
+        left = Counter(line for _, line in gone) - Counter(line for _, line in came)
+        came = [new for new in came if new[1] not in {line for _, line in gone}]
+        for line in left.elements():
+            now = next((new for new in came if coded and _expects_other(line, new[1])), None)
+            if now is None:
                 lost.append(line)
-        return lost + [f"switched off by: {line}" for line in lines_only_in(text, before, rel, "switches_off")], other
+            else:
+                came.remove(now)
+                other.append(now[0])
+        return lost + [f"switched off by: {line}" for _, line in lines_only_in(text, before, rel, "switches_off")], other
 
     def weakened(self) -> dict[str, list[str]]:
         """``{file: lines}`` for every test that failed in this run and now lacks
@@ -880,8 +942,7 @@ class SessionTests:
         """``file:lines`` of every test that failed in this run, lost nothing and now expects other values, at those."""
         from .left_open import Place, in_short
         found = {rel: self._checks_since(rel) for rel in sorted(self.baseline)}
-        return in_short([Place(rel, number) for rel, (lost, other) in found.items() if other and not lost
-                         for number, line in enumerate(self._text(rel).splitlines(), 1) if any(part in line for part in other)])
+        return in_short([Place(rel, number) for rel, (lost, other) in found.items() if not lost for number in sorted(other)])
 
     def _green(self, rel: str, named: bool = False) -> bool:
         """Whether a run of the whole test file *rel* passed and no code changed
@@ -968,7 +1029,8 @@ class SessionTests:
                                text=outcome.output or "")
         from .failure_report import failing_ids
         runs = outcome.failed_runs if outcome.state == "failed" else [
-            (sorted(part), 0, "") for part in (ran - outcome.unnamed, ran & outcome.unnamed) if part] if outcome.state == "passed" else []
+            (sorted(part), 0, text) for files, text in outcome.green_runs or [(outcome.files, outcome.output)]
+            for part in ({*files} & ran - outcome.unnamed, {*files} & ran & outcome.unnamed) if part] if outcome.state == "passed" else []
         for members, code, text in runs:
             names = set(failing_ids(text)) if code else set()
             hit = {n.split("::", 1)[0] for n in names} & set(members) or set(members)
@@ -977,9 +1039,11 @@ class SessionTests:
                     self.baseline.setdefault(rel, self._text(rel))
                 elif not any(self._checks_since(rel)):
                     self.baseline.pop(rel, None)
-            self._take(TestRun(
-                "", {}, "", outcome.state, f"own {members}", self.cwd, set(members), names=names,
-                unnamed=not code and set(members) <= outcome.unnamed, failing=hit if code else set(), detail=f"exit {code}", text=text, began=began, ended=ended))
+            new = TestRun("", {}, "", outcome.state, f"own {members}", self.cwd, set(members), unnamed=not code and set(members) <= outcome.unnamed,
+                          failing=hit if code else set(), detail=f"exit {code}", text=text, began=began, ended=ended)
+            listed, here = self._count(new, text)
+            self._name(new, names, listed, here, text)
+            self._take(new)
 
 
 def cut_short(last_run: Optional[tuple]) -> str:
@@ -1113,13 +1177,14 @@ class SessionRun:
     ``unfinished`` (the tool stopped a run that printed nothing, which is no
     verdict on the tests) or ``inconclusive`` (nothing ran or nothing was
     collected). *why* tells for each file of *unrun* why nothing is known of it, and
-    *others* are failing tests of other files, in a run of all tests; *unnamed* the files whose tool does not say which tests passed."""
+    *green_runs* are the files of each green run with its output, *others* are failing tests of other files, in a run of all tests; *unnamed* the files whose tool does not say which tests passed."""
     state: str
     files: list = field(default_factory=list)
     unrun: list = field(default_factory=list)
     output: str = ""
     detail: str = ""
     failed_runs: list = field(default_factory=list)
+    green_runs: list = field(default_factory=list)
     why: dict = field(default_factory=dict)
     others: list = field(default_factory=list)
     unnamed: set = field(default_factory=set)
@@ -1186,7 +1251,6 @@ def _run_part(cwd: Path, root: Path, files: list[str], cancel: Optional[Callable
     without a download. ``(state, output)`` of each run that says something about them; *outcome* takes in the others.
     *changed* are the files the task changed."""
     from . import own_run
-    from .shown_tests import shown_tests
     from .testresults import FAILED, NONE, UNSURE
     from .testrunners import NotRunnable, picked, tool_for
     from .tools import shell
@@ -1211,6 +1275,7 @@ def _run_part(cwd: Path, root: Path, files: list[str], cancel: Optional[Callable
             outcome.unnamed |= {inside[f] for f in mine if entry.hides_passed or tool in ("cmake", "meson") and not own_run.named_for(root, f, passed)}
             runs += [("", outcome.leave([inside[file]], reason)) for file, reason in left.items()]
             runs += [("passed", text)] if len(left) < len(mine) else []
+            outcome.green_runs.append((asked, text))
         elif code == "time_limit":
             runs.append(("unfinished", text))
         elif done.tests_state in (NONE, UNSURE):
@@ -1242,7 +1307,6 @@ def _takes_files(cwd: Path, runners: str = r"\b(?:jest|vitest|mocha|ava|jasmine)
 def _others_ran(cwd: Path, file: str, text: str) -> bool:
     """Whether the green output *text* of a JavaScript run speaks against the test *file*: it names other test files as run,
     or it counts tests that did not run and the script runs files or folders of its own."""
-    from .shown_tests import shown_tests
     from .testresults import _ANSI
     from .tools.shell import _last_command_of
     if re.search(r"^\s*(?:PASS|[\u2713\u2714\u221a]) +\S+\.(?:test|spec)\.\w+\b", _ANSI.sub("", text), re.M):
@@ -1339,6 +1403,7 @@ def run_session_tests(cwd: Path, files: list[str], cancel: Optional[Callable[[],
             if left := [m for m in members if m not in named]:
                 outputs.append(outcome.leave(left, "nothing shows that it ran"))
             states += ["passed"] if named else []
+            outcome.green_runs.append((list(members), text))
         elif result.returncode and not own_run.failed(kind, text, cwd, cwd.resolve(), members, changed):
             outputs.append(outcome.leave(members, own_run.telling_line(text)))
         else:

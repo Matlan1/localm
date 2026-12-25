@@ -16,6 +16,7 @@ definitions are read from ``compile_commands.json``."""
 
 from __future__ import annotations
 
+import difflib
 import json
 import os
 import re
@@ -64,6 +65,25 @@ def _warn_once(exe: str, message: str) -> None:
         _warned.add(exe)
     (logger.warning if first else logger.debug)(
         "version check: %s; no version note for this file", message)
+
+
+_MAPPED_MAX = 4000        # lines in the middle of an edit that are compared one by one
+
+
+def line_map(old: list[str], new: list[str]) -> dict[int, int]:
+    """For each line of *new* that *old* has too, at a place that fits: its index in *new* and that in *old*."""
+    start, end = 0, 0
+    least = min(len(old), len(new))
+    while start < least and old[start] == new[start]:
+        start += 1
+    while end < least - start and old[-1 - end] == new[-1 - end]:
+        end += 1
+    same = {row: row for row in range(start)} | {len(new) - n: len(old) - n for n in range(1, end + 1)}
+    was, now = old[start:len(old) - end], new[start:len(new) - end]
+    if was and now and len(was) + len(now) <= _MAPPED_MAX:
+        for block in difflib.SequenceMatcher(None, was, now).get_matching_blocks():
+            same.update({start + block.b + n: start + block.a + n for n in range(block.size)})
+    return same
 
 
 def new_errors(errors: Iterable[tuple[int, str]], text: str, before: Optional[str],

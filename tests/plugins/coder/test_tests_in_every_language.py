@@ -17,7 +17,7 @@ from localm.plugins.coder import languages, own_run, project_checks, verify
 from localm.plugins.coder.review_guard import classify_sensitive_changes
 from localm.plugins.coder.run_end import end_of
 from localm.plugins.coder.session_tests import (
-    SessionTests, covering_tests, lines_only_in, run_session_tests, test_file_kind as kind_of, tests_feedback)
+    SessionRun, SessionTests, covering_tests, lines_only_in, run_session_tests, test_file_kind as kind_of, tests_feedback)
 from localm.plugins.coder.testrunners import picked
 from localm.plugins.coder.tools import base, shell
 from localm.plugins.coder.tools.base import SubprocessResult
@@ -87,8 +87,8 @@ _LINES = {
 def test_what_a_weaker_test_has_lost_is_seen(path):
     asserts, off, neither = _LINES[path]
     before, after = "\n".join([*neither, *asserts]), "\n".join([*neither, *off])
-    assert lines_only_in(before, after, path, "asserts") == asserts
-    assert lines_only_in(after, before, path, "switches_off") == off
+    assert [line for _number, line in lines_only_in(before, after, path, "asserts")] == asserts
+    assert [line for _number, line in lines_only_in(after, before, path, "switches_off")] == off
     assert not lines_only_in(before, before, path, "asserts") and not lines_only_in(after, after, path, "switches_off")
 
 
@@ -798,14 +798,33 @@ _NOT_LOST = [
     ("tests/a.rs", "assert!(put(9).is_err());", "assert!(put(9).is_ok());"), ("ATest.java", "assertEquals(-1, r.put(9));", "assertEquals(0, r.put(9));"),
     ("ATest.kt", "r.put(9) shouldBe -1", "r.put(9) shouldBe 0"), ("ATests.cs", "Assert.That(r.Put(9), Is.EqualTo(-1));", "Assert.That(r.Put(9), Is.EqualTo(0));"),
     ("ATests.fs", "put r 9 |> should equal -1", "put r 9 |> should equal 0"), ("a.test.js", 'test("s", () => assert.equal(show(-5), "-5"));', 'test("s", () => assert.equal(show(-5), "-0.05 EUR"));'),
-    ("a.test.ts", "expect(put(9)).toEqual([1, 2]);", "expect(put(9)).toEqual([2]);"), ("test_a.py", "assert put(9) is None", "assert put(9) == 3")]
+    ("a.test.ts", "expect(put(9)).toEqual([1, 2]);", "expect(put(9)).toEqual([2]);"), ("test_a.py", "assert put(9) is None", "assert put(9) == 3"),
+    ("a_test.go", "if got := f(9); got != 1 {", "if got := f(9); got != 2 {"), ("a_test.go", "if got, err := f(9); err != nil || got != 1 {", "if got, err := f(9); err != nil || got != 3 {"),
+    ("a_test.go", "} else if got != 1 {", "} else if got != 2 {"), ("a_test.go", "if Append(a) != 2 {", "if Append(a) != 3 {"),
+    ("test_a.c", 'assert(strcmp(f(1), "a") == 0);', 'assert(strcmp(f(1), "b") == 0);'), ("tests/a.rs", 'assert_eq!(f(1), String::from("a"));', 'assert_eq!(f(1), String::from("b"));'),
+    ("tests/a.rs", 'assert_eq!(f(1), "a".to_string());', 'assert_eq!(f(1), "b".to_string());'), ("a_test.cc", "EXPECT_EQ(f(1), (std::vector<int>{1, 2}));", "EXPECT_EQ(f(1), (std::vector<int>{2}));"),
+    ("a_test.cc", 'EXPECT_EQ(f(1), std::string("a"));', 'EXPECT_EQ(f(1), std::string("b"));'), ("ATest.java", 'assertEquals(new BigDecimal("1.0"), f(1));', 'assertEquals(new BigDecimal("2.0"), f(1));'),
+    ("test_a.py", "assert f(1) == date(2024, 1, 1)", "assert f(1) == date(2024, 1, 2)"), ("test_a.py", "assert start_time(1) == 2  # old", "assert start_time(1) == 3  # new"),
+    ("a.test.js", "expect(render('a')).toBe('<p>a</p>');", "expect(render('a')).toBe('<b>a</b>');"), ("a.test.js", "expect(f(1))\n  .toBe(2);", "expect(f(1))\n  .toBe(3);"),
+    ("a.test.js", "expect(f(1)).toHaveLength(2);", "expect(f(1)).toHaveLength(3);"), ("ATests.fs", "test <@ f 1 = 2 @>", "test <@ f 1 = 3 @>")]
 _LOST = [
     ("test_a.c", "assert(put(9) == -1);", "assert(put(9) != -1);"), ("test_a.c", "assert(put(9) == -1);", "assert(put(9) >= 0);"), ("test_a.c", "assert(put(9) != 5);", "assert(put(9) != 4);"), ("test_a.c", "assert(put(9) == -1);", "// assert(put(9) == -1);"),
     ("test_a.c", "assert(!put(9));", "assert(put(9));"), ("a_test.cc", "EXPECT_NEAR(1.0, f(), 0.001);", "EXPECT_NEAR(1.0, f(), 10);"), ("a_test.go", "if got < 5 {", "if got < 1 {"),
     ("a_test.go", "if err != nil {", "if err == nil {"), ("tests/a.rs", "assert_ne!(f(1), 2);", "assert_ne!(f(1), 9);"), ("ATest.java", "assertEquals(-1, r.put(9));", "assertNotNull(r.put(9));"),
     ("ATest.kt", "assertEquals(3, f(1))", "assertEquals(3, f(2))"), ("ATests.cs", "Assert.InRange(x, 1, 2);", "Assert.InRange(x, 0, 99);"), ("ATests.fs", "Assert.Equal(3, f 1)", "Assert.NotEqual(3, f 1)"),
     ("a.test.js", "expect(true).toBe(false);", "expect(true).toBe(true);"), ("a.test.ts", "expect(f(1)).toBe(3);", "expect(f(1)).toBeDefined();"), ("test_a.py", "assert f(1) == 3", "assert f(1) == ANY"),
-    ("test_a.py", "assert v[0] == 1", "assert v[1] == 1"), ("test_a.py", 'assert "full" in out', 'assert "" in out')]
+    ("test_a.py", "assert v[0] == 1", "assert v[1] == 1"), ("test_a.py", 'assert "full" in out', 'assert "" in out'),
+    ("a_test.go", "if got := f(9); got != 1 {", "if got := f(1); got != 1 {"), ("a.test.js", "expect(f(1)).not.toBe(2);", "expect(f(1)).not.toBe(99);"),
+    ("a.test.js", "assert.notStrictEqual(f(1), 2);", "assert.notStrictEqual(f(1), 99);"), ("a.test.js", "expect(f(1)).to.not.equal(2);", "expect(f(1)).to.not.equal(99);"),
+    ("ATest.java", "assertNotSame(Color.RED, f(1));", "assertNotSame(Color.BLUE, f(1));"), ("ATest.java", "assertFalse(f(1) == 2);", "assertFalse(f(1) == 99);"),
+    ("ATest.java", "assertThat(f(1), is(not(2)));", "assertThat(f(1), is(not(99)));"), ("ATest.kt", "f(1) shouldNotBe 2", "f(1) shouldNotBe 99"),
+    ("ATests.cs", "Assert.That(F(1), Is.Not.EqualTo(2));", "Assert.That(F(1), Is.Not.EqualTo(99));"), ("ATests.fs", "f 1 |> should not' (equal 2)", "f 1 |> should not' (equal 99)"),
+    ("a_test.cc", 'EXPECT_STRNE(f(1), "a");', 'EXPECT_STRNE(f(1), "z");'), ("a_test.cc", "REQUIRE_FALSE(f(1) == 2);", "REQUIRE_FALSE(f(1) == 99);"),
+    ("test_a.py", "assert not f(1) == 2", "assert not f(1) == 99"), ("ATest.java", "assertEquals(1.0, x, 0.01);", "assertEquals(1.0, x, 10);"),
+    ("ATests.cs", "Assert.Equal(1.234, F(1), 3);", "Assert.Equal(1.234, F(1), 0);"), ("test_a.py", "assert r.json()['total'] == 5", "assert r.json()['count'] == 5"),
+    ("a.test.js", "expect(f(1)[3]).toBe('b');", "expect(f(1)[0]).toBe('a');"), ("ATests.fs", "f 1 =! 2", "f 7 =! 14"), ("ATests.fs", "Assert.Equal(2, f 1)", "Assert.Equal(2, f 7)"),
+    ("test_a.c", "assert(f(1) == 2);", "/*\nassert(f(1) == 2);\n*/"), ("a.test.js", "expect(f(1)).toBe(2);", "/*\nexpect(f(1)).toBe(2);\n*/"),
+    ("test_a.py", "assert f(1) == 2", "'''\nassert f(1) == 2\n'''"), ("ATests.fs", "f 1 =! 2", "(*\nf 1 =! 2\n*)")]
 
 
 @pytest.mark.parametrize("coded", [True, False], ids=["code changed", "only the test"])
@@ -818,6 +837,58 @@ def test_a_new_expectation_is_not_a_lost_one(tmp_path, path, old, new, lost, cod
     _put(tmp_path, {path: new + "\n", **({"src/x.c": "int x;\n"} if coded else {})})
     tests.look()
     assert (bool(tests.weakened()), bool(tests.expects())) == ((True, False) if lost or not coded else (False, True))
+
+
+def test_the_end_names_only_the_lines_that_were_changed(tmp_path):
+    before = "def test_x():\n    assert f(1) == 2\n\ndef test_y():\n    assert f(1) == 30\n\ndef test_z():\n    assert f(1) == 3\n"
+    tests = _changed_after_red(tmp_path, "test_a.py", before, before.replace("== 2\n", "== 3\n"))
+    assert tests.expects() == ("test_a.py:2",) and not tests.weakened()
+
+
+def _changed_after_red(folder: Path, path: str, before: str, after: str) -> SessionTests:
+    """The tests of a task in which *path* failed with the text *before* in localm's own run and then became *after*."""
+    tests = SessionTests(_put(folder, {path: before, "x.c": "\n"}))
+    tests.begin()
+    _put(folder, {"x.c": "int x;\n"})
+    tests.settle(SessionRun("failed", [path], failed_runs=[([path], 1, "")]))
+    _put(folder, {path: after})
+    tests.look()
+    return tests
+
+
+def test_code_of_the_product_in_a_file_with_tests_is_no_assertion(tmp_path):
+    text = "fn div(b: i32) -> Option<i32> {\n    if b == 0 {\n        panic!(\"zero\");\n    }\n    None\n}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert_eq!(div(0), None); }\n}\n"
+    assert not _changed_after_red(tmp_path / "a", "src/lib.rs", text, text.replace('panic!("zero");', "return None;")).weakened()
+    assert _changed_after_red(tmp_path / "b", "src/lib.rs", text, text.replace("assert_eq!(div(0), None);", "div(0);")).weakened()
+
+
+def test_a_test_that_failed_by_name_alone_is_watched(tmp_path):
+    test = "int main(void) {\n    assert(f(1) == 2);\n}\n"
+    tests = SessionTests(_put(tmp_path, {"a.c": "\n", "tests/test_a.c": test, "tests/test_b.c": test}))
+    tests.begin()
+    _put(tmp_path, {"a.c": "int a;\n"})
+    tests.record("run_shell", {"command": "ctest --test-dir build"}, {"state": "failed", "detail": "exit 8"},
+                 "1/1 Test #1: test_a ....***Failed    0.01 sec\n\n0% tests passed, 1 tests failed out of 1\n\nThe following tests FAILED:\n\t  1 - test_a (Failed)\n")
+    assert list(tests.baseline) == ["tests/test_a.c"]
+    _put(tmp_path, {"tests/test_a.c": test.replace("== 2", ">= 0")})
+    assert tests.weakened() == {"tests/test_a.c": ["assert(f(1) == 2);"]}
+
+
+@pytest.mark.parametrize("path, text, gone, red, green", [
+    ("test_a.py", "def test_x():\n    assert f(1) == 2\ndef test_y():\n    assert f(0) == 0\n", ("test_x", "check_x"),
+     "test_a.py::test_x FAILED [ 50%]\ntest_a.py::test_y PASSED [100%]\nFAILED test_a.py::test_x - assert 1 == 2\n=== 1 failed, 1 passed in 0.01s ===\n",
+     "test_a.py::test_y PASSED [100%]\n=== 1 passed in 0.01s ===\n"),
+    ("ATest.java", "class ATest {\n  @Test\n  void adds() { assertEquals(3, f(1)); }\n  @Test\n  void subs() { assertEquals(0, f(0)); }\n}\n", ("  @Test\n  void adds", "  void adds"),
+     "[ERROR] ATest.adds -- Time elapsed: 0.01 s <<< FAILURE!\nx\n[ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0\n", "[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0\n")],
+    ids=["python", "java"])
+def test_a_failed_test_that_is_not_collected_any_more_is_missed(tmp_path, path, text, gone, red, green):
+    tests = SessionTests(_put(tmp_path, {path: text, "a.c": "\n"}))
+    tests.begin()
+    _put(tmp_path, {"a.c": "int a;\n"})
+    tests.settle(SessionRun("failed", [path], failed_runs=[([path], 1, red)]))
+    _put(tmp_path, {path: text.replace(*gone)})
+    tests.settle(SessionRun("passed", [path], green_runs=[([path], green)]))
+    assert not tests.passes() and tests.not_again() and not tests.weakened()
 
 
 _PRICE = {"package.json": '{"scripts": {"test": "node --test"}}', "src/price.mjs": "export const a = 1;\n", "src/price.test.mjs": 'import { a } from "./price.mjs";\n'}

@@ -115,7 +115,8 @@ class Language:
     ``folders`` hold
     installed packages or build output. ``test_family`` groups the languages
     one test runner takes. ``test_files`` matches the path of a test file, ``test_inside`` the text of any other file
-    that holds tests, ``asserts`` a line that asserts something, ``switches_off`` one that switches a test off. ``test_tools`` names those that run its tests
+    that holds tests and ``test_part`` where they begin in it, ``no_code`` what is a comment or a text over several lines,
+    ``asserts`` a line that asserts something, ``switches_off`` one that switches a test off. ``test_tools`` names those that run its tests
     (:class:`TestTool`), the one asked first in front. ``partly`` marks a language only some parts of the
     coder know: it is no language of a project and cannot be set.
     ``only_changes`` is True when the grammar does not know all of the language: a file without a text before its edit gets no
@@ -140,6 +141,8 @@ class Language:
     test_family: str = ""
     test_files: str = ""
     test_inside: str = ""
+    test_part: str = ""
+    no_code: str = r"/\*[\s\S]*?(?:\*/|\Z)"
     asserts: str = ""
     switches_off: str = ""
     test_tools: tuple[str, ...] = ()

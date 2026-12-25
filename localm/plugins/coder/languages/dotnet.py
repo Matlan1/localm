@@ -37,6 +37,7 @@ FSHARP = Language(
     outline=(("class", rf"^(\s*)(?:type|module|namespace|exception)\s+{_LET}(?:{IDENT}\.)*({IDENT})"),
              ("function", rf"^(\s{{0,4}})(?:let|val|member|abstract|override|default|static)\s+{_LET}(?:{IDENT}\.)?({IDENT})")),
     test_family="dotnet", test_files=_TESTS, asserts=_ASSERTS, switches_off=_OFF,
+    no_code=r"\(\*(?!\))[\s\S]*?(?:\*\)|\Z)|\"\"\"[\s\S]*?(?:\"\"\"|\Z)",
     without={"lexer": _NOT_YET},
 )
 
