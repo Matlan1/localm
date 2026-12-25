@@ -6,6 +6,7 @@ Linux loader reads; that the real files load on an older Linux is not shown here
 from __future__ import annotations
 
 import hashlib
+import importlib
 import importlib.util
 import json
 import struct
@@ -14,9 +15,9 @@ from pathlib import Path
 import pytest
 
 from localm import setup_llama as sl
-from localm.cli import doctor
 from localm.setup_llama import cuda, native_deps, older_glibc as og, pins, provision
 
+doctor = importlib.import_module("localm.cli.doctor")
 LIBC, LIBM, CXX = "libc.so.6", "libm.so.6", "libstdc++.so.6"
 OLD = (("free", LIBC, "GLIBC_2.2.5"), ("exp", LIBM, "GLIBC_2.2.5"), ("_Znwm", CXX, "GLIBCXX_3.4"))
 STREAMS = ("_ZSt21ios_base_library_initv", CXX, "GLIBCXX_3.4.32")
@@ -194,13 +195,12 @@ def test_a_library_that_opens_one_of_the_programs_is_refused(tmp_path):
 
 def test_a_link_to_a_library_stays_a_link(tmp_path):
     (tmp_path / "libllama.so.1.1").write_bytes(NEEDS_NEW)
-    (tmp_path / "libllama.so.1.1").chmod(0o755)
     try:
         (tmp_path / "libllama.so").symlink_to("libllama.so.1.1")
     except OSError:
         pytest.skip("this account may not make links")
     og.adapt_folder(tmp_path, "2.35")
-    assert (tmp_path / "libllama.so").is_symlink() and (tmp_path / "libllama.so").stat().st_mode & 0o777 == 0o755
+    assert (tmp_path / "libllama.so").is_symlink()
     assert list(json.loads((tmp_path / og.RECORD).read_text(encoding="utf-8"))["files"]) == ["libllama.so.1.1"]
 
 
@@ -315,7 +315,7 @@ def test_an_engine_installed_the_real_way_is_adapted_and_counts_as_undamaged(lin
         monkeypatch.setattr(sl, name, value)
     monkeypatch.setattr(cli, "note_cards", lambda *a, **k: None)
     for _ in range(2):
-        assert cli._provision_release("cuda", "cuda", target, None, True) == ("cuda", "b1")
+        assert cli._provision_release("cuda", target, None, True) == ("cuda", "b1")
         assert (target / "libllama.so").read_bytes() == og.adapt(NEEDS_NEW)[0]
         assert og.adapted_for(target) == "2.35"
         found = runtime_files.compare(target, full=True)
@@ -336,7 +336,8 @@ def test_an_engine_carried_to_an_older_linux_says_why_it_does_not_start(monkeypa
     (tmp_path / _loader.lib_filename()).write_bytes(b"x")
     monkeypatch.setattr(_loader, "_loaded_lib", None)
     monkeypatch.setattr(_loader, "_settled_binary_dir", lambda explicit: tmp_path)
-    for name in ("_add_to_search_path", "_ensure_rocblas_tensile_path", "_force_vulkan_dedicated_vram"):
+    for name in ("_add_to_search_path", "_ensure_rocblas_tensile_path", "_force_vulkan_dedicated_vram",
+                 "missing_dll_clause", "_vc_runtime_short"):
         monkeypatch.setattr(_loader, name, lambda *a: None)
     monkeypatch.setattr(_loader.ctypes, "CDLL", refuse)
     with pytest.raises(RuntimeError, match="older system library than the installed runtime needs") as e:

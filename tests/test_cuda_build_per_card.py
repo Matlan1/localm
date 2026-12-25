@@ -254,4 +254,6 @@ def test_no_cuda_is_promised_on_an_old_linux_or_without_nvidias_driver(pc, monke
     assert cuda.new_to_cuda(info) == ["Card"]
     assert cuda.new_to_cuda(sl.NvidiaInfo()) == []
     monkeypatch.setattr(cuda.platform, "libc_ver", lambda: ("glibc", "2.35"))
+    assert cuda.new_to_cuda(info) == ["Card"]
+    monkeypatch.setattr(cuda.platform, "libc_ver", lambda: ("glibc", "2.33"))
     assert cuda.new_to_cuda(info) == []
