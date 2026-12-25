@@ -160,14 +160,15 @@ export function createComfyCard(media, log, again = null) {
     },
     async resume() {
       const own = await _own();
-      if (own?.state === "installing") { await setUp(own); return; }
-      _comfyMark(null);
-      if (own?.installed) await useOwn(own);
+      if (own?.state === "installing") await setUp(own);
+      else if (own?.installed) await useOwn(own);
     },
   };
 }
 
 /** After a reload: the setup that this page's card began is shown to its end and starts no job. */
 export function resumeComfySetup(media, log) {
-  if (_comfyMark() === media && !log.parentElement.querySelector(".comfy-card")) createComfyCard(media, log).resume();
+  if (_comfyMark() !== media || log.parentElement.querySelector(".comfy-card")) return;
+  _comfyMark(null);
+  createComfyCard(media, log).resume();
 }

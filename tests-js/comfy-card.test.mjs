@@ -23,7 +23,8 @@ function sse(events) {
   } }) } };
 }
 
-/** The page with *own* as the state of LocaLM's own ComfyUI; what it sends is in `sent`. */
+/** The page with *own* as the state of LocaLM's own ComfyUI, installed once the setup job s1 has
+ *  ended; what the page sends is in `sent`. */
 async function page({ may = ALL, own = { state: "not_installed", installed: false, target: "own" }, files = [], answers = {} } = {}) {
   const { window } = loadAppWithPages();
   const sent = [];
@@ -35,6 +36,8 @@ async function page({ may = ALL, own = { state: "not_installed", installed: fals
     if (u.endsWith("/i18n/de.json")) return json(DE);
     if (u === "/api/comfy/managed-status") return json(own);
     if (u === "/api/comfy/setup" || u === "/api/comfy/repair") return json({ job_id: "s1" });
+    if (u === "/api/activity") return json({ operations: own.state === "installing" ? [{ id: "s1", kind: "comfy-setup", status: "running" }] : [] });
+    if (u === "/api/jobs/s1/events") own = { ...own, state: "installed", installed: true };
     if (u === "/api/jobs/s1/events") return sse([{ type: "line", seq: 1, text: "Installing PyTorch" }, { type: "end", seq: 2, status: "done" }]);
     if (u.startsWith("/api/fs/dirs")) return json({ path: "D:\\c", dirs: [], files });
     return json({});
@@ -44,7 +47,7 @@ async function page({ may = ALL, own = { state: "not_installed", installed: fals
   window.__c.setRights({ may, network_bind: false });
   const log = window.document.getElementById("img-log");
   const jobs = [];
-  return { window, sent, log, jobs,
+  return { window, sent, log, jobs, installing: () => { own = { ...own, state: "installing" }; },
     card: () => window.document.querySelector(".comfy-card"),
     says: () => [...window.document.querySelectorAll(".comfy-card > h4, .comfy-card > p")].map((p) => p.textContent).filter(Boolean),
     buttons: () => [...window.document.querySelectorAll(".comfy-card button")].map((b) => b.textContent),
@@ -89,7 +92,7 @@ test("the text line is hidden only when there is a card, and an unknown reason k
   assert.equal((await p.show(NO_START)).show("the text"), false);
   const other = await p.show({ reason: "something new" });
   assert.equal(other.show("the text"), true);
-  assert.equal(p.card(), null);
+  assert.equal(p.card() === null, true);
 });
 
 test("a person without the right for settings sees the sentence and no button that would refuse", async () => {
@@ -114,12 +117,10 @@ test("the setup runs on the spot, changes which ComfyUI is used, then the same j
 });
 
 test("a setup that runs already is followed, not started a second time", async () => {
-  let asked = 0;
-  const p = await page({ answers: {
-    "/api/comfy/setup": (json) => json({ detail: "A ComfyUI setup is already running." }, 409),
-    "/api/comfy/managed-status": (json) => json({ state: asked++ ? "installing" : "not_installed", installed: false, target: "own" }),
-    "/api/activity": (json) => json({ operations: [{ id: "s1", kind: "comfy-setup", status: "running" }] }),
-  } });
+  const p = await page({ answers: { "/api/comfy/setup": (json) => {
+    p.installing();
+    return json({ detail: "A ComfyUI setup is already running." }, 409);
+  } } });
   await p.show(NO_START);
   await p.press(DE["settings.comfy.setup"]);
   assert.match(p.log.textContent, /Installing PyTorch/);
@@ -153,16 +154,18 @@ test("a folder without ComfyUI is named and not saved, a right one is saved for 
   assert.deepEqual(right.jobs, ["again"]);
 });
 
-test("after a reload the setup is shown to its end and no job starts", async () => {
-  const p = await page({ own: { state: "installing", installed: false, target: "own" }, answers: {
-    "/api/activity": (json) => json({ operations: [{ id: "s1", kind: "comfy-setup", status: "running" }] }) } });
-  p.window.sessionStorage.setItem("localm.comfySetup", "music");
-  p.window.__c.resumeComfySetup("image", p.log);
-  await wait(60);
-  assert.equal(p.card(), null);
+test("after a reload the setup is shown to its end on the page that began it, and no job starts", async () => {
+  const p = await page();
+  const cards = () => ["img", "music", "video"].filter((name) =>
+    p.window.document.getElementById(`${name}-log`).parentElement.querySelector(".comfy-card"));
+  p.installing();
   p.window.sessionStorage.setItem("localm.comfySetup", "image");
+  p.window.__c.resumeComfySetup("music", p.window.document.getElementById("music-log"));
+  p.window.__c.resumeComfySetup("image", p.log);
   p.window.__c.resumeComfySetup("image", p.log);
   await wait(150);
+  assert.deepEqual(cards(), ["img"]);
+  assert.match(p.log.textContent, /Installing PyTorch/);
   assert.deepEqual(p.says(), [DE["comfyCard.ready"], DE["comfyCard.pressGenerate"]]);
   assert.deepEqual([p.buttons(), p.sent], [[], []]);
 });
