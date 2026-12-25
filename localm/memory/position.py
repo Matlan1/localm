@@ -76,9 +76,9 @@ def _change(store: Path, source: str, **values) -> None:
         logger.warning("memory: could not write up to where it has read, so the same words are read again: %s", e)
 
 
-def _save(store: Path, data: dict) -> None:
+def _save(store: Path, data: dict, path: Optional[Path] = None) -> None:
     store.parent.mkdir(parents=True, exist_ok=True)
-    atomic_write(_file(store), json.dumps(data))
+    atomic_write(path or _file(store), json.dumps(data))
 
 
 def read_up_to(store: Path, source: str, start: float) -> float:
@@ -154,19 +154,24 @@ def noted(store: Path) -> dict[str, tuple[float, bool]]:
             if isinstance(entry, list) and len(entry) == 2 and _is_time(entry[0])}
 
 
-def note(store: Path, names: Iterable[str], *, read: bool = False) -> None:
+def note(store: Path, names: Iterable[str], *, read: bool = False, gone: bool = False) -> None:
     """The messages *names* were said now, one after the other, and are to be read from the
-    saved chats; with *read*, they were read. One that is noted already keeps its time."""
+    saved chats; with *read*, they were read; with *gone*, their chat was deleted. One that
+    is noted already keeps its time."""
+    from localm.debuglog import logger
     with _NOTED_LOCK:
         try:
             known, now = noted(store), _now()
             for n, name in enumerate(names):
                 at, was_read = known.get(name, (now + n, False))
                 known[name] = (at, read or was_read)
-            store.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write(_noted_file(store), json.dumps(dict(list(known.items())[-_MAX_NOTED:])))
+                if gone:
+                    del known[name]
+            for name in list(known)[:-_MAX_NOTED]:
+                if not known.pop(name)[1]:
+                    logger.warning("memory: a message in the saved chats is too long ago and is not learned from")
+            _save(store, known, _noted_file(store))
         except OSError as e:
-            from localm.debuglog import logger
             logger.warning("memory: could not note which messages to read from the saved chats: %s", e)
 
 

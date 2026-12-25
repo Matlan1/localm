@@ -378,6 +378,18 @@ def _rows_in_order(messages) -> Iterator[dict]:
             yield m
 
 
+def _tell_the_memory(names: list) -> None:
+    """The chat with the messages *names* is deleted: the memory looks for them no more."""
+    from localm.plugins.lookup import PluginUnavailable, plugin_api
+    try:
+        plugin_api("memory", "plug").chat_deleted(names)
+    except PluginUnavailable:
+        pass
+    except Exception as e:
+        from localm.debuglog import logger
+        logger.warning("chat store: the memory was not told of a deleted chat: %s", e)
+
+
 def owner_talks(after: float) -> list[tuple[str, list[tuple]]]:
     """``(id, rows)`` of the owner's stored conversations that changed after *after* (ms
     since 1970). A row is ``(name, role, text)``, with the page's name (``turn``) of a
@@ -778,6 +790,8 @@ def conversation_delete(conv_id: str, request: Request):
             raise HTTPException(
                 500, "The deletion could not be recorded, so nothing was deleted.") from e
         if path.is_file():
+            names = [m["turn"] for m in _rows_in_order((_stored_data(path) or {}).get("messages"))
+                     if isinstance(m.get("turn"), str)] if principal is None else []
             try:
                 _riding_out(path.unlink)
             except OSError as e:
@@ -791,6 +805,8 @@ def conversation_delete(conv_id: str, request: Request):
                                    "could not be taken back (%s)", conv_id, type(e2).__name__)
                 raise HTTPException(500, "The conversation could not be deleted.") from e
             _META_CACHE.pop(str(path), None)
+            if names:
+                _tell_the_memory(names)
             return {"status": "deleted", "id": conv_id}
     return {"status": "absent", "id": conv_id}
 

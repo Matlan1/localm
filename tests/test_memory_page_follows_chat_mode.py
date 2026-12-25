@@ -141,7 +141,9 @@ def test_the_name_of_a_message_reaches_the_memory_only_when_nothing_else_keeps_i
     names: list = []
     only_chats = {"mode": "privacy", "chat_mode": "log"}
     assert noted(only_chats)
-    assert not noted(only_chats, again=True)
+    for foreign in ("n1", 5, {"a": 1}, [["n1"], 3, "", "a b", "x" * 41, "../n1", "n\n"]):
+        noted(only_chats, turns=foreign)
+    assert list(position.noted(plug._chat_store(None).path)) == ["n0"]
     assert not noted(only_chats, key=auth.create_key("phone", ["chat"])["key"])
     assert not noted(only_chats, headers=PRIVATE)
     assert not noted({**only_chats, "memory_auto_consolidate": False})

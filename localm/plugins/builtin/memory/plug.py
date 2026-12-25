@@ -2143,14 +2143,26 @@ def _follow_learning(principal: str | None) -> str:
     return source
 
 
+# The name the page gives a message.
+_TURN_NAME = re.compile(r"[A-Za-z0-9._-]{1,40}\Z")
+
+
+def chat_deleted(names: list) -> None:
+    """The owner deleted the saved chat that held the messages *names*."""
+    from localm.memory import position
+    path = _chat_store(None).path
+    if gone := set(names) & set(position.noted(path)):
+        position.note(path, gone, gone=True)
+
+
 def _note_said(messages, principal: str | None) -> None:
-    """The user's last message in *messages*, which is answered now and is in no log of the
-    server's, is to be learned from in the saved chat. Not one that was sent before."""
+    """What the user said last in *messages*, which is answered now and is in no log of the
+    server's, is to be learned from in the saved chat, where the page stores it by its name."""
     from localm.inference.protocol import is_user_written
     from localm.memory import position
     last = next((m for m in reversed(messages or []) if is_user_written(m)), {})
-    names = [n for n in last.get("turns") or [] if isinstance(n, str) and 0 < len(n) <= 40]
-    if names and not last.get("again"):
+    names = [n for n in last.get("turns") or [] if isinstance(n, str) and _TURN_NAME.match(n)]
+    if names:
         position.note(_chat_store(principal).path, names)
 
 
@@ -2376,9 +2388,9 @@ def _memory_outlet(text, messages, ctx):
     """After a completed turn, opportunistically grow the memory in the background
     (debounced). Side-effect only: returns the text unchanged. Any failure is
     contained so it can never affect the reply. A turn whose generation failed
-    (ctx.outcome "error") or that never completed ("abort") starts no pass; what was said in
-    it while learning is off is not learned from later either."""
-    done = _ctx_outcome(ctx) not in ("error", "abort")
+    (ctx.outcome "error") or that never completed ("abort") triggers nothing."""
+    if _ctx_outcome(ctx) in ("error", "abort"):
+        return text
     try:
         # Owner (ADMIN scope) collapses to the shared "owner" namespace, matching
         # memory_principal on the request-based paths and the recall inlet. Shared with
@@ -2388,13 +2400,10 @@ def _memory_outlet(text, messages, ctx):
         if not request_is_privacy() or request_chat_is_kept():
             if _follow_learning(_ctx_principal(ctx)) == "saved":
                 _note_said(messages, None)
-            if done:
-                _maybe_auto_consolidate(_ctx_principal(ctx))
+            _maybe_auto_consolidate(_ctx_principal(ctx))
     except Exception as e:
         from localm.debuglog import logger
         logger.debug("memory outlet skipped: %s", e)
-    if not done:
-        return text
     try:
         # A separate try/except from the consolidation trigger above: the two
         # are independent capabilities, so a failure in one must not skip the

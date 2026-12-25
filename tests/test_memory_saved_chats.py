@@ -55,12 +55,12 @@ class _Page:
         self.count += 1
         return {"role": "user", "content": text, "turn": f"t{self.count}", **more}
 
-    def answered(self, row, outcome="success", **more):
+    def answered(self, row, **more):
         """The end of the server's answer to *row*: the memory's hook, then the log."""
         plug._memory_outlet("I see.", [{"role": "user", "content": row["content"], "turns": [row["turn"]], **more}],
-                            types.SimpleNamespace(outcome=outcome, scopes=("admin",), principal=None))
+                            types.SimpleNamespace(outcome="success", scopes=("admin",), principal=None))
         if automatic_write_allowed("server"):
-            self.log("server", row["content"])
+            self.log("server", row["content"], **more)
 
     def store(self, cid, *rows, **fields):
         self.chats.setdefault(cid, []).extend(rows)
@@ -80,13 +80,13 @@ class _Page:
     def stored(self, cid):
         return json.loads((self.home / "chats" / f"{cid}.json").read_text(encoding="utf-8"))
 
-    def log(self, name, *texts):
+    def log(self, name, *texts, **more):
         """The server or the terminal writes *texts* into a session log."""
         path = self.home / "sessions" / f"{name}.jsonl"
         path.parent.mkdir(exist_ok=True)
         with open(path, "a", encoding="utf-8") as f:
             for text in texts:
-                f.write(json.dumps({"t": self.now, "type": "user", "data": {"content": text}}) + "\n")
+                f.write(json.dumps({"t": self.now, "type": "user", "data": {"content": text, **more}}) + "\n")
         os.utime(path, (self.now / 1000,) * 2)
 
 
@@ -245,12 +245,21 @@ def test_a_message_that_is_stored_later_counts_by_the_moment_it_was_said(page, m
     assert "nurse" not in read and read.count("Momo") == 1 and "tennis" in read
 
 
-def test_a_reply_made_anew_after_learning_was_off_changes_nothing(page, modes):
-    modes(memory_auto_consolidate=False)
+@pytest.mark.parametrize("mode", ["privacy", "log"])
+def test_a_reply_made_anew_repeats_nothing_and_counts_when_learning_is_on_again(page, modes, mode):
+    modes(mode=mode)
     page.save("c1", NURSE)
-    modes(memory_auto_consolidate=True)
+    _learn()
+    _forget_all()
     page.answered(page.chats["c1"][0], again=True)
+    page.now += 60_000
     assert _learn()[1].read == []
+    modes(memory_auto_consolidate=False)
+    page.save("c1", TENNIS)
+    modes(memory_auto_consolidate=True)
+    page.answered(page.chats["c1"][2], again=True)
+    page.now += 60_000
+    assert "tennis" in "".join(_learn()[1].read)
 
 
 def test_the_terminals_log_and_the_saved_chats_are_read_in_one_pass(page):
@@ -350,16 +359,6 @@ def test_what_is_said_while_learning_is_off_is_not_read_later_nor_summarised(pag
     assert len(model.summed) == 1 and "Danube" in model.summed[0] and "nurse" not in model.summed[0]
 
 
-def test_what_was_said_in_a_stopped_or_failed_answer_is_treated_the_same(page, modes):
-    page.store("c1", stopped := page.said(TENNIS))
-    page.answered(stopped, outcome="abort")
-    modes(memory_auto_consolidate=False)
-    page.store("c1", off := page.said(NURSE))
-    page.answered(off, outcome="error")
-    modes(memory_auto_consolidate=True)
-    assert _learn()[1].read == ["User: " + TENNIS]
-
-
 def test_a_chat_that_cannot_be_read_now_is_read_later_and_a_damaged_one_harms_no_other(page, monkeypatch):
     page.save("c1", NURSE)
     page.save("c2", TENNIS)
@@ -403,10 +402,11 @@ def test_clearing_the_memory_forgets_what_was_to_be_read(page):
     assert _learn()[1].read == []
 
 
-def test_a_deleted_chat_is_not_read(page):
+def test_a_deleted_chat_is_not_read_and_takes_its_names_along(page):
     page.save("c1", NURSE)
     page.save("c2", TENNIS)
     assert page.client.delete("/api/conversations/c1").status_code == 200
+    assert list(position.noted(plug._chat_store(None).path)) == ["t2"]
     assert _learn()[1].read == ["User: " + TENNIS]
 
 
@@ -432,11 +432,14 @@ def test_a_damaged_list_of_what_to_read_stops_nothing(page, content):
     assert _learn()[1].read == ["Assistant: I see.\nUser: " + TENNIS]
 
 
-def test_the_list_of_what_to_read_holds_no_text_and_stays_small(page, monkeypatch):
+def test_the_list_of_what_to_read_holds_no_text_and_says_what_falls_out_unread(page, monkeypatch, caplog):
     monkeypatch.setattr(position, "_MAX_NOTED", 3)
-    page.save("c1", NURSE, *(f"Message {n} about nothing." for n in range(4)))
+    page.save("c1", NURSE)
+    _learn()
+    page.save("c1", *(f"Message {n} about nothing." for n in range(4)))
     body = position._noted_file(plug._chat_store(None).path).read_text(encoding="utf-8")
     assert list(json.loads(body)) == ["t3", "t4", "t5"] and "nurse" not in body
+    assert sum("too long ago" in r.getMessage() for r in caplog.records) == 1        # t2; t1 was read
 
 
 def test_what_is_learned_from_is_said(page, modes, monkeypatch, caplog):
