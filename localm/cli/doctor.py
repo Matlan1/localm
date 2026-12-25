@@ -626,7 +626,7 @@ def _check_gpu_verdict(find_binary_dir, lib_healthy: bool, smi_or_torch_gpu: boo
                 console.print(f"  {_WARN_SYM}  {escape(line)}")
             return True
         from localm import hwdetect
-        if probe.get("has_gpu"):
+        if probe is not None and probe.get("has_gpu"):
             inside = ", ".join(escape(n) for n, t in devices if int(t) > _loader_gpu_type())
             missing = hwdetect.separate_cards(hwdetect.detect())
             if missing:

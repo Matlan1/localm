@@ -25,7 +25,8 @@ def register_embedding_download(path: str, name: str) -> Optional[str]:
         if p.parent != _embeddings_dir().resolve() or find_aliases_by_path(p, load_registry()):
             return None
         reg_name = _sanitize_name(f"embedding-{name}")
-        pin = _EMBEDDING_PINS.get(KNOWN_EMBEDDING_MODELS.get(name))
+        source = KNOWN_EMBEDDING_MODELS.get(name)
+        pin = _EMBEDDING_PINS.get(source) if source is not None else None
         digest = pin[1] if pin is not None and file_sha256(p) == pin[1].lower() else None
         _register(reg_name, p, source="setup-embeddings", model_type="embedding", sha256=digest)
         return reg_name
