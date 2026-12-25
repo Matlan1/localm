@@ -316,7 +316,7 @@ def _embedder_download_status(request: Request | None, texts: list[str] | None =
                     and model in KNOWN_EMBEDDING_MODELS and not configured_model_path()
                     and not (texts and is_english_only(model) and all(map(_foreign, texts)))
                     and embedding_download_refusal() is None):
-                manager = None if rag_mounted else getattr(request.app.state, "plugin_manager", None)
+                manager = None if rag_mounted or request is None else getattr(request.app.state, "plugin_manager", None)
                 knowledge = "" if manager is None else "enable" if manager.is_installed("rag") else "install"
                 return {"can_download_embedder": button,
                         "embedder_partial": partial_download_bytes(model) if button else 0,

@@ -1892,6 +1892,8 @@ def _validate_one(key: str, val, field: SettingField, default):
             return _validate_settings_custom(key, val)
         if key == "key_presets":
             return _validate_key_presets(val)
+        if key == "memory_search_offer":
+            return _to_bool(key, val)
         if key == "gpu_choice_follows":
             if str(val) in GPU_CHOICE_FOLLOWS:
                 return str(val)

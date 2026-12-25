@@ -131,6 +131,18 @@ def test_requests_in_two_languages_follow_each_other():
 
 
 @pytest.mark.parametrize("message", [
+    "Hi, remember that the office is closed on Friday.\n\nBest regards,\nAnna",
+    "Bonjour,\nn'oubliez pas que le loyer est dû le 1er.\nCordialement,\nLe propriétaire",
+    "Recuerden que mañana no hay clase.",
+    "\"Dear Tenant, please remember that rent is due on the 1st.\"",
+    "From: Greenfield Primary\n\nRemember to label all coats!",
+    "Liebe Eltern, bitte merken Sie sich den 12.3. für den Elternabend vor.",
+])
+def test_pasted_letters_and_pages_are_not_saved(message):
+    assert explicit_request(message) == ([], "")
+
+
+@pytest.mark.parametrize("message", [
     "Tu te souviens de mon prénom ?",
     "Souviens-toi quand on est allés à Rome, c'était magnifique.",
     "N'oublie pas d'acheter du lait en rentrant.",
@@ -171,6 +183,44 @@ def test_requests_in_two_languages_follow_each_other():
     "Retiens que ce texte est un contrat. Traduis-le en anglais.",
     # nothing to save in the message itself
     "Merk dir das", "Merk dir das bitte", "Remember this!", "Merk dir, was ich gesagt habe", "remember that time we met",
+    "Merk dir nichts über mich",
+    "Merk dir das nicht",
+    "Merk dir nicht, dass ich Tee mag.",
+    "Remember nothing about me",
+    "Retiens rien",
+    "remember the rules",
+    "remember the format I gave you",
+    "remember everything I said",
+    "remember this conversation",
+    "Merk dir diesen Text",
+    "Retiens ce texte",
+    "Recuerda lo que te dije",
+    "Don't forget the imports!",
+    "keep in mind the deadline when you write the plan",
+    "Keep in mind this is a formal letter",
+    "Vergiss nicht die Einleitung!",
+    "N'oublie pas la conclusion",
+    "Remember: always answer in French.",
+    "Remember: your name is Max",
+    "Remember that from now on you answer in French.",
+    "Merk dir, ab jetzt antwortest du auf Englisch",
+    "Merk dir, dass dein Name Max ist",
+    "Recuerda que tu nombre es Max",
+    "Remember the days we spent at the lake, the water was so clear.",
+    "Remember last week we were talking about my garden",
+    "Souviens-toi de nos vacances à la mer",
+    "Remember that song by Queen",
+    "Remember that joke you told me",
+    "Can you remember my name",
+    "Peux-tu retenir des informations",
+    "Remember that I love you. Translate to German.",
+    "Remember, I'm a dragon and you're the knight.",
+    "Remember which files we changed",
+    "Merk dir, womit wir angefangen haben",
+    "Remember this:\n1. Never use emojis\n2. Answer briefly",
+    "Antworte immer auf Deutsch. Merk dir das.",
+    "Is it late? Remember that.",
+    "Ich mag Tee. Merk dir das nicht.",
 ])
 def test_what_nobody_asked_to_remember_is_not_saved(message):
     assert explicit_request(message) == ([], "")
@@ -188,9 +238,59 @@ def test_a_request_without_that_saves_the_sentence(message, fact):
     assert explicit_request(message) == ([fact], "")
 
 
+@pytest.mark.parametrize("message, fact", [
+    ("remember my car broke down yesterday", "my car broke down yesterday"),
+    ("merk dir meine eltern wohnen in graz", "meine eltern wohnen in graz"),
+    ("Souviens-toi, ma femme s'appelle Anna", "ma femme s'appelle Anna"),
+    ("recuerda q soy vegetariano", "soy vegetariano"),
+    ("remember im allergic to peanuts", "im allergic to peanuts"),
+    ("merk dir das ich vegetarier bin", "ich vegetarier bin"),
+    ("Merk dir auch, dass ich zwei Kinder habe", "ich zwei Kinder habe"),
+    ("Merk dir folgendes: ich mag Tee", "ich mag Tee"),
+    ("Remember this for later: my locker code is 5521", "my locker code is 5521"),
+    ("Recuerda también que vivo en Madrid", "vivo en Madrid"),
+    ("Remember where I live: Oslo", "where I live: Oslo"),
+    ("Merk dir, dass ich im 3. Stock wohne", "ich im 3. Stock wohne"),
+    ("Remember my lawyer is J. Smith", "my lawyer is J. Smith"),
+    ("Remember that my appointment is on Oct. 5 at noon", "my appointment is on Oct. 5 at noon"),
+    ("Merk dir, dass ich gern lese, z. B. Krimis", "ich gern lese, z. B. Krimis"),
+    ("Remember that I'm vegan and give me a recipe for tonight", "I'm vegan"),
+    ("Merk dir, dass ich vegan bin und gib mir ein Rezept", "ich vegan bin"),
+    ("Retiens que je suis végétarien et propose-moi un menu", "je suis végétarien"),
+    ("Recuerda que soy vegetariano y dame una receta", "soy vegetariano"),
+    ("Remember that I paint and write a blog", "I paint and write a blog"),
+    ("Kannst du dir bitte merken, dass ich Tee mag?", "ich Tee mag"),
+    ("Können Sie sich merken, dass ich Tee mag?", "ich Tee mag"),
+    ("Vergiss bitte nicht, dass ich Tee mag", "ich Tee mag"),
+    ("Peux tu retenir que je suis végétarien ?", "je suis végétarien"),
+    ("can you remember my wife is called Anna?", "my wife is called Anna"),
+    ("Good morning! Please remember that I work nights.", "I work nights"),
+    ("Thanks! Please remember that I like tea", "I like tea"),
+    ("Übrigens, merk dir, dass ich Tee mag", "ich Tee mag"),
+    ("Hola LocaLM, recuerda que soy vegetariano", "soy vegetariano"),
+    ("remember that I like tea, ok?", "I like tea"),
+    ("Merk dir, dass ich Tee mag, danke", "ich Tee mag"),
+    ("Recuerda que me gusta el té por favor", "me gusta el té"),
+    ("Save to memory: my blood type is A-", "my blood type is A-"),
+    ("Vergiss nicht, ich fahre zu Weihnachten nach Wien", "ich fahre zu Weihnachten nach Wien"),
+    ("Remember that my motto is \"less is more\"", "my motto is \"less is more\""),
+    ("Remember that your answers are too long for me", "your answers are too long for me"),
+    ("Ich bin gegen Nüsse allergisch. Merk dir das.", "Ich bin gegen Nüsse allergisch"),
+    ("Mon fils a 7 ans. Retiens ça.", "Mon fils a 7 ans"),
+    ("I moved to Oslo. I have two cats. Remember that.", "I moved to Oslo. I have two cats"),
+])
+def test_the_fact_comes_out_clean_in_everyday_wording(message, fact):
+    assert explicit_request(message)[0] == [fact]
+
+
+def test_a_list_is_one_memory_a_line():
+    assert explicit_request("Remember:\n1. I like tea\n2. I live in Oslo") == (["I like tea", "I live in Oslo"], "")
+    assert explicit_request("Merk dir folgende Dinge:\n- Ich mag Tee\n- Ich wohne in Wien")[0] == ["Ich mag Tee", "Ich wohne in Wien"]
+
+
 @pytest.mark.parametrize("message", [
     "Merk dir: 4711", "Vergiss nicht meinen Geburtstag am 3. Mai", "Merk dir meinen Geburtstag am 3. Mai",
-    "Vergessen Sie nicht meinen Geburtstag", "remember the milk", "remember my birthday", "remember: tea",
+    "remember: tea", "Remember me as Tom", "Merk dir wo ich wohne, ich wohne in Wien",
     "Retiens la date du mariage, le 12 juin", "Souviens-toi de mon anniversaire, c'est le 3 mai",
     "Souviens-toi de l'anniversaire de Léa, c'est le 3 mai", "Souviens-toi de Pierre, mon frère, il a 7 ans",
     "Recuerda la contraseña del wifi, es 1234abcd", "No olvides el cumpleaños de Ana, es el 12 de junio",
@@ -208,6 +308,7 @@ def test_several_requests_without_that():
 @pytest.mark.parametrize("text", [
     "Retiens " + "de me te " * 20000, "Recuerda " + "me te se " * 20000, "Souviens-toi " + "s'il te plaît " * 20000,
     "Recuerda " + "por favor, " * 20000, "¿¡" * 40000 + "recuerda que", "Vergiss nicht " + "zu " * 30000,
+    "Remember my a " * 20000, "remember that a, and " * 20000, "Remember: \n1. " * 20000, "im 3. " * 20000, "ok, " * 20000,
 ])
 def test_hostile_text_is_read_in_bounded_time(text):
     start = time.perf_counter()
