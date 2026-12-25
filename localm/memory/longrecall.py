@@ -177,8 +177,9 @@ def by_words(texts: Sequence[str], query: str) -> dict[int, Found]:
 def by_meaning(texts: Sequence[str], near: Sequence[Optional[list[float]]], bar: float) -> dict[int, Found]:
     """The *texts* of which a part reaches *bar*; *near* are the cosines of their parts."""
     found = {}
-    for n, cosines in enumerate(near):
-        best = max(cosines or [0.0])
+    for n, row in enumerate(near):
+        cosines = row or []
+        best = max(cosines, default=0.0)
         if cosines and best >= bar:
             cut = _index(texts).cut[n]
             if len(cut) != len(cosines):
