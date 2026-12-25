@@ -179,7 +179,7 @@ def test_every_tool_is_classed():
 _STARTS = {
     "background.py": 1, "cli/_main.py": 1, "hooks.py": 1, "mcp_watch.py": 1, "predone_checks.py": 1, "pyenv.py": 1,
     "server.py": 1, "shell_guard.py": 1, "syntaxcheck.py": 1, "toolchains.py": 2, "tools/base.py": 2,
-    "tools/diagnostics.py": 2, "versioncheck.py": 1}
+    "tools/diagnostics.py": 3, "versioncheck.py": 1}
 
 
 def test_every_place_that_starts_a_process_is_known():
