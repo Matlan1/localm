@@ -821,14 +821,13 @@ def convert(data, media: str, reg: Optional[dict] = None) -> tuple[dict, dict]:
                     fps, saver = _number(g.value(nid, "fps", notes)), nid
                     if fps:
                         break
-                between = [nid for nid in sorted(g.before(saver))
-                           if adds_inbetween_frames(g.nodes[nid]["class_type"])]
-                for nid in between if fps else ():
-                    fps /= _number(g.value(nid, "multiplier", notes)) or 1
-                    used.add(nid)
-                    notes.append(f"{g.label(nid)}: the frames it adds between the others are "
-                                 "not made; the clip keeps its length.")
                 if fps:
+                    for nid in sorted(g.before(saver)):
+                        if adds_inbetween_frames(g.nodes[nid]["class_type"]):
+                            fps /= _number(g.value(nid, "multiplier", notes)) or 1
+                            used.add(nid)
+                            notes.append(f"{g.label(nid)}: the frames it adds between the others "
+                                         "are not made; the clip keeps its length.")
                     fps_i = max(1, min(60, int(round(fps))))
                     _set_param("fps", fps_i, lat)
                     _set_param("seconds", round(length / fps_i, 2), lat)
