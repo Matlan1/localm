@@ -57,7 +57,7 @@ def _zig_command(folder: str) -> tuple[list, dict]:
     env = dict(os.environ)
     env["PYTHONPATH"] = folder
     env["ZIG_GLOBAL_CACHE_DIR"] = env["ZIG_LOCAL_CACHE_DIR"] = str(_cache_dir() / "zig")
-    return [sys.executable, "-m", "ziglang", "cc"], env
+    return [sys.executable, "-P", "-m", "ziglang", "cc"], env
 
 
 def _triton_build(folder: str):
@@ -123,7 +123,7 @@ def finish(folder: Path, say) -> None:
             raise RuntimeError(f"building the maths library for this Linux failed: {done.stderr[-2000:]}")
     native_deps._bundle_newer_libstdcxx(compat, libraries)
     say("Checking that PyTorch and ExLlama load...")
-    done = subprocess.run([sys.executable, "-c", _CHECK, str(Path(__file__)), str(folder), str(_cache_dir())],
+    done = subprocess.run([sys.executable, "-P", "-c", _CHECK, str(Path(__file__)), str(folder), str(_cache_dir())],
                           capture_output=True, text=True, check=False)
     if done.returncode != 0:
         logger.debug("exllama import check failed: %s", done.stderr[-4000:])

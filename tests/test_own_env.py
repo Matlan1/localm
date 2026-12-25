@@ -169,7 +169,7 @@ def test_an_older_linux_gets_the_adapted_libraries(tmp_path, monkeypatch, libc, 
     assert [c for c in calls if c[0] == "adapt"] == ([("adapt", names)] * 2 if adapted else [])
     compiled = [c[1] for c in calls if c[0] == "run" and "ziglang" in c[1]]
     assert bool(compiled) is adapted
-    assert ("cxx", 2) in calls and calls[-1][1][1] == "-c"
+    assert ("cxx", 2) in calls and calls[-1][1][1:3] == ["-P", "-c"]
 
 
 def test_triton_compiles_with_the_folders_zig(tmp_path, monkeypatch):
@@ -179,7 +179,7 @@ def test_triton_compiles_with_the_folders_zig(tmp_path, monkeypatch):
                         lambda command, **kw: seen.append((command, kw["env"])) or subprocess.CompletedProcess(command, 0, "", ""))
     built = envsetup._triton_build("/envs/x")("stub", "a.c", str(tmp_path), [], ["/inc"], ["cuda", "m"])
     command, env = seen[0]
-    assert command[1:4] == ["-m", "ziglang", "cc"] and env["PYTHONPATH"] == "/envs/x"
+    assert command[1:5] == ["-P", "-m", "ziglang", "cc"] and env["PYTHONPATH"] == "/envs/x"
     assert "/usr/lib/libcuda.so.1" in command and "-lm" in command and "-I/inc" in command
     assert command[command.index("-o") + 1] == built
 
