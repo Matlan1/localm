@@ -323,25 +323,25 @@ function mediaSetup(runtimes, unload) {
 
 test("the sidebar lists the media runtimes a job left loaded and unloads the idle ones", async () => {
   let rows = [
-    { name: "stable-diffusion.cpp", state: "idle", idle_unload_seconds: 600 },
-    { name: "KoboldCpp", state: "busy", idle_unload_seconds: 600 },
+    { name: "native image/video worker", state: "idle", idle_unload_seconds: 600 },
+    { name: "native music runtime", state: "busy", idle_unload_seconds: 600 },
   ];
   const { window, calls } = mediaSetup(() => json({ runtimes: rows }), () => {
     rows = [rows[1]];
-    return json({ outcomes: [{ name: "stable-diffusion.cpp", outcome: "stopped" },
-                             { name: "KoboldCpp", outcome: "busy" }] });
+    return json({ outcomes: [{ name: "native image/video worker", outcome: "stopped" },
+                             { name: "native music runtime", outcome: "busy" }] });
   });
   await tick();
   await window.refreshMediaRuntimes();
   const box = window.document.getElementById("media-runtimes");
   assert.equal(box.hidden, false, "loaded runtimes are shown");
   assert.match(box.textContent, /stable-diffusion\.cpp: loaded, not in use \(unloads itself after 10 min\)/);
-  assert.match(box.textContent, /KoboldCpp: loaded, a job is using it/);
+  assert.match(box.textContent, /Engine for music: loaded, a job is using it/);
   const btn = box.querySelector("button");
   assert.ok(btn, "an idle runtime offers Unload");
   await window.unloadMediaRuntimes(btn);
   assert.equal(calls.filter((c) => c.url === "/api/media/runtimes/unload" && c.method === "POST").length, 1);
-  assert.match(window.document.getElementById("toast").textContent, /KoboldCpp is in use by a job and keeps running/);
+  assert.match(window.document.getElementById("toast").textContent, /Engine for music is in use by a job and keeps running/);
   assert.doesNotMatch(box.textContent, /stable-diffusion/, "the list is read again after the unload");
   assert.equal(box.querySelector("button"), null, "no Unload while nothing is idle");
 });
@@ -350,7 +350,7 @@ test("a failed media runtime unload is said, and a server without the route show
   const { window } = mediaSetup(() => json({ detail: "Not Found" }, 404),
     () => json({ detail: "Stopping the media runtimes timed out" }, 504));
   await tick();
-  window.renderMediaRuntimes([{ name: "KoboldCpp", state: "idle", idle_unload_seconds: 600 }]);
+  window.renderMediaRuntimes([{ name: "native music runtime", state: "idle", idle_unload_seconds: 600 }]);
   const box = window.document.getElementById("media-runtimes");
   await window.unloadMediaRuntimes(box.querySelector("button"));
   assert.match(window.document.getElementById("toast").textContent,

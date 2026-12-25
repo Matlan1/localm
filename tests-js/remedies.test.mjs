@@ -17,7 +17,7 @@ const ALL = { owner: true, settings: true, models: true, plugins: true };
 const NONE = { owner: false, settings: false, models: false, plugins: false };
 const COMMAND = /localm (?:[a-z]+-)?(?:setup|pull|add|config|plugin|rerank|list|set|llama|embeddings)\b|pip install|(?:^|\s)--[a-z]/;
 const SAMPLE = { version: "0.3.8", backend: "cuda", tag: "latest", plugin: "voice", spec: "owner/repo:file.gguf", name: "my model",
-  type: "embedding", any: "x", count: "12", files: "a.dll, b.dll", key: "net_mode", rest: "Send the clip as WAV" };
+  type: "embedding", any: "x", count: "12", files: "a.dll, b.dll", path: "D:\\a b\\c.txt", package: "docs", why: "", key: "net_mode", rest: "Send the clip as WAV" };
 
 async function page(lang = "en", may = ALL, network_bind = false, load = loadApp) {
   const { window } = load();
@@ -436,4 +436,31 @@ test("what the model wrote and what a person typed keep their commands", async (
     `${typed}\n[inference error: It broke. Reinstall the runtime in Settings > System > Updates, under "Inference runtime".]`);
   p.toast(p.t("chat.memory.exists", { text: typed }), false, true);
   assert.ok(window.document.getElementById("toast").textContent.includes(typed));
+});
+
+test("whole sentences of the server are said whole in the language of the page", async () => {
+  const { __p: p } = await page("de");
+  for (const [said, key, gaps] of [
+    ["Undid edit_file: restored D:\\boat\\a.py (12 lines)", "said.undone", { path: "D:\\boat\\a.py" }],
+    ["Undid write_file: deleted D:\\boat\\new.py (file was new)", "said.undone", { path: "D:\\boat\\new.py" }],
+    ["Undid edit_file: 3 of 3 file(s) - restored a (1 lines); restored b (2 lines); restored c (3 lines)", "said.undoneFiles", { count: 3 }],
+    ["Resumed the interrupted session \u201cBoat\u201d (saved today 10:00, 4 turns). Continue where you left off.", "said.resumed"],
+    ["Resumed your last finished session here (saved today 10:00, 4 turns). Your next message continues this conversation.", "said.resumed"],
+    ["Waiting for ComfyUI\u2026 (45s)", "said.comfyWaits", { count: 45 }],
+    ["ComfyUI not running - launching: D:\\ComfyUI\\run.bat", "said.comfyStarts", { any: "D:\\ComfyUI\\run.bat" }],
+    ["The Whisper 'base' speech model is not downloaded yet, and net_mode=ask does not download automatically. Use the one-time download action "
+      + "(or set net_mode=allow); transcription itself runs fully offline afterwards.", "said.whisperMissing", { name: "base" }],
+    ["Nothing was changed, because LocaLM could not read or write its files for lessons. Another program may keep one of them open, or the disk may be full. Try again.",
+      "said.lessonsKept"],
+    ["Nothing was synced: every indexed folder of 'alt' was skipped, so nothing under it was indexed or flagged (D:\\x: the indexed folder is not available "
+      + "(deleted, unmounted, or unreadable)). If they are gone for good, localm removes them under \"info\" in the row of the collection on the Knowledge page.",
+      "remedy.nothingSynced", { name: "alt" }],
+    ["'alt' has nothing to re-sync: no indexed folders and no documents. Index a folder first (localm rag add alt <folder>).", "remedy.nothingToSync", { name: "alt" }],
+    ["This task used all 50 turns of its turn limit, so localm ended it. Split it into smaller jobs.", "remedy.turnsUsed", { count: 50 }],
+    ["Embedding dimension changed (384 -> 768): collection 'kb' was built with a and its stored vectors cannot be mixed with a different model's. Re-embed it in place "
+      + "from the text already stored (no source files needed, nothing deleted):\n    localm rag reembed kb\nor use 'Re-embed' on the Knowledge page. To keep the existing "
+      + "index instead, switch the embedding model back with a.", "remedy.searchAnew"]])
+    assert.equal(p.pageText(said), p.t(key, gaps), said);
+  assert.equal(p.pageText("The native image runtime is not available: the download was refused: Network access is off (net_mode=off)."),
+    `${p.t("said.engineMissing").slice(0, -1)}: ${p.t("said.netNoDownload")}`);
 });
