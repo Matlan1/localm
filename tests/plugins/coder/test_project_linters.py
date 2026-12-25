@@ -288,7 +288,7 @@ def test_what_would_be_downloaded_first_is_not_checked(bench, name, code, text):
 
 
 @pytest.mark.parametrize("name, wrapper, settings, kept", [
-    ("detekt", "gradlew", "gradle/wrapper/gradle-wrapper.properties", "gradle-8.10-bin/1a2b/gradle-8.10/bin/gradle"),
+    ("detekt", "gradlew", "gradle/wrapper/gradle-wrapper.properties", "gradle-8.10-bin/7kmphdenxq63j0yv3x9tmwqgp/gradle-8.10/bin/gradle"),
     ("spotless (Maven)", "mvnw", ".mvn/wrapper/maven-wrapper.properties", "apache-maven-3.9.9/1a2b/bin/mvn"),
     ("spotless (Maven)", "mvnw", ".mvn/wrapper/maven-wrapper.properties", "apache-maven-3.9.9-bin/1a2b/apache-maven-3.9.9/bin/mvn")])
 @pytest.mark.parametrize("place, said", [("home/wrapper/dists", "distributionBase=GRADLE_USER_HOME\n"), ("kept/here", "distributionBase=PROJECT\ndistributionPath=kept/here\n")])
@@ -300,7 +300,7 @@ def test_a_wrapper_script_that_would_download_is_not_started(bench, name, wrappe
     run = bench.lint(file)
     assert not bench.started and f"{wrapper} would have to download" in run.notes[0]
     assert name not in project_checks.folder_checks(bench.folder, None, linters_only=True)
-    bench.write({f"{place}/{kept}{end}": "", f"{place}/{version}-bin/1a2b/{version}-bin.zip.ok": ""})
+    bench.write({f"{place}/{kept}{end}": "", f"{place}/{version}-bin/{kept.split('/')[1]}/{version}-bin.zip.ok": ""})
     assert bench.lint(file).state in ("clean", "silent")
     argv = bench.started[0][0]
     assert str(bench.folder / place / kept) + end in (argv if isinstance(argv, str) else argv[0])

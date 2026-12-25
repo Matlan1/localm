@@ -120,8 +120,10 @@ def _not_restored(root: Path) -> str:
     while left:
         project = left.pop().resolve()
         text = "" if project in seen else re.sub(
-            r"<!--[\s\S]*?(?:-->|\Z)|<(ItemGroup|When)\b[^>]*\bCondition=[\s\S]*?(?:</\1>|\Z)", "", _read(project))
+            r"<!--[\s\S]*?(?:-->|\Z)|<(ItemGroup|ImportGroup|When)\b[^>]*\bCondition=[\s\S]*?(?:</\1>|\Z)", "", _read(project))
         seen.add(project)
+        if missing := _missing_sdk(text, project.parent):
+            return missing
         left += [project.parent / other.replace("\\", "/") for other in re.findall(r"<ProjectReference\b[^>]*\bInclude=\"([^\"$]+)\"", text)]
         assets = _read(project.parent / "obj" / "project.assets.json")
         for name, version in re.findall(r"<PackageReference\b(?![^>]*\bCondition=)[^>]*?\bInclude=\"([^\"$]+)\"(?:[^>]*?\bVersion=\"([\w.+-]+)\")?",
@@ -130,6 +132,24 @@ def _not_restored(root: Path) -> str:
             if not re.search(rf"\"{re.escape(name)}\": *\{{[^{{}}]*\"version\": *\"\[?" + (rf"{exact}(?:\.0)*[,\])\"]" if version else ""), assets, re.I):
                 return f"{name} {version}".strip()
     return ""
+
+
+def _missing_sdk(text: str, folder: Path) -> str:
+    """An SDK with a version that the .NET project *text* in *folder* takes from NuGet and that is not on this PC, else ""."""
+    above, kept = [folder, *folder.parents], os.environ.get("NUGET_PACKAGES")
+    settings = "".join(map(_read, [file for one in above for file in one.glob("[Nn]u[Gg]et.[Cc]onfig")] + [file for one in (
+        f"{os.environ.get('APPDATA') or '~'}/NuGet", "~/.nuget/NuGet", "~/.nuget/config") for file in Path(one).expanduser().rglob("*.[Cc]onfig")]))
+    if os.environ.get("NUGET_FALLBACK_PACKAGES") or re.search("(?i)fallbackPackageFolders" + "|globalPackagesFolder" * (not kept), settings):
+        return ""
+    fixed = dict(re.findall(r'"([\w.-]+)"\s*:\s*"([^"]+)"', "".join(re.findall(
+        r'"msbuild-sdks"\s*:\s*\{([^{}]*)\}', next(filter(None, (_read(one / "global.json") for one in above)), "")))))
+    tags = [dict(re.findall(r'(\w+)="([^"]*)"', tag)) for tag in re.findall(r"<(?:Sdk|Import)\b(?![^<>]*\bCondition=)[^<>]*>", text)]
+    asked = [one.strip().partition("/")[::2] for named in re.findall(r'<Project\b[^<>]*?\bSdk="([^"]+)"', text) for one in named.split(";")]
+    asked += [(tag.get("Sdk") or tag.get("Name", ""), tag.get("Version", "")) for tag in tags]
+    end = r"(?:\.0)+(?=[-+]|$)|\+.*|(?<=\.)0+(?=\d)"       # what NuGet leaves out of the name of a package's folder, or adds
+    return next((f"{name} {version}" for name, version in ((name, version or fixed.get(name, "")) for name, version in asked)
+                 if re.fullmatch(r"[\w.-]+", name) and re.fullmatch(r"\d[\w.+-]*", version) and not name.startswith("Microsoft.NET.Sdk") and re.sub(end, "", version.lower())
+                 not in {re.sub(end, "", one.name.lower()) for one in (Path(kept or "~/.nuget/packages").expanduser() / name.lower()).glob("*")}), "")
 
 
 def _deno_test(root: Path) -> Optional[tuple[dict, list[str]]]:
