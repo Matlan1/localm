@@ -211,7 +211,7 @@ def setup_embeddings(model, yes=False):
     if switching:
         update_config(lambda c: c.update({"embedding_model": model}))
 
-    from ..model_manager.embedding_entry import register_embedding_download
+    from ..inference.embedding_entry import register_embedding_download
     reg_name = register_embedding_download(path, name)
     synced_note = (f"\nRegistered as [bold]{escape(reg_name)}[/bold] "
                    "(type 'embedding') - visible in `localm list` / the GUI.") if reg_name else ""

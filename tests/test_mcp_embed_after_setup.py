@@ -9,7 +9,7 @@ import pytest
 
 from localm.config import load_registry
 from localm.inference import embedder
-from localm.model_manager.embedding_entry import register_embedding_download
+from localm.inference.embedding_entry import register_embedding_download
 from localm.plugins.mcpserver.server import EngineCache, build_tools
 
 
