@@ -277,7 +277,7 @@ def test_setup_bat_installs_the_bundled_rocm_build_with_the_locked_packages():
     lines = [ln.strip() for ln in (ROOT / "setup.bat").read_text(encoding="utf-8").splitlines()]
     at = next(i for i, ln in enumerate(lines) if '".[gpu,audio]"' in ln and ln.startswith("set "))
     assert lines[at - 3:at + 2] == [
-        r'.venv\Scripts\python -m localm.hwdetect torch-pins --without-torch --out ".venv\localm-torch-pins.txt"',
+        r'.venv\Scripts\python -P -m localm.hwdetect torch-pins --without-torch --out ".venv\localm-torch-pins.txt"',
         'if "!errorlevel!"=="0" (', 'set "UVNAME=Installing PyTorch"',
         r'set "UVARGS=pip install -p .venv -e ".[gpu,audio]" -c ".venv\localm-torch-pins.txt""',
         "call :uv_step"]

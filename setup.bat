@@ -837,7 +837,7 @@ if not defined TORCHSPEC (
     rem  gfx103X (RX 6000): the bundled self-contained build carries torch + the HF
     rem  stack + the ROCm runtime; add audio (soundfile) for unified-audio models.
     echo  Installing PyTorch ^(AMD ROCm, gfx103X^) + transformers ...
-    .venv\Scripts\python -m localm.hwdetect torch-pins --without-torch --out ".venv\localm-torch-pins.txt"
+    .venv\Scripts\python -P -m localm.hwdetect torch-pins --without-torch --out ".venv\localm-torch-pins.txt"
     if "!errorlevel!"=="0" (
         set "UVNAME=Installing PyTorch"
         set "UVARGS=pip install -p .venv -e ".[gpu,audio]" -c ".venv\localm-torch-pins.txt""
