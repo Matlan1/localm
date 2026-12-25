@@ -704,7 +704,7 @@ export const I18N_EN = {
   "coder.confirm.askerPrefix": "sub-agent ",
   "coder.confirm.askerSuffix": " is asking",
   "coder.confirm.autoApprovedToast": "{tool} auto-approved for the rest of this session",
-  "coder.confirm.noReply": "LocaLM did not get your answer yet. Is it open in several windows? Close one, then answer again.",
+  "coder.confirm.noReply": "LocaLM did not get your answer yet. Please answer again.",
   "coder.confirm.noLongerPending": "This question is no longer open.",
   "coder.confirm.rejectBtn": "Reject",
   "coder.controls.applyBtn": "apply",

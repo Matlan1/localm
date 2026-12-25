@@ -111,10 +111,8 @@ let _baseTitle = "";
 let _shownPrefix = "";
 let _waitingShown = "";
 
-/** Whether session *s* waits for an answer. The page of a session without an
- *  events stream is not up to date; what the poll last read is. */
-const asksUser = (s) => !s.closed && (s.streamCtl || s.info.pending_confirm === undefined
-  ? pendingConfirms(s).length > 0 : s.info.pending_confirm);
+/** Whether session *s* waits for an answer. */
+const asksUser = (s) => !s.closed && pendingConfirms(s).length > 0;
 
 // A background tab shows that an answer is wanted, from any session, and the
 // lists of sessions show which one asks.
@@ -584,7 +582,6 @@ export function activateSession(id) {
   for (const [sid, s] of coder.sessions) {
     s.feedEl.classList.toggle("active", sid === id);
   }
-  rebalanceStreams();
   foldShownRuns();
   // The inline browser mirror only streams for the session on screen: a
   // session with several coder sessions open must not hold N live
@@ -602,6 +599,7 @@ export function activateSession(id) {
     if ($("coder-attach-chips")) renderCoderAttachChips();
   }
   if (s) {
+    paintLiveBlock(s);
     $("coder-cwd").textContent = s.info.cwd;
     setCoderState(s.busy ? "working" : "idle");
     tickCoderBusyIndicator();
@@ -678,8 +676,7 @@ export function registerSession(info, { replay }) {
   s.lastSeq = 0;               // the number of the newest event shown
   feedEl.addEventListener("scroll", () => { if (feedEl.clientHeight) s.follows = nearBottom(feedEl); });
   coder.sessions.set(info.id, s);
-  if (!_deferRebalance) rebalanceStreams();
-  if (coder.sessions.size > MAX_LIVE_STREAMS) ensureStreamTick();
+  streamSession(s);
   return s;
 }
 
@@ -863,7 +860,18 @@ export function startAssistantBlock(s) {
 // regular chat GUI uses in settings-perf.js's runCompletion). Both the "token"
 // and "reasoning" event handlers call this so a mid-stream re-render of one
 // channel never clobbers the other.
+// The session on screen is drawn once per picture of the screen, the others when
+// they are shown or their text is complete.
 function renderLiveBlock(s) {
+  s.liveStale = true;
+  if (s.info.id === coder.activeId && !s.livePaint) {
+    s.livePaint = requestAnimationFrame(() => { s.livePaint = 0; paintLiveBlock(s); });
+  }
+}
+
+function paintLiveBlock(s) {
+  if (!s.liveStale || !s.liveBody) return;
+  s.liveStale = false;
   const stick = feedFollows(s);
   // imageScope: a coder session is its own conversation, so a "load images
   // from this site" answer given in one must not carry into another.
@@ -1003,6 +1011,7 @@ export function withoutShownInfo(s, text) {
 }
 
 export function flushAssistantBlock(s) {
+  paintLiveBlock(s);
   // CODER-EMPTY-MODEL: when the assistant turn produced no VISIBLE text (it emitted
   // only a tool call, or its text scrubbed to nothing), drop the empty "Model" row
   // instead of leaving a blank bubble stacked above the tool card.
@@ -1791,25 +1800,6 @@ async function _streamSessionLoop(s, ctl) {
   }
 }
 
-/* A browser allows 6 connections per host and the server speaks HTTP/1.1, so
- * one open events stream per coder session starves every other request once
- * several sessions are open. Up to MAX_LIVE_STREAMS sessions keep a stream;
- * beyond that, the session on screen and the busy ones (or those waiting for
- * an approval) hold the streams and the rest are parked, and carry on where
- * they stopped when one of them is shown or becomes busy. A Run now of a job
- * holds a connection until the run ends, and takes one of them. */
-const MAX_LIVE_STREAMS = 3;
-let runsAwaited = 0;
-let _deferRebalance = false;
-const STREAM_TICK_MS = 4000;
-let _streamTick = null;
-
-function _streamRank(s) {
-  if (s.info.id === coder.activeId) return 0;
-  if (s.busy || s.confirmCards.size > 0) return 1;
-  return 2;
-}
-
 function _closeStream(s) {
   const ctl = s.streamCtl;
   s.streamCtl = null;
@@ -1837,71 +1827,8 @@ function _resetSessionView(s) {
   s.inlineBrowserAttempted = false;
 }
 
-export function rebalanceStreams() {
-  const all = [...coder.sessions.values()].filter((s) => !s.closed);
-  const budget = MAX_LIVE_STREAMS - (runsAwaited ? 1 : 0);
-  let keep;
-  if (all.length <= budget) {
-    keep = new Set(all);
-  } else {
-    keep = new Set(all.filter((s) => _streamRank(s) < 2)
-      .sort((a, b) => _streamRank(a) - _streamRank(b))
-      .slice(0, budget));
-  }
-  for (const s of all) {
-    if (keep.has(s)) {
-      if (!s.streamCtl) streamSession(s);
-    } else if (s.streamCtl) {
-      _closeStream(s);
-    }
-  }
-}
-
 // A hidden window hears at once while a session works or waits for an answer.
 followWhenHidden(() => [...coder.sessions.values()].some((s) => !s.closed && (s.busy || s.confirmCards.size > 0)));
-
-/** What `start` answers: the request that starts a job, which ends with the job's run.
- *  Until then it takes the place of one session's stream. */
-export async function awaitRun(start) {
-  runsAwaited += 1;
-  rebalanceStreams();
-  try {
-    return await start();
-  } finally {
-    runsAwaited -= 1;
-    rebalanceStreams();
-  }
-}
-
-async function _pollParkedSessions() {
-  const parked = [...coder.sessions.values()].filter((s) => !s.closed && !s.streamCtl);
-  if (parked.length) {
-    try {
-      const r = await fetch("/api/coder/sessions", { headers: authHeaders() });
-      if (r.ok) {
-        const data = await r.json();
-        for (const info of data.sessions || []) {
-          const s = coder.sessions.get(info.id);
-          if (s && !s.streamCtl) {
-            Object.assign(s.info, info);
-            s.busy = !!(info.busy || info.pending_confirm);
-          }
-        }
-      }
-    } catch { /* server unreachable; the next tick retries */ }
-  }
-  rebalanceStreams();
-  if (coder.sessions.size <= MAX_LIVE_STREAMS && _streamTick !== null) {
-    clearInterval(_streamTick);
-    _streamTick = null;
-  }
-}
-
-function ensureStreamTick() {
-  if (_streamTick === null && typeof setInterval === "function") {
-    _streamTick = setInterval(_pollParkedSessions, STREAM_TICK_MS);
-  }
-}
 
 /* session lifecycle */
 
@@ -2275,17 +2202,9 @@ export async function reattachSessions(isCurrent = () => true) {
     if (!r.ok || !isCurrent()) return;
     const data = await r.json();
     if (!isCurrent()) return;
-    _deferRebalance = true;
-    try {
-      for (const info of data.sessions) {
-        if (!coder.sessions.has(info.id)) {
-          registerSession(info, { replay: true });
-        }
-      }
-    } finally {
-      _deferRebalance = false;
+    for (const info of data.sessions) {
+      if (!coder.sessions.has(info.id)) registerSession(info, { replay: true });
     }
-    rebalanceStreams();
     if (!coder.activeId && data.sessions.length) {
       activateSession(data.sessions[data.sessions.length - 1].id);
       toast(t("coder.session.reattached"));
@@ -4320,8 +4239,7 @@ export function buildScheduleCard(s, ev) {
     const shown = setTimeout(read, 500);
     let failed = "";
     try {
-      const run = await awaitRun(() =>
-        ask("POST", undefined, `/api/jobs/${encodeURIComponent(ev.job_id)}/run`));
+      const run = await ask("POST", undefined, `/api/jobs/${encodeURIComponent(ev.job_id)}/run`);
       if (run.status === "error") {
         failed = t("jobs.jobFailed", { name: job.name, error: run.error || t("jobs.statusError") });
       } else if (run.status === "tests fail") {
