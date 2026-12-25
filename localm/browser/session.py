@@ -237,7 +237,8 @@ class _Listing:
         #: destination -> (reason, how) of the last connection to it that was not made:
         #: the reason of a refusal, or how it was not reached.
         self.outcomes: dict = {}
-        self._timers: set = set()
+        #: Connections not named yet: timer -> (what it calls, destination).
+        self._timers: dict = {}
 
     # -- what the browser says
 
@@ -299,6 +300,10 @@ class _Listing:
 
     def cut(self, host: str, port: int, reason: str) -> None:
         at = (host, port)
+        for timer, waiting in list(self._timers.items()):
+            if waiting == (self._allow_name, at):
+                timer.cancel()
+                del self._timers[timer]
         under_way = [source for source, entry in self._open.items() if entry[0] == at]
         for source in under_way:
             self.turned_down(source, reason)
@@ -326,12 +331,12 @@ class _Listing:
         if url in requests:
             del requests[len(requests) - 1 - requests[::-1].index(url)]
 
-    def _later(self, name: Callable[..., None], *args) -> None:
+    def _later(self, name: Callable[..., None], at: tuple, *args) -> None:
         def run() -> None:
-            self._timers.discard(timer)
-            name(*args)
+            del self._timers[timer]
+            name(at, *args)
         timer = asyncio.get_running_loop().call_later(_NAMED_WITHIN, run)
-        self._timers.add(timer)
+        self._timers[timer] = (name, at)
 
     def stop(self) -> None:
         for timer in self._timers:
