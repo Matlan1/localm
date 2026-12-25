@@ -169,7 +169,7 @@ test("a folder without ComfyUI is named and not saved, a right one is saved for 
   const empty = await page({ files: ["readme.txt"] });
   await empty.show(NO_START);
   await empty.press("ComfyUI-Ordner wählen");
-  assert.ok(empty.says().some((line) => line.startsWith("D:\\c enthält kein ComfyUI. Es wurde nichts gespeichert.")));
+  assert.ok(empty.says().some((line) => line.startsWith("D:\\c enthält kein ComfyUI, das LocaLM starten kann. Es wurde nichts gespeichert.")));
   assert.deepEqual([empty.sent, empty.jobs], [[], []]);
   for (const [dirs, saved] of [[[], 0], [["models", ".venv"], 1]]) {
     const source = await page({ files: ["main.py"], dirs });
