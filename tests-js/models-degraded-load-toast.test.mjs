@@ -338,3 +338,18 @@ test("a load pushed off the card by another LocaLM says which one holds it", asy
   assert.match(toastEl.textContent,
     /Another LocaLM on this computer holds the graphics card \(port 9111, peer-model\)\./);
 });
+
+test("an expert load that another LocaLM pushed off the card names it too", async () => {
+  const { window } = loadApp();
+  stubLoad(window, {
+    status: "loaded", model: "moe-model",
+    gpu_layers_offloaded: 48, gpu_layers_total: 48, moe_cpu_layers: 48, degraded: true,
+    held_by: { port: 9111, model: "peer-model" },
+  });
+
+  await selectAndLoad(window, "moe-model");
+
+  const toastEl = window.document.getElementById("toast");
+  assert.match(toastEl.textContent,
+    /Another LocaLM on this computer holds the graphics card \(port 9111, peer-model\)\./);
+});

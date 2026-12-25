@@ -793,6 +793,7 @@ def compute_backends_available() -> bool:
 # runtime actually provisioned rather than add a constant here.
 GGML_DEV_TYPE_CPU = 0
 GGML_DEV_TYPE_GPU = 1
+GGML_DEV_TYPE_ACCEL = 3
 
 
 def _ggml_dev_handles() -> list[ctypes.CDLL]:
@@ -1265,7 +1266,8 @@ def _resolve_gpu_memory():
     # Exactly one GPU is an unambiguous device to budget against. Zero GPUs (a
     # cpu build) or two or more answer None; the caller reads the device of a
     # load that runs on one of them through discover.load_device_memory_isolated.
-    if len(gpus) != 1:
+    # An accelerator (BLAS) has no memory of its own to report.
+    if len(gpus) != 1 or int(type_fn(gpus[0])) == GGML_DEV_TYPE_ACCEL:
         return None
     return (gpus[0], mem_fn)
 

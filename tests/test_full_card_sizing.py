@@ -124,6 +124,45 @@ def test_an_unanswered_probe_still_counts_as_unmeasured(tmp_path, card, monkeypa
     assert b.last_gpu_sizing["mode"] == "unmeasurable"
 
 
+def test_a_layer_count_set_by_hand_blames_no_other_localm(tmp_path, card, capsys):
+    card.probe, card.peers = (2 * GB, 12 * GB), [_peer()]
+    b = _backend(tmp_path)
+    b.n_gpu_layers = 10
+
+    assert b._effective_gpu_layers() == 10
+    b._check_vram()
+
+    assert "another LocaLM" in " ".join(capsys.readouterr().out.split())
+    assert b.held_by is None
+
+
+def test_no_room_forgets_an_earlier_video_memory_budget(tmp_path, card):
+    GgufBackend._idle_cap_thread.note = (1, 2, "earlier")
+
+    assert GgufBackend._free_vram_bytes() == 0
+
+    assert GgufBackend._idle_cap_thread.note is None
+
+
+@pytest.mark.parametrize("kind, expected", [
+    (_loader.GGML_DEV_TYPE_GPU, True),
+    (_loader.GGML_DEV_TYPE_ACCEL, False),
+])
+def test_an_accelerator_alone_is_no_graphics_card(monkeypatch, kind, expected):
+    def function(result):
+        def call(*args):
+            return result
+        return call
+
+    fakes = {"ggml_backend_dev_count": function(1), "ggml_backend_dev_get": function(7),
+             "ggml_backend_dev_type": function(kind),
+             "ggml_backend_dev_memory": function(None)}
+    monkeypatch.setattr(_loader, "_ggml_dev_handles", lambda: [])
+    monkeypatch.setattr(_loader, "_ggml_sym", lambda handles, name: fakes[name])
+
+    assert (_loader._resolve_gpu_memory() is not None) is expected
+
+
 @pytest.mark.parametrize("free, total, expected", [
     (0, 0, _loader.NO_ROOM),
     (5, 0, None),

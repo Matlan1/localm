@@ -2375,7 +2375,7 @@ export function toastLoadResult(res, model, head = t("models.switch.doneToast", 
     if (moeText) parts.push(moeText);
     toast(`${head} (${t("models.switch.slower", { parts: parts.join("; ") })}${extra})${held}`, true);
   } else if (res && res.degraded && moeText) {
-    toast(`${head} (${moeText}${extra})`, !!extra);
+    toast(`${head} (${moeText}${extra})${held}`, !!extra);
   } else if (res && (res.mmap_ram_short || readBeyond || readFailed) && res.mmap_note) {
     toast(`${head} (${res.mmap_note})`, true);
   } else if (fromDisk) {

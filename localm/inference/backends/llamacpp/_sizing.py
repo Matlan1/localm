@@ -640,7 +640,6 @@ class VramSizingMixin:
                 cls._no_room_thread.seen = True
                 _dbg.debug("free-vram read: the runtime answers 0 of 0 bytes, "
                            "counted as no free video memory")
-                return 0
             if mem is None:
                 from localm.discover import load_device_memory_isolated
                 mem = load_device_memory_isolated()
@@ -2077,9 +2076,11 @@ class VramSizingMixin:
         per-layer expert bytes are memoised per instance."""
         return self._vram_model_bytes(self._load_n_cpu_moe())
 
-    # ``{"port", "model"}`` of the other LocaLM that :meth:`_vram_holder_hint`
-    # last named for this load, else None.
+    # ``{"port", "model"}`` of the other LocaLM that pushed the last automatic
+    # placement off the card, else None.
     held_by: Optional[dict] = None
+    # The same of the other LocaLM the last :meth:`_vram_holder_hint` named.
+    _named_peer: Optional[dict] = None
 
     def _vram_holder_hint(self) -> str:
         """Best-effort: name a concrete live sibling localm instance holding
@@ -2087,7 +2088,7 @@ class VramSizingMixin:
         instances directly (``localm.gpu_registry``) - instead of the generic
         "another GPU app" text. Falls back to the generic text when no peer is
         found or the lookup itself fails; purely a diagnostic, never
-        load-blocking.
+        load-blocking. A named other instance is kept in ``_named_peer``.
 
         ``gpu_registry.list_gpu_peers()`` always excludes THIS process
         (matched by pid), so ``holder`` below is always a genuinely different
@@ -2096,6 +2097,7 @@ class VramSizingMixin:
         status explains it (e.g. this server has another model resident while
         loading a second one). A native media runtime this process holds loaded
         (``localm.vram.loaded_native_media_runtimes``) is named before either."""
+        self._named_peer = None
         try:
             from localm.vram import loaded_native_media_runtimes
             media = loaded_native_media_runtimes()
@@ -2119,7 +2121,7 @@ class VramSizingMixin:
                 None,
             )
             if holder is not None:
-                self.held_by = {"port": holder.get("port"), "model": holder.get("model")}
+                self._named_peer = {"port": holder.get("port"), "model": holder.get("model")}
                 return (f"another LocaLM on this computer (port {holder.get('port')}, "
                         f"'{holder.get('model')}') holds the graphics card.")
             self_entry = gpu_registry.own_status()
@@ -4078,6 +4080,7 @@ class VramSizingMixin:
         total = budget.total
         if budget.free == 0 and getattr(self._no_room_thread, "seen", False):
             hint = self._vram_holder_hint().rstrip(".")
+            self.held_by = self._named_peer
             return (f"the graphics runtime reads no free video memory on this card "
                     f"(0 of 0 bytes: it is full, or its driver does not answer; it is read "
                     f"again at the next load) - {hint}"), False
@@ -4123,6 +4126,7 @@ class VramSizingMixin:
         if (total is not None and budget.free < total
                 and budget.model + budget.kv > budget.free):
             hint = self._vram_holder_hint().rstrip(".")
+            self.held_by = self._named_peer
             return (f"only {budget.free / 1024**3:.1f} of {total / 1024**3:.1f} "
                     f"GB free - {hint}"), True
         if (budget.split_devices >= 2
