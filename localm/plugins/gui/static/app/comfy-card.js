@@ -18,6 +18,7 @@ const OFFERS = {
   redirect: ["=api_url"],
   noStart: ["folder", "own", "again"],
   ended: ["=launch_cmd", "again"],
+  stopped: ["again"],
   cannotStart: ["=launch_cmd"],
   tooSlow: ["again", "=comfy_launch_timeout"],
 };

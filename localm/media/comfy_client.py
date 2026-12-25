@@ -1548,6 +1548,23 @@ def _take_spawned(api_url: str):
         return _spawned_procs.pop(api_url, None)
 
 
+def _left_running(pid: Optional[int], since: float) -> bool:
+    """True when the start file that ran as *pid* from *since* (epoch seconds) on and has ended left
+    a program running: on POSIX a member of its process group, on Windows a process it started.
+    False when that cannot be read."""
+    if not isinstance(pid, int) or pid <= 1:
+        return False
+    try:
+        if os.name != "nt":
+            os.killpg(pid, 0)
+            return True
+        import psutil
+        return any(p.info["ppid"] == pid and (p.info["create_time"] or 0) >= since - 1
+                   for p in psutil.process_iter(["ppid", "create_time"]))
+    except Exception:
+        return False
+
+
 def stop_all_spawned_comfy() -> int:
     """Stop every ComfyUI instance localm itself launched - image/music/video
     can each point at a different api_url, so this is the "all of them" form
@@ -2090,14 +2107,16 @@ def stop_recorded_comfy(*, skip_live_owner: bool = False) -> list[tuple[str, boo
                             "was stopped.", True))
             continue
         _remember_spawned(api_url, handle)
-        ok, message = stop_comfy(api_url)
-        if ok and not handle.gone_within(_ADOPTED_EXIT_WAIT_S):
-            ok, message = False, (f"Asked the ComfyUI localm launched (process {pid}) "
-                                  "to stop, but it is still running.")
-        if ok:
-            rec.drop(record)
-        else:
-            rec.restore(record)
+        rec.drop(record)   # before the stop: a localm process waiting for this start reads it
+        ok = False
+        try:
+            ok, message = stop_comfy(api_url)
+            if ok and not handle.gone_within(_ADOPTED_EXIT_WAIT_S):
+                ok, message = False, (f"Asked the ComfyUI localm launched (process {pid}) "
+                                      "to stop, but it is still running.")
+        finally:
+            if not ok:
+                rec.restore(record)
         results.append((api_url, ok, message, True))
     return results
 
@@ -2297,8 +2316,8 @@ class ComfyNotRunning(str):
     says it in its own words. ``facts`` holds ``reason``: ``held`` (the port is taken),
     ``unsettled`` (localm's own ComfyUI is not whole), ``redirect``, ``noStart`` (nothing to
     start it with; ``folder`` is the one that was searched, ``starters`` the file names looked
-    for), ``ended`` (the start file stopped at once with ``code``), ``cannotStart`` (``command``)
-    or ``tooSlow`` (no answer after ``seconds``); ``own`` says that it was localm's own ComfyUI.
+    for), ``ended`` (the start file stopped with the error ``code``), ``stopped`` (localm stopped it
+    before it answered), ``cannotStart`` (``command``) or ``tooSlow`` (no answer after ``seconds``); ``own`` says that it was localm's own ComfyUI.
     It also has ``api_url``, and ``detail`` with the error or the end of ComfyUI's output where
     there is one."""
 
@@ -2521,6 +2540,8 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
             "noStart", api_url, folder=str(workdir or ""),
             starters=list(_LAUNCHER_NAMES_WIN if os.name == "nt" else _LAUNCHER_NAMES_POSIX))
 
+    own = launch_cmd == managed_launch_cmd
+
     # Honour the configurable timeout when the caller did not pin one (see
     # comfy_launch_wait_seconds). The 30s floor applies unconditionally, even
     # to an explicitly-passed wait_seconds.
@@ -2601,6 +2622,7 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
         _popen_kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         _popen_kw["start_new_session"] = True
+    began = _t.time()
     try:
         proc = procs.start(argv, purpose="comfyui", cwd=workdir,
                          env=comfy_child_env(cfg),
@@ -2612,18 +2634,31 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
         _proc_pid = getattr(proc, "pid", None)
         _record_outcomes[api_url] = (
             _proc_pid, *comfy_launch_record.write_record(api_url, _proc_pid))
-        _t.sleep(0.5)
-        if proc.poll() is not None and proc.returncode != 0:
+        def _ended() -> Optional[ComfyNotRunning]:
+            """Why ComfyUI cannot come up when its start file has stopped, else None. Code 0 and a
+            start file that left a program running say nothing: ComfyUI may still come up."""
+            if proc.poll() is None or proc.returncode == 0 or _left_running(_proc_pid, began):
+                return None
+            with _spawned_lock:
+                stopped = _spawned_procs.get(api_url) is not proc
+            # A stop from another localm process removes the launch record.
+            if stopped or (_record_outcomes[api_url][1] and comfy_launch_record.read_record(api_url) is None):
+                _take_spawned(api_url)
+                return ComfyNotRunning("ComfyUI was stopped before it had finished starting.", "stopped", api_url)
             _take_spawned(api_url)         # it died; drop the dead handle
             comfy_launch_record.drop_pid(api_url, _proc_pid)
             detail = _launch_log_tail(launch_log_path)
-            return False, ComfyNotRunning(
-                f"ComfyUI launcher exited immediately with code {proc.returncode}."
+            return ComfyNotRunning(
+                f"ComfyUI launcher exited with code {proc.returncode}."
                 + (f" Its captured output:\n{detail}" if detail else ""),
-                "ended", api_url, code=proc.returncode, detail=detail, own=launch_cmd == managed_launch_cmd)
+                "ended", api_url, code=proc.returncode, detail=detail, own=own)
+
+        _t.sleep(0.5)
+        if ended := _ended():
+            return False, ended
     except Exception as e:
         return False, ComfyNotRunning(f"Could not launch ComfyUI ({launch_cmd}): {e}", "cannotStart", api_url,
-                                      command=str(launch_cmd), detail=str(e), own=launch_cmd == managed_launch_cmd)
+                                      command=str(launch_cmd), detail=str(e), own=own)
     finally:
         # Close the PARENT's copy of the log handle on every path: the child
         # inherited its own dup'd descriptor, so leaving this open would leak a
@@ -2638,6 +2673,8 @@ def _launch_and_wait(api_url: str, launch_cmd: Optional[str],
         if _comfy_alive(api_url):
             mark_comfy_alive(api_url)
             return True, "ComfyUI is up."
+        if ended := _ended():
+            return False, ended
         elapsed = wait_seconds - (deadline - _t.monotonic())
         if elapsed - last_said >= 15:
             _say(f"Waiting for ComfyUI… ({int(elapsed)}s)")
