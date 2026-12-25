@@ -308,10 +308,10 @@ Change these with `localm config`. Most are for [LocaLM's own ComfyUI](managed-c
 
 | Setting | What it does | Default |
 |---|---|---|
-| **ComfyUI launch timeout (s)**<br>`comfy_launch_timeout` | Seconds to wait for ComfyUI after launching. A ZLUDA/ROCm cold start can take minutes. | `300` (at least 30) |
-| **Suppress ComfyUI's web page on launch**<br>`comfy_disable_auto_launch` | Keep a ComfyUI that localm starts headless instead of opening its browser tab. Adds --disable-auto-launch to the launch command, so a launcher script must pass its arguments on. Off by default. | `off` |
-| **Fix ComfyUI ACE-Step \_\_func\_\_ crash (in-memory)**<br>`comfy_func_shim` | Works around a known crash in ComfyUI's own ACE-Step audio nodes (not localm's native music backend). Off by default. Patches in memory only a ComfyUI localm starts; writes nothing to your install. | `off` |
-| **Split media across GPUs (experimental)**<br>`comfy_gpu_placement` | EXPERIMENTAL, off by default. When Split across GPUs (Model, Live tuning) names two or more GPUs, puts text encoder and VAE on a second card. Single-GPU setups are unaffected. Needs a recent ComfyUI. | `off` |
+| **ComfyUI launch timeout (s)**<br>`comfy_launch_timeout` | Seconds ComfyUI may take to start before LocaLM gives up. The first start with an AMD card can take minutes. | `300` (at least 30) |
+| **Suppress ComfyUI's web page on launch**<br>`comfy_disable_auto_launch` | Starts ComfyUI without opening its web page, when LocaLM starts it. Your own launch script must pass its arguments on. Off by default. | `off` |
+| **Fix ComfyUI ACE-Step \_\_func\_\_ crash (in-memory)**<br>`comfy_func_shim` | Turn it on if ACE-Step music in ComfyUI stops with a \_\_func\_\_ error. Only for a ComfyUI that LocaLM starts. Your files are not changed. Off by default. | `off` |
+| **Split media across GPUs (experimental)**<br>`comfy_gpu_placement` | Experimental, off by default. Puts the text encoder and the VAE on a second graphics card, if you chose two or more under "Split across GPUs". Needs a recent ComfyUI. Single-GPU setups are unaffected. | `off` |
 | **ComfyUI to use**<br>`comfy_target` | LocaLM's own is installed under the localm data folder with the button "Set up localm's own ComfyUI". Mine always uses your own ComfyUI, even when LocaLM has one. Choices: LocaLM's own (`own`), Mine (`user`). | `own` |
 
 ### Images, music and video
@@ -322,13 +322,13 @@ The folders, the launch command and the address of a ComfyUI are for your own on
 
 | Setting | What it does | Default |
 |---|---|---|
-| **ComfyUI folder**<br>`workdir`<br>*admin* | This plugin's ComfyUI install folder. Blank uses the shared default. Not used while localm's own ComfyUI is installed and in use. | `comfy_workdir`: none |
-| **ComfyUI launch command**<br>`launch_cmd`<br>*admin* | Command that starts ComfyUI. Blank uses the shared one, or else one found in the ComfyUI folder. Not used while LocaLM's own ComfyUI is installed and in use. | `comfy_launch_cmd`: found in the ComfyUI folder |
-| **ComfyUI API URL**<br>`api_url`<br>*admin* | Where this plugin's ComfyUI listens. Blank uses the shared default. Not used while localm's own ComfyUI is installed and in use. | `comfy_api_url`: port 8188 on this computer |
-| **ComfyUI output folder**<br>`output_dir`<br>*admin* | For removing your ComfyUI's copy (the toggle, or privacy mode). Blank uses the shared value, else the output folder inside the ComfyUI folder. localm's own ComfyUI always uses its own. | `comfy_output_dir`: `output` in the ComfyUI folder |
-| **Media VRAM swap**<br>`swap_policy` | Whether the chat model is unloaded meanwhile. Automatic keeps it if both fit. Choices: Automatic (`auto`), Always (`always`), Never (`never`). | `model_swap_policy`: `auto` |
-| **Remove ComfyUI's copy after generating**<br>`delete_outputs` | Delete ComfyUI's own copy once localm saved its own. Off = keep; privacy mode forces it on. | `comfy_delete_outputs`: `off` |
-| **Reload chat model after generating**<br>`reload_after` | Free this backend's VRAM and reload the chat model after a gen. | `reload_llm_after_imagine`: `on` |
+| **ComfyUI folder**<br>`workdir`<br>*admin* | The folder of your ComfyUI, from which LocaLM starts it. Blank uses the shared one. Not used while LocaLM's own ComfyUI is installed and in use. | `comfy_workdir`: none |
+| **ComfyUI launch command**<br>`launch_cmd`<br>*admin* | The script or command that starts your ComfyUI. Blank uses the shared one, else one found in the ComfyUI folder. Not used while LocaLM's own ComfyUI is installed and in use. | `comfy_launch_cmd`: found in the ComfyUI folder |
+| **ComfyUI API URL**<br>`api_url`<br>*admin* | The address of your ComfyUI. Blank uses the shared one, else FLUX_API_URL, else http://127.0.0.1:8188. Not used while LocaLM's own ComfyUI is installed and in use. | `comfy_api_url`: port 8188 on this computer |
+| **ComfyUI output folder**<br>`output_dir`<br>*admin* | Where your ComfyUI saves its results. LocaLM needs it only to remove ComfyUI's copy. Blank uses the shared value, else the output folder in ComfyUI. | `comfy_output_dir`: `output` in the ComfyUI folder |
+| **Media VRAM swap**<br>`swap_policy` | Whether the chat model is unloaded to make room on the graphics card: "Automatic" (only if both do not fit), "Always" or "Never". With "Never" it can be slow or fail. Choices: Automatic (`auto`), Always (`always`), Never (`never`). | `model_swap_policy`: `auto` |
+| **Remove ComfyUI's copy after generating**<br>`delete_outputs` | Removes ComfyUI's own copy and its history entry after LocaLM has saved its own. Off by default; privacy mode always does it. | `comfy_delete_outputs`: `off` |
+| **Reload chat model after generating**<br>`reload_after` | Loads the chat model again as soon as everything is done. Off: only with your next message. Turn it off if you make many in a row. | `reload_llm_after_imagine`: `on` |
 | `workflow` | The ComfyUI workflow this plugin uses, by name. On the page you choose it on the plugin's own page. | the one that comes with LocaLM |
 | `use_config_from` | Takes over the settings of another of the three plugins: `image`, `music` or `video`. | its own settings |
 
@@ -338,52 +338,52 @@ The folders, the launch command and the address of a ComfyUI are for your own on
 
 | Setting | What it does | Default |
 |---|---|---|
-| **Generation backend**<br>`backend` | Built in is stable-diffusion.cpp. Automatic uses ComfyUI when it is set up, else the built-in one. Choices: Automatic (`auto`), Built in (`native`), ComfyUI (`comfy`). | `auto` |
-| **Native model**<br>`native_model`<br>*admin* | Registered name or file path: a full checkpoint, or a diffusion model (encoders and VAE from the native fields, else your registered models). Blank uses the recommended model once downloaded. | the recommended one, once downloaded |
-| **Native runtime**<br>`native_runtime` | stable-diffusion.cpp build to use. Automatic installs the recommended build for this machine, keeps an installed GPU build, and uses the CPU build only when no GPU build can be installed or loaded. Choices: Automatic (`auto`), `cpu`, `vulkan`, `cuda`, `rocm`, `metal`. | `auto` |
-| **Native sampling steps**<br>`native_steps` | Blank: a model that localm offers for download runs with its own number of steps, any other with the number recommended for its family, else with stable-diffusion.cpp's default. | fits the model |
-| **Native CFG scale**<br>`native_cfg_scale` | Blank: a model that localm offers for download runs with its own CFG scale, any other with the one recommended for its family, else with stable-diffusion.cpp's default (7.0). | fits the model |
-| **Native sampler**<br>`native_sample_method` | e.g. euler, euler_a, dpm++2m, lcm. Blank uses the model's default. | fits the model |
-| **Native VAE**<br>`native_vae`<br>*admin* | Turns what the model computes into visible pixels. Registered name or file path. Blank uses the one that fits. | found in your list, if the model needs one |
-| **Native T5-XXL text encoder**<br>`native_t5xxl`<br>*admin* | Optional (FLUX, SD3, Chroma, Hunyuan Video). Wan video models take their umt5-xxl encoder here. | found in your list, if the model needs one |
-| **Native LLM text encoder**<br>`native_llm`<br>*admin* | Optional (Z-Image, Qwen Image, FLUX.2, Ovis, Anima, ERNIE, Hunyuan Video). | found in your list, if the model needs one |
+| **Generation backend**<br>`backend` | "Built in" is the engine inside LocaLM (stable-diffusion.cpp), "ComfyUI" is ComfyUI. "Automatic" uses ComfyUI if it is set up, else the built-in one. Choices: Automatic (`auto`), Built in (`native`), ComfyUI (`comfy`). | `auto` |
+| **Native model**<br>`native_model`<br>*admin* | A complete checkpoint or a diffusion model: a name from your list or a file path. Missing parts come from the settings here or your list. Blank uses the recommended model once downloaded. | the recommended one, once downloaded |
+| **Native runtime**<br>`native_runtime` | Which build of the engine (stable-diffusion.cpp) runs. "Automatic" picks one for your graphics card and uses the CPU only if no build works on the card. Choices: Automatic (`auto`), `cpu`, `vulkan`, `cuda`, `rocm`, `metal`. | `auto` |
+| **Native sampling steps**<br>`native_steps` | How many steps one image or video takes. More steps take longer. Blank uses what is recommended for the model. | fits the model |
+| **Native CFG scale**<br>`native_cfg_scale` | How closely the result follows the prompt. At 1.0 the negative prompt has no effect. Blank uses what is recommended for the model. | fits the model |
+| **Native sampler**<br>`native_sample_method` | The sampler, which turns noise into the image or video, such as euler, euler_a, dpm++2m or lcm. Blank uses the model's default. | fits the model |
+| **Native VAE**<br>`native_vae`<br>*admin* | VAE file: it turns the model's result into visible pixels. A name from your list or a file path. Blank uses the one that fits. | found in your list, if the model needs one |
+| **Native T5-XXL text encoder**<br>`native_t5xxl`<br>*admin* | T5-XXL file for FLUX, SD3, Chroma and Hunyuan Video. For Wan, the umt5-xxl file. Blank uses the one inside the model, else a fitting one from your list. | found in your list, if the model needs one |
+| **Native LLM text encoder**<br>`native_llm`<br>*admin* | Language model that Z-Image, Qwen Image, FLUX.2, Ovis, Anima, ERNIE and Hunyuan Video use as text encoder. Blank looks for a fitting one in your list. | found in your list, if the model needs one |
 
 ### Images
 
 | Setting | What it does | Default |
 |---|---|---|
-| **Embed generation parameters in the PNG**<br>`native_embed_params` | On: the prompt, seed and settings are saved in each image the built-in generator makes and can be imported again. Anyone who gets the image can read them. Never in privacy mode, which is the default. | `off` |
-| **Native CLIP-L text encoder**<br>`native_clip_l`<br>*admin* | Optional (SD1, SDXL, FLUX, SD3; for SD2, its OpenCLIP-H encoder). | found in your list, if the model needs one |
-| **Native CLIP-G text encoder**<br>`native_clip_g`<br>*admin* | Optional (SDXL, SD3). | found in your list, if the model needs one |
-| **Fast GGUF dequant (fp16)**<br>`fast_dequant` | Rewrite a slow float32 Flux GGUF dequant to fp16/bf16 on submit. | `comfy_fast_dequant`: `on` |
+| **Embed generation parameters in the PNG**<br>`native_embed_params` | Writes the prompt, seed and settings into each PNG from the built-in generator, so you can load them again. Anyone who gets the image can read them. Never in privacy mode, the default. | `off` |
+| **Native CLIP-L text encoder**<br>`native_clip_l`<br>*admin* | CLIP-L file for SD1, SDXL, FLUX and SD3. For SD2, its OpenCLIP-H file. Blank uses the one inside the model, else a fitting one from your list. | found in your list, if the model needs one |
+| **Native CLIP-G text encoder**<br>`native_clip_g`<br>*admin* | CLIP-G file for SDXL and SD3. Blank uses the one inside the model, else a fitting one from your list. | found in your list, if the model needs one |
+| **Fast GGUF dequant (fp16)**<br>`fast_dequant` | If a workflow asks for the slow float32 setting for a GGUF model, LocaLM changes it to the model's fast one (fp16/bf16). On small cards this is often much faster. | `comfy_fast_dequant`: `on` |
 
 ### Music and video
 
 | Setting | What it does | Default |
 |---|---|---|
-| **Model weight dtype**<br>`float_type` | ComfyUI only: the dtype the diffusion model's weights load in. No effect on a workflow that loads a full checkpoint or a GGUF model. Choices: As the workflow says (`default`), `fp8_e4m3fn`, `fp8_e4m3fn_fast`, `fp8_e5m2`. | `comfy_float_type`: as in the workflow |
+| **Model weight dtype**<br>`float_type` | ComfyUI only: the precision the music or video model is loaded with. fp8 needs less memory. No effect on workflows with a complete checkpoint or a GGUF model. Choices: As the workflow says (`default`), `fp8_e4m3fn`, `fp8_e4m3fn_fast`, `fp8_e5m2`. | `comfy_float_type`: as in the workflow |
 
 ### Video
 
 | Setting | What it does | Default |
 |---|---|---|
-| **Native flow shift**<br>`native_flow_shift` | A technical adjustment for video models such as Wan or Hunyuan Video. Blank uses the recommended value if LocaLM knows the model, otherwise the runtime's default. | fits the model |
-| **Native CLIP vision encoder**<br>`native_clip_vision`<br>*admin* | Reads the start picture for Wan 2.1 image-to-video models. Registered name or file path. Blank picks a registered one; if there is none, the job fails. | found in your list, if the model needs one |
-| **Native high-noise model**<br>`native_high_noise_model`<br>*admin* | Optional (Wan 2.2 A14B): the high-noise half of the model pair, run for the first steps. Native model must then name the low-noise half. | none |
-| **Native high-noise boundary**<br>`native_moe_boundary` | With a high-noise model: the low-noise model takes over once the noise level drops under this value (0 to 1). Blank uses stable-diffusion.cpp's 0.875. | `0.875` |
+| **Native flow shift**<br>`native_flow_shift` | Flow shift of the model, a fine adjustment for video models such as Wan or Hunyuan Video. Blank uses the recommended value if LocaLM knows the model. | fits the model |
+| **Native CLIP vision encoder**<br>`native_clip_vision`<br>*admin* | CLIP vision file for Wan 2.1 models that start from a picture: a name from your list or a file path. Blank picks one from your list; if there is none, the job fails. | found in your list, if the model needs one |
+| **Native high-noise model**<br>`native_high_noise_model`<br>*admin* | The high-noise file of Wan 2.2 A14B, used for the first steps. "Native model" is then the low-noise file. | none |
+| **Native high-noise boundary**<br>`native_moe_boundary` | From 0 to 1: when the noise drops under this value, the "Native model" (low-noise) file takes over. Blank uses 0.875. No effect if High Noise steps are entered on the "Video" page. | `0.875` |
 
 ### Music
 
 | Setting | What it does | Default |
 |---|---|---|
-| **Music backend**<br>`backend` | The built-in generator is ACE-Step. Automatic uses ComfyUI when it is set up, else the built-in one. Choices: Automatic (`auto`), Built in (`native`), ComfyUI (`comfy`). | `auto` |
-| **Native runtime**<br>`native_runtime` | What the built-in music generator runs on. Automatic picks the best for this computer and, if that fails, tries Vulkan, then the CPU. Only for ACE-Step 1.5. Choices: Automatic (`auto`), `cuda`, `vulkan`, `cpu`, `metal`. | `auto` |
-| **Native diffusion model**<br>`native_dit`<br>*admin* | ACE-Step diffusion model (registered name or file path). Blank uses the default, which the Music page downloads. | the downloaded one |
-| **Native text encoder**<br>`native_text_encoder`<br>*admin* | ACE-Step text encoder (registered name or file path). Blank uses the default, or for ACE-Step v1 the one found for the model. | the downloaded one |
-| **Native VAE**<br>`native_vae`<br>*admin* | ACE-Step VAE (registered name or file path). Blank uses the default. | the downloaded one |
-| **Native planner**<br>`native_lm`<br>*admin* | The small language model that plans the song. Registered name or file path. Blank uses the default. Not used by ACE-Step v1. | the downloaded one |
-| **Native 1.5 variant**<br>`native_variant` | For an ACE-Step 1.5 .safetensors diffusion model without its config.json: turbo, or base (also for SFT models). Choices: As the model file says (`config`), `turbo`, `base`. | `config` |
-| **Native vocoder**<br>`native_vocoder`<br>*admin* | ACE-Step v1 vocoder (registered name or file path). Blank finds it in the model's folder or among the registered models. Must be blank for ACE-Step 1.5. | found beside the model or in your list |
+| **Music backend**<br>`backend` | "Built in" is the engine inside LocaLM (ACE-Step), "ComfyUI" is ComfyUI. "Automatic" uses ComfyUI if it is set up, else the built-in one. Choices: Automatic (`auto`), Built in (`native`), ComfyUI (`comfy`). | `auto` |
+| **Native runtime**<br>`native_runtime` | What the built-in music engine runs on. "Automatic" picks the best for this computer and, if that fails, tries Vulkan, then the CPU. Only for ACE-Step 1.5. Choices: Automatic (`auto`), `cuda`, `vulkan`, `cpu`, `metal`. | `auto` |
+| **Native diffusion model**<br>`native_dit`<br>*admin* | The ACE-Step diffusion model: a name from your list or a file path. Blank uses the default, which you can download on the "Music" page. | the downloaded one |
+| **Native text encoder**<br>`native_text_encoder`<br>*admin* | The ACE-Step text encoder, which reads the music description: a name from your list or a file path. Blank uses the default; for ACE-Step v1, the one found for the model. | the downloaded one |
+| **Native VAE**<br>`native_vae`<br>*admin* | The ACE-Step VAE, which turns the model's result into sound: a name from your list or a file path. Blank uses the default. | the downloaded one |
+| **Native planner**<br>`native_lm`<br>*admin* | The small language model that plans the song: a name from your list or a file path. Blank uses the default. Not used by ACE-Step v1. | the downloaded one |
+| **Native 1.5 variant**<br>`native_variant` | For an ACE-Step 1.5 .safetensors model without its config.json: turbo, or base (also for SFT models). "As the model file says" reads the file. Choices: As the model file says (`config`), `turbo`, `base`. | `config` |
+| **Native vocoder**<br>`native_vocoder`<br>*admin* | Vocoder file for ACE-Step v1: a name from your list or a file path. Blank looks for a fitting one. Must be blank for ACE-Step 1.5. | found beside the model or in your list |
 
 ## Privacy & data
 

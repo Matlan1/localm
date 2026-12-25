@@ -1316,8 +1316,8 @@ CORE_FIELDS: list = [
                  group="Media", owner="image", tier=Tier.OWNER),
     SettingField("comfy_launch_timeout", Widget.NUMBER,
                  "ComfyUI launch timeout (s)",
-                 "Seconds to wait for ComfyUI after launching. A ZLUDA/ROCm cold "
-                 "start can take minutes.",
+                 "Seconds ComfyUI may take to start before LocaLM gives up. The first start with "
+                 "an AMD card can take minutes.",
                  group="Media", owner="image", min=30, step=30, tier=Tier.CONFIG_WRITE),
     SettingField("comfy_output_dir", Widget.FOLDER, "ComfyUI output folder",
                  "Your ComfyUI's output folder, for removing its copy (the toggle, or "
@@ -1344,9 +1344,8 @@ CORE_FIELDS: list = [
     # setting.
     SettingField("comfy_disable_auto_launch", Widget.TOGGLE,
                  "Suppress ComfyUI's web page on launch",
-                 "Keep a ComfyUI that localm starts headless instead of opening its "
-                 "browser tab. Adds --disable-auto-launch to the launch command, so a "
-                 "launcher script must pass its arguments on. Off by default.",
+                 "Starts ComfyUI without opening its web page, when LocaLM starts it. Your own "
+                 "launch script must pass its arguments on. Off by default.",
                  group="Media", owner="image", tier=Tier.CONFIG_WRITE),
     # Reactive fix for an upstream ComfyUI core regression that crashes native
     # ACE-Step audio with "'function' object has no attribute
@@ -1356,10 +1355,8 @@ CORE_FIELDS: list = [
     # self-expires once ComfyUI ships its own fix.
     SettingField("comfy_func_shim", Widget.TOGGLE,
                  "Fix ComfyUI ACE-Step __func__ crash (in-memory)",
-                 "Works around a known crash in ComfyUI's own ACE-Step audio nodes "
-                 "(not localm's native music backend). Off by default. Patches in "
-                 "memory only a ComfyUI localm starts; writes nothing to your "
-                 "install.",
+                 "Turn it on if ACE-Step music in ComfyUI stops with a __func__ error. Only for a "
+                 "ComfyUI that LocaLM starts. Your files are not changed. Off by default.",
                  group="Media", owner="image", tier=Tier.CONFIG_WRITE),
     # Per-component placement needs a ComfyUI that offers the multigpu
     # Select*Device nodes - localm's own managed ComfyUI has them, and an older
@@ -1371,10 +1368,9 @@ CORE_FIELDS: list = [
                  # The help must keep BOTH halves: that placement is not promised
                  # everywhere, and that single-GPU setups are unaffected. See
                  # test_placement_help_still_states_the_two_gpu_precondition.
-                 "EXPERIMENTAL, off by default. When Split across GPUs (Model, Live "
-                 "tuning) names two or more GPUs, puts text encoder and VAE on a "
-                 "second card. Single-GPU setups are unaffected. Needs a recent "
-                 "ComfyUI.",
+                 "Experimental, off by default. Puts the text encoder and the VAE on a second "
+                 "graphics card, if you chose two or more under \"Split across GPUs\". Needs a "
+                 "recent ComfyUI. Single-GPU setups are unaffected.",
                  group="Media", owner="image", tier=Tier.CONFIG_WRITE),
     SettingField("reload_llm_after_imagine", Widget.TOGGLE,
                  "Reload chat model after generating",
@@ -2380,115 +2376,121 @@ _MUSIC_ONLY = ["music"]
 # Order = display order within each plugin subsection.
 MEDIA_PLUGIN_FIELDS: list = [
     MediaField("backend", ("backend",), "", Widget.SELECT, "Generation backend",
-               "Built in is stable-diffusion.cpp. Automatic uses ComfyUI when it is set up, else "
-               "the built-in one.",
+               "\"Built in\" is the engine inside LocaLM (stable-diffusion.cpp), \"ComfyUI\" is "
+               "ComfyUI. \"Automatic\" uses ComfyUI if it is set up, else the built-in one.",
                options=["auto", "native", "comfy"], plugins=_NATIVE, default="auto"),
     MediaField("native_model", ("native", "model"), "", Widget.TEXT,
                "Native model",
-               "Registered name or file path: a full checkpoint, or a diffusion model "
-               "(encoders and VAE from the native fields, else your registered "
-               "models). Blank uses the recommended model once downloaded.",
+               "A complete checkpoint or a diffusion model: a name from your list or a file path. "
+               "Missing parts come from the settings here or your list. Blank uses the "
+               "recommended model once downloaded.",
                plugins=_NATIVE, admin_only=True),
     MediaField("native_runtime", ("native", "runtime"), "", Widget.SELECT,
                "Native runtime",
-               "stable-diffusion.cpp build to use. Automatic installs the recommended build for "
-               "this machine, keeps an installed GPU build, and uses the CPU build only when no "
-               "GPU build can be installed or loaded.",
+               "Which build of the engine (stable-diffusion.cpp) runs. \"Automatic\" picks one "
+               "for your graphics card and uses the CPU only if no build works on the card.",
                options=["auto", "cpu", "vulkan", "cuda", "rocm", "metal"],
                plugins=_NATIVE, default="auto"),
     MediaField("native_steps", ("native", "steps"), "", Widget.TEXT, "Native sampling steps",
-               "Blank: a model that localm offers for download runs with its own number of "
-               "steps, any other with the number recommended for its family, else with "
-               "stable-diffusion.cpp's default.",
+               "How many steps one image or video takes. More steps take longer. Blank uses what "
+               "is recommended for the model.",
                plugins=_NATIVE),
     MediaField("native_cfg_scale", ("native", "cfg_scale"), "", Widget.TEXT,
                "Native CFG scale",
-               "Blank: a model that localm offers for download runs with its own CFG scale, "
-               "any other with the one recommended for its family, else with "
-               "stable-diffusion.cpp's default (7.0).",
+               "How closely the result follows the prompt. At 1.0 the negative prompt has no "
+               "effect. Blank uses what is recommended for the model.",
                plugins=_NATIVE),
     MediaField("native_flow_shift", ("native", "flow_shift"), "", Widget.TEXT,
                "Native flow shift",
-               "A technical adjustment for video models such as Wan or Hunyuan Video. Blank uses "
-               "the recommended value if LocaLM knows the model, otherwise the runtime's default.", plugins=_VIDEO_ONLY),
+               "Flow shift of the model, a fine adjustment for video models such as Wan or "
+               "Hunyuan Video. Blank uses the recommended value if LocaLM knows the model.", plugins=_VIDEO_ONLY),
     MediaField("native_sample_method", ("native", "sample_method"), "", Widget.TEXT,
                "Native sampler",
-               "e.g. euler, euler_a, dpm++2m, lcm. Blank uses the model's default.",
+               "The sampler, which turns noise into the image or video, such as euler, euler_a, "
+               "dpm++2m or lcm. Blank uses the model's default.",
                plugins=_NATIVE),
     MediaField("native_embed_params", ("native", "embed_params"), "", Widget.TOGGLE,
                "Embed generation parameters in the PNG",
-               "On: the prompt, seed and settings are saved in each image the built-in generator "
-               "makes and can be imported again. Anyone who gets the image can read them. Never "
-               "in privacy mode, which is the default.",
+               "Writes the prompt, seed and settings into each PNG from the built-in generator, "
+               "so you can load them again. Anyone who gets the image can read them. Never in "
+               "privacy mode, the default.",
                plugins=_IMAGE_ONLY),
     MediaField("native_vae", ("native", "vae"), "", Widget.TEXT, "Native VAE",
-               "Turns what the model computes into visible pixels. Registered name or file path. "
-               "Blank uses the one that fits.", plugins=_NATIVE,
+               "VAE file: it turns the model's result into visible pixels. A name from your list "
+               "or a file path. Blank uses the one that fits.", plugins=_NATIVE,
                admin_only=True),
     MediaField("native_clip_l", ("native", "clip_l"), "", Widget.TEXT,
-               "Native CLIP-L text encoder", "Optional (SD1, SDXL, FLUX, SD3; for SD2, its OpenCLIP-H encoder).", plugins=_IMAGE_ONLY,
+               "Native CLIP-L text encoder", "CLIP-L file for SD1, SDXL, FLUX and SD3. For SD2, "
+                                             "its OpenCLIP-H file. Blank uses the one inside the "
+                                             "model, else a fitting one from your list.", plugins=_IMAGE_ONLY,
                admin_only=True),
     MediaField("native_clip_g", ("native", "clip_g"), "", Widget.TEXT,
-               "Native CLIP-G text encoder", "Optional (SDXL, SD3).", plugins=_IMAGE_ONLY,
+               "Native CLIP-G text encoder", "CLIP-G file for SDXL and SD3. Blank uses the one "
+                                             "inside the model, else a fitting one from your list.", plugins=_IMAGE_ONLY,
                admin_only=True),
     MediaField("native_t5xxl", ("native", "t5xxl"), "", Widget.TEXT,
                "Native T5-XXL text encoder",
-               "Optional (FLUX, SD3, Chroma, Hunyuan Video). Wan video models take "
-               "their umt5-xxl encoder here.",
+               "T5-XXL file for FLUX, SD3, Chroma and Hunyuan Video. For Wan, the umt5-xxl file. "
+               "Blank uses the one inside the model, else a fitting one from your list.",
                plugins=_NATIVE, admin_only=True),
     MediaField("native_llm", ("native", "llm"), "", Widget.TEXT,
-               "Native LLM text encoder", "Optional (Z-Image, Qwen Image, FLUX.2, Ovis, Anima, ERNIE, Hunyuan "
-                                          "Video).",
+               "Native LLM text encoder", "Language model that Z-Image, Qwen Image, FLUX.2, Ovis, "
+                                          "Anima, ERNIE and Hunyuan Video use as text encoder. "
+                                          "Blank looks for a fitting one in your list.",
                plugins=_NATIVE, admin_only=True),
     MediaField("native_clip_vision", ("native", "clip_vision"), "", Widget.TEXT,
-               "Native CLIP vision encoder", "Reads the start picture for Wan 2.1 image-to-video "
-                                             "models. Registered name or file path. Blank picks a "
-                                             "registered one; if there is none, the job fails.",
+               "Native CLIP vision encoder", "CLIP vision file for Wan 2.1 models that start from "
+                                             "a picture: a name from your list or a file path. "
+                                             "Blank picks one from your list; if there is none, "
+                                             "the job fails.",
                plugins=_VIDEO_ONLY, admin_only=True),
     MediaField("native_high_noise_model", ("native", "high_noise_model"), "", Widget.TEXT,
                "Native high-noise model",
-               "Optional (Wan 2.2 A14B): the high-noise half of the model pair, run for the first "
-               "steps. Native model must then name the low-noise half.",
+               "The high-noise file of Wan 2.2 A14B, used for the first steps. \"Native model\" "
+               "is then the low-noise file.",
                plugins=_VIDEO_ONLY, admin_only=True),
     MediaField("native_moe_boundary", ("native", "moe_boundary"), "", Widget.TEXT,
                "Native high-noise boundary",
-               "With a high-noise model: the low-noise model takes over once the noise level "
-               "drops under this value (0 to 1). Blank uses stable-diffusion.cpp's 0.875.",
+               "From 0 to 1: when the noise drops under this value, the \"Native model\" "
+               "(low-noise) file takes over. Blank uses 0.875. No effect if High Noise steps are "
+               "entered on the \"Video\" page.",
                plugins=_VIDEO_ONLY),
     MediaField("backend", ("backend",), "", Widget.SELECT, "Music backend",
-               "The built-in generator is ACE-Step. Automatic uses ComfyUI when it is set up, "
-               "else the built-in one.",
+               "\"Built in\" is the engine inside LocaLM (ACE-Step), \"ComfyUI\" is ComfyUI. "
+               "\"Automatic\" uses ComfyUI if it is set up, else the built-in one.",
                options=["auto", "native", "comfy"], plugins=_MUSIC_ONLY, default="auto"),
     MediaField("native_runtime", ("native", "runtime"), "", Widget.SELECT,
                "Native runtime",
-               "What the built-in music generator runs on. Automatic picks the best for this "
+               "What the built-in music engine runs on. \"Automatic\" picks the best for this "
                "computer and, if that fails, tries Vulkan, then the CPU. Only for ACE-Step 1.5.",
                options=["auto", "cuda", "vulkan", "cpu", "metal"],
                plugins=_MUSIC_ONLY, default="auto"),
     MediaField("native_dit", ("native", "dit"), "", Widget.TEXT,
                "Native diffusion model",
-               "ACE-Step diffusion model (registered name or file path). Blank "
-               "uses the default, which the Music page downloads.",
+               "The ACE-Step diffusion model: a name from your list or a file path. Blank uses "
+               "the default, which you can download on the \"Music\" page.",
                plugins=_MUSIC_ONLY, admin_only=True),
     MediaField("native_text_encoder", ("native", "text_encoder"), "", Widget.TEXT,
                "Native text encoder",
-               "ACE-Step text encoder (registered name or file path). Blank uses the default, or "
-               "for ACE-Step v1 the one found for the model.",
+               "The ACE-Step text encoder, which reads the music description: a name from your "
+               "list or a file path. Blank uses the default; for ACE-Step v1, the one found for "
+               "the model.",
                plugins=_MUSIC_ONLY, admin_only=True),
     MediaField("native_vae", ("native", "vae"), "", Widget.TEXT, "Native VAE",
-               "ACE-Step VAE (registered name or file path). Blank uses the default.",
+               "The ACE-Step VAE, which turns the model's result into sound: a name from your "
+               "list or a file path. Blank uses the default.",
                plugins=_MUSIC_ONLY, admin_only=True),
     MediaField("native_lm", ("native", "lm"), "", Widget.TEXT, "Native planner",
-               "The small language model that plans the song. Registered name or file path. Blank "
-               "uses the default. Not used by ACE-Step v1.",
+               "The small language model that plans the song: a name from your list or a file "
+               "path. Blank uses the default. Not used by ACE-Step v1.",
                plugins=_MUSIC_ONLY, admin_only=True),
     MediaField("native_variant", ("native", "variant"), "", Widget.SELECT, "Native 1.5 variant",
-               "For an ACE-Step 1.5 .safetensors diffusion model without its config.json: turbo, "
-               "or base (also for SFT models).",
+               "For an ACE-Step 1.5 .safetensors model without its config.json: turbo, or base "
+               "(also for SFT models). \"As the model file says\" reads the file.",
                options=["config", "turbo", "base"], plugins=_MUSIC_ONLY, default="config"),
     MediaField("native_vocoder", ("native", "vocoder"), "", Widget.TEXT, "Native vocoder",
-               "ACE-Step v1 vocoder (registered name or file path). Blank finds it in the model's "
-               "folder or among the registered models. Must be blank for ACE-Step 1.5.",
+               "Vocoder file for ACE-Step v1: a name from your list or a file path. Blank looks "
+               "for a fitting one. Must be blank for ACE-Step 1.5.",
                plugins=_MUSIC_ONLY, admin_only=True),
     # The per-plugin workdir WINS over the global comfy_workdir (scan.py returns
     # the per-plugin value first; image/backend.py and its music/video twins
@@ -2500,9 +2502,8 @@ MEDIA_PLUGIN_FIELDS: list = [
     # routes/config.py, which covers workdir alongside launch_cmd/api_url.
     MediaField("workdir", ("comfy", "workdir"), "comfy_workdir", Widget.FOLDER,
                "ComfyUI folder",
-               "This plugin's ComfyUI install folder. Blank uses the shared default. "
-               "Not used while localm's own ComfyUI is "
-               "installed and in use.",
+               "The folder of your ComfyUI, from which LocaLM starts it. Blank uses the shared "
+               "one. Not used while LocaLM's own ComfyUI is installed and in use.",
                admin_only=True),
     # launch_cmd is a shell command and api_url is a render target, so both
     # widen a trust boundary the same way the tts library/wasm_paths script-URL
@@ -2511,43 +2512,47 @@ MEDIA_PLUGIN_FIELDS: list = [
     # gate in set_media_config.
     MediaField("launch_cmd", ("comfy", "launch_cmd"), "comfy_launch_cmd", Widget.TEXT,
                "ComfyUI launch command",
-               "Command that starts ComfyUI. Blank uses the shared one, or else one found in the "
-               "ComfyUI folder. Not used while LocaLM's own ComfyUI is installed and in use.", admin_only=True),
+               "The script or command that starts your ComfyUI. Blank uses the shared one, else "
+               "one found in the ComfyUI folder. Not used while LocaLM's own ComfyUI is installed "
+               "and in use.", admin_only=True),
     MediaField("api_url", ("comfy", "api_url"), "comfy_api_url", Widget.TEXT,
                "ComfyUI API URL",
-               "Where this plugin's ComfyUI listens. Blank uses the shared default. "
-               "Not used while localm's own ComfyUI is "
-               "installed and in use.",
+               "The address of your ComfyUI. Blank uses the shared one, else FLUX_API_URL, else "
+               "http://127.0.0.1:8188. Not used while LocaLM's own ComfyUI is installed and in "
+               "use.",
                admin_only=True),
     MediaField("output_dir", ("comfy", "output_dir"), "comfy_output_dir", Widget.FOLDER,
                "ComfyUI output folder",
-               "For removing your ComfyUI's copy (the toggle, or privacy mode). Blank "
-               "uses the shared value, else the output folder inside the ComfyUI "
-               "folder. localm's own ComfyUI always uses its own.",
+               "Where your ComfyUI saves its results. LocaLM needs it only to remove ComfyUI's "
+               "copy. Blank uses the shared value, else the output folder in ComfyUI.",
                admin_only=True),
     # The swap_policy SELECT sits ahead of the toggle fields so all dropdowns
     # render before all checkboxes in each subsection.
     MediaField("swap_policy", ("model_swap_policy",), "model_swap_policy",
                Widget.SELECT, "Media VRAM swap",
-               "Whether the chat model is unloaded meanwhile. Automatic keeps it if both fit.",
+               "Whether the chat model is unloaded to make room on the graphics card: "
+               "\"Automatic\" (only if both do not fit), \"Always\" or \"Never\". With \"Never\" "
+               "it can be slow or fail.",
                options=["auto", "always", "never"]),
     MediaField("delete_outputs", ("comfy", "delete_outputs"), "comfy_delete_outputs",
                Widget.TOGGLE, "Remove ComfyUI's copy after generating",
-               "Delete ComfyUI's own copy once localm saved its own. Off = keep; "
-               "privacy mode forces it on."),
+               "Removes ComfyUI's own copy and its history entry after LocaLM has saved its own. "
+               "Off by default; privacy mode always does it."),
     MediaField("fast_dequant", ("comfy", "fast_dequant"), "comfy_fast_dequant",
                Widget.TOGGLE, "Fast GGUF dequant (fp16)",
-               "Rewrite a slow float32 Flux GGUF dequant to fp16/bf16 on submit.",
+               "If a workflow asks for the slow float32 setting for a GGUF model, LocaLM changes "
+               "it to the model's fast one (fp16/bf16). On small cards this is often much faster.",
                image_only=True),
     MediaField("float_type", ("comfy", "float_type"), "comfy_float_type",
                Widget.SELECT, "Model weight dtype",
-               "ComfyUI only: the dtype the diffusion model's weights load in. No effect on a "
-               "workflow that loads a full checkpoint or a GGUF model.",
+               "ComfyUI only: the precision the music or video model is loaded with. fp8 needs "
+               "less memory. No effect on workflows with a complete checkpoint or a GGUF model.",
                options=["default", "fp8_e4m3fn", "fp8_e4m3fn_fast", "fp8_e5m2"],
                plugins=["music", "video"]),
     MediaField("reload_after", ("reload_llm_after_generate",), "reload_llm_after_imagine",
                Widget.TOGGLE, "Reload chat model after generating",
-               "Free this backend's VRAM and reload the chat model after a gen."),
+               "Loads the chat model again as soon as everything is done. Off: only with your "
+               "next message. Turn it off if you make many in a row."),
 ]
 
 
