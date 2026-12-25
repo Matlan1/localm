@@ -166,7 +166,8 @@ class Obstacle(NamedTuple):
     has: str = ""
 
 
-def obstacle(system: str, arch: str, caps: list, driver: str, libc: tuple = ("", "")) -> Optional[Obstacle]:
+def obstacle(system: str, arch: str, caps: list, driver: str,
+             libc: tuple[str, str] = ("", "")) -> Optional[Obstacle]:
     """The :class:`Obstacle` on a PC with cards of the compute capabilities *caps*, a driver
     that supports CUDA *driver* ("12.4") and ``platform.libc_ver()`` *libc*. None when CUDA
     runs, and for everything that was not read ([] and ""): that is tried."""
