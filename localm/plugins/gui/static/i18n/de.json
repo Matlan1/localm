@@ -3638,7 +3638,7 @@
   "settings.keyScopes.video": "Videos generieren",
   "settings.keyScopes.voice": "Spracheingabe (Diktieren)",
   "settings.keyScopes.web": "Webzugriff",
-  "settings.keys.noRightsConfirmBody": "Ohne jedes Recht taugt er nur für Embeddings und zum Nachsortieren von Treffern.",
+  "settings.keys.noRightsConfirmBody": "Ohne jedes Recht ist er nur für Embeddings und zum Nachsortieren von Treffern verwendbar.",
   "settings.keys.noRightsConfirmButton": "Erstellen",
   "settings.keys.noRightsConfirmTitle": "Einen Schlüssel erstellen, der nicht chatten kann?",
   "settings.keys.copiedToast": "Kopiert",

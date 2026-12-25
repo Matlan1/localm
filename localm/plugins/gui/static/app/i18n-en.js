@@ -3807,7 +3807,7 @@ export const I18N_EN = {
   "settings.keys.canChat": "can chat",
   "settings.keys.cannotChat": "cannot chat",
   "settings.keys.allowChat": "Allow chat",
-  "settings.keys.stopChat": "Stop chat",
+  "settings.keys.stopChat": "Block chat",
   "settings.keys.ownerKeysLabel": "May use my Claude and OpenAI keys",
   "settings.keys.ownerKeysHelp": "For keys that use the coder. Off: the holder types or saves their own Claude or OpenAI key. On: it may also spend yours, when it has none saved. A key with coder (full) or admin can read your saved keys either way.",
   "settings.keys.ownerKeysHelp.short": "On: a coder key may spend yours.",

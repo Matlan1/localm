@@ -139,7 +139,7 @@ owner can grant them, and in the terminal `localm key create` needs `--allow-pri
 | `keys:admin` (owner) | Create and revoke keys |
 | `admin` (owner) | Everything, like the owner key |
 
-You can let an existing key chat, or stop it: press **Allow chat** or **Stop chat** beside it under **Settings > Security > Keys &
+You can let an existing key chat, or stop it: press **Allow chat** or **Block chat** beside it under **Settings > Security > Keys &
 devices**, or run `localm key chat ID on` or `off`. The phone or browser that uses it stays signed in. For any other change, make a
 new key.
 

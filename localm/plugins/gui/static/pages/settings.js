@@ -1139,7 +1139,7 @@ export function applyOwnerGate(isOwner, openMode) {
   if (!note) {
     note = el("div", "sub key-owner-note");
     note.id = "key-owner-note";
-    ($("key-scope-note-short") || box).insertAdjacentElement("afterend", note);
+    box.insertAdjacentElement("afterend", note);
   }
   note.textContent = t(openMode ? "settings.keys.ownerOnlyOpenNote" : "settings.keys.ownerOnlyNote");
 }
@@ -1247,7 +1247,7 @@ export async function refreshKeysPanel() {
     if (!$("key-scope-note")) {
       const note = el("div", "sub", t("settings.keys.scopeNote"));
       note.id = "key-scope-note";
-      scopesBox.insertAdjacentElement("afterend", note);
+      scopesBox.insertAdjacentElement("beforebegin", note);
       const short = shortHelpFor(note, t("settings.keys.scopeNote.short"));
       short.id = "key-scope-note-short";
       note.after(short);

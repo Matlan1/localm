@@ -1571,6 +1571,8 @@ export async function refreshModels() {
       // refusal (a key without models:read); a shell refusal on a page that
       // was served no shell token at all is a server that needs a key.
       const shellRefused = !!(r.headers && r.headers.get && r.headers.get("X-Localm-Shell-Rejected"));
+      // The chat view says what such a key may not do.
+      if (!shellRefused && !chat.allowed) { setStatus("ok", ""); return; }
       setStatus("err", t(!shellRefused ? "sidebar.status.noModelsScope"
         : SHELL_TOKEN ? "sidebar.status.pageStale" : "sidebar.status.needsKey"));
       return;

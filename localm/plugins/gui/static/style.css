@@ -1005,6 +1005,8 @@ pre:hover .canvas-btn { opacity: 1; }
 .composer .send.stop { background: var(--red); }
 
 .chat-not-allowed { max-width: var(--thread-max); margin: 6px auto; font-size: 15px; }
+.empty-hint .chat-not-allowed { max-width: 34em; color: var(--text); }
+#view-chat:has(.empty-hint .chat-not-allowed) .composer-wrap { display: none; }
 .pin-mismatch {
   max-width: var(--thread-max);
   margin: 6px auto 0;
@@ -3081,6 +3083,8 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .keys-list { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }
 .key-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .key-row .name { font-weight: 600; }
+.key-row .sub { margin: 0; }
+.key-row .sub + .sub::before { content: "\00b7"; margin-right: 8px; }
 .key-scope-tags { flex: 1; font-size: 12px; opacity: 0.8; }
 .key-scope-danger { color: var(--red); font-weight: 600; }
 .key-presets { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; }

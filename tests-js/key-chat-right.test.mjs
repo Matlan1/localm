@@ -13,13 +13,14 @@ const KEYS = [
   { id: "c", name: "laptop", scopes: ["admin"], can_chat: true },
 ];
 
-async function open({ keys = KEYS, isOwner = true, change = {}, status = 200, capabilities = 200 } = {}) {
+async function open({ keys = KEYS, isOwner = true, change = {}, status = 200, capabilities = 200, models = 200 } = {}) {
   const sent = [], asked = [];
   const { window } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
     const u = String(url), method = (opts.method || "GET").toUpperCase();
     asked.push(u);
-    if (u === "/api/capabilities" && capabilities !== 200) {
-      return { ok: false, status: capabilities, headers: { get: () => null }, text: async () => "", json: async () => ({}) };
+    const failed = u === "/api/capabilities" ? capabilities : u === "/api/models?type=llm" ? models : 200;
+    if (failed !== 200) {
+      return { ok: false, status: failed, headers: { get: () => null }, text: async () => "", json: async () => ({}) };
     }
     if (method !== "GET") sent.push([method, u, JSON.parse(opts.body || "null")]);
     const patched = method === "PATCH" && u.startsWith("/v1/keys/");
@@ -66,9 +67,9 @@ test("each row says whether the key can chat, and the owner changes only that", 
   assert.match(phone.textContent, /can chat/);
   assert.match(old.textContent, /cannot chat/);
   assert.match(admin.textContent, /can chat/);
-  assert.equal(button(admin, "Stop chat"), undefined);
+  assert.equal(button(admin, "Block chat"), undefined);
   await button(old, "Allow chat").onclick();
-  await button(phone, "Stop chat").onclick();
+  await button(phone, "Block chat").onclick();
   assert.deepEqual(sent.filter(([m]) => m === "PATCH"),
     [["PATCH", "/v1/keys/b", { chat: true }], ["PATCH", "/v1/keys/a", { chat: false }]]);
 });
@@ -102,6 +103,27 @@ test("the page of a key that may not chat says who can allow it, and has its box
   assert.deepEqual([el("chat-not-allowed").hidden, composer.style.display, el("chat-input").value], [true, "", "typed before"]);
   await new Promise((r) => setTimeout(r, 0));
   assert.ok(asked.some((u) => u.startsWith("/api/models")) && asked.includes("/v1/config"));
+});
+
+test("an empty chat of such a key shows the sentence instead of the invitation", async () => {
+  const { window, el } = await open({ models: 403 });
+  runScript(window, "chat.conversations = []; chat.activeId = null; renderChat(); renderConvList();");
+  const middle = () => window.document.querySelector("#chat-messages .empty-hint").textContent;
+  const side = () => window.document.querySelector("#conversations").textContent;
+  assert.match(middle(), /Type \/ for commands/);
+  assert.match(side(), /Start one with the \+/);
+  window.applyCoreTabVisibility({ chat: false });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.match(middle(), /This key may not chat\./);
+  assert.doesNotMatch(middle(), /Type \/|Chat with/);
+  assert.doesNotMatch(side(), /Start one with/);
+  assert.equal(el("model-status").hidden, true);
+});
+
+test("the note on the boxes stands above them", async () => {
+  const { window, el } = await open();
+  const after = window.Node.DOCUMENT_POSITION_FOLLOWING;
+  assert.ok(el("key-scope-note").compareDocumentPosition(el("key-scopes")) & after);
 });
 
 test("an answer without the flag leaves the message box alone", async () => {

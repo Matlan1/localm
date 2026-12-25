@@ -213,6 +213,6 @@ key and an encrypted connection. Another browser asks for the key once.
 
 To give somebody else access, create a key under **Settings > Security > Keys & devices** and tick what it may do. The page shows
 it once, with a QR code. **Chat** is ticked at first; without it the key cannot chat. You can change that later with **Allow chat** and
-**Stop chat** in the list of keys, and the device stays signed in. [Security](security.md) explains the rest.
+**Block chat** in the list of keys, and the device stays signed in. [Security](security.md) explains the rest.
 
 A phone signed in with the owner key can send files to the computer under **Settings > System > Upload files** (Advanced view).

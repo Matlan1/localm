@@ -3674,7 +3674,7 @@ export function renderConvList() {
     list.appendChild(el("div", "privacy-hint", t("chat.conv.noMatches")));
   } else if (!term && !chat.conversations.length) {
     list.appendChild(emptyState("chat", t("chat.conv.empty"),
-      t("chat.conv.empty.hint")));
+      chat.allowed ? t("chat.conv.empty.hint") : ""));
   }
 }
 
@@ -4400,6 +4400,10 @@ function appendToolEventMeta(row, ev, opts) {
   row.appendChild(meta);
 }
 
+/** What the page of a key that may not chat says: who can allow it, and where. */
+export const chatNotAllowedText = () => t("chat.notAllowed", { settings: t("nav.settings"),
+  security: t("settings.group.security"), keys: t("settings.keys.title") });
+
 export function buildEmptyHint() {
   const div = el("div", "empty-hint");
   const big = el("div", "big");
@@ -4408,6 +4412,12 @@ export function buildEmptyHint() {
   accent.style.color = "var(--accent)";
   big.appendChild(accent);
   div.appendChild(big);
+  if (!chat.allowed) {
+    const why = el("div", "chat-not-allowed", chatNotAllowedText());
+    why.setAttribute("role", "status");
+    div.appendChild(why);
+    return div;
+  }
   div.appendChild(document.createTextNode(
     t("chat.empty.blurb", { model: modelCache.active || t("chat.empty.yourModel") })));
   const tip = el("div", "", t("chat.empty.tip"));
