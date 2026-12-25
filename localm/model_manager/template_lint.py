@@ -29,6 +29,13 @@ VERDICT_PARTIAL = "partial"
 SCANNER_VERSION = 5
 
 _EVIDENCE_CHARS = 120
+# The longest line of a scan that stays whole.
+_LINE_CHARS = 2000
+# A value in quotes as repr() writes it, up to the end of the line when its quote is not closed.
+_QUOTED = re.compile(r"""(?<!\w)(['"])((?:\\.|(?!\1)[^\\])*)(?:\1|\\?\Z)""", re.DOTALL)
+_CHARACTER = re.compile(r"\\(?:x..|u....|U........|.)|.", re.DOTALL)
+# The characters that turn the reading direction.
+_TURNING = {0x061C, 0x200E, 0x200F, *range(0x202A, 0x202F), *range(0x2066, 0x206A)}
 
 # Codes of ``ScanReport.skipped``: which check a ``not_judged`` line says was not made.
 # Whether the model holds weights nothing uses, which its loader cannot be asked:
@@ -148,17 +155,46 @@ def evidence_excerpt(text: str, start: int = 0, end: Optional[int] = None) -> st
         end = len(text)
     pad = max(0, (_EVIDENCE_CHARS - (end - start)) // 2)
     lo, hi = max(0, start - pad), min(len(text), max(end, start) + pad)
-    piece = text[lo:hi][:_EVIDENCE_CHARS]
+    piece = visible(text[lo:hi][:_EVIDENCE_CHARS], _is_invisible)
+    return ("..." if lo else "") + piece + ("..." if hi < len(text) else "")
+
+
+def from_file(value: object, quoted: bool = False) -> str:
+    """A name or value of the scanned file for a line of the scan: ``visible``, short, *quoted* in quotes."""
+    text = str(value)
+    shown = repr(text[:_EVIDENCE_CHARS]) if quoted else visible(text[:_EVIDENCE_CHARS])
+    return shown + (f"... ({len(text):,} characters)" if len(text) > _EVIDENCE_CHARS else "")
+
+
+def readable(line: str) -> str:
+    """*line* of a scan for a person: ``visible``, and one over ``_LINE_CHARS`` with its quoted values
+    cut as ``from_file`` cuts them, then cut itself. The same line again for its own result."""
+    def _short(found) -> str:
+        quote, held = found[1], _CHARACTER.findall(found[2])
+        if len(held) <= _EVIDENCE_CHARS:
+            return found[0]
+        return f"{quote}{''.join(held[:_EVIDENCE_CHARS])}{quote}... ({len(held):,} characters)"
+    if not line.isprintable():
+        line = visible(line)
+    if len(line) > _LINE_CHARS:
+        line = _QUOTED.sub(_short, line)
+    if len(line) > _LINE_CHARS:
+        line = f"{line[:_LINE_CHARS // 4]}... ({len(line):,} characters)"
+    return line
+
+
+def visible(text: str, hidden=_TURNING.__contains__) -> str:
+    """*text* with control characters, and those *hidden* names, written as ``\\uXXXX``."""
     out = []
-    for ch in piece:
+    for ch in text:
         cp = ord(ch)
         if ch in "\n\r\t":
             out.append({"\n": "\\n", "\r": "\\r", "\t": "\\t"}[ch])
-        elif cp < 0x20 or cp == 0x7F or _is_invisible(cp):
+        elif cp < 0x20 or 0x7F <= cp < 0xA0 or hidden(cp):
             out.append(f"\\u{cp:04x}" if cp <= 0xFFFF else f"\\U{cp:08x}")
         else:
             out.append(ch)
-    return ("..." if lo else "") + "".join(out) + ("..." if hi < len(text) else "")
+    return "".join(out)
 
 
 def _is_invisible(cp: int) -> bool:
