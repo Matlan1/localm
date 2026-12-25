@@ -9002,10 +9002,7 @@ async def _stream_sse_completion_body(
     sent as the first text. With *include_usage* the usage moves from the finish
     chunk to a last chunk with empty ``choices``. An error text is rendered with
     *show_path* (``path_formatter`` for the caller). The finish chunk of a reply
-    the engine made without its grammar carries ``protocol.grammar_field``. A
-    ``ContextCapacityExceededError`` before any of the reply was made is
-    answered by generating once more after the capacity was read again
-    (:func:`capacity_after_refusal`), unless the prompt is then past it."""
+    the engine made without its grammar carries ``protocol.grammar_field``."""
     meter = meter or _GenerationMeter()
     chunk_id = make_chunk_id()
     ts = int(time.time())
@@ -9081,29 +9078,13 @@ async def _stream_sse_completion_body(
             if lp_aligner is not None:
                 gen_opts["on_logprobs"] = _on_logprobs
             with stream_stop_check(cancel_event.is_set):
-                for attempt in (0, 1):
-                    try:
-                        gen = engine.chat_stream(messages, on_status=_on_status, **gen_opts)
-                        for token in gen:
-                            if cancel_event.is_set():
-                                cut = True
-                                break
-                            produced = True
-                            loop.call_soon_threadsafe(token_queue.put_nowait, token)
-                    except ContextCapacityExceededError:
-                        if attempt or produced:
-                            raise
-                        close = getattr(gen, "close", None)
-                        if callable(close):
-                            close()
-                        gen = None
-                        capacity = capacity_after_refusal(engine)
-                        if (isinstance(capacity, int) and capacity > 0
-                                and isinstance(prompt_tokens, int)
-                                and prompt_tokens > capacity):
-                            raise
-                        continue
-                    break
+                gen = engine.chat_stream(messages, on_status=_on_status, **gen_opts)
+                for token in gen:
+                    if cancel_event.is_set():
+                        cut = True
+                        break
+                    produced = True
+                    loop.call_soon_threadsafe(token_queue.put_nowait, token)
             if cancel_event.by_server and (cut or not produced):
                 loop.call_soon_threadsafe(
                     token_queue.put_nowait, RuntimeError(residency.SERVER_CANCEL_TEXT))

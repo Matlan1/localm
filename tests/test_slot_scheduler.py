@@ -143,6 +143,9 @@ class _SimContext:
             return False
         return True if self.ram_fits is None else self.ram_fits(target, offload_kqv)
 
+    def ram_refusal(self, target, offload_kqv):
+        return ContextCapacityExceededError("Not enough system RAM; the context is kept")
+
     def step_reserve(self, need, step, others):
         self.step_calls.append((need, step, others))
         return need if self.step_choice is None else self.step_choice(need, step, others)
