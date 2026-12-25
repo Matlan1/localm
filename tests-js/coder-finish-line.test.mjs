@@ -17,6 +17,11 @@ const line = (end, tests, changed = ["calc.py"], win = page) => {
   return `${icon} | ${title} | ${details}`;
 };
 
+test("the scripts the job does not need stand behind the changed files", () => {
+  assert.equal(line("finished", { unneeded: ["list_files.sh"] }, ["list_files.sh"]),
+    ` | Task finished | changed: list_files.sh · not needed by the job: list_files.sh · ${END}`);
+});
+
 for (const [name, end, tests, expected] of [
   ["green", "finished", { passed: true }, "check | Task finished, tests pass"],
   ["red", "tests fail", { red: [red(["test_add", "test_sub"])] }, "close | Tests fail: test_add, test_sub"],

@@ -39,6 +39,18 @@ _FILE_WORDS = frozenset((
     "escribe escribir esta este estos existe existen faltan faltantes fichero ficheros la las lee leer línea líneas lista "
     "los nombrado nombrados nombre nombres nueva nuevo nuevos o orden ordena ordenar palabra palabras para proyecto recopila reúne "
     "resume resumen si siguen sin sobre subcarpetas su sus tabla tamaño tamaños texto toda todas todo todos una uno y ya").split())
+# The words around such work in a request: when it is done, and that it is to be set up.
+_WHEN_WORDS = frozenset((
+    "set up please day days daily hour hours hourly minute minutes week weeks weekly month months monthly weekday weekdays morning "
+    "mornings noon afternoon evening evenings night nights midnight am pm clock monday tuesday wednesday thursday friday saturday sunday "
+    "mondays tuesdays wednesdays thursdays fridays saturdays sundays from until job schedule "
+    "uhr um täglich stunde stunden stündlich minute minuten woche wöchentlich monat monats monatlich werktags morgens mittags abends nachts "
+    "morgen abend nacht montag dienstag mittwoch donnerstag freitag samstag sonntag montags dienstags mittwochs donnerstags freitags "
+    "samstags sonntags richte richten bitte plane "
+    "jours à heure heures h minutes semaine semaines mois matin matins midi soir soirs nuit minuit lundi mardi mercredi jeudi vendredi samedi "
+    "dimanche lundis vendredis configure ça cela tâche planifie s'il plaît te vous "
+    "días hora horas minutos semana semanas mes meses mañana mañanas mediodía tarde tardes noche noches medianoche lunes martes miércoles "
+    "jueves viernes sábado sábados domingo domingos configura configúralo eso tarea favor").split())
 _FILE_NAME = re.compile(r"(?<!\S)[\"'(`]?[\w./\\-]{0,200}\w\.\w{1,5}[\"')`]?(?=[\s.,;:!?]|$)")
 _WORD = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
 _COMMAND_SIGNS = re.compile(r"[>|&$<=*{}]|(?<!\S)-{1,2}\w")
@@ -62,11 +74,16 @@ _STARTS = re.compile(
     r"|(?:[^\W\d_]+ ){0,3}(?:tests?|skripte?|programme?) (?:ausführen|starten|laufen lassen)\b)")
 
 
-def only_files(task: str) -> bool:
-    """Whether every word of *task* is one of work on files alone. File names count for nothing."""
+def only_files(task: str, others: frozenset = frozenset()) -> bool:
+    """Whether every word of *task* is one of work on files alone or of *others*. File names count for nothing."""
     task = task[:_LONGEST]
     words = _WORD.findall(_FILE_NAME.sub(" ", task).casefold())
-    return bool(words) and _FILE_WORDS.issuperset(words) and not _COMMAND_SIGNS.search(task)
+    return bool(words) and (_FILE_WORDS | others).issuperset(words) and not _COMMAND_SIGNS.search(task)
+
+
+def only_regular(request: str) -> bool:
+    """Whether the user's *request* asks for work on files at some times and for nothing else."""
+    return len(request) <= _LONGEST and only_files(request, _WHEN_WORDS)
 
 
 def plain(request: str) -> bool:

@@ -357,7 +357,12 @@ def spawn(root, *more, env=None):
 
 def start_again(root, st, env):
     """The person waits and LocaLM is closed: the version that is there starts, whatever went wrong."""
-    if st["mode"] != "window" or not st["relaunch"] or servers(root, st["home"]): return
+    if st["mode"] != "window" or not st["relaunch"]: log(root, f"nobody waits ({st['mode']}): nothing is started"); return
+    end = time.monotonic() + 60
+    while found := servers(root, st["home"]):                         # one that is closing is still in the list
+        if any(ask(e, st["home"], "GET", "/whoami", t=3)[0] == 200 for e, _ in found): log(root, "LocaLM runs already"); return
+        if time.monotonic() > end: log(root, "a server neither answers nor ends: nothing is started"); return
+        time.sleep(0.5)
     st["mode"] = "meanwhile"; save(nxt(root) / "state.json", st); log(root, "the version that is there starts again")
     subprocess.Popen(st["relaunch"], cwd=st.get("cwd") or str(root), env={**env, "LOCALM_HOME": st["home"]}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **FLAGS)
 
