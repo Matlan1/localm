@@ -698,10 +698,9 @@ class CoderSession:
         q = EventQueue(wake)
         with self._events_lock:
             first: list[tuple[Optional[int], dict]] = [*self.events.drain()]
-            carries_on = after is not None and (
-                after == self._number
-                or bool(self._recent) and self._recent[0][0] - 1 <= after < self._number)
-            if carries_on:
+            if after is not None and (
+                    after == self._number
+                    or bool(self._recent) and self._recent[0][0] - 1 <= after < self._number):
                 first = [(n, e) for n, e in self._recent if n > after]
             elif replay or after is not None:
                 first = [] if after is None else [(None, {"type": "reset"})]
@@ -718,7 +717,7 @@ class CoderSession:
             lost, q.lost = q.lost, False
             return q.drain(), lost
 
-    def unsubscribe(self, q: queue.Queue) -> None:
+    def unsubscribe(self, q: EventQueue) -> None:
         """Stop putting events on *q*. Unknown queues are ignored."""
         with self._events_lock:
             if q in self._subscribers:
