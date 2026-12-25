@@ -813,6 +813,19 @@ def test_the_long_fact_that_is_nearest_of_all_is_not_pushed_out_by_short_ones(op
     assert len(records) == 6 and records[0].text == LEASE.strip()
 
 
+def test_short_facts_that_mean_the_opposite_do_not_push_out_the_long_one(open_store):
+    class Opposite(Model):
+        def embed(self, texts):
+            return [[1.0, 0.0] if t.startswith("What does") else [0.4, 0.9165] if "three monthly" in t else [-0.2, 0.9798] for t in texts]
+    store = open_store()
+    store.add(MemoryRecord(text=LEASE, source="user"))
+    for n in range(9):
+        store.add(MemoryRecord(text=f"The deposit for bottle {n} is small.", source="user"))
+    _fill(store, Opposite())
+    records = open_store().recall("What does the lease say about the deposit?", embed_fn=Opposite().embed)
+    assert LEASE.strip() in [r.text for r in records]
+
+
 def test_a_single_word_brings_no_more_than_the_small_room(open_store):
     store = open_store()
     pills = " ".join(f"Entry {n}: the pill of box {n} is taken with water." for n in range(300))

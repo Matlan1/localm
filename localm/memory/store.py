@@ -1549,7 +1549,8 @@ class MemoryStore:
     def _meant_long(self, texts: list[str], embed_fn: Optional[EmbedFn],
                     diagnostics: Optional[dict]) -> dict[int, longrecall.Found]:
         """The long records that one of *texts* means, by their place in ``_long()``. Their score
-        is on the scale of ``_relevance``: a cosine counts by the best one of a short record."""
+        is on the scale of ``_relevance``: a cosine counts by the best one of a short record, when
+        that is above 0, and can then be more than 1."""
         long = self._long()
         whole = [r.text for r in long]
         best: dict = {}
@@ -1561,7 +1562,7 @@ class MemoryStore:
             for n in words.keys() | meant.keys():
                 found = [f for f in (meant.get(n), words.get(n), best.get(n)) if f]
                 score = max(f.score for f in (meant.get(n), words.get(n)) if f)
-                if top:
+                if top > 0:
                     cosine, word = max(near[n] or [0.0]) / top, words[n].score if n in words else 0.0
                     score = (max(cosine, word) if len(self._short()) < TINY_CORPUS
                              else REL_LEX_SHARE * word + (1.0 - REL_LEX_SHARE) * cosine)
