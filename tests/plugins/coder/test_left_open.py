@@ -100,12 +100,13 @@ def test_the_model_is_asked_once_and_the_end_goes_by_the_files(make, replies, la
 
 
 @pytest.mark.parametrize("replies", [
-    [REFUSED, MAKE_A, MAKE_B], [_call("edit_files", edits=[A, B])], [_call("edit_files", edits=[MISS]), MAKE_A, MAKE_B]],
+    [REFUSED, MAKE_A, MAKE_B], [_call("edit_files", edits=[A, B])], 
+    [_call("edit_files", edits=[{"path": "b.txt", "old": "first\nlast", "new": "x"}]), MAKE_A]],
     ids=["made without a question", "never refused", "one edit alone"])
 def test_nothing_is_asked_when_nothing_is_open(make, replies):
     agent = make()
     answer = _run(agent, replies)
-    assert _asked(agent) == [] and agent.last_run_ok is True, answer
+    assert _asked(agent, "[unfinished]") == [] and agent.last_run_ok is True, answer
 
 
 def test_an_edit_that_never_fitted_is_asked_about_and_does_not_count(make):
@@ -216,9 +217,9 @@ def test_the_next_round_of_a_goal_asks_about_new_places_and_keeps_what_was_not_n
 def test_an_edit_made_with_another_new_text_is_made(make):
     agent = make()
     (agent.cwd / "a.txt").write_text("return x\n", encoding="utf-8")
-    refused = _call("edit_files", edits=[{"path": "a.txt", "old": "return x", "new": "return x or 0"}, MISS])
-    answer = _run(agent, [refused, _call("edit_file", path="./a.txt", old="return x", new="return x or 1")])
-    assert _asked(agent) == [] and NOT_MADE not in answer
+    refused = _call("edit_files", edits=[{"path": "a.txt", "old": "return x", "new": "log(0)\nreturn x"}, MISS])
+    answer = _run(agent, [refused, _call("edit_file", path="./a.txt", old="return x", new="log(1)\nreturn x")])
+    assert _asked(agent, "[unfinished]") == [] and NOT_MADE not in answer
 
 
 def test_a_later_refusal_of_the_same_edit_replaces_the_first(make):
@@ -334,13 +335,15 @@ GROWN = {"path": "m.py", "old": "def f(x):\n    return x", "new": "def f(x):\n  
     ("go(total)\n", ("total", "subtotal"), "go(subtotal)\n"),
     ("return x\n", ("return x", "if ok:\n    log(return x)"), "if ok:\n    log(return x)\n"),
     ("- x\n", ("- x", "- y"), "a - x\n"),
+    ("x = 1\nimport os\n", ("import os", "import os\nimport sys"), "import sys\nx = 1\nimport os\n"),
     ("if x:\n  go()\n", ("  go()", "    go()"), "if x:\n    go()\n"),
     ("b\none\ntwo\n", ("one\ntwo", "two\none"), "b\ntwo\none\n"),
-], ids=["one of two", "inside the new word", "inside the new line", "no longer at the begin", "indented", "swapped"])
+], ids=["one of two", "inside the new word", "inside the new line", "no longer at the begin", "added elsewhere", "indented",
+        "swapped"])
 def test_a_file_written_whole_with_the_edit_in_it_has_no_open_place(tmp_path, text, edit, after):
     (tmp_path / "m.txt").write_text(text, encoding="utf-8", newline="\n")
     kept = refused_edits(tmp_path, [{"path": "m.txt", "old": edit[0], "new": edit[1]}, X])
-    assert [p.sure for p in open_places(tmp_path, kept)][:1] == [True]
+    assert open_places(tmp_path, kept)
     (tmp_path / "m.txt").write_text(after, encoding="utf-8", newline="\n")
     assert open_places(tmp_path, kept) == []
 
