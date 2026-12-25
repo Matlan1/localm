@@ -89,7 +89,6 @@ _SDCPP_SOURCE = "localm/media/sdcpp/pins.py"
 _KOBOLD_SOURCE = "localm/media/koboldcpp/pins.py"
 _COMFY_SOURCE = "localm/media/managed_comfy_fresh.py"
 _SDCPP_MARKER = "localm-sdcpp.json"
-_SDCPP_FAILED = "localm-sdcpp-failed.json"
 _KOBOLD_MARKER = "localm-koboldcpp.json"
 _COMFY_MARKER = ".localm-comfy.json"
 
@@ -572,9 +571,14 @@ def _home(home=None) -> Path:
     return home_dir()
 
 
+def _sdcpp():
+    """The module that installs the runtimes for pictures."""
+    from localm.media.sdcpp import runtime
+    return runtime
+
+
 def _platform() -> Optional[str]:
-    from localm.media.sdcpp.runtime import platform_key
-    return platform_key()
+    return _sdcpp().platform_key()
 
 
 def _read_json(path: Path) -> Optional[dict]:
@@ -627,7 +631,8 @@ def _new(name: str) -> dict:
 
 def _plan_tagged(name: str, staged: Optional[dict], installed_pin: Optional[dict],
                  base: Path, marker: str, key: str, plat: Optional[str],
-                 failed_marker: Optional[str] = None) -> dict:
+                 failed: Optional[Callable] = None) -> dict:
+    """*failed* ``(folder, tag)`` says whether the build *tag* did not work on this machine."""
     out = _new(name)
     entries = _runtime_entries(base, marker, key)
     current = _current_tag(entries, (installed_pin or {}).get("tag"))
@@ -649,8 +654,7 @@ def _plan_tagged(name: str, staged: Optional[dict], installed_pin: Optional[dict
     for item in need:
         if (plat, item) not in staged["assets"]:
             skipped.append(f"{item}: this release ships no {item} build for this platform")
-        elif failed_marker and (_read_json(base / f"{target}-{item}" / failed_marker)
-                                or {}).get("tag") == target:
+        elif failed and failed(base / f"{target}-{item}", target):
             skipped.append(f"{item}: it did not load on this machine before")
         else:
             todo.append(item)
@@ -982,7 +986,7 @@ def plan(staged_root, installed_root, *, home=None, deep: bool = True,
         "pytorch": lambda: _plan_torch(staged_root, installed_root, deep, new_maker),
         "sdcpp": lambda: _plan_tagged(
             "sdcpp", staged["sdcpp"], installed["sdcpp"], home / "runtimes" / "sdcpp",
-            _SDCPP_MARKER, "backend", plat, failed_marker=_SDCPP_FAILED),
+            _SDCPP_MARKER, "backend", plat, failed=_sdcpp().failed_before),
         "koboldcpp": lambda: _plan_tagged(
             "koboldcpp", staged["koboldcpp"], installed["koboldcpp"],
             home / "runtimes" / "koboldcpp", _KOBOLD_MARKER, "build", plat),

@@ -1018,7 +1018,7 @@ class _Back:
             self._leave(op)
         elif op.dist or (st is None and not self._was_moved(op)):
             self._leave(op, theirs=not op.dist)
-        elif op.edited and not op.release and (
+        elif (op.edited or self.plan.step in VENVS) and not op.release and (   # nobody lists it
                 self.whole and (".dist-info/" in op.path or disk.lstat(self.a.old) is None)
                 if there is None else not _is_folder(there) and (
                     op.new is None or not disk.same(live, op.new, self.wait))):

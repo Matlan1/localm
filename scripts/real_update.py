@@ -288,6 +288,16 @@ def look(install: Install, version: str, torch: str | None) -> None:
                     + ", ".join(f"{n} {a} (the lock has {b})" for n, (a, b) in other.items()))
 
 
+def nothing_taken_for_the_persons(install: Install) -> None:
+    """The only file this check changes itself is the one with the update keys, so an update
+    keeps no other one as the person's own. Raises Wrong."""
+    kept = [f.relative_to(folder).as_posix().split("/", 1)[1]
+            for folder in (install.root / ".localm-update" / "kept", install.root / ".venv" / ".localm-kept")
+            for f in folder.rglob("*") if f.is_file()]
+    if set(kept) - {"localm/updater.py"}:
+        raise Wrong(f"the update took files for the person's own: {', '.join(sorted(kept))}")
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     ap.add_argument("--work", type=Path, required=True, help="an empty folder, not kept")
@@ -328,12 +338,14 @@ def main(argv: list[str]) -> int:
         trust.write_text(text, encoding="utf-8")
         Updates.version, Updates.build = version, new
         install.update()
+        nothing_taken_for_the_persons(install)
         look(install, version, torch)
         install.answers(model)
         step = f"back to {last}"
         tell(f"== {step}")
         Updates.version, Updates.build = last, old
         install.update("--to", last)
+        nothing_taken_for_the_persons(install)
         look(install, last, torch)
         install.answers(model)
     except (Wrong, subprocess.SubprocessError, OSError) as e:

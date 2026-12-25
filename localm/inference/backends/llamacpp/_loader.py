@@ -680,6 +680,8 @@ def load_lib() -> ctypes.CDLL:
         _add_to_search_path(d)
     for d in rocm_runtime_dirs():
         _add_to_search_path(d)
+    for why in elf_deps.open_libraries(binary_dir, rocm_runtime_dirs()):
+        logger.warning("a library of ROCm did not open: %s", why)
     _ensure_rocblas_tensile_path([binary_dir, *hip_dirs])
     _preload_hip_libraries(binary_dir, hip_dirs)
 

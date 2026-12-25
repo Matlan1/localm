@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import textwrap
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -208,6 +210,21 @@ def _run_localm(args: list, say: Say) -> tuple:
     return steps_update.run_child(selfcmd.argv(*args), cwd=os.getcwd(), env=os.environ, say=say)
 
 
+def _cause(error: Exception) -> str:
+    """What a person needs of the *error* of a test: which library is missing, not where it
+    was looked for nor the command to install it again."""
+    text = " ".join(str(error).split())
+    inner = re.search(r"[\\/]staging \((.+)\)\. Reinstall it with ", text)
+    return textwrap.shorten(inner[1].split("; ")[0] if inner else text, 250, placeholder=" ...").rstrip(".")
+
+
+def _chosen(item: str) -> bool:
+    """Whether the person set the engine of pictures or of video to the build *item*."""
+    from localm.config import load_config
+    config = load_config()
+    return any(((config.get(kind) or {}).get("native") or {}).get("runtime") == item for kind in ("image", "video"))
+
+
 def _prepare_folders(root: Path, update_id: str, name: str, plan: dict, out: dict,
                      say: Say) -> Optional[dict]:
     """Fetch and test each build of the sd.cpp or KoboldCpp runtime the update installs.
@@ -230,10 +247,17 @@ def _prepare_folders(root: Path, update_id: str, name: str, plan: dict, out: dic
         for item in plan["items"]:
             try:
                 runtime.install(item, into=into, on_progress=say)
-            except sdcpp.VcRuntimeMissingError as e:
-                out["notes"].append(_left_out(name, plan, item, str(e)))
+            except sdcpp.VcRuntimeMissingError:
+                out["notes"].append(f"the {item} build of the {plan['label']} {plan['target']} needs the Microsoft "
+                                    "Visual C++ Redistributable, which is not installed")
             except (sdcpp.LoadTestError, kobold.LoadTestError) as e:
-                out["notes"].append(_left_out(name, plan, item, f"it does not work here: {e}"))
+                why = _cause(e)
+                if runtime is sdcpp and not _chosen(item):
+                    out["notes"].append(f"the {item} build of the {plan['label']} {plan['target']} does not work here "
+                                        f"({why}); pictures and videos are made with another one")
+                else:
+                    out["notes"].append(f"the {item} build of the {plan['label']} {plan['target']} does not work here "
+                                        f"({why})")
                 if runtime is sdcpp:
                     mark = into / f"{plan['target']}-{item}"
                     mark.mkdir(exist_ok=True)
@@ -253,14 +277,6 @@ def _command(name: str, item: str) -> str:
     """The command that installs the build *item* of the native media runtime *name*."""
     return (f"localm setup-sdcpp --backend {item} --force" if name == "sdcpp"
             else "localm setup-music --force")
-
-
-def _left_out(name: str, plan: dict, item: str, why: str) -> str:
-    """The note for a build of a native media runtime the update leaves out."""
-    what = "Image and video generation" if name == "sdcpp" else "Music generation"
-    return (f"the {item} build of the {plan['label']} {plan['target']} was not installed: {why}. "
-            f"The installed one ({plan['current']}) stays, and this version cannot use it: {what} "
-            f"with the {item} build does not work until it is installed. To try again: {_command(name, item)}")
 
 
 def _prepare_comfyui(root: Path, update_id: str, plan: dict, say: Say) -> dict:
