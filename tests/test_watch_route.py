@@ -4,6 +4,7 @@ the caller has when asking for it alone."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import threading
 import time
@@ -144,7 +145,8 @@ def test_a_look_ends_though_news_keeps_coming_and_brings_a_long_history_whole(tm
             session._push({"type": "info", "text": f"line {i}"})
 
         def talk():
-            while not stop.wait(0.02):
+            until = time.monotonic() + 12
+            while not stop.wait(0.02) and time.monotonic() < until:
                 session._push({"type": "token", "text": "more "})
 
         talker = threading.Thread(target=talk, daemon=True)
@@ -161,13 +163,36 @@ def test_a_look_ends_though_news_keeps_coming_and_brings_a_long_history_whole(tm
         assert "replay_done" in [e["type"] for e in told[0]]
 
 
+@pytest.mark.usefixtures("close_coder_sessions")
+def test_a_look_brings_a_history_whole_that_comes_slowly(tmp_path, monkeypatch):
+    from localm.plugins.gui.routes import watch
+    real = watch._follow
+
+    async def slow(request, number, path, query, out, gone, owing):
+        class Out:
+            async def put(self, frame):
+                await asyncio.sleep(watch.QUIET_S * 2)
+                await out.put(frame)
+
+        await real(request, number, path, query, Out(), gone, owing)
+
+    monkeypatch.setattr(watch, "_follow", slow)
+    coder, proj, owner = _owner(tmp_path, monkeypatch)
+    with TestClient(coder) as client:
+        sid = _start(client, owner, proj, mode="privacy")
+        for i in range(3):
+            coder.state.coder_sessions.get(sid)._push({"type": "info", "text": f"line {i}"})
+        told = _ask(client, owner, f"coder:{sid}:replay")[0]
+    assert [e["text"] for e in told if e.get("text", "").startswith("line ")] == ["line 0", "line 1", "line 2"]
+    assert "replay_done" in [e["type"] for e in told]
+
+
 def test_a_look_waits_for_a_source_that_answers_late(app, monkeypatch):  # noqa: F811
     from localm.plugins.gui.routes import watch
     real = watch._follow
 
     async def late(request, number, *rest):
         if number == 1:
-            import asyncio
             await asyncio.sleep(0.5)
         await real(request, number, *rest)
 
