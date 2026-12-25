@@ -277,6 +277,9 @@ export const REMEDIES = {
     { "to": "remedy.convertFirst", "says": [
       "{package} stores its weights in a format llama.cpp cannot read. Convert it first, either in place or as a copy beside it: click Convert on the model's card on the Models page, or run: localm convert {any}"] },
     { "to": "remedy.addPackages", "says": [
+      "{package} cannot be loaded yet: its own code needs the Python {any}, which localm can add to its own environment. Add them with `localm install-packages {name}`, or with Install packages on the Models page",
+      "{package} cannot be loaded yet: its own code needs the Python {any}, which localm can add to its own environment. Add it with `localm install-packages {name}`, or with Install packages on the Models page",
+      "{package} cannot be loaded yet: its own code needs the Python {any}, which localm can add to its own environment. It also needs {any}{why} After that, add {any} with `localm install-packages {name}`, or with Install packages on the Models page",
       "`localm install-packages {name}`, or with Install packages on the Models page"] },
     { "to": "remedy.projectorKept", "says": [
       "{package} was changed since it was downloaded from {any} and stays as it is; the published file gets another name. To use that one, attach it with localm attach-mmproj"] },
@@ -298,7 +301,8 @@ export const REMEDIES = {
       " ('localm rag docs {name}' lists them)"] },
     { "to": "remedy.searchAnew", "says": [
       "an earlier vector index was unusable and was set aside as {any} (nothing was deleted), and the current one does not cover every chunk; using BM25 lexical retrieval only - rebuild it with 'localm rag repair <name> --embed'",
-      "NOTE: semantic search is degraded on this collection: {any}. The stored vector index was left in place, not deleted - rebuild it with 'localm rag repair {name} --embed'",
+      "NOTE: semantic search is degraded on this collection: {any}. The stored vector index was left in place, not deleted - rebuild it with 'localm rag repair {name} --embed'"] },
+    { "to": "remedy.nothingAdded", "says": [
       "Embedding dimension changed ({any}): collection {any} and its stored vectors cannot be mixed with a different model's. Re-embed it in place from the text already stored (no source files needed, nothing deleted): localm rag reembed {name} or use 'Re-embed' on the Knowledge page. To keep the existing index instead, switch the embedding model back{why}"] },
     { "to": "remedy.coderNoServer", "says": [
       "A coder job runs through a localm server and none answered. Start one for this folder ('localm serve' or 'localm gui') and run the job again"] },

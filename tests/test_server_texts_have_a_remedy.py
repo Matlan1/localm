@@ -549,6 +549,7 @@ PLACES = {
     "embeddingModel": ("nav.models", "models.col.role"),
     "nothingSynced": ("knowledge.title", "knowledge.infoButton"),
     "comfyNoVersion": (),
+    "nothingAdded": ("knowledge.title", "knowledge.reembedButton"),
     "goneFolders": ("knowledge.title", "knowledge.infoButton"),
     "setType": ("nav.models", "models.col.role"),
     "setRole": ("nav.models", "models.col.role"),

@@ -464,7 +464,7 @@ test("whole sentences of the server are said whole in the language of the page",
       + "or generate from the Music page, which offers the download", "remedy.musicModels", { any: "3.1 GB" }],
     ["Embedding dimension changed (384 -> 768): collection 'my B\u00fccher' was built with a and its stored vectors cannot be mixed with a different model's. Re-embed it in place "
       + "from the text already stored (no source files needed, nothing deleted):\n    localm rag reembed my B\u00fccher\nor use 'Re-embed' on the Knowledge page. To keep the existing "
-      + "index instead, switch the embedding model back with a.", "remedy.searchAnew"]])
+      + "index instead, switch the embedding model back with a.", "remedy.nothingAdded"]])
     assert.equal(p.pageText(said), p.t(key, gaps), said);
   const failed = "WARNING: the undo did NOT fully succeed: FAILED to restore a: locked - these files still hold the change.";
   assert.equal(p.pageText(`Undid edit_file: 0 of 1 file(s) - \n${failed}`).replace(/\s+/g, " "),
