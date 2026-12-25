@@ -21,6 +21,7 @@ from tests.test_gguf_worker import _worker
 MIB = 1024 ** 2
 TOTAL = 11910 * MIB
 CONTEXT = 255 * MIB
+_REAL_START = sizing.VramSizingMixin.__dict__["_start_probe_helper"]
 
 
 @pytest.fixture
@@ -35,6 +36,7 @@ def card(monkeypatch):
 
     monkeypatch.setattr(_loader, "gpu_memory_isolated", ask)
     monkeypatch.setattr(_loader, "native_lib_loaded", lambda: False)
+    monkeypatch.setattr(sizing.VramSizingMixin, "_start_probe_helper", _REAL_START)
     monkeypatch.setattr(GgufBackend, "_free_total_vram_bytes", staticmethod(
         lambda: (11651 * MIB - (CONTEXT if state.daemon else 0), TOTAL)))
     monkeypatch.setattr(GgufBackend, "_idle_vram_cap", classmethod(lambda cls, total: None))

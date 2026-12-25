@@ -946,6 +946,15 @@ def _no_runtime_breakdown(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_probe_helper_start(monkeypatch):
+    """A load starts the runtime probe daemon before it reads free memory
+    (``VramSizingMixin._start_probe_helper``); a test that loads with GPU layers
+    starts no process of its own unless it restores the method."""
+    from localm.inference.backends.llamacpp._sizing import VramSizingMixin
+    monkeypatch.setattr(VramSizingMixin, "_start_probe_helper", staticmethod(lambda: None))
+
+
+@pytest.fixture(autouse=True)
 def _no_adapter_vram_budget(monkeypatch):
     """Load sizing lowers free VRAM to the adapter's Windows video memory
     budget (``gpu_usage.adapter_vram_budget``, ``gpu_usage.adapter_idle_budget``)
