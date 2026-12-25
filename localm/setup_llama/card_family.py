@@ -221,11 +221,12 @@ def engine(folder) -> Optional[card_code.Engine]:
     and for one that is not made for the cards of one maker."""
     import localm.setup_llama as _sl
     from localm import rocm_paths
+    from localm.setup_llama.runtime_dir import _read_marker
     folder = Path(folder)
     backend = _sl._provisioned_backend(folder)
     if backend not in CARD_BACKENDS:
         return None
-    maker, marker = _BACKEND_MAKER[backend], _sl._read_marker(folder) or []
+    maker, marker = _BACKEND_MAKER[backend], _read_marker(folder) or []
     return card_code.Engine(
         "GGUF models", maker, " ".join([str(folder), *marker]),
         partial(_lacks, folder), (folder, *rocm_paths.rocm_runtime_dirs()) if maker == "amd" else ())
@@ -238,8 +239,9 @@ def _lacks(folder: Path, chips: list, driver: tuple) -> Optional[list]:
         return ["" if chip in have else "code" for chip in chips]
     import localm.setup_llama as _sl
     from localm.setup_llama.cuda import _ver, _ver_at_least, cuda_build_on
+    from localm.setup_llama.pins import _PINNED_TAG
     line = _sl._provisioned_family(folder) or ""
-    if _sl._provisioned_build(folder) != _sl._PINNED_TAG or not cuda_build_on(line, [(99, 0)]):
+    if _sl._provisioned_build(folder) != _PINNED_TAG or not cuda_build_on(line, [(99, 0)]):
         return None
     builds = (cuda_build_on(line, [_ver(chip)]) for chip in chips)
     return ["code" if b is None else "" if _ver_at_least(driver, b.needs) else "driver" for b in builds]

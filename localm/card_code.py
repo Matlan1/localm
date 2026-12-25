@@ -167,7 +167,7 @@ def _read(engine: Engine, amd: list) -> dict:
     (logger.info if len(judged) > 1 else logger.debug)(
         "cards for %s: %s, not used: %s %s", engine.use, [c.chip for c in judged],
         [c.sentence() for c in out.values()], note)
-    return {"unfit": list(out.values()), "note": note,
+    return {"unfit": [list(c) for c in out.values()], "note": note,
             "show": ",".join(c.id for c in shown or [] if c.id not in out)}
 
 
@@ -197,7 +197,7 @@ def answer(engine: Optional[Engine], *, ask: bool = False, kept: bool = True) ->
             type(e).__name__, e)
         found = {}
     os.environ[place] = json.dumps([key, found, amd])
-    return json.loads(os.environ[place])[1]
+    return found
 
 
 def unfit_cards(engine: Optional[Engine], *, ask: bool = False) -> list:
