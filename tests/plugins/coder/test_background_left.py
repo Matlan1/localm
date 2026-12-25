@@ -26,11 +26,12 @@ time.sleep(float(wait)); print("started", flush=True)
 """ % QUIET
 # Writes its number into argv[1] and runs on.
 PROGRAM = "import os, sys, time; open(sys.argv[1], 'a').write(f'{os.getpid()} '); time.sleep(120)"
-# The same, but another one takes its place after two seconds.
+# The same, but after two seconds another one takes its place, through a starter that is gone at once.
 SHORT = """import os, subprocess, sys, time
 open(sys.argv[1], "a").write(f"{os.getpid()} "); time.sleep(2)
 subprocess.Popen([sys.executable, "-c", %r, sys.argv[1]], creationflags=%d); time.sleep(0.2)
-""" % (PROGRAM, QUIET)
+""" % ("import subprocess, sys; subprocess.Popen([sys.executable, '-c', %r, sys.argv[1]], creationflags=%d)"
+       % (PROGRAM, QUIET), QUIET)
 
 
 def _until(ask, timeout=30.0):
