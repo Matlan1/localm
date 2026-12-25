@@ -107,9 +107,8 @@ def repair_runtime(*, root=None, say: Optional[Callable] = None,
     whether the runtime now matches its list, ``error`` why it was not repaired and
     ``fix`` what repairs it (both None when it was), ``note`` what is still to do after
     a repair, or None. setup-llama is not run when network access is off, the backend
-    is not recorded or is a build the user supplied, an update of the install is in
-    progress, or a program holds the runtime (setup-llama's own check, which stops this
-    install's runtime probe daemons first). *say* receives each step and each line
+    is not recorded or is a build the user supplied, or an update of the install is in
+    progress. *say* receives each step and each line
     setup-llama prints; *runner* stands in for running the setup-llama argv:
     ``(argv, root, say) -> (exit code, last lines)``."""
     from localm import _apply_update as au

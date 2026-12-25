@@ -310,17 +310,6 @@ def test_an_unexpected_error_is_told_too(pc, monkeypatch):
     assert pc.marker() == OLD
 
 
-def test_a_runtime_used_by_another_program_stays(pc, monkeypatch):
-    _prepare(pc, torch=False)
-
-    def in_use(lib):
-        raise sl.RuntimeInUseError([lib / "llama.dll"], lib)
-    monkeypatch.setattr(sl, "refuse_runtime_in_use", in_use)
-    card_setup.finish()
-    assert pc.marker() == OLD
-    assert card_setup.read()["last"]["code"] == "held" and card_setup.ready() == ["runtime"]
-
-
 @pytest.mark.parametrize("backend", ["amd-rocm", ""])
 def test_a_failed_exchange_of_pytorch_says_why(pc, backend):
     _prepare(pc, backend)
