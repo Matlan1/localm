@@ -122,11 +122,26 @@ def _wait_for(path, seconds=60):
     return path.read_text(encoding="utf-8")
 
 
+def _wait_until_unlisted(pid, seconds=30):
+    """Wait until the system no longer lists the ended process *pid*."""
+    deadline = time.monotonic() + seconds
+    while pid in procs._table():
+        assert time.monotonic() < deadline, f"the ended process {pid} is still listed"
+        time.sleep(0.02)
+
+
 def _left(folder):
-    """The key of the program a server left behind."""
+    """The key of the program a server left behind, once its starter is gone."""
     key = procs.key_of(int(_wait_for(folder / "left")))
     assert key is not None, "the program the server left is not running"
+    if sys.platform == "win32":
+        _wait_until_unlisted(procs._table()[key[0]][0])
     return key
+
+
+def _record_nothing(monkeypatch, server):
+    """Keep what *server* starts from now on unknown to its process tree."""
+    monkeypatch.setattr(server, "_record_descendants", lambda: None)
 
 
 def _gone(key, seconds=10.0):
@@ -142,14 +157,6 @@ def _gone(key, seconds=10.0):
             return True
         time.sleep(0.05)
     return False
-
-
-def _wait_until_unlisted(pid, seconds=30):
-    """Wait until the system no longer lists the ended process *pid*."""
-    deadline = time.monotonic() + seconds
-    while pid in procs._table():
-        assert time.monotonic() < deadline, f"the ended process {pid} is still listed"
-        time.sleep(0.02)
 
 
 def _kill(key):
@@ -455,6 +462,7 @@ def test_where_sessions_decide_a_program_in_a_session_of_its_own_stays(tmp_path,
 def test_a_restart_reads_nothing_and_keeps_what_was_left(tmp_path, monkeypatch):
     server = MCPServer.from_spec("s", _spec(tmp_path, "crash"), tmp_path)
     server.start()
+    _record_nothing(monkeypatch, server)
     left = None
     try:
         assert not server.call_tool("go", {}).ok
@@ -499,15 +507,11 @@ def test_stop_names_what_it_could_not_read_and_the_log_does_not(tmp_path, monkey
                                                                 capsys, caplog):
     server = MCPServer.from_spec("s", _spec(tmp_path), tmp_path)
     server.start()
-    # The server's processes are not recorded during and after the call, and its
-    # go-between is gone before stop() looks: what is left stays unknown to its tree.
-    monkeypatch.setattr(server, "_record_descendants", lambda: None)
+    _record_nothing(monkeypatch, server)
     left = None
     try:
         assert server.call_tool("go", {}).ok
         left = _left(tmp_path)
-        if sys.platform == "win32":
-            _wait_until_unlisted(procs._table()[left[0]][0])
         monkeypatch.setattr(procs, "SCAN_LIMIT_S", 0.0)
         monkeypatch.setattr(sys.stderr, "isatty", lambda: True, raising=False)
         with caplog.at_level("DEBUG", logger="localm"):
