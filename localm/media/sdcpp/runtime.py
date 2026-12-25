@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, NamedTuple, Optional
 
+from localm import card_code
 from . import pins
 
 MARKER = "localm-sdcpp.json"
@@ -259,6 +260,20 @@ def _read_json(path: Path) -> Optional[dict]:
 
 def extra_dirs_for(backend: str) -> list[Path]:
     return rocm_library_dirs() if backend == "rocm" else []
+
+
+def card_engine(folder: Path) -> Optional[card_code.Engine]:
+    """What the runtime installed in *folder* can compute on; None for a backend that is not
+    made for the cards of one maker, and in a folder where it is not installed yet."""
+    maker = {"cuda": "nvidia", "rocm": "amd"}.get(folder.name.rpartition("-")[2])
+    if maker is None or not (folder / MARKER).is_file():
+        return None
+
+    def lacks(chips: list, _driver: tuple) -> list:
+        amd = pins.ROCM_ARCHS.get(platform_key() or "", ())
+        return ["" if (c in amd if maker == "amd" else tuple(map(int, c.split(".")))
+                       >= pins.CUDA_MIN_CAPABILITY) else "code" for c in chips]
+    return card_code.Engine("pictures", maker, str(folder), lacks, (folder, *rocm_library_dirs()))
 
 
 def _has_backend_device(backend: str, devices: list) -> bool:
