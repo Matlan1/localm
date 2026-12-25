@@ -119,7 +119,7 @@ test("only runtime files differing offers Repair, which installs the runtime aga
   w.renderIntegrity({ result: rtResult });
   assert.equal(w.document.getElementById("integrity-repair").hidden, false);
   assert.equal(w.document.getElementById("integrity-keep").hidden, true);
-  assert.ok(items(w).includes("The native runtime is not part of the release: Repair installs it again."));
+  assert.ok(items(w).includes("The native runtime is not part of the release: Repair installs it again, unless it is a build of your own."));
   const replies = [
     { repaired: true, files: [], failed: [], result: { ...rtResult, count: 0,
       runtime: { present: true, listed: true, differ: [], missing: [] } },

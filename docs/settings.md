@@ -111,7 +111,7 @@ See [managing models](managing-models.md).
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Model autoswitch**<br>`model_autoswitch` | When LocaLM may switch to another of your models by itself. Pinned chats never switch. Choices: Never (`off`), Only for pictures and sound the model cannot read (`image`), Ask me first (`ask`), Only to models that are loaded (`loaded`), Whenever the model lacks something (`auto`), Also to models whose abilities are unknown (`eager`). | `image` | at once |
+| **Model autoswitch**<br>`model_autoswitch` | When LocaLM may switch to another of your models by itself. A chat that always uses the same model never switches. Choices: Never (`off`), Only for pictures and sound the model cannot read (`image`), Ask me first (`ask`), Only to models that are loaded (`loaded`), Whenever the model lacks something (`auto`), Also to models whose abilities are unknown (`eager`). | `image` | at once |
 | **Folder import depth**<br>`import_max_depth` | How many folder levels are searched when you add a folder or the models folder is scanned. 1 is the folder itself, 2 adds subfolders. The models folder scan always searches at least 2. | `3` (1 to 10) | at once |
 | **Confirm before deleting models**<br>`confirm_remove` | Ask for confirmation before the terminal deletes a model's files on disk. The Remove button on the Models page always asks. | `on` | at once |
 | **Show model scan marks**<br>`models_show_scan_marks` | Shows the result of the file check in the model lists. Off marks only unsafe files. Files are still checked, and warnings or refusals at loading stay. | `off` | at once |
@@ -152,9 +152,9 @@ Values for every new chat. You can change most of them for a single chat in its 
 | **Keep tool calls in the chat correctly formatted**<br>`chat_tool_grammar` | Makes sure the web requests of a model in the chat have the right format. Other text and thinking are not affected. Only for local models that can do this. | `on` | at once |
 | **Web lookups per message**<br>`chat_web_max_lookups` | The most web searches and page reads for one message or one run of a job. They also stop on repeats or two rounds with nothing new. 0 is no limit, but a job ends after 100 rounds. | `20` (0 to 100) | at once |
 | **Add the chat style note**<br>`chat_style_note` | Asks the model to answer directly and to call itself "I", in LocaLM's chat and the terminal chat. Requests from other programs are not changed. | `off` | at once |
-| **Preview of generated pages**<br>`gui_preview_enabled`<br>*admin* | Adds a canvas button to a reply with a complete HTML page or SVG picture. The preview has no access to the internet or to LocaLM. On by default. | `on` | at once |
-| **Preview only for the owner**<br>`gui_preview_owner_only`<br>*admin* | Shows the canvas button to the owner only, not to other API keys. The reply text stays the same. | `off` | at once |
-| **Let the preview open other pages**<br>`canvas_allow_navigation`<br>*admin* | Lets a page in the canvas open other web pages. The address it opens can carry data out. Off, the default, closes the canvas instead. | `off` | at once |
+| **Preview of generated pages**<br>`gui_preview_enabled`<br>*admin* | Adds a preview button to a reply with a complete HTML page or SVG picture. The preview has no access to the internet or to LocaLM. On by default. | `on` | at once |
+| **Preview only for the owner**<br>`gui_preview_owner_only`<br>*admin* | Shows the preview button to the owner only, not to other API keys. The reply text stays the same. | `off` | at once |
+| **Let the preview open other pages**<br>`canvas_allow_navigation`<br>*admin* | Lets a page in the preview open other web pages. The address it opens can carry data out. Off, the default, closes the preview instead. | `off` | at once |
 
 ### Embeddings (search by meaning)
 
@@ -182,7 +182,7 @@ See [use it on your phone](phone.md), [reach it by name](naming.md) and [HTTPS](
 | **CORS origins**<br>`cors_origins`<br>*admin* | Websites that may use the API from a browser, such as https://example.com, separated by commas. They replace the default. Blank = only pages from this computer. "\*" = every site, unprotected. | pages on this computer | restart |
 | **Allowed host names**<br>`allowed_hosts`<br>*admin* | More names this server answers to, such as your own domain, separated by commas. "\*.example.com" covers one level. "\*" allows every name and turns off a protection against hostile websites. | its own names only | restart |
 | **Network name (mDNS)**<br>`mdns_name` | The name of the server in your network. Other devices use it with .local at the end, so no IP address is needed. Letters, digits and hyphens only. | `localm` | restart |
-| **Prometheus metrics**<br>`metrics_enabled`<br>*admin* | Serves counts of requests, tokens and graphics memory at /metrics for Prometheus, with no texts or model names. Prometheus needs a key with the "admin" right. Takes effect at the next start. | `off` | restart |
+| **Prometheus metrics**<br>`metrics_enabled`<br>*admin* | Serves counts of requests, tokens and graphics memory at /metrics for Prometheus, no texts or model names. Once an API key exists, it needs one with the "admin" right. Takes effect at the next start. | `off` | restart |
 | **Advertise on the network (mDNS)**<br>`mdns_enabled` | While the server is open to the network, devices can find it as &lt;name>.local. If off, use the IP address or a Tailscale name. Takes effect at the next start. | `on` | restart |
 
 ### Outbound access
@@ -393,8 +393,8 @@ What is saved. [Privacy](privacy.md) says what each mode writes.
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **What is kept**<br>`mode`<br>*admin* | "Keep nothing" is privacy mode. "Keep a log" saves your chats and an activity log; "Keep everything" adds readable transcripts. Until you choose, the coder keeps everything. Choices: Keep nothing (`privacy`), Keep a log (`log`), Keep everything (`full`). | `privacy` | at once |
-| **Saved from chats**<br>`chat_mode`<br>*admin* | A choice of its own for chat, stricter or looser than "What is kept". It never makes the server record more of the chat, only less. Choices: Like "What is kept" (an empty value), Keep nothing (`privacy`), Keep a log (`log`), Keep everything (`full`). | as **What is kept** | at once |
+| **What is kept**<br>`mode`<br>*admin* | "Keep nothing" is privacy mode. "Keep a log" saves chats and an activity log; "Keep everything" adds transcripts, the coder's in the project folder. Until you choose, the coder keeps everything. Choices: Keep nothing (`privacy`), Keep a log (`log`), Keep everything (`full`). | `privacy` | at once |
+| **Saved from chats**<br>`chat_mode`<br>*admin* | A choice of its own for chat, stricter or looser than "What is kept". It never makes the server record more of the chat, only less. Memory follows it too. Choices: Like "What is kept" (an empty value), Keep nothing (`privacy`), Keep a log (`log`), Keep everything (`full`). | as **What is kept** | at once |
 | **Saved from the coder**<br>`coder_mode`<br>*admin* | The same choice for the coder alone. .localcoder/config.toml in the project comes first. With no choice here or in "What is kept", the coder keeps everything. Open sessions do not change. Choices: Like "What is kept" (an empty value), Keep nothing (`privacy`), Keep a log (`log`), Keep everything (`full`). | as **What is kept** if you set it, else `full` | next session |
 | **Keep in privacy mode**<br>`privacy_keep`<br>*admin* | "Generated images, music and video" keeps them in their History in privacy mode. Without it (default) you can see and save them while LocaLM runs, then they are removed. Choices: Generated images, music and video (`media`). | nothing | at once |
 
@@ -404,7 +404,7 @@ See [memory](memory.md).
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Memory recall**<br>`memory_enabled` | Gives the model what LocaLM has learned about you that fits your message. Off: the memories are kept, but not used, and LocaLM learns none by itself. | `on` | at once |
+| **Memory recall**<br>`memory_enabled` | Gives the model what LocaLM has learned about you that fits your message. Off: the memories are kept, but not used, and chats add no new ones, not even when you ask for it. | `on` | at once |
 | **Grow memory automatically**<br>`memory_auto_consolidate` | Learns facts about you from your chats by itself, at most about every 15 minutes. Needs "Memory recall". Never in privacy mode. Off: only when you ask. | `on` | at once |
 | **Allow memory recall in privacy mode**<br>`memory_recall_in_privacy`<br>*admin* | Memory is otherwise fully off in privacy mode. On: LocaLM uses what it already remembers and saves nothing new; in chats, only when "Memory recall" is on too. | `off` | at once |
 | **Privacy-mode recall: chat**<br>`memory_recall_in_privacy_chat`<br>*admin* | With "Allow memory recall in privacy mode" on: use memories in privacy-mode chats. Nothing new is saved. | `on` | at once |

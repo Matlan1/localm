@@ -415,8 +415,8 @@ CORE_FIELDS: list = [
                  "one. Blank pins nothing.",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
     SettingField("model_autoswitch", Widget.SELECT, "Model autoswitch",
-                 "When LocaLM may switch to another of your models by itself. Pinned chats never "
-                 "switch.",
+                 "When LocaLM may switch to another of your models by itself. A chat that always "
+                 "uses the same model never switches.",
                  group="Models",
                  options=["off", "image", "ask", "loaded", "auto", "eager"], tier=Tier.CONFIG_WRITE),
     SettingField("idle_unload_seconds", Widget.NUMBER, "Idle model unload (s)",
@@ -689,8 +689,8 @@ CORE_FIELDS: list = [
                  group="Server", applies=Applies.RESTART, tier=Tier.CONFIG_WRITE),
     SettingField("metrics_enabled", Widget.TOGGLE, "Prometheus metrics",
                  "Serves counts of requests, tokens and graphics memory at /metrics for "
-                 "Prometheus, with no texts or model names. Prometheus needs a key with the "
-                 "\"admin\" right. Takes effect at the next start.",
+                 "Prometheus, no texts or model names. Once an API key exists, it needs one with "
+                 "the \"admin\" right. Takes effect at the next start.",
                  group="Server", applies=Applies.RESTART, tier=Tier.OWNER),
     SettingField("mdns_enabled", Widget.TOGGLE, "Advertise on the network (mDNS)",
                  "While the server is open to the network, devices can find it as <name>.local. "
@@ -818,15 +818,16 @@ CORE_FIELDS: list = [
     # cfg["effective_chat_mode"] / cfg["effective_coder_mode"], which
     # routes/config.py adds AFTER the admin_only strip, never cfg["mode"].
     SettingField("mode", Widget.SELECT, "What is kept",
-                 "\"Keep nothing\" is privacy mode. \"Keep a log\" saves your chats and an "
-                 "activity log; \"Keep everything\" adds readable transcripts. Until you choose, "
-                 "the coder keeps everything.",
+                 "\"Keep nothing\" is privacy mode. \"Keep a log\" saves chats and an activity "
+                 "log; \"Keep everything\" adds transcripts, the coder's in the project folder. "
+                 "Until you choose, the coder keeps everything.",
                  group="Privacy", options=_PRIVACY, tier=Tier.OWNER),
     # Both children name the parent setting rather than pointing at a position:
     # in the two-column grid the parent sits to the LEFT, not above.
     SettingField("chat_mode", Widget.SELECT, "Saved from chats",
                  "A choice of its own for chat, stricter or looser than \"What is kept\". It "
-                 "never makes the server record more of the chat, only less.",
+                 "never makes the server record more of the chat, only less. Memory follows it "
+                 "too.",
                  group="Privacy", owner="chat", options=_PRIVACY_INHERIT,
                  tier=Tier.OWNER),
     SettingField("coder_mode", Widget.SELECT, "Saved from the coder",
@@ -842,7 +843,8 @@ CORE_FIELDS: list = [
                  group="Privacy", options=["media"], tier=Tier.OWNER),
     SettingField("memory_enabled", Widget.TOGGLE, "Memory recall",
                  "Gives the model what LocaLM has learned about you that fits your message. Off: "
-                 "the memories are kept, but not used, and LocaLM learns none by itself.",
+                 "the memories are kept, but not used, and chats add no new ones, not even when "
+                 "you ask for it.",
                  group="Memory", owner="memory", tier=Tier.CONFIG_WRITE),
     # No privacy exception here: consolidation WRITES, and privacy mode's
     # contract is that nothing is written automatically, so unlike recall it can
@@ -1509,18 +1511,18 @@ CORE_FIELDS: list = [
     # visible on an install with no plugin beyond chat.
     SettingField("gui_preview_enabled", Widget.TOGGLE,
                  "Preview of generated pages",
-                 "Adds a canvas button to a reply with a complete HTML page or SVG picture. The "
+                 "Adds a preview button to a reply with a complete HTML page or SVG picture. The "
                  "preview has no access to the internet or to LocaLM. On by default.",
                  group="Chat", tier=Tier.OWNER),
     SettingField("gui_preview_owner_only", Widget.TOGGLE,
                  "Preview only for the owner",
-                 "Shows the canvas button to the owner only, not to other API keys. The reply "
+                 "Shows the preview button to the owner only, not to other API keys. The reply "
                  "text stays the same.",
                  group="Chat", tier=Tier.OWNER),
     SettingField("canvas_allow_navigation", Widget.TOGGLE,
                  "Let the preview open other pages",
-                 "Lets a page in the canvas open other web pages. The address it opens can carry "
-                 "data out. Off, the default, closes the canvas instead.",
+                 "Lets a page in the preview open other web pages. The address it opens can carry "
+                 "data out. Off, the default, closes the preview instead.",
                  group="Chat", tier=Tier.OWNER),
     # ---- Voice (plugin) ----
     SettingField("voice_stt_model", Widget.SELECT, "Speech-to-text model",

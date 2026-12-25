@@ -276,7 +276,7 @@ test("group-by-type: one heading per present type, in the tab strip's own order"
     { label: "LLMs", count: "3" },
     { label: "Embedding", count: "1" },
     // No tab, so no label to borrow: the name of the type.
-    { label: "Add-on for reading images", count: "1" },
+    { label: "Add-on for images and audio", count: "1" },
     { label: "Unknown", count: "1" },
     // A type neither the strip nor MODEL_TYPE_OPTIONS names sorts behind the
     // known kinds.
@@ -320,7 +320,7 @@ test("group-by-type: applies to Other too, the other view that holds many types"
   clickTab(window, "other");
   await tick();
   assert.deepEqual(groupHeads(window).map((g) => g.label),
-    ["Add-on for reading images", "Unknown", "tts-voice", "(not set)"], "same ordering rule as All");
+    ["Add-on for images and audio", "Unknown", "tts-voice", "(not set)"], "same ordering rule as All");
 });
 
 test("group-by-type: does nothing on a single-type tab", async () => {
