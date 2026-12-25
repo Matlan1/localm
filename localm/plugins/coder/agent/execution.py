@@ -1672,7 +1672,8 @@ class _ExecutionMixin:
         # Confirmation always_confirm requires, which a session allow never waives.
         configured = confirm_forced(self.always_confirm, call.name, tool_def)
         if self.run_nothing and getattr(tool_def, "untrusted_docs", False) is True:
-            gated = configured = True
+            configured = True
+        gated = gated or configured
         forced = configured or getattr(tool_def, "confirm_always", False) is True
         # Programs of the repository that this git call may start and nobody
         # has approved yet. Under auto_approve they face the same gate as

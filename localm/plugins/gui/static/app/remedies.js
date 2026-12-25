@@ -396,6 +396,24 @@ export const REMEDIES = {
       "LOCALCODER.md is a link to a file outside this folder and is not used until you trust the project (/hooks to review and trust it)"] },
     { "to": "said.projectProgram", "says": [
       "toolchains: {name} = \"{path}\": this program is started to read its version and to check your code"] },
+    { "to": "said.projectAsks", "says": [
+      "In this project the coder asks before each use of: {any}"] },
+    { "to": "said.projectWhole", "says": [
+      "The project's {key} is not used: it must be a whole number, 0 for no limit",
+      "The project's {key} is not used: it must be a whole number"] },
+    { "to": "said.projectNumber", "says": [
+      "The project's {key} is not used: it must be a whole number of 1 or more",
+      "The project's {key} is not used: it must be a number from 0 to 2",
+      "The project's {key} is not used: it must be a number above 0"] },
+    { "to": "said.projectNearest", "says": [
+      "The project's always_confirm names {name}, but there is no such tool. Did you mean {any}?"] },
+    { "to": "said.projectNoTool", "says": [
+      "The project's always_confirm names {name}, but there is no such tool"] },
+    { "to": "said.projectNoList", "says": [
+      "The project's always_confirm must be a list of tool names. Until it is, every tool that runs commands or tests asks"] },
+    { "to": "said.projectUnreadable", "says": [
+      "Project config could not be read: {any}\nFix the file or remove it, then run again. It is not ignored, because it may set 'always_confirm' or 'mode' and starting without them would silently drop protections you configured",
+      "Project config could not be read: {any}"] },
     { "to": "said.notesLink", "says": [
       "LOCALCODER.md is a link to \"{path}\", outside this folder: project notes the agent reads"] },
     { "to": "said.noAddOn", "says": [
@@ -1443,7 +1461,7 @@ function _sentence(remedy, gaps) {
  *  content or what a person typed. */
 export function pageText(text) {
   const out = String(text ?? "");
-  return /localm|LocaLM c|ComfyUI|^Undid |^Resumed |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted|^toolchains: |^LOCALCODER/.test(out) ? _swap(out, _PATTERNS) : out;
+  return /localm|LocaLM c|ComfyUI|^Undid |^Resumed |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted|^toolchains: |^LOCALCODER|^In this project the coder |^The project's |^Project config /.test(out) ? _swap(out, _PATTERNS) : out;
 }
 
 /** A line of the self-checks or of the model scan as the page says it. */

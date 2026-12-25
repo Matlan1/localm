@@ -44,3 +44,24 @@ test("setup-max-turns typed: the session POST sends exactly what the user entere
   await new Promise((r) => setTimeout(r, 0));
   assert.equal(calls[0].max_turns, 12);
 });
+
+test("the empty fields of the form show what the project's settings say", async () => {
+  const project = { max_turns: 20, temperature: 0.3, seed: 0 };
+  const { window: win } = loadAppWithPages({ fetchImpl: async (url) => ({
+    ok: true, status: 200, text: async () => "",
+    json: async () => (String(url).startsWith("/api/coder/languages?cwd=%2Fwith")
+      ? { authorized: true, detected: [], project }
+      : String(url).startsWith("/api/coder/languages") ? { authorized: true, detected: [], project: {} } : {}) }) });
+  const doc = win.document, cwd = doc.getElementById("setup-cwd");
+  const shown = () => ["setup-max-turns", "setup-temperature", "setup-seed"].map((id) => doc.getElementById(id).placeholder);
+  const before = shown();
+  cwd.value = "/with";
+  await win.refreshLanguages();
+  assert.deepEqual(shown(), ["20 (from the project)", "0.3 (from the project)", "0 (from the project)"]);
+  doc.getElementById("setup-max-turns").placeholder = "as the page's language switch leaves it";
+  doc.dispatchEvent(new win.CustomEvent("localm:language", { detail: { language: "en" } }));
+  assert.equal(shown()[0], "20 (from the project)");
+  cwd.value = "/other";
+  await win.refreshLanguages();
+  assert.deepEqual(shown(), before);
+});
