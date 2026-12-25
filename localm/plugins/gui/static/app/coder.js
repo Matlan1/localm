@@ -3138,7 +3138,7 @@ export async function openHooksModal() {
         body.appendChild(emptyState("book", t("coder.hooks.emptyTitle"), t("coder.hooks.emptyHint")));
         return;
       }
-      body.appendChild(el("p", "sub", t("coder.hooks.declaredIn", { path: data.config_path })));
+      if (data.config_path) body.appendChild(el("p", "sub", t("coder.hooks.declaredIn", { path: data.config_path })));
       for (const h of data.hooks || []) {
         const card = el("div", "card");
         card.appendChild(el("div", "row", h.command ? `${h.label}: ${h.command}` : h.label));
@@ -3153,19 +3153,30 @@ export async function openHooksModal() {
         card.appendChild(el("div", "row", m.line));
         if (m.trusted_calls) card.appendChild(el("div", "sub", t("coder.hooks.mcpTrustedCalls")));        body.appendChild(card);
       }
-      for (const line of data.project || []) {
-        const card = el("div", "card");
-        card.appendChild(el("div", "row", line));
-        body.appendChild(card);
-      }
+      const own = data.own || [], waiting = data.waiting || [], rest = data.rest !== false;
+      const untrusted = rest && !data.trusted;
+      const addCards = (lines) => {
+        for (const line of lines) {
+          const card = el("div", "card");
+          card.appendChild(el("div", "row", pageText(line)));
+          body.appendChild(card);
+        }
+      };
+      addCards([...(data.project || []), ...own, ...(untrusted ? waiting : [])]);
       const mcp = servers.length > 0;
-      body.appendChild(el("p", "sub", data.trusted
-        ? t(mcp ? "coder.hooks.trustedMcp" : "coder.hooks.trusted")
-        : t(mcp ? "coder.hooks.untrustedMcp" : "coder.hooks.untrusted")));
+      if (rest) {
+        body.appendChild(el("p", "sub", data.trusted
+          ? t(mcp ? "coder.hooks.trustedMcp" : "coder.hooks.trusted")
+          : t(mcp ? "coder.hooks.untrustedMcp" : "coder.hooks.untrusted")));
+      } else if (own.length) body.appendChild(el("p", "sub", t("coder.hooks.trustedToastMcp")));
+      if (waiting.length && !untrusted) {
+        body.appendChild(el("p", "sub", t("coder.hooks.waiting")));
+        addCards(waiting);
+      }
       const foot = el("div", "actions");
-      if (!data.trusted) {
-        body.appendChild(el("p", "sub", t(mcp ? "coder.hooks.trustWarningMcp" : "coder.hooks.trustWarning")));
-        const trust = el("button", "btn-primary", t(mcp ? "coder.hooks.trustBtnMcp" : "coder.hooks.trustBtn"));
+      if (waiting.length || untrusted) {
+        if (untrusted) body.appendChild(el("p", "sub", t(mcp ? "coder.hooks.trustWarningMcp" : "coder.hooks.trustWarning")));
+        const trust = el("button", "btn-primary", t(mcp || waiting.length ? "coder.hooks.trustBtnMcp" : "coder.hooks.trustBtn"));
         trust.onclick = async () => {
           trust.disabled = true;
           try {
@@ -3176,7 +3187,7 @@ export async function openHooksModal() {
             });
             const out = await tr.json().catch(() => ({}));
             if (!tr.ok) throw new Error(out.detail || tr.statusText);
-            toast(t(mcp ? "coder.hooks.trustedToastMcp" : "coder.hooks.trustedToast"));
+            toast(t(mcp || waiting.length ? "coder.hooks.trustedToastMcp" : "coder.hooks.trustedToast"));
             openHooksModal();
           } catch (e) {
             toast(t("coder.hooks.trustFailed") + e.message, true);
@@ -3184,7 +3195,8 @@ export async function openHooksModal() {
           }
         };
         foot.appendChild(trust);
-      } else {
+      }
+      if ((rest && data.trusted) || own.length) {
         const forget = el("button", "btn-secondary", t("coder.hooks.forgetBtn"));
         forget.onclick = async () => {
           forget.disabled = true;

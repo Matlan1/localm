@@ -6,12 +6,15 @@ every tool call (hooks.py) and MCP servers the coder starts (mcp.py). Those
 hooks run and those servers start only once the user has trusted them. Trust is
 recorded per config file as a digest of the hooks and servers it declares
 (commands_digest): editing, adding or removing a hook or a server changes the
-digest, and the changed config needs trusting again.
+digest, and the changed config needs trusting again. The programs in
+``[toolchains]`` and a LOCALCODER.md that is a link out of the project are asked about
+one by one beside that digest (own_items), and only they are held back until the yes.
 
 The store is ``<data dir>/coder-hook-trust.json``, a JSON object mapping a
 config file's normalised absolute path to ``{"sha256": <digest>,
-"trusted_at": <unix time>}``. It is written only when the user asks for trust
-to be remembered.
+"trusted_at": <unix time>, "guard": <guard_digest>, "own": {<item>: <digest>}}``; a record
+without ``guard`` or ``own`` was written before they existed. It is written when the user
+asks for trust to be remembered, and to add ``guard`` to a record without one.
 """
 
 from __future__ import annotations
@@ -24,9 +27,11 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from localm.debuglog import logger
+
+from .project_config import KEYS
 
 _FILENAME = "coder-hook-trust.json"
 
@@ -47,13 +52,15 @@ def _store() -> Path:
 
 def config_key(config_path: Path) -> str:
     """The store key for *config_path*: its absolute path, case-folded where the
-    filesystem is case-insensitive."""
-    return os.path.normcase(str(Path(config_path).resolve()))
+    filesystem is case-insensitive. A link at the end, ``.localcoder/config.toml``, stays."""
+    path = Path(config_path)
+    end = path.parts[-2:] if path.parts[-2:] == (".localcoder", "config.toml") else ()
+    return os.path.normcase((path.parents[1] if end else path).resolve().joinpath(*end))
 
 
 def _canonical(value: Any) -> bytes:
     return json.dumps(value, sort_keys=True, ensure_ascii=False,
-                      separators=(",", ":"), default=str).encode("utf-8")
+                      separators=(",", ":"), default=str).encode("utf-8", "surrogatepass")
 
 
 def hooks_digest(hooks_table: Any) -> str:
@@ -84,7 +91,7 @@ def commands_digest(raw: dict) -> str:
 _PROJECT_PREFIX = b"localm-coder-project-v1\0"
 
 # Config keys that take effect only once the project is trusted.
-GATED_KEYS: tuple[str, ...] = ("auto_approve", "verify", "model", "mode", "memory_file")
+GATED_KEYS: tuple[str, ...] = tuple(k for k, kind in KEYS.items() if kind == "asks")
 
 # Files under a project's .localcoder folder that take effect only once the
 # project is trusted, relative to that folder.
@@ -236,6 +243,106 @@ def _memory_file_content(config: Path, raw: dict) -> list[tuple[str, str]]:
     return [("memory_file:" + str(raw["memory_file"]), _file_fingerprint(path))]
 
 
+def guard_digest(raw: dict) -> str | None:
+    """The digest of the settings of *raw* that protect the user in a trusted project:
+    ``always_confirm`` beside ``auto_approve``, ``model_refs`` beside ``model``, or None."""
+    held = {}
+    if raw.get("auto_approve"):
+        held["always_confirm"] = raw.get("always_confirm")
+    if raw.get("model") is not None:
+        held["model_refs"] = raw.get("model_refs")
+    return hashlib.sha256(_canonical(held)).hexdigest() if held else None
+
+
+class OwnItem(NamedTuple):
+    """Something asked about by itself: the digest trust in it is recorded against, and the
+    lines that show it to the user."""
+    digest: str
+    lines: list[str]
+
+
+TOOLCHAINS = "toolchains"
+NOTES = "LOCALCODER.md"
+
+
+def _toolchains_item(table: Any, base: Path) -> OwnItem:
+    """The programs the ``[toolchains]`` *table* starts, relative paths from *base*, or the
+    table as it stands when it cannot be read."""
+    from .toolchains import program_path, settings_from_config
+    try:
+        programs = [("/".join(filter(None, (folder, name))), program_path(base, path))
+                    for folder, name, path in settings_from_config({TOOLCHAINS: table})[1]]
+    except (ValueError, OSError):
+        programs = []
+    lines = [f'toolchains: {name} = "{path}": this program is started to read its version and '
+             "to check your code" for name, path in programs]
+    return OwnItem(hashlib.sha256(_canonical(programs or table)).hexdigest(), lines or [
+        f"toolchains = {json.dumps(table, default=str)}"])
+
+
+def notes_link_target(cwd: Path) -> str | None:
+    """Where ``LOCALCODER.md`` in *cwd* leads when it is a link out of *cwd*, else None, and
+    None for one to another ``LOCALCODER.md`` of the same repository. Only the links are
+    read, the file they lead to is not touched."""
+    from localm.instances import resolve_root_dir
+
+    from .data_guard import _first_link_target, _is_network_path, _local_realpath, _posix_resolve
+    folder = os.path.realpath(cwd)
+    path = here = os.path.join(folder, NOTES)
+    if not _is_link(Path(path)):
+        return None
+    try:
+        real = (_posix_resolve if os.name == "posix" else _local_realpath)(path)
+        if real is not None:
+            root = resolve_root_dir(folder) if os.path.basename(real) == NOTES else folder
+            inside = Path(os.path.normcase(real)).is_relative_to(os.path.normcase(root))
+            return None if inside else real
+        for _ in range(64):
+            here = (None if _is_network_path(here) else _first_link_target(here)) or here
+    except (OSError, ValueError) as e:
+        logger.debug("coder project trust: the link %s could not be followed: %s", here, e)
+    return here
+
+
+def own_items(cwd: Path, config: Path | None, raw: dict) -> dict[str, OwnItem]:
+    """What of the project at *cwd* is asked about by itself, by item name."""
+    items = {TOOLCHAINS: _toolchains_item(raw[TOOLCHAINS], Path(config).resolve().parent.parent)
+             } if raw.get(TOOLCHAINS) and config is not None else {}
+    target = notes_link_target(cwd)
+    if target is not None:
+        items[f"{NOTES}:{config_key(cwd)}"] = OwnItem(
+            hashlib.sha256(target.encode("utf-8", "surrogatepass")).hexdigest(),
+            [f'LOCALCODER.md is a link to "{target}", outside this folder: project notes the agent '
+             "reads"])
+    return items
+
+
+def own_decision(path: Path, name: str, item: OwnItem) -> bool | None:
+    """Whether the user said yes to *item* of the project recorded under *path*: this
+    process's answer, else a kept yes, else None."""
+    said = session_decision(path, item.digest, name=name)
+    kept = (_record(path) or {}).get("own") if said is None else None
+    return True if isinstance(kept, dict) and kept.get(name) == item.digest else said
+
+
+def own_allowed(cwd: Path, name: str) -> bool:
+    """hooks.ToolHooks.allowed for the project at *cwd* as it is now. Raises
+    ProjectConfigUnreadable."""
+    from .hooks import ToolHooks
+    hooks = ToolHooks.load(Path(cwd))
+    return hooks is not None and hooks.allowed(name)
+
+
+def notes_link_waits(cwd: Path) -> bool:
+    """Whether ``LOCALCODER.md`` in *cwd* is a link out of it that may not be used."""
+    from .project_config import ProjectConfigUnreadable
+    try:
+        return notes_link_target(cwd) is not None and not own_allowed(
+            cwd, f"{NOTES}:{config_key(cwd)}")
+    except (OSError, ProjectConfigUnreadable):
+        return True
+
+
 def trust_path(cwd: Path, config_path: Path | None = None) -> Path:
     """The path trust for a session in *cwd* is recorded under
     (trust_subject). *config_path* is ignored."""
@@ -294,32 +401,37 @@ def _mode_widens(value) -> bool:
 
 
 # Trust decisions made for this process only ("this session" at the prompt, or
-# a refusal), keyed like the store: config_key -> (digest, trusted).
-_SESSION: dict[str, tuple[str, bool]] = {}
+# a refusal), keyed like the store, with "|<item>" behind it for an own item:
+# config_key -> (digest, guard, trusted).
+_SESSION: dict[str, tuple[str, str | None, bool]] = {}
 _SESSION_LOCK = threading.Lock()
 
 
-def set_session_decision(path: Path, digest: str, trusted: bool) -> None:
-    """Record, for this process only, that the project with *digest* at *path*
-    was trusted or refused."""
+def set_session_decision(path: Path, digest: str, trusted: bool,
+                         guard: str | None = None, name: str = "") -> None:
+    """Record, for this process only, that the project with *digest* and *guard* at *path*,
+    or its own item *name*, was trusted or refused."""
     with _SESSION_LOCK:
-        _SESSION[config_key(path)] = (digest, bool(trusted))
+        _SESSION[config_key(path) + (name and "|" + name)] = (digest, guard, bool(trusted))
 
 
 def clear_session_decision(path: Path) -> None:
-    """Drop this process's decision for *path*."""
+    """Drop this process's decisions for *path*, those about its own items included."""
+    key = config_key(path)
     with _SESSION_LOCK:
-        _SESSION.pop(config_key(path), None)
+        for entry in [k for k in _SESSION if k == key or k.startswith(key + "|")]:
+            del _SESSION[entry]
 
 
-def session_decision(path: Path, digest: str) -> bool | None:
-    """This process's decision for the project with *digest* at *path*: True,
-    False, or None when there is none for that digest."""
+def session_decision(path: Path, digest: str, guard: str | None = None,
+                     name: str = "") -> bool | None:
+    """This process's decision for the project with *digest* and *guard* at *path*, or for
+    its own item *name*: True, False, or None when there is none."""
     with _SESSION_LOCK:
-        entry = _SESSION.get(config_key(path))
-    if entry is None or entry[0] != digest:
+        entry = _SESSION.get(config_key(path) + (name and "|" + name))
+    if entry is None or entry[0] != digest or None not in (guard, entry[1]) and guard != entry[1]:
         return None
-    return entry[1]
+    return entry[2]
 
 
 def project_trusted(cwd: Path) -> bool:
@@ -331,15 +443,15 @@ def project_trusted(cwd: Path) -> bool:
     if not has_gated(raw, content):
         return True
     digest = project_digest(raw, content)
-    decided = session_decision(path, digest)
+    decided = session_decision(path, digest, guard_digest(raw))
     if decided is not None:
         return decided
-    return is_trusted(path, digest)
+    return is_trusted(path, digest, guard_digest(raw))
 
 
 def _current(cwd: Path):
-    """``(trust path, digest)`` of the project at *cwd*, or None when it has
-    nothing trust-gated or its config cannot be read."""
+    """``(trust path, digest, guard_digest)`` of the project at *cwd*, or None when it
+    has nothing trust-gated or its config cannot be read."""
     from .project_config import ProjectConfigUnreadable
     try:
         _, raw, path, content = trust_subject(Path(cwd))
@@ -347,7 +459,7 @@ def _current(cwd: Path):
         return None
     if not has_gated(raw, content) and not set(raw) & {"hooks", "mcp"}:
         return None
-    return path, project_digest(raw, content)
+    return path, project_digest(raw, content), guard_digest(raw)
 
 
 # Digests keep_trust moved trust from: (config_key, old digest) -> new digest.
@@ -373,10 +485,10 @@ def keep_trust(cwd: Path):
     how = None
     old_digest = ""
     if before is not None:
-        path, digest = before
+        path, digest, guard = before
         old_digest = digest
-        decided = session_decision(path, digest)
-        if decided is not False and is_trusted(path, digest):
+        decided = session_decision(path, digest, guard)
+        if decided is not False and is_trusted(path, digest, guard):
             how = "store"
         elif decided:
             how = "session"
@@ -386,8 +498,8 @@ def keep_trust(cwd: Path):
     after = _current(cwd)
     if after is None or after == before:
         return
-    path, digest = after
-    set_session_decision(path, digest, True)
+    path, digest, guard = after
+    set_session_decision(path, digest, True, guard)
     key = config_key(path)
     with _SESSION_LOCK:
         for entry, new in list(_RENEWED.items()):
@@ -396,7 +508,7 @@ def keep_trust(cwd: Path):
         _RENEWED[(key, old_digest)] = digest
     if how == "store":
         try:
-            remember_trust(path, digest)
+            remember_trust(path, digest, guard)
         except (OSError, TrustStoreUnreadable) as e:
             logger.warning("coder project trust: the edit to %s could not be "
                            "recorded as trusted (%s); it is trusted for this "
@@ -421,10 +533,17 @@ def _load_strict() -> dict:
     return raw
 
 
-def is_trusted(config_path: Path, digest: str) -> bool:
-    """Whether the hooks with *digest* in *config_path* were trusted.
+def is_trusted(config_path: Path, digest: str, guard: str | None = None) -> bool:
+    """Whether the store trusts *digest* and, where its record has one, *guard* (_record)."""
+    entry = _record(config_path)
+    return (entry is not None and entry.get("sha256") == digest
+            and (guard is None or entry.get("guard", guard) == guard))
 
-    An unreadable store trusts nothing and False is returned. The failure is
+
+def _record(config_path: Path) -> dict | None:
+    """The store's record for *config_path*, or None.
+
+    An unreadable store trusts nothing and None is returned. The failure is
     logged at WARNING the first time it is seen, and at DEBUG while it
     repeats, until the store is read successfully again. Never raises."""
     try:
@@ -437,11 +556,11 @@ def is_trusted(config_path: Path, digest: str) -> bool:
         log = logger.warning if first else logger.debug
         log("coder hook trust: %s; no project hooks are trusted until it is "
             "fixed or removed", msg)
-        return False
+        return None
     with _WARNED_LOCK:
         _WARNED.clear()
     entry = entries.get(config_key(config_path))
-    return isinstance(entry, dict) and entry.get("sha256") == digest
+    return entry if isinstance(entry, dict) else None
 
 
 @contextmanager
@@ -473,17 +592,42 @@ def _write(entries: dict) -> None:
         raise
 
 
-def remember_trust(config_path: Path, digest: str) -> None:
-    """Record that the hooks with *digest* in *config_path* are trusted,
-    replacing any earlier record for that file.
+def add_guard(config_path: Path, digest: str, guard: str) -> None:
+    """Add *guard* to the record of *config_path* for *digest* when it has none. Never raises."""
+    if "guard" in (_record(config_path) or {}):
+        return
+    try:
+        with _locked():
+            entries = _load_strict()
+            entry = entries.get(config_key(config_path))
+            if isinstance(entry, dict) and entry.get("sha256") == digest:
+                entry.setdefault("guard", guard)
+                _write(entries)
+    except (OSError, TrustStoreUnreadable) as e:
+        logger.warning("coder project trust: the record of %s could not be brought up to "
+                       "date (%s)", config_path, e)
+
+
+def remember_trust(config_path: Path, digest: str, guard: str | None = None,
+                   own: dict[str, OwnItem] | None = None) -> None:
+    """Record that the hooks with *digest* in *config_path* are trusted, with its
+    guard_digest *guard* and the yes to the items *own*. A kept yes to other items stays.
 
     Raises OSError when the store cannot be written, and TrustStoreUnreadable
     when an existing store cannot be read (it is left untouched rather than
     overwritten)."""
     with _locked():
         entries = _load_strict()
-        entries[config_key(config_path)] = {
-            "sha256": digest, "trusted_at": int(time.time())}
+        old = entries.get(config_key(config_path))
+        entry = {"sha256": digest, "trusted_at": int(time.time())}
+        if guard is not None:
+            entry["guard"] = guard
+        kept = old.get("own") if isinstance(old, dict) else None
+        kept = {**(kept if isinstance(kept, dict) else {}),
+                **{name: item.digest for name, item in (own or {}).items()}}
+        if kept:
+            entry["own"] = kept
+        entries[config_key(config_path)] = entry
         _write(entries)
 
 

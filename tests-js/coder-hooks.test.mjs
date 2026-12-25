@@ -102,3 +102,42 @@ test("hooks: MCP servers are listed with the hooks and trusted with the same dig
   const post = calls.find((c) => c.url === "/api/coder/hooks/trust");
   assert.deepEqual(post.body, { cwd: "/tmp/project", digest: "abc123" });
 });
+
+test("hooks: a new program in a trusted project is shown as waiting and can be trusted", async () => {
+  const calls = [];
+  const line = 'toolchains: python = "/tmp/project/tools/python": this program is started to read its version and to check your code';
+  const { window: win } = loadAppWithPages({ fetchImpl: makeFetch(calls, {
+    ...HOOKS, trusted: true, rest: true, own: [], waiting: [line] }) });
+  win.document.getElementById("setup-cwd").value = "/tmp/project";
+  await win.openHooksModal();
+  const body = win.document.getElementById("modal-body").textContent;
+  assert.match(body, /Trusted: they run/);
+  assert.ok(body.includes("New here and not used until you trust it:") 
+    && body.includes("Program for python: /tmp/project/tools/python. It is started"));
+  assert.ok(buttonByText(win, "stop trusting"));
+  await buttonByText(win, "trust these commands").onclick();
+  assert.deepEqual(calls.find((c) => c.url === "/api/coder/hooks/trust").body,
+    { cwd: "/tmp/project", digest: "abc123" });
+});
+
+test("hooks: a project with nothing but programs says nothing about hooks", async () => {
+  const only = { ...HOOKS, hooks: [], trusted: false, rest: false };
+  for (const [own, waiting, button] of [[[], ["p"], "trust these commands"], [["p"], [], "stop trusting"]]) {
+    const { window: win } = loadAppWithPages({ fetchImpl: makeFetch([], { ...only, own, waiting }) });
+    win.document.getElementById("setup-cwd").value = "/tmp/project";
+    await win.openHooksModal();
+    assert.doesNotMatch(win.document.getElementById("modal-body").textContent, /Not trusted|they run/);
+    assert.equal(/Trusted until they change/.test(win.document.getElementById("modal-body").textContent), own.length > 0);
+    assert.equal(win.document.querySelectorAll("#modal-body .actions button").length, 1);
+    assert.ok(buttonByText(win, button));
+  }
+});
+
+test("hooks: in an untrusted project everything waits and nothing is called new", async () => {
+  const { window: win } = loadAppWithPages({ fetchImpl: makeFetch([], {
+    ...HOOKS, trusted: false, rest: true, own: [], waiting: ["the program"] }) });
+  win.document.getElementById("setup-cwd").value = "/tmp/project";
+  await win.openHooksModal();
+  const body = win.document.getElementById("modal-body").textContent;
+  assert.ok(body.includes("the program") && /Not trusted/.test(body) && !body.includes("New here"));
+});

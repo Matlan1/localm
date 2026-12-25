@@ -392,7 +392,12 @@ export const REMEDIES = {
       "Tool hooks and MCP servers in {path} are not trusted: {line}. Review them and trust them with /hooks trust or --trust-hooks, or remove them from the file",
       "memory_file in the project config is not used: the project is not trusted (/hooks to review and trust it); using the default memory file",
       "Project memory {path} is not used: the project is not trusted (/hooks to review and trust it)",
-      "User instructions {path} are not used: the project is not trusted (/hooks to review and trust it)"] },
+      "User instructions {path} are not used: the project is not trusted (/hooks to review and trust it)",
+      "LOCALCODER.md is a link to a file outside this folder and is not used until you trust the project (/hooks to review and trust it)"] },
+    { "to": "said.projectProgram", "says": [
+      "toolchains: {name} = \"{path}\": this program is started to read its version and to check your code"] },
+    { "to": "said.notesLink", "says": [
+      "LOCALCODER.md is a link to \"{path}\", outside this folder: project notes the agent reads"] },
     { "to": "said.noAddOn", "says": [
       "Note: {any} came along but is not attached: localm could not tell whether it is {name}'s vision projector. To use it, pass --mmproj {path} when you run the model",
       "Note: {any} came along but none is attached: localm could not tell which one is {name}'s vision projector. To use one, pass its path with --mmproj when you run the model",
@@ -1438,7 +1443,7 @@ function _sentence(remedy, gaps) {
  *  content or what a person typed. */
 export function pageText(text) {
   const out = String(text ?? "");
-  return /localm|LocaLM c|ComfyUI|^Undid |^Resumed |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted/.test(out) ? _swap(out, _PATTERNS) : out;
+  return /localm|LocaLM c|ComfyUI|^Undid |^Resumed |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted|^toolchains: |^LOCALCODER/.test(out) ? _swap(out, _PATTERNS) : out;
 }
 
 /** A line of the self-checks or of the model scan as the page says it. */

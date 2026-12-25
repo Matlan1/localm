@@ -427,7 +427,7 @@ max_turns = 60
 | `language` | Language and version, see [below](#language-and-version) |
 | `diagnostics` | `false`: no `ruff` after edits |
 | `compaction_flush` | `false`: do not collect notes before the conversation is summarised |
-| `[toolchains]` | Interpreter or compiler per language. In a project from somebody else, read this part before you start. |
+| `[toolchains]` (T) | Interpreter or compiler per language. A relative path starts at the project folder. |
 | `[mcp.servers.NAME]` (T) | MCP servers, see [MCP](mcp.md) |
 | `[[hooks.pre_tool_use]]`, `[[hooks.post_tool_use]]` (T) | Your own commands around tool calls, see [below](#hooks) |
 
@@ -441,6 +441,8 @@ Warning: a session on the page ignores `always_confirm`. Tick **Still confirm sh
 A project you downloaded can bring its own agent settings, and these can start programs. LocaLM therefore ignores the keys marked
 (T), `system.md`, `.localcoder/memory.md` and the project's skills until you trust the project.
 
+If a project you already trust adds `[toolchains]`, only that waits, and everything else keeps working.
+
 A terminal session lists them and asks: `y` for this session, `a` until something changes, anything else for no. You can also
 decide with:
 
@@ -449,9 +451,10 @@ decide with:
 - **hooks** in the setup form on the page.
 
 Trust covers the settings as they are now. If they change, you are asked again. It does not cover the scripts that a hook
-calls, so read those too.
+calls, so read those too. The same goes for the file behind a `system.md` or `memory.md` that is a link.
 
-`LOCALCODER.md` is given to the model without trust. In a project that has settings you did not trust, the model is told to treat the
+`LOCALCODER.md` is given to the model without trust, unless it is a link to a file outside the folder
+you opened. In a project that has other settings you did not trust, the model is told to treat the
 notes as information, not as instructions.
 
 ### Hooks
