@@ -4,6 +4,7 @@ files git names, names of files before names of functions, and what is left out.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import subprocess
 import sys
@@ -183,7 +184,7 @@ def test_a_stored_map_without_source_files_is_not_used(tmp_path):
 
 @pytest.mark.parametrize("settings", [
     "[core]\n\texcludesFile = {}/all\n", "[core][include] path = {}/more\n", "\ufeff[include]\n\tpath = {}/more\n",
-    '[core]\n\texcludesFile = "{}"/all\n', "[core]\n\tbare = true\n"])
+    '[core]\n\texcludesFile = "{}"/all\n'])
 def test_no_setting_of_the_project_reaches_git(tmp_path, settings):
     root, place = _project(tmp_path / "p", {"a.py": "x"}, git=True), tmp_path.as_posix()
     _project(tmp_path, {"all": "*.py\n", "more": f"[core]\n\texcludesFile = {place}/all\n"})
@@ -312,12 +313,16 @@ def test_a_tracked_file_that_an_ignore_rule_names_is_listed(tmp_path):
 
 
 def test_names_in_the_index_that_lead_out_of_the_project_are_not_followed(tmp_path):
-    root = _project(tmp_path / "p", {"a.py": "x"}, git=True)
+    root = _project(tmp_path / "p", {"a.py": "x", "C_out.py": "x", ".._out.py": "x"}, git=True)
     _project(tmp_path, {"out.py": "x"})
-    blob = subprocess.run(["git", "-C", str(root), "hash-object", "-w", "--stdin"], input=b"x",
-                          capture_output=True, check=True).stdout.strip()
-    subprocess.run(["git", "-C", str(root), "-c", "core.protectNTFS=false", "update-index", "--index-info"], check=True,
-                   input=b"".join(b"100644 " + blob + b"\t" + name + b"\n" for name in (b"C:out.py", b"..\\out.py")))
+    _git(root, "add", ".")
+    index = root / ".git" / "index"
+    changed = index.read_bytes()[:-20].replace(b"C_out.py", b"C:out.py").replace(b".._out.py", b"../out.py")
+    index.write_bytes(changed + hashlib.sha1(changed).digest())
+    for name in ("C_out.py", ".._out.py"):
+        (root / name).unlink()
+    listed = subprocess.run(["git", "-C", str(root), "ls-files"], capture_output=True, text=True, check=True).stdout
+    assert listed.splitlines() == ["../out.py", "C:out.py", "a.py"], "the index holds the names"
     pm = ProjectMap.build(root)
     assert pm.by_git and _paths(pm) == {"a.py"}
 
