@@ -17,7 +17,7 @@ _WITHOUT = {"definition_line": "the general one is used"}
 
 C = Language(
     name="c", shown="C", endings=(".c", ".h"),
-    not_in={**left_out((".h",), "counted", "map"), **left_out((".c", ".h"), *NO_TESTS)},
+    not_in={**left_out((".h",), "counted", "text"), **left_out((".c", ".h"), *NO_TESTS)},
     grammar="c", lexer=_LEXER,
     project_files=("CMakeLists.txt", "meson.build"),
     helping_files=("Makefile", "makefile", "GNUmakefile", "compile_commands.json"),
@@ -29,7 +29,7 @@ C = Language(
 _CPP_FILES = (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx")
 CPP = Language(
     name="cpp", shown="C++", endings=_CPP_FILES, aliases=("c++", "cxx", "cc"),
-    not_in={"map": (".cc", ".cxx", ".hpp", ".hh", ".hxx"), "outline": (".hxx",),
+    not_in={"text": (".cc", ".cxx", ".hpp", ".hh", ".hxx"), "outline": (".hxx",),
             "reminded": (".cc", ".cxx", ".hh", ".hxx"), **left_out(_CPP_FILES, *NO_TESTS)},
     grammar="cpp", lexer=_LEXER,
     version_program=(("--version",), r"(?:g\+\+|clang|c\+\+|GCC)[^\n]*?(\d+\.\d+(?:\.\d+)?)"),

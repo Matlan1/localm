@@ -8,7 +8,7 @@ agent's context so it knows what files exist and what they contain -
 without having to ``list_dir`` or ``read_file`` every turn.
 
 The map includes:
-  - A file tree (git-ignored paths skipped)
+  - A file tree (git-ignored paths skipped; in a git project git lists the files)
   - Per-file: path, language, line count
   - Per-source-file: top-level symbol names (functions, classes, exports)
 
@@ -17,8 +17,8 @@ context.  A project that fits is listed file by file.  A larger one is
 rendered in two tiers: a directory summary that counts every file the walk
 found (up to _MAX_WALK_FILES), then per-file detail for the shallowest indexed
 files that fit; only _MAX_FILE_COUNT files are read and indexed in detail.
-When the agent writes/edits a file, the map is refreshed for
-that file only (cheap incremental update).
+Names of files come first, names of functions fill the room that is left. When
+the agent writes/edits a file, the map is refreshed for that file only (cheap incremental update).
 
 Alongside the forward index (what a file defines) each file also carries a
 best-effort reverse-reference index: call-shaped occurrences of any
@@ -38,8 +38,8 @@ bounded stat-diff (see _rescan_if_dirty): every currently-tracked file is
 stat()-ed for a moved mtime/size, and - unless build() already left files
 uncounted on a repo bigger than max_files (files_capped) - every directory
 that already has a tracked file is listdir()-ed once for names not yet
-tracked there. No git, no subprocess, no full re-walk - and no cost at all
-when nothing is dirty.
+tracked there. In a git project git is asked for its list once more instead.
+No full re-walk - and no cost at all when nothing is dirty.
 """
 
 from __future__ import annotations
@@ -53,9 +53,10 @@ import stat
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from localm.debuglog import logger
+from localm.textguard import neutralise
 
 from . import languages
 from .languages.rust import FUNCTION as _RUST_FN
@@ -68,8 +69,11 @@ from .languages.rust import FUNCTION as _RUST_FN
 # Directories that are never interesting
 _SKIP_DIRS: frozenset[str] = languages.folders()
 
-# File extensions we can extract symbols from
-_SYMBOL_LANGS: dict[str, str] = languages.by_ending("map")
+# Of the folders above, those of version control: the map does not name them
+_HISTORY_DIRS: frozenset[str] = frozenset({".git", ".hg", ".svn"})
+
+# Every file extension of a programming language, with the language
+_SYMBOL_LANGS: dict[str, str] = languages.of_ending()
 
 # Extensions that are source/text but we don't extract symbols from
 _TEXT_EXTS: frozenset[str] = frozenset({
@@ -82,7 +86,8 @@ _TEXT_EXTS: frozenset[str] = frozenset({
 _MAX_MAP_CHARS  = 3_000   # cap on the whole map string
 _MAX_FILE_COUNT = 300     # files indexed in detail (symbols, line counts, call sites)
 _MAX_WALK_FILES = 20_000  # files the directory walk counts before it stops
-_MAX_SYMBOLS    = 12      # max symbol names shown per file
+_MAX_SYMBOLS    = 12      # max symbol names kept per file
+_MAX_NAMES      = 8       # max symbol names shown per file
 
 # Share of _MAX_MAP_CHARS the directory tier of a two-tier map may use; the file
 # tier gets whatever the directory tier leaves.
@@ -92,8 +97,12 @@ _FOOTER_RESERVE = 160
 
 # Wall-clock cap (seconds) on the startup scan. When it is hit, the map is marked
 # truncated. Overridable per call and via the coder_index_timeout config key;
-# pass deadline_s=None to disable.
+# pass deadline_s=None to disable. Finding the files may use _FIND_SHARE of it,
+# reading them the rest.
 _BUILD_DEADLINE_S = 20.0
+_FIND_SHARE = 0.75
+# Seconds git may take to list the files; after that the folders are walked.
+_GIT_LIST_S = 5.0
 
 # How old a cached map (see load_cached_and_reconcile/save_cache) may be before a
 # session ignores it and does a full build() instead, counted from the last full
@@ -102,7 +111,7 @@ _BUILD_DEADLINE_S = 20.0
 _MAX_CACHE_AGE_S = 7 * 24 * 3600
 
 # Version of the cached map. A map saved under another version is not used.
-_CACHE_VERSION = 2
+_CACHE_VERSION = 3
 
 
 def _lang_for_ext(ext: str) -> str:
@@ -137,6 +146,16 @@ def _breadth_order(items, path_of) -> list:
         ranked.append((len(rel.parts), rank, idx))
     ranked.sort()
     return [by_path[idx] for _depth, _rank, idx in ranked]
+
+
+# Characters that end a line, move the cursor or cannot be seen.
+_UNSEEN_RE = re.compile("[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]")
+
+
+def _shown(line: str) -> str:
+    """*line* of the map, made from names of files: a control or unseen character
+    becomes "?", a control mark of a model is written out so that it is none."""
+    return neutralise(_UNSEEN_RE.sub("?", line))
 
 
 def _dir_key(rel_parent: Path) -> str:
@@ -301,17 +320,17 @@ class FileSummary:
     # callers/cache entries that predate the field still work.
     refs:    list[tuple[str, int]] = field(default_factory=list)
 
-    def one_line(self) -> str:
-        """Compact one-liner for the map."""
+    def one_line(self, names: int = _MAX_NAMES) -> str:
+        """Compact one-liner for the map, with up to *names* symbol names."""
         lang_tag = f"[{self.lang}]" if self.lang not in ("unknown", "text") else ""
         sym_str  = ""
-        if self.symbols:
-            syms = ", ".join(self.symbols[:8])
-            if len(self.symbols) > 8:
-                syms += f", +{len(self.symbols) - 8}"
+        if self.symbols and names:
+            syms = ", ".join(self.symbols[:names])
+            if len(self.symbols) > names:
+                syms += f", +{len(self.symbols) - names}"
             sym_str = f"  - {syms}"
         lines_str = " (not read)" if self.lines < 0 else f" ({self.lines}L)" if self.lines else ""
-        return f"  {self.path}{lines_str} {lang_tag}{sym_str}"
+        return _shown(f"  {self.path.as_posix()}{lines_str} {lang_tag}{sym_str}")
 
 
 # ---------------------------------------------------------------------------
@@ -403,6 +422,158 @@ def _summarize(abs_path: Path, rel: Path, root_resolved: Path) -> Optional[FileS
 
 
 # ---------------------------------------------------------------------------
+#  Finding the files
+# ---------------------------------------------------------------------------
+
+_ENDING_RE = re.compile(r"\.[a-z0-9_+-]{1,12}")
+
+
+@dataclass
+class _Found:
+    """The files of a project the map knows, by name alone (nothing is read)."""
+    root:     Path
+    cap:      int                      # stop after this many files
+    late:     Callable[[], bool]       # whether the time is up
+    files:    list[Path] = field(default_factory=list)
+    others:   dict[str, int] = field(default_factory=dict)   # ending -> files not known
+    left_out: set[str] = field(default_factory=set)          # names of folders not entered
+    capped:   bool = False             # stopped early
+    by_git:   bool = False             # git listed the files
+
+    def add(self, path: Path) -> bool:
+        """Take *path* in when the map knows its kind; False once the cap is reached."""
+        if path.name.startswith("."):
+            return True
+        ending = path.suffix.lower()
+        if _is_indexable_ext(ending):
+            self.files.append(path)
+            self.capped = len(self.files) >= self.cap
+        elif _ENDING_RE.fullmatch(ending):
+            self.others[ending] = self.others.get(ending, 0) + 1
+        return not self.capped
+
+
+def _enters(name: str) -> bool:
+    """Whether the map looks into a folder of this *name*."""
+    return not name.startswith(".") and name not in _SKIP_DIRS
+
+
+def _walk(found: _Found, top: Path, level: int = logging.DEBUG, on_progress=None) -> None:
+    """Add the files below *top* by walking its folders. Hidden folders, those of
+    ``_SKIP_DIRS``, those the ``.gitignore`` in *top* names and those that lie
+    outside the root are not entered. *level* is that of the line in the log
+    when that ``.gitignore`` cannot be read."""
+    patterns = _load_gitignore_patterns(top, level)
+    root_resolved = found.root.resolve()
+
+    def _unopened(e: OSError) -> None:
+        logger.debug("coder: project map: folder %a could not be opened (%s)",
+                     e.filename, type(e).__name__)
+
+    for dirpath, dirnames, filenames in os.walk(top, onerror=_unopened):
+        if found.late():
+            found.capped = True
+            return
+        # Prune in place so os.walk never DESCENDS into these dirs. Sorted for
+        # a deterministic traversal, so the candidate subset is stable.
+        here, entered = Path(dirpath), []
+        for name in sorted(dirnames):
+            if not _enters(name) or _is_ignored((here / name).relative_to(top), patterns):
+                found.left_out.add(name)
+            elif _inside(here / name, root_resolved):
+                entered.append(name)
+        dirnames[:] = entered
+        for name in sorted(filenames):
+            if not _is_ignored((here / name).relative_to(top), patterns) and not found.add(here / name):
+                return
+        if on_progress is not None:
+            try:
+                on_progress(len(found.files))
+            except Exception:
+                pass
+
+
+def _git_list(root: Path, timeout: float) -> Optional[list[str]]:
+    """The files of the project as git lists them (tracked ones, and new ones that
+    are not ignored), as POSIX paths relative to *root*. None when *root* is not
+    the top folder of a git project, or git is missing, refuses, is slower than
+    *timeout* seconds or prints a name that cannot be read. No program the
+    project's settings name is started and nothing is fetched."""
+    if not os.path.lexists(root / ".git"):
+        return None
+    from .tools.git import run_git     # tools import this module
+    env = {**os.environ, "GIT_CEILING_DIRECTORIES": os.path.dirname(os.path.realpath(root)),
+           "GIT_NO_LAZY_FETCH": "1", "GIT_OPTIONAL_LOCKS": "0"}
+    for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        env.pop(name, None)
+    try:
+        result = run_git(("ls-files", "-z", "--cached", "--others", "--exclude-standard"), root,
+                         timeout=timeout, env=env)
+    except (OSError, ValueError) as e:
+        logger.debug("coder: project map: git could not list the files (%s)", type(e).__name__)
+        return None
+    out = result.stdout if isinstance(result.stdout, str) else ""
+    if not result.ok or "\ufffd" in out or " bytes not kept] ..." in out:
+        logger.debug("coder: project map: git did not list the files (%s); walking the folders",
+                     "too slow" if result.timed_out else "not found" if result.not_found
+                     else result.returncode)
+        return None
+    return sorted(dict.fromkeys(name for name in out.split("\0") if name))
+
+
+def _add_by_git(found: _Found, timeout: float) -> bool:
+    """Add the files git lists, less those a walk leaves out by their name. A
+    project inside this one (a submodule) is walked. False when git gave no list."""
+    listed = _git_list(found.root, timeout)
+    if listed is None:
+        return False
+    found.by_git = True
+    root_resolved = found.root.resolve()
+    open_folders: dict[str, bool] = {"": True}
+    for rel in listed:
+        *folders, _name = parts = rel.rstrip("/").split("/")
+        if ".." in parts or os.path.isabs(rel):
+            continue
+        skipped = next((name for name in folders if not _enters(name)), None)
+        if skipped is not None:
+            found.left_out.add(skipped)
+            continue
+        folder = "/".join(folders)
+        if folder not in open_folders:
+            open_folders[folder] = _inside(found.root / folder, root_resolved)
+        path = found.root / rel
+        try:
+            is_folder = stat.S_ISDIR(path.lstat().st_mode)
+        except OSError:
+            continue                                   # deleted, still in git's list
+        if found.late():
+            found.capped = True
+        elif not open_folders[folder]:
+            continue
+        elif is_folder and _enters(path.name) and _inside(path, root_resolved):
+            _walk(found, path)
+        elif not is_folder:
+            found.add(path)
+        if found.capped:
+            break
+    return True
+
+
+def _find_files(root: Path, cap: int, limit_s: Optional[float], on_progress=None) -> _Found:
+    """The files of the project at *root*, at most *cap* of them, looked for no
+    longer than *limit_s* seconds (None: no limit)."""
+    start = time.monotonic()
+
+    def late() -> bool:
+        return limit_s is not None and time.monotonic() - start > limit_s
+
+    found = _Found(root, cap, late)
+    if not _add_by_git(found, _GIT_LIST_S if limit_s is None else min(_GIT_LIST_S, limit_s / 2)):
+        _walk(found, root, logging.WARNING, on_progress)
+    return found
+
+
+# ---------------------------------------------------------------------------
 #  ProjectMap
 # ---------------------------------------------------------------------------
 
@@ -426,6 +597,12 @@ class ProjectMap:
     # the directory tier of to_context_string() and nowhere else; refresh_file()
     # removes a path from here when it indexes that file.
     unindexed_paths: set[str] = field(default_factory=set)
+    # Ending -> number of files of a kind the map does not know.
+    others: dict[str, int] = field(default_factory=dict)
+    # Names of the folders whose files are not in the map.
+    left_out: set[str] = field(default_factory=set)
+    # True when git listed the files; its ignore rules then decide about new ones.
+    by_git: bool = False
     # When build() walked the project, in seconds since the epoch.
     built_at: float = field(default_factory=lambda: time.time())
     # Set by mark_dirty() after a tool that can write files with no resolvable
@@ -450,14 +627,15 @@ class ProjectMap:
               cache_path: Path | None = None) -> ProjectMap:
         """Scan *root*: index up to *max_files* files in detail and count the rest.
 
-        Walks with ``os.walk`` and PRUNES uninteresting directories in place
-        (hidden, ``_SKIP_DIRS``, gitignored) so it never descends into
-        ``node_modules`` / ``.git`` or a huge root like ``C:\\``. Up to
+        In a git project the files come from git, elsewhere from a walk that never
+        descends into uninteresting directories (hidden, ``_SKIP_DIRS``,
+        gitignored); see ``_find_files``. Up to
         ``_MAX_WALK_FILES`` candidates are collected by name alone (no read), and
         the first *max_files* of them in ``_breadth_order`` (shallowest first,
         round-robin across directories) are read and indexed in detail; every
-        other candidate is only recorded (``unindexed_paths``). A wall-clock *deadline_s* (None to disable) caps even a
-        pathological walk; *on_progress*, if given, is called with the running
+        other candidate is only recorded (``unindexed_paths``). A wall-clock
+        *deadline_s* (None to disable) covers finding and reading the files; one
+        file is read whatever the clock says. *on_progress*, if given, is called with the running
         candidate count. Indexing fewer files than were found sets ``truncated``
         and ``files_capped``; a walk cut short also sets ``walk_capped``.
 
@@ -468,7 +646,6 @@ class ProjectMap:
         for the next call to reconcile from. build() therefore stays the ONE
         call production code makes into ProjectMap.
         """
-        gi_patterns = _load_gitignore_patterns(root, logging.WARNING)
         if cache_path is not None:
             cached = cls.load_cached_and_reconcile(root, cache_path)
             if cached is not None:
@@ -480,69 +657,21 @@ class ProjectMap:
         start = time.monotonic()
         # Collect a bounded set of candidate files, then sort only those. Headroom
         # over max_files because some candidates are dropped below (gone, no file).
-        candidate_cap = max(_MAX_WALK_FILES, max_files * 4, max_files + 50)
-        candidates: list[Path] = []
-        hit_cap = False
+        found = _find_files(root, max(_MAX_WALK_FILES, max_files * 4, max_files + 50),
+                            None if deadline_s is None else deadline_s * _FIND_SHARE, on_progress)
+        pm.others, pm.left_out, pm.by_git = found.others, found.left_out, found.by_git
+        pm.truncated = pm.files_capped = pm.walk_capped = found.capped
         root_resolved = root.resolve()
-
-        def _unopened(e: OSError) -> None:
-            logger.debug("coder: project map: folder %a could not be opened (%s)",
-                         e.filename, type(e).__name__)
-
-        for dirpath, dirnames, filenames in os.walk(root, onerror=_unopened):
-            if deadline_s is not None and (time.monotonic() - start) > deadline_s:
-                pm.truncated = pm.files_capped = pm.walk_capped = True
-                break
-            # Prune in place so os.walk never DESCENDS into these dirs. Sorted for
-            # a deterministic traversal, so the candidate subset is stable.
-            dirnames[:] = sorted(
-                d for d in dirnames
-                if not d.startswith(".")
-                and d not in _SKIP_DIRS
-                and not _is_ignored((Path(dirpath) / d).relative_to(root), gi_patterns)
-                and _inside(Path(dirpath) / d, root_resolved)
-            )
-            for name in sorted(filenames):
-                if name.startswith("."):           # skip hidden files
-                    continue
-                abs_path = Path(dirpath) / name
-                try:
-                    rel = abs_path.relative_to(root)
-                except ValueError:
-                    continue
-                if _is_ignored(rel, gi_patterns):
-                    continue
-                if not _is_indexable_ext(abs_path.suffix.lower()):
-                    continue                       # binary: counted nowhere
-                candidates.append(abs_path)
-                if len(candidates) >= candidate_cap:
-                    pm.truncated = pm.files_capped = pm.walk_capped = True
-                    hit_cap = True
-                    break
-            if on_progress is not None:
-                try:
-                    on_progress(len(candidates))
-                except Exception:
-                    pass
-            if hit_cap:
-                break
-
-        count = 0
-        ordered = _breadth_order(candidates, lambda p: p.relative_to(root))
+        ordered = _breadth_order(found.files, lambda p: p.relative_to(root))
         for pos, abs_path in enumerate(ordered):
-            if count >= max_files:
+            late = deadline_s is not None and time.monotonic() - start > deadline_s
+            if len(pm.files) >= max_files or late and pm.files:
                 if pm._tally_unindexed(ordered[pos:]):
                     pm.truncated = pm.files_capped = True
                 break
-            try:
-                rel = abs_path.relative_to(root)
-            except ValueError:
-                continue
-            summary = _summarize(abs_path, rel, root_resolved)
-            if summary is None:
-                continue
-            pm.files.append(summary)
-            count += 1
+            summary = _summarize(abs_path, abs_path.relative_to(root), root_resolved)
+            if summary is not None:
+                pm.files.append(summary)
 
         pm.files.sort(key=lambda f: f.path)
         if cache_path is not None:
@@ -593,6 +722,7 @@ class ProjectMap:
                  "refs": f.refs}
                 for f in self.files
             ],
+            "others": self.others, "left_out": sorted(self.left_out), "by_git": self.by_git,
         }
 
     @classmethod
@@ -630,7 +760,13 @@ class ProjectMap:
             unindexed = []
         if not isinstance(unindexed, list) or not all(isinstance(p, str) for p in unindexed):
             return None
-        return cls(root=root, files=files,
+        others, left_out = data.get("others") or {}, data.get("left_out") or []
+        if not (isinstance(others, dict) and isinstance(left_out, list)
+                and all(isinstance(n, int) for n in others.values())
+                and all(isinstance(name, str) for name in left_out)):
+            return None
+        return cls(root=root, files=files, others=others, left_out=set(left_out),
+                   by_git=bool(data.get("by_git", False)),
                    truncated=bool(data.get("truncated", False)),
                    files_capped=files_capped,
                    walk_capped=bool(data.get("walk_capped", False)),
@@ -728,8 +864,7 @@ class ProjectMap:
 
     def _rescan_if_dirty(self) -> None:
         """Reconcile the map against the filesystem if mark_dirty() was called
-        since the last read. Two bounded passes, no subprocess and no full
-        re-walk of the tree:
+        since the last read. Two bounded passes and no full re-walk of the tree:
 
           1. Stat every currently-tracked file. refresh_file() whatever is
              gone (deleted) or whose mtime/size moved (edited) - a changed
@@ -746,6 +881,8 @@ class ProjectMap:
              stopped before it had seen every file, so an unknown name may
              have been there all along. A file inside a brand-new directory
              is not discovered this way; only a full reindex() picks it up.
+             When git listed the files (by_git) it is asked again instead, which
+             finds those too; without an answer the folders are listed.
 
         Runs once per dirty period regardless of how many files actually
         changed: bounded by O(files the map knows + their directories),
@@ -774,7 +911,16 @@ class ProjectMap:
         created: list[Path] = []
         # Skipped when build() stopped before it had seen every file: a name that is
         # not known may then have been there all along.
-        if not self.walk_capped:
+        if self.by_git and not self.walk_capped:
+            late = time.monotonic() + _GIT_LIST_S
+            found = _Found(self.root, _MAX_WALK_FILES, lambda: time.monotonic() > late)
+            self.by_git = _add_by_git(found, _GIT_LIST_S)
+            if self.by_git:
+                known = {f.path for f in self.files}
+                self.others, self.left_out = found.others, found.left_out
+                created = [p for p in found.files if (rel := p.relative_to(self.root)) not in known
+                           and rel.as_posix() not in self.unindexed_paths]
+        if not self.by_git and not self.walk_capped:
             gi_patterns = _load_gitignore_patterns(self.root)
             for abs_dir, known_names in known_dirs.items():
                 try:
@@ -826,28 +972,62 @@ class ProjectMap:
         from .prompts import _display_cwd
         shown_root = _display_cwd(self.root)
         if not self.files:
-            return f"Working directory: {shown_root}\n(empty or no source files found)"
+            why = self._unknown_kinds() or "empty or no source files found"
+            return f"Working directory: {shown_root}\n({why})"
 
-        lines: list[str] = [f"## Codebase map  ({shown_root})"]
-        chars_used = len(lines[0])
-        flat_fits = not self.unindexed_paths
-
-        if flat_fits:
-            for f in self.files:
-                line = f.one_line()
-                if chars_used + len(line) + 1 > _MAX_MAP_CHARS:
-                    flat_fits = False
-                    break
-                lines.append(line)
-                chars_used += len(line) + 1
-
-        if flat_fits:
-            if self.truncated:
-                lines.append("  (index truncated - some files not shown)")
-            return "\n".join(lines)
+        notes = self._notes()
+        if self.truncated and not self.unindexed_paths:
+            notes.append("  (index truncated - some files not shown)")
+        header = f"## Codebase map  ({shown_root})"
+        room = _MAX_MAP_CHARS - sum(len(line) + 1 for line in (header, *notes))
+        if not self.unindexed_paths:
+            listed = self._file_lines(self.files, room)
+            if len(listed) == len(self.files):
+                return "\n".join([header, *listed, *notes])
 
         self.truncated = True
         return self._render_two_tier(shown_root)
+
+    def _unknown_kinds(self) -> str:
+        """Which files are there when none is of a language localm knows, else ""."""
+        if not self.others or any(f.lang in _SYMBOL_LANGS.values() for f in self.files) or any(
+                _lang_for_ext(os.path.splitext(p)[1].lower()) != "text" for p in self.unindexed_paths):
+            return ""
+        most = sorted(self.others.items(), key=lambda kv: (-kv[1], kv[0]))[:4]
+        return ("no source files of a language localm knows; there are "
+                + ", ".join(f"{n} {ending}" for ending, n in most) + " files, use tree to see them")
+
+    def _notes(self) -> list[str]:
+        """The lines that say what is not in the map."""
+        notes = [f"  ({why})"] if (why := self._unknown_kinds()) else []
+        names = sorted(self.left_out - _HISTORY_DIRS)
+        if names:
+            more = f" and {len(names) - 6} more" if len(names) > 6 else ""
+            ignored = "; also not what git ignores" if self.by_git else ""
+            notes.append(_shown("  (folders not listed: " + ", ".join(
+                f"{name[:40]}/" for name in names[:6]) + f"{more}{ignored})"))
+        return notes
+
+    @staticmethod
+    def _file_lines(files: list[FileSummary], room: int) -> list[str]:
+        """The lines of the first *files* that fit into *room* characters. What is
+        left of the room goes to the names they define, one more per file in turn."""
+        lines: list[str] = []
+        for f in files:
+            line = f.one_line(0)
+            if len(line) + 1 > room:
+                break
+            lines.append(line)
+            room -= len(line) + 1
+        for count in range(1, _MAX_NAMES + 1):
+            for at, f in enumerate(files[:len(lines)]):
+                if len(f.symbols) < count:
+                    continue
+                line = f.one_line(count)
+                if len(line) - len(lines[at]) <= room:
+                    room -= len(line) - len(lines[at])
+                    lines[at] = line
+        return lines
 
     # ------------------------------------------------------------------
     #  Two-tier render: a directory summary of EVERY counted file, then
@@ -896,7 +1076,7 @@ class ProjectMap:
         top = sorted(by_lang.items(), key=lambda kv: (-kv[1], kv[0]))[:3]
         mix = ", ".join(f"{lang} {n}" for lang, n in top)
         more = f"  (+{hidden} subdirs)" if hidden else ""
-        return f"{'  ' * (depth + 1)}{name}/  {count} files  [{mix}]{more}"
+        return _shown(f"{'  ' * (depth + 1)}{name}/  {count} files  [{mix}]{more}")
 
     def _render_two_tier(self, shown_root: str) -> str:
         total, langs, children = self._dir_rollup()
@@ -941,17 +1121,13 @@ class ProjectMap:
         used = sum(len(line) + 1 for line in out)
 
         out.append("Files:")
-        used += len("Files:") + 1
-        listed = 0
-        for f in _breadth_order(self.files, lambda f: f.path):
-            line = f.one_line()
-            if used + len(line) + 1 > _MAX_MAP_CHARS - _FOOTER_RESERVE:
-                break
-            out.append(line)
-            used += len(line) + 1
-            listed += 1
+        notes = self._notes()
+        used += len("Files:") + 1 + sum(len(line) + 1 for line in notes)
+        rows = self._file_lines(_breadth_order(self.files, lambda f: f.path),
+                                       _MAX_MAP_CHARS - _FOOTER_RESERVE - used)
+        out.extend(rows)
 
-        unlisted = len(self.files) - listed
+        unlisted = len(self.files) - len(rows)
         unindexed_n = len(self.unindexed_paths)
         parts = []
         if unlisted:
@@ -960,7 +1136,7 @@ class ProjectMap:
             parts.append(f"{unindexed_n} file(s) not indexed in detail")
         if parts:
             out.append(f"  … {'; '.join(parts)} - use tree / outline_file / grep")
-        return "\n".join(out)
+        return "\n".join([*out, *notes])
 
     def file_count(self) -> int:
         self._rescan_if_dirty()

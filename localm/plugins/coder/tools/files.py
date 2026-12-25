@@ -34,7 +34,8 @@ from .base import (
 # The indexer's skip and file-type tables, shared so grep and the project map
 # classify files the same way.
 from .. import data_guard as _data_guard
-from ..indexer import _SKIP_DIRS, _SYMBOL_LANGS, _TEXT_EXTS
+from ..indexer import _SKIP_DIRS, _TEXT_EXTS
+from ..languages import endings as _endings
 from .._patch import closest_snippet as _closest_snippet
 from .cutoff import unclosed_end
 from .diagnostics import run_diagnostics
@@ -2419,16 +2420,19 @@ def _grep_cap(arg_value, cfg: dict, config_key: str, fallback: int) -> int:
     return fallback
 
 
+_SOURCE_EXTS = frozenset(_endings("text"))
+
+
 def _is_probably_binary(fp: Path) -> bool:
     """True if *fp* looks like a binary file.
 
-    Known-text extensions (the indexer's own tables, so grep and the project map
-    agree on what counts as source) short-circuit to False; everything else is
+    Known-text extensions (use ``text`` of the language table and the indexer's
+    text types) short-circuit to False; everything else is
     sniffed for a NUL byte, so an extensionless Makefile or LICENSE is still
     searched while a .pyc or a pack file is not.
     """
     ext = fp.suffix.lower()
-    if ext in _SYMBOL_LANGS or ext in _TEXT_EXTS:
+    if ext in _SOURCE_EXTS or ext in _TEXT_EXTS:
         return False
     try:
         with fp.open("rb") as fh:
