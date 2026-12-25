@@ -668,7 +668,7 @@ function introNodes(w) {
   const learned = memory.recall && hasKey("memory.learning." + memory.learning) ? t("memory.learning." + memory.learning) : "";
   const rest = el("p", "mem-intro", [t("memory.window." + given), learned].filter(Boolean).join(" "));
   rest.id = "mem-more";
-  return [line, w.more && rest, off && el("p", "mem-privacy", t(off))];
+  return [line, off && el("p", "mem-privacy", t(off)), w.more && rest];
 }
 
 /** Draws the window *w* from `memory` and its own state. The boxes for typing, the place in

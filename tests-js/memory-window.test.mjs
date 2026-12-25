@@ -176,7 +176,8 @@ async function says(state) {
   const all = read();
   await p.press("Less");
   assert.deepEqual(read(), short);
-  return [short, all[1]];
+  assert.deepEqual(all.slice(1, -1), short.slice(1));
+  return [short, all.at(-1)];
 }
 
 test("the window says in one line what it is; the rest stands behind More", async () => {
