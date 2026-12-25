@@ -627,7 +627,7 @@ def _finalize_isolated_child(info: dict, parent=None):
         out: dict = {"branch": info["branch"], "base": base,
                      "worktree": str(worktree), "file_count": 0, "diff": ""}
 
-        refusal = "" if parent is not None and not parent.auto_approve else (
+        refusal = "" if parent is not None and not parent.auto_approve and not parent.run_nothing else (
             unapproved_programs(parent, worktree))
         if refusal:
             out["cleanup_warning"] = refusal

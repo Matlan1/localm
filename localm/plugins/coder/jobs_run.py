@@ -75,6 +75,11 @@ def runs(rec: dict) -> bool:
     return rec.get("state") == "running" or bool(rec.get("left"))
 
 
+def running_commands(agent) -> int:
+    """How many background commands of *agent*'s run are running."""
+    return sum(runs(rec) for rec in run_jobs(agent)[0])
+
+
 def _urls(rec: dict) -> list[str]:
     return [str(p.get("url")) for p in rec.get("ports") or [] if isinstance(p, dict)]
 
