@@ -3075,7 +3075,7 @@
   "memory.modal.writable": "Lo que LocaLM recuerda de ti; se añade al prompt mientras el interruptor «Recuerdos» está activado. Con «Aprender automáticamente de las conversaciones» y «Usar los recuerdos» activados, también se añaden recuerdos al chatear; en modo privado nunca se añaden solos. Edítalos libremente: un recuerdo por línea; una línea que empieza con dos espacios pertenece al recuerdo de arriba. Guardar sustituye la lista.",
   "memory.modal.readOnly": "Solo lectura: en modo privado no se pueden añadir ni cambiar recuerdos (sin rastros nuevos). Los que ya hay solo se usan si «Recuerdos también en modo privado» está activado.",
   "memory.saved": "Recuerdos guardados",
-  "memory.savedKeptNewer": "Recuerdos guardados. Se conservó lo añadido desde que la abriste ({count}).",
+  "memory.savedKeptNewer": "Recuerdos guardados. Se conservó lo añadido desde que los abriste ({count}).",
   "memory.suggestionsLost": "El archivo con las sugerencias estaba dañado. Lo que no se podía leer se ha eliminado.",
   "memory.saveFailed": "No se pudo guardar: {message}",
   "memory.tooLong": "este texto tiene {count} caracteres y un recuerdo puede tener como máximo {limit}. Acórtalo o guárdalo como varios recuerdos.",
