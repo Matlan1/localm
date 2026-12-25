@@ -123,6 +123,7 @@ class GgufWorker(VramSizingMixin):
         ctx_auto: bool = False,
         ctx_vram_window: Optional[int] = None,
         runtime_has_no_gpu: bool = False,
+        n_ubatch: int = 0,
     ) -> None:
         self.model_path = model_path
         # With ctx_auto, live_context recomputes the context ceiling
@@ -132,6 +133,7 @@ class GgufWorker(VramSizingMixin):
                                 if isinstance(ctx_vram_window, int) else None)
         # The native runtime ships no GPU backend: every layer's KV cache is in RAM.
         self.runtime_has_no_gpu = bool(runtime_has_no_gpu)
+        self.effective_n_ubatch = int(n_ubatch or 0)      # 0 = as large as n_batch
         self.mmproj_path = mmproj_path
         self.adapters = [(str(p), float(s)) for p, s in (adapters or [])]
         self.n_ctx = n_ctx
@@ -555,6 +557,8 @@ class GgufWorker(VramSizingMixin):
             optional["n_parallel"] = self.n_parallel
         if self._MOE_CACHE_BYTES > 0:
             optional["moe_cache_size"] = self._MOE_CACHE_BYTES
+        if self.effective_n_ubatch:
+            optional["n_ubatch"] = self.effective_n_ubatch
         if self.no_host:
             optional["no_host"] = True
         if self.pin_check:

@@ -208,7 +208,7 @@ def sized(tmp_path, monkeypatch):
     b = GgufBackend(str(f), n_ctx=4096, n_gpu_layers=99)
     b.reads = []
 
-    def read(self, layers, moe, ctx):
+    def read(self, layers, moe, ctx, n_ubatch=0):
         n = LAYERS if layers >= 99 else layers
         b.reads.append((layers, moe, ctx))
         return _figures(250 * n, 20 * n, 500)
@@ -332,7 +332,7 @@ def moe(sized, monkeypatch):
     by_layer = {i: 100 * MIB for i in range(LAYERS)}
     monkeypatch.setattr(sized, "_moe_expert_bytes_by_layer", lambda: by_layer)
 
-    def read(self, layers, n_moe, ctx):
+    def read(self, layers, n_moe, ctx, n_ubatch=0):
         sized.reads.append((layers, n_moe, ctx))
         return _figures(250 * LAYERS - 100 * n_moe, 100, 500)
     monkeypatch.setattr(VramSizingMixin, "_measured_read", read)
@@ -972,7 +972,7 @@ def coder30(tmp_path, monkeypatch):
     b = GgufBackend(str(f), n_ctx=4096, n_gpu_layers=99)
     b.extra = 0
 
-    def read(self, layers, moe, tokens):
+    def read(self, layers, moe, tokens, n_ubatch=0):
         return Measured(23680 * MIB - moe * _EXPERT, tokens * 96 * _KIB, _COMPUTE, 0)
     monkeypatch.setattr(VramSizingMixin, "_measured_read", read)
     monkeypatch.setattr(b, "_measured_extra_bytes", lambda compute: b.extra)
@@ -1102,7 +1102,7 @@ def test_a_count_of_every_layer_is_answered_as_the_full_offload(sized, monkeypat
     monkeypatch.setattr(sized, "_plan_kv_tokens", lambda: 4096)
     monkeypatch.setattr(sized, "_measured_extra_bytes", lambda compute: 0)
     monkeypatch.setattr(sized, "_cpu_held_weight_bytes", lambda layers, moe: None)
-    monkeypatch.setattr(sized, "_measured_read", lambda count, moe, tokens: Measured(1, 1, 1, 0))
+    monkeypatch.setattr(sized, "_measured_read", lambda *a: Measured(1, 1, 1, 0))
     layers, _figures = sized._measured_layer_fit(10 ** 12, 40, 0)
     assert layers == sized._DEFAULT_GPU_LAYERS
 
@@ -1190,7 +1190,7 @@ def test_the_layer_search_fits_the_reserve_the_compute_buffer_leaves(sized, monk
                                                                      compute_mib):
     flat_mib = 1430
 
-    def read(self, layers, moe, ctx):
+    def read(self, layers, moe, ctx, n_ubatch=0):
         n = LAYERS if layers >= 99 else layers
         return _figures(250 * n, 20 * n, compute_mib)
     monkeypatch.setattr(VramSizingMixin, "_measured_read", read)

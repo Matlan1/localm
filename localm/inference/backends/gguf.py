@@ -1167,10 +1167,12 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             if reason is not None:
                 raise AdapterLoadError(f"LoRA adapter {name} cannot be applied: {reason}")
 
-    def _measure_params(self, gpu_layers: int, n_cpu_moe: int, n_ctx: int) -> Optional[dict]:
+    def _measure_params(self, gpu_layers: int, n_cpu_moe: int, n_ctx: int,
+                        n_ubatch: int = 0) -> Optional[dict]:
         """The worker parameters of a load of this model with *gpu_layers* layers
         on the GPU, *n_cpu_moe* layers' routed experts in system RAM and a
-        context of *n_ctx* cells, as the runtime's memory breakdown asks for
+        context of *n_ctx* cells and *n_ubatch* (0: as large as n_batch), as
+        the runtime's memory breakdown asks for
         them (``_measured.read``); None where the breakdown does not describe the
         load: a CPU-only load, a diffusion model and a placement over several
         GPUs, which the placement plan sizes per device."""
@@ -1189,6 +1191,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             mtp_enabled=self.mtp_enabled,
             use_mmap=False,
         )
+        if n_ubatch:
+            params["n_ubatch"] = int(n_ubatch)
         if self.adapters:
             params["adapters"] = [[p, s] for p, s in self.adapters]
         if self.mtp_draft_tokens is not None:
@@ -1444,6 +1448,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             params["ctx_vram_window"] = int(self.ctx_vram_window)
         if self.runtime_has_no_gpu:
             params["runtime_has_no_gpu"] = True
+        if gpu_layers != 0 and self.effective_n_ubatch:
+            params["n_ubatch"] = self.effective_n_ubatch
         if self.adapters:
             params["adapters"] = [[p, s] for p, s in self.adapters]
         if self.mtp_draft_tokens is not None:

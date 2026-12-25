@@ -3316,6 +3316,16 @@ def gguf_n_embd(path: Path) -> Optional[int]:
 
 _CLIP_PROJECTOR_TYPE_KEYS = ("clip.projector_type", "clip.vision.projector_type")
 _CLIP_MLP_TENSORS = frozenset({"mm.0.weight", "mm.2.weight", _CLIP_MLP_NORM_WEIGHT})
+# Projector types whose picture or audio llama.cpp decodes in causal order, so it
+# may be split over micro batches, and gemma3, whose picture is 256 tokens.
+_CLIP_SPLIT_MEDIA_TYPES = frozenset(
+    "adapter cogvlm cohere2v deepseek41v deepseekocr deepseekocr2 dots_ocr exaone4_5 gemma3 "
+    "gemma3na gemma3nv gemma4a gemma4ua glm4v glm5v glma granite4_vision granite_speech "
+    "hunyuanvl idefics3 internvl janus_pro kimik25 kimik31 kimivl ldp ldpv2 lfm2 lfm2a lfm3a "
+    "lfm3vl lightonocr ling3vl llama4 magevl meralion mimo_audio mimovl minicpm_ocr_1_0 "
+    "minicpmv4_6 minicpmv4_7 minimax_m3 mlp musicflamingo nemotron_omni nemotron_v2_vl "
+    "paddleocr phi4 pixtral qwen2.5o qwen2.5vl_merger qwen2a qwen2vl_merger qwen3a "
+    "qwen3vl_merger resampler step3vl ultravox voxtral yasa2 youtuvl".split())
 _CLIP_LDP_PREFIX = "mm.model.mb_block."
 _CLIP_LDPV2_PREFIX = "mm.model.peg."
 
@@ -3330,6 +3340,7 @@ class _GgufLayout(NamedTuple):
     architecture: Optional[str]
     keys: frozenset
     tensor_names: tuple
+    projector_types: frozenset
 
 
 def _gguf_header_layout(f) -> _GgufLayout:
@@ -3347,6 +3358,7 @@ def _gguf_header_layout(f) -> _GgufLayout:
     if tensor_count > _GGUF_MAX_TENSOR_COUNT:
         raise struct.error(f"implausible tensor count {tensor_count}")
     keys = set()
+    projector_types = set()
     alignment = _GGUF_DEFAULT_ALIGNMENT
     architecture = None
     for _ in range(kv_count):
@@ -3363,6 +3375,10 @@ def _gguf_header_layout(f) -> _GgufLayout:
         if key == "general.architecture" and vtype == _GGUF_TYPE_STRING:
             architecture = _gguf_read_string_stream(f)
             continue
+        if (key in (*_CLIP_PROJECTOR_TYPE_KEYS, "clip.audio.projector_type")
+                and vtype == _GGUF_TYPE_STRING):
+            projector_types.add(_gguf_read_string_stream(f))
+            continue
         _gguf_skip_value_stream(f, vtype)
     kv_end = f.tell()
     names = []
@@ -3373,7 +3389,7 @@ def _gguf_header_layout(f) -> _GgufLayout:
             raise struct.error(f"implausible tensor n_dims {n_dims}")
         f.seek(8 * n_dims + 4 + 8, 1)       # dims, ggml_type, data offset
     return _GgufLayout(version, kv_count, kv_end, f.tell(), alignment,
-                       architecture, frozenset(keys), tuple(names))
+                       architecture, frozenset(keys), tuple(names), frozenset(projector_types))
 
 
 def gguf_mmproj_inferred_projector_type(path: Path) -> Optional[str]:
@@ -3402,6 +3418,18 @@ def gguf_mmproj_inferred_projector_type(path: Path) -> Optional[str]:
     if _CLIP_MLP_TENSORS.intersection(names):
         return "mlp"
     return None
+
+
+def gguf_projector_splits_media(path: Path) -> bool:
+    """True when every projector type the clip mmproj at *path* records, else
+    the inferred one, is in ``_CLIP_SPLIT_MEDIA_TYPES``; False for any other
+    type and for a file that cannot be read. Never raises."""
+    try:
+        with open(path, "rb") as f:
+            types = _gguf_header_layout(f).projector_types
+    except (OSError, struct.error, IndexError, UnicodeDecodeError, ValueError):
+        return False
+    return (types or {gguf_mmproj_inferred_projector_type(path)}) <= _CLIP_SPLIT_MEDIA_TYPES
 
 
 _GGUF_COPY_CHUNK_BYTES = 16 * 1024 * 1024
