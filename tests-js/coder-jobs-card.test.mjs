@@ -489,23 +489,23 @@ test("the keyboard stays on its button, and goes to the line when that is gone",
 });
 
 test("a feed that is read again draws its server lines again", async () => {
+  let send;
   const { window } = loadApp({ fetchImpl: async (url) => (/\/events/.test(String(url))
-    ? { ok: true, status: 200, body: { getReader: () => ({ read: () => new Promise(() => {}), cancel() {} }) } }
+    ? { ok: true, status: 200, body: { getReader: () => ({ read: () => new Promise((r) => {
+      send = (ev) => r({ done: false, value: new TextEncoder().encode(`data: ${JSON.stringify(ev)}\n\n`) });
+    }), cancel() {} }) } }
     : { ok: true, status: 200, statusText: "", json: async () => RECORD, text: async () => "" }) });
-  for (const id of ["a", "b", "c", "d"]) {
-    window.registerSession({ id, cwd: "Z:/" + id, busy: false }, { replay: false });
-  }
+  window.registerSession({ id: "a", cwd: "Z:/a", busy: false }, { replay: false });
   window.activateSession("a");
   await tick();
-  const s = window.eval("coder").sessions.get("a");
-  window.handleCoderEvent(s, PORT);
-  assert.equal(s.feedEl.querySelectorAll(".job-port-card").length, 1);
-  window.activateSession("d");
+  const lines = () => window.eval("coder").sessions.get("a").feedEl.querySelectorAll(".job-port-card").length;
+  send(PORT);
   await tick();
-  window.activateSession("a");
+  assert.equal(lines(), 1);
+  send({ type: "reset" });
   await tick();
-  assert.equal(s.feedEl.querySelectorAll(".job-port-card").length, 0);
-  window.handleCoderEvent(s, PORT);
+  assert.equal(lines(), 0);
+  send(PORT);
   await tick();
-  assert.equal(s.feedEl.querySelectorAll(".job-port-card").length, 1);
+  assert.equal(lines(), 1);
 });
