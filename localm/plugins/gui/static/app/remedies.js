@@ -354,7 +354,8 @@ export const REMEDIES = {
     { "to": "said.engineBusy", "says": [
       "The native {type} runtime is not available: The native image and video runtime is damaged (missing or incomplete: {files}) and in use, so localm cannot replace it now. Start this job again when the other one has ended"] },
     { "to": "said.engineGone", "says": [
-      "The native {type} runtime is not available: The native image and video runtime is damaged again (missing or incomplete: {files}), although localm had downloaded it again. A virus scanner may have removed the files. After a restart localm tries once more"] },
+      "The native {type} runtime is not available: The native image and video runtime is damaged again (missing or incomplete: {files}), although localm had downloaded it again. A virus scanner may have removed the files. After a restart localm tries once more",
+      "The native image and video runtime is damaged again (missing or incomplete: {files}), although localm had downloaded it again. A virus scanner may have removed the files. After a restart localm tries once more"] },
     { "to": "said.noImageModel", "says": [
       "No native image model is set up"] },
     { "to": "said.noJobModel", "says": [

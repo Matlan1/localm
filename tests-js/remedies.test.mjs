@@ -422,6 +422,9 @@ test("a damaged engine for pictures is told in the language of the page", async 
   assert.equal(p.pageText(`The native video runtime is not available: The native image and video runtime is damaged again (missing or incomplete: ${files}), `
     + "although localm had downloaded it again. A virus scanner may have removed the files. After a restart localm tries once more."),
   LANGS.de["said.engineGone"].replace("{files}", files));
+  assert.ok(p.pageText(`The native image and video runtime is damaged again (missing or incomplete: ${files}), although localm had downloaded it again. `
+    + "A virus scanner may have removed the files. After a restart localm tries once more. Until then localm uses the installed cpu runtime.")
+    .startsWith(LANGS.de["said.engineGone"].replace("{files}", files)));
 });
 
 test("what the model wrote and what a person typed keep their commands", async () => {

@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import shutil
+import threading
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -638,6 +639,7 @@ def test_auto_does_not_download_another_runtime_when_files_go_missing_again(engi
         if other_installed:
             assert engine.use(choice="auto").backend == "vulkan"
             assert len(engine.said) == 1 and "A virus scanner may have removed the files" in engine.said[0]
+            assert engine.said[0].endswith("tries once more. Until then localm uses the installed vulkan runtime.")
         else:
             with pytest.raises(runtime.ProvisionError, match="^The native .* A virus scanner may have"):
                 engine.use(choice="auto")
@@ -658,3 +660,65 @@ def test_files_that_are_being_moved_do_not_look_missing(engine, monkeypatch):
     engine.part.unlink()
     monkeypatch.setattr(steps, "unsettled", lambda root: "another program moves them")
     assert runtime.damaged("vulkan") == ()
+
+
+def test_auto_with_a_damaged_leftover_of_another_card_installs_the_right_runtime(engine, monkeypatch):
+    left = runtime.install("cuda", probe=_ok_probe).path
+    shutil.rmtree(engine.path)
+    engine.loads.clear()
+    (left / PART).unlink()
+    _auto(monkeypatch, "vulkan")
+    assert engine.use(choice="auto").backend == "vulkan" and engine.loads == ["fake-vulkan.zip"]
+
+
+def test_auto_uses_an_installed_runtime_when_the_repair_cannot_download(engine, monkeypatch):
+    _auto(monkeypatch)
+    best = runtime.install("rocm", probe=_ok_probe).path
+    (best / PART).unlink()
+
+    def refuse(*args):
+        raise runtime.DownloadError("no network")
+
+    monkeypatch.setattr(runtime, "_download", refuse)
+    assert engine.use(choice="auto").backend == "vulkan"
+    assert engine.said[-1] == "no network. Until then localm uses the installed vulkan runtime."
+
+
+def test_two_jobs_at_once_fetch_a_damaged_runtime_once(engine):
+    engine.part.unlink()
+    jobs = [threading.Thread(target=runtime.ensure, args=("vulkan",), kwargs={"probe": _ok_probe}) for _ in range(3)]
+    for job in jobs:
+        job.start()
+    for job in jobs:
+        job.join(60)
+    assert engine.loads == ["fake-vulkan.zip"] and engine.part.is_file()
+
+
+def test_a_file_of_the_users_that_cannot_be_read_stops_the_repair_and_not_the_check(engine, monkeypatch):
+    mine = engine.path / "mine.txt"
+    mine.write_text("mine", encoding="utf-8")
+    engine.part.unlink()
+    look = runtime._look
+
+    def refuse(path):
+        if path == mine:
+            raise PermissionError("held")
+        return look(path)
+
+    monkeypatch.setattr(runtime, "_look", refuse)
+    assert runtime.damaged("vulkan") == (PART,)
+    with pytest.raises(runtime.ProvisionError, match="a file of yours in .* nothing was replaced"):
+        engine.use()
+    assert mine.read_text(encoding="utf-8") == "mine" and not engine.part.exists()
+
+
+def test_a_reinstall_by_hand_sets_every_library_of_the_users_aside(engine):
+    more = PART.replace("part", "mine")
+    for own in (b"first", b"second"):
+        engine.part.write_bytes(own * 9_000)
+        (engine.path / more).write_bytes(own)
+        runtime.install("vulkan", force=True, probe=_ok_probe)
+        assert not (engine.path / more).exists() and engine.part.read_bytes()[:5] != own[:5]
+    kept = sorted(p.read_bytes()[:5] for p in engine.path.glob(f"{PART}.own*"))
+    assert kept == [b"first", b"secon"]
+    assert sorted(p.read_bytes() for p in engine.path.glob(f"{more}.own*")) == [b"first", b"second"]

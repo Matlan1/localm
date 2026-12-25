@@ -16,6 +16,7 @@ import shutil
 import site
 import sys
 import tempfile
+import threading
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -291,21 +292,23 @@ def _has_backend_device(backend: str, devices: list) -> bool:
 #: How much of the beginning and of the end of a file is compared to tell a damaged one from another.
 _END = 4096
 _ZEROS = "zeros"
+_LIBRARY = re.compile(r"\.(?:dll|dylib|so)(?:\.|$)")
+
+
+def _look(path: Path) -> list:
+    """``[size, beginning, end]`` of a file: the sha256 of _END bytes each, or _ZEROS when
+    they are nothing else."""
+    size = path.stat().st_size
+    with open(path, "rb") as f:
+        first = f.read(_END)
+        f.seek(max(0, size - _END))
+        ends = first, f.read(_END)
+    return [size, *(_ZEROS if e and not e.strip(b"\0") else hashlib.sha256(e).hexdigest() for e in ends)]
 
 
 def _files(folder: Path) -> dict:
-    """``{path in folder: [size, beginning, end]}`` of the files in *folder*: the sha256 of _END
-    bytes each, or _ZEROS when they are nothing else."""
-    out = {}
-    for path in sorted(p for p in folder.rglob("*") if p.is_file() and p.name != MARKER):
-        size = path.stat().st_size
-        with open(path, "rb") as f:
-            first = f.read(_END)
-            f.seek(max(0, size - _END))
-            ends = first, f.read(_END)
-        out[path.relative_to(folder).as_posix()] = [size, *(
-            _ZEROS if e and not e.strip(b"\0") else hashlib.sha256(e).hexdigest() for e in ends)]
-    return out
+    return {p.relative_to(folder).as_posix(): _look(p) for p in sorted(folder.rglob("*"))
+            if p.is_file() and p.name not in (MARKER, FAILED_MARKER)}
 
 
 def _harmed(have: list, was: list) -> bool:
@@ -326,31 +329,36 @@ def damaged(backend: str) -> tuple[str, ...]:
         return ()
     lost = []
     try:
-        here = _files(d)
         for name, was in meta["files"].items():
-            if not re.search(r"\.(?:dll|dylib|so)(?:\.|$)", name):
+            if not _LIBRARY.search(name):
                 continue
-            if name not in here or _harmed(here[name], was):
+            have = _look(d / name) if (d / name).is_file() else None
+            if have is None or _harmed(have, was):
                 lost.append(name)
-            elif here[name] != was:
+            elif have != was:
                 return ()
     except (OSError, TypeError, IndexError):
         return ()
     return tuple(lost)
 
 
-def _carry_over(old: Path, new: Path) -> None:
+def _carry_over(old: Path, new: Path, *, clean: bool) -> None:
     """Copy what is not of localm's making in the runtime folder *old* into *new*: a file localm
-    did not install under its name, one that took the place of an installed file as ``<name>.own``."""
+    did not install under its name, one that took the place of an installed file as ``<name>.own``,
+    and with *clean* every library so. Raises :class:`ProvisionError` when one cannot be copied."""
     listed = (_read_json(old / MARKER) or {}).get("files")
-    for name, have in (_files(old) if isinstance(listed, dict) else {}).items():
-        was = listed.get(name)
-        if name == FAILED_MARKER or was is not None and (have == was or _harmed(have, was)):
-            continue
-        target = new / (name if was is None else f"{name}.own")
-        if not target.exists():
+    try:
+        for name, have in (_files(old) if isinstance(listed, dict) else {}).items():
+            was = listed.get(name)
+            if was is not None and (have == was or _harmed(have, was)):
+                continue
+            target = new / (name if was is None and not (clean and _LIBRARY.search(name)) else f"{name}.own")
+            while target.exists():
+                target = target.with_name(f"{target.name}.own")
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(old / name, target)
+    except OSError as e:
+        raise ProvisionError(f"a file of yours in {old} could not be copied, so nothing was replaced: {e}") from e
 
 
 def installed(backend: str) -> Optional[Runtime]:
@@ -549,6 +557,7 @@ RUNTIME_LABEL = "native image and video runtime"
 #: backend: the files its last repair was for, and why it is not repaired again for the
 #: same files while this process runs.
 _repaired: dict[str, tuple[tuple[str, ...], str]] = {}
+_repair_lock = threading.Lock()
 
 
 def install(backend: str, *, force: bool = False,
@@ -638,7 +647,7 @@ def _install(backend: str, *, force: bool, say: Progress,
             {"tag": pins.TAG, "commit": pins.COMMIT, "backend": backend,
              "devices": devices, "files": _files(staging)}, indent=2), encoding="utf-8")
         if into is None:
-            _carry_over(dest, staging)
+            _carry_over(dest, staging, clean=force)
         put_runtime(into if into is not None else root, dest.name, staging,
                     record=into is None, error=ProvisionError,
                     busy="stop any image or video generation that is using it and retry")
@@ -725,8 +734,8 @@ def _repair(choice: str, say: Progress, probe) -> Optional[Runtime]:
     """Fetch the runtime *choice* uses again when it is :func:`damaged`, once for the same files
     while this process runs. When that cannot be done, ``auto`` gets another installed runtime
     to use instead, returned; without one, and for a backend chosen by name, :class:`ProvisionError`
-    says why. None in every other case."""
-    order = [choice] if choice != "auto" else [recommended_backend(), "vulkan", "cpu", *BACKENDS]
+    says why. None in every other case. Caller must hold ``_repair_lock``."""
+    order = [choice] if choice != "auto" else [recommended_backend(), "vulkan", "cpu"]
     backend = next((b for b in dict.fromkeys(order) if installed(b) or damaged(b)), None)
     lost = damaged(backend) if backend else ()
     if not lost:
@@ -746,7 +755,7 @@ def _repair(choice: str, say: Progress, probe) -> Optional[Runtime]:
         except Exception as e:  # noqa: BLE001
             why = str(e)
             if not isinstance(e, (DownloadError, VcRuntimeMissingError)):
-                why += " After a restart localm tries once more."
+                why = f"{why.rstrip('.')}. After a restart localm tries once more."
                 _repaired[backend] = (lost, why)
         else:
             _repaired[backend] = (lost, f"The {RUNTIME_LABEL} is damaged again (missing or incomplete: {names}), "
@@ -756,7 +765,7 @@ def _repair(choice: str, say: Progress, probe) -> Optional[Runtime]:
     other = resolve("auto") if choice == "auto" else None
     if other is None:
         raise ProvisionError(why)
-    say(why)
+    say(f"{why.rstrip('.')}. Until then localm uses the installed {other.backend} runtime.")
     return other
 
 
@@ -776,7 +785,9 @@ def ensure(choice: str = "auto", *, on_progress: Optional[Progress] = None,
     used."""
     say = on_progress or (lambda _m: None)
     choice = (choice or "auto").strip().lower()
-    if (other := _repair(choice, say, probe)) is not None:
+    with _repair_lock:
+        other = _repair(choice, say, probe)
+    if other is not None:
         return other
     rt = resolve(choice)
     if choice != "auto":
