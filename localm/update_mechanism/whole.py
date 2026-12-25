@@ -144,11 +144,12 @@ def env_back(root, work):
     if not e: return
     venv, old, new = root / ".venv", root / e["old"], root / e["new"]
     if there(work / "venvs") and not there(root / ".venvs"): patient("the sets", lambda: os.rename(work / "venvs", root / ".venvs"))
-    if not off(venv):
-        if e["from_real"] and not there(old): return                  # it was never moved
+    never = not off(venv) and e["from_real"] and not there(old)       # .venv was never moved
+    if not never and there(venv):
         if not e["to_real"] or there(new): raise No("a folder nobody expects stands at .venv")
         patient("the new packages", lambda: os.rename(venv, new))
-    if e["from_real"]: patient("the packages before", lambda: os.rename(old, venv))
+    if never: pass
+    elif e["from_real"]: patient("the packages before", lambda: os.rename(old, venv))
     else: patient("the link", lambda: set_link(venv, old))
     if "/next/" not in e["new"] and there(new) and not there(nxt(root) / "venv"):
         try: os.rename(new, nxt(root) / "venv")                       # an older version's uninstall knows that place
@@ -242,9 +243,10 @@ def parts(root, st, env, uv, update_id):
     """The runtime, fetched by the new version's own command beside the installed one."""
     n = nxt(root); work = mover.work_folder(root, update_id)
     shutil.copytree(n / "new", work / "new"); shutil.copytree(n / "applier", work / "applier")
+    tree = Path(disk.short_path(work / "new"))                         # PowerShell cannot work in a folder of the long form
     F = root / st["set"] if not there(n / "venv") else n / "venv"
-    run(root, "_update-prepare", shared.selfcmd.argv("_update-prepare", "--root", str(root), "--id", update_id, "--uv", uv, python=str(python_in(F))), cwd=work / "new",
-        env=steps_update.child_env(env, work / "new", os.environ["LOCALM_HOME"], update_id), ok=False)
+    run(root, "_update-prepare", shared.selfcmd.argv("_update-prepare", "--root", str(root), "--id", update_id, "--uv", uv, python=str(python_in(F))), cwd=tree,
+        env=steps_update.child_env(env, tree, os.environ["LOCALM_HOME"], update_id), ok=False)
     prepared = disk.read_json(work / steps_update.PREPARED, 4 << 20)
     if not isinstance(prepared, dict) or prepared.get("refused"): raise No(f"the parts: {prepared}")
     prepared["torch"] = []; disk.write_json(work / steps_update.STEPS_FILE, steps_update._check({"sync": None, **prepared}))
