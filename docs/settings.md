@@ -78,32 +78,32 @@ How models use memory and the graphics card. [Model tuning](model-tuning.md) exp
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **llama.cpp binary folder**<br>`binary_dir`<br>*admin* | Folder holding llama.dll / ggml libraries. Blank uses the bundled runtime (auto-detected path shown); set it to point at a custom build. | the built-in one | next load |
-| **Model at start**<br>`start_model` | The model LocaLM loads when it starts. | the first chat model in your list | next start |
-| **Context window (initial)**<br>`n_ctx` | Tokens of history the model starts with; it grows on demand up to Context window (max), or to the free-VRAM ceiling while Auto-size context from VRAM is on. | `4096` (512 to 1048576) | next load |
-| **Context window (max)**<br>`n_ctx_max` | Largest the window may grow to while Auto-size context from VRAM is off (0 = unlimited). With it on, the window grows to what free VRAM and system RAM hold and this setting is not used. | `16384` (0 to 1048576) | next load |
+| **llama.cpp binary folder**<br>`binary_dir`<br>*admin* | Folder of your own llama.cpp build, with llama.dll and the ggml libraries. Blank uses the installed one, and its path is shown. | the built-in one | next load |
+| **Model at start**<br>`start_model` | The model that loads when you start LocaLM without naming one. "None, I pick one myself" starts without a model. | the first chat model in your list | next start |
+| **Context window (initial)**<br>`n_ctx` | Tokens of history a model starts with. The window grows when a chat needs more, up to "Context window (max)", or as memory allows while "Auto-size context from VRAM" is on. | `4096` (512 to 1048576) | next load |
+| **Context window (max)**<br>`n_ctx_max` | The most the window may grow to. 0 is no limit. Used only while "Auto-size context from VRAM" is off; with it on, free graphics memory and RAM set the limit. | `16384` (0 to 1048576) | next load |
 | **Context growth step**<br>`n_ctx_grow` | When the window fills, it expands by this many tokens at a time. | `4096` (256 to 1048576) | next load |
-| **Auto-size context from VRAM**<br>`ctx_auto` | Pick the context ceiling from free GPU memory and system RAM, checked again as a chat grows, instead of the fixed Context window (max). | `on` | next load |
-| **GPU layers (next load)**<br>`n_gpu_layers` | Model layers to run on the GPU. 999 puts every layer there; 99 does too, unless Auto-size GPU layers from VRAM is on: then 99 fits what free VRAM holds. Lower it if VRAM runs out. | `99` (0 to 999) | next load |
-| **MoE expert layers on CPU**<br>`n_cpu_moe` | MoE models only. Keeps this many layers' expert weights in system RAM, not VRAM. 0 is automatic: with auto-sized GPU layers, only as many as needed, before a whole layer moves to the CPU. | `0` (0 to 999) | next load |
-| **Context window (minimum)**<br>`ctx_reserve` | Every load keeps a window of at least this many tokens usable, as far as the model and the maximum allow. MoE models keep more experts in system RAM for it; the coding agent asks for 32768. | `16384` (0 to 1048576) | next load |
-| **Unload other models to make room**<br>`unload_for_room` | For when a new model needs VRAM that idle models of this instance hold. If they stay, the new one is slower. Unless this is Always, a manual switch asks. Another instance's model always asks first. Choices: Always (`always`), Ask me (`ask`), Never (`never`). | `always` | at once |
-| **MoE expert GPU cache (MB)**<br>`moe_cache_mib` | MoE models only. VRAM that keeps the most used experts of the layers whose experts stay in system RAM. Used when those experts are not memory-mapped; set aside for any model with experts. 0 is off. | `0` (0 to 262144) | next load |
-| **Memory-map model files**<br>`use_mmap` | On: the model runs from the disk instead of being read into memory first. Automatic: when part of it runs on the CPU, or when it may not fit in RAM. LocaLM warns when that makes it slow. Choices: Automatic (`auto`), On (`on`), Off (`off`). | `auto` | next load |
-| **KV cache type**<br>`kv_cache_type` | f16 is the default. q8_0 stores the KV cache in about half the memory, so about 1.9x the context fits in VRAM, with slightly slower decoding. q8_0 needs flash attention. Choices: `f16`, `q8_0`. | `f16` | next load |
-| **Auto-size GPU layers from VRAM**<br>`n_gpu_layers_auto` | When GPU layers is left at 99 (all), fit as many as free VRAM allows at load: an oversized model runs some layers on CPU and still loads instead of being refused. An explicit value is kept. | `on` | next load |
-| **Prevent freezing while large models load**<br>`gguf_unpin_host_weights` | Stops the GPU driver pinning host-held weights. Turn on if loading a large model freezes the desktop. Prompts are then read several times slower; replies stay as fast (see the GPU setup guide). | `off` | next load |
-| **Multi-Token Prediction (MTP)**<br>`mtp_enabled` | Speculative drafting on MTP/next-n-head models. Applies only while Speculative drafting is "Like the MTP switch". Off by default: speeds some models up, slows others; LocaLM pauses it where slower. | `off` | next load |
-| **MTP draft tokens**<br>`mtp_draft_tokens` | Tokens MTP proposes per step when it is on. More pays off when most drafts are accepted. | `1` (1 to 3) | next load |
-| **Speculative drafting**<br>`spec_source` | What guesses the next words, which the model then checks. A smaller model is the one set as Draft model. Choices: Like the MTP switch (an empty value), Off (`off`), The model's own MTP head (`mtp`), Repeats of earlier text (`ngram`), A smaller model (`draft`). | as **Multi-Token Prediction (MTP)** says | next load |
-| **Draft tokens per step**<br>`spec_draft_tokens` | Most tokens one n-gram or draft-model step proposes. Blank uses 8; a draft model picks a shorter length when its measured costs pay better. Models with recurrent layers use at most 4. | 8, or fewer if that is faster with a draft model (1 to 16) | next load |
-| **Draft model**<br>`spec_draft_model`<br>*admin* | For "A smaller model" (draft) under Speculative drafting: a smaller model with the same vocabulary, by name or GGUF path. | none | next load |
-| **Parallel requests**<br>`parallel_slots` | How many chat requests one GGUF model answers at once; they share its context window. Automatic uses 4 (fewer for a recurrent model short of VRAM). Speculative drafting forces 1. Choices: Automatic (`auto`), `1` to `16`. | `auto` | next load |
-| **Diffusion steps**<br>`diffusion_steps` | Denoising steps per reply for diffusion language models (Dream, LLaDA, RND1). More steps: better text, slower reply. Blank uses 128, or the reply length when shorter. | 128, or the reply length if that is shorter (1 to 4096) | next load |
-| **Diffusion reply length**<br>`diffusion_max_tokens` | Tokens a diffusion language model writes per reply. It fills the whole length every time, so longer is slower. Limited by Max tokens per reply and by the room the prompt leaves (2048 at most). | `256` (16 to 4096) | next load |
-| **VRAM kept free (MB)**<br>`vram_overhead_mb` | Lowering this risks a native crash or GPU driver hang, not just a slower load: it is VRAM the loader genuinely needs for the KV cache and llama.cpp's scratch buffers. | `1500` (at least 256) | next load |
-| **Idle model unload (s)**<br>`idle_unload_seconds` | Free the model's VRAM after this many seconds with no request (0 = never; the model stays resident). The next message reloads it automatically. | `0` | at once |
-| **Allow model-bundled custom code**<br>`hf_trust_remote_code`<br>*admin* | Arbitrary code execution: lets a HuggingFace model folder run its own Python when loading. Off by default: such a model runs on transformers' own support, if any. Turn on only for a trusted source. | `off` | next load |
+| **Auto-size context from VRAM**<br>`ctx_auto` | Sets the largest window from the free graphics memory and RAM, and checks again as a chat grows. Off uses "Context window (max)". | `on` | next load |
+| **GPU layers (next load)**<br>`n_gpu_layers` | How many layers of a model run on the graphics card. 999 is all. 99 is as many as fit while "Auto-size GPU layers from VRAM" is on, else all. Lower it if memory runs out. | `99` (0 to 999) | next load |
+| **MoE expert layers on CPU**<br>`n_cpu_moe` | Mixture-of-Experts models: how many layers keep their expert weights in RAM. With 0, LocaLM moves only as many as needed when it sizes GPU layers itself, else none. | `0` (0 to 999) | next load |
+| **Context window (minimum)**<br>`ctx_reserve` | Every model keeps at least this many tokens of context usable, if the model and "Context window (max)" allow. MoE models keep more experts in RAM for it. The coder asks for 32768. | `16384` (0 to 1048576) | next load |
+| **Unload other models to make room**<br>`unload_for_room` | For idle models whose memory a new one needs. "Always" unloads them. "Ask me" and "Never" keep them, so the new one is slower. A manual switch then asks. Another LocaLM's model always asks first. Choices: Always (`always`), Ask me (`ask`), Never (`never`). | `always` | at once |
+| **MoE expert GPU cache (MB)**<br>`moe_cache_mib` | Mixture-of-Experts models: graphics memory for the most used experts kept in RAM. 0 is off. No effect while the model is read from disk ("Memory-map model files"), but the memory stays reserved. | `0` (0 to 262144) | next load |
+| **Memory-map model files**<br>`use_mmap` | "Automatic" reads from disk if part of the model runs on the processor or it may not fit in RAM, and warns if that is slow. "On" always reads from disk, "Off" loads it all into memory first. Choices: Automatic (`auto`), On (`on`), Off (`off`). | `auto` | next load |
+| **KV cache type**<br>`kv_cache_type` | q8_0 stores the context in about half the memory of f16, so nearly twice as much fits. Replies are slightly slower. It needs flash attention. f16 is the default. Choices: `f16`, `q8_0`. | `f16` | next load |
+| **Auto-size GPU layers from VRAM**<br>`n_gpu_layers_auto` | With "GPU layers (next load)" at 99, puts as many layers on the graphics card as fit and runs the rest on the processor. So a model that is too large still loads. | `on` | next load |
+| **Prevent freezing while large models load**<br>`gguf_unpin_host_weights` | Turn it on if the desktop freezes while a large model loads. Reading the prompt is then several times slower. Replies stay as fast. | `off` | next load |
+| **Multi-Token Prediction (MTP)**<br>`mtp_enabled` | Some models can guess several tokens ahead. This makes some faster and others slower, and LocaLM pauses it where it is slower. Used only while "Speculative drafting" is "Like the MTP switch". | `off` | next load |
+| **MTP draft tokens**<br>`mtp_draft_tokens` | How many tokens MTP guesses per step when it is on. More pays off when most guesses are accepted. | `1` (1 to 3) | next load |
+| **Speculative drafting**<br>`spec_source` | What guesses the next words, which the model then checks. A smaller model is the one set as "Draft model". Choices: Like the MTP switch (an empty value), Off (`off`), The model's own MTP head (`mtp`), Repeats of earlier text (`ngram`), A smaller model (`draft`). | as **Multi-Token Prediction (MTP)** says | next load |
+| **Draft tokens per step**<br>`spec_draft_tokens` | The most tokens guessed per step by "Repeats of earlier text" or "A smaller model". Blank uses 8; a smaller model takes fewer if faster. Models with recurrent layers use at most 4. | 8, or fewer if that is faster with a draft model (1 to 16) | next load |
+| **Draft model**<br>`spec_draft_model`<br>*admin* | The smaller model for "A smaller model" under "Speculative drafting", by name or GGUF path. It needs the same vocabulary. | none | next load |
+| **Parallel requests**<br>`parallel_slots` | How many requests one GGUF model answers at once. They share its context window. "Automatic" is 4 or fewer. With "Speculative drafting" it is always 1. Choices: Automatic (`auto`), `1` to `16`. | `auto` | next load |
+| **Diffusion steps**<br>`diffusion_steps` | Steps per reply for diffusion language models such as Dream and LLaDA. More steps give better text and a slower reply. Blank uses 128, or the reply length if shorter. | 128, or the reply length if that is shorter (1 to 4096) | next load |
+| **Diffusion reply length**<br>`diffusion_max_tokens` | Length of a reply from a diffusion language model, in tokens. It is always filled, so longer is slower. Limited to 2048, by "Max tokens per reply" and by the room the prompt leaves. | `256` (16 to 4096) | next load |
+| **VRAM kept free (MB)**<br>`vram_overhead_mb` | Graphics memory kept free for the context and working buffers a model needs while it runs. A value too low can crash LocaLM or freeze the graphics driver. | `1500` (at least 256) | next load |
+| **Idle model unload (s)**<br>`idle_unload_seconds` | Unloads a model after this many seconds without a request, which frees its memory. 0 is never. The next message loads it again. | `0` | at once |
+| **Allow model-bundled custom code**<br>`hf_trust_remote_code`<br>*admin* | Lets a Hugging Face model run the Python code in its folder, with your rights. Turn it on only for sources you trust. Off: only what the transformers library supports. | `off` | next load |
 
 ### Model Library & Sources
 
@@ -111,14 +111,14 @@ See [managing models](managing-models.md).
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Model autoswitch**<br>`model_autoswitch` | When LocaLM may switch to another of your models by itself. A chat that always uses the same model never switches. Choices: Never (`off`), Only for pictures and sound the model cannot read (`image`), Ask me first (`ask`), Only to models that are loaded (`loaded`), Whenever the model lacks something (`auto`), Also to models whose abilities are unknown (`eager`). | `image` | at once |
-| **Folder import depth**<br>`import_max_depth` | Folder levels searched when you add a folder and by the models-folder scan: 1 is the folder itself, 2 also its subfolders. The models-folder scan always searches at least 2 levels. | `3` (1 to 10) | at once |
+| **Model autoswitch**<br>`model_autoswitch` | When LocaLM may switch to another of your models by itself. Pinned chats never switch. Choices: Never (`off`), Only for pictures and sound the model cannot read (`image`), Ask me first (`ask`), Only to models that are loaded (`loaded`), Whenever the model lacks something (`auto`), Also to models whose abilities are unknown (`eager`). | `image` | at once |
+| **Folder import depth**<br>`import_max_depth` | How many folder levels are searched when you add a folder or the models folder is scanned. 1 is the folder itself, 2 adds subfolders. The models folder scan always searches at least 2. | `3` (1 to 10) | at once |
 | **Confirm before deleting models**<br>`confirm_remove` | Ask for confirmation before the terminal deletes a model's files on disk. The Remove button on the Models page always asks. | `on` | at once |
-| **Show model scan marks**<br>`models_show_scan_marks` | Scan shields and the check file button in model lists. Off, only unsafe files are flagged. Scanning, details, the API and load warnings or refusals stay as they are. | `off` | at once |
-| **Always mark unsafe files**<br>`models_show_unsafe_flag` | With Show model scan marks off, still flag unsafe files in model lists. Off shows nothing about the scan in any list. Load warnings and refusals stay as they are. | `on` | at once |
-| **Auto-remove entries for missing files**<br>`autoprune_missing_models` | When a model file in the models folder has gone, delete its registry entry automatically instead of flagging it as missing. Models added from other folders are only flagged. | `off` | at once |
-| **Hugging Face API token**<br>`hf_token`<br>*admin* | Optional: raises rate limits and unlocks gated models. Blank uses HF_TOKEN, else anonymous access; a saved Hugging Face login then covers downloads only, not model search and its file lists. | none | at once |
-| **CivitAI API key**<br>`civitai_api_key`<br>*admin* | Optional: raises rate limits and unlocks gated/login-required CivitAI models. Blank = anonymous access. Falls back to the CIVITAI_API_KEY environment variable. | none | at once |
+| **Show model scan marks**<br>`models_show_scan_marks` | Shows the result of the file check in the model lists. Off marks only unsafe files. Files are still checked, and warnings or refusals at loading stay. | `off` | at once |
+| **Always mark unsafe files**<br>`models_show_unsafe_flag` | Marks unsafe files in the model lists, also while "Show model scan marks" is off. With both off, the lists show nothing about the check. Warnings and refusals at loading stay. | `on` | at once |
+| **Auto-remove entries for missing files**<br>`autoprune_missing_models` | Removes a model from the list when its file in the models folder is gone. Off marks it as missing. Models added from other folders are only ever marked. | `off` | at once |
+| **Hugging Face API token**<br>`hf_token`<br>*admin* | Needed for models with restricted access, and raises the download limits. Empty uses HF_TOKEN; a saved Hugging Face login then only covers downloads, not search. | none | at once |
+| **CivitAI API key**<br>`civitai_api_key`<br>*admin* | Needed for some models on CivitAI, and raises the download limits. Empty uses CIVITAI_API_KEY, or no account. | none | at once |
 
 ### Timeouts & limits
 
@@ -126,14 +126,14 @@ When LocaLM treats a model as hung and stops it, and how large a request for emb
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **GGUF load timeout (s)**<br>`gguf_load_timeout_s` | How long a GGUF model load may run in its isolated worker before it is treated as hung and cancelled. Raise it only for a huge model on slow storage. | `900` (at least 10) | at once |
-| **GGUF first-token timeout (s)**<br>`gguf_first_token_timeout_s` | How long a reply may go without progress before its first token until the model counts as hung. Reading a long prompt counts as progress. 0 means no limit. Coder tasks have none. | `900` | at once |
-| **GGUF between-token timeout (s)**<br>`gguf_token_timeout_s` | How long a reply may go without a new token, once its first came, until the model counts as hung. 0 means no limit. Coder tasks have none. | `120` | at once |
-| **HuggingFace load timeout (s)**<br>`hf_load_timeout_s` | How long a HuggingFace-format model load may run in its isolated worker before it is treated as hung and cancelled. Raise it only for a huge model on slow storage. | `900` (at least 10) | at once |
-| **HuggingFace first-token timeout (s)**<br>`hf_first_token_timeout_s` | How long a HuggingFace-format model's reply may go without progress before its first token until it counts as hung. Each layer the prompt passes counts. 0 means no limit. Coder tasks have none. | `900` | at once |
-| **HuggingFace embed timeout (s)**<br>`hf_embed_timeout_s` | How long a HuggingFace-format model's embedding or rerank call may run in its isolated worker before it is treated as hung. Raise it if you regularly embed large batches. | `600` (at least 10) | at once |
-| **HuggingFace embed batch cap (texts)**<br>`hf_embed_max_texts` | Most texts accepted in one /v1/embeddings request against a HuggingFace-format model. Most of these embed one text at a time with no batching, so a large request is slow. | `256` | at once |
-| **HuggingFace embed batch cap (characters)**<br>`hf_embed_max_chars` | Maximum total characters, summed across every text, accepted in one /v1/embeddings request against a HuggingFace-format model. | `200000` | at once |
+| **GGUF load timeout (s)**<br>`gguf_load_timeout_s` | Seconds a GGUF model may take to load before it counts as hung and is cancelled. Raise it only for a huge model on a slow drive. | `900` (at least 10) | at once |
+| **GGUF first-token timeout (s)**<br>`gguf_first_token_timeout_s` | Seconds without progress before the first word of a reply until the model counts as hung. Reading a long prompt is progress. 0 is no limit. The coder has none. | `900` | at once |
+| **GGUF between-token timeout (s)**<br>`gguf_token_timeout_s` | Seconds without a new word in a reply that has started, until the model counts as hung. 0 is no limit. The coder has none. | `120` | at once |
+| **HuggingFace load timeout (s)**<br>`hf_load_timeout_s` | Seconds a Hugging Face model may take to load before it counts as hung and is cancelled. Raise it only for a huge model on a slow drive. | `900` (at least 10) | at once |
+| **HuggingFace first-token timeout (s)**<br>`hf_first_token_timeout_s` | Hugging Face models: seconds without progress before the first word until the model counts as hung. Each layer the prompt passes counts. 0 is no limit. The coder has none. | `900` | at once |
+| **HuggingFace embed timeout (s)**<br>`hf_embed_timeout_s` | Hugging Face models: seconds one request for embeddings or reranking may take before it counts as hung. Raise it if you often embed large batches. | `600` (at least 10) | at once |
+| **HuggingFace embed batch cap (texts)**<br>`hf_embed_max_texts` | Hugging Face models: the most texts in one embeddings request. Most of them do one text at a time, so a large request is slow. | `256` | at once |
+| **HuggingFace embed batch cap (characters)**<br>`hf_embed_max_chars` | Hugging Face models: the most characters in one embeddings request, all texts together. | `200000` | at once |
 
 ### Generation defaults
 
@@ -141,20 +141,20 @@ Values for every new chat. You can change most of them for a single chat in its 
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Default system prompt**<br>`chat_system_prompt` | The system prompt every new chat starts with. A chat's own System prompt field overrides this per conversation; leave that blank to use this. Empty = no default system prompt. | none | at once |
-| **Thinking**<br>`thinking` | Whether a model thinks before it answers. Off is faster, on helps with hard questions. Only for models that can do it. Counts in chats, not in the coding agent. Choices: As each model does by itself (`auto`), On (`on`), Off (`off`). | `auto` | at once |
+| **Default system prompt**<br>`chat_system_prompt` | Instructions every new chat starts with. The "System prompt" of a chat replaces them; leave that blank to use these. Empty means none. | none | at once |
+| **Thinking**<br>`thinking` | Whether a model thinks before it answers. Off is faster, on helps with hard questions. Only for models that can do it. Counts in chats, not in the coder. Choices: As each model does by itself (`auto`), On (`on`), Off (`off`). | `auto` | at once |
 | **Temperature**<br>`temperature` | Randomness of replies. Lower is more focused; higher is more varied and creative. | `0.8` (0 to 2) | at once |
-| **Top-p (nucleus sampling)**<br>`top_p` | Consider only the top tokens whose probabilities sum to this fraction. 1.0 turns it off. | `0.95` (0 to 1) | at once |
-| **Top-k**<br>`top_k` | Consider only the k most likely tokens at each step. 0 turns it off. | `40` | at once |
-| **Repeat penalty**<br>`repeat_penalty` | How strongly to discourage reusing tokens. 1.0 is no penalty; higher reduces loops. Coding requests use Coding repeat penalty instead. | `1.1` | at once |
-| **Coding repeat penalty**<br>`coding_repeat_penalty` | Repeat penalty for the coder and for API requests with callable tools (any client) or to a code model, unless they send their own. 1.0 is none; higher can drop the dot in self.name. | `1.0` | at once |
-| **Max tokens per reply**<br>`max_tokens` | Upper limit on tokens per reply, a runaway guard not a target. Thinking models need plenty of room. 0 = unlimited. | `4096` | at once |
-| **Keep tool calls in the chat correctly formatted**<br>`chat_tool_grammar` | Once the model starts a &lt;tool_call> (the web search/fetch tool), force it to be valid tool-call JSON (lazy GBNF grammar; local grammar-capable backends only). Free text and thinking are unaffected. | `on` | at once |
-| **Web lookups per message**<br>`chat_web_max_lookups` | Most web searches and page reads for one message or scheduled job run. They also end on repeats or two rounds with nothing new. 0 = no limit (a job still ends after 100 rounds). | `20` (0 to 100) | at once |
-| **Add the chat style note**<br>`chat_style_note` | In this app's chat and in the terminal chat, add a short note to the system prompt asking the model to answer directly and to speak of itself as "I". API requests from other programs never get it. | `off` | at once |
-| **Preview of generated pages**<br>`gui_preview_enabled`<br>*admin* | Adds a preview button to an HTML page or an SVG picture in a reply. It shows the finished page in a closed frame, without access to the network or to LocaLM. On by default. | `on` | at once |
-| **Preview only for the owner**<br>`gui_preview_owner_only`<br>*admin* | Only the owner gets the preview button, other API keys do not. The reply itself stays the same. | `off` | at once |
-| **Let the preview open other pages**<br>`canvas_allow_navigation`<br>*admin* | Off by default: the preview closes when its page tries to load another one. On: it may load any web page, and the address of that page can carry data out. | `off` | at once |
+| **Top-p (nucleus sampling)**<br>`top_p` | Picks only from the most likely tokens whose probabilities add up to this share. 1 turns it off. | `0.95` (0 to 1) | at once |
+| **Top-k**<br>`top_k` | Picks only from this many of the most likely tokens at each step. 0 turns it off. | `40` | at once |
+| **Repeat penalty**<br>`repeat_penalty` | Higher values mean less repetition. 1 turns it off. Requests that write code use "Coding repeat penalty". | `1.1` | at once |
+| **Coding repeat penalty**<br>`coding_repeat_penalty` | Like "Repeat penalty", for the coder, requests with tools and code models, unless they send their own. 1 is off. More than 1 can damage code, like the dot in self.name. | `1.0` | at once |
+| **Max tokens per reply**<br>`max_tokens` | The longest reply, in tokens. Thinking counts too, so models that think need plenty of room. It stops runaway replies and is not a target. 0 is no limit. | `4096` | at once |
+| **Keep tool calls in the chat correctly formatted**<br>`chat_tool_grammar` | Makes sure the web requests of a model in the chat have the right format. Other text and thinking are not affected. Only for local models that can do this. | `on` | at once |
+| **Web lookups per message**<br>`chat_web_max_lookups` | The most web searches and page reads for one message or one run of a job. They also stop on repeats or two rounds with nothing new. 0 is no limit, but a job ends after 100 rounds. | `20` (0 to 100) | at once |
+| **Add the chat style note**<br>`chat_style_note` | Asks the model to answer directly and to call itself "I", in LocaLM's chat and the terminal chat. Requests from other programs are not changed. | `off` | at once |
+| **Preview of generated pages**<br>`gui_preview_enabled`<br>*admin* | Adds a canvas button to a reply with a complete HTML page or SVG picture. The preview has no access to the internet or to LocaLM. On by default. | `on` | at once |
+| **Preview only for the owner**<br>`gui_preview_owner_only`<br>*admin* | Shows the canvas button to the owner only, not to other API keys. The reply text stays the same. | `off` | at once |
+| **Let the preview open other pages**<br>`canvas_allow_navigation`<br>*admin* | Lets a page in the canvas open other web pages. The address it opens can carry data out. Off, the default, closes the canvas instead. | `off` | at once |
 
 ### Embeddings (search by meaning)
 
@@ -162,9 +162,9 @@ The model that finds matching text for [Knowledge](rag.md) and [memory](memory.m
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Embedding model**<br>`embedding_model`<br>*admin* | A known key, registered name or GGUF path. A missing key is fetched on first use if Network access is on Allow (not set: only if none is registered), else by Download on Knowledge or memory. | `bge-small-en-v1.5` | next load |
-| **Embedding pooling**<br>`embedding_pooling` | Changing this invalidates document collections and memory vectors: re-index after. A loaded embedder keeps the old value until unloaded. mean suits bge/nomic; decoder-based ones last or Automatic. Choices: `mean`, Automatic (`auto`), `cls`, `last`, `none`. | `mean`, or `last` if the model asks for it | next load |
-| **Embedder GPU layers**<br>`embedding_gpu_layers` | GPU layers for the embedding model. Empty = GPU layers (next load) when that is not 99, else full offload when free VRAM holds it, otherwise CPU. 0 forces CPU; 99 forces full offload. | automatic (0 to 999) | next load |
+| **Embedding model**<br>`embedding_model`<br>*admin* | A built-in name, a model from your list or a GGUF path. After a change, index documents again. A missing built-in one is downloaded if "Network access" is "Allow", else get it under "Knowledge". | `bge-small-en-v1.5` | next load |
+| **Embedding pooling**<br>`embedding_pooling` | How the model output becomes one vector. "mean" suits bge and nomic; decoder-based models need "last" or "Automatic". Applies at the next load. After a change, index documents and memory again. Choices: `mean`, Automatic (`auto`), `cls`, `last`, `none`. | `mean`, or `last` if the model asks for it | next load |
+| **Embedder GPU layers**<br>`embedding_gpu_layers` | Layers of the embedding model on the graphics card. 0 is processor only, 99 is all. Empty follows "GPU layers (next load)" unless that is 99; then all if it fits, else none. | automatic (0 to 999) | next load |
 
 ## Server & network
 
@@ -177,11 +177,11 @@ See [use it on your phone](phone.md), [reach it by name](naming.md) and [HTTPS](
 | **Server port**<br>`port` | The port of the page and the API (default 8642). If it is busy, LocaLM takes a free one, trying 8642 to 8741 first. Applies after a full stop and start; "Restart server" keeps the port. | `8642` (1 to 65535) | next start |
 | **Bind address**<br>`bind_host`<br>*admin* | Who can reach the server. Blank = this computer only. 0.0.0.0 = every device on your network. This needs an owner key of at least 8 characters; without one, LocaLM stays on this computer. | this computer only | restart |
 | **Encrypt network traffic (TLS)**<br>`tls_enabled`<br>*admin* | On: HTTPS while the server is open to the network, also on this computer (built-in or own certificate). Off: others on the network can read your API key. On this computer alone it is always HTTP. | `on` | restart |
-| **Custom TLS certificate (PEM)**<br>`tls_cert`<br>*admin* | Use this certificate instead of the built-in one; blank = built-in. Needs the matching private key. A pair that cannot load is reported on the console and in the debug log; the built-in one is used. | the built-in one | restart |
-| **Custom TLS private key (PEM)**<br>`tls_key`<br>*admin* | Private key for the custom TLS certificate. | the built-in one | restart |
+| **Custom TLS certificate (PEM)**<br>`tls_cert`<br>*admin* | Your own certificate instead of the built-in one. It needs its private key too. If the pair cannot load, the built-in one is used, and the console and debug log say so. | the built-in one | restart |
+| **Custom TLS private key (PEM)**<br>`tls_key`<br>*admin* | The private key of your own certificate. | the built-in one | restart |
 | **CORS origins**<br>`cors_origins`<br>*admin* | Websites that may use the API from a browser, such as https://example.com, separated by commas. They replace the default. Blank = only pages from this computer. "\*" = every site, unprotected. | pages on this computer | restart |
 | **Allowed host names**<br>`allowed_hosts`<br>*admin* | More names this server answers to, such as your own domain, separated by commas. "\*.example.com" covers one level. "\*" allows every name and turns off a protection against hostile websites. | its own names only | restart |
-| **Network name (mDNS)**<br>`mdns_name` | The name other devices use to reach this server on your LAN: &lt;name>.local, so there is no IP to type. Letters, digits and hyphens only. | `localm` | restart |
+| **Network name (mDNS)**<br>`mdns_name` | The name of the server in your network. Other devices use it with .local at the end, so no IP address is needed. Letters, digits and hyphens only. | `localm` | restart |
 | **Prometheus metrics**<br>`metrics_enabled`<br>*admin* | Serves counts of requests, tokens and graphics memory at /metrics for Prometheus, with no texts or model names. Prometheus needs a key with the "admin" right. Takes effect at the next start. | `off` | restart |
 | **Advertise on the network (mDNS)**<br>`mdns_enabled` | While the server is open to the network, devices can find it as &lt;name>.local. If off, use the IP address or a Tailscale name. Takes effect at the next start. | `on` | restart |
 
@@ -228,7 +228,7 @@ See [the coding agent](coder.md).
 |---|---|---|---|
 | **Remember projects you have coded in**<br>`coder_remember_projects` | Keeps a list of the project folders where you used the coder on this page. Never in privacy mode. Off: folders already listed stay. | `on` | at once |
 | **Projects to remember**<br>`coder_projects_remembered` | How many recent project folders that list shows and keeps. A lower number shortens the list at once; 0 shows none and stops adding folders. | `20` | at once |
-| **Coder session list side**<br>`coder_rail_side` | Which side the coder's session list sits on. Choices: Right (`right`), Left (`left`). | `right` | at once |
+| **Coder session list side**<br>`coder_rail_side` | Where the list of coder sessions is: "Right" or "Left". Choices: Right (`right`), Left (`left`). | `right` | at once |
 | **Anthropic API key**<br>`anthropic_api_key`<br>*admin* | Your key for Claude in the coder and its reviewer. Blank uses the ANTHROPIC_API_KEY environment variable. Other keys use it only when you allowed that. | none | at once |
 | **OpenAI API key**<br>`openai_api_key`<br>*admin* | Your key for OpenAI models in the coder and its reviewer. Blank uses the OPENAI_API_KEY environment variable. Other keys use it only when you allowed that. | none | at once |
 | **Coder approval timeout (s)**<br>`coder_confirm_timeout` | Seconds an approval waits for your answer. After that it is refused and the coder goes on. 0 (default) waits until you answer or stop the session. Not in the terminal. | `0` | at once |
@@ -416,7 +416,7 @@ See [privacy](privacy.md) for what these files contain.
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Keep diagnostics for bug reports**<br>`keep_diagnostics`<br>*admin* | Writes crash and freeze diagnostics (stack traces, a debug log) even in privacy mode, there never with chat content; outside it the debug log can hold some. Partly from the next server start. | `off` | restart |
+| **Keep diagnostics for bug reports**<br>`keep_diagnostics`<br>*admin* | Writes crash and freeze records and a debug log in privacy mode too, there without the text of your chats. The log and the crash and freeze watch change at the next server start, the rest at once. | `off` | restart |
 
 ## System
 
@@ -433,7 +433,7 @@ For the [app window](native-app.md#app-window-not-a-browser-tab).
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Temporary files**<br>`temp_location`<br>*admin* | Where temporary files go: auto (default; the data folder for a self-contained install, else the system temp folder), data, system, or an absolute folder path. | `auto` | restart |
+| **Temporary files**<br>`temp_location`<br>*admin* | Where temporary files go: auto, data (the data folder), system (the system temp folder) or a full path. auto, the default, is the data folder if it lies in the LocaLM folder, else system. | `auto` | restart |
 
 ### Updates
 
@@ -441,10 +441,10 @@ See [update, roll back, uninstall](updating.md).
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Offer prerelease updates**<br>`update_allow_prerelease`<br>*admin* | Also offer prereleases (dev, alpha, beta, rc) when checking for updates. A prerelease is signed and verified like a stable release but is less field-tested. Turn on only to help test. | `off` | at once |
-| **Check for updates even when network access is off**<br>`update_ignore_net_policy`<br>*admin* | The update check normally obeys Network access, so setting that to Off also turns off updates. Turn this on to look for updates and download them regardless. | `off` | at once |
-| **Check integrity at startup**<br>`integrity_check_at_start` | Compares localm's files with the list of the installed release each time localm starts. Off: nothing is read at startup; the check still runs when you ask for it. | `on` | next start |
-| **Show a notice when files differ**<br>`integrity_notice` | When the check finds files that differ from the release, LocaLM shows a notice. Off: the check still runs and its result is still listed under Updates. | `on` | next start |
+| **Offer prerelease updates**<br>`update_allow_prerelease`<br>*admin* | Also offers test versions. They are signed and checked like other versions, but less tested. Turn it on only to help test them. | `off` | at once |
+| **Check for updates even when network access is off**<br>`update_ignore_net_policy`<br>*admin* | Lets updates through even when "Network access" is "Off". Otherwise "Off" also stops update checks. | `off` | at once |
+| **Check integrity at startup**<br>`integrity_check_at_start` | Compares LocaLM's files with the list of the installed release at every start. Off: nothing is read at start, but you can still run the check yourself. | `on` | next start |
+| **Show a notice when files differ**<br>`integrity_notice` | Shows a notice when the check at startup finds files that differ from the release. Off: the check still runs and its result is listed under "Updates". | `on` | next start |
 
 ## Settings with their own controls
 

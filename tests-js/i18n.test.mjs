@@ -677,7 +677,7 @@ test("the models page redraws the discovery search placeholder when the language
     await window.__p;
 
     assert.equal(placeholder(),
-      "HuggingFace durchsuchen - leer zeigt die meistheruntergeladenen",
+      "Bei Hugging Face suchen; leer = die beliebtesten",
       "the discovery search placeholder must be rebuilt in German");
   });
 
