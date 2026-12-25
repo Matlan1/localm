@@ -597,6 +597,15 @@ def test_an_update_from_the_build_before_and_the_way_back_repeat_and_lose_nothin
     assert len(_learn(model)[1].summed) == 2 and len(model.read) == 2
 
 
+def test_a_separator_in_a_message_does_not_bring_its_reply_into_the_summary(tmp_path):
+    log = tmp_path / "s.jsonl"
+    log.write_text("".join(json.dumps({"type": kind, "data": data}, ensure_ascii=False) + "\n" for kind, data in (
+        ("user", {"content": "one\u2028two", "learn": False}), ("llm", {"content": "about one and two"}),
+        ("user", {"content": "three"}), ("llm", {"content": "about three"}))), encoding="utf-8")
+    text = plug._session_text(log, by_itself=True)
+    assert "about three" in text and "one" not in text
+
+
 def test_what_is_beside_the_messages_goes_with_them_and_is_no_message(page, monkeypatch):
     path = position._noted_file(plug._chat_store(None).path)
     page.save("c1", LONG, wait=plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000)
