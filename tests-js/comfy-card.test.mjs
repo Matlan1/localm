@@ -8,6 +8,7 @@ import { loadAppWithPages, runScript } from "./harness.mjs";
 
 const test = (name, fn) => nodeTest(name, { timeout: 20000 }, fn);
 const DE = JSON.parse(readFileSync(new URL("../localm/plugins/gui/static/i18n/de.json", import.meta.url), "utf-8"));
+const AGAIN = DE["loadNotice.action.tryAgain"];
 const ALL = { owner: true, settings: true, models: true, plugins: true };
 const URL_ = "http://127.0.0.1:8188";
 const NO_START = { reason: "noStart", starters: ["comfyui.bat", "run.bat"] };
@@ -67,15 +68,15 @@ async function page({ may = ALL, own = { state: "not_installed", installed: fals
 test("each reason has its sentence and only the buttons that help", async () => {
   const p = await page();
   const cases = [
-    [NO_START, /^LocaLM weiß nicht, wo Ihr ComfyUI liegt/, ["ComfyUI-Ordner wählen", DE["settings.comfy.setup"], "Erneut versuchen"]],
-    [{ ...NO_START, folder: "D:\\x" }, /^Der Ordner D:\\x enthält keine Datei/, ["ComfyUI-Ordner wählen", DE["settings.comfy.setup"], "Erneut versuchen"]],
-    [{ reason: "held", holder: "python.exe", pid: 7 }, /^Die Adresse http:\/\/127\.0\.0\.1:8188 ist von einem Programm belegt/, ["Erneut versuchen"]],
+    [NO_START, /^LocaLM weiß nicht, wo Ihr ComfyUI liegt/, ["ComfyUI-Ordner wählen", DE["settings.comfy.setup"], AGAIN]],
+    [{ ...NO_START, folder: "D:\\x" }, /^Der Ordner D:\\x enthält keine Datei/, ["ComfyUI-Ordner wählen", DE["settings.comfy.setup"], AGAIN]],
+    [{ reason: "held", holder: "python.exe", pid: 7 }, /^Die Adresse http:\/\/127\.0\.0\.1:8188 ist von einem Programm belegt/, [AGAIN]],
     [{ reason: "redirect" }, /leitet auf eine andere Adresse um/, ["Einstellungen öffnen"]],
-    [{ reason: "ended", code: 3, detail: "no module" }, /Code 3/, ["Einstellungen öffnen", "Erneut versuchen"]],
-    [{ reason: "ended", own: true, code: 1 }, /^Das eigene ComfyUI von LocaLM wurde beim Starten mit einem Fehler beendet/, ["Einstellungen öffnen", "Erneut versuchen"]],
-    [{ reason: "tooSlow", own: true, seconds: 300 }, /innerhalb von 300 Sekunden/, ["Erneut versuchen", "Einstellungen öffnen"]],
+    [{ reason: "ended", code: 3, detail: "no module" }, /Code 3/, ["Einstellungen öffnen", AGAIN]],
+    [{ reason: "ended", own: true, code: 1 }, /^Das eigene ComfyUI von LocaLM wurde beim Starten mit einem Fehler beendet/, ["Einstellungen öffnen", AGAIN]],
+    [{ reason: "tooSlow", own: true, seconds: 300 }, /innerhalb von 300 Sekunden/, [AGAIN, "Einstellungen öffnen"]],
     [{ reason: "cannotStart", command: "x.bat" }, /: x\.bat\./, ["Einstellungen öffnen"]],
-    [{ reason: "tooSlow", seconds: 300 }, /innerhalb von 300 Sekunden/, ["Erneut versuchen", "Einstellungen öffnen"]],
+    [{ reason: "tooSlow", seconds: 300 }, /innerhalb von 300 Sekunden/, [AGAIN, "Einstellungen öffnen"]],
   ];
   for (const [event, sentence, buttons] of cases) {
     await p.show(event);
@@ -101,7 +102,7 @@ test("the text line is hidden only when there is a card, and an unknown reason k
 test("a person without the right for settings sees the sentence and no button that would refuse", async () => {
   const p = await page({ may: { owner: false, settings: false, models: false, plugins: false } });
   await p.show(NO_START);
-  assert.deepEqual(p.buttons(), ["Erneut versuchen"]);
+  assert.deepEqual(p.buttons(), [AGAIN]);
   assert.ok(p.says().includes(DE["loadNotice.askOwner"]));
   assert.match(p.says()[1], /^LocaLM weiß nicht, wo ComfyUI liegt/);
   assert.doesNotMatch(p.card().textContent, /Einstellungen/);
@@ -119,7 +120,7 @@ test("a person who may change settings but is not the owner gets no button for t
     assert.ok(p.says().includes(DE["loadNotice.askOwner"]));
   }
   await p.show(NO_START);
-  assert.deepEqual(p.buttons(), [DE["settings.comfy.setup"], "Erneut versuchen"]);
+  assert.deepEqual(p.buttons(), [DE["settings.comfy.setup"], AGAIN]);
   assert.doesNotMatch(p.card().textContent, /Einstellungen >/);
   await p.show({ reason: "tooSlow", seconds: 30 });
   await p.press("Einstellungen öffnen");
@@ -154,7 +155,7 @@ test("a setup that runs already is followed, not started a second time", async (
 test("an incomplete install is repaired, an unused one is only switched to", async () => {
   const p = await page({ own: { state: "corrupt", installed: false, target: "own" } });
   await p.show({ reason: "unsettled" });
-  assert.deepEqual(p.buttons(), [DE["settings.comfy.repair"], "Erneut versuchen"]);
+  assert.deepEqual(p.buttons(), [DE["settings.comfy.repair"], AGAIN]);
   assert.ok(p.says().includes(DE["settings.comfy.repairBody"]));
   await p.press(DE["settings.comfy.repair"]);
   assert.deepEqual(p.sent, [["POST", "/api/comfy/repair", null]]);
@@ -219,7 +220,7 @@ test("a setup that another page has finished is used, a lost connection and a fa
   } } });
   await failed.show(NO_START);
   await failed.press(DE["settings.comfy.setup"]);
-  assert.deepEqual(failed.buttons(), [DE["settings.comfy.repair"], "Erneut versuchen"]);
+  assert.deepEqual(failed.buttons(), [DE["settings.comfy.repair"], AGAIN]);
   assert.match(failed.log.textContent, /no space left/);
   const later = await page();
   later.broken();
@@ -279,7 +280,7 @@ test("the same job again does not take a model that was chosen later", async () 
   p.window.document.getElementById("img-generate").click();
   await wait(250);
   await runScript(p.window, "modelOverrides.image[4].ckpt_name = 'later';");
-  await p.press("Erneut versuchen");
+  await p.press(AGAIN);
   await wait(200);
   const models = p.sent.filter(([, url]) => /imagine$|preflight$/.test(url)).map(([, , body]) => body.model_overrides[4].ckpt_name);
   assert.deepEqual(models, ["first", "first", "first", "first"]);
@@ -298,7 +299,7 @@ test("the three pages hand the reason to the card and start the same job again",
     assert.ok(p.card(), view);
     assert.doesNotMatch(doc.getElementById(`${view}-log`).textContent, /the text/);
     doc.getElementById(field).value = "two";
-    await p.press("Erneut versuchen");
+    await p.press(AGAIN);
     await wait(200);
     const made = p.sent.filter(([, url]) => url === route).map(([, , body]) => body);
     assert.equal(made.length, 2, view);

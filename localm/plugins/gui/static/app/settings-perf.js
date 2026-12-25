@@ -2859,9 +2859,14 @@ function memoryRefusal(data, r, key = "memory.tooLong") {
 export async function rememberFact(fact) {
   if (!fact) { toast(t("memory.rememberUsage"), true); return; }
   const conv = currentConv();
+  if (conv && conv.tabOnly) {
+    returnComposer(conv, { text: "/remember " + fact, attachments: [], docs: [], clips: [] });
+    toast(t("memory.tabOnly"), true);
+    return;
+  }
   try {
     const r = await fetch("/api/memory/append", {
-      method: "POST", headers: authHeaders(),
+      method: "POST", headers: authHeaders(privateChatHeader()),
       body: JSON.stringify({ text: fact }),
     });
     const data = await r.json();
@@ -2872,6 +2877,11 @@ export async function rememberFact(fact) {
     returnComposer(conv || currentConv() || { id: "" }, { text: "/remember " + fact, attachments: [], docs: [], clips: [] });
     toast(t("memory.couldNotSave", { message: e.message }), true);
   }
+}
+
+/** Asks the server to handle a request as private while this page is in privacy mode. */
+function privateChatHeader() {
+  return chat.privacy ? { "X-Localm-Session-Mode": "privacy" } : {};
 }
 
 /** The open conversation as `{role, content}` rows for the memory pass: what
@@ -2896,11 +2906,17 @@ export async function synthesizeMemoryNow(statusEl) {
   // Manual trigger of the same consolidation the background pass runs, for
   // immediate feedback (a tester can chat, then click this and watch facts
   // appear). Reads the conversation on screen; needs a loaded model (the route
-  // 503s otherwise).
+  // 503s otherwise). A chat held in this tab only is not sent.
+  const conv = currentConv();
+  if (conv && conv.tabOnly) {
+    if (statusEl) statusEl.textContent = t("memory.tabOnly");
+    toast(t("memory.tabOnly"));
+    return;
+  }
   if (statusEl) statusEl.textContent = t("memory.synth.running");
   try {
     const r = await fetch("/api/memory/consolidate", {
-      method: "POST", headers: authHeaders(),
+      method: "POST", headers: authHeaders(privateChatHeader()),
       body: JSON.stringify({ messages: memoryConversation() }),
     });
     const data = await r.json();
@@ -3003,9 +3019,10 @@ export async function openMemoryModal() {
           const data = await r.json();
           if (!r.ok) throw memoryRefusal(data, r, "memory.tooLongInList");
           await refreshMemory();
-          toast(data.kept_newer
+          const saved = data.kept_newer
             ? t("memory.savedKeptNewer", { count: data.kept_newer })
-            : t("memory.saved"));
+            : t("memory.saved");
+          toast(data.suggestions_lost ? saved + " " + t("memory.suggestionsLost") : saved);
           $("modal").style.display = "none";
         } catch (e) {
           const why = e.recorded ? e.message : t("memory.saveFailed", { message: e.message });
@@ -3263,7 +3280,7 @@ export function askReasonText({ askReason, askFacts } = {}) {
   const { fit, evicts, layers, gb } = askFacts || {};
   const why = [];
   if (evicts && evicts.length) {
-    why.push(t("chat.routed.ask.unloads", { names: evicts.map((n) => `'${n}'`).join(", ") }));
+    why.push(t("chat.routed.ask.unloads", { names: evicts.map((n) => t("common.quotedName", { name: n })).join(", ") }));
   }
   if (fit === "disk") {
     why.push(gb ? t("chat.routed.ask.diskSized", { gb: gb.toLocaleString(currentLanguage()) })

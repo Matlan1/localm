@@ -224,7 +224,7 @@ test("the reason is worded in the language of the page, from the figures the ser
   runScript(window, 'window.__p = applyLanguage("de");');
   await window.__p;
   const { title } = window.buildRoutedChip(conv.messages.at(-1).routed);
-  assert.ok(title.endsWith(DE["chat.routed.ask.unloads"].replace("{names}", "'plain'")), title);
+  assert.ok(title.endsWith(DE["chat.routed.ask.unloads"].replace("{names}", "„plain“")), title);
   assert.doesNotMatch(title, /unloads/);
   const why = (askFacts) => {
     const said = window.askReasonText({ askReason: "x", askFacts });
@@ -238,7 +238,7 @@ test("the reason is worded in the language of the page, from the figures the ser
   assert.equal(why({ fit: "cpu_only" }), DE["chat.routed.ask.cpu"]);
   assert.equal(why({ fit: "unsized" }), DE["chat.routed.ask.unsized"]);
   assert.equal(why({ fit: "disk", evicts: ["a"] }),
-    `${DE["chat.routed.ask.unloads"].replace("{names}", "'a'")} ${DE["chat.routed.ask.disk"]}`);
+    `${DE["chat.routed.ask.unloads"].replace("{names}", "„a“")} ${DE["chat.routed.ask.disk"]}`);
   assert.equal(window.askReasonText({}), "");
 });
 

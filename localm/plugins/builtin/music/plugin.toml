@@ -1,7 +1,7 @@
 [plugin]
 name = "music"
 version = "1.0.0"
-description = "Music generation (ACE-Step, native or through ComfyUI) and a library for the chat surface."
+description = "Music generation (ACE-Step, built in or through ComfyUI), with a gallery of its own."
 scope = "music"
 register = "plug"
 data_subdir = "gui_music"

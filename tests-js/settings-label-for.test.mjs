@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Every schema-driven Settings control is the control its own label names, so
 // assistive tech (and anything that finds a control by its label) reaches the
-// Settings "Session persistence" select, not the Coder tab's select that
+// Settings "What is kept" select, not the Coder tab's select that
 // carries the same label text.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadAppWithPages, runScript } from "./harness.mjs";
 
-const MODE_FIELD = { key: "mode", widget: "select", label: "Session persistence", help: "",
+const MODE_FIELD = { key: "mode", widget: "select", label: "What is kept", help: "",
   group: "Privacy", owner: "core", options: ["privacy", "log", "full"],
   default: "privacy", shipped_default: "privacy" };
 
@@ -34,7 +34,7 @@ test("each Settings label names its own control, with ids unique across renders"
   assert.equal(ids.size, 3, "two renders of the same field never share an id");
 
   const coderSelect = window.document.getElementById("setup-mode");
-  assert.ok(coderSelect, "precondition: the Coder tab has its own Session persistence select");
+  assert.ok(coderSelect, "precondition: the Coder tab has its own What is kept select");
   const settingsLabels = window.__ctrls.slice(0, 2).map((c) => c.node.querySelector("label"));
   for (const label of settingsLabels) assert.notEqual(label.control, coderSelect);
 });

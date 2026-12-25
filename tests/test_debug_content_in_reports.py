@@ -559,7 +559,7 @@ def test_a_phase_that_names_a_model_is_left_out_of_the_failure_line(capture):
 
     job = jobmanager.JobManager().start_fn("scan", fails)
     deadline = time.monotonic() + 5
-    while "failure cause" not in capture.log() and time.monotonic() < deadline:
+    while f"job {job.id} (scan) failed" not in capture.log() and time.monotonic() < deadline:
         time.sleep(0.01)
 
     assert f"job {job.id} (scan) failed" in capture.digest()

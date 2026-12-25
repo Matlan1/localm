@@ -452,7 +452,7 @@ def test_the_terminal_question(typed, said):
 @pytest.mark.parametrize("setup, words", [
     (dict(person=True), "asks before it runs it here for the first time"),
     (dict(person=True, kept=True), "must exit 0"),
-    (dict(person=True, kept=False), "you said no"),
+    (dict(person=True, kept=False), "you declined this project's checks"),
     (dict(auto_approve=True), "must exit 0"),
     (dict(auto_approve=True, disabled_tools=frozenset({"run_shell"})), "run_shell is disabled"),
     (dict(), "Use --verify"),

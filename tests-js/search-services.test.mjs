@@ -315,17 +315,17 @@ test("the sentences follow the ticks", async () => {
   const go = "Your search words leave this computer and go to ";
   assert.deepEqual(lines([], true), ["Only Wikipedia is searched.", ""]);
   assert.deepEqual(lines(["parallel"], true), [go + "Parallel. If it does not answer: Wikipedia.",
-    "This company keeps them and may use them to train AI."]);
+    "This company keeps your search words and may use them to train AI."]);
   assert.deepEqual(lines(["exa"], false), [go + "Exa only, not to Wikipedia.",
-    "This company keeps them and may use them to train AI."]);
+    "This company keeps your search words and may use them to train AI."]);
   assert.deepEqual(lines(["exa", "keenable"], false), [go + "Exa. If it does not answer: Keenable.",
-    "These companies keep them and may use them to train AI. Keenable is for personal use only."]);
+    "These companies keep your search words and may use them to train AI. Keenable is for personal use only."]);
   assert.deepEqual(lines(["tavily", "parallel", "you"], true),
     [go + "Tavily. If it does not answer: Parallel or You.com, last Wikipedia.",
-      "Parallel and You.com keep them and may use them to train AI. " +
-      "Tavily keeps them and may use them to improve its products."]);
+      "Parallel and You.com keep your search words and may use them to train AI. " +
+      "Tavily keeps your search words and may use them to improve its products."]);
   assert.deepEqual(lines(["brave", "exa"], true), [go + "Brave. If it does not answer: Exa, last Wikipedia.",
-    "Exa keeps them and may use them to train AI. Brave keeps them for up to 90 days."]);
+    "Exa keeps your search words and may use them to train AI. Brave keeps your search words for up to 90 days."]);
 });
 
 test("first question: the list leaves a company out, changes the order, saves and searches", async () => {
@@ -341,7 +341,7 @@ test("first question: the list leaves a company out, changes the order, saves an
   a.part("exa", "up").click();
   assert.deepEqual(a.said(), [
     "Your search words leave this computer and go to Exa. If it does not answer: Parallel or You.com, last Wikipedia.",
-    "These companies keep them and may use them to train AI."]);
+    "These companies keep your search words and may use them to train AI."]);
   assert.deepEqual(a.patches(), []);
   a.press("Save and search");
   await done;

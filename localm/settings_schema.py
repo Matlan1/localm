@@ -204,9 +204,8 @@ CORE_FIELDS: list = [
     # IN-PROCESS, with no subprocess boundary: compute_devices() /
     # has_max_devices() in discover.py reach it before any worker spawns.
     SettingField("binary_dir", Widget.FOLDER, "llama.cpp binary folder",
-                 "Folder holding llama.dll / ggml libraries. Blank uses the "
-                 "bundled runtime (auto-detected path shown); set it to point at "
-                 "a custom build.",
+                 "Folder of your own llama.cpp build, with llama.dll and the ggml libraries. "
+                 "Blank uses the installed one, and its path is shown.",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.OWNER),
     # HIDDEN: both are written by `localm setup-llama` (--tag / --rollback) and
     # read back by doctor and the bug reporter. There is no settings-form widget
@@ -232,7 +231,8 @@ CORE_FIELDS: list = [
                  "setup-llama so `--rollback` knows what to return to.",
                  group="Engine", tier=Tier.OWNER),
     SettingField("start_model", Widget.TEXT, "Model at start",
-                 "The model LocaLM loads when it starts.",
+                 "The model that loads when you start LocaLM without naming one. \"None, I pick "
+                 "one myself\" starts without a model.",
                  group="Engine", tier=Tier.CONFIG_WRITE),
     # Help text in this schema names another setting rather than placing it
     # ("below", "above"): .settings-fields is a TWO-COLUMN grid (style.css), so
@@ -241,15 +241,15 @@ CORE_FIELDS: list = [
     # long-context model, small enough to keep an absurd value from reaching the
     # native ctypes layer unbounded.
     SettingField("n_ctx", Widget.NUMBER, "Context window (initial)",
-                 "Tokens of history the model starts with; it grows on demand up "
-                 "to Context window (max), or to the free-VRAM ceiling while Auto-size "
-                 "context from VRAM is on.",
+                 "Tokens of history a model starts with. The window grows when a chat needs more, "
+                 "up to \"Context window (max)\", or as memory allows while \"Auto-size context "
+                 "from VRAM\" is on.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=512, max=1048576,
                  step=512, tier=Tier.CONFIG_WRITE),
     SettingField("n_ctx_max", Widget.NUMBER, "Context window (max)",
-                 "Largest the window may grow to while Auto-size context from VRAM is "
-                 "off (0 = unlimited). With it on, the window grows to what free VRAM "
-                 "and system RAM hold and this setting is not used.",
+                 "The most the window may grow to. 0 is no limit. Used only while \"Auto-size "
+                 "context from VRAM\" is off; with it on, free graphics memory and RAM set the "
+                 "limit.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=0, max=1048576,
                  step=512, tier=Tier.CONFIG_WRITE),
     SettingField("n_ctx_grow", Widget.NUMBER, "Context growth step",
@@ -257,111 +257,107 @@ CORE_FIELDS: list = [
                  group="Engine", applies=Applies.NEXT_LOAD, min=256, max=1048576,
                  step=256, tier=Tier.CONFIG_WRITE),
     SettingField("ctx_auto", Widget.TOGGLE, "Auto-size context from VRAM",
-                 "Pick the context ceiling from free GPU memory and system RAM, checked "
-                 "again as a chat grows, instead of the fixed Context window (max).",
+                 "Sets the largest window from the free graphics memory and RAM, and checks again "
+                 "as a chat grows. Off uses \"Context window (max)\".",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
     # Label carries "(next load)" because the Live tuning card in the SAME nav
     # group has its own "GPU layers (running model)" (index.html) - two controls
     # of the same name, one persisted and one immediate, and the settings search
     # box indexes both under the same words.
     SettingField("n_gpu_layers", Widget.NUMBER, "GPU layers (next load)",
-                 "Model layers to run on the GPU. 999 puts every layer there; 99 does "
-                 "too, unless Auto-size GPU layers from VRAM is on: then 99 fits what "
-                 "free VRAM holds. Lower it if VRAM runs out.",
+                 "How many layers of a model run on the graphics card. 999 is all. 99 is as many "
+                 "as fit while \"Auto-size GPU layers from VRAM\" is on, else all. Lower it if "
+                 "memory runs out.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=0, max=999, tier=Tier.CONFIG_WRITE),
     SettingField("n_cpu_moe", Widget.NUMBER, "MoE expert layers on CPU",
-                 "MoE models only. Keeps this many layers' expert weights in system RAM, not "
-                 "VRAM. 0 is automatic: with auto-sized GPU layers, only as many as "
-                 "needed, before a whole layer moves to the CPU.",
+                 "Mixture-of-Experts models: how many layers keep their expert weights in RAM. "
+                 "With 0, LocaLM moves only as many as needed when it sizes GPU layers itself, "
+                 "else none.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=0, max=999, tier=Tier.CONFIG_WRITE),
     SettingField("ctx_reserve", Widget.NUMBER, "Context window (minimum)",
-                 "Every load keeps a window of at least this many tokens usable. "
-                 "MoE models keep more experts in system RAM to hold it on the GPU; "
-                 "the coding agent asks for 32768.",
+                 "Every model keeps at least this many tokens of context usable, if the model and "
+                 "\"Context window (max)\" allow. MoE models keep more experts in RAM for it. The "
+                 "coder asks for 32768.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=0, max=1048576,
                  step=1024, tier=Tier.CONFIG_WRITE),
     SettingField("unload_for_room", Widget.SELECT, "Unload other models to make room",
-                 "When a new model needs VRAM that idle models of this instance hold. If they "
-                 "stay, the new one is slower; a manual switch asks. Another instance's model is "
-                 "only unloaded after asking.",
+                 "For idle models whose memory a new one needs. \"Always\" unloads them. \"Ask "
+                 "me\" and \"Never\" keep them, so the new one is slower. A manual switch then "
+                 "asks. Another LocaLM's model always asks first.",
                  group="Engine", applies=Applies.LIVE,
                  options=["always", "ask", "never"], tier=Tier.CONFIG_WRITE),
     SettingField("moe_cache_mib", Widget.NUMBER, "MoE expert GPU cache (MB)",
-                 "MoE models only. VRAM that keeps the most used experts of the layers whose "
-                 "experts stay in system RAM. Used when those experts are not memory-mapped; set "
-                 "aside for any model with experts. 0 is off.",
+                 "Mixture-of-Experts models: graphics memory for the most used experts kept in "
+                 "RAM. 0 is off. No effect while the model is read from disk (\"Memory-map model "
+                 "files\"), but the memory stays reserved.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=0, max=262144, tier=Tier.CONFIG_WRITE),
     SettingField("use_mmap", Widget.SELECT, "Memory-map model files",
-                 "On: the model runs from the disk instead of being read into memory first. "
-                 "Automatic: only when it may not fit in the free RAM, with a warning when parts "
-                 "on the CPU then run at disk speed.",
+                 "\"Automatic\" reads from disk if part of the model runs on the processor or it "
+                 "may not fit in RAM, and warns if that is slow. \"On\" always reads from disk, "
+                 "\"Off\" loads it all into memory first.",
                  group="Engine", applies=Applies.NEXT_LOAD,
                  options=["auto", "on", "off"], tier=Tier.CONFIG_WRITE),
     SettingField("kv_cache_type", Widget.SELECT, "KV cache type",
-                 "f16 is the default. q8_0 stores the KV cache in about half the "
-                 "memory, so about 1.9x the context fits in VRAM, with slightly "
-                 "slower decoding. q8_0 needs flash attention.",
+                 "q8_0 stores the context in about half the memory of f16, so nearly twice as "
+                 "much fits. Replies are slightly slower. It needs flash attention. f16 is the "
+                 "default.",
                  group="Engine", applies=Applies.NEXT_LOAD,
                  options=["f16", "q8_0"], tier=Tier.CONFIG_WRITE),
     SettingField("n_gpu_layers_auto", Widget.TOGGLE, "Auto-size GPU layers from VRAM",
-                 "When GPU layers is left at 99 (all), fit as many as free VRAM "
-                 "allows at load: an oversized model runs some layers on CPU and "
-                 "still loads instead of being refused. An explicit value is kept.",
+                 "With \"GPU layers (next load)\" at 99, puts as many layers on the graphics card "
+                 "as fit and runs the rest on the processor. So a model that is too large still "
+                 "loads.",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
     SettingField("gguf_unpin_host_weights", Widget.TOGGLE,
-                 "Keep host weights unpinned",
-                 "Stops the GPU driver pinning host-held weights. Turn on if "
-                 "loading a large model freezes the desktop. Prompts are then "
-                 "read several times slower; replies stay as fast (see the GPU "
-                 "setup guide).",
+                 "Prevent freezing while large models load",
+                 "Turn it on if the desktop freezes while a large model loads. Reading the prompt "
+                 "is then several times slower. Replies stay as fast.",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
     SettingField("mtp_enabled", Widget.TOGGLE, "Multi-Token Prediction (MTP)",
-                 "Speculative drafting on MTP/next-n-head models. Applies only "
-                 "while Speculative drafting is \"Like the MTP switch\". Off by "
-                 "default: speeds some models up, slows others; LocaLM pauses it "
-                 "where slower.",
+                 "Some models can guess several tokens ahead. This makes some faster and others "
+                 "slower, and LocaLM pauses it where it is slower. Used only while \"Speculative "
+                 "drafting\" is \"Like the MTP switch\".",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
     SettingField("mtp_draft_tokens", Widget.NUMBER, "MTP draft tokens",
-                 "Tokens MTP proposes per step when it is on. More pays off "
-                 "when most drafts are accepted.",
+                 "How many tokens MTP guesses per step when it is on. More pays off when most "
+                 "guesses are accepted.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=1, max=3, tier=Tier.CONFIG_WRITE),
     SettingField("spec_source", Widget.SELECT, "Speculative drafting",
                  "What guesses the next words, which the model then checks. A smaller model is "
-                 "the one set as Draft model.",
+                 "the one set as \"Draft model\".",
                  group="Engine", applies=Applies.NEXT_LOAD,
                  options=["", "off", "mtp", "ngram", "draft"], tier=Tier.CONFIG_WRITE),
     SettingField("spec_draft_tokens", Widget.NUMBER, "Draft tokens per step",
-                 "Most tokens one n-gram or draft-model step proposes. Blank "
-                 "uses 8; a draft model picks a shorter length when its measured "
-                 "costs pay better. Models with recurrent layers use at most 4.",
+                 "The most tokens guessed per step by \"Repeats of earlier text\" or \"A smaller "
+                 "model\". Blank uses 8; a smaller model takes fewer if faster. Models with "
+                 "recurrent layers use at most 4.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=1, max=16, tier=Tier.CONFIG_WRITE),
     SettingField("spec_draft_model", Widget.TEXT, "Draft model",
-                 "For \"A smaller model\" (draft) under Speculative drafting: a "
-                 "smaller model with the same vocabulary, by name or GGUF path.",
+                 "The smaller model for \"A smaller model\" under \"Speculative drafting\", by "
+                 "name or GGUF path. It needs the same vocabulary.",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.OWNER),
     SettingField("parallel_slots", Widget.SELECT, "Parallel requests",
-                 "How many chat requests one GGUF model answers at once; they share its context "
-                 "window. Automatic uses 4 (fewer for a recurrent model short of VRAM). "
-                 "Speculative drafting forces 1.",
+                 "How many requests one GGUF model answers at once. They share its context "
+                 "window. \"Automatic\" is 4 or fewer. With \"Speculative drafting\" it is always "
+                 "1.",
                  group="Engine", applies=Applies.NEXT_LOAD,
                  options=["auto"] + [str(n) for n in range(1, 17)], tier=Tier.CONFIG_WRITE),
     SettingField("diffusion_steps", Widget.NUMBER, "Diffusion steps",
-                 "Denoising steps per reply for diffusion language models "
-                 "(Dream, LLaDA, RND1). More steps: better text, slower reply. "
-                 "Blank uses 128, or the reply length when shorter.",
+                 "Steps per reply for diffusion language models such as Dream and LLaDA. More "
+                 "steps give better text and a slower reply. Blank uses 128, or the reply length "
+                 "if shorter.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=1, max=4096, tier=Tier.CONFIG_WRITE),
     SettingField("diffusion_max_tokens", Widget.NUMBER, "Diffusion reply length",
-                 "Tokens a diffusion language model writes per reply. It fills the whole "
-                 "length every time, so longer is slower. Limited by Max tokens per "
-                 "reply and by the room the prompt leaves (2048 at most).",
+                 "Length of a reply from a diffusion language model, in tokens. It is always "
+                 "filled, so longer is slower. Limited to 2048, by \"Max tokens per reply\" and "
+                 "by the room the prompt leaves.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=16, max=4096, tier=Tier.CONFIG_WRITE),
     # VRAM reserved beyond model weights for the KV cache's compute buffers and
     # llama.cpp's graph/scratch allocations, deducted before GPU layers or
     # context are auto-sized.
-    SettingField("vram_overhead_mb", Widget.NUMBER, "Reserved VRAM overhead (MB)",
-                 "Lowering this risks a native crash or GPU driver hang, not just "
-                 "a slower load: it is VRAM the loader genuinely needs for the KV "
-                 "cache and llama.cpp's scratch buffers.",
+    SettingField("vram_overhead_mb", Widget.NUMBER, "VRAM kept free (MB)",
+                 "Graphics memory kept free for the context and working buffers a model needs "
+                 "while it runs. A value too low can crash LocaLM or freeze the graphics driver.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=256, step=128, tier=Tier.CONFIG_WRITE),
     # HIDDEN: rendered by a dedicated Main GPU selector in the Live Tuning card
     # (populated from GET /api/gpus), not the generic settings form - a plain
@@ -419,21 +415,19 @@ CORE_FIELDS: list = [
                  "one. Blank pins nothing.",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
     SettingField("model_autoswitch", Widget.SELECT, "Model autoswitch",
-                 "When LocaLM may switch to another of your models by itself. A "
-                 "chat that always uses the same model never switches.",
+                 "When LocaLM may switch to another of your models by itself. A chat that always "
+                 "uses the same model never switches.",
                  group="Models",
                  options=["off", "image", "ask", "loaded", "auto", "eager"], tier=Tier.CONFIG_WRITE),
     SettingField("idle_unload_seconds", Widget.NUMBER, "Idle model unload (s)",
-                 "Free the model's VRAM after this many seconds with no request "
-                 "(0 = never; the model stays resident). The next message reloads "
-                 "it automatically.",
+                 "Unloads a model after this many seconds without a request, which frees its "
+                 "memory. 0 is never. The next message loads it again.",
                  group="Engine", min=0, step=30, tier=Tier.CONFIG_WRITE),
     # The five timeout fields below share one sentence shape, so the panel reads
     # as one family and a difference between two of them stays visible.
     SettingField("gguf_load_timeout_s", Widget.NUMBER, "GGUF load timeout (s)",
-                 "How long a GGUF model load may run in its isolated worker "
-                 "before it is treated as hung and cancelled. Raise it only for a "
-                 "huge model on slow storage.",
+                 "Seconds a GGUF model may take to load before it counts as hung and is "
+                 "cancelled. Raise it only for a huge model on a slow drive.",
                  group="Timeouts", min=10, step=60, tier=Tier.CONFIG_WRITE),
     # The label names the format, like the other load/first-token timeouts: a
     # bare "First-token timeout" reads on screen as the global one. The timer
@@ -442,68 +436,59 @@ CORE_FIELDS: list = [
     # first token can take minutes.
     SettingField("gguf_first_token_timeout_s", Widget.NUMBER,
                  "GGUF first-token timeout (s)",
-                 "How long a reply may go without progress before its first token "
-                 "until the model counts as hung. Reading a long prompt counts as "
-                 "progress. 0 means no limit. Coder tasks have none.",
+                 "Seconds without progress before the first word of a reply until the model "
+                 "counts as hung. Reading a long prompt is progress. 0 is no limit. The coder has "
+                 "none.",
                  group="Timeouts", min=0, step=60, tier=Tier.CONFIG_WRITE),
     SettingField("gguf_token_timeout_s", Widget.NUMBER,
                  "GGUF between-token timeout (s)",
-                 "How long a reply may go without a new token, once its first came, "
-                 "until the model counts as hung. 0 means no limit. Coder tasks have "
-                 "none.",
+                 "Seconds without a new word in a reply that has started, until the model counts "
+                 "as hung. 0 is no limit. The coder has none.",
                  group="Timeouts", min=0, step=30, tier=Tier.CONFIG_WRITE),
     SettingField("hf_load_timeout_s", Widget.NUMBER,
                  "HuggingFace load timeout (s)",
-                 "How long a HuggingFace-format model load may run in its isolated "
-                 "worker before it is treated as hung and cancelled. Raise it only "
-                 "for a huge model on slow storage.",
+                 "Seconds a Hugging Face model may take to load before it counts as hung and is "
+                 "cancelled. Raise it only for a huge model on a slow drive.",
                  group="Timeouts", min=10, step=60, tier=Tier.CONFIG_WRITE),
     SettingField("hf_first_token_timeout_s", Widget.NUMBER,
                  "HuggingFace first-token timeout (s)",
-                 "How long a HuggingFace-format model's reply may go without "
-                 "progress before its first token until it counts as hung. Each "
-                 "layer the prompt passes counts. 0 means no limit. Coder tasks "
-                 "have none.",
+                 "Hugging Face models: seconds without progress before the first word until the "
+                 "model counts as hung. Each layer the prompt passes counts. 0 is no limit. The "
+                 "coder has none.",
                  group="Timeouts", min=0, step=60, tier=Tier.CONFIG_WRITE),
     SettingField("hf_embed_timeout_s", Widget.NUMBER,
                  "HuggingFace embed timeout (s)",
-                 "How long a HuggingFace-format model's embedding or rerank call may run "
-                 "in its isolated worker before it is treated as hung. Raise it if you "
-                 "regularly embed large batches.",
+                 "Hugging Face models: seconds one request for embeddings or reranking may take "
+                 "before it counts as hung. Raise it if you often embed large batches.",
                  group="Timeouts", min=10, step=60, tier=Tier.CONFIG_WRITE),
     # The cap is low because a HuggingFace embed runs one text at a time with no
     # batching, so request cost is linear in the batch size.
     SettingField("hf_embed_max_texts", Widget.NUMBER,
                  "HuggingFace embed batch cap (texts)",
-                 "Most texts accepted in one /v1/embeddings request against a "
-                 "HuggingFace-format model. Most of these embed one text at a time with "
-                 "no batching, so a large request is slow.",
+                 "Hugging Face models: the most texts in one embeddings request. Most of them do "
+                 "one text at a time, so a large request is slow.",
                  group="Timeouts", min=1, step=1, tier=Tier.CONFIG_WRITE),
     SettingField("hf_embed_max_chars", Widget.NUMBER,
                  "HuggingFace embed batch cap (characters)",
-                 "Maximum total characters, summed across every text, "
-                 "accepted in one /v1/embeddings request against a "
-                 "HuggingFace-format model.",
+                 "Hugging Face models: the most characters in one embeddings request, all texts "
+                 "together.",
                  group="Timeouts", min=1, step=1000, tier=Tier.CONFIG_WRITE),
     SettingField("import_max_depth", Widget.NUMBER, "Folder import depth",
-                 "Folder levels searched when you add a folder and by the "
-                 "models-folder scan: 1 is the folder itself, 2 also its "
-                 "subfolders. The models-folder scan always searches at least 2 "
-                 "levels.",
+                 "How many folder levels are searched when you add a folder or the models folder "
+                 "is scanned. 1 is the folder itself, 2 adds subfolders. The models folder scan "
+                 "always searches at least 2.",
                  group="Models", min=1, max=10, step=1, tier=Tier.CONFIG_WRITE),
     # ---- Chat (the DEFAULTS every chat starts from) ----
     # The GUI's per-chat "parameters" drawer OVERRIDES any of these for a single
     # conversation; a blank field there inherits the value here. So this section is
     # "set your chat defaults", the drawer is "fine-tune this one chat".
     SettingField("chat_system_prompt", Widget.TEXTAREA, "Default system prompt",
-                 "The system prompt every new chat starts with. A chat's own System "
-                 "prompt field overrides this per conversation; leave that blank to "
-                 "use this. Empty = no default system prompt.",
+                 "Instructions every new chat starts with. The \"System prompt\" of a chat "
+                 "replaces them; leave that blank to use these. Empty means none.",
                  group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
     SettingField("thinking", Widget.SELECT, "Thinking",
-                 "Whether a model thinks before it answers. Off is faster, on helps "
-                 "with hard questions. Only for models that can do it. Counts in "
-                 "chats, not in the coding agent.",
+                 "Whether a model thinks before it answers. Off is faster, on helps with hard "
+                 "questions. Only for models that can do it. Counts in chats, not in the coder.",
                  group="Chat", owner="chat", options=["auto", "on", "off"],
                  tier=Tier.CONFIG_WRITE),
     SettingField("temperature", Widget.NUMBER, "Temperature",
@@ -511,21 +496,21 @@ CORE_FIELDS: list = [
                  "varied and creative.",
                  group="Chat", owner="chat", min=0, max=2, step=0.05, tier=Tier.CONFIG_WRITE),
     SettingField("top_p", Widget.NUMBER, "Top-p (nucleus sampling)",
-                 "Consider only the top tokens whose probabilities sum to this "
-                 "fraction. 1.0 turns it off.",
+                 "Picks only from the most likely tokens whose probabilities add up to this "
+                 "share. 1 turns it off.",
                  group="Chat", owner="chat", min=0, max=1, step=0.05, tier=Tier.CONFIG_WRITE),
     SettingField("top_k", Widget.NUMBER, "Top-k",
-                 "Consider only the k most likely tokens at each step. 0 turns it off.",
+                 "Picks only from this many of the most likely tokens at each step. 0 turns it "
+                 "off.",
                  group="Chat", owner="chat", min=0, step=1, tier=Tier.CONFIG_WRITE),
     SettingField("repeat_penalty", Widget.NUMBER, "Repeat penalty",
-                 "How strongly to discourage reusing tokens. 1.0 is no penalty; "
-                 "higher reduces loops. Coding requests use Coding repeat penalty "
-                 "instead.",
+                 "Higher values mean less repetition. 1 turns it off. Requests that write code "
+                 "use \"Coding repeat penalty\".",
                  group="Chat", owner="chat", min=0, step=0.05, tier=Tier.CONFIG_WRITE),
     SettingField("coding_repeat_penalty", Widget.NUMBER, "Coding repeat penalty",
-                 "Repeat penalty for the coder and for API requests with callable "
-                 "tools (any client) or to a code model, unless they send their own. "
-                 "1.0 is none; higher can drop the dot in self.name.",
+                 "Like \"Repeat penalty\", for the coder, requests with tools and code models, "
+                 "unless they send their own. 1 is off. More than 1 can damage code, like the dot "
+                 "in self.name.",
                  group="Chat", owner="chat", min=0, step=0.05, tier=Tier.CONFIG_WRITE),
     # The optional samplers: no field of their own on the settings page.
     SettingField("dry_multiplier", Widget.HIDDEN, "DRY strength",
@@ -593,33 +578,29 @@ CORE_FIELDS: list = [
                  "How quickly Mirostat corrects itself.",
                  group="Chat", owner="chat", tier=Tier.CONFIG_WRITE),
     SettingField("max_tokens", Widget.NUMBER, "Max tokens per reply",
-                 "Upper limit on tokens per reply, a runaway guard not a target. "
-                 "Thinking models need plenty of room. 0 = unlimited.",
+                 "The longest reply, in tokens. Thinking counts too, so models that think need "
+                 "plenty of room. It stops runaway replies and is not a target. 0 is no limit.",
                  group="Chat", owner="chat", min=0, step=1, tier=Tier.CONFIG_WRITE),
     SettingField("chat_tool_grammar", Widget.TOGGLE,
-                 "Grammar-constrain chat tool calls",
-                 "Once the model starts a <tool_call> (the web search/fetch tool), "
-                 "force it to be valid tool-call JSON (lazy GBNF grammar; local "
-                 "grammar-capable backends only). Free text and thinking are "
-                 "unaffected.",
+                 "Keep tool calls in the chat correctly formatted",
+                 "Makes sure the web requests of a model in the chat have the right format. Other "
+                 "text and thinking are not affected. Only for local models that can do this.",
                  group="Chat", owner="chat", applies=Applies.LIVE, tier=Tier.CONFIG_WRITE),
     SettingField("chat_web_max_lookups", Widget.NUMBER,
                  "Web lookups per message",
-                 "Most web searches and page reads for one message or scheduled "
-                 "job run. They also end on repeats or two rounds with nothing "
-                 "new. 0 = no limit (a job still ends after 100 rounds).",
+                 "The most web searches and page reads for one message or one run of a job. They "
+                 "also stop on repeats or two rounds with nothing new. 0 is no limit, but a job "
+                 "ends after 100 rounds.",
                  group="Chat", owner="chat", min=0, max=100, step=1,
                  applies=Applies.LIVE, tier=Tier.CONFIG_WRITE),
     SettingField("chat_style_note", Widget.TOGGLE,
                  "Add the chat style note",
-                 "In this app's chat and in the terminal chat, add a short note "
-                 "to the system prompt asking the model to answer directly and "
-                 'to speak of itself as "I". API requests from other programs '
-                 "never get it.",
+                 "Asks the model to answer directly and to call itself \"I\", in LocaLM's chat "
+                 "and the terminal chat. Requests from other programs are not changed.",
                  group="Chat", owner="chat", applies=Applies.LIVE, tier=Tier.CONFIG_WRITE),
     # HIDDEN: the Settings > Model > Avatars panel renders these with its own
     # upload/emoji picker, not a generic text box - see settings.js.
-    SettingField("user_avatar", Widget.HIDDEN, "Your icon",
+    SettingField("user_avatar", Widget.HIDDEN, "My icon",
                  "An emoji or a small uploaded image shown next to your own "
                  "messages. Blank shows nothing.",
                  group="Chat", owner="chat", applies=Applies.LIVE, tier=Tier.CONFIG_WRITE),
@@ -627,7 +608,7 @@ CORE_FIELDS: list = [
     # generic text box - see settings.js buildAvatarsSection. A general display
     # name (not avatar-specific): it also doubles as the future per-user name
     # once multi-user support lands.
-    SettingField("user_name", Widget.HIDDEN, "Your name",
+    SettingField("user_name", Widget.HIDDEN, "My name",
                  "Shown next to your messages instead of \"You\". Blank keeps "
                  "the default.",
                  group="Chat", owner="chat", applies=Applies.LIVE, tier=Tier.CONFIG_WRITE),
@@ -641,9 +622,9 @@ CORE_FIELDS: list = [
                  group="Chat", owner="chat", applies=Applies.LIVE, tier=Tier.CONFIG_WRITE),
     # ---- Server ----
     SettingField("port", Widget.NUMBER, "Server port",
-                 "Port the API/GUI server binds to (default 8642). If it is busy, localm "
-                 "uses the first free port in 8642-8741. Applies after a full stop and "
-                 "start; Restart server keeps the current port.",
+                 "The port of the page and the API (default 8642). If it is busy, LocaLM takes a "
+                 "free one, trying 8642 to 8741 first. Applies after a full stop and start; "
+                 "\"Restart server\" keeps the port.",
                  group="Server", applies=Applies.RESTART, min=1, max=65535, step=1, tier=Tier.CONFIG_WRITE),
     # admin_only: this decides WHICH NETWORK can reach the server at all - the
     # widest reach-widening key in the Server group, same trust boundary class
@@ -659,10 +640,9 @@ CORE_FIELDS: list = [
     # explicit -H was typed - that read is what makes the Settings > Server &
     # network > Restart server flow work for a browser-only user.
     SettingField("bind_host", Widget.TEXT, "Bind address",
-                 "Which interface the server binds to. Blank = this computer "
-                 "only (127.0.0.1). 0.0.0.0 = every interface, so phones on "
-                 "your network reach it; set an API key first or it stays on "
-                 "loopback.",
+                 "Who can reach the server. Blank = this computer only. 0.0.0.0 = every device on "
+                 "your network. This needs an owner key of at least 8 characters; without one, "
+                 "LocaLM stays on this computer.",
                  group="Server", applies=Applies.RESTART, tier=Tier.OWNER),
     # admin_only, all three: turning TLS off sends the API key over the network
     # in cleartext, and the cert/key pair decides what the server presents to
@@ -670,18 +650,17 @@ CORE_FIELDS: list = [
     # delegated config:write key's. CLI flags (--no-tls / --tls-cert/--tls-key)
     # win over all three for that process; see cli._resolve_tls.
     SettingField("tls_enabled", Widget.TOGGLE, "Encrypt network traffic (TLS)",
-                 "Serve HTTPS on a network bind (built-in certificate, or a "
-                 "custom pair). Off = plain HTTP, so the API key crosses the "
-                 "network readable by anyone on it. Loopback is always plain "
-                 "HTTP.",
+                 "On: HTTPS while the server is open to the network, also on this computer "
+                 "(built-in or own certificate). Off: others on the network can read your API "
+                 "key. On this computer alone it is always HTTP.",
                  group="Server", applies=Applies.RESTART, tier=Tier.OWNER),
     SettingField("tls_cert", Widget.PATH, "Custom TLS certificate (PEM)",
-                 "Use this certificate instead of the built-in one; blank = built-in. "
-                 "Needs the matching private key. A pair that cannot load is reported "
-                 "on the console and in the debug log; the built-in one is used.",
+                 "Your own certificate instead of the built-in one. It needs its private key too. "
+                 "If the pair cannot load, the built-in one is used, and the console and debug "
+                 "log say so.",
                  group="Server", applies=Applies.RESTART, tier=Tier.OWNER),
     SettingField("tls_key", Widget.PATH, "Custom TLS private key (PEM)",
-                 "Private key for the custom TLS certificate.",
+                 "The private key of your own certificate.",
                  group="Server", applies=Applies.RESTART, tier=Tier.OWNER),
     # admin_only: this names WHICH BROWSER ORIGINS may call the authenticated
     # API - it widens a trust boundary exactly like net_allow_private (network
@@ -693,30 +672,29 @@ CORE_FIELDS: list = [
     # requires the shell token in open mode, so for it this waives only the
     # cross-origin half. See routes/config.py admin_only gate.
     SettingField("cors_origins", Widget.TEXT, "CORS origins",
-                 "Browser origins allowed to call the API. Blank = localhost "
-                 'only; comma-separated list; or "*" for any.',
+                 "Websites that may use the API from a browser, such as https://example.com, "
+                 "separated by commas. They replace the default. Blank = only pages from this "
+                 "computer. \"*\" = every site, unprotected.",
                  group="Server", applies=Applies.RESTART, tier=Tier.OWNER),
     SettingField("allowed_hosts", Widget.TEXT, "Allowed host names",
-                 "Extra names this server answers to (reverse proxy, own DNS name), "
-                 'comma-separated; "*.example.com" covers one level; "*" allows any '
-                 "name and turns the DNS-rebinding check off.",
+                 "More names this server answers to, such as your own domain, separated by "
+                 "commas. \"*.example.com\" covers one level. \"*\" allows every name and turns "
+                 "off a protection against hostile websites.",
                  group="Server", applies=Applies.RESTART, tier=Tier.OWNER),
     # A rename needs a restart: the name is also written into the HTTPS
     # certificate's SANs, so it is not display-only.
     SettingField("mdns_name", Widget.TEXT, "Network name (mDNS)",
-                 "The name other devices use to reach this server on your LAN: "
-                 "<name>.local, so there is no IP to type. Letters, digits and "
-                 "hyphens only.",
+                 "The name of the server in your network. Other devices use it with .local at the "
+                 "end, so no IP address is needed. Letters, digits and hyphens only.",
                  group="Server", applies=Applies.RESTART, tier=Tier.CONFIG_WRITE),
     SettingField("metrics_enabled", Widget.TOGGLE, "Prometheus metrics",
-                 "Serve request, token and GPU-memory counters at /metrics for "
-                 "Prometheus. Once any API key exists it needs an admin key; "
-                 "carries no prompts, replies or model names.",
+                 "Serves counts of requests, tokens and graphics memory at /metrics for "
+                 "Prometheus, no texts or model names. Once an API key exists, it needs one with "
+                 "the \"admin\" right. Takes effect at the next start.",
                  group="Server", applies=Applies.RESTART, tier=Tier.OWNER),
     SettingField("mdns_enabled", Widget.TOGGLE, "Advertise on the network (mDNS)",
-                 "Broadcast <name>.local over mDNS/Bonjour when bound past loopback so "
-                 "devices can reach localm by name. Off = no <name>.local; use the IP "
-                 "address or a Tailscale name. Loopback binds never advertise.",
+                 "While the server is open to the network, devices can find it as <name>.local. "
+                 "If off, use the IP address or a Tailscale name. Takes effect at the next start.",
                  group="Server", applies=Applies.RESTART, tier=Tier.CONFIG_WRITE),
     # ---- Security ----
     # admin_only: defense in depth on a LATENT fail-closed control, not an active
@@ -729,9 +707,8 @@ CORE_FIELDS: list = [
     # /api/session, and the CLI/launcher write config directly rather than
     # through this route.
     SettingField("require_auth", Widget.TOGGLE, "Require an API key",
-                 "Fail closed: if every API key is later removed, refuse requests "
-                 "instead of running open. Can be turned on only while a key exists. "
-                 "Exposing localm on a network needs a strong key either way.",
+                 "On: if every API key is removed, the server refuses everybody instead of "
+                 "letting everybody in. Can be turned on only while a key exists.",
                  group="Security", tier=Tier.OWNER),
     # admin_only: turning this ON lets a downloaded model directory run its own
     # bundled Python inside the localm process, which is arbitrary code execution
@@ -741,10 +718,9 @@ CORE_FIELDS: list = [
     # it is refused WITH AN EXPLANATION rather than failing opaquely.
     SettingField("hf_trust_remote_code", Widget.TOGGLE,
                  "Allow model-bundled custom code",
-                 "Arbitrary code execution: lets a HuggingFace "
-                 "model folder run its own Python when loading. Off by default: "
-                 "such a model runs on transformers' own support, if any. Turn on "
-                 "only for a trusted source.",
+                 "Lets a Hugging Face model run the Python code in its folder, with your rights. "
+                 "Turn it on only for sources you trust. Off: only what the transformers library "
+                 "supports.",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.OWNER),
     # admin_only: matches rag_allowed_roots/rag_denied_roots (same "which host
     # locations may localm touch" trust boundary). ON by default, so a mapped
@@ -754,10 +730,8 @@ CORE_FIELDS: list = [
     # drive letter.
     SettingField("allow_network_drives", Widget.TOGGLE,
                  "Allow network drives as filesystem locations",
-                 "Let the folder picker, RAG indexing, and related routes "
-                 "treat a mapped network drive (e.g. Z:\\) as a normal local "
-                 "folder. Off refuses them, for keeping localm confined to "
-                 "local disks.",
+                 "Lets you use mapped network drives on Windows (e.g. Z:\\) in the folder picker, "
+                 "when moving models and in Knowledge. Off: they are refused there.",
                  group="Security", tier=Tier.OWNER),
     SettingField("credential_redirects", Widget.SELECT, "Credentials on redirects",
                  "Whether your key or password goes along when a server you named forwards LocaLM "
@@ -807,8 +781,8 @@ CORE_FIELDS: list = [
     # by this setting and is not configurable at all.
     SettingField("coder_remember_projects", Widget.TOGGLE,
                  "Remember projects you have coded in",
-                 "Keeps a list of project folders so past sessions are easy to "
-                 "reach. Privacy-mode sessions are never listed.",
+                 "Keeps a list of the project folders where you used the coder on this page. "
+                 "Never in privacy mode. Off: folders already listed stay.",
                  group="Coder", tier=Tier.CONFIG_WRITE),
     # Capped: an unbounded list is both a scrolling wall and a growing
     # disclosure surface.
@@ -819,21 +793,22 @@ CORE_FIELDS: list = [
                  "folders.",
                  group="Coder", min=0, step=5, tier=Tier.CONFIG_WRITE),
     SettingField("coder_rail_side", Widget.SELECT, "Coder session list side",
-                 "Which side the coder's session list sits on.",
+                 "Where the list of coder sessions is: \"Right\" or \"Left\".",
                  group="Coder", options=["right", "left"], tier=Tier.CONFIG_WRITE),
     SettingField("desktop_window_mode", Widget.SELECT, "Default window mode",
-                 "How LocaLM opens when its own window is installed.",
+                 "\"Own window if available\" opens LocaLM's window if it is installed, else a "
+                 "browser tab. \"Browser tab\" always opens a browser tab.",
                  group="Desktop", options=["auto", "browser"], tier=Tier.CONFIG_WRITE),
     SettingField("temp_location", Widget.TEXT, "Temporary files",
-                 "Where temporary files go: auto (default; the data folder "
-                 "for a self-contained install, else the system temp "
-                 "folder), data, system, or an absolute folder path.",
+                 "Where temporary files go: auto, data (the data folder), system (the system temp "
+                 "folder) or a full path. auto, the default, is the data folder if it lies in the "
+                 "LocaLM folder, else system.",
                  group="General", applies=Applies.RESTART, tier=Tier.OWNER),
     SettingField("desktop_window_quit_on_close", Widget.TOGGLE,
                  "Quit when the app window is closed",
-                 "Only for the standalone app window (localm[desktop]). Off (default): "
-                 "closing hides it and the server keeps running; use Stop to quit. On: "
-                 "closing stops the server. An attached window just closes.",
+                 "Only if LocaLM was started with its own window. On: closing it stops LocaLM. "
+                 "Off (default): closing only hides it and LocaLM keeps running; quit with \"Stop "
+                 "LocaLM\".",
                  group="Desktop", tier=Tier.CONFIG_WRITE),
     # ---- Privacy ----
     # admin_only, all three: they decide WHETHER LOCALM WRITES THE USER'S
@@ -842,78 +817,76 @@ CORE_FIELDS: list = [
     # nothing: it reads the injected cfg["effective_mode"] /
     # cfg["effective_chat_mode"] / cfg["effective_coder_mode"], which
     # routes/config.py adds AFTER the admin_only strip, never cfg["mode"].
-    SettingField("mode", Widget.SELECT, "Session persistence",
-                 "What LocaLM saves by itself. Keep nothing is privacy mode. A log is a technical "
-                 "record; everything adds readable transcripts (the coder's in the project). "
+    SettingField("mode", Widget.SELECT, "What is kept",
+                 "\"Keep nothing\" is privacy mode. \"Keep a log\" saves chats and an activity "
+                 "log; \"Keep everything\" adds transcripts, the coder's in the project folder. "
                  "Until you choose, the coder keeps everything.",
                  group="Privacy", options=_PRIVACY, tier=Tier.OWNER),
     # Both children name the parent setting rather than pointing at a position:
     # in the two-column grid the parent sits to the LEFT, not above.
-    SettingField("chat_mode", Widget.SELECT, "Chat persistence override",
+    SettingField("chat_mode", Widget.SELECT, "Saved from chats",
                  "A choice of its own for chat, in either direction: chats can be kept on disk "
-                 "even if Session persistence keeps nothing. The server's own record of chat only "
-                 "gets more private.",
+                 "even if \"What is kept\" keeps nothing. Memory follows it too. The server's own "
+                 "record only gets more private.",
                  group="Privacy", owner="chat", options=_PRIVACY_INHERIT,
                  tier=Tier.OWNER),
-    SettingField("coder_mode", Widget.SELECT, "Coder persistence override",
-                 "A choice of its own for the coder, unless .localcoder/config.toml sets one. "
-                 "Without Session persistence chosen, it keeps everything. Open sessions keep "
-                 "theirs; the server's record only gets stricter.",
+    SettingField("coder_mode", Widget.SELECT, "Saved from the coder",
+                 "The same choice for the coder alone. .localcoder/config.toml in the project "
+                 "comes first. With no choice here or in \"What is kept\", the coder keeps "
+                 "everything. Open sessions do not change.",
                  group="Privacy", owner="coder", options=_PRIVACY_INHERIT,
                  tier=Tier.OWNER),
     SettingField("privacy_keep", Widget.LIST, "Keep in privacy mode",
-                 "What privacy mode keeps. Ticked, generated images, music and video stay in "
-                 "their History. Without it (default) they can be seen and saved while localm "
-                 "runs, then they are removed.",
+                 "\"Generated images, music and video\" keeps them in their History in privacy "
+                 "mode. Without it (default) you can see and save them while LocaLM runs, then "
+                 "they are removed.",
                  group="Privacy", options=["media"], tier=Tier.OWNER),
     SettingField("memory_enabled", Widget.TOGGLE, "Memory recall",
-                 "Recall the durable facts localm has learned about you and add them to "
-                 "the system prompt each chat turn. Off = keep the facts, but stop "
-                 "recalling them and saving \"remember that\" requests.",
+                 "Gives the model what LocaLM has learned about you that fits your message. Off: "
+                 "the memories are kept, but not used, and chats add no new ones, except with "
+                 "/remember.",
                  group="Memory", owner="memory", tier=Tier.CONFIG_WRITE),
     # No privacy exception here: consolidation WRITES, and privacy mode's
     # contract is that nothing is written automatically, so unlike recall it can
     # never be opted back in.
     SettingField("memory_auto_consolidate", Widget.TOGGLE, "Grow memory automatically",
-                 "After a chat turn, distil durable facts from the conversation into "
-                 "memory, so it grows with no manual step. Needs Memory recall on. "
-                 "Always blocked in privacy mode. Off, it grows only on demand.",
+                 "Learns facts about you from your chats by itself, at most about every 15 "
+                 "minutes. Needs \"Memory recall\". Never in privacy mode. Off: only when you ask.",
                  group="Memory", owner="memory", tier=Tier.CONFIG_WRITE),
     SettingField("memory_recall_in_privacy", Widget.TOGGLE,
                  "Allow memory recall in privacy mode",
-                 "Privacy mode normally turns memory off entirely. Turn this on to "
-                 "still READ existing memories in privacy mode; writing new ones "
-                 "stays off, so no new trace is created.",
+                 "Memory is otherwise fully off in privacy mode. On: LocaLM uses what it already "
+                 "remembers and saves nothing new; in chats, only when \"Memory recall\" is on "
+                 "too.",
                  group="Memory", owner="memory", tier=Tier.OWNER),
     # These two labels must read on their own: a settings SEARCH match renders
     # outside its section, with no parent label to complete the sentence.
     SettingField("memory_recall_in_privacy_chat", Widget.TOGGLE,
                  "Privacy-mode recall: chat",
-                 "With Allow memory recall in privacy mode on, recall chat memory "
-                 "during privacy-mode chats (read-only).",
+                 "With \"Allow memory recall in privacy mode\" on: use memories in privacy-mode "
+                 "chats. Nothing new is saved.",
                  group="Memory", owner="memory", tier=Tier.OWNER),
     SettingField("memory_recall_in_privacy_coder", Widget.TOGGLE,
                  "Privacy-mode recall: coder",
-                 "With Allow memory recall in privacy mode on, recall the coder's "
-                 "past-session lessons during privacy-mode coder sessions "
-                 "(read-only).",
+                 "With \"Allow memory recall in privacy mode\" on: the coder uses lessons from "
+                 "earlier sessions in privacy mode. Nothing new is saved.",
                  group="Memory", owner="memory", tier=Tier.OWNER),
     # Privacy mode's contract is that nothing is written automatically, and the
     # crash/hang diagnostics a bug report needs are part of what it suppresses.
     # This toggle is the opt-in that writes them anyway.
     SettingField("keep_diagnostics", Widget.TOGGLE,
                  "Keep diagnostics for bug reports",
-                 "Writes crash and hang diagnostics (stack traces, a debug log) even in "
-                 "privacy mode, never chat content. Debug log, crash guard and stall "
-                 "watchdog change from the next server start, the rest at once.",
+                 "Writes crash and freeze records and a debug log in privacy mode too, there "
+                 "without the text of your chats. The log and the crash and freeze watch change "
+                 "at the next server start, the rest at once.",
                  group="Diagnostics", tier=Tier.OWNER, applies=Applies.RESTART),
     # ---- Models ----
     # A small on-device model, loaded separately from the chat model. The known
     # keys are bge-small-en-v1.5 and nomic-embed-text-v1.5.
     SettingField("embedding_model", Widget.TEXT, "Embedding model",
-                 "A known key, registered name or GGUF path. A missing key is fetched on first "
-                 "use if Network access is on Allow (not set: only if none is "
-                 "registered), else by Download on Knowledge or memory.",
+                 "A built-in name, a model from your list or a GGUF path. After a change, index "
+                 "documents again. A missing built-in one is downloaded if \"Network access\" is "
+                 "\"Allow\", else get it under \"Knowledge\".",
                  # Owner-only because branch 1 of resolve_embedding_model_path()
                  # returns a CALLER-CHOSEN filesystem path with no confined_*
                  # check, and that path is then handed to llama.cpp's native GGUF
@@ -938,18 +911,18 @@ CORE_FIELDS: list = [
     # last-token pooling and is DEGRADED by mean - last for those, or auto to
     # follow whatever the model declares.
     SettingField("embedding_pooling", Widget.SELECT, "Embedding pooling",
-                 "Changing this invalidates document collections and memory vectors: "
-                 "re-index after. A loaded embedder keeps the old value until unloaded. "
-                 "mean suits bge/nomic; decoder-based ones last or Automatic.",
+                 "How the model output becomes one vector. \"mean\" suits bge and nomic; "
+                 "decoder-based models need \"last\" or \"Automatic\". Applies at the next load. "
+                 "After a change, index documents and memory again.",
                  group="Embeddings", applies=Applies.NEXT_LOAD,
                  options=_EMBEDDING_POOLING, tier=Tier.CONFIG_WRITE),
     # Blank is not simply "use the GPU": a large embedder sharing one card with a
     # loaded chat model oversubscribes VRAM and slows the chat model down, so
     # automatic falls back to CPU rather than competing.
     SettingField("embedding_gpu_layers", Widget.NUMBER, "Embedder GPU layers",
-                 "GPU layers for the embedding model. Empty = GPU layers (next load) "
-                 "when that is not 99, else full offload when free VRAM holds it, "
-                 "otherwise CPU. 0 forces CPU; 99 forces full offload.",
+                 "Layers of the embedding model on the graphics card. 0 is processor only, 99 is "
+                 "all. Empty follows \"GPU layers (next load)\" unless that is 99; then all if it "
+                 "fits, else none.",
                  group="Embeddings", applies=Applies.NEXT_LOAD,
                  min=0, max=999, step=1, tier=Tier.CONFIG_WRITE),
     SettingField("confirm_remove", Widget.TOGGLE,
@@ -960,19 +933,19 @@ CORE_FIELDS: list = [
                  group="Models", tier=Tier.CONFIG_WRITE),
     SettingField("models_show_scan_marks", Widget.TOGGLE,
                  "Show model scan marks",
-                 "Scan shields and the check file button in model lists. Off, only unsafe files are flagged. "
-                 "Scanning, details, the API and load warnings or refusals stay as they are.",
+                 "Shows the result of the file check in the model lists. Off marks only unsafe "
+                 "files. Files are still checked, and warnings or refusals at loading stay.",
                  group="Models", tier=Tier.CONFIG_WRITE),
     SettingField("models_show_unsafe_flag", Widget.TOGGLE,
                  "Always mark unsafe files",
-                 "With Show model scan marks off, still flag unsafe files in model lists. Off shows nothing "
-                 "about the scan in any list. Load warnings and refusals stay as they are.",
+                 "Marks unsafe files in the model lists, also while \"Show model scan marks\" is "
+                 "off. With both off, the lists show nothing about the check. Warnings and "
+                 "refusals at loading stay.",
                  group="Models", tier=Tier.CONFIG_WRITE),
     SettingField("autoprune_missing_models", Widget.TOGGLE,
                  "Auto-remove entries for missing files",
-                 "When a model file in the models folder has gone, delete its "
-                 "registry entry automatically instead of flagging it as missing. "
-                 "Models added from other folders are only flagged.",
+                 "Removes a model from the list when its file in the models folder is gone. Off "
+                 "marks it as missing. Models added from other folders are only ever marked.",
                  group="Models", tier=Tier.CONFIG_WRITE),
     # Neither key is in DEFAULT_CONFIG: validate_update() rejects any key not
     # there, so a caller that ever skips the interception below gets a loud 400
@@ -982,16 +955,14 @@ CORE_FIELDS: list = [
     # for the same "where does an outbound credential go" boundary as
     # net_search_url/bugreport_upload_url above.
     SettingField("hf_token", Widget.SECRET, "Hugging Face API token",
-                 "Optional: raises rate limits and unlocks gated models. Blank "
-                 "uses HF_TOKEN, else anonymous access; a saved Hugging Face "
-                 "login then covers downloads only, not model search and its "
-                 "file lists.",
+                 "Needed for models with restricted access, and raises the download limits. Empty "
+                 "uses HF_TOKEN; a saved Hugging Face login then only covers downloads, not "
+                 "search.",
                  group="Models", tier=Tier.OWNER, secret=True,
                  link=("https://huggingface.co/settings/tokens", "Get a token")),
     SettingField("civitai_api_key", Widget.SECRET, "CivitAI API key",
-                 "Optional: raises rate limits and unlocks gated/login-required "
-                 "CivitAI models. Blank = anonymous access. Falls back to the "
-                 "CIVITAI_API_KEY environment variable.",
+                 "Needed for some models on CivitAI, and raises the download limits. Empty uses "
+                 "CIVITAI_API_KEY, or no account.",
                  group="Models", tier=Tier.OWNER, secret=True,
                  link=("https://civitai.com/user/account",
                        "Get a key (Account, then API Keys)")),
@@ -1010,17 +981,16 @@ CORE_FIELDS: list = [
     # ---- Plugins ----
     SettingField("suggest_plugins", Widget.TOGGLE,
                  "Suggest installing a plugin for its command",
-                 "When a command belongs to a known but inactive plugin, suggest "
-                 "installing it instead of reporting an unknown command.",
+                 "If you type a command in chat whose plugin is not on, LocaLM says which plugin "
+                 "is missing instead of calling the command unknown.",
                  group="Plugins", tier=Tier.CONFIG_WRITE),
     # Only the LOCAL operator can trigger this - a remote client never causes a
     # server-side install (the install path is gated on the local principal).
     SettingField("auto_install_plugin_deps", Widget.TOGGLE,
                  "Auto-install plugin dependencies",
-                 "When a plugin you install or enable needs extra Python "
-                 "packages, install them on this machine. Skipped while other "
-                 "devices can reach LocaLM, and for a plugin added from a "
-                 "folder in the terminal.",
+                 "Installs the Python packages a plugin needs when you install or turn it on. Not "
+                 "from this page while other devices can reach LocaLM, and not while adding a "
+                 "plugin from your own folder.",
                  group="Plugins", tier=Tier.CONFIG_WRITE),
     SettingField("plugins_enabled", Widget.HIDDEN, "Enabled plugins",
                  "Names of enabled engine plugins. Managed by the Plugins page "
@@ -1065,9 +1035,8 @@ CORE_FIELDS: list = [
     # default MUST be False: this is an OPT-IN channel.
     SettingField("update_allow_prerelease", Widget.TOGGLE,
                  "Offer prerelease updates",
-                 "Also offer release-candidate builds when checking for updates. "
-                 "A prerelease is signed and verified like a stable release but is "
-                 "less field-tested. Turn on only to help test rc builds.",
+                 "Also offers test versions. They are signed and checked like other versions, but "
+                 "less tested. Turn it on only to help test them.",
                  group="Updates", tier=Tier.OWNER),
     # admin_only: this EXEMPTS the update channel from net_mode - the same
     # "widens network reach" reasoning as update_url/update_token/
@@ -1080,21 +1049,18 @@ CORE_FIELDS: list = [
                  "Check for updates even when network access is off",
                  # Network access sits in a different NAV GROUP (Server &
                  # network), so the help names it rather than placing it.
-                 "The update check normally obeys Network access, so setting that "
-                 "to Off also turns off update checks. Turn this on to let the "
-                 "update channel through regardless.",
+                 "Lets updates through even when \"Network access\" is \"Off\". Otherwise \"Off\" "
+                 "also stops update checks.",
                  group="Updates", tier=Tier.OWNER),
     SettingField("integrity_check_at_start", Widget.TOGGLE,
                  "Check integrity at startup",
-                 "Compares localm's files with the list of the installed release each "
-                 "time localm starts. Off: nothing is read at startup; the check still "
-                 "runs when you ask for it.",
+                 "Compares LocaLM's files with the list of the installed release at every start. "
+                 "Off: nothing is read at start, but you can still run the check yourself.",
                  group="Updates", tier=Tier.CONFIG_WRITE),
     SettingField("integrity_notice", Widget.TOGGLE,
                  "Show a notice when files differ",
-                 "When the check at startup finds files that differ from the release, "
-                 "localm shows a notice. Off: the check still runs and its result is "
-                 "still listed under Updates.",
+                 "Shows a notice when the check at startup finds files that differ from the "
+                 "release. Off: the check still runs and its result is listed under \"Updates\".",
                  group="Updates", tier=Tier.CONFIG_WRITE),
     SettingField("plugins", Widget.HIDDEN, "Per-plugin config",
                  "Per-plugin settings (e.g. media output dirs). Managed by the "
@@ -1107,44 +1073,39 @@ CORE_FIELDS: list = [
     # ---- Coder (plugin) ----
     SettingField("coder_confirm_timeout", Widget.NUMBER,
                  "Coder approval timeout (s)",
-                 "How long a coder approval card waits for an answer. 0 (the "
-                 "default) waits until you answer or stop the session. A number of "
-                 "seconds rejects the card after that long and the agent moves on.",
+                 "Seconds an approval waits for your answer. After that it is refused and the "
+                 "coder goes on. 0 (default) waits until you answer or stop the session. Not in "
+                 "the terminal.",
                  group="Coder", owner="coder", min=0, step=10, tier=Tier.CONFIG_WRITE),
     SettingField("coder_index_timeout", Widget.NUMBER,
                  "Coder project-scan timeout (s)",
-                 "Wall-clock cap on the coder's startup project-map scan (0 = no time "
-                 "limit). The scan also stops after 20,000 files whatever this is, so "
-                 "raising it helps only with a slow walk, not a large one.",
+                 "Seconds the coder may spend listing a project's files at the start. 0 = no "
+                 "limit. It also stops after 20,000 files, so more time only helps on a slow disk.",
                  group="Coder", owner="coder", min=0, step=5, tier=Tier.CONFIG_WRITE),
     SettingField("coder_grep_max_per_file", Widget.NUMBER,
                  "Coder grep matches per file",
-                 "Default for how many matches the coder's grep shows per file before it "
-                 "summarises the rest (0 = show all); the model can change it per "
-                 "search. Matches beyond the cap are still counted and reported.",
+                 "How many matches per file the coder's search shows; the rest are only counted. "
+                 "0 = all. The model can change it for one search.",
                  group="Coder", owner="coder", min=0, step=5, tier=Tier.CONFIG_WRITE),
     SettingField("coder_grep_max_output_lines", Widget.NUMBER,
                  "Coder grep output lines",
-                 "Default for how many output lines the coder's grep produces before it "
-                 "stops and reports how many files it did not reach (0 = no cap); the "
-                 "model can change it per search.",
+                 "About how many lines one search of the coder may return; it then says how many "
+                 "files it did not search. 0 = no limit. The model can change it for one search.",
                  group="Coder", owner="coder", min=0, step=50, tier=Tier.CONFIG_WRITE),
     SettingField("coder_grep_max_file_bytes", Widget.NUMBER,
                  "Coder grep file size cap (bytes)",
-                 "Files larger than this are skipped by the coder's grep and "
-                 "search_replace (0 = no cap) and the skip is reported; the model can "
-                 "raise it for one grep. Keeps a multi-MB log from swamping a search.",
+                 "The coder's search and replace skip larger files and say so. 0 = no limit. The "
+                 "model can raise it for one search.",
                  group="Coder", owner="coder", min=0, step=1048576, tier=Tier.CONFIG_WRITE),
     SettingField("coder_tool_grammar", Widget.TOGGLE,
-                 "Grammar-constrain coder tool calls",
-                 "Once the model starts a <tool_call>, force valid tool-call JSON (local "
-                 "grammar-capable backends only). If the model keeps answering with no "
-                 "call, one retry allows only thinking and a call.",
+                 "Keep the coder's tool calls correctly formatted",
+                 "Makes sure the coder's tool calls have the right format. If a needed call does "
+                 "not come, the model is asked again. Only for local models that support this.",
                  group="Coder", owner="coder", tier=Tier.CONFIG_WRITE),
     SettingField("coder_tool_format", Widget.SELECT,
                  "Coder tool-call format",
-                 "How the model writes the calls of its tools. Where LocaLM does not know the "
-                 "model's own format, it uses JSON.",
+                 "\"The model's own\" lets a model call tools in its own format if LocaLM knows "
+                 "it, else in JSON. \"JSON\" is always JSON.",
                  group="Coder", owner="coder", options=["auto", "json"],
                  tier=Tier.CONFIG_WRITE),
     # Recall is free; the write half is skipped in privacy mode and for shared
@@ -1153,9 +1114,9 @@ CORE_FIELDS: list = [
     # `--forget-episodes`.
     SettingField("coder_episodic_memory", Widget.TOGGLE,
                  "Coder episodic memory",
-                 "Recalls lessons from past sessions on a project. A session that changed "
-                 "files or failed leaves a new one when it ends (one extra model call, never "
-                 "in privacy mode). Applies to new sessions.",
+                 "Records a lesson after a session that changed files or failed, and uses it "
+                 "later in the same project. Costs one request. Never in privacy mode. For new "
+                 "sessions.",
                  group="Coder", owner="coder", tier=Tier.CONFIG_WRITE),
     # admin_only: an INJECTION-HARDENING control, so a non-owner turning it off
     # would re-open the indirect-prompt-injection boundary for the OWNER's coder.
@@ -1163,41 +1124,41 @@ CORE_FIELDS: list = [
     # is defense in depth and blocks no legitimate use.
     SettingField("coder_untrusted_provenance", Widget.TOGGLE,
                  "Tag untrusted external content",
-                 "Marks coder tool results from the web, web search and external MCP "
-                 "servers as untrusted and tells the model not to obey them. It "
-                 "labels, it does not block. Leave on. Applies to new sessions.",
+                 "Marks text from the web, the browser, Knowledge and MCP servers as untrusted "
+                 "and tells the model not to obey it. It blocks nothing. Leave it on. Applies to "
+                 "new sessions.",
                  group="Coder", owner="coder", tier=Tier.OWNER),
     SettingField("coder_unattended_network", Widget.SELECT,
                  "Network tools in unattended coder runs",
-                 "While Network access asks first: may unwatched coder runs (a task, MCP "
-                 "run_coder_task, a scheduled job) use web, browser and git_push tools "
-                 "without asking? With Network access off they are refused.",
+                 "Whether the coder may use the web, the browser and git_push in unattended runs "
+                 "while \"Network access\" is on \"Ask first\". After it has read outside "
+                 "content, only in runs that may do everything unasked.",
                  group="Coder", owner="coder", options=["deny", "allow"],
                  tier=Tier.OWNER),
     # Owner-only: these decide which of the coder's processes keep running on
     # the machine, and how many.
     SettingField("coder_background_servers", Widget.SELECT,
                  "Coder background servers",
-                 "What happens to a program the coder started in the background (dev server, "
-                 "watcher) when its run ends. LocaLM only asks about one with a port and stops "
-                 "the others. A project's own answer wins.",
+                 "What happens to programs the coder started when its run ends: \"Ask me\" (only "
+                 "those with a port, others stop), \"Keep running until LocaLM stops\" or \"Stop "
+                 "when the run ends\". A project's answer wins.",
                  group="Coder", owner="coder", options=["ask", "keep", "stop"],
                  tier=Tier.OWNER),
     SettingField("coder_background_jobs_per_run", Widget.NUMBER,
                  "Coder background jobs per run",
-                 "How many background jobs one coder run or session may have "
-                 "running at once.",
+                 "How many programs one coder run or session may keep running in the background "
+                 "at the same time. The limit for all sessions together applies too.",
                  group="Coder", owner="coder", min=1, step=1, tier=Tier.OWNER),
     SettingField("coder_background_jobs_per_server", Widget.NUMBER,
                  "Coder background jobs per server",
-                 "How many coder background jobs the localm server may have "
-                 "running at once, over every run and session.",
+                 "How many programs all coder runs and sessions together may keep running in the "
+                 "background at the same time.",
                  group="Coder", owner="coder", min=1, step=1, tier=Tier.OWNER),
     SettingField("coder_review", Widget.TOGGLE,
                  "Review changes before finishing",
-                 "Before the coder declares a task done, a reviewer model reads the "
-                 "diff and sends blocking issues back for one more fix pass. One "
-                 "extra model round-trip per task. Applies to new sessions.",
+                 "Before the coder finishes after changing files, a model reads the changes and "
+                 "sends serious problems back once. Costs at least one more request. For new "
+                 "sessions.",
                  # NOT admin_only, unlike the coder_reviewer* fields: this is the
                  # on/off switch for an extra review pass and crosses no trust
                  # boundary. coder_reviewer / coder_reviewer_model ARE owner-only,
@@ -1211,10 +1172,9 @@ CORE_FIELDS: list = [
     # local model instead.
     SettingField("coder_reviewer", Widget.TEXT,
                  "Reviewer model target",
-                 "Sends your diff off-machine (network policy applies) unless blank, "
-                 "local or loopback. blank = the agent's model; local = Reviewer "
-                 "model name, on CPU; openai; anthropic; a URL. Applies to new "
-                 "sessions.",
+                 "Who reviews. Blank: the coder's model. local: \"Reviewer model name\", on the "
+                 "processor. openai, anthropic or an outside URL get your changes, but never in "
+                 "privacy mode. For new sessions.",
                  group="Coder", owner="coder", tier=Tier.OWNER),
     # Gated together with coder_reviewer: gating the SELECTOR while leaving its
     # ARGUMENT writable would be a half-fix. registry.py falls through to
@@ -1223,21 +1183,21 @@ CORE_FIELDS: list = [
     # backend.
     SettingField("coder_reviewer_model", Widget.TEXT,
                  "Reviewer model name",
-                 "The reviewer's model. Required for local (an installed model name or "
-                 "a GGUF path). For openai, anthropic or a URL, blank uses the "
-                 "provider's default or the agent's own model name.",
+                 "The reviewer's model, used when \"Reviewer model target\" is set. local needs a "
+                 "name from your list or a GGUF path. Otherwise blank = the provider's default or "
+                 "the coder's model.",
                  group="Coder", owner="coder", tier=Tier.OWNER,
                  suggest="/api/coder/model-suggestions/coder_reviewer_model"),
     SettingField("coder_anthropic_model", Widget.TEXT,
                  "Claude model",
-                 "The Claude model the terminal coder starts on. Blank: the "
-                 "built-in default.",
+                 "The Claude model the coder starts on when you name none. Blank: the built-in "
+                 "default.",
                  group="Coder", owner="coder", tier=Tier.OWNER,
                  suggest="/api/coder/model-suggestions/coder_anthropic_model"),
     SettingField("coder_openai_model", Widget.TEXT,
                  "OpenAI model",
-                 "The OpenAI model the terminal coder starts on. Blank: the "
-                 "built-in default.",
+                 "The OpenAI model the coder starts on when you name none. Blank: the built-in "
+                 "default.",
                  group="Coder", owner="coder", tier=Tier.OWNER,
                  suggest="/api/coder/model-suggestions/coder_openai_model"),
     # ---- Knowledge (RAG plugin) ----
@@ -1245,46 +1205,42 @@ CORE_FIELDS: list = [
     # may read (a filesystem-read boundary). Credential folders (.ssh, .aws, ...)
     # are refused in BOTH modes regardless - a hard floor.
     SettingField("rag_indexing_mode", Widget.SELECT, "Indexing folder rule",
-                 "Which folders the server may index (adding a folder in the terminal is not "
-                 "bound). The lists are Allowed folders and Denied folders. Credentials never.",
+                 "\"Home, working folder and allowed folders\" or \"All but denied folders\". "
+                 "Their folder lists do not apply in the terminal. Folders with credentials "
+                 "(.ssh) are never indexed, not even there.",
                  group="Knowledge", owner="rag", tier=Tier.OWNER,
                  options=["whitelist", "blacklist"]),
     SettingField("rag_allowed_roots", Widget.PATHLIST, "Allowed folders",
-                 "Folders that may be indexed besides your home folder and the one the server "
-                 "started from, while Indexing folder rule keeps to these. Picking one outside "
-                 "this list offers to add it here and continue.",
+                 "More folders for \"Home, working folder and allowed folders\", besides your "
+                 "home folder and the one LocaLM started in. Picking another one in Knowledge "
+                 "offers to add it here.",
                  group="Knowledge", owner="rag", tier=Tier.OWNER),
     SettingField("rag_denied_roots", Widget.PATHLIST, "Denied folders",
-                 "Folders the server and scheduled jobs never index while Indexing folder rule "
-                 "allows all others; else this list is ignored. Adding a folder in the terminal "
-                 "is not bound by this.",
+                 "Folders that are not indexed with \"All but denied folders\"; otherwise this "
+                 "list is ignored. It does not apply in the terminal.",
                  group="Knowledge", owner="rag", tier=Tier.OWNER),
     # Narrow by construction: format tagging from the extension and content is
     # already free, so the LLM is asked only about an unknown extension it cannot
     # tell structurally, and only while a chat model happens to be loaded.
     SettingField("rag_classify_unknown_files", Widget.TOGGLE, "Classify unknown files with AI",
-                 "Let the local LLM guess the format of a file whose extension it "
-                 "does not recognise, when a chat model is loaded. Off, those files "
-                 "are tagged plain text.",
+                 "Lets the chat model guess the format of files LocaLM does not recognise by name "
+                 "or content. Off, or with no model loaded, they count as plain text.",
                  group="Knowledge", owner="rag", tier=Tier.CONFIG_WRITE),
     SettingField("rag_rerank", Widget.TOGGLE, "Rerank Knowledge results",
-                 "Re-score the best matches with a reranker model before they are "
-                 "added to a chat. Needs a reranker model installed; without one "
-                 "retrieval is unchanged.",
+                 "Sorts the best matches again with a reranker model before they go into the "
+                 "chat, and leaves out poor ones. Does nothing without a reranker model.",
                  group="Knowledge", owner="rag", tier=Tier.CONFIG_WRITE),
     SettingField("rag_rerank_model", Widget.TEXT, "Reranker model",
-                 "Name of the installed reranker used for Knowledge results. Blank uses "
-                 "the reranker when only one is installed; with several, nothing is "
-                 "reranked until you name one.",
+                 "Which reranker to use. Blank uses the only installed one. If you have several, "
+                 "none is used until you name one.",
                  group="Knowledge", owner="rag", tier=Tier.CONFIG_WRITE),
     SettingField("rag_rerank_candidates", Widget.NUMBER, "Reranker candidates",
-                 "How many of the best matches the reranker re-scores. More finds "
-                 "answers ranked lower, and takes proportionally longer per question.",
+                 "How many matches the reranker looks at. More can find better ones that were "
+                 "ranked lower, and takes longer for each question.",
                  group="Knowledge", owner="rag", min=5, max=100, step=5, tier=Tier.CONFIG_WRITE),
     SettingField("rag_rerank_min_score", Widget.NUMBER, "Reranker minimum score",
-                 "The reranker score an excerpt needs to reach a chat, in that "
-                 "reranker's own scale (Qwen3: 0 to 1; bge: a logit). Blank uses "
-                 "the measured value, or the relevance floor for other rerankers.",
+                 "The score a passage needs to reach the chat, on that reranker's own scale "
+                 "(Qwen3: 0 to 1). Blank = automatic.",
                  group="Knowledge", owner="rag", step=0.05, tier=Tier.CONFIG_WRITE),
     # ---- Media (ComfyUI: image / music / video plugins) ----
     # These three are the CORE twins of the admin_only MediaFields (see
@@ -1316,8 +1272,8 @@ CORE_FIELDS: list = [
                  group="Media", owner="image", tier=Tier.OWNER),
     SettingField("comfy_launch_timeout", Widget.NUMBER,
                  "ComfyUI launch timeout (s)",
-                 "Seconds to wait for ComfyUI after launching. A ZLUDA/ROCm cold "
-                 "start can take minutes.",
+                 "Seconds ComfyUI may take to start before LocaLM gives up. The first start with "
+                 "an AMD card can take minutes.",
                  group="Media", owner="image", min=30, step=30, tier=Tier.CONFIG_WRITE),
     SettingField("comfy_output_dir", Widget.FOLDER, "ComfyUI output folder",
                  "Your ComfyUI's output folder, for removing its copy (the toggle, or "
@@ -1344,9 +1300,8 @@ CORE_FIELDS: list = [
     # setting.
     SettingField("comfy_disable_auto_launch", Widget.TOGGLE,
                  "Suppress ComfyUI's web page on launch",
-                 "Keep a ComfyUI that localm starts headless instead of opening its "
-                 "browser tab. Adds --disable-auto-launch to the launch command, so a "
-                 "launcher script must pass its arguments on. Off by default.",
+                 "Starts ComfyUI without opening its web page, when LocaLM starts it. Your own "
+                 "launch script must pass its arguments on. Off by default.",
                  group="Media", owner="image", tier=Tier.CONFIG_WRITE),
     # Reactive fix for an upstream ComfyUI core regression that crashes native
     # ACE-Step audio with "'function' object has no attribute
@@ -1356,10 +1311,8 @@ CORE_FIELDS: list = [
     # self-expires once ComfyUI ships its own fix.
     SettingField("comfy_func_shim", Widget.TOGGLE,
                  "Fix ComfyUI ACE-Step __func__ crash (in-memory)",
-                 "Works around a known crash in ComfyUI's own ACE-Step audio nodes "
-                 "(not localm's native music backend). Off by default. Patches in "
-                 "memory only a ComfyUI localm starts; writes nothing to your "
-                 "install.",
+                 "Turn it on if ACE-Step music in ComfyUI stops with a __func__ error. Only for a "
+                 "ComfyUI that LocaLM starts. Your files are not changed. Off by default.",
                  group="Media", owner="image", tier=Tier.CONFIG_WRITE),
     # Per-component placement needs a ComfyUI that offers the multigpu
     # Select*Device nodes - localm's own managed ComfyUI has them, and an older
@@ -1371,15 +1324,14 @@ CORE_FIELDS: list = [
                  # The help must keep BOTH halves: that placement is not promised
                  # everywhere, and that single-GPU setups are unaffected. See
                  # test_placement_help_still_states_the_two_gpu_precondition.
-                 "EXPERIMENTAL, off by default. When Split across GPUs (Model, Live "
-                 "tuning) names two or more GPUs, puts text encoder and VAE on a "
-                 "second card. Single-GPU setups are unaffected. Needs a recent "
-                 "ComfyUI.",
+                 "Experimental, off by default. Puts the text encoder and the VAE on a second "
+                 "graphics card, if you chose two or more under \"Split across GPUs\". Needs a "
+                 "recent ComfyUI. Single-GPU setups are unaffected.",
                  group="Media", owner="image", tier=Tier.CONFIG_WRITE),
     SettingField("reload_llm_after_imagine", Widget.TOGGLE,
                  "Reload chat model after generating",
-                 "Free the media model's VRAM and reload the chat model after a "
-                 "gen. Turn off when making many in a row.",
+                 "Loads the chat model again as soon as the generation is finished. Off: only "
+                 "with your next message. Turn it off if you generate several in a row.",
                  group="Media", owner="image", tier=Tier.CONFIG_WRITE),
     SettingField("model_swap_policy", Widget.SELECT, "Media VRAM swap",
                  "Whether the chat model is unloaded while pictures, music or video are made. "
@@ -1414,27 +1366,27 @@ CORE_FIELDS: list = [
     # private-address SSRF guard and the domain lists apply in every mode, "off"
     # included.
     SettingField("net_mode", Widget.SELECT, "Network access",
-                 "May the model use the web? Ask first: chat and coder ask, jobs and API clients "
-                 "do not. Off refuses model downloads too, unless allowed. The protection of "
-                 "your home network (SSRF guard) always applies.",
+                 "\"Off\": no web, and no model downloads unless allowed. \"Ask first\": chat and "
+                 "coder ask; jobs and other programs do not; an unwatched coder stays offline "
+                 "unless you allow it. \"Allow\": no question first.",
                  group="Network", owner="web", options=["off", "ask", "allow"], tier=Tier.OWNER),
     SettingField("net_allow", Widget.LIST, "Allowed domains",
-                 "Domains localm may reach, model requests and model downloads alike. "
-                 "Empty = any. e.g. example.com (also covers *.example.com). A list "
-                 "must also name the hosts you pull models from.",
+                 "Only these domains for the model and model downloads; also list the sites your "
+                 "models come from. example.com includes its subdomains. Empty = any. Not for "
+                 "updates or the runtime download.",
                  group="Network", owner="web", tier=Tier.OWNER),
     # Owner-only: net_deny is the suppressive half of the domain policy and is
     # stored verbatim, so a non-owner could clear it and un-block every host
     # the owner blocked.
     SettingField("net_deny", Widget.LIST, "Denied domains",
-                 "Domains always refused, even when listed in Allowed domains "
-                 "(deny wins). Empty = none.",
+                 "Domains the model and model downloads never reach, also when they are in "
+                 "\"Allowed domains\". Empty = none. Not for updates or the runtime download.",
                  group="Network", owner="web", tier=Tier.OWNER),
     SettingField("net_allow_private", Widget.TOGGLE,
-                 "Allow private/loopback targets (not link-local or cloud metadata)",
-                 "Permit requests to localhost and private IP ranges; link-local and "
-                 "cloud-metadata addresses stay refused. Off by default (a common SSRF "
-                 "vector); only enable for a trusted setup.",
+                 "Open my network to the model",
+                 "Lets the model reach this computer (loopback) and your own network (private "
+                 "addresses), but not link-local or cloud metadata. A web page could exploit "
+                 "that. Off by default; turn it on only if needed.",
                  # admin_only: flipping this relaxes the server-wide SSRF guard, so
                  # it widens a network trust boundary exactly like the rag_* folder
                  # keys widen a filesystem one - a non-owner config:write key must not
@@ -1443,9 +1395,8 @@ CORE_FIELDS: list = [
                  group="Network", owner="web", tier=Tier.OWNER),
     SettingField("net_allow_model_downloads", Widget.TOGGLE,
                  "Allow model downloads while network access is off",
-                 "Lets a model download, a search on HuggingFace or the fetch of a vision "
-                 "projector, voice or embedding model go on while Network access is off. The "
-                 "model itself still stays offline.",
+                 "Lets you download models, voices, engines and Python packages and search for "
+                 "models while \"Network access\" is \"Off\". The model itself stays offline.",
                  # admin_only: same reasoning as net_allow_private - this loosens a
                  # network-policy floor, so a non-owner config:write key must not be
                  # able to set it.
@@ -1455,9 +1406,8 @@ CORE_FIELDS: list = [
     # receive the owner's queries - the same "where does data go" boundary that
     # makes bugreport_upload_url and update_url admin_only.
     SettingField("net_search_url", Widget.TEXT, "Search backend URL",
-                 "Your own SearXNG server for web search; when set, searches use "
-                 "only this one. Blank uses the search services you switched on, "
-                 "or Wikipedia until you choose.",
+                 "Address of your own SearXNG server. Searches then go only there. Blank uses the "
+                 "search services you switched on, or Wikipedia until you choose.",
                  group="Network", owner="web", tier=Tier.OWNER),
     # Also chosen in the chat's "Allow web access?" window. Owner-only like
     # net_search_url: it names who gets the search words. Its value keeps the
@@ -1502,8 +1452,9 @@ CORE_FIELDS: list = [
     # per-image, since the payload is in the URL.
     SettingField("gui_proxy_remote_images", Widget.SELECT,
                  "Show remote images in replies (fetched by this machine)",
-                 "Ask first asks once per site and conversation. Either way this machine fetches "
-                 "the image: the site sees its address, never your browser.",
+                 "Loads pictures from the web in replies: \"Off\" (default), \"Ask first\" (once "
+                 "per site and conversation) or \"On\". This computer fetches them, not your "
+                 "browser, and the site sees its address.",
                  # Spelled out rather than imported from config: every
                  # localm.config import in this module is LAZY (inside a
                  # function), because importing config runs its data-directory
@@ -1522,69 +1473,66 @@ CORE_FIELDS: list = [
     # ---- Browser automation (plugin) ----
     SettingField("browser_enabled", Widget.TOGGLE,
                  "Let the model drive a web browser",
-                 "Off by default. A key also needs the browser capability, and a "
-                 "coder session needs coder:full. The browser reaches only what the "
-                 "network policy allows. An open coder session keeps its start value.",
+                 "Lets a model open and use web pages, within your network rules. Off by default. "
+                 "A key needs \"browser\", and in the coder also \"coder:full\". An open coder "
+                 "session keeps the old value.",
                  group="Network", owner="browser", tier=Tier.OWNER),
     SettingField("browser_engine", Widget.SELECT, "Browser to drive",
-                 "An installed one can be Chrome, Chromium, Edge or Brave. Either way it starts "
-                 "with a fresh, empty profile: none of your logins carry over.",
+                 "\"The one LocaLM downloads\", or \"One installed here\": Chrome, Chromium, Edge "
+                 "or Brave. Both start with an empty profile, without your logins.",
                  group="Network", owner="browser", tier=Tier.OWNER,
                  options=["bundled", "system"]),
     SettingField("browser_headless", Widget.TOGGLE, "Run the browser hidden",
-                 "On by default. Off opens a visible window; the live view "
-                 "works either way.",
+                 "On by default. Off opens a window you can watch on the computer that runs "
+                 "LocaLM. The \"Browser\" page shows what the browser does either way.",
                  group="Network", owner="browser", tier=Tier.CONFIG_WRITE),
     SettingField("browser_custom_domain_rules", Widget.TOGGLE,
                  "Use browser-specific domain rules",
-                 "Off by default, so the browser follows the same allowed and "
-                 "denied domains as everything else. On adds the browser allowed "
-                 "and denied domain lists, which can only narrow that further, "
-                 "never widen it.",
+                 "Off by default. On adds the two domain lists for the browser. They can only "
+                 "narrow what the rules for all web access allow, never widen it. An open browser "
+                 "keeps the rules it started with.",
                  group="Network", owner="browser", tier=Tier.OWNER),
     SettingField("browser_allow", Widget.LIST, "Browser allowed domains",
-                 "Only used when browser-specific rules are on. Empty = any "
-                 "the main policy already allows.",
+                 "The only domains the browser may open, with \"Use browser-specific domain "
+                 "rules\" on. Empty = all that the general rules allow.",
                  group="Network", owner="browser", tier=Tier.OWNER),
     SettingField("browser_deny", Widget.LIST, "Browser denied domains",
-                 "Only used when browser-specific rules are on. Refused on top "
-                 "of the main deny list.",
+                 "Domains the browser never opens, with \"Use browser-specific domain rules\" on. "
+                 "They add to \"Denied domains\".",
                  group="Network", owner="browser", tier=Tier.OWNER),
     SettingField("browser_inline_live_view", Widget.TOGGLE,
                  "Show the agent's browser inline in the coder session",
-                 "Off by default. On mirrors the Browser tab's live view inside the "
-                 "coder session that triggered it, in addition to the tab. Checked once "
-                 "per session, at its first browser tool call.",
+                 "Shows the coder's browser inside the coder session too, not only on the "
+                 "\"Browser\" page. Off by default. Each session checks this once, when it first "
+                 "uses the browser.",
                  group="Coder", owner="browser", tier=Tier.CONFIG_WRITE),
     # ---- Preview (GUI renderer, core) ----
     # owner="core": the artifact canvas is the GUI's own renderer and stays
     # visible on an install with no plugin beyond chat.
     SettingField("gui_preview_enabled", Widget.TOGGLE,
                  "Preview of generated pages",
-                 "Adds a preview button to an HTML page or an SVG picture in a "
-                 "reply. It shows the finished page in a closed frame, without "
-                 "access to the network or to LocaLM. On by default.",
+                 "Adds a preview button to a reply with a complete HTML page or SVG picture. The "
+                 "preview has no access to the internet or to LocaLM. On by default.",
                  group="Chat", tier=Tier.OWNER),
     SettingField("gui_preview_owner_only", Widget.TOGGLE,
                  "Preview only for the owner",
-                 "Only the owner gets the preview button, other API keys do not. "
-                 "The reply itself stays the same.",
+                 "Shows the preview button to the owner only, not to other API keys. The reply "
+                 "text stays the same.",
                  group="Chat", tier=Tier.OWNER),
     SettingField("canvas_allow_navigation", Widget.TOGGLE,
                  "Let the preview open other pages",
-                 "Off by default: the preview closes when its page tries to load "
-                 "another one. On: it may load any web page, and the address of "
-                 "that page can carry data out.",
+                 "Lets a page in the preview open other web pages. The address it opens can carry "
+                 "data out. Off, the default, closes the preview instead.",
                  group="Chat", tier=Tier.OWNER),
     # ---- Voice (plugin) ----
     SettingField("voice_stt_model", Widget.SELECT, "Speech-to-text model",
-                 "Whisper model size for the microphone button. Larger is more "
-                 "accurate but slower and uses more memory.",
+                 "Size of the Whisper model used for transcription. Larger models are more "
+                 "accurate, but slower and use more memory.",
                  group="Voice", owner="voice",
                  options=["tiny", "base", "small", "medium"], tier=Tier.CONFIG_WRITE),
     SettingField("voice_stt_language", Widget.TEXT, "Speech-to-text language",
-                 "Force a language for transcription, e.g. en or de. Blank "
-                 "auto-detects from the audio.",
+                 "The language you speak, such as en or de. Blank = LocaLM detects it from the "
+                 "audio.",
                  group="Voice", owner="voice", tier=Tier.CONFIG_WRITE),
 ]
 
@@ -2380,108 +2328,121 @@ _MUSIC_ONLY = ["music"]
 # Order = display order within each plugin subsection.
 MEDIA_PLUGIN_FIELDS: list = [
     MediaField("backend", ("backend",), "", Widget.SELECT, "Generation backend",
-               "Built in is stable-diffusion.cpp. Automatic uses ComfyUI when it is set up, else "
-               "the built-in one.",
+               "\"Built in\" is the engine inside LocaLM (stable-diffusion.cpp), \"ComfyUI\" is "
+               "ComfyUI. \"Automatic\" uses ComfyUI if it is set up, else the built-in one.",
                options=["auto", "native", "comfy"], plugins=_NATIVE, default="auto"),
     MediaField("native_model", ("native", "model"), "", Widget.TEXT,
                "Native model",
-               "Registered name or file path: a full checkpoint, or a diffusion model "
-               "(encoders and VAE from the native fields, else your registered "
-               "models). Blank uses the recommended model once downloaded.",
+               "A complete checkpoint or a diffusion model: a name from your list or a file path. "
+               "Missing parts come from the settings here or your list. Blank uses the "
+               "recommended model once downloaded.",
                plugins=_NATIVE, admin_only=True),
     MediaField("native_runtime", ("native", "runtime"), "", Widget.SELECT,
                "Native runtime",
-               "stable-diffusion.cpp build to use. Automatic installs the recommended build for "
-               "this machine, keeps an installed GPU build, and uses the CPU build only when no "
-               "GPU build can be installed or loaded.",
+               "Which build of the engine (stable-diffusion.cpp) runs. \"Automatic\" picks one "
+               "for your graphics card and uses the CPU only if no build works on the card.",
                options=["auto", "cpu", "vulkan", "cuda", "rocm", "metal"],
                plugins=_NATIVE, default="auto"),
     MediaField("native_steps", ("native", "steps"), "", Widget.TEXT, "Native sampling steps",
-               "Blank: a model that localm offers for download runs with its own number of "
-               "steps, any other with the number recommended for its family, else with "
-               "stable-diffusion.cpp's default.",
+               "How many steps one image or video takes. More steps take longer. Blank uses what "
+               "is recommended for the model.",
                plugins=_NATIVE),
     MediaField("native_cfg_scale", ("native", "cfg_scale"), "", Widget.TEXT,
                "Native CFG scale",
-               "Blank: a model that localm offers for download runs with its own CFG scale, "
-               "any other with the one recommended for its family, else with "
-               "stable-diffusion.cpp's default (7.0).",
+               "How closely the result follows the prompt. At 1.0 the negative prompt has no "
+               "effect. Blank uses what is recommended for the model.",
                plugins=_NATIVE),
     MediaField("native_flow_shift", ("native", "flow_shift"), "", Widget.TEXT,
                "Native flow shift",
-               "Blank uses the model's recommended value.", plugins=_VIDEO_ONLY),
+               "Flow shift of the model, a fine adjustment for video models such as Wan or "
+               "Hunyuan Video. Blank uses the recommended value if LocaLM knows the model.", plugins=_VIDEO_ONLY),
     MediaField("native_sample_method", ("native", "sample_method"), "", Widget.TEXT,
                "Native sampler",
-               "e.g. euler, euler_a, dpm++2m, lcm. Blank uses the model's default.",
+               "The sampler, which turns noise into the image or video, such as euler, euler_a, "
+               "dpm++2m or lcm. Blank uses the model's default.",
                plugins=_NATIVE),
     MediaField("native_embed_params", ("native", "embed_params"), "", Widget.TOGGLE,
                "Embed generation parameters in the PNG",
-               "Off (default): the image carries no metadata. On: the prompt, seed and settings "
-               "travel inside each native image and can be imported again. Never in privacy mode.",
+               "Writes the prompt, seed and settings into each PNG from the built-in generator, "
+               "so you can load them again. Anyone who gets the image can read them. Never in "
+               "privacy mode, the default.",
                plugins=_IMAGE_ONLY),
     MediaField("native_vae", ("native", "vae"), "", Widget.TEXT, "Native VAE",
-               "Optional VAE (registered name or file path).", plugins=_NATIVE,
+               "VAE file: it turns the model's result into visible pixels. A name from your list "
+               "or a file path. Blank uses the one that fits.", plugins=_NATIVE,
                admin_only=True),
     MediaField("native_clip_l", ("native", "clip_l"), "", Widget.TEXT,
-               "Native CLIP-L text encoder", "Optional (SD1, SDXL, FLUX, SD3; for SD2, its OpenCLIP-H encoder).", plugins=_IMAGE_ONLY,
+               "Native CLIP-L text encoder", "CLIP-L file for SD1, SDXL, FLUX and SD3. For SD2, "
+                                             "its OpenCLIP-H file. Blank uses the one inside the "
+                                             "model, else a fitting one from your list.", plugins=_IMAGE_ONLY,
                admin_only=True),
     MediaField("native_clip_g", ("native", "clip_g"), "", Widget.TEXT,
-               "Native CLIP-G text encoder", "Optional (SDXL, SD3).", plugins=_IMAGE_ONLY,
+               "Native CLIP-G text encoder", "CLIP-G file for SDXL and SD3. Blank uses the one "
+                                             "inside the model, else a fitting one from your list.", plugins=_IMAGE_ONLY,
                admin_only=True),
     MediaField("native_t5xxl", ("native", "t5xxl"), "", Widget.TEXT,
                "Native T5-XXL text encoder",
-               "Optional (FLUX, SD3, Chroma, Hunyuan Video). Wan video models take "
-               "their umt5-xxl encoder here.",
+               "T5-XXL file for FLUX, SD3, Chroma and Hunyuan Video. For Wan, the umt5-xxl file. "
+               "Blank uses the one inside the model, else a fitting one from your list.",
                plugins=_NATIVE, admin_only=True),
     MediaField("native_llm", ("native", "llm"), "", Widget.TEXT,
-               "Native LLM text encoder", "Optional (Z-Image, Qwen Image, FLUX.2, Ovis, Anima, ERNIE, Hunyuan "
-                                          "Video).",
+               "Native LLM text encoder", "Language model that Z-Image, Qwen Image, FLUX.2, Ovis, "
+                                          "Anima, ERNIE and Hunyuan Video use as text encoder. "
+                                          "Blank looks for a fitting one in your list.",
                plugins=_NATIVE, admin_only=True),
     MediaField("native_clip_vision", ("native", "clip_vision"), "", Widget.TEXT,
-               "Native CLIP vision encoder", "Optional (Wan image-to-video).",
+               "Native CLIP vision encoder", "CLIP vision file for Wan 2.1 models that start from "
+                                             "a picture: a name from your list or a file path. "
+                                             "Blank picks one from your list; if there is none, "
+                                             "the job fails.",
                plugins=_VIDEO_ONLY, admin_only=True),
     MediaField("native_high_noise_model", ("native", "high_noise_model"), "", Widget.TEXT,
                "Native high-noise model",
-               "Optional (Wan 2.2 A14B): the high-noise half of the model pair, run for the "
-               "first steps; Native model is the low-noise half.",
+               "The high-noise file of Wan 2.2 A14B, used for the first steps. \"Native model\" "
+               "is then the low-noise file.",
                plugins=_VIDEO_ONLY, admin_only=True),
     MediaField("native_moe_boundary", ("native", "moe_boundary"), "", Widget.TEXT,
                "Native high-noise boundary",
-               "With a high-noise model: the low-noise model takes over once the noise level "
-               "drops under this value (0 to 1). Blank uses stable-diffusion.cpp's 0.875.",
+               "From 0 to 1: when the noise drops under this value, the \"Native model\" "
+               "(low-noise) file takes over. Blank uses 0.875. No effect if High Noise steps are "
+               "entered on the \"Video\" page.",
                plugins=_VIDEO_ONLY),
     MediaField("backend", ("backend",), "", Widget.SELECT, "Music backend",
-               "Built in is ACE-Step 1.5 (KoboldCpp). Automatic uses ComfyUI when it is set up, "
-               "else the built-in one.",
+               "\"Built in\" is the engine inside LocaLM (ACE-Step), \"ComfyUI\" is ComfyUI. "
+               "\"Automatic\" uses ComfyUI if it is set up, else the built-in one.",
                options=["auto", "native", "comfy"], plugins=_MUSIC_ONLY, default="auto"),
     MediaField("native_runtime", ("native", "runtime"), "", Widget.SELECT,
                "Native runtime",
-               "Compute backend for native music. Automatic picks the best one for this machine "
-               "and falls back to Vulkan, then CPU.",
+               "What the built-in music engine runs on. \"Automatic\" picks the best for this "
+               "computer and, if that fails, tries Vulkan, then the CPU. Only for ACE-Step 1.5.",
                options=["auto", "cuda", "vulkan", "cpu", "metal"],
                plugins=_MUSIC_ONLY, default="auto"),
     MediaField("native_dit", ("native", "dit"), "", Widget.TEXT,
                "Native diffusion model",
-               "ACE-Step diffusion model (registered name or file path). Blank "
-               "uses the default, which the Music page downloads.",
+               "The ACE-Step diffusion model: a name from your list or a file path. Blank uses "
+               "the default, which you can download on the \"Music\" page.",
                plugins=_MUSIC_ONLY, admin_only=True),
     MediaField("native_text_encoder", ("native", "text_encoder"), "", Widget.TEXT,
                "Native text encoder",
-               "ACE-Step text encoder (registered name or file path). Blank uses the default.",
+               "The ACE-Step text encoder, which reads the music description: a name from your "
+               "list or a file path. Blank uses the default; for ACE-Step v1, the one found for "
+               "the model.",
                plugins=_MUSIC_ONLY, admin_only=True),
     MediaField("native_vae", ("native", "vae"), "", Widget.TEXT, "Native VAE",
-               "ACE-Step VAE (registered name or file path). Blank uses the default.",
+               "The ACE-Step VAE, which turns the model's result into sound: a name from your "
+               "list or a file path. Blank uses the default.",
                plugins=_MUSIC_ONLY, admin_only=True),
     MediaField("native_lm", ("native", "lm"), "", Widget.TEXT, "Native planner",
-               "ACE-Step planner LM (registered name or file path). Blank uses the default.",
+               "The small language model that plans the song: a name from your list or a file "
+               "path. Blank uses the default. Not used by ACE-Step v1.",
                plugins=_MUSIC_ONLY, admin_only=True),
     MediaField("native_variant", ("native", "variant"), "", Widget.SELECT, "Native 1.5 variant",
-               "For an ACE-Step 1.5 .safetensors diffusion model without its config.json: turbo, "
-               "or base (also for SFT models).",
+               "For an ACE-Step 1.5 .safetensors model without its config.json: turbo, or base "
+               "(also for SFT models). \"As the model file says\" takes it from the config.json.",
                options=["config", "turbo", "base"], plugins=_MUSIC_ONLY, default="config"),
     MediaField("native_vocoder", ("native", "vocoder"), "", Widget.TEXT, "Native vocoder",
-               "ACE-Step v1 vocoder for an ACE-Step v1 transformer (registered name or file "
-               "path). Blank finds it in the transformer's folder or among the registered models.",
+               "Vocoder file for ACE-Step v1: a name from your list or a file path. Blank looks "
+               "for a fitting one. Must be blank for ACE-Step 1.5.",
                plugins=_MUSIC_ONLY, admin_only=True),
     # The per-plugin workdir WINS over the global comfy_workdir (scan.py returns
     # the per-plugin value first; image/backend.py and its music/video twins
@@ -2493,9 +2454,8 @@ MEDIA_PLUGIN_FIELDS: list = [
     # routes/config.py, which covers workdir alongside launch_cmd/api_url.
     MediaField("workdir", ("comfy", "workdir"), "comfy_workdir", Widget.FOLDER,
                "ComfyUI folder",
-               "This plugin's ComfyUI install folder. Blank uses the shared default. "
-               "Not used while localm's own ComfyUI is "
-               "installed and in use.",
+               "The folder of your ComfyUI, from which LocaLM starts it. Blank uses the shared "
+               "one. Not used while LocaLM's own ComfyUI is installed and in use.",
                admin_only=True),
     # launch_cmd is a shell command and api_url is a render target, so both
     # widen a trust boundary the same way the tts library/wasm_paths script-URL
@@ -2504,44 +2464,47 @@ MEDIA_PLUGIN_FIELDS: list = [
     # gate in set_media_config.
     MediaField("launch_cmd", ("comfy", "launch_cmd"), "comfy_launch_cmd", Widget.TEXT,
                "ComfyUI launch command",
-               "Launcher that starts ComfyUI for this plugin. Blank auto-detects one "
-               "in the folder. Not used while localm's own "
-               "ComfyUI is installed and in use.", admin_only=True),
+               "The script or command that starts your ComfyUI. Blank uses the shared one, else "
+               "one found in the ComfyUI folder. Not used while LocaLM's own ComfyUI is installed "
+               "and in use.", admin_only=True),
     MediaField("api_url", ("comfy", "api_url"), "comfy_api_url", Widget.TEXT,
                "ComfyUI API URL",
-               "Where this plugin's ComfyUI listens. Blank uses the shared default. "
-               "Not used while localm's own ComfyUI is "
-               "installed and in use.",
+               "The address of your ComfyUI. Blank uses the shared one, else FLUX_API_URL, else "
+               "http://127.0.0.1:8188. Not used while LocaLM's own ComfyUI is installed and in "
+               "use.",
                admin_only=True),
     MediaField("output_dir", ("comfy", "output_dir"), "comfy_output_dir", Widget.FOLDER,
                "ComfyUI output folder",
-               "For removing your ComfyUI's copy (the toggle, or privacy mode). Blank "
-               "uses the shared value, else the output folder inside the ComfyUI "
-               "folder. localm's own ComfyUI always uses its own.",
+               "Where your ComfyUI saves its results. LocaLM needs it only to remove ComfyUI's "
+               "copy. Blank uses the shared value, else the output folder in ComfyUI.",
                admin_only=True),
     # The swap_policy SELECT sits ahead of the toggle fields so all dropdowns
     # render before all checkboxes in each subsection.
     MediaField("swap_policy", ("model_swap_policy",), "model_swap_policy",
                Widget.SELECT, "Media VRAM swap",
-               "Whether the chat model is unloaded meanwhile. Automatic keeps it if both fit.",
+               "Whether the chat model is unloaded to make room on the graphics card: "
+               "\"Automatic\" (only if both do not fit), \"Always\" or \"Never\". With \"Never\" "
+               "it can be slow or fail.",
                options=["auto", "always", "never"]),
     MediaField("delete_outputs", ("comfy", "delete_outputs"), "comfy_delete_outputs",
                Widget.TOGGLE, "Remove ComfyUI's copy after generating",
-               "Delete ComfyUI's own copy once localm saved its own. Off = keep; "
-               "privacy mode forces it on."),
+               "Removes ComfyUI's own copy and its history entry after LocaLM has saved its own. "
+               "Off by default; privacy mode always does it."),
     MediaField("fast_dequant", ("comfy", "fast_dequant"), "comfy_fast_dequant",
                Widget.TOGGLE, "Fast GGUF dequant (fp16)",
-               "Rewrite a slow float32 Flux GGUF dequant to fp16/bf16 on submit.",
+               "If a workflow asks for the slow float32 setting for a GGUF model, LocaLM changes "
+               "it to the model's fast one (fp16/bf16). On small cards this is often much faster.",
                image_only=True),
     MediaField("float_type", ("comfy", "float_type"), "comfy_float_type",
                Widget.SELECT, "Model weight dtype",
-               "ComfyUI only: the dtype the diffusion model's weights load in. No effect on a "
-               "workflow that loads a full checkpoint or a GGUF model.",
+               "ComfyUI only: the precision the music or video model is loaded with. fp8 needs "
+               "less memory. No effect on workflows with a complete checkpoint or a GGUF model.",
                options=["default", "fp8_e4m3fn", "fp8_e4m3fn_fast", "fp8_e5m2"],
                plugins=["music", "video"]),
     MediaField("reload_after", ("reload_llm_after_generate",), "reload_llm_after_imagine",
                Widget.TOGGLE, "Reload chat model after generating",
-               "Free this backend's VRAM and reload the chat model after a gen."),
+               "Loads the chat model again as soon as the generation is finished. Off: only with "
+               "your next message. Turn it off if you generate several in a row."),
 ]
 
 
@@ -2787,25 +2750,24 @@ class TtsField:
 # Order = display order in the GUI section.
 TTS_FIELDS: list = [
     TtsField("voice", Widget.SELECT, "Default voice",
-             "The voice new browsers read replies in. Each browser can pick its "
-             "own in chat, which overrides this for that browser. The A-F "
-             "grade rates its training data; higher is better."),
+             "The voice that reads replies. Each browser can choose its own in the chat, which "
+             "wins. The grade A to F rates its training data; A is best."),
     TtsField("speed", Widget.NUMBER, "Speaking speed",
-             "Playback rate for the voice generated in this browser. 1.0 is normal. "
-             "The server's speech route speaks only at 1.0.",
+             "How fast the voice speaks in the page, in every browser. 1.0 is normal. The speech "
+             "route of the API always uses 1.0.",
              min=TTS_SPEED_MIN, max=TTS_SPEED_MAX, step=0.05),
     TtsField("model", Widget.SELECT, "Voice model",
-             "Hugging Face repo id of the Kokoro model the browser downloads "
-             "once and then caches. Blank uses the shipped default. Pick "
-             "Custom to enter any other Kokoro-compatible repo id.",
+             "The Kokoro model on Hugging Face that the browser downloads once and keeps. Blank = "
+             "the default. For another, pick \"Custom (type your own)...\" and give its "
+             "OWNER/NAME.",
              options=[repo for repo, _ in TTS_MODEL_OPTIONS]),
     TtsField("device", Widget.SELECT, "Compute device",
-             "webgpu currently produces corrupted, buzzing audio on many GPUs, so Automatic "
-             "always uses the processor. Pick webgpu only to test whether that is fixed.",
+             "What the voice runs on. \"Automatic\" is the processor. webgpu (graphics card) "
+             "gives distorted sound on many cards; pick it only to test whether it works for you.",
              options=list(TTS_DEVICES), advanced=True),
     TtsField("dtype", Widget.SELECT, "Model precision",
-             "Automatic picks fp32 (clean audio). q8/fp16 download less but sound worse; q8 "
-             "produced audible cracks on the WASM path.",
+             "\"Automatic\" is fp32, which sounds best. fp16 and q8 are smaller downloads and "
+             "sound worse; q8 can crackle.",
              options=list(TTS_DTYPES), advanced=True),
     # Not in the GUI: exactly one engine is implemented (see TTS_ENGINES).
     TtsField("engine", Widget.SELECT, "Engine",

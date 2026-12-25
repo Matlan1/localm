@@ -656,8 +656,11 @@ def load_lib() -> ctypes.CDLL:
         raise RuntimeError(f"Cannot find {name} - {RUNTIME_MISSING_TEXT}.")
     lib_path = binary_dir / name
     _warn_if_not_bundled(binary_dir)
-    from localm import comgr_temp
+    from localm import card_code, comgr_temp
+    from localm.setup_llama import card_family
     comgr_temp.register_if_hip(binary_dir)
+    # Before any library of the engine: hide the cards it has no code for.
+    card_code.hide_unfit_cards(card_family.engine(binary_dir))
 
     # Before any other library of the engine.
     _preload_newer_libstdcxx(binary_dir)

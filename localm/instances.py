@@ -17,7 +17,7 @@ plus ``launch_tag`` when the process was started with ``LOCALM_LAUNCH_TAG`` set
 Liveness is ultimately a ``GET /whoami`` returning ``app == "localm"``; the
 reaper here falls back to process liveness and ownership. ``mode`` is the
 SURFACE mode (``api`` = bare OpenAI API, ``full`` = API + GUI), distinct from the
-session persistence mode (privacy|log|full), which happens to share the word
+privacy mode setting (privacy|log|full), which happens to share the word
 "full". The per-instance ``token`` lets a local client authenticate when it
 attaches; it stays in the 0600 registry file and is NEVER served by
 ``/whoami``.

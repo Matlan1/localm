@@ -143,6 +143,8 @@ def comfy_torch_spec(det=None) -> ComfyTorchSpec:
                   "if a matching wheel exists for your card"))
     # Apple Silicon falls through here with no note (gpu_state "found"). A
     # genuine no-GPU box and a failed hardware probe each get their own note.
+    if det.driverless and det.gpu_state != "unknown":
+        return _cpu_spec(note=f"{hwdetect.driver_missing(det)} Until then ComfyUI runs on the processor.")
     if det.gpu_state == "none":
         return _cpu_spec(
             note=("no GPU detected; using CPU torch so ComfyUI still runs (on CPU) "

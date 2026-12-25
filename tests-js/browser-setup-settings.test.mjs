@@ -97,7 +97,7 @@ test("the box sits inside the Network section when the browser plugin has settin
   await until(() => box(win) && buttons(win).length === 1, "the box");
 
   assert.equal(box(win).closest("#settings-sec-core-Network") !== null, true);
-  assert.match(status(win), /bundled browser has not been downloaded yet/);
+  assert.match(status(win), /bundled browser is missing or incomplete/);
   assert.equal(buttons(win)[0].textContent, "Download browser");
 });
 
@@ -129,7 +129,7 @@ test("a ready system engine names the browser it will use", async () => {
   await until(() => box(win) && /will use/.test(status(win)), "the status");
 
   assert.equal(status(win),
-    "localm will use the first of these that starts, found on this computer: Brave, Google Chrome.");
+    "LocaLM will use the first of these that starts, found on this computer: Brave, Google Chrome.");
   assert.equal(buttons(win).length, 0);
 });
 
@@ -156,7 +156,7 @@ test("a system engine with no browser lists what was looked for and offers the b
     ...MISSING, engine: "system", problem: "system_missing" } });
   await until(() => box(win) && buttons(win).length === 1, "the switch button");
 
-  assert.match(status(win), /localm looked for Google Chrome, Chromium, Microsoft Edge, Brave\./);
+  assert.match(status(win), /LocaLM looked for Google Chrome, Chromium, Microsoft Edge, Brave\./);
   assert.equal(buttons(win)[0].textContent, "Use the bundled browser instead");
 });
 

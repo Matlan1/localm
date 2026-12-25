@@ -107,7 +107,7 @@ test("the backend note names the v1 engine while a v1 checkpoint is picked and t
   assert.match(note(), /native ACE-Step 1\.5/);
   runScript(win, "globalThis.__p = musicModelPicker.setModels({ dit: 'ace_step_v1_3.5b' });");
   await win.__p;
-  assert.match(note(), /native ACE-Step v1 \(PyTorch worker\).*nothing to download/);
+  assert.match(note(), /native ACE-Step v1 \(PyTorch worker\)\.$/);
   runScript(win, "globalThis.__p = musicModelPicker.setModels({ dit: 'dit15' });");
   await win.__p;
   assert.match(note(), /native ACE-Step 1\.5/);
