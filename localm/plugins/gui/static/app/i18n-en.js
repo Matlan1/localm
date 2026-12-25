@@ -3734,7 +3734,7 @@ export const I18N_EN = {
   "settings.ownerKey.pastePlaceholder": "or paste a key to use instead",
   "settings.ownerKey.setButton": "Set this key",
   "settings.ownerKey.removeButton": "Remove the owner key",
-  "settings.ownerKey.removeHelp": "Removing it also deletes every named device key and signs out every browser. This server then returns to open mode, where anyone who can reach it gets full access with no key needed, unless LOCALM_API_KEY is set (it stays protected). While Require an API key is on, LocaLM asks first. While other devices on the network can reach this server, the last key cannot be removed.",
+  "settings.ownerKey.removeHelp": "Removing it also deletes every named device key and signs out every browser. This server then returns to open mode, where anyone who can reach it gets full access with no key needed, unless LOCALM_API_KEY is set (it stays protected). While \"Require an API key\" is on, LocaLM asks first. While other devices on the network can reach this server, the last key cannot be removed.",
   "settings.ownerKey.removeHelp.short": "Deletes all device keys too and can open localm to everyone.",
   "settings.ownerKey.rotateWarning":
     "Other devices need the new key to sign in again. Browsers already signed in, this one included, stay signed in.",

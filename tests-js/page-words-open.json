@@ -176,7 +176,6 @@
   "settings.launcher.help.short": {"en":["localm"]},
   "settings.oldBackup.confirmBody": {"en":["localm"]},
   "settings.oldBackup.text": {"en":["localm"]},
-  "settings.ownerKey.removeHelp": {"en":["label Require an API key"]},
   "settings.ownerKey.removeHelp.short": {"en":["localm"]},
   "settings.ownerKey.removedRequireAuth": {"en":["label Require an API key"]},
   "settings.parts.help": {"en":["localm"]},
