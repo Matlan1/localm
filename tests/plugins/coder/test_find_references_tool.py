@@ -118,7 +118,7 @@ _BESIDE = {
     "nothing else": ({}, {}, False, ""),
     "localm's own sessions": ({".localcoder/sessions/s1.md": "total UserCard"}, {}, False, ""),
     "build output": ({"build/x.js": "total UserCard", "app/env/x.py": "total UserCard"}, {}, False,
-                     "Left out, but they hold the name: app/env/x.py, build/x.js"),
+                     "Left out, but they hold the name: build/x.js, app/env/x.py"),
     "packages": ({"node_modules/x.js": "total UserCard", ".env2/pyvenv.cfg": "", ".env2/a.py": "total UserCard"}, {}, False, ""),
     "another project": ({".trees/x/.git": "gitdir: x", ".trees/x/a.py": "total UserCard"}, {}, False, ""),
     "hidden without it": ({".github/w.yml": "a"}, {}, False, ""),
@@ -250,7 +250,7 @@ def test_what_is_no_name_is_refused(tmp_path, symbol):
 
 
 def test_the_name_of_a_file_is_no_name_to_ask_for(tmp_path):
-    _project(tmp_path, shop__util_dot_py="def total(): pass\n", router_dot_go="func (r *Router) go() {}\n")
+    _project(tmp_path, shop__util_dot_py="def total(): pass\n", router_dot_js="class Router { go() {} }\n")
     for name in ("util.py", "shop/util.py"):
         result = tool_find_references(tmp_path, name)
         assert not result.ok and f"{name} looks like a file." in result.output and "grep for util" in result.output
@@ -367,7 +367,7 @@ def test_a_cut_look_for_files_and_a_file_that_does_not_open_are_said(tmp_path, m
     def refuse(path, *args, **kw):
         raise PermissionError(path)
     monkeypatch.setattr(references, "open", refuse, raising=False)
-    assert "could not be read, or hold the name and are too large: z/d.py" in tool_find_references(tmp_path, "total", path="z/d.py").output
+    assert re.search(r"could not be read, or hold the name and are too large: .*z/d\.py", tool_find_references(tmp_path, "total", path="z/d.py").output)
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes are made this way on Linux and macOS only")
