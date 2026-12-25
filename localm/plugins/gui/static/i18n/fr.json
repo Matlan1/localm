@@ -3024,6 +3024,7 @@
   "memory.modal.readOnly": "Lecture seule : le mode privé bloque l'écriture dans la mémoire (aucune nouvelle trace). La mémoire existante n'est utilisée que si « Mémoire aussi en mode privé » est activé.",
   "memory.saved": "Mémoire enregistrée",
   "memory.savedKeptNewer": "Mémoire enregistrée. Ce qui s'est ajouté depuis l'ouverture a été conservé ({count}).",
+  "memory.suggestionsLost": "Le fichier des suggestions était endommagé. Ce qui n'était pas lisible a été supprimé.",
   "memory.saveFailed": "Échec de l'enregistrement : {message}",
   "memory.tooLong": "ce texte contient {count} caractères, et un souvenir peut en avoir {limit} au maximum. Raccourcissez-le ou enregistrez-le en plusieurs souvenirs.",
   "memory.tooLongInList": "Non enregistré. Le souvenir qui commence par « {begins} » contient {count} caractères, et un souvenir peut en avoir {limit} au maximum. Raccourcissez-le ou divisez-le en plusieurs souvenirs. Rien n'a été modifié.",

@@ -3024,6 +3024,7 @@
   "memory.modal.readOnly": "Solo lectura: el modo privado impide escribir en la memoria (sin rastros nuevos). La memoria existente solo se usa si «Memoria también en modo privado» está activado.",
   "memory.saved": "Memoria guardada",
   "memory.savedKeptNewer": "Memoria guardada. Se conservó lo añadido desde que la abriste ({count}).",
+  "memory.suggestionsLost": "El archivo con las sugerencias estaba dañado. Lo que no se podía leer se ha eliminado.",
   "memory.saveFailed": "No se pudo guardar: {message}",
   "memory.tooLong": "este texto tiene {count} caracteres y un recuerdo puede tener como máximo {limit}. Acórtalo o guárdalo como varios recuerdos.",
   "memory.tooLongInList": "No se ha guardado. El recuerdo que empieza por «{begins}» tiene {count} caracteres y un recuerdo puede tener como máximo {limit}. Acórtalo o divídelo en varios recuerdos. No se ha cambiado nada.",
