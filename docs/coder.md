@@ -156,6 +156,18 @@ type `/plan`. The agent can then only read, until you answer its plan:
 | **Approve and auto-run** | `a` | It changes files and runs commands for this task without asking, then runs the project's check, if there is one |
 | **Send back** | `n`, or your changes as text | It stays in plan mode and revises the plan |
 
+### Run nothing
+
+Press **run nothing** under the message box, or type `/run-nothing`, and the coder reads and changes files but starts no command and no
+test until you turn it off again. That also holds for the tests LocaLM runs by itself, for sub-agents and for the next tasks of the
+conversation, whatever was approved before. The last line of a task then says `not tested: "run nothing" is on`.
+
+- A hook of your project still runs before a change, but not after one.
+- A tool of an MCP server or a plugin asks each time, since LocaLM cannot see what it starts.
+- A task with a goal does not start, because the goal needs its command.
+
+For a single task in the terminal: `localm coder --run-nothing "TASK"`.
+
 ### Change direction or stop
 
 - **Page:** a message you send while the agent works is delivered at its next step. **Stop** halts it.
@@ -593,6 +605,7 @@ In the terminal:
 | `/cwd`, `/cd PATH` | Shows or changes the project folder |
 | `/reindex` | Reads the project's file list again |
 | `/plan [on\|off]` | Plan mode |
+| `/run-nothing [on\|off]` | [Starts no command and no test](#run-nothing) |
 | `/approve` | Turns auto-approve on or off |
 | `/verbose` | Turns full tool output on or off |
 | `/changes`, `/diff [PATH]` | Changed files, and the differences |

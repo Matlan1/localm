@@ -829,7 +829,7 @@ class _PersistenceMixin:
         self.set_todos(normalize_todos(data.get("todos")))
         if data.get("plan_mode") is True and "exit_plan_mode" not in self.disabled_tools:
             self._plan_mode = True
-        self._run_nothing = data.get("run_nothing") is True
+        self._run_nothing = self._run_nothing or data.get("run_nothing") is True
         self._read_outside = data.get("read_outside") is not False or (
             self._read_outside and self._keeps_something())
         self._restore_activated_tools(data.get("activated_tools"))
