@@ -23,6 +23,11 @@ VALUES = {
     "'; '.join(parts)": ("restored a (1 lines); restored b (2 lines)",), "'; '.join(failures)": ("FAILED to restore c: locked",),
     "mode": ("ask", "off"), "size": ("3.1",), "job.id": ("job_1",), "kept_stop_hint(job.id)": ("{kept_stop_hint}",), "command": ("localm bug-report",),
     "pulls": (_PULL, f"{_PULL}; {_PULL}", f"{_PULL}; {_PULL}; {_PULL}"),
+    "escape(want[:16])": ("be531024be531024",), "escape(expected[:16])": ("0123456789abcdef",), "escape(actual[:16])": ("0123456789abcdef",),
+    "escape(resolved.sha256[:16])": ("0123456789abcdef",), "escape(on_disk[:16])": ("0123456789abcdef",), "escape(why)": ("",),
+    "escape(expected)": ("be531024" * 8, "--sha256 (be531024be531024\u2026)"), "tool.version": ("3.12.4",), "VERSION_TIMEOUT": ("30",),
+    "len(raw)": ("41000",), "len(kept)": ("32000",), "omitted": ("9000",), "step": ("Pull again with --redownload to replace it.",),
+    "_gap_sentence(plat, backend)": (" stable-diffusion.cpp publishes no SYCL (Intel) build; the Vulkan build (--backend vulkan) runs on that GPU.",),
     "why": ("D:\\my b\u00fccher: the indexed folder is not available (deleted, unmounted, or unreadable)",),
 }
 _AT_MOST = 12

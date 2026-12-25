@@ -4,15 +4,17 @@
 
 test_server_texts_have_a_remedy.py finds "localm <command>"; this finds what stands without it.
 The page's list, static/app/remedies.js, has to take it out. tests/data/server_switches_terminal.json
-counts, per file, the sentences that never reach the page (help and output of the terminal, log
-files, MCP, argument lists). A number may only change with a look at where the new sentence is shown."""
+counts, per file, those that never reach the page (help and output of the terminal, log files,
+argument lists) and the pieces of a sentence that test_server_texts_are_swapped_whole.py has whole. A number may only change with a look at where the new sentence is shown."""
 import json
 import re
 from pathlib import Path
 
 import pytest
 
-from tests.test_server_texts_have_a_remedy import SHOWN_AS_JOB, TERMINAL, swapped, texts
+from tests.test_server_texts_have_a_remedy import (
+    _NAMED, CHECKS, LOAD, PARTS, REASONS, SHOWN_AS_JOB, TERMINAL, UPDATES, swapped, texts,
+)
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -20,10 +22,19 @@ SWITCH = re.compile(r"(?:^|[\s(\"'`\[])--[a-z][a-z-]+|\bcommand line\b|\bin (?:a
 KNOWN = json.loads((Path(__file__).parent / "data" / "server_switches_terminal.json").read_text(encoding="utf-8"))
 
 
+def as_shown(text):
+    """*text* after every list of the page: a sentence stands in the one of the place that shows it."""
+    for _, said in (*CHECKS, *REASONS, *UPDATES, *PARTS, *LOAD):
+        text = said.sub("", text)
+    return swapped(text)
+
+
 def left_over(source):
-    """The sentences of *source*, two words or more, that name a switch after the page's swap."""
+    """The sentences of *source*, two words or more, that name a switch after the page's swap. One that
+    names "localm <command>" is counted by test_server_texts_have_a_remedy.py."""
     return [f"{line}: {' '.join(versions[0].split())}" for line, versions in texts(source)
-            if " " in versions[0].strip() and SWITCH.search(versions[0]) and all(SWITCH.search(swapped(v)) for v in versions)]
+            if " " in versions[0].strip() and not _NAMED.search(versions[0]) and SWITCH.search(versions[0])
+            and all(SWITCH.search(as_shown(v)) for v in versions)]
 
 
 def open_switches():
@@ -52,6 +63,7 @@ def test_no_new_server_text_names_a_switch():
     ('x = "Trust them with /hooks trust."', 1),
     ('x = "Pull again with --redownload to replace it."', 0),
     ('x = ["--port", "80"]', 0),
+    ('x = "Run localm serve --port 80 again."', 0),
     ('x = "a long -- wide -- list of D:/hooks/a"', 0),
     ('def f():\n    "Takes --input."', 0)])
 def test_a_planted_switch_is_found(source, count):
