@@ -260,8 +260,11 @@ class TestPage:
             (one,) = client.get("/api/models/pulls/interrupted", headers=headers).json()["downloads"]
             assert "Permission denied" in " ".join(one["held"])
             return " ".join(one["held"])
-        assert tmp_path.name in said({})
-        assert tmp_path.name not in said(self._writer())
+        folder = str(tmp_path / "models")
+        written = (folder, folder.replace("\\", "\\\\"))
+        assert any(w in said({}) for w in written)
+        limited = said(self._writer())
+        assert not any(w in limited for w in written) and "old.ckpt" in limited
 
     def test_a_held_file_can_be_deleted(self, page, site, tmp_path):
         client, _started = page
