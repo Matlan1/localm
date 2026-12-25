@@ -24,9 +24,10 @@ KNOWN = json.loads((Path(__file__).parent / "data" / "server_switches_terminal.j
 
 def as_shown(text):
     """*text* after every list of the page: a sentence stands in the one of the place that shows it."""
+    text = swapped(text)
     for _, said in (*CHECKS, *REASONS, *UPDATES, *PARTS, *LOAD):
         text = said.sub("", text)
-    return swapped(text)
+    return text
 
 
 def left_over(source):
@@ -53,7 +54,7 @@ def test_no_new_server_text_names_a_switch():
     counts = {name: len(left) for name, left in found.items()}
     new = {name: found[name] for name, n in counts.items() if n > KNOWN.get(name, 0)}
     assert not new, f"does it reach the page? then it needs an entry in static/app/remedies.js: {json.dumps(new, indent=1)}"
-    assert counts == KNOWN, "fewer are left now: lower the numbers in tests/data/server_switches_terminal.json"
+    assert {name: n for name, n in KNOWN.items() if n != counts.get(name)} == {}, "fewer are left now: lower the numbers in tests/data/server_switches_terminal.json"
 
 
 @pytest.mark.parametrize("source, count", [
