@@ -32,7 +32,7 @@ _HINT_RE = re.compile(
     re.IGNORECASE)
 
 _QUOTED_RE = re.compile(
-    r"```.*?(?:```|\Z)|^[ \t]*>.*$|\"[^\"]{40,}\"|\u201c[^\u201d]{40,}\u201d|\u201e[^\u201c\u201d]{40,}[\u201c\u201d]|\u00ab[^\u00bb]{40,}\u00bb",
+    r"```.*?(?:```|\Z)|^[ \t]*>[^\n]*$|\"[^\"]{40,}\"|\u201c[^\u201d]{40,}\u201d|\u201e[^\u201c\u201d]{40,}[\u201c\u201d]|\u00ab[^\u00bb]{40,}\u00bb",
     re.DOTALL | re.MULTILINE)
 _PASTED = "[text by somebody else]"
 # Remember words in the line above a list or a text: it is the person's own.

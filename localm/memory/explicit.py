@@ -597,25 +597,28 @@ def _ends_there(text: str, m: re.Match) -> bool:
         return True
     before = text[max(m.start() - 20, 0):m.start()].removesuffix(" ")
     after = text[m.end():m.end() + 14].lstrip()
-    if _DAY_RE.search(before) and _MONTH_RE.match(after):
-        return False
-    following = text[m.end():m.end() + 200].lstrip()
-    month = _SHORT_MONTH_RE.search(before)
-    if not (_OPENS_SENTENCE_RE.match(following) or _LATER_TASK_RE.match(following) or _opens_request(following)) and (
-            _ORDINAL_RE.search(before) or _is_initial(text, m) and (after[:1].isupper() or after[:1].isalpha() and after[1:2] == ".")
-            or month and (after[:1].isdigit() or month.group(1))
-            or _SHORT_TITLE_RE.search(before) and after[:1].isupper()):
-        return False
-    if before.lower().endswith("str") and after[:1].isdigit():
-        return False
-    if _AVENUE_RE.search(before) and (after[:1].isdigit() or after[:1].isupper() and before[-2:].lower() == "av"):
-        return False
-    if _TITLE_RE.search(before) and after[:1].isupper():
+    first = after[:1]
+    if first.islower():
         following = text[m.end():m.end() + 200].lstrip()
-        if not (_LATER_TASK_RE.match(following) or _opens_request(following)):
+        return not _is_abbreviation(before) and bool(_LATER_TASK_RE.match(following) or _ASKS_NEXT_RE.match(following))
+    if _is_abbreviation(before):
+        return False
+    if first.isdigit():
+        if before.lower().endswith("str") or _AVENUE_RE.search(before) or _SHORT_MONTH_RE.search(before):
             return False
-    return not _is_abbreviation(before) and not (after[:1].islower() and not _LATER_TASK_RE.match(following)
-                                                 and not _ASKS_NEXT_RE.match(following))
+    elif first.isupper():
+        if _DAY_RE.search(before) and _MONTH_RE.match(after) or before[-2:].lower() == "av" and _AVENUE_RE.search(before):
+            return False
+        if _TITLE_RE.search(before):
+            following = text[m.end():m.end() + 200].lstrip()
+            if not (_LATER_TASK_RE.match(following) or _opens_request(following)):
+                return False
+    month = _SHORT_MONTH_RE.search(before)
+    if (_ORDINAL_RE.search(before) or month and month.group(1) or first.isupper() and _SHORT_TITLE_RE.search(before)
+            or _is_initial(text, m) and (first.isupper() or first.isalpha() and after[1:2] == ".")):
+        following = text[m.end():m.end() + 200].lstrip()
+        return bool(_OPENS_SENTENCE_RE.match(following) or _LATER_TASK_RE.match(following) or _opens_request(following))
+    return True
 
 
 def _sentences(para: str) -> Iterator[str]:
