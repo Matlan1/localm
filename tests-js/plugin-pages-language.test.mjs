@@ -89,11 +89,11 @@ test("the Browser page's buttons and status line follow a language switch", asyn
 
   await switchTo(win, "de");
 
-  assert.equal(status.textContent, "Es konnte kein Browser geöffnet werden.");
+  assert.equal(status.textContent, "Es ließ sich kein Browser öffnen.");
   assert.ok(status.classList.contains("browser-status-error"), "still shown as a refusal");
   assert.equal(go.textContent, "Öffnen");
   assert.equal(go.title, "Einen Browser mit dieser Adresse öffnen");
-  assert.equal(view.querySelector("img.browser-frame").alt, "Live-Ansicht des automatisierten Browsers");
+  assert.equal(view.querySelector("img.browser-frame").alt, "Bild des Browsers, den das Modell bedient");
 });
 
 test("a sidebar group name follows a language switch", async () => {

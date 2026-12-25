@@ -81,7 +81,7 @@ facts from one person's chat can end up in the memory of another.
 - It does not change a fact you typed, and removes one only when memory is full (see [Limits](#limits)). If it finds a contradiction,
   you get a **suggested correction** in `/memory`. Choose **Apply** or **Keep as is**. A suggestion you turned down is not shown again
   in the same words.
-- To start it at once, press **Synthesize now** in `/memory`. This reads the chat on the screen.
+- To start it at once, press **Learn from conversations now** in `/memory`. This reads the chat on the screen.
 - To run it on a schedule, install the Jobs plugin and add a [job](jobs.md):
 
   ```bash

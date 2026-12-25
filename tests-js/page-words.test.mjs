@@ -21,7 +21,7 @@ const read = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url), "
 const { words, quoted, except } = read("page-words.json");
 const open = read("page-words-open.json");
 // Entries of page-words-open.json. The number only gets smaller.
-const OPEN_AT_MOST = 606;
+const OPEN_AT_MOST = 452;
 const LANGS = ["en", "de", "es", "fr"];
 const CATALOGS = { en: I18N_EN, ...Object.fromEntries(LANGS.slice(1).map((lang) =>
   [lang, read(`../localm/plugins/gui/static/i18n/${lang}.json`)])) };

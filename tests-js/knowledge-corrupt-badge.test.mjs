@@ -87,10 +87,10 @@ test("corrupt and re-embed badges can both show at once, distinctly", async () =
   const corruptBadge = table.querySelector(".corrupt-badge");
   const retrievalBadge = table.querySelector(".retrieval-badge");
   assert.ok(corruptBadge, "the corrupt badge is rendered");
-  assert.ok(retrievalBadge, "the re-embed badge is rendered alongside it");
+  assert.ok(retrievalBadge, "the badge about the search is rendered alongside it");
   assert.notEqual(corruptBadge, retrievalBadge, "the two badges are distinct nodes");
   assert.equal(corruptBadge.textContent, "index damaged");
-  assert.equal(retrievalBadge.textContent, "re-embed needed");
+  assert.equal(retrievalBadge.textContent, "compute the search anew");
   assert.equal(corruptBadge.parentElement, retrievalBadge.parentElement,
     "both badges live in the same retrieval cell");
   assert.ok(table.querySelector("button.corrupt-fix"), "the repair button is offered");
