@@ -843,10 +843,10 @@ def test_every_group_of_reasons_has_its_words_on_the_page():
 
 def test_the_parts_a_page_gets():
     red = Said("a in t.py (was already failing before this task)", tests=["a"], old=True, stale=False)
-    ended = decide(Facts(red=(red,), cut="stopped", deleted=("t.py",), not_tested=reason("uncovered", "a", "b", "c", "d")))
+    ended = decide(Facts(red=(red,), cut="stopped", deleted=("t.py",), named=("u.py:2",), not_tested=reason("uncovered", "a", "b", "c", "d")))
     assert ended.tests() == {
         "red": [{"tests": ["a"], "old": True, "stale": False}], "cut": True, "gone": ["t.py"], "weaker": [],
-        "passed": False, "answer": "", "left": [], "no_job": False, "why": {"text": "no test found for a, b, c", "group": "uncovered", "names": ("a", "b", "c", "d")}}
+        "passed": False, "answer": "", "left": [], "named": ["u.py:2"], "no_job": False, "why": {"text": "no test found for a, b, c", "group": "uncovered", "names": ("a", "b", "c", "d")}}
     assert decide(Facts()).tests()["why"] is None
 
 

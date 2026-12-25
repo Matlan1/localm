@@ -114,18 +114,20 @@ def lease_keys(cfg: Optional[dict] = None, *, device: Optional[str] = None,
     """The lease keys of a load under config *cfg* (default: the current
     config). Empty for a CPU-only load (*device* ``"cpu"`` or *n_gpu_layers*
     0); ``gpu<i>`` for each non-negative integer in ``gpu_split_indices``,
-    sorted; otherwise, or when llama.cpp can use none of them, ``(ALL_DEVICES,)``."""
+    sorted; otherwise, or when llama.cpp can use none of them, ``(ALL_DEVICES,)``.
+    The current config is brought up to the cards first (``settle_gpu_choice``)."""
     if isinstance(device, str) and device.strip().lower() == "cpu":
         return ()
     if n_gpu_layers == 0:
         return ()
+    from localm.discover import llama_settings, settle_gpu_choice
     if cfg is None:
         from localm.config import load_config
+        settle_gpu_choice()
         cfg = load_config()
     raw = cfg.get("gpu_split_indices") if isinstance(cfg, dict) else None
     if isinstance(raw, (list, tuple)):
         idx = sorted({i for i in raw if type(i) is int and i >= 0})
-        from localm.discover import llama_settings
         if idx and llama_settings(cfg, ask=True).get("gpu_split_indices"):
             return tuple(f"gpu{i}" for i in idx)
     return (ALL_DEVICES,)

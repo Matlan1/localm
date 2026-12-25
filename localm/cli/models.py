@@ -2690,6 +2690,8 @@ def gpus_cmd():
 
     from .. import discover, gpu_usage
 
+    for line in discover.gpu_choice_lines():
+        console.print(f"[yellow]![/yellow]  {escape(line)}")
     cfg = load_config()
     # main_gpu_index/gpu_split_indices are schema-validated to an int / list of
     # ints, so `configured`/`split` below are numeric and printed unescaped: an

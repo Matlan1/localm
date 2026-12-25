@@ -50,7 +50,7 @@ EmbedFn = Callable[[list[str]], list[list[float]]]
 MAX_CANDIDATES = 20         # cap facts per run (a noisy/hostile session can't flood)
 CONFIDENCE_FLOOR = 0.5      # discard low-confidence extractions (hallucinations)
 DEDUP_RATIO = 0.85          # candidates this similar collapse to one
-NEAR_DUP_RATIO = 0.90       # candidate ~= existing -> NO_OP without an LLM call
+NEAR_DUP_RATIO = 0.90       # candidate ~= existing, same words -> NO_OP without an LLM call
 # Textual similarity (difflib ratio) below this -> treat as a new fact (ADD),
 # above -> ask the model ADD/UPDATE/DELETE/NO_OP. Set at 0.7, not lower: short
 # facts share a "User ..." stem that inflates the ratio, so a lower gate sends
@@ -407,9 +407,20 @@ def _single_facts(raw: str) -> Optional[list]:
     return found or None
 
 
+#: Words that change nothing about what a fact says.
+_ARTICLES = frozenset("the a an der die das den dem ein eine einen einem einer le la les un une el los las una".split())
+
+
+def _same_words(one: str, other: str) -> bool:
+    """Whether two facts have the same words in the same order, whatever their case,
+    punctuation and articles: "lives in Bern" and "lives in Berlin" do not."""
+    first, second = ([w for w in re.findall(r"\w+", text.lower()) if w not in _ARTICLES] for text in (one, other))
+    return first == second
+
+
 def _is_dup(text: str, existing: list[str], ratio: float = DEDUP_RATIO) -> bool:
     lo = text.lower()
-    return any(SequenceMatcher(None, lo, e.lower()).ratio() > ratio for e in existing)
+    return any(_same_words(text, e) and SequenceMatcher(None, lo, e.lower()).ratio() > ratio for e in existing)
 
 
 _EPISODE_PROMPT = (
@@ -760,7 +771,7 @@ def _decide_changeset(store: MemoryStore, snapshot: list, candidates: list,
                 semantic_hit = True
         if matched is None or (ratio < MATCH_THRESHOLD and not semantic_hit):
             decision = "ADD"
-        elif ratio > NEAR_DUP_RATIO:
+        elif ratio > NEAR_DUP_RATIO and _same_words(text, matched.text):
             decision = "NO_OP"                    # deterministic dedupe, no LLM
         else:
             decision, conf2 = _decide(complete, text, matched.text)

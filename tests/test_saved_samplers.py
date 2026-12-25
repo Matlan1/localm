@@ -317,7 +317,8 @@ def test_a_chat_job_gets_them_and_memory_does_not(home):  # noqa: F811
     engine = _engine()
     with patch.object(webtool, "web_enabled", lambda: False):
         assert webtool.run_chat_with_web(engine, "hi") == "ok"
-    assert engine.chat_stream.call_args.kwargs == {"samplers": DRY, "min_p": 0.1}
+    sent = dict(engine.chat_stream.call_args.kwargs)
+    assert callable(sent.pop("on_status")) and sent == {"samplers": DRY, "min_p": 0.1}
     background_complete(engine, "remember this")
     assert not {"samplers", "min_p"} & set(engine.chat_stream.call_args.kwargs)
 

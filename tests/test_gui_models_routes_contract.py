@@ -707,11 +707,12 @@ class TestGpus:
         monkeypatch.setattr("localm.discover.list_gpus", probe_double(gpus))
         monkeypatch.setattr("localm.config.load_config",
                             lambda: {"main_gpu_index": 0, "gpu_split_indices": [0, 1],
-                                     "gpu_split_ratios": [3, 1]})
+                                     "gpu_split_ratios": [3, 1], "gpu_choice_follows": "card"})
         with TestClient(harness.app) as c:
             data = c.get("/api/gpus").json()
         assert data == {"gpus": gpus, "probe_status": GPU_PROBE_OK,
-                        "main_gpu_index": 0, "gpu_split_indices": [0, 1], "gpu_split_ratios": [3, 1]}
+                        "main_gpu_index": 0, "gpu_split_indices": [0, 1], "gpu_split_ratios": [3, 1],
+                        "gpu_choice_follows": "card"}
 
     def test_inconclusive_probe_is_labelled(self, harness, monkeypatch):
         monkeypatch.setattr("localm.discover._native_gpu_index_space_is_opaque", lambda: False)

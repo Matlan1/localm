@@ -95,6 +95,9 @@ class Message(BaseModel):
     # anew, or for the next round of a web search. The memory does not learn from it
     # twice. Request-only and optional.
     again: Optional[bool] = Field(default=None, exclude=True)
+    # On the last user message: the names (``turn``) under which the page stores the
+    # messages that are answered now, a list of up to 20 texts. Anything else is ignored.
+    turns: Any = Field(default=None, exclude=True)
 
     @field_validator("role", mode="before")
     @classmethod
@@ -534,6 +537,12 @@ LOAD_DEGRADED_STATUS = ("'{model}' runs partly from disk or the CPU ({offloaded}
 WINDOW_SHORT_STATUS = ("The context window could not grow: it holds {have} tokens "
                        "and this request wanted {wanted}; free memory or pick a "
                        "smaller model for a longer one")
+
+
+# Follows an answer that ended because its context window could not grow, where
+# the client gets the answer as plain text only.
+CUT_SHORT_NOTE = ("(This answer was cut short: there was not enough free memory for a "
+                  "larger context window.)")
 
 
 def load_degraded_status(model: str, offloaded, total,

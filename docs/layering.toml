@@ -102,7 +102,7 @@ name = "platform"
 role = "The host as localm sees it, built on the foundation alone: identity and keys, the audit and session mode, TLS and the verified HTTPS opener, network policy, DNS pinning, naming, the port multiplexer, peer routing, the self client, instance discovery, the listening-port reader, hardware and VRAM facts, native-app, shell and Windows console integration, the install ledger, the settings schema, the model metadata and rag stores, failure reporting and its log digest, replacing an installed folder, the Microsoft Visual C++ runtime check and Microsoft's installer for it on Windows, keeping native library output off the console."
 units = [
     "auth", "audit", "tls", "http_ssl", "netpolicy", "netpin", "netname", "portmux",
-    "peer_routing", "selfclient", "instances", "listeners", "gpu_usage", "hwdetect", "linux_gpus",
+    "peer_routing", "selfclient", "instances", "listeners", "gpu_usage", "gpu_choice", "hwdetect", "linux_gpus",
     "cpu_backend_select", "_torch_gpu_probe", "vram", "appface", "install_manifest", "uv_tool", "update_package", "pyinstall",
     "globalcmd", "winconsole", "settings_schema", "model_meta", "rag",
     "bugreport", "folder_swap", "vc_runtime", "native_stdio",

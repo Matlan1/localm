@@ -569,6 +569,21 @@ def test_a_fact_that_became_long_meanwhile_is_left_alone(open_store, learns):
     assert _texts(open_store())[0] == LEASE.strip()
 
 
+def test_a_fact_that_differs_in_a_name_is_not_taken_for_the_same(open_store, learns):
+    store = open_store()
+    store.add(MemoryRecord(text="The user lives in Berlin.", source="synth"))
+    out, asked = _learn(store, ["The user lives in Bern."], "UPDATE")
+    assert (out["updated"], len(asked), _texts(open_store())) == (1, 2, ["The user lives in Bern."])
+    out, asked = _learn(store, ["User lives in Bern"], "UPDATE")
+    assert (out["noop"], len(asked)) == (1, 1)
+
+
+def test_two_learned_facts_that_differ_in_a_name_are_both_kept(open_store, learns):
+    store = open_store()
+    out, _ = _learn(store, ["The user worked in Berlin.", "The user worked in Bern."], "ADD")
+    assert out["added"] == 2
+
+
 def test_a_suggestion_about_a_long_fact_is_neither_kept_nor_applied(open_store):
     store = open_store()
     fact = store.add(MemoryRecord(text="I live in Berlin.", source="user"))

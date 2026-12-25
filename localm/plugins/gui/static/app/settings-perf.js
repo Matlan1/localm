@@ -7,7 +7,7 @@
 
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
 import { iconEl } from "./icons.js";
-import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatNotAllowedText, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, connectStore, currentConv, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedText, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshCtxLimit, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
+import { COMPACT_KEEP, addMessageRow, audioPart, chat, chatBusy, chatNotAllowedText, chatParams, chatSurfaceHeaders, claimQueued, compactConversation, connectStore, currentConv, elideAudioForWire, elideImagesForWire, hydrateConversation, isToolEvent, latestTurnHasAudio, latestTurnIsAudioOnly, lsSetScoped, markNotSent, markRefusedBy, maybeCompactConversation, memorySavedText, modelCannotHearAudio, modelReadsImages, mountStatusIndicator, msgAudioClips, msgImages, msgText, newConvId, newConversation, newToolEvent, noteLabel, persistChatParams, pinnedModelName, queuedDone, refreshCtxLimit, refreshWebPolicy, removeStatusIndicator, renderChat, renderConvList, resolvePinnedModel, returnComposer, saveConversations, saveDraftsSoon, scopedKeyPrivate, setConversationPin, showPinnedGone, syncChatRights, syncPinModelToggle, takeComposer, titleFromText, titleIsAutomatic, unclaimQueued, updateStatusIndicator, webAccessOn, wireHasImageAndAudio, wireParts } from "./chat.js";
 import { $, GIB, TOOL_CALL_DELIM, authHeaders, autoGrow, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, promptText, readSSE, refreshPreviewButtons, renderMarkdown, revealFilledAdvanced, safeStorageGet, setCanvasNavigationAllowed, setPreviewAllowed, splitThink, streamJob, stripAsrPrefix, stripThink, toast } from "./helpers.js";
 import { fitTable } from "./table-fit.js";
 import { currentLanguage, hasKey, onLanguageReload, pluginLabel, t, tn } from "./i18n.js";
@@ -481,6 +481,7 @@ export async function refreshMainGpuSelector() {
     const current = typeof data.main_gpu_index === "number" ? data.main_gpu_index : 0;
     sel.value = String(current);
     sel.disabled = data.index_space === "nvidia-smi" || data.index_space === "driver";
+    $("perf-gpu-follows").value = data.gpu_choice_follows || "card";
     row.hidden = false;
     syncIndexSpaceHint(data.index_space ?? null);   // after row.hidden - it reads it
   } catch {
@@ -493,15 +494,15 @@ export async function refreshMainGpuSelector() {
  *  saves on its own instead of waiting for the shared Apply button), then
  *  populate it. */
 export function setupMainGpuSelector() {
-  const sel = $("perf-main-gpu");
+  const sel = $("perf-main-gpu"), follows = $("perf-gpu-follows");
   if (!sel) return;
-  sel.onchange = async () => {
-    const idx = Number(sel.value);
-    if (!Number.isInteger(idx) || idx < 0) return;   // options are always valid indices
+  sel.onchange = follows.onchange = async (e) => {
+    const idx = Number(sel.value), main = e.target === sel;
+    if (main && (!Number.isInteger(idx) || idx < 0)) return;   // options are always valid indices
     try {
       const r = await fetch("/v1/config", {
         method: "PATCH", headers: authHeaders(),
-        body: JSON.stringify({ main_gpu_index: idx }),
+        body: JSON.stringify(main ? { main_gpu_index: idx } : { gpu_choice_follows: follows.value }),
       });
       if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
       toast(t("settings.perf.savedNextLoad"));
@@ -2828,7 +2829,7 @@ export function reconcileActiveView() {
 
 /* ---- assistant memory ---- */
 
-export const memory = { items: [], writable: false, recall: false, limit: 500, corrections: [],
+export const memory = { items: [], writable: false, recall: false, learning: "", limit: 500, corrections: [],
                          canDownloadEmbedder: false, embedderMissing: null,
                          embedderPartial: 0, embedderBytes: 0 };
 
@@ -2846,6 +2847,7 @@ export async function refreshMemory(isCurrent = () => true) {
     memory.recall = !!data.recall;
     // The characters one memory can have.
     memory.limit = data.limit || 500;
+    memory.learning = data.learning || "";
     // Pending supersede proposals: the system spotted a later statement that
     // contradicts a saved fact but never auto-overwrites it.
     memory.corrections = Array.isArray(data.corrections) ? data.corrections : [];
@@ -3327,6 +3329,11 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     const sent = messages.findLast((m) => m.role === "user" && !m.origin && (m.own === undefined || m.own.length));
     if (sent) sent.again = true;
   }
+  // The names of the messages this request answers.
+  const answered = conv.messages.slice(0, lastOwn + 1).findLastIndex((m) => m.role === "assistant") + 1;
+  const turns = conv.messages.slice(answered, lastOwn + 1).filter((m) => m.turn && !m.refused).map((m) => m.turn);
+  const asks = messages.findLast((m) => m.role === "user" && !m.origin && (m.own === undefined || m.own.length));
+  if (asks && turns.length && !conv.tabOnly) asks.turns = turns.slice(-20);
   // Spans go on the wire in Unicode code points, which is how the server
   // indexes content, not in UTF-16 units.
   for (const m of messages) {
@@ -4415,8 +4422,9 @@ export async function dispatchChatTurn(conv, text, attachments = [], docs = [], 
   }
   const continues = typeof content === "string" && !(docs && docs.length) &&
     isContinueRequest(text) && lastReplyIndex(conv) >= 0;
+  // turn: the name of this message, by which the memory finds it in the saved chat.
   conv.messages.push(continues ? { role: "user", content, continues: true }
-                               : { role: "user", content });
+                               : { role: "user", content, turn: newConvId() });
 
   if (isFirstMessage && titleIsAutomatic(conv)) {
     conv.title = titleFromText(text) ||

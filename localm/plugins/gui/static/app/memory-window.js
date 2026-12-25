@@ -5,7 +5,7 @@
 
 import { addMemoryMarks, currentConv, memoryMarks, saveConversations } from "./chat.js";
 import { $, authHeaders, cancelJob, el, openModal, streamJob, toast } from "./helpers.js";
-import { currentLanguage, t, tn } from "./i18n.js";
+import { currentLanguage, hasKey, t, tn } from "./i18n.js";
 import { iconEl } from "./icons.js";
 import { pageText } from "./remedies.js";
 import { memory, memoryConversation, memoryRefusal, privateChatHeader, refreshMemory } from "./settings-perf.js";
@@ -638,6 +638,15 @@ function newNode(w) {
   return row;
 }
 
+/** The line that says what LocaLM learns from by itself, or why it does not; null in privacy
+ *  mode and with the memory switched off, where the window says so in a line of its own. */
+function learningNode() {
+  if (!memory.writable || !memory.recall || !hasKey("memory.learning." + memory.learning)) return null;
+  const line = el("p", "mem-intro", t("memory.learning." + memory.learning));
+  line.id = "mem-learning";
+  return line;
+}
+
 /** Draws the window *w* from `memory` and its own state. The boxes for typing, the place in
  *  the list and the focus stay as they are. */
 function draw(w) {
@@ -656,6 +665,7 @@ function draw(w) {
       main(t("memory.window.keepWriting"), () => { w.leaving = false; draw(w); }, "stay"),
       other(t("memory.window.discard"), closeWindow, "discard")], "mem-unsaved"),
     el("p", "mem-intro", t("memory.window.intro")),
+    learningNode(),
     !memory.writable && el("p", "mem-privacy", t(memory.recall ? "memory.window.privacyGiven" : "memory.window.privacyNotGiven")),
     memory.writable && !memory.recall && el("p", "mem-privacy", t("memory.window.recallOff")),
     offerNode(w), headNode(w), w.noteNode,

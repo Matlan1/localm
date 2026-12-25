@@ -212,6 +212,14 @@ The agent can start long-running commands such as a development server. They sto
 job opens a network port, a line in the conversation shows its address, with **Keep running** and **Stop**. Your answer counts for this
 job, for this session or always in this project. The line also tells you when the server has ended or could not be fully stopped.
 
+A start script that starts a server and ends leaves that server running. It counts as the job: it has its line, and **Stop** or the
+end of the session ends it.
+
+- The same holds for a build server that a build leaves behind, such as the one of Gradle. **Keep running** spares it.
+- A browser window that opened for you stays.
+- LocaLM cannot find a program that runs under another service (`docker run -d`) or with more rights than LocaLM. Nor one that
+  drops the environment variable `STARTED_BY_LOCALM` once the script that started it has ended.
+
 In a session, use the **bg** button or `/bg`. From any terminal:
 
 ```bash
@@ -257,6 +265,9 @@ On the page, the last line of a task says what the tests say:
 - `Task ended, the answer broke off`, for a question. When work was done all the same, the task counts as finished and the line says both.
 - `Task ended, edits never made: src/report.cc:7,11`. The agent sent several edits at once, one did not fit, so none was made. LocaLM asks
   it once about those that are still missing, and this line names the places that still have their old text after that.
+- `Task finished, old name still at: Log.cs:7`. An edit renamed or removed a function, method or class, and other files still use
+  the old name. The agent is told after each edit and asked once before the end. This line names the places that surely mean it, for you to decide.
+  When edits are only collected as a patch, the agent is not told after each edit.
 
 It goes by the test runs of the task, not by the words of the answer. When tests fail, the line has a **Keep fixing** button. In a
 terminal session LocaLM asks `Keep fixing? [y/N]` instead.

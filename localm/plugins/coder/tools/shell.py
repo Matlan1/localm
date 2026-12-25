@@ -693,7 +693,11 @@ def _job_lifetime_lines(st: dict) -> list[str]:
     ports = [p for p in st.get("ports") or [] if isinstance(p, dict)]
     if ports:
         lines.append("<ports>" + ", ".join(_port_text(p) for p in ports) + "</ports>")
-    if st.get("state") == "running":
+    left = st.get("state") != "running" and st.get("left")
+    if left:
+        lines.append("<still_running>the command has ended, a program it started still runs; "
+                     "kill_shell_job stops it</still_running>")
+    if left or st.get("state") == "running":
         if st.get("disposition") == "keep":
             lines.append("<lifetime>kept: the user chose to keep it running until "
                          "the localm server stops</lifetime>")
