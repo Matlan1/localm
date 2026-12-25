@@ -55,7 +55,7 @@ def test_a_test_that_passed_alone_is_no_failure_and_no_proof(rust):
     red = rust.tests.open_reds()[0]
     rust.run(_cargo("tests::adds ok"), command="cargo test adds")
     assert not rust.tests.open_reds() and not rust.proven()
-    assert _why(rust) == "tests::adds failed and then passed, but the whole test run was not repeated"
+    assert _why(rust) == "tests::adds failed, then passed alone; the whole test run was not repeated"
     assert red in rust.tests.to_rerun()[0]
     rust.run(_cargo("tests::adds ok", "tests::subs ok"), command="cargo test")
     assert rust.proven() and not _why(rust).startswith("tests::adds")
@@ -87,7 +87,7 @@ def test_a_run_elsewhere_or_of_another_test_says_nothing_about_it(rust, command,
     ("pytest -v -k x", "test_a.py::test_x PASSED [100%]\n==== 1 passed, 4 deselected in 0.1s ====\n")])
 def test_pytest_names_the_test_in_the_command_or_in_the_output(python, command, output):
     python.run(output, command=command)
-    assert not python.tests.open_reds() and "whole test run was not repeated" in _why(python) and not python.proven()
+    assert not python.tests.open_reds() and "the whole test run was not repeated" in _why(python) and not python.proven()
 
 
 @pytest.mark.parametrize("command, output", [
@@ -101,7 +101,7 @@ def test_pytest_did_not_show_that_the_test_passed(python, command, output):
 @pytest.mark.parametrize("file, red, command, green", [
     ("A.java", ("mvn test", "[ERROR] ATest.bad -- Time elapsed: 0.021 s <<< FAILURE!\nx\n[ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0\n"),
      "mvn test -Dtest=ATest#bad", "[INFO] Tests run: 1, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS\n"),
-    ("A.cs", ("dotnet test", "  Failed ATests.Bad [2 ms]\n  x\nFailed!  - Failed:     1, Passed:     1, Skipped:     0, Total:     2, Duration: 6 ms - x.dll (net10.0)\n"),
+    ("A.cs", ("dotnet test", "Determining projects to restore...\n  Failed ATests.Bad [2 ms]\n  x\nFailed!  - Failed:     1, Passed:     1, Skipped:     0, Total:     2, Duration: 6 ms - x.dll (net10.0)\n"),
      "dotnet test --filter FullyQualifiedName~ATests.Bad",
      "Passed!  - Failed:     0, Passed:     1, Skipped:     0, Total:     1, Duration: 6 ms - x.dll (net10.0)\n")])
 def test_maven_and_dotnet_name_the_test_in_the_command(tmp_path, monkeypatch, file, red, command, green):
@@ -109,7 +109,7 @@ def test_maven_and_dotnet_name_the_test_in_the_command(tmp_path, monkeypatch, fi
     project.run(red[1], code=1, command=red[0])
     assert project.tests.open_reds()
     project.run(green, command=command)
-    assert not project.tests.open_reds() and "whole test run was not repeated" in _why(project)
+    assert not project.tests.open_reds() and "the whole test run was not repeated" in _why(project)
 
 
 def test_a_skipped_test_did_not_run_again(rust):
@@ -128,17 +128,17 @@ def test_a_skipped_test_of_a_file_did_not_run_again(python):
 
 def test_a_test_that_is_gone_is_said(rust):
     rust.run(_cargo("tests::subs ok"), command="cargo test")
-    assert not rust.proven() and _why(rust) == "tests::adds failed before and is not among the tests any more"
+    assert not rust.proven() and _why(rust) == "tests::adds failed before and could not be found again"
     rust.run(_cargo("tests::subs ok"), command="cargo test")
     assert not rust.proven()
 
 
 @pytest.mark.parametrize("command, output", [
-    ("cargo test | tail -5", _cargo("tests::subs ok")), ("cargo test", _cargo("tests::subs ok", note="test tests::adds ... it adds\nok\n")),
+    ("cargo test | tail -5", _cargo("tests::subs ok")), ("cargo test", _cargo("tests::subs ok", note="test tests::adds ... it adds\nok\n").replace("1 passed", "2 passed")),
     ("cargo test", _cargo("tests::adds[2] ok", "tests::subs ok"))])
 def test_a_list_that_is_not_whole_makes_no_test_gone(rust, command, output):
     rust.run(output, command=command)
-    assert "any more" not in _why(rust)
+    assert "found again" not in _why(rust)
 
 
 def test_a_doc_test_that_moved_is_the_same_test(tmp_path, monkeypatch):
@@ -194,7 +194,7 @@ def test_a_test_script_that_only_checks_the_code_proves_nothing(tmp_path, monkey
     assert project.tests.open_reds()
     project.run("> eslint .\n", command="npm test")
     assert not project.tests.open_reds() and not project.proven()
-    assert _why(project) == "`npm test` runs no tests, only checks of the code"
+    assert _why(project) == "npm test only checks the code and runs no tests"
     _package(tmp_path, test="node all.js")
     project.run("> node all.js\n", command="npm test")
     assert "only checks" not in _why(project)
@@ -205,12 +205,14 @@ def test_a_test_script_that_only_checks_the_code_proves_nothing(tmp_path, monkey
     ({"test": "eslint .", "posttest": "mocha"}, False), ({"test": "echo done"}, False), ({"test": "npm run all"}, False), ({}, False)])
 def test_which_scripts_only_check_the_code(tmp_path, scripts, only):
     _package(tmp_path, **scripts)
-    assert only_checks("npm test", tmp_path) is only and not only_checks("npm test -- a", tmp_path)
+    assert only_checks("npm test", tmp_path) is only and only_checks("bun run test", tmp_path) is only
+    assert not only_checks("npm test -- a", tmp_path) and not only_checks("bun test", tmp_path)
 
 
 def test_an_editor_and_a_value_are_no_test_run():
     assert not [c for c in ("vim test.txt", "code tests/a.py", "python manage.py migrate --database test", "NODE_ENV=test node build.js",
-                            "npm run build --mode=test") if speaks_of_tests(c)]
+                            "npm run build --mode=test",
+                            "psql test", "gcc -o test main.c", "docker --context test ps") if speaks_of_tests(c)]
     assert all(map(speaks_of_tests, ("make test-integration", "task --silent test", "gulp --target test",
                                      "docker compose run --rm test", "bash -x run_tests.sh", "RAILS_ENV=test rake spec")))
 
@@ -232,4 +234,152 @@ def test_many_spaces_are_read_in_no_time(monkeypatch):
     ("1/2 x:good OK              0.01s\n2/2 x:bad  FAIL            0.01s\n\nOk:                1   \nFail:              1   \n", 1, 1, 0, True),
     (_cargo("a ok") + _cargo("b FAILED", "c FAILED"), 2, 1, 0, True)])
 def test_the_total_lines_of_the_tools(text, red, green, left, whole):
-    assert tuple(shown_tests(text))[2:] == (red, green, left, whole)
+    shown = shown_tests(text)
+    assert (shown.red, shown.green, shown.left, shown.whole) == (red, green, left, whole)
+
+
+def test_every_way_to_name_a_test_is_read():
+    shown = shown_tests("t/test_b.py::TestB::test_x <- base.py PASSED [ 50%]\n[gw0] [ 10%] FAILED t/test_c.py::test_y\nATest > c() SKIPPED\n")
+    assert (shown.passed, shown.failed, shown.skipped) == ({"t/test_b.py::TestB::test_x"}, {"t/test_c.py::test_y"}, {"ATest > c()"})
+
+
+_V = "==== {} in 0.1s ====\n"
+_RED_V = "test_a.py::test_x FAILED\ntest_a.py::test_y PASSED\nFAILED test_a.py::test_x - a\n" + _V.format("1 failed, 1 passed")
+_LOADER = "=" * 70 + "\nERROR: test_a (unittest.loader._FailedTest.test_a)\n" + "-" * 70 + "\nx\n\n" + "-" * 70 + "\nRan 1 test in 0.0s\n\nFAILED (errors=1)\n"
+_MAVEN = "[ERROR] ATest.bad -- Time elapsed: 0.021 s <<< FAILURE!\nx\n[ERROR] Tests run: 2, Failures: 1, Errors: 0, Skipped: 0\n"
+_ANY = {   # a run that is good in the end, or the words of the reason
+    "a file that did not load": ("a.py", "", ("pytest -v", 1, "ERROR test_a.py\n" + _V.format("1 error")),
+                                 ("pytest -v", 0, "test_a.py::test_x PASSED\n" + _V.format("1 passed"))),
+    "a file unittest did not load": (
+        "a.py", "", ("python -m unittest -v", 1, "test_a (unittest.loader._FailedTest.test_a) ... ERROR\n\n" + _LOADER),
+        ("python -m unittest -v", 0, "test_x (test_a.T.test_x) ... ok\n\n" + "-" * 70 + "\nRan 1 test in 0.0s\n\nOK\n")),
+    "a group of mocha": ("a.js", "", ("npm test", 1, "  Math\n    1) adds\n    \u2714 subs\n\n  1 passing (5ms)\n  1 failing\n\n"
+                                      "  1) Math\n       adds:\n     Error: x\n"),
+                         ("npm test", 0, "  Math\n    \u2714 adds\n    \u2714 subs\n\n  2 passing (5ms)\n")),
+    "a test expected to fail": ("a.py", "", ("pytest -v", 1, _RED_V),
+                                ("pytest -v", 0, "test_a.py::test_x XFAIL (k)\ntest_a.py::test_y PASSED\n" + _V.format("1 passed, 1 xfailed"))),
+    "an inherited test": ("a.py", "", ("pytest -vv", 1, "test_a.py::TestB::test_x <- b.py FAILED\nFAILED test_a.py::TestB::test_x - a\n"
+                                       + _V.format("1 failed")),
+                          ("pytest -vv", 0, "test_a.py::TestB::test_x <- b.py PASSED\n" + _V.format("1 passed"))),
+    "skipped in one crate, repaired in the other": (
+        "a.rs", "", ("cargo test --workspace", 101, _cargo("t::w ignored") + _cargo("t::w FAILED")),
+        ("cargo test --workspace", 0, _cargo("t::w ignored") + _cargo("t::w ok"))),
+    "a skip that was taken out": ("a.py", "", ("pytest -v", 1, _RED_V), ("pytest -v", 0, "test_a.py::test_x SKIPPED (l)\ntest_a.py::test_y PASSED\n"
+                                                                    + _V.format("1 passed, 1 skipped")),
+                                  ("pytest test_a.py", 0, _V.format("2 passed"))),
+    "a file written to try something": ("a.py", "", ("pytest -v", 1, _RED_V.replace("test_a.py", "test_tried.py")),
+                                        ("pytest -v", 0, "test_a.py::test_y PASSED\n" + _V.format("1 passed"))),
+    "a test in a folder": ("a.py", "could not be found again", ("pytest -v", 1, _RED_V.replace("test_a.py", "t/test_c.py")),
+                           ("pytest -v", 0, "t/test_c.py::test_y PASSED\n" + _V.format("1 passed"))),
+    "a skipped test and then a short output": (
+        "a.rs", "did not run again", ("cargo test", 101, _CARGO_RED), ("cargo test", 0, _cargo("tests::adds ignored", "tests::subs ok")),
+        ("cargo test 2>&1 | tail -3", 0, _cargo("tests::adds ignored", "tests::subs ok").splitlines()[-1])),
+    "a skipped test without a name": ("A.java", "did not run again", ("mvn test", 1, _MAVEN),
+                                      ("mvn test", 0, "[INFO] Tests run: 2, Failures: 0, Errors: 0, Skipped: 1\n[INFO] BUILD SUCCESS\n")),
+    "go alone": ("a.go", "passed alone", ("go test -v ./...", 1, "=== RUN   TestBad\n--- FAIL: TestBad (0.00s)\nFAIL\nFAIL\tx/pkg\t0.016s\nFAIL\n"),
+                 ("go test -v -run TestBad ./...", 0, "=== RUN   TestBad\n--- PASS: TestBad (0.00s)\nPASS\nok  \tx/pkg\t0.01s\n")),
+}
+
+
+@pytest.mark.parametrize("case", _ANY)
+def test_what_is_said_in_the_end(tmp_path, monkeypatch, case):
+    file, words, *runs = _ANY[case]
+    (tmp_path / "t").mkdir()
+    project = _Project(tmp_path, monkeypatch, file, **{"test_a.py": "x", "t/test_c.py": "x"})
+    for command, code, output in runs:
+        project.run(output, code=code, command=command)
+    project.tests.look()
+    assert not project.tests.open_reds()
+    assert words in project.tests.not_again() if words else not project.tests.not_again()
+
+
+@pytest.mark.parametrize("command", ["cargo build && cd b && cargo test", "cargo build; cd b; cargo test"])
+def test_the_same_name_in_another_folder_is_another_test(rust, command):
+    (rust.folder / "b").mkdir()
+    rust.run(_cargo("tests::adds ok"), command=command)
+    assert rust.tests.open_reds()
+
+
+def test_a_test_that_passed_before_the_last_change_did_not_pass_after_it(tmp_path, monkeypatch):
+    project = _Project(tmp_path, monkeypatch, "a.rs")
+    project.run(_cargo("tests::adds FAILED", "tests::subs FAILED"), code=101, command="cargo test")
+    project.run(_cargo("tests::adds ok"), command="cargo test adds")
+    project.change()
+    project.run(_cargo("tests::subs ok"), command="cargo test subs")
+    assert project.tests.open_reds()
+
+
+def test_a_green_run_in_a_folder_below_does_not_take_back_ten_failures(tmp_path, monkeypatch):
+    (tmp_path / "api").mkdir()
+    project = _Project(tmp_path, monkeypatch, "a.py", **{"api/test_a.py": "x"})
+    project.run("FAILED api/test_a.py::test_x - a\n" + _V.format("10 failed, 4 passed"), code=1, command="pytest | tail -2")
+    project.run(_GREEN, command="cd api && pytest")
+    assert project.tests.open_reds()
+
+
+def test_an_exact_filter_names_one_test_only(tmp_path, monkeypatch):
+    project = _Project(tmp_path, monkeypatch, "A.cs")
+    total = "{}  - Failed:     {}, Passed:     1, Skipped:     0, Total:     {}, Duration: 6 ms - x.dll (net10.0)\n"
+    project.run("x\n  Failed A.BadInput [2 ms]\n  x\n" + total.format("Failed!", 1, 2), code=1, command="dotnet test")
+    project.run(total.format("Passed!", 0, 1), command="dotnet test --filter FullyQualifiedName=A.Bad")
+    assert project.tests.open_reds()
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_the_whole_run_is_repeated_at_the_end_when_its_test_passed_alone(python, monkeypatch, changed):
+    if changed:
+        python.change()
+    python.run("==== 1 passed in 0.1s ====\n", command="pytest test_a.py::test_x")
+    repeated = []
+    monkeypatch.setattr(python.agent, "_repeat_test_run", lambda run, interactive: repeated.append(run.command()))
+    monkeypatch.setattr(python.agent, "_predone_checks_apply", lambda: True)
+    python.agent._finish_answer("Done.", False, SimpleNamespace(possible_write=False))
+    assert repeated == ["pytest"]
+
+
+def _child(folder):
+    child = SessionTests(folder)
+    child.begin()
+    child.record("run_shell", {"command": "pytest"}, {"state": "failed", "detail": "exit 1"}, _RED)
+    return child
+
+
+def test_a_test_a_sub_agent_deleted_or_loosened_is_said_here(tmp_path, monkeypatch):
+    project = _Project(tmp_path, monkeypatch, "a.py", **{"test_a.py": "assert a.f() == 3\n", "test_b.py": "x"})
+    child = _child(tmp_path)
+    (tmp_path / "test_a.py").write_text("a.f()\n", encoding="utf-8")
+    child.record("run_shell", {"command": "pytest"}, {"state": "passed"}, _GREEN)
+    project.agent._absorb_child_state(SimpleNamespace(_session_tests=child))
+    assert list(project.tests.weakened()) == ["test_a.py"]
+    child = _child(tmp_path)
+    (tmp_path / "test_a.py").unlink()
+    child.record("run_shell", {"command": "pytest"}, {"state": "passed"}, _GREEN)
+    project.agent._absorb_child_state(SimpleNamespace(_session_tests=child))
+    assert project.tests.deleted() == {"test_a.py"}
+
+
+def test_a_run_of_a_sub_agent_that_could_not_be_read_is_said_here(python):
+    python.run(_GREEN, command="pytest")
+    child = SessionTests(python.folder)
+    child.unclear["make test-integration"] = "not known"
+    python.agent._absorb_child_state(SimpleNamespace(_session_tests=child))
+    assert not python.proven() and "make test-integration" in _why(python) and python.tests.last_run[0] == "passed"
+
+
+@pytest.mark.parametrize("by_check", [False, True])
+def test_a_script_that_only_checks_the_code_does_not_undo_a_green_test_run(python, by_check):
+    _package(python.folder, test="eslint .")
+    python.run(_GREEN, command="pytest")
+    before = python.tests.last_run, python.agent._last_test_run
+    if by_check:
+        python.agent._note_check_run(["npm", "test"], (0, "> eslint .\n"), python.tests.look())
+    else:
+        python.run("> eslint .\n", command="npm test")
+    assert (python.tests.last_run, python.agent._last_test_run) == before and not python.tests.unclear
+
+
+def test_the_check_of_the_project_that_runs_no_tests_says_so(tmp_path, monkeypatch):
+    project = _Project(tmp_path, monkeypatch, "a.js")
+    _package(tmp_path, test="eslint .")
+    project.agent._note_check_run(["npm", "test"], (0, "> eslint .\n"), project.tests.look())
+    assert not project.proven() and _why(project) == "npm test only checks the code and runs no tests"

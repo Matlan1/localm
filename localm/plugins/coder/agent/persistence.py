@@ -281,6 +281,9 @@ class _PersistenceMixin:
             self._session_tests.take_over(tests)
             if getattr(child, "_last_test_run_at", 0) > self._last_test_run_at:
                 self._last_test_run, self._last_test_run_at = child._last_test_run, child._last_test_run_at
+                if self._session_tests.last_run and self._session_tests.last_run[0] == "passed" and not (
+                        self._session_tests.moved(self._session_tests.last_began, code=True)):
+                    self._writes_were_tested()
         self._absorb_child_denials(child, label)
 
     def _absorb_child_denials(self, child, label: str = "") -> None:

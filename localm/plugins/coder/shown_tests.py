@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""What the output of a test run shows about the tests that did not fail: their names, and the numbers of its total lines."""
+"""What the output of a test run shows test by test: how each named one ended, and the numbers of its total lines."""
 
 from __future__ import annotations
 
@@ -10,11 +10,13 @@ from .failure_report import _ANSI, _LINE_MAX, _name
 
 
 class Shown(NamedTuple):
-    """*passed* and *skipped* are names as ``failure_report.failing_ids`` gives them. *red*, *green* and
+    """*passed*, *skipped* and *failed* are names of single tests as ``failure_report.failing_ids`` gives them. *red*, *green* and
     *left* are the failed, passed and skipped tests the total lines count, all of them together, *all* is
-    their sum. *whole* is True when every counted test has a line with its name."""
+    their sum. *whole* is True when every test has a line with its name and none was
+    deselected or expected to fail."""
     passed: frozenset
     skipped: frozenset
+    failed: frozenset
     red: int
     green: int
     left: int
@@ -26,9 +28,11 @@ class Shown(NamedTuple):
 
 
 # The line of one test: its name and how it ended.
+_PYTEST_TEST = re.compile(
+    r"^(?P<pytest>\S+::\S.*?) (?P<pytest_end>PASSED|SKIPPED|FAILED|ERROR)(?: \(.*\))?(?: +\[ *\d+%\])?$"
+    r"|^\[gw\d+\] \[ *\d+%\] (?P<xdist_end>PASSED|SKIPPED|FAILED|ERROR) (?P<xdist>\S+::\S.*)$")
+_PYTEST_END = re.compile(r"\b(?:PASSED|SKIPPED|FAILED|ERROR)\b")
 _ONE_TEST = re.compile("|".join((
-    r"^(?P<pytest>\S+::\S.*?) (?P<pytest_end>PASSED|SKIPPED|FAILED|ERROR)(?: \(.*\))?(?: +\[ *\d+%\])?$",
-    r"^\[gw\d+\] \[ *\d+%\] (?P<xdist_end>PASSED|SKIPPED|FAILED|ERROR) (?P<xdist>\S+::\S.*)$",
     r"^(?P<unittest>\w+ \([\w.]+\)) \.\.\. (?P<unittest_end>ok|skipped|FAIL|ERROR)\b.*$",
     r"^test (?P<cargo>\S.*?)(?: - (?:should panic|compile fail|compile))? \.\.\. (?P<cargo_end>ok|ignored|FAILED)(?:,.*)?$",
     r"^ +(?P<nextest_end>PASS|FLAKY \d+/\d+|SKIP|FAIL) \[[^\]]*\] +(?:\([ \d]+/\d+\) +)?(?P<nextest>\S.*)$",
@@ -36,7 +40,9 @@ _ONE_TEST = re.compile("|".join((
     r"^ *\d+/\d+ (?P<meson>\S+(?: \S+)*?) +(?P<meson_end>OK|SKIP|FAIL|ERROR|TIMEOUT) +[\d.]+s.*$",
     r"^ *--- (?P<go_end>PASS|SKIP|FAIL): (?P<go>\S+)(?: \(.*\))?$",
     r"^  (?P<dotnet_end>Passed|Skipped|Failed) (?P<dotnet>\S.*) \[(?:< )?[\d.,]+ (?:ms|s|m|h)\b.*\]$",
+    r"^(?!> )(?P<gradle>\S[^>]* > .*\S) (?P<gradle_end>PASSED|SKIPPED|FAILED)$",
     r"^\s*(?P<node_end>\u2714|\ufe63) (?P<node>.+?)(?: \([\d.]+ms\))?(?: # (?:SKIP|TODO).*)?$")))
+_NOT_LISTED = re.compile(r"\b[1-9]\d* (?:deselected|xfailed|xpassed)\b")
 _ENDED_WELL = ("PASS", "ok", "OK", "FLAKY", "Passed", "\u2714")
 _LEFT_OUT = ("SKIP", "skipped", "ignored", "Skipped", "Not Run (Disabled)", "\ufe63")
 
@@ -60,20 +66,22 @@ _NUMBERS = {
 
 def shown_tests(text: str) -> Shown:
     """Read the output *text* of a test run."""
-    ended: dict[bool, set[str]] = {True: set(), False: set()}
-    sums, counted, listed = dict.fromkeys(_NUMBERS, 0), 0, 0
+    passed, skipped, failed = set(), set(), set()
+    sums, counted, listed, hidden = dict.fromkeys(_NUMBERS, 0), 0, 0, False
     for line in _ANSI.sub("", text or "").splitlines():
         line = line.rstrip()
         if len(line) > _LINE_MAX:
             continue
-        if found := _ONE_TEST.match(line):
+        if found := _PYTEST_END.search(line) and _PYTEST_TEST.match(line) or _ONE_TEST.match(line):
             said = {key: value for key, value in found.groupdict().items() if value is not None}
             end = next(value for key, value in said.items() if key.endswith("_end"))
             name = _name(next(value for key, value in said.items() if not key.endswith("_end")))
             listed += 1
-            if end.startswith(_ENDED_WELL) or end.startswith(_LEFT_OUT):
-                ended[end.startswith(_ENDED_WELL)].add(name)
+            name = re.sub(r"(?<=\S) <- \S.*", "", name)          # pytest -vv: where an inherited test stands
+            (passed if end.startswith(_ENDED_WELL) else skipped if end.startswith(_LEFT_OUT) else failed).add(name)
         elif _TOTAL.match(line):
+            line = line.replace("expected failures=", "expected=")
+            hidden = hidden or bool(_NOT_LISTED.search(line))
             for what, pattern in _NUMBERS.items():
                 sums[what] += sum(int(a or b) for a, b in pattern.findall(line))
             counted += sum(int(next(filter(None, found))) for found in _ALL.findall(line))
@@ -81,5 +89,5 @@ def shown_tests(text: str) -> Shown:
     total = sums["red"] + green + sums["left"]
     if not total and "=== RUN " in (text or ""):          # go test -v has no total line
         total = len(re.findall(r"^=== RUN ", text, re.MULTILINE))
-    return Shown(frozenset(ended[True]), frozenset(ended[False]), sums["red"], green, sums["left"],
-                 bool(total) and total == listed)
+    return Shown(frozenset(passed), frozenset(skipped), frozenset(failed), sums["red"], green, sums["left"],
+                 bool(total) and total == listed and not hidden)

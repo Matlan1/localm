@@ -1196,7 +1196,7 @@ class _LoopMixin:
         self._add_user(keep_fixing_request(self._last_user_request or ""))
         if not cut_short(last):
             tests.cut = None
-        before = tests.open_reds()
+        before = tests.reds()
         for red in before:
             red.why, red.ended = "", None
         self._feedback_joined = True
@@ -1208,17 +1208,17 @@ class _LoopMixin:
                     asked, st.asked_at = getattr(st, "asked_at", None), None
                     told = self._run_session_tests_gate("", interactive, st) or told
                     st.asked_at = st.asked_at or asked
-            checked = [] if told is None else [id(red) for red in tests.open_reds() if red.ended is not None]
+            checked = [] if told is None else [id(red) for red in tests.reds() if red.ended is not None]
             cut_again = bool(told and tests.last_run is not last and cut_short(tests.last_run))
-            for red in tests.open_reds():
+            for red in tests.reds():
                 if red.ended is None and red.tool and not (red.why or cut_again or self._user_stopped):
                     self._repeat_test_run(red, interactive)
             if self._user_stopped:
                 return told[1] if told and told[0] else self._finish_answer("", interactive, st)[1]
-            if told is None and not tests.cut and not tests.open_reds():
+            if told is None and not tests.cut and not tests.reds():
                 self._emit("info", text="nothing fails any more")
                 return self._finish_answer("Nothing fails any more.", interactive, st)[1]
-            left = [red for red in tests.open_reds() if id(red) not in checked]
+            left = [red for red in tests.reds() if id(red) not in checked]
             if left:
                 runs = [([red.command()], red.detail.removeprefix("exit "), red.text) for red in left]
                 self._add_gate_feedback("", tests_feedback(SessionRun(
@@ -3115,10 +3115,10 @@ class _LoopMixin:
         if unfinished:
             self._break_off("the work is left open")
         st.quoted_calls = bool(refused)
-        if reds := self._session_tests.open_reds():
+        if reds := self._session_tests.reds():
             self._session_tests.look()
         for red in reds:
-            if (red.tool and not red.why and self._session_tests.moved(red.ended)
+            if (red.tool and not red.why and (self._session_tests.moved(red.ended) or self._session_tests.passed_again(red))
                     and (self._predone_checks_apply() or self._session_tests.fixing) and not self._user_stopped):
                 self._repeat_test_run(red, interactive)
         ended = self._settle_end("", st)
@@ -4108,10 +4108,13 @@ class _LoopMixin:
             return call is not None
         state = "did not finish" if stopped(outcome) else "failed" if code else (
             "unknown" if unproven(cmd, code, output)[0] else "passed")
+        before = self._newest_run()
         self._last_test_run, self._last_test_run_at = {"state": state, "detail": f"exit {code}" if code else ""}, time.time()
         self._session_tests.record(
             "run_shell", {"command": command}, {"state": state, "detail": f"exit {code}"},
             output, runner=call.runner if call else "", began=began)
+        if state == "passed":
+            self._note_only_checks(command, before)
         return True
 
     def _work_done(self) -> tuple:

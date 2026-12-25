@@ -2958,13 +2958,27 @@ class _ExecutionMixin:
                 job or typed is None or not typed.plain) and not (
                 typed and typed.own_exit and _by_any_tool(text)[0] == RAN):
             run = {"state": "unknown", "detail": ""}
+        before = self._newest_run()
         self._last_test_run, self._last_test_run_at = run, time.time()
         tests.record("run_shell" if job else call.name, args, run, result.output or "", text,
                      runner=runner, took=took, began=began)
         self._tests_not_begun = ""
         started = command or (runner if str(args.get("path") or ".") == "." and not args.get("extra_args") else "")
-        if run["state"] == "passed" and only_checks(started, self.cwd):
-            tests.ran_only_checks(started)
+        if run["state"] == "passed":
+            self._note_only_checks(started, before)
+
+    def _newest_run(self) -> tuple:
+        """What the newest test run left behind, for ``_note_only_checks``."""
+        tests = self._session_tests
+        return (tests.last_run, tests.last_began, dict(tests.unclear)), (self._last_test_run, self._last_test_run_at)
+
+    def _note_only_checks(self, command: str, before: tuple) -> None:
+        """When the run of *command* that was just recorded as passed runs a script that
+        only checks the code, take it for no test run. *before* is ``_newest_run`` from
+        before it."""
+        if only_checks(command, self.cwd):
+            if self._session_tests.ran_only_checks(command, before[0]):
+                self._last_test_run, self._last_test_run_at = before[1]
 
     def _post_tool_success(self, call: ToolCall, result: ToolResult,
                            snapshots: dict[str, bytes | None]) -> None:

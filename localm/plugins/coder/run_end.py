@@ -44,9 +44,9 @@ REASONS = {
     "partial": ("unsure", "the last test run is not known to cover {}"),
     "unread": ("unsure", "the result of the last test run could not be read"),
     "not again": ("again", "{} failed before and did not run again"),
-    "gone": ("again", "{} failed before and is not among the tests any more"),
-    "passed again": ("again", "{} failed and then passed, but the whole test run was not repeated"),
-    "only checks": ("again", "`{}` runs no tests, only checks of the code"),
+    "gone": ("gone", "{} failed before and could not be found again"),
+    "passed again": ("alone", "{} failed, then passed alone; the whole test run was not repeated"),
+    "only checks": ("checks", "{} only checks the code and runs no tests"),
     "not known": ("unsure", "`{}` ended with an error or showed a failure; whether tests failed is not known"),
     "cut off": ("unsure", "`{}` was stopped before its end; whether tests failed is not known"),
     "unknown change": ("unsure", "it is not known whether a file changed since the last test run began"),
@@ -63,7 +63,8 @@ def changed_after_failing(files) -> str:
 def reason(kind: str, *names: str) -> Said:
     """The reason *kind* of :data:`REASONS` about *names*, with its parts *group* and *names*."""
     group, sentence = REASONS[kind]
-    return Said(sentence.format(", ".join(names[:3])), group=group, names=names)
+    more = f" and {len(names) - 3} more" if len(names) > 3 and group in ("again", "gone", "alone") else ""
+    return Said(sentence.format(", ".join(names[:3]) + more), group=group, names=names)
 
 
 @dataclass(frozen=True)

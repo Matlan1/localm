@@ -533,7 +533,7 @@ def entered_folder(command: str, cwd: Path) -> tuple[Optional[Path], str]:
     """The folder that ``cd <folder> &&`` at the start of *command* enters and the
     command after it, with variables set there written before it: *cwd* when there
     is no ``cd``, None for a folder outside it."""
-    folder, variables = Path(cwd), ""
+    folder, variables, command = Path(cwd), "", _closer(command)
     while found := _ENTERS.match(command) or _SETS.match(command):
         if found.re is _SETS:
             variables += found.group(1).strip() + " "
@@ -645,15 +645,15 @@ _TEST_WORD = re.compile(r"(?<![A-Za-z])(?:[Tt]ests?|TESTS?|[Ss]pecs?)(?![a-z])|(
 # A value that may be called "test": of a variable and of an option for a database, a profile and the like.
 _A_VALUE = re.compile(
     r"(?<!\S)(?:--(?:database|db|env|environment|name|schema|branch|tag|user|host|profile|mode|namespace|message|title|label"
-    r"|output|out)(?: |=)|\w+=)\S+")
+    r"|output|out|context|settings|env-file)(?: |=)|\w+=)\S+")
 
 
 # Programs that look at a folder of tests, build it or clear it, and run none.
 _RUNS_NONE = re.compile(
     r"(?:(?:if|then|while|!)\s+)*(?:(?:npx|bunx|uvx|uv run|poetry run|pipenv run|pnpm exec|yarn|python[\d.]*(?:\.exe)? -m|py -m)\s+(?:-\S+\s+)*)?"
     r"(?:\S*[/\\])?(?:test|\[\[?|test-(?:path|connection|json)|ruff|black|isort|mypy|pyright|flake8|pylint|bandit|eslint|prettier|stylelint|biome"
-    r"|tsc|py_compile|compileall|cargo (?:clippy|fmt|check|build)|diff|cmp|fc|wc|sort|stat|file|du|tar|zip|unzip|rimraf|createdb|dropdb"
-    r"|code|subl|vim?|nvim|nano|emacs|notepad(?:\+\+)?|open|xdg-open|explorer"
+    r"|tsc|py_compile|compileall|cargo (?:clippy|fmt|check|build)|diff|cmp|fc|wc|sort|stat|file|du|tar|zip|unzip|rimraf|createdb|dropdb|psql|mysql|sqlite3|gcc|javac|dotnet build|json\.tool"
+    r"|code|cursor|subl|vim?|nvim|nano|emacs|notepad(?:\+\+)?|open|xdg-open|explorer"
     r"|(?:docker|podman)(?:[\s-]compose)?(?:\s+-\S+(?:\s+\S+\.ya?ml)?)*\s+(?:up|down|build|pull|push|ps|stop|rm|images))(?:\.exe|\.cmd)?(?=\s|$)",
     re.IGNORECASE)
 
@@ -669,7 +669,7 @@ def speaks_of_tests(command: str) -> bool:
 # The programs of a package script that check the code and run no tests.
 _CHECKS = frozenset({"eslint", "oxlint", "tslint", "jshint", "standard", "xo", "prettier", "biome", "stylelint", "tsc",
                      "vue-tsc", "svelte-check", "publint", "knip", "madge", "echo"})
-_PACKAGE_TEST = re.compile(r"(npm|pnpm|yarn|bun)(?: run)? (?:test|t)")
+_PACKAGE_TEST = re.compile(r"(?:(?:npm|pnpm|yarn)(?: run)?|bun run) (?:test|t)")
 
 
 def only_checks(command: str, cwd: Path) -> bool:
