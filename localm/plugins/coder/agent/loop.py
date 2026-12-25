@@ -4053,6 +4053,44 @@ class _LoopMixin:
         "an earlier turn in this REPL session did"."""
         return sum(int(f.get("writes", 0)) for f in self._changed_files.values())
 
+    def _check_next(self, st) -> str:
+        """What ``_run_verify_gate`` does when the answer ends now: "due" the project's check is
+        owed, "failed" or "unchanged" nothing was written since it failed, or since it passed or
+        the task began, "" it does not run in this task any more."""
+        if st is None or self.verify_cmd is None or st.verify_settled or self.plan_mode:
+            return ""
+        if self._write_total() <= st.verify_checked_at:
+            return "" if self.patch_mode else "unchanged"
+        return "failed" if getattr(st, "asked_at", None) == self._work_done() else "due"
+
+    def _tests_instead(self, interactive: bool, brief: bool) -> str:
+        """What the model reads about a test run that got no yes: that it did not start, and
+        whether LocaLM runs the check when the answer ends (``_check_next`` and ``stand``, as in the
+        gate). *brief* leaves out what to do now. "" when the tests of the changed files run."""
+        from ..verify import command_text
+        due = "" if self.says_no() else self._check_next(getattr(self, "_run_state", None))
+        state = project_checks.stand(self, "verify", self.verify_cmd)[0]
+        check = command_text(self.verify_cmd) if due else ""
+        when = ("at the end" if brief else "when you end your answer") + (
+            "" if due == "due" else ", if you change a file first")
+        if due and state == "yes":
+            return f"This run did not start. LocaLM runs `{check}` itself {when}, and you get the result if it fails."
+        if due and (state == "each" and (interactive or self.confirm_handler is not None)
+                    or state == "open" and self.parent is None and not self.checks_unanswered):
+            return f"This run did not start. LocaLM asks the person whether it may run `{check}` itself {when}."
+        refused, tests = self._root_agent()._refused_tests, self._session_tests
+        if state == "yes" and not refused:
+            return ""
+        tests.look()
+        repeated = [run for run in tests.to_rerun()[0]
+                    if _test_key(ToolCall(run.tool, dict(run.args), "", 0, 0)) not in refused]
+        what, they = ("it", "it") if repeated or self.parent is not None else ("the tests", "they")
+        said = f"This run did not start, and LocaLM does not run {what} either."
+        if brief:
+            return said
+        return said + (f" End your answer and say that {they} did not run after your change." if self._unverified_writes
+                       else f" Go on without it, and say in your answer that {they} did not run.")
+
     def _run_verify_gate(self, response, interactive, st):
         """The harness-run exit-code oracle at the pre-done boundary.
 
@@ -4073,13 +4111,11 @@ class _LoopMixin:
         iteration. A parent that dispatches an isolated child and ALSO has its
         own verify_cmd runs two independent gates on two independent trees,
         which is by design, not a double-count of one."""
-        if self.verify_cmd is None or st.verify_settled or self.plan_mode:
-            return None
-        # Nothing written since the last passing check means nothing to verify.
-        if self._write_total() <= st.verify_checked_at:
-            return None
-        if getattr(st, "asked_at", None) == self._work_done():
+        due = self._check_next(st)
+        if due == "failed":
             return self._end_failed_check(response, interactive, st)
+        if due != "due":
+            return None
 
         from .. import verify as _verify
         cmd = self.verify_cmd

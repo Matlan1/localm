@@ -338,6 +338,11 @@ def _test_key(call) -> str:
     return " ".join(str(call.args.get("command") or "").split()) or f"{call.name} {_call_key(call)}"
 
 
+def _is_test_run(call) -> bool:
+    """Whether *call* is ``run_tests`` or a command that runs tests."""
+    return call.name == "run_tests" or bool(runner_call(str(call.args.get("command", ""))))
+
+
 def denied_test(name: str, key: str, cwd: Path) -> bool:
     """True when the denied call with the tool *name* and the arguments *key*
     (``_call_key``, also with a sub-agent's prefix) was a test run and nothing
@@ -507,6 +512,7 @@ class _ExecutionMixin:
         def run_nothing(self) -> bool: ...
 
         def says_no(self) -> str: ...
+        def _tests_instead(self, interactive: bool, brief: bool) -> str: ...
         _refused_tests: dict
         _last_test_run_at: float
         _test_jobs_read: set[str]
@@ -2193,7 +2199,8 @@ class _ExecutionMixin:
         self._audit.notice("confirmation_denied", result.output)
         self._step_ended(call, NOT_RUN, summary, because(
             "own_data" if reason.startswith("localm-") else "needs_approval"))
-        return result
+        instead = self._tests_instead(False, brief=True) if _is_test_run(call) else ""
+        return result.noted(f" {instead}") if instead else result
 
     def _not_approved(self, call: ToolCall, interactive: bool) -> ToolResult:
         """The result of *call* after its confirmation was not approved: it was
@@ -2201,14 +2208,16 @@ class _ExecutionMixin:
         reject_reason = consume_reject_reason()
         unanswered = consume_unanswered()
         ended = consume_prompt_ended()
+        tested = _is_test_run(call)
+        stopped = tested and self.stop_pending and not (reject_reason or unanswered or ended)
         if self.schedules and reject_reason:
             self.schedules.said_more = True
         if not unanswered and not ended:
             self._user_declines += 1
         self._remember_refusal(call, asked_again=unanswered or bool(ended))
-        if call.name == "run_tests" or runner_call(str(call.args.get("command", ""))):
+        if tested:
             self._root_agent()._refused_tests[_test_key(call)] = (
-                "nobody answered the question about it" if unanswered or ended else "you said no to running it")
+                "nobody answered the question about it" if unanswered or ended or stopped else "you said no to running it")
         if ended:
             self._stop_for_prompt_end(ended)
             if interactive:
@@ -2226,6 +2235,9 @@ class _ExecutionMixin:
                 "it; do not report that they did.")
             summary = APPROVAL_TIMEOUT_SUMMARY
             outcome, code = NOT_RUN, "no_answer"
+        elif stopped:
+            err_msg = f"{call.name} was not run: the run is stopping."
+            summary, outcome, code = "stopped", NOT_RUN, "stopped"
         else:
             err_msg = (f"Rejected by user: {reject_reason}" if reject_reason
                        else "Rejected by user.")
@@ -2238,6 +2250,8 @@ class _ExecutionMixin:
         if interactive:
             print_tool_result(call.name, result, verbose=False)
         self._step_ended(call, outcome, summary, because(code))
+        if tested and outcome == DECLINED:
+            result.output = f"{err_msg}\n{self._tests_instead(interactive, brief=bool(reject_reason))}"
         return result
 
     def _search_root(self):
