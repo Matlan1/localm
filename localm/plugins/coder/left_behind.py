@@ -39,7 +39,8 @@ _IMPORTS = {True: re.compile(r"^[ \t]*from[ \t]+(?P<of>[.\w]+)[ \t]+import[ \t]+
 # How a member is declared where the grammar shows no declaration, with its name for ``@``.
 _SETS = {"python": r"\bself\.@\s*(?::[^=\n]+)?=(?!=)|^[ \t]*(?:[\w, ]*,\s*)?@\s*(?:,[\w, ]*)?=(?!=)", "ruby": r"\b(?:attr_\w+|alias(?:_method)?\b)[^\n]*?:?\b@\b|@@\s*\|?\|?=(?!=)",
          "php": r"\b(?:public|private|protected|readonly)\b[^;(){}]*\$@\b", "scala": r"\b(?:val|var)\s+@\b", "csharp": r"\brecord\b[^;{]*\b@\s*[,)]",
-         "kotlin": r"\b(?:val|var)\s+@\b", **dict.fromkeys(("javascript", "typescript", "tsx"), r"\b(?:const|let|var)\s*[\[{][^=]*\b@\b[^=]*[\]}]\s*=")}
+         "kotlin": r"\b(?:val|var)\s+@\b", **dict.fromkeys(("typescript", "tsx"), r"\b(?:const|let|var)\s*[\[{][^=]*\b@\b[^=]*[\]}]\s*=|\b(?:public|private|protected|readonly)\s+@\??\s*[:,)=]"),
+         "javascript": r"\b(?:const|let|var)\s*[\[{][^=]*\b@\b[^=]*[\]}]\s*=|\bthis\.@\s*=(?!=)"}
 
 
 class Spot(NamedTuple):
@@ -270,9 +271,11 @@ def look(found: list[Gone], files: Files, came: set[tuple[str, str]], late: Call
                 one.cut = True
                 continue
             bound = {use.where for use in places if use.binds and not use.before}
+            keyed = path != one.path and any(use.binds == "pair" for use in places)     # an object here has a key of that name
             about = _Here(near, own, bool(linked), code, called)
             kept[one.name] += [(path, use, about, {own_class} if headed else heirs) for use in places if use.kind != uses.COMMENT
-                               and not (not use.before and use.kind in (uses.OTHER, uses.CALLED) and use.where and use.where in bound)]
+                               and not (not use.before and use.kind in (uses.OTHER, uses.CALLED) and use.where and use.where in bound)
+                               and not (keyed and use.before and use.kind == uses.OTHER and _plain(use.before) not in one.labels)]
     for one in found:
         spots: dict[tuple[str, int], Spot] = {}
         for path, use, about, kin in kept[one.name]:

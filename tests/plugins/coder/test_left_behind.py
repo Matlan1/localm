@@ -258,6 +258,9 @@ HEADER = "#pragma once\nclass Cart {\npublic:\n  int total() { return 1; }\n};\n
     ({"cart.py": "class Cart:\n    def total(self): pass\n    def add(self, total): return dict(total=total)\n"},
      {"cart_dot_py": "class Cart:\n    def subtotal(self): pass\n    def add(self, total): return dict(total=total)\n"}),
     ({"m.py": "def total(): pass\ndef make(**k): pass\nmake(total=1)\n"}, {"m_dot_py": "def whole(): pass\ndef make(**k): pass\nmake(total=1)\n"}),
+    ({"api.ts": "export function userName() {}\n", "form.ts": "const row = { userName: 'Ann' };\nshow(row.userName);\n"}, {"api_dot_ts": "export function shownName() {}\n"}),
+    ({"cart.ts": "class Cart {\n  total = 1;\n}\n", "u.ts": "new Cart().total;\n"}, {"cart_dot_ts": "class Cart {\n  constructor(public total: number) {}\n}\n"}),
+    ({"cart.js": "class Cart {\n  total = 1;\n}\n", "u.js": "new Cart().total;\n"}, {"cart_dot_js": "class Cart {\n  constructor() { this.total = 1; }\n}\n"}),
     ({"cart.py": PYTHON, "base.py": "class Base:\n    def total(self): pass\n", "u.py": "from cart import Cart\nCart().total()\n"},
      {"cart_dot_py": "class Cart(Base):\n    def twice(self): return self.total()\n"}),
     ({"utils.py": "def slug(): pass\nK = 1\n", "lib/string_utils.py": "", "page.py": "from lib.string_utils import slug\nslug()\n"}, {"utils_dot_py": "K = 1\n"}),
@@ -274,7 +277,7 @@ HEADER = "#pragma once\nclass Cart {\npublic:\n  int total() { return 1; }\n};\n
     ({"cart.rb": "class Cart\n  def total; 1; end\n  def sum; 1; end\nend\n", "u.rb": "Cart.new.total\n"},
      {"cart_dot_rb": "class Cart\n  def sum; 1; end\n  alias_method :total, :sum\nend\n"}),
     ({"a.js": "export function tax() {}\n", "b.js": "import * as a from './a';\na.tax(1);\n"}, {"a_dot_js": "export const { tax } = make();\n"}),
-], ids=["a parameter with the name", "the name of an argument", "the name of an argument outside of a function", "the class above has it", "the end of another module's name", "a shorter module",
+], ids=["a parameter with the name", "the name of an argument", "the name of an argument outside of a function", "a key of an object", "a parameter that is a field now", "a field set in the constructor now", "the class above has it", "the end of another module's name", "a shorter module",
         "a longer module", "handed on from the old place", "handed on, with a comment", "handed on in TypeScript, with a comment", "an attribute now", "an alias now", "taken out of an object now"])
 def test_a_place_that_is_right_is_never_named(tmp_path, files, edit):
     at = Project(tmp_path, files)
@@ -286,6 +289,17 @@ def test_a_text_that_spells_out_the_old_place_is_named_after_a_move(tmp_path):
     at = Project(tmp_path, {"m.py": "MARK = 1\nK = 2\n", "u.py": "import m\nS = 'drop it from m.MARK'\nT = 'MARK'\n"})
     at.edit(new_dot_py="MARK = 1\n", m_dot_py="K = 2\n")
     assert at.places(NAMES) == [("u.py", 2)] and at.places(MAY) == []
+
+
+@pytest.mark.parametrize("path,before,use", [
+    ("api.ts", "export interface User {\n  userName: string;\n  k: number;\n}\n", "import { User } from './api';\nfunction f(u: User) { show(u.userName); }\n"),
+    ("api.tsx", "export class User {\n  userName = 'x';\n  k = 1;\n}\n", "import { User } from './api';\nshow(new User().userName);\n"),
+    ("api.js", "export class User {\n  userName = 'x';\n  k = 1;\n}\n", "import { User } from './api.js';\nshow(new User().userName);\n"),
+    ("api.ts", "export enum User {\n  userName,\n  k = 1,\n}\n", "import { User } from './api';\nshow(User.userName);\n")])
+def test_a_field_of_an_interface_a_class_or_an_enum_is_followed(tmp_path, path, before, use):
+    at = Project(tmp_path, {path: before, "u" + path[3:]: use})
+    assert "`userName` is no longer declared" in at.edit(**{path: before.replace("userName", "shownName")})
+    assert at.places(NAMES) + at.places(MAY) == [("u" + path[3:], 2)]
 
 
 def test_a_module_that_became_a_package_leaves_its_imports_right(tmp_path):
@@ -307,8 +321,8 @@ def test_a_class_in_a_header_is_read_as_cpp(tmp_path, ending):
 
 def test_a_call_is_kept_when_only_the_class_was_corrected(tmp_path):
     at = Project(tmp_path, {"Rules.cs": RULES, "Cart.cs": CART})
-    said = at.edit(Rules_dot_cs=RULES.replace("PriceRules", "Pricing").replace("Apply", "Discount"))
-    assert "`PriceRules` is no longer declared" in said and "`Apply` is no longer declared" in said
+    assert "`Apply` is no longer declared" in at.edit(Rules_dot_cs=RULES.replace("Apply", "Discount"))
+    assert "`PriceRules` is no longer declared" in at.edit(Rules_dot_cs=RULES.replace("PriceRules", "Pricing").replace("Apply", "Discount"))
     assert at.edit(Cart_dot_cs=CART.replace("PriceRules", "Pricing")) == "[left behind] `PriceRules`: none left."
     assert at.places(MAY) == [("Cart.cs", 4)]
 

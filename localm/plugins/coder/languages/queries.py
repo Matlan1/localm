@@ -59,6 +59,11 @@ _JS_VALUES = """
 (program (variable_declaration (variable_declarator name:(identifier) @name) @t))
 (program (export_statement (lexical_declaration (variable_declarator name:(identifier) @name) @t)))
 """
+_JS_FIELDS = "(field_definition property:(_) @name) @t"
+_TS_FIELDS = """
+(public_field_definition name:(_) @name) @t (property_signature name:(_) @name) @t
+(enum_body (property_identifier) @name @t) (enum_assignment name:(_) @name) @t
+"""
 _JS_CALLS = "(call_expression function:(_) @f) (new_expression constructor:(_) @f)"
 _TS = _JS + _named(
     "interface_declaration", "type_alias_declaration", "enum_declaration", "abstract_class_declaration",
@@ -111,7 +116,7 @@ QUERIES = {
 """, "(method_invocation name:(_) @f) (object_creation_expression type:(_) @f)", also=("getter", "property")),
     "javascript": Queries(_JS + """
 (field_definition property:(_) @name value:[(arrow_function)(function_expression)]) @t
-""", _JS_VALUES, _JS_CALLS, also=("tag",)),
+""", _JS_VALUES + _JS_FIELDS, _JS_CALLS, also=("tag",)),
     "kotlin": Queries(_named("class_declaration", "object_declaration", "function_declaration") + """
 (type_alias . _* "typealias" . (_) @name) @t
 (companion_object name:(_) @name) @t
@@ -194,8 +199,8 @@ QUERIES = {
 (constructor_expression constructed_type:(_) @f)
 (comparison_expression lhs:(_) @f op:"<" rhs:(comparison_expression op:">" rhs:(tuple_expression)))
 """),
-    "tsx": Queries(_TS, _JS_VALUES, _JS_CALLS + """
+    "tsx": Queries(_TS, _JS_VALUES + _TS_FIELDS, _JS_CALLS + """
 (jsx_opening_element name:(_) @f) (jsx_self_closing_element name:(_) @f)
 """, also=("tag",)),
-    "typescript": Queries(_TS, _JS_VALUES, _JS_CALLS, also=("tag",)),
+    "typescript": Queries(_TS, _JS_VALUES + _TS_FIELDS, _JS_CALLS, also=("tag",)),
 }

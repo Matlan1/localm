@@ -79,15 +79,15 @@ _RUNAWAY_LINES = 40
 class Use:
     """One place: its *line* as read_file counts, the *kind*, one *word* for another use,
     *where* it stands (the definitions around it), the *line_text* and what is written
-    right *before* the name there (``cart`` in ``cart->total()``). *binds*: the name is a parameter,
-    a variable or the name of an argument there."""
+    right *before* the name there (``cart`` in ``cart->total()``). *binds*: what gives the name a
+    value of its own there, a parameter, a variable, an argument or the ``pair`` of an object; "" for nothing."""
     line: int
     kind: str
     word: str
     where: str
     line_text: str
     before: str
-    binds: bool = False
+    binds: str = ""
 
 
 def _written(name: str, ending: str) -> tuple[str, str]:
@@ -260,18 +260,18 @@ def _word(node: Any) -> str:
     return next((word for word, rx in _WORDS for one in around if one and rx.search(one.type)), "read")
 
 
-def _binds(node: Any) -> bool:
-    """Whether the name *node* is a parameter, a variable that gets a value or the name of an argument."""
+def _binds(node: Any) -> str:
+    """What gives the name *node* a value of its own: a parameter, a variable, an argument, the pair of an object."""
     for around in (node.parent, node.parent and node.parent.parent):
         if around is not None and _GIVES.search(around.type):
             kind = around.child_by_field_name("type")
             if kind is not None and kind.start_byte <= node.start_byte < kind.end_byte:
-                return False
+                return ""
             first = next((c for field in ("name", "pattern", "left", "declarator") if (c := around.child_by_field_name(field)) is not None),
                          around.named_children[0])
             if first.start_byte <= node.start_byte < first.end_byte:
-                return True
-    return False
+                return around.type
+    return ""
 
 
 def _place(root: Any, start: int, end: int, rows: set[int]) -> tuple[str, str]:
@@ -295,8 +295,8 @@ def _owner(text: str) -> str:
 
 
 def _places(key: str, data: bytes, hits: list[tuple[int, int]], late: Callable[[], bool],
-            seconds: float) -> Optional[list[tuple[str, str, str, bool]]]:
-    """Kind, word, the definitions around it and whether it :func:`_binds` for each of *hits*
+            seconds: float) -> Optional[list[tuple[str, str, str, str]]]:
+    """Kind, word, the definitions around it and what :func:`_binds` it for each of *hits*
     (start and end in *data*, in order), or None when the grammar *key* cannot be loaded."""
     root, rows = _parsed(key, data, late, seconds)
     if root is not None and key == "c" and rows:
@@ -331,7 +331,7 @@ def _places(key: str, data: bytes, hits: list[tuple[int, int]], late: Callable[[
                 around.append((declaration.start_byte, declaration.end_byte, name.start_byte if name is not None else -1,
                                data[node.start_byte:min(node.end_byte, node.start_byte + 120)].decode("utf-8", "replace")))
     around.sort(key=lambda d: (d[0], -d[1]))
-    found: list[tuple[str, str, str, bool]] = []
+    found: list[tuple[str, str, str, str]] = []
     inside: list[tuple[int, int, int, str]] = []       # the definitions open at this place, the outer first
     at = 0
     for start, end in hits:
@@ -347,7 +347,7 @@ def _places(key: str, data: bytes, hits: list[tuple[int, int]], late: Callable[[
         kind, word = kinds.get(start) or _place(root, start, end, rows)
         names = [_owner(d[3]) for d in inside[-3:] if d[2] != start]
         node = root.descendant_for_byte_range(start, end) if kind == OTHER else None
-        found.append((kind, word, ".".join(n for n in names[-2:] if n), node is not None and _binds(node)))
+        found.append((kind, word, ".".join(n for n in names[-2:] if n), _binds(node) if node is not None else ""))
     return found
 
 
@@ -430,7 +430,7 @@ def find(data: bytes, ending: str, name: str, late: Callable[[], bool], seconds:
         before = _BEFORE.search(prefix) if prefix.rstrip().endswith((".", ">", ":", "\\")) else None
         if before and before.group(2) and key not in _ARROWS:
             before = None
-        kind, word, where, binds = places[i] if places else (TEXT, "", "", False)
+        kind, word, where, binds = places[i] if places else (TEXT, "", "", "")
         if short and data[start:stop] == short and word != "attribute":
             continue
         uses.append(Use(at + 1, kind, word, where, _shown_part(data, begin, ends[at], start),
