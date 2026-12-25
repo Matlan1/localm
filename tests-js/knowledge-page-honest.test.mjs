@@ -85,7 +85,7 @@ test("an installed embedding model whose last use failed is not called ready", a
   runScript(win, "refreshEmbeddingPanel();");
   await settle();
   const text = win.document.getElementById("kb-embed-status").textContent;
-  assert.doesNotMatch(text, /semantic search is on/);
+  assert.doesNotMatch(text, /also found by meaning/);
   assert.match(text, /last use failed/);
   assert.match(text, /this model cannot embed/);
 });

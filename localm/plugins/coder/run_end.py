@@ -43,6 +43,13 @@ REASONS = {
     "late": ("late", "no test ran after the last change"),
     "partial": ("unsure", "the last test run is not known to cover {}"),
     "unread": ("unsure", "the result of the last test run could not be read"),
+    "not again": ("again", "{} failed before and did not run again"),
+    "gone": ("gone", "{} failed before and could not be found again"),
+    "unsure again": ("counted", "not known whether {} ran again (tests are skipped or missing)"),
+    "passed again": ("alone", "{} failed, then passed alone; the whole test run was not repeated"),
+    "only checks": ("checks", "{} only checks the code and runs no tests"),
+    "not known": ("unsure", "`{}` ended with an error or showed a failure; whether tests failed is not known"),
+    "cut off": ("unsure", "`{}` was stopped before its end; whether tests failed is not known"),
     "unknown change": ("unsure", "it is not known whether a file changed since the last test run began"),
     "large": ("unsure", "the folder is too large to see whether a file changed since the last test run"),
 }
@@ -57,7 +64,8 @@ def changed_after_failing(files) -> str:
 def reason(kind: str, *names: str) -> Said:
     """The reason *kind* of :data:`REASONS` about *names*, with its parts *group* and *names*."""
     group, sentence = REASONS[kind]
-    return Said(sentence.format(", ".join(names[:3])), group=group, names=names)
+    more = f" and {len(names) - 3} more" if len(names) > 3 and group in ("again", "gone", "counted", "alone") else ""
+    return Said(sentence.format(", ".join(names[:3]) + more), group=group, names=names)
 
 
 @dataclass(frozen=True)
@@ -70,7 +78,10 @@ class Facts:
     *change_owed* is True when the task asks for a change and nothing that can
     make one ran. *tests_pass* and *not_tested* (a reason) describe the state of
     the changed code. *never_written* names the files whose writing was cut off and
-    that are not there."""
+    that are not there. *answer* is what is wrong with the final answer
+    (:func:`broken_answer`), *delivered* is True when the run changed a file, and *acted*
+    when it did something else for a request that is no question, or said something
+    before it ended without a word."""
     broke_off: str = ""
     stopped: bool = False
     denied: str = ""
@@ -82,6 +93,9 @@ class Facts:
     not_tested: str = ""
     weaker: tuple[str, ...] = ()
     never_written: tuple[str, ...] = ()
+    answer: str = ""
+    delivered: bool = False
+    acted: bool = False
 
 
 @dataclass(frozen=True)
@@ -95,25 +109,38 @@ class RunEnd:
     def ok(self) -> bool:
         return self.end == FINISHED
 
+    @property
+    def answer(self) -> str:
+        """What to say is wrong with the final answer, a key of ``_ANSWER``, else "".
+        A run that stopped before its answer says so itself, and one that changed a
+        file needs no closing text."""
+        facts = self.facts
+        quiet = facts.stopped or facts.broke_off or facts.answer == "empty" and facts.delivered
+        return "" if quiet else facts.answer
+
     def notes(self) -> str:
         """The lines the answer ends with, each in square brackets after an
-        empty line. Failing tests are named whatever the end is."""
-        facts, said = self.facts, []
-        if facts.denied and self.end == NOT_FINISHED:
-            said.append(f"not finished: {facts.denied} needed a yes and nobody could give it")
-        if facts.never_written and self.end == NOT_FINISHED:
+        empty line. What kept the run from finishing stands in one line, and at the end when
+        the run counts as finished all the same (a goal that is met). Failing tests are named
+        whatever the end is."""
+        facts, said, kept = self.facts, [], []
+        if facts.denied:
+            kept.append(f"{facts.denied} needed a yes and nobody could give it")
+        if facts.never_written:
             one = len(facts.never_written) == 1
-            said.append(f"not finished: {', '.join(facts.never_written)} "
-                        + ("was cut off while it was written and does not exist" if one
-                           else "were cut off while they were written and do not exist"))
+            kept.append(', '.join(facts.never_written)
+                        + (" was cut off while it was written and does not exist" if one
+                           else " were cut off while they were written and do not exist"))
+        if self.answer:
+            kept.append(_ANSWER[self.answer])
+        if kept and self.end == NOT_FINISHED:
+            said.append("not finished: " + "; ".join(kept))
         if facts.red:
             said.append(f"tests fail: {'; '.join(facts.red)}")
         if facts.cut:
             said.append(f"the tests did not finish: {facts.cut}")
         if facts.deleted:
             said.append(f"failed and is no longer there: {', '.join(facts.deleted)}")
-        if self.end == NO_CHANGE:
-            said.append("no file changed, although the task asks for a change")
         if self.end == FINISHED and not said:
             if facts.tests_pass:
                 said.append("tests pass")
@@ -121,17 +148,25 @@ class RunEnd:
                 said.append(f"not tested: {facts.not_tested}")
         if self.end == FINISHED and said and facts.weaker:
             said[-1] += ", but " + changed_after_failing(facts.weaker)
+        if self.end == FINISHED:
+            said += kept
+        elif self.answer and self.end != NOT_FINISHED:
+            said.append(_ANSWER[self.answer])
+        if self.end == NO_CHANGE:
+            said.append("no file changed, although the task asks for a change")
         return "".join(f"\n\n[{line}]" for line in said)
 
     def tests(self) -> dict:
         """What the run knows about its tests, for a page: *red* (the parts of each), *cut*, *gone*
-        and *weaker* (files), *passed*, and *why* it is not tested (its parts and its *text*)."""
+        and *weaker* (files), *passed*, and *why* it is not tested (its parts and its *text*);
+        *answer* is what is wrong with the final answer."""
         facts, why = self.facts, self.facts.not_tested
         short = [name.split("::", 1)[-1] for red in facts.red for name in vars(red)["tests"]]
         red = [{**vars(red), "tests": [tail if short.count(tail := name.split("::", 1)[-1]) == 1 else name
                                        for name in vars(red)["tests"]]} for red in facts.red]
         return {"red": red, "cut": bool(facts.cut),
                 "gone": list(facts.deleted), "weaker": list(facts.weaker), "passed": facts.tests_pass,
+                "answer": self.answer,
                 "why": {"text": str(why), **getattr(why, "__dict__", {})} if why else None}
 
 
@@ -164,10 +199,22 @@ def verdict(end: str) -> str:
                 end, "DID NOT COMPLETE its task, stopping after")
 
 
+_ANSWER = {"cut": "the answer is cut off", "held": "the answer was held back by a content filter",
+           "error": "the answer broke off with an error of the server", "empty": "there is no final answer"}
+_BROKEN = {"length": "cut", "model_context_window_exceeded": "cut", "content_filter": "held",
+           "refusal": "held", "error": "error"}
+
+
+def broken_answer(text: str, finish: str) -> str:
+    """What is wrong with the final answer *text* of a reply that ended for the reason
+    *finish*: a key of ``_ANSWER``, "" for a whole answer."""
+    return _BROKEN.get(finish) or ("" if text.strip() else "empty")
+
+
 def decide(facts: Facts) -> RunEnd:
     """The end of a run with *facts*. The first that holds wins: stopped by the
-    person, broken off, a red or unfinished test run, a change that is owed; any
-    other run is finished."""
+    person, broken off, a red or unfinished test run, a change that is owed, a
+    broken answer when nothing else came of the run; any other run is finished."""
     if facts.stopped:
         end = STOPPED
     elif facts.broke_off or facts.denied or facts.never_written:
@@ -176,6 +223,8 @@ def decide(facts: Facts) -> RunEnd:
         end = TESTS_FAIL
     elif facts.change_owed:
         end = NO_CHANGE
+    elif facts.answer and not (facts.delivered or facts.acted):
+        end = NOT_FINISHED
     else:
         end = FINISHED
     return RunEnd(end, facts)

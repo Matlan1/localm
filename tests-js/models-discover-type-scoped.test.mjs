@@ -194,7 +194,7 @@ test("discover-filters: adding a result badged with a known type hints THAT type
   setTypes(window, ALL_TYPES);   // many types checked
   await window.discoverSearch();
   const row = window.document.querySelector("#disc-results .disc-repo");
-  [...row.querySelectorAll("button")].find((b) => b.textContent === "add full repo").click();
+  [...row.querySelectorAll("button")].find((b) => b.textContent === "choose all").click();
   window.document.getElementById("pull-start").click();
   await tick(3);
   const pull = calls.find((c) => c.url === "/api/models/pull");
@@ -213,7 +213,7 @@ test("discover-filters: an 'unknown'-badged result hints the single narrowed-to 
   setTypes(window, ["vae"]);      // narrowed to exactly one type
   await window.discoverSearch();
   const row = window.document.querySelector("#disc-results .disc-repo");
-  [...row.querySelectorAll("button")].find((b) => b.textContent === "add full repo").click();
+  [...row.querySelectorAll("button")].find((b) => b.textContent === "choose all").click();
   window.document.getElementById("pull-start").click();
   await tick(3);
   const pull = calls.find((c) => c.url === "/api/models/pull");
@@ -232,7 +232,7 @@ test("discover-filters: an 'unknown'-badged result with MANY types checked force
   setTypes(window, ["vae", "text-encoder", "unknown"]);   // more than one -> ambiguous
   await window.discoverSearch();
   const row = window.document.querySelector("#disc-results .disc-repo");
-  [...row.querySelectorAll("button")].find((b) => b.textContent === "add full repo").click();
+  [...row.querySelectorAll("button")].find((b) => b.textContent === "choose all").click();
   window.document.getElementById("pull-start").click();
   await tick(3);
   const pull = calls.find((c) => c.url === "/api/models/pull");
@@ -248,7 +248,7 @@ test("discover-filters: hand-editing the spec after prefill drops the stale hint
   stubStreamJobDone(window);
   await window.discoverSearch();
   const row = window.document.querySelector("#disc-results .disc-repo");
-  [...row.querySelectorAll("button")].find((b) => b.textContent === "add full repo").click();
+  [...row.querySelectorAll("button")].find((b) => b.textContent === "choose all").click();
   window.document.getElementById("pull-spec").value = "someone/else-entirely";   // user edits it
   window.document.getElementById("pull-start").click();
   await tick(3);
@@ -278,7 +278,7 @@ test("discover-filters: a per-quant GGUF file also carries the type hint", async
   await tick(3);
   const pull = calls.find((c) => c.url === "/api/models/pull");
   assert.equal(pull.body.model_type, "embedding",
-    "the per-quant GGUF pull path (not just 'add full repo') also carries the hint");
+    "the per-quant GGUF pull path (not just 'choose all') also carries the hint");
 });
 
 test("discover-filters: a vision-projector (mmproj) file never inherits a type hint", async () => {

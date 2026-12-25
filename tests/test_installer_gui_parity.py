@@ -162,9 +162,9 @@ class TestVenvRecovery:
         gui.create_venv(gui.Plan(), logged.append)
         assert len(calls) == 2
         assert calls[0][2].get("UV_SYSTEM_CERTS") == "1"
-        assert "UV_SYSTEM_CERTS" not in calls[1][2]
+        assert calls[1][2].get("UV_SYSTEM_CERTS") == "false"
         assert any("certificate bundle" in line for line in logged)
-        assert "UV_SYSTEM_CERTS" not in gui._env_for(gui.Plan()), (
+        assert gui._env_for(gui.Plan())["UV_SYSTEM_CERTS"] == "false", (
             "the rest of the run keeps the fallback")
 
     def test_a_second_certificate_error_is_not_retried_again(

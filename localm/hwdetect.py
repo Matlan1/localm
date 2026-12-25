@@ -51,6 +51,7 @@ import shutil
 import subprocess
 import sys
 import sysconfig
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple, Optional
@@ -162,6 +163,11 @@ class Detection:
     # when a ROCm is installed and they do not, "absent" without one. "" elsewhere.
     rocm: str = ""
     rocm_version: str = ""                         # the installed ROCm, "6.4", or ""
+    # Windows: the makers of cards that have no working driver, and whether Windows waits
+    # for a restart with one of them. They are not in ``vendors``.
+    driverless: list = field(default_factory=list)
+    driver_restart: bool = False
+    driverless_chips: list = field(default_factory=list)   # the same cards as "nvidia:2786"
 
     @property
     def has_gpu(self) -> bool:
@@ -236,6 +242,58 @@ def _win_gpu_names() -> tuple[str, bool]:
         out, wmic_ok = _run_ok([sysprog.find("wmic"), "path", "win32_VideoController", "get", "name"])
         ok = ok or wmic_ok
     return out, ok
+
+
+_PCI_MAKERS = {"10DE": "nvidia", "1002": "amd", "8086": "intel"}
+# One line per graphics adapter on the PCI bus: maker and chip|service|error code|restart needed.
+_CARD_STATE = ("Get-CimInstance Win32_PnPEntity -Filter \"PNPDeviceID LIKE 'PCI\\\\VEN[_]%'\" | "
+               "Where-Object { $_.CompatibleID -match '^PCI\\\\CC_03' } | ForEach-Object { "
+               "$r = Invoke-CimMethod -InputObject $_ -MethodName GetDeviceProperties -Arguments "
+               "@{devicePropertyKeys = [string[]]'DEVPKEY_Device_IsRebootRequired'}; "
+               "'{0}|{1}|{2}|{3}' -f $_.PNPDeviceID.Substring(4, 17), $_.Service, "
+               "$_.ConfigManagerErrorCode, $r.deviceProperties[0].Data }")
+#: Seconds an answer of Windows about the drivers is good for, by list of adapters.
+_CARD_STATE_S = 60.0
+_card_states: dict = {}
+
+
+def _win_driverless(listed: str) -> tuple[list, bool]:
+    """``(chips, restart)``: the graphics cards that run on Windows' own display driver or on
+    none (codes 28 and 14), as ``"nvidia:2786"``, and whether Windows waits for a restart
+    with one of them. ``([], False)`` when Windows gives no answer. *listed* are the
+    adapters now."""
+    at, answer = _card_states.get(listed, (None, None))
+    if at is not None and time.monotonic() - at < _CARD_STATE_S:
+        return answer
+    out, ok = _run_ok([sysprog.find("powershell"), "-NoProfile", "-Command", _CARD_STATE])
+    rows = re.findall(r"^VEN_([0-9A-F]{4})&DEV_([0-9A-F]{4})\|(\w*)[^|\n]*\|(\d+)\|(\w*)\s*$", out, re.M | re.I)
+    bare = [(f"{_PCI_MAKERS[v.upper()]}:{chip.lower()}", code == "14" or restart == "True")
+            for v, chip, service, code, restart in rows
+            if v.upper() in _PCI_MAKERS and (service.lower() == "basicdisplay" or code in ("28", "14"))]
+    answer = sorted({c for c, _r in bare}), any(r for _c, r in bare)
+    if ok:
+        _card_states[listed] = (time.monotonic(), answer)
+    else:
+        _log.debug("Windows did not say which graphics cards have a driver")
+    return answer
+
+
+def waits_for_driver(det: Detection) -> bool:
+    """Whether a card without its driver is all that stands between this PC and a graphics
+    card of its own: none that works is here."""
+    return bool(det.driverless) and not separate_card_vendors(det)
+
+
+def driver_missing(det: Detection) -> str:
+    """What to tell about the first card of ``det.driverless``, "" without one."""
+    if not det.driverless:
+        return ""
+    maker = vendor_label(det.driverless[0])
+    if det.driver_restart:
+        return (f"There is an {maker} card in this PC, but Windows uses its driver only after a "
+                "restart. Restart the PC, then LocaLM can use the card.")
+    return (f"There is an {maker} card in this PC, but Windows has no working driver for it. "
+            "Install its driver and start LocaLM again, then LocaLM can use the card.")
 
 
 def _linux_gpu_names() -> tuple[str, bool]:
@@ -453,6 +511,7 @@ def detect(venv: Optional[Path] = None) -> Detection:
                for n in map(_adapter_label, smi_cards or []) if n]
     rocm, rocm_version = (linux_rocm_state(venv) if "amd" in ordered and sys.platform != "win32"
                           else ("", ""))
+    chips, restart = _win_driverless(listed) if sys.platform == "win32" else ([], False)
     # probe_ok/probe_error describe the enumeration, not the conclusion, and are
     # recorded even when shutil.which identified a vendor anyway. gpu_state
     # resolves the two into an answer.
@@ -462,7 +521,9 @@ def detect(venv: Optional[Path] = None) -> Detection:
                      probe_error=("" if probe_ok else probe_error),
                      gpu_labels=[n for n in labels if label_vendor(n) in ordered],
                      other_gpus=[n for n in labels if _OTHER_GPU.search(n) and not label_vendor(n)],
-                     rocm=rocm, rocm_version=rocm_version)
+                     rocm=rocm, rocm_version=rocm_version,
+                     driverless=[v for v in VENDORS if any(c.startswith(f"{v}:") for c in chips)],
+                     driver_restart=restart, driverless_chips=chips)
 
 
 def linux_rocm_state(venv: Optional[Path] = None) -> tuple:

@@ -181,7 +181,7 @@ test("sending in a chat pinned to a model that is gone asks nothing of the serve
   assert.equal(window.__pin, undefined, "the pin to a model that does not exist is removed");
   assert.equal(doc.getElementById("chat-input").value, "hello there", "the message is kept");
   const notice = doc.querySelector("#chat-messages .tool-notice");
-  assert.ok(notice && notice.textContent.includes("old") && notice.textContent.includes("no longer registered"),
+  assert.ok(notice && notice.textContent.includes("old") && notice.textContent.includes("no longer in LocaLM"),
     `the chat says the pinned model is gone, got: ${notice && notice.textContent}`);
   assert.equal(chatPosts(calls).length, 0, "no chat request is made");
   assert.deepEqual(toasts, [], "no error toast");
@@ -250,6 +250,6 @@ test("the pin banner says the pinned model is gone", () => {
   runScript(window, "syncPinModelToggle(chat.conversations[0]);");
   const note = window.document.getElementById("pin-mismatch");
   assert.equal(note.hidden, false);
-  assert.ok(note.textContent.includes("old") && note.textContent.includes("no longer registered"),
+  assert.ok(note.textContent.includes("old") && note.textContent.includes("no longer in LocaLM"),
     note.textContent);
 });

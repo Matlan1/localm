@@ -50,9 +50,8 @@ dependencies = [
     "filelock>=4.4.2",
     # The updater's dependency step runs the uv this package installs into the
     # venv (localm.uv_tool.bundled_uv), found without PATH.
-    # Below 0.14: from 0.14 an unset UV_SYSTEM_CERTS means the system certificate
-    # store on Windows and macOS instead of uv's bundled roots.
-    "uv>=0.13.11,<0.14",
+    # From 0.13.17 uv reads UV_TLS_CA_STORE (localm.selfcmd.uv_certificates).
+    "uv>=0.13.17,<0.15",
     # Reads another process's environment on Windows, Linux and macOS: the coder
     # finds what an MCP server left behind by the label it set there
     # (localm.procs.find_labelled).
@@ -70,9 +69,9 @@ dependencies = [
     # this guard absent precisely where nobody would think to look for it. See
     # localm/plugins/coder/tools/files.py _compile_model_pattern.
     "regex>=2026.12.19",
-    # Below 2: tokenizers 0.22 (faster-whisper, transformers) requires
-    # huggingface-hub<2.0. See test_huggingface_hub_stays_below_what_tokenizers_accepts.
-    "huggingface-hub>=1.29.0,<2",
+    # Below 3: tokenizers and transformers require huggingface-hub<3.0.
+    # See test_huggingface_hub_stays_below_what_tokenizers_accepts.
+    "huggingface-hub>=2.4.0,<3",
     "pydantic>=2.13.5",
     "fastapi>=0.163.2",
     # fastapi's own requirement is only starlette>=0.46.0. A pip install resolves
@@ -197,14 +196,15 @@ browser = [
 # AMD RDNA2 (RX 6xxx) GPU stack - ROCm 7.13.0, Python 3.12, Windows
 # Install with:  uv pip install -e ".[gpu]"  (requires Python 3.12 venv)
 gpu = [
-    # Capped to the 5.22, 5.23 and 5.24 lines. The win32 ROCm torch below is built without
+    # Capped to the 5.27 line. The win32 ROCm torch below is built without
     # torch.distributed, and a transformers release that imports it on the
     # `from transformers import AutoTokenizer` path breaks every HF model load there.
     # Move the cap only to a release that imports, loads and generates on that torch
     # from a fresh install of the lock.
-    "transformers[kernels]>=5.22.2,<5.25.0",
+    "transformers[kernels]>=5.27.1,<5.28.0",
     # Pinned exactly so repeated setup runs resolve the same tokenizers; it must sit
-    # inside the range the capped transformers requires (5.22, 5.23 and 5.24: >=0.23.1,<0.24).
+    # inside the range the capped transformers requires (5.27: >=0.23.1,<0.24); faster-whisper
+    # takes no 1.x either.
     "tokenizers==0.23.3",
     "accelerate>=1.15.0",
     # hf.py's _cpu_budget() imports psutil directly to build the "cpu" entry of
@@ -269,7 +269,7 @@ gpu = [
 # see test_hf_extra_matches_gpu_extra_on_the_shared_hf_pins.
 # Install with:  uv pip install -e ".[hf]"
 hf = [
-    "transformers[kernels]>=5.22.2,<5.25.0",
+    "transformers[kernels]>=5.27.1,<5.28.0",
     "tokenizers==0.23.3",
     "accelerate>=1.15.0",
     "psutil>=7.2.2",

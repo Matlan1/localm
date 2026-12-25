@@ -384,5 +384,5 @@ itself when such a model does not fit. The settings are in
 
 ## Unpinned host weights: when loading a large model freezes the desktop
 
-If Windows freezes for seconds while a large model loads, turn on **Keep host weights unpinned** (Advanced view). It makes reading long prompts
+If Windows freezes for seconds while a large model loads, turn on **Prevent freezing while large models load** (Advanced view). It makes reading long prompts
 slower. See [model tuning](model-tuning.md#the-desktop-freezes-while-a-model-loads).

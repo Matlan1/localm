@@ -554,13 +554,13 @@ jobs:
   #                           Windows, each loading and running only its own
   #                           test files of the ONE selection. Skipped when
   #                           the plan selects no test file.
-  #   python-pr-gate          the Linux and the Windows verdicts, the checks
-  #   python-pr-gate-windows  merge-policy reads: each fails unless the plan
-  #                           job succeeded and either nothing was selected
-  #                           and no shard ran, or every shard of its OS
-  #                           reported success and every selected test ran in
-  #                           exactly one shard (`run_affected_tests.py
-  #                           --collect`, which runs `tests._shard verify`).
+  #   merge-policy            reads both jobs and their files: it fails unless
+  #                           the plan job succeeded and either nothing was
+  #                           selected and no shard ran, or on each OS every
+  #                           shard of the plan reported success and every
+  #                           selected test ran in exactly one shard
+  #                           (run_affected_tests.collect, which runs
+  #                           `tests._shard verify`).
   #
   # scripts/run_affected_tests.py turns the selector's exit status into what
   # runs, never runs the whole suite, and never exits 0 for anything it did
@@ -581,7 +581,7 @@ jobs:
   #                 selection, or a path that is not an existing
   #                 tests/**/test_*.py
   # The selection, its depth, its reasons and the shard count go to the plan
-  # job's summary and again to each verdict job's summary.
+  # job's summary.
   python-pr-gate-plan:
     name: Python PR gate, plan (lock, hygiene, ruff, selection)
     runs-on: ubuntu-latest
@@ -660,7 +660,7 @@ jobs:
 
   # One job per (OS, shard) of the plan. Each runs the test files the plan
   # deals it on its OS, together the plan's selection, and records its job
-  # status for the verdict job of its OS. An OS the plan has no test file for gets no job.
+  # status for merge-policy. An OS the plan has no test file for gets no job.
   # Both OSes run the Linux plan's selection; tests that skip on Linux
   # (skipif not win32) run on Windows. See
   # test_the_windows_gate_runs_the_linux_gate_selection_on_windows.
@@ -673,7 +673,7 @@ jobs:
     needs: [python-pr-gate-plan]
     if: ${{ needs.python-pr-gate-plan.result == 'success' && needs.python-pr-gate-plan.outputs.run == 'true' }}
     strategy:
-      # A failed shard does not cancel the others; the verdict job names it.
+      # A failed shard does not cancel the others; merge-policy names it.
       fail-fast: false
       matrix:
         os: ${{ fromJSON(needs.python-pr-gate-plan.outputs.systems) }}
@@ -744,104 +744,6 @@ jobs:
           if-no-files-found: warn
           overwrite: true
           retention-days: 7
-
-  # The Linux verdict, the check merge-policy reads as python-pr-gate. It runs
-  # after the plan and the shards whatever their results, so a failed,
-  # skipped or missing shard is a red verdict, never a skipped one. See
-  # test_the_gate_verdict_cannot_pass_over_a_missing_or_failed_shard.
-  python-pr-gate:
-    name: Python PR gate (lock, hygiene, ruff, affected tests)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    needs: [python-pr-gate-plan, python-pr-gate-shard]
-    if: >-
-      !cancelled() &&
-      github.event_name == 'pull_request' &&
-      !contains(github.event.pull_request.labels.*.name, 'full-ci')
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.12"
-
-      # pytest for `python -m tests._shard verify`, as in the `test` job.
-      - name: Install uv (for the requirements export)
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-      - name: Install the verification tooling
-        run: |
-          pip install --require-hashes --no-deps -r .github/requirements/editable.txt
-          uv export --quiet --locked --no-emit-project --extra dev -o "$RUNNER_TEMP/requirements.txt"
-          pip install --require-hashes --no-deps --no-build-isolation -r "$RUNNER_TEMP/requirements.txt"
-
-      - name: Download the plan
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          pattern: pr-gate-plan
-          merge-multiple: true
-          path: ${{ runner.temp }}/pr-gate-plan
-
-      - name: Download this platform's shard results
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          pattern: pr-gate-shard-ubuntu-latest-*
-          merge-multiple: true
-          path: shard-out
-
-      - name: Every selected test ran in exactly one shard
-        env:
-          PLAN_RESULT: ${{ needs.python-pr-gate-plan.result }}
-        run: python scripts/run_affected_tests.py --collect shard-out --plan "$RUNNER_TEMP/pr-gate-plan/plan.json" --plan-result "$PLAN_RESULT" --system ubuntu-latest
-
-  # The Windows verdict: the same steps over the windows-latest shards. It
-  # reads files only, so it runs on Linux.
-  python-pr-gate-windows:
-    name: Python PR gate, Windows (affected tests)
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    needs: [python-pr-gate-plan, python-pr-gate-shard]
-    if: >-
-      !cancelled() &&
-      github.event_name == 'pull_request' &&
-      !contains(github.event.pull_request.labels.*.name, 'full-ci')
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.12"
-
-      # pytest for `python -m tests._shard verify`, as in the `test` job.
-      - name: Install uv (for the requirements export)
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-      - name: Install the verification tooling
-        run: |
-          pip install --require-hashes --no-deps -r .github/requirements/editable.txt
-          uv export --quiet --locked --no-emit-project --extra dev -o "$RUNNER_TEMP/requirements.txt"
-          pip install --require-hashes --no-deps --no-build-isolation -r "$RUNNER_TEMP/requirements.txt"
-
-      - name: Download the plan
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          pattern: pr-gate-plan
-          merge-multiple: true
-          path: ${{ runner.temp }}/pr-gate-plan
-
-      - name: Download this platform's shard results
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
-        with:
-          pattern: pr-gate-shard-windows-latest-*
-          merge-multiple: true
-          path: shard-out
-
-      - name: Every selected test ran in exactly one shard
-        env:
-          PLAN_RESULT: ${{ needs.python-pr-gate-plan.result }}
-        run: python scripts/run_affected_tests.py --collect shard-out --plan "$RUNNER_TEMP/pr-gate-plan/plan.json" --plan-result "$PLAN_RESULT" --system windows-latest
 
   # Validate the hand-written ctypes binding against the ACTUAL upstream binary.
   # Heavy (downloads the cpu prebuilt) and checks a MOVING upstream target, so it
@@ -1572,7 +1474,7 @@ jobs:
       (github.event_name != 'pull_request' ||
       (needs.mutation-scope.result == 'success' && needs.mutation-scope.outputs.optional_stacks != '[]'))
     env:
-      LOCALM_REQUIRE_OPTIONAL: torch,transformers,tokenizers,accelerate,psutil,PIL,pypdf,numpy,soundfile,av,packaging,xgrammar
+      LOCALM_REQUIRE_OPTIONAL: torch,transformers,tokenizers,kernels,accelerate,psutil,PIL,pypdf,numpy,soundfile,av,packaging,xgrammar
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -1607,7 +1509,7 @@ jobs:
   # finished, whatever their results, and never on push, dispatch or
   # schedule. scripts/merge_policy.py reads those results and the change:
   # mutation-scope must have succeeded; without the `full-ci` label
-  # python-pr-gate must have succeeded and the change must not be a
+  # the plan and every shard it asks for must have succeeded and the change must not be a
   # final release (VERSION unchanged, or a beta); with the label the test matrix and
   # gui-tests must have succeeded; lint, gui-tests, proxy-tests, voice-stack and
   # optional-stacks must have succeeded or been skipped because mutation-scope decided
@@ -1625,7 +1527,7 @@ jobs:
     permissions:
       contents: read
       actions: read   # scripts/tests_since.py reads the named commit's CI run
-    needs: [python-pr-gate, python-pr-gate-windows, lint, gui-tests, proxy-tests, voice-stack, optional-stacks, test, mutation-scope, mutation-test]
+    needs: [python-pr-gate-plan, python-pr-gate-shard, lint, gui-tests, proxy-tests, voice-stack, optional-stacks, test, mutation-scope, mutation-test]
     # Runs after a needed job failed or was skipped. See
     # test_the_merge_policy_job_cannot_be_skipped_green.
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
@@ -1642,7 +1544,36 @@ jobs:
         with:
           python-version: "3.12"
 
-      # Stdlib only: no venv, no install.
+      # pytest for `python -m tests._shard verify`, as in the `test` job.
+      - name: Install uv (for the requirements export)
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - name: Install the verification tooling
+        run: |
+          pip install --require-hashes --no-deps -r .github/requirements/editable.txt
+          uv export --quiet --locked --no-emit-project --extra dev -o "$RUNNER_TEMP/requirements.txt"
+          pip install --require-hashes --no-deps --no-build-isolation -r "$RUNNER_TEMP/requirements.txt"
+
+      # A name that matches nothing downloads nothing and passes; the script
+      # knows from the plan what has to be there.
+      - name: Download the plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: pr-gate-plan
+          merge-multiple: true
+          path: ${{ runner.temp }}/pr-gate-plan
+      - name: Download the Linux shard results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: pr-gate-shard-ubuntu-latest-*
+          merge-multiple: true
+          path: shard-out/ubuntu-latest
+      - name: Download the Windows shard results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: pr-gate-shard-windows-latest-*
+          merge-multiple: true
+          path: shard-out/windows-latest
+
       - name: Where the tests start
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -1650,9 +1581,10 @@ jobs:
 
       - name: Merge policy
         env:
+          GITHUB_TOKEN: ${{ github.token }}   # the links to the shard jobs
           FULL_CI: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
-          RESULT_PYTHON_PR_GATE: ${{ needs.python-pr-gate.result }}
-          RESULT_PYTHON_PR_GATE_WINDOWS: ${{ needs.python-pr-gate-windows.result }}
+          RESULT_PYTHON_PR_GATE_PLAN: ${{ needs.python-pr-gate-plan.result }}
+          RESULT_PYTHON_PR_GATE_SHARD: ${{ needs.python-pr-gate-shard.result }}
           RESULT_LINT: ${{ needs.lint.result }}
           RESULT_GUI_TESTS: ${{ needs.gui-tests.result }}
           RESULT_PROXY_TESTS: ${{ needs.proxy-tests.result }}
@@ -1668,8 +1600,10 @@ jobs:
           --scope "$SCOPE"
           --since "$RUNNER_TEMP/tests-since.json"
           --mutation-modules "$MUTATION_MODULES"
-          --result "python-pr-gate=$RESULT_PYTHON_PR_GATE"
-          --result "python-pr-gate-windows=$RESULT_PYTHON_PR_GATE_WINDOWS"
+          --plan "$RUNNER_TEMP/pr-gate-plan/plan.json"
+          --shards shard-out
+          --result "python-pr-gate-plan=$RESULT_PYTHON_PR_GATE_PLAN"
+          --result "python-pr-gate-shard=$RESULT_PYTHON_PR_GATE_SHARD"
           --result "lint=$RESULT_LINT"
           --result "gui-tests=$RESULT_GUI_TESTS"
           --result "proxy-tests=$RESULT_PROXY_TESTS"

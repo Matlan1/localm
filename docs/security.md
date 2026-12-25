@@ -120,7 +120,7 @@ owner can grant them, and in the terminal `localm key create` needs `--allow-pri
 
 | Scope | What its holder can do |
 |---|---|
-| `chat` | Chat and text completion, and the saved chats and personas of this key |
+| `chat` | Chat and text completion, and the saved chats and personas of this key. It sees the name of the model in use, not your other models. |
 | `models:read` | See the installed models |
 | `models:write` | Load, unload, download, rename and remove models |
 | `image`, `video`, `music` | Generate media |
@@ -138,6 +138,9 @@ owner can grant them, and in the terminal `localm key create` needs `--allow-pri
 | `plugins:admin` (owner) | Install, switch on and remove plugins |
 | `keys:admin` (owner) | Create and revoke keys |
 | `admin` (owner) | Everything, like the owner key |
+
+You can let an existing key chat, or stop it, with `localm key chat ID on` or `off`. The phone or browser that uses it stays
+signed in. For any other change, make a new key.
 
 A third-party plugin adds a scope with its own name. Embeddings and reranking work with any valid key.
 
@@ -249,8 +252,8 @@ answers from your LocaLM, also when LocaLM listens only on this computer.
 In the page itself, text from a model is cleaned before it is shown. The browser is also told not to run scripts from it and not to
 send forms.
 
-The canvas, which shows a page the model wrote, does run that page's scripts. They run in a closed frame without access to LocaLM or
-the network. **Let canvas artifacts open other pages** (`canvas_allow_navigation`, off by default) lets the frame load any web page;
+The preview, which shows a page the model wrote, does run that page's scripts. They run in a closed frame without access to LocaLM or
+the network. **Let the preview open other pages** (`canvas_allow_navigation`, off by default) lets the frame load any web page;
 the address of such a page can carry data out.
 
 ## Models
@@ -383,7 +386,7 @@ Use the Python that LocaLM was installed with. A `git clone` is not signed this 
 
 ## Log of logins and key changes
 
-In log and full mode LocaLM records keys created and revoked, refused logins, saved settings, plugin changes and updates in
+In log and full mode LocaLM records keys created, changed and revoked, refused logins, saved settings, plugin changes and updates in
 `logs/management.jsonl` in the data folder. It holds names, never keys or values.
 
 For a refused login it says whether it came

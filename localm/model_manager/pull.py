@@ -273,10 +273,12 @@ def _adopt_partial(incomplete_path: Path, tmp_path: Path,
 
 def _in_local_dir_layout(path: Path) -> bool:
     """True when *path* sits in a ``<local_dir>/.cache/huggingface/download``
-    folder, where huggingface_hub's download lock is per destination file
-    rather than per etag."""
-    parts = path.parent.parts[-3:]
-    return len(parts) == 3 and parts == (".cache", "huggingface", "download")
+    folder or, for a file from a subfolder of the repo, below it.
+    huggingface_hub's download lock is per destination file there rather than
+    per etag."""
+    parts = path.parent.parts
+    wanted = (".cache", "huggingface", "download")
+    return any(parts[i:i + 3] == wanted for i in range(len(parts) - 2))
 
 
 def _reap_stale_etag_partials(incomplete_path: Path) -> None:
@@ -339,7 +341,10 @@ def _resumable_download_to_tmp_and_move(
     The temp file is ``<stem>.<id>.incomplete`` beside *incomplete_path* with
     a ``.owner`` sidecar naming this process. A partial whose owner is not
     proven gone (live, unknown, or no sidecar) is never read, renamed or
-    deleted. Every transfer goes over HTTP, a resume with a Range request, so
+    deleted. *force_download* replaces a finished *destination_path*. It also
+    discards a partial, except in a local-dir folder: huggingface_hub 2.5 and
+    newer set it for every download there, and the partial's name carries the
+    etag. Every transfer goes over HTTP, a resume with a Range request, so
     the temp file holds every byte received when the transfer stops; a file
     stored with Xet is fetched over HTTP too, except a first transfer larger
     than huggingface_hub's HTTP limit (``constants.MAX_HTTP_DOWNLOAD_SIZE``),
@@ -365,7 +370,8 @@ def _resumable_download_to_tmp_and_move(
     try:
         _write_partial_owner(tmp_path)
         resume_size = _adopt_partial(incomplete_path, tmp_path, expected_size,
-                                     adopt=not force_download)
+                                     adopt=not force_download
+                                     or _in_local_dir_layout(incomplete_path))
         _reap_stale_etag_partials(incomplete_path)
 
         needed = max(0, (expected_size or 0) - resume_size)

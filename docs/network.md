@@ -94,7 +94,9 @@ localm config net_deny "example.com"                      # never these
 - `net_deny` wins over `net_allow`.
 - `example.com` also covers `api.example.com` and every other subdomain.
 
-The lists apply in every mode, to model requests and to downloads. The settings are called **Allowed domains** and **Denied domains**.
+The lists apply in every mode, to requests of the model and to downloads of models and Python packages. LocaLM's own update check, its
+downloads of llama.cpp and of the browser, and a few others do not use them: see
+[what the policy does not govern](#what-the-policy-does-not-govern). The settings are called **Allowed domains** and **Denied domains**.
 
 If you use `net_allow`, it must also name the hosts LocaLM needs for its own work:
 
@@ -262,7 +264,7 @@ A picture or link in an answer can carry data to a website in its address. Both 
 
 - **Show remote images in replies**: **Ask first** asks once per site and conversation, **On** always loads. The picture is fetched by this
   computer, so the site does not see your browser.
-- **Let canvas artifacts open other pages**: lets a page the model wrote load other websites.
+- **Let the preview open other pages**: lets a page the model wrote load other websites.
 
 ## Redirects
 

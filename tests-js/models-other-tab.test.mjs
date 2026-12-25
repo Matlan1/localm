@@ -120,7 +120,7 @@ test("untagged: it is distinct from the RECORDED type 'unknown'", async () => {
   await tick();
   const heads = groupHeads(window);
   const notSet = heads.find((h) => h.label === "(not set)");
-  const unknown = heads.find((h) => h.label === "unknown");
+  const unknown = heads.find((h) => h.label === "Unknown");
   assert.ok(notSet && unknown, "two separate sections, never merged into one");
   assert.equal(notSet.count, "1");
   assert.equal(unknown.count, "1");
@@ -275,9 +275,9 @@ test("group-by-type: one heading per present type, in the tab strip's own order"
   assert.deepEqual(groupHeads(window), [
     { label: "LLMs", count: "3" },
     { label: "Embedding", count: "1" },
-    // No tab, so no label to borrow: the raw registry value.
-    { label: "mmproj", count: "1" },
-    { label: "unknown", count: "1" },
+    // No tab, so no label to borrow: the name of the type.
+    { label: "Add-on for images and audio", count: "1" },
+    { label: "Unknown", count: "1" },
     // A type neither the strip nor MODEL_TYPE_OPTIONS names sorts behind the
     // known kinds.
     { label: "tts-voice", count: "1" },
@@ -320,7 +320,7 @@ test("group-by-type: applies to Other too, the other view that holds many types"
   clickTab(window, "other");
   await tick();
   assert.deepEqual(groupHeads(window).map((g) => g.label),
-    ["mmproj", "unknown", "tts-voice", "(not set)"], "same ordering rule as All");
+    ["Add-on for images and audio", "Unknown", "tts-voice", "(not set)"], "same ordering rule as All");
 });
 
 test("group-by-type: does nothing on a single-type tab", async () => {

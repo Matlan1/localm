@@ -213,7 +213,7 @@ def test_routes_write_blocked_in_privacy(client, monkeypatch):
     monkeypatch.setenv("LOCALM_MODE", "privacy")
     assert client.post("/api/memory/append", json={"text": "x"}).status_code == 403
     assert client.put("/api/memory", json={"text": "x", "base": ""}).status_code == 403
-    assert client.delete("/api/memory/abc").status_code == 403
+    assert client.delete("/api/memory/abc").json() == {"status": "absent", "id": "abc"}
     g = client.get("/api/memory").json()
     assert g["writable"] is False                   # read still works, not writable
 

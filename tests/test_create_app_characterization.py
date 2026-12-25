@@ -42,6 +42,8 @@ def _label(call) -> str:
     qualname = getattr(call, "__qualname__", "")
     if qualname == "require_scope.<locals>.dep":
         return "scope:" + inspect.getclosurevars(call).nonlocals["scope"]
+    if qualname == "require_any_scope.<locals>.dep":
+        return "any:" + "|".join(inspect.getclosurevars(call).nonlocals["wanted"])
     if qualname == "require_owner.<locals>.dep":
         return "owner"
     return {"_require_auth": "auth", "require_fs_host": "fs_host"}.get(
@@ -150,8 +152,8 @@ _KERNEL_ROUTES = {
     **_DOCS_ROUTES,
     ("api", "GET", "/debug/stacks"): ("fs_host",),
     # routes/models.py
-    ("api", "GET", "/v1/models"): ("scope:models:read",),
-    ("api", "GET", "/v1/models/{model_id}"): ("scope:models:read",),
+    ("api", "GET", "/v1/models"): ("any:models:read|chat",),
+    ("api", "GET", "/v1/models/{model_id}"): ("any:models:read|chat",),
     ("api", "POST", "/v1/models/unload"): ("scope:models:write",),
     ("api", "POST", "/v1/models/rename"): ("scope:models:write",),
     ("api", "POST", "/v1/models/load"): ("scope:models:write",),
@@ -168,7 +170,7 @@ _KERNEL_ROUTES = {
     ("api", "POST", "/api/auth/key/clear"): ("scope:admin",),
     ("api", "POST", "/api/auth/key/rotate"): ("scope:admin",),
     # routes/config.py
-    ("api", "GET", "/v1/config"): ("scope:config:read",),
+    ("api", "GET", "/v1/config"): ("any:config:read|chat",),
     ("api", "GET", "/v1/config/schema"): ("scope:config:read",),
     ("api", "PATCH", "/v1/config"): ("scope:config:write",),
     ("api", "GET", "/v1/media/config"): ("scope:config:read",),
@@ -184,6 +186,7 @@ _KERNEL_ROUTES = {
     ("api", "GET", "/v1/keys"): ("scope:keys:admin",),
     ("api", "POST", "/v1/keys"): ("scope:keys:admin",),
     ("api", "DELETE", "/v1/keys/{key_id}"): ("scope:keys:admin",),
+    ("api", "PATCH", "/v1/keys/{key_id}"): ("scope:keys:admin",),
     ("api", "DELETE", "/v1/keys/{key_id}/provider-keys"): ("scope:keys:admin",),
     # routes/gpu.py
     ("api", "POST", "/v1/instances/cooperate-unload"): (),
@@ -228,12 +231,12 @@ _KERNEL_ROUTES = {
     ("api", "POST", "/v1/completions"): ("scope:chat",),
     # routes/ollama.py
     ("api", "GET", "/api/version"): ("auth",),
-    ("api", "GET", "/api/tags"): ("scope:models:read",),
+    ("api", "GET", "/api/tags"): ("any:models:read|chat",),
     ("api", "GET", "/api/ps"): ("scope:models:read",),
     ("api", "HEAD", "/api/version"): ("auth",),
-    ("api", "HEAD", "/api/tags"): ("scope:models:read",),
+    ("api", "HEAD", "/api/tags"): ("any:models:read|chat",),
     ("api", "HEAD", "/api/ps"): ("scope:models:read",),
-    ("api", "POST", "/api/show"): ("scope:models:read",),
+    ("api", "POST", "/api/show"): ("any:models:read|chat",),
     ("api", "POST", "/api/chat"): ("scope:chat",),
     ("api", "POST", "/api/generate"): ("scope:chat",),
     ("api", "POST", "/api/embed"): ("auth",),
@@ -401,14 +404,16 @@ def test_api_landing_root_redirects_to_the_docs():
 # One route per gate label, as (method, template, JSON body). Each request is
 # one its handler only reads from or refuses before writing anything.
 _GATE_PROBES = {
+    "any:config:read|chat": ("GET", "/v1/config", None),
+    "any:models:read|chat": ("GET", "/v1/models", None),
     "auth": ("POST", "/v1/embeddings", {}),
     "fs_host": ("GET", "/debug/stacks", None),
     "scope:admin": ("POST", "/api/auth/key/rotate", {"key": 0}),
     "scope:chat": ("GET", "/api/conversations", None),
-    "scope:config:read": ("GET", "/v1/config", None),
+    "scope:config:read": ("GET", "/v1/config/schema", None),
     "scope:config:write": ("PATCH", "/v1/config", []),
     "scope:keys:admin": ("GET", "/v1/keys", None),
-    "scope:models:read": ("GET", "/v1/models", None),
+    "scope:models:read": ("GET", "/v1/models/{model_id}/peer-offer", None),
     "scope:models:write": ("DELETE", "/v1/models/{model_id}/peer-route", None),
     "scope:plugins:admin": ("POST", "/api/plugins/{name}/enable", None),
     "scope:plugins:read": ("GET", "/api/plugins", None),
@@ -422,7 +427,7 @@ def test_every_gate_label_is_enforced_with_its_scope():
     app = create_app(None)
     table = _route_table(app)
     gate_labels = {label for labels in table.values() for label in labels
-                   if label.startswith("scope:") or label in ("auth", "fs_host")}
+                   if label.startswith(("scope:", "any:")) or label in ("auth", "fs_host")}
     assert gate_labels == set(_GATE_PROBES), (
         "gate labels in use changed; give every label a probe route in "
         f"_GATE_PROBES: in use {sorted(gate_labels)}")
@@ -441,7 +446,8 @@ def test_every_gate_label_is_enforced_with_its_scope():
         refused = client.request(
             method, url, json=body, headers={"Authorization": f"Bearer {no_scope_key}"})
         detail = ("This key does not have host filesystem access" if label == "fs_host"
-                  else f"Key lacks required scope: {label[len('scope:'):]}")
+                  else "Key lacks required scope: "
+                  + label.split(":", 1)[1].replace("|", " or "))
         assert (refused.status_code, refused.json()) == (
             403, error_body(path, 403, detail)), f"{label}: {method} {url}"
 
@@ -581,10 +587,11 @@ def test_exception_handler_registry():
     handlers = create_app(None).exception_handlers
     from localm.config import ConfigReadSlow
     from localm.inference.load_lease import LoadBusyError
+    from localm.memory import FactTooLong
     from localm.storekit import StoreFileBusy
     assert set(handlers) == {Exception, ConfigLockTimeout, StarletteHTTPException,
                              RequestValidationError, WebSocketRequestValidationError,
-                             LoadBusyError, ConfigReadSlow, StoreFileBusy}
+                             LoadBusyError, ConfigReadSlow, StoreFileBusy, FactTooLong}
     assert handlers[WebSocketRequestValidationError] is (
         websocket_request_validation_exception_handler)
     for exc_type in (Exception, StarletteHTTPException, RequestValidationError):

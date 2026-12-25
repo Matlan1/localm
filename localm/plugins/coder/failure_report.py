@@ -25,7 +25,7 @@ _PYTEST_SUMMARY = re.compile(
     r"^[\s=]*(\d+ (?:failed|passed|errors?|skipped|xfailed|xpassed|deselected|warnings?)"
     r"[^\n]*? in [\d.]+s[^=\n]*?)\s*=*\s*$")
 _PYTEST_KEY = re.compile(r"^(?:>|E\s|\S+\.\w+:\d+)")
-_PYTEST_SHORT = re.compile(r"^(?:FAILED|ERROR) (?!\()(\S+)")
+_PYTEST_SHORT = re.compile(r"^(?:FAILED|ERROR) (?=\S*(?:::|\.py))([^\s\[]+(?:\[.*?\](?= - |$)|\S*))")
 _UNITTEST_ITEM = re.compile(r"^(?:FAIL|ERROR): (\S.*)$")
 _UNITTEST_RULE = re.compile(r"^(?:={70}|-{70})$")
 _UNITTEST_SUMMARY = re.compile(r"^FAILED \((.+)\)$")
@@ -421,14 +421,34 @@ def failure_report(text: str, total: int = TOTAL_BUDGET) -> str:
     return "\n\n".join(out)
 
 
+# The parsers of the tools that show a total line; those that read the same lines stand together.
+_TOGETHER = ((_parse_pytest,), (_parse_unittest,), (_parse_spec, _parse_tap), (_parse_jest, _parse_vitest), (_parse_mocha,))
+
+
 def failing_ids(text: str) -> frozenset:
     """The names of the failing tests in the run output *text*: the ids pytest
     lists in its short summary, else the names of the failure sections, else the
     tests and packages go reports. Empty when the output holds no recognisable
     failing test."""
     parsed = _parse((text or "").strip("\r\n"))
-    names = [n for n in parsed.names if n]
-    return frozenset(names or [n for n, _ in parsed.sections] or _GO_FAIL.findall(text or ""))
+    names = [n for n in parsed.names if n] or [n for n, _ in parsed.sections] or _GO_FAIL.findall(text or "")
+    lines = [ln.rstrip() for ln in _ANSI.sub("", text or "").splitlines()]
+    for parsers in _TOGETHER:       # several tools in one output
+        found = [one for parser in parsers if (one := parser(lines)).summary and (one.names or one.sections)]
+        names += [_name(n) for one in found[:1] for n in one.names or [n for n, _ in one.sections] if n]
+    return frozenset(names)
+
+
+def named_failures(text: str) -> int:
+    """How many failures the run output *text* names, one that it names twice counted twice."""
+    text = _ANSI.sub("", text or "")
+    return max(len(_parse(text).sections), len(re.findall(r"^(?:FAILED|ERROR) \S", text, re.MULTILINE)))
+
+
+def counted_failures(text: str) -> frozenset:
+    """:func:`failing_ids` of an output that has a total line of a test tool too."""
+    summary = _parse((text or "").strip("\r\n")).summary
+    return failing_ids(text) if summary or re.search(r"^FAIL\t\S+\t[\d.]+s", text or "", re.MULTILINE) else frozenset()
 
 
 MAX_FIX_ROUNDS = 8

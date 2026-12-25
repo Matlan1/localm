@@ -117,7 +117,7 @@ jobs:
           if any(not c.get("purl", "").startswith("pkg:pypi/") for c in components):
               errors.append("a component has no pkg:pypi purl")
           names = {c["name"] for c in components}
-          for expected in ("fastapi", "uvicorn", "httpx"):
+          for expected in ("fastapi", "uvicorn", "httpx2"):
               if expected not in names:
                   errors.append(f"missing runtime dependency {expected}")
           for dev_only in ("pytest", "ruff", "zizmor"):

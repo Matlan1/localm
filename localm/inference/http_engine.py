@@ -338,8 +338,8 @@ def remote_model_status(base_url: str, token: Optional[str] = None,
       - ``("unknown", None)``   we could not tell: unreachable, a redirect (never
         followed), an auth/scope error, or a malformed reply. This is NOT proof that no model is loaded - ``/v1/models``
         needs the ``models`` scope, so an attach token scoped only for chat gets a 403
-        here while chatting still works. Callers must not claim "no model loaded" on
-        ``unknown``.
+        or a short answer (``limited``) here while chatting still works. Callers must
+        not claim "no model loaded" on ``unknown``.
 
     Best-effort labelling only; never gates the attach."""
     import requests
@@ -349,7 +349,10 @@ def remote_model_status(base_url: str, token: Optional[str] = None,
                          headers=headers, timeout=timeout, allow_redirects=False)
         if r.status_code >= 300:
             return "unknown", None
-        data = (r.json() or {}).get("data") or []
+        body = r.json() or {}
+        if body.get("limited"):
+            return "unknown", None
+        data = body.get("data") or []
         # /v1/models lists EVERY registered model (sorted), each with a `loaded`
         # flag and an `active` flag. Pick the active model (else the first loaded
         # one) - NOT data[0], which is the alphabetically-first REGISTERED model

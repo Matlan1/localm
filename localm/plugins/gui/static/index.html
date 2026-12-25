@@ -159,8 +159,8 @@
           <div class="full"><label data-i18n="chat.systemPrompt">System prompt <span class="sub" data-i18n="chat.systemPrompt.hint">(blank = your Settings &rsaquo; Model default)</span></label><textarea id="p-system" rows="3" placeholder="Blank = use your default from Settings" data-i18n-placeholder="chat.systemPrompt.placeholder"></textarea></div>
           <div><label data-i18n="chat.temperature">Temperature</label><input id="p-temperature" type="number" step="0.05" min="0" max="2" placeholder="default" data-i18n-placeholder="chat.default"></div>
           <div class="full check-row"><label title="Lets the model search the web and read pages mid-conversation (uses the server's network policy; while Network access asks first, you approve every request of the model). Off = fully offline chat." data-i18n-title="chat.web.title" data-i18n="chat.web"><input type="checkbox" id="p-web"> <span class="lbl-ic" data-icon="web"></span> Web access - the model may search and read pages</label></div>
-          <div class="full check-row"><label title="Always answer this chat with this model, even when a request needs something it lacks (reading an image, tool calls, a longer conversation). Unpinned, such a request can be answered by an installed model that has it (see Model autoswitch in Settings)." data-i18n-title="chat.pinModel.title" data-i18n="chat.pinModel"><input type="checkbox" id="p-pin-model"> <span class="lbl-ic" data-icon="pin"></span> Pin this chat to <b id="p-pin-model-name"></b></label></div>
-          <div class="full check-row"><label title="Recalls facts localm has learned about you and adds them to the prompt. Add facts with /remember, view/edit with /memory. Blocked in privacy mode." data-i18n-title="chat.memory.title" data-i18n="chat.memory"><input type="checkbox" id="p-memory" checked> <span class="lbl-ic" data-icon="memory"></span> Memory - remind the model what it knows about you</label></div>
+          <div class="full check-row"><label title="Always answer this chat with this model, even when a request needs something it lacks (reading an image, tool calls, room for a longer chat). Without the tick, another installed model that can do it may answer (see &quot;Model autoswitch&quot; in Settings)." data-i18n-title="chat.pinModel.title" data-i18n="chat.pinModel"><input type="checkbox" id="p-pin-model"> <span class="lbl-ic" data-icon="pin"></span> Always use this model for this chat: <b id="p-pin-model-name"></b></label></div>
+          <div class="full check-row"><label title="Tells the model what LocaLM remembers about you. Remember something: /remember, view and edit: /memory. Blocked in privacy mode." data-i18n-title="chat.memory.title" data-i18n="chat.memory"><input type="checkbox" id="p-memory" checked> <span class="lbl-ic" data-icon="memory"></span> Memory - remind the model what it knows about you</label></div>
           <div class="full check-row"><label title="Reads each finished reply aloud. Install the tts plugin for neural Kokoro voices; otherwise the browser's built-in offline voice is used. Every assistant message also has a speaker button." data-i18n-title="chat.speak.title" data-i18n="chat.speak"><input type="checkbox" id="p-speak"> <span class="lbl-ic" data-icon="speak"></span> Speak replies aloud</label></div>
           <div class="full" id="voice-row" style="display:none"><label title="Which voice reads replies aloud, remembered in this browser. Neural Kokoro voices with the tts plugin installed, otherwise your browser's offline voices." data-i18n-title="chat.voice.title" data-i18n="chat.voice"><span class="lbl-ic" data-icon="voice"></span> Voice <span class="sub" data-i18n="chat.voice.hint">(this browser)</span></label><select id="p-voice"></select></div>
           <div class="full" id="p-kb-row" hidden><label data-i18n="chat.knowledge"><span class="lbl-ic" data-icon="book"></span> Knowledge - ground replies in an indexed collection (manage on the Knowledge page)</label><select id="p-kb"><option value="" data-i18n="chat.none">(none)</option></select></div>
@@ -170,15 +170,15 @@
                Programmatic writers (applyPersona, /persona) call
                revealFilledAdvanced so a restored value is never left hidden. -->
           <details class="adv-fold full" id="p-advanced">
-            <summary data-i18n="chat.advanced">Advanced <span class="adv-fold-hint" data-i18n="chat.advanced.hint">sampling, seed, grammar</span><span class="job-state adv-fold-count" hidden></span></summary>
+            <summary data-i18n="chat.advanced">Advanced <span class="adv-fold-hint" data-i18n="chat.advanced.hint">wording, seed, fixed format</span><span class="job-state adv-fold-count" hidden></span></summary>
             <div class="adv-fold-body">
               <div><label data-i18n="chat.topP">Top-p</label><input id="p-top-p" type="number" step="0.05" min="0" max="1" placeholder="default" data-i18n-placeholder="chat.default"></div>
               <div><label data-i18n="chat.topK">Top-k</label><input id="p-top-k" type="number" step="1" min="0" placeholder="default" data-i18n-placeholder="chat.default"></div>
               <div><label data-i18n="chat.repeatPenalty">Repeat penalty</label><input id="p-repeat-penalty" type="number" step="0.05" min="0.5" max="2" placeholder="default" data-i18n-placeholder="chat.default"></div>
-              <div><label data-i18n="chat.maxTokens">Max tokens</label><input id="p-max-tokens" type="number" step="64" min="0" placeholder="default" data-i18n-placeholder="chat.default" title="Upper limit on tokens per reply in this chat. Blank or 0 uses Max tokens per reply from Settings › Model; set that to 0 for no limit." data-i18n-title="chat.maxTokens.title"></div>
+              <div><label data-i18n="chat.maxTokens">Max tokens per reply</label><input id="p-max-tokens" type="number" step="64" min="0" placeholder="default" data-i18n-placeholder="chat.default" title="Upper limit for the length of each reply in this chat, in tokens. Blank or 0 uses &quot;Max tokens per reply&quot; from Settings › Model; if that is 0 too, there is no limit." data-i18n-title="chat.maxTokens.title"></div>
               <div><label data-i18n="chat.seed">Seed</label><input id="p-seed" type="number" step="1" placeholder="random" data-i18n-placeholder="chat.random"></div>
               <div class="full" id="p-samplers"></div>
-              <div class="full"><label data-i18n="chat.grammar">GBNF grammar (constrains output; local models only)</label><textarea id="p-grammar" rows="3" placeholder='root ::= "yes" | "no"' spellcheck="false"></textarea></div>
+              <div class="full"><label data-i18n="chat.grammar">Fixed format for the reply (GBNF grammar, local models only)</label><textarea id="p-grammar" rows="3" placeholder='root ::= "yes" | "no"' spellcheck="false"></textarea></div>
             </div>
           </details>
         </div>
@@ -188,7 +188,7 @@
                   title="Attach images, audio or documents (pdf, docx, txt, md, …)"
                   data-i18n-title="chat.attach"></button>
           <button class="attach" id="chat-mic" data-icon="mic"
-                  title="Hold a thought, speak it - click to record, click again to transcribe (needs the [voice] extra)"
+                  title="Dictate - click to record, click again to insert the transcript into the message box (needs the [voice] extra)"
                   data-i18n-title="chat.mic"></button>
           <button class="attach chat-camera" id="chat-camera" data-icon="camera"
                   title="Take a photo with the camera" data-i18n-title="chat.camera"></button>
@@ -209,8 +209,8 @@
             <button id="export-conv" class="composer-action" title="Save this conversation"
                     data-i18n-title="chat.exportTitle" data-i18n="chat.export"><span class="btn-ic" data-icon="export"></span>export</button>
             &nbsp;&nbsp;
-            <button id="compact-conv" class="composer-action" title="Summarise older messages to free context"
-                    data-i18n-title="chat.compactTitle" data-i18n="chat.compact"><span class="btn-ic" data-icon="compact"></span>compact</button>
+            <button id="compact-conv" class="composer-action" title="Summarises older messages so that the model has room again"
+                    data-i18n-title="chat.compactTitle" data-i18n="chat.compact"><span class="btn-ic" data-icon="compact"></span>summarise</button>
           </span>
           <span id="chat-usage"></span>
         </div>
@@ -240,7 +240,7 @@
         <button class="btn-secondary" id="coder-controls" title="Auto-approve, scope, verification and working directory for this running session" data-i18n-title="coder.bar.controlsTitle" data-i18n="coder.bar.controlsBtn">controls</button>
         <button class="btn-secondary" id="coder-memory" title="This project's LOCALCODER.md memory, which the agent reads every turn" data-i18n-title="coder.bar.memoryTitle" data-i18n="coder.bar.memoryBtn">memory</button>
         <button class="btn-secondary" id="coder-bg" title="Background jobs this session started" data-i18n-title="coder.bar.bgTitle" data-i18n="coder.bar.bgBtn">bg</button>
-        <button class="btn-secondary" id="coder-compact" title="Summarise old turns to free context" data-i18n-title="coder.bar.compactTitle" data-i18n="coder.bar.compactBtn">compact</button>
+        <button class="btn-secondary" id="coder-compact" title="Summarises older turns so that the model has room again" data-i18n-title="coder.bar.compactTitle" data-i18n="coder.bar.compactBtn">compact</button>
         <button class="btn-secondary" id="coder-export" title="Download this session's feed as markdown, or the last task's result as JSON" data-i18n-title="coder.bar.exportTitle" data-i18n="coder.bar.exportBtn">export</button>
         <button class="btn-secondary" id="coder-log" title="View the audit log" data-i18n-title="coder.bar.logTitle" data-i18n="coder.bar.logBtn">log</button>
         <button class="btn-secondary" id="coder-history" title="Browse past session logs" data-i18n-title="coder.bar.historyTitle" data-i18n="coder.bar.historyBtn">history</button>
@@ -255,7 +255,7 @@
         auto-approve. The coder works in one project folder; it can read, write, and run code.</div>
         <label for="setup-cwd" data-i18n="coder.setup.cwdLabel">Project directory</label>
         <div class="row">
-          <input type="text" id="setup-cwd" placeholder="path to your project" spellcheck="false" data-i18n-placeholder="coder.setup.cwdPlaceholder">
+          <input type="text" id="setup-cwd" placeholder="path to the project" spellcheck="false" data-i18n-placeholder="coder.setup.cwdPlaceholder">
           <button class="btn-secondary" id="setup-browse" title="Pick the project directory" data-i18n-title="coder.setup.browseTitle" data-i18n="coder.setup.browseBtn">browse…</button>
         </div>
         <div class="grid2">
@@ -282,7 +282,7 @@
             <select id="setup-model"></select>
           </div>
           <div>
-            <label for="setup-mode" data-i18n="coder.setup.modeLabel">Session persistence</label>
+            <label for="setup-mode" data-i18n="coder.setup.modeLabel">What is kept</label>
             <select id="setup-mode">
               <option value="privacy" selected data-i18n="coder.setup.mode.privacy">Keep nothing</option>
               <option value="log" data-i18n="coder.setup.mode.log">Keep a log</option>
@@ -298,15 +298,15 @@
             <input type="number" id="setup-temperature" placeholder="default" min="0" max="2" step="0.05" data-i18n-placeholder="coder.setup.temperaturePlaceholder">
           </div>
           <div>
-            <label for="setup-seed" title="Pins the sampler's random choices. A reply can still depend on what the model answered before or on n-gram speculative drafting, so the same seed, model, prompt and settings do not always give the same output. Leave blank for a fresh random seed each run." data-i18n-title="coder.setup.seedTitle" data-i18n="coder.setup.seedLabel">Seed (reproducible runs)</label>
+            <label for="setup-seed" title="Pins the sampler's random choices. A reply can still depend on what the model answered before or on drafts from earlier text, so the same seed, model, prompt and settings do not always give the same output. Leave blank for a fresh random seed each run." data-i18n-title="coder.setup.seedTitle" data-i18n="coder.setup.seedLabel">Seed (reproducible runs)</label>
             <input type="number" id="setup-seed" placeholder="random" step="1" data-i18n-placeholder="coder.setup.seedPlaceholder">
           </div>
         </div>
         <div class="grid2">
           <div>
-            <label for="setup-backend" title="Which model server answers this session. Anything other than this localm sends your prompts and the file contents the agent reads off your machine." data-i18n-title="coder.setup.backendTitle" data-i18n="coder.setup.backendLabel">Model server</label>
+            <label for="setup-backend" title="Which model server answers this session. With any choice other than &quot;this LocaLM (offline)&quot;, your prompts and the file contents the agent reads go to that server. If it is not on this computer, they leave your computer." data-i18n-title="coder.setup.backendTitle" data-i18n="coder.setup.backendLabel">Model server</label>
             <select id="setup-backend">
-              <option value="local" selected data-i18n="coder.setup.backend.local">this localm (offline)</option>
+              <option value="local" selected data-i18n="coder.setup.backend.local">this LocaLM (offline)</option>
               <option value="url" data-i18n="coder.setup.backend.url">OpenAI-compatible URL</option>
               <option value="openai" data-i18n="coder.setup.backend.openai">OpenAI</option>
               <option value="anthropic" data-i18n="coder.setup.backend.anthropic">Anthropic</option>
@@ -339,7 +339,7 @@
         <div id="setup-backend-hint" class="sub" style="display:none"></div>
         <label for="setup-scope" data-i18n="coder.setup.scopeLabel">Scope (optional glob - file tools are confined to matching paths)</label>
         <input type="text" id="setup-scope" placeholder="src/**/*.py" spellcheck="false">
-        <label for="setup-system" title="Overrides this project's .localcoder/system.md for this session; leave blank to use that file. Extra guidance prepended to the agent's system prompt: conventions, style, constraints." data-i18n-title="coder.setup.systemTitle" data-i18n="coder.setup.systemLabel">Custom instructions (optional - conventions, style, constraints)</label>
+        <label for="setup-system" title="Overrides this project's .localcoder/system.md for this session; leave blank to use that file. Extra guidance added to the agent's system prompt: conventions, style, constraints." data-i18n-title="coder.setup.systemTitle" data-i18n="coder.setup.systemLabel">Custom instructions (optional - conventions, style, constraints)</label>
         <textarea id="setup-system" placeholder="e.g. Always run pytest before finishing. Prefer guard clauses." spellcheck="false" rows="2" data-i18n-placeholder="coder.setup.systemPlaceholder"></textarea>
         <div class="grid2">
           <div>
@@ -347,17 +347,17 @@
             <input type="text" id="setup-verify" placeholder="detected automatically" spellcheck="false" data-i18n-placeholder="coder.setup.verifyPlaceholder">
           </div>
           <div>
-            <label for="setup-verify-retries" title="How many times in a row the project check may fail with the same failing tests before the agent stops asking for fixes and the task is reported as not verified. While the failing tests change, the agent keeps fixing, up to 8 rounds (or this number, when it is higher) or 20 minutes." data-i18n-title="coder.setup.verifyRetriesTitle" data-i18n="coder.setup.verifyRetriesLabel">Fix rounds without progress</label>
+            <label for="setup-verify-retries" title="How many times in a row the project check may fail with the same failing tests before the agent stops asking for fixes and reports that the task does not pass the check. While the failing tests change, the agent keeps fixing, up to 8 rounds (or this number, when it is higher) or 20 minutes." data-i18n-title="coder.setup.verifyRetriesTitle" data-i18n="coder.setup.verifyRetriesLabel">Fix rounds without progress</label>
             <input type="number" id="setup-verify-retries" placeholder="default (2 in a row)" min="1" max="50" step="1" data-i18n-placeholder="coder.setup.verifyRetriesPlaceholder">
           </div>
         </div>
         <div class="checks">
           <label data-i18n="coder.controls.autoApproveLabel"><input type="checkbox" id="setup-auto"> Auto-approve destructive tools</label>
           <label title="Destructive tools report what they would do without touching anything" data-i18n-title="coder.setup.dryTitle" data-i18n="coder.setup.dryLabel"><input type="checkbox" id="setup-dry"> Dry run (nothing is written or executed)</label>
-          <label title="Only bites with auto-approve, which is what it carves an exception out of: file writes go through, shell commands still stop for you." data-i18n-title="coder.setup.interactiveConfirmTitle" data-i18n="coder.setup.interactiveConfirmLabel"><input type="checkbox" id="setup-interactive-confirm"> Still confirm shell commands (with auto-approve)</label>
+          <label title="Works only with auto-approve: file changes go through, shell commands still ask you." data-i18n-title="coder.setup.interactiveConfirmTitle" data-i18n="coder.setup.interactiveConfirmLabel"><input type="checkbox" id="setup-interactive-confirm"> Still confirm shell commands (with auto-approve)</label>
           <label title="File writes are captured as a unified diff instead of being applied. Shell commands and tests still run and can change files. Download the diff from the session toolbar when you are done." data-i18n-title="coder.setup.patchTitle" data-i18n="coder.setup.patchLabel"><input type="checkbox" id="setup-patch"> Patch mode (file edits become a diff)</label>
           <label title="Run no exit-code check at all, even when this project has an obvious one." data-i18n-title="coder.setup.noVerifyTitle" data-i18n="coder.setup.noVerifyLabel"><input type="checkbox" id="setup-no-verify"> Skip verification</label>
-          <label title="Ask the model server for the OpenAI-compatible native tools API. With localm's own server this is not applied and the session says so; it uses grammar-constrained tool calls instead." data-i18n-title="coder.setup.nativeToolsTitle" data-i18n="coder.setup.nativeToolsLabel"><input type="checkbox" id="setup-native-tools"> Native tools API (if the server supports it)</label>
+          <label title="Ask the model server for the OpenAI-compatible native tools API. With LocaLM's own server this is not applied and the session says so; it uses grammar-constrained tool calls instead." data-i18n-title="coder.setup.nativeToolsTitle" data-i18n="coder.setup.nativeToolsLabel"><input type="checkbox" id="setup-native-tools"> Native tools API (if the server supports it)</label>
         </div>
         <div class="actions">
           <button class="btn-primary" id="setup-start" data-i18n="coder.setup.startBtn">Start session</button>
@@ -416,8 +416,8 @@
                 <span class="sub disc-filter-label" data-i18n="models.disc.filterLabel.types">Types</span>
                 <label class="disc-chip" data-type="llm"><input type="checkbox" class="disc-type" value="llm" checked><span data-i18n="models.disc.type.llm">LLMs</span></label>
                 <label class="disc-chip" data-type="embedding"><input type="checkbox" class="disc-type" value="embedding" checked><span data-i18n="models.disc.type.embedding">Embedding</span></label>
-                <label class="disc-chip" data-type="diffusion-unet"><input type="checkbox" class="disc-type" value="diffusion-unet" checked><span data-i18n="models.disc.type.diffusionUnet">Diffusion</span></label>
-                <label class="disc-chip" data-type="text-encoder"><input type="checkbox" class="disc-type" value="text-encoder" checked><span data-i18n="models.disc.type.textEncoder">Encoders</span></label>
+                <label class="disc-chip" data-type="diffusion-unet"><input type="checkbox" class="disc-type" value="diffusion-unet" checked><span data-i18n="models.disc.type.diffusionUnet">Image, video and music</span></label>
+                <label class="disc-chip" data-type="text-encoder"><input type="checkbox" class="disc-type" value="text-encoder" checked><span data-i18n="models.disc.type.textEncoder">Text encoders</span></label>
                 <label class="disc-chip" data-type="vae"><input type="checkbox" class="disc-type" value="vae" checked><span data-i18n="models.disc.type.vae">VAEs</span></label>
                 <label class="disc-chip" data-type="lora"><input type="checkbox" class="disc-type" value="lora" checked><span data-i18n="models.disc.type.lora">LoRAs</span></label>
                 <label class="disc-chip" data-type="unknown"><input type="checkbox" class="disc-type" value="unknown" checked><span data-i18n="models.disc.type.unknown">Other</span></label>
@@ -454,7 +454,7 @@
         <div class="card" id="interrupted-card" hidden>
           <div class="card-head"><span class="ic cat-ic cat-blue" data-icon="download"></span>
             <div class="card-head-text"><h3 data-i18n="models.interrupted.title">Interrupted downloads</h3></div></div>
-          <div class="sub" data-i18n="models.interrupted.intro">These downloads stopped before they finished, for example because localm was closed. Resume continues from the data already saved.</div>
+          <div class="sub" data-i18n="models.interrupted.intro">These downloads stopped before they finished, for example because LocaLM was closed. Resume continues from the data already saved.</div>
           <div id="interrupted-list" class="interrupted-list"></div>
         </div>
         <div class="card">
@@ -463,18 +463,18 @@
           <div class="sub" data-i18n="models.pull.intro">From HuggingFace (owner/repo[:file.gguf]) or an https URL, or add one already on disk - paste a folder/file path, or use Browse to pick a folder.</div>
           <div class="row">
             <select id="pull-shortcut" style="max-width:min(200px,100%)" data-i18n-title="models.pull.shortcutTitle" title="Curated small models - picks a known-good quant and fills in the fields below. The list shows even with network access set to Off; the download itself needs network access or the model-downloads allowance.">
-              <option value="" data-i18n="models.pull.shortcutPlaceholder">Curated shortcuts…</option>
+              <option value="" data-i18n="models.pull.shortcutPlaceholder">Recommended models…</option>
             </select>
             <input type="text" id="pull-spec" data-i18n-placeholder="models.pull.specPlaceholder" placeholder="owner/repo:file.gguf  ·  https://…  ·  a local folder or .gguf path" spellcheck="false">
             <input type="text" id="pull-name" data-i18n-placeholder="models.pull.namePlaceholder" placeholder="name (optional)" spellcheck="false" style="max-width:min(180px,100%)">
             <select id="pull-mmproj" style="display:none; max-width:min(200px,100%)">
-              <option value="" data-i18n="models.pull.noVisionProjector">No vision projector</option>
+              <option value="" data-i18n="models.pull.noVisionProjector">No add-on for images and audio</option>
             </select>
             <input type="text" id="pull-sha256" data-i18n-placeholder="models.pull.sha256Placeholder" placeholder="sha256 (optional)" spellcheck="false" maxlength="64" style="max-width:min(180px,100%)" data-i18n-title="models.pull.sha256Title" title="Expected SHA256. Verified against the downloaded (or local) file; refused on a mismatch. Not supported for a full HuggingFace repo or a local folder - both are many files with no single digest.">
-            <select id="pull-store" style="max-width:min(180px,100%)" data-i18n-title="models.pull.storeTitle" title="Only applies to a local folder/file path - a HuggingFace or URL download always lands in the models folder of this instance's data folder, and a CivitAI download goes into your ComfyUI's model folders when a ComfyUI is set up, otherwise into that models folder.">
-              <option value="" data-i18n="models.pull.store.registerInPlace">Register in place</option>
-              <option value="copy" data-i18n="models.pull.store.copy">Copy into library</option>
-              <option value="move" data-i18n="models.pull.store.move">Move into library</option>
+            <select id="pull-store" style="max-width:min(280px,100%)" data-i18n-title="models.pull.storeTitle" title="Only applies to a local folder/file path - a HuggingFace or URL download always lands in the models folder of this instance's data folder, and a CivitAI download goes into your ComfyUI's model folders when a ComfyUI is set up, otherwise into that models folder.">
+              <option value="" data-i18n="models.pull.store.registerInPlace">Leave it in place</option>
+              <option value="copy" data-i18n="models.pull.store.copy">Copy into the models folder</option>
+              <option value="move" data-i18n="models.pull.store.move">Move into the models folder</option>
             </select>
             <button class="btn-secondary" id="pull-browse" data-i18n="models.pull.browseButton" data-i18n-title="models.pull.browseTitle" title="Pick a folder on this machine that holds the model(s)">Browse…</button>
             <button class="btn-primary" id="pull-start" data-i18n="models.pull.addButton">Add</button>
@@ -486,7 +486,7 @@
             <div class="row dl-actions">
               <button class="btn-secondary" id="pull-pause" hidden data-i18n="models.pull.pauseButton" data-i18n-title="models.pull.pauseTitle" title="Stop the download and keep what has been downloaded so far. Resume continues from there.">Pause</button>
               <button class="btn-primary" id="pull-resume" hidden data-i18n="models.pull.resumeButton">Resume</button>
-              <button class="btn-secondary" id="pull-cancel" hidden data-i18n="models.pull.cancelButton" data-i18n-title="models.pull.cancelTitle" title="Stop the download and delete what has been downloaded so far.">Cancel</button>
+              <button class="btn-secondary" id="pull-cancel" hidden data-i18n="models.pull.cancelButton" data-i18n-title="models.pull.cancelTitle" title="Stop the download and delete the partial data. A CivitAI download stays on disk, and a full repository keeps the files that are finished.">Cancel</button>
             </div>
           </div>
           <pre id="pull-log" class="job-log" style="display:none"></pre>
@@ -497,7 +497,7 @@
           <div class="row" id="models-scan-row" style="margin-top:8px">
             <span class="ic cat-ic cat-violet" data-icon="refresh"></span>
             <button class="btn-secondary" id="models-scan-btn" data-i18n="models.scan.button">Re-scan ComfyUI folder</button>
-            <span class="sub" data-i18n="models.scan.hint">Picks up new models from the ComfyUI folder already set in Settings - one click, no folder picker.</span>
+            <span class="sub" data-i18n="models.scan.hint">Adds new models from the ComfyUI folder that is set in Settings.</span>
           </div>
           <div id="scan-progress" class="dl-progress" style="display:none">
             <div class="dl-bar"><div class="dl-fill" id="scan-bar"></div></div>
@@ -506,13 +506,13 @@
         </div>
         <div class="card">
           <div class="card-head"><span class="ic cat-ic cat-blue" data-icon="models"></span>
-            <div class="card-head-text"><h3 data-i18n="models.table.title">Registered models</h3></div></div>
+            <div class="card-head-text"><h3 data-i18n="models.table.title">My models</h3></div></div>
           <div class="tab-nav" id="models-tab-nav">
             <button class="tab-btn active" data-type="all" data-i18n="models.tab.all">All</button>
             <button class="tab-btn" data-type="llm" data-i18n="models.tab.llm">LLMs</button>
             <button class="tab-btn" data-type="embedding" data-i18n="models.tab.embedding">Embedding</button>
-            <button class="tab-btn" data-type="diffusion-unet" data-i18n="models.tab.diffusionUnet">Diffusion</button>
-            <button class="tab-btn" data-type="text-encoder" data-i18n="models.tab.textEncoder">Encoders</button>
+            <button class="tab-btn" data-type="diffusion-unet" data-i18n="models.tab.diffusionUnet">Image, video and music</button>
+            <button class="tab-btn" data-type="text-encoder" data-i18n="models.tab.textEncoder">Text encoders</button>
             <button class="tab-btn" data-type="vae" data-i18n="models.tab.vae">VAEs</button>
             <button class="tab-btn" data-type="lora" data-i18n="models.tab.lora">LoRAs</button>
             <!-- Not a MODEL_TYPES value: this tab collects every model whose type has
@@ -525,7 +525,7 @@
             <div class="models-view-opts">
               <label class="inline-check" id="models-show-other-wrap"
                      data-i18n="models.view.showOther" data-i18n-title="models.view.showOtherTitle"
-                     title="Vision projectors and anything localm could not classify live on the Other tab. Tick this to list them here too.">
+                     title="Add-ons for images and audio, and anything LocaLM could not classify, are on the Other tab. Tick this to list them here too.">
                 <input type="checkbox" id="models-show-other"> show other types here
               </label>
               <label class="inline-check" id="models-group-wrap"
@@ -541,9 +541,9 @@
                     data-i18n="models.remove.selected">Remove selected</button>
           </div>
           <div class="models-search-row">
-            <label for="models-search" class="models-search-label" data-i18n="models.search.label">Search your models</label>
+            <label for="models-search" class="models-search-label" data-i18n="models.search.label">Search my models</label>
             <input type="search" id="models-search" autocomplete="off" spellcheck="false"
-                   placeholder="Search your models…" data-i18n-placeholder="models.search.placeholder">
+                   placeholder="Search my models…" data-i18n-placeholder="models.search.placeholder">
             <button type="button" class="btn-secondary" id="models-search-clear" hidden
                     aria-label="Clear search" data-i18n-aria-label="models.search.clear"
                     data-i18n="models.search.clear">Clear search</button>
@@ -558,9 +558,7 @@
     <section id="view-images" class="view">
       <div class="page">
         <h2 data-i18n="images.title">Image generation</h2>
-        <div class="sub" data-i18n="images.intro">Generates images on this machine with the built-in
-        stable-diffusion.cpp backend, or with your ComfyUI (Settings &gt; Media &gt; Image). The chat model unloads when the
-        image model needs the VRAM and reloads afterwards.</div>
+        <div class="sub" data-i18n="images.intro">Generates images with the built-in generator on this computer, or with your ComfyUI (Settings > Media > Image). If your ComfyUI runs on another computer, the prompt and images go there. When the image model needs the graphics memory, the chat model is unloaded for that time.</div>
         <div class="card">
           <div class="card-head"><span class="ic cat-ic cat-violet" data-icon="image"></span>
             <div class="card-head-text"><h3 data-i18n="mediaGallery.generate">Generate</h3></div></div>
@@ -572,7 +570,7 @@
             <div><label data-i18n="images.negativePromptLabel">Negative prompt</label><input type="text" id="img-negative" placeholder="optional" data-i18n-placeholder="mediaGallery.optionalPlaceholder"></div>
             <div id="img-lora-field"><label data-i18n="images.loraLabel">LoRA</label><select id="img-lora"><option value="" data-i18n="images.loraNone">None</option></select></div>
           </div>
-          <label data-i18n="images.inputImageLabel">Input image path (optional, img2img)</label>
+          <label data-i18n="images.inputImageLabel">Input image (optional)</label>
           <input type="text" id="img-input" placeholder="a generated image or an uploaded file" spellcheck="false" data-i18n-placeholder="images.inputImagePlaceholder">
           <div id="img-native-inputs" class="img-native-extra" hidden></div>
           <div id="img-workflow-fields" class="wf-fields" hidden></div>
@@ -647,9 +645,7 @@
     <section id="view-music" class="view">
       <div class="page">
         <h2 data-i18n="music.title">Music generation</h2>
-        <div class="sub" data-i18n="music.intro">Generates music on this machine with ACE-Step, on the built-in
-        native runtime or on your ComfyUI (Settings &gt; Media &gt; Music). The chat model unloads when the music
-        models need the VRAM and reloads afterwards.</div>
+        <div class="sub" data-i18n="music.intro">Generates music with ACE-Step, with the built-in generator on this computer or with your ComfyUI (Settings > Media > Music). If your ComfyUI runs on another computer, the text goes there. When the music models need the graphics memory, the chat model is unloaded for that time.</div>
         <div class="card">
           <div class="card-head"><span class="ic cat-ic cat-violet" data-icon="music"></span>
             <div class="card-head-text"><h3 data-i18n="mediaGallery.generate">Generate</h3></div></div>
@@ -670,7 +666,7 @@
               <div><label data-i18n="chat.seed">Seed</label><input type="number" id="music-seed" placeholder="random" data-i18n-placeholder="mediaGallery.randomPlaceholder"></div>
               <div><label data-i18n="mediaGallery.stepsLabel">Steps</label><input type="number" id="music-steps" placeholder="default (50)" data-i18n-placeholder="music.stepsPlaceholder"></div>
               <div><label data-i18n="mediaGallery.cfgLabel">CFG</label><input type="number" id="music-cfg" step="0.5" placeholder="default (5.0)" data-i18n-placeholder="music.cfgPlaceholder"></div>
-              <div class="music-native-only" hidden><label data-i18n="nativeWorkflows.shift">Shift</label><input type="number" id="music-shift" step="0.5" min="0" max="100" placeholder="model default" data-i18n-placeholder="nativeWorkflows.modelDefault"></div>
+              <div class="music-native-only" hidden><label data-i18n="nativeWorkflows.shift">Step shift (shift)</label><input type="number" id="music-shift" step="0.5" min="0" max="100" placeholder="model default" data-i18n-placeholder="nativeWorkflows.modelDefault"></div>
               <div class="music-comfy-only"><label data-i18n="music.bpmLabel">Tempo (BPM)</label><input type="number" id="music-bpm" min="10" max="300" step="1" placeholder="workflow default" data-i18n-placeholder="music.workflowDefault"></div>
               <div class="music-comfy-only"><label data-i18n="music.keyLabel">Key</label><input type="text" id="music-key" placeholder="e.g. C major" spellcheck="false" data-i18n-placeholder="music.keyPlaceholder"></div>
               <div class="music-comfy-only"><label data-i18n="music.timeSignatureLabel">Beats per bar</label><select id="music-time-signature"><option value="" data-i18n="music.workflowDefault">workflow default</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="6">6</option></select></div>
@@ -734,17 +730,15 @@
     <section id="view-video" class="view">
       <div class="page">
         <h2 data-i18n="video.title">Video generation</h2>
-        <div class="sub" data-i18n="video.intro">Slowest generator here: minutes to hours per clip, so iterate
-        with short durations and fewer steps. Keep the model's native resolution (the
-        Width and Height defaults) or quality collapses.</div>
+        <div class="sub" data-i18n="video.intro">Video is the slowest generator: minutes to hours per clip, so iterate with short durations and fewer steps. Keep the model's native resolution (the Width and Height defaults); otherwise quality drops sharply.</div>
         <div class="card">
           <div class="card-head"><span class="ic cat-ic cat-violet" data-icon="video"></span>
             <div class="card-head-text"><h3 data-i18n="mediaGallery.generate">Generate</h3></div></div>
           <div class="sub" id="video-backend-note" hidden></div>
           <div id="video-native-models" class="native-models-mount" hidden></div>
-          <label data-i18n="video.promptLabel">Prompt - subject, motion, camera, lighting (motion verbs matter)</label>
+          <label data-i18n="video.promptLabel">Prompt - subject, motion, camera, lighting (include motion verbs)</label>
           <textarea id="video-prompt" rows="2" placeholder="a red fox running through fresh snow, low camera tracking shot, golden hour" data-i18n-placeholder="video.promptPlaceholder"></textarea>
-          <label data-i18n="video.negativePromptLabel">Negative prompt (optional - default suppresses blur/distortion/watermarks)</label>
+          <label data-i18n="video.negativePromptLabel">Negative prompt (optional): what should not be in the video</label>
           <textarea id="video-negative" rows="1" placeholder="default" data-i18n-placeholder="mediaGallery.defaultPlaceholder"></textarea>
           <div class="grid2">
             <div><label data-i18n="mediaGallery.durationLabel">Duration (seconds)</label><input type="number" id="video-seconds" value="5" min="0.1" max="20" step="any"></div>
@@ -768,8 +762,8 @@
               <div><label data-i18n="mediaGallery.cfgLabel">CFG</label><input type="number" id="video-cfg" step="0.5" placeholder="default (5.0)" data-i18n-placeholder="video.cfgPlaceholder"></div>
               <div class="video-native-only" hidden><label data-i18n="nativeModels.sampler">Sampler</label><select id="video-sampler"><option value="" data-i18n="nativeModels.samplerDefault">Model default</option></select></div>
               <div class="video-native-only" hidden><label data-i18n="nativeModels.scheduler">Scheduler</label><select id="video-scheduler"><option value="" data-i18n="nativeModels.schedulerDefault">Model default</option></select></div>
-              <div class="video-native-only" hidden><label data-i18n="nativeWorkflows.flowShift">Flow shift</label><input type="number" id="video-flow-shift" step="0.5" min="0" max="100" placeholder="model default" data-i18n-placeholder="nativeWorkflows.modelDefault"></div>
-              <div class="video-native-only" hidden><label data-i18n="video.highNoiseStepsLabel">High-noise steps</label><input type="number" id="video-high-noise-steps" step="1" min="1" placeholder="the high-noise boundary in Settings" data-i18n-placeholder="video.highNoiseStepsPlaceholder" title="With a high-noise model: how many of the steps it runs before the low-noise model takes over" data-i18n-title="video.highNoiseStepsTitle"></div>
+              <div class="video-native-only" hidden><label data-i18n="nativeWorkflows.flowShift">Step shift (flow shift)</label><input type="number" id="video-flow-shift" step="0.5" min="0" max="100" placeholder="model default" data-i18n-placeholder="nativeWorkflows.modelDefault"></div>
+              <div class="video-native-only" hidden><label data-i18n="video.highNoiseStepsLabel">High-noise steps</label><input type="number" id="video-high-noise-steps" step="1" min="1" placeholder="as set in Settings" data-i18n-placeholder="video.highNoiseStepsPlaceholder" title="With a high-noise model: how many of the steps it runs before the low-noise model takes over" data-i18n-title="video.highNoiseStepsTitle"></div>
             </div>
           </details>
           <div class="actions">
@@ -814,17 +808,11 @@
     <section id="view-knowledge" class="view">
       <div class="page">
         <h2 data-i18n="knowledge.title">Knowledge</h2>
-        <div class="sub" data-i18n-rich="knowledge.intro">Index folders or files into collections, then pick a collection in
-        the chat parameters drawer - replies get grounded in the most relevant excerpts;
-        the excerpts used are listed under the reply as its sources. Retrieval is BM25 (always works offline); when an embedding model is
-        set up, semantic (vector) search is blended in. Collections live in the
-        localm data directory under <code>rag/</code>.</div>
+        <div class="sub" data-i18n-rich="knowledge.intro">Add folders or files to a collection, then choose that collection in the settings of a chat. For each message, LocaLM then looks up fitting passages and gives them to the model; you see them above the reply. The search runs on this computer: always by keywords, and with an embedding model also by meaning.</div>
         <div class="card">
           <div class="card-head"><span class="ic cat-ic cat-amber" data-icon="book"></span>
             <div class="card-head-text"><h3 data-i18n="knowledge.embedCard.title">Embedding model</h3></div></div>
-          <div class="sub" data-i18n="knowledge.embedCard.intro">Semantic search uses a small embedding model, loaded separately from
-          your chat model. Choose the built-in one (downloaded once, on this machine) or any
-          model from your list. BM25 lexical search always works without one.</div>
+          <div class="sub" data-i18n="knowledge.embedCard.intro">To find text by meaning too, LocaLM needs a small embedding model, which runs beside your chat model. Choose a built-in one (downloaded once) or one from your list. Without it, LocaLM searches by keywords only.</div>
           <div id="kb-embed-status" class="sub" data-i18n="knowledge.embed.status.checking">Checking…</div>
           <div class="row" style="align-items:center;flex-wrap:wrap;gap:8px">
             <select id="kb-embed-model" style="max-width:min(340px,100%)"></select>
@@ -838,9 +826,7 @@
         <div class="card">
           <div class="card-head"><span class="ic cat-ic cat-amber" data-icon="book"></span>
             <div class="card-head-text"><h3 data-i18n="knowledge.rerankCard.title">Reranking</h3></div></div>
-          <div class="sub" data-i18n="knowledge.rerankCard.intro">After the first search, a reranker model re-scores the best
-          matches so the most relevant excerpts come first. It needs a reranker model installed
-          and runs on this machine; without one, results are returned as searched.</div>
+          <div class="sub" data-i18n="knowledge.rerankCard.intro">After the first search, a second model reads the best matches and puts those first that fit the question best. In chat it leaves out unfitting ones. It runs on this computer; without such a model the order of the search stays.</div>
           <div class="check-row"><label><input type="checkbox" id="kb-rerank" disabled>
             <span data-i18n="knowledge.rerankCard.toggle">Rerank Knowledge results</span></label></div>
           <select id="kb-rerank-model" aria-label="Reranker model" data-i18n-aria-label="knowledge.rerank.modelLabel"
@@ -851,7 +837,7 @@
           <div class="card-head"><span class="ic cat-ic cat-amber" data-icon="book"></span>
             <div class="card-head-text"><h3 data-i18n="knowledge.newCollectionCard.title">New collection</h3></div></div>
           <div class="row">
-            <input type="text" id="kb-name" placeholder="name (spaces &amp; emoji ok)" spellcheck="false" style="max-width:min(260px,100%)"
+            <input type="text" id="kb-name" placeholder="name of the collection" spellcheck="false" style="max-width:min(260px,100%)"
                    data-i18n-placeholder="knowledge.name.placeholder">
             <button class="btn-primary" id="kb-create" data-i18n="knowledge.createButton">Create</button>
           </div>
@@ -859,8 +845,8 @@
         <div class="card">
           <div class="card-head"><span class="ic cat-ic cat-amber" data-icon="book"></span>
             <div class="card-head-text"><h3 data-i18n="knowledge.collectionsCard.title">Collections</h3></div></div>
-          <div class="check-row"><label title="Compute embeddings for semantic (vector) search in addition to BM25, when you add documents. Uses the embedding model set up above; BM25 lexical retrieval always works without one. Uncheck to index BM25-only (faster, no embedding model needed)."
-              data-i18n-title="knowledge.embedCheckbox.title" data-i18n="knowledge.embedCheckbox.label"><input type="checkbox" id="kb-embed" checked> Compute embeddings when indexing (semantic search)</label></div>
+          <div class="check-row"><label title="On: when you add documents, LocaLM uses the embedding model above so that it also finds them by meaning. Off: adding is faster, and LocaLM finds them by keywords only."
+              data-i18n-title="knowledge.embedCheckbox.title" data-i18n="knowledge.embedCheckbox.label"><input type="checkbox" id="kb-embed" checked> Also make it searchable by meaning</label></div>
           <div id="kb-table"></div>
           <pre id="kb-log" class="job-log" style="display:none"></pre>
           <div id="kb-left-out" class="kb-left-out" role="status"></div>
@@ -872,9 +858,7 @@
     <section id="view-plugins" class="view">
       <div class="page">
         <h2 data-i18n="plugins.title">Plugins</h2>
-        <div class="sub" data-i18n="plugins.intro">LocaLM is a model loader plus a plugin engine. Only chat is active out of
-        the box; install the others as you need them. Enabling or disabling a plugin takes effect
-        instantly - no restart, no model reload.</div>
+        <div class="sub" data-i18n="plugins.intro">LocaLM is a model loader plus a plugin engine. Only chat is active out of the box; install the others as you need them. Enabling or disabling a plugin takes effect instantly - no restart. The loaded model stays, unless you disable the plugin it runs on (ExLlama).</div>
         <div class="card">
           <div class="card-head"><span class="ic cat-ic cat-violet" data-icon="plugins"></span>
             <div class="card-head-text"><h3 data-i18n="plugins.firstParty">First-party plugins</h3></div></div>
@@ -883,9 +867,7 @@
         <div class="card">
           <div class="card-head"><span class="ic cat-ic cat-violet" data-icon="plugins"></span>
             <div class="card-head-text"><h3 data-i18n="plugins.external">External plugins</h3></div></div>
-          <div class="sub" data-i18n-rich="plugins.externalIntro">A third-party plugin is a folder with a <code>plugin.toml</code> manifest; installing copies it
-          into the plugins folder of this installation. It can add server routes and pages and export tools to the
-          coder agent. Third-party plugins run unsandboxed in-process, so install only code you trust.</div>
+          <div class="sub" data-i18n-rich="plugins.externalIntro">A third-party plugin is a folder with a <code>plugin.toml</code> file. Installing copies it into the plugins folder of LocaLM and turns it on. It can add pages, functions of the server and tools for the coder. Third-party plugins run unsandboxed in-process, so install only code you trust.</div>
           <div class="row">
             <input type="text" id="plugin-source" placeholder="path to a plugin folder" spellcheck="false"
                    data-i18n-placeholder="plugins.sourcePlaceholder">
@@ -901,7 +883,7 @@
       <div class="page settings-page">
         <h2 data-i18n="settings.title">Settings</h2>
         <div class="sub" data-i18n-rich="settings.intro">Stored in <code>config.json</code> in your data directory. Pick a section below;
-        each card saves on its own. Engine values apply on the next model load.</div>
+        each card saves on its own. Most engine values apply on the next model load.</div>
         <!-- Searches every group at once, so a setting can be found without
              knowing which of the seven sections it lives in. -->
         <div class="settings-head">
@@ -953,10 +935,7 @@
               <div id="perf-backend-warning" class="key-warn" hidden></div>
               <div id="perf-backend-choice" class="key-warn" hidden></div>
               <div id="perf-backend-hint" class="perf-backend-hint" hidden>
-                <span data-i18n-rich="settings.perf.backendHint">An NVIDIA GPU was detected; the CUDA backend usually performs better than the
-                currently installed Vulkan backend. localm never switches this for you - pick
-                <strong>cuda</strong> under Settings &gt; System &gt; Updates &gt; Inference runtime if you want
-                to try it.</span>
+                <span data-i18n-rich="settings.perf.backendHint">An NVIDIA GPU was detected; the CUDA backend usually performs better than the currently installed Vulkan backend. LocaLM never switches this for you - pick <strong>cuda</strong> under Settings > System > Updates > Inference runtime if you want to try it.</span>
                 <button type="button" id="perf-backend-hint-dismiss" class="btn-secondary" data-i18n="settings.perf.backendHintDismissButton">Dismiss</button>
               </div>
               <!-- label / control / .sub, the same primitive the schema-driven
@@ -968,7 +947,7 @@
               <div data-view-item="r:perf-load">
               <label for="perf-gpu-layers" data-i18n="settings.perf.gpuLayersLabel">GPU layers (running model)</label>
               <input type="number" id="perf-gpu-layers" min="0" max="999" step="1" value="999">
-              <div class="sub" data-i18n="settings.perf.gpuLayersHelp">Model layers to run on the GPU (0-999). 99 lets Auto-size GPU layers from VRAM fit them to free VRAM; 999 puts every layer on the GPU.</div>
+              <div class="sub" data-i18n="settings.perf.gpuLayersHelp">Model layers to run on the GPU (0-999). 99 lets "Auto-size GPU layers from VRAM" fit them to free VRAM; 999 puts every layer on the GPU.</div>
               <label for="perf-ctx" data-i18n="settings.perf.ctxLabel">Starting context window (running model)</label>
               <input type="range" id="perf-ctx" min="512" max="32768" step="512" value="4096">
               <!-- Content is fully owned by settings-perf.js's syncPerfCtxHelp() (a text
@@ -982,10 +961,7 @@
               <div id="perf-gpu-select-row" data-view-item="r:perf-main-gpu" hidden>
                 <label for="perf-main-gpu" data-i18n="settings.perf.mainGpuLabel">Main GPU</label>
                 <select id="perf-main-gpu"></select>
-                <div class="sub" data-i18n="settings.perf.mainGpuHelp">GPU for HuggingFace models, the embedder, the
-                vision projector, localm's own ComfyUI and native music; a GGUF chat model spreads over every GPU
-                unless Split across GPUs names some. With none chosen each of these picks its own.
-                Saves immediately; applies on the next model load.</div>
+                <div class="sub" data-i18n="settings.perf.mainGpuHelp">GPU for HuggingFace models, the embedder, the vision projector, LocaLM's own ComfyUI and native music; a GGUF chat model spreads over every GPU unless Split across GPUs names some. With none chosen each of these picks its own. Saves immediately; applies on the next model load.</div>
               </div>
               <div id="perf-gpu-split-row" data-view-item="r:perf-gpu-split" hidden>
                 <label data-i18n="settings.perf.splitLabel">Split across GPUs</label>
@@ -1079,7 +1055,7 @@
               <div data-view-item="r:show-mmproj">
               <label class="check" data-i18n="appearance.showMmproj">
                 <input type="checkbox" id="show-mmproj-files">
-                Show vision projector (.mmproj) files in repository search results (this browser only)
+                Show the add-on files for images and audio (.mmproj) in search results (this browser only)
               </label>
               </div>
             </section>
@@ -1108,17 +1084,13 @@
               <div class="actions">
                 <button class="btn-secondary" id="owner-key-clear" data-i18n="settings.ownerKey.removeButton">Remove the owner key</button>
               </div>
-              <div class="sub" data-i18n="settings.ownerKey.removeHelp">Removing it also deletes every named device key and signs out every browser. This server then returns to open mode, where anyone who can reach it gets full access with no key needed, unless LOCALM_API_KEY is set (it stays protected). While Require an API key is on, LocaLM asks first.</div>
+              <div class="sub" data-i18n="settings.ownerKey.removeHelp">Removing it also deletes every named device key and signs out every browser. This server then returns to open mode, where anyone who can reach it gets full access with no key needed, unless LOCALM_API_KEY is set (it stays protected). While "Require an API key" is on, LocaLM asks first. While other devices on the network can reach this server, the last key cannot be removed.</div>
             </section>
 
             <section class="card settings-section" id="keys-card" data-group="security" data-view-item="c:keys-card" data-sec-label="Keys &amp; devices">
               <div class="card-head"><span class="ic cat-ic cat-amber" data-icon="key"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.keys.title">Keys &amp; devices</h3></div></div>
-              <div class="sub" data-i18n-rich="settings.keys.intro">Mint a named, scope-limited key to pair another device
-                or person - each key gets only the capabilities you check, and a QR is
-                shown to scan (no typing). A <b>coder</b> key is restricted (read +
-                edit, no shell); <b>coder (full)</b> and <b>admin</b> are owner-only.
-                The secret is shown once - revoke a key to unpair that device.</div>
+              <div class="sub" data-i18n-rich="settings.keys.intro">Create a named key with limited rights to pair another device or person - each key gets only the capabilities you check, and a QR code is shown for scanning. A <b>coder</b> key is restricted (read + edit, no shell); <b>coder (full)</b> and <b>admin</b> are owner-only. The secret is shown once - revoke a key to unpair that device.</div>
               <input type="text" id="key-name" placeholder="device or person name (e.g. phone)"
                      data-i18n-placeholder="settings.keys.namePlaceholder"
                      spellcheck="false" autocomplete="off">
@@ -1163,9 +1135,7 @@
               <ul id="companion-addrs" class="companion-addrs" style="display:none"></ul>
               <div id="companion-hint" class="sub" style="display:none"></div>
               <div id="pairing" class="pairing" style="display:none">
-                <div class="sub" data-i18n-rich="settings.companion.pairingHelp">Pair a phone: open LocaLM on the phone, tap <b>Scan QR code</b> on the
-                onboarding screen, and point it at this code to copy the owner key (full access) over - no typing.
-                For a limited key, use Keys &amp; devices.</div>
+                <div class="sub" data-i18n-rich="settings.companion.pairingHelp">Pair a phone: open LocaLM on the phone, tap <b>Scan QR code</b> on the onboarding screen, and point it at this code to transfer the owner key (full access). For a limited key, use Keys & devices.</div>
                 <div id="pairing-qr" class="pairing-qr"></div>
               </div>
               <div class="actions">
@@ -1204,19 +1174,14 @@
             <section class="card settings-section" id="sec-instances" data-group="server" data-view-item="c:sec-instances" data-sec-label="Other running instances">
               <div class="card-head"><span class="ic cat-ic cat-cyan" data-icon="folder"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.instances.title">Other running instances</h3></div></div>
-              <div class="sub" data-i18n-rich="settings.instances.help">Every LocaLM you start advertises itself, so other launches can find it instead of
-              double-loading a model. This lists every one running on this machine right now (the
-              server behind this page is not shown here - use Server controls above for that). A
-              server started from a different LocaLM install keeps its own data folder, so it is
-              listed as <b>other install</b> and has to be stopped from that install. A server of
-              another install is found only on localm's usual ports (8642 to 8741, and 11434).</div>
+              <div class="sub" data-i18n-rich="settings.instances.help">Every LocaLM you start advertises itself, so other launches can find it instead of double-loading a model. This lists every one running on this machine right now (the server behind this page is not shown here - use Server controls above for that). A server started from a different LocaLM install keeps its own data folder, so it is listed as <b>other install</b> and has to be stopped from that install. A server of another install is found only on LocaLM's usual ports (8642 to 8741, and 11434).</div>
               <div id="instances-list"></div>
             </section>
 
-            <section class="card settings-section" id="sec-privacy-data" data-group="privacy" data-view-item="c:sec-privacy-data" data-sec-label="Your data">
+            <section class="card settings-section" id="sec-privacy-data" data-group="privacy" data-view-item="c:sec-privacy-data" data-sec-label="My data">
               <div class="card-head"><span class="ic cat-ic cat-green" data-icon="memory"></span>
-                <div class="card-head-text"><h3 data-i18n="settings.privacyData.title">Your data</h3></div></div>
-              <div class="sub" data-i18n="settings.privacyData.help">Erase every saved conversation: in this browser, and on the server too when the server keeps them. This cannot be undone. Memory facts, generated images, music and video, coder sessions and logs are not touched. In privacy mode the server's conversation store is closed, so conversations it kept earlier stay until you delete them with chat persistence on.</div>
+                <div class="card-head-text"><h3 data-i18n="settings.privacyData.title">My data</h3></div></div>
+              <div class="sub" data-i18n="settings.privacyData.help">Delete your saved conversations: in this browser, and on the server too when the server keeps them. This cannot be undone. Conversations of other keys, memories, generated images, music and video, coder sessions and logs are not touched. In privacy mode, conversations the server kept earlier stay too; to delete those, first set "Saved from chats" to "Keep a log" or "Keep everything".</div>
               <div class="actions">
                 <!-- btn-danger: gui-design.md rule 3 reserves it for destructive
                      actions, and this card's own copy says it cannot be undone.
@@ -1240,11 +1205,7 @@
             <section class="card settings-section" id="sec-bugreport" data-group="system" data-view-item="c:sec-bugreport" data-sec-label="Report a bug">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="send"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.bug.title">Report a bug</h3></div></div>
-              <div class="sub" data-i18n="settings.bug.help">Describe what went wrong. We save an editable report to your
-              data folder with a safe diagnostic snapshot (OS, GPU, backend, loaded model,
-              settings subset, dependency versions, recent activity, and any browser console
-              errors) - never your API key, config secrets, or chat content. Before anything
-              is sent to the maintainer you see the whole report and confirm it.</div>
+              <div class="sub" data-i18n="settings.bug.help">Describe what went wrong. We save an editable report to your data folder with diagnostics (OS, GPU, backend, loaded model, part of the settings, dependency versions, recent activity and freezes, and browser console errors) - never your API key, config secrets, or chat content. Before anything is sent to the maintainer you see the whole report and confirm it.</div>
               <textarea id="bug-desc" rows="3" placeholder="What were you doing?" data-i18n-placeholder="settings.bug.descPlaceholder"></textarea>
               <textarea id="bug-expected" rows="2" placeholder="What did you expect to happen? (optional)" data-i18n-placeholder="settings.bug.expectedPlaceholder"></textarea>
               <textarea id="bug-happened" rows="3" placeholder="What actually happened?" data-i18n-placeholder="settings.bug.happenedPlaceholder"></textarea>
@@ -1257,7 +1218,7 @@
                 <div id="bug-attach-list" role="list"></div>
                 <div id="bug-attach-warning" class="sub" hidden data-i18n="settings.bug.attach.warning">Only obvious secrets and personal paths are removed from files. Read each file before you send. A picture cannot be scrubbed: black out anything private.</div>
               </div>
-              <label class="check" data-i18n="settings.bug.includeLogLabel"><input type="checkbox" id="bug-include-log" checked> Include this session's debug log, if one exists (debug mode only; scrubbed, never chat content)</label>
+              <label class="check" data-i18n="settings.bug.includeLogLabel"><input type="checkbox" id="bug-include-log" checked> Include this session's debug log, if one exists (scrubbed, never chat content)</label>
               <label class="check" data-i18n="settings.bug.autoRetryLabel"><input type="checkbox" id="bug-autoretry" checked> Automatically retry if rate limited</label>
               <div class="actions">
                 <!-- btn-SECONDARY: with an upload endpoint configured both this and
@@ -1306,8 +1267,8 @@
             <section class="card settings-section" id="sec-feedback" data-group="system" data-view-item="c:sec-feedback" data-sec-label="Feedback">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="chat"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.feedback.title">Feedback</h3></div></div>
-              <div class="sub" data-i18n="settings.feedback.help">Tell us what you think, or ask a question. Only your text, the localm version and any files you attach are included, with no diagnostics, log, settings or chat content. Before anything is sent you see the whole text and confirm it.</div>
-              <textarea id="feedback-text" rows="4" maxlength="50000" placeholder="Your feedback" aria-label="Feedback" data-i18n-aria-label="settings.feedback.title" data-i18n-placeholder="settings.feedback.placeholder"></textarea>
+              <div class="sub" data-i18n="settings.feedback.help">Tell us what you think, or ask a question. Only your text, the LocaLM version and any files you attach are included, with no diagnostics, log, settings or chat content. Before anything is sent you see the whole text and confirm it.</div>
+              <textarea id="feedback-text" rows="4" maxlength="50000" placeholder="My feedback" aria-label="Feedback" data-i18n-aria-label="settings.feedback.title" data-i18n-placeholder="settings.feedback.placeholder"></textarea>
               <div id="feedback-attach" class="bug-attach">
                 <div class="actions">
                   <button type="button" class="btn-secondary" id="feedback-attach-pick" data-i18n="settings.bug.attach.pick">Attach files</button>
@@ -1347,8 +1308,8 @@
             <section class="card settings-section" id="sec-suggestion" data-group="system" data-view-item="c:sec-suggestion" data-sec-label="Suggestion">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="send"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.suggestion.title">Suggestion</h3></div></div>
-              <div class="sub" data-i18n="settings.suggestion.help">Suggest an improvement or a new feature. Only your text, the localm version and any files you attach are included, with no diagnostics, log, settings or chat content. Before anything is sent you see the whole text and confirm it.</div>
-              <textarea id="suggestion-text" rows="4" maxlength="50000" placeholder="Your suggestion" aria-label="Suggestion" data-i18n-aria-label="settings.suggestion.title" data-i18n-placeholder="settings.suggestion.placeholder"></textarea>
+              <div class="sub" data-i18n="settings.suggestion.help">Suggest an improvement or a new feature. Only your text, the LocaLM version and files you attach are sent. You see all of it before sending, and can change it.</div>
+              <textarea id="suggestion-text" rows="4" maxlength="50000" placeholder="My suggestion" aria-label="Suggestion" data-i18n-aria-label="settings.suggestion.title" data-i18n-placeholder="settings.suggestion.placeholder"></textarea>
               <div id="suggestion-attach" class="bug-attach">
                 <div class="actions">
                   <button type="button" class="btn-secondary" id="suggestion-attach-pick" data-i18n="settings.bug.attach.pick">Attach files</button>
@@ -1388,8 +1349,7 @@
             <section class="card settings-section" id="sec-changelog" data-group="system" data-view-item="c:sec-changelog" data-sec-label="Changelog">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="clock"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.changelog.title">Changelog</h3></div></div>
-              <div class="sub" data-i18n="settings.changelog.help">See what changed in each localm release - the full version
-              history, newest first.</div>
+              <div class="sub" data-i18n="settings.changelog.help">See what changed in each LocaLM release - the full version history, newest first.</div>
               <div class="actions">
                 <button class="btn-secondary" id="changelog-show" data-i18n="settings.changelog.showButton">Show changelog</button>
               </div>
@@ -1417,14 +1377,13 @@
               <div class="update-subsection" id="app-update-block" data-view-box hidden>
                 <div data-view-item="c:app-update">
                 <h4 class="update-sub-head" data-i18n="settings.update.appSubHead">App update</h4>
-                <div class="sub" data-i18n="settings.update.appHelp">Check for a newer localm build. You always start it - localm
-                never updates itself. Most updates apply with just a restart.</div>
+                <div class="sub" data-i18n="settings.update.appHelp">Check for a newer LocaLM build. You always start it - LocaLM never updates itself. Most updates apply with just a restart.</div>
                 <div class="actions">
                   <button class="btn-secondary" id="update-check" data-i18n="settings.update.checkButton">Check for updates</button>
                   <button class="btn-secondary" id="update-versions" data-i18n="settings.update.versionsButton">Choose a version</button>
                   <button class="btn-primary" id="update-apply" hidden data-i18n="settings.update.applyButton">Update now</button>
                 </div>
-                <div class="sub" data-i18n="settings.update.versionsHelp">Install a specific release, older or newer. A downgrade asks first and backs up your settings and data.</div>
+                <div class="sub" data-i18n="settings.update.versionsHelp">Install a specific release, older or newer. A downgrade asks first and copies your settings, keys, jobs, Knowledge and memory.</div>
                 <div id="update-version-picker" hidden>
                   <label class="sub" for="update-version-select" data-i18n="settings.update.versionLabel">Version to install</label>
                   <select id="update-version-select"></select>
@@ -1468,10 +1427,7 @@
                    install that has never updated it is simply not there. -->
               <div class="update-subsection" id="app-rollback-block" data-view-with="c:app-update" hidden>
                 <h4 class="update-sub-head" data-i18n="settings.rollback.subHead">Roll back</h4>
-                <div class="sub" data-i18n="settings.rollback.help">Go back to the version the last update replaced, then restart.
-                This is for an update that applied cleanly but turned out worse.
-                An update keeps no backup once it is done, so that version is downloaded and installed again, which needs a connection to the update server.
-                A backup left by an update from LocaLM 0.3.2 to 0.3.4b4 is restored from disk instead.</div>
+                <div class="sub" data-i18n="settings.rollback.help">Go back to the version the last update replaced, then restart. This is for an update that applied cleanly but turned out worse. If the backup of that last update is still on disk, it is restored from there; otherwise the version is downloaded and installed again, which needs a connection to the update server.</div>
                 <div class="actions">
                   <button class="btn-secondary" id="update-rollback" data-i18n="settings.rollback.rollbackButton">Roll back</button>
                 </div>
@@ -1496,9 +1452,9 @@
                    or such a result exists (GET /api/update/parts). -->
               <div class="update-subsection" id="app-parts-block" data-view-with="c:app-update" hidden>
                 <h4 class="update-sub-head" data-i18n="settings.parts.subHead">Installed parts</h4>
-                <div class="sub" id="update-parts-help" data-i18n="settings.parts.help">Some parts of this install are not at the installed localm version. Repair brings each one to it, then restarts.</div>
+                <div class="sub" id="update-parts-help" data-i18n="settings.parts.help">Some parts of this install are not at the installed LocaLM version. Repair brings each one to it, then restarts.</div>
                 <ul id="update-parts-list" class="sub"></ul>
-                <div class="sub" id="update-parts-steps-head" data-i18n="settings.parts.lastSteps" hidden>Last runtime and component updates:</div>
+                <div class="sub" id="update-parts-steps-head" data-i18n="settings.parts.lastSteps" hidden>Last updates:</div>
                 <ul id="update-parts-steps" class="sub"></ul>
                 <div class="actions" id="update-repair-actions">
                   <button class="btn-secondary" id="update-repair" data-i18n="settings.parts.repairButton">Repair</button>
@@ -1511,7 +1467,7 @@
               <div class="update-subsection" id="app-integrity-block" data-view-box>
                 <div data-view-item="c:app-integrity">
                 <h4 class="update-sub-head" data-i18n="settings.integrity.subHead">Integrity</h4>
-                <div class="sub" data-i18n="settings.integrity.help">Compares localm's files with the list of the installed release. Repair writes the differing files again from the signed release; Keep my changes stops reporting them.</div>
+                <div class="sub" data-i18n="settings.integrity.help">Compares LocaLM's files with the list of the installed release. Repair writes the differing files again from the signed release; Keep my changes stops reporting them.</div>
                 <div class="sub" id="integrity-status" role="status" aria-live="polite" data-i18n="settings.integrity.notChecked">Not checked yet.</div>
                 <ul id="integrity-list" class="sub"></ul>
                 <div class="actions">
@@ -1563,7 +1519,7 @@
                    reads THIS file. Do not add, rename or drop one here alone. -->
               <div class="update-subsection" data-view-item="c:runtime">
                 <h4 class="update-sub-head" data-i18n="settings.runtime.subHead">Inference runtime</h4>
-                <div class="sub" data-i18n="settings.runtime.help">Check for a newer llama.cpp runtime build for your installed backend, or install one on a machine that has none yet. When localm starts with a runtime that is not the build this release uses and no build is pinned, it updates the runtime first. A build that fails to load on this machine is not kept.</div>
+                <div class="sub" data-i18n="settings.runtime.help">Check whether another llama.cpp runtime build fits this release better, or install one on a machine that has none yet. When LocaLM starts with a runtime that is not the build this release uses, it updates the runtime first, unless you pinned a build.</div>
                 <div id="runtime-choice" class="key-warn" hidden>
                   <span id="runtime-choice-text"></span>
                   <div class="actions">
@@ -1585,14 +1541,11 @@
                   <option value="metal" data-i18n="settings.runtime.optMetal">metal - for Apple Silicon</option>
                   <option value="amd-rocm" data-i18n="settings.runtime.optAmdRocm">amd-rocm - for AMD cards, RX 6000 or newer</option>
                 </select>
-                <div class="sub" data-i18n="settings.runtime.backendHelp">Which prebuilt to install. Changing this re-downloads the runtime. On Windows it is refused while a model is loaded; on Linux and macOS a loaded model keeps its build until it is loaded again. Your pick is never swapped silently if it turns out not to load here.</div>
+                <div class="sub" data-i18n="settings.runtime.backendHelp">Which prebuilt to install. The button below downloads and installs it. On Windows it is refused while a model is loaded; on Linux and macOS a loaded model keeps its build until it is loaded again. If your pick does not load here, LocaLM installs one that does and says so.</div>
                 <label for="runtime-tag" data-i18n="settings.runtime.buildLabel">Build</label>
                 <input type="text" id="runtime-tag" style="max-width:min(340px,100%)"
-                       placeholder="leave blank to keep the current build" data-i18n-placeholder="settings.runtime.tagPlaceholder">
-                <div class="sub" data-i18n-rich="settings.runtime.tagHelp">Optional. A llama.cpp release tag such as
-                <code>b10355</code> installs exactly that build and pins it;
-                <code>default</code> returns to the build localm ships and confirmed, and
-                <code>latest</code> tracks upstream's newest, which localm has not tested.</div>
+                       placeholder="blank = the build that applies now" data-i18n-placeholder="settings.runtime.tagPlaceholder">
+                <div class="sub" data-i18n-rich="settings.runtime.tagHelp">Optional. A llama.cpp release tag such as <code>b10355</code> installs exactly that build and pins it; <code>default</code> returns to the build LocaLM ships and confirmed, and <code>latest</code> tracks upstream's newest, which LocaLM has not tested.</div>
                 <!-- The action row sits BELOW the two controls, unlike the App update
                      block above, because unlike that one it ACTS ON them: the primary
                      button's label is computed from whatever is selected here, so a
@@ -1628,10 +1581,7 @@
             <section class="card settings-section" id="sec-diagnostics" data-group="system" data-view-item="c:sec-diagnostics" data-sec-label="Diagnostics">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="check"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.diagnostics.title">Diagnostics</h3></div></div>
-              <div class="sub" data-i18n-rich="settings.diagnostics.help">Run localm's active self-checks. They try the things that silently break an install:
-              loading the runtime, spawning the worker process every model load needs, and
-              creating a nested venv. Nothing is installed or changed, and a run takes about half
-              a minute.</div>
+              <div class="sub" data-i18n-rich="settings.diagnostics.help">Checks whether models can run on this computer: whether the runtime is there, fits LocaLM and starts, and whether LocaLM can set up extra programs. Nothing is installed or changed.</div>
               <div class="actions">
                 <button class="btn-secondary" id="doctor-run" data-i18n="settings.diagnostics.runButton">Run diagnostics</button>
               </div>
@@ -1647,9 +1597,9 @@
               <div id="model-scan-checks" class="doctor-checks"></div>
             </section>
 
-            <section class="card settings-section" id="sec-issues" data-group="system" data-view-item="c:sec-issues" data-sec-label="Issues" hidden>
+            <section class="card settings-section" id="sec-issues" data-group="system" data-view-item="c:sec-issues" data-sec-label="Sent reports" hidden>
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="book"></span>
-                <div class="card-head-text"><h3 data-i18n="settings.issues.title">Issues</h3></div></div>
+                <div class="card-head-text"><h3 data-i18n="settings.issues.title">Sent reports</h3></div></div>
               <div class="sub" data-i18n="settings.issues.help">The reports you sent from this install (read-only) - see
               whether one has been answered or fixed.</div>
               <div class="actions">
@@ -1661,9 +1611,7 @@
             <section class="card settings-section" id="sec-logs" data-group="system" data-view-item="c:sec-logs" data-sec-label="Logs">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="file"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.logs.title">Logs</h3></div></div>
-              <div class="sub" data-i18n="settings.logs.help">Copy every log file of this running instance into a folder you
-              choose - handy when sending diagnostics. Each export goes into its own
-              timestamped subfolder, so nothing is overwritten.</div>
+              <div class="sub" data-i18n="settings.logs.help">Copies the log files from the data folder into a folder you choose, for example for a bug report. Each export goes into its own timestamped subfolder, so nothing is overwritten.</div>
               <div class="actions">
                 <button class="btn-secondary" id="logs-export" data-i18n="settings.logs.exportButton">Export logs to a folder…</button>
               </div>
@@ -1673,10 +1621,7 @@
             <section class="card settings-section" id="sec-uploads" data-group="system" data-view-item="c:sec-uploads" data-sec-label="Upload files">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="attach"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.uploads.title">Upload files</h3></div></div>
-              <div class="sub" data-i18n-rich="settings.uploads.help">Send files from this device or your phone into localm's
-              <code>uploads</code> folder, so models and tools can read them. They are stored
-              on the host, separate from chat attachments. Large model weights use the model
-              downloader instead.</div>
+              <div class="sub" data-i18n-rich="settings.uploads.help">Send files from this device or your phone into LocaLM's <code>uploads</code> folder on the computer it runs on. You can use an image from there as the source of a new one, for example. They are separate from chat attachments. Large model weights use the model downloader instead.</div>
               <div class="actions">
                 <input type="file" id="upload-input" multiple style="display:none">
                 <button class="btn-secondary" id="upload-choose" data-i18n="settings.uploads.chooseFiles">Choose files…</button>
@@ -1713,9 +1658,9 @@
      "canvas" button on a renderable code block (app.js openArtifact). -->
 <div id="artifact-pane" class="artifact-pane" hidden>
   <div class="artifact-head">
-    <span class="artifact-title" data-i18n="artifact.title">Artifact</span>
+    <span class="artifact-title" data-i18n="artifact.title">Preview</span>
     <span class="spacer"></span>
-    <button class="btn-secondary" id="artifact-refresh" data-icon="refresh" data-i18n-title="artifact.rerender" title="Re-render"></button>
+    <button class="btn-secondary" id="artifact-refresh" data-icon="refresh" data-i18n-title="artifact.rerender" title="Show again"></button>
     <button class="btn-secondary" id="artifact-close" data-i18n-title="artifact.close" title="Close">&times;</button>
   </div>
   <div class="artifact-body"></div>
@@ -1815,11 +1760,9 @@
      already-onboarded visits skip straight to the app (app.js shouldShowInstallGate). -->
 <div id="install-gate" class="modal-backdrop" style="display:none">
   <div class="modal onboarding">
-    <div class="modal-head"><span data-i18n="installGate.title">Add localm to your phone</span></div>
+    <div class="modal-head"><span data-i18n="installGate.title">Get LocaLM on your phone</span></div>
     <div class="modal-body">
-      <p class="sub" data-i18n="installGate.body">localm runs as an installable app. Add it to your home screen
-        for a full-screen, app-like experience - then open it any time with one tap.
-        You can also just continue in the browser.</p>
+      <p class="sub" data-i18n="installGate.body">LocaLM can be installed as an app. Add it to your home screen, then one tap opens it full screen. You can also just continue in the browser.</p>
 
       <button class="btn-primary onboard-cta" id="install-gate-install"
               style="display:none" data-i18n="installGate.install">Install app</button>
@@ -1829,7 +1772,7 @@
         <ol class="dim">
           <li data-i18n-rich="installGate.iosStep1">Tap the <b>Share</b> button (the square with an up-arrow).</li>
           <li data-i18n-rich="installGate.iosStep2">Choose <b>Add to Home Screen</b>, then <b>Add</b>.</li>
-          <li data-i18n="installGate.iosStep3">Open localm from the new home-screen icon.</li>
+          <li data-i18n="installGate.iosStep3">Open LocaLM from the new home-screen icon.</li>
         </ol>
       </div>
 
@@ -1838,7 +1781,7 @@
         <b>Add to Home screen</b>.</p>
 
       <div class="actions">
-        <button class="btn-primary" id="install-gate-continue" data-i18n="installGate.continue">Continue to localm →</button>
+        <button class="btn-primary" id="install-gate-continue" data-i18n="installGate.continue">Continue to LocaLM →</button>
       </div>
     </div>
   </div>

@@ -36,6 +36,7 @@ import contextlib
 import json as _json
 import sys
 import time
+from typing import NoReturn
 
 import click
 
@@ -126,7 +127,7 @@ def _embed_fn():
         return None
 
 
-def _fail(msg: str) -> None:
+def _fail(msg: str) -> NoReturn:
     """Print to stderr and exit non-zero.
 
     These commands are scriptable, and a "no such id" that exited 0 would be
@@ -245,17 +246,21 @@ def memory_add(text: str, kind: str, importance: float) -> None:
     """Save a fact yourself, without going through a chat turn.
 
     Stored like a fact added in the app: source user, with the kind and
-    importance given here. Refused once memory is at its record cap.
+    importance given here. Refused once memory is at its record cap, and for a
+    text longer than one fact can be.
     """
     _require_writable()
     if not text.strip():
         _fail("Refusing to save an empty memory.")
     if importance != importance:
         _fail("--importance must be a number from 0 to 1.")
-    from localm.memory.store import N_MAX
+    from localm.memory.store import N_MAX, FactTooLong
     from localm.plugins.builtin.memory.plug import add_user_fact
-    status, rec = add_user_fact(_store(), text.strip(), _embed_fn(), kind=kind,
-                                importance=importance)
+    try:
+        status, rec = add_user_fact(_store(), text.strip(), _embed_fn(), kind=kind,
+                                    importance=importance)
+    except FactTooLong as e:
+        _fail(f"Not saved: {e}")
     if status == "full":
         _fail(f"Memory is at its {N_MAX}-record cap; forget a fact before "
               "adding another.")
@@ -292,6 +297,8 @@ def memory_forget(mem_id: str, yes: bool) -> None:
         _fail(f"Could not forget {mem_id}: the store refused the delete. "
               "Nothing was changed.")
     click.echo(f"Deleted {mem_id}.")
+    if store.suggestions_lost:
+        click.echo("The file with suggested changes was damaged. What could not be read in it was deleted.")
 
 
 @main.command("restore")
@@ -316,6 +323,8 @@ def memory_clear(yes: bool) -> None:
     gone = len(store.forgotten())
     legacy = _legacy_memory_file()
     if not store.remnants() and not legacy.exists():
+        from localm.memory import position
+        position.move_all(store.path)
         click.echo("Nothing to clear.")
         return
     if not yes:
@@ -380,9 +389,13 @@ def memory_corrections(as_json: bool) -> None:
 
 
 def _resolve(correction_id: str, accept: bool) -> None:
+    from localm.memory import FactTooLong
     _require_writable()
-    if not _store().resolve_correction(correction_id, accept,
-                                       embed_fn=_embed_fn()):
+    try:
+        done = _store().resolve_correction(correction_id, accept, embed_fn=_embed_fn())
+    except FactTooLong as e:
+        _fail(f"Did not accept {correction_id}: {e} Nothing was changed.")
+    if not done:
         # `resolve_correction` returns None for TWO different reasons: the id is
         # genuinely unknown, OR the corrections sidecar could not be READ (a
         # transient lock), which it logs a warning for and treats as

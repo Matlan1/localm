@@ -34,9 +34,10 @@ from difflib import SequenceMatcher
 from typing import Callable, Optional
 
 from localm.cancellation import Cancelled
+from localm.textlang import SMALL_WORDS, foreign_language, telling_words
 from localm.textnorm import strip_think
 
-from .clauses import STEM_CHARS, self_statement_stems, stems
+from .clauses import names_a_person, self_statement_stems, split_foreign, stems
 from .corrections import PendingCorrection
 from .gating import writes_allowed
 from .record import MemoryRecord
@@ -87,6 +88,23 @@ _EXTRACT_PROMPT = (
     '"confidence": <0.0-1.0>}]}. Output {"facts": []} only if the user said '
     "nothing durable about themselves.\n\n=== conversation ===\n"
 )
+# What the instruction says otherwise for a conversation in another language.
+_PROMPT_IN = (
+    ("hobbies, ", "hobbies, health, family, "),
+    ("Write each fact as",
+     "What the user says about somebody else is true of that person only: say in the fact who "
+     'it is, and never write it as a fact about the user. Text the user pasted, quoted, or wants translated, corrected or summarised was '
+     'written by somebody else, also when it says "I": it says NOTHING about the user. The same '
+     "holds for role play and stories. Write each fact as"),
+    ('about the user, e.g. "User loves playing RPG-style games"',
+     "in {0} about the user, starting like this example, which is not from the "
+     'conversation: "{1}"'),
+)
+_PROMPT_VALUES = {
+    "de": ("German", "Der Nutzer spielt abends meistens Schach"),
+    "fr": ("French", "L'utilisateur joue souvent aux \u00e9checs le soir"),
+    "es": ("Spanish", "El usuario juega al ajedrez por las noches"),
+}
 _RETRY_SUFFIX = (
     "\nYour previous reply could not be read. Reply again with ONLY the JSON "
     'object {"facts": [...]}, nothing before or after it.\n'
@@ -220,7 +238,11 @@ def extract(complete: Complete, session_text: str, *,
     so a hostile session cannot flood or bloat the store."""
     if not (session_text or "").strip():
         return []
-    prompt = _EXTRACT_PROMPT + session_text[:8000] + "\n=== end ===\n"
+    said = _Said(session_text)
+    prompt = _EXTRACT_PROMPT
+    for old, new in _PROMPT_IN if said.language in _PROMPT_VALUES else ():
+        prompt = prompt.replace(old, new.format(*_PROMPT_VALUES[said.language]))
+    prompt += session_text[:8000] + "\n=== end ===\n"
     raw = _call_model(complete, prompt)
     # Thinking models emit a <think> scratchpad before the JSON; stored raw it
     # poisons the store and breaks parsing. Strip it first.
@@ -231,23 +253,25 @@ def extract(complete: Complete, session_text: str, *,
     if facts is None:
         raise ConsolidationReplyError(_unreadable_reason(raw))
     from localm.debuglog import logger
-    user_text = _user_turn_text(session_text)
-    user_stems = None if user_text is None else self_statement_stems(user_text)
-    reply_stems = (stems(_assistant_turn_text(session_text)) - stems(user_text or ""))
+    said.read_names([_fact_item(item)[0] for item in facts])
     out: list[dict] = []
     for item in facts:
         text, confidence = _fact_item(item)
-        text = text.strip()[:MAX_TEXT_LEN]
+        text = " ".join(text.split())
         if not text:
+            continue
+        if len(text) > MAX_TEXT_LEN:
+            logger.info("memory consolidation: a learned fact of %d characters was left out, "
+                        "one fact can have at most %d", len(text), MAX_TEXT_LEN)
             continue
         try:
             conf = float(confidence)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             conf = 0.5
         conf = 0.0 if conf < 0 else 1.0 if conf > 1 else conf
         if conf < CONFIDENCE_FLOOR:
             continue
-        if user_stems is not None and not _is_grounded(text, user_stems, reply_stems):
+        if not said.supports(text) or text.rstrip(".") == _PROMPT_VALUES.get(said.language, ("", ""))[1]:
             logger.info("memory consolidation: dropped a candidate fact that "
                         "the user's own words do not support")
             continue
@@ -262,63 +286,96 @@ def extract(complete: Complete, session_text: str, *,
 # A candidate fact must be about the user and share a content word with a clause
 # in which the user states something about themselves (clauses.py); one that does
 # not is about the world, taken from a request or from the assistant's reply.
-_USER_WORDS = frozenset({"user", "nutzer", "nutzerin", "benutzer", "benutzerin"})
+_USER_WORDS = {word: lang for lang, words in {
+    "en": "user users", "de": "nutzer nutzers nutzerin benutzer benutzers benutzerin",
+    "fr": "utilisateur utilisatrice", "es": "usuario usuaria"}.items() for word in words.split()}
+_USER_STEMS = stems(" ".join(_USER_WORDS))
+# The user's name, in a fact ("User's name is Ada") and in their own words.
+_IS_NAMED = re.compile(r"(?:\bname(?: is|d)|\bis called|\bhei(?:\u00df|ss)t|\bs['\u2019]appelle|"
+                       r"\bse llama)\s+([\w-]+)", re.IGNORECASE)
+_CALLED = re.compile(
+    r"\b(?i:my name is|call me|ich hei(?:\u00df|ss)e|mein name ist|je m['\u2019]?app?ell?e|me llamo|mi nombre es)"
+    r"\s+([A-Z\u00c0-\u00de]\w+)")
+# Perhaps a name: the reply decides.
+_PERHAPS_CALLED = re.compile(r"\b(?i:je suis|jsuis|soy)\s+([A-Z\u00c0-\u00de]\w+)")
 
 
-def _user_turn_text(session_text: str) -> Optional[str]:
-    """The text of the ``User:`` turns of a ``User:`` / ``Assistant:`` transcript,
-    or None when the transcript carries no ``User:`` turn."""
-    lines: list[str] = []
-    in_user = False
-    seen = False
-    for line in session_text.splitlines():
-        if line.startswith("User: "):
-            in_user = seen = True
-            line = line[len("User: "):]
-        elif line.startswith("Assistant: "):
-            in_user = False
-        if in_user:
-            lines.append(line)
-    return "\n".join(lines) if seen else None
+_FIRST_PERSON = {"de": {"ich", "mein", "meine"}, "fr": {"je", "j'", "mon"}, "es": {"yo", "soy", "mi"}}
 
 
-def _assistant_turn_text(session_text: str) -> str:
-    """The text of the ``Assistant:`` turns of a transcript."""
-    lines: list[str] = []
-    in_assistant = False
-    for line in session_text.splitlines():
-        if line.startswith("Assistant: "):
-            in_assistant = True
-            line = line[len("Assistant: "):]
-        elif line.startswith("User: "):
-            in_assistant = False
-        if in_assistant:
-            lines.append(line)
-    return "\n".join(lines)
+class _Said:
+    """What the user and the assistant said in a ``User:`` / ``Assistant:`` transcript, for the
+    check of a fact."""
 
+    def __init__(self, session_text: str) -> None:
+        turns: list = []
+        for line in session_text.splitlines():
+            who = next((w for w in ("User: ", "Assistant: ") if line.startswith(w)), "")
+            if who:
+                turns.append((who == "User: ", []))
+            if turns:
+                turns[-1][1].append(line[len(who):])
+        texts = [(user, "\n".join(lines)) for user, lines in turns]
+        self.has_user = any(user for user, _text in texts)
+        told = telling_words("\n".join(text for user, text in texts if user))
+        # Of a user who says little, one "I" or "my" tells it, or the replies.
+        self.language = foreign_language(told) or next(
+            (lang for lang, own in _FIRST_PERSON.items() if told & own and foreign_language(told | own) == lang), None) or (
+            foreign_language(telling_words(session_text)) if len(told) < 2 else None) or "en"
+        self.names: set = set()
+        self.perhaps: set = set()
+        self.own: set = set()
+        self.others: set = set()
+        self.foreign: set = set()
+        mentioned: set = set()
+        for user, text in texts:
+            lang = foreign_language(telling_words(text)) or self.language
+            own, pasted = split_foreign(text, lang) if user else ("", text)
+            self.names.update(map(str.lower, _CALLED.findall(own)))
+            self.perhaps.update(map(str.lower, _PERHAPS_CALLED.findall(own)))
+            stated = self_statement_stems(own, lang)
+            self.own |= stated["self"]
+            self.others |= stated["other"]
+            mentioned |= stems(own)
+            self.foreign |= stems(pasted)
+        self.foreign -= mentioned
 
-def _is_grounded(fact: str, user_stems: set, reply_stems: set) -> bool:
-    """True when *fact* is written about the user (it says "user" or speaks in
-    the first person), shares a content word, by its first letters, with
-    *user_stems* (what the user stated about themselves), and takes no more of its
-    words from *reply_stems*, which only the assistant said."""
-    from .store import _SELF_REF, _tokenize
-    toks = set(_tokenize(fact))
-    if not (_USER_WORDS & toks) and not (_SELF_REF & toks):
-        return False
-    words = stems(fact) - {w[:STEM_CHARS] for w in _USER_WORDS}
-    own = len(words & user_stems)
-    return own > 0 and len(words & reply_stems) <= own
+    def read_names(self, facts: list) -> None:
+        """Take the user's name from the supported facts that state it, or from two facts that
+        begin with what the user calls themselves ("Soy Rosa")."""
+        begin = [fact.lower().split(maxsplit=1)[0] for fact in facts if fact.strip()]
+        self.names |= {name for name in self.perhaps if begin.count(name) > 1}
+        for m in filter(None, map(_IS_NAMED.search, facts)):
+            if stems(m.group(1)) & self.own and not names_a_person(m.string) and self.supports(m.string):
+                self.names.add(m.group(1).lower())
+
+    def supports(self, fact: str) -> bool:
+        """True when *fact* is about the user (it says "user", speaks in the first person or
+        starts with their name), shares a content word, by its first letters, with what they
+        stated about themselves (a fact that names another person: or about others), and takes
+        no more words that only the assistant or a pasted text has. Every fact is supported in a
+        transcript without a ``User:`` turn."""
+        from .store import _SELF_REF, _tokenize
+        toks = _tokenize(fact)
+        lang = next((_USER_WORDS[t] for t in toks if t in _USER_WORDS), "")
+        if not self.has_user or not (lang or _SELF_REF.intersection(toks) or self.names.intersection(toks[:1])):
+            return not self.has_user
+        words = stems(fact, SMALL_WORDS.get(lang or self.language, frozenset())) - _USER_STEMS
+        own = words & (self.own | self.others if names_a_person(fact) else self.own)
+        return 0 < len(own) >= len(words & self.foreign)
 
 
 def _fact_item(item) -> tuple:
     """``(text, confidence)`` of one entry of a model's ``facts`` list: an object
-    with a "fact" (or "text") field, or a bare string. ``("", 0.5)`` for anything
-    else."""
+    with a "fact" (or "text") field, also one that holds such an object, or a bare string.
+    ``("", 0.5)`` for anything else."""
     if isinstance(item, str):
         return item, 0.8
     if isinstance(item, dict):
         text = item.get("fact", item.get("text", ""))
+        if isinstance(text, dict):
+            item = {**item, **text}
+            text = text.get("fact", "")
         return (text if isinstance(text, str) else str(text)), item.get("confidence", 0.5)
     return "", 0.5
 
@@ -329,10 +386,24 @@ def _fact_list(raw: str) -> Optional[list]:
     obj = _parse_json_object(strip_think(raw))
     facts = obj.get("facts") if isinstance(obj, dict) else None
     if not isinstance(facts, list):
+        facts = _single_facts(strip_think(raw))
+    if facts is None:
         return None
     if facts and not any(_fact_item(item)[0].strip() for item in facts):
         return None
     return facts
+
+
+def _single_facts(raw: str) -> Optional[list]:
+    """The objects with a "fact" in *raw*, each read by itself (a stray quotation mark or a
+    reply cut off costs only the fact it stands in), or None when there is none."""
+    decoder, found = json.JSONDecoder(strict=False), []
+    for m in re.finditer(r'\{\s*"(?:fact|confidence)"', raw):
+        try:
+            found.append(decoder.raw_decode(raw, m.start())[0])
+        except (ValueError, RecursionError):
+            continue
+    return found or None
 
 
 def _is_dup(text: str, existing: list[str], ratio: float = DEDUP_RATIO) -> bool:
@@ -717,7 +788,7 @@ def _decide_changeset(store: MemoryStore, snapshot: list, candidates: list,
                 importance=_synth_importance(conf), created=now))
             counts["added"] += 1
         elif decision == "UPDATE":
-            matched.text = text[:MAX_TEXT_LEN]
+            matched.text = text
             matched.updated = now
             matched.importance = min(SYNTH_IMP_CAP,
                                      max(matched.importance, _synth_importance(conf)))
@@ -761,7 +832,7 @@ def _merge_changeset(fresh: list, working: list, snapshot_ids: set,
             continue                              # consolidation deleted it
         upd = updates.get(fr.id)
         if upd is not None:                       # consolidation updated it: apply onto fresh
-            fr.text = (upd.text or "")[:MAX_TEXT_LEN]
+            fr.text = upd.text or ""
             fr.updated = now
             fr.importance = min(SYNTH_IMP_CAP, max(fr.importance, upd.importance))
             invalidate.add(fr.id)

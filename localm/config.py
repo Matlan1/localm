@@ -338,10 +338,12 @@ def contained_pip_env(base: Optional[dict] = None) -> dict:
     and ``python -m pip install`` second; BOTH tools cache to a per-user location
     outside the data dir when left to their defaults, so BOTH ``PIP_CACHE_DIR`` and
     ``UV_CACHE_DIR`` are set here - pinning only one still leaks via the other. Both
-    OVERRIDE any ambient value (see ``cache_dir()``). Callers pass the returned dict
+    OVERRIDE any ambient value (see ``cache_dir()``). uv checks servers with the
+    certificates of :func:`localm.selfcmd.uv_certificates`. Callers pass the returned dict
     as ``subprocess``'s ``env=``; a subprocess that runs neither tool simply ignores
-    the two extra vars."""
-    env = dict(os.environ if base is None else base)
+    the extra vars."""
+    from localm import selfcmd
+    env = selfcmd.uv_certificates(dict(os.environ if base is None else base))
     env["PIP_CACHE_DIR"] = str(pip_cache_dir())
     env["UV_CACHE_DIR"] = str(uv_cache_dir())
     return env
@@ -433,6 +435,24 @@ def contain_hf_cache() -> None:
             print(f"[localm] WARNING: huggingface_hub was imported before localm, so "
                   f"its caches stay at {loaded} instead of the data folder ({pinned}).",
                   file=sys.stderr)
+
+
+# The switches huggingface_hub and hf-xet read before they report a transfer or
+# their use to Hugging Face, and the env var recording that localm set the first.
+_HF_REPORT_SWITCHES = ("HF_HUB_DISABLE_TELEMETRY", "DISABLE_TELEMETRY", "DO_NOT_TRACK")
+_HF_REPORTS_MARKER = "LOCALM_PINNED_HF_REPORTS_OFF"
+
+
+def switch_hf_reports_off() -> None:
+    """Set ``HF_HUB_DISABLE_TELEMETRY=1`` for this process and its children, so
+    that huggingface_hub and hf-xet report nothing to Hugging Face. Changes
+    nothing when the user set any of the switches they read, to any value.
+
+    huggingface_hub reads it once, when it is first imported, so this runs when
+    ``localm.config`` is imported."""
+    if not any(name in os.environ for name in _HF_REPORT_SWITCHES):
+        os.environ[_HF_REPORT_SWITCHES[0]] = "1"
+        os.environ[_HF_REPORTS_MARKER] = "1"
 
 
 # GPU driver caches that default to the user profile, as (env var, subfolder of
@@ -595,9 +615,10 @@ def user_command_env(base: Optional[dict] = None, keep_localm: bool = False) -> 
 
     Drops ``HF_HOME`` and ``HF_TOKEN_PATH`` when localm set them (``HF_HOME``
     equal to the pin marker, ``HF_TOKEN_PATH`` equal to the default login
-    location localm pinned it to), each GPU cache variable equal to its pin
-    marker, and the markers. A value the user set is left exactly as set, so a
-    command sees the caches and login it would see outside localm.
+    location localm pinned it to), ``HF_HUB_DISABLE_TELEMETRY`` when localm set
+    it, each GPU cache variable equal to its pin marker, and the markers. A
+    value the user set is left exactly as set, so a command sees the caches and
+    login it would see outside localm.
 
     *keep_localm* True leaves the other ``LOCALM_*`` variables in place, for a
     process localm itself launches (an MCP server such as ``localm mcp``) that
@@ -615,6 +636,9 @@ def user_command_env(base: Optional[dict] = None, keep_localm: bool = False) -> 
         del env["HF_HOME"]
         if env.get("HF_TOKEN_PATH") == _default_hf_token_path(env):
             del env["HF_TOKEN_PATH"]
+    if (env.pop(_HF_REPORTS_MARKER, None) is not None
+            and env.get(_HF_REPORT_SWITCHES[0]) == "1"):
+        del env[_HF_REPORT_SWITCHES[0]]
     for var, _ in _GPU_CACHE_PINS:
         pin = env.pop(_gpu_pin_marker(var), None)
         if pin is not None and env.get(var) == pin:
@@ -753,6 +777,7 @@ MODELS_DIR = models_folder.own_folder(HOME_DIR)
 REGISTRY_FILE = HOME_DIR / "registry.json"
 CONFIG_FILE = HOME_DIR / "config.json"
 contain_hf_cache()
+switch_hf_reports_off()
 contain_gpu_caches()
 hiprtc_std.contain()
 contain_temp_dir()
@@ -1161,7 +1186,7 @@ DEFAULT_CONFIG: dict = {
     # a crash). On one card, or an older ComfyUI, or with the toggle off, media
     # generation runs on the single preferred card.
     "comfy_gpu_placement": False,
-    # Session persistence mode for ALL surfaces (chat, server, GUI, coder):
+    # What is kept ("mode") for ALL surfaces (chat, server, GUI, coder):
     #   privacy = no traces written automatically (default)
     #   log     = JSONL audit trail in <data dir>/sessions/
     #   full    = log + markdown transcript

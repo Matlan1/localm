@@ -7,6 +7,8 @@ GPU-less CI box."""
 
 import subprocess
 
+import types
+
 import pytest
 
 from localm import hwdetect
@@ -93,6 +95,7 @@ def test_probe_that_ran_and_found_nothing_is_none(monkeypatch):
     monkeypatch.setattr(hwdetect.sys, "platform", "win32")
     monkeypatch.setattr(hwdetect, "_win_gpu_names",
                         lambda: ("microsoft basic display adapter", True))
+    monkeypatch.setattr(hwdetect, "_win_driverless", lambda listed: ([], False))
     monkeypatch.setattr(hwdetect.shutil, "which", lambda n: None)
     d = hwdetect.detect()
     assert d.vendors == []
@@ -103,6 +106,7 @@ def test_probe_that_ran_and_found_nothing_is_none(monkeypatch):
 
 def test_probe_that_could_not_run_is_unknown_not_none(monkeypatch):
     """Same empty vendor list, opposite epistemic state."""
+    monkeypatch.setattr(hwdetect, "_win_driverless", lambda listed: ([], False))
     monkeypatch.setattr(hwdetect.sys, "platform", "win32")
     monkeypatch.setattr(hwdetect, "_win_gpu_names", lambda: ("", False))
     monkeypatch.setattr(hwdetect.shutil, "which", lambda n: None)
@@ -158,6 +162,7 @@ def test_a_linux_lspci_that_fails_is_named(monkeypatch, tmp_path):
 def test_a_windows_enumeration_that_did_not_answer_names_both_tools(monkeypatch):
     monkeypatch.setattr(hwdetect.sys, "platform", "win32")
     monkeypatch.setattr(hwdetect, "_win_gpu_names", lambda: ("", False))
+    monkeypatch.setattr(hwdetect, "_win_driverless", lambda listed: ([], False))
     monkeypatch.setattr(hwdetect.shutil, "which", lambda n: None)
     d = hwdetect.detect()
     assert "PowerShell" in d.probe_error and "wmic" in d.probe_error
@@ -170,6 +175,7 @@ def test_vendor_found_by_smi_stays_found_despite_a_failed_enumeration(monkeypatc
     the two into the answer."""
     monkeypatch.setattr(hwdetect.sys, "platform", "win32")
     monkeypatch.setattr(hwdetect, "_win_gpu_names", lambda: ("", False))
+    monkeypatch.setattr(hwdetect, "_win_driverless", lambda listed: ([], False))
     monkeypatch.setattr(hwdetect.shutil, "which",
                         lambda n: "C:/w/nvidia-smi.exe" if n == "nvidia-smi" else None)
     d = hwdetect.detect()
@@ -205,7 +211,88 @@ def test_macos_intel_still_reports_none_when_uname_answered(monkeypatch):
 def _win(monkeypatch, names, which=lambda n: None):
     monkeypatch.setattr(hwdetect.sys, "platform", "win32")
     monkeypatch.setattr(hwdetect, "_win_gpu_names", lambda: (names.lower(), True))
+    monkeypatch.setattr(hwdetect, "_win_driverless", lambda listed: ([], False))
     monkeypatch.setattr(hwdetect.shutil, "which", which)
+
+
+# What Windows answers for each graphics adapter on the PCI bus: maker and chip, service, code, restart.
+@pytest.fixture
+def windows_says(monkeypatch):
+    """Call it with Windows' answer and whether the question ran; ``.asked`` counts."""
+    out = types.SimpleNamespace(asked=0)
+    monkeypatch.setattr(hwdetect, "_card_states", {})
+
+    def says(answer, ok=True):
+        def run(cmd):
+            out.asked += 1
+            return answer + "\n", ok
+        monkeypatch.setattr(hwdetect, "_run_ok", run)
+    out.says = says
+    return out
+
+
+@pytest.mark.parametrize("answer, ok, chips, restart", [
+    ("VEN_10DE&DEV_2786|BasicDisplay|0|False", True, ["nvidia:2786"], False),
+    ("VEN_1002&DEV_7550||28|", True, ["amd:7550"], False),     # nothing drives it, no answer about a restart
+    ("VEN_8086&DEV_4680|BasicDisplay|0|False\r\nVEN_10de&DEV_2786|basicdisplay|0|False", True,
+     ["intel:4680", "nvidia:2786"], False),
+    ("VEN_1002&DEV_7550|BasicDisplay|0|True", True, ["amd:7550"], True),   # the driver waits for a restart
+    ("VEN_10DE&DEV_2786|nvlddmkm|14|False", True, ["nvidia:2786"], True),
+    ("VEN_1002&DEV_7550|amduw23g-206916-769c9cb8|0|False", True, [], False),
+    ("VEN_10DE&DEV_2786|nvlddmkm|0|True", True, [], False),    # an update of a driver that works
+    ("VEN_10DE&DEV_2786|nvlddmkm|43|False", True, [], False),  # a card that failed, not one without a driver
+    ("VEN_1414&DEV_5353|BasicDisplay|0|False", True, [], False),   # a virtual machine
+    ("Get-CimInstance : VEN_10DE&DEV_2786 is not | recognised", True, [], False),
+    ("", True, [], False), ("", False, [], False)])
+def test_which_cards_windows_has_no_driver_for(windows_says, answer, ok, chips, restart):
+    windows_says.says(answer, ok)
+    assert hwdetect._win_driverless("x") == (chips, restart)
+
+
+def test_an_answer_of_windows_is_kept_a_while_and_a_failed_question_is_not(windows_says, monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(hwdetect.time, "monotonic", lambda: now[0])
+    windows_says.says("", False)
+    assert hwdetect._win_driverless("x")[0] == [] and hwdetect._win_driverless("x")[0] == []
+    assert windows_says.asked == 2
+    windows_says.says("VEN_10DE&DEV_2786|BasicDisplay|0|False")
+    for _ in range(3):
+        assert hwdetect._win_driverless("x")[0] == ["nvidia:2786"]
+    assert windows_says.asked == 3
+    windows_says.says("VEN_10DE&DEV_2786|BasicDisplay|0|True")
+    assert hwdetect._win_driverless("another list")[1] is True and hwdetect._win_driverless("x")[1] is False
+    now[0] += 61
+    assert hwdetect._win_driverless("x")[1] is True
+
+
+@pytest.mark.parametrize("names, chips, found, driverless, waits", [
+    ("Microsoft Basic Display Adapter", ["nvidia:2786"], [], ["nvidia"], True),
+    ("Intel(R) UHD Graphics 770\nMicrosoft Basic Display Adapter", ["nvidia:2786"], ["intel"], ["nvidia"], True),
+    ("AMD Radeon 780M Graphics\nMicrosoft Basic Display Adapter", ["intel:e20b"], ["amd"], ["intel"], True),
+    # beside a card that works: graphics inside the processor look the same as a second card
+    ("NVIDIA GeForce RTX 4070\nMicrosoft Basic Display Adapter", ["amd:164e"], ["nvidia"], ["amd"], False),
+    ("NVIDIA GeForce RTX 4070", [], ["nvidia"], [], False)])
+def test_a_card_without_a_driver_is_there_and_not_found(monkeypatch, names, chips, found, driverless, waits):
+    monkeypatch.setattr(hwdetect.sys, "platform", "win32")
+    monkeypatch.setattr(hwdetect, "_win_gpu_names", lambda: (names, True))
+    monkeypatch.setattr(hwdetect, "_nvidia_smi_cards", lambda: [])
+    monkeypatch.setattr(hwdetect.shutil, "which", lambda n: None)
+    monkeypatch.setattr(hwdetect, "amd_gpu_archs", lambda: [])
+    monkeypatch.setattr(hwdetect, "_win_driverless", lambda listed: (chips, True))
+    d = hwdetect.detect()
+    assert (d.vendors, d.driverless, d.driver_restart, d.driverless_chips) == (found, driverless, True, chips)
+    assert hwdetect.waits_for_driver(d) is waits
+
+
+def test_what_is_said_about_a_card_without_a_driver():
+    said = hwdetect.driver_missing
+    assert said(hwdetect.Detection()) == ""
+    assert said(hwdetect.Detection(driverless=["nvidia"])) == (
+        "There is an NVIDIA card in this PC, but Windows has no working driver for it. Install its driver "
+        "and start LocaLM again, then LocaLM can use the card.")
+    assert said(hwdetect.Detection(driverless=["amd"], driver_restart=True)) == (
+        "There is an AMD card in this PC, but Windows uses its driver only after a restart. Restart the "
+        "PC, then LocaLM can use the card.")
 
 
 def test_detect_win_nvidia(monkeypatch):
@@ -343,6 +430,7 @@ def test_detect_never_raises_even_with_dead_probes(monkeypatch):
     # valid Detection, never propagate.
     monkeypatch.setattr(hwdetect.sys, "platform", "win32")
     monkeypatch.setattr(hwdetect, "_win_gpu_names", lambda: ("", True))
+    monkeypatch.setattr(hwdetect, "_win_driverless", lambda listed: ([], False))
     monkeypatch.setattr(hwdetect.shutil, "which", lambda n: None)
     d = hwdetect.detect()
     assert isinstance(d, Detection)

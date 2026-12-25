@@ -142,9 +142,9 @@ test("CivitAI 'credit required' reads unknown when CivitAI sends null", () => {
   const { window: win } = setup();
   runScript(win, `globalThis.__rows = [null, true, false].map((v) =>
     discCivitaiRow({ name: "m", allowNoCredit: v }).textContent);`);
-  assert.match(win.__rows[0], /credit required: unknown/);
-  assert.match(win.__rows[1], /credit required: no/);
-  assert.match(win.__rows[2], /credit required: yes/);
+  assert.match(win.__rows[0], /credit the creator: unknown/);
+  assert.match(win.__rows[1], /credit the creator: no/);
+  assert.match(win.__rows[2], /credit the creator: yes/);
 });
 
 test("Remove on an uploaded file asks first and deletes nothing until confirmed", async () => {

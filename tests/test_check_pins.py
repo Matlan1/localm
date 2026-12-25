@@ -1399,3 +1399,57 @@ def test_an_unreachable_pypi_reads_unknown_for_torch(monkeypatch, tmp_path):
 
 def test_the_real_lock_has_a_pypi_torch_entry():
     assert cp._LOCK_TORCH_RE.search(cp._read_text("uv.lock")) is not None
+
+
+# ---- packages other packages hold back ------------------------------------------
+
+
+def _held_row(monkeypatch, tmp_path, package, locked, pypi):
+    """The row for *package*; *pypi* maps a package to (newest version, its info fields)."""
+    (tmp_path / "uv.lock").write_text(f'[[package]]\nname = "{package}"\nversion = "{locked}"\n', encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text('requires-python = ">=3.12,<3.13"\n', encoding="utf-8")
+    monkeypatch.setattr(cp, "REPO", tmp_path)
+    _router(monkeypatch, {f"/pypi/{name}/json": {"info": {"version": v, **info}, "releases": {}}
+                          for name, (v, info) in pypi.items()})
+    return next(s for s in cp.build_registry() if s.name == f"{package} (held back)").check(NOW)
+
+
+def test_a_held_package_is_blocked_while_one_of_its_holders_still_limits_it(monkeypatch, tmp_path):
+    row = _held_row(monkeypatch, tmp_path, "tokenizers", "0.23.3", {
+        "tokenizers": ("1.0.1", {}),
+        "transformers": ("5.27.1", {"requires_dist": ["huggingface-hub<3.0,>=2.4.0", "tokenizers<0.24.0,>=0.23.1"]}),
+        "faster-whisper": ("1.2.1", {"requires_dist": ["tokenizers<2,>=0.13"]})})
+    assert row.status == cp.BLOCKED and row.pinned == "0.23.3" and row.latest == "1.0.1"
+    assert row.detail == "transformers 5.27.1 requires tokenizers<0.24.0"
+
+
+def test_a_held_package_is_stale_once_no_holder_limits_it(monkeypatch, tmp_path):
+    row = _held_row(monkeypatch, tmp_path, "huggingface-hub", "2.8.0", {
+        "huggingface-hub": ("3.0.0", {}),
+        "transformers": ("5.30.0", {"requires_dist": ["huggingface-hub<4.0,>=2.4.0"]}),
+        "tokenizers": ("1.1.0", {"requires_dist": ['huggingface-hub<3; extra == "dev"',
+                                                   "huggingface_hub<4.0,>=0.16.4"]})})
+    assert row.status == cp.STALE and "transformers, tokenizers" in row.detail
+    assert cp.exit_code([row]) == cp.EXIT_STALE
+
+
+@pytest.mark.parametrize("newest, status", [("2.8.0", cp.CURRENT), ("2.8.1", cp.BEHIND), ("2.9.0", cp.BEHIND)])
+def test_an_ordinary_new_release_of_a_held_package_is_not_red(monkeypatch, tmp_path, newest, status):
+    row = _held_row(monkeypatch, tmp_path, "huggingface-hub", "2.8.0", {"huggingface-hub": (newest, {})})
+    assert row.status == status and cp.exit_code([row]) == cp.EXIT_OK
+
+
+@pytest.mark.parametrize("needs, status", [(">=3.13", cp.BLOCKED), (">=3.12", cp.STALE)])
+def test_a_package_held_back_by_its_python_is_released_with_it(monkeypatch, tmp_path, needs, status):
+    row = _held_row(monkeypatch, tmp_path, "librosa", "1.0.1", {"librosa": ("1.1.0", {"requires_python": needs})})
+    assert row.status == status and ("needs Python 3.13" in row.detail) == (status == cp.BLOCKED)
+
+
+def test_a_holder_that_cannot_be_read_leaves_the_row_unknown(monkeypatch, tmp_path):
+    row = _held_row(monkeypatch, tmp_path, "tokenizers", "0.23.3", {
+        "tokenizers": ("1.0.1", {}), "transformers": ("5.27.1", {"requires_dist": None}),
+        "faster-whisper": ("1.2.1", {"requires_dist": ["tokenizers<1,>=0.13"]})})
+    assert row.status == cp.BLOCKED
+    monkeypatch.setattr(cp, "_pypi_limit", lambda *a: (_ for _ in ()).throw(cp.FetchError("offline")))
+    row = next(s for s in cp.build_registry() if s.name == "tokenizers (held back)").check(NOW)
+    assert row.status == cp.UNKNOWN

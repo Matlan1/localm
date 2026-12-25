@@ -42,7 +42,7 @@ const items = (w) => [...w.document.querySelectorAll("#integrity-list li")].map(
 test("a result with differing files lists each one and offers Repair and Keep", () => {
   const w = app([]);
   w.renderIntegrity({ result: RESULT, notice: true });
-  assert.equal(text(w, "integrity-status"), "Files that differ from localm 1.0: 2.");
+  assert.equal(text(w, "integrity-status"), "Files that differ from LocaLM 1.0: 2.");
   assert.deepEqual(items(w), ["differs: localm/a.py", "missing: docs/c.md", "kept as yours: localm/b.py"]);
   assert.equal(w.document.getElementById("integrity-repair").hidden, false);
   assert.equal(w.document.getElementById("integrity-keep").hidden, false);
@@ -52,7 +52,7 @@ test("a matching install hides Repair and Keep, and a runtime without a list say
   const w = app([]);
   w.renderIntegrity({ result: { ...RESULT, count: 0, differ: [], missing: [], kept: [],
     runtime: { present: true, listed: false, differ: [], missing: [] } } });
-  assert.equal(text(w, "integrity-status"), "Every file matches localm 1.0.");
+  assert.equal(text(w, "integrity-status"), "Every file matches LocaLM 1.0.");
   assert.match(items(w)[0], /no list of its files yet/);
   assert.equal(w.document.getElementById("integrity-repair").hidden, true);
   assert.equal(w.document.getElementById("integrity-keep").hidden, true);
@@ -73,7 +73,7 @@ test("no list to compare with gives the reason; no result yet says when it runs"
   w.renderIntegrity({ result: { available: false, reason: "this install has no list" } });
   assert.equal(text(w, "integrity-status"), "Not checked: this install has no list");
   w.renderIntegrity({ result: null, pending: true });
-  assert.match(text(w, "integrity-status"), /shortly after localm starts/);
+  assert.match(text(w, "integrity-status"), /shortly after LocaLM starts/);
 });
 
 for (const notice of [true, false]) {
@@ -104,10 +104,10 @@ test("Repair and Keep post to their routes and show the new result", async () =>
   await w.integrityRepair();
   assert.equal(posts[0].url, "/api/integrity/repair");
   assert.match(text(w, "integrity-action-status"), /Repaired files: 1/);
-  assert.equal(text(w, "integrity-status"), "Every file matches localm 1.0; 1 kept as yours.");
+  assert.equal(text(w, "integrity-status"), "Every file matches LocaLM 1.0; 1 kept as yours.");
   await w.integrityKeep();
   assert.equal(posts[1].url, "/api/integrity/keep");
-  assert.match(text(w, "integrity-action-status"), /Kept as yours: 2 file/);
+  assert.match(text(w, "integrity-action-status"), /Marked as your changes: 2 file/);
   await w.integrityRun(true);
   assert.deepEqual(posts[2], { url: "/api/integrity/check", body: { full: true } });
 });
@@ -119,7 +119,7 @@ test("only runtime files differing offers Repair, which installs the runtime aga
   w.renderIntegrity({ result: rtResult });
   assert.equal(w.document.getElementById("integrity-repair").hidden, false);
   assert.equal(w.document.getElementById("integrity-keep").hidden, true);
-  assert.ok(items(w).includes("The native runtime is not part of the release: Repair installs it again."));
+  assert.ok(items(w).includes("The native runtime is not part of the release: Repair installs it again, unless it is a build of your own."));
   const replies = [
     { repaired: true, files: [], failed: [], result: { ...rtResult, count: 0,
       runtime: { present: true, listed: true, differ: [], missing: [] } },

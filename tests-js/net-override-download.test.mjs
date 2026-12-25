@@ -195,7 +195,7 @@ test("memory modal offers a Download-now hint when can_download_embedder is true
   await win.refreshMemory();
   await win.openMemoryModal();
   const body = win.document.getElementById("modal-body");
-  assert.match(body.textContent, /Semantic recall is off/,
+  assert.match(body.textContent, /searched by keywords only/,
     "explains why recall is degraded");
   const btn = win.document.getElementById("mem-embed-download");
   assert.ok(btn, "the download button exists");
@@ -210,7 +210,7 @@ test("no can_download_embedder renders neither hint nor button", async () => {
   await win.openMemoryModal();
   assert.equal(win.document.getElementById("mem-embed-download"), null);
   assert.doesNotMatch(
-    win.document.getElementById("modal-body").textContent, /Semantic recall is off/);
+    win.document.getElementById("modal-body").textContent, /searched by keywords only/);
 });
 
 test("memory modal names the missing model and the Knowledge plugin when no button can be offered", async () => {
@@ -242,6 +242,6 @@ test("clicking Download-now POSTs the SAME route the Knowledge page uses, and cl
     assert.equal(win.document.getElementById("mem-embed-download"), null,
       "the button is removed once the download completes");
     assert.doesNotMatch(
-      win.document.getElementById("modal-body").textContent, /Semantic recall is off/,
+      win.document.getElementById("modal-body").textContent, /searched by keywords only/,
       "the hint text is removed too");
   });

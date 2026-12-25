@@ -228,7 +228,7 @@ test("an optional component slot (the Qwen vision encoder) gets its own picker",
   const sel = win.document.querySelector('#img-native-models select[data-slot="llm_vision"]');
   assert.ok(sel, "the optional slot has a picker");
   assert.match(sel.options[0].textContent, /qwen-mmproj/);
-  assert.match(win.document.getElementById("img-native-models").textContent, /LLM vision encoder/);
+  assert.match(win.document.getElementById("img-native-models").textContent, /Image encoder \(LLM\)/);
   assert.doesNotMatch(win.document.getElementById("img-native-models").textContent,
-    /need[^.]*LLM vision/i, "the needs note lists required parts only");
+    /need[^.]*\(LLM\)/i, "the needs note lists required parts only");
 });

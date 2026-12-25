@@ -468,6 +468,23 @@ class TestPartialOwnership:
         assert live.read_bytes() == b"LIVE"
         assert _partials(cache) == [live.name]
 
+    @pytest.mark.parametrize("subfolder", ["", "text_encoder", "a/b"])
+    def test_a_partial_in_a_local_dir_folder_is_resumed_although_the_hub_forces_the_download(
+            self, tmp_path, monkeypatch, dead_pid, subfolder):
+        folder = tmp_path / ".cache" / "huggingface" / "download" / subfolder
+        folder.mkdir(parents=True)
+        orphan = folder / "file.etag.aaaa1111.incomplete"
+        orphan.write_bytes(b"01234")
+        _owner(orphan, *dead_pid)
+        dest = tmp_path / "dest.gguf"
+        dest.write_bytes(b"an older revision")
+        captured = _wire_http(monkeypatch, b"56789")
+
+        _call(folder / "file.etag.incomplete", dest, expected_size=10, force=True)
+
+        assert captured["resume_size"] == 5
+        assert dest.read_bytes() == b"0123456789"
+
     def test_importing_pull_does_not_patch_huggingface_hub(self):
         code = (
             "import localm.model_manager.pull as p\n"

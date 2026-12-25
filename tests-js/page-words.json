@@ -23,7 +23,7 @@
   {
     "thing": "summarise",
     "is": "Makes one short text from the older messages, so that the model has room again.",
-    "en": "Summarize", "de": "Zusammenfassen", "es": "Resumir", "fr": "Résumer",
+    "en": "Summarise", "de": "Zusammenfassen", "es": "Resumir", "fr": "Résumer",
     "not": {
       "de": ["verdicht*"],
       "es": ["compact*"],
@@ -51,7 +51,7 @@
   {
     "thing": "pin a model",
     "is": "This conversation is always answered by this model, also when it cannot do what was asked.",
-    "en": "Always use this model for this conversation", "de": "Für diese Unterhaltung immer dieses Modell verwenden", "es": "Usar siempre este modelo en esta conversación", "fr": "Toujours utiliser ce modèle pour cette conversation"
+    "en": "Always use this model for this chat", "de": "Für diese Unterhaltung immer dieses Modell verwenden", "es": "Usar siempre este modelo en esta conversación", "fr": "Toujours utiliser ce modèle pour cette conversation"
   },
   {
     "thing": "what is kept",
@@ -196,7 +196,7 @@
   {
     "thing": "against freezing",
     "is": "For a computer that freezes while a large model is loaded. Prompts are then read more slowly.",
-    "en": "Against freezing while large models load", "de": "Gegen Einfrieren beim Laden großer Modelle", "es": "Evitar cuelgues al cargar modelos grandes", "fr": "Contre les blocages au chargement de grands modèles",
+    "en": "Prevent freezing while large models load", "de": "Gegen Einfrieren beim Laden großer Modelle", "es": "Evitar cuelgues al cargar modelos grandes", "fr": "Contre les blocages au chargement de grands modèles",
     "not": {
       "en": ["unpinned"],
       "de": ["Host-Gewichte*"]
@@ -390,16 +390,25 @@
   }
 ],
 "quoted": {
-  "en": ["(copy)", "continue", "I", "*", "*.example.com", "remember that", "not secure", "Trust this CA to identify websites", "trust for websites", "Trusted Root Certification Authorities", "Privacy & Security", "Install again / repair"],
-  "de": ["(Kopie)", "weiter", "ich", "Datenschutz & Sicherheit", "Install again / repair"],
-  "es": ["(copia)", "yo", "en", "de", "Privacidad y seguridad", "Install again / repair"],
-  "fr": ["(copie)", "continue", "je", "Vie privée et sécurité", "Install again / repair"]
+  "en": ["mean", "last", "admin", "browser", "coder:full", "Stop LocaLM", "More precise", "More creative", "(copy)", "continue", "I", "*", "*.example.com", "remember that", "not secure", "Trust this CA to identify websites", "trust for websites", "Trusted Root Certification Authorities", "Privacy & Security", "Install again / repair"],
+  "de": ["*", "*.example.com", "admin", "coder (full)", "coder:full", "de", "en", "nur Besitzer", "Stop LocaLM", "Genauer", "Kreativer", "(Kopie)", "weiter", "ich", "nicht sicher", "Dieser CA vertrauen, um Websites zu identifizieren",
+    "Vertrauenswürdige Stammzertifizierungsstellen", "Datenschutz & Sicherheit", "Install again / repair"],
+  "es": ["*", "*.example.com", "admin", "browser", "Coder completo", "coder:full", "es", "solo propietario", "Stop LocaLM", "Más preciso", "Más creativo", "(copia)", "continúa", "yo", "no seguro", "Confiar en esta CA para identificar sitios web",
+    "Entidades de certificación raíz de confianza", "en", "de", "Privacidad y seguridad", "Install again / repair"],
+  "fr": ["*", "*.example.com", "admin", "browser", "Coder complet", "coder:full", "de", "en", "propriétaire uniquement", "Stop LocaLM", "Plus précis", "Plus créatif", "(copie)", "continue", "je", "non sécurisé", "Confirmer cette AC pour identifier des sites web",
+    "Autorités de certification racines de confiance", "Vie privée et sécurité", "Install again / repair"]
 },
 "except": {
+  "chat.empty.yourModel": "The end of a sentence that greets the person.",
+  "chat.usage.mtpPaused.title": "The text is about the drafting itself, not about the setting of that name.",
+  "settings.field.mtpDraftTokens.label": "The setting beside it has the same name without (MTP).",
   "imageInputs.editorHint": "The sheet a mask is painted on is a canvas.",
   "imageInputs.extend": "The sheet a mask is painted on is a canvas.",
   "picker.thisPc": "The name Windows gives this place.",
   "said.civitai": "Speaks of a key of CivitAI, not of the setting.",
+  "sidebar.hw.vramGbTotal": "The small gauge on the left says VRAM and RAM.",
+  "sidebar.systemLoad": "The small gauge on the left says VRAM and RAM.",
+  "slash.unpinned": "A conversation taken from the top of the list, not the memory of a model.",
   "web.services.about.wikipedia": "Facts on Wikipedia, not in the memory.",
   "web.services.wikipediaSub": "Facts on Wikipedia, not in the memory."
 }

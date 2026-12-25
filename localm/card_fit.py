@@ -16,10 +16,12 @@ from typing import Callable, Optional
 
 from localm import hwdetect, runtime_choice
 from localm.debuglog import logger
-from localm.setup_llama import card_family
+from localm.setup_llama import card_family, cuda
 
 COMMAND = "localm setup-card"
 _STOPS, _SLOW = "models stop at the first answer", "runs on the processor"
+#: What :class:`Misfit` names as ``made_for`` when a card with Vulkan can have CUDA now.
+VULKAN = "Vulkan"
 MADE_FOR = {"nvidia": "an NVIDIA card", "amd": "an AMD card", "intel": "Intel graphics",
             "other nvidia": "another NVIDIA card"}
 #: Seconds the end of a command waits for :data:`_trying`.
@@ -33,7 +35,8 @@ class Misfit:
     """The parts that cannot use the card. *made_for* names what the runtime was made
     for ("" when the runtime fits), *effect* what that does ("" when not known), *backend*
     the one for the card, *torch* and *comfy* the maker a PyTorch was made for that setup
-    would replace ("" for none)."""
+    would replace ("" for none), *driver* the sentence about a card without its driver when
+    that is all there is to say: no setup helps then."""
     card: str
     made_for: str = ""
     effect: str = ""
@@ -41,8 +44,15 @@ class Misfit:
     torch: str = ""
     comfy: str = ""
     key: list = field(default_factory=list)
+    driver: str = ""
 
     def sentence(self) -> str:
+        if self.driver:
+            return self.driver
+        if self.made_for == VULKAN:
+            return (f"LocaLM can now use your {self.card} with CUDA. It then usually reads long texts "
+                    "and conversations faster and writes answers at about the same speed. Until now "
+                    "the card ran with Vulkan.")
         if self.made_for:
             effect = f" and {self.effect}" if self.effect else ""
             return f"Your {self.card} is not used: LocaLM was set up for {self.made_for}{effect}."
@@ -107,6 +117,10 @@ def _runtime(lib: Path, backend: str, det, cards: list, record: dict, key: list)
                 return fits
             card_family.write_cards(lib, {**record, "idle": key})
         return card, MADE_FOR[maker], _SLOW, foreign
+    if backend == "vulkan" and best == "cuda" and cards == ["nvidia"] and not record["table"]:
+        new = set(cuda.new_to_cuda(sl.nvidia_preflight()))
+        if new:
+            return runtime_choice.short_card(new.pop()) if len(new) == 1 else "graphics card", VULKAN, "", best
     had = record["cards"]
     if had is None or best == backend or not card_family.idle(backend, cards):
         return fits
@@ -151,11 +165,14 @@ def misfit(*, asked: bool = False) -> Optional[Misfit]:
         if source is None or not backend:
             return None
         det = hwdetect.detect()
+        record, bare = card_family.read_cards(lib), ["driver", det.driver_restart, *det.driverless_chips]
+        driver = Misfit("graphics card", key=bare, driver=hwdetect.driver_missing(det)) if (
+            hwdetect.waits_for_driver(det) and (asked or bare not in record["later"])) else None
         cards = hwdetect.separate_card_vendors(det) if det.probe_ok else []
         inside = not cards and backend in ("amd-rocm", "hip") and det.probe_ok and (
             "amd" in hwdetect.named_vendors(det))
         if not cards and not inside:
-            return None
+            return driver
         torch = comfy = ""
         if not inside:
             version = "" if backend == "own" else hwdetect.installed_torch().get("torch") or ""
@@ -170,17 +187,18 @@ def misfit(*, asked: bool = False) -> Optional[Misfit]:
                 family if family and managed_comfy_packages.torch_to_set_up(root, det, any_maker=False) else "")
         names = [n for n in det.gpu_labels if inside or not hwdetect.in_processor(n)]
         key = [backend, sl._provisioned_family(lib) or "", torch, comfy, sorted(names)]
-        record = card_family.read_cards(lib)
         if not asked and key in record["later"]:
-            return None
+            return driver
         card, made_for, effect, coming = _runtime(
             lib, backend, det, ["amd"] if inside else cards, record, key)
         if torch:
             plan = uc.plan_torch_for_card(updater.repo_root(), coming)
             if not plan["update"] or hwdetect.torch_maker(f"+{plan['wanted']}", []) not in cards:
                 torch = ""
+        if made_for == VULKAN and (torch or comfy):
+            made_for, coming = "", backend   # what does not run is told first, this offer after it
         fit = Misfit(card, made_for, effect, coming, torch, comfy, key)
-        return fit if made_for or torch or comfy else None
+        return fit if made_for or torch or comfy else driver
     except Exception as e:  # noqa: BLE001 - a notice never stops what it stands beside
         logger.warning("could not tell whether the graphics card is used: %s: %s",
                        type(e).__name__, e)
@@ -192,7 +210,8 @@ def misfit(*, asked: bool = False) -> Optional[Misfit]:
 def notice() -> list:
     """The lines about an unused card, also written to the log; [] when all is well."""
     fit = misfit()
-    lines = [fit.sentence(), f"Set it up for this card: {COMMAND}"] if fit else []
+    lines = [fit.sentence(), f"To hear no more about it: {COMMAND} --later" if fit.driver else
+             f"Set it up for this card: {COMMAND}"] if fit else []
     for line in lines:
         logger.info("%s", line)
     return lines

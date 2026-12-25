@@ -159,7 +159,7 @@ test("renderChat: running, failed and denied events draw a card with their statu
   assert.equal(cards.length, 4);
   assert.deepEqual(cards.map((c) => c.dataset.status), ["running", "failed", "denied", "done"]);
   assert.match(cards[0].querySelector("summary").textContent, /Web search: r[\s\S]*in progress/);
-  assert.match(cards[1].querySelector("summary").textContent, /Page read: https:\/\/f\.example\/[\s\S]*failed/);
+  assert.match(cards[1].querySelector("summary").textContent, /Read a page: https:\/\/f\.example\/[\s\S]*failed/);
   assert.match(cards[1].textContent, /HTTP 500/);
   assert.match(cards[2].querySelector("summary").textContent, /denied/);
   assert.match(cards[2].textContent, /You declined this web request/);
@@ -168,7 +168,7 @@ test("renderChat: running, failed and denied events draw a card with their statu
   assert.equal(notices.length, 1);
   assert.match(notices[0].textContent, /Web lookups for this message were stopped/);
   assert.doesNotMatch(notices[0].textContent, /\[web search limit reached\]|Instruction to the model/);
-  assert.match(cards[3].querySelector("summary").textContent, /Page read: https:\/\/p\.example\/final/);
+  assert.match(cards[3].querySelector("summary").textContent, /Read a page: https:\/\/p\.example\/final/);
   assert.match(cards[3].textContent, /Page text \(truncated\)[\s\S]*PAGE BODY/);
   for (const c of cards) assert.equal(c.open, false, "every card starts collapsed");
 });
@@ -178,7 +178,7 @@ test("renderChat: running, failed and denied events draw a card with their statu
 // ---------------------------------------------------------------------------
 
 /** Drive one runCompletion over *messages* and return the request bodies. */
-async function assemble(messages, { web = false } = {}) {
+async function assemble(messages, { web = false, branches = [] } = {}) {
   const calls = [];
   const impl = async (url, opts = {}) => {
     let body;
@@ -196,7 +196,7 @@ async function assemble(messages, { web = false } = {}) {
   doc.getElementById("p-speak").checked = false;
   doc.getElementById("p-memory").checked = false;
   doc.getElementById("p-web").checked = web;
-  const conv = { id: "c1", title: "t", messages };
+  const conv = { id: "c1", title: "t", messages, branches };
   setActiveConv(window, conv);
   await window.runCompletion(conv);
   const completions = calls.filter((c) => c.url === "/v1/chat/completions");
@@ -449,6 +449,26 @@ test("runCompletion: a merged row carries user_spans over the user's own text on
   sent = completions[0].body.messages.filter((m) => m.role !== "system");
   assert.equal(sent[2].origin, "tool");
   assert.ok(!("user_spans" in sent[2]));
+});
+
+// The memory learns from a message once: the page says when it sends one a second time.
+test("runCompletion: a message that was sent before says so, and a new one does not", async () => {
+  const first = { role: "user", content: "I'm a nurse", id: "m1" };
+  const reply = { role: "assistant", content: "Nice.", id: "m2" };
+  const kb = { role: "user", tag: "kb", content: "[Excerpts]", id: "k1" };
+  const event = searchEvent("q", [{ title: "T", url: "https://t.example/", snippet: "s" }], { id: "m3" });
+  const parked = (parent) => [{ parent, tails: [[reply], null], current: 1 }];
+  const flags = async (messages, branches = []) => {
+    const { completions } = await assemble(messages, { branches });
+    return completions[0].body.messages.filter((m) => m.role !== "system").map((m) => !!m.again);
+  };
+  assert.deepEqual(await flags([first]), [false]);
+  assert.deepEqual(await flags([first, kb]), [false], "an excerpt below it is part of the first sending");
+  assert.deepEqual(await flags([first, event]), [true], "the next round of a web search");
+  assert.deepEqual(await flags([first], parked("m1")), [true], "a reply made anew");
+  assert.deepEqual(await flags([first, kb], parked("k1")), [true]);
+  assert.deepEqual(await flags([first, reply, { ...first, id: "m4" }]), [false, false, false], "the same words said again");
+  assert.deepEqual(await flags([first, reply, { ...first, id: "m4" }], parked("m1")), [false, false, false]);
 });
 
 test("lastTurnHasWebResults: only a completed search or read counts, and a migrated row by its text", () => {

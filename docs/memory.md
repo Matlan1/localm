@@ -16,14 +16,15 @@ If you do not see a setting named here, choose **Advanced** at the top of the Se
    localm plugin install memory
    ```
 
-2. Set **Settings > Privacy & data > Session persistence** to **Keep a log** or **Keep everything**. Or in a terminal:
+2. Set **Settings > Privacy & data > What is kept** to **Keep a log** or **Keep everything**. Or in a terminal:
 
    ```bash
    localm config mode full
    ```
 
    This also saves your chats and a log of requests from other programs. [Privacy](privacy.md#1-session-modes) explains the modes.
-   With only **Chat persistence override** set, `/remember` works, but LocaLM does not learn from chats on the page by itself.
+   With only **Saved from chats** set, LocaLM uses facts and saves what you ask it to remember, but it does not learn
+   from chats on the page by itself.
 
 3. Recommended: install the small model that compares meanings. Without it, memory mostly finds a fact only if your message shares
    a word with it. This model understands English only. Facts in German, French or Spanish are found by a shared word. A long
@@ -69,19 +70,26 @@ automatic part in chats. Programs can use the [memory routes](server-api.md) of 
 
 ## How it learns by itself
 
-After a reply, at most every 15 minutes, the model reads the newest session logs and stores new facts. It also stores one line about
-each session, such as "Debugged a flaky upload test".
+After a reply, at most every 15 minutes, the model reads what was added to the session logs since the last time and stores new facts.
+It also stores one line about each session, such as "Debugged a flaky upload test". Chats from before LocaLM 0.3.7, and what you say
+while **Memory** or **Grow memory automatically** is off, are not read by themselves later.
 
 The logs contain your chats, your coding sessions and requests from other programs. They also contain what other API keys wrote, so
 facts from one person's chat can end up in the memory of another.
 
-- It keeps only what you said about yourself. What you only asked about, or what only the reply said, is not kept. This works by word
-  rules for English and German, so check `/memory` now and then.
-- A fact it learned by itself is updated or deleted when you say something else later. The old text is not kept.
+- It keeps only what you said about yourself and about people close to you, in the language you write in. What you only asked about, or
+  what only the reply said, is not kept. This works by word rules for English, German, French and Spanish.
+- It can get things wrong, so check `/memory` now and then. Text you paste without quotation marks can be taken for your own words, and
+  a joke for the truth. Very small models, with about 1 billion parameters or less, get facts wrong much more often.
+- A text you want corrected, translated or summarised is not learned from, even if you wrote it yourself.
+- A fact you delete is not learned again from the same words. When you say it again, it is new.
+- A fact it learned by itself is updated or deleted when you say something else later. The old text is not kept. A fact it once learned
+  in another language can stay beside the new one; delete the old one then.
 - It does not change a fact you typed, and removes one only when memory is full (see [Limits](#limits)). If it finds a contradiction,
   you get a **suggested correction** in `/memory`. Choose **Apply** or **Keep as is**. A suggestion you turned down is not shown again
   in the same words.
-- To start it at once, press **Synthesize now** in `/memory`. This reads the chat on the screen.
+- To start it at once, press **Learn from conversations now** in `/memory`. This reads what is new in the chat on the screen. A long
+  chat is read in parts, one each time you press.
 - To run it on a schedule, install the Jobs plugin and add a [job](jobs.md):
 
   ```bash
@@ -92,9 +100,13 @@ To stop the automatic part, turn off **Grow memory automatically** in **Settings
 
 ## How it picks facts for a reply
 
-Before each reply, LocaLM compares your last messages with the stored facts. Up to 6 facts are injected into the prompt, in a
-1,200-character block. If nothing fits, nothing is added. Without the model for meanings, a question about yourself, such as "What is
+Before each reply, LocaLM compares your last messages with the stored facts, also the end of a long message. Up to 6 facts are
+injected into the prompt. If nothing fits, nothing is added. Without the model for meanings, a question about yourself, such as "What is
 my name?", can still add up to 2 facts you typed.
+
+Together the facts can take at least 1,200 characters, and more when your message clearly matches them and the context window is
+large enough. Of a longer fact that does not fit, the model gets its beginning and the sentences that match your message. A line
+under the reply then says how much it got: something important, such as an exception, can be in the rest.
 
 A closer match counts most, then a newer fact, then a more important one. The facts are given to the model as information, not as
 instructions. The coding agent does not get them.
@@ -116,8 +128,11 @@ Facts you stored earlier are prepared for the new model in the background.
 
 ## Limits
 
-- Memory holds at most 256 records, each capped at 500 characters. Once it holds 256 records, `add` and `/remember` refuse new facts.
+- Memory holds at most 256 records. Once it holds 256 records, `add` and `/remember` refuse new facts.
   If it already holds more, you can still edit it, but not add to it.
+- One fact can have at most 500 characters. A longer one is not saved, and LocaLM tells you its length. Shorten it or save it as several
+  facts. A longer one from an older version stays; you can leave parts of it out, but not make it longer.
+- What LocaLM learns by itself follows the same limit: a longer fact is left out, and a longer summary of a chat is cut.
 - When automatic learning goes over the limit, the weakest facts are dropped. This can include facts you typed and have not used for a
   long time.
 - Facts it learned by itself are also dropped when they were not used for a long time, even if memory is not full.
@@ -133,7 +148,7 @@ Facts you stored earlier are prepared for the new model in the background.
 | Session mode | Uses facts | Learns facts |
 |---|---|---|
 | **Keep nothing** (`privacy`, default) | No, unless you turn on **Allow memory recall in privacy mode** | No |
-| **Keep a log** (`log`), **Keep everything** (`full`) | Yes, while **Memory** is on | Yes, while **Memory** and **Grow memory automatically** are on. From chats on the page only if **Session persistence** keeps a log or everything. |
+| **Keep a log** (`log`), **Keep everything** (`full`) | Yes, while **Memory** is on | Yes, while **Memory** and **Grow memory automatically** are on. From chats on the page only if **What is kept** keeps a log or everything. |
 
 With **Allow memory recall in privacy mode**, facts are only read. Nothing is stored or updated. The setting covers your chats and
 the coding agent's lessons. Turn off **Privacy-mode recall: chat** or **Privacy-mode recall: coder** to leave one out.
@@ -141,8 +156,15 @@ the coding agent's lessons. Turn off **Privacy-mode recall: chat** or **Privacy-
 In privacy mode, `list`, `show`, `forgotten`, `forget` and `clear` still work in a terminal. `add`, `restore`, `accept` and `reject`
 refuse, and `corrections` shows nothing. If you switch to privacy mode while memory is learning, it stops before the next step.
 
-A private chat of the owner counts as private even on a server that runs in `log` or `full`. With a [limited key](security.md), only
-the server's own modes count.
+Which choice counts:
+
+- Your own chats on the page and in `localm run`: **Saved from chats** if it is set, otherwise **What is kept**.
+- The chat page with a [limited key](security.md): the more private of the two. `/remember` and the memory window follow the same
+  choice as your own chats.
+- Other programs, with your key or a limited one: the same as your own chats.
+
+A private chat of yours counts as private even on a server that runs in `log` or `full`. So does a chat of yours that is kept in one
+tab only. With a limited key, only the server's own choices count.
 
 An [MCP](mcp.md) program can read your memory with `memory_recall`, and write to it if you start the server with `--memory-write`. Both
 are refused in privacy mode, even with recall allowed. `localm mcp --no-memory` hides them. If that program uses a cloud model, the
@@ -156,8 +178,8 @@ localm memory clear
 
 This deletes your facts, the archive and the suggestions, and checks that they are gone. It does not delete:
 
-- saved chats and the session logs in `sessions/`. In `log` and `full` mode, LocaLM can learn the same facts from them again. Delete
-  those files too, or switch to `privacy`.
+- saved chats and the session logs in `sessions/`. LocaLM does not learn from them again by itself, but the button in `/memory` can.
+  Delete those files too if you want them gone.
 - the memory of other API keys. It is in `memory/chat/` in the [data folder](data.md), next to yours, in files whose names do not show
   the key. To delete the memory of all keys, run `localm memory clear`, stop LocaLM and delete `memory/`.
 

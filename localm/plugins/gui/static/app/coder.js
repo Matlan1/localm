@@ -10,7 +10,7 @@ import { addMessageRow, isWarnStatus, lsSetScoped, statusLabel } from "./chat.js
 import { initCoderLanguages, languageRequestFields, refreshLanguages } from "./coder-languages.js";
 import { $, authHeaders, autoGrow, chooseAsync, closeModal, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, readSSE, renderMarkdown, toast } from "./helpers.js";
 import { currentLanguage, hasKey, t, tn } from "./i18n.js";
-import { TOOLS, argName, diffFiles, drawStep, foldSteps, newAnswer, newStep, newSteps, renderDiff, restOn, seen, slimArgs, stepWords } from "./coder-steps.js";
+import { TOOLS, argRow, diffFiles, drawStep, foldSteps, newAnswer, newStep, newSteps, renderDiff, restOn, seen, slimArgs, stepWords, warnStep } from "./coder-steps.js";
 import { emptyState, iconEl } from "./icons.js";
 import { confirmLoadLoop, confirmLoadText, maybeRoutePeer, modelCache, modelOptionText, refreshModels, warnOnModelPick } from "./models-sidebar.js";
 import { pickDirectory } from "./picker.js";
@@ -872,7 +872,7 @@ function renderLiveBlock(s) {
 
 // The bracketed lines the harness appends to a run's final text.
 const FINAL_NOTE_RE =
-  /(?<=^|\n)\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*|(?:tests fail|not finished|tool use not achieved|the tests did not finish|failed and is no longer there|your check|the reviewer only saw)[: ][^\n]*|no file changed, although the task asks for a change)\]$/;
+  /(?<=^|\n)\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*|(?:tests fail|not finished|tool use not achieved|the tests did not finish|failed and is no longer there|your check|the reviewer only saw|cut off)[: ][^\n]*|the answer (?:is cut off|was held back|broke off)[^\]]*|there is no final answer|no file changed, although the task asks for a change)\]$/;
 
 /** The final text without the harness's trailing bracketed lines
  *  ("[max_turns=40 reached]", "[session record: ...]"), and those lines apart. */
@@ -897,7 +897,7 @@ function fewNames(names, marks = []) {
 /** The last line of a task from its *final* event: the name of its icon (or ""), how it
  *  ended and what about the tests, and the details. */
 export function finalLine(ev) {
-  const { red = [], cut, gone = [], weaker = [], passed, why } = ev.tests || {};
+  const { red = [], cut, gone = [], weaker = [], passed, why, answer } = ev.tests || {};
   const parts = [];
   if (red.length) {
     const marks = red.flatMap((r) => {
@@ -916,11 +916,12 @@ export function finalLine(ev) {
   if (ev.ok && parts.length && weaker.length) {
     parts.push(`${parts.pop()}, ${tn("coder.final.weaker", weaker.length, { files: weaker.length > 3 ? fewNames(weaker) : new Intl.ListFormat(currentLanguage()).format(weaker) })}`);
   }
+  if (answer) parts.push(t(answer === "empty" ? "coder.final.noAnswer" : "coder.final.answerBroke"));
   if (ev.end !== "tests fail" || !parts.length) parts.unshift(t(ev.ok ? "coder.final.taskFinished" : "coder.final.taskEnded"));
   const title = parts.join(", ");
   const details = [tn("coder.final.turnsTokens", ev.turns, { turns: ev.turns, tokens: ev.total_tokens })];
   if (ev.changed_files?.length) details.unshift(t("coder.final.changed", { files: fewNames(ev.changed_files) }));
-  const unsure = !ev.ok || cut || gone.length || weaker.length || (why && !passed);
+  const unsure = !ev.ok || cut || answer || gone.length || weaker.length || (why && !passed);
   return { icon: red.length ? "close" : unsure ? "warning" : passed ? "check" : "",
            title: title[0].toUpperCase() + title.slice(1), details: details.join(" · ") };
 }
@@ -1169,14 +1170,14 @@ const askSizes = typeof ResizeObserver === "function"
 /** What a question is about, as text or as a unified diff. */
 const askBand = (text, isDiff) => (isDiff ? renderDiff(text) : el("pre", "diff", seen(text)));
 
-/** The arguments *args* as names and values, null without any. */
-function askArgs(args) {
+/** The arguments *args* of a call of *tool* as names and values, null without any. */
+function askArgs(tool, args) {
   const rows = Object.entries(args);
   if (!rows.length) return null;
   const list = el("dl", "ask-args");
   for (const [name, value] of rows) {
-    list.append(el("dt", "", seen(argName(name))),
-      el("dd", "", seen(typeof value === "string" ? value : JSON.stringify(value, null, 1))));
+    const [label, text] = argRow(tool, name, value);
+    list.append(el("dt", "", label), el("dd", "", text));
   }
   return list;
 }
@@ -1360,7 +1361,7 @@ export function buildConfirmCard(s, ev) {
   const offer = ev.search_offer;
   const offered = el("div", "ask-offer");
   if (offer) sayCoderSearchOffer(offered, offer);
-  const list = askArgs(rest);
+  const list = askArgs(ev.tool, rest);
   const [allow, allowLine] = askBox(t((ASKS[ev.tool] || [])[3] || "coder.ask.always", { tool: seen(ev.tool) }), false);
   const answer = async (approved, extra = {}) => {
     const always = approved && allow.checked;
@@ -1445,6 +1446,7 @@ export function handleCoderEvent(s, ev) {
       // the bubble as visible raw JSON once it has been executed. Usually a
       // no-op - the live stream already got the common <tool_call> shape
       // right, so this just re-sends the same text the bubble already shows.
+      if (ev.kept) flushAssistantBlock(s);
       if (!s.liveBody && !ev.text) break;   // nothing streamed, nothing to fix
       if (!s.liveBody) startAssistantBlock(s);
       s.liveText = ev.text || "";
@@ -1472,7 +1474,7 @@ export function handleCoderEvent(s, ev) {
       runAppend(s, step);
       s.pendingCards.push(step);
       if (ev.call_id) step.dataset.callId = ev.call_id;
-      if (!s.inlineBrowserAttempted && String(ev.tool || "").startsWith("browser_")) {
+      if (!ev.kept && !s.inlineBrowserAttempted && String(ev.tool || "").startsWith("browser_")) {
         s.inlineBrowserAttempted = true;
         maybeAttachInlineBrowser(s);
       }
@@ -1486,7 +1488,7 @@ export function handleCoderEvent(s, ev) {
         runAppend(s, step);
       }
       drawStep(step, ev);
-      if (ev.tool === "web_search") {
+      if (ev.tool === "web_search" && !ev.kept) {
         const trouble = !!searchTrouble(ev.notice || {});
         const ran = !["declined", "not_run"].includes(ev.outcome);
         if (!ran && !trouble) break;
@@ -1566,7 +1568,7 @@ export function handleCoderEvent(s, ev) {
       s.shownInfo = new Set();
       s.steps = null;
       const stick = feedFollows(s);
-      addMessageRow(s.feedEl, "user", ev.text,
+      addMessageRow(s.feedEl, "user", ev.keep_fixing ? t("coder.final.keepFixing") : ev.text,
         ev.queued ? { cls: "web-note", label: t("coder.task.queuedLabel") } : {});
       if (stick) s.feedEl.scrollTop = s.feedEl.scrollHeight;
       break;
@@ -1616,6 +1618,37 @@ export function handleCoderEvent(s, ev) {
       else addMessageRow(s.feedEl, "user", ev.keep_fixing ? t("coder.final.keepFixing") : ev.text || "");
       break;
     }
+    case "asked": {
+      // A question of a resumed conversation with its answer: its line only.
+      flushAssistantBlock(s);
+      const id = `kept-${s.eventLog.length}`;
+      if (!s.steps) foldRuns(s);
+      const card = buildConfirmCard(s, { ...ev, confirm_id: id });
+      const about = ev.call_id && s.pendingCards.find((step) => step.dataset.callId === ev.call_id);
+      if (about && ev.diff && !about.step.call.diff) about.step.call.diff = ev.diff;
+      if (s.steps) _appendTo(s, s.steps.lastChild, card);
+      else feedAppend(s, card);
+      resolveConfirmCard(s, id, ev.approved, ev.timed_out, ev.verdict, ev.extend_by);
+      break;
+    }
+    case "undone": {
+      const step = [...s.feedEl.querySelectorAll(".step")].find((n) => ev.call_id && n.dataset.callId === ev.call_id);
+      if (step) warnStep(step, ev.why);
+      flushAssistantBlock(s);
+      feedAppend(s, el("div", "feed-info", pageText(ev.text)));
+      break;
+    }
+    case "earlier": {
+      flushAssistantBlock(s);
+      s.steps = null;
+      feedAppend(s, el("div", "feed-info", t("coder.kept.from")));
+      break;
+    }
+    case "kept_end": {
+      flushAssistantBlock(s);
+      endRuns(s);
+      break;
+    }
     case "replay_done": {
       flushAssistantBlock(s);
       s.replaying = false;
@@ -1627,12 +1660,14 @@ export function handleCoderEvent(s, ev) {
     case "final": {
       flushAssistantBlock(s);
       endRuns(s);
-      s.busy = false;
-      _applyPendingModel(s);
-      s.info.turns = ev.turns;
-      s.info.total_tokens = ev.total_tokens;
-      if (s.info.id === coder.activeId) setCoderState("idle");
-      renderSessionSelect();
+      if (!ev.kept) {
+        s.busy = false;
+        _applyPendingModel(s);
+        s.info.turns = ev.turns;
+        s.info.total_tokens = ev.total_tokens;
+        if (s.info.id === coder.activeId) setCoderState("idle");
+        renderSessionSelect();
+      }
       // A run that ended without finishing says why when the reason was not
       // already shown as the model's reply (for example "[max_turns=5 reached]").
       if (!ev.ok) {
@@ -1648,7 +1683,7 @@ export function handleCoderEvent(s, ev) {
       }
       const line = finalLineEl(ev);
       feedAppend(s, line);
-      if (!s.replaying && s.info.id === coder.activeId) announce(line.textContent);
+      if (!ev.kept && !s.replaying && s.info.id === coder.activeId) announce(line.textContent);
       break;
     }
     case "keep_fixing": {
@@ -1662,12 +1697,14 @@ export function handleCoderEvent(s, ev) {
     }
     case "error": {
       flushAssistantBlock(s);
-      s.busy = false;
-      _applyPendingModel(s);
-      if (s.info.id === coder.activeId) setCoderState("error");
       endRuns(s);
+      if (!ev.kept) {
+        s.busy = false;
+        _applyPendingModel(s);
+        if (s.info.id === coder.activeId) setCoderState("error");
+      }
       feedAppend(s, el("div", "feed-final feed-error", t("coder.event.agentError") + ev.text));
-      toast(t("coder.event.agentError") + ev.text, true);
+      if (!ev.kept) toast(t("coder.event.agentError") + ev.text, true);
       break;
     }
     case "closed": {
@@ -2293,7 +2330,7 @@ export async function sendCoderTask() {
   if (text.startsWith("/")) {
     input.value = "";
     autoGrow(input);
-    handleSlashSubmit(text, (c, a) => execCoderCommand(c, a));
+    handleSlashSubmit(text, (c, a) => execCoderCommand(c, a), input);
     return;
   }
 
@@ -2660,7 +2697,6 @@ $("coder-undo").onclick = async () => {
   const { s, r, data } = res;
   if (r.ok) {
     toast(data.summary);
-    feedAppend(s, el("div", "feed-info", data.summary));
   } else if (r.status === 409) {
     toast(t(s.busy ? "coder.undo.busy" : "coder.undo.nothing"), true);
   } else {

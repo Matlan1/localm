@@ -99,7 +99,7 @@ test("affected collections: the confirm modal shows them before any confirmed PO
   assert.match(modal.textContent, /may invalidate/);
   assert.match(modal.textContent, /docs/);
   assert.match(modal.textContent, /old-model/);
-  assert.match(modal.textContent, /42 chunks/);
+  assert.match(modal.textContent, /42 passages/);
   assert.equal(confirmBody(calls), null, "no confirmed POST before the user answers");
 });
 

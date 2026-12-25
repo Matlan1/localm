@@ -43,7 +43,7 @@ test("a kept backup is shown with its version, size and why it is kept", async (
   const doc = window.document;
   assert.equal(doc.getElementById("app-old-backup-block").hidden, false);
   assert.equal(doc.getElementById("update-old-backup-text").textContent,
-    "Backup of the update from localm 0.3.2, 12 MB, kept because it cannot be proven to be this install's.");
+    "Backup of the update from LocaLM 0.3.2, 12 MB, kept because it cannot be proven to be this install's.");
   assert.equal(doc.getElementById("update-old-backup-remove").hidden, false);
 });
 
@@ -57,7 +57,7 @@ test("Remove asks first, posts once and says it was removed", async () => {
   await flush();
   const ok = doc.querySelector("#modal-body .btn-danger");
   assert.ok(ok, "removing a backup cannot be undone, so it confirms first");
-  assert.match(doc.getElementById("modal-body").textContent, /localm 0\.3\.2/);
+  assert.match(doc.getElementById("modal-body").textContent, /LocaLM 0\.3\.2/);
   assert.equal(calls.filter((c) => c.startsWith("POST")).length, 0);
   ok.click();
   await flush();
