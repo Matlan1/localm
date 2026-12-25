@@ -38,6 +38,20 @@ def prepared(work: steps.Work, step: str = mover.TREE, files: dict | None = None
     um.write(work.new(step), NEW if files is None else files)
 
 
+@pytest.mark.parametrize("venv, way_out", [(".venv", mover.SETUP_REPAIRS), ("venv", mover.COMFY_REPAIRS)])
+def test_a_package_that_stays_broken_names_what_repairs_its_environment(tmp_path, monkeypatch, venv, way_out):
+    root = component(tmp_path / "c")
+    (root / venv).mkdir()
+    monkeypatch.setattr(steps.job, "restore", lambda lock, **kw: steps.job.Result(
+        "old", [], packages=[{"name": "alpha", "version": "1.0", "step": mover.PACKAGES}]))
+
+    def fails():
+        raise mover.Refused("no")
+    with steps.Work(root) as work, pytest.raises(steps.Failed) as e:
+        steps.change(work, [fails], reinstall=lambda named: None)
+    assert f"These Python packages are not complete: alpha 1.0. {way_out}" in str(e.value)
+
+
 def test_a_change_moves_the_new_files_in(tmp_path):
     root = component(tmp_path / "c")
     with steps.Work(root) as work:
