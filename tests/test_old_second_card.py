@@ -480,6 +480,14 @@ def test_a_choice_of_only_the_old_card_goes_on_with_the_other(pc, tmp_path, save
     assert _worker_writes(params, cfg, readings) == (discover._LLAMA_SPLIT_MODE_LAYER, 0, None)
 
 
+def test_a_saved_split_whose_last_card_cannot_be_matched_is_not_read_by_the_engine(pc, tmp_path):
+    pc(NEW, OLD, NEWER)
+    readings = _readings(NEW, OLD, NEWER)
+    cfg = _config(gpu_split_indices=[0, 1], gpu_split_ratios=[1.0, 4.0], main_gpu_index=1)
+    _b, params = _planned(tmp_path, readings, [0], cfg)        # the engine lists one card only
+    assert _worker_writes(params, cfg, readings) == (discover._LLAMA_SPLIT_MODE_LAYER, 0, None)
+
+
 def test_the_settings_of_a_load_name_the_old_card_no_more(pc):
     pc(NEW, OLD, NEWER)
     readings = _readings(NEW, OLD, NEWER)
