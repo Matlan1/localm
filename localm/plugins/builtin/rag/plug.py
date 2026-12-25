@@ -51,6 +51,7 @@ from typing import Any, Callable, Optional
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from localm.cancellation import Cancelled
 from localm.debuglog import logger
 from localm.executor import get_plugin_executor
 from localm.textguard import neutralise
@@ -122,6 +123,11 @@ class RagQueryRequest(BaseModel):
 
 class RagRemoveDocRequest(BaseModel):
     path: str
+
+
+class RagRemoveGoneRequest(BaseModel):
+    docs: list[str] = Field(default_factory=list)
+    folders: list[str] = Field(default_factory=list)
 
 
 class RagExtractRequest(BaseModel):
@@ -1744,6 +1750,20 @@ async def rag_embedding_status(request: Request):
     }
 
 
+def _download_reports(job) -> dict:
+    """The callbacks of ``resolve_embedding_model_path`` that show a download on *job* and
+    end it once the job was cancelled."""
+    def on_progress(text: str) -> None:
+        job.raise_if_cancelled()
+        job.push({"type": "line", "text": text})
+
+    def on_bytes(done: int, total: int) -> None:
+        job.raise_if_cancelled()
+        job.progress(done=done, total=total, unit="bytes")
+
+    return {"on_progress": on_progress, "on_bytes": on_bytes}
+
+
 @_router.post("/api/rag/embedding/download")
 async def rag_embedding_download(request: Request):
     """One-time download of the CURRENTLY CONFIGURED embedding model, for when
@@ -1806,9 +1826,9 @@ async def rag_embedding_download(request: Request):
         job.push({"type": "line",
                   "text": f"Downloading embedding model '{model}' (one-time)..."})
         try:
-            path = resolve_embedding_model_path(
-                allow_download=True,
-                on_progress=lambda t: job.push({"type": "line", "text": t}))
+            path = resolve_embedding_model_path(allow_download=True, **_download_reports(job))
+        except Cancelled:
+            raise
         except Exception as e:
             job.push({"type": "line", "text": f"error: download failed ({e})"})
             return False
@@ -1819,11 +1839,16 @@ async def rag_embedding_download(request: Request):
         job.push({"type": "line",
                   "text": f"Ready: '{model}' is installed - semantic search is "
                           "on for new indexing. No settings were changed."})
+        # A stop that came after the last byte: the model is installed.
+        job.status = "done"
         return True
 
     from localm.inference.http_server import principal_id
-    job = jobs.start_fn("embedding-model-download", _run,
-                        owner=principal_id(request))
+    owner = principal_id(request)
+    for job in jobs.running("embedding-model-download"):
+        if job.owner == owner and job.label == model:
+            return {"job_id": job.id, "model": model}
+    job = jobs.start_fn("embedding-model-download", _run, owner=owner, label=model)
     return {"job_id": job.id, "model": model}
 
 
@@ -1910,7 +1935,9 @@ async def rag_embedding_set(req: EmbeddingModelRequest, request: Request):
         # one-click setup). A registered model / path already present is a no-op.
         line("Resolving (downloading if needed)…")
         try:
-            path = resolve_embedding_model_path(allow_download=True, on_progress=line)
+            path = resolve_embedding_model_path(allow_download=True, **_download_reports(job))
+        except Cancelled:
+            raise
         except Exception as e:                      # network / HF error
             line(f"error: could not fetch '{model}' ({e}). Check your network "
                  "settings, or switch to the internal default (bge-small-en-v1.5).")
@@ -1923,6 +1950,7 @@ async def rag_embedding_set(req: EmbeddingModelRequest, request: Request):
                  "network policy (net_mode). Pick a model from the list, or the "
                  "internal default (bge-small-en-v1.5).")
             return False
+        job.raise_if_cancelled()
         # Load and probe via the shared embedder, so it stays loaded for real use.
         # get_embedder records a load error rather than raising it (surfaced
         # verbatim below) and raises LoadBusyError while another load holds the GPU.
@@ -2015,6 +2043,64 @@ async def rag_remove_doc(name: str, req: RagRemoveDocRequest, request: Request):
     if not await _write_off_loop(lambda: coll.remove_doc(req.path)):
         raise HTTPException(404, f"Not in this collection: {req.path}")
     return {"status": "removed", "path": req.path}
+
+
+#: Seconds a folder has to answer, and all flagged documents together, before they count as unknown.
+_FOLDER_LOOK_S = 5.0
+_DOCS_LOOK_S = 10.0
+
+
+@_router.get("/api/rag/collections/{name}/gone")
+async def rag_gone(name: str, request: Request):
+    """What the collection holds that is no longer on disk: ``folders`` (``{"folder", "docs"}``),
+    ``docs`` (flagged by a re-sync and gone now), ``drives``, the roots of these paths that are not
+    there themselves, and ``unsure``, the folders that did not answer. Only the owner gets the
+    folders without documents and those that did not answer."""
+    from localm.inference._threadpool_timeout import ThreadCallTimeout, run_in_threadpool_bounded
+    from localm.rag.store import is_gone
+    coll = await _get_collection_off_loop(name)
+    _require_rag_confinement(name, request)
+
+    async def look(folder: str) -> Optional[bool]:
+        try:
+            return await run_in_threadpool_bounded(coll.folder_is_gone, folder, timeout=_FOLDER_LOOK_S)
+        except ThreadCallTimeout:
+            return None
+
+    roots = coll.roots()
+    states = dict(zip(roots, await asyncio.gather(*map(look, roots)), strict=True))
+    folders, unsure, flagged = await asyncio.get_running_loop().run_in_executor(
+        get_plugin_executor(), coll.gone_folders, states)
+    import localm.inference.http_server as _hs
+    owner = _hs.caller_is_operator(request)
+    folders = {f: d for f, d in folders.items() if owner or d}
+    drives: list = []
+    looked: dict = {}
+
+    def look_at_docs() -> None:
+        drives.extend(a for a in sorted({Path(p).anchor for p in [*folders, *flagged]})
+                      if not a.startswith("\\\\") and is_gone(a))
+        for d in flagged:
+            looked[d] = is_gone(d)
+
+    try:
+        await run_in_threadpool_bounded(look_at_docs, timeout=_DOCS_LOOK_S)
+    except ThreadCallTimeout:
+        pass   # the documents without an answer are named by their folders in *unsure*
+    states = {d: looked.get(d) for d in flagged}
+    unsure += sorted({str(Path(d).parent) for d, state in states.items() if state is None})
+    return {"folders": [{"folder": f, "docs": d} for f, d in folders.items()],
+            "docs": [d for d in flagged if states[d]], "drives": list(drives), "unsure": unsure if owner else []}
+
+
+@_router.post("/api/rag/collections/{name}/remove-gone")
+async def rag_remove_gone(name: str, req: RagRemoveGoneRequest, request: Request):
+    """Remove exactly the named documents, and for the owner folders, each only when it is still gone."""
+    import localm.inference.http_server as _hs
+    coll = await _get_collection_off_loop(name)
+    _require_rag_confinement(name, request)
+    owner = _hs.caller_is_operator(request)
+    return await _write_off_loop(lambda: coll.remove_gone(req.docs, req.folders if owner else []))
 
 
 def _extract_refusal(message: str, filename: str) -> str:

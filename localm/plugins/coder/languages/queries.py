@@ -1,0 +1,201 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""What declares and what calls something, for each tree-sitter grammar.
+
+``@name`` is the declared name inside the declaration ``@t``, ``@f`` the called
+expression; :func:`..uses.last_name` takes the name out of both."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Queries:
+    """The queries of one grammar: *definitions* of functions, classes and the like,
+    *values* (constants, fields, members of an enum), *calls*, and *owners*: what a
+    definition belongs to where no definition around it says so. *also* names ways another
+    file may spell a name declared here (``uses.other_spellings``)."""
+    definitions: str
+    values: str
+    calls: str
+    owners: str = ""
+    also: tuple[str, ...] = ()
+
+
+def _named(*nodes: str) -> str:
+    """The query for *nodes* that hold their name in the field ``name``."""
+    return "[" + "".join(f"({node} name:(_) @name)" for node in nodes) + "] @t\n"
+
+
+_C_FUNCTION = "[(function_declarator)(_ (function_declarator))(_ (_ (function_declarator)))] @name"
+_C = r"""
+(function_definition declarator:(_) @name) @t
+((ERROR (function_declarator declarator:(_) @name)) @t (#not-match? @name "^[A-Z0-9_]+$"))
+(struct_specifier name:(_) @name body:(_)) @t
+(union_specifier name:(_) @name body:(_)) @t
+(enum_specifier name:(_) @name body:(_)) @t
+(type_definition declarator:(_) @name) @t
+(preproc_function_def name:(_) @name) @t
+"""
+_C_VALUES = """
+(preproc_def name:(_) @name) @t
+(enumerator name:(_) @name) @t
+(field_declaration declarator:(_) @name) @t
+(translation_unit (declaration declarator:[(identifier)(init_declarator)(array_declarator)] @name) @t)
+"""
+
+_JS_FUNCTION = "[(arrow_function)(function_expression)(generator_function)(class)]"
+_JS = _named("function_declaration", "generator_function_declaration", "class_declaration",
+             "method_definition") + f"""
+(variable_declarator name:(identifier) @name value:{_JS_FUNCTION}) @t
+(function_expression name:(_) @name) @t
+((assignment_expression left:[(identifier)(member_expression)] @name right:{_JS_FUNCTION}) @t
+  (#not-any-of? @name "module.exports" "exports"))
+(pair key:[(property_identifier)(identifier)] @name
+  value:[(arrow_function)(function_expression)(generator_function)]) @t
+"""
+_JS_VALUES = """
+(program (lexical_declaration (variable_declarator name:(identifier) @name) @t))
+(program (variable_declaration (variable_declarator name:(identifier) @name) @t))
+(program (export_statement (lexical_declaration (variable_declarator name:(identifier) @name) @t)))
+"""
+_JS_CALLS = "(call_expression function:(_) @f) (new_expression constructor:(_) @f)"
+_TS = _JS + _named(
+    "interface_declaration", "type_alias_declaration", "enum_declaration", "abstract_class_declaration",
+    "function_signature", "internal_module", "module", "abstract_method_signature", "method_signature") + """
+(public_field_definition name:(_) @name value:[(arrow_function)(function_expression)]) @t
+"""
+
+QUERIES = {
+    "c": Queries(_C + f"(declaration declarator:{_C_FUNCTION}) @t", _C_VALUES, "(call_expression function:(_) @f)"),
+    "cpp": Queries(_C + f"""
+(declaration type:(_) declarator:{_C_FUNCTION}) @t
+((declaration !type declarator:(function_declarator declarator:(_) @name)) @t (#not-match? @name "^[A-Z0-9_]+$"))
+(declaration declarator:(operator_cast) @name) @t
+(class_specifier name:(_) @name body:(_)) @t
+(namespace_definition name:(_) @name) @t
+(alias_declaration name:(_) @name) @t
+(concept_definition name:(_) @name) @t
+(field_declaration declarator:{_C_FUNCTION}) @t
+""", _C_VALUES, """
+(call_expression function:(_) @f) (new_expression type:(_) @f) (compound_literal_expression type:(_) @f)
+"""),
+    "csharp": Queries(_named(
+        "class_declaration", "struct_declaration", "interface_declaration", "enum_declaration",
+        "record_declaration", "delegate_declaration", "method_declaration", "constructor_declaration",
+        "property_declaration", "local_function_statement", "destructor_declaration") + """
+(operator_declaration operator:_ @name) @t
+(indexer_declaration "this" @name) @t
+""", """
+(field_declaration (variable_declaration (variable_declarator name:(_) @name))) @t
+(event_field_declaration (variable_declaration (variable_declarator name:(_) @name))) @t
+(enum_member_declaration name:(_) @name) @t
+""", "(invocation_expression function:(_) @f) (object_creation_expression type:(_) @f)", also=("attribute",)),
+    "go": Queries(_named(
+        "function_declaration", "method_declaration", "type_spec", "type_alias", "method_elem"), """
+(source_file (const_declaration (const_spec name:(identifier) @name) @t))
+(source_file (var_declaration [(var_spec name:(identifier) @name) @t
+  (var_spec_list (var_spec name:(identifier) @name) @t)]))
+(field_declaration name:(_) @name) @t
+""", """
+(call_expression function:(_) @f)
+(type_conversion_expression type:(generic_type type:(_) @f))
+(composite_literal type:(_) @f)
+""", "(method_declaration receiver:(parameter_list (parameter_declaration type:(_) @name))) @t"),
+    "java": Queries(_named(
+        "class_declaration", "interface_declaration", "enum_declaration", "record_declaration",
+        "annotation_type_declaration", "method_declaration", "constructor_declaration",
+        "compact_constructor_declaration", "annotation_type_element_declaration"), """
+(field_declaration declarator:(variable_declarator name:(_) @name)) @t
+(enum_constant name:(_) @name) @t
+""", "(method_invocation name:(_) @f) (object_creation_expression type:(_) @f)", also=("getter", "property")),
+    "javascript": Queries(_JS + """
+(field_definition property:(_) @name value:[(arrow_function)(function_expression)]) @t
+""", _JS_VALUES, _JS_CALLS, also=("tag",)),
+    "kotlin": Queries(_named("class_declaration", "object_declaration", "function_declaration") + """
+(type_alias . _* "typealias" . (_) @name) @t
+(companion_object name:(_) @name) @t
+(secondary_constructor "constructor" @name) @t
+""", """
+([(source_file (property_declaration (variable_declaration . (identifier) @name)) @t)
+  (class_body (property_declaration (variable_declaration . (identifier) @name)) @t)])
+(class_parameter ["val" "var"] . (identifier) @name) @t
+(enum_entry . (identifier) @name) @t
+""", """
+(call_expression . (_) @f)
+(constructor_invocation . (_) @f)
+(infix_expression . (_) . (identifier) @f)
+(binary_expression left:(binary_expression left:(_) @f operator:"<") operator:">"
+  right:(parenthesized_expression))
+""", also=("getter",)),
+    "php": Queries(_named(
+        "class_declaration", "interface_declaration", "trait_declaration", "enum_declaration",
+        "function_definition", "method_declaration"), """
+(const_element . (name) @name) @t
+(property_element name:(_) @name) @t
+(enum_case name:(_) @name) @t
+""", """
+(function_call_expression function:(_) @f)
+(member_call_expression name:(_) @f)
+(nullsafe_member_call_expression name:(_) @f)
+(scoped_call_expression name:(_) @f)
+(object_creation_expression [(name)(qualified_name)] @f)
+"""),
+    "python": Queries(_named("function_definition", "class_definition"), """
+(module (expression_statement (assignment left:(identifier) @name) @t))
+(class_definition body:(block (expression_statement (assignment left:(identifier) @name) @t)))
+""", "(call function:(_) @f)", also=("private",)),
+    "ruby": Queries(_named("class", "module", "method", "singleton_method", "alias") + """
+(assignment left:(constant) @name right:(call method:(identifier) @m) (#eq? @m "new")) @t
+(call method:(identifier) @m arguments:(argument_list (simple_symbol) @name)
+  (#any-of? @m "attr_reader" "attr_writer" "attr_accessor")) @t
+(call method:(identifier) @m arguments:(argument_list . (simple_symbol) @name)
+  (#any-of? @m "define_method" "alias_method")) @t
+""", "(assignment left:(constant) @name) @t", "(call method:(_) @f)", also=("file",)),
+    "rust": Queries(_named(
+        "function_item", "function_signature_item", "struct_item", "enum_item", "union_item", "trait_item",
+        "type_item", "associated_type", "macro_definition") + """
+(mod_item name:(_) @name body:(_)) @t
+(token_tree "fn" . [(identifier)(metavariable)] @name) @t
+""", _named("const_item", "static_item", "enum_variant", "field_declaration"), r"""
+(call_expression function:(_) @f)
+(macro_invocation macro:(_) @f)
+(struct_expression name:(_) @f)
+((token_tree (identifier) @f . (token_tree) @a) (#match? @a "^\\("))
+(token_tree (identifier) @f . "::" . "<")
+""", "(impl_item type:(_) @name) @t"),
+    "scala": Queries(_named(
+        "class_definition", "object_definition", "trait_definition", "enum_definition", "type_definition",
+        "function_definition", "function_declaration", "given_definition"), """
+(template_body [(val_definition pattern:(identifier) @name)(var_definition pattern:(identifier) @name)
+  (val_declaration name:(_) @name)(var_declaration name:(_) @name)] @t)
+""", """
+(call_expression function:(_) @f)
+(instance_expression (_) @f . (arguments))
+(extends_clause type:(_) @f arguments:(_))
+(infix_expression operator:(_) @f)
+""", also=("getter", "setter")),
+    "swift": Queries(_named("class_declaration", "protocol_declaration") + """
+(function_declaration "func" . name:_ @name) @t
+(protocol_function_declaration "func" . name:_ @name) @t
+(typealias_declaration "typealias" . name:(_) @name) @t
+(associatedtype_declaration "associatedtype" . name:(_) @name) @t
+(init_declaration "init" @name) @t
+(deinit_declaration "deinit" @name) @t
+(subscript_declaration "subscript" @name) @t
+""", """
+(class_body (property_declaration name:(_) @name) @t)
+(enum_class_body (property_declaration name:(_) @name) @t)
+(source_file (property_declaration name:(_) @name) @t)
+(protocol_property_declaration name:(_) @name) @t
+(enum_entry name:(_) @name) @t
+""", """
+(call_expression . (_) @f)
+(constructor_expression constructed_type:(_) @f)
+(comparison_expression lhs:(_) @f op:"<" rhs:(comparison_expression op:">" rhs:(tuple_expression)))
+"""),
+    "tsx": Queries(_TS, _JS_VALUES, _JS_CALLS + """
+(jsx_opening_element name:(_) @f) (jsx_self_closing_element name:(_) @f)
+""", also=("tag",)),
+    "typescript": Queries(_TS, _JS_VALUES, _JS_CALLS, also=("tag",)),
+}

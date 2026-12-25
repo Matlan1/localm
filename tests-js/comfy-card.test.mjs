@@ -74,6 +74,7 @@ test("each reason has its sentence and only the buttons that help", async () => 
     [{ reason: "redirect" }, /leitet auf eine andere Adresse um/, ["Einstellungen öffnen"]],
     [{ reason: "ended", code: 3, detail: "no module" }, /Code 3/, ["Einstellungen öffnen", AGAIN]],
     [{ reason: "ended", own: true, code: 1 }, /^Das eigene ComfyUI von LocaLM wurde beim Starten mit einem Fehler beendet/, ["Einstellungen öffnen", AGAIN]],
+    [{ reason: "stopped" }, /^ComfyUI wurde gestoppt, bevor es fertig gestartet war\.$/, [AGAIN]],
     [{ reason: "tooSlow", own: true, seconds: 300 }, /innerhalb von 300 Sekunden/, [AGAIN, "Einstellungen öffnen"]],
     [{ reason: "cannotStart", command: "x.bat" }, /: x\.bat\./, ["Einstellungen öffnen"]],
     [{ reason: "tooSlow", seconds: 300 }, /innerhalb von 300 Sekunden/, [AGAIN, "Einstellungen öffnen"]],

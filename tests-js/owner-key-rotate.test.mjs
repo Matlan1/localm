@@ -319,7 +319,7 @@ test("owner key: a key the environment demands stays, and the page says why", as
 
 for (const [reason, pattern] of [
   ["key", /LOCALM_API_KEY environment variable still protects/],
-  ["require_auth", /Require an API key is on, so this server refuses everyone/],
+  ["require_auth", /"Require an API key" is on, so this server refuses everyone/],
 ]) {
   test(`owner key: a removal that leaves the server protected (${reason}) says so and stays on the page`, async () => {
     const win = await ownerPanel({

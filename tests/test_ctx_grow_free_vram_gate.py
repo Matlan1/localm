@@ -172,6 +172,34 @@ class TestTheComputeBufferIsCharged:
         b = self._with(tmp_path, live=1_600_000, measured={8192: 1_600_000})
         assert b._compute_growth_bytes(8192) == 0
 
+    @pytest.mark.parametrize("outside,added", [
+        (0, 600_000),              # all of the live buffer is on the card
+        (400_000, 1_000_000),      # part of it was created outside
+        (1_000_000, 1_600_000),    # all of it was
+        (2_000_000, 1_600_000),    # more was refused than the live buffer is
+    ])
+    def test_only_the_live_buffer_on_the_card_counts_as_held(self, tmp_path, outside, added):
+        b = self._with(tmp_path, live=1_000_000, measured={8192: 1_600_000})
+        b._llm._born_outside = outside
+        assert b._compute_growth_bytes(8192) == added
+
+    @pytest.mark.parametrize("at_load,added", [
+        (0, 600_000),              # born outside after the load: free leaves it out
+        (400_000, 1_000_000),      # part of it was already outside at the load
+        (1_000_000, 1_600_000),    # all of it was
+    ])
+    def test_a_buffer_created_after_the_load_is_not_taken_off_twice(
+            self, tmp_path, at_load, added):
+        b = self._with(tmp_path, live=1_000_000, measured={8192: 1_600_000})
+        b._llm._born_outside = 1_000_000
+        b._llm._born_outside_at_baseline = at_load
+        assert b._compute_growth_bytes(8192) == added
+
+    def test_a_refused_expert_cache_leaves_the_compute_buffer_on_the_card(self, tmp_path):
+        b = self._with(tmp_path, live=1_000_000_000, measured={8192: 1_600_000_000})
+        b._llm.moe_cache_bytes = b._llm._born_outside = 2_000_000_000
+        assert b._compute_growth_bytes(8192) == 600_000_000
+
     @pytest.mark.parametrize("live", [1_300_000, 1_940_000])
     def test_a_live_buffer_that_differs_from_its_measured_size_changes_nothing(
             self, tmp_path, live):

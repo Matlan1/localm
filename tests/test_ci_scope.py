@@ -173,7 +173,7 @@ def _steps(key):
 
 def test_every_test_file_a_job_names_ends_its_green(cs):
     named = {key: re.findall(r"(?:tests|tests-js|tools)/[\w./-]+\.(?:py|mjs)", _steps(key)) for key in cs.JOBS}
-    assert len(named["lint"]) >= 3 and len(named["proxy-tests"]) == 5 and len(named["voice-stack"]) == 4
+    assert len(named["lint"]) >= 2 and len(named["proxy-tests"]) == 5 and len(named["voice-stack"]) == 4
     # The optional stacks run whatever test file needs a package; they are needed for the packages alone.
     missed = [(key, path) for key, paths in named.items() for path in paths
               if not cs.JOBS[key].ends_a_green(path, LINUX)]

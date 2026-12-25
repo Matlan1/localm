@@ -119,9 +119,10 @@ A run in which the project's tests fail is marked `tests fail`. One that did not
 ## Jobs the coder sets up
 
 Ask the [coding agent](coder.md) for something regular, for example "every morning at 9, run the tests and write the result to a
-file". It sets up a coding job for the folder of the session. The job is off until you turn it on:
+file". It sets up a coding job for the folder of the session. The job is off until you turn it on, unless you [choose
+otherwise](#how-much-the-coder-may-schedule-on-its-own):
 
-- **On the page** a card shows when it runs, how its task begins, and whether it may run programs or can cost money.
+- **On the page** a line in the conversation shows when it runs, how its task begins, and whether it may run programs or can cost money.
   **Details** shows the whole task and the folder. Press **Turn on**, or **Remove**. A job that is on also has **Turn off** and **Run now**.
 - **In a terminal** you see the same and are asked once.
 - **On the Jobs page** the job is marked "waits for you".
@@ -132,11 +133,50 @@ hour an hour later.
 The agent can set up a job for every day, chosen weekdays, one day of the month, or every 15 minutes and longer. One session can
 set up 5 jobs. No more are added while 20 jobs of the agent are on or waiting. For anything else, use the Jobs page.
 
+When you ask for something at a set time of day and no job comes of it, the last line of the task says so, unless the agent
+asks you something or answers that no job is needed.
+
 - The job keeps the scope of the session and saves no more of its conversations than the session did. In a private session,
   the job itself is saved only when you turn it on.
 - It belongs to the key of the session, and works with the local model that is loaded when it runs.
 - The agent cannot do this in a single task, a dry run, patch mode, a scheduled job, a sub-agent or over MCP, nor with a key that
   lacks `coder:full` or `jobs`.
+
+### How much the coder may schedule on its own
+
+Without your choice, every job of the agent waits for you. **When the coder schedules work** changes that:
+
+| Answer | What starts without a question |
+|---|---|
+| **Ask me first** | Nothing |
+| **Ask me only for risky ones** | Jobs that only read and change files. One that can run programs or cost money waits |
+| **Start without asking** | Every job. A project you downloaded could get the agent to set one up |
+
+You answer in the line of a job, in the terminal after you turned a job on, in the window that starts a session, or in **Settings >
+Plugins > Coder**. The answer counts for one folder or for all folders:
+
+- A folder's own answer wins.
+- A folder without one follows the general answer. When a folder above it is stricter, it follows that one. "Start without asking"
+  does not reach the folders inside a folder.
+- `localm job answers` shows all answers in the terminal, and `localm job answers --forget FOLDER` drops the one of a folder.
+- An answer counts for jobs set up from then on. When you choose **Ask me first** in Settings, LocaLM
+  offers to turn off the jobs that are on.
+
+A job that starts without a question still shows its line, with **Turn off** and **Remove**, and its first run is a later one.
+
+Whatever you chose, a job waits when:
+
+- the agent may have read a web page or other outside content in this conversation, also before you continued it later. That
+  includes a command that names an address or a program such as `curl`, `gh` or `git pull`, unless every address in it is this
+  computer's own, such as `http://localhost:8000`; what a program or script fetches by itself, LocaLM cannot see;
+- it would work in your home folder, on a whole drive, or in the folder with LocaLM's data;
+- the folder was replaced by another one since you answered;
+- it has other rights than the same job that is on already. If you turn it on, in its line, on the Jobs page
+  or with `localm job enable`, the other one is turned off;
+- your answer cannot be read. Settings then offers to discard the answers of the folders, and all of them follow the general one;
+- the session is private, or belongs to a key that is not the owner's.
+
+A project's files cannot give an answer, and LocaLM asks you before the agent changes the file with your answers.
 
 ## Memory jobs
 
@@ -247,7 +287,7 @@ A create/update body carries:
 
 A job in an answer also has `last_run`, `last_status`, `running` and `when`, its times taken apart (`kind` is `daily`, `weekly`, `monthly`,
 `minutes`, `seconds`, or `other` for a cron expression without a simple sentence). A job the coding agent set up has `by_coder`, `waiting` (empty
-once it was turned on), `session_mode` and `next_run`. Its card uses `/api/coder/sessions/{session}/schedules/{id}`: `GET`, `POST` with
+once it was turned on), `session_mode` and `next_run`. Its line on the page uses `/api/coder/sessions/{session}/schedules/{id}`: `GET`, `POST` with
 `{"on": true}` or `false`, and `DELETE`.
 
 ### What a key may do

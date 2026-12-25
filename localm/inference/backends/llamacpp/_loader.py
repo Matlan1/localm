@@ -721,6 +721,12 @@ def load_lib() -> ctypes.CDLL:
                 "Windows does not have the Microsoft Visual C++ runtime this build "
                 f"needs, or has an older version. {_vc_install_hint()}"
             ) from e
+        if re.search(r"version `GLIBC(?:XX)?_[\d.]+' not found", str(e)):
+            raise RuntimeError(
+                f"Failed to load {name} from {lib_path}: {e}\n"
+                "This Linux has an older system library than this build needs. With glibc 2.34 or "
+                "newer on x64, LocaLM can install one that fits:  localm setup-llama --force"
+            ) from e
         raise RuntimeError(
             f"Failed to load {name} from {lib_path}: "
             f"{clause + '. ' if clause else ''}{e}\n"

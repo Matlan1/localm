@@ -15,7 +15,7 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Optional
+from typing import IO, Optional
 
 from .base import (
     NOTHING, ToolResult, _confine, _partial_on_timeout, _truncate, because, run_subprocess,
@@ -124,10 +124,10 @@ def git_start_note(programs: tuple[str, ...]) -> str:
 
 
 def run_git(argv_args: tuple, cwd: Path, *, timeout: float,
-            env: Optional[dict] = None, config: tuple[str, ...] = ()):
+            env: Optional[dict] = None, config: tuple[str, ...] = (), stdin: Optional[IO[bytes]] = None):
     """Run a hardened git and return the raw SubprocessResult."""
     return run_subprocess(git_argv(*argv_args, config=config), cwd, timeout=timeout,
-                          env=git_env(env))
+                          env=git_env(env), stdin=stdin)
 
 
 def _not_run(result, command: str) -> Optional[str]:
@@ -158,7 +158,13 @@ _RISKY_REFUSAL = ("refused: this repository's configuration or hooks can run "
                   "programs, so git is not run on it")
 
 
-def _refuse_risky(cwd: Path, name: str) -> Optional[ToolResult]:
+# A path that starts with two separators, also behind the magic words of a pathspec.
+_FAR_PATH = re.compile(r"(?:^|[:)!^])(?:[\\/]{2}|[\\/]\?\?[\\/])")
+
+
+def _refuse_risky(cwd: Path, name: str, path: str = "") -> Optional[ToolResult]:
+    if _FAR_PATH.search(str(path or "")):
+        return ToolResult.error(f"{name} was not run: '{path}' is outside the project folder.")
     if repo_runs_programs(cwd):
         return ToolResult.error(f"{name} {_RISKY_REFUSAL}")
     return None
@@ -323,7 +329,7 @@ def tool_git_diff(cwd: Path, path: str = "", staged: bool = False,
 
     A restricted session sees the working directory only.
     """
-    refused = _refuse_risky(cwd, "git diff")
+    refused = _refuse_risky(cwd, "git diff", path)
     if refused is not None:
         return refused
     args = ["diff", "--stat", "-p"]
@@ -351,7 +357,7 @@ def tool_git_log(cwd: Path, n: int = 10, path: str = "",
                  _restricted: bool = False) -> ToolResult:
     """Return the last n commits as a compact log; for a restricted session, the
     commits of the working directory only."""
-    refused = _refuse_risky(cwd, "git log")
+    refused = _refuse_risky(cwd, "git log", path)
     if refused is not None:
         return refused
     args = ["log", f"--max-count={n}", "--oneline", "--decorate"]

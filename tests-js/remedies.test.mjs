@@ -17,7 +17,7 @@ const ALL = { owner: true, settings: true, models: true, plugins: true };
 const NONE = { owner: false, settings: false, models: false, plugins: false };
 const COMMAND = /localm (?:[a-z]+-)?(?:setup|pull|add|config|plugin|rerank|list|set|llama|embeddings)\b|pip install|(?:^|\s)--[a-z]/;
 const SAMPLE = { version: "0.3.8", backend: "cuda", tag: "latest", plugin: "voice", spec: "owner/repo:file.gguf", name: "my model",
-  type: "embedding", any: "x", count: "12", key: "net_mode", rest: "Send the clip as WAV" };
+  type: "embedding", any: "x", system: "Linux", count: "12", files: "a.dll, b.dll", path: "D:\\a b\\c.txt", package: "docs", why: "", line: " a (1 lines); b", key: "net_mode", rest: "Send the clip as WAV" };
 
 async function page(lang = "en", may = ALL, network_bind = false, load = loadApp) {
   const { window } = load();
@@ -53,7 +53,7 @@ for (const lang of Object.keys(LANGS)) {
     const { __p: p } = await page(lang);
     const remedy = "Repair it with: localm setup-llama --force";
     for (const { to, says } of p.REMEDIES.starts) {
-      for (const start of says) {
+      for (const start of says.filter((s) => !s.includes("{line}"))) {   // that gap takes the rest of the line
         const written = start.replace(/\{(\w+)\}/g, (_w, gap) => SAMPLE[gap]);
         const said = p.pageText(`${written}. ${remedy}`);
         assert.ok(said.endsWith(` ${p.t("remedy.runtimeReinstall")}`), said);
@@ -318,7 +318,7 @@ const SAID = [
   ["the native runtime is in use (x). To repair it: close the program that uses it, then run: localm integrity --repair",
     "the native runtime is in use (x). To repair it: close the program that uses it. Then press \"Repair\" in Settings > System > Updates, under \"Integrity\"."],
   ["No managed ComfyUI is installed. Run 'localm comfy setup' first.",
-    "No managed ComfyUI is installed. Press \"Set up localm's own ComfyUI\" in Settings > Media."],
+    "No managed ComfyUI is installed. Press \"Set up LocaLM's own ComfyUI\" in Settings > Media."],
   ["Chat persistence is off (privacy mode). Set mode/chat_mode to 'log' or 'full' to enable it.",
     "Chat persistence is off (privacy mode). The person who runs LocaLM can choose \"Keep a log\" or \"Keep everything\" for \"What is kept\" in Settings > Privacy & data."],
   ["No installed model can. Pull one, for example 'localm pull owner/repo'.",
@@ -376,16 +376,16 @@ test("somebody who may not press the button reads the sentence without it", asyn
   const runtime = "It broke. Repair it with:  localm setup-llama --force";
   const packages = "It needs a package. Install it with: pip install \"localm[voice]\"";
   const none = (await page("en", NONE)).__p;
-  assert.equal(none.pageText(runtime), "It broke. Only the person who runs this localm can fix this.");
-  assert.equal(none.pageText(packages), "It needs a package. Only the person who runs this localm can fix this.");
+  assert.equal(none.pageText(runtime), "It broke. Only the person who runs this LocaLM can fix this.");
+  assert.equal(none.pageText(packages), "It needs a package. Only the person who runs this LocaLM can fix this.");
   const scoped = (await page("en", { ...NONE, settings: true })).__p;
   assert.match(scoped.pageText(runtime), /Reinstall the runtime in Settings/);
   assert.match(scoped.pageText("Network access is off. Turn it on in Settings > Server & network > Network access, "
-    + "or run: localm config net_mode ask."), /off\. Only the person who runs this localm can fix this\.$/);
+    + "or run: localm config net_mode ask."), /off\. Only the person who runs this LocaLM can fix this\.$/);
   const shared = (await page("en", ALL, true)).__p;
   assert.match(shared.pageText(packages), /While other devices can reach LocaLM, it installs no packages\..*"Install dependencies" beside voice/);
   const scopedAndShared = (await page("en", { ...NONE, plugins: true }, true)).__p;
-  assert.match(scopedAndShared.pageText(packages), /Only the person who runs this localm can fix this\.$/);
+  assert.match(scopedAndShared.pageText(packages), /Only the person who runs this LocaLM can fix this\.$/);
 });
 
 test("a toast, a line under a card, a live log and a sentence with a gap all say it", async () => {
@@ -411,6 +411,22 @@ test("a toast, a line under a card, a live log and a sentence with a gap all say
   assert.deepEqual(lines, [said]);
 });
 
+test("a damaged engine for pictures is told in the language of the page", async () => {
+  const { __p: p } = await page("de");
+  const files = "ggml-vulkan.dll, stable-diffusion.dll";
+  const what = `The native image and video runtime is damaged (missing or incomplete: ${files})`;
+  assert.equal(p.pageText(`${what}; localm downloads it again.`),
+    `Die Engine für Bilder und Videos ist beschädigt. Es fehlen oder sind unvollständig: ${files}. LocaLM lädt sie noch einmal herunter.`);
+  assert.equal(p.pageText(`The native image runtime is not available: ${what} and in use, so localm cannot replace it now. Start this job again when the other one has ended.`),
+    `${LANGS.de["said.engineMissing"].slice(0, -1)}: ${LANGS.de["said.engineBusy"]}`);
+  assert.equal(p.pageText(`The native video runtime is not available: The native image and video runtime is damaged again (missing or incomplete: ${files}), `
+    + "although localm had downloaded it again. A virus scanner may have removed the files. After a restart localm tries once more."),
+  `${LANGS.de["said.engineMissing"].slice(0, -1)}: ${LANGS.de["said.engineGone"].replace("{files}", files)}`);
+  assert.ok(p.pageText(`The native image and video runtime is damaged again (missing or incomplete: ${files}), although localm had downloaded it again. `
+    + "A virus scanner may have removed the files. After a restart localm tries once more. Until then localm uses the installed cpu runtime.")
+    .startsWith(LANGS.de["said.engineGone"].replace("{files}", files)));
+});
+
 test("what the model wrote and what a person typed keep their commands", async () => {
   const window = await page();
   const { __p: p } = window;
@@ -420,4 +436,43 @@ test("what the model wrote and what a person typed keep their commands", async (
     `${typed}\n[inference error: It broke. Reinstall the runtime in Settings > System > Updates, under "Inference runtime".]`);
   p.toast(p.t("chat.memory.exists", { text: typed }), false, true);
   assert.ok(window.document.getElementById("toast").textContent.includes(typed));
+});
+
+test("whole sentences of the server are said whole in the language of the page", async () => {
+  const { __p: p } = await page("de");
+  for (const [said, key, gaps] of [
+    ["Undid edit_file: restored D:\\boat\\a.py (12 lines)", "said.undone", { path: "D:\\boat\\a.py" }],
+    ["Undid write_file: deleted D:\\boat\\new.py (file was new)", "said.undone", { path: "D:\\boat\\new.py" }],
+    ["Undid edit_file: 3 of 3 file(s) - restored a (1 lines); restored b (2 lines); restored c (3 lines)", "said.undoneFiles", { count: 3 }],
+    ["Resumed the interrupted session \u201cBoat\u201d (saved today 10:00, 4 turns). Continue where you left off.", "said.resumed"],
+    ["Resumed your last finished session here (saved today 10:00, 4 turns). Your next message continues this conversation.", "said.resumed"],
+    ["Waiting for ComfyUI\u2026 (45s)", "said.comfyWaits", { count: 45 }],
+    ["ComfyUI not running - launching: D:\\ComfyUI\\run.bat", "said.comfyLaunch", { any: "D:\\ComfyUI\\run.bat" }],
+    ["The Whisper 'base' speech model is not downloaded yet, and net_mode=ask does not download automatically. Use the one-time download action "
+      + "(or set net_mode=allow); transcription itself runs fully offline afterwards.", "said.whisperMissing", { name: "base" }],
+    ["Nothing was changed, because LocaLM could not read or write its files for lessons. Another program may keep one of them open, or the disk may be full. Try again.",
+      "said.lessonsKept"],
+    ["Nothing was synced: every indexed folder of 'alt' was skipped, so nothing under it was indexed or flagged (D:\\x: the indexed folder is not available "
+      + "(deleted, unmounted, or unreadable)). If they are gone for good, localm removes them under \"info\" in the row of the collection on the Knowledge page.",
+      "remedy.nothingSynced", { name: "alt" }],
+    ["'alt' has nothing to re-sync: no indexed folders and no documents. Index a folder first (localm rag add alt <folder>).", "remedy.nothingToSync", { name: "alt" }],
+    ["This task used all 50 turns of its turn limit, so localm ended it. Split it into smaller jobs.", "remedy.turnsUsed", { count: 50 }],
+    ["No native video model is set up. The recommended one is wan2.1 (6.3 GB in 3 files): " + ["diffusion-unet", "vae", "text-encoder"].map((type) =>
+      `localm pull Comfy-Org/Wan-2.1:split_files/${type}/a_long_name_1.3B_fp16.safetensors --type ${type} --sha256 ${"be531024".repeat(8)}`).join("; ")
+      + ". Or set Settings > Media > Video > Native model and its text encoder and VAE.", "remedy.videoModel", { name: "wan2.1" }],
+    ["Native music generation is not available: the default ACE-Step text encoder, diffusion, VAE and planner models are not downloaded (3.1 GB): run 'localm setup-music', "
+      + "or generate from the Music page, which offers the download", "remedy.musicModels", { any: "3.1 GB" }],
+    ["Embedding dimension changed (384 -> 768): collection 'my B\u00fccher' was built with a and its stored vectors cannot be mixed with a different model's. Re-embed it in place "
+      + "from the text already stored (no source files needed, nothing deleted):\n    localm rag reembed my B\u00fccher\nor use 'Re-embed' on the Knowledge page. To keep the existing "
+      + "index instead, switch the embedding model back with a.", "remedy.nothingAdded"]])
+    assert.equal(p.pageText(said), p.t(key, gaps), said);
+  const failed = "WARNING: the undo did NOT fully succeed: FAILED to restore a: locked - these files still hold the change.";
+  assert.equal(p.pageText(`Undid edit_file: 0 of 1 file(s) - \n${failed}`).replace(/\s+/g, " "),
+    `${p.t("said.undoneFiles", { count: 0 })} ${p.t("said.undoneNot", { any: "FAILED to restore a: locked" })}`);
+  assert.equal(p.pageText("RuntimeError: m.gguf stores its weights in a format llama.cpp cannot read. Convert it first, either in place or as a copy beside it: "
+    + "click Convert on the model's card on the Models page, or run: localm convert m"), `RuntimeError: ${p.t("remedy.convertFirst", { package: "m.gguf" })}`);
+  assert.equal(p.pageText("job_1 kept running; it runs until the localm server stops; stop it sooner with: localm coder jobs stop job_1."), p.t("remedy.stopJob"));
+  for (const lang of ["de", "es", "fr"]) assert.notEqual(LANGS[lang]["said.comfyLaunch"], LANGS[lang]["said.comfyStarts"]);
+  assert.equal(p.pageText("The native image runtime is not available: the download was refused: Network access is off (net_mode=off)."),
+    `${p.t("said.engineMissing").slice(0, -1)}: ${p.t("said.netNoDownload")}`);
 });

@@ -274,8 +274,9 @@ def _resolve_languages(work_dir: Path, languages, toolchains, ci: bool,
 @click.option("--scope",            default=None,
               help=(
                   "Restrict all file-access tools to paths matching this glob, "
-                  "e.g. 'src/**/*.py'.  Requests touching files outside the "
-                  "scope are rejected.  Does NOT confine run_shell/run_tests: "
+                  "e.g. 'src/**/*.py'.  A path outside the scope is rejected; "
+                  "searches and folder lists leave out what is outside.  Does "
+                  "NOT confine git_diff/git_log, nor run_shell/run_tests: "
                   "they start a process, which a path check cannot bound, so a "
                   "command can still reach outside the scope (the session warns "
                   "about this).  Disable those tools for a hard boundary."
@@ -288,9 +289,9 @@ def _resolve_languages(work_dir: Path, languages, toolchains, ci: bool,
                   "project is trusted (see --trust-hooks)."
               ))
 @click.option("--episodes", "show_episodes", is_flag=True, default=False,
-              help="List the episodic-memory lessons stored for this project and exit.")
+              help="List the lessons stored for this project and exit.")
 @click.option("--forget-episodes", "forget_episodes", is_flag=True, default=False,
-              help="Erase ALL episodic memory for this project, archive included, "
+              help="Erase ALL lessons stored for this project, archive included, "
                    "and exit.")
 @click.option("--forget-episode", "forget_episode_id", default=None, metavar="ID",
               help="Drop ONE lesson by id (see --episodes) from recall and exit. It "
@@ -866,7 +867,7 @@ def _handle_episode_flags(work_dir: Path, show_episodes: bool,
 
     if forget_episodes:
         store.clear()
-        click.echo(f"Cleared episodic memory for {work_dir} (archive included).")
+        click.echo(f"Erased all lessons for {work_dir} (archive included).")
         return True
 
     if forget_episode_id or restore_episode_id:
@@ -895,7 +896,7 @@ def _handle_episode_flags(work_dir: Path, show_episodes: bool,
 
     eps = store.all()
     if not eps:
-        click.echo("No episodic-memory lessons stored for this project yet.")
+        click.echo("No lessons stored for this project yet.")
         return True
     click.echo(f"{len(eps)} episode(s) for {work_dir}:")
     for e in eps:

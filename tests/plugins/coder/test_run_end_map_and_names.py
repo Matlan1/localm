@@ -126,10 +126,11 @@ REST = _call("write_file", path="big.txt", start_line=3, content="z = 3\n")
     ([_cut("big.txt"), OTHER, "Done."], "[file not needed] It is all in other.txt.", True),
     ([_cut("big.txt"), OTHER, "Done."], "<think>\nDone without it.\n</think>\n\n**[file not needed]**\nAll done.", True),
     ([_cut("big.txt"), OTHER, "Done."], "Understood. [file not needed] It is all in other.txt.", True),
+    ([_cut("big.txt"), OTHER, "Done."], "[not needed] It is all in other.txt.", True),
     ([_cut("big.txt"), OTHER, "Done.", "[file not needed]\n" + _call("read_file", path="other.txt")], "Done.", True),
     ([_cut("big.txt"), OTHER, "Done."], "It is needed, I cannot say [file not needed].", False),
     ([_cut("big.txt"), OTHER, "Done."], "An example:\n```\n[file not needed]\n```\n", False),
-], ids=["ignored", "written", "not needed", "after reasoning", "after a sentence", "with a call",
+], ids=["ignored", "written", "not needed", "after reasoning", "after a sentence", "the short marker", "with a call",
         "marker inside a sentence", "marker inside code"])
 def test_a_file_begun_and_never_written_is_asked_about_and_decides_the_end(make, replies, last, ok):
     agent = make()
@@ -137,7 +138,7 @@ def test_a_file_begun_and_never_written_is_asked_about_and_decides_the_end(make,
     assert len(_asked(agent)) == 1
     assert agent.last_run_ok is ok, answer
     assert ("[not finished: big.txt was cut off while it was written and does not exist]" in answer) is not ok
-    assert ok is False or "[file not needed]" not in answer
+    assert ok is False or "not needed]" not in answer
 
 
 def test_the_marker_counts_when_the_conversation_was_shortened_since(make):

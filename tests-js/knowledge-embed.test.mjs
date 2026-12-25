@@ -111,3 +111,18 @@ test("without host access, add-docs never opens the picker or POSTs", async () =
   assert.equal(window.__pickOpts, null, "the host picker is not opened");
   assert.equal(calls.filter((c) => c.url.includes("/add")).length, 0, "no /add POST");
 });
+
+test("the last error is not said when the line before it says the same, and is said in the page's words with the network off", async () => {
+  for (const [mode, off, said] of [["ask", "", /^(?!.*Last error)/s],
+    ["off", " (with net_mode=off this also needs net_allow_model_downloads)", /Last error: Network access is off, so nothing was downloaded\./]]) {
+    const error = `embedding model 'bge' not present and not auto-downloading (net_mode=${mode}); download it once with the Download button on the Knowledge or memory page, `
+      + `or run localm setup-embeddings${off}, or set net_mode=allow. Memory and Knowledge use keyword (BM25) search until then`;
+    const { window } = loadAppWithPages({ fetchImpl: async (url) => ({ ok: true, status: 200, text: async () => "", json: async () =>
+      String(url).endsWith("/api/rag/embedding") ? { status: "not_downloaded", model: "bge", internal: [], error } : { collections: [] } }) });
+    runScript(window, "refreshKnowledgePage();");
+    for (let i = 0; i < 20; i++) await tick();
+    const line = window.document.getElementById("kb-embed-status").textContent;
+    assert.match(line, /bge/);
+    assert.match(line, said);
+  }
+});

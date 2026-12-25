@@ -3,16 +3,15 @@
 
 ``_confine`` guards the ``path`` ARGUMENT of a tool. It does not guard what a
 walker descends into afterwards, so a directory link planted inside the root is
-an ordinary entry to ``iterdir`` and to ``os.walk`` and leads out of the root.
+an ordinary entry to ``iterdir`` and to ``os.scandir`` and leads out of the root.
 
 THE TWO LINK KINDS ARE NOT INTERCHANGEABLE HERE, which is why every test is
 parameterised over both rather than taking whichever the box can make:
 
   * ``tool_tree`` uses ``iterdir`` + ``is_dir()``, which follow BOTH a symlink
     and a junction, so both kinds reach it.
-  * ``ProjectMap`` uses ``os.walk(followlinks=False)``, which skips a directory
-    SYMLINK but descends a Windows JUNCTION - a junction is not ``islink``. A
-    symlink-only fixture therefore cannot fail for the indexer at all.
+  * ``ProjectMap`` uses ``os.scandir``, whose entries answer ``is_symlink`` for a
+    SYMLINK and ``is_junction`` for a Windows JUNCTION, two separate checks.
 
 Each test asserts BOTH directions: the out-of-root name is absent AND an
 in-root name is present, so a walker that returned nothing cannot pass.
@@ -38,8 +37,8 @@ LINK_KINDS = ("symlink", "junction")
 def _make_dir_link(kind: str, link: Path, target: Path) -> None:
     """Create *link* as a directory link of exactly *kind*, or skip.
 
-    Never falls back to the other kind: the two are different code paths in
-    ``os.walk`` and a silent substitution makes the test unable to fail.
+    Never falls back to the other kind: the two are different checks in
+    ``ProjectMap`` and a silent substitution makes the test unable to fail.
     """
     if kind == "symlink":
         try:

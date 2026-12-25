@@ -161,9 +161,7 @@ def _browser_session():
     session = BrowserSession.__new__(BrowserSession)
     session.session_id = "b1"
     session.state = SimpleNamespace(blocked=[], console=[], requests=[])
-    session.extra_deny = session.extra_allow = ()
-    session._probe_url = None
-    session._lookups = SimpleNamespace(learn=None)
+    session._tasks = set()
     return session
 
 
@@ -173,7 +171,7 @@ URL = f"https://search.example.org/html?q={SECRET}"
 def _assert_address_withheld(capture):
     capture.assert_withheld()
     assert "search.example.org" in capture.digest()
-    assert "search.example.org" in capture.activity() or "fetch failed" in capture.digest()
+    assert "search.example.org" in capture.activity() or "a decision failed" in capture.digest()
 
 
 def test_a_refused_browser_request(capture):
@@ -186,37 +184,16 @@ def test_a_browser_note(capture):
     _assert_address_withheld(capture)
 
 
-def test_a_browser_gate_that_raises(capture, monkeypatch):
+def test_browser_work_that_fails(capture):
     session = _browser_session()
 
-    async def broken(route, request):
+    async def broken():
         raise RuntimeError(f"no answer from {URL}")
 
-    async def abort():
-        return None
-
-    monkeypatch.setattr(session, "_route", broken)
-    asyncio.run(session._on_route(SimpleNamespace(abort=abort),
-                                  SimpleNamespace(url=URL)))
-    _assert_address_withheld(capture)
-
-
-def test_a_failed_browser_fetch(capture, monkeypatch):
-    from localm.browser import session as browser_session
-    session = _browser_session()
-
-    async def allowed(url, **_):
-        return None
-
-    async def fetch(**_):
-        raise RuntimeError(f"connection reset reading {URL}")
-
-    async def abort():
-        return None
-
-    monkeypatch.setattr(browser_session.netgate, "decide_async", allowed)
-    asyncio.run(session._route(SimpleNamespace(fetch=fetch, abort=abort),
-                               SimpleNamespace(url=URL)))
+    async def run():
+        session._spawn(broken(), "a decision")
+        await asyncio.gather(*session._tasks)
+    asyncio.run(run())
     _assert_address_withheld(capture)
 
 
@@ -267,6 +244,7 @@ def test_memory_consolidation(capture, monkeypatch, tmp_path):
     monkeypatch.setenv("LOCALM_MODE", "log")
     monkeypatch.setattr(plug, "_stop", plug._threading.Event())
     monkeypatch.setattr(plug, "_auto_running", False)
+    monkeypatch.setattr(plug, "_LOADED_MS", 0.0)
     sessions = tmp_path / "sessions"
     sessions.mkdir()
     (sessions / "s1.jsonl").write_text("\n".join(json.dumps(row) for row in (

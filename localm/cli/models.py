@@ -237,7 +237,7 @@ _SPEC_LABELS = {"mtp": "MTP", "ngram": "N-gram drafting", "draft": "Draft model"
 
 
 def _spec_source_overriding(source):
-    """The Speculative drafting setting when it names a source other than
+    """The Drafts setting when it names a source other than
     *source* (an explicit source takes precedence over the MTP toggle), else
     None."""
     from ..inference.backends.llamacpp._drafting import SPEC_SOURCES
@@ -448,15 +448,15 @@ def _run_spec_bench(model, label, arm, rounds, kinds=None):
     if ratio >= 1.03:
         overriding = _spec_source_overriding("mtp") if label == "MTP" else None
         if overriding:
-            how = (f"Speculative drafting is set to [cyan]{overriding}[/cyan], which "
+            how = (f"Drafts is set to [cyan]{overriding}[/cyan], which "
                    "takes precedence over the MTP toggle. Set it to mtp (or \"Like the MTP switch\") "
-                   "in Settings > Model > Speculative drafting, or set "
+                   "in Settings > Model > Drafts, or set "
                    "[cyan]spec_source[/cyan].")
         elif label == "MTP":
             how = ("Turn it on in Settings > Model > Multi-Token Prediction (MTP), or "
                    "set [cyan]mtp_enabled[/cyan] to true.")
         else:
-            how = ("Choose it in Settings > Model > Speculative drafting, or set "
+            how = ("Choose it in Settings > Model > Drafts, or set "
                    "[cyan]spec_source[/cyan].")
         console.print(
             f"[green]{label} is {ratio:.2f}x faster for this model[/green] "
@@ -2703,8 +2703,13 @@ def gpus_cmd():
     # to the default. The status tells a genuine empty result apart from a
     # timeout, so the message never blames "no torch" for a probe that had not
     # finished.
-    gpus, status = discover.list_gpus(
-        deadline=discover._GPU_PROBE_CLI_DEADLINE, return_status=True)
+    # A Vulkan or SYCL runtime numbers the GPUs itself, so its own list is shown.
+    status = discover.GPU_PROBE_OK
+    gpus = (discover.native_gpu_devices()
+            if discover._native_gpu_index_space_is_opaque() else None)
+    if gpus is None:
+        gpus, status = discover.list_gpus(
+            deadline=discover._GPU_PROBE_CLI_DEADLINE, return_status=True)
     if not gpus:
         if status == discover.GPU_PROBE_OK:
             console.print("[dim]No GPUs detected (or VRAM detection is unavailable - "
@@ -2753,13 +2758,14 @@ def gpus_cmd():
         # g['name'] is a driver/OS-reported device description, so it is
         # escaped.
         name_s = escape(str(g.get("name") or "?"))
+        total_s = f"{g['total'] / 1024**3:.1f} GB total" if g.get("total") else ""
         console.print(
             f"  [cyan]{g['index']}[/cyan]  {name_s:<30} "
-            f"{free_s}{g['total'] / 1024**3:.1f} GB total{marker}{note}")
+            f"{free_s}{total_s}{marker}{note}")
     if unmatched:
         console.print(
-            "[yellow]![/yellow]  these GPU numbers are nvidia-smi's: torch did not "
-            "answer, so they may not be the numbers main_gpu_index and "
+            "[yellow]![/yellow]  these GPU numbers are nvidia-smi's own, "
+            "so they may not be the numbers main_gpu_index and "
             "gpu_split_indices use. Run [cyan]localm gpus[/cyan] again before "
             "choosing a GPU.")
     elif configured is not None and not any(g["index"] == configured for g in gpus):

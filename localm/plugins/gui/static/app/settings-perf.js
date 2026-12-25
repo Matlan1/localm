@@ -3531,6 +3531,17 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
       messages.push(entry);
     }
   }
+  // The last message the user wrote says when it was sent before: a reply, a web
+  // tool event or a parked older reply hangs below it.
+  const lastOwn = conv.messages.findLastIndex((m) => m.role === "user" && !isToolEvent(m) && !m.refused &&
+    m.tag !== "kb" && m.tag !== "doc");
+  const below = lastOwn < 0 ? [] : conv.messages.slice(lastOwn);
+  const ids = below.map((m) => m.id);
+  if (below.some((m) => m.role === "assistant" || isToolEvent(m)) ||
+      (conv.branches || []).some((b) => ids.includes(b.parent) && b.tails.length > 1)) {
+    const sent = messages.findLast((m) => m.role === "user" && !m.origin && (m.own === undefined || m.own.length));
+    if (sent) sent.again = true;
+  }
   // Spans go on the wire in Unicode code points, which is how the server
   // indexes content, not in UTF-16 units.
   for (const m of messages) {
@@ -4441,7 +4452,7 @@ export async function refreshKbSelect(isCurrent = () => true) {
     for (const c of data.collections) {
       const opt = document.createElement("option");
       opt.value = c.name;
-      opt.textContent = `${c.name} (${c.n_docs} docs, ${c.n_chunks} chunks)`;
+      opt.textContent = `${c.name} (${tn("knowledge.docsCount", c.n_docs)}, ${tn("knowledge.chunksCount", c.n_chunks)})`;
       sel.appendChild(opt);
     }
     if ([...sel.options].some((o) => o.value === current)) sel.value = current;

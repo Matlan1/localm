@@ -299,15 +299,15 @@
             <input type="number" id="setup-temperature" placeholder="default" min="0" max="2" step="0.05" data-i18n-placeholder="coder.setup.temperaturePlaceholder">
           </div>
           <div>
-            <label for="setup-seed" title="Pins the sampler's random choices. A reply can still depend on what the model answered before or on n-gram speculative drafting, so the same seed, model, prompt and settings do not always give the same output. Leave blank for a fresh random seed each run." data-i18n-title="coder.setup.seedTitle" data-i18n="coder.setup.seedLabel">Seed (reproducible runs)</label>
+            <label for="setup-seed" title="Pins the sampler's random choices. A reply can still depend on what the model answered before or on drafts from earlier text, so the same seed, model, prompt and settings do not always give the same output. Leave blank for a fresh random seed each run." data-i18n-title="coder.setup.seedTitle" data-i18n="coder.setup.seedLabel">Seed (reproducible runs)</label>
             <input type="number" id="setup-seed" placeholder="random" step="1" data-i18n-placeholder="coder.setup.seedPlaceholder">
           </div>
         </div>
         <div class="grid2">
           <div>
-            <label for="setup-backend" title="Which model server answers this session. Anything other than this localm sends your prompts and the file contents the agent reads off your machine." data-i18n-title="coder.setup.backendTitle" data-i18n="coder.setup.backendLabel">Model server</label>
+            <label for="setup-backend" title="Which model server answers this session. With any choice other than &quot;this LocaLM (offline)&quot;, your prompts and the file contents the agent reads go to that server. If it is not on this computer, they leave your computer." data-i18n-title="coder.setup.backendTitle" data-i18n="coder.setup.backendLabel">Model server</label>
             <select id="setup-backend">
-              <option value="local" selected data-i18n="coder.setup.backend.local">this localm (offline)</option>
+              <option value="local" selected data-i18n="coder.setup.backend.local">this LocaLM (offline)</option>
               <option value="url" data-i18n="coder.setup.backend.url">OpenAI-compatible URL</option>
               <option value="openai" data-i18n="coder.setup.backend.openai">OpenAI</option>
               <option value="anthropic" data-i18n="coder.setup.backend.anthropic">Anthropic</option>
@@ -338,9 +338,10 @@
              phones are a supported target. For the off-machine options this is
              not documentation, it is the consent surface. -->
         <div id="setup-backend-hint" class="sub" style="display:none"></div>
+        <div id="setup-schedules" hidden></div>
         <label for="setup-scope" data-i18n="coder.setup.scopeLabel">Scope (optional glob - file tools are confined to matching paths)</label>
         <input type="text" id="setup-scope" placeholder="src/**/*.py" spellcheck="false">
-        <label for="setup-system" title="Overrides this project's .localcoder/system.md for this session; leave blank to use that file. Extra guidance prepended to the agent's system prompt: conventions, style, constraints." data-i18n-title="coder.setup.systemTitle" data-i18n="coder.setup.systemLabel">Custom instructions (optional - conventions, style, constraints)</label>
+        <label for="setup-system" title="Overrides this project's .localcoder/system.md for this session; leave blank to use that file. Extra guidance added to the agent's system prompt: conventions, style, constraints." data-i18n-title="coder.setup.systemTitle" data-i18n="coder.setup.systemLabel">Custom instructions (optional - conventions, style, constraints)</label>
         <textarea id="setup-system" placeholder="e.g. Always run pytest before finishing. Prefer guard clauses." spellcheck="false" rows="2" data-i18n-placeholder="coder.setup.systemPlaceholder"></textarea>
         <div class="grid2">
           <div>
@@ -348,17 +349,17 @@
             <input type="text" id="setup-verify" placeholder="detected automatically" spellcheck="false" data-i18n-placeholder="coder.setup.verifyPlaceholder">
           </div>
           <div>
-            <label for="setup-verify-retries" title="How many times in a row the project check may fail with the same failing tests before the agent stops asking for fixes and the task is reported as not verified. While the failing tests change, the agent keeps fixing, up to 8 rounds (or this number, when it is higher) or 20 minutes." data-i18n-title="coder.setup.verifyRetriesTitle" data-i18n="coder.setup.verifyRetriesLabel">Fix rounds without progress</label>
+            <label for="setup-verify-retries" title="How many times in a row the project check may fail with the same failing tests before the agent stops asking for fixes and reports that the task does not pass the check. While the failing tests change, the agent keeps fixing, up to 8 rounds (or this number, when it is higher) or 20 minutes." data-i18n-title="coder.setup.verifyRetriesTitle" data-i18n="coder.setup.verifyRetriesLabel">Fix rounds without progress</label>
             <input type="number" id="setup-verify-retries" placeholder="default (2 in a row)" min="1" max="50" step="1" data-i18n-placeholder="coder.setup.verifyRetriesPlaceholder">
           </div>
         </div>
         <div class="checks">
           <label data-i18n="coder.controls.autoApproveLabel"><input type="checkbox" id="setup-auto"> Auto-approve destructive tools</label>
           <label title="Destructive tools report what they would do without touching anything" data-i18n-title="coder.setup.dryTitle" data-i18n="coder.setup.dryLabel"><input type="checkbox" id="setup-dry"> Dry run (nothing is written or executed)</label>
-          <label title="Only bites with auto-approve, which is what it carves an exception out of: file writes go through, shell commands still stop for you." data-i18n-title="coder.setup.interactiveConfirmTitle" data-i18n="coder.setup.interactiveConfirmLabel"><input type="checkbox" id="setup-interactive-confirm"> Still confirm shell commands (with auto-approve)</label>
+          <label title="Works only with auto-approve: file changes go through, shell commands still ask you." data-i18n-title="coder.setup.interactiveConfirmTitle" data-i18n="coder.setup.interactiveConfirmLabel"><input type="checkbox" id="setup-interactive-confirm"> Still confirm shell commands (with auto-approve)</label>
           <label title="File writes are captured as a unified diff instead of being applied. Shell commands and tests still run and can change files. Download the diff from the session toolbar when you are done." data-i18n-title="coder.setup.patchTitle" data-i18n="coder.setup.patchLabel"><input type="checkbox" id="setup-patch"> Patch mode (file edits become a diff)</label>
           <label title="Run no exit-code check at all, even when this project has an obvious one." data-i18n-title="coder.setup.noVerifyTitle" data-i18n="coder.setup.noVerifyLabel"><input type="checkbox" id="setup-no-verify"> Skip verification</label>
-          <label title="Ask the model server for the OpenAI-compatible native tools API. With localm's own server this is not applied and the session says so; it uses grammar-constrained tool calls instead." data-i18n-title="coder.setup.nativeToolsTitle" data-i18n="coder.setup.nativeToolsLabel"><input type="checkbox" id="setup-native-tools"> Native tools API (if the server supports it)</label>
+          <label title="Ask the model server for the OpenAI-compatible native tools API. With LocaLM's own server this is not applied and the session says so; it uses grammar-constrained tool calls instead." data-i18n-title="coder.setup.nativeToolsTitle" data-i18n="coder.setup.nativeToolsLabel"><input type="checkbox" id="setup-native-tools"> Native tools API (if the server supports it)</label>
         </div>
         <div class="actions">
           <button class="btn-primary" id="setup-start" data-i18n="coder.setup.startBtn">Start session</button>
@@ -936,10 +937,7 @@
               <div id="perf-backend-warning" class="key-warn" hidden></div>
               <div id="perf-backend-choice" class="key-warn" hidden></div>
               <div id="perf-backend-hint" class="perf-backend-hint" hidden>
-                <span data-i18n-rich="settings.perf.backendHint">An NVIDIA GPU was detected; the CUDA backend usually performs better than the
-                currently installed Vulkan backend. localm never switches this for you - pick
-                <strong>cuda</strong> under Settings &gt; System &gt; Updates &gt; Inference runtime if you want
-                to try it.</span>
+                <span data-i18n-rich="settings.perf.backendHint">An NVIDIA GPU was detected; the CUDA backend usually performs better than the currently installed Vulkan backend. LocaLM never switches this for you - pick <strong>cuda</strong> under Settings > System > Updates > Inference runtime if you want to try it.</span>
                 <button type="button" id="perf-backend-hint-dismiss" class="btn-secondary" data-i18n="settings.perf.backendHintDismissButton">Dismiss</button>
               </div>
               <!-- label / control / .sub, the same primitive the schema-driven
@@ -951,7 +949,7 @@
               <div data-view-item="r:perf-load">
               <label for="perf-gpu-layers" data-i18n="settings.perf.gpuLayersLabel">GPU layers (running model)</label>
               <input type="number" id="perf-gpu-layers" min="0" max="999" step="1" value="999">
-              <div class="sub" data-i18n="settings.perf.gpuLayersHelp">Model layers to run on the GPU (0-999). 99 lets Auto-size GPU layers from VRAM fit them to free VRAM; 999 puts every layer on the GPU.</div>
+              <div class="sub" data-i18n="settings.perf.gpuLayersHelp">Model layers to run on the GPU (0-999). 99 lets "Auto-size GPU layers from VRAM" fit them to free VRAM; 999 puts every layer on the GPU.</div>
               <label for="perf-ctx" data-i18n="settings.perf.ctxLabel">Starting context window (running model)</label>
               <input type="range" id="perf-ctx" min="512" max="32768" step="512" value="4096">
               <!-- Content is fully owned by settings-perf.js's syncPerfCtxHelp() (a text
@@ -965,10 +963,7 @@
               <div id="perf-gpu-select-row" data-view-item="r:perf-main-gpu" hidden>
                 <label for="perf-main-gpu" data-i18n="settings.perf.mainGpuLabel">Main GPU</label>
                 <select id="perf-main-gpu"></select>
-                <div class="sub" data-i18n="settings.perf.mainGpuHelp">GPU for HuggingFace models, the embedder, the
-                vision projector, localm's own ComfyUI and native music; a GGUF chat model spreads over every GPU
-                unless Split across GPUs names some. With none chosen each of these picks its own.
-                Saves immediately; applies on the next model load.</div>
+                <div class="sub" data-i18n="settings.perf.mainGpuHelp">GPU for HuggingFace models, the embedder, the vision projector, LocaLM's own ComfyUI and native music; a GGUF chat model spreads over every GPU unless Split across GPUs names some. With none chosen each of these picks its own. Saves immediately; applies on the next model load.</div>
               </div>
               <div id="perf-gpu-split-row" data-view-item="r:perf-gpu-split" hidden>
                 <label data-i18n="settings.perf.splitLabel">Split across GPUs</label>
@@ -1182,12 +1177,7 @@
             <section class="card settings-section" id="sec-instances" data-group="server" data-view-item="c:sec-instances" data-sec-label="Other running instances">
               <div class="card-head"><span class="ic cat-ic cat-cyan" data-icon="folder"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.instances.title">Other running instances</h3></div></div>
-              <div class="sub" data-i18n-rich="settings.instances.help">Every LocaLM you start advertises itself, so other launches can find it instead of
-              double-loading a model. This lists every one running on this machine right now (the
-              server behind this page is not shown here - use Server controls above for that). A
-              server started from a different LocaLM install keeps its own data folder, so it is
-              listed as <b>other install</b> and has to be stopped from that install. A server of
-              another install is found only on localm's usual ports (8642 to 8741, and 11434).</div>
+              <div class="sub" data-i18n-rich="settings.instances.help">Every LocaLM you start advertises itself, so other launches can find it instead of double-loading a model. This lists every one running on this machine right now (the server behind this page is not shown here - use Server controls above for that). A server started from a different LocaLM install keeps its own data folder, so it is listed as <b>other install</b> and has to be stopped from that install. A server of another install is found only on LocaLM's usual ports (8642 to 8741, and 11434).</div>
               <div id="instances-list"></div>
             </section>
 
@@ -1280,7 +1270,7 @@
             <section class="card settings-section" id="sec-feedback" data-group="system" data-view-item="c:sec-feedback" data-sec-label="Feedback">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="chat"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.feedback.title">Feedback</h3></div></div>
-              <div class="sub" data-i18n="settings.feedback.help">Tell us what you think, or ask a question. Only your text, the localm version and any files you attach are included, with no diagnostics, log, settings or chat content. Before anything is sent you see the whole text and confirm it.</div>
+              <div class="sub" data-i18n="settings.feedback.help">Tell us what you think, or ask a question. Only your text, the LocaLM version and any files you attach are included, with no diagnostics, log, settings or chat content. Before anything is sent you see the whole text and confirm it.</div>
               <textarea id="feedback-text" rows="4" maxlength="50000" placeholder="My feedback" aria-label="Feedback" data-i18n-aria-label="settings.feedback.title" data-i18n-placeholder="settings.feedback.placeholder"></textarea>
               <div id="feedback-attach" class="bug-attach">
                 <div class="actions">
@@ -1362,8 +1352,7 @@
             <section class="card settings-section" id="sec-changelog" data-group="system" data-view-item="c:sec-changelog" data-sec-label="Changelog">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="clock"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.changelog.title">Changelog</h3></div></div>
-              <div class="sub" data-i18n="settings.changelog.help">See what changed in each localm release - the full version
-              history, newest first.</div>
+              <div class="sub" data-i18n="settings.changelog.help">See what changed in each LocaLM release - the full version history, newest first.</div>
               <div class="actions">
                 <button class="btn-secondary" id="changelog-show" data-i18n="settings.changelog.showButton">Show changelog</button>
               </div>
@@ -1391,8 +1380,7 @@
               <div class="update-subsection" id="app-update-block" data-view-box hidden>
                 <div data-view-item="c:app-update">
                 <h4 class="update-sub-head" data-i18n="settings.update.appSubHead">App update</h4>
-                <div class="sub" data-i18n="settings.update.appHelp">Check for a newer localm build. You always start it - localm
-                never updates itself. Most updates apply with just a restart.</div>
+                <div class="sub" data-i18n="settings.update.appHelp">Check for a newer LocaLM build. You always start it - LocaLM never updates itself. Most updates apply with just a restart.</div>
                 <div class="actions">
                   <button class="btn-secondary" id="update-check" data-i18n="settings.update.checkButton">Check for updates</button>
                   <button class="btn-secondary" id="update-versions" data-i18n="settings.update.versionsButton">Choose a version</button>
@@ -1467,7 +1455,7 @@
                    or such a result exists (GET /api/update/parts). -->
               <div class="update-subsection" id="app-parts-block" data-view-with="c:app-update" hidden>
                 <h4 class="update-sub-head" data-i18n="settings.parts.subHead">Installed parts</h4>
-                <div class="sub" id="update-parts-help" data-i18n="settings.parts.help">Some parts of this install are not at the installed localm version. Repair brings each one to it, then restarts.</div>
+                <div class="sub" id="update-parts-help" data-i18n="settings.parts.help">Some parts of this install are not at the installed LocaLM version. Repair brings each one to it, then restarts.</div>
                 <ul id="update-parts-list" class="sub"></ul>
                 <div class="sub" id="update-parts-steps-head" data-i18n="settings.parts.lastSteps" hidden>Last updates:</div>
                 <ul id="update-parts-steps" class="sub"></ul>
@@ -1482,7 +1470,7 @@
               <div class="update-subsection" id="app-integrity-block" data-view-box>
                 <div data-view-item="c:app-integrity">
                 <h4 class="update-sub-head" data-i18n="settings.integrity.subHead">Integrity</h4>
-                <div class="sub" data-i18n="settings.integrity.help">Compares localm's files with the list of the installed release. Repair writes the differing files again from the signed release; Keep my changes stops reporting them.</div>
+                <div class="sub" data-i18n="settings.integrity.help">Compares LocaLM's files with the list of the installed release. Repair writes the differing files again from the signed release; Keep my changes stops reporting them.</div>
                 <div class="sub" id="integrity-status" role="status" aria-live="polite" data-i18n="settings.integrity.notChecked">Not checked yet.</div>
                 <ul id="integrity-list" class="sub"></ul>
                 <div class="actions">
@@ -1560,10 +1548,7 @@
                 <label for="runtime-tag" data-i18n="settings.runtime.buildLabel">Build</label>
                 <input type="text" id="runtime-tag" style="max-width:min(340px,100%)"
                        placeholder="blank = the build that applies now" data-i18n-placeholder="settings.runtime.tagPlaceholder">
-                <div class="sub" data-i18n-rich="settings.runtime.tagHelp">Optional. A llama.cpp release tag such as
-                <code>b10355</code> installs exactly that build and pins it;
-                <code>default</code> returns to the build localm ships and confirmed, and
-                <code>latest</code> tracks upstream's newest, which localm has not tested.</div>
+                <div class="sub" data-i18n-rich="settings.runtime.tagHelp">Optional. A llama.cpp release tag such as <code>b10355</code> installs exactly that build and pins it; <code>default</code> returns to the build LocaLM ships and confirmed, and <code>latest</code> tracks upstream's newest, which LocaLM has not tested.</div>
                 <!-- The action row sits BELOW the two controls, unlike the App update
                      block above, because unlike that one it ACTS ON them: the primary
                      button's label is computed from whatever is selected here, so a

@@ -643,6 +643,86 @@ class TestSelectorNumbering:
         assert [(d["index"], d["slot"]) for d in devices] == [(1, 0), (2, 1)]
 
 
+@pytest.fixture
+def runtime(monkeypatch, _fresh_probe_state):
+    """The llama.cpp runtime of a PC without torch: ``.names`` its libraries, ``.cards``
+    what it lists (None: no answer), ``.asked`` how often it was asked, ``.now`` the time."""
+    from types import SimpleNamespace
+    out = SimpleNamespace(names=["ggml-cuda.dll"], cards=_llama_cards(), asked=0, now=1000.0)
+
+    def ask():
+        out.asked += 1
+        return out.cards
+    for name in ("CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(discover, "_native_backend_ggml_names", lambda: out.names)
+    monkeypatch.setattr(discover, "_runtime_device_registry", ask)
+    monkeypatch.setattr(discover.time, "monotonic", lambda: out.now)
+    out.read = lambda **kw: [(d["index"], d["pci_bus_id"], d.get("numbering"))
+                             for d in _probe([], torch_present=False, **kw)]
+    return out
+
+
+BY_SLOT = [(0, 0x10), (1, 0x20), (2, 0x30)]
+
+
+class TestNumbersOfTheCudaRuntime:
+    """Without torch the numbers a person sees are those the CUDA runtime counts by."""
+
+    @pytest.mark.parametrize("torch_present", [True, False])
+    def test_each_card_has_the_number_of_the_runtime(self, runtime, torch_present):
+        readings = _probe([], torch_present=torch_present)
+        assert [(d["index"], d["pci_bus_id"], d["name"]) for d in readings] == \
+            [(0, 0x20, "card20"), (1, 0x30, "card30"), (2, 0x10, "card10")]
+        assert not any(map(discover._own_numbering, readings))
+        with _box(readings, _llama_cards()):
+            devices, reason = discover.gguf_split_devices({"gpu_split_indices": [0, 2]}, gpus=readings)
+        assert reason == "" and [(d["slot"], d["name"]) for d in devices] == [(0, "card20"), (2, "card10")]
+
+    def test_the_runtime_is_asked_once(self, runtime):
+        first = runtime.read()
+        runtime.now += 10_000
+        assert runtime.read() == first and runtime.asked == 1
+
+    def test_a_runtime_without_an_answer_marks_the_numbers_and_is_asked_again_later(self, runtime):
+        cards, runtime.cards = runtime.cards, None
+        locked = [(*c, discover.GPU_NUMBERING_NVIDIA_SMI) for c in BY_SLOT]
+        assert runtime.read() == locked
+        runtime.now += 30
+        assert runtime.read() == locked and runtime.asked == 1
+        runtime.cards, runtime.now = cards, runtime.now + 31
+        assert [c[1] for c in runtime.read()] == _LLAMA_BUSES and runtime.asked == 2
+
+    @pytest.mark.parametrize("change", ["CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER"])
+    def test_another_environment_is_asked_for_anew(self, runtime, monkeypatch, change):
+        runtime.read()
+        monkeypatch.setenv(change, "PCI_BUS_ID" if change.endswith("ORDER") else "1,2")
+        runtime.cards = [dict(c, index=n) for n, c in enumerate(sorted(
+            runtime.cards, key=lambda c: c["device_id"]))]
+        assert [c[:2] for c in runtime.read()] == BY_SLOT and runtime.asked == 2
+
+    def test_a_card_cuda_does_not_show_is_left_out(self, runtime):
+        runtime.cards = runtime.cards[:2]
+        assert [c[:2] for c in runtime.read()] == [(0, 0x20), (1, 0x30)]
+
+    @pytest.mark.parametrize("ids", [["0000:10:00.0"] * 3, [None, "0000:20:00.0", "0000:30:00.0"],
+                                     ["0000:41:00.0", "0000:42:00.0", "0000:43:00.0"]])
+    def test_cards_that_cannot_be_told_apart_by_slot_are_never_matched_by_size(self, runtime, ids):
+        runtime.cards = [dict(c, device_id=i) for c, i in zip(runtime.cards, ids, strict=True)]
+        assert runtime.read() == [(*c, discover.GPU_NUMBERING_NVIDIA_SMI) for c in BY_SLOT]
+
+    @pytest.mark.parametrize("names, cards", [(["ggml-vulkan.dll"], None), (["ggml-cpu.dll"], None),
+                                              (["ggml-cuda.dll"], [])])
+    def test_without_cuda_cards_in_the_runtime_nothing_changes(self, runtime, names, cards):
+        runtime.names, runtime.cards = names, cards
+        assert runtime.read() == [(*c, None) for c in BY_SLOT]
+        assert runtime.asked == ("ggml-cuda.dll" in names)
+
+    def test_one_card_asks_nobody(self, runtime):
+        one = [{"index": 0, "pci_bus_id": 0x10}]
+        assert discover._nvidia_smi_numbering(one, False) == one and runtime.asked == 0
+
+
 class TestBackendLoad:
     """GgufBackend sizes and loads a model over the chosen GPUs and hands the
     worker exactly those devices and layer counts."""

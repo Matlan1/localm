@@ -742,6 +742,18 @@ test("a stopped run in the history says so and keeps its text", async () => {
   assert.ok(view.querySelector(".job-state.st-stopped"));
 });
 
+test("the words on the turn limit of a coder job are the page's, the answer stays as it is", async () => {
+  const said = "This task used all 50 turns of its turn limit, so localm ended it. Split it into smaller jobs.";
+  const env = makeEnv({ results: [{ result_id: "r4", status: "ok", output: `[turn limit: ${said}]\n\nlocalm pull is what I ran`,
+                                    error: null, started: 1700000000, finished: 1700000180 }] });
+  env.win.pageText = (text) => `<<${text}>>`;
+  const { button, view } = await openJobs(env);
+  button("results").click();
+  await settle();
+  await settle();
+  assert.equal(view.querySelector("pre.job-log").textContent, `[turn limit: <<${said}>>]\n\nlocalm pull is what I ran`);
+});
+
 test("a run whose tests fail is shown red, with its answer", async () => {
   const red = { result_id: "r3", status: "tests fail", output: "[tests fail: test_add]", error: null,
                 started: 1700000000, finished: 1700000180 };

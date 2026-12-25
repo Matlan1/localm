@@ -833,7 +833,7 @@ class CoderSession:
                     cwd, str(call.args.get("pattern", "")),
                     str(call.args.get("replacement", "")),
                     str(call.args.get("glob") or "**/*"),
-                    restricted=restricted)
+                    restricted=restricted, allowed=asker._scope_filter())
             path_arg = call.args.get("path", "")
             if not path_arg or call.name not in ("write_file", "edit_file", "patch_file"):
                 return None

@@ -122,11 +122,26 @@ def _wait_for(path, seconds=60):
     return path.read_text(encoding="utf-8")
 
 
+def _wait_until_unlisted(pid, seconds=30):
+    """Wait until the system no longer lists the ended process *pid*."""
+    deadline = time.monotonic() + seconds
+    while pid in procs._table():
+        assert time.monotonic() < deadline, f"the ended process {pid} is still listed"
+        time.sleep(0.02)
+
+
 def _left(folder):
-    """The key of the program a server left behind."""
+    """The key of the program a server left behind, once its starter is gone."""
     key = procs.key_of(int(_wait_for(folder / "left")))
     assert key is not None, "the program the server left is not running"
+    if sys.platform == "win32":
+        _wait_until_unlisted(procs._table()[key[0]][0])
     return key
+
+
+def _record_nothing(monkeypatch, server):
+    """Keep what *server* starts from now on unknown to its process tree."""
+    monkeypatch.setattr(server, "_record_descendants", lambda: None)
 
 
 def _gone(key, seconds=10.0):
@@ -178,6 +193,7 @@ class _Orphan:
         finally:
             go.stdin.close()
             go.wait(timeout=30)
+        _wait_until_unlisted(go.pid)
         assert self.root and self.key
 
 
@@ -446,6 +462,7 @@ def test_where_sessions_decide_a_program_in_a_session_of_its_own_stays(tmp_path,
 def test_a_restart_reads_nothing_and_keeps_what_was_left(tmp_path, monkeypatch):
     server = MCPServer.from_spec("s", _spec(tmp_path, "crash"), tmp_path)
     server.start()
+    _record_nothing(monkeypatch, server)
     left = None
     try:
         assert not server.call_tool("go", {}).ok
@@ -488,11 +505,9 @@ def test_an_exit_reads_once_for_all_servers(tmp_path, monkeypatch):
 
 def test_stop_names_what_it_could_not_read_and_the_log_does_not(tmp_path, monkeypatch,
                                                                 capsys, caplog):
-    # The server's processes are not recorded while the reply is awaited: what is left
-    # stays unknown to its tree however long the call takes.
-    monkeypatch.setattr(mcp_mod, "_RECORD_EVERY", float("inf"))
     server = MCPServer.from_spec("s", _spec(tmp_path), tmp_path)
     server.start()
+    _record_nothing(monkeypatch, server)
     left = None
     try:
         assert server.call_tool("go", {}).ok

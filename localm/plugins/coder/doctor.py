@@ -297,10 +297,17 @@ def check_verify(work_dir: Path, verify_cmd=None, *,
 
 def check_syntax() -> Check:
     """Can the tree-sitter syntax check be loaded?"""
+    from . import grammars
+    from .languages.queries import QUERIES
     from .syntaxcheck import tree_sitter_problem
     problem = tree_sitter_problem()
     if problem:
         return Check("syntax", WARN, problem)
+    broken = [key for key in QUERIES for which in ("definitions", "values", "calls")
+              if grammars.query(key, which) is None]
+    if broken:
+        return Check("syntax", WARN, "find_references sees no declarations or calls in: "
+                     + ", ".join(dict.fromkeys(broken)))
     return Check("syntax", OK, "the tree-sitter syntax check loads")
 
 

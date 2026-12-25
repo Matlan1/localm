@@ -19,7 +19,7 @@ import pytest
 
 from localm.audit import SessionMode
 from localm.plugins.coder import indexer
-from localm.plugins.coder.indexer import ProjectMap, _extract_call_sites, _extract_symbols
+from localm.plugins.coder.indexer import ProjectMap, _extract_symbols
 
 RUST = b"pub fn add(a: i32, b: i32) -> i32 { a + b }\nfn main() { add(1, 2); }\n"
 ODD = "caf\udce9"     # the byte E9 in a file name, as Python reads it on Linux
@@ -154,13 +154,14 @@ def test_a_saved_map_with_names_that_are_no_text_is_not_used(tmp_path):
     assert ProjectMap.load_cached_and_reconcile(tmp_path, cache) is None
 
 
-def test_a_map_saved_by_an_earlier_version_is_not_used(tmp_path):
+@pytest.mark.parametrize("version", [1, 2])
+def test_a_map_saved_by_an_earlier_version_is_not_used(tmp_path, version):
     (tmp_path / "main.rs").write_bytes(RUST)
     cache = tmp_path / ".cache" / "map.json"
     ProjectMap.build(tmp_path, cache_path=cache)
     assert ProjectMap.load_cached_and_reconcile(tmp_path, cache) is not None
     data = json.loads(cache.read_text(encoding="utf-8"))
-    data["version"] = 1
+    data["version"] = version
     cache.write_text(json.dumps(data), encoding="utf-8")
     assert ProjectMap.load_cached_and_reconcile(tmp_path, cache) is None
 
@@ -170,9 +171,8 @@ def test_a_map_saved_by_an_earlier_version_is_not_used(tmp_path):
     "pub(crate) fn run() {}", "pub(in crate::a) fn run() {}", "const fn run() {}",
     "pub unsafe fn run() {}", 'pub unsafe extern "C" fn run() {}', "extern fn run() {}",
 ])
-def test_every_form_of_a_rust_function_is_a_definition_and_no_call(line):
+def test_every_form_of_a_rust_function_is_a_definition(line):
     assert _extract_symbols(line + "\n", "rust") == ["run"]
-    assert _extract_call_sites(line + "\n    run();\n", "rust") == [("run", 2)]
 
 
 @pytest.mark.parametrize("word", ["async", "const", "unsafe", "extern"])
@@ -206,6 +206,22 @@ SOURCES = {
     ".lua": ("function one() end\n", ["one"]),
     ".sh": ("function one() { :; }\ntwo() { :; }\n", ["one"]),
     ".bash": ("function one() { :; }\n", ["one"]),
+    ".pyi": ("def one() -> None: ...\nclass Two: ...\n", ["one", "Two"]),
+    ".mjs": ("export function one() {}\n", ["one"]),
+    ".cjs": ("function one() {}\n", ["one"]),
+    ".mts": ("export class One {}\n", ["One"]),
+    ".cts": ("function one() {}\n", ["one"]),
+    ".h": ("int one(void);\n", []),
+    ".cc": ("class One {};\n", ["One"]),
+    ".cxx": ("class One {};\n", ["One"]),
+    ".hpp": ("class One {};\n", ["One"]),
+    ".hh": ("class One {};\n", ["One"]),
+    ".hxx": ("class One {};\n", ["One"]),
+    ".kts": ("class One\n", ["One"]),
+    ".fs": ("let one x = x\n", []),
+    ".rake": ("def one\nend\n", ["one"]),
+    ".gemspec": ("def one\nend\n", ["one"]),
+    ".scala": ("class One\n", ["One"]),
 }
 
 

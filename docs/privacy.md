@@ -129,7 +129,7 @@ when, and with which models.
 | `activity/` | Work that is running, such as a download, and the id of the key that started it. In privacy mode the entry goes when the work ends, unless **Keep diagnostics** is on. |
 | `run/` | The running server, locks, and the address and job id of a running [private ComfyUI job](#when-comfyui-makes-the-media) |
 | `cache/` | Downloads, compiled code for your graphics card, converted music models |
-| `coder-hook-trust.json`, `coder-job-choices.json` | Which projects you trust, and your answers about background jobs |
+| `coder-hook-trust.json`, `coder-job-choices.json`, `coder-schedule-choices.json` | Which projects you trust, and your answers about background jobs and about jobs the coding agent schedules, with the folders they are for |
 | `launcher.json` | Your last choices in the launcher window, with the model and the project folder for the coding agent |
 | `gallery_index/` | Which key made each kept image, song or video |
 | `comfy-launched-*.json`, `comfy-launch-*.log` | For a ComfyUI that LocaLM started: its address, process and command line, and everything it prints |
@@ -151,7 +151,7 @@ Outside privacy mode:
 |---|---|
 | Log of the session | `sessions/` |
 | The session itself, to continue it. It includes what the Coder page showed: your messages, the replies, and each step with its output and the lines of files it changed. With an online model, this includes what was sent and received. | `checkpoints/`, the last 5 finished ones per project |
-| Lessons from earlier sessions, if **Coder episodic memory** is on. Until a lesson is made, the task, changes and errors it is made from. | `coder/episodes/`, `coder/pending_lessons/` |
+| Lessons from earlier sessions, if **Coder learns from earlier sessions** is on. Until a lesson is made, the task, changes and errors it is made from. | `coder/episodes/`, `coder/pending_lessons/` |
 | A map of the project's files | `checkpoints/` |
 | The list of projects you worked in. **Remember projects you have coded in** turns it off. | `coder-projects.json` |
 | Finished lines of a file whose writing was cut off | `coder/kept/`, until the file is written. Leftovers older than 7 days are deleted the next time a write is cut off. You can delete the folder yourself. |

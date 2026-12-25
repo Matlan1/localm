@@ -312,7 +312,7 @@ def test_an_update_says_that_the_card_has_no_driver(prepare, monkeypatch, tmp_pa
     monkeypatch.setattr(hwdetect, "detect", lambda *a: Detection(driverless=["nvidia"]))
     _part, out, _fetched = prepare(_plan(away="cuda"), {"cpu": True})
     assert out["kept"][0]["why"] == updater_runtime.NO_DRIVER
-    assert out["notes"] == ["kept the cuda runtime b1: Windows has no working driver for its graphics card. "
+    assert out["notes"] == [f"kept the cuda runtime b1: {updater_runtime.NO_DRIVER}. "
                             "Once it has one: localm setup-llama --backend cuda --force"]
     monkeypatch.setattr(updater_runtime, "plan", lambda *a: {
         "backend": "cuda", "current": "b1", "card_back": updater_runtime.NO_DRIVER})

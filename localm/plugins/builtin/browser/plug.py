@@ -136,13 +136,10 @@ def _settings() -> dict:
         cfg = load_config()
     except Exception:
         cfg = {}
-    custom = bool(cfg.get("browser_custom_domain_rules", False))
     engine = str(cfg.get("browser_engine", "bundled") or "bundled")
     return {
         "headless": bool(cfg.get("browser_headless", True)),
         "engine": engine if engine in ("bundled", "system") else "bundled",
-        "deny": list(cfg.get("browser_deny") or []) if custom else [],
-        "allow": list(cfg.get("browser_allow") or []) if custom else [],
     }
 
 
@@ -175,8 +172,6 @@ async def open_browser(req: OpenRequest, request: Request):
                 sid,
                 headless=cfg["headless"],
                 engine=cfg["engine"],
-                extra_deny=cfg["deny"],
-                extra_allow=cfg["allow"],
                 on_frame=lambda data: job.push({"type": FRAME_EVENT, "data": data}),
             )
             live.start()

@@ -26,7 +26,7 @@ from ..parser import (
     names_a_tool_as_command, split_response, strip_orphan_closers, strip_tool_calls, unfinished_call,
 )
 from ..tools import ToolResult
-from ..tools.base import FAILED, NOT_RUN, because
+from ..tools.base import DECLINED, FAILED, NOT_RUN, because
 from ..backends.http import CoderServerError, CoderServerLostError
 from localm.inference.backends.base import ContextCapacityExceededError
 from localm.textguard import written_out
@@ -40,6 +40,7 @@ from .. import project_checks
 from .. import run_baseline as _run_baseline
 from ..hooks import Objections
 from ..session_tests import is_code
+from ..left_open import Place, Source, in_short, open_places, question
 from ..run_end import FINISHED, Facts, RunEnd, Said, broken_answer, changed_after_failing, decide, no_run_order, order_after, reason
 from ..run_end import NOT_FINISHED, TESTS_FAIL, named_order
 from .constants import (
@@ -85,8 +86,8 @@ _RE_POLITE_VERB = re.compile(
     r"\s+(?=([a-z]+)\b)", re.IGNORECASE)
 _RE_NO_TOOL_NEEDED = re.compile(r"\s*\[no tool needed\][ \t]*", re.IGNORECASE)
 _RUN_WORDS = frozenset({"run", "rerun", "execute"})
-# "[file not needed]" at the start of a line or a sentence, outside a code block.
-_RE_NOT_NEEDED = re.compile(r"(?:^[ \t>]*|(?<=[.!?]) )[*_]*\[file not needed\][*_]*[ \t]*",
+# "[not needed]" at the start of a line or a sentence or behind "[no tool needed]", outside a code block.
+_RE_NOT_NEEDED = re.compile(r"(?:^[ \t>]*|(?<=[.!?]) |(?<=\[no tool needed\])[ \t]*)[*_]*\[(?:file )?not needed\][*_]*[ \t]*",
                             re.IGNORECASE | re.MULTILINE)
 _RE_REASONING = re.compile(r"\A\s*<think>.*?</think>\s*", re.DOTALL)
 _RUNNING_WORDS = frozenset({"running", "rerunning", "executing"})
@@ -118,12 +119,12 @@ _MAX_RUN_REQUEST = 400
 # A tag this harness puts at the start of its own re-prompts.
 _RE_HARNESS_TAG = re.compile(
     r"\s*\[(?:no tool call|nothing written|code not written|tool-call format"
-    r"|unfinished|self-verification|unverified code|plan not submitted"
+    r"|unfinished|not scheduled|self-verification|unverified code|plan not submitted"
     r"|not verified|code review)\]", re.IGNORECASE)
 
 
 def without_not_needed(text: str) -> tuple[str, bool]:
-    """*text* without its ``[file not needed]`` marker, and whether it had one. A
+    """*text* without its ``[not needed]`` marker, and whether it had one. A
     marker in the model's reasoning, after the first code fence or in the middle of
     a sentence is none."""
     start = found.end() if (found := _RE_REASONING.match(text)) else 0
@@ -972,6 +973,7 @@ class _LoopMixin:
         _refused_quotations: list
         _answered_with_example: set
         _typed_now: str
+        _read_outside: bool
         _force_not: frozenset
 
         def _ask_if_request_open(self, refused: str = "") -> bool | None: ...
@@ -1165,6 +1167,7 @@ class _LoopMixin:
         """
         self._last_user_request = message
         self._add_user_with_plan_note(message)
+        self._same_task = True             # see _start_run_record
         return self._with_kept_report(self._loop(interactive=interactive))
 
     def may_keep_fixing(self) -> bool:
@@ -1363,7 +1366,10 @@ class _LoopMixin:
                                      for f in self._written_files(keep_gone=True)}
         self._refused_tests = {}
         self._cut_in_run = set()           # see _never_written
-        self._asked_files = self._files_not_needed = ()   # see _note_not_needed
+        if not self.__dict__.pop("_same_task", False) or "_questions" not in self.__dict__:
+            self._refused_edits = {}       # see left_open.refused_edits
+            self._questions = []           # the places of each question, see _note_not_needed
+            self._not_needed = set()
         self._review_partial = ""          # what the newest review did not read
         self._hook_objections = Objections(self.cwd)
         self._session_tests.reset()
@@ -1436,7 +1442,7 @@ class _LoopMixin:
                              verify_checked_at=self._write_total(),
                              partial_notice_count=0, partial_notice_cap_announced=False,
                              nocall_escalation=0, nocall_declined=False, tool_calls_made=0,
-                             nocall_response="", code_nudged=False, code_forced=False, code_reminded=0,
+                             nocall_response="", job_asked=False, code_nudged=False, code_forced=False, code_reminded=0,
                              announce_nudged=False, verify_answer="",
                              possible_write=False, announced_step="", acted=False, spoke=False,
                              faults={},   # what is wrong with each reply without a call, by its text
@@ -2821,7 +2827,7 @@ class _LoopMixin:
         if not attempt:
             gated = self._refuse_weakened_tests(response, interactive, st)
             if gated is None:
-                gated, response = self._run_missing_file_gate(response, interactive, st)
+                gated, response = self._run_left_open_gate(response, interactive, st)
             if gated is None:
                 gated = self._run_scratch_gate(response, interactive, st)
             tests_asked = False
@@ -2982,7 +2988,7 @@ class _LoopMixin:
         # request that needs a tool.
         if self._plan_owed(request, response, st):
             return self._plan_not_submitted(response, interactive, st)
-        offered = st.nocall_escalation >= 1 or st.code_nudged
+        offered = st.nocall_escalation >= 1 or st.code_nudged or st.job_asked
         marker = _RE_NO_TOOL_NEEDED.match(response)
         if marker is not None and (self._change_still_owed(request, st)
                                    or self._tool_demanded(request, st)):
@@ -2999,7 +3005,7 @@ class _LoopMixin:
             # The marker with no answer after it: an imperative request keeps
             # climbing the ladder, anything else is answered by the reply the
             # nudge was sent for.
-            if demands_action(request) and not st.code_nudged:
+            if demands_action(request) and not (st.code_nudged or st.job_asked):
                 declined = None
             else:
                 st.nocall_declined = True
@@ -3198,8 +3204,8 @@ class _LoopMixin:
 
         Four cases:
 
-        * the request asks for something regular, no job was set up, and the reply sends
-          the user to the system's own scheduler: the agent is told once which tool does it;
+        * the request asks for something regular and no job was set up (:meth:`_job_hint`):
+          the agent is told once which tool does it;
         * in a run nobody answers, a short question while a change is still owed:
           the agent is told once to find out for itself, and a second question
           stands as the answer;
@@ -3216,11 +3222,8 @@ class _LoopMixin:
         the final answer when the run ends with the case still open (it is then
         reported as not finished), or ``""``."""
         turns_left = self._task_turns_left() and not self.plan_mode
-        hint = (self.schedules.after_answer(response)
-                if turns_left and getattr(self, "schedules", None) is not None else None)
+        hint = self._job_hint(response, st) if turns_left else ""
         if hint:
-            self._audit.notice("system_scheduler_named",
-                               "the answer sends the user to the system's scheduler")
             self._add_assistant(response)
             self._add_user(hint)
             self._emit("info", text="LocaLM schedules jobs itself - asking the agent to set one up")
@@ -3320,6 +3323,18 @@ class _LoopMixin:
                 return (f'\n\n[not finished: the run ended on "{announced}" and '
                         "that step was never taken]")
         return ""
+
+    def _job_hint(self, response: str, st) -> str:
+        """What the agent is told once when it answers with *response* although the regular work asked
+        for has no job (``schedules.after_answer``), or ""."""
+        schedules = getattr(self, "schedules", None)
+        hint = schedules.after_answer(response, _asks_a_question(response)) if schedules is not None else ""
+        if hint:
+            st.job_asked = True
+            if not _RE_NO_TOOL_NEEDED.fullmatch(response.strip()):
+                st.nocall_response = response
+            self._audit.notice("not_scheduled", "regular work was asked for and no job is set up")
+        return hint or ""
 
     def _change_still_owed(self, request: str, st) -> bool:
         """True when *request* tells the agent to change the project (an
@@ -3601,11 +3616,13 @@ class _LoopMixin:
         if self._user_stopped:
             return response
         red = Said(said, tests=[said], old=False, stale=False)
-        self._run_end = decide(Facts(red=old.facts.red or (red,)) if tests else Facts(broke_off=said))
+        self._run_end = decide(Facts(red=old.facts.red or (red,), left=old.facts.left) if tests
+                               else Facts(broke_off=said, left=old.facts.left))
         self._last_run_ok = self._run_end.ok
         if old.notes():
             response = response.replace(old.notes(), "")
-        return response + (self._run_end.notes() or f"\n\n[not finished: {said}]")
+        notes = self._run_end.notes() or f"\n\n[not finished: {said}]"
+        return response + (notes if said in notes or tests else notes.replace("not finished: ", f"not finished: {said}; ", 1))
 
     def _run_facts(self, st) -> Facts:
         """What the run recorded, for ``run_end.decide``."""
@@ -3641,6 +3658,7 @@ class _LoopMixin:
         asks = _is_question(request.rstrip(" ?!\n")) and not demands_action(request)
         acted = bool(answer and ((st.acted or st.plan_submitted or tests.last_run) and not asks
                                  or answer == "empty" and st.spoke))
+        left = [p for p in self._open_edits() if p.sure and p.key not in self._not_needed]
         return Facts(self._broke_off, self._user_stopped, ", ".join(denied),
                      tuple(dict.fromkeys(red)),
                      tuple(sorted(tests.deleted() - set(self.created_and_deleted_files()))),
@@ -3649,8 +3667,10 @@ class _LoopMixin:
                          self._last_user_request or "", st),
                      passed, "" if passed else self._why_not_tested(changed),
                      tuple(f for f in tests.weakened() if (self.cwd / f).is_file()),
-                     tuple(f for f in self._never_written() if f not in self._files_not_needed),
-                     answer, delivered, acted)
+                     tuple(f for f in self._never_written() if Place(f).key not in self._not_needed),
+                     answer, delivered, acted,
+                     in_short(left), any(map(self._was_asked, left)),
+                     self.schedules.missing() if getattr(st, "job_asked", False) and not st.nocall_declined else "")
 
     def _why_not_tested(self, changed: list[str]) -> str:
         """Why the tests are not known to pass, "" when none of the *changed* files
@@ -4415,34 +4435,59 @@ class _LoopMixin:
                 if key in self.__dict__.get("_cut_in_run", ()) and kept.target is not None
                 and not (self.cwd / key).exists()]
 
-    def _note_not_needed(self, reply) -> None:
-        """Remember that *reply* calls the files the model was asked about not needed."""
-        if self.__dict__.get("_asked_files") and without_not_needed(str(reply))[1]:
-            self._files_not_needed = self._asked_files
+    def _open_edits(self) -> list[Place]:
+        """Where edits of a refused ``edit_files`` call are still not made. None where nothing
+        is written: plan mode, dry run, patch mode."""
+        if self.plan_mode or self.dry_run or self.patch_mode:
+            return []
+        return open_places(self.cwd, self.__dict__.get("_refused_edits") or {})
 
-    def _run_missing_file_gate(self, response, interactive, st):
-        """Asks about all files of :meth:`_never_written` in one message, once per task
-        however many there are. ``[file not needed]`` in a reply after that settles them
+    def _left_open(self) -> list[Source]:
+        """What this run has begun and not made, one source for each kind, with its places
+        as they are now and without those the model called not needed."""
+        edits = self._open_edits() if self._predone_checks_apply() else []
+        kinds = (Source("For these files your write_file was cut off and the file does not exist. Write the rest:",
+                        [Place(path) for path in self._never_written()]),
+                 Source("These edits were refused together with others and never made. The places still have their old text:",
+                        [p for p in edits if p.sure]),
+                 Source("These belong to refused edits too and may be done in another way. Look whether each is done, and "
+                        "leave the same text alone where it belongs to something else:", [p for p in edits if not p.sure]))
+        left = [Source(says, [p for p in places if p.key not in self._not_needed]) for says, places in kinds]
+        return [source for source in left if source.places]
+
+    def _was_asked(self, place: Place) -> bool:
+        """True when a question of this task named *place*."""
+        return any(place.key in asked for asked in self._questions)
+
+    def _note_not_needed(self, reply) -> None:
+        """Remember that *reply* calls what stood in the last question not needed."""
+        if self.__dict__.get("_questions") and without_not_needed(str(reply))[1]:
+            self._not_needed |= self._questions[-1]
+
+    def _run_left_open_gate(self, response, interactive, st):
+        """Asks about everything of :meth:`_left_open` in one message, once per run
+        however much there is, and about no place twice in a task. A missing job
+        (:meth:`_job_hint`) stands in the same message. ``[not needed]`` in a reply after that settles it
         (:func:`without_not_needed`); the marker is taken off, and a final answer that
         was nothing else becomes the answer the question was sent for.
 
         Returns ``(gated, response)``: *gated* as from the other gates, and the reply
         without the marker."""
-        missing = self._never_written()
-        if missing and getattr(st, "missing_asked", False):
-            self._asked_files = tuple(missing)
+        left = self._left_open()
+        if getattr(st, "left_open_asked", False):
             self._note_not_needed(response)
-            return None, without_not_needed(response)[0] or st.missing_answer
-        if not missing or not self._task_turns_left():
+            text, marked = without_not_needed(response)
+            return None, text or st.answer_before if left or marked else response
+        left = [Source(says, new) for says, places in left
+                if (new := [p for p in places if not self._was_asked(p)])]
+        if not left or not self._task_turns_left():
             return None, response
-        st.missing_asked, st.missing_answer = True, response
-        names = ", ".join(missing)
+        self._questions.append({p.key for source in left for p in source.places})
+        st.left_open_asked, st.answer_before = True, response
         self._add_assistant(response)
-        self._asked_files = tuple(missing)
-        self._add_user(f"[unfinished] {names}: your write_file was cut off and the file does not exist. Write the "
-                       "rest now. If the task is done without it, begin your reply with [file not needed] and give "
-                       "your final answer.")
-        msg = f"cut off and not there: {names}; asking the agent for the rest"
+        job = self._job_hint(st.answer_before, st)
+        self._add_user(question(left) + (f"\n\n{job}" if job else ""))
+        msg = f"left open: {', '.join(name for source in left for name in in_short(source.places))}; asking the agent for the rest"
         self._emit("info", text=msg)
         if interactive:
             _agent.print_warning(f"({msg})")
@@ -4841,13 +4886,15 @@ class _LoopMixin:
         unaffected. When the feature is off, every result uses the plain frame.
         """
         TOOL_REGISTRY = _agent.TOOL_REGISTRY  # live: honour a patched agent.TOOL_REGISTRY
-        from ..provenance import build_result_block, is_untrusted_tool, taints_session
+        from ..provenance import build_result_block, is_untrusted_tool, reads_network, taints_session
         if id(call) not in self._answered_with_example:
             self._note_foreign_text(result.output)
-        if taints_session(call.name, TOOL_REGISTRY.get(call.name), result):
+        taints = taints_session(call.name, TOOL_REGISTRY.get(call.name), result)
+        if taints or (result.outcome not in (NOT_RUN, DECLINED) and reads_network(call.name, call.args)):
             agent = self
             while agent is not None:
-                agent._untrusted_in_context = True
+                agent._untrusted_in_context = taints or agent._untrusted_in_context
+                agent._read_outside = True
                 agent = getattr(agent, "parent", None)
         if not getattr(self, "_untrusted_provenance", True):
             block = result.to_xml(call.name)

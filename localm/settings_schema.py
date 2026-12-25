@@ -315,14 +315,14 @@ CORE_FIELDS: list = [
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
     SettingField("mtp_enabled", Widget.TOGGLE, "Multi-Token Prediction (MTP)",
                  "Some models can guess several tokens ahead. This makes some faster and others "
-                 "slower, and LocaLM pauses it where it is slower. Used only while \"Speculative "
-                 "drafting\" is \"Like the MTP switch\".",
+                 "slower, and LocaLM pauses it where it is slower. Used only while \"Drafts\" is "
+                 "\"Like the MTP switch\".",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
     SettingField("mtp_draft_tokens", Widget.NUMBER, "MTP draft tokens",
                  "How many tokens MTP guesses per step when it is on. More pays off when most "
                  "guesses are accepted.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=1, max=3, tier=Tier.CONFIG_WRITE),
-    SettingField("spec_source", Widget.SELECT, "Speculative drafting",
+    SettingField("spec_source", Widget.SELECT, "Drafts",
                  "What guesses the next words, which the model then checks. A smaller model is "
                  "the one set as \"Draft model\".",
                  group="Engine", applies=Applies.NEXT_LOAD,
@@ -333,13 +333,13 @@ CORE_FIELDS: list = [
                  "recurrent layers use at most 4.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=1, max=16, tier=Tier.CONFIG_WRITE),
     SettingField("spec_draft_model", Widget.TEXT, "Draft model",
-                 "The smaller model for \"A smaller model\" under \"Speculative drafting\", by "
-                 "name or GGUF path. It needs the same vocabulary.",
+                 "The smaller model for \"A smaller model\" under \"Drafts\", by name or GGUF "
+                 "path. It needs the same vocabulary.",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.OWNER),
     SettingField("parallel_slots", Widget.SELECT, "Parallel requests",
                  "How many requests one GGUF model answers at once. They share its context "
-                 "window. \"Automatic\" is 4 or fewer. With \"Speculative drafting\" it is always "
-                 "1.",
+                 "window. \"Automatic\" is 4 or fewer. While drafting is switched on, it is "
+                 "always 1.",
                  group="Engine", applies=Applies.NEXT_LOAD,
                  options=["auto"] + [str(n) for n in range(1, 17)], tier=Tier.CONFIG_WRITE),
     SettingField("diffusion_steps", Widget.NUMBER, "Diffusion steps",
@@ -365,7 +365,7 @@ CORE_FIELDS: list = [
     # /v1/config (and `localm config main_gpu_index N`) like any other field.
     SettingField("main_gpu_index", Widget.HIDDEN, "Main GPU",
                  "GPU for HuggingFace models, the embedder, the vision projector, "
-                 "localm's own ComfyUI and native music. A GGUF chat model uses every "
+                 "LocaLM's own ComfyUI and native music. A GGUF chat model uses every "
                  "GPU unless Split across GPUs names some. Blank lets each choose.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=0,
                  max=MAX_GPU_SPLIT_INDEX, tier=Tier.CONFIG_WRITE),
@@ -1113,7 +1113,7 @@ CORE_FIELDS: list = [
     # project, and are managed with `localcoder --episodes` /
     # `--forget-episodes`.
     SettingField("coder_episodic_memory", Widget.TOGGLE,
-                 "Coder episodic memory",
+                 "Coder learns from earlier sessions",
                  "Records a lesson after a session that changed files or failed, and uses it "
                  "later in the same project. Costs one request. Never in privacy mode. For new "
                  "sessions.",
@@ -1143,6 +1143,13 @@ CORE_FIELDS: list = [
                  "those with a port, others stop), \"Keep running until LocaLM stops\" or \"Stop "
                  "when the run ends\". A project's answer wins.",
                  group="Coder", owner="coder", options=["ask", "keep", "stop"],
+                 tier=Tier.OWNER),
+    SettingField("coder_schedules", Widget.SELECT,
+                 "When the coder schedules work",
+                 "Whether a job the coder sets up waits until you turn it on. Risky ones can "
+                 "run programs or cost money. A folder can have its own answer. Jobs you add "
+                 "yourself are not affected.",
+                 group="Coder", owner="coder", options=["ask", "risky", "start"],
                  tier=Tier.OWNER),
     SettingField("coder_background_jobs_per_run", Widget.NUMBER,
                  "Coder background jobs per run",
@@ -1256,19 +1263,17 @@ CORE_FIELDS: list = [
     # <comfy_workdir>/venv/Scripts/python.exe. So a blank launch_cmd plus an
     # attacker-chosen workdir still reaches execution.
     SettingField("comfy_workdir", Widget.FOLDER, "ComfyUI folder",
-                 "Your ComfyUI install folder. localm runs it from here and "
-                 "auto-detects a launcher inside. While localm's own ComfyUI is installed and "
-                 "in use, it is not started from here.",
+                 "Your ComfyUI install folder. LocaLM runs it from here and auto-detects a "
+                 "launcher inside. While LocaLM's own ComfyUI is installed and in use, it is not "
+                 "started from here.",
                  group="Media", owner="image", tier=Tier.OWNER),
     SettingField("comfy_launch_cmd", Widget.TEXT, "ComfyUI launch command",
-                 "Launcher script (.bat/.sh) that starts ComfyUI. Blank "
-                 "auto-detects one inside the ComfyUI folder. Not used while localm's own "
-                 "ComfyUI is installed and in use.",
+                 "Launcher script (.bat/.sh) that starts ComfyUI. Blank auto-detects one inside "
+                 "the ComfyUI folder. Not used while LocaLM's own ComfyUI is installed and in use.",
                  group="Media", owner="image", tier=Tier.OWNER),
     SettingField("comfy_api_url", Widget.TEXT, "ComfyUI API URL",
-                 "Where ComfyUI listens. Blank uses FLUX_API_URL, else "
-                 "http://127.0.0.1:8188. Not used while localm's own "
-                 "ComfyUI is installed and in use.",
+                 "Where ComfyUI listens. Blank uses FLUX_API_URL, else http://127.0.0.1:8188. Not "
+                 "used while LocaLM's own ComfyUI is installed and in use.",
                  group="Media", owner="image", tier=Tier.OWNER),
     SettingField("comfy_launch_timeout", Widget.NUMBER,
                  "ComfyUI launch timeout (s)",
@@ -1276,18 +1281,17 @@ CORE_FIELDS: list = [
                  "an AMD card can take minutes.",
                  group="Media", owner="image", min=30, step=30, tier=Tier.CONFIG_WRITE),
     SettingField("comfy_output_dir", Widget.FOLDER, "ComfyUI output folder",
-                 "Your ComfyUI's output folder, for removing its copy (the toggle, or "
-                 "privacy mode). Blank uses the output folder inside the ComfyUI folder. "
-                 "localm's own ComfyUI always uses its own.",
+                 "Your ComfyUI's output folder, for removing its copy (the toggle, or privacy "
+                 "mode). Blank uses the output folder inside the ComfyUI folder. LocaLM's own "
+                 "ComfyUI always uses its own.",
                  # admin_only: names a host folder this process deletes from when
                  # comfy_delete_outputs is on, and a scoped key never receives a
                  # host path.
                  group="Media", owner="image", tier=Tier.OWNER),
     SettingField("comfy_delete_outputs", Widget.TOGGLE,
                  "Remove ComfyUI's copy after generating",
-                 "Delete ComfyUI's own copy and history entry once localm has "
-                 "saved its own. Off by default (keep them); privacy mode forces "
-                 "it on.",
+                 "Delete ComfyUI's own copy and history entry once LocaLM has saved its own. Off "
+                 "by default (keep them); privacy mode forces it on.",
                  group="Media", owner="image", tier=Tier.CONFIG_WRITE),
     SettingField("comfy_fast_dequant", Widget.TOGGLE,
                  "Fast GGUF dequant (fp16)",
@@ -1333,7 +1337,8 @@ CORE_FIELDS: list = [
                  "Loads the chat model again as soon as the generation is finished. Off: only "
                  "with your next message. Turn it off if you generate several in a row.",
                  group="Media", owner="image", tier=Tier.CONFIG_WRITE),
-    SettingField("model_swap_policy", Widget.SELECT, "Media VRAM swap",
+    SettingField("model_swap_policy", Widget.SELECT, "Unload the chat model for pictures, music "
+                                                     "and video",
                  "Whether the chat model is unloaded while pictures, music or video are made. "
                  "Automatic keeps it if both fit. Also used when the embedding or speech model "
                  "needs room.",
@@ -1343,8 +1348,8 @@ CORE_FIELDS: list = [
     # ComfyUI is never modified either way, and neither install's settings are
     # lost by switching back and forth.
     SettingField("comfy_target", Widget.SELECT, "ComfyUI to use",
-                 "LocaLM's own is installed under the localm data folder with the button \"Set up "
-                 "localm's own ComfyUI\". Mine always uses your own ComfyUI, even when LocaLM has "
+                 "LocaLM's own is installed under the LocaLM data folder with the button \"Set up "
+                 "LocaLM's own ComfyUI\". Mine always uses your own ComfyUI, even when LocaLM has "
                  "one.",
                  group="Media", owner="image", options=["own", "user"], tier=Tier.CONFIG_WRITE),
     # The GLOBAL fallback behind the per-plugin "Model weight dtype" Media
@@ -2481,7 +2486,7 @@ MEDIA_PLUGIN_FIELDS: list = [
     # The swap_policy SELECT sits ahead of the toggle fields so all dropdowns
     # render before all checkboxes in each subsection.
     MediaField("swap_policy", ("model_swap_policy",), "model_swap_policy",
-               Widget.SELECT, "Media VRAM swap",
+               Widget.SELECT, "Unload the chat model for pictures, music and video",
                "Whether the chat model is unloaded to make room on the graphics card: "
                "\"Automatic\" (only if both do not fit), \"Always\" or \"Never\". With \"Never\" "
                "it can be slow or fail.",
