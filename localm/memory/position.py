@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Up to where a memory has read what was said, so that a pass learns from new words only.
 
-One small file beside a memory holds, for every source it learns from ("logs"), a time in
+One small file beside a memory holds, for every source it learns from ("logs", "chats"), a time in
 milliseconds since 1970, how often a pass failed there, marks of the turns behind it that
 were read out of order, and the stretches before it that were passed over; and the time of the last turn while learning was off. It holds no text."""
 
@@ -150,10 +150,11 @@ def add_marks(store: Path, source: str, new: Iterable[str], start: float) -> Non
     _change(store, source, marks=list(dict.fromkeys([*known, *new]))[-_MAX_MARKS:])
 
 
-def follow(store: Path, source: str, start: float, learning: bool) -> None:
+def follow(store: Path, sources: Iterable[str], start: float, learning: bool) -> None:
     """Called after every turn: what is said while *learning* is off is not learned from by
-    itself later on."""
-    read_up_to(store, source, start)
+    itself later on, in none of the *sources*."""
+    for source in sources:
+        read_up_to(store, source, start)
     data = _load(store) or {}
     try:
         if not learning:
@@ -161,7 +162,8 @@ def follow(store: Path, source: str, start: float, learning: bool) -> None:
         elif "off" in data:
             off = data.pop("off")
             _save(store, data)
-            move(store, source, off, keep_marks=True, left_out=True)
+            for source in sources:
+                move(store, source, off, keep_marks=True, left_out=True)
     except OSError as e:
         from localm.debuglog import logger
         logger.debug("memory: could not keep that learning is off: %s", e)

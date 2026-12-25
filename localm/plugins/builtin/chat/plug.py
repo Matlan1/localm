@@ -41,6 +41,7 @@ import secrets
 import threading
 import time
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
@@ -369,6 +370,79 @@ def _would_lose_turns(stored: dict | None, req: ConversationUpsert) -> bool:
     return bool(have - _all_turn_keys(req.messages, req.branches))
 
 
+# The id the page gives a message its user typed.
+_TURN_ID = re.compile(r"[\w.-]{1,40}\Z", re.ASCII)
+
+
+def _rows_in_order(messages) -> Iterator[dict]:
+    """The rows of *messages*, those a compaction archived in a row before that row."""
+    for m in messages if isinstance(messages, list) else ():
+        if isinstance(m, dict):
+            yield from _rows_in_order(m.get("compacted"))
+            yield m
+
+
+def _is_ms(value) -> bool:
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def _first_stored(record: dict, stored: dict | None) -> dict:
+    """``{id: ms since 1970}`` for every message of *record*, in all its timelines, that
+    carries an id of ``_TURN_ID``: when it was first stored, by this computer's clock.
+    Messages stored together are a millisecond apart, in their order."""
+    lists = [record["messages"]]
+    for fork in record["branches"] if isinstance(record["branches"], list) else ():
+        tails = fork.get("tails") if isinstance(fork, dict) else None
+        lists += tails if isinstance(tails, list) else []
+    ids = [m["turn"] for rows in lists for m in _rows_in_order(rows)
+           if isinstance(m.get("turn"), str) and _TURN_ID.match(m["turn"])]
+    known = stored.get("said") if isinstance(stored, dict) else None
+    known = known if isinstance(known, dict) else {}
+    now, said = int(time.time() * 1000), {}
+    for i in ids:
+        said.setdefault(i, known[i] if _is_ms(known.get(i)) else now + len(said))
+    return said
+
+
+def owner_talks(after: float, *, wait_ms: float) -> list[tuple[str, list[tuple]]]:
+    """``(id, rows)`` of the owner's stored conversations that changed after *after* (ms
+    since 1970). A row is ``(at, role, text)``: *at* is when a message of the user was first
+    stored, 0 for one without such a time and for a reply. Left out are web and tool results,
+    knowledge excerpts, attached documents, the summary of a compaction, and a message the
+    server refused. Raises OSError when a conversation that changed within *wait_ms* cannot
+    be read now; an older one is passed over."""
+    talks = []
+    root, now = _chats_root(None), time.time() * 1000
+    for p in sorted(root.glob("*.json")) if root.is_dir() else ():
+        changed = now
+        try:
+            changed = p.stat().st_mtime * 1000
+            if changed + 2000 < after:             # a volume may keep whole seconds only
+                continue
+            with _LOCKS.get(str(p)):
+                data = _load_json(p)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError) as e:
+            if isinstance(e, OSError) and now - changed < wait_ms:
+                raise
+            _log_unreadable(p, e)
+            continue
+        said = data.get("said") if isinstance(data, dict) else None
+        if not isinstance(said, dict) or not said:
+            continue
+        rows = []
+        for m in _rows_in_order(data.get("messages")):
+            role, turn = m.get("role"), m.get("turn")
+            if role not in ("user", "assistant") or any(m.get(k) for k in ("kind", "bridge", "refused", "origin")) \
+                    or role == "user" and m.get("tag") or not (text := _message_text(m).strip()):
+                continue
+            at = said.get(turn) if role == "user" and isinstance(turn, str) else None
+            rows.append((at if _is_ms(at) else 0, role, text))
+        talks.append((p.stem, rows))
+    return talks
+
+
 _NOT_THIS_STORE = {"error": "owner",
                    "message": "This conversation belongs to another key or install."}
 
@@ -625,6 +699,7 @@ def conversation_get(conv_id: str, request: Request):
         raise HTTPException(500, "Conversation file is unreadable")
     data["id"] = conv_id
     data["rev"] = _rev_of(data)
+    data.pop("said", None)
     try:
         return JSONResponse(_conv_with_current_pin(data))
     except (ValueError, RecursionError) as e:
@@ -703,6 +778,7 @@ def conversation_upsert(conv_id: str, req: ConversationUpsert, request: Request)
             stored = (_stored_data(path) or {}).get("params")
             record["params"] = stored if isinstance(stored, dict) else {}
         try:
+            record["said"] = _first_stored(record, _stored_data(path) if row else None)
             payload = json.dumps(record, ensure_ascii=False)
         except RecursionError as e:
             raise HTTPException(422, "This conversation was not saved: it is nested too deeply.") from e

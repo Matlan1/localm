@@ -787,7 +787,7 @@ def _run_memory(job: Job, *, engine=None) -> str:
     from localm.inference.http_server import driving_engine
     try:
         with driving_engine(eng):
-            result = synthesize_memory(complete)
+            result = synthesize_memory(complete, owner_chats=_created_by_owner(job))
     except BackgroundYield:
         return ("memory synthesis stopped: a chat request was waiting for the model. "
                 "It will run again at the next scheduled time.")
