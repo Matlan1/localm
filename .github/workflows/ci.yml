@@ -663,7 +663,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     # A wedged pytest run makes no progress and never exits, so without this the
     # job holds a runner for GitHub's 360-minute default.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 1 || 45 }}
+    timeout-minutes: 45
     needs: [python-pr-gate-plan]
     if: ${{ needs.python-pr-gate-plan.result == 'success' && needs.python-pr-gate-plan.outputs.run == 'true' }}
     strategy:
