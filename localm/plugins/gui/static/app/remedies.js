@@ -232,6 +232,25 @@ export const REMEDIES = {
     { "to": "remedy.setting", "key": "voice_stt_model", "group": "plugins", "may": "settings", "says": [
       ", or set a different model: localm config voice_stt_model tiny",
       ", or use a smaller model (localm config voice_stt_model tiny)"] },
+    { "to": "remedy.keyLetters", "says": [
+      "API key must use only letters, numbers, '-' and '_' (the characters 'localm key generate' produces). Spaces, punctuation, and non-English letters cannot be sent reliably in an HTTP Authorization header, so most clients would fail to authenticate with such a key"] },
+    { "to": "remedy.emptyKeyFile", "says": [
+      "owner key file {any} exists but holds no key; treating it as NO key, so the server runs in OPEN (keyless) mode - set a key (the launcher, `localm key set`, or LOCALM_API_KEY) or delete the file"] },
+    { "to": "remedy.downloadBrowser", "says": [
+      "Download it with the Download browser button in Settings > Server & network or on the Browser tab, or run:  localm setup-browser"] },
+    { "to": "remedy.noReportSaved", "says": [
+      "Privacy mode: no bug report was saved. Run localm bug-report to file one, or turn on \"Keep diagnostics for bug reports\" to keep these automatically"] },
+    { "to": "remedy.sendReport", "says": [
+      "Run localm bug-report --send to send it now (no GitHub account needed) - or email/Discord it yourself"] },
+    { "to": "remedy.interruptedList", "says": [
+      "{count} interrupted download(s): localm pull --list-interrupted"] },
+    { "to": "remedy.manageHere", "says": [
+      "Open-mode management requires the localm GUI shell on this machine, or an API key (run 'localm key generate')"] },
+    { "to": "remedy.noGrammar", "says": [
+      "This model cannot constrain generation to a grammar, so the requested grammar would be ignored and the reply would not match it. Use a GGUF-format model (grammar support is built in), or install the grammar extra for HuggingFace-format models with: pip install 'localm[grammar]'",
+      "The grammar extra is installed but xgrammar failed to load, so the requested grammar would be ignored and the reply would not match it. Update the extra with: pip install -U 'localm[grammar]', or use a GGUF-format model (grammar support is built in)"] },
+    { "to": "remedy.grammarOff", "says": [
+      "The grammar constraint failed while this reply was generated, so the reply does not follow the requested grammar. Grammar-constrained sampling is off for this model until localm restarts. Restart localm, or update the grammar extra with: pip install -U 'localm[grammar]'"] },
     { "to": "remedy.setting", "key": "comfy_workdir", "group": "media", "may": "owner", "says": [
       "Point localm at your ComfyUI install so it can start it for you: localm config comfy_workdir \"<path-to-your-ComfyUI-folder>\""] },
     { "to": "remedy.setting", "key": "comfy_launch_cmd", "group": "media", "may": "owner", "says": [
