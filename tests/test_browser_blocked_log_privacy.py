@@ -22,6 +22,7 @@ def _session():
     s = object.__new__(bs.BrowserSession)
     s.session_id = "s1"
     s.state = bs.SessionState()
+    s._tasks = set()
     return s
 
 

@@ -627,14 +627,16 @@ def test_the_system_engine_launches_chrome_by_its_channel(monkeypatch):
     assert sess.browser_name == "Google Chrome"
 
 
-def test_the_system_engine_profile_holds_the_webrtc_preference(monkeypatch):
+def test_the_system_engine_profile_sends_no_udp_and_fills_in_no_forms(monkeypatch):
     _browsers(monkeypatch, CHROME)
     sess = _session("system", object())
 
     _launch_system(sess)
 
     assert [json.loads(p) for p in sess._pw.chromium.profile_preferences] == [
-        {"webrtc": {"ip_handling_policy": "disable_non_proxied_udp"}}]
+        {"webrtc": {"ip_handling_policy": "disable_non_proxied_udp"},
+         "autofill": {"profile_enabled": False, "credit_card_enabled": False},
+         "credentials_enable_service": False}]
 
 
 def test_a_system_browser_that_will_not_start_leaves_no_profile_folder(monkeypatch):

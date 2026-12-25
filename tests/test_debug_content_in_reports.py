@@ -171,7 +171,7 @@ URL = f"https://search.example.org/html?q={SECRET}"
 def _assert_address_withheld(capture):
     capture.assert_withheld()
     assert "search.example.org" in capture.digest()
-    assert "search.example.org" in capture.activity() or "fetch failed" in capture.digest()
+    assert "search.example.org" in capture.activity() or "a decision failed" in capture.digest()
 
 
 def test_a_refused_browser_request(capture):

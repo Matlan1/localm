@@ -112,7 +112,10 @@ def _stream(sock):
 
 
 async def _ask(server, host, port):
+    """``(reader, writer)`` of a client that asks for *host*. The connection stays open
+    until it is closed, also when the caller drops the writer."""
     reader, writer = await asyncio.open_connection("127.0.0.1", server.port)
+    vars(server).setdefault("kept_open", []).append(writer)
     name = host.encode()
     writer.write(b"\5\1\0")
     assert await reader.readexactly(2) == b"\5\0"
