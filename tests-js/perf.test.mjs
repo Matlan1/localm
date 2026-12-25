@@ -447,10 +447,12 @@ test("ticking a card the engine cannot use claims no load on it", async () => {
   first.onchange();
   assert.ok(await waitFor(() => $("perf-gpu-ratio-list").children.length === 2));
   assert.equal($("perf-gpu-split-order").hidden, true, "one card is left for a GGUF load");
+  assert.ok(await waitFor(() => /^Saved/.test($("toast").textContent)));
+  $("toast").textContent = "";
   first.checked = false;
   first.onchange();
-  assert.ok(await waitFor(() => /Saved/.test(window.document.body.textContent)));
-  assert.doesNotMatch(window.document.body.textContent, /loads on GPU 1 only/);
+  assert.ok(await waitFor(() => $("toast").textContent));
+  assert.equal($("toast").textContent, "Saved - applies on the next model load");
   first.checked = true;
   old.checked = false;
   old.onchange();

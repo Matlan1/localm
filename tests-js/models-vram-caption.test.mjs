@@ -81,6 +81,23 @@ test("the files of a repo say which memory their badges mean when a card is left
   assert.doesNotMatch(await open([gpus[0]]), /your 16 GB VRAM/);
 });
 
+test("the line above a search counts the card that is left out only with Safetensors", async () => {
+  const gpus = [{ index: 0, total: 16 * GIB }, { index: 1, total: 16 * GIB, left_out: "code" }];
+  let total = 16 * GIB;
+  const { window } = loadAppWithPages({ fetchImpl: async (url) => ({ ok: true, status: 200, text: async () => "",
+    json: async () => (String(url).includes("/api/gpus") ? { gpus, gpu_split_indices: [] }
+      : { results: [], vram: { total } }) }) });
+  const $ = (id) => window.document.getElementById(id);
+  $("disc-fmt-hf").checked = false;
+  await window.discoverSearch();
+  assert.match($("disc-vram").textContent, /your 16 GB VRAM/);
+  assert.doesNotMatch($("disc-vram").textContent, /combined/);
+  $("disc-fmt-hf").checked = true;
+  total = 32 * GIB;
+  await window.discoverSearch();
+  assert.match($("disc-vram").textContent, /32 GB VRAM combined across 2 GPUs/);
+});
+
 test("vramBasisCaption: no split but a main GPU chosen -> that GPU, not combined", () => {
   const cap = caption();
   // vram_capacity() answers for the chosen main GPU then (an HF load runs on it).

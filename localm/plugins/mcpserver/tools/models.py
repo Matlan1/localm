@@ -91,13 +91,13 @@ def build(engines: EngineCache) -> dict[str, dict]:
         if not repo:
             return _text_result("'repo' is required (e.g. 'bartowski/Qwen2.5-7B-Instruct-GGUF')",
                                  is_error=True)
-        from localm.discover import DiscoverError, fit_label, hf_gguf_files, vram_capacity
+        from localm.discover import DiscoverError, fit_label, hf_gguf_files, vram_capacity_joined
         try:
             files = hf_gguf_files(repo)
         except DiscoverError as e:
             return _text_result(str(e), is_error=True)
         from localm.inference.backends.llamacpp._sizing import VramSizingMixin
-        total_vram = vram_capacity(llama=True).get("total")
+        total_vram = vram_capacity_joined(llama=True)[0].get("total")
         total_vram = VramSizingMixin.fit_ceiling(total_vram)
         for f in files:
             f["fit"] = fit_label(f.get("vram_bytes", f["size_bytes"]), total_vram,

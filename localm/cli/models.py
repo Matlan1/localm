@@ -1155,14 +1155,14 @@ def search_cmd(query, limit, list_files, source, nsfw, legacy_formats):
         return
 
     from ..discover import (DiscoverError, fit_label, hf_gguf_files,
-                           hf_search, vram_capacity)
+                           hf_search, vram_capacity_joined)
     try:
         if list_files:
             if not text:
                 console.print("[red]--files needs a repo id, e.g. "
                               "owner/repo[/red]")
                 sys.exit(1)
-            total = vram_capacity(llama=True).get("total")
+            total = vram_capacity_joined(llama=True)[0].get("total")
             from localm.inference.backends.llamacpp._sizing import VramSizingMixin
             card_total, total = total or 0, VramSizingMixin.fit_ceiling(total)
             if total:
