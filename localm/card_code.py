@@ -80,10 +80,11 @@ def _nvidia_cards() -> tuple[list, tuple]:
         ask("nvmlDeviceGetName", card, name, ctypes.c_uint(96))
         ask("nvmlDeviceGetUUID", card, uuid, ctypes.c_uint(96))
         ask("nvmlDeviceGetCudaComputeCapability", card, ctypes.byref(major), ctypes.byref(minor))
-        ask("nvmlDeviceGetPciInfo_v3", card, pci)    # 16 characters, the domain, the bus
-        cards.append(Card(name.value.decode("utf-8", "replace"), f"{major.value}.{minor.value}",
-                          int.from_bytes(pci.raw[20:24], "little"), uuid.value.decode("ascii")))
-    return cards, (version.value // 1000, version.value % 1000 // 10)
+        ask("nvmlDeviceGetPciInfo_v3", card, pci)    # 16 characters, the domain, the bus, the device
+        place = [int.from_bytes(pci.raw[at:at + 4], "little") for at in (16, 20, 24)]
+        cards.append((place, Card(name.value.decode("utf-8", "replace"), f"{major.value}.{minor.value}",
+                                  place[1], uuid.value.decode("ascii"))))
+    return [c for _place, c in sorted(cards, key=lambda c: c[0])], (version.value // 1000, version.value % 1000 // 10)
 
 
 def _entries(value: Optional[str]) -> list:

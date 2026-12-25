@@ -187,9 +187,9 @@ def test_the_answer_goes_with_the_processes_started_until_it_is_asked_anew(pc):
     assert card_code.unfit_cards(engine) == []
 
 
-def test_nvml_gives_name_chip_bus_and_uuid_of_every_card(monkeypatch):
-    cards = [(b"NVIDIA GeForce GTX 1080", b"GPU-old", 6, 1, 0x2d),
-             (b"NVIDIA GeForce RTX 4070", b"GPU-new", 8, 9, 0x41)]
+def test_nvml_gives_name_chip_bus_and_uuid_of_every_card_in_the_order_of_the_bus(monkeypatch):
+    cards = [(b"NVIDIA GeForce RTX 4070", b"GPU-new", 8, 9, 0x41),
+             (b"NVIDIA GeForce GTX 1080", b"GPU-old", 6, 1, 0x2d)]
 
     class Nvml:
         failing = ""
