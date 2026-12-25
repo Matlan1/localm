@@ -251,6 +251,84 @@ export const REMEDIES = {
       "The grammar extra is installed but xgrammar failed to load, so the requested grammar would be ignored and the reply would not match it. Update the extra with: pip install -U 'localm[grammar]', or use a GGUF-format model (grammar support is built in)"] },
     { "to": "remedy.grammarOff", "says": [
       "The grammar constraint failed while this reply was generated, so the reply does not follow the requested grammar. Grammar-constrained sampling is off for this model until localm restarts. Restart localm, or update the grammar extra with: pip install -U 'localm[grammar]'"] },
+    { "to": "remedy.isReranker", "says": [
+      "'{name}' is a reranker: it scores query and document pairs (localm rerank), it does not produce embeddings. Choose an embedding model",
+      "'{name}' is a reranker GGUF: it scores query and document pairs (localm rerank), it does not produce embeddings. Choose an embedding model"] },
+    { "to": "remedy.keylessNetwork", "says": [
+      "No API key is set and this server is reachable from the network, so it refuses requests. On the server, set a key (localm key generate), or restart it bound to 127.0.0.1"] },
+    { "to": "remedy.musicModels", "says": [
+      "the default ACE-Step {name} not downloaded ({any}): run 'localm setup-music', or generate from the Music page, which offers the download"] },
+    { "to": "remedy.musicVariant", "says": [
+      "the music diffusion model '{name}' is ACE-Step 1.5 without a config.json: {any}. Choose it in the Variant field on the Music page, with --variant on localm music, as native_models.variant in the API, or in Settings > Media > Music"] },
+    { "to": "remedy.otherEngine", "says": [
+      "stable-diffusion.cpp runtime in {any} lacks a function localm binds ({name}). Reinstall it with 'localm setup-sdcpp --force'",
+      "stable-diffusion.cpp runtime is commit {any}, but localm binds commit {name}. Reinstall it with 'localm setup-sdcpp --force'",
+      "stable-diffusion.cpp {any}. Reinstall it with 'localm setup-sdcpp --force'",
+      "could not load the stable-diffusion.cpp runtime from {any}. Reinstall it with 'localm setup-sdcpp --force', or pick another runtime backend ('localm setup-sdcpp --backend vulkan')",
+      "the stable-diffusion.cpp runtime at {any} loaded but reports no compute device, so nothing can run on it. Reinstall it with 'localm setup-sdcpp --force', or pick another runtime backend ('localm setup-sdcpp --backend vulkan')"] },
+    { "to": "remedy.speechModel", "says": [
+      "This model's architecture ('{any}') is {name}, not a chat model: use it with 'localm speak' or POST /v1/audio/speech",
+      "This model's architecture ('{any}') is {name}, not a chat model: use it with 'localm speak'",
+      "'{name}' is {any}, not a model that can be loaded or chatted with. Use it with 'localm speak' or POST /v1/audio/speech",
+      "'{name}' is {any}, not a model that can be loaded or chatted with. Use it with 'localm speak'",
+      "Detected as a text-to-speech model (GGUF metadata). Speak with it using 'localm speak'"] },
+    { "to": "remedy.convertFirst", "says": [
+      "{name} stores its weights in a format llama.cpp cannot read. Convert it first, either in place or as a copy beside it: click Convert on the model's card on the Models page, or run: localm convert {any}"] },
+    { "to": "remedy.addPackages", "says": [
+      "`localm install-packages {name}`, or with Install packages on the Models page"] },
+    { "to": "remedy.projectorKept", "says": [
+      "{name} was changed since it was downloaded from {any} and stays as it is; the published file gets another name. To use that one, attach it with localm attach-mmproj"] },
+    { "to": "remedy.projectorOfOther", "says": [
+      "Give that model another projector first (localm attach-mmproj), then pull again with --redownload"] },
+    { "to": "remedy.projectorWhich", "says": [
+      "the registered name of {any} is not unambiguous. Run `localm attach-mmproj NAME FILE` with the name from `localm list`"] },
+    { "to": "remedy.removeOther", "says": [
+      "To use this one instead, remove the other first, which deletes its file (localm rm {name}), then pull again",
+      "Remove it from the registry first (localm rm {name}, which deletes that file unless you move it out of the folder before), then pull again with --redownload to replace the file"] },
+    { "to": "remedy.noProjector", "says": [
+      "This model cannot accept image input: '{name}' has no vision projector (mmproj) recorded. If it is a vision model whose repository publishes one, localm fetches it automatically the next time it starts (subject to your network setting) - restart localm, or reload the Models page. If network access off (net_mode=off): {any}; or pull the projector explicitly: `localm pull {spec} --mmproj <repo>:<file>`"] },
+    { "to": "remedy.nothingToSync", "says": [
+      "'{name}' has nothing to re-sync: no indexed folders and no documents. Index a folder first (localm rag add {any} <folder>)"] },
+    { "to": "remedy.goneDocs", "says": [
+      "{count} document(s) are no longer on disk{any}. They are FLAGGED, not removed, so nothing is lost if this was temporary; remove them from the collection yourself when you are sure ('localm rag resync {name} --prune-missing')",
+      "{count} document(s) are no longer on disk. They are FLAGGED, not removed, so nothing is lost if this was temporary; remove them from the collection yourself when you are sure ('localm rag resync {name} --prune-missing')"] },
+    { "to": "", "says": [
+      " ('localm rag docs {name}' lists them)"] },
+    { "to": "remedy.searchAnew", "says": [
+      "an earlier vector index was unusable and was set aside as {any} (nothing was deleted), and the current one does not cover every chunk; using BM25 lexical retrieval only - rebuild it with 'localm rag repair <name> --embed'",
+      "NOTE: semantic search is degraded on this collection: {any}. The stored vector index was left in place, not deleted - rebuild it with 'localm rag repair {name} --embed'",
+      "Embedding dimension changed ({any}): collection {any} and its stored vectors cannot be mixed with a different model's. Re-embed it in place from the text already stored (no source files needed, nothing deleted): localm rag reembed {package} or use 'Re-embed' on the Knowledge page. To keep the existing index instead, switch the embedding model back{why}"] },
+    { "to": "remedy.coderNoServer", "says": [
+      "A coder job runs through a localm server and none answered. Start one for this folder ('localm serve' or 'localm gui') and run the job again"] },
+    { "to": "remedy.videoModel", "says": [
+      "No native video model is set up. The recommended one is {name} ({any}): localm pull {rest}. Or set Settings > Media > Video > Native model and its text encoder and VAE",
+      "No native video model is set up. The recommended one is {name} ({any}): localm pull {rest}; localm pull {path}. Or set Settings > Media > Video > Native model and its text encoder and VAE",
+      "No native video model is set up. The recommended one is {name} ({any}): localm pull {rest}; localm pull {path}; localm pull {why}. Or set Settings > Media > Video > Native model and its text encoder and VAE"] },
+    { "to": "remedy.serverKey", "says": [
+      "This server requires an API key. Run `localm key show --reveal` to view the current key (or `localm key generate` to mint one), then pass it with `--api-key <key>` or set the LOCALM_API_KEY environment variable",
+      "Pass the key this server expects with `--api-key <key>` or set the LOCALM_API_KEY environment variable. For a localm server, `localm key show --reveal` shows its key"] },
+    { "to": "remedy.serverStopped", "says": [
+      "Start the server again, then run `localm coder --resume` to continue this session"] },
+    { "to": "remedy.stopJob", "says": [
+      "This run cannot stop them; the user can, with: localm coder jobs stop <id>",
+      "it runs until the localm server stops; stop it sooner with: localm coder jobs stop {any}"] },
+    { "to": "remedy.trustProject", "says": [
+      "The project's [toolchains] entry ({any}) in .localcoder/config.toml is ignored until you trust this project (localm coder --trust-hooks)"] },
+    { "to": "remedy.noCollections", "says": [
+      "No RAG collections have been indexed yet. Create one with: localm rag add <name> <path>"] },
+    { "to": "remedy.turnsUsed", "says": [
+      "This task used all {count} turns of its turn limit. To give a task more turns, raise the limit: --max-turns N on localm coder, max_turns in .localcoder/config.toml, or Max turns in the GUI coder setup. 0 means no turn limit"] },
+    { "to": "remedy.packagesHere", "says": [
+      "Packages are installed on the machine running localm only, and this server is on a network bind. Run localm install-packages <model> there"] },
+    { "to": "remedy.ownBuild", "says": [
+      "localm setup-llama --from <build folder> --force"] },
+    { "to": "", "says": [
+      " Or run 'localm setup-llama' (or setup again), which offers to install it"] },
+    { "to": "remedy.runtimeReinstall", "may": "settings", "says": [
+      "localm_llama_runtime is installed but broken ({any}); skipping it as a runtime candidate. Try reinstalling it: uv pip install -e ./runtime"] },
+    { "to": "remedy.setupRepairs", "says": [
+      "Cannot decode the attached image: the Pillow imaging library is not installed in this localm environment. Install it into the same environment (uv pip install pillow) and try again",
+      "Missing: huggingface-hub (run: uv pip install huggingface-hub)"] },
     { "to": "remedy.setting", "key": "comfy_workdir", "group": "media", "may": "owner", "says": [
       "Point localm at your ComfyUI install so it can start it for you: localm config comfy_workdir \"<path-to-your-ComfyUI-folder>\""] },
     { "to": "remedy.setting", "key": "comfy_launch_cmd", "group": "media", "may": "owner", "says": [
