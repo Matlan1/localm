@@ -315,6 +315,31 @@ def set_idle_cap_handoff(cap: Optional[int]) -> None:
     _idle_cap_handoff = cap if isinstance(cap, int) and not isinstance(cap, bool) and cap > 0 else None
 
 
+# ``(PCI bus, total video memory)`` of the one GPU this model process loads on,
+# handed over by the parent (:func:`set_driver_card_handoff`); None reads free
+# video memory through torch or the probe daemon.
+_driver_card: Optional[tuple] = None
+
+
+def set_driver_card_handoff(card: Optional[tuple]) -> None:
+    """Make every free-memory reading in this process the driver's figure for
+    the card *card*, ``(PCI bus number, total bytes)``; None reads it as the
+    sizing otherwise does."""
+    global _driver_card
+    _driver_card = (int(card[0]), int(card[1])) if card else None
+
+
+def _driver_card_reading() -> Optional[tuple[int, int]]:
+    """``(free, total)`` bytes of the handed-over card as its driver counts
+    every process, which is what a process holding a context on it reads; None
+    with no card handed over or no answer from the driver."""
+    if _driver_card is None:
+        return None
+    bus, total = _driver_card
+    found = _discover_module().nvidia_smi_used_by_bus().get(bus)
+    return None if found is None else (max(0, found[0] - found[1]), total)
+
+
 def vram_margin_cap(total: Optional[int]) -> Optional[int]:
     """The largest learned margin for a GPU with *total* bytes of video
     memory: ``VRAM_MARGIN_MAX_SHARE`` of it; None when *total* is not a
@@ -631,6 +656,8 @@ class VramSizingMixin:
         from localm.debuglog import logger as _dbg
         free_raw, total = cls._free_total_vram_bytes()
         src = "torch"
+        if free_raw is None and (card := _driver_card_reading()) is not None:
+            (free_raw, total), src = card, "driver"
         if free_raw is None:
             from localm.inference.backends.llamacpp import _loader
             mem = _loader.gpu_memory_isolated()
@@ -801,6 +828,16 @@ class VramSizingMixin:
         ever omitting a needed one."""
         from localm.gpu_usage import raw_reading_is_process_scoped
         return raw_reading_is_process_scoped()
+
+    @staticmethod
+    def _start_probe_helper() -> None:
+        """Have the runtime probe daemon hold its context on the card now, so
+        every free figure read afterwards already counts it: the daemon starts
+        during a sizing and stays. Does nothing in a process that has loaded the
+        native runtime. Never raises."""
+        from localm.inference.backends.llamacpp import _loader
+        if not _loader.native_lib_loaded():
+            _loader.gpu_memory_isolated()
 
     @classmethod
     def _total_vram_bytes(cls) -> Optional[int]:
@@ -3687,6 +3724,7 @@ class VramSizingMixin:
         loop thread."""
         if self.n_gpu_layers < self._DEFAULT_GPU_LAYERS or self._model_bytes() <= 0:
             return None
+        self._start_probe_helper()
         trades = self._trades_experts_for_context()
         all_layers = (max(self._moe_expert_bytes_by_layer()) + 1) if trades else 0
         spread = self._placement_full_offload_need()
