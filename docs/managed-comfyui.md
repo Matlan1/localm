@@ -127,5 +127,5 @@ localm comfy remove              # keeps the models
 localm comfy remove --models     # also deletes the comfyui-models folder
 ```
 
-This deletes `comfyui` in the data folder, after asking. Images, music and videos then use your own ComfyUI if you have one set up, or
-localm's built-in engines.
+This deletes the whole `comfyui` folder in the data folder, after asking, with the results and custom nodes in it. Images,
+music and videos then use your own ComfyUI if you have one set up, or localm's built-in engines.
