@@ -47,7 +47,7 @@ def test_the_cuda_question_does_not_call_the_pc_an_intel_one(bare, monkeypatch, 
     make_console_wide_and_plain(monkeypatch)
     monkeypatch.setattr(sl, "_machine_arch", lambda: "x64")
     sl._cuda_setup_dialogue(sl.NvidiaInfo(present=False), assume_yes=True, det=det)
-    out = capsys.readouterr().out
+    out = " ".join(capsys.readouterr().out.split())
     assert said in out and "looks like" not in out
 
 
@@ -85,4 +85,4 @@ def test_diagnostics_do_not_offer_vulkan_for_it(monkeypatch, capsys, driverless,
     monkeypatch.setattr(doctor, "_probe_gpu_devices", lambda: {"loaded": True, "devices": []})
     monkeypatch.setattr(doctor, "_provisioned_backend_name", lambda find: "cpu")
     assert doctor._check_gpu_verdict(lambda: None, True, False) is False
-    assert ("--backend vulkan" in capsys.readouterr().out) is hint
+    assert ("--backend vulkan" in " ".join(capsys.readouterr().out.split())) is hint

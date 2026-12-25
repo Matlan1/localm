@@ -1201,5 +1201,5 @@ def test_diagnostics_name_the_driver_and_no_setup(monkeypatch, capsys):
     make_console_wide_and_plain(monkeypatch)
     monkeypatch.setattr(card_fit, "misfit", lambda **kw: card_fit.Misfit("graphics card", driver=NO_DRIVER))
     doctor._check_card_fit()
-    out = capsys.readouterr().out
+    out = " ".join(capsys.readouterr().out.split())
     assert NO_DRIVER in out and "setup-card" not in out
