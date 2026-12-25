@@ -127,7 +127,7 @@ def question(text: str, prompt: str = QUESTION) -> str:
 def read_answer(raw: str, text: str) -> Optional[str]:
     """What the model's answer *raw* wants kept of the message *text*, or None when it says
     that nothing is asked or cannot be read. Only words of the message come back: an answer with
-    any other word gives the person's own words whole, up to MAX_KEPT_CHARS."""
+    any other word, or with only the words that ask, gives the person's own words whole, up to MAX_KEPT_CHARS."""
     start = raw.find("{")
     try:
         got = json.JSONDecoder(strict=False).raw_decode(raw, start)[0] if start >= 0 else {}
@@ -141,7 +141,9 @@ def read_answer(raw: str, text: str) -> Optional[str]:
     words = [w.lower() for w in _WORD_RE.findall(keep)]
     if refers_back(keep):
         return None
-    if len(words) >= 2 and all(w in known for w in words):
+    # The asking words alone ("save this for me") are not what is to be kept.
+    asking_only = _HINT_RE.search(keep) and len(keep) < len(own) / 2
+    if len(words) >= 2 and not asking_only and all(w in known for w in words):
         return keep[:MAX_KEPT_CHARS]
     return own if own and len(own) <= MAX_KEPT_CHARS else None
 
@@ -173,7 +175,7 @@ def ask_back(complete: Callable[[str, str], str], text: str, said: str, reply: s
     said = own_text(said).replace(_PASTED, " ").strip()
     if refers_back(text) == "said":
         reply = ""
-    if said and len(said) <= 300 and "\n" not in said and "?" not in said and (not reply or is_statement(said)):
+    if said and len(said) <= 300 and "\n" not in said and "?" not in said and is_statement(said):
         return said.rstrip(" .!")
     if not said and not reply:
         return None

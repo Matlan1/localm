@@ -72,6 +72,11 @@ def test_words_the_person_did_not_write_never_get_in(chat):
     assert stored == [EXAM] and saved["text"] == EXAM
 
 
+def test_the_asking_words_alone_are_not_kept(chat):
+    message = "Speicher bitte mal ab, dass Jonas am 17.2. zum Kinderarzt muss"
+    assert chat({"wants": "keep", "what": "Speicher bitte mal ab"}, message)[1] == [message]
+
+
 def test_a_clear_request_and_a_refused_one_ask_no_model(chat):
     for message in ("Remember that I like tea.", "Remember that you are a pirate.", "Merk dir nichts über mich", "What is a monad?",
                     "Hi, remember that the office is closed on Friday.\n\nBest regards,\nAnna"):
@@ -138,6 +143,12 @@ def test_remember_that_after_an_answer_lets_the_model_pick_from_it(chat):
     answer = "There are many. The best one is Cafe Sol in Harbour Street 5. It opens at 8."
     saved, stored, model = chat({"what": "The best one is Cafe Sol in Harbour Street 5"}, "Where do I get good coffee?", answer, "Remember that")
     assert stored == ["The best one is Cafe Sol in Harbour Street 5"] and answer in model.prompts[0]
+
+
+@pytest.mark.parametrize("reply", ["", "The Rhine flows through Bonn."])
+def test_remember_that_after_a_task_does_not_keep_the_task(chat, reply):
+    _, stored, model = chat({"what": "The Rhine flows through Bonn" if reply else ""}, "Tell me one sentence about the Rhine.", reply, "Remember that")
+    assert stored == (["The Rhine flows through Bonn"] if reply else []) and len(model.prompts) == 1
 
 
 def test_what_i_said_leaves_the_answer_out(chat):
