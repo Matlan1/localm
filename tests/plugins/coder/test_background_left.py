@@ -247,11 +247,14 @@ def test_the_port_of_a_server_that_was_left_is_the_jobs(leave):
             "open(sys.argv[1], 'a').write(f'{s.getsockname()[1]} '); time.sleep(120)")
     job, numbers = leave(code)
     assert ports.observe(job) == {numbers()[0]: ("127.0.0.1", True)}
-    ports.watch(job)
     try:
-        assert job.id in ports.get_sampler().watched()
-        jobctl.LocalJobs().get(job.id, sample_ports=True)
+        ports.sample_now(job)
         assert [p["port"] for p in ports.sample_now(job)] == numbers()
+        time.sleep(0.5)
+        assert job.id in ports.get_sampler().watched(), "nobody looks at its ports any more"
+        job.ports = []
+        jobctl.LocalJobs().get(job.id, sample_ports=True)
+        assert [p["port"] for p in job.ports] == numbers()
         out = tool_check_shell_job(None, job.id)
         assert out.ok and "<state>done</state>" in out.output and "<exit_code>0</exit_code>" in out.output
         assert "a program it started still runs" in out.output
