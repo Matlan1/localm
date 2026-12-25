@@ -22,6 +22,7 @@ from typing import Callable, NamedTuple, Optional
 
 from . import languages
 from .testrunners import TEST_IDLE_TIMEOUT_S
+from . import textfile
 
 # A line that asserts something, in the test styles of Python and JavaScript.
 _ASSERTION = re.compile(
@@ -468,7 +469,7 @@ class SessionTests:
 
     def _text(self, rel: str) -> str:
         try:
-            return (self.cwd / rel).read_text(encoding="utf-8", errors="replace")
+            return textfile.read_text(self.cwd / rel)
         except OSError:
             return ""
 

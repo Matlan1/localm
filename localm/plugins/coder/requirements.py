@@ -22,6 +22,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
+from . import textfile
+
 MAX_REQUIREMENTS = 20
 _MAX_REQUIREMENT_CHARS = 600
 _MAX_GROUP_CHARS = 16_000
@@ -296,7 +298,7 @@ def _dash_finding(cwd: Path, written: list[str], requirement: str,
         if old is None:
             continue
         try:
-            new = (cwd / rel).read_text(encoding="utf-8", errors="replace")
+            new = textfile.read_text(cwd / rel)
         except OSError:
             continue
         added = added_line_numbers(old, new)

@@ -9,6 +9,8 @@ import re
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from . import textfile
+
 MOST_PLACES = 30      # how many places of one source are named
 _MOST_LINES = 10      # how many lines of one file stand in the short form
 _SHOWN = 100          # how much of a line is shown
@@ -73,7 +75,7 @@ def _file(cwd: Path, path: Any) -> tuple[str, str | None]:
     from .tools.base import _confine
     try:
         found = _confine(cwd, str(path))
-        return found.relative_to(cwd.resolve()).as_posix(), found.read_text(encoding="utf-8", errors="replace")
+        return found.relative_to(cwd.resolve()).as_posix(), textfile.read_text(found)
     except (OSError, ValueError):      # PermissionError for a path outside of cwd is one of them
         return str(path), None
 

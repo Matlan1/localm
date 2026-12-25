@@ -10,6 +10,7 @@ the content on disk to the final overlaid content.
 
 from __future__ import annotations
 
+import codecs
 import re
 import threading
 from pathlib import Path
@@ -27,6 +28,7 @@ class PatchOverlay:
         self._current: dict[str, str] = {}
         self._labels: dict[str, str] = {}
         self._existed: dict[str, bool] = {}
+        self._marks: dict[str, str] = {}
         self._lock = threading.RLock()
 
     def _key(self, path: Path | str) -> str:
@@ -68,6 +70,7 @@ class PatchOverlay:
                 self._original[key] = read_old_content(self.cwd, str(path))
                 self._labels[key] = self._label(path)
                 self._existed[key] = Path(key).is_file()
+                self._marks[key] = _mark(Path(key))
             self._current[key] = new_text
 
     def diff(self) -> str:
@@ -77,8 +80,8 @@ class PatchOverlay:
         by git's "\\ No newline at end of file" marker, so the diffs of several
         files concatenate into one patch ``git apply`` accepts."""
         with self._lock:
-            items = [(self._labels[k], o, self._current[k], self._existed[k])
-                     for k, o in self._original.items()]
+            items = [(self._labels[k], self._marks[k] + o, self._marks[k] + self._current[k], self._existed[k])
+                     for k, o in self._original.items() if self._current[k] != o]
         chunks = []
         for label, original, current, existed in items:
             chunks.extend(unified_diff_lines(
@@ -116,6 +119,16 @@ class PatchOverlay:
             self._current.clear()
             self._labels.clear()
             self._existed.clear()
+            self._marks.clear()
+
+
+def _mark(path: Path) -> str:
+    """The byte order mark of the file *path* as a character, "" when it has none."""
+    try:
+        with open(path, "rb") as fh:
+            return "\ufeff" if fh.read(3) == codecs.BOM_UTF8 else ""
+    except OSError:
+        return ""
 
 
 def _glob_regex(glob: str) -> re.Pattern[str]:
