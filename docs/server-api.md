@@ -1585,26 +1585,33 @@ Sometimes nothing is changed, and the answer asks you first:
 
 ## Memory (memory plugin)
 
-Scope: `memory`. These routes exist while the plugin is active. In privacy mode nothing can be changed (`403`).
+Scope: `memory`. These routes exist while the plugin is active. In privacy mode facts can be read and deleted, and every other change
+is refused (`403`).
 [Memory](memory.md) explains the terms.
 
 | Route under `/api/memory` | What it does | Returns |
 |---|---|---|
-| `GET` | All facts, and suggested corrections | `text`, `items`, `corrections`, `writable` and others |
+| `GET` | All facts, and suggested corrections | `text`, `items`, `corrections`, `writable`, `recall` and others |
 | `PUT` | Saves an edited list: `{"text", "base"}` | `status`, `count`, `kept_newer` |
 | `POST /append` | Adds one: `{"text"}` | `status` (`appended` or `exists`), `id` |
 | `PATCH /{id}` | Changes its `text` or `importance` | `status`, `item` |
-| `DELETE /{id}` | Deletes it | `status` (`deleted` or `absent`), `id` |
+| `DELETE /{id}` | Deletes it. Works in privacy mode. | `status` (`deleted` or `absent`), `id` |
+| `POST /back` | Undoes a delete: the item as `GET` returned it | `status` (`back` or `exists`), `item` |
 | `POST /corrections/{id}/accept`, `.../reject` | Applies or drops a suggestion | `status`, `id`, `target_id`, `action` |
-| `POST /consolidate` | Finds new facts in `messages`, or in recent chats. Needs a loaded model. | `status`, `added`, `updated`, `deleted`, `proposed` and others |
+| `POST /consolidate` | Finds new facts in what is new in `messages`, or in the saved chats. Needs a loaded model. | `status`, `added`, `updated`, `deleted`, `proposed`, `read` and others |
 | `GET /forgotten` | Facts that were archived. Works in privacy mode. | `items` |
 | `POST /forgotten/{id}/restore` | Brings one back | `status`, `item` |
 
 - For `PUT`, `base` is the `text` you got before editing, and it is required (`422`). Facts added in the meantime are kept, and
   facts you did not change are not touched. A line that begins with two spaces belongs to the fact above it.
-- An item has `id`, `text`, `importance`, `source`, `kind`, `uses` and `updated`. A correction has `id`, `action`,
+- An item has `id`, `text`, `importance`, `source`, `kind`, `uses`, `created` and `updated`. A correction has `id`, `action`,
   `proposed_text`, `target_id`, `target_text`, `confidence`, `created` and `target_updated`.
-- `embedder_missing` in the list names an embedding model that is not installed.
+- `recall` says whether chats get the facts. In privacy mode that is a setting.
+- `embedder_missing` in the list names an embedding model that is not installed. `embedder_partial` is how many bytes of it a stopped
+  download has left.
+- `POST /consolidate` does not read twice by itself. With `messages`, it takes the user messages after the first `read` ones that LocaLM
+  has not learned from yet. When nothing is new, `status` is `ask`, and nothing was read. Send `again: true` to have everything read
+  once more; facts that were deleted can come back then. The `read` in the answer is the number to send the next time.
 - Deleting a fact, with `DELETE` or `PUT`, deletes the suggestions about it, too. If a file of the suggestions was damaged, what could
   not be read in it is deleted, and the answer has `suggestions_lost: true`.
 - `POST /consolidate` also returns `evicted_user`, how many facts you entered went to the archive because the memory was full. If the
