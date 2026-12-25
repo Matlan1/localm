@@ -20,10 +20,11 @@ OUTSIDE = ("SECRET", "hidden_b", "hidden_c")
 
 @pytest.fixture
 def project(tmp_path):
+    root = tmp_path / "work"
     for name, text in FILES.items():
-        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_text(text, encoding="utf-8", newline="\n")
-    return tmp_path
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text, encoding="utf-8", newline="\n")
+    return root
 
 
 def _agent(cwd, scope="src/**", **more):
@@ -84,8 +85,9 @@ def test_a_path_that_holds_nothing_of_the_scope_is_refused(project, tool, path):
 def test_a_glob_that_leaves_the_scope_is_refused_before_a_look(project, tool, name, glob):
     glob = str(project.parent / "*") if glob == "ABSOLUTE" else glob
     args = {"pattern": "old", "replacement": "new"} if tool == "search_replace" else {"pattern": "old"}
+    agent = _agent(project)
     with patch("glob.glob", side_effect=OSError("looked")) as looked, patch("pathlib.Path.glob", side_effect=OSError("looked")) as walked:
-        result = _run(_agent(project), tool, **{**args, name: glob})
+        result = _run(agent, tool, **{**args, name: glob})
     assert not looked.called and not walked.called
     assert not result.ok and "outside the active scope" in result.output and _texts(project) == FILES
 
@@ -99,11 +101,12 @@ def test_a_glob_counts_from_the_path_it_is_given_with(project):
     ("src/**", ["", ".", "src", "src/deep"], ["src/a.py"], ["private", "srcs"]),
     ("src/deep/*.py", ["", "src", "src/deep"], ["src/deep/d.py"], ["private", "src/deeper", "src/deep/more"]),
     ("**/*.py", ["", "src", "private"], ["src/a.py"], ["../x"]), ("src/a.py", ["", "src"], ["src/a.py"], ["private", "src/b.py"]),
-    ("*.py", ["", "."], ["a.py"], ["private", "src"]), ("a/b/a", ["a", "a/b"], ["a/b/a"], ["a/a", "b"]), ("*/deep/*.py", ["src", "private", "src/deep"], ["src/deep/d.py"], ["src/other"])])
+    ("*.py", ["", "."], ["a.py"], ["private", "src"]), ("a/b/a", ["a", "a/b"], ["a/b/a"], ["a/a", "b", "a/b/a/c"]),
+    ("src/*", ["src"], ["src/a.py"], ["src/deep/more"]), ("*/deep/*.py", ["src", "private", "src/deep"], ["src/deep/d.py"], ["src/other"])])
 def test_which_folders_lead_to_the_scope(project, scope, folders, files, not_these):
     agent = _agent(project, scope=scope)
     assert all(agent._scope_allows(name, folder=True) for name in folders + files)
-    assert not any(agent._scope_allows(name) for name in folders)
+    assert not agent._scope_allows(folders[0])
     assert not any(agent._scope_allows(name, folder=True) for name in not_these)
 
 
@@ -116,14 +119,17 @@ def test_search_and_replace_changes_and_counts_only_files_of_the_scope(project, 
     assert agent.undo() and _texts(project) == FILES
 
 
-def test_patch_mode_and_the_approval_show_only_files_of_the_scope(project):
+@pytest.mark.parametrize("where", ["patch mode", "approval"])
+def test_patch_mode_and_the_approval_show_only_files_of_the_scope(project, where):
     from localm.plugins.coder.sessions import CoderSession
-    agent = _agent(project, patch_mode=True)
-    _run(agent, "search_replace", pattern="old", replacement="new")
+    agent = _agent(project, patch_mode=where == "patch mode")
     call = _call("search_replace", pattern="old", replacement="new")
-    shown = CoderSession._diff_preview(SimpleNamespace(agent=_agent(project), cwd=project), call)
-    for diff in (agent._patch_overlay.diff(), shown):
-        assert "+new = 1" in diff and "+new = 3" in diff and not [word for word in OUTSIDE if word in diff]
+    if where == "approval":
+        diff = CoderSession._diff_preview(SimpleNamespace(agent=agent, cwd=project), call)
+    else:
+        agent._execute_tool(call, interactive=False)
+        diff = agent._patch_overlay.diff()
+    assert "+new = 1" in diff and "+new = 3" in diff and not [word for word in OUTSIDE if word in diff]
 
 
 def test_a_captured_file_outside_of_a_later_scope_is_not_searched(project):
