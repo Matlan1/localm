@@ -3,21 +3,24 @@
 runs, on the built-in engine; on ComfyUI it keeps the workflow's own frame rate."""
 
 import json
+import time
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
+from localm.media import backend_choice, comfy_client
 from localm.media import comfy_import as ci
 from localm.media.comfy_client import video_rates
-from localm.media.sdcpp import families
+from localm.media.sdcpp import families, shared
+from localm.media.sdcpp import runtime as sd_runtime
 from localm.plugins.builtin.video import backend as video_backend
 from localm.plugins.builtin.video.backends import native
 from localm.video_gen import comfy
 from tests.test_comfy_import import _ui
 from tests.test_sdcpp_families import WAN21_I2V, WAN21_T2V, WAN22_5B, write_safetensors
+from tests.test_sdcpp_gpu_reset_limit import pin_rx6900xt
 from tests.test_video_gen import TestGenerateVideo as _Comfy
-from tests.test_video_native_backend import (  # noqa: F401 - fixtures
-    _lines, _media_plugins_available, _reference_box, _wait_job, fake_video, no_comfy, video_app)
 
 _PATCH = "model.diffusion_model.patch_embedding.weight"
 WAN21_T2V_14B = dict(WAN21_T2V, **{_PATCH: (5120, 16, 1, 2, 2)})
@@ -34,8 +37,79 @@ VALUES = {
 }
 
 
+class _Runner:
+    """The engine's worker: keeps what a clip was asked for and returns blank frames."""
+    loaded_key, pid, alive = None, 4343, False
+
+    def __init__(self):
+        self.generates = []
+
+    def is_alive(self):
+        return self.alive
+
+    def ensure_loaded(self, key, runtime_dir, ctx, **kw):
+        self.loaded_key, self.alive = key, True
+        return {"version": "Wan 2.x", "desc": "", "image": False, "video": True}
+
+    def attention_rate(self, *a, **k):
+        return 1e15
+
+    def generate_video(self, params, **kw):
+        self.generates.append(params)
+        w, h = params["width"], params["height"]
+        return {"width": w, "height": h, "channel": 3,
+                "frames": [bytes(w * h * 3)] * params["video_frames"],
+                "fps": params["fps"], "audio": None, "seed": params["seed"]}
+
+    def shutdown(self, grace=5.0):
+        self.alive = False
+
+    def survivor_pid(self):
+        return None
+
+
+@pytest.fixture
+def fake_video(tmp_path, monkeypatch):
+    pin_rx6900xt(monkeypatch)
+    monkeypatch.setattr("localm.plugins.lookup.is_available", lambda name: True)
+    monkeypatch.setattr(backend_choice, "managed_comfy_active", lambda cfg=None: False)
+    monkeypatch.setattr(comfy_client, "is_comfy_confirmed", lambda api_url=None: False)
+    monkeypatch.setattr(comfy_client, "_comfy_alive", lambda url, timeout=3.0: False)
+    runner = _Runner()
+    monkeypatch.setattr(shared, "runner", runner)
+    monkeypatch.setattr(shared, "arm_idle_timer", lambda seconds=None: None)
+    monkeypatch.setattr(sd_runtime, "resolve", lambda choice="auto": sd_runtime.Runtime(
+        backend="vulkan", path=tmp_path / "rt"))
+    monkeypatch.setattr(native, "_write_mp4",
+                        lambda out, result, fps: Path(out).write_bytes(b"clip"))
+    blk = {}
+    for slot in ("model", "t5xxl", "vae"):
+        blk[slot] = str(tmp_path / f"{slot}.gguf")
+        Path(blk[slot]).write_bytes(b"w")
+    return runner, {"backend": "native", "native": blk}
+
+
+@pytest.fixture
+def video_app(fake_video, tmp_path, monkeypatch):
+    from fastapi import FastAPI
+
+    from localm.config import update_config
+    from localm.jobmanager import JobManager
+    from localm.plugins.engine import PluginManager
+    monkeypatch.setattr("localm.vram.decide_media_swap", lambda s: False)
+    monkeypatch.setattr("localm.vram.media_single_device_shortfall", lambda s: None)
+    runner, s = fake_video
+    update_config(lambda cfg: cfg.setdefault("plugins", {}).setdefault(
+        "video", {}).update({"backend": "native", "native": dict(s["native"])}))
+    app = FastAPI()
+    PluginManager(app, external_root=tmp_path / "noplugins").install("video")
+    app.state.jobs = JobManager()
+    app.state.self_url = "http://127.0.0.1:8642/v1"
+    return app, runner
+
+
 @pytest.fixture(params=sorted(VALUES))
-def wan(request, fake_video, tmp_path):  # noqa: F811
+def wan(request, fake_video, tmp_path):
     """``(runner, settings, values)`` with the model files of one Wan variant."""
     shapes, pair, values = VALUES[request.param]
     runner, s = fake_video
@@ -85,7 +159,7 @@ def test_the_page_shows_what_the_job_uses(wan):
             shown["flow_shift"], shown["fps"]) == values[:6]
 
 
-def test_the_page_route_shows_the_values_of_a_pair_and_of_settings(video_app, tmp_path):  # noqa: F811
+def test_the_page_route_shows_the_values_of_a_pair_and_of_settings(video_app, tmp_path):
     from fastapi.testclient import TestClient
 
     from localm.config import update_config
@@ -99,7 +173,7 @@ def test_the_page_route_shows_the_values_of_a_pair_and_of_settings(video_app, tm
     assert (shown["fps"], shown["cfg_scale"], shown["flow_shift"]) == (16, 3.5, 8.0)
 
 
-def test_the_starter_model_and_an_unknown_model(fake_video, tmp_path):  # noqa: F811
+def test_the_starter_model_and_an_unknown_model(fake_video, tmp_path):
     assert native.RECOMMENDED_VIDEO_MODELS[0].values == families.WAN21_SMALL
     assert native.job_fps(None, families.WAN21_SMALL) == 16
     runner, s = fake_video
@@ -115,7 +189,7 @@ def test_a_clip_too_long_at_the_models_own_rate_is_refused(wan, tmp_path):
     assert not runner.generates
 
 
-def test_the_route_takes_a_clip_without_a_frame_rate(video_app, tmp_path):  # noqa: F811
+def test_the_route_takes_a_clip_without_a_frame_rate(video_app, tmp_path):
     from fastapi.testclient import TestClient
 
     from localm.config import update_config
@@ -125,9 +199,11 @@ def test_the_route_takes_a_clip_without_a_frame_rate(video_app, tmp_path):  # no
     body = {"prompt": "p", "seconds": 0.3, "width": 96, "height": 64}
     with TestClient(app) as c:
         assert c.post("/api/video", json={**body, "fps": 61}).status_code == 400
-        job = _wait_job(app, c.post("/api/video", json=body).json()["job_id"])
-    assert job.status == "done", _lines(job)
-    assert runner.generates[0]["fps"] == 16
+        assert c.post("/api/video", json=body).status_code == 200
+        end = time.monotonic() + 30
+        while not runner.generates and time.monotonic() < end:
+            time.sleep(0.05)
+    assert [p["fps"] for p in runner.generates] == [16]
 
 
 def test_the_terminal_passes_a_frame_rate_only_when_given(monkeypatch, tmp_path):
