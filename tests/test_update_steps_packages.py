@@ -506,7 +506,7 @@ def test_the_rounds_of_reinstalling_end(world, tmp_path, monkeypatch):
     assert "These Python packages are not complete: alpha 1.0." in result.errors[-1]
 
 
-def test_an_edit_in_a_package_that_is_installed_again_is_kept(world, tmp_path):
+def test_a_package_that_is_installed_again_keeps_no_copy_of_a_change(world, tmp_path):
     root = _install(world, tmp_path)
     for name, data in _updated(world, root).items():
         (root / name).write_bytes(data)
@@ -514,9 +514,7 @@ def test_an_edit_in_a_package_that_is_installed_again_is_kept(world, tmp_path):
     with job.Lock(root):
         steps_packages.reinstall(root, ID, mover.PACKAGES, [("extra", "1.0")], world.uv,
                                  env=world.env)
-    kept = [p.read_text() for p in (root / ".venv" / ".localm-kept" / ID).rglob("*")
-            if p.is_file()]
-    assert kept == ["edited by the user"]
+    assert not (root / ".venv" / ".localm-kept").exists()
     assert (root / ".venv" / SITE / "extra" / "__init__.py").read_text() == "V = '1.0'\n"
 
 

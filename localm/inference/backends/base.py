@@ -701,6 +701,8 @@ AUDIO_CPU_FALLBACK_STATUS = (
 # Emitted via on_status while a model is loaded (or reloaded after an unload)
 # before it can answer.
 LOADING_MODEL_STATUS = "Loading model..."
+# While the llama.cpp runtime is being replaced.
+REPLACING_RUNTIME_STATUS = "Waiting until the runtime is updated..."
 
 # Emitted while a model is reloaded with a larger context window so a request
 # fits it.

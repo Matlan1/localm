@@ -562,6 +562,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         (``unload_all_models(media=True)``). With `model` set, unloads only
         that one, leaving any other loaded models untouched - the GUI's
         per-row Unload button."""
+        from localm.inference.http_server import user_unloads
+        user_unloads(req.model or None)
         if req.model:
             _require_registered(req.model)
             return await unload_one_model(req.model, force=req.force)
@@ -675,6 +677,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         if not isinstance(held_kv_type, str):
             held_kv_type = None
         held_cpu_moe = int((held_sizing or {}).get("n_cpu_moe") or 0)
+        held_ubatch = int((held_sizing or {}).get("n_ubatch") or 0)
         held_moe_pinned = 0
         # _entry_path returns None for a malformed entry (non-dict, or a null /
         # non-string / empty path). The guard below is except OSError and would not
@@ -810,7 +813,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                     held_measured = await loop.run_in_executor(
                         get_plugin_executor(),
                         lambda: estimate_for_file(epath, live_ctx or 512, int(offloaded or 0),
-                                                  held_cpu_moe, measure=False))
+                                                  held_cpu_moe, measure=False,
+                                                  n_ubatch=held_ubatch))
                     if held_measured is not None:
                         held = held_measured["needed"]
         available = (free + held) if isinstance(free, int) and held is not None else None

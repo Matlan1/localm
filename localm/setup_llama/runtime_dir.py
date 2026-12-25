@@ -515,11 +515,18 @@ def _clear_target(target: Path) -> list[Path]:
 _OWN_PROBE_RETRY_S = 15.0
 
 
+def _updater_runtime():
+    """``localm.updater_runtime``, imported when first needed."""
+    from localm import updater_runtime
+    return updater_runtime
+
+
 def _stop_own_probes(target: Path) -> Optional[int]:
     """Stop the runtime probe daemons of this install that hold *target*
     (``updater_runtime.stop_own_probe_daemons``). None when *target* is not this
     install's runtime or a holder is anything else."""
-    from localm import updater, updater_runtime
+    from localm import updater
+    updater_runtime = _updater_runtime()
     root = updater.repo_root()
     try:
         if updater_runtime.runtime_lib(root).resolve() != Path(target).resolve():
@@ -655,12 +662,32 @@ def staged_runtime(live: Path, into: Optional[Path] = None):
             shutil.rmtree(folder, ignore_errors=True)
 
 
-def refuse_runtime_in_use(live: Path) -> None:
-    """Raise RuntimeInUseError when the runtime in *live* cannot be replaced now; this
-    install's own runtime probe daemon is stopped and is no reason."""
-    in_use = _locked_after_stopping_own_probes(live, lambda: _sl._files_in_use(live))
-    if in_use:
-        raise RuntimeInUseError(in_use, partial=False)
+def engine_workers(folder: Path) -> list:
+    """The pids of the model workers and card readers of this install that have a file of the
+    runtime in *folder* loaded. Raises OSError."""
+    from localm import procs
+    held = {h["pid"] for h in _updater_runtime().holders(folder)}
+    return [e.pid for e in procs.list() if e.pid in held and (
+        e.purpose == "worker" or e.purpose.endswith("._vram_probe"))] if held else []
+
+
+def end_engine_workers(folder: Path) -> None:
+    """End the model workers and card readers of this install that have a file of the runtime
+    in *folder* loaded, for up to :data:`_OWN_PROBE_RETRY_S` seconds. The localm that started
+    one goes on and starts another when it needs it. Any other program is left alone."""
+    from localm import install_manifest
+    deadline = time.monotonic() + _OWN_PROBE_RETRY_S
+    while time.monotonic() < deadline:
+        try:
+            own = engine_workers(folder)
+        except OSError as e:
+            logger.warning("could not tell which workers use the runtime in %s: %s", folder, e)
+            return
+        if not own:
+            return
+        logger.info("ending the workers %s, which have the old runtime loaded", own)
+        starts = {row[0]: row[3] for row in install_manifest.list_processes() or ()}
+        install_manifest.stop_tree(own, deadline, starts)
 
 
 def _files_to_replace(live: Path) -> list[Path]:
@@ -674,17 +701,20 @@ def put_in_place(live: Path, staged: Path) -> None:
     files moved under a record (``update_mechanism.steps``): when it fails, or this
     process ends at any moment, the runtime that was there is complete again (after
     ``steps.settle``, in the second case). *staged* is on the volume of *live*
-    and is gone afterwards. Raises RuntimeInUseError before anything changes, and
-    ``steps.Failed``."""
+    and is gone afterwards. A loaded file is moved aside like any other: workers of this
+    install that have one end, also those that began meanwhile, and any other program goes
+    on with the old one. Raises ``steps.Failed``."""
     from localm.update_mechanism import disk, mover, steps
     live = Path(os.path.realpath(live))
     live.mkdir(parents=True, exist_ok=True)
-    _sl.refuse_runtime_in_use(live)
     removed = [f"{live.name}/{f.relative_to(live).as_posix()}" for f in _files_to_replace(live)]
     with steps.Work(live.parent) as work:
         disk.move(Path(staged), work.new(mover.WHOLE) / live.name, disk.Wait())
-        steps.change(work, [lambda: steps.move_in(live.parent, work.id, mover.WHOLE,
-                                                  remove=removed)], whole=True)
+        steps.change(work, [
+            lambda: end_engine_workers(live),
+            lambda: steps.move_in(live.parent, work.id, mover.WHOLE, remove=removed),
+            lambda: [end_engine_workers(old.parent) for old in work.path.rglob(_sl._lib_name())],
+        ], whole=True)
 
 
 def _exit_runtime_in_use(e: RuntimeInUseError) -> None:

@@ -2753,7 +2753,8 @@ def _kept_torch_gpus(*, torch_was_asked: bool = False) -> list | None:
 def nvidia_smi_used_by_bus() -> dict[int, tuple[int, int]]:
     """``{pci_bus_number: (total_bytes, used_bytes)}`` for every board nvidia-smi
     lists, or ``{}`` when nvidia-smi is absent, fails or times out. Whole-board
-    figures, counting every process. Never raises."""
+    figures, counting every process. A bus number two boards share names neither
+    and is left out. Never raises."""
     import subprocess
 
     from localm import sysprog
@@ -2780,6 +2781,7 @@ def nvidia_smi_used_by_bus() -> dict[int, tuple[int, int]]:
             logger.debug("nvidia-smi used VRAM: exited with %s", proc.returncode)
             return {}
         boards: dict[int, tuple[int, int]] = {}
+        shared: set[int] = set()
         for line in out.strip().splitlines():
             parts = [p.strip() for p in line.split(",")]
             if len(parts) < 3:
@@ -2791,8 +2793,10 @@ def nvidia_smi_used_by_bus() -> dict[int, tuple[int, int]]:
             except ValueError:
                 continue
             if bus is not None:
+                if bus in boards:
+                    shared.add(bus)
                 boards[bus] = (total, max(0, total - free))
-        return boards
+        return {bus: figures for bus, figures in boards.items() if bus not in shared}
     except Exception as e:
         logger.debug("nvidia-smi used VRAM: query failed: %s", e)
         return {}

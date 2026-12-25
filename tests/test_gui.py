@@ -1003,8 +1003,11 @@ class TestVramEstimate:
 
     def test_the_held_share_comes_from_the_runtimes_figures_beside_a_measured_need(
             self, gui_app, tmp_path, monkeypatch):
+        asked = {}
+
         def estimate_for_file(path, n_ctx, n_gpu_layers, n_cpu_moe, *, measure,
-                              free=None, total=None):
+                              free=None, total=None, n_ubatch=0):
+            asked[n_ctx] = n_ubatch
             needed = 7 * _GB if n_ctx == 8192 else 9 * _GB
             return {"weights": needed, "kv_cache": 0, "overhead": 0, "needed": needed}
         monkeypatch.setattr(
@@ -1012,10 +1015,13 @@ class TestVramEstimate:
             estimate_for_file)
         monkeypatch.setattr("localm.model_manager.gguf.gguf_architecture",
                             lambda p: "llama")
-        data = self._running_estimate(gui_app, tmp_path, monkeypatch, self._engine(),
+        engine = self._engine()
+        engine.gpu_sizing = {"n_ubatch": 512}
+        data = self._running_estimate(gui_app, tmp_path, monkeypatch, engine,
                                       {"n_ctx": 4096, "n_gpu_layers": 99})
         assert data["measured"] is True and data["needed"] == 9 * _GB
         assert data["held"] == 7 * _GB
+        assert asked == {4096: 0, 8192: 512}
 
     def test_only_the_gpu_share_of_a_partial_load_is_held(
             self, gui_app, tmp_path, monkeypatch):

@@ -107,9 +107,8 @@ def repair_runtime(*, root=None, say: Optional[Callable] = None,
     whether the runtime now matches its list, ``error`` why it was not repaired and
     ``fix`` what repairs it (both None when it was), ``note`` what is still to do after
     a repair, or None. setup-llama is not run when network access is off, the backend
-    is not recorded or is a build the user supplied, an update of the install is in
-    progress, or a program holds the runtime (setup-llama's own check, which stops this
-    install's runtime probe daemons first). *say* receives each step and each line
+    is not recorded or is a build the user supplied, or an update of the install is in
+    progress. *say* receives each step and each line
     setup-llama prints; *runner* stands in for running the setup-llama argv:
     ``(argv, root, say) -> (exit code, last lines)``."""
     from localm import _apply_update as au
@@ -117,7 +116,6 @@ def repair_runtime(*, root=None, say: Optional[Callable] = None,
     from localm.bugreport import LocalmError
     import localm.setup_llama as sl
     from localm.setup_llama._common import _net_allowed
-    from localm.setup_llama.runtime_dir import RuntimeInUseError
     from localm.setup_spec import VC_RUNTIME_ABSENT_EXIT
     from localm.update_mechanism import job
     say = say or (lambda _m: None)
@@ -150,12 +148,6 @@ def repair_runtime(*, root=None, say: Optional[Callable] = None,
     if job.record_path(root).exists() or job.locked(root):
         return refuse("an update of this install is in progress",
                       f"once the update has finished, run: {RETRY}")
-    try:
-        sl.refuse_runtime_in_use(lib)
-    except RuntimeInUseError as e:
-        return refuse(f"the native runtime is in use ({e})",
-                      "close the program that uses it (a localm with a model loaded, for "
-                      f"one), then run: {RETRY}")
     cmd, choice_before = _with_build(command(backend), backend, lib)
     manual = f"localm setup-llama --backend {backend} --force"
     choice_note = None

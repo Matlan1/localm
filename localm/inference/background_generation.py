@@ -9,6 +9,8 @@ token cap, and stop as soon as a chat request is waiting.
 
 from __future__ import annotations
 
+import sys
+
 BACKGROUND_MAX_TOKENS = 1024
 REASONING_MAX_TOKENS = 4096
 
@@ -24,9 +26,13 @@ class BackgroundYield(BaseException):
 
 
 def foreground_waiting(engine) -> bool:
-    """True when a request is queued behind the generation now running on *engine*."""
+    """True when a request is queued behind the generation now running on *engine*, or this
+    process's server holds new replies back until the running work has ended."""
     waiting = getattr(engine, "streams_waiting", 0)
-    return isinstance(waiting, int) and not isinstance(waiting, bool) and waiting > 0
+    if isinstance(waiting, int) and not isinstance(waiting, bool) and waiting > 0:
+        return True
+    server = sys.modules.get("localm.inference.http_server")
+    return server is not None and server._runtime_hold is not None
 
 
 def background_complete(engine, prompt: str, *, yield_to_foreground: bool = False,

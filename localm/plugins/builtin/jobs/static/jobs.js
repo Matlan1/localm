@@ -392,6 +392,7 @@ export function register(ctx) {
       sub.appendChild(task);
       taskTd.appendChild(sub);
     }
+    if (job.allow_web) taskTd.appendChild(el("div", "sub", tr("jobs.mayUseWeb")));
     row.appendChild(taskTd);
 
     row.appendChild(el("td", "mono shrink-cell", fmtTime(job.last_run)));

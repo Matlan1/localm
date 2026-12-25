@@ -193,6 +193,16 @@ In the terminal, end a line with `\` to continue on the next one. Pasted text wi
 **files** on the page, or `/changes` and `/diff` in the terminal, show what changed in this session. **undo** or `/undo` reverts the
 last change the agent made to files, and you can repeat it. It does not revert commands or commits.
 
+### Text encodings
+
+A change keeps the file's encoding, byte order mark and line endings. Every line you did not ask to change keeps its bytes.
+
+- **Read:** UTF-8, UTF-16 with a byte order mark, your system's code page, Windows-1252 and Latin-1.
+- **Refused:** a new character the file's encoding cannot hold. To make a file UTF-8, convert it in an editor.
+- **Not changed:** a file with NUL bytes and no byte order mark.
+- **Patch mode** takes UTF-8 files only.
+- **Wrong letters** show for another old code page, such as a Cyrillic one on a Western system.
+
 ### Continue later
 
 The agent keeps its sessions, unless you use privacy mode. To continue the last one in this folder:
@@ -300,6 +310,7 @@ turn limit. It lifts an order to wait or only to report, such as "do not fix it 
 
 The first time, LocaLM asks whether it may run the project's own checks, because they are programs that can do anything you can.
 Your answer covers checks added to the project later. `/verify ask` on the terminal, or **controls** on the page, lets you change it.
+If you say no to a single test run of the agent, this answer still holds, and the agent is told when LocaLM runs the check itself at the end.
 
 To set the command yourself:
 
@@ -341,6 +352,34 @@ A test run that prints nothing and uses no processor time for 5 minutes is stopp
 LocaLM checks the syntax after each edit and tells the agent about new errors. An edit that breaks a working Python or TOML file is
 usually refused. If `ruff` is on your `PATH`, unused imports and undefined names in Python files are reported too. Turn that off with
 `diagnostics = false` in the [project settings](#project-settings).
+
+### Linters and formatters
+
+If your project is set up for one of these, LocaLM runs it before a task ends, and the agent corrects what it finds in the files it
+changed:
+
+- Ruff, Flake8, mypy, Pyright, basedpyright and Black
+- ESLint, Biome and Prettier
+- golangci-lint, Clippy and rustfmt
+- Checkstyle, Spotless, ktlint and detekt
+- `dotnet format`, Fantomas, clang-format and clang-tidy
+
+They only check. Nothing is installed or downloaded. LocaLM leaves out a program that is missing, or that with the settings of your
+project would download something or write a file outside of the build folders, and says so.
+
+LocaLM cannot prevent that code of your project itself, such as a plug-in or a build script, writes a file. It compares the files
+of the project before and after each program, also when you stop it. Files that git ignores, the build folders and folders of
+editors are not compared.
+
+When files changed meanwhile, LocaLM tells you which, in the last line of the task too. It cannot tell whether your project changed
+them or somebody who saved them. Such a change is not one of the agent: it is not in the list of changed files, and Undo takes back
+only what the agent changed.
+
+A program is not started again in the session when a file it was asked about changed, or when files change a second time while it
+runs.
+
+A file counts as clean only when the program shows that it looked at it. Some do not say which files they look at, for example
+golangci-lint, detekt and clang-tidy. For these LocaLM says that they reported nothing.
 
 ### A second opinion
 
@@ -388,7 +427,7 @@ max_turns = 60
 | `language` | Language and version, see [below](#language-and-version) |
 | `diagnostics` | `false`: no `ruff` after edits |
 | `compaction_flush` | `false`: do not collect notes before the conversation is summarised |
-| `[toolchains]` | Interpreter or compiler per language. In a project from somebody else, read this part before you start. |
+| `[toolchains]` (T) | Interpreter or compiler per language. A relative path starts at the project folder. |
 | `[mcp.servers.NAME]` (T) | MCP servers, see [MCP](mcp.md) |
 | `[[hooks.pre_tool_use]]`, `[[hooks.post_tool_use]]` (T) | Your own commands around tool calls, see [below](#hooks) |
 
@@ -402,6 +441,8 @@ Warning: a session on the page ignores `always_confirm`. Tick **Still confirm sh
 A project you downloaded can bring its own agent settings, and these can start programs. LocaLM therefore ignores the keys marked
 (T), `system.md`, `.localcoder/memory.md` and the project's skills until you trust the project.
 
+If a project you already trust adds `[toolchains]`, only that waits, and everything else keeps working.
+
 A terminal session lists them and asks: `y` for this session, `a` until something changes, anything else for no. You can also
 decide with:
 
@@ -410,9 +451,10 @@ decide with:
 - **hooks** in the setup form on the page.
 
 Trust covers the settings as they are now. If they change, you are asked again. It does not cover the scripts that a hook
-calls, so read those too.
+calls, so read those too. The same goes for the file behind a `system.md` or `memory.md` that is a link.
 
-`LOCALCODER.md` is given to the model without trust. In a project that has settings you did not trust, the model is told to treat the
+`LOCALCODER.md` is given to the model without trust, unless it is a link to a file outside the folder
+you opened. In a project that has other settings you did not trust, the model is told to treat the
 notes as information, not as instructions.
 
 ### Hooks

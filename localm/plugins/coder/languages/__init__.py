@@ -13,11 +13,11 @@ import re
 from typing import Optional
 
 from . import c_family, dotnet, go, javascript, jvm, partly, python, rust
-from .linters import LINTERS
+from .linters import LINTERS, WRITTEN_BY_CLANG
 from .spec import DENO_FILES, USES, Language, Lexer, Linter, TestTool
 from .testtools import STARTED, TYPED
 
-__all__ = ["ALL", "DENO_FILES", "KNOWN", "LINTERS", "STARTED", "TEST_TOOLS", "USES", "Language", "Lexer",
+__all__ = ["ALL", "DENO_FILES", "KNOWN", "LINTERS", "STARTED", "TEST_TOOLS", "USES", "WRITTEN_BY_CLANG", "Language", "Lexer",
            "Linter", "TestTool", "aliases", "build_files", "by_ending",
            "endings", "folders", "grammar_names", "grammars", "helping_files", "lexers", "module_roots",
            "of_ending", "of_file", "test_family", "tools_of"]

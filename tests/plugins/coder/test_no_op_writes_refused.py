@@ -58,9 +58,9 @@ def test_a_search_replace_that_changes_one_file_reports_only_that_file(tmp_path)
     assert result.ok and "a.py" in result.output and "b.py" not in result.output
 
 
-def test_a_write_that_only_changes_line_endings_is_a_change(tmp_path):
+def test_a_write_keeps_the_line_endings_of_the_file_so_it_changes_nothing(tmp_path):
     other_endings = b"a\r\nb\r\n" if os.linesep == "\n" else b"a\nb\n"
     (tmp_path / "a.txt").write_bytes(other_endings)
     result = files.tool_write_file(tmp_path, "a.txt", "a\nb\n")
-    assert result.ok, result.output
-    assert (tmp_path / "a.txt").read_bytes() == "a\nb\n".replace("\n", os.linesep).encode()
+    assert not result.ok and "nothing changed" in result.output
+    assert (tmp_path / "a.txt").read_bytes() == other_endings

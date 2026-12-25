@@ -172,3 +172,29 @@ test("a rename moves the music slots that hold it and never the variant", async 
   win.dispatchEvent(new win.CustomEvent("localm:model-renamed", { detail: { from: "turbo", to: "x" } }));
   assert.equal(JSON.parse(win.localStorage.getItem("localm.nativeModels.music")).variant, "turbo");
 });
+
+const VALUES = { turbo: { steps: 8, cfg: 1, shift: 3 }, base: { steps: 50, cfg: 7, shift: 3 } };
+
+test("the empty boxes show the steps, CFG and shift of the picked model", async () => {
+  const dit = [AIO, { ...DIT15, name: "fast", turbo: true }, { ...DIT15, name: "full", turbo: false }, BLANK];
+  const win = setup({ components: { ...COMPONENTS, dit }, values: VALUES, current_turbo: false });
+  const shown = () => ["steps", "cfg", "shift"].map((k) => win.document.getElementById(`music-${k}`).placeholder);
+  const full = ["default (50)", "default (7)", "default (3)"];
+  const fast = ["default (8)", "default (1)", "default (3)"];
+  await pick(win, {});
+  assert.deepEqual(shown(), full);
+  await pick(win, { dit: "fast" });
+  assert.deepEqual(shown(), fast);
+  await pick(win, { dit: "full" });
+  assert.deepEqual(shown(), full);
+  await pick(win, { dit: "aio" });
+  assert.deepEqual(shown().slice(0, 2), ["default (60)", "default (15.0)"]);
+  await pick(win, { dit: "blank" });
+  const variant = win.document.querySelector('#music-native-models select[data-slot="variant"]');
+  variant.value = "base";
+  variant.onchange();
+  assert.deepEqual(shown(), full);
+  variant.value = "turbo";
+  variant.onchange();
+  assert.deepEqual(shown(), fast);
+});

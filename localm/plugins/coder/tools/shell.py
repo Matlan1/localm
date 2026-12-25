@@ -878,6 +878,7 @@ def tool_check_shell_job(cwd: Path, job_id: str, _owner: str | None = None,
         out, err, _dropped = job.output()
         result.test_command, result.test_output = command, _job_text(out, err)
         result.test_started = float(st.get("started_at") or 0)
+        result.test_took = float(st.get("elapsed") or 0)
     return result
 
 

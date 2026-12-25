@@ -133,7 +133,8 @@ def check(root, update_id: str, say: Callable[[str], None]) -> int:
             raise mover.Refused("the new version carries no list of its files")
         old = _statement(root)
         plan = mover.plan_files(root, update_id, statement["files"],
-                                old["files"] if old else None, protect=_protect(root))
+                                old["files"] if old else None, protect=_protect(root),
+                                checked=_is_of(old, root))
         out["edited"] = sorted(op.path for op in plan.ops if op.edited and op.old is not None)
         uv = restoring.find_uv(root)
         if uv is None:
@@ -156,6 +157,19 @@ def _statement(folder: Path) -> Optional[dict]:
     package = shared.update_package
     raw = disk.read_file(folder / package.NAME, package.MAX_BYTES)
     return package.parse(raw.decode("utf-8")) if raw else None
+
+
+def _is_of(statement: Optional[dict], root: Path) -> bool:
+    """Whether LocaLM's own check (``localm.integrity.statement``) compares the install at
+    *root* with *statement*: not when its ``VERSION`` names another version."""
+    if statement is None:
+        return False
+    try:
+        return statement["version"] == (root / "VERSION").read_text(encoding="utf-8").strip()
+    except UnicodeDecodeError:
+        return False
+    except OSError:
+        return True
 
 
 def _protect(root: Path) -> list:
@@ -293,6 +307,7 @@ class Applier:
             steps_data.keep(self.root, self.id, self.home)
             new = _statement(mover.work_folder(self.root, self.id) / "new")
             old = _statement(self.root)
+            checked = _is_of(old, self.root)   # asked before VERSION is the new one
             if new is None:
                 raise mover.Refused("the new version carries no list of its files")
             ask = self._held if self.ask is not None else None
@@ -300,6 +315,7 @@ class Applier:
             # Into a release without the gate, the gate files go in a plan of their own
             # after every other step (mover.GATE_FILES_LAST).
             plan = mover.plan_files(self.root, self.id, *files, protect=_protect(self.root),
+                                    checked=checked,
                                     **({"swap": (), "among": mover.is_not_gate}
                                        if self.older else {}))
             mover.write_plan(self.root, self.id, plan)
@@ -310,7 +326,7 @@ class Applier:
                                        env=packages_env, say=self.say, ask=ask)
             for part in range(len(mover.GATE_PLANS)) if self.older else ():
                 gate = mover.plan_gate(self.root, self.id, part, *files,
-                                       protect=_protect(self.root))
+                                       protect=_protect(self.root), checked=checked)
                 if gate.ops:
                     mover.write_plan(self.root, self.id, gate)
                     mover.forward(self.root, self.id, gate, ask=ask)

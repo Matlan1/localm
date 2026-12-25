@@ -20,7 +20,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import runtime, server
+from . import runtime, sampling, server
 from .models import ModelError, resolve_models
 from .runtime import ProvisionError
 from .server import Cancelled, ServerError, StartError
@@ -136,7 +136,8 @@ def generate_wav(native_cfg: dict, choice: str, request: dict, *, plan: bool = T
                  on_progress: Optional[Progress] = None,
                  cancel_check: Optional[CancelCheck] = None,
                  gpus: Optional[Callable[[], list]] = None) -> tuple[bytes, str]:
-    """Generate one track. Returns (WAV bytes, backend that produced it).
+    """Generate one track. Returns (WAV bytes, backend that produced it). Steps, guidance
+    and shift that *request* leaves out are put into it (``sampling.fill``).
     Under ``auto`` a backend that crashed while loading is remembered as not
     working here (``runtime.record_backend``) only when a later backend then
     produced the track, so a broken model file marks no backend. *gpus*
@@ -150,6 +151,7 @@ def generate_wav(native_cfg: dict, choice: str, request: dict, *, plan: bool = T
     for path in (resolved.dit, resolved.lm):
         if path:
             logger.info("koboldcpp music: job uses model %s", Path(path).name)
+    say(sampling.fill(request, resolved.dit, str(native_cfg.get("dit") or "")))
     models = runtime_paths(resolved)
     from localm.config import load_config
     main_gpu = load_config().get("main_gpu_index")

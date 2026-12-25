@@ -590,10 +590,27 @@ def _register_compute_backends(binary_dir, lib) -> bool:
         return False
 
 
+def runtime_replaced_since(identity: list) -> bool:
+    """Whether the runtime was replaced since ``installed_runtime_identity()`` answered
+    *identity*. Waits for a replacement that runs."""
+    from localm.setup_llama import installed_runtime_identity
+    wait_for_runtime_files()
+    return installed_runtime_identity() != identity
+
+
+def wait_for_runtime_files() -> None:
+    """Return once no replacement of the bundled runtime's files runs. Never raises."""
+    from localm import runtime_location
+    from localm.update_mechanism import steps
+    bundled = Path(os.path.realpath(runtime_location.runtime_lib_dir()))
+    steps.unsettled(bundled.parent, wait_s=steps.SETTLE_WAIT_S)
+
+
 def _settled_binary_dir(explicit: Optional[str]) -> Optional[Path]:
     """:func:`runtime_binary_dir`; when that is the bundled runtime, or nothing was found,
-    an unfinished replacement of the bundled runtime's files is undone first
-    (``update_mechanism.steps``). Raises RuntimeError while its files are incomplete."""
+    an unfinished replacement of the bundled runtime's files is undone first, and one that
+    runs is waited for (``update_mechanism.steps``). Raises RuntimeError while its files are
+    incomplete."""
     found = runtime_binary_dir()
     try:
         from localm import runtime_location
@@ -603,7 +620,8 @@ def _settled_binary_dir(explicit: Optional[str]) -> Optional[Path]:
     if Path(os.path.realpath(found)) != bundled if found else explicit:
         return found
     from localm.update_mechanism import steps
-    why = steps.unsettled(bundled.parent, repair="Install it again: localm setup-llama")
+    why = steps.unsettled(bundled.parent, wait_s=steps.SETTLE_WAIT_S,
+                          repair="Install it again: localm setup-llama")
     if why:
         raise RuntimeError(f"{_RUNTIME_UNSETTLED_TEXT}: {why}")
     return runtime_binary_dir()
@@ -1231,6 +1249,8 @@ def device_pci_id(dev) -> Optional[str]:
 # False when unavailable (no GPU / no symbol / multi-GPU). The native lib is loaded
 # once for the process lifetime, so the device handle is stable.
 _gpu_mem_cache = None
+# Whether the device in that cache is of ggml's GPU type.
+_gpu_mem_is_gpu = False
 
 
 def _resolve_gpu_memory():
@@ -1269,12 +1289,22 @@ def _resolve_gpu_memory():
     # load that runs on one of them through discover.load_device_memory_isolated.
     if len(gpus) != 1:
         return None
+    global _gpu_mem_is_gpu
+    _gpu_mem_is_gpu = int(type_fn(gpus[0])) == GGML_DEV_TYPE_GPU
     return (gpus[0], mem_fn)
+
+
+# What gpu_memory answers for a GPU device that reports 0 of 0 bytes: the runtime
+# sees the card and cannot open it (no video memory left, or its driver fails).
+NO_ROOM = (0, 0)
+# The probe daemon's refusal to measure a load on such a card.
+NO_ROOM_REASON = "the graphics card has no room for a reading"
 
 
 def gpu_memory() -> Optional[tuple]:
     """(free, total) VRAM bytes of the GPU compute device as the ACTIVE ggml
-    backend itself sees it (ggml_backend_dev_memory), or None when unavailable.
+    backend itself sees it (ggml_backend_dev_memory), :data:`NO_ROOM` when the
+    one GPU device reports 0 of 0 bytes, or None when unavailable.
 
     DO NOT CALL THIS DIRECTLY from a process that must not crash - use
     gpu_memory_isolated() below instead, which runs this exact query in a
@@ -1315,7 +1345,8 @@ def gpu_memory() -> Optional[tuple]:
     except Exception:
         return None
     if total.value <= 0:
-        return None
+        # An accelerator such as BLAS has no memory and reports 0 of 0 too.
+        return NO_ROOM if free.value == 0 and _gpu_mem_is_gpu else None
     return (int(free.value), int(total.value))
 
 
