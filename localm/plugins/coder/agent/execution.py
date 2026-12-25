@@ -2406,12 +2406,16 @@ class _ExecutionMixin:
         if call.name == "write_file":
             from ..tools.files import write_call_refusal
             return write_call_refusal(self.cwd, call.args)
-        if call.name == "search_replace":
-            from ..tools.files import search_replace_call_refusal
-            return search_replace_call_refusal(self.cwd, call.args, self.restricted, self._scope_filter())
-        if call.name == "edit_notebook_cell":
-            from ..tools.files import notebook_call_refusal
-            return notebook_call_refusal(self.cwd, call.args)
+        if call.name in ("search_replace", "edit_notebook_cell"):
+            from ..tools.files import notebook_call_refusal, search_replace_call_refusal
+            try:
+                if call.name == "edit_notebook_cell":
+                    return notebook_call_refusal(self.cwd, call.args)
+                return search_replace_call_refusal(self.cwd, call.args, self.restricted, self._scope_filter())
+            except Exception as e:
+                # The call goes on to the tool, which raises and reports the same.
+                from localm.debuglog import logger
+                logger.debug("coder: %s was not checked before approval: %r", call.name, e)
         if call.name == "spawn_agent_background":
             from ..tools.agents import background_terminal_refusal
             return background_terminal_refusal(self)
@@ -3207,7 +3211,10 @@ class _ExecutionMixin:
         overlay = self._patch_overlay
         for path_arg, _new in changes:
             target = self.cwd / str(path_arg)
-            loaded = textfile.load(target.read_bytes()) if target.is_file() else None
+            try:
+                loaded = textfile.load(target.read_bytes()) if target.is_file() else None
+            except OSError as e:
+                raise _CaptureRefused(f"{path_arg} could not be read: {e}") from e
             if target.is_file() and (loaded is None or loaded.codec != "utf-8"):
                 raise _CaptureRefused(f"{path_arg} is not a UTF-8 file, and patch mode makes patches of UTF-8 files only.")
         chunks = []

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -260,3 +261,47 @@ def test_a_patch_overlay_keeps_the_mark_in_its_diff(tmp_path):
     overlay = PatchOverlay(tmp_path)
     overlay.record("t.c", overlay.read("t.c").replace("int a = 1;", "int a = 9;"))
     assert " \ufeff// caf\u00e9" in overlay.diff()
+
+
+COMPACT = b'{"cells": [{"cell_type": "raw", "source": ["a\\u00e9"], "metadata": {"v": 1.50, "p": "a\\/b"}}], "nbformat": 4}'
+
+
+@pytest.mark.parametrize("cell_type, expected", [
+    (None, COMPACT.replace(b'["a\\u00e9"]', b'["b"]')),
+    ("code", COMPACT.replace(b'"raw"', b'"code"').replace(b'["a\\u00e9"]', b'["b"]')
+     .replace(b'{"v": 1.50, "p": "a\\/b"}}', b'{"v": 1.50, "p": "a\\/b"}, "outputs": [], "execution_count": null}')),
+])
+def test_only_the_cell_changes_in_a_notebook_however_it_is_written(tmp_path, cell_type, expected):
+    (tmp_path / "n.ipynb").write_bytes(COMPACT)
+    result = tool_edit_notebook_cell(tmp_path, "n.ipynb", 0, "b", cell_type)
+    assert result.ok, result.output
+    assert (tmp_path / "n.ipynb").read_bytes() == expected
+
+
+def test_a_notebook_that_is_a_list_is_an_error_and_not_a_crash(tmp_path):
+    (tmp_path / "n.ipynb").write_bytes(b"[]")
+    agent = _agent(tmp_path, auto_approve=True)
+    agent._execute_tools([_call("edit_notebook_cell", path="n.ipynb", cell_index=0, source="b")], interactive=False)
+    assert (tmp_path / "n.ipynb").read_bytes() == b"[]"
+
+
+def test_new_text_that_starts_with_the_mark_does_not_double_it_in_a_patch(tmp_path):
+    (tmp_path / "t.c").write_bytes(b"\xef\xbb\xbfa\n")
+    overlay = PatchOverlay(tmp_path)
+    overlay.record("t.c", "\ufeffb\n")
+    assert "+\ufeffb" in overlay.diff() and "\ufeff\ufeff" not in overlay.diff()
+
+
+def test_patch_mode_refuses_a_file_it_cannot_read(tmp_path, monkeypatch):
+    (tmp_path / "t.c").write_bytes(b"int a = 1;\n")
+    agent = _agent(tmp_path, auto_approve=True, patch_mode=True)
+    real = Path.read_bytes
+
+    def locked(self):
+        if self.name == "t.c":
+            raise OSError("locked")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", locked)
+    agent._execute_tools([CALLS["write_file"][1]], interactive=False)
+    assert agent.current_patch() == ""

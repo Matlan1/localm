@@ -80,7 +80,7 @@ class PatchOverlay:
         by git's "\\ No newline at end of file" marker, so the diffs of several
         files concatenate into one patch ``git apply`` accepts."""
         with self._lock:
-            items = [(self._labels[k], self._marks[k] + o, self._marks[k] + self._current[k], self._existed[k])
+            items = [(self._labels[k], self._marks[k] + o, self._marks[k] + self._current[k].removeprefix(self._marks[k]), self._existed[k])
                      for k, o in self._original.items() if self._current[k] != o]
         chunks = []
         for label, original, current, existed in items:

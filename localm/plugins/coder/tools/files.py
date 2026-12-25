@@ -782,6 +782,8 @@ def _plan_write(cwd: Path, path: str, content: str):
     existed = p.exists()
     rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
     old = _bytes_or_none(p) if existed else None
+    if old is None and p.is_file():
+        return f"write_file was NOT run: {rel} could not be read, so what it would replace is not known."
     like = None if old is None else textfile.load(old)
     if old is not None and like is None:
         return f"write_file was NOT run: {_not_text(rel)}."
@@ -2336,6 +2338,63 @@ def tool_tree(
     )
 
 
+_JSON_GAP = re.compile(r"[ \t\r\n,:]*")
+
+
+def _json_parts(text: str, at: int) -> tuple[dict, int]:
+    """The values of the JSON object or array that starts at *at* in *text*, as
+    ``{key or index: (start, end)}``, and the place of its closing bracket."""
+    decoder, parts, keyed = json.JSONDecoder(), {}, text[at] == "{"
+    at = _JSON_GAP.match(text, at + 1).end()
+    while text[at] not in "]}":
+        key = len(parts)
+        if keyed:
+            key, at = decoder.raw_decode(text, at)
+            at = _JSON_GAP.match(text, at).end()
+        end = decoder.raw_decode(text, at)[1]
+        parts[key] = (at, end)
+        at = _JSON_GAP.match(text, end).end()
+    return parts, at
+
+
+def _json_like(text: str, span: tuple[int, int], value, step: str) -> str:
+    """*value* as JSON laid out as the text at *span*, which it is to replace."""
+    old = text[span[0]:span[1]]
+    ascii_only = old.isascii() and "\\u" in old
+    if not isinstance(value, list) or not value or "\n" not in (old if old.strip("[] \n") else text):
+        return json.dumps(value, ensure_ascii=ascii_only)
+    line = text[text.rfind("\n", 0, span[0]) + 1:span[0]]
+    outer = line[:len(line) - len(line.lstrip())]
+    items = ",\n".join(outer + step + json.dumps(item, ensure_ascii=ascii_only) for item in value)
+    return f"[\n{items}\n{outer}]"
+
+
+def _with_cell(text: str, index: int, source: str, cell_type: Optional[str]) -> str:
+    """The notebook *text* (LF line endings) with the source, and the type when
+    given, of cell *index* replaced. Everything else stays as written."""
+    lines = source.splitlines()
+    values: dict = {"source": [line + "\n" for line in lines[:-1]] + lines[-1:]}
+    top = _json_parts(text, text.index("{"))[0]
+    cell = _json_parts(text, top["cells"][0])[0][index]
+    parts, close = _json_parts(text, cell[0])
+    if "source" in parts and text[parts["source"][0]] == '"':
+        values["source"] = source
+    if cell_type is not None:
+        values["cell_type"] = cell_type
+        if cell_type == "code":
+            values.update({k: v for k, v in (("outputs", []), ("execution_count", None)) if k not in parts})
+    indent = re.match(r"\s*\{[ \t]*\n([ \t]+)", text)
+    step = indent[1] if indent else " "
+    changes = [(*parts[k], _json_like(text, parts[k], v, step)) for k, v in values.items() if k in parts]
+    added = "".join(f", {json.dumps(k)}: {json.dumps(v)}" for k, v in values.items() if k not in parts)
+    if added:
+        last = max(end for _start, end in parts.values()) if parts else close
+        changes.append((last, last, added))
+    for start, end, new in sorted(changes, reverse=True):
+        text = text[:start] + new + text[end:]
+    return text
+
+
 def _plan_notebook(cwd: Path, path: str, cell_index: int, source: str,
                    cell_type: Optional[str] = None):
     """``(p, like, text)`` for an ``edit_notebook_cell`` call, or the error it
@@ -2360,26 +2419,9 @@ def _plan_notebook(cwd: Path, path: str, cell_index: int, source: str,
     if not (0 <= cell_index < len(cells)):
         return f"Cell index {cell_index} out of range (notebook has {len(cells)} cells)"
 
-    cell = cells[cell_index]
-    # source is stored as a list of lines in the format
-    cell["source"] = [line if line.endswith("\n") else line + "\n"
-                      for line in source.splitlines()]
-    # strip trailing newline from the last line (notebook convention)
-    if cell["source"]:
-        cell["source"][-1] = cell["source"][-1].rstrip("\n")
-    if cell_type is not None:
-        if cell_type not in ("code", "markdown", "raw"):
-            return f"Invalid cell_type: {cell_type!r}  (use code/markdown/raw)"
-        cell["cell_type"] = cell_type
-        if cell_type == "code":
-            cell.setdefault("outputs", [])
-            cell.setdefault("execution_count", None)
-
-    indent = re.match(r"\{\s*?\n( +)", like.text)
-    text = json.dumps(nb, indent=len(indent[1]) if indent else 1,
-                      ensure_ascii=like.text.isascii() and "\\u" in like.text)
-    if like.text.endswith(("\n", "\r")):
-        text += "\n"
+    if cell_type is not None and cell_type not in ("code", "markdown", "raw"):
+        return f"Invalid cell_type: {cell_type!r}  (use code/markdown/raw)"
+    text = _with_cell(textfile.line_feeds(like.text), cell_index, source, cell_type)
     unfit = textfile.unwritable(like, text)
     if unfit:
         return f"Cell NOT updated - {path} is unchanged: it would hold {unfit}."
