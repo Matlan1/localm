@@ -304,7 +304,7 @@ _KOTLIN_VERSION = re.compile(
 
 def _kotlin(root: Path, text: str, source: str) -> ProjectLanguage:
     """Kotlin with the version of its plugin in *text*, the build file *source*, else in the catalog of versions."""
-    if m := _KOTLIN_VERSION.search(text):
+    if m := _KOTLIN_VERSION.search(re.sub(r"(?s)(?<!:)//[^\n]*|/\*.*?(?:\*/|\Z)|<!--.*?(?:-->|\Z)", "", text)):
         return ProjectLanguage("kotlin", next(filter(None, m.groups())), source)
     catalog = "gradle/libs.versions.toml"
     named = re.search(r"^[ \t]*kotlin(?:[-_]?version)?[ \t]*=[ \t]*[\"']([\d.]+)", _read(root / catalog), re.M | re.I)
@@ -449,7 +449,7 @@ def _dotnet(root: Path, entries: list[Path]) -> list[ProjectLanguage]:
             version = mm.group(1).strip() if mm else ""
         rel = proj.relative_to(root).as_posix()
         found.append(ProjectLanguage(lang, version, rel))
-    sdk = re.search(r'"sdk"\s*:\s*\{[^{}]*?"version"\s*:\s*"([^"]+)', _read(root / "global.json"))
+    sdk = re.search(r'"sdk"\s*:\s*\{[^{}]*?"version"\s*:\s*"([\w.+-]+)"', _read(root / "global.json"))
     return [replace(lang, toolchain=f".NET SDK {sdk.group(1)}") for lang in found] if sdk else found
 
 
@@ -457,14 +457,16 @@ _LOCKS = {"pnpm-lock.yaml": "pnpm", "bun.lock": "bun", "bun.lockb": "bun", "yarn
 
 
 def package_manager(root: Path) -> str:
-    """What runs the scripts of the package in *root*: what its package.json names, else what the lock file there or in
-    the nearest folder above in the same git repository belongs to, else ``npm``."""
-    if named := re.search(r'"packageManager"\s*:\s*"(npm|yarn|pnpm|bun)@', _read(root / "package.json")):
-        return named.group(1)
+    """What runs the scripts of the package in *root*: what its package.json names, else what its lock file belongs to,
+    the same for the nearest folder above in the same git repository, else ``npm``."""
     folders = (root, *root.parents)
     top = next((i for i, folder in enumerate(folders) if (folder / ".git").exists()), 0)
-    return next((manager for folder in folders[:top + 1] for lock, manager in _LOCKS.items()
-                 if (folder / lock).is_file()), "npm")
+    for folder in folders[:top + 1]:
+        if named := re.search(r'"packageManager"\s*:\s*"(npm|yarn|pnpm|bun)@', _read(folder / "package.json")):
+            return named.group(1)
+        if lock := next((lock for lock in _LOCKS if (folder / lock).is_file()), ""):
+            return _LOCKS[lock]
+    return "npm"
 
 
 def _js(root: Path, names: set[str]) -> list[ProjectLanguage]:
@@ -516,7 +518,7 @@ def _go(root: Path, names: set[str]) -> list[ProjectLanguage]:
     if "go.mod" not in names:
         return []
     m, named = (re.search(line, _read(root / "go.mod"), re.M) for line in (
-        r"^go\s+(\d+\.\d+(?:\.\d+)?)", r"^toolchain\s+go\S+"))
+        r"^go\s+(\d+\.\d+(?:\.\d+)?)", r"^toolchain[ \t]+go[\w.+-]+(?=\s|$)"))
     return [ProjectLanguage("go", m.group(1) if m else "", "go.mod", toolchain=named.group(0) if named else "")]
 
 

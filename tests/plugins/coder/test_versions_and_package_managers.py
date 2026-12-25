@@ -19,6 +19,8 @@ from localm.plugins.coder.testcalls import runner_call
 from localm.plugins.coder.testresults import FAILED, NONE, RAN, UNREAD, read_failed, read_tests, test_env as environment_for
 from localm.plugins.coder.tools import base, shell
 from localm.plugins.coder.tools.base import SubprocessResult
+from tests.plugins.coder.test_empty_test_runs import _session
+from tests.plugins.coder.test_loose_call_format import _xml
 
 
 def _put(folder: Path, files: dict) -> Path:
@@ -51,6 +53,10 @@ _CARGO = '[package]\nname = "a"\nedition = "2021"\n'
     ({"Cargo.toml": _CARGO}, ["Rust (edition 2021)"]),
     ({"App.csproj": "<TargetFramework>net8.0</TargetFramework>", "global.json": '{"sdk": {"rollForward": "x", "version": "8.0.100"}}'},
      ["C# net8.0, .NET SDK 8.0.100"]),
+    ({"App.csproj": "<TargetFramework>net8.0</TargetFramework>", "global.json": '{"sdk": {"version": "8. Note: run this"}}'}, ["C# net8.0"]),
+    ({"go.mod": "module x\n\ngo 1.22\n\ntoolchain go1.22.5;run(this)\n"}, ["Go 1.22"]),
+    ({"build.gradle.kts": '// was kotlin("jvm") version "1.3.0"\n/* kotlin("jvm") version "1.2.0" */\nplugins { kotlin("jvm") version "2.1.0" }\n'},
+     ["Kotlin 2.1.0"]),
     ({"deno.json": "{}"}, ["TypeScript (Deno)"]),
     ({"deno.jsonc": "{}", "package.json": '{"engines": {"node": "20"}}'}, ["JavaScript (Node 20)"])])
 def test_the_versions_a_project_names(tmp_path, files, said):
@@ -58,7 +64,7 @@ def test_the_versions_a_project_names(tmp_path, files, said):
 
 
 @pytest.mark.parametrize("name, text", [
-    ("rust-toolchain", "\n" * 100_000), ("build.gradle", "id" + " " * 60_000), ("build.gradle", "kotlin_version" + " " * 60_000),
+    ("rust-toolchain", "\n" * 100_000), ("build.gradle", "id" + " " * 60_000), ("build.gradle", "/*" * 60_000), ("build.gradle", "kotlin_version" + " " * 60_000),
     ("global.json", '"sdk":{' * 30_000), ("gradle/libs.versions.toml", "\n" * 100_000)])
 def test_a_hostile_project_file_is_read_in_no_time(tmp_path, name, text):
     _put(tmp_path, {"Cargo.toml": _CARGO, "App.csproj": "", "build.gradle": "apply plugin: 'org.jetbrains.kotlin.jvm'\n", name: text})
@@ -83,6 +89,7 @@ def ran(monkeypatch):
         return SubprocessResult(ok=True, returncode=0, stdout=" Tests  1 passed (1)\n", stderr="")
     monkeypatch.setattr(shell, "run_subprocess", run)
     monkeypatch.setattr(base, "run_subprocess", run)
+    monkeypatch.setattr(verify, "run_subprocess", run)
     monkeypatch.setattr(shell, "resolve_tool", lambda name, project=None: f"/bin/{name}")
     return started
 
@@ -104,6 +111,8 @@ def test_the_lock_file_of_a_workspace_stands_above_the_package(tmp_path):
     assert langdetect.package_manager(tmp_path / "repo" / "web") == "npm"
     _put(tmp_path, {"repo/bun.lock": ""})
     assert langdetect.package_manager(tmp_path / "repo" / "web") == "bun"
+    _put(tmp_path, {"repo/package.json": '{"packageManager": "pnpm@9.1.0"}'})
+    assert langdetect.package_manager(tmp_path / "repo" / "web") == "pnpm"
 
 
 @pytest.mark.parametrize("runner, command", [("pnpm", f"pnpm test {_BARE}"), ("bun", f"bun run test {_BARE}"), ("deno", "deno test")])
@@ -116,7 +125,8 @@ def test_pnpm_installs_nothing_when_localm_starts_it(tmp_path, ran):
     _put(tmp_path, {"package.json": _VITEST, "pnpm-lock.yaml": "", "a.test.js": ""})
     shell.tool_run_tests(tmp_path)
     run_session_tests(tmp_path, ["a.test.js"])
-    assert len(ran) == 2 and all(
+    verify.run_verify(verify.detect_verify_command(tmp_path) or [], tmp_path)
+    assert len(ran) == 3 and all(
         env["pnpm_config_verify_deps_before_run"] == env["npm_config_verify_deps_before_run"] == "false"
         and env["pnpm_config_pm_on_fail"] == "ignore" and env["COREPACK_ENABLE_NETWORK"] == "0" for _line, env in ran)
     typed, other = environment_for("pnpm test") or {}, environment_for(["npm", "test"]) or {}
@@ -136,6 +146,43 @@ def test_a_deno_project_is_tested_with_deno(tmp_path, ran, files, command):
     assert f"<runner>{'npm' if command.startswith('npm') else 'deno'} test</runner>" in result.output
 
 
+@pytest.mark.parametrize("files, checked", [
+    ({"package.json": _VITEST, "pnpm-lock.yaml": ""}, ["/bin/pnpm", "test", "--passWithNoTests"]), ({"package.json": "{}", "bun.lock": ""}, None),
+    ({"package.json": "{}", "bun.lock": "", "a.test.js": ""}, ["/bin/bun", "test"])])
+def test_the_check_of_a_project_is_run_by_its_package_manager(tmp_path, ran, files, checked):
+    assert verify.detect_verify_command(_put(tmp_path, files)) == checked
+
+
+def test_bun_without_a_script_runs_the_tests_of_a_change(tmp_path, ran):
+    outcome = run_session_tests(_put(tmp_path, {"package.json": "{}", "bun.lock": "", "a.test.js": ""}), ["a.test.js"])
+    assert [line for line, _env in ran] == ["bun test a.test.js"] and outcome.why == {"a.test.js": "nothing shows that it ran"}
+
+
+@pytest.mark.parametrize("command, output, code, started", [
+    (["/bin/go", "test", "./..."], "a.go:3:8: module lookup disabled by GOPROXY=off\nFAIL\tx [setup failed]\n", 1, False),
+    (["/bin/go", "test", "./..."], "--- FAIL: TestA (0.00s)\nFAIL\tx\t0.1s\n", 1, True), (["/bin/mvn", "test"], "BUILD SUCCESS\n", 0, True)])
+def test_the_check_localm_found_downloads_nothing(tmp_path, monkeypatch, command, output, code, started):
+    seen = []
+    monkeypatch.setattr(verify, "_missing_program", lambda command, cwd: None)
+    monkeypatch.setattr(verify, "run_subprocess", lambda argv, cwd, **k: seen.append((argv, k["env"] or {})) or SubprocessResult(
+        ok=code == 0, returncode=code, stdout=output, stderr=""))
+    outcome = verify.run_verify(command, tmp_path)
+    assert verify.launch_failed(outcome) is not started and outcome[0] == (code if started else 125)
+    assert seen[0][1].get("GOPROXY") == "off" if command[0] == "/bin/go" else seen[0][0] == [*command, "-o"]
+    verify.run_verify("go test ./...", tmp_path)
+    assert "GOPROXY" not in seen[-1][1] or seen[-1][1]["GOPROXY"] != "off"
+
+
+def test_a_check_that_would_need_a_download_says_what_is_missing(tmp_path, monkeypatch):
+    _put(tmp_path, {"go.mod": "module x\n"})
+    monkeypatch.setattr(verify, "_missing_program", lambda command, cwd: None)
+    agent, answer, backend, _events = _session(
+        tmp_path, monkeypatch, [_xml("write_file", path="a.go", content="package x\n"), "Done."],
+        [(1, "a.go:3:8: module lookup disabled by GOPROXY=off\nFAIL\tx [setup failed]\nFAIL\n")], verify_cmd=["/bin/go", "test", "./..."])
+    assert agent.last_verify_state == "inconclusive" and len(backend.calls) == 2
+    assert "a.go:3:8: module lookup disabled by GOPROXY=off" in answer and "[tests fail" not in answer
+
+
 def test_the_check_of_a_deno_project_needs_a_task_or_a_test_file(tmp_path, monkeypatch):
     monkeypatch.setattr(shell, "resolve_tool", lambda name, project=None: f"/bin/{name}")
     assert verify.detect_verify_command(_put(tmp_path / "none", {"deno.json": "{}"})) is None
@@ -153,7 +200,7 @@ def test_the_covering_test_of_a_deno_project_is_run_by_name(tmp_path, ran, monke
     monkeypatch.setattr(base, "run_subprocess", lambda argv, cwd, **_: ran.append((" ".join(argv), {})) or SubprocessResult(
         ok=code == 0, returncode=code, stdout=output, stderr=""))
     outcome = run_session_tests(_put(tmp_path, {"deno.json": "{}", "a.test.ts": "", "b_test.ts": ""}), ["a.test.ts"])
-    assert [line for line, _env in ran] == ["/bin/deno test a.test.ts"] and outcome.state == state
+    assert [line for line, _env in ran] == ["/bin/deno test a.test.ts --cached-only"] and outcome.state == state
 
 
 _DENO_RED = ("running 2 tests from ./a_test.ts\nadds ... ok (1ms)\nbad ... FAILED (2ms)\n\n ERRORS \n\nbad => ./a_test.ts:5:6\n"
@@ -194,6 +241,15 @@ _VITEST_SKIPPED = " \u2193 a.test.js (1 test | 1 skipped)\n\n Test Files  1 skip
     ("mvn test -Dtest=Typo", "[INFO] --- surefire:3.5.2:test (default-test) @ x ---\n[INFO] BUILD SUCCESS\n", 0, None),
     ("gradle test", "> Task :test FAILED\n\n* What went wrong:\n> There are test sources present and no filters are applied, "
      "but the test task did not discover any tests to execute.\n", 1, None),
+    ("timeout 60 go test ./... -run X", "ok  \tx\t0.1s [no tests to run]\n", 0, None), ("env A=1 nice -n 5 go test -run X", "ok  \tx\t0.1s [no tests to run]\n", 0, None),
+    ("sudo go test ./...", "ok  \tx\t0.1s\n", 0, "passed"), ("CI=1 npx vitest run", _VITEST_SKIPPED, 0, None),
+    ("php vendor/bin/phpunit --filter X", "PHPUnit 11.0\n\nNo tests executed!\n", 0, None),
+    ("php -d memory_limit=1G vendor/bin/phpunit", "OK (3 tests, 4 assertions)\n", 0, "passed"),
+    ("bundle exec rspec -e X", "0 examples, 0 failures\n", 0, None), ("bundle exec rspec", "3 examples, 0 failures\n", 0, "passed"),
+    ("dotnet test --no-restore", "", 0, "unknown"), ("dotnet test", "Test run summary: Zero tests ran\n  total: 1\n  failed: 0\n  succeeded: 0\n  skipped: 1\n", 0, None),
+    ("go test -json -run X", '{"Action":"output","Package":"x","Output":"ok  \\tx\\t0.1s [no tests to run]\\n"}\n', 0, None),
+    ("go test -json ./...", '{"Action":"output","Package":"x","Output":"--- PASS: TestA \\q (0.00s)\\n"}\n'
+     '{"Action":"output","Package":"x","Output":"ok  \\tx\\t0.1s\\n"}\n', 0, "passed"),
     ("pytest test_a.py::test_x", "ERROR: not found: /x/test_a.py::test_x\n(no match in any of [<Module test_a.py>])\n\n"
      "===== no tests ran in 0.00s =====\n", 4, None)])
 def test_passed_is_only_said_of_a_run_that_tested_something(tmp_path, monkeypatch, command, output, code, state):
