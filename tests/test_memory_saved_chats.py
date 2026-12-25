@@ -597,7 +597,8 @@ def test_an_update_from_the_build_before_and_the_way_back_repeat_and_lose_nothin
     assert len(_learn(model)[1].summed) == 2 and len(model.read) == 2
 
 
-def test_a_summary_that_is_still_due_at_the_update_is_not_taken_for_done(page):
+def test_a_summary_that_is_still_due_at_the_update_is_not_taken_for_done(page, monkeypatch):
+    page.now = time.time() * 1000 - 200_000                         # too fresh for a summary
     page.answered(late := page.said(LONG))
     page.now += 60_000
     page.save("c1", "We want to repair the old piano in the living room before Easter.")
@@ -605,7 +606,7 @@ def test_a_summary_that_is_still_due_at_the_update_is_not_taken_for_done(page):
     assert not model.summed
     path = position._noted_file(plug._chat_store(None).path)
     path.write_text(json.dumps(_as_the_build_before_reads_it(path)), encoding="utf-8")
-    page.now += plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000
+    monkeypatch.setattr(plug, "EPISODIC_SETTLE_SECONDS", 0.0)
     assert len(_learn(model)[1].summed) == 1
     page.store("late", late)
     assert len(_learn(model)[1].summed) == 2 and "Danube" in model.summed[1]

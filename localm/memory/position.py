@@ -26,8 +26,7 @@ MAX_TRIES = 3
 _MAX_MARKS = 400
 _MAX_NOTED = 3000
 _NOTED_LOCK = threading.Lock()
-#: The entry beside the messages, by a name none of them can have: ``{"summed": [names],
-#: "silent": [names]}``. The build that came before skips it.
+#: The entry beside the messages, ``{"summed": [names], "silent": [names]}``. None of them can have its name.
 _MORE = " more"
 #: Where a message of the page is learned from: the saved chat, not read yet or read; not
 #: there, because a log holds it or it was passed over; there, but only by an asked pass (said
@@ -149,7 +148,7 @@ def _noted_file(store: Path) -> Path:
 
 def noted(store: Path) -> dict[str, tuple[float, int, bool]]:
     """``{name: (when it was said, UNREAD, READ, LOGGED, OFF or SILENT, whether a summary
-    holds it)}`` for the memory in the file *store*, the oldest first. Raises OSError when the file is there and cannot be opened."""
+    holds it)}`` for the memory file *store*, the oldest first. OSError: it is there and cannot be opened."""
     path = _noted_file(store)
     try:
         data = json.loads(retry_refused(lambda: path.read_text(encoding="utf-8"), path=path))

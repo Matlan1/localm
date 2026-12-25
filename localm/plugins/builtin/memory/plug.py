@@ -1731,7 +1731,7 @@ def _newest_text(rows, max_chars: int) -> str:
 def _learned_chats(store, by_itself: bool = False, to_sum: bool = False) -> list[tuple]:
     """``(when something was last said, chat, rows, names)`` of the owner's saved chats: the
     messages that *store* learns from, with the replies to them; ``(said by the user, text)``,
-    the newest first; and their names. *to_sum* is as for :func:`_saved_chats`. *by_itself* is as for :func:`_unread_chats_text`."""
+    the newest first; and their names. *to_sum*: :func:`_saved_chats`; *by_itself*: :func:`_unread_chats_text`."""
     from localm.memory import position
     names, talks = _saved_chats(store, position.UNREAD, position.READ, *([] if by_itself else [position.OFF]),
                                 to_sum=to_sum)
