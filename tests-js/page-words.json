@@ -390,7 +390,7 @@
   }
 ],
 "quoted": {
-  "en": ["(copy)", "continue", "I", "*", "*.example.com", "remember that", "not secure", "Trust this CA to identify websites", "trust for websites", "Trusted Root Certification Authorities", "Privacy & Security", "Install again / repair"],
+  "en": ["(copy)", "continue", "I", "*", "*.example.com", "remember that", "not secure", "Trust this CA to identify websites", "trust for websites", "Trusted Root Certification Authorities", "Privacy & Security", "admin", "browser", "coder:full", "Stop LocaLM", "Install again / repair"],
   "de": ["(Kopie)", "*", "*.example.com", "admin", "coder (full)", "coder:full", "de", "en", "nur Besitzer", "Stop LocaLM", "weiter", "ich", "Datenschutz & Sicherheit", "Install again / repair"],
   "es": ["(copia)", "*", "*.example.com", "admin", "browser", "coder (full)", "coder:full", "es", "solo propietario", "Stop LocaLM", "yo", "en", "de", "Privacidad y seguridad", "Install again / repair"],
   "fr": ["(copie)", "*", "*.example.com", "admin", "browser", "coder (full)", "coder:full", "de", "en", "propriétaire uniquement", "Stop LocaLM", "continue", "je", "Vie privée et sécurité", "Install again / repair"]

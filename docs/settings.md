@@ -174,16 +174,16 @@ See [use it on your phone](phone.md), [reach it by name](naming.md) and [HTTPS](
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Server port**<br>`port` | Port the API/GUI server binds to (default 8642). If it is busy, localm uses the first free port in 8642-8741. Applies after a full stop and start; Restart server keeps the current port. | `8642` (1 to 65535) | next start |
-| **Bind address**<br>`bind_host`<br>*admin* | Blank = this computer only (127.0.0.1). 0.0.0.0 = other devices on your network too, such as your phone. That needs an owner key of at least 8 characters first, or it stays on this computer. | this computer only | restart |
-| **Encrypt network traffic (TLS)**<br>`tls_enabled`<br>*admin* | On: HTTPS on your network (built-in certificate or your own pair), for this computer too. Off: anyone on the network can read your API key. If only this computer can reach LocaLM, it is plain HTTP. | `on` | restart |
+| **Server port**<br>`port` | The port of the page and the API (default 8642). If it is busy, LocaLM takes a free one, trying 8642 to 8741 first. Applies after a full stop and start; "Restart server" keeps the port. | `8642` (1 to 65535) | next start |
+| **Bind address**<br>`bind_host`<br>*admin* | Who can reach the server. Blank = this computer only. 0.0.0.0 = every device on your network. This needs an owner key of at least 8 characters; without one, LocaLM stays on this computer. | this computer only | restart |
+| **Encrypt network traffic (TLS)**<br>`tls_enabled`<br>*admin* | On: HTTPS while the server is open to the network, also on this computer (built-in or own certificate). Off: others on the network can read your API key. On this computer alone it is always HTTP. | `on` | restart |
 | **Custom TLS certificate (PEM)**<br>`tls_cert`<br>*admin* | Use this certificate instead of the built-in one; blank = built-in. Needs the matching private key. A pair that cannot load is reported on the console and in the debug log; the built-in one is used. | the built-in one | restart |
 | **Custom TLS private key (PEM)**<br>`tls_key`<br>*admin* | Private key for the custom TLS certificate. | the built-in one | restart |
-| **CORS origins**<br>`cors_origins`<br>*admin* | Websites that may use the API from a browser, e.g. https://example.com, comma-separated. Blank = only pages from this computer. "\*" = any site, and the protection against other sites is off. | pages on this computer | restart |
-| **Allowed host names**<br>`allowed_hosts`<br>*admin* | Extra names this server answers to (reverse proxy, own DNS name), comma-separated; "\*.example.com" covers one level; "\*" allows any name and turns the DNS-rebinding check off. | its own names only | restart |
+| **CORS origins**<br>`cors_origins`<br>*admin* | Websites that may use the API from a browser, such as https://example.com, separated by commas. They replace the default. Blank = only pages from this computer. "\*" = every site, unprotected. | pages on this computer | restart |
+| **Allowed host names**<br>`allowed_hosts`<br>*admin* | More names this server answers to, such as your own domain, separated by commas. "\*.example.com" covers one level. "\*" allows every name and turns off a protection against hostile websites. | its own names only | restart |
 | **Network name (mDNS)**<br>`mdns_name` | The name other devices use to reach this server on your LAN: &lt;name>.local, so there is no IP to type. Letters, digits and hyphens only. | `localm` | restart |
-| **Prometheus metrics**<br>`metrics_enabled`<br>*admin* | Serves request, token and GPU-memory counters at /metrics for Prometheus, with no prompts, replies or model names. Prometheus needs a key with the admin scope for it. | `off` | restart |
-| **Advertise on the network (mDNS)**<br>`mdns_enabled` | Broadcast &lt;name>.local over mDNS/Bonjour when bound past loopback so devices can reach localm by name. Off = no &lt;name>.local; use the IP address or a Tailscale name. Loopback binds never advertise. | `on` | restart |
+| **Prometheus metrics**<br>`metrics_enabled`<br>*admin* | Serves counts of requests, tokens and graphics memory at /metrics for Prometheus, with no texts or model names. Prometheus needs a key with the "admin" right. Takes effect at the next start. | `off` | restart |
+| **Advertise on the network (mDNS)**<br>`mdns_enabled` | While the server is open to the network, devices can find it as &lt;name>.local. If off, use the IP address or a Tailscale name. Takes effect at the next start. | `on` | restart |
 
 ### Outbound access
 
@@ -191,20 +191,20 @@ What may go online. [Internet access and web search](network.md) explains it.
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Network access**<br>`net_mode`<br>*admin* | May the model use the web? Ask first: chat and coder ask, jobs and API clients do not; an unwatched coder stays offline unless you allow it. Off also refuses model downloads, unless allowed. Choices: Off (`off`), Ask first (`ask`), Allow (`allow`). | `ask` | at once |
-| **Allowed domains**<br>`net_allow`<br>*admin* | Only these domains for the model and model downloads; also name the hosts you pull models from. example.com covers \*.example.com too. Empty = any. Does not apply to updates and the runtime download. | any | at once |
-| **Denied domains**<br>`net_deny`<br>*admin* | Domains the model and model downloads never reach, even when listed in Allowed domains (deny wins). Empty = none. Does not apply to updates and the runtime download. | none | at once |
-| **Allow private/loopback targets (not link-local or cloud metadata)**<br>`net_allow_private`<br>*admin* | Permit requests to localhost and private IP ranges; link-local and cloud-metadata addresses stay refused. Off by default (a common SSRF vector); only enable for a trusted setup. | `off` | at once |
-| **Allow model downloads while network access is off**<br>`net_allow_model_downloads`<br>*admin* | On: what you download yourself still works while Network access is off: models, voices, runtimes, Python packages, and the model search. The model itself stays offline. | `off` | at once |
-| **Search backend URL**<br>`net_search_url`<br>*admin* | Your own SearXNG server for web search; when set, searches use only this one. Blank uses the search services you switched on, or Wikipedia until you choose. | none | at once |
+| **Network access**<br>`net_mode`<br>*admin* | "Off": no web, and no model downloads unless allowed. "Ask first": chat and coder ask; jobs and other programs do not; an unwatched coder stays offline unless you allow it. "Allow": no question first. Choices: Off (`off`), Ask first (`ask`), Allow (`allow`). | `ask` | at once |
+| **Allowed domains**<br>`net_allow`<br>*admin* | Only these domains for the model and model downloads; also list the sites your models come from. example.com includes its subdomains. Empty = any. Not for updates or the runtime download. | any | at once |
+| **Denied domains**<br>`net_deny`<br>*admin* | Domains the model and model downloads never reach, also when they are in "Allowed domains". Empty = none. Not for updates or the runtime download. | none | at once |
+| **Allow private/loopback targets (not link-local or cloud metadata)**<br>`net_allow_private`<br>*admin* | Lets the model reach this computer and your own network, so it could open pages there. A web page could exploit that. Off by default; turn it on only if you need it. | `off` | at once |
+| **Allow model downloads while network access is off**<br>`net_allow_model_downloads`<br>*admin* | Lets you download models, voices, engines and Python packages and search for models while "Network access" is "Off". The model itself stays offline. | `off` | at once |
+| **Search backend URL**<br>`net_search_url`<br>*admin* | Address of your own SearXNG server. Searches then go only there. Blank uses the search services you switched on, or Wikipedia until you choose. | none | at once |
 | **Search services**<br>`web_search_services`<br>*admin* | Who gets your search words. LocaLM asks the ticked ones from top to bottom, until one answers. Most keep the words and may use them to train AI. None ticked = only Wikipedia, and the chat asks you. Choices: `parallel`, `keenable`, `exa`, `you`, `tavily`, `brave`, `wikipedia`. | only Wikipedia, until you choose | at once |
-| **Show remote images in replies (fetched by this machine)**<br>`gui_proxy_remote_images`<br>*admin* | Ask first asks once per site and conversation. Either way this machine fetches the image: the site sees its address, never your browser. Choices: Off (`off`), Ask first (`ask`), On (`on`). | `off` | at once |
-| **Let the model drive a web browser**<br>`browser_enabled`<br>*admin* | Off by default. A key also needs the browser capability, and a coder session needs coder:full. The browser reaches only what the network policy allows. An open coder session keeps its start value. | `off` | at once |
-| **Browser to drive**<br>`browser_engine`<br>*admin* | An installed one can be Chrome, Chromium, Edge or Brave. Either way it starts with a fresh, empty profile: none of your logins carry over. Choices: The one LocaLM downloads (`bundled`), One installed here (`system`). | `bundled` | at once |
-| **Run the browser hidden**<br>`browser_headless` | On by default. Off opens a visible window; the live view works either way. | `on` | at once |
-| **Use browser-specific domain rules**<br>`browser_custom_domain_rules`<br>*admin* | Off by default, so the browser follows the same allowed and denied domains as everything else. On adds the browser allowed and denied domain lists, which can only narrow that further, never widen it. | `off` | at once |
-| **Browser allowed domains**<br>`browser_allow`<br>*admin* | Only used when browser-specific rules are on. Empty = any the main policy already allows. | any | at once |
-| **Browser denied domains**<br>`browser_deny`<br>*admin* | Only used when browser-specific rules are on. Refused on top of the main deny list. | none | at once |
+| **Show remote images in replies (fetched by this machine)**<br>`gui_proxy_remote_images`<br>*admin* | Loads pictures from the web in replies: "Off" (default), "Ask first" (once per site and conversation) or "On". This computer fetches them, not your browser, and the site sees its address. Choices: Off (`off`), Ask first (`ask`), On (`on`). | `off` | at once |
+| **Let the model drive a web browser**<br>`browser_enabled`<br>*admin* | Lets a model open and use web pages, within your network rules. Off by default. A key needs "browser", and in the coder also "coder:full". An open coder session keeps the old value. | `off` | at once |
+| **Browser to drive**<br>`browser_engine`<br>*admin* | "The one LocaLM downloads", or "One installed here": Chrome, Chromium, Edge or Brave. Both start with an empty profile, without your logins. Choices: The one LocaLM downloads (`bundled`), One installed here (`system`). | `bundled` | at once |
+| **Run the browser hidden**<br>`browser_headless` | On by default. Off opens a window you can watch on the computer that runs LocaLM. The "Browser" page shows what the browser does either way. | `on` | at once |
+| **Use browser-specific domain rules**<br>`browser_custom_domain_rules`<br>*admin* | Off by default. On adds the two domain lists for the browser. They can only narrow what the rules for all web access allow, never widen it. An open browser keeps the rules it started with. | `off` | at once |
+| **Browser allowed domains**<br>`browser_allow`<br>*admin* | The only domains the browser may open, with "Use browser-specific domain rules" on. Empty = all that the general rules allow. | any | at once |
+| **Browser denied domains**<br>`browser_deny`<br>*admin* | Domains the browser never opens, with "Use browser-specific domain rules" on. They add to "Denied domains". | none | at once |
 
 ## Security
 
@@ -226,30 +226,30 @@ See [the coding agent](coder.md).
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Remember projects you have coded in**<br>`coder_remember_projects` | Keeps a list of project folders so past sessions are easy to reach. Privacy-mode sessions are never listed. | `on` | at once |
+| **Remember projects you have coded in**<br>`coder_remember_projects` | Keeps a list of the project folders where you used the coder on this page. Never in privacy mode. Off: folders already listed stay. | `on` | at once |
 | **Projects to remember**<br>`coder_projects_remembered` | How many recent project folders that list shows and keeps. A lower number shortens the list at once; 0 shows none and stops adding folders. | `20` | at once |
 | **Coder session list side**<br>`coder_rail_side` | Which side the coder's session list sits on. Choices: Right (`right`), Left (`left`). | `right` | at once |
 | **Anthropic API key**<br>`anthropic_api_key`<br>*admin* | Your key for Claude in the coder and its reviewer. Blank uses the ANTHROPIC_API_KEY environment variable. Other keys use it only when you allowed that. | none | at once |
 | **OpenAI API key**<br>`openai_api_key`<br>*admin* | Your key for OpenAI models in the coder and its reviewer. Blank uses the OPENAI_API_KEY environment variable. Other keys use it only when you allowed that. | none | at once |
-| **Coder approval timeout (s)**<br>`coder_confirm_timeout` | How long a coder approval card waits for an answer. 0 (the default) waits until you answer or stop the session. A number of seconds rejects the card after that long and the agent moves on. | `0` | at once |
-| **Coder project-scan timeout (s)**<br>`coder_index_timeout` | Wall-clock cap on the coder's startup project-map scan (0 = no time limit). The scan also stops after 20,000 files whatever this is, so raising it helps only with a slow walk, not a large one. | `20` | next session |
-| **Coder grep matches per file**<br>`coder_grep_max_per_file` | Default for how many matches the coder's grep shows per file before it summarises the rest (0 = show all); the model can change it per search. Matches beyond the cap are still counted and reported. | `20` | at once |
-| **Coder grep output lines**<br>`coder_grep_max_output_lines` | Default for how many output lines the coder's grep produces before it stops and reports how many files it did not reach (0 = no cap); the model can change it per search. | `300` | at once |
-| **Coder grep file size cap (bytes)**<br>`coder_grep_max_file_bytes` | Files larger than this are skipped by the coder's grep and search_replace (0 = no cap) and the skip is reported; the model can raise it for one grep. Keeps a multi-MB log from swamping a search. | `4194304` | at once |
-| **Keep the coder's tool calls correctly formatted**<br>`coder_tool_grammar` | Once the model starts a tool call, it has to be well-formed. If a needed call does not come, the model is asked for it again. Only for local models that support this. | `on` | at once |
-| **Coder tool-call format**<br>`coder_tool_format` | How the model writes the calls of its tools. Where LocaLM does not know the model's own format, it uses JSON. Choices: The model's own (`auto`), JSON (`json`). | `auto` | at once |
-| **Coder episodic memory**<br>`coder_episodic_memory` | Recalls lessons from past sessions on a project. A session that changed files or failed leaves a new one when it ends (one extra model call, never in privacy mode). Applies to new sessions. | `on` | next session |
-| **Tag untrusted external content**<br>`coder_untrusted_provenance`<br>*admin* | Marks what the coder reads from the web, the browser, Knowledge and MCP servers and tells the model not to obey it. It labels, it does not block. Leave on. Applies to new sessions. | `on` | next session |
-| **Network tools in unattended coder runs**<br>`coder_unattended_network`<br>*admin* | With Network access on Ask first and nobody to answer (a task, MCP, a scheduled job): may the coder use the web, the browser and git_push? After it has read outside content only with --yes. Choices: Refuse (`deny`), Allow (`allow`). | `deny` | at once |
-| **Coder background servers**<br>`coder_background_servers`<br>*admin* | What happens to programs the coder started in the background (such as a dev server) when its run ends. "Ask me" covers only programs with a port; others are stopped. A project's own answer wins. Choices: Ask me (`ask`), Keep running until LocaLM stops (`keep`), Stop when the run ends (`stop`). | `ask` | at once |
-| **Coder background jobs per run**<br>`coder_background_jobs_per_run`<br>*admin* | How many background jobs one coder run or session may have running at once. | `4` | at once |
-| **Coder background jobs per server**<br>`coder_background_jobs_per_server`<br>*admin* | How many coder background jobs the localm server may have running at once, over every run and session. | `12` | at once |
-| **Review changes before finishing**<br>`coder_review` | When the coder has changed files, a reviewer model reads the changes before the coder reports it is done. Blocking issues get one more fix pass. Costs at least one more request. For new sessions. | `off` | next session |
-| **Reviewer model target**<br>`coder_reviewer`<br>*admin* | Sends your diff off-machine (network policy applies) unless blank, local or loopback. blank = the agent's model; local = Reviewer model name, on CPU; openai; anthropic; a URL. Applies to new sessions. | the agent's model | next session |
-| **Reviewer model name**<br>`coder_reviewer_model`<br>*admin* | The reviewer's model. Required for local (an installed model name or a GGUF path). For openai, anthropic or a URL, blank uses the provider's default or the agent's own model name. | the provider's default, or the agent's model | next session |
+| **Coder approval timeout (s)**<br>`coder_confirm_timeout` | Seconds an approval waits for your answer. After that it is refused and the coder goes on. 0 (default) waits until you answer or stop the session. Not in the terminal. | `0` | at once |
+| **Coder project-scan timeout (s)**<br>`coder_index_timeout` | Seconds the coder may spend listing a project's files at the start. 0 = no limit. It also stops after 20,000 files, so more time only helps on a slow disk. | `20` | next session |
+| **Coder grep matches per file**<br>`coder_grep_max_per_file` | How many matches per file the coder's search shows; the rest are only counted. 0 = all. The model can change it for one search. | `20` | at once |
+| **Coder grep output lines**<br>`coder_grep_max_output_lines` | About how many lines one search of the coder may return; it then says how many files it did not search. 0 = no limit. The model can change it for one search. | `300` | at once |
+| **Coder grep file size cap (bytes)**<br>`coder_grep_max_file_bytes` | The coder's search and replace skip larger files and say so. 0 = no limit. The model can raise it for one search. | `4194304` | at once |
+| **Keep the coder's tool calls correctly formatted**<br>`coder_tool_grammar` | Makes sure the coder's tool calls have the right format. If a needed call does not come, the model is asked again. Only for local models that support this. | `on` | at once |
+| **Coder tool-call format**<br>`coder_tool_format` | "The model's own" lets a model call tools in its own format if LocaLM knows it, else in JSON. "JSON" is always JSON. Choices: The model's own (`auto`), JSON (`json`). | `auto` | at once |
+| **Coder episodic memory**<br>`coder_episodic_memory` | Writes down a lesson after a session that changed files or failed, and uses it later in the same project. Costs one request. Never in privacy mode. For new sessions. | `on` | next session |
+| **Tag untrusted external content**<br>`coder_untrusted_provenance`<br>*admin* | Marks text from the web, the browser, Knowledge and MCP servers as untrusted and tells the model not to obey it. It blocks nothing. Leave it on. Applies to new sessions. | `on` | next session |
+| **Network tools in unattended coder runs**<br>`coder_unattended_network`<br>*admin* | May the coder use the web, the browser and git_push when nobody watches? Used while "Network access" is on "Ask first". After it has read outside content, only in runs that may do everything unasked. Choices: Refuse (`deny`), Allow (`allow`). | `deny` | at once |
+| **Coder background servers**<br>`coder_background_servers`<br>*admin* | What happens to programs the coder started when its run ends: "Ask me" (only those with a port, others stop), "Keep running until LocaLM stops" or "Stop when the run ends". A project's answer wins. Choices: Ask me (`ask`), Keep running until LocaLM stops (`keep`), Stop when the run ends (`stop`). | `ask` | at once |
+| **Coder background jobs per run**<br>`coder_background_jobs_per_run`<br>*admin* | How many programs one coder run or session may keep running in the background at the same time. The limit for all sessions together applies too. | `4` | at once |
+| **Coder background jobs per server**<br>`coder_background_jobs_per_server`<br>*admin* | How many programs all coder runs and sessions together may keep running in the background at the same time. | `12` | at once |
+| **Review changes before finishing**<br>`coder_review` | Before the coder finishes after changing files, a model reads the changes and sends serious problems back once. Costs at least one more request. For new sessions. | `off` | next session |
+| **Reviewer model target**<br>`coder_reviewer`<br>*admin* | Who reviews. Blank: the coder's model. local: "Reviewer model name", on the processor. openai, anthropic or an outside URL get your changes, but never in privacy mode. For new sessions. | the agent's model | next session |
+| **Reviewer model name**<br>`coder_reviewer_model`<br>*admin* | The reviewer's model, used when "Reviewer model target" is set. local needs a name from your list or a GGUF path. Otherwise blank = the provider's default or the coder's model. | the provider's default, or the agent's model | next session |
 | **Claude model**<br>`coder_anthropic_model`<br>*admin* | The Claude model the coder starts on when you name none. Blank: the built-in default. | built in | next session |
 | **OpenAI model**<br>`coder_openai_model`<br>*admin* | The OpenAI model the coder starts on when you name none. Blank: the built-in default. | built in | next session |
-| **Show the agent's browser inline in the coder session**<br>`browser_inline_live_view` | Off by default. On mirrors the Browser tab's live view inside the coder session that triggered it, in addition to the tab. Checked once per session, at its first browser tool call. | `off` | next session |
+| **Show the agent's browser inline in the coder session**<br>`browser_inline_live_view` | Shows the coder's browser inside the coder session too, not only on the "Browser" page. Off by default. Each session checks this once, when it first uses the browser. | `off` | next session |
 
 ### Plugin management
 
@@ -257,8 +257,8 @@ See [plugins](using-plugins.md).
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Suggest installing a plugin for its command**<br>`suggest_plugins` | When a command belongs to a known but inactive plugin, suggest installing it instead of reporting an unknown command. | `on` | at once |
-| **Auto-install plugin dependencies**<br>`auto_install_plugin_deps` | When a plugin you install or enable needs extra Python packages, install them on this machine. Skipped while other devices can reach LocaLM, and for a plugin added from a folder in the terminal. | `on` | at once |
+| **Suggest installing a plugin for its command**<br>`suggest_plugins` | If you type a command in chat whose plugin is not on, LocaLM says which plugin is missing instead of calling the command unknown. | `on` | at once |
+| **Auto-install plugin dependencies**<br>`auto_install_plugin_deps` | Installs the Python packages a plugin needs when you install or turn it on. Not from this page while other devices can reach LocaLM, and not while adding a plugin from your own folder. | `on` | at once |
 
 ### Knowledge (RAG)
 
@@ -266,14 +266,14 @@ See [Knowledge](rag.md).
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Indexing folder rule**<br>`rag_indexing_mode`<br>*admin* | The lists are Allowed folders and Denied folders; they do not apply in the terminal. Folders with credentials (such as .ssh) are never indexed, in the terminal neither. Choices: Home, working folder and allowed folders (`whitelist`), All but denied folders (`blacklist`). | `whitelist` | at once |
-| **Allowed folders**<br>`rag_allowed_roots`<br>*admin* | Folders that may be indexed besides your home folder and the one the server started from, while Indexing folder rule keeps to these. Picking one outside this list offers to add it here and continue. | none | at once |
-| **Denied folders**<br>`rag_denied_roots`<br>*admin* | Folders the server and scheduled jobs never index while Indexing folder rule allows all others; else this list is ignored. Adding a folder in the terminal is not bound by this. | none | at once |
-| **Classify unknown files with AI**<br>`rag_classify_unknown_files` | Let the local LLM guess the format of a file whose extension it does not recognise, when a chat model is loaded. Off, those files are tagged plain text. | `on` | at once |
-| **Rerank Knowledge results**<br>`rag_rerank` | Re-score the best matches with a reranker model before they are added to a chat. Needs a reranker model installed; without one retrieval is unchanged. | `on` | at once |
-| **Reranker model**<br>`rag_rerank_model` | Name of the installed reranker used for Knowledge results. Blank uses the reranker when only one is installed; with several, nothing is reranked until you name one. | the only one installed | at once |
-| **Reranker candidates**<br>`rag_rerank_candidates` | How many of the best matches the reranker re-scores. More finds answers ranked lower, and takes proportionally longer per question. | `20` (5 to 100) | at once |
-| **Reranker minimum score**<br>`rag_rerank_min_score` | The reranker score an excerpt needs to reach a chat, in that reranker's own scale (Qwen3: 0 to 1; bge: a logit). Blank uses the measured value, or the relevance floor for other rerankers. | automatic | at once |
+| **Indexing folder rule**<br>`rag_indexing_mode`<br>*admin* | "Home, working folder and allowed folders" or "All but denied folders". Their folder lists do not apply in the terminal. Folders with credentials (.ssh) are never indexed, not even there. Choices: Home, working folder and allowed folders (`whitelist`), All but denied folders (`blacklist`). | `whitelist` | at once |
+| **Allowed folders**<br>`rag_allowed_roots`<br>*admin* | More folders for "Home, working folder and allowed folders", besides your home folder and the one LocaLM started in. Picking another one in Knowledge offers to add it here. | none | at once |
+| **Denied folders**<br>`rag_denied_roots`<br>*admin* | Folders that are not indexed with "All but denied folders"; otherwise this list is ignored. It does not apply in the terminal. | none | at once |
+| **Classify unknown files with AI**<br>`rag_classify_unknown_files` | Lets the chat model guess the format of files LocaLM does not recognise by name or content. Off, or with no model loaded, they count as plain text. | `on` | at once |
+| **Rerank Knowledge results**<br>`rag_rerank` | Sorts the best matches again with a reranker model before they go into the chat, and leaves out poor ones. Does nothing without a reranker model. | `on` | at once |
+| **Reranker model**<br>`rag_rerank_model` | Which reranker to use. Blank uses the only installed one. If you have several, none is used until you name one. | the only one installed | at once |
+| **Reranker candidates**<br>`rag_rerank_candidates` | How many matches the reranker looks at. More can find better ones that were ranked lower, and takes longer for each question. | `20` (5 to 100) | at once |
+| **Reranker minimum score**<br>`rag_rerank_min_score` | The score a passage needs to reach the chat, on that reranker's own scale (Qwen3: 0 to 1). Blank = automatic. | automatic | at once |
 
 ### Voice
 
@@ -281,8 +281,8 @@ The microphone button in the chat.
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Speech-to-text model**<br>`voice_stt_model` | Whisper model size for the microphone button. Larger is more accurate but slower and uses more memory. Choices: `tiny`, `base`, `small`, `medium`. | `base` | at once |
-| **Speech-to-text language**<br>`voice_stt_language` | Force a language for transcription, e.g. en or de. Blank auto-detects from the audio. | detected | at once |
+| **Speech-to-text model**<br>`voice_stt_model` | Size of the Whisper model that writes down what you say. Larger ones understand better, but are slower and use more memory. Choices: `tiny`, `base`, `small`, `medium`. | `base` | at once |
+| **Speech-to-text language**<br>`voice_stt_language` | The language you speak, such as en or de. Blank = LocaLM detects it from the audio. | detected | at once |
 
 ### Text-to-speech
 
@@ -292,11 +292,11 @@ Voice and speed apply at once when you save them on the page. The other settings
 
 | Setting | What it does | Default |
 |---|---|---|
-| **Default voice**<br>`voice` | The voice new browsers read replies in. Each browser can pick its own in chat, which overrides this for that browser. The A-F grade rates its training data; higher is better. | `af_heart` |
-| **Speaking speed**<br>`speed` | Playback rate for the voice generated in this browser. 1.0 is normal. The server's speech route speaks only at 1.0. | `1.0` (0.5 to 2) |
-| **Voice model**<br>`model` | Hugging Face repo id of the Kokoro model the browser downloads once and then caches. Blank uses the shipped default. Pick Custom to enter any other Kokoro-compatible repo id. | `onnx-community/Kokoro-82M-v1.0-ONNX` |
-| **Compute device**<br>`device` | webgpu currently produces corrupted, buzzing audio on many GPUs, so Automatic always uses the processor. Pick webgpu only to test whether that is fixed. Choices: Automatic (`auto`), `webgpu`, Processor (`wasm`). | `auto` |
-| **Model precision**<br>`dtype` | Automatic picks fp32 (clean audio). q8/fp16 download less but sound worse; q8 produced audible cracks on the WASM path. Choices: Automatic (`auto`), `fp32`, `fp16`, `q8`. | `auto` |
+| **Default voice**<br>`voice` | The voice that reads replies. Each browser can choose its own in the chat, which wins. The grade A to F rates its training data; A is best. | `af_heart` |
+| **Speaking speed**<br>`speed` | How fast the voice speaks in the page, in every browser. 1.0 is normal. The speech route of the API always uses 1.0. | `1.0` (0.5 to 2) |
+| **Voice model**<br>`model` | The Kokoro model on Hugging Face that the browser downloads once and keeps. Blank = the default. For another, pick "Custom (type your own)..." and give its OWNER/NAME. | `onnx-community/Kokoro-82M-v1.0-ONNX` |
+| **Compute device**<br>`device` | What the voice runs on. "Automatic" is the processor. webgpu (graphics card) gives distorted sound on many cards; pick it only to test whether it works for you. Choices: Automatic (`auto`), `webgpu`, Processor (`wasm`). | `auto` |
+| **Model precision**<br>`dtype` | "Automatic" is fp32, which sounds best. fp16 and q8 are smaller downloads and sound worse; q8 can crackle. Choices: Automatic (`auto`), `fp32`, `fp16`, `q8`. | `auto` |
 
 ## Media
 
@@ -393,10 +393,10 @@ What is saved. [Privacy](privacy.md) says what each mode writes.
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **What is kept**<br>`mode`<br>*admin* | What LocaLM saves by itself. "Keep nothing" is privacy mode. A log holds your messages and the replies; "Keep everything" adds readable transcripts. Until you choose, the coder keeps everything. Choices: Keep nothing (`privacy`), Keep a log (`log`), Keep everything (`full`). | `privacy` | at once |
+| **What is kept**<br>`mode`<br>*admin* | "Keep nothing" is privacy mode. "Keep a log" saves your chats and an activity log; "Keep everything" adds readable transcripts. Until you choose, the coder keeps everything. Choices: Keep nothing (`privacy`), Keep a log (`log`), Keep everything (`full`). | `privacy` | at once |
 | **Saved from chats**<br>`chat_mode`<br>*admin* | A choice of its own for chat, stricter or looser than "What is kept". It never makes the server record more of the chat, only less. Choices: Like "What is kept" (an empty value), Keep nothing (`privacy`), Keep a log (`log`), Keep everything (`full`). | as **What is kept** | at once |
-| **Saved from the coder**<br>`coder_mode`<br>*admin* | A choice of its own for the coder; .localcoder/config.toml in the project comes first. With no choice here or in "What is kept", the coder keeps everything. Open sessions do not change. Choices: Like "What is kept" (an empty value), Keep nothing (`privacy`), Keep a log (`log`), Keep everything (`full`). | as **What is kept** if you set it, else `full` | next session |
-| **Keep in privacy mode**<br>`privacy_keep`<br>*admin* | What privacy mode keeps. Ticked, generated images, music and video stay in their History. Without it (default) they can be seen and saved while localm runs, then they are removed. Choices: Generated images, music and video (`media`). | nothing | at once |
+| **Saved from the coder**<br>`coder_mode`<br>*admin* | The same choice for the coder alone. .localcoder/config.toml in the project comes first. With no choice here or in "What is kept", the coder keeps everything. Open sessions do not change. Choices: Like "What is kept" (an empty value), Keep nothing (`privacy`), Keep a log (`log`), Keep everything (`full`). | as **What is kept** if you set it, else `full` | next session |
+| **Keep in privacy mode**<br>`privacy_keep`<br>*admin* | "Generated images, music and video" keeps them in their History in privacy mode. Without it (default) you can see and save them while LocaLM runs, then they are removed. Choices: Generated images, music and video (`media`). | nothing | at once |
 
 ### Memory
 
@@ -404,11 +404,11 @@ See [memory](memory.md).
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Memory recall**<br>`memory_enabled` | With each message, gives the model what LocaLM remembers about you that is relevant to it. Off: memories are kept, but not used, and no new ones are added. | `on` | at once |
-| **Grow memory automatically**<br>`memory_auto_consolidate` | After a reply, LocaLM remembers new things about you by itself, at most about every 15 minutes. Needs Memory recall on. Never in privacy mode. Off: it learns only when you ask it to. | `on` | at once |
-| **Allow memory recall in privacy mode**<br>`memory_recall_in_privacy`<br>*admin* | Privacy mode normally turns memory off entirely. Turn this on to still READ existing memories in privacy mode; writing new ones stays off, so no new trace is created. | `off` | at once |
-| **Privacy-mode recall: chat**<br>`memory_recall_in_privacy_chat`<br>*admin* | With Allow memory recall in privacy mode on, recall chat memory during privacy-mode chats (read-only). | `on` | at once |
-| **Privacy-mode recall: coder**<br>`memory_recall_in_privacy_coder`<br>*admin* | With Allow memory recall in privacy mode on, recall the coder's past-session lessons during privacy-mode coder sessions (read-only). | `on` | next session |
+| **Memory recall**<br>`memory_enabled` | Gives the model what LocaLM has learned about you that fits your message. Off: the memories are kept, but not used, and LocaLM learns none by itself. | `on` | at once |
+| **Grow memory automatically**<br>`memory_auto_consolidate` | Learns facts about you from your chats by itself, at most about every 15 minutes. Needs "Memory recall". Never in privacy mode. Off: only when you ask. | `on` | at once |
+| **Allow memory recall in privacy mode**<br>`memory_recall_in_privacy`<br>*admin* | Uses what LocaLM already knows in privacy mode too; nothing new is saved. In chats, "Memory recall" must be on too. The two settings below choose chat and coder. | `off` | at once |
+| **Privacy-mode recall: chat**<br>`memory_recall_in_privacy_chat`<br>*admin* | With "Allow memory recall in privacy mode" on: use memories in privacy-mode chats. Nothing new is saved. | `on` | at once |
+| **Privacy-mode recall: coder**<br>`memory_recall_in_privacy_coder`<br>*admin* | With "Allow memory recall in privacy mode" on: the coder uses lessons from earlier sessions in privacy mode. Nothing new is saved. | `on` | next session |
 
 ### Crash diagnostics
 
@@ -426,8 +426,8 @@ For the [app window](native-app.md#app-window-not-a-browser-tab).
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Default window mode**<br>`desktop_window_mode` | How LocaLM opens when its own window is installed. Choices: Own window if available (`auto`), Browser tab (`browser`). | `auto` | next start |
-| **Quit when the app window is closed**<br>`desktop_window_quit_on_close` | Only for the standalone app window (localm[desktop]). Off (default): closing hides it and the server keeps running; use Stop to quit. On: closing stops the server. An attached window just closes. | `off` | at once |
+| **Default window mode**<br>`desktop_window_mode` | "Own window if available" opens LocaLM's window if it is installed, else a browser tab. "Browser tab" always opens a browser tab. Choices: Own window if available (`auto`), Browser tab (`browser`). | `auto` | next start |
+| **Quit when the app window is closed**<br>`desktop_window_quit_on_close` | Only if LocaLM was started with its own window. On: closing it stops LocaLM. Off (default): closing only hides it and LocaLM keeps running; quit with "Stop LocaLM". | `off` | at once |
 
 ### General
 
