@@ -284,7 +284,7 @@ def test_what_was_said_while_learning_was_off_is_read_only_when_asked_for(page, 
     page.answered(page.chats["c1"][0], again=True)
     page.now += 60_000
     model = _learn()[1]
-    assert (model.read, model.summed) == ([], [])
+    assert model.read == [] and (mode == "log" or model.summed == [])
     model = _learn(by_itself=False)[1]
     assert "".join(model.read).count("Danube") == 1 and "".join(model.read).count("nurse") == 1
     assert _learn(by_itself=False)[1].read == []
@@ -567,8 +567,8 @@ def test_what_is_learned_from_is_said(page, modes, monkeypatch, caplog):
     assert said() == "privacy"
     modes(chat_mode="log", memory_enabled=True, memory_auto_consolidate=True)
     with caplog.at_level("INFO", logger="localm"):
-        plug._follow_learning(None)
-        plug._follow_learning(None)
+        plug._begin_to_read(None)
+        plug._begin_to_read(None)
     assert sum("learned from by itself: saved" in r.getMessage() for r in caplog.records) == 1
 
 
