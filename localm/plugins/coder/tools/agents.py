@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from ..run_end import FINISHED, STOPPED, TESTS_FAIL, end_in, end_of, verdict
+from localm.debuglog import logger
+
 from .base import INCOMPLETE, ToolResult, because
 from .files import tool_read_file
 
@@ -455,8 +457,9 @@ def tool_spawn_agent(
     # episodic bookkeeping break the tool.
     try:
         _parent_agent._absorb_child_state(child, name)
-    except Exception:
-        pass
+    except Exception as e:                                     # noqa: BLE001
+        logger.warning("coder: what sub-agent %a did could not be added to the record (%s: %s)",
+                       name, type(e).__name__, e)
 
     # A sub-agent may have fetched untrusted web / MCP content and quoted it
     # verbatim in its summary; that text re-enters the PARENT loop as a (trusted)
