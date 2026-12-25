@@ -1345,7 +1345,6 @@ def set_key_chat(key_id: str, allowed: bool,
     *allowed* is False for a key that may chat through its scope ``admin``, and
     ConfigUnreadable when the keystore cannot be read; nothing is written then."""
     from localm import scopes as S
-    from localm import sessions
     from localm.config import ensure_dirs
     from localm.storekit import store_lock
     ensure_dirs()
@@ -1363,7 +1362,7 @@ def set_key_chat(key_id: str, allowed: bool,
             target["scopes"] = S.normalize(wanted)
             _save_keystore(records)
         # Under the keystore lock: the copies follow the order of the switches.
-        copied = sessions.set_scopes_by_key_hash(target.get("hash"), wanted)
+        copied = _session_store().set_scopes_by_key_hash(target.get("hash"), wanted)
     if wanted != held:
         _record_event("key_changed", principal=key_id)
     if copied is None:
@@ -1391,6 +1390,12 @@ def key_hash_of(key_id: str) -> Optional[str]:
     """The sha256 stored for the named key *key_id*, or None when there is none."""
     return next((r.get("hash") for r in _load_keystore() if r.get("id") == key_id),
                 None)
+
+
+def _session_store():
+    """The module that keeps the browser sessions."""
+    from localm import sessions
+    return sessions
 
 
 def revoke_key(key_id: str, problems: Optional[list] = None) -> bool:
@@ -1426,8 +1431,7 @@ def revoke_key(key_id: str, problems: Optional[list] = None) -> bool:
     _credentials_changed(revoked_hash, notify=revoked_hash is not None)
     if target and target.get("hash"):
         try:
-            from localm import sessions
-            if sessions.revoke_by_key_hash(target["hash"]) is None:
+            if _session_store().revoke_by_key_hash(target["hash"]) is None:
                 # WARNING, not debug: an ADMIN-scoped session is exempt from
                 # the cookie path's per-request key re-check (so an owner-key
                 # roll cannot sign the owner out), so for an ADMIN-scoped DEVICE
