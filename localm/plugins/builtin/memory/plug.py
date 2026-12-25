@@ -151,8 +151,11 @@ class MemoryBack(BaseModel):
 
 
 class MemoryPatch(BaseModel):
+    """What to change. *base*, when given, is the text the change started from: a fact that
+    has another one by now is left as it is."""
     text: str | None = None
     importance: float | None = None
+    base: str | None = None
 
 
 # ------------------------------------------------------------------ #
@@ -276,8 +279,8 @@ def _embedder_download_status(request: Request | None) -> dict:
         from localm import scopes
         from localm.config import load_config
         from localm.inference.embedder import (
-            DEFAULT_EMBEDDING_MODEL, KNOWN_EMBEDDING_MODELS, configured_model_path,
-            embedding_download_refusal, partial_download_bytes)
+            DEFAULT_EMBEDDING_MODEL, EMBEDDING_FILE_BYTES, KNOWN_EMBEDDING_MODELS,
+            configured_model_path, embedding_download_refusal, partial_download_bytes)
         import localm.inference.http_server as _hs
         rag_mounted = False
         if request is not None:
@@ -295,13 +298,14 @@ def _embedder_download_status(request: Request | None) -> dict:
                     and embedding_download_refusal() is None):
                 return {"can_download_embedder": button,
                         "embedder_partial": partial_download_bytes(model) if button else 0,
+                        "embedder_bytes": EMBEDDING_FILE_BYTES.get(model, 0) if button else 0,
                         "embedder_model": model if button else None,
                         "embedder_missing": model}
     except Exception as e:
         from localm.debuglog import logger
         logger.debug("memory embedder-download hint skipped: %s", e)
-    return {"can_download_embedder": False, "embedder_partial": 0, "embedder_model": None,
-            "embedder_missing": None}
+    return {"can_download_embedder": False, "embedder_partial": 0, "embedder_bytes": 0,
+            "embedder_model": None, "embedder_missing": None}
 
 
 async def _off_loop(fn, *, embedder_bound: bool = True):
@@ -561,6 +565,7 @@ def _rendered_text(store) -> str:
 @_router.get("/api/memory")
 async def memory_get(request: Request = None):
     from localm.inference.http_server import path_formatter as _path_formatter
+    from localm.memory import MAX_TEXT_LEN
     writable = _persist_enabled()
 
     # Off the loop (opening a store waits for the namespace lock) and never queued
@@ -577,7 +582,7 @@ async def memory_get(request: Request = None):
         return {"text": _rendered_text(store), "writable": writable,
                 "recall": _recall_enabled() and (writable or _recall_in_privacy("chat")),
                 "learning": learning_from(_request_principal(request)),
-                "items": [_item(r) for r in store.all()],
+                "items": [_item(r) for r in store.all()], "limit": MAX_TEXT_LEN,
                 "corrections": _corrections_payload(store) if writable else [],
                 "path": _path_formatter(request)(store.path),
                 **_embedder_download_status(request)}
@@ -823,17 +828,29 @@ async def memory_patch(mem_id: str, req: MemoryPatch, request: Request = None):
     if isinstance(fields.get("text"), str) and not _strip_bullet(fields["text"]):
         raise HTTPException(400, "Nothing to remember")
 
-    # A changed text loses its vector and the background fill adds the new one.
+    # A changed text loses its vector and the background fill adds the new one. It counts
+    # as the words of the person who changed it.
     def _do_patch():
         store = _request_store(request)
-        if not fields:
-            return store.get(mem_id)
-        rec = store.update(mem_id, **fields)
+        with store.lock():
+            store._load()
+            before = store.get(mem_id)
+            if not fields or before is None:
+                return before, True
+            if req.base is not None and before.text != req.base:
+                return before, False
+            if isinstance(fields.get("text"), str) and fields["text"].strip() != before.text:
+                fields.update(source="user", importance=fields.get("importance", max(before.importance, 0.8)))
+            rec = store.update(mem_id, **fields)
         if rec is not None and store.lacks_vector([rec]):
             _fill_vectors_later(store)
-        return rec
+        return rec, True
 
-    rec = await _off_loop(_do_patch, embedder_bound=False)
+    rec, done = await _off_loop(_do_patch, embedder_bound=False)
+    if not done:
+        from starlette.responses import JSONResponse
+        return JSONResponse({"detail": "This memory was changed meanwhile. Nothing was changed now.",
+                             "changed": _item(rec)}, status_code=409)
     if rec is None:
         raise HTTPException(404, "No such memory")
     return {"status": "saved", "item": _item(rec)}
@@ -1813,6 +1830,16 @@ def _prune_trivial_episodes(store, complete, allowed=lambda: True) -> int:
         return 0
 
 
+def _own_summary(store, record) -> bool:
+    """Whether *record* is, read anew, still a summary that LocaLM wrote. One that the user
+    changed is theirs and stays."""
+    from localm.memory import TRUSTED_SOURCES
+    with store.lock():
+        store._load()
+        now = store.get(record.id)
+        return now is not None and now.source not in TRUSTED_SOURCES
+
+
 def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
                     model_answered=False, allowed=lambda: True, by_itself=False, chats=False) -> int:
     """Store one EPISODIC summary PER NEW session file (past the watermark), or, with
@@ -1833,7 +1860,7 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
         re-crosses the watermark) SUPERSEDES its own earlier episode via the
         meta["session"] stem tag, instead of accumulating a second record for the
         same conversation. Net: exactly ONE episode per session stem, always the
-        fullest summary of it.
+        fullest summary of it. An episode the user changed stays beside it.
 
     *embed_fn*: reuse an already-resolved embedder (synthesize_memory calls this
     right after run_consolidation, in the same round, and passes its own
@@ -1957,7 +1984,7 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
             # earlier record rather than adding a second one. _session_text reads the
             # whole file, so the later summary is the fuller record and the earlier one
             # is the partial.
-            priors = prior_by_stem.get(f.stem) or []
+            priors = [r for r in prior_by_stem.get(f.stem) or [] if _own_summary(store, r)]
             if priors:
                 # Collapse to ONE record for this conversation, keeping the newest and
                 # deleting the rest. Only the stem being processed is collapsed, never
@@ -1979,10 +2006,12 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
                 ahead = store.embed_ahead(ef, [summ])
                 if not allowed():
                     return stored
-                store.update(keep.id, text=summ, embed_fn=ahead,
-                             meta={"session": f.stem, "session_mtime": mt,
-                                   "judged": True})
-                continue
+                with store.lock():
+                    if _own_summary(store, keep):
+                        store.update(keep.id, text=summ, embed_fn=ahead,
+                                     meta={"session": f.stem, "session_mtime": mt,
+                                           "judged": True})
+                        continue
             # Cross-stem dedup: a DIFFERENT session whose summary near-duplicates an
             # existing episode adds nothing.
             if any(r.kind == "episodic"
