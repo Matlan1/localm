@@ -47,6 +47,7 @@ transcript); use a stream hook to rewrite streamed output live.
 from __future__ import annotations
 
 import inspect
+import threading
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
@@ -80,6 +81,8 @@ class ChatHookContext:
     the reply (a status from ``localm.inference.protocol``, such as
     ``RECALLING_MEMORY_STATUS``). Call it from the event loop thread only;
     it is None when no client is told.
+    ``gone`` is set when the client left before the reply began: what a hook
+    still does is seen by nobody.
     """
     model_id: str
     stream: bool
@@ -89,6 +92,7 @@ class ChatHookContext:
     scopes: tuple = ()
     outcome: str = "success"
     on_status: Optional[Callable[[str], None]] = None
+    gone: threading.Event = field(default_factory=threading.Event)
 
 
 @dataclass(order=True)

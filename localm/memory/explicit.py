@@ -121,12 +121,54 @@ _DE_ASKS_RE = re.compile(
 # A remember request without anything to save in it ("merk dir das").
 _ONLY_THIS_RE = re.compile(
     r"^(?:this|that|it|these|das|dies|es|ceci|cela|ça|[cç]a|esto|eso|lo)?(?:\s+(?:bitte|please|gut))?$", re.IGNORECASE)
+# The words a request is made of that names nothing itself ("save that for me please").
+_KEEPING = frozenset(
+    "remember memorize memorise keep save store note hold forget write bear "
+    "merk merke merken speicher speichere speichern behalt behalte behalten notier notiere notieren vergiss vergiß vergessen denk denke "
+    "retiens retenez retenir garde gardez garder note notez noter enregistre enregistrer souviens souvenez souvenir oublie oubliez conserve "
+    "recuerda recuerde recordar acuérdate acuerdate guarda guárdalo guardalo guárdala guardala apunta apúntalo apuntalo anota anótalo anotalo "
+    "tenlo ten memoriza memorízalo olvides olvide".split())
+_POINTING = frozenset(
+    "this that it these those das dies es dies ça ca ceci cela le la l lo esto eso guárdalo guardalo guárdala guardala apúntalo apuntalo "
+    "anótalo anotalo tenlo memorízalo daran dran".split())
+_AROUND = frozenset(
+    "in mind your ur the my head memory down somewhere please pls can could would you for me us later next time future now from always also "
+    "just ok okay thanks thank again well good all everything on to onto of a and too don't dont do not hey "
+    "dir dich sich sie du bitte mal auch noch gut alles ab im kopf hinterkopf nicht kannst könntest für später mich mir die zukunft nächste "
+    "nächstes mal danke jetzt dann einfach so ja auf ein und "
+    "toi te t ta tête tete en mémoire dans s il plaît plait vous stp svp peux tu pourrais pour moi plus tard bien n ne pas tout la de et merci "
+    "por favor porfa puedes podrías para luego después mí mi bien todo cuenta mente presente no se te y gracias".split())
+_BARE_WORD_RE = re.compile(r"[^\W_]+(?:['\u2019]t\b)?")
+_CAN_YOU_RE = re.compile(
+    r"^\W*(?:(?:please|hey|ok|bitte)\W+)*(?:can|could|would|will|kannst|könntest|würdest|können|könnten|peux|pourrais|pouvez|pourriez|tu\s+(?:peux|pourrais)|"
+    r"puedes|podrías|podr[ií]as)\b", re.IGNORECASE)
+
+
+def only_asks(text: str) -> bool:
+    """True when *text* is made of nothing but the words of a request to remember ("save this for
+    me", "speicher bitte mal ab")."""
+    words = [w.lower().replace("\u2019", "'") for w in _BARE_WORD_RE.findall(text)]
+    return any(w in _KEEPING for w in words) and all(w in _KEEPING or w in _POINTING or w in _AROUND for w in words)
+
+
+def only_points(text: str) -> bool:
+    """True when *text* asks to remember something and only points at it ("remember that", "garde
+    ça en tête", "can you save this for me?"). "Merk dir das nicht" and "remember that?" do not."""
+    if len(text) > 120 or not only_asks(text) or "?" in text and not _CAN_YOU_RE.match(text):
+        return False
+    words = {w.lower().replace("\u2019", "'") for w in _BARE_WORD_RE.findall(text)}
+    forget = bool(words & {"forget", "vergiss", "vergiß", "vergessen", "oublie", "oubliez", "olvides", "olvide"})
+    no = bool(words & {"not", "don't", "dont", "nicht", "pas", "no"})
+    return bool(words & _POINTING) and forget == no
+
+
+_POINTED_RE = re.compile(r"^(?:this|that|these|those|diese[nsrm]?|cette|cet|ce|ces|est[eao]s?)\s+[^\W\d_]+$", re.IGNORECASE)
 _WHAT_I_SAID_RE = re.compile(
     r"^(?:(?:what|everything|all)\s+(?:that\s+)?i(?:['\u2019]ve|\s+have)?\s+(?:just\s+)?(?:said|told\s+you|wrote|written)|"
     r"(?:alles,?\s+)?was\s+ich\s+(?:(?:dir|gerade|eben|vorhin)\s+)*(?:gesagt|geschrieben|erzählt)\s+habe?|"
     r"(?:de\s+)?(?:tout\s+)?ce\s+que\s+je\s+(?:viens\s+de\s+(?:te\s+)?(?:dire|écrire)|t['\u2019]ai\s+dit|(?:vous\s+)?ai\s+dit)|"
     r"(?:todo\s+)?lo\s+que\s+(?:te\s+)?(?:dije|he\s+dicho|acabo\s+de\s+decir(?:te)?|escribí))"
-    r"(?:\s+(?:bitte|please|before|earlier|gerade|eben))?$", re.IGNORECASE)
+    r"(?:\s+(?:about|over|über|zu|sur|sobre)\s+.{1,60})?(?:\s+(?:bitte|please|before|earlier|gerade|eben))?$", re.IGNORECASE)
 _FIRST_PERSON_RE = re.compile(
     r"^(?:i|i'm|i\u2019m|i've|i'll|i'd|my|me|we|we're|our|mine|ich|mein\w*|meine\w*|wir|unser\w*)\b",
     re.IGNORECASE)
@@ -429,7 +471,10 @@ _POINTS_RE = {
 _PART_RE = re.compile(
     r"^(?:(?:don['\u2019]?t|do\s+not)\s+(?:ever\s+)?forget\s+the|vergiss\s+(?:bitte\s+)?nicht\s+(?:die|das|den)|(?:n['\u2019]?\s?)?oublie[sz]?\s+pas\s+(?:les?|la|l['\u2019])|"
     r"no\s+(?:te\s+)?olvides\s+(?:el|la|los|las))\s*[^\W\d_]+$", re.IGNORECASE)
-# "Can you remember my name"
+# "Can you remember my name": asks what LocaLM knows.
+_KNOWN_RE = re.compile(
+    r"^(?:my|our|mein\w*|mon|ma|mes|mis?)\s+(?:names?|age|birthday|namen?|alter|geburtstag|nom|prénom|âge|anniversaire|nombre|edad|cumpleaños)$",
+    re.IGNORECASE)
 _ABLE_RE = re.compile(r"^(?:remember|memori|dir\s+merken|souvenir|(?:te|vous)\s+(?:souvenir|rappeler)|retenir|m[eé]moriser|recordar|acord|memorizar)", re.IGNORECASE)
 _PLEASE_RE = re.compile(r"\b(?:please|bitte|pla[iî]t|stp|svp|por\s+favor)\b", re.IGNORECASE)
 # "Keep in mind this is a formal letter", "... when you write the plan": about the text at hand.
@@ -689,6 +734,12 @@ def refused(message: str) -> bool:
     return _one_request(_list_spread(text)) == _NEVER
 
 
+def without_tasks(text: str) -> str:
+    """The sentences of *text* up to the first question or task for the assistant; *text* when it
+    begins with one."""
+    return _unsaved(text) or text
+
+
 def is_statement(text: str) -> bool:
     """True when *text* is a sentence that says something and tells the model nothing to do."""
     return any(rx.search(text) for rx in _SENTENCE.values()) and not (
@@ -704,22 +755,27 @@ def loose_piece(message: str) -> str:
     text = _without_opening(_plain_breaks(message).strip())
     if len(text) > _MAX_BEFORE_CHARS or "\n" in text or not _opens_request(text) or explicit_request(text)[0]:
         return ""
-    return "" if refused(text) else text.rstrip(_FACT_END)
+    return "" if refused(text) else (_unsaved(text) or text).rstrip(_FACT_END)
 
 
 def refers_back(message: str) -> str:
     """"said" when *message* asks to keep what the person said before ("merk dir, was ich gesagt
-    habe"), "this" when it asks to keep something it does not name ("remember that"), else ""."""
-    if not isinstance(message, str) or len(message) > _MAX_BEFORE_CHARS or message.rstrip().endswith("?"):
+    habe"), "this" when it asks to keep something it only points at ("remember that", "garde ça
+    en tête", "remember this address"), else ""."""
+    if not isinstance(message, str) or len(message) > _MAX_BEFORE_CHARS:
         return ""
     text = _without_opening(_plain_breaks(message).strip())
+    if only_points(text):
+        return "this"
+    if text.endswith("?") and not _CAN_YOU_RE.match(text):
+        return ""
     for rx in (_EN_RE, _DE_RE, _FR_RE, _ES_RE):
         m = rx.match(text)
-        named = _bare(m.group("rest")).strip(" ,") if m else ""
-        if named and _ONLY_THIS_RE.match(named):
-            return "this"
+        named = _bare(m.group("rest")).strip(" ,?") if m else ""
         if named and _WHAT_I_SAID_RE.match(named):
             return "said"
+        if named and _POINTED_RE.match(named):
+            return "this"
     return ""
 
 
@@ -759,7 +815,7 @@ def explicit_request(message: str) -> tuple[list[str], str]:
     _MAX_SCAN_CHARS characters of *message* and the sentence they end in are read. The
     fact is the first sentence after the request, trailing punctuation removed, whatever
     its length. A line break in it is a space (see _sentence_and_rest)."""
-    if not isinstance(message, str):
+    if not isinstance(message, str) or only_points(message):
         return [], ""
     text, beyond, ended = _read_part(_plain_breaks(message).strip())
     text = _list_spread(_without_opening(text))
@@ -815,14 +871,11 @@ def _fact_before(text: str) -> list[str]:
     *before, last = [*_sentences(text)] or [""]
     if not before or last.endswith("?") or any(s.endswith("?") for s in before):
         return []
-    for lang, rx in (("en", _EN_RE), ("de", _DE_RE), ("fr", _FR_RE), ("es", _ES_RE)):
-        m = rx.match(last)
-        named = _bare(m.group("rest")).strip(" ,") if m else ""
-        fact = " ".join(before).rstrip(_FACT_END)
-        if named and _ONLY_THIS_RE.match(named) and (_SENTENCE[lang].search(fact) or _DIGIT_RE.search(fact)) and not (
-                _ADDRESSES_ASSISTANT[lang].match(fact) or _ROLE_RE.match(fact) or _FROM_NOW_RE[lang].match(fact)
-                or _HOW_TO_ANSWER_RE[lang].match(fact)):
-            return [fact]
+    fact = " ".join(before).rstrip(_FACT_END)
+    said = any(rx.search(fact) for rx in _SENTENCE.values()) or _DIGIT_RE.search(fact)
+    if only_points(last) and said and not _ROLE_RE.match(fact) and not any(
+            rx.match(fact) for group in (_ADDRESSES_ASSISTANT, _FROM_NOW_RE, _HOW_TO_ANSWER_RE) for rx in group.values()):
+        return [fact]
     return []
 
 
@@ -910,9 +963,10 @@ def _read_as(lang: str, m: re.Match, connect_rx: re.Pattern, text: str, beyond: 
         # No sentence. With something to go by in it, or about the person, the own words are kept whole.
         if not colon and not _NAMED_RE.search(fact):
             can_it = asked and _ABLE_RE.search(verb) and not _PLEASE_RE.search(m.group(0)[:m.start("verb")])
-            if can_it or _POINTS_RE[lang].match(fact) or not first_person and _PART_RE.match(verb + " " + fact):
+            if (can_it and _KNOWN_RE.match(fact) or _POINTS_RE[lang].match(fact)
+                    or not first_person and _PART_RE.match(verb + " " + fact)):
                 return _NEVER
-            if romance or not (first_person or merk):
+            if can_it or romance or not (first_person or merk):
                 return None
         fact = " ".join((m.group("verb") + m.group("rest")[:connect.end()] + said).split()).rstrip(_FACT_END)
     if _ends_chain(sentence) or _PARAGRAPH_RE.search(m.group("rest")[:connect.end()]):

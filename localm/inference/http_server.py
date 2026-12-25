@@ -8358,9 +8358,10 @@ class PrepProgress:
     taken once, in order, however soon the next status follows.
 
     ``set``, ``take`` and ``wait_changed`` must be called on the event loop
-    thread."""
+    thread. ``gone`` is set once the client left before the reply began."""
 
     def __init__(self) -> None:
+        self.gone = threading.Event()
         self.text: Optional[str] = None
         self._queue: list[str] = []
         self._changed = asyncio.Event()
@@ -8473,8 +8474,8 @@ async def stream_after_prep(
     ``localm_error: {"status": <HTTP status>, "detail": <message>}``; an
     exception's message is rendered by ``inference_error_text`` with
     *show_path* (``path_formatter`` for the caller). A client
-    that disconnects before the reply starts leaves the preparation running;
-    its pin is released when it finishes."""
+    that disconnects before the reply starts leaves the preparation running and
+    sets ``progress.gone``; the pin is released when it finishes."""
     chunk_id = make_chunk_id()
     ts = int(time.time())
     handed = False
@@ -8535,6 +8536,7 @@ async def stream_after_prep(
             await inner.aclose()
     finally:
         if not handed:
+            progress.gone.set()
             release_prepared_on_done(task, engine_of)
 
 
