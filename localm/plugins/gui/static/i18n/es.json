@@ -5320,6 +5320,7 @@
   "said.undoneNot": "No se pudo deshacer todo. Estos archivos aún contienen el cambio: {any}.",
   "said.resumed": "La conversación anterior continúa. Tu próximo mensaje la sigue.",
   "said.comfyWaits": "LocaLM espera a ComfyUI ({count} s).",
+  "said.noRoomForPackages": "LocaLM no puede instalar esto: necesita {need} libres en el disco de su carpeta de datos, y hay {free}. No se ha descargado nada.",
   "said.comfyLaunch": "LocaLM inicia ComfyUI: {any}.",
   "said.comfyFolder": "Carpeta de ComfyUI: {path}.",
   "said.whisperMissing": "El modelo para la entrada de voz, {name}, aún no está descargado.",

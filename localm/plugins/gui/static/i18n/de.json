@@ -5320,6 +5320,7 @@
   "said.undoneNot": "Nicht alles ließ sich rückgängig machen. Diese Dateien enthalten die Änderung noch: {any}.",
   "said.resumed": "Die frühere Unterhaltung geht weiter. Ihre nächste Nachricht setzt sie fort.",
   "said.comfyWaits": "LocaLM wartet auf ComfyUI ({count} s).",
+  "said.noRoomForPackages": "LocaLM kann das nicht installieren: Auf der Festplatte des Datenordners müssen {need} frei sein, frei sind {free}. Nichts wurde heruntergeladen.",
   "said.comfyLaunch": "LocaLM startet ComfyUI: {any}.",
   "said.comfyFolder": "Ordner von ComfyUI: {path}.",
   "said.whisperMissing": "Das Modell für die Spracheingabe, {name}, ist noch nicht heruntergeladen.",

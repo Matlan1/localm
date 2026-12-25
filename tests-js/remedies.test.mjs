@@ -414,6 +414,12 @@ test("a toast, a line under a card, a live log and a sentence with a gap all say
   assert.deepEqual(lines, [said]);
 });
 
+test("a refusal for lack of disk space is told in the language of the page", async () => {
+  const { __p: p } = await page("de");
+  assert.equal(p.pageText("LocaLM cannot install this: it needs 8.5 GB of free space on the disk of its data folder, which has 3.0 GB. Nothing was downloaded."),
+    LANGS.de["said.noRoomForPackages"].replace("{need}", "8.5 GB").replace("{free}", "3.0 GB"));
+});
+
 test("a damaged engine for pictures is told in the language of the page", async () => {
   const { __p: p } = await page("de");
   const files = "ggml-vulkan.dll, stable-diffusion.dll";

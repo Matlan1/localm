@@ -312,7 +312,7 @@ export async function installPluginDeps(name, opts = {}) {
     toast(t("plugins.deps.installed", { name }));
   } else {
     toast(end
-      ? t("plugins.deps.installFailed", { name, message: end.error || t("plugins.deps.unknownError") })
+      ? t("plugins.deps.installFailed", { name, message: pageText(end.error) || t("plugins.deps.unknownError") })
       : t("plugins.deps.installIncomplete", { name }),
           true);
   }

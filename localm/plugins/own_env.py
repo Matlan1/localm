@@ -159,8 +159,8 @@ def room_refusal(spec: EnvSpec, root: Path) -> str:
     free = shutil.disk_usage(root).free
     if free >= need:
         return ""
-    return (f"Not enough disk space: installing needs {gigabytes(need)} free and {root} has "
-            f"{gigabytes(free)}. Nothing was downloaded.")
+    return (f"LocaLM cannot install this: it needs {gigabytes(need)} of free space on the disk of "
+            f"its data folder, which has {gigabytes(free)}. Nothing was downloaded.")
 
 
 def install(name: str, spec: EnvSpec, requirements: Path, *,

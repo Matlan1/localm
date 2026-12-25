@@ -5732,6 +5732,7 @@ export const I18N_EN = {
   "said.undoneNot": "Not everything could be undone. These files still hold the change: {any}.",
   "said.resumed": "The earlier conversation goes on. Your next message continues it.",
   "said.comfyWaits": "LocaLM is waiting for ComfyUI ({count} s).",
+  "said.noRoomForPackages": "LocaLM cannot install this: it needs {need} of free space on the disk of its data folder, which has {free}. Nothing was downloaded.",
   "said.comfyLaunch": "LocaLM starts ComfyUI: {any}.",
   "said.comfyFolder": "ComfyUI's folder: {path}.",
   "said.whisperMissing": "The model for voice input, {name}, is not downloaded yet.",
