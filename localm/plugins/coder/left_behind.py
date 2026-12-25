@@ -128,7 +128,7 @@ def _means(one: Gone, use: uses.Use, path: str, here: _Here) -> str:
 def look(found: list[Gone], files: Files, came: set[tuple[str, str]], late: Callable[[], bool]) -> None:
     """Fill in where each of *found* is still meant in *files*: names with a function that gives a file's text when it
     holds what it is asked for. *came* are the names, with their file, that the task has declared outside of a class."""
-    kept: dict[str, list[tuple[str, uses.Use, _Here, bool]]] = {one.name: [] for one in found}
+    kept: dict[str, list[tuple[str, uses.Use, _Here, set[str]]]] = {one.name: [] for one in found}
     places: dict[str, frozenset[str]] = {}
     words = [(one, one.name.lower().encode()) for one in found]
     for path, read in files:
@@ -149,14 +149,16 @@ def look(found: list[Gone], files: Files, came: set[tuple[str, str]], late: Call
         there = uses.declared(data, ending, late, _READ_S) if close or any(one.more < _OTHERS for one in here) else None
         for one in here:
             owners = {(owner, head) for owner, name, head in (there[0] if there else ()) if name == one.name}
+            heirs = {_plain(owner) for owner, bases in (there[2] if there else {}).items()
+                     if one.owner and _plain(one.owner) in map(_plain, bases)}
             same = {head for owner, head in owners if _plain(owner) == _plain(one.owner)}
             headed = uses.GRAMMARS.get(ending, ("",))[0] in _HEADED and bool(same) and one.head not in same
             if one.head in same and (one.owner or path == one.path or (one.name, path) in came):
                 one.homes.append(path)
                 places[path] = _place(path, data)
-            elif owners and not headed:
+            elif {_plain(owner) for owner, _head in owners} - heirs and not headed:
                 one.others.append(path)
-                one.classes |= {_plain(owner) for owner, _head in owners} - {""}
+                one.classes |= {_plain(owner) for owner, _head in owners} - {"", *heirs}
             try:
                 near = one in close and _names_one(data, ending, one.labels, late)
                 if not near and not _WORDS.search(one.name.strip("_")):
@@ -169,13 +171,17 @@ def look(found: list[Gone], files: Files, came: set[tuple[str, str]], late: Call
             own = ("", one.head) in owners and not headed or any(use.word == "import" and _IMPORTS.search(use.line_text) and not any(
                 label in use.line_text.lower() for label in one.labels) for use in found_here)
             imports = [line.lower() for line in data.decode("utf-8", "replace").splitlines() if _IMPORTS.search(line)] if near else []
-            kept[one.name] += [(path, use, _Here(near, own, code, imports), headed) for use in found_here if use.kind != uses.COMMENT]
+            kept[one.name] += [(path, use, _Here(near, own, code, imports), {_plain(one.owner)} if headed else heirs)
+                               for use in found_here if use.kind != uses.COMMENT]
     for one in found:
         spots: dict[tuple[str, int], Spot] = {}
-        for path, use, about, headed in kept[one.name]:
-            if use.kind == uses.DECLARED and not headed:
-                continue
-            if means := NAMES if use.kind == uses.DECLARED else _means(one, use, path, about):
+        for path, use, about, kin in kept[one.name]:
+            if use.kind == uses.DECLARED:              # the head of a removed body, or a class that extends the one
+                owner = _plain(use.before or use.where.rpartition(".")[2])
+                means = "" if owner not in kin else NAMES if owner == _plain(one.owner) else MAY
+            else:
+                means = _means(one, use, path, about)
+            if means:
                 spot = spots.setdefault((path, use.line), Spot(path, use.line, use.line_text, means))
                 spots[path, use.line] = spot._replace(means=NAMES if NAMES in (means, spot.means) else MAY)
         one.spots = list(spots.values())
@@ -234,10 +240,11 @@ class LeftBehind:
             look([fresh], of(sorted({spot.path for spot in one.spots} | touched)), self.came, late)
             if len(fresh.spots) != len(one.spots) and not fresh.cut:
                 one.spots = fresh.spots
-                said.append(f"`{one.name}`: {self._where(one, allowed)}" if one.spots else f"`{one.name}`: none left.")
+                if not any(new.name == one.name and new.spots for new in went.values()):
+                    said.append(f"`{one.name}`: {self._where(one, allowed)}" if one.spots else f"`{one.name}`: none left.")
         self.kept.update(went)
-        said = [line for line in said if line]
-        return "[left behind] " + "\n".join(said) if said else ""
+        lines = [line for line in dict.fromkeys(said) if line]
+        return "[left behind] " + "\n".join(lines) if lines else ""
 
     @staticmethod
     def _where(one: Gone, allowed: Optional[Callable[[str], bool]]) -> str:

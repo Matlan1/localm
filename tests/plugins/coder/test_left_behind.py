@@ -104,6 +104,38 @@ def test_a_name_of_several_words_counts_without_its_class_being_named(tmp_path, 
     assert at.places(NAMES) == named and at.places(MAY) == may
 
 
+HEIRS = {
+    "cs": ("abstract class Rule { public abstract int ApplyAll(); }\n", "class Half : Rule {\n public override int ApplyAll() { return 1; }\n}\nclass Other {\n int ApplyAll() { return 2; }\n}\n"),
+    "java": ("interface Rule { int applyAll(); }\n", "class Half implements Rule {\n @Override public int applyAll() { return 1; }\n}\nclass Other {\n int applyAll() { return 2; }\n}\n"),
+    "kt": ("interface Rule { fun applyAll(): Int }\n", "class Half : Rule {\n override fun applyAll(): Int = 1\n}\nclass Other {\n fun applyAll(): Int = 2\n}\n"),
+    "swift": ("protocol Rule { func applyAll() -> Int }\n", "class Half: Rule {\n func applyAll() -> Int { return 1 }\n}\nclass Other {\n func applyAll() -> Int { return 2 }\n}\n"),
+    "ts": ("export interface Rule { applyAll(): number; }\n", "class Half implements Rule {\n applyAll() { return 1; }\n}\nclass Other {\n applyAll() { return 2; }\n}\n"),
+    "js": ("export class Rule { applyAll() {} }\n", "class Half extends Rule {\n applyAll() { return 1; }\n}\nclass Other {\n applyAll() { return 2; }\n}\n"),
+    "php": ("<?php interface Rule { function applyAll(); }\n", "<?php class Half implements Rule {\n function applyAll() { return 1; }\n}\nclass Other {\n function applyAll() { return 2; }\n}\n"),
+    "scala": ("trait Rule { def applyAll(): Int }\n", "class Half extends Rule {\n def applyAll(): Int = 1\n}\nclass Other {\n def applyAll(): Int = 2\n}\n"),
+    "cpp": ("struct Rule { virtual int applyAll() = 0; };\n", "struct Half : public Rule {\n int applyAll() override { return 1; }\n};\nstruct Other {\n int applyAll() { return 2; }\n};\n"),
+    "py": ("class Rule:\n    def applyAll(self): pass\n", "class Half(Rule):\n    def applyAll(self): return 1\n\nclass Other:\n    def applyAll(self): return 2\n"),
+    "rb": ("class Rule\n  def applyAll; end\nend\n", "class Half < Rule\n  def applyAll; 1; end\nend\nclass Other\n  def applyAll; 2; end\nend\n"),
+    "rs": ("pub trait Rule { fn applyAll(&self) -> i32; }\n", "impl Rule for Half {\n    fn applyAll(&self) -> i32 { 1 }\n}\nimpl Other {\n    fn applyAll(&self) -> i32 { 2 }\n}\n")}
+
+
+@pytest.mark.parametrize("ending", sorted(HEIRS))
+def test_the_class_that_extends_the_changed_one_is_named_and_another_is_not(tmp_path, ending):
+    rule, users = HEIRS[ending]
+    word = "ApplyAll" if ending == "cs" else "applyAll"
+    at = Project(tmp_path, {f"rule.{ending}": rule, f"users.{ending}": users})
+    assert f"users.{ending}:2" in at.edit(**{f"rule_dot_{ending}": rule.replace(word, "runAll")})
+    assert at.places(MAY) == [(f"users.{ending}", 2)] and at.places(NAMES) == []
+
+
+def test_a_name_that_goes_in_two_classes_is_said_once(tmp_path):
+    rule, half = "export interface Rule { applyAll(): number; }\n", "class Half implements Rule { applyAll() { return 1; } }\n"
+    at = Project(tmp_path, {"rule.ts": rule, "half.ts": half, "use.ts": "function f(x: any) { return x.applyAll(); }\n"})
+    at.edit(rule_dot_ts=rule.replace("applyAll", "run"))
+    assert at.edit(half_dot_ts=half.replace("applyAll", "run")).count("use.ts:1") == 1
+    assert at.edit(use_dot_ts="function f(x: any) { return x.run(); }\n") == "[left behind] `applyAll`: none left."
+
+
 @pytest.mark.parametrize("files,edit", [
     # a word that many things use, in a file that never names the class
     ({"a.py": "class Web:\n    def search(self): pass\n", "b.py": "import re\nre.search('a', 'b')\n"}, {"a_dot_py": "class Web:\n    pass\n"}),

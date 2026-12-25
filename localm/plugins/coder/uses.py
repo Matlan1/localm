@@ -153,12 +153,17 @@ def _mark_at(node: Any, data: bytes) -> str:
         if parent is None:
             break
         if _CLASS_LIKE.search(parent.type):
-            bases = [parent.child_by_field_name("superclasses"), parent.child_by_field_name("trait"),
-                     *(child for child in parent.children if _BASE.search(child.type))]
-            named = re.findall(r"[A-Za-z_]\w*", b" ".join(data[b.start_byte:b.end_byte] for b in bases if b).decode("utf-8", "replace"))
-            return " ".join(["base", *named[:5]]) if (named := [n for n in named if n not in _NO_BASE]) else ""
+            return " ".join(["base", *named[:5]]) if (named := _bases(parent, data)) else ""
         parent = parent.parent
     return ""
+
+
+def _bases(node: Any, data: bytes) -> list[str]:
+    """The names in the head of the class *node*: what it extends, implements or is an ``impl`` of."""
+    bases = [node.child_by_field_name("superclasses"), node.child_by_field_name("trait"),
+             *(child for child in node.children if _BASE.search(child.type))]
+    named = re.findall(r"[A-Za-z_]\w*", b" ".join(data[b.start_byte:b.end_byte] for b in bases if b).decode("utf-8", "replace"))
+    return [name for name in named if name not in _NO_BASE]
 
 
 def _exports_default(node: Any) -> bool:
@@ -324,21 +329,24 @@ def _places(key: str, data: bytes, hits: list[tuple[int, int]], late: Callable[[
     return found
 
 
-def declared(data: bytes, ending: str, late: Callable[[], bool], seconds: float) -> Optional[tuple[Counter, int]]:
+def declared(data: bytes, ending: str, late: Callable[[], bool], seconds: float) -> Optional[tuple[Counter, int, dict[str, set[str]]]]:
     """How often the file text *data* declares each name, as (the class around it, name, whether it is only
-    announced), without what lies in a function, and how many lines could not be read. None for a file that is not read as code or takes too long."""
+    announced), without what lies in a function, how many lines could not be read, and the names in the
+    head of each class. None for a file that is not read as code or takes too long."""
     key = GRAMMARS.get(ending, ("",))[0]
     end = time.monotonic() + seconds
     try:
         root, rows = _parsed(key, data, late, seconds) if key else (None, set())
         if root is None:
             return None
-        spans, names = [], []
+        spans, names, heads = [], [], {}
         for which in ("owners", "definitions", "values"):
             for node, declaration in _named(key, which, root, lambda: late() or time.monotonic() > end):
                 name = last_name(node)
                 text = data[node.start_byte:node.end_byte].decode("utf-8", "replace")
                 if which != "values":
+                    if _CLASS_LIKE.search(declaration.type):
+                        heads.setdefault(_owner(text), set()).update(_bases(declaration, data))
                     spans.append((declaration.start_byte, declaration.end_byte, name.start_byte if name and which != "owners" else -1,
                                   "(" if _FUNCTION.search(declaration.type) else _owner(text)))
                 if which != "owners" and name:
@@ -357,7 +365,7 @@ def declared(data: bytes, ending: str, late: Callable[[], bool], seconds: float)
         around = next((span[3] for span in reversed(inside) if span[2] != at), "")
         if around != "(":
             found[ahead or around, name, head] += 1
-    return found, len(rows)
+    return found, len(rows), heads
 
 
 # The name before the one that was found: ``cart`` in ``cart->``, ``cart().`` or ``Cart<T>::``.
