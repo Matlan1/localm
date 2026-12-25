@@ -1290,7 +1290,8 @@ After you change the model, run `localm rag reembed NAME` for each collection. I
 
 ### localm setup-browser
 
-Downloads the browser for the [browser plugin](network.md#the-browser-plugin).
+Downloads the browser for the [browser plugin](network.md#the-browser-plugin). If you have it, an update of LocaLM brings the
+version that belongs to it.
 
 ```bash
 localm setup-browser

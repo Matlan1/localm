@@ -17,7 +17,7 @@ WHOLE = {f"remedy.{name}" for name in (
     "projectorWhich removeOther noProjector nothingToSync goneDocs searchAnew nothingAdded coderNoServer videoModel serverKey "
     "serverStopped stopJob trustProject noCollections turnsUsed packagesHere ownBuild nothingSynced comfyNoVersion").split()}
 WHOLE |= {f"said.{name}" for name in (
-    "undone undoneFiles undoneNot resumed comfyWaits comfyLaunch comfyFolder whisperMissing lessonsKept").split()}
+    "undone undoneFiles undoneNot resumed comfyWaits comfyLaunch comfyFolder whisperMissing lessonsKept noInstaller").split()}
 
 
 @pytest.mark.parametrize("key", sorted(WHOLE))

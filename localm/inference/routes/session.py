@@ -8,6 +8,7 @@ find them there.
 
 from __future__ import annotations
 
+import contextlib
 import json
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -231,6 +232,34 @@ def register(app: FastAPI, ctx) -> None:
         _dbg.info("owner API key cleared via /api/auth/key/clear; session invalidated")
         return {"cleared": True, "warnings": [], "still_protected": still_protected}
 
+    def _end_every_session(request: Request, response: Response) -> int | None:
+        """End every browser session (their number, None when they could not be ended) and give the owner's
+        browser a new one; when that cannot be stored (logged there), the browser asks for the key."""
+        from localm import auth, sessions
+        ended = sessions.revoke_all()
+        browser = _request_token(request)[1] == "cookie" or "set-cookie" in response.headers
+        key = auth.get_api_key() or ""
+        grant = auth.key_grant(key) if browser and ended is not None else None
+        if grant is not None:
+            with contextlib.suppress(HTTPException):
+                _hs.start_session(request, response, scopes=grant[0], key_hash=auth._hash_key(key), fs_access=grant[1],
+                                  rag_roots=grant[2], owner_key_minted=auth._is_owner_key(key))
+        return ended
+
+    async def _rotate_and_sign_out(request: Request, response: Response, payload: dict) -> dict:
+        """_rotate() with every session ended before the new key is written, so that none can read
+        it, and again after it. When no key was written, the caller's browser gets its new session with the error."""
+        ended = await run_in_threadpool(_end_every_session, request, response)
+        if ended is None:
+            raise HTTPException(503, "The browsers could not be signed out, so the key was not changed. Try again.")
+        try:
+            out = await _rotate(request, response, payload)
+        except (HTTPException, OSError) as e:
+            raise HTTPException(getattr(e, "status_code", 500), getattr(e, "detail", "The key was not changed."),
+                                headers=dict(response.headers)) from e
+        again = await run_in_threadpool(_end_every_session, request, response)
+        return {**out, "signed_out": None if again is None else ended}
+
     @app.post("/api/auth/key/rotate",
               dependencies=[Depends(require_scope(scopes.ADMIN))],
               include_in_schema=False)
@@ -262,12 +291,12 @@ def register(app: FastAPI, ctx) -> None:
         CSRF needs no check here: ``_enforce_request`` already requires a valid
         ``X-CSRF-Token`` for any cookie-sourced unsafe method.
 
-        Browser sessions are NOT revoked, matching ``localm key generate`` and
+        ``"sign_out": true`` ends every browser session too (``signed_out``: how many, None when not all are)
+        and gives a cookie caller a new one. Without it browser sessions are NOT revoked, matching ``localm key generate`` and
         ``localm key set``: sessions are decoupled from the key value so a roll
         does not sign the GUI out. The command that DOES revoke is ``localm key
         recover``, the local compromise path.
         """
-        from localm import auth
         import json as _json
         payload = {}
         raw = await request.body()
@@ -281,6 +310,12 @@ def register(app: FastAPI, ctx) -> None:
                     400, "The body must be a JSON object such as "
                          "{\"key\": \"...\"}, or empty to generate a key.")
             payload = parsed
+        rotate = _rotate_and_sign_out if payload.get("sign_out") is True else _rotate
+        return await rotate(request, response, payload)
+
+    async def _rotate(request: Request, response: Response, payload: dict) -> dict:
+        """Write the owner key *payload* asks for, and what the route answers."""
+        from localm import auth
         requested = payload.get("key")
         if requested is not None and not isinstance(requested, str):
             raise HTTPException(

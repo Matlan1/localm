@@ -177,6 +177,15 @@ def test_grammar_extra_pairs_xgrammar_with_a_loadable_tvm_ffi():
             "which it cannot load")
 
 
+def test_the_page_installs_xgrammar_from_the_floor_of_the_grammar_extra():
+    from localm.model_manager import model_packages
+    packaging_requirements = pytest.importorskip("packaging.requirements")
+    specs = {r.name: str(r.specifier) for r in
+             map(packaging_requirements.Requirement, _extra_requirements("grammar"))}
+    entry = model_packages.ON_DEMAND["xgrammar"]
+    assert (entry.project, f">={entry.floor}") == ("xgrammar", specs["xgrammar"])
+
+
 def test_grammar_extra_brings_triton_windows_only_to_windows():
     packaging_requirements = pytest.importorskip("packaging.requirements")
     markers = {r.name: r.marker for r in

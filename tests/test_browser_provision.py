@@ -276,14 +276,14 @@ def test_the_installer_repairs_a_build_a_launch_found_incomplete(
 
     def fake_install(cmd, **kw):
         ran.append(cmd)
-        shell.parent.mkdir()
+        shell.parent.mkdir(exist_ok=True)
         shell.write_bytes(b"")
         return 0, ["downloaded the headless shell"]
     monkeypatch.setattr(bprovision, "_stream_install", fake_install)
 
     result = bprovision.install_chromium()
 
-    assert len(ran) == 1, "an incomplete build was reported as already installed"
+    assert ran, "an incomplete build was reported as already installed"
     assert result.ok is True, result.message
     assert result.already_installed is False
 
@@ -397,7 +397,7 @@ def test_setup_runs_the_installer_when_only_the_headless_shell_is_missing(
 
     def fake_install(cmd, **kw):
         ran.append(cmd)
-        builds["chromium-headless-shell"].mkdir()
+        builds["chromium-headless-shell"].mkdir(exist_ok=True)
         (builds["chromium-headless-shell"] / "INSTALLATION_COMPLETE").write_text("")
         return 0, ["downloaded the headless shell"]
     monkeypatch.setattr(bprovision, "_stream_install", fake_install)
@@ -564,3 +564,169 @@ def test_setup_browser_cli_force_flag_forwarded(cli_runner, monkeypatch):
 
     assert result.exit_code == 0, result.output
     assert seen["force"] is True
+
+
+# --------------------------------------------------------------------------- #
+#  An update brings the browser of the new version                            #
+# --------------------------------------------------------------------------- #
+
+UPDATE = "0123456789abcdef" * 2
+
+#: What playwright's installer prints when it cannot reach its download (1.66, shortened).
+REFUSED = """Downloading Chrome for Testing 161.0.8219.4 (playwright chromium v1260) from http://127.0.0.1:9/x.zip
+Error: connect ECONNREFUSED 127.0.0.1:9
+    at TCPConnectWrap.afterConnect [as oncomplete] (node:net:2084:16) {
+  errno: -4078,
+  code: 'ECONNREFUSED'
+}
+Failed to install browsers
+Error: Failed to download Chrome for Testing 161.0.8219.4 (playwright chromium v1260), caused by
+Error: Download failure, code=1
+    at ChildProcess.<anonymous> (coreBundle.js:34662:32)
+    at ChildProcess._handle.onexit (node:internal/child_process:324:12)
+"""
+
+
+@pytest.fixture
+def update(monkeypatch, tmp_path):
+    """The installed version's browser is there, the new version's is not; the stand-in
+    installer notes each run and, when `delivers`, leaves the new browser."""
+    old, new = ({name: tmp_path / f"{name}-{n}" for name in bprovision._LAUNCH_BUILDS} for n in (1259, 1260))
+
+    def put(builds):
+        for folder in builds.values():
+            folder.mkdir(exist_ok=True)
+            (folder / "program").write_bytes(b"x" * 1000)
+            (folder / bprovision._INSTALL_MARKER).write_text("")
+
+    put(old)
+    at = types.SimpleNamespace(old=old, new=new, put=put, runs=[], said=[], code=0, delivers=True, left=3000.0)
+
+    def run(cmd, *, on_progress, timeout, env=None, **_kw):
+        mine = cmd[0] != "old-python"
+        at.runs.append(("new" if mine else "old", timeout, (env or {}).get("PLAYWRIGHT_SKIP_BROWSER_GC")))
+        if mine and at.delivers:
+            put(new)
+        return (at.code if mine else 0), REFUSED.splitlines() if at.code and mine else []
+
+    monkeypatch.setattr(bprovision, "launch_build_locations", lambda python="": old if python else new)
+    monkeypatch.setattr(bprovision, "_stream_install", run)
+    monkeypatch.setattr(bprovision, "download_allowed", lambda: True)
+    for name in ("PLAYWRIGHT_SKIP_BROWSER_GC", "PLAYWRIGHT_BROWSERS_PATH"):
+        monkeypatch.delenv(name, raising=False)
+    at.go = lambda: bprovision.bring_along("old-python", time_left=at.left, say=at.said.append)
+    return at
+
+
+def test_an_update_fetches_the_new_browser_beside_the_installed_one(update):
+    assert update.go() == ""
+    # The download deletes nothing; once it is there, the installed playwright cleans up.
+    assert update.runs == [("new", 1200, "1"), ("old", 60, None)]
+    assert bprovision._all_finished(update.old) and bprovision._all_finished(update.new)
+    assert len(update.said) == 1 and "2.0 KB" in update.said[0]
+
+
+def test_an_update_keeps_its_download_inside_the_time_that_is_left(update):
+    update.left = 400.0
+    assert update.go() == "" and update.runs[0][1] == 340
+    update.runs.clear()
+    update.left = 119.0
+    for folder in update.new.values():
+        (folder / bprovision._INSTALL_MARKER).unlink()
+    assert "no time left" in update.go() and update.runs == []
+
+
+def test_an_update_downloads_no_browser_nobody_has_or_that_is_there(update):
+    update.put(update.new)
+    assert update.go() == "" and update.runs == []
+    for builds in (update.new, update.old):
+        for folder in builds.values():
+            (folder / bprovision._INSTALL_MARKER).unlink()
+    assert update.go() == "" and update.runs == []
+
+
+def test_an_update_says_why_the_new_browser_is_missing(update, monkeypatch):
+    update.code, update.delivers = 1, False
+    assert update.go() == "connect ECONNREFUSED 127.0.0.1:9"
+    assert [r[0] for r in update.runs] == ["new"], "a failed download is followed by no clean-up"
+    update.code = 0
+    assert update.go() == "the installer ended with code 0"
+    monkeypatch.setattr(bprovision.shutil, "disk_usage", lambda path: types.SimpleNamespace(free=2999))
+    update.runs.clear()
+    assert "are free" in update.go() and update.runs == []
+    monkeypatch.setattr(bprovision, "download_allowed", lambda: False)
+    assert update.go() == "Network access is off (net_mode=off)"
+    monkeypatch.setattr(bprovision, "launch_build_locations", lambda python="": update.old if python else None)
+    assert "could not name the browser" in update.go()
+    monkeypatch.setenv("PLAYWRIGHT_BROWSERS_PATH", "0")
+    assert "inside the packages" in update.go()
+    assert bprovision._all_finished(update.old) and update.runs == []
+
+
+def test_an_installer_that_took_too_long_is_named_as_such():
+    assert bprovision._failure(None, ["Error: x", "(installer timed out after 5s and was killed)"]).startswith("(installer timed")
+    assert bprovision._failure(None, []) == "the installer ended with code None"
+
+
+@pytest.mark.parametrize("code, kept", [(0, ["1", None]), (1, ["1"])])
+def test_the_download_button_keeps_other_builds_until_the_new_one_is_there(monkeypatch, code, kept):
+    _stub_playwright_importable(monkeypatch)
+    monkeypatch.setenv("LOCALM_NET_MODE", "allow")
+    monkeypatch.delenv("PLAYWRIGHT_SKIP_BROWSER_GC", raising=False)
+    monkeypatch.setattr(bprovision, "chromium_executable_path", lambda: "/fake/chrome")
+    runs, there = [], iter([False, code == 0])
+    monkeypatch.setattr(bprovision, "is_chromium_installed", lambda: next(there))
+    monkeypatch.setattr(bprovision, "_stream_install", lambda cmd, *, env=None, **kw: runs.append(
+        (env or {}).get("PLAYWRIGHT_SKIP_BROWSER_GC")) or (code, []))
+    assert bprovision.install_chromium().ok is (code == 0)
+    assert runs == kept
+
+
+def test_the_preparation_of_an_update_asks_for_the_browser(monkeypatch, tmp_path):
+    from localm import updater, updater_components
+    from localm.cli import update_prepare
+    names = ("pytorch", "uv", "sdcpp", "koboldcpp", "comfyui")
+    monkeypatch.setattr(updater_components, "plan", lambda *a, **kw: [{"name": n, "update": False} for n in names])
+    monkeypatch.setattr(updater_components, "remarks", lambda plans: [])
+    monkeypatch.setattr(updater, "_deps_env", lambda root: {})
+    monkeypatch.setattr(update_prepare, "_runtime_plan", lambda tree, root: {"note": "", "reprovision": False})
+    monkeypatch.setattr(update_prepare, "_prepare_browser", lambda root, update_id, say: f"no browser in {update_id}")
+    assert update_prepare._prepare(tmp_path, "one", "uv", print)["notes"] == ["no browser in one"]
+
+
+def test_the_installed_playwright_is_asked_through_its_own_interpreter(monkeypatch):
+    seen = []
+    monkeypatch.setattr(bprovision.subprocess, "run", lambda cmd, **kw: seen.append(cmd[0]) or
+                        types.SimpleNamespace(returncode=1, stdout="", stderr=""))
+    _REAL_LAUNCH_BUILD_LOCATIONS("other-python")
+    _REAL_LAUNCH_BUILD_LOCATIONS()
+    assert seen == ["other-python", sys.executable]
+
+
+@pytest.mark.parametrize("engine, why, note", [("bundled", "", False), ("bundled", "no line", True), ("system", "no line", False)])
+def test_an_update_goes_on_without_the_browser_and_says_so(monkeypatch, tmp_path, engine, why, note):
+    from localm import config, jobmanager
+    from localm.cli import update_prepare
+    from localm.update_mechanism import mover
+    python = tmp_path / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    python.parent.mkdir(parents=True)
+    python.write_text("")
+    (mover.work_folder(tmp_path, UPDATE) / "applier").mkdir(parents=True)
+    asked = []
+    monkeypatch.setattr(config, "load_config", lambda: {"browser_engine": engine})
+    monkeypatch.setattr(bprovision, "bring_along",
+                        lambda installed, *, time_left, say, kill: asked.append((installed, time_left, kill)) or why)
+    said = update_prepare._prepare_browser(tmp_path, UPDATE, print)
+    assert bool(said) is note and (not note or ("no line" in said and "Download browser button" in said))
+    assert len(asked) == (engine == "bundled")
+    if asked:
+        assert asked[0][0] == str(python) and 3000 < asked[0][1] < 3481
+        assert asked[0][2] is jobmanager._terminate_process_tree
+
+
+def test_a_fault_while_fetching_the_browser_does_not_stop_the_update(monkeypatch, tmp_path):
+    from localm.cli import update_prepare
+    python = tmp_path / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    python.parent.mkdir(parents=True)
+    python.write_text("")
+    assert "FileNotFoundError" in update_prepare._prepare_browser(tmp_path, UPDATE, print)

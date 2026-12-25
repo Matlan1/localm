@@ -1,0 +1,513 @@
+{
+ "about": "Invented documents of six pieces, each with 20 questions and 15 unrelated messages, by writers who did not know the search. The measure for finding answers in small documents: do not change it. No real persons or firms.",
+ "languages": {
+  "de": {
+   "pieces": [
+    {
+     "id": "p1",
+     "text": "Sehr geehrte Patientin, sehr geehrter Patient, Ihr kleiner Eingriff ist gut verlaufen, und wir möchten Ihnen für die nächsten Wochen einige Hinweise zur Wundpflege mitgeben. Das Pflaster bleibt in den ersten zwei Tagen unberührt. Danach wechseln Sie es täglich, am besten morgens, und fassen die Wunde nur mit frisch gewaschenen Händen an. Tragen Sie keine Salben, Puder oder Öle auf, solange wir Ihnen nichts anderes sagen. Ein leichtes Nässen am Anfang ist normal. Tupfen Sie die Stelle dann vorsichtig mit einer sterilen Kompresse ab, ohne zu reiben. Die Fäden werden nach etwa zehn bis zwölf Tagen in unserer Ambulanz oder bei Ihrem Hausarzt gezogen."
+    },
+    {
+     "id": "p2",
+     "text": "Zum Waschen gilt Folgendes: Duschen dürfen Sie ab dem dritten Tag, sofern die Wunde trocken ist. Verwenden Sie dafür ein wasserdichtes Pflaster und halten Sie den Wasserstrahl nicht direkt auf die operierte Stelle. Seife und Duschgel sollten möglichst nicht an die Naht gelangen. Trocknen Sie sich anschließend mit einem sauberen Handtuch ab und lassen Sie die Umgebung der Wunde gut abtrocknen. Auf Vollbäder, Schwimmbad, Sauna und das Baden im See verzichten Sie bitte für mindestens vier Wochen, weil aufgeweichte Haut schlechter heilt und Keime leichter eindringen können. Auch Haare können Sie wie gewohnt waschen, wenn dabei kein Wasser auf den Verband läuft."
+    },
+    {
+     "id": "p3",
+     "text": "Gegen Schmerzen haben wir Ihnen Tabletten mitgegeben. Nehmen Sie in den ersten drei Tagen bei Bedarf eine Tablette, höchstens dreimal täglich, und zwar nach dem Essen, damit Ihr Magen geschont wird. Lassen die Beschwerden nach, reduzieren Sie die Menge und setzen das Mittel schließlich ab. Acetylsalicylsäure sollten Sie ohne Rücksprache nicht einnehmen, da sie Nachblutungen begünstigen kann. Ihre übrigen Medikamente, etwa gegen Bluthochdruck, nehmen Sie weiter wie gewohnt. Wenn Sie Blutverdünner erhalten, klären Sie mit Ihrem Arzt, ab wann Sie diese wieder einnehmen. Kühlen kann zusätzlich helfen: ein Kühlpack im Tuch für jeweils fünfzehn Minuten."
+    },
+    {
+     "id": "p4",
+     "text": "Schonen Sie sich in den ersten zwei Wochen. Heben Sie nichts, was schwerer als fünf Kilogramm ist, also auch keine vollen Getränkekisten, schweren Einkaufstaschen oder kleinen Kinder. Kurze Spaziergänge sind ausdrücklich erwünscht, denn sie fördern den Kreislauf und beugen Thrombosen vor. Sport wie Joggen, Radfahren oder Krafttraining ist frühestens nach vier bis sechs Wochen wieder möglich, nachdem wir die Narbe kontrolliert haben. Auch anstrengende Gartenarbeit und Fensterputzen sollten warten. Treppensteigen ist in ruhigem Tempo erlaubt. Ruhen Sie sich aus, sobald Sie ein Ziehen an der Naht spüren, und steigern Sie Ihre Belastung nur langsam."
+    },
+    {
+     "id": "p5",
+     "text": "Bitte achten Sie aufmerksam auf Warnzeichen. Melden Sie sich sofort bei uns, wenn Sie Fieber über 38,5 Grad bekommen, wenn sich die Wunde stark rötet, anschwillt, heiß anfühlt oder Eiter austritt. Gleiches gilt bei einer Blutung, die trotz Druck nach zehn Minuten nicht aufhört, bei zunehmenden Schmerzen trotz der Tabletten oder wenn eine Wade dick und druckempfindlich wird. Tagsüber erreichen Sie unsere Station telefonisch, die Nummer steht auf Ihrem Entlassungsschein. Nachts und am Wochenende wenden Sie sich an die Notaufnahme unserer Klinik. Bei plötzlicher Atemnot oder Brustschmerzen rufen Sie ohne Zögern den Notruf 112."
+    },
+    {
+     "id": "p6",
+     "text": "Zum Schluss noch einige Punkte zu Alltag und Terminen. Ihre Krankschreibung gilt zunächst für eine Woche; falls Sie länger ausfallen, stellt Ihr Hausarzt eine Verlängerung aus. Autofahren sollten Sie erst wieder, wenn Sie keine starken Schmerzmittel mehr benötigen und eine Vollbremsung ohne Zögern ausführen können. Vor Flugreisen in den ersten drei Wochen sprechen Sie bitte mit uns. Den Termin zur Nachkontrolle finden Sie auf dem beiliegenden Blatt, bringen Sie dazu diesen Brief und Ihren Medikamentenplan mit. Rauchen verzögert die Heilung erheblich, deshalb empfehlen wir eine Pause. Wir wünschen Ihnen gute Besserung. Mit freundlichen Grüßen, Ihr Stationsteam"
+    }
+   ],
+   "questions": [
+    {
+     "id": "p1",
+     "question": "Wann darf ich das Pflaster zum ersten Mal wechseln?"
+    },
+    {
+     "id": "p1",
+     "question": "Kann ich eine Salbe draufschmieren"
+    },
+    {
+     "id": "p1",
+     "question": "Wer zieht mir eigentlich die Fäden und wann?"
+    },
+    {
+     "id": "p2",
+     "question": "Ab wann kann ich wieder duschen?"
+    },
+    {
+     "id": "p2",
+     "question": "Darf ich nächste Woche schwimmen gehen?"
+    },
+    {
+     "id": "p2",
+     "question": "Seife an der Naht schlimm?"
+    },
+    {
+     "id": "p3",
+     "question": "Wie oft am Tag darf ich eine Schmerztablette nehmen?"
+    },
+    {
+     "id": "p3",
+     "question": "Ich hab Kopfweh, geht da Acetylsalicylsäure oder lieber nicht"
+    },
+    {
+     "id": "p3",
+     "question": "Wie lange soll ich die Stelle kühlen?"
+    },
+    {
+     "id": "p3",
+     "question": "Blutverdünner wieder nehmen"
+    },
+    {
+     "id": "p4",
+     "question": "Wie schwer darf das sein, was ich hebe?"
+    },
+    {
+     "id": "p4",
+     "question": "Wann kann ich wieder joggen gehen"
+    },
+    {
+     "id": "p4",
+     "question": "Sind Spaziergänge okay oder soll ich lieber liegen bleiben?"
+    },
+    {
+     "id": "p5",
+     "question": "Die Wunde ist ganz rot und heiß, was mach ich jetzt?"
+    },
+    {
+     "id": "p5",
+     "question": "Bei wie viel Fieber muss ich anrufen?"
+    },
+    {
+     "id": "p5",
+     "question": "Wohin wende ich mich am Wochenende, wenn es nachblutet?"
+    },
+    {
+     "id": "p6",
+     "question": "Wie lange bin ich krankgeschrieben?"
+    },
+    {
+     "id": "p6",
+     "question": "Darf ich schon wieder Auto fahren?"
+    },
+    {
+     "id": "p6",
+     "question": "Was muss ich zur Nachkontrolle mitbringen"
+    },
+    {
+     "id": "p6",
+     "question": "Flugreise in zwei Wochen"
+    }
+   ],
+   "unrelated": [
+    "Was koche ich heute Abend mit Zucchini und Reis?",
+    "Kannst du mir ein kurzes Gedicht zum Geburtstag meiner Schwester schreiben?",
+    "Wie wird das Wetter eigentlich gebildet, wenn es hagelt?",
+    "Mein WLAN bricht ständig ab, woran liegt das?",
+    "Übersetz mir bitte \"Ich komme etwas später\" ins Spanische.",
+    "Gute Filme für einen verregneten Sonntag",
+    "Wie viel sind 17 Prozent von 240?",
+    "Ich brauche eine Ausrede, warum ich nicht zum Vereinsabend komme.",
+    "Wie oft muss man eine Monstera gießen?",
+    "Hilf mir, meinem Vermieter wegen der Heizung zu schreiben",
+    "Wer hat die Buchdruckerkunst erfunden?",
+    "Mir ist langweilig, erzähl mal einen Witz",
+    "Fahrradkette ist abgesprungen, wie krieg ich die wieder drauf",
+    "Was schenkt man jemandem, der schon alles hat?",
+    "Erklär mir kurz, wie ein Sparplan funktioniert."
+   ]
+  },
+  "en": {
+   "pieces": [
+    {
+     "id": "p1",
+     "text": "Booking the hall. Anyone aged twenty one or over may hire the hall by filling in a booking form and returning it to the bookings secretary. A date is only held for you once we have the form and a deposit of fifty pounds. Provisional enquiries are pencilled in for ten days, after which they lapse without further notice. Regular groups, such as weekly classes, are asked to renew their slot each September. The secretary may refuse a booking that would disturb neighbours or clash with a village event."
+    },
+    {
+     "id": "p2",
+     "text": "Charges and payment. The main hall costs twelve pounds an hour for residents of the parish and eighteen pounds for everyone else. The small meeting room is six pounds an hour. A full day rate of ninety pounds applies from nine in the morning until midnight. The balance must be paid at least two weeks before your event, by bank transfer or cheque. If you cancel more than a month ahead, we refund everything. Later than that, the deposit is kept. Deposits are returned within a fortnight if nothing is damaged."
+    },
+    {
+     "id": "p3",
+     "text": "Keys and access. The front door key is kept in a small locked box beside the porch. The caretaker will text you the code on the morning of your hire. Please collect the key no earlier than your booked time, since another group may still be inside. When you leave, lock both the front and the rear fire door, return the key to the box and spin the dials. A lost key means we must change the locks, and the cost comes out of your deposit. If the code does not work, ring the caretaker straight away."
+    },
+    {
+     "id": "p4",
+     "text": "Kitchen. Hirers are welcome to use the cooker, the fridge, the hot water urn and the dishwasher. Crockery and cutlery for eighty people are stored in the cupboards under the serving hatch. Please bring your own tea towels, milk, coffee and washing up liquid. The urn takes about thirty minutes to boil, so switch it on as soon as you arrive. Deep fat fryers are not allowed under any circumstances. Wipe down surfaces, empty the fridge and check that every ring on the cooker is off before you go home."
+    },
+    {
+     "id": "p5",
+     "text": "Noise, music and alcohol. Amplified music must stop by eleven at night, and guests should leave quietly because houses stand close on both sides. Keep the windows on the lane side shut while a band or disco is playing. If you plan to sell drinks, you will need a temporary event notice from the district council, which you should apply for at least a month in advance. Serving free wine at a private party needs no notice. Smoking and vaping are not permitted anywhere inside the building or in the porch."
+    },
+    {
+     "id": "p6",
+     "text": "Parking and clearing up. There is room for about fifteen cars behind the hall, with one marked space near the ramp for blue badge holders. Please do not park on the verge opposite, as the farmer needs it for his tractor. Stack chairs in fives and put the folding tables back on their trolley. Sweep the floor and take all your rubbish home, including bottles and nappies, because we have no weekly bin collection. Decorations may be hung from the picture rails, but no tape or pins on the painted walls."
+    }
+   ],
+   "questions": [
+    {
+     "id": "p1",
+     "question": "How old do you have to be to hire the hall?"
+    },
+    {
+     "id": "p1",
+     "question": "how long will you hold a date if I've only enquired"
+    },
+    {
+     "id": "p1",
+     "question": "Do our weekly classes need renewing?"
+    },
+    {
+     "id": "p2",
+     "question": "What does it cost per hour if I don't live in the parish?"
+    },
+    {
+     "id": "p2",
+     "question": "If I cancel, will I get my money refunded?"
+    },
+    {
+     "id": "p2",
+     "question": "paying by cheque ok?"
+    },
+    {
+     "id": "p2",
+     "question": "full day price"
+    },
+    {
+     "id": "p3",
+     "question": "Where do I pick up the key?"
+    },
+    {
+     "id": "p3",
+     "question": "I lost the key, what happens now"
+    },
+    {
+     "id": "p3",
+     "question": "The code isn't working, who should I ring?"
+    },
+    {
+     "id": "p4",
+     "question": "Can I bring a fryer for the chips?"
+    },
+    {
+     "id": "p4",
+     "question": "How long does the urn take to boil?"
+    },
+    {
+     "id": "p4",
+     "question": "are there enough cups and crockery for sixty guests"
+    },
+    {
+     "id": "p5",
+     "question": "What time does the music have to stop?"
+    },
+    {
+     "id": "p5",
+     "question": "Do I need a notice to sell beer at our party?"
+    },
+    {
+     "id": "p5",
+     "question": "Is vaping allowed in the porch"
+    },
+    {
+     "id": "p6",
+     "question": "Where can people park their cars?"
+    },
+    {
+     "id": "p6",
+     "question": "Can I stick decorations on the walls with tape?"
+    },
+    {
+     "id": "p6",
+     "question": "Is there a bin for our rubbish?"
+    },
+    {
+     "id": "p6",
+     "question": "stacking chairs"
+    }
+   ],
+   "unrelated": [
+    "What should I cook for dinner tonight?",
+    "My phone battery dies by lunchtime, any ideas?",
+    "Can you help me word a text to my sister about her birthday?",
+    "why is the sky orange at sunset",
+    "I can't sleep again.",
+    "Recommend a good detective novel",
+    "How do I get coffee stains out of a shirt?",
+    "What's 17 percent of 240",
+    "Our cat keeps knocking things off the shelf, lol",
+    "Is it going to be a long winter do you think?",
+    "Give me a simple stretching routine for a stiff back",
+    "how do you say thank you in Portuguese",
+    "I'm thinking of learning the ukulele.",
+    "Fix this sentence: me and him was going to the shop",
+    "tomato plants yellow leaves"
+   ]
+  },
+  "fr": {
+   "pieces": [
+    {
+     "id": "p1",
+     "text": "Chers parents, toute l'équipe est heureuse d'accueillir votre enfant à l'école maternelle des Petits Tilleuls. La rentrée aura lieu le premier lundi de septembre. Pour les plus jeunes, nous proposons une adaptation progressive sur une semaine : le premier jour, vous restez avec votre enfant pendant une heure, puis la durée de la séparation s'allonge peu à peu. Un doudou ou un objet familier l'aidera à se sentir rassuré. Si des larmes apparaissent au moment de vous quitter, dites-lui au revoir clairement, sans disparaître en cachette, et faites-nous confiance. Nous vous appellerons si le chagrin dure trop longtemps."
+    },
+    {
+     "id": "p2",
+     "text": "Les horaires. Les portes ouvrent le matin de 8 h 20 à 8 h 40. Passé ce délai, le portail est fermé et il faudra sonner, ce qui perturbe les activités en cours. La sortie du midi se fait à 11 h 45 et celle de l'après-midi à 16 h 30. Seules les personnes inscrites sur la fiche d'autorisation peuvent venir chercher un élève ; pensez à y ajouter les grands-parents ou la nounou. Une pièce d'identité pourra être demandée. En cas de retard le soir, prévenez l'école par téléphone : l'enfant sera confié à la garderie, ouverte jusqu'à 18 h 15, qui est facturée à la demi-heure."
+    },
+    {
+     "id": "p3",
+     "text": "La cantine. Les repas sont préparés sur place par notre cuisinière à partir de produits de saison. Le menu de la semaine est affiché chaque lundi près de l'entrée. L'inscription se fait au plus tard le jeudi pour la semaine suivante, à l'aide du carnet de tickets ou du formulaire remis en début d'année. Si votre enfant souffre d'une allergie alimentaire, un protocole doit être signé avec le médecin avant le premier déjeuner ; sans ce document, nous ne pourrons pas le servir. Les plats apportés de la maison ne sont acceptés que dans ce cadre. Nous encourageons chacun à goûter, mais nous ne forçons jamais."
+    },
+    {
+     "id": "p4",
+     "text": "La sieste et les vêtements. Les élèves de petite section se reposent en début d'après-midi dans le dortoir. Chaque enfant a son lit ; merci de fournir un drap et une petite couverture, que vous rapporterez chez vous tous les quinze jours pour les laver. Habillez votre enfant avec des habits simples qu'il peut enfiler seul : préférez les pantalons à taille élastique et les chaussures à scratch. Les salopettes, les ceintures et les lacets compliquent le passage aux toilettes. Un change complet dans un sac en tissu restera au porte-manteau. Marquez chaque affaire à son nom, surtout les bonnets et les gants."
+    },
+    {
+     "id": "p5",
+     "text": "La santé. Un enfant fiévreux, qui vomit ou qui a mal au ventre de façon répétée doit rester à la maison. Si ces symptômes surviennent en classe, nous vous téléphonerons pour que vous veniez le reprendre rapidement. Les enseignantes ne donnent aucun médicament, même avec une ordonnance, sauf dans le cadre d'un projet d'accueil individualisé. Signalez sans attendre les maladies contagieuses comme la varicelle ou la gastro-entérite, afin que les autres familles soient averties. En cas de poux, un traitement est à commencer le soir même. Le carnet de vaccination doit être à jour à l'inscription."
+    },
+    {
+     "id": "p6",
+     "text": "La vie de l'école et la participation des familles. Un cahier de liaison circule entre la classe et la maison ; merci de le consulter chaque soir et de signer les mots. Une réunion d'information se tiendra fin septembre, sans les enfants si possible. Vous pourrez aussi prendre rendez-vous avec la maîtresse pour parler des progrès de votre petit. Nous cherchons des parents volontaires pour accompagner les sorties à la bibliothèque et à la ferme, ainsi que pour préparer les gâteaux de la kermesse de juin. L'assurance scolaire est obligatoire pour toute sortie dépassant les horaires habituels."
+    }
+   ],
+   "questions": [
+    {
+     "id": "p1",
+     "question": "Comment se passe l'adaptation pour les tout petits ?"
+    },
+    {
+     "id": "p1",
+     "question": "Est-ce qu'il peut amener son doudou"
+    },
+    {
+     "id": "p1",
+     "question": "Je fais quoi s'il pleure quand je le quitte ?"
+    },
+    {
+     "id": "p2",
+     "question": "À quelle heure ferme le portail le matin ?"
+    },
+    {
+     "id": "p2",
+     "question": "Est-ce que ma voisine peut venir le chercher si elle n'est pas inscrite sur la fiche ?"
+    },
+    {
+     "id": "p2",
+     "question": "garderie du soir tarif"
+    },
+    {
+     "id": "p2",
+     "question": "Si j'arrive en retard à la sortie, il se passe quoi"
+    },
+    {
+     "id": "p3",
+     "question": "Où est-ce qu'on peut voir les menus ?"
+    },
+    {
+     "id": "p3",
+     "question": "Mon fils est allergique aux noix, qu'est-ce que je dois signer pour la cantine ?"
+    },
+    {
+     "id": "p3",
+     "question": "Jusqu'à quand je peux l'inscrire aux repas de la semaine prochaine ?"
+    },
+    {
+     "id": "p4",
+     "question": "Faut-il apporter des draps pour la sieste ?"
+    },
+    {
+     "id": "p4",
+     "question": "Il peut mettre des chaussures à lacets ?"
+    },
+    {
+     "id": "p4",
+     "question": "vêtements de rechange"
+    },
+    {
+     "id": "p5",
+     "question": "Ma fille a un peu de fièvre ce matin, je la mets quand même ?"
+    },
+    {
+     "id": "p5",
+     "question": "La maîtresse peut-elle lui donner ses médicaments"
+    },
+    {
+     "id": "p5",
+     "question": "Qu'est-ce que je fais si elle attrape des poux ?"
+    },
+    {
+     "id": "p5",
+     "question": "Faut prévenir pour la varicelle ?"
+    },
+    {
+     "id": "p6",
+     "question": "C'est quand la réunion avec les parents ?"
+    },
+    {
+     "id": "p6",
+     "question": "J'aimerais bien aider pendant les sorties, c'est possible ?"
+    },
+    {
+     "id": "p6",
+     "question": "assurance scolaire obligatoire ?"
+    }
+   ],
+   "unrelated": [
+    "Tu aurais une recette rapide pour ce soir avec des courgettes ?",
+    "Quel temps il fait à Lyon demain",
+    "Aide-moi à écrire un message d'anniversaire pour mon frère.",
+    "Comment on enlève une tache de vin rouge sur un canapé ?",
+    "C'est quoi la capitale de l'Australie",
+    "Mon téléphone ne charge plus, une idée ?",
+    "Donne-moi un film drôle à regarder ce week-end",
+    "Comment dire « à bientôt » en italien ?",
+    "idées cadeau pour une collègue qui part",
+    "Ça fait combien, 18 % de 245 euros ?",
+    "Je n'arrive pas à dormir en ce moment, des conseils ?",
+    "Tu peux corriger cette phrase : je les ai vu hier.",
+    "Quelle plante d'intérieur survit sans beaucoup de lumière",
+    "Raconte-moi une blague",
+    "Il faut combien de temps pour aller à la gare à vélo si c'est à 4 km ?"
+   ]
+  },
+  "es": {
+   "pieces": [
+    {
+     "id": "p1",
+     "text": "Horario y acceso. La oficina compartida abre de lunes a viernes, desde las siete y media de la mañana hasta las nueve de la noche. Los sábados solo pueden entrar quienes hayan avisado antes del jueves a la persona encargada del espacio. Cada miembro recibe una llave electrónica personal que no se presta a nadie, ni siquiera a un compañero de confianza. Si la pierdes, comunícalo el mismo día para anularla; la reposición cuesta quince euros. Quien salga el último debe comprobar que las ventanas quedan cerradas, apagar las luces y activar la alarma junto a la puerta principal."
+    },
+    {
+     "id": "p2",
+     "text": "Uso de la cocina. La nevera es común, así que cada recipiente debe llevar una etiqueta con tu nombre y la fecha en que lo guardaste. Los viernes a las cinco de la tarde se vacía todo lo que no tenga etiqueta o esté caducado. El microondas se limpia después de usarlo si salpica, y las tazas y platos se meten en el lavavajillas, nunca se dejan en el fregadero. El café y la leche se pagan entre todos con una cuota mensual de ocho euros. Evita calentar pescado o comidas de olor muy fuerte, porque la cocina comunica directamente con la zona de trabajo."
+    },
+    {
+     "id": "p3",
+     "text": "Salas de reuniones. Disponemos de dos salas, una pequeña para cuatro personas y otra grande para doce. Se reservan en el calendario compartido, con un máximo de dos horas seguidas y no más de seis horas a la semana por persona. Si no apareces en los primeros quince minutos, la reserva queda libre y cualquiera puede ocupar la sala. Al terminar, borra la pizarra, coloca las sillas como estaban y recoge vasos y papeles. Las llamadas largas pueden hacerse en la sala pequeña sin reservar siempre que esté vacía, pero hay que dejarla en cuanto llegue quien la tenga apartada."
+    },
+    {
+     "id": "p4",
+     "text": "Ruido y convivencia. En la zona de mesas se habla en voz baja y los teléfonos permanecen en silencio. Para conversaciones de más de cinco minutos, levántate y ve a la cabina o al pasillo. La música solo se escucha con auriculares. Se puede comer algo ligero en tu puesto, aunque las comidas completas se hacen en la cocina. Los perros son bienvenidos los martes y jueves, si nadie de la sala tiene alergia y el dueño se ocupa de ellos en todo momento. Cuando algo te moleste, díselo primero a la persona con tranquilidad; si no se resuelve, habla con la persona encargada."
+    },
+    {
+     "id": "p5",
+     "text": "Visitas e invitados. Puedes traer invitados en horario laboral, pero debes apuntar su nombre en la libreta de la entrada y acompañarlos mientras estén dentro. Cada miembro puede recibir como máximo tres visitas a la vez. Las visitas no ocupan mesas libres más de medio día al mes; si quieren quedarse más, tienen que pagar el pase diario de doce euros. La contraseña de la red para invitados está escrita en la pizarra de recepción y cambia cada lunes. No se permite enseñar la oficina a desconocidos fuera de horario ni dejar que esperen solos junto a los equipos."
+    },
+    {
+     "id": "p6",
+     "text": "Impresora, material y pagos. Cada persona tiene cien páginas en blanco y negro incluidas al mes; las siguientes cuestan cinco céntimos y las de color veinte. El papel se guarda en el armario del fondo, y quien gaste el último paquete debe anotarlo en la lista de compras. La cuota del puesto se paga antes del día cinco por transferencia. Si quieres darte de baja, avisa por escrito con un mes de antelación y se te devolverá la fianza una vez revisados la mesa, la silla y la taquilla. Los objetos olvidados se guardan treinta días y después se donan."
+    }
+   ],
+   "questions": [
+    {
+     "id": "p1",
+     "question": "¿A qué hora abren la oficina por la mañana?"
+    },
+    {
+     "id": "p1",
+     "question": "he perdido la llave, qué hago"
+    },
+    {
+     "id": "p1",
+     "question": "¿Puedo ir un sábado a trabajar o tengo que avisar?"
+    },
+    {
+     "id": "p1",
+     "question": "soy el último en irme, qué tengo que apagar"
+    },
+    {
+     "id": "p2",
+     "question": "¿Cuándo tiran las cosas de la nevera?"
+    },
+    {
+     "id": "p2",
+     "question": "cuanto se paga por el café"
+    },
+    {
+     "id": "p2",
+     "question": "Me quiero calentar sardinas en el microondas, ¿se puede?"
+    },
+    {
+     "id": "p3",
+     "question": "¿Cómo reservo una sala para una reunión?"
+    },
+    {
+     "id": "p3",
+     "question": "Si llego veinte minutos tarde, ¿pierdo la reserva?"
+    },
+    {
+     "id": "p3",
+     "question": "sala grande capacidad"
+    },
+    {
+     "id": "p4",
+     "question": "¿Puedo traerme el perro al trabajo?"
+    },
+    {
+     "id": "p4",
+     "question": "un compañero pone música sin auriculares y me molesta"
+    },
+    {
+     "id": "p4",
+     "question": "Dónde me voy si tengo que hablar un rato largo por teléfono sin molestar en las mesas"
+    },
+    {
+     "id": "p5",
+     "question": "¿Cuántas visitas puedo recibir a la vez?"
+    },
+    {
+     "id": "p5",
+     "question": "contraseña invitados"
+    },
+    {
+     "id": "p5",
+     "question": "Viene un amigo y quiere quedarse toda la semana, ¿cuánto pagaría?"
+    },
+    {
+     "id": "p6",
+     "question": "¿Cuánto cuesta imprimir en color?"
+    },
+    {
+     "id": "p6",
+     "question": "se ha acabado el papel"
+    },
+    {
+     "id": "p6",
+     "question": "Con cuánta antelación hay que avisar para darse de baja"
+    },
+    {
+     "id": "p6",
+     "question": "¿Cuándo me devuelven la fianza?"
+    }
+   ],
+   "unrelated": [
+    "¿Qué me recomiendas cocinar esta noche con dos huevos y un calabacín?",
+    "oye, a qué hora juega el partido",
+    "Necesito ideas para el regalo de cumpleaños de mi hermana",
+    "¿Cómo se quita una mancha de vino de un mantel?",
+    "va a llover mañana?",
+    "Ayúdame a escribir un mensaje para cancelar la cena con mis padres",
+    "receta de lentejas",
+    "¿Cuál es la capital de Australia?",
+    "No consigo dormir, ¿algún consejo?",
+    "Tradúceme al inglés: nos vemos el próximo verano",
+    "recomiéndame una serie corta",
+    "¿Cada cuánto se riega un cactus?",
+    "Mi móvil se queda sin batería muy rápido, qué puede ser",
+    "Cuánto es el quince por ciento de ochenta",
+    "jajaja qué bueno, gracias"
+   ]
+  }
+ }
+}
