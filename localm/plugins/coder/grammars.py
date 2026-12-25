@@ -9,9 +9,11 @@ from __future__ import annotations
 import importlib
 import threading
 import time
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from localm.debuglog import logger
+
+from .languages.queries import QUERIES
 
 # Seconds one parse may take.
 PARSE_S = 5.0
@@ -30,6 +32,7 @@ _PACKAGES = {
 }
 
 _loaded: dict[str, Any] = {}
+_queries: dict[tuple[str, str], Any] = {}
 _loading = threading.Lock()
 # The grammars that failed to load, with the reason.
 _load_errors: dict[str, str] = {}
@@ -73,15 +76,33 @@ def language(key: str) -> Any:
         return _loaded[key]
 
 
+def query(key: str, which: str) -> Any:
+    """The query *which* (a field of ``Queries``) of the grammar *key*, or None when the
+    grammar cannot be loaded or does not know a node of the query: logged once."""
+    known = language(key)
+    if known is None:
+        return None
+    with _loading:
+        if (key, which) not in _queries:
+            import tree_sitter
+            try:
+                _queries[key, which] = tree_sitter.Query(known, getattr(QUERIES[key], which))
+            except (tree_sitter.QueryError, ValueError) as e:
+                _queries[key, which] = None
+                logger.warning("coder: the search for %s in %s files does not work: %s", which, key, e)
+        return _queries[key, which]
+
+
 def load_error(key: str) -> str:
     """Why the grammar *key* could not be loaded, "" when it was not tried or loaded."""
     return _load_errors.get(key, "")
 
 
-def parse(key: str, data: bytes, seconds: Optional[float] = None) -> Any:
+def parse(key: str, data: bytes, seconds: Optional[float] = None,
+          stop: Optional[Callable[[], bool]] = None) -> Any:
     """The tree of *data* read with the grammar *key*, or None when the grammar cannot
     be loaded (:func:`language`). Raises TimeoutError after *seconds* (default
-    ``PARSE_S``)."""
+    ``PARSE_S``) and when *stop* says so."""
     known = language(key)
     if known is None:
         return None
@@ -90,12 +111,17 @@ def parse(key: str, data: bytes, seconds: Optional[float] = None) -> Any:
     end = time.monotonic() + seconds
 
     def late(*_where: Any) -> bool:
-        return time.monotonic() > end
+        return time.monotonic() > end or (stop is not None and stop())
 
     try:
         return tree_sitter.Parser(known).parse(
             lambda at, _point: data[at:at + _PIECE], progress_callback=late)
+    except SystemError as e:
+        first: BaseException = e
+        while isinstance(first, SystemError) and first.__cause__ is not None:
+            first = first.__cause__
+        raise first from None                  # Ctrl+C inside the parser comes out wrapped
     except ValueError:
         if late():
-            raise TimeoutError(f"parsing took longer than {seconds:g} s") from None
+            raise TimeoutError(f"parsing was stopped, or took longer than {seconds:g} s") from None
         raise

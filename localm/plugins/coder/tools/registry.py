@@ -395,15 +395,17 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         name="find_references",
         fn=tool_find_references,
         description=(
-            "Find call sites of a symbol in the indexed project - who calls "
-            "this before you change its signature. Best-effort and "
-            "single-repo (a regex reverse index, not a real call graph): a "
-            "shadowed local of the same name, or a call reached only through "
-            "an alias or attribute access, is not distinguished from a "
-            "genuine hit. Use grep for an exhaustive search."
+            "Find who calls or uses a function, method or class. Use it before you "
+            "rename, change or delete one: it searches every source file and "
+            "template of the project, whatever its ending, and finds calls that a "
+            "pattern for grep misses, such as `Apply<Order>(x)`, `nameof(Apply)` or "
+            "a method passed on without brackets. Each place is listed with its "
+            "line, sorted into calls, other uses, text, declarations and comments. "
+            "Several things with the same name are not told apart."
         ),
         params={
-            "symbol": {"type": "string", "description": "Function/method/class name to find call sites of", "required": True},
+            "symbol": {"type": "string", "description": "Name of the function, method or class, e.g. total or Cart.total", "required": True},
+            "path":   {"type": "string", "description": "File or folder to search (default: the whole project)", "required": False},
         },
     ),
     "git_status": ToolDef(

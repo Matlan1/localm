@@ -90,6 +90,7 @@ _TOOL_EXAMPLES: dict = {
     "edit_notebook_cell": {"path": "analysis.ipynb", "cell_index": 3, "source": "import pandas as pd"},
     "search_files":  {"pattern": "**/*.py", "path": "."},
     "grep":          {"pattern": "def authenticate", "path": "src/", "glob": "**/*.py"},
+    "find_references": {"symbol": "Cart.total"},
     "git_diff":      {"staged": False},
     "git_log":       {"n": 10},
     "fetch_url":     {"url": "https://docs.python.org/3/library/pathlib.html"},
@@ -336,6 +337,8 @@ RULES
     ]
     if can_edit:
         rules.append("Always read_file before edit_file or patch_file - you need the exact text.")
+    if can_edit and "find_references" not in disabled_tools:
+        rules.append("Before you rename, change or delete a function, method or class, call find_references: it finds every use in all files, also those a grep for one spelling or one file ending misses.")
     rules.append("Use relative paths unless an absolute path is necessary.")
     if can_edit:
         rules.append("Prefer edit_file for single small changes; patch_file for multi-hunk edits; write_file for new files or complete rewrites.")

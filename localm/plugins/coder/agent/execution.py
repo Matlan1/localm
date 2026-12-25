@@ -57,7 +57,7 @@ from .constants import (
     _CODE_EXTS, _GLOBAL_ERROR_ABORT, _MAX_SHELL_SCOPE_FLAGS,
     _MCP_SCOPE_PATH_ARGS, _MUTATING_TOOLS, _NETWORK_TOOLS, _PARENT_AGENT_TOOLS,
     _BROWSER_TOOLS, _PATCH_MODE_ELIGIBLE_TOOLS, _PATCH_MODE_REFUSED_TOOLS,
-    _PATCH_OVERLAY_READ_TOOLS, _PROJECT_MAP_TOOLS,
+    _PATCH_OVERLAY_READ_TOOLS,
     _RESTRICTED_PATH_WRITE_TOOLS, _SCOPE_PATH_ARGS,
     _SCOPED_TOOLS, _SHELL_COMMAND_ARGS, _SHELL_DECLARED_PATH_ARGS,
     _SHELL_EXEC_TOOLS, _SHELL_GUARDED_TOOLS, _SKILL_STATE_TOOLS,
@@ -1898,13 +1898,11 @@ class _ExecutionMixin:
         if call.name in _PARENT_AGENT_TOOLS:
             args["_parent_agent"] = self
         # The task-list tools operate on THIS session's state (tools/tasks.py),
-        # use_skill arms this session's active-skill restriction (skills.py), and
-        # find_references reads this session's live ProjectMap (tools/references.py),
+        # use_skill arms this session's active-skill restriction (skills.py),
         # and search_tools activates tools on this session (tools/toolsearch.py).
         # Injected after the copy, so a model-supplied "_session" cannot win and
         # choose its own restriction.
         if call.name in _TODO_TOOLS or call.name in _SKILL_STATE_TOOLS \
-                or call.name in _PROJECT_MAP_TOOLS \
                 or call.name in _BROWSER_TOOLS \
                 or call.name in ("search_tools", "schedule_job"):
             args["_session"] = self
