@@ -395,9 +395,8 @@ class Applier:
     def _prepare(self, uv) -> None:
         """Fetch and test what the steps of the update need (``steps_update.prepare``);
         nothing of the install is changed yet. Steps already prepared are used as they
-        are. The update can be stopped meanwhile (:meth:`_stop_asked`), and is stopped
-        after :data:`UNSEEN_S` where nobody can do that. Raises :class:`Abandoned` when it
-        is stopped or cannot be made."""
+        are. It can be stopped (:meth:`_stop_asked`, or :data:`UNSEEN_S` where nobody
+        can). Raises :class:`Abandoned` when it is stopped or cannot be made."""
         if self._prepared():
             return
         if uv is None:
