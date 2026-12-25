@@ -258,7 +258,7 @@ test("parts another program held are still there, and Try again restarts", async
 test("who may not set it up sees why, and no button", async () => {
   const p = await page(state({ owner: false, ends: null }));
   assert.deepEqual(buttons(p.box()), []);
-  const asks = /Only the person who runs this localm can fix this/;
+  const asks = /Only the person who runs this LocaLM can fix this/;
   assert.match(p.box().textContent, asks);
   assert.match(p.box("runtime-setup-card").textContent, asks);
   p.s = state({ owner: false, ends: null, running: { part: "pytorch", number: 2, of: 2, log: "" } });

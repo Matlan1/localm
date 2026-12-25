@@ -17,7 +17,7 @@ localm plugin install image      # or music, or video
 localm comfy setup
 ```
 
-Or open Settings > Media and press **Set up localm's own ComfyUI**.
+Or open Settings > Media and press **Set up LocaLM's own ComfyUI**.
 
 Setup downloads ComfyUI, PyTorch for your graphics card and the add-on for GGUF models. This can take a while. On a computer without a
 graphics card it works too, but is too slow for the FLUX image workflow.
