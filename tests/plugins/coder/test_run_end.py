@@ -846,7 +846,7 @@ def test_the_parts_a_page_gets():
     ended = decide(Facts(red=(red,), cut="stopped", deleted=("t.py",), not_tested=reason("uncovered", "a", "b", "c", "d")))
     assert ended.tests() == {
         "red": [{"tests": ["a"], "old": True, "stale": False}], "cut": True, "gone": ["t.py"], "weaker": [],
-        "passed": False, "why": {"text": "no test found for a, b, c", "group": "uncovered", "names": ("a", "b", "c", "d")}}
+        "passed": False, "answer": "", "why": {"text": "no test found for a, b, c", "group": "uncovered", "names": ("a", "b", "c", "d")}}
     assert decide(Facts()).tests()["why"] is None
 
 

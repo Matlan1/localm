@@ -30,6 +30,7 @@ from ..tools.base import FAILED, NOT_RUN, because
 from ..backends.http import CoderServerError, CoderServerLostError
 from localm.inference.backends.base import ContextCapacityExceededError
 from localm.textguard import written_out
+from localm.textnorm import strip_think
 from ..audit import SessionMode
 from ..providers import in_payers_environment
 from .persistence import drop_created_and_deleted
@@ -39,7 +40,7 @@ from .. import project_checks
 from .. import run_baseline as _run_baseline
 from ..hooks import Objections
 from ..session_tests import is_code
-from ..run_end import FINISHED, Facts, RunEnd, Said, changed_after_failing, decide, no_run_order, order_after, reason
+from ..run_end import FINISHED, Facts, RunEnd, Said, broken_answer, changed_after_failing, decide, no_run_order, order_after, reason
 from ..run_end import NOT_FINISHED, TESTS_FAIL, named_order
 from .constants import (
     _ACTION_VERBS, _IMPERATIVE_LEADS, _IMPERATIVE_ONLY_VERBS, _MAX_NOCALL_ESCALATIONS, _MAX_TOOL_REPAIRS,
@@ -68,6 +69,8 @@ _REPEAT_MAX_S = 120
 _SPLIT_ADVICE = ("To change an existing file, use edit_file on the parts that change. "
                  "For a new long file, write the first part with write_file, then add "
                  "each next part with edit_file.")
+_SHORTER_ANSWER = ("Give a shorter answer. An answer in words stays here in the reply; only code, or a "
+                   "text the user wants as a file, goes into a file. For such a file: " + _SPLIT_ADVICE)
 
 # The look-behind keeps a long row of dots linear. See test_reading_a_long_request_stays_fast.
 _RE_CLAUSE_SPLIT = re.compile(r"[,!?:;\n]+|(?<!\.)\.+(?=\s|$)")
@@ -686,6 +689,12 @@ _CACHE_DIRS = frozenset({"__pycache__", ".pytest_cache", ".localcoder",
                          ".mypy_cache", ".ruff_cache", "node_modules"})
 _MAX_RECORD_PATHS = 10
 # A shell command that runs a project's tests.
+# Tools that do something no changed file has to show (a dry run, a captured patch).
+_DOES = frozenset({"git_commit", "git_push", "git_create_branch", "schedule_job",
+                   "browser_click", "browser_fill", "write_file", "edit_file", "edit_files",
+                   "patch_file", "edit_notebook_cell"})
+
+
 def _may_write_files(call, cwd) -> bool:
     """True for a call that can change files without the write tracker seeing
     it: search_replace, generate_image, a sub-agent that can write, an MCP or
@@ -919,6 +928,8 @@ class _LoopMixin:
         # Set by Agent (core.py) through _ExecutionMixin.
         def _file_problem(self, path: Path) -> str: ...
         def _unasked_read_target(self, path: str) -> Optional[Path]: ...
+        def _newest_run(self) -> tuple: ...
+        def _note_only_checks(self, command: str, before: tuple) -> None: ...
 
         # Set by Agent (core.py).
         parent: Any
@@ -1196,7 +1207,7 @@ class _LoopMixin:
         self._add_user(keep_fixing_request(self._last_user_request or ""))
         if not cut_short(last):
             tests.cut = None
-        before = tests.open_reds()
+        before = tests.reds()
         for red in before:
             red.why, red.ended = "", None
         self._feedback_joined = True
@@ -1208,17 +1219,17 @@ class _LoopMixin:
                     asked, st.asked_at = getattr(st, "asked_at", None), None
                     told = self._run_session_tests_gate("", interactive, st) or told
                     st.asked_at = st.asked_at or asked
-            checked = [] if told is None else [id(red) for red in tests.open_reds() if red.ended is not None]
+            checked = [] if told is None else [id(red) for red in tests.reds() if red.ended is not None]
             cut_again = bool(told and tests.last_run is not last and cut_short(tests.last_run))
-            for red in tests.open_reds():
+            for red in tests.reds():
                 if red.ended is None and red.tool and not (red.why or cut_again or self._user_stopped):
                     self._repeat_test_run(red, interactive)
             if self._user_stopped:
                 return told[1] if told and told[0] else self._finish_answer("", interactive, st)[1]
-            if told is None and not tests.cut and not tests.open_reds():
+            if told is None and not tests.cut and not tests.reds():
                 self._emit("info", text="nothing fails any more")
                 return self._finish_answer("Nothing fails any more.", interactive, st)[1]
-            left = [red for red in tests.open_reds() if id(red) not in checked]
+            left = [red for red in tests.reds() if id(red) not in checked]
             if left:
                 runs = [([red.command()], red.detail.removeprefix("exit "), red.text) for red in left]
                 self._add_gate_feedback("", tests_feedback(SessionRun(
@@ -1427,7 +1438,8 @@ class _LoopMixin:
                              nocall_escalation=0, nocall_declined=False, tool_calls_made=0,
                              nocall_response="", code_nudged=False, code_forced=False, code_reminded=0,
                              announce_nudged=False, verify_answer="",
-                             possible_write=False, announced_step="",
+                             possible_write=False, announced_step="", acted=False, spoke=False,
+                             faults={},   # what is wrong with each reply without a call, by its text
                              jobs_at_start=len(self._jobs_set_up()),
                              writes_at_start=self._write_total(),
                              files_at_start=self._files_at_task_start,
@@ -1665,8 +1677,7 @@ class _LoopMixin:
                 # that the model used a tool, and changed nothing.
                 used = [c for c in calls if id(c) not in self._loose_refused]
                 st.tool_calls_made += len(used)
-                st.possible_write = st.possible_write or any(
-                    _may_write_files(c, self.cwd) for c in used)
+                self._note_work(st, used, segments)
                 st.plan_submitted = st.plan_submitted or any(
                     c.name == "exit_plan_mode" for c in calls)
                 request = getattr(self, "_last_user_request", "") or ""
@@ -2280,11 +2291,11 @@ class _LoopMixin:
     def _cut_answer_turn(self, response: str, interactive: bool, st) -> tuple[bool, str]:
         """Answer a reply with no call that the length limit cut: the limit
         grows (``_raise_reply_limit``) and the model is asked to send the reply
-        again, whole; when it cannot grow, to answer shorter and put long text
-        into a file in parts. A reply cut because the context window could not
-        grow (``_cut_by_window``) leaves the limit as it is and asks for a
-        shorter answer in parts. Counts toward ``_MAX_TOOL_REPAIRS`` unless the
-        limit grew within a known window. Returns ``(False, "")``."""
+        again, whole; when it cannot grow, to answer shorter (``_SHORTER_ANSWER``).
+        A reply cut because the context window could not grow (``_cut_by_window``)
+        leaves the limit as it is and asks for a shorter answer too. Counts toward
+        ``_MAX_TOOL_REPAIRS`` unless the limit grew within a known window. Returns
+        ``(False, "")``."""
         if self._cut_by_window():
             st.cut_answer_count += 1
             self._add_assistant(response)
@@ -2298,9 +2309,7 @@ class _LoopMixin:
                     "hold it. The model was told.")
             self._add_user(
                 "[reply length] Your reply was cut off: the context window could not "
-                "grow to hold it, there is no more memory for it. Give a shorter "
-                "answer. Code or other long text goes into a file, not into the "
-                "reply. " + _SPLIT_ADVICE)
+                "grow to hold it, there is no more memory for it. " + _SHORTER_ANSWER)
             return (False, "")
         before = self._reply_limit_in_force()
         now, ceiling, measured = self._raise_reply_limit()
@@ -2332,9 +2341,7 @@ class _LoopMixin:
         why = (f" ({ceiling})" if ceiling else
                " (the limit this run was given)" if before else "")
         limit = f" One reply can be at most {before} tokens long{why}." if before else ""
-        self._add_user(
-            f"{head}{limit} Give a shorter answer. Code or other long text goes "
-            "into a file, not into the reply. " + _SPLIT_ADVICE)
+        self._add_user(f"{head}{limit} {_SHORTER_ANSWER}")
         return (False, "")
 
     def _cut_target_state(self, path: str):
@@ -2787,6 +2794,10 @@ class _LoopMixin:
         if st.verify_answer and (not response.strip()
                                  or _RE_NO_TOOL_NEEDED.fullmatch(response.strip())):
             response = st.verify_answer
+        else:
+            said = "" if _RE_NO_TOOL_NEEDED.fullmatch(response.strip()) else response
+            st.faults[response.strip()] = broken_answer(said, getattr(self, "_reply_finish", ""))
+            st.spoke = st.spoke or not st.faults[response.strip()]
         if nudge:
             self._add_assistant(response)
             self._add_user(nudge)
@@ -2800,6 +2811,7 @@ class _LoopMixin:
                 "\n\n[cut off: the context window could not grow to hold this answer, "
                 "it ends here]" if self._cut_by_window() else
                 "\n\n[cut off: this answer reached the reply length limit and ends here]"))
+            st.faults[response.strip()] = "cut"
 
         # The exit-code oracle runs FIRST among the finish gates, before the
         # self-graded nudge and the reviewer, so a failing check goes straight
@@ -3104,6 +3116,7 @@ class _LoopMixin:
         ended (``_settle_end``) and the session record go behind it. *where* names
         shown code that is not in the file it names, *refused* the calls of the
         answer that were not run."""
+        st.answer = getattr(st, "faults", {}).get(response.strip(), "")
         unverified = ""
         if where:
             unverified = f"\n\n[unverified code: {where}]"
@@ -3115,10 +3128,10 @@ class _LoopMixin:
         if unfinished:
             self._break_off("the work is left open")
         st.quoted_calls = bool(refused)
-        if reds := self._session_tests.open_reds():
+        if reds := self._session_tests.reds():
             self._session_tests.look()
         for red in reds:
-            if (red.tool and not red.why and self._session_tests.moved(red.ended)
+            if (red.tool and not red.why and (self._session_tests.moved(red.ended) or self._session_tests.passed_again(red))
                     and (self._predone_checks_apply() or self._session_tests.fixing) and not self._user_stopped):
                 self._repeat_test_run(red, interactive)
         ended = self._settle_end("", st)
@@ -3536,6 +3549,15 @@ class _LoopMixin:
             "constrained sampling"))
         return (False, "")
 
+    def _note_work(self, st, used: list, segments: list) -> None:
+        """Note in *st* what a reply with the calls *used* did: whether one may have changed
+        files or did something else, and whether words beside them said more than the
+        next step. *segments* are the texts and calls of the reply."""
+        st.possible_write = st.possible_write or any(_may_write_files(c, self.cwd) for c in used)
+        st.acted = st.acted or st.possible_write or any(c.name in _DOES for c in used)
+        prose = strip_think(self._without_lone_reasoning("".join(p for p in segments if isinstance(p, str))))
+        st.spoke = st.spoke or bool(prose.replace(_announced_step(prose), "").strip(" \n*_>#-"))
+
     def _break_off(self, reason: str) -> None:
         """The run stops before its end for *reason*; the first reason stays."""
         self._broke_off = self._broke_off or reason
@@ -3557,16 +3579,16 @@ class _LoopMixin:
 
     def goal_met(self, response: str, command: str) -> str:
         """The *command* that decides this run (``--until``) ended well: the run is
-        finished, whatever else the record holds. Returns *response* without the failures
-        that *command* had and has no more."""
+        finished, whatever else the record holds. Returns *response* with the notes of that
+        end, without the failures that *command* had and has no more."""
         old = self._run_end or RunEnd(FINISHED, Facts())
         facts = old.facts
         if self._session_tests.ended_well(command):
             still = tuple(red.label() for red in self._session_tests.open_reds())
             facts = replace(facts, red=tuple(red for red in facts.red if red.startswith(still)), not_tested="")
-            if old.notes():
-                response = response.replace(old.notes(), decide(facts).notes())
         self._run_end = RunEnd(FINISHED, facts)
+        if old.notes():
+            response = response.replace(old.notes(), self._run_end.notes())
         self._last_run_ok = True
         return response
 
@@ -3613,6 +3635,12 @@ class _LoopMixin:
         if tests.fixing and tests.cut and not cut:
             what = ", ".join(sorted(tests.cut.files)) or tests.cut.command()
             cut = f"{what}, {cut_short((tests.cut.state, tests.cut.text))}"
+        # A new file that no write tool wrote may be left behind by a build.
+        delivered = bool(self._files_changed_this_task(st) or any(f in (tests.start or {}) for f in changed))
+        answer, request = getattr(st, "answer", ""), self._last_user_request or ""
+        asks = _is_question(request.rstrip(" ?!\n")) and not demands_action(request)
+        acted = bool(answer and ((st.acted or st.plan_submitted or tests.last_run) and not asks
+                                 or answer == "empty" and st.spoke))
         return Facts(self._broke_off, self._user_stopped, ", ".join(denied),
                      tuple(dict.fromkeys(red)),
                      tuple(sorted(tests.deleted() - set(self.created_and_deleted_files()))),
@@ -3621,12 +3649,15 @@ class _LoopMixin:
                          self._last_user_request or "", st),
                      passed, "" if passed else self._why_not_tested(changed),
                      tuple(f for f in tests.weakened() if (self.cwd / f).is_file()),
-                     tuple(f for f in self._never_written() if f not in self._files_not_needed))
+                     tuple(f for f in self._never_written() if f not in self._files_not_needed),
+                     answer, delivered, acted)
 
     def _why_not_tested(self, changed: list[str]) -> str:
         """Why the tests are not known to pass, "" when none of the *changed* files
         is code or the session's check passed and is no test run."""
         tests = self._session_tests
+        if again := tests.not_again():
+            return again
         if not any(map(is_code, changed)):
             known = self._verify_unproven or (reason("order", self._no_run_order.words) if self._no_run_order
                                               else reason("checks") if self._checks_refused else "")
@@ -4106,10 +4137,13 @@ class _LoopMixin:
             return call is not None
         state = "did not finish" if stopped(outcome) else "failed" if code else (
             "unknown" if unproven(cmd, code, output)[0] else "passed")
+        before = self._newest_run()
         self._last_test_run, self._last_test_run_at = {"state": state, "detail": f"exit {code}" if code else ""}, time.time()
         self._session_tests.record(
             "run_shell", {"command": command}, {"state": state, "detail": f"exit {code}"},
             output, runner=call.runner if call else "", began=began)
+        if state == "passed":
+            self._note_only_checks(command, before)
         return True
 
     def _work_done(self) -> tuple:

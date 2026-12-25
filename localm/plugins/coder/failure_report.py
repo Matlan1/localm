@@ -439,6 +439,12 @@ def failing_ids(text: str) -> frozenset:
     return frozenset(names)
 
 
+def named_failures(text: str) -> int:
+    """How many failures the run output *text* names, one that it names twice counted twice."""
+    text = _ANSI.sub("", text or "")
+    return max(len(_parse(text).sections), len(re.findall(r"^(?:FAILED|ERROR) \S", text, re.MULTILINE)))
+
+
 def counted_failures(text: str) -> frozenset:
     """:func:`failing_ids` of an output that has a total line of a test tool too."""
     summary = _parse((text or "").strip("\r\n")).summary
