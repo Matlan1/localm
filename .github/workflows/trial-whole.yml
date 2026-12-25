@@ -1,0 +1,36 @@
+name: Trial, fetching beside the old version
+on:
+  push:
+    branches: [claude/trial-whole]
+permissions:
+  contents: read
+jobs:
+  way:
+    name: whole (${{ matrix.os }}, ${{ matrix.how }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 170
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        how: [window, models]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - run: |
+          uv export --quiet --locked --no-emit-project -o "$RUNNER_TEMP/requirements.txt"
+          pip install --require-hashes --no-deps -r "$RUNNER_TEMP/requirements.txt"
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PYTHONUTF8: "1"
+          PYTHONUNBUFFERED: "1"
+        run: python .github/trial/run_whole.py "$RUNNER_TEMP/way" "$(git rev-parse HEAD^1)" ${{ matrix.how }}
