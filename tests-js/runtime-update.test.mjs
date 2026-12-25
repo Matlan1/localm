@@ -724,7 +724,7 @@ test("Runtime: the server's answer words the list, and a new language words it a
   await until(() => amd().endsWith("(empfohlen)"));
   assert.equal(button(), "hip installieren");
   assert.equal(amd(), "Laufen auf diesem Computer > amd-rocm - die Version für Ihre RX 9070 XT, alles dabei (empfohlen)");
-  assert.equal(doc.getElementById("runtime-card").textContent, "Ihre Grafikkarte: AMD Radeon RX 9070 XT");
+  assert.equal(doc.getElementById("runtime-card").textContent, "Meine Grafikkarte: AMD Radeon RX 9070 XT");
   assert.equal(doc.getElementById("runtime-backend").value, "hip", "the selection stays");
 });
 
