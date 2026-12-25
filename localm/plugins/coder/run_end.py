@@ -112,8 +112,9 @@ class RunEnd:
 
     def notes(self) -> str:
         """The lines the answer ends with, each in square brackets after an
-        empty line. What kept the run from finishing stands in one line. Failing tests
-        are named whatever the end is."""
+        empty line. What kept the run from finishing stands in one line, and at the end when
+        the run counts as finished all the same (a goal that is met). Failing tests are named
+        whatever the end is."""
         facts, said, kept = self.facts, [], []
         if facts.denied:
             kept.append(f"{facts.denied} needed a yes and nobody could give it")
@@ -139,7 +140,9 @@ class RunEnd:
                 said.append(f"not tested: {facts.not_tested}")
         if self.end == FINISHED and said and facts.weaker:
             said[-1] += ", but " + changed_after_failing(facts.weaker)
-        if self.answer and self.end != NOT_FINISHED:
+        if self.end == FINISHED:
+            said += kept
+        elif self.answer and self.end != NOT_FINISHED:
             said.append(_ANSWER[self.answer])
         if self.end == NO_CHANGE:
             said.append("no file changed, although the task asks for a change")

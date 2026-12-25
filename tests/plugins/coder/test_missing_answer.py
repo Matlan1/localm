@@ -13,7 +13,7 @@ import pytest
 from localm.plugins.coder.backends.openai_responses import read_reply
 from localm.plugins.coder.cli._main import _incomplete_summary
 from localm.plugins.coder.run_end import (
-    FINISHED, NO_CHANGE, NOT_FINISHED, STOPPED, TESTS_FAIL, Facts, Said, broken_answer, decide,
+    FINISHED, NO_CHANGE, NOT_FINISHED, STOPPED, TESTS_FAIL, Facts, RunEnd, Said, broken_answer, decide,
 )
 from localm.plugins.coder.runner import run_single_task
 from tests.plugins.coder.test_cut_answer_grows import _FinishBackend
@@ -102,6 +102,12 @@ def test_two_reasons_stand_in_one_line():
     ended = decide(Facts(denied="run_shell", never_written=("a.py",), answer="cut"))
     assert ended.notes() == ("\n\n[not finished: run_shell needed a yes and nobody could give it; a.py was cut off while it "
                              "was written and does not exist; the answer is cut off]")
+
+
+def test_a_run_that_met_its_goal_names_them_without_calling_it_unfinished():
+    ended = RunEnd(FINISHED, Facts(never_written=("a.py",), tests_pass=True, answer="cut"))
+    assert ended.notes() == ("\n\n[tests pass]\n\n[a.py was cut off while it was written and does not exist]"
+                             "\n\n[the answer is cut off]")
 
 
 def test_a_refusal_of_an_openai_model_is_an_answer_held_back():
