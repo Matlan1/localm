@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+from typing import Annotated
 from urllib.parse import urlencode
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
@@ -87,7 +88,7 @@ async def _follow(request: Request, number: int, path: str, query: dict,
 
 def register(app: FastAPI, ctx) -> None:
     @app.get("/api/watch", dependencies=[Depends(_require_auth)])
-    async def watch(request: Request, s: list[str] = Query(max_length=MAX_SOURCES), hold: bool = True):
+    async def watch(request: Request, s: Annotated[list[str], Query(max_length=MAX_SOURCES)], hold: bool = True):
         """Everything one window of the page follows, on one connection."""
         targets = [_target(source) for source in s]
 
