@@ -1,0 +1,35 @@
+name: Old releases to 0.3.6 and on to this build
+on:
+  push:
+    branches: ["trial/update-chain"]
+permissions:
+  contents: read
+jobs:
+  chain:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        start: ["0.3.2", "0.3.3", "0.3.5"]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - name: Install what the check itself needs
+        run: |
+          pip install --require-hashes --no-deps -r .github/requirements/editable.txt
+          uv export --quiet --locked --no-emit-project -o "$RUNNER_TEMP/requirements.txt"
+          pip install --require-hashes --no-deps --no-build-isolation -r "$RUNNER_TEMP/requirements.txt"
+          pip install psutil cryptography certifi huggingface-hub
+      - name: Update
+        env:
+          PYTHONUTF8: "1"
+        run: python scripts/trial_chain.py ${{ matrix.start }} --work "$RUNNER_TEMP/chain"
