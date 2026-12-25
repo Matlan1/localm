@@ -20,6 +20,7 @@ async function info({ answers = [NOTHING], detail = {}, removed = { removed: 1, 
     if (u.endsWith("/api/rag/collections")) return ok({ collections: [{ name: "kb", n_docs: 6, n_chunks: 6 }] });
     return ok({});
   } });
+  await settle();   // the start of the app shows the chat
   win.document.getElementById("view-knowledge").classList.add("active");
   runScript(win, 'kbInfoModal("kb");');
   await settle();
@@ -138,7 +139,7 @@ test("the box does not open over another page when a removal ends there", async 
 });
 
 test("a look that fails is said, and a collection without folders and missing files is not looked at", async () => {
-  const failed = await info({ answers: [{ detail: "Another program is writing this collection." }], status: 409 });
-  assert.match(failed.body.textContent, /Another program is writing this collection\./);
+  const failed = await info({ answers: [{ detail: "The folder list cannot be read." }], status: 500 });
+  assert.match(failed.body.textContent, /The folder list cannot be read\./);
   assert.equal((await info({ detail: { n_roots: 0 } })).looks.length, 0);
 });

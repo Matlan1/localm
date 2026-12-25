@@ -76,7 +76,7 @@ def test_a_deleted_folder_goes_with_its_documents_and_the_sync_works_again(kb):
     assert [os.path.basename(f["folder"]) for f in gone["folders"]] == ["boats"] and len(gone["folders"][0]["docs"]) == 6
     assert gone["docs"] == [] and _docs() == set(NAMES)
     folder = gone["folders"][0]
-    assert _remove(client, docs=folder["docs"], folders=[folder["folder"], str(rivers)]) == {"removed": 6, "kept": []}
+    assert _remove(client, docs=folder["docs"], folders=[folder["folder"], str(rivers)]) == {"removed": 6, "kept": [str(rivers)]}
     left = Collection("kb")
     assert _docs() == set() and [os.path.basename(r) for r in left.roots()] == ["rivers"]
     assert left.resync()["unavailable_roots"] == []
@@ -95,11 +95,11 @@ def _refused(code, winerror):
                                             (errno.EINVAL, 67), (errno.EIO, 21)])
 def test_a_folder_that_cannot_be_looked_at_is_not_gone(kb, monkeypatch, code, winerror):
     client, boats, _rivers = kb
-    monkeypatch.setattr(store.os, "stat", _refused(code, winerror))
-    gone = _look(client)
+    with monkeypatch.context() as system:
+        system.setattr(store.os, "stat", _refused(code, winerror))
+        gone = _look(client)
+        answer = _remove(client, docs=[str(boats / n) for n in NAMES], folders=[str(boats)])
     assert gone["folders"] == [] and gone["docs"] == [] and [os.path.basename(f) for f in gone["unsure"]] == ["boats"]
-    answer = _remove(client, docs=[str(boats / n) for n in NAMES], folders=[str(boats)])
-    monkeypatch.undo()
     assert answer["removed"] == 0 and len(answer["kept"]) == 7 and len(_docs()) == 6
 
 
