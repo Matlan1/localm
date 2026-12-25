@@ -36,7 +36,7 @@ _IMPORTS = {True: re.compile(r"^[ \t]*from[ \t]+(?P<of>[.\w]+)[ \t]+import[ \t]+
             False: re.compile(r"\b(?:import|export)\s+(?:type\s+)?(?P<what>[\w$*{},\s]{1,4000}?)\s*from\s*['\"](?P<of>[^'\"\n]+)"
                               r"|\b(?:const|let|var)\s+(?P<all>[\w$]+|\{[^}]*\})\s*=\s*(?:await\s+)?(?:require|import)\(\s*['\"](?P<at>[^'\"\n]+)")}
 _OPEN = re.compile(r"__getattr__|method_missing|\b__call\b|\b__get\b|\[ObservableProperty|\bpub\s+use\b[^;]{0,200}\*|@(?:Getter|Setter|Data|Value)\b"
-                   r"|^\s*\*?(?:\w+\.)?[A-Z]\w*[ \t]*$", re.M)
+                   r"|^[ \t]*\*?(?:\w+\.)?[A-Z]\w*[ \t]*$", re.M)
 
 
 class Spot(NamedTuple):
@@ -335,7 +335,7 @@ def look(found: list[Gone], files: Files, came: set[tuple[str, str, str]], late:
             if imports or not one.owner:
                 foreign = any(one.owner in (*each.names, *each.names.values()) and each not in ours for each in imports)
             else:
-                taken = re.search(rb"^\s*(?:import|using|use)\b[^\n;]*\b" + re.escape(one.owner.encode()) + rb"\b", data, re.M)
+                taken = re.search(rb"^[ \t]*(?:import|using|use)\b[^\n;]*\b" + re.escape(one.owner.encode()) + rb"\b", data, re.M)
                 foreign = taken is not None and not re.search(rf"\b{re.escape(one.package or Path(one.path).stem)}\b", taken.group().decode("utf-8", "replace"))
             try:
                 near = path in known or one in close and _names_one(data, ending, one.labels, late)

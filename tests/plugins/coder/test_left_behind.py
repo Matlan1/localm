@@ -475,6 +475,13 @@ def test_a_changelog_is_no_place_to_change(tmp_path):
     assert at.places(NAMES) == [] and at.places(MAY) == [("guide.md", 1)]
 
 
+def test_many_blank_lines_take_no_time(tmp_path):
+    at = Project(tmp_path, {"a.h": "int total(void);\n" + "\n" * 100_000 + "int k;\n", "m.c": "int f(void) { return total(); }\n"})
+    began = time.monotonic()
+    at.edit(**{"a.h": "\n" * 100_000 + "int k;\n"})
+    assert time.monotonic() - began < 30
+
+
 def test_a_packed_file_takes_no_time(tmp_path):
     at = Project(tmp_path, {"cart.js": "class Cart {\n  addItem() {}\n  k() {}\n}\n", "dist2/p.js": "function a(b){return c(b,1)};" * 20_000 + "cart.addItem();\n"})
     began = time.monotonic()
