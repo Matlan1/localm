@@ -172,8 +172,7 @@ def collect_diagnostics(context: Optional[dict] = None) -> dict:
         # recorded tag stays distinguishable from a failed collection.
         diag["native_runtime_build"] = (
             setup_llama.describe_build(build, backend) if build else "not recorded")
-        from localm.setup_llama.older_glibc import adapted_for
-        if use["dir"] and (system := adapted_for(use["dir"])):
+        if use["dir"] and (system := setup_llama.adapted_for(use["dir"])):
             diag["native_runtime_adapted"] = f"glibc {system}"
         pin = setup_llama.pinned_tag()
         if pin:

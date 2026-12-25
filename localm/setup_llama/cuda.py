@@ -581,8 +581,7 @@ def _old_glibc() -> str:
 
 
 def glibc_to_adapt_to() -> str:
-    """The glibc version of this Linux when the CUDA builds load with it only after
-    :func:`localm.setup_llama.older_glibc.adapt_folder`, else ""."""
+    """The glibc version of this Linux when the CUDA builds have to be adapted to it, else ""."""
     return "" if _old_glibc() else _glibc_below(_CUDA_LINUX_GLIBC)
 
 
