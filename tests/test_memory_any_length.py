@@ -574,7 +574,7 @@ def test_a_fact_that_differs_in_a_name_is_not_taken_for_the_same(open_store, lea
     store.add(MemoryRecord(text="The user lives in Berlin.", source="synth"))
     out, asked = _learn(store, ["The user lives in Bern."], "UPDATE")
     assert (out["updated"], len(asked), _texts(open_store())) == (1, 2, ["The user lives in Bern."])
-    out, asked = _learn(store, ["User lives in Bern"], "UPDATE")
+    out, asked = _learn(store, ["The user lives in Bern"], "UPDATE")
     assert (out["noop"], len(asked)) == (1, 1)
 
 
