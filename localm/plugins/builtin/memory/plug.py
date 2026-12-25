@@ -301,8 +301,8 @@ def _embedder_download_status(request: Request | None) -> dict:
     except Exception as e:
         from localm.debuglog import logger
         logger.debug("memory embedder-download hint skipped: %s", e)
-    return {"can_download_embedder": False, "embedder_partial": 0, "embedder_model": None,
-            "embedder_missing": None}
+    return {"can_download_embedder": False, "embedder_partial": 0, "embedder_bytes": 0,
+            "embedder_model": None, "embedder_missing": None}
 
 
 async def _off_loop(fn, *, embedder_bound: bool = True):
