@@ -740,9 +740,9 @@ class _ExecutionMixin:
                 raw="".join(calls[k].raw for k in group),
                 start=first.start, end=last.end, native=first.native)
             dropped.update(group[1:])
-            notes.append(f"[edit group] Your {len(group)} edit_file calls were applied "
-                         "together as one edit_files change: all of them or none, and one "
-                         "undo step.")
+            notes.append(f"[edit group] Your {len(group)} edit_file calls ran as one edit_files call "
+                         f"(edits[0] to edits[{len(group) - 1}]): all of them are made or none, as its result "
+                         "says, and they are one undo step.")
             self._audit.notice("edit_group", f"{len(group)} native edit_file calls "
                                "applied as one edit_files call")
         out = [merged_at.get(k, c) for k, c in enumerate(calls) if k not in dropped]

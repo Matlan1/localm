@@ -576,7 +576,7 @@ class TestEditGroup:
         agent.backend.chat.assert_not_called()
         assert (tmp_path / "a.py").read_text() == "a = 2\n"
         assert (tmp_path / "b.py").read_text() == "b = 2\n"
-        assert any("[edit group] Your 2 edit_file calls were applied" in s
+        assert any("[edit group] Your 2 edit_file calls ran as one edit_files call" in s
                    for s in _sent(agent))
         agent.undo()
         assert (tmp_path / "a.py").read_text() == "a = 1\n"
@@ -590,6 +590,9 @@ class TestEditGroup:
         _run(agent, "edit both", [self._edits(b_old="not in the file"), "Done."])
         assert (tmp_path / "a.py").read_text() == "a = 1\n"
         assert (tmp_path / "b.py").read_text() == "b = 1\n"
+        told = "\n".join(_sent(agent))
+        assert "no file was changed: edits[1]" in told and "were applied" not in told
+        assert not agent.changed_files()
 
     def test_json_edit_calls_are_not_grouped(self, tmp_path):
         self._files(tmp_path)
