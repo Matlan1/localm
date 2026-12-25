@@ -1,0 +1,214 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""After an edit the coder is told the errors the edit brought in, not those the
+file had before: by the grammar, by gofmt and rustfmt, by the project's compiler
+and by ruff, through every tool that writes a file."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from localm.plugins.coder import syntaxcheck, versioncheck
+from localm.plugins.coder.syntaxcheck import other_syntax_note
+from localm.plugins.coder.tools import diagnostics
+from localm.plugins.coder.tools.files import (
+    tool_edit_file, tool_edit_files, tool_patch_file, tool_search_replace, tool_write_file)
+from tests.plugins.coder.test_version_check import _java_project
+
+# File: code that is right and code with an error, both with a name to fill in.
+_CODE = {
+    "A.java": ("class {0} {{ int f() {{ return 1; }} }}\n", "class {0} {{ void f() {{ int x = 1 }} }}\n"),
+    "a.kt": ("fun {0}(): Int {{ return 1 }}\n", "fun {0}() {{ val x = }}\n"),
+    "P.cs": ("class {0} {{ int F() {{ return 1; }} }}\n", "class {0} {{ void M() {{ var x = ; }} }}\n"),
+    "a.ts": ("function {0}(): number {{ return 1; }}\n", "let {0}: number = ;\n"),
+    "a.js": ("function {0}() {{ return 1; }}\n", "let {0} = ;\n"),
+    "a.go": ("func {0}() int {{ return 1 }}\n", "func {0}() {{ x := }}\n"),
+    "a.rs": ("fn {0}() -> i32 {{ 1 }}\n", "fn {0}() {{ let x = ; }}\n"),
+    "a.c": ("int {0}(void) {{ return 1; }}\n", "int {0}(void) {{ return 0 }}\n"),
+    "a.cc": ("int {0}() {{ return 1; }}\n", "int {0}() {{ return 0 }}\n"),
+}
+_FILES = pytest.mark.parametrize("name", _CODE)
+
+
+def _start(name: str) -> str:
+    good, bad = _CODE[name]
+    return bad.format("Old") + good.format("One") + good.format("Two")
+
+
+@_FILES
+def test_an_error_that_was_there_is_not_told_again(tmp_path, name):
+    good, _bad = _CODE[name]
+    assert "[syntax check]" in tool_write_file(tmp_path, name, _start(name)).output
+    done = tool_edit_file(tmp_path, name, good.format("Two"), good.format("Two") + good.format("Three"))
+    assert done.ok and "[syntax check]" not in done.output
+
+
+@_FILES
+def test_a_new_error_is_told_and_the_old_one_is_not(tmp_path, name):
+    good, bad = _CODE[name]
+    (tmp_path / name).write_text(_start(name), encoding="utf-8")
+    done = tool_edit_file(tmp_path, name, good.format("Two"), good.format("Two") + bad.format("Three"))
+    note = done.output.partition("[syntax check]")[2]
+    assert bad.format("Three").strip() in note and bad.format("Old").strip() not in note
+
+
+_WRITES = {
+    "write_file": lambda cwd, start, old, new: tool_write_file(cwd, "a.c", start.replace(old, new)),
+    "edit_file": lambda cwd, start, old, new: tool_edit_file(cwd, "a.c", old, new),
+    "edit_files": lambda cwd, start, old, new: tool_edit_files(cwd, [{"path": "a.c", "old": old, "new": new}]),
+    "patch_file": lambda cwd, start, old, new: tool_patch_file(
+        cwd, "a.c", f"@@ -3,1 +3,1 @@\n-{old}+{new}"),
+    "search_replace": lambda cwd, start, old, new: tool_search_replace(
+        cwd, r"int Two\(void\) \{ return 1; \}", new.strip(), glob="a.c"),
+}
+
+
+@pytest.mark.parametrize("tool", _WRITES)
+def test_every_tool_that_writes_knows_the_text_before(tmp_path, tool):
+    good, bad = _CODE["a.c"]
+    for new, told in ((good.format("Three"), False), (bad.format("Three"), True)):
+        (tmp_path / "a.c").write_text(_start("a.c"), encoding="utf-8")
+        done = _WRITES[tool](tmp_path, _start("a.c"), good.format("Two"), new)
+        assert done.ok and ("[syntax check]" in done.output) is told, done.output
+        assert bad.format("Old").strip() not in done.output.partition("[syntax check]")[2]
+
+
+@pytest.mark.parametrize("before, after, told", [
+    ("fun q( {{ return 1 }}\n{0}", "{0}fun q( {{ return 1 }}\n", False),      # the old error moved
+    ("{0}fun q( {{ return 1 }}\n", "{0}fun q( {{ return 1 }}\n{0}", False),   # what was the end is the middle
+    ("fun q( {{ return 1 }}\n{0}", "{0}", False),                             # the old error is repaired
+    ("{0}", "{0}fun q( {{ return 1 }}\n", True),
+])
+def test_where_an_old_error_stands_does_not_matter(before, after, told):
+    fine = "fun a(): Int { return 1 }\nfun b(): Int { return 2 }\n"
+    note = other_syntax_note(Path("a.kt"), after.format(fine), before=before.format(fine))
+    assert bool(note) is told
+
+
+def _formatter(monkeypatch, *outputs: str):
+    """A formatter that prints one of *outputs* in turn; returns what it was started with."""
+    started, left = [], list(outputs)
+
+    def run(argv, **kwargs):
+        started.append((argv, Path(argv[-1]).read_text(encoding="utf-8") if argv[-1].endswith(".go") else kwargs["input"].decode()))
+        text = left.pop(0)
+        return SimpleNamespace(returncode=2 if text else 0, stderr=text.encode(), stdout=b"")
+    monkeypatch.setattr(syntaxcheck.subprocess, "run", run)
+    return started
+
+
+def _context(program: str):
+    return SimpleNamespace(tool=lambda language, name, path=None: f"/bin/{program}" if name == program else None,
+                           language=lambda name, path=None: None)
+
+
+_GOFMT = "{0}/check.go:{1}:1: expected declaration, found {2}\n"
+
+
+def test_gofmt_reads_a_file_and_tells_only_what_is_new(monkeypatch):
+    old, new = "package a\n\nbad\n", "package a\n\nbad\n\nworse\n"
+    started = _formatter(monkeypatch, _GOFMT.format("/t", 3, "bad") + _GOFMT.format("/t", 5, "worse"),
+                         _GOFMT.format("/t", 3, "bad"))
+    note = other_syntax_note(Path("a.go"), new, _context("gofmt"), old)
+    assert note == "[syntax check] gofmt reports a syntax error in a.go: line 5: expected declaration, found worse"
+    assert [text for _argv, text in started] == [new, old]
+    assert all(argv[1] == "-e" and argv[2].endswith("check.go") for argv, _text in started)
+
+
+def test_gofmt_says_nothing_about_an_old_error(monkeypatch):
+    _formatter(monkeypatch, _GOFMT.format("C:\\t", 4, "bad"), _GOFMT.format("C:\\t", 3, "bad"))
+    assert other_syntax_note(Path("a.go"), "package a\n\n\nbad\n\n", _context("gofmt"), "package a\n\nbad\n") is None
+
+
+def test_every_error_of_rustfmt_is_read_with_its_words(monkeypatch):
+    text = ("error: expected one of `!` or `::`, found `q`\n --> <stdin>:1:5\n  |\n1 | bad q\n\n"
+            "error: this file contains an unclosed delimiter\n --> <stdin>:3:3\n")
+    _formatter(monkeypatch, text)
+    assert syntaxcheck._run_formatter(["/bin/rustfmt", "--emit", "stdout"], "bad q\n\n{") == [
+        (1, "expected one of `!` or `::`, found `q`"), (3, "this file contains an unclosed delimiter")]
+
+
+@pytest.mark.parametrize("errors, before, had, new", [
+    ([(1, "m")], None, [(1, "m")], [(1, "m")]), ([(1, "m")], " \n", [(1, "m")], [(1, "m")]),
+    ([(2, "m")], "b\nz", [(1, "m")], []), ([(2, "m")], "b\nz", [(1, "other")], [(2, "m")]),
+    ([(2, "m"), (3, "m")], "b\nz", [(1, "m")], [(3, "m")]), ([(2, "m"), (2, "m")], "b\nz", [(1, "m")], [(2, "m")]),
+    ([(4, "open")], "a\nlast", [(2, "open")], []), ([(9, "open")], "a\nlast", [(2, "open")], []),
+    ([(2, "open")], "a\nlast", [(2, "open")], [(2, "open")])])
+def test_which_errors_are_new(errors, before, had, new):
+    assert versioncheck.new_errors(errors, "a\nb\nc\nend", before, lambda old: had) == new
+
+
+def test_the_compiler_of_the_project_tells_only_what_is_new(tmp_path, monkeypatch):
+    from localm.plugins.coder.toolchains import LanguageContext
+    said = "records are not supported in -source 8"
+    ctx = _java_project(tmp_path, "8")
+    monkeypatch.setattr(LanguageContext, "tool", lambda self, language, name, path=None: "/fake/javac-of-this-test" if name == "javac" else None)
+
+    def run(argv, *, cwd, stdin=None):
+        if "-version" in argv:
+            return 0, "javac 21.0.2\n"
+        lines = (Path(cwd) / "Check.java").read_text(encoding="utf-8").split("\n")
+        return 1, "".join(f"Check.java:{n}: error: {said}\n" for n, line in enumerate(lines, 1)
+                          if "record" in line and argv[argv.index("--release") + 1] == "8")
+    monkeypatch.setattr(versioncheck, "_run", run)
+    old = "class A {\n  record P(int x) {}\n}\n"
+    new = old.replace("}\n}", "}\n  record Q(int y) {}\n}")
+    assert said in (other_syntax_note(tmp_path / "A.java", old, ctx) or "")
+    note = other_syntax_note(tmp_path / "A.java", new, ctx, old) or ""
+    assert f"line 3: {said} (`record Q(int y) {{}}`)" in note and "line 2" not in note
+    assert other_syntax_note(tmp_path / "A.java", old + "\n", ctx, old) is None
+
+
+def test_gcc_tells_only_what_is_new(tmp_path, monkeypatch):
+    from localm.plugins.coder.toolchains import LanguageContext, session_context
+    (tmp_path / "CMakeLists.txt").write_text("project(p C)\nset(CMAKE_C_STANDARD 99)\n")
+    monkeypatch.setattr(LanguageContext, "tool", lambda self, language, name, path=None: "/fake/gcc" if name == "gcc" else None)
+
+    def run(argv, *, cwd, stdin=None):
+        lines = stdin.decode().split("\n") if "-std=c99" in argv else []
+        text = "".join(f"<stdin>:{n}:1: error: unknown type name 'constexpr'\n" for n, line in enumerate(lines, 1) if "constexpr" in line)
+        return (1 if text else 0), text
+    monkeypatch.setattr(versioncheck, "_run", run)
+    ctx, old = session_context(tmp_path), "constexpr int a = 1;\nint b;\n"
+    note = versioncheck.version_note("c", tmp_path / "a.c", old + "constexpr int c = 1;\n", ctx, old) or ""
+    assert "line 3: " in note and "line 1: " not in note
+    assert versioncheck.version_note("c", tmp_path / "a.c", "\n" + old, ctx, old) is None
+
+
+_RUFF = Path(sys.executable).parent / ("ruff.exe" if sys.platform == "win32" else "ruff")
+
+
+@pytest.mark.skipif(not _RUFF.is_file(), reason="ruff is not installed beside the interpreter")
+def test_ruff_tells_only_what_is_new(tmp_path, monkeypatch):
+    monkeypatch.setenv("PATH", str(_RUFF.parent) + os.pathsep + os.environ.get("PATH", ""))
+    monkeypatch.setattr(diagnostics, "_failures", {})
+    seen, real = [], subprocess.run
+    monkeypatch.setattr(diagnostics.subprocess, "run", lambda argv, **k: seen.append(argv) or real(argv, **k))
+    (tmp_path / "pkg").mkdir()
+    start = "import os\n\n\ndef f():\n    return nope\n"
+    (tmp_path / "pkg" / "m.py").write_text(start, encoding="utf-8")
+    done = tool_edit_file(tmp_path, "pkg/m.py", "import os\n", "import os\nimport sys\n", _restricted=False)
+    assert "[ruff F,E9] 1 issue(s):" in done.output and "`sys` imported but unused" in done.output
+    assert "`os`" not in done.output.partition("[ruff")[2] and len(seen) == 2
+    done = tool_edit_file(tmp_path, "pkg/m.py", "import sys\n", "# a comment\n", _restricted=False)
+    assert "[ruff" not in done.output and "ruff" not in done.summary
+    done = tool_edit_file(tmp_path, "pkg/m.py", "return nope\n", "return nope, nope\n", _restricted=False)
+    assert "Undefined name `nope`" in done.output
+
+
+def test_a_python_file_that_cannot_be_judged_gets_no_note_about_an_old_error(tmp_path):
+    judge = SimpleNamespace(target="3.99", reason="Python 3.99 is not installed here")
+    old, new = "def f(:\n    pass\n", "def f(:\n    pass\n\n\nx = 1\n"
+    assert "could not be checked here" in (syntaxcheck.python_fallback_note(tmp_path / "m.py", old, judge) or "")
+    assert syntaxcheck.python_fallback_note(tmp_path / "m.py", new, judge, old) is None
+
+
+def test_a_bracket_taken_away_is_a_new_error_although_no_line_was_written():
+    old = "int q( { return 1; }\nint a(void) {\n  return 1;\n}\nint b(void) { return 2; }\n"
+    note = other_syntax_note(Path("a.c"), old.replace("  return 1;\n}\n", "  return 1;\n"), before=old) or ""
+    assert "line 2 (`int a(void) {`)" in note and "int q(" not in note

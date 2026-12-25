@@ -1085,7 +1085,7 @@ def test_rustfmt_gets_an_edition_never_a_compiler_version(tmp_path, monkeypatch)
     from localm.plugins.coder import syntaxcheck
     seen = []
     monkeypatch.setattr(syntaxcheck, "_run_formatter",
-                        lambda argv, text: seen.append(argv) or ("", None))
+                        lambda argv, text: seen.append(argv) or [])
     rustc = tmp_path / ("rustc.exe" if sys.platform == "win32" else "rustc")
     rustc.write_text("")
     monkeypatch.setattr(toolchains, "probe_version", lambda name, path: "1.80.0")

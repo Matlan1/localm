@@ -1,0 +1,237 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Which versions the coder reads from the files of a project (Kotlin, the toolchains of
+Go, Rust and .NET, Deno), which package manager runs its tests, and what a test
+run of Deno says."""
+
+from __future__ import annotations
+
+import os
+import time
+from pathlib import Path
+
+import pytest
+
+from localm.plugins.coder import langdetect, verify
+from localm.plugins.coder.agent.execution import read_test_run
+from localm.plugins.coder.failure_report import failing_ids, failure_report
+from localm.plugins.coder.session_tests import run_session_tests
+from localm.plugins.coder.testcalls import runner_call
+from localm.plugins.coder.testresults import FAILED, NONE, RAN, UNREAD, read_failed, read_tests, test_env as environment_for
+from localm.plugins.coder.tools import base, shell
+from localm.plugins.coder.tools.base import SubprocessResult
+
+
+def _put(folder: Path, files: dict) -> Path:
+    for name, text in files.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
+        (folder / name).write_text(text, encoding="utf-8")
+    return folder
+
+
+_CATALOG = '[versions]\nkotlin = "2.1.0"\n'
+_CARGO = '[package]\nname = "a"\nedition = "2021"\n'
+
+
+@pytest.mark.parametrize("files, said", [
+    ({"build.gradle.kts": 'plugins { kotlin("jvm") version "2.0.21" }\nkotlin { jvmToolchain(17) }\n'}, ["Kotlin 2.0.21"]),
+    ({"build.gradle.kts": 'plugins { id("org.jetbrains.kotlin.jvm") version "1.8.0" }\n'}, ["Kotlin 1.8.0"]),
+    ({"build.gradle": "ext.kotlin_version = '1.9.24'\napply plugin: 'org.jetbrains.kotlin.jvm'\n"}, ["Kotlin 1.9.24"]),
+    ({"build.gradle.kts": "plugins { alias(libs.plugins.kotlin.jvm) }\n", "src/main/kotlin/A.kt": "", "gradle/libs.versions.toml": _CATALOG},
+     ["Kotlin 2.1.0"]),
+    ({"pom.xml": "<project><properties><kotlin.version>1.9.0</kotlin.version></properties><artifactId>kotlin-maven-plugin</artifactId></project>"},
+     ["Java", "Kotlin 1.9.0"]),
+    ({"settings.gradle.kts": 'include("app", "lib")\n', "app/build.gradle.kts": "plugins { alias(libs.plugins.kotlin.jvm) }\n",
+      "app/src/main/kotlin/A.kt": "", "gradle/libs.versions.toml": _CATALOG,
+      "lib/build.gradle.kts": "java { toolchain { languageVersion.set(JavaLanguageVersion.of(21)) } }\n"}, ["Kotlin 2.1.0", "Java 21"]),
+    ({"go.mod": "module x\n\ngo 1.22\n\ntoolchain go1.22.5\n"}, ["Go 1.22, toolchain go1.22.5"]),
+    ({"go.mod": "module x\n\ngo 1.22\n"}, ["Go 1.22"]),
+    ({"Cargo.toml": _CARGO, "rust-toolchain.toml": '[toolchain]\nchannel = "1.75.0"\ncomponents = ["rustfmt"]\n'},
+     ["Rust (edition 2021), toolchain 1.75.0"]),
+    ({"Cargo.toml": _CARGO, "rust-toolchain": "nightly-2024-01-01\n"}, ["Rust (edition 2021), toolchain nightly-2024-01-01"]),
+    ({"Cargo.toml": _CARGO}, ["Rust (edition 2021)"]),
+    ({"App.csproj": "<TargetFramework>net8.0</TargetFramework>", "global.json": '{"sdk": {"rollForward": "x", "version": "8.0.100"}}'},
+     ["C# net8.0, .NET SDK 8.0.100"]),
+    ({"deno.json": "{}"}, ["TypeScript (Deno)"]),
+    ({"deno.jsonc": "{}", "package.json": '{"engines": {"node": "20"}}'}, ["JavaScript (Node 20)"])])
+def test_the_versions_a_project_names(tmp_path, files, said):
+    assert [lang.label() for lang in langdetect.detect_languages(_put(tmp_path, files))] == said
+
+
+@pytest.mark.parametrize("name, text", [
+    ("rust-toolchain", "\n" * 100_000), ("build.gradle", "id" + " " * 60_000), ("build.gradle", "kotlin_version" + " " * 60_000),
+    ("global.json", '"sdk":{' * 30_000), ("gradle/libs.versions.toml", "\n" * 100_000)])
+def test_a_hostile_project_file_is_read_in_no_time(tmp_path, name, text):
+    _put(tmp_path, {"Cargo.toml": _CARGO, "App.csproj": "", "build.gradle": "apply plugin: 'org.jetbrains.kotlin.jvm'\n", name: text})
+    began = time.process_time()
+    langdetect.detect_languages(tmp_path)
+    assert time.process_time() - began < 3
+
+
+# --- package managers ------------------------------------------------------------------------------------- #
+
+_VITEST = '{"scripts": {"test": "vitest run"}}'
+_BARE = "--passWithNoTests"
+
+
+@pytest.fixture
+def ran(monkeypatch):
+    """Every program is there and passes one test; what was started, as command line and environment."""
+    started: list[tuple[str, dict]] = []
+
+    def run(argv, cwd, **kwargs):
+        started.append((" ".join(argv).removeprefix("/bin/"), kwargs.get("env") or {}))
+        return SubprocessResult(ok=True, returncode=0, stdout=" Tests  1 passed (1)\n", stderr="")
+    monkeypatch.setattr(shell, "run_subprocess", run)
+    monkeypatch.setattr(base, "run_subprocess", run)
+    monkeypatch.setattr(shell, "resolve_tool", lambda name, project=None: f"/bin/{name}")
+    return started
+
+
+@pytest.mark.parametrize("files, manager, command", [
+    ({"package.json": _VITEST}, "npm", f"npm test -- {_BARE}"), ({"package.json": _VITEST, "yarn.lock": ""}, "yarn", f"yarn test {_BARE}"),
+    ({"package.json": _VITEST, "pnpm-lock.yaml": ""}, "pnpm", f"pnpm test {_BARE}"),
+    ({"package.json": _VITEST, "bun.lock": ""}, "bun", f"bun run test {_BARE}"), ({"package.json": "{}", "bun.lockb": ""}, "bun", "bun test"),
+    ({"package.json": '{"packageManager": "pnpm@10.1.0", "scripts": {"test": "jest"}}', "yarn.lock": ""}, "pnpm", f"pnpm test {_BARE}")])
+def test_the_package_manager_of_a_project_runs_its_tests(tmp_path, ran, files, manager, command):
+    _put(tmp_path, files)
+    assert langdetect.package_manager(tmp_path) == manager
+    assert shell.tool_run_tests(tmp_path).ok and [line for line, _env in ran] == [command]
+
+
+def test_the_lock_file_of_a_workspace_stands_above_the_package(tmp_path):
+    _put(tmp_path, {"pnpm-lock.yaml": "", "repo/web/package.json": _VITEST, "repo/web/src/a.js": ""})
+    (tmp_path / "repo" / ".git").mkdir()
+    assert langdetect.package_manager(tmp_path / "repo" / "web") == "npm"
+    _put(tmp_path, {"repo/bun.lock": ""})
+    assert langdetect.package_manager(tmp_path / "repo" / "web") == "bun"
+
+
+@pytest.mark.parametrize("runner, command", [("pnpm", f"pnpm test {_BARE}"), ("bun", f"bun run test {_BARE}"), ("deno", "deno test")])
+def test_the_model_can_name_the_package_manager(tmp_path, ran, runner, command):
+    assert shell.tool_run_tests(_put(tmp_path, {"package.json": _VITEST}), runner=runner).ok
+    assert [line for line, _env in ran] == [command]
+
+
+def test_pnpm_installs_nothing_when_localm_starts_it(tmp_path, ran):
+    _put(tmp_path, {"package.json": _VITEST, "pnpm-lock.yaml": "", "a.test.js": ""})
+    shell.tool_run_tests(tmp_path)
+    run_session_tests(tmp_path, ["a.test.js"])
+    assert len(ran) == 2 and all(
+        env["pnpm_config_verify_deps_before_run"] == env["npm_config_verify_deps_before_run"] == "false"
+        and env["pnpm_config_pm_on_fail"] == "ignore" and env["COREPACK_ENABLE_NETWORK"] == "0" for _line, env in ran)
+    typed, other = environment_for("pnpm test") or {}, environment_for(["npm", "test"]) or {}
+    assert "pnpm_config_pm_on_fail" not in {**typed, **other}
+    assert set(os.environ) <= set(environment_for(["pnpm", "test"]) or {})
+
+
+# --- Deno ------------------------------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize("files, command", [
+    ({"deno.json": "{}"}, "deno test"), ({"deno.jsonc": '{"tasks": {"dev": {"command": "x"}, "test": "deno test -A"}}'}, "deno task test"),
+    ({"deno.json": '{"tasks": {"dev": "test"}}'}, "deno test"), ({"deno.json": "{}", "package.json": "{}"}, "deno test"),
+    ({"deno.json": "{}", "package.json": _VITEST}, f"npm test -- {_BARE}")])
+def test_a_deno_project_is_tested_with_deno(tmp_path, ran, files, command):
+    result = shell.tool_run_tests(_put(tmp_path, files))
+    assert [line for line, _env in ran] == [command]
+    assert f"<runner>{'npm' if command.startswith('npm') else 'deno'} test</runner>" in result.output
+
+
+def test_the_check_of_a_deno_project_needs_a_task_or_a_test_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(shell, "resolve_tool", lambda name, project=None: f"/bin/{name}")
+    assert verify.detect_verify_command(_put(tmp_path / "none", {"deno.json": "{}"})) is None
+    assert verify.detect_verify_command(_put(tmp_path / "file", {"deno.json": "{}", "a_test.ts": ""})) == ["/bin/deno", "test"]
+    assert verify.detect_verify_command(_put(tmp_path / "task", {"deno.json": '{"tasks": {"test": "deno test"}}'})) == [
+        "/bin/deno", "task", "test"]
+
+
+@pytest.mark.parametrize("output, code, state", [
+    ("running 1 test from ./a.test.ts\nadds ... ok (1ms)\n\nok | 1 passed | 0 failed (1ms)\n", 0, "passed"),
+    ("running 0 tests from ./a.test.ts\n\nok | 0 passed | 0 failed (1ms)\n", 0, "inconclusive"),
+    ("ok | 1 passed | 0 failed (1ms)\n", 0, "inconclusive"),
+    ("running 1 test from ./a.test.ts\nadds ... FAILED (1ms)\n\nFAILED | 0 passed | 1 failed (1ms)\n", 1, "failed")])
+def test_the_covering_test_of_a_deno_project_is_run_by_name(tmp_path, ran, monkeypatch, output, code, state):
+    monkeypatch.setattr(base, "run_subprocess", lambda argv, cwd, **_: ran.append((" ".join(argv), {})) or SubprocessResult(
+        ok=code == 0, returncode=code, stdout=output, stderr=""))
+    outcome = run_session_tests(_put(tmp_path, {"deno.json": "{}", "a.test.ts": "", "b_test.ts": ""}), ["a.test.ts"])
+    assert [line for line, _env in ran] == ["/bin/deno test a.test.ts"] and outcome.state == state
+
+
+_DENO_RED = ("running 2 tests from ./a_test.ts\nadds ... ok (1ms)\nbad ... FAILED (2ms)\n\n ERRORS \n\nbad => ./a_test.ts:5:6\n"
+             "error: AssertionError: Values are not equal.\n\n    [Diff] Actual / Expected\n\n-   1\n+   2\n\n"
+             "    at file:///x/a_test.ts:6:3\n\n FAILURES \n\nbad => ./a_test.ts:5:6\n\nFAILED | 1 passed | 1 failed (10ms)\n\nerror: Test failed\n")
+
+
+@pytest.mark.parametrize("output, state", [
+    ("ok | 2 passed (1 step) | 0 failed (5ms)\n", RAN), ("ok | 0 passed | 0 failed | 3 filtered out (2ms)\n", NONE),
+    ("ok | 0 passed | 0 failed | 2 ignored (2ms)\n", NONE), (_DENO_RED, FAILED), ("Task dev\n", UNREAD)])
+def test_what_a_run_of_deno_says(output, state):
+    assert read_tests("deno", output)[0] == state
+
+
+# --- what the tools print ---------------------------------------------------------------------------------- #
+
+_BUN = "bun test v1.5.0 (9749a871a)\n\na.test.js:\n"
+_BUN_RED = (_BUN + "2 | test('bad', () => { throw new Error('x'); });\n                                           ^\nerror: x\n"
+            "      at <anonymous> (/x/a.test.js:2:40)\n(fail) bad [0.15ms]\n(pass) fine [0.02ms]\n\n 1 pass\n 1 fail\nRan 2 tests across 1 file. [2.00ms]\n")
+_VITEST_SKIPPED = " \u2193 a.test.js (1 test | 1 skipped)\n\n Test Files  1 skipped (1)\n      Tests  1 skipped (1)\n   Start at  11:52:30\n"
+
+
+@pytest.mark.parametrize("command, output, code, state", [
+    ("bun test", _BUN + "(pass) good [0.03ms]\n\n 1 pass\n 0 fail\nRan 1 test across 1 file. [3.00ms]\n", 0, "passed"),
+    ("bun run test", "$ bun test\n" + _BUN + "(skip) later\n\n 0 pass\n 1 skip\n 0 fail\nRan 1 test across 1 file. [2.00ms]\n", 0, None),
+    ("bun test", _BUN_RED, 1, "failed"),
+    ("bun test", "bun test v1.5.0 (9749a871a)\nNo tests found!\n\nTests need \".test\"\n", 1, None),
+    ("bun test -t x", _BUN + "\nerror: regex \"x\" matched 0 tests. Searched 1 file (skipping 1 test) [2.00ms]\n", 1, None),
+    ("pnpm --config.verify-deps-before-run=false test", "$ vitest run\n\n" + _VITEST_SKIPPED, 0, None),
+    ("npx vitest run", _VITEST_SKIPPED, 0, None), ("npx vitest run", "\nNo test files found, exiting with code 1\n", 1, None),
+    ("npx jest", "Test Suites: 1 skipped, 0 of 1 total\nTests:       1 skipped, 1 total\nSnapshots:   0 total\n", 0, None),
+    ("npx jest", "No tests found, exiting with code 1\n", 1, None), ("npx mocha", "\n\n  0 passing (1ms)\n\n", 0, None),
+    ("npx mocha", "Error: No test files found: \"test\"\n", 1, None), ("npx mocha", "\n\n  1 passing (1ms)\n\n", 0, "passed"),
+    ("node --test", "\u2139 tests 0\n\u2139 suites 0\n\u2139 pass 0\n\u2139 fail 0\n", 0, None),
+    ("node --test nothing.test.js", "Could not find 'nothing.test.js'\n", 1, None),
+    ("go test -v ./...", "=== RUN   TestA\n--- SKIP: TestA (0.00s)\nPASS\nok  \tx\t0.002s\n", 0, None),
+    ("go test -v ./...", "=== RUN   TestA\n--- SKIP: TestA (0.00s)\n=== RUN   TestB\n--- PASS: TestB (0.00s)\nPASS\nok  \tx\t0.002s\n", 0, "passed"),
+    ("mvn test -Dtest=Typo", "[INFO] --- surefire:3.5.2:test (default-test) @ x ---\n[INFO] BUILD SUCCESS\n", 0, None),
+    ("gradle test", "> Task :test FAILED\n\n* What went wrong:\n> There are test sources present and no filters are applied, "
+     "but the test task did not discover any tests to execute.\n", 1, None),
+    ("pytest test_a.py::test_x", "ERROR: not found: /x/test_a.py::test_x\n(no match in any of [<Module test_a.py>])\n\n"
+     "===== no tests ran in 0.00s =====\n", 4, None)])
+def test_passed_is_only_said_of_a_run_that_tested_something(tmp_path, monkeypatch, command, output, code, state):
+    monkeypatch.setattr(shell, "run_subprocess", lambda *a, **k: SubprocessResult(
+        ok=code == 0, returncode=code, stdout=output, stderr=""))
+    run = read_test_run("run_shell", command, shell.tool_run_shell(tmp_path, command))
+    assert (run and run["state"]) == state
+
+
+def test_a_failed_test_of_bun_is_named():
+    assert failing_ids(_BUN_RED) == {"bad"} and "error: x" in failure_report(_BUN_RED)
+
+
+@pytest.mark.parametrize("files, test, output, code", [
+    ({"package.json": _VITEST, "pnpm-lock.yaml": "", "a.test.js": ""}, "a.test.js",
+     "$ vitest run\n/bin/sh: 1: vitest: not found\n[ELIFECYCLE] Test failed. See above for more details.\n", 127),
+    ({"package.json": _VITEST, "a.test.js": ""}, "a.test.js", "'vitest' is not recognized as an internal or external command,\n", 1),
+    ({"deno.json": "{}", "a_test.ts": ""}, "a_test.ts", "\x1b[31merror\x1b[0m: Failed loading https://registry.npmjs.org/is-number for "
+     "package \"is-number\"\n    0: error sending request for url\n", 1),
+    ({"go.mod": "module x\n", "a_test.go": "func TestA(t *testing.T) {}\n"}, "a_test.go",
+     "# x\nx.go:3:8: module lookup disabled by GOPROXY=off\nFAIL\tx [setup failed]\nFAIL\n", 1),
+    ({"build.gradle": "", "ATest.java": ""}, "ATest.java", "> Task :compileTestJava FAILED\n\n* What went wrong:\n"
+     "> Could not resolve all files for configuration ':testCompileClasspath'.\n", 1)])
+def test_a_run_that_could_not_begin_is_no_failure_of_the_change(tmp_path, monkeypatch, ran, files, test, output, code):
+    for place in (shell, base):
+        monkeypatch.setattr(place, "run_subprocess", lambda *a, **k: SubprocessResult(
+            ok=False, returncode=code, stdout=output, stderr=""))
+    outcome = run_session_tests(_put(tmp_path, files), [test])
+    assert (outcome.state, outcome.unrun, outcome.failed_runs) == ("inconclusive", [test], [])
+
+
+def test_a_failed_test_of_deno_is_named_with_its_error():
+    assert failing_ids(_DENO_RED) == {"bad"}
+    report = failure_report(_DENO_RED)
+    assert "a_test.ts:5:6" in report and "Values are not equal" in report and "adds" not in report
+
+
+def test_deno_without_a_test_file_ran_none():
+    assert read_failed(["deno", "test"], "error: No test modules found\n") == (NONE, "deno found no test files")
+    call = runner_call("deno task test")
+    assert call and call.runner == "deno test" and runner_call("deno task dev") is None
