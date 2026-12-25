@@ -30,6 +30,15 @@ class Demands(NamedTuple):
         return [*asks, *self.mistakes]
 
 
+def _whole(value) -> int:
+    """*value* as a whole number; ``20.0`` and text of a number count too. Raises
+    ValueError, TypeError or OverflowError for anything else."""
+    number = value if isinstance(value, int) else float(value)
+    if number != int(number):
+        raise ValueError
+    return int(number)
+
+
 def _within(kind, low, high=math.inf):
     """A reader of a *kind* that is at least *low* and at most *high*."""
     def read(value):
@@ -43,13 +52,13 @@ def _within(kind, low, high=math.inf):
 _VALUES = {
     "max_turns": (validate_max_turns, "The project's max_turns is not used: it must be a whole "
                                       "number, 0 for no limit."),
-    "max_tokens": (_within(int, 1), "The project's max_tokens is not used: it must be a whole "
+    "max_tokens": (_within(_whole, 1), "The project's max_tokens is not used: it must be a whole "
                                     "number of 1 or more."),
     "temperature": (_within(float, 0, 2), "The project's temperature is not used: it must be a "
                                           "number from 0 to 2."),
     "repeat_penalty": (_within(float, 0.01), "The project's repeat_penalty is not used: it must "
                                              "be a number above 0."),
-    "seed": (int, "The project's seed is not used: it must be a whole number."),
+    "seed": (_whole, "The project's seed is not used: it must be a whole number."),
 }
 
 

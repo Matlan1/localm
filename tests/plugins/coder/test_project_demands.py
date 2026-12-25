@@ -56,6 +56,11 @@ def test_every_value_is_read_and_a_wrong_one_is_named(tmp_path):
     assert any("max_tokens is not used: it must be a whole number" in m for m in wrong.mistakes)
     assert resolve_task_config(tmp_path / "wrong").gen_kw == {}
 
+    parts = project_demands(_project(tmp_path, "max_tokens = 1.7\nseed = 2.5\nmax_turns = 3.5\n", "parts"))
+    assert parts.values == {} and len(parts.mistakes) == 3
+    whole = project_demands(_project(tmp_path, 'max_tokens = 512.0\nseed = "-7"\n', "whole"))
+    assert whole.values == {"max_tokens": 512, "seed": -7} and not whole.mistakes
+
 
 @pytest.mark.parametrize("text, names, said", [
     ('always_confirm = "run_shell"\n', {"run_shell"}, ""),
