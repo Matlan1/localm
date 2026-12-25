@@ -1851,6 +1851,7 @@ def test_offline_resolution_reads_the_pinned_asset_table(world, plat, backend, l
     world.platform(plat)
     want = sl._MACOS_X64_TAG if plat == "darwin" else PIN
     assert sl.machine_release_tag() == want
+    want = pins._HIP_LINUX_TAG if (plat, backend) == ("linux", "hip") else want
     url, sha, tag = sl._resolve_backend_asset(backend, line)
     name = url.rsplit("/", 1)[1]
     assert url == f"https://github.com/{UPSTREAM}/releases/download/{want}/{name}"
