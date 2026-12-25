@@ -5137,7 +5137,7 @@
   "said.packageBroken": "Das Python-Paket {name} ist beschädigt und kann deshalb nicht ausgetauscht werden.",
   "said.driverMissing": "In diesem Computer steckt eine Grafikkarte von {any}, aber Windows hat keinen funktionierenden Treiber dafür. Installieren Sie den Treiber und starten Sie LocaLM neu, dann kann LocaLM die Karte nutzen.",
   "said.driverRestart": "In diesem Computer steckt eine Grafikkarte von {any}, aber Windows nutzt ihren Treiber erst nach einem Neustart. Starten Sie den Computer neu, dann kann LocaLM die Karte nutzen.",
-  "said.runtimeNoDriver": "Die Engine für Modelle ({backend}, {name}) wurde nicht aktualisiert: Windows hatte keinen funktionierenden Treiber für die Grafikkarte dafür.",
+  "said.runtimeNoDriver": "Die Engine für Modelle ({backend}, {name}) wurde nicht aktualisiert: Windows hatte keinen funktionierenden Treiber für ihre Grafikkarte.",
   "said.runtimeCardAway": "Die Engine für Modelle ({backend}, {name}) wurde nicht aktualisiert: LocaLM hat die Grafikkarte dafür nicht erkannt.",
   "said.runtimeDriverBack": "Sobald der Treiber installiert ist, aktualisieren Sie die Engine hier.",
   "said.runtimeCardBack": "Sobald LocaLM die Karte wieder erkennt, aktualisieren Sie die Engine hier.",
