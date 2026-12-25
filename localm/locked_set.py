@@ -61,10 +61,12 @@ def versions(root, extras: Iterable[str] = HF_EXTRAS, more: Iterable[str] = HF_M
 
 
 def torch_only(root, extras: Iterable[str]) -> list:
-    """The packages the lock at *root* names for *extras* only because PyTorch is among
-    them: PyTorch's own and what nothing else needs."""
-    extras = list(extras)
-    return sorted(set(_reached(root, extras, (), True)) - set(_reached(root, extras, (), False)))
+    """The packages the lock at *root* names for *extras* that follow the installed PyTorch:
+    its own, and what it needs and neither localm nor the Hugging Face packages do."""
+    there = set(_reached(root, extras, (), True))
+    if not there & set(TORCH):
+        return []
+    return sorted((there & set(_reached(root, (), TORCH, True))) - set(_reached(root, HF_EXTRAS, HF_MORE, False)))
 
 
 def too_old(torch: str) -> bool:

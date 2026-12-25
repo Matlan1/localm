@@ -65,6 +65,12 @@ def test_what_only_pytorch_brings_is_left_out_and_what_others_need_too_is_not(tm
     assert locked_set.torch_only(root, ["audio"]) == []
 
 
+def test_what_pytorch_needs_stays_with_it_although_an_extra_needs_it_too():
+    assert "triton" in locked_set.torch_only(ROOT, ["grammar"])
+    assert {"torch", "torchvision", "transformers", "tokenizers"} & set(
+        locked_set.torch_only(ROOT, ["grammar"])) == {"torch"}
+
+
 def test_a_package_locked_twice_or_for_another_system_is_not_asked_for(tmp_path):
     root = _lock(tmp_path, {"two@a": ("1", []), "two@b": ("2", []), "one": ("1", []),
                             "mac": ("1", [])},
@@ -149,23 +155,25 @@ def world(tmp_path):
         wheel(w.wheels, "hub", v, {"hub.py": ""})
         wheel(w.wheels, "glue", v, {"glue.py": ""},
               requires=("torch>=2.10",) if v == "2.0" else ())
-        wheel(w.wheels, "transformers", v, {"transformers.py": ""},
-              requires=(f"hub=={v}", "glue"))
-    for v in ("2.14.1", "2.14.1+mine", "2.9.0+mine"):
-        wheel(w.wheels, "torch", v, {"torch.py": f"V = {v!r}\n"})
+        wheel(w.wheels, "transformers", v, {
+            "transformers/__init__.py": "", "transformers/modeling_utils.py": "import torch\n",
+            "transformers/utils.py": "def is_torch_available(): return True\n"},
+              requires=("hub>=1.0", "glue"))
+    for v in ("2.14.1", "2.14.1+mine", "2.9.0", "2.9.0+mine", "2.14.1+broken"):
+        wheel(w.wheels, "torch", v, {"torch.py": "raise OSError('no DLL')\n" if "broken" in v else ""})
     w.index = Index(w.wheels)
     yield w
     if w.index.server.socket.fileno() != -1:
         w.index.stop()
 
 
-def _release(world, folder: Path, v: int) -> None:
+def _release(world, folder: Path, v: int, hub: int) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "VERSION").write_text(str(v), encoding="utf-8")
     (folder / "pyproject.toml").write_text(
         f'[project]\nname = "localm"\nversion = "{v}"\nrequires-python = ">=3.12"\n'
-        f'dependencies = ["hub=={v}.0"]\n[project.optional-dependencies]\n'
-        f'hf = ["transformers>=1.0", "glue>=1.0", "torch"]\n'
+        f'dependencies = ["hub=={hub}.0"]\n[project.optional-dependencies]\n'
+        f'hf = ["transformers>={v}.0", "glue>=1.0", "torch"]\n'
         "audio = []\ncoder = []\nvoice = []\nmonitor = []\n"
         f'[[tool.uv.index]]\nurl = {json.dumps(world.index.url)}\ndefault = true\n'
         f'[tool.uv]\nconstraint-dependencies = ["transformers=={v}.0", "glue=={v}.0", "torch==2.14.1"]\n',
@@ -173,35 +181,59 @@ def _release(world, folder: Path, v: int) -> None:
     world.run(folder, "lock", "--python", sys.executable)
 
 
-@pytest.mark.parametrize("torch,spec,glue", [
-    ("2.14.1", "torch==2.14.1", "2.0"),
-    ("2.14.1+mine", "torch==2.14.1", "2.0"),
-    ("2.14.1+mine", "", "2.0"),
-    ("2.9.0+mine", "", "1.0"),
-], ids=["setups own", "the person's own", "processor runtime", "the person's old one"])
-def test_after_an_update_no_package_asks_for_what_is_not_there(world, tmp_path, monkeypatch, torch,
-                                                               spec, glue):
+SETUPS, OWN, OLD, OLD_OWN, BROKEN, PROCESSOR = (
+    "setup's own", "the person's own", "setup's, too old", "the person's, too old",
+    "the person's, does not load", "the processor's")
+
+
+@pytest.mark.parametrize("staged_before", [True, False], ids=["update", "first start"])
+@pytest.mark.parametrize("which,torch,spec,ends", [
+    (SETUPS, "2.14.1", "torch==2.14.1", ("2.0", "2.0")),
+    (OWN, "2.14.1+mine", "torch==2.14.1", ("2.0", "2.0")),
+    (PROCESSOR, "2.14.1+mine", "", ("2.0", "2.0")),
+    (OLD, "2.9.0", "torch", ("2.0", "1.0")),
+    (OLD_OWN, "2.9.0+mine", "torch==2.14.1", ("1.0", "1.0")),
+    (BROKEN, "2.14.1+broken", "torch==2.14.1", ("1.0", "1.0")),
+])
+def test_after_an_update_no_package_asks_for_what_is_not_there(
+        world, tmp_path, monkeypatch, staged_before, which, torch, spec, ends):
+    """*ends*: the versions of transformers and glue. The PyTorch never changes. *staged_before*:
+    the update's dependency step brings a package too, else only what is around PyTorch does."""
     root = tmp_path / "root"
-    _release(world, root, 1)
+    _release(world, root, 1, hub=1)
     world.run(root, "venv", "--python", sys.executable)
     world.run(root, "sync", "--frozen", "--inexact", "--no-config", "--no-install-project",
               "--extra", "hf")
     world.run(root, "pip", "install", "-p", ".venv", f"torch=={torch}")
-    new = root / ".localm-update" / ID / "new"
-    _release(world, new, 2)
-    if glue == "1.0":      # a release whose range moves on, as ours does with each transformers
-        text = (new / "pyproject.toml").read_text(encoding="utf-8")
-        (new / "pyproject.toml").write_text(text.replace("transformers>=1.0", "transformers>=2.0"),
-                                            encoding="utf-8")
-    (root / ".localm-update" / ID / "plans").mkdir()
     monkeypatch.setattr(uc, "_llama_backend", lambda _root: "any")
     monkeypatch.setattr(uc, "torch_args", lambda *a: spec and f"{spec} --index-url {world.index.url}")
     monkeypatch.setattr("localm.pyinstall.check_command", lambda *a: None)
+    monkeypatch.setattr("localm.updater._uv_for_deps", lambda _root: world.uv)
+    if staged_before:
+        plan = _update(world, root)
+    else:
+        _release(world, root, 2, hub=1)
+        plan = uc._plan_torch(root, root, True)
+        if plan["update"]:
+            assert uc._update_pytorch(plan, root, world.env, lambda _t: None) is None
+    found = {n: d["version"] for n, d in uc.dists(uc.site_packages(root / ".venv")).items()}
+    assert found == {"hub": "2.0" if staged_before else "1.0", "transformers": ends[0],
+                     "glue": ends[1], "torch": torch}
+    world.run(root, "pip", "check", "--python", str(mover.venv_of(root)))
+    assert plan["update"] is (ends[0] == "2.0")
+    said = {OLD_OWN: "need PyTorch 2.10 or newer", BROKEN: "your PyTorch does not load: "}.get(which)
+    assert said is None or "kept the Hugging Face packages as they are: " in plan["note"] and said in plan["note"]
+    assert uc._plan_torch(root, root, True)["update"] is False, "the next start would do it again"
+
+
+def _update(world, root: Path) -> dict:
+    new = root / ".localm-update" / ID / "new"
+    _release(world, new, 2, hub=2)
+    (root / ".localm-update" / ID / "plans").mkdir()
     future = steps_packages.Future(root, ID, world.uv, env=world.env, tree=new, say=lambda _t: None)
     step = future.sync(steps_packages.used_extras(root, new, world.uv, env=world.env))
     plan = uc._plan_torch(new, root, True)
-    assert plan["update"] and "transformers 1.0 (wants" in plan["note"]
-    ready = uc.fetch_pytorch(future, plan["items"], lambda _t: None)
+    ready = uc.fetch_pytorch(future, plan["items"], lambda _t: None) if plan["update"] else []
     world.index.stop()
     with job.Lock(root) as lock:
         job.start(lock, ID, old="1", new="2")
@@ -210,10 +242,8 @@ def test_after_an_update_no_package_asks_for_what_is_not_there(world, tmp_path, 
         for name in ("pyproject.toml", "uv.lock", "VERSION"):
             (root / name).write_bytes((new / name).read_bytes())
         steps_packages.run_packages(root, ID, step, ready, world.uv, env=world.env)
-    found = {n: d["version"] for n, d in uc.dists(uc.site_packages(root / ".venv")).items()}
-    assert found == {"hub": "2.0", "transformers": "2.0", "glue": glue, "torch": torch}
-    world.run(root, "pip", "check", "--python", str(mover.venv_of(root)))
-    assert uc._plan_torch(root, root, True)["update"] is False, "the next start would do it again"
+        job.advance(lock, job.STARTING)
+    return plan
 
 
 # --------------------------------------------------------------- what is new
@@ -225,27 +255,27 @@ def _installed(root: Path, **versions) -> None:
         (d / "METADATA").write_text(f"Name: {name}\nVersion: {version}\n", encoding="utf-8")
 
 
-def _two_releases(tmp_path, have, before="5.1", after="5.2"):
-    root = _lock(tmp_path / "root", {"transformers": (before, [])}, hf=["transformers"])
-    new = _lock(tmp_path / "new", {"transformers": (after, [])}, hf=["transformers"])
-    _installed(root, torch="2.14.1", transformers=have)
-    return uc._behind(new, root, uc.dists(uc.site_packages(root / ".venv")))
+def _packages(tmp_path, lock: dict, **installed) -> list:
+    root = _lock(tmp_path, {n: (v, []) for n, v in lock.items()}, hf=list(lock), voice=["numpy"])
+    _installed(root, torch="2.14.1", **installed)
+    return uc._behind(root, uc.dists(uc.site_packages(root / ".venv")))
 
 
-def test_an_older_package_and_the_last_releases_own_are_behind_a_newer_one_of_the_person_is_not(
-        tmp_path):
-    assert _two_releases(tmp_path / "a", "5.0") == ["transformers>=5.2"]
-    assert _two_releases(tmp_path / "b", "5.1") == ["transformers==5.2"]
-    assert _two_releases(tmp_path / "c", "5.3") == []
-    assert _two_releases(tmp_path / "d", "5.2") == []
-    assert _two_releases(tmp_path / "e", "5.1", after="5.0.9") == ["transformers==5.0.9"]
+@pytest.mark.parametrize("have,behind", [("5.1", ["transformers==5.2"]), ("5.3", ["transformers==5.2"]),
+                                         ("5.2", [])], ids=["older", "newer", "the same"])
+def test_a_package_in_another_version_goes_to_the_releases(tmp_path, have, behind):
+    assert _packages(tmp_path, {"transformers": "5.2", "numpy": "2"}, transformers=have) == behind
+
+
+def test_what_the_dependency_step_installs_is_left_to_it(tmp_path):
+    assert _packages(tmp_path, {"transformers": "5.2", "numpy": "2"}, transformers="5.2", numpy="1") == []
 
 
 def test_a_package_that_is_not_installed_is_no_difference(tmp_path):
     root = _lock(tmp_path, {"transformers": ("5", []), "peft": ("1", [])},
                  hf=["transformers", "peft"])
     _installed(root, torch="2.14.1", transformers="5")
-    assert uc._behind(root, root, uc.dists(uc.site_packages(root / ".venv"))) == []
+    assert uc._behind(root, uc.dists(uc.site_packages(root / ".venv"))) == []
 
 
 def test_the_pytorch_of_a_mac_counts_as_setups_own(tmp_path, monkeypatch):
@@ -258,7 +288,7 @@ def test_the_pytorch_of_a_mac_counts_as_setups_own(tmp_path, monkeypatch):
     monkeypatch.setattr(uc, "torch_args", lambda *a: "torch torchvision")
     plan = uc._plan_torch(root, root, True)
     assert plan["update"] and not plan["kept"] and plan["items"][0][-2:] == ["torch", "torchvision"]
-    assert plan["note"] == "updates the PyTorch stack: transformers 5.1 (wants >=5.2)"
+    assert plan["note"] == "updates the PyTorch stack: transformers 5.1 (wants ==5.2)"
     assert uc.plan_torch_for_card(root)["update"] is False, "the card needs no other PyTorch"
 
 
@@ -281,6 +311,16 @@ def test_setup_bat_installs_the_bundled_rocm_build_with_the_locked_packages():
         'if "!errorlevel!"=="0" (', 'set "UVNAME=Installing PyTorch"',
         r'set "UVARGS=pip install -p .venv -e ".[gpu,audio]" -c ".venv\localm-torch-pins.txt""',
         "call :uv_step"]
+
+
+def test_an_install_without_a_known_runtime_gets_the_packages_too(tmp_path, monkeypatch):
+    root = _lock(tmp_path, {"transformers": ("5.2", [])}, hf=["transformers"])
+    _installed(root, torch="2.14.1+mine", transformers="5.1")
+    monkeypatch.setattr(uc, "_llama_backend", lambda _root: None)
+    monkeypatch.setattr(steps_update, "why_torch_fails", lambda *a, **k: None)
+    plan = uc._plan_torch(root, root, True)
+    assert plan["items"] == [["pip", "install", "-p", ".venv", "transformers==5.2", "-c",
+                              hwdetect.TORCH_PINS_FILE]]
 
 
 # ------------------------------------------------------------ the update's test

@@ -338,20 +338,22 @@ _MODELS = ("import torch, transformers.modeling_utils as m, transformers.utils a
            "assert u.is_torch_available(), 'transformers does not use this PyTorch'")
 
 
-def why_torch_fails(venv, *, env: Mapping, models: bool = False) -> Optional[str]:
+def why_torch_fails(venv, *, env: Mapping, models: bool = False,
+                    name: str = "the new PyTorch") -> Optional[str]:
     """None when the Python environment *venv* has no PyTorch or imports it in a new
-    process, with *models* also the transformers there, else why not."""
+    process, with *models* also the transformers there, else why not. *name* is what the
+    reason calls that PyTorch."""
     venv = Path(disk.short_path(Path(venv)))
     site = steps.shared.updater_components.site_packages(venv)
     there = {} if site is None else steps.shared.updater_components.dists(site)
     if "torch" not in there:
         return None
-    for name, load in [("PyTorch", "import torch"),
-                       *([("transformers", _MODELS)] if models and "transformers" in there else [])]:
+    for what, load in [(name, "import torch"),
+                       *([("the new transformers", _MODELS)] if models and "transformers" in there else [])]:
         code, last = run_child([steps_packages.python_in(venv), "-I", "-c", load], cwd=venv,
                                env=steps_packages.packages._environment(env), say=lambda _t: None)
         if code != 0:
-            return f"the new {name} does not load: {last}"
+            return f"{what} does not load: {last}"
     return None
 
 

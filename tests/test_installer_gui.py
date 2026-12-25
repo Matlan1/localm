@@ -615,6 +615,13 @@ class TestInstallParity:
         assert Path(cmds[pins][0]).parent.parent == gui.ROOT / ".venv"
         assert cmds[hf][-2:] == ["-c", gui.TORCH_PINS_FILE]
 
+    def test_the_bundled_rocm_build_is_installed_with_the_locked_packages(self, gui, monkeypatch):
+        cmds = _commands_for(gui, monkeypatch, gui.Plan(backend="amd-rocm"), spec="-e .[gpu]")
+        at = next(i for i, c in enumerate(cmds) if ".[gpu,audio]" in c)
+        assert cmds[at][-2:] == ["-c", gui.TORCH_PINS_FILE]
+        assert cmds[at - 1][1:] == ["-m", "localm.hwdetect", "torch-pins", "--out",
+                                    gui.TORCH_PINS_FILE, "--without-torch"]
+
     def test_a_failed_torch_pins_step_fails_the_pytorch_step(self, gui, monkeypatch):
         ran = []
 

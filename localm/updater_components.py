@@ -870,37 +870,37 @@ def _applies(marker: str) -> bool:
     return not marker or bool(Requirement(f"x; {marker}").marker.evaluate({"extra": ""}))
 
 
-def _behind(tree: Path, installed_root: Path, installed: dict) -> list:
+def _behind(tree: Path, installed: dict) -> list:
     """The packages around PyTorch among *installed* that the release at *tree* locks in
-    another version, as requirements: each older one, and each that still is the one the
-    install at *installed_root* locks. Those the dependency step installs are left out.
-    Beside a PyTorch too old for the locked ones: those the release's ranges refuse."""
+    another version, as ``name==version``, without those the dependency step installs."""
     from localm import _apply_update as au, locked_set
-    if locked_set.too_old((installed.get("torch") or {}).get("version") or ""):
-        return [r for r in _extras(tree, locked_set.HF_EXTRAS)
-                if _canon(re.split(r"[^\w.-]", r)[0]) in installed and unsatisfied([r], installed)]
-    before = locked_set.versions(installed_root)
     synced = locked_set.versions(tree, au.DEPS_EXTRAS, (), _applies)
-    wanted = [f"{n}{'==' if installed[n]['version'] == before.get(n) else '>='}{v}"
-              for n, v in locked_set.versions(tree, applies=_applies).items()
-              if n in installed and n not in synced]
-    return [r for r in wanted if unsatisfied([r], installed)]
+    return [f"{n}=={v}" for n, v in locked_set.versions(tree, applies=_applies).items()
+            if n in installed and n not in synced and installed[n]["version"] != v]
 
 
 def _some(names: list) -> str:
     return ", ".join(names[:4]) + (f" and {len(names) - 4} more" if len(names) > 4 else "")
 
 
-def _plan_around(out: dict, behind: list, installed: dict) -> dict:
-    """The plan *out* of an install whose PyTorch stays: only the packages *behind*
-    (:func:`_behind`) are updated."""
+def _plan_around(out: dict, behind: list, installed: dict, venv: Path) -> dict:
+    """The plan *out* of an install whose PyTorch in *venv* stays: only the packages
+    *behind* (:func:`_behind`) are updated, and none beside a PyTorch they cannot use."""
+    from localm import locked_set
     from localm.hwdetect import TORCH_PINS_FILE
-    if behind:
-        out.update(update=True, target="its own Hugging Face packages", stays=out["note"],
-                   items=[["pip", "install", "-p", ".venv", *behind, "-c", TORCH_PINS_FILE]])
-        out["note"] = "; ".join(["updates the Hugging Face packages: "
-                                 + _some(unsatisfied(behind, installed)),
-                                 *([out["note"]] if out["note"] else [])])
+    from localm.update_mechanism import steps_update
+    said = [out["note"]] if out["note"] else []
+    if not behind:
+        return out
+    why = ("this release's need PyTorch {}.{} or newer".format(*locked_set.TORCH_FLOOR)
+           if locked_set.too_old(installed["torch"]["version"])
+           else steps_update.why_torch_fails(venv, env=os.environ, name="your PyTorch"))
+    if why:
+        out.update(kept=True, note="; ".join([*said, f"kept the Hugging Face packages as they are: {why}"]))
+        return out
+    out.update(update=True, target="its own Hugging Face packages", stays=out["note"],
+               items=[["pip", "install", "-p", ".venv", *behind, "-c", TORCH_PINS_FILE]])
+    out["note"] = "; ".join(["updates the Hugging Face packages: " + _some(unsatisfied(behind, installed)), *said])
     return out
 
 
@@ -923,6 +923,7 @@ def _plan_torch(tree: Path, installed_root: Path, deep: bool, new_maker: bool = 
     setup installs it with the runtime of a card and leaves it out for the processor. On a
     Mac PyPI's build, which has no label, is setup's. Beside a PyTorch that stays, the
     packages around it are updated (:func:`_behind`) unless *around* is False."""
+    from localm import locked_set
     out = _new("pytorch")
     site = site_packages(Path(installed_root) / ".venv")
     if site is None:
@@ -935,17 +936,18 @@ def _plan_torch(tree: Path, installed_root: Path, deep: bool, new_maker: bool = 
     if not deep:
         out["check"] = True
         return out
+    venv = Path(installed_root) / ".venv"
+    behind = _behind(tree, installed) if there and around else []
     backend = backend or _llama_backend(installed_root)
     if not backend:
-        return out
-    spec = torch_args(tree, backend, Path(installed_root) / ".venv")
+        return _plan_around(out, behind, installed, venv)
+    spec = torch_args(tree, backend, venv)
     if spec is None:
         out["note"] = ("could not ask this release which PyTorch it installs here; the "
                        "PyTorch stack was left as it is")
         return out
-    behind = _behind(tree, installed_root, installed) if there and around else []
     if not spec:
-        return _plan_around(out, behind, installed)
+        return _plan_around(out, behind, installed, venv)
     reqs, commands, line = torch_step(tree, spec)
     have = installed["torch"]["version"] if there else ""
     label = _local_label(have)
@@ -958,10 +960,11 @@ def _plan_torch(tree: Path, installed_root: Path, deep: bool, new_maker: bool = 
             out["kept"] = True
             out["note"] = (f"kept your PyTorch {have}; this release installs the "
                            f"{wanted} build for the {backend} runtime")
-        return _plan_around(out, behind, installed)
+        return _plan_around(out, behind, installed, venv)
     problems = unsatisfied(reqs, installed) + other_amd_family(reqs, site)
     named = {_canon(p.split()[0]) for p in problems}
-    problems += [p for p in unsatisfied(behind, installed) if p.split()[0] not in named]
+    problems += [p for p in unsatisfied(behind, installed)
+                 if p.split()[0] not in named and not locked_set.too_old(have)]
     if there and line and label != line and not _newer_cuda_line_works(label, line):
         problems.append(f"torch {have} (wants the {line} build)")
     if not problems:
@@ -2504,8 +2507,8 @@ def fetch_pytorch(future, commands, say: Callable) -> list:
     ready = []
     for command in commands:
         if TORCH_PINS_FILE in command:
-            pins = _write_torch_pins(future.root, future.stage, future.work / "torch-pins.txt",
-                                     future.tree, torch="gpu" not in command)
+            pins = _write_torch_pins(future.root, future.stage if future.staged else None,
+                                     future.work / "torch-pins.txt", future.tree, torch="gpu" not in command)
             command = [str(_short(pins)) if a == TORCH_PINS_FILE else a for a in command]
         try:
             pyinstall.check_command([future.uv, *command], future.tree)

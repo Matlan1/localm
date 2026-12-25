@@ -314,8 +314,9 @@ uv pip install -p .venv torch torchvision --torch-backend=cu130
 # Intel Arc and other recent Intel graphics
 uv pip install -p .venv torch torchvision --torch-backend=xpu
 
-# AMD RX 6000 on Windows
-uv pip install -p .venv -e ".[gpu]"
+# AMD RX 6000 on Windows, two commands
+.venv\Scripts\python -m localm.hwdetect torch-pins --without-torch --out .venv/localm-torch-pins.txt
+uv pip install -p .venv -e ".[gpu]" -c .venv/localm-torch-pins.txt
 
 # AMD on Linux, for a card that is not in the table below
 uv pip install -p .venv torch torchvision --torch-backend=rocm7.2

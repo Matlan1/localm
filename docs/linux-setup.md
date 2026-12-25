@@ -87,7 +87,8 @@ Put what it prints after `uv pip install -p .venv`, as in this example. With the
 
 ```bash
 ./.uv/uv pip install -p .venv torch torchvision --torch-backend=rocm7.2
-./.uv/uv pip install -p .venv -e ".[hf]"
+.venv/bin/python -m localm.hwdetect torch-pins --out .venv/localm-torch-pins.txt
+./.uv/uv pip install -p .venv -e ".[hf]" -c .venv/localm-torch-pins.txt
 ```
 
 The extra `localm[gpu]` is Windows-only. On Linux it does not install PyTorch for your card.
