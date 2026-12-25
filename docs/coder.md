@@ -367,6 +367,9 @@ changed:
 They only check. Nothing is installed or downloaded. LocaLM leaves out a program that is missing, or that with the settings of your
 project would download something or write a file outside of the build folders, and says so.
 
+A problem in a line the task did not change is told to the agent once. The answer names it if the file stayed as it was checked.
+LocaLM does not know whether the task caused it.
+
 LocaLM cannot prevent that code of your project itself, such as a plug-in or a build script, writes a file. It compares the files
 of the project before and after each program, also when you stop it. Files that git ignores, the build folders and folders of
 editors are not compared.

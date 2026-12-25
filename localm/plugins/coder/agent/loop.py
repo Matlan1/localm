@@ -1422,6 +1422,7 @@ class _LoopMixin:
         same = self.__dict__.pop("_same_task", False)
         if not same:
             self._checks_counted_from = len(self._changed_by_checks)
+            self._lint_seen = _run_baseline.snapshot(self.cwd, dict(self._changed_files)), {}  # the texts before the task, and what its linters saw in lines it did not change
         if not same or "_questions" not in self.__dict__:
             self._refused_edits = {}       # see left_open.refused_edits
             self._names_left = LeftBehind()
@@ -3193,7 +3194,10 @@ class _LoopMixin:
                 f"unverified code: {where} - the code in this answer is not "
                 "the content of the file it names"))
         not_run = f"\n\n[refused, not run: {refused}]" if refused else ""
-        closing = "".join(getattr(st, "closing_notices", ()))
+        from ..predone_checks import untouched_left
+        if closing := untouched_left(self.cwd, self.__dict__.get("_lint_seen", ({}, {}))[1]):
+            self._emit("info", text=closing.strip())
+        closing += "".join(getattr(st, "closing_notices", ()))
         if unfinished:
             self._break_off("the work is left open")
         st.quoted_calls = bool(refused)
@@ -4666,7 +4670,7 @@ class _LoopMixin:
         """The pre-done lint check: the project's configured linters run over the
         files this run wrote, and their findings go back while they change or fall
         in number (``FixRounds``). Findings left at the end are named in the
-        answer, which does not make the run fail.
+        answer, which does not make the run fail. Those in lines the task did not change go back once.
 
         Returns None to go on, or the ``(should_break, final_response)`` pair
         ``_handle_no_tool_calls`` returns."""
@@ -4702,6 +4706,7 @@ class _LoopMixin:
         with using_context(self.language_context):
             run = run_lint(self.cwd, written, cancel=self._cancel_check, wrote=wrote, may_start=lambda: not self.run_nothing,
                            watch=self._in_this_folder()[-1].__dict__.setdefault("_lint_watch", Watch()),
+                           task=(lambda rel: _run_baseline.start_text(self._lint_seen[0], self._changed_files, rel), self._lint_seen[1]),
                            before=lambda rel: self._start_text_of(st, rel), started=(
                 lambda name, files: print_info(
                     f"(running the project's linter: {name} over {', '.join(files)})"))
@@ -4710,15 +4715,16 @@ class _LoopMixin:
             self._emit("info", text=f"lint: {note}")
             if interactive:
                 print_info(f"(lint: {note})")
-        if run.state != "failed":
+        if run.state != "failed" and not (run.once and self.verify_max_retries > 0):
             if run.state in ("unavailable", "unfinished"):
                 st.lint_settled = True
             return None
-        rounds = self._fix_rounds(st, "lint_rounds")
-        if rounds.ask_again(run.findings):
+        rounds = self._fix_rounds(st, "lint_rounds") if run.findings else None
+        if rounds is None or rounds.ask_again(run.findings):
             self._add_gate_feedback(response, lint_feedback(run))
             msg = (f"the project's linter ({', '.join(run.tools)}) reports "
-                   f"{len(run.findings)} problem(s); asking for a fix (round {rounds.asked})")
+                   f"{len(run.findings)} problem(s); asking for a fix (round {rounds.asked})" if rounds else
+                   "the project's linter names problems in lines this task did not change; telling the agent once")
             self._emit("info", text=msg)
             if interactive:
                 _agent.print_warning(f"({msg})")
