@@ -250,6 +250,7 @@ def test_who_had_to_take_vulkan_and_gets_cuda_now(pc, system, driver, caps, told
 
 def test_no_cuda_is_promised_on_an_old_linux_or_without_nvidias_driver(pc, monkeypatch):
     info = pc("linux", "12.8", "6.1")
+    assert cuda.new_to_cuda(info) == ["Card"]
+    assert cuda.new_to_cuda(sl.NvidiaInfo()) == []
     monkeypatch.setattr(cuda.platform, "libc_ver", lambda: ("glibc", "2.35"))
     assert cuda.new_to_cuda(info) == []
-    assert cuda.new_to_cuda(sl.NvidiaInfo()) == []
