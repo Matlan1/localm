@@ -19,6 +19,7 @@ import { pageText } from "./remedies.js";
 import { appendSearchOffer, openServicesWindow, searchTrouble, searchWordsLines } from "./search-services.js";
 import { composerEnterToSend, saveTextFile, webServicesKnown } from "./settings-perf.js";
 import { execCoderCommand, handleSlashSubmit } from "./slash.js";
+import { followWhenHidden } from "./watch.js";
 
 /* ================================================================ */
 /*  Coder - multi-session                                            */
@@ -1856,20 +1857,9 @@ export function rebalanceStreams() {
   }
 }
 
-// The streams of a page that is left close, and carry on when the Back button
-// shows it again.
-window.addEventListener("pagehide", () => {
-  for (const s of coder.sessions.values()) {
-    _closeStream(s);
-    stopInlineBrowserStream(s);
-  }
-});
-window.addEventListener("pageshow", (e) => {
-  if (!e.persisted) return;
-  rebalanceStreams();
-  const s = activeSession();
-  if (s) startInlineBrowserStream(s);
-});
+// A hidden window hears at once while a session works or waits for an answer: its
+// title calls for the person.
+followWhenHidden(() => [...coder.sessions.values()].some((s) => !s.closed && (s.busy || s.confirmCards.size > 0)));
 
 /** What `start` answers: the request that starts a job, which ends with the job's run.
  *  Until then it takes the place of one session's stream. */

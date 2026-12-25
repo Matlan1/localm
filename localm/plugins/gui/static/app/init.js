@@ -14,6 +14,7 @@ import { syncLogoStyleFromConfig } from "./logo.js";
 import { addRevealToggle, applyInstallGateUI, dismissInstallGate, isIOSSafari, reattachActivity, refreshModels, shouldShowInstallGate, showInstallGate, showKeyGate, startHwStats, startQrScan, stopQrScan, submitKeyGate } from "./models-sidebar.js";
 import { capsLoaded, capsReady, loadClientPlugins, onVoicePick, pluginState, populateVoicePicker, clearKbSelect, refreshKbSelect, refreshMemory, refreshPersonas, refreshPluginCommands, refreshVoiceStatus, setupPerfCard, voice } from "./settings-perf.js";
 import { CORE_VIEWS, VIEWS, showView } from "./tabs.js";
+import { boundedFetch } from "./watch.js";
 
 // CSRF self-heal: a cookie-authed write can 403 if the in-memory CSRF token went
 // stale (server restart rotated the per-process secret; or a POST fired before
@@ -53,7 +54,7 @@ function _isSessionLogin(url) {
   catch { return false; }
 }
 
-const _rawFetch = window.fetch.bind(window);
+const _rawFetch = boundedFetch(window.fetch.bind(window));
 window.__localmRawFetch = _rawFetch;
 window.fetch = async function (input, init) {
   const res = await _rawFetch(input, init);

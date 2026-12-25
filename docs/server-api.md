@@ -2002,6 +2002,7 @@ File access means the owner or a key with `fs_access: host`.
 | Route | Scope | What it does |
 |---|---|---|
 | `GET /api/live` | any key | Hardware load and activity, as server-sent events |
+| `GET /api/watch` | any key | Several event streams on one connection, for the web page: `s=live`, `s=coder:ID:N`, `s=job:ID:N`, each as if asked for alone after number N. The line `event:` says which of them an event belongs to, counted from 0. With `hold=0` it ends once nothing new comes. |
 | `GET /api/stats` | any key | Hardware load, once |
 | `GET /api/capabilities` | any key | What this key may use |
 | `GET /api/doctor`, `POST /api/doctor/run` | `config:read`, `config:write` | The last checkup, or a new one: `self_checks`, `scan_models` |

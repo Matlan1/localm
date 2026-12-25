@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// The connections of the page's windows: what a window follows comes on one, every
+// connection that is held takes one of five places all windows share, and one is
+// always left for a click.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { loadApp } from "./harness.mjs";
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+async function until(cond, what) {
+  for (let i = 0; i < 400; i++) { if (cond()) return; await wait(10); }
+  assert.fail(what || String(cond));
+}
+const frame = (i, ev) => `event: ${i}\ndata: ${JSON.stringify(ev)}\n\n`;
+
+/** The server all windows of a test talk to. `held` are its open /api/watch and lasting
+ *  answers; a window without a place gets what `news` says and the end. */
+function server({ news = () => [] } = {}) {
+  const held = new Set();
+  const s = { held, asked: [], most: 0, lasting: [], refuse: null };
+  const answer = (sources, signal, start) => {
+    const c = { sources, open: true };
+    const body = new ReadableStream({ start(out) {
+      c.send = (...events) => out.enqueue(new TextEncoder().encode(events.map(([i, ev]) => frame(i, ev)).join("")));
+      c.raw = (text) => out.enqueue(new TextEncoder().encode(text));
+      c.end = () => { c.open = false; held.delete(c); out.close(); };
+      signal?.addEventListener("abort", () => {
+        if (!c.open) return;
+        c.open = false; held.delete(c); out.error(new DOMException("aborted", "AbortError"));
+      });
+    } });
+    start(c);
+    return new Response(body, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+  };
+  s.fetchImpl = async (url, opts = {}) => {
+    const u = new URL(String(url), "http://localhost:8642/");
+    if (opts.signal?.aborted) throw new DOMException("aborted", "AbortError");
+    if (u.pathname === "/api/watch") {
+      if (s.refuse) return s.refuse();
+      const sources = u.searchParams.getAll("s");
+      const hold = u.searchParams.get("hold") !== "0";
+      return answer(sources, opts.signal, (c) => {
+        s.asked.push({ sources, hold });
+        c.send(...sources.map((_, i) => [i, { type: "started" }]), ...news(sources));
+        if (!hold) c.end();
+        else { held.add(c); s.most = Math.max(s.most, held.size); }
+      });
+    }
+    if (u.pathname === "/v1/chat/completions" && opts.method === "POST") {
+      return answer([], opts.signal, (c) => { held.add(c); s.lasting.push(c); s.most = Math.max(s.most, held.size); });
+    }
+    return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+  };
+  return s;
+}
+
+let locksOf = 0;
+/** navigator.locks with names of their own per test: node has one for the process. */
+function someLocks() {
+  const mark = `t${++locksOf}-`;
+  return {
+    request: (name, ...rest) => navigator.locks.request(mark + name, ...rest),
+    query: async () => ({ held: (await navigator.locks.query()).held.filter((l) => l.name.startsWith(mark))
+      .map((l) => ({ ...l, name: l.name.slice(mark.length) })) }),
+  };
+}
+
+function page(s, locks) {
+  const { window } = loadApp({ fetchImpl: s.fetchImpl, streams: true, locks });
+  window.eval("WATCH_ASK_MS = 60");
+  return window;
+}
+
+/** Follow *url* in *window*: what came so far, and how it ended. */
+function reading(window, url) {
+  const ctl = new AbortController();
+  const got = { events: [], ended: null, status: null, stop: () => ctl.abort() };
+  (async () => {
+    const r = await window.fetch(url, { signal: ctl.signal });
+    got.status = r.status;
+    if (r.body) await window.readSSE(r, (d) => got.events.push(JSON.parse(d)));
+    got.ended = "end";
+  })().catch((e) => { got.ended = e.name; });
+  return got;
+}
+const session = (id, how = "after=0") => `/api/coder/sessions/${id}/events?${how}`;
+const last = (s) => s.asked[s.asked.length - 1];
+
+test("what a window follows comes on one connection, each reader gets its own", async () => {
+  const s = server();
+  const w = page(s, someLocks());
+  const a = reading(w, session("a"));
+  const b = reading(w, "/api/jobs/j1/events?after=3");
+  await until(() => a.status === 200 && b.status === 200);
+  assert.equal(s.held.size, 1);
+  assert.ok(last(s).hold);
+  const [c] = s.held;
+  c.send([c.sources.indexOf("coder:a:0"), { type: "info", text: "x", seq: 7 }], [c.sources.indexOf("job:j1:3"), { type: "line", seq: 4 }]);
+  await until(() => a.events.length && b.events.length);
+  assert.deepEqual(a.events, [{ type: "info", text: "x", seq: 7 }]);
+  assert.deepEqual(b.events, [{ type: "line", seq: 4 }]);
+
+  const late = reading(w, session("b", "replay=true"));
+  await until(() => late.status === 200);
+  assert.deepEqual([...last(s).sources].sort(), ["coder:a:7", "coder:b:replay", "job:j1:4", "live"].sort());
+  assert.equal(a.ended, null, "a new source does not end the others");
+});
+
+test("a history that is cut off comes again from its start", async () => {
+  const s = server();
+  const w = page(s, someLocks());
+  const a = reading(w, session("a", "replay=true"));
+  await until(() => a.status === 200);
+  let [c] = s.held;
+  c.send([c.sources.indexOf("coder:a:replay"), { type: "info", text: "half" }]);
+  await until(() => a.events.length === 1);
+  reading(w, session("b"));
+  await until(() => last(s).sources.includes("coder:b:0"));
+  assert.ok(last(s).sources.includes("coder:a:replay"));
+  await until(() => a.events.some((e) => e.type === "reset"));
+  [c] = s.held;
+  c.send([c.sources.indexOf("coder:a:replay"), { type: "replay_done", seq: 5 }]);
+  await until(() => a.events.at(-1).type === "replay_done");
+  reading(w, session("c"));
+  await until(() => last(s).sources.includes("coder:c:0"));
+  assert.ok(last(s).sources.includes("coder:a:5"));
+});
+
+test("a source that ends, is refused or is given up", async () => {
+  const s = server();
+  const w = page(s, someLocks());
+  const a = reading(w, session("a"));
+  const b = reading(w, session("b"));
+  await until(() => a.status === 200 && b.status === 200);
+  const [c] = s.held;
+  c.send([c.sources.indexOf("coder:a:0"), { type: "ended", status: 200 }]);
+  await until(() => a.ended === "end");
+  b.stop();
+  await until(() => b.ended === "AbortError");
+  await until(() => !last(s).sources.some((x) => x.startsWith("coder")));
+  const gone = reading(w, session("gone"));
+  s.refuse = () => new Response("{}", { status: 403, headers: { "X-Test": "why" } });
+  await until(() => gone.status !== null);
+  assert.equal(gone.status, 403);
+});
+
+test("a connection that is lost fails its readers, who ask again", async () => {
+  const s = server();
+  const w = page(s, someLocks());
+  const a = reading(w, session("a"));
+  await until(() => a.status === 200);
+  [...s.held][0].end();
+  await until(() => a.ended !== null);
+  assert.equal(a.ended, "TypeError");
+});
+
+test("seven windows hold five connections; the others ask and miss nothing", async () => {
+  let n = 0;
+  const s = server({ news: (sources) => sources.map((x, i) => [i, { type: "token", text: "t", seq: ++n }]).filter(([i]) => sources[i].startsWith("coder")) });
+  const locks = someLocks();
+  const pages = Array.from({ length: 7 }, () => page(s, locks));
+  const all = pages.map((w) => reading(w, session("a")));
+  await until(() => all.every((r) => r.events.length > 0), "every window hears");
+  assert.equal(s.held.size, 5);
+  assert.equal(s.most, 5);
+  const asks = s.asked.filter((x) => !x.hold).length;
+  await until(() => s.asked.filter((x) => !x.hold).length > asks + 2, "a window without a place asks again");
+  for (const r of all) {
+    const numbers = r.events.map((e) => e.seq);
+    assert.deepEqual(numbers, [...new Set(numbers)].sort((x, y) => x - y));
+    assert.equal(r.ended, null);
+  }
+});
+
+test("a request that lasts takes a stream's place, a sixth waits, and gives it back", async () => {
+  const s = server();
+  const locks = someLocks();
+  const pages = Array.from({ length: 6 }, () => page(s, locks));
+  const all = pages.map((w) => reading(w, session("a")));
+  await until(() => all.every((r) => r.status === 200) && s.held.size === 5);
+  const replies = pages.slice(0, 5).map((w) => w.fetch("/v1/chat/completions", { method: "POST", body: "{}" }));
+  await until(() => s.lasting.length === 5 && s.held.size === 5);
+  const stop = new AbortController();
+  let sixth = null;
+  pages[5].fetch("/v1/chat/completions", { method: "POST", signal: stop.signal }).catch((e) => { sixth = e.name; });
+  let seventh = null;
+  pages[5].fetch("/v1/chat/completions", { method: "POST" }).then((r) => { seventh = r.status; });
+  await wait(100);
+  assert.equal(s.lasting.length, 5, "no sixth beside five");
+  stop.abort();
+  await until(() => sixth !== null);
+  assert.equal(sixth, "AbortError", "a request that waits can be stopped");
+  const [first] = await Promise.all(replies);
+  const read = first.text();
+  s.lasting[0].end();
+  await read;
+  await until(() => seventh === 200, "the waiting one runs once a place is free");
+  assert.ok(s.most <= 5, `${s.most} held at once`);
+  assert.ok(all.every((r) => r.ended === null), "a stream that made room goes on");
+});
+
+test("a request that lasts and answers with no event stream gives its place back at once", async () => {
+  const s = server();
+  const locks = someLocks();
+  const w = page(s, locks);
+  for (let i = 0; i < 7; i++) {
+    const r = await w.fetch("/api/models/load", { method: "POST" });
+    assert.equal(r.status, 200);
+  }
+});
+
+test("without navigator.locks a window's stream makes room for its own lasting request", async () => {
+  const s = server();
+  const w = page(s, undefined);
+  const a = reading(w, session("a"));
+  await until(() => a.status === 200 && s.held.size === 1);
+  const r = await w.fetch("/v1/chat/completions", { method: "POST" });
+  await until(() => s.held.size === 1 && !last(s).hold);
+  const read = r.text();
+  s.lasting[0].end();
+  await read;
+  await until(() => s.held.size === 1 && last(s).hold);
+  assert.equal(a.ended, null);
+});
+
+test("a page that is left holds no connection and carries on when it comes back", async () => {
+  const s = server();
+  const w = page(s, someLocks());
+  const a = reading(w, session("a"));
+  await until(() => a.status === 200);
+  const [c] = s.held;
+  c.send([c.sources.indexOf("coder:a:0"), { type: "info", seq: 3 }]);
+  await until(() => a.events.length === 1);
+  w.dispatchEvent(new w.Event("pagehide"));
+  reading(w, session("b"));
+  await wait(100);
+  assert.equal(s.held.size, 0);
+  assert.equal(a.ended, null);
+  w.dispatchEvent(new w.Event("pageshow"));
+  await until(() => s.held.size === 1 && last(s).sources.includes("coder:a:3"));
+});
+
+test("a hidden window keeps its place only while a coder session works or asks", async () => {
+  const s = server();
+  const w = page(s, someLocks());
+  w.registerSession({ id: "a", cwd: "Z:/a", busy: true }, { replay: false });
+  await until(() => s.held.size === 1 && last(s).sources.includes("coder:a:0"));
+  Object.defineProperty(w.document, "hidden", { value: true, configurable: true });
+  w.document.dispatchEvent(new w.Event("visibilitychange"));
+  await wait(150);
+  assert.equal(s.held.size, 1);
+  w.eval("coder").sessions.get("a").busy = false;
+  [...s.held][0].raw(": keepalive\n\n");
+  await until(() => s.held.size === 0 && !last(s).hold);
+});

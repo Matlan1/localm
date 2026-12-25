@@ -66,6 +66,7 @@ _GUI_ROUTES = {
     ('api', 'GET', '/api/instances/{instance_id}/saving'): ('scope:admin',),
     ('api', 'POST', '/api/instances/{instance_id}/saving/cancel'): ('scope:admin',),
     ('api', 'GET', '/api/live'): ('auth',),
+    ('api', 'GET', '/api/watch'): ('auth',),
     ('api', 'GET', '/api/load-notices'): ('scope:models:read',),
     ('api', 'POST', '/api/load-notices/dismiss'): ('scope:models:write',),
     ('api', 'POST', '/api/logs/export'): ('scope:config:write', 'fs_host'),
