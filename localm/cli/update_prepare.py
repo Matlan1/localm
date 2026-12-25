@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import textwrap
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -237,12 +238,11 @@ def _prepare_folders(root: Path, update_id: str, name: str, plan: dict, out: dic
         for item in plan["items"]:
             try:
                 runtime.install(item, into=into, on_progress=say)
-            except sdcpp.VcRuntimeMissingError as e:
-                why = " ".join(str(e).split()).rstrip(".")
-                out["notes"].append(f"the {item} build of the {plan['label']} {plan['target']} is installed "
-                                    f"when it is needed ({why})")
+            except sdcpp.VcRuntimeMissingError:
+                out["notes"].append(f"the {item} build of the {plan['label']} {plan['target']} needs the Microsoft "
+                                    "Visual C++ Redistributable, which is not installed")
             except (sdcpp.LoadTestError, kobold.LoadTestError) as e:
-                why = " ".join(str(e).split()).rstrip(".")
+                why = textwrap.shorten(str(e), 250, placeholder=" ...").rstrip(".")
                 out["notes"].append(
                     f"the {item} build of the {plan['label']} {plan['target']} does not work here ({why})"
                     + ("; pictures and videos are made with another one" if runtime is sdcpp and not _chosen(item) else ""))

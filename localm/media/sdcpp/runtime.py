@@ -744,11 +744,11 @@ def _probe(rt: Runtime) -> dict:
     return SdRunner().probe(rt.path, rt.extra_dirs)
 
 
-def _say_next(backend: str, error: Exception, say: Progress) -> None:
-    """Say that *backend* did not work and the next one is tried; what the user can do about it,
+def _say_next(backend: str, error: Exception, say: Progress, then: str = "trying the next one") -> None:
+    """Say that *backend* did not work and what happens *then*; what the user can do about it,
     the second line of *error*, is a line of its own."""
     reason, _, advice = str(error).partition("\n")
-    say(f"The {backend} runtime did not work here ({reason}); trying the next one.")
+    say(f"The {backend} runtime did not work here ({reason}); {then}.")
     if advice:
         say(advice)
 
@@ -840,6 +840,10 @@ def _repair(choice: str, say: Progress, probe) -> Optional[Runtime]:
     return other
 
 
+#: The backends of an earlier version this process tried to install again.
+_tried_again: set = set()
+
+
 def _had(backend: str) -> bool:
     """Whether a runtime for *backend* of another version of LocaLM is still there."""
     return any((_read_json(d / MARKER) or {}).get("backend") == backend
@@ -855,7 +859,7 @@ def ensure(choice: str = "auto", *, on_progress: Optional[Progress] = None,
     installs it. ``auto`` with nothing installed calls :func:`provision`.
     ``auto`` with an installed GPU runtime returns it, unless the recommended
     backend was installed by an earlier version (:func:`_had`): that one is then
-    installed. ``auto`` with only the cpu runtime installed, on a machine whose
+    installed, tried once while this process runs. ``auto`` with only the cpu runtime installed, on a machine whose
     recommended backend is a GPU one, installs the recommended backend (then vulkan).
     A backend whose load test failed at this tag is skipped; when the download fails or
     is refused, or none of them loads, it returns the installed runtime and reports why
@@ -876,7 +880,12 @@ def ensure(choice: str = "auto", *, on_progress: Optional[Progress] = None,
     if best in ("cpu", rt.backend) or (rt.backend != "cpu" and not _had(best)):
         return rt
     plat = platform_key()
-    for b in dict.fromkeys([best, "vulkan"] if rt.backend == "cpu" else [best]):
+    order = list(dict.fromkeys([best, "vulkan"])) if rt.backend == "cpu" else [best]
+    if rt.backend != "cpu":
+        if best in _tried_again:
+            return rt
+        _tried_again.add(best)
+    for b in order:
         if (plat, b) not in pins.ASSETS or load_test_failed(b):
             continue
         try:
@@ -886,5 +895,6 @@ def ensure(choice: str = "auto", *, on_progress: Optional[Progress] = None,
                 f"{rt.backend} runtime.")
             return rt
         except ProvisionError as e:
-            _say_next(b, e, say)
+            _say_next(b, e, say, "trying the next one" if b != order[-1] else
+                      f"using the installed {rt.backend} runtime")
     return rt

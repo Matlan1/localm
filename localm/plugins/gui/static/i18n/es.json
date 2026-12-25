@@ -5051,7 +5051,7 @@
   "parts.failedBefore": "ya no funcionó aquí antes",
   "parts.picturesOther": "LocaLM hace ahora las imágenes y los vídeos con otro motor; {name} no funciona aquí ({why}).",
   "parts.engineNotHere": "El nuevo motor {name} no funciona aquí ({why}).",
-  "parts.engineLater": "El nuevo motor {name} se instala en cuanto haga falta ({why}).",
+  "parts.engineNeedsVisual": "El nuevo motor {name} necesita Microsoft Visual C++ Redistributable. Microsoft lo ofrece aquí: learn.microsoft.com/cpp/windows/latest-supported-vc-redist.",
   "parts.buildNotHere": "la versión {package} no funciona aquí",
   "parts.setupEnded": "su instalación terminó con el código {count}",
   "parts.moved": "El motor pasó de {any} a {backend}, porque {any} no puede usar ninguna tarjeta gráfica de este equipo.",

@@ -998,7 +998,8 @@ export const REMEDIES = {
     { "to": "parts.picturesOther", "says": [
       "the {name} build of the {any} does not work here ({why}); pictures and videos are made with another one"] },
     { "to": "parts.engineNotHere", "says": ["the {name} build of the {any} does not work here ({why})"] },
-    { "to": "parts.engineLater", "says": ["the {name} build of the {any} is installed when it is needed ({why})"] },
+    { "to": "parts.engineNeedsVisual", "says": [
+      "the {name} build of the {any} needs the Microsoft Visual C++ Redistributable, which is not installed"] },
     { "to": "parts.buildNotHere", "says": ["the {package} build does not work on this machine"] },
     { "to": "parts.setupEnded", "says": ["setup-llama exited {count}"] },
     { "to": "parts.moved", "says": ["moves the runtime from {any} to {backend}: the {name} build cannot use a graphics card of this PC"] },

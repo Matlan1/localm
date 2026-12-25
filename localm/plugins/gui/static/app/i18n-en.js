@@ -5463,7 +5463,7 @@ export const I18N_EN = {
   "parts.failedBefore": "it did not work here before",
   "parts.picturesOther": "LocaLM makes pictures and videos with another engine now, {name} does not work here ({why}).",
   "parts.engineNotHere": "The new engine {name} does not work here ({why}).",
-  "parts.engineLater": "The new engine {name} is installed as soon as it is needed ({why}).",
+  "parts.engineNeedsVisual": "The new engine {name} needs the Microsoft Visual C++ Redistributable. Microsoft offers it here: learn.microsoft.com/cpp/windows/latest-supported-vc-redist.",
   "parts.buildNotHere": "build {package} does not work here",
   "parts.setupEnded": "its installation ended with code {count}",
   "parts.moved": "The runtime was changed from {any} to {backend}, because {any} cannot use a graphics card of this PC.",

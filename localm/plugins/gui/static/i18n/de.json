@@ -5051,7 +5051,7 @@
   "parts.failedBefore": "es funktionierte hier schon einmal nicht",
   "parts.picturesOther": "Bilder und Videos macht LocaLM jetzt mit einer anderen Engine, {name} funktioniert hier nicht ({why}).",
   "parts.engineNotHere": "Die neue Engine {name} funktioniert hier nicht ({why}).",
-  "parts.engineLater": "Die neue Engine {name} wird installiert, sobald sie gebraucht wird ({why}).",
+  "parts.engineNeedsVisual": "Die neue Engine {name} braucht das Microsoft Visual C++ Redistributable. Bei Microsoft gibt es das hier: learn.microsoft.com/cpp/windows/latest-supported-vc-redist.",
   "parts.buildNotHere": "die Version {package} funktioniert hier nicht",
   "parts.setupEnded": "ihre Installation endete mit dem Code {count}",
   "parts.moved": "Die Engine wurde von {any} auf {backend} umgestellt, weil {any} keine Grafikkarte dieses Computers nutzen kann.",

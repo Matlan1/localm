@@ -737,6 +737,7 @@ def test_a_file_the_user_changed_twice_is_kept_both_times(engine):
 def _with_an_earlier_rocm(monkeypatch):
     """Vulkan of this version, and rocm of the one before, which this machine recommends."""
     runtime.install("vulkan", probe=_ok_probe)
+    monkeypatch.setattr(runtime, "_tried_again", set())
     old = runtime.runtimes_root() / "master-1-abc-rocm"
     old.mkdir()
     (old / runtime.MARKER).write_text(json.dumps({"tag": "master-1-abc", "backend": "rocm"}), encoding="utf-8")
@@ -756,9 +757,24 @@ def test_auto_keeps_the_installed_engine_when_that_one_fails(fake_release, monke
 
     def probe(rt):
         raise RuntimeError("no gpu here")
+    said: list = []
+    assert runtime.ensure("auto", on_progress=said.append, probe=probe).backend == "vulkan"
+    assert said[-1].endswith("no gpu here); using the installed vulkan runtime.")
+    monkeypatch.setattr(runtime, "_tried_again", set())                    # LocaLM was started again
     assert runtime.ensure("auto", probe=probe).backend == "vulkan"
-    assert runtime.ensure("auto", probe=probe).backend == "vulkan"
-    assert fake_release == ["fake-vulkan.zip", "fake-rocm.zip"]            # tried once
+    assert fake_release == ["fake-vulkan.zip", "fake-rocm.zip"]
+
+
+def test_auto_asks_for_that_engine_once_while_there_is_no_network(fake_release, monkeypatch):
+    _with_an_earlier_rocm(monkeypatch)
+    asked = []
+
+    def broken(url, dest, on_progress, label):
+        asked.append(label)
+        raise runtime.DownloadError("connection reset")
+    monkeypatch.setattr(runtime, "_download", broken)
+    assert [runtime.ensure("auto", probe=_ok_probe).backend for _ in range(2)] == ["vulkan", "vulkan"]
+    assert asked == ["fake-rocm.zip"]
 
 
 def test_auto_fetches_no_other_engine_that_was_never_there(fake_release, monkeypatch):
