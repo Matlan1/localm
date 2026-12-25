@@ -387,6 +387,8 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
                                                  "reads every text of the GUI for commands of the terminal"),
     "tests/test_server_texts_have_a_remedy.py": (("localm/*.py", _GUI_STATIC + "*", "tests/data/server_texts_open.json"),
                                                  "sends every string of the server through the GUI's list of remedies"),
+    "tests/test_server_texts_are_swapped_whole.py": (("localm/*.py", _GUI_STATIC + "app/remedies.js"),
+                                                     "holds the GUI's list of remedies against every sentence of the server"),
     "tests/test_static_cache.py": (_GUI_JS, "checks the cache headers of every GUI script"),
     "tests/test_i18n_language_setting.py": ((_GUI_STATIC + "i18n/*",), "lists the GUI translation catalogs"),
     "tests/test_protocol.py": ((_GUI_STATIC + "i18n/*",), "reads every GUI translation catalog"),

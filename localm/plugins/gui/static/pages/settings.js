@@ -12,6 +12,7 @@ import { onLanguageReload, t, tn, tOr, tOrFirst } from "../app/i18n.js";
 import { emptyState } from "../app/icons.js";
 import { keyGateErrorText, loginWithKeyResult, modelCache } from "../app/models-sidebar.js";
 import { samplerPanel, samplerSearchText } from "../app/samplers.js";
+import { buildScheduleAnswers, noteGeneralAnswer } from "../app/schedule-answers.js";
 import { addSimpleForms } from "../app/settings-simple.js";
 import { showView } from "../app/tabs.js";
 import { openRemoveWindow } from "./models-remove.js";
@@ -857,6 +858,7 @@ export function buildSettingControl(field) {
       : t("settings.field.livePort.knownValue", { port: field.live_port, value });
     wrap.appendChild(el("div", "sub", msg));
   }
+  if (field.key === "coder_schedules") wrap.appendChild(buildScheduleAnswers());
   if (field.link) {
     const link = el("a", "settings-field-link",
       tOr(`settings.field.${settingsFieldCatalogKey(field.key)}.link.label`, field.link.label));
@@ -1455,7 +1457,7 @@ export async function refreshOwnerKeyPanel() {
     } catch { toast(t(failedKey), true); return; }
     if (!r.ok) {
       const e = await r.json().catch(() => ({}));
-      toast(e.detail || t(failedKey), true);
+      toast((!body.sign_out && e.detail) || t(failedKey), true);
       return;
     }
     const out = await r.json();
@@ -1473,6 +1475,7 @@ export async function refreshOwnerKeyPanel() {
       for (const w of out.warnings || []) box.appendChild(el("div", "key-warn", w));
       box.appendChild(el("div", "sub", t("settings.ownerKey.writtenNotEffectiveIntro")));
     }
+    if (body.sign_out) toast(t(Number.isInteger(out.signed_out) ? "settings.ownerKey.signedOut" : "settings.ownerKey.signOutFailed"), !Number.isInteger(out.signed_out));
     const secret = document.createElement("input");
     secret.type = "text"; secret.readOnly = true; secret.value = out.key;
     secret.className = "key-secret-value";
@@ -1559,6 +1562,10 @@ export async function refreshOwnerKeyPanel() {
       () => remove("ask"));
   };
 
+  if ($("owner-key-signout")) $("owner-key-signout").onclick = () => {
+    const label = t("settings.ownerKey.signOutButton");
+    confirmDanger(label, t("settings.ownerKey.signOutBody"), label, () => rotate({ sign_out: true }, "settings.ownerKey.generateFailedToast"));
+  };
   $("owner-key-roll").onclick = () => {
     confirmDanger(t("settings.ownerKey.generateConfirmTitle"), WARN, t("settings.ownerKey.generateConfirm"),
                   () => rotate({}, "settings.ownerKey.generateFailedToast"));
@@ -2112,6 +2119,7 @@ export async function saveSettingsSection(secId, within) {
     // security decision behind a diff.
     clearImageProxyCache();
     for (const [ctrl, value] of saved) ctrl.shown = value;
+    noteGeneralAnswer(updates.coder_schedules);
     refreshSettingsPage();   // re-render to reflect server-normalized values
     // Re-reads the session mode and the other chat values a save can change.
     refreshCtxLimit();

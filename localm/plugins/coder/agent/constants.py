@@ -131,6 +131,12 @@ _SCOPED_TOOLS: frozenset[str] = frozenset({
     "spawn_agent", "spawn_agent_background",
 })
 
+# The scoped tools that gather files themselves: they get the scope's check as
+# ``_allowed`` and leave out what it does not cover (see _scope_violation).
+_SCOPE_FILTERING_TOOLS: frozenset[str] = frozenset({
+    "grep", "search_files", "search_replace", "list_dir", "tree", "find_references",
+})
+
 # Tools NOT confined by the scope glob: git_diff / git_log take a git
 # PATHSPEC (not a filesystem path), and run_tests / run_shell / the background-shell
 # trio EXECUTE a process, which a path-arg check cannot confine. Any OTHER registry

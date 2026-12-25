@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Optional
 
 from localm import storekit as _storekit
+from localm.pathsafe import is_unc_or_device_path
 from localm.storekit import IncompleteWrite
 from localm.textguard import neutralise
 
@@ -2181,7 +2182,21 @@ def tool_patch_file(cwd: Path, path: str, diff: str,
         _with_test_shrink(_with_cut_notes(result, changes), changes), cwd, changes)
 
 
-def tool_list_dir(cwd: Path, path: str = ".") -> ToolResult:
+_Allowed = Optional[Callable[..., bool]]        # the check of a session's scope, None without one
+
+
+def _outside(allowed: _Allowed, cwd: Path, path: Path, folder: bool = False) -> bool:
+    """Whether the check of the session's scope, *allowed*, leaves *path* out."""
+    return allowed is not None and not allowed(
+        str(path.relative_to(cwd) if path.is_relative_to(cwd) else path), folder)
+
+
+def _outside_note(count: int) -> str:
+    """The line that says how many files or folders the scope left out."""
+    return f"\n[{count} outside this session's scope, left out]" if count else ""
+
+
+def tool_list_dir(cwd: Path, path: str = ".", _allowed: _Allowed = None) -> ToolResult:
     try:
         p = _confine(cwd, path)
     except PermissionError as e:
@@ -2191,7 +2206,8 @@ def tool_list_dir(cwd: Path, path: str = ".") -> ToolResult:
     if not p.is_dir():
         return ToolResult.error(f"Not a directory: {p}")
 
-    entries = sorted(p.iterdir(), key=lambda e: (e.is_file(), e.name.lower()))
+    there = sorted(p.iterdir(), key=lambda e: (e.is_file(), e.name.lower()))
+    entries = [e for e in there if not _outside(_allowed, cwd, e, e.is_dir())]
     lines = []
     for e in entries[:200]:
         if e.is_dir():
@@ -2205,6 +2221,7 @@ def tool_list_dir(cwd: Path, path: str = ".") -> ToolResult:
     output = f"{rel}/\n" + "\n".join(lines)
     if len(entries) > 200:
         output += f"\n  ... ({len(entries) - 200} more entries)"
+    output += _outside_note(len(there) - len(entries))
     return ToolResult.success(output, summary=f"{rel}/ - {len(entries)} entries")
 
 
@@ -2213,6 +2230,7 @@ def tool_tree(
     path: str = ".",
     max_depth: int = 3,
     max_files: int = 300,
+    _allowed: _Allowed = None,
 ) -> ToolResult:
     """Recursive directory tree with file sizes."""
     try:
@@ -2231,7 +2249,7 @@ def tool_tree(
     }
 
     lines: list[str] = []
-    total = 0
+    total = left_out = 0
     limit_hit = False
     cwd_resolved = cwd.resolve()
     escaped: list[str] = []
@@ -2256,7 +2274,7 @@ def tool_tree(
         return f"{n}B"
 
     def _walk(dirpath: Path, prefix: str, depth: int) -> None:
-        nonlocal total, limit_hit
+        nonlocal total, limit_hit, left_out
         if depth > max_depth or total >= max_files:
             return
         try:
@@ -2266,10 +2284,12 @@ def tool_tree(
         entries = [e for e in entries if e.name not in _IGNORE and not e.name.endswith(".egg-info")]
         kept = []
         for e in entries:
-            if _inside(e):
-                kept.append(e)
-            else:
+            if not _inside(e):
                 escaped.append(e.name)
+            elif _outside(_allowed, cwd, e, e.is_dir()):
+                left_out += 1
+            else:
+                kept.append(e)
         entries = kept
         for i, entry in enumerate(entries):
             if total >= max_files:
@@ -2303,7 +2323,7 @@ def tool_tree(
             f"link outside the project root and were not followed: {shown})"
         )
     return ToolResult.success(
-        "\n".join(lines),
+        "\n".join(lines) + _outside_note(left_out),
         summary=f"tree {rel}/ ({total} files)",
     )
 
@@ -2363,7 +2383,8 @@ def tool_edit_notebook_cell(
     )
 
 
-def tool_search_files(cwd: Path, pattern: str, path: str = ".") -> ToolResult:
+def tool_search_files(cwd: Path, pattern: str, path: str = ".",
+                      _allowed: _Allowed = None) -> ToolResult:
     try:
         base = _confine(cwd, path)
     except PermissionError as e:
@@ -2372,6 +2393,14 @@ def tool_search_files(cwd: Path, pattern: str, path: str = ".") -> ToolResult:
         return ToolResult.error(f"Path not found: {base}")
     if not base.is_dir():
         return ToolResult.error(f"Not a directory: {base}")
+    cwd_resolved = cwd.resolve()
+    fixed = re.split(r"[*?\[]", pattern, maxsplit=1)[0]
+    wild = pattern[len(fixed):]
+    place = _os_path.abspath(_os_path.join(base, _os_path.dirname(fixed) if wild else fixed))
+    if (is_unc_or_device_path(pattern) or ".." in re.split(r"[\\/]", wild)
+            or not Path(place).is_relative_to(cwd_resolved)):
+        return ToolResult.error(f"'{pattern}' resolves outside the working directory '{cwd_resolved}'. "
+                                "All file operations must stay within the project root.")
     full_pattern = str(base / pattern) if not Path(pattern).is_absolute() else pattern
     try:
         matches = set(_glob.glob(full_pattern, recursive=True))
@@ -2384,12 +2413,13 @@ def tool_search_files(cwd: Path, pattern: str, path: str = ".") -> ToolResult:
     except Exception as e:
         return ToolResult.error(str(e))
 
-    # Filter results that escaped cwd via pattern traversal (e.g. ../../etc/*)
-    cwd_resolved = cwd.resolve()
-    matches = [m for m in matches if Path(m).resolve().is_relative_to(cwd_resolved)]
+    # Filter results that lie outside cwd, reached through a link
+    there = [m for m in matches if Path(m).resolve().is_relative_to(cwd_resolved)]
+    matches = [m for m in there if not _outside(_allowed, cwd, Path(m), _os_path.isdir(m))]
+    note = _outside_note(len(there) - len(matches))
 
     if not matches:
-        return ToolResult.success("No files matched.", summary="0 matches", outcome=NOTHING)
+        return ToolResult.success("No files matched." + note, summary="0 matches", outcome=NOTHING)
 
     rel_matches = []
     for m in matches[:200]:
@@ -2404,7 +2434,7 @@ def tool_search_files(cwd: Path, pattern: str, path: str = ".") -> ToolResult:
         output += f"\n... ({len(matches) - 200} more)"
     return ToolResult(
         ok=True,
-        output=output,
+        output=output + note,
         summary=f"{len(matches)} file(s) matched '{pattern}'",
         truncated=trunc,
     )
@@ -2538,7 +2568,8 @@ def _grep_file_hits(fp: Path, rx, context: int, cap: int,
 def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
               context: int = 2, max_per_file: Optional[int] = None,
               max_output_lines: Optional[int] = None,
-              max_file_bytes: Optional[int] = None, _overlay=None) -> ToolResult:
+              max_file_bytes: Optional[int] = None, _overlay=None,
+              _allowed: _Allowed = None) -> ToolResult:
     """Search file contents with a regex pattern (pure Python, no external tools).
 
     Files are streamed line by line rather than read whole, and three classes of
@@ -2579,9 +2610,9 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
         return ToolResult.error(str(e))
 
     # ---- Pre-filter: decide what to read BEFORE reading anything ----
-    # Checks run cheapest first: name-only checks, then one stat (regular file and
-    # size), then the cwd-confinement resolve, then the binary sniff, which is the
-    # only step that opens the file.
+    # Checks run in this order: name-only checks, one stat (regular file), the
+    # cwd-confinement resolve, the scope, the size, then the binary sniff, which is
+    # the only step that opens the file.
     #
     # Confinement gates every file that is read: a traversal glob makes base.glob()
     # climb above the project root, so the resolved path is checked back inside cwd
@@ -2597,7 +2628,7 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
     prune_dirs = _SKIP_DIRS - requested
     files: list[Path] = []
     skipped_noise: set = set()
-    skipped_binary = skipped_large = skipped_localm = 0
+    skipped_binary = skipped_large = skipped_localm = left_out = 0
     guard_targets = _data_guard.protected_targets()
     for fp in candidates:
         # Noise directories are pruned by name and only below the search root, so
@@ -2615,11 +2646,14 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
             continue          # vanished or unstattable: nothing to search
         if not _stat.S_ISREG(st.st_mode):
             continue
-        if size_cap and st.st_size > size_cap:
-            skipped_large += 1
-            continue
         real = _os_path.normcase(_os_path.realpath(fp))
         if real != cwd_prefix and not real.startswith(cwd_prefix_sep):
+            continue
+        if _outside(_allowed, cwd, fp):
+            left_out += 1
+            continue
+        if size_cap and st.st_size > size_cap:
+            skipped_large += 1
             continue
         if _data_guard.protected_file(fp, targets=guard_targets):
             skipped_localm += 1
@@ -2630,7 +2664,8 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
         files.append(fp)
     if _overlay is not None:
         files.extend(f for f in _overlay.new_files(base, file_glob)
-                     if not any(part in prune_dirs for part in f.parts[base_depth:-1]))
+                     if not any(part in prune_dirs for part in f.parts[base_depth:-1])
+                     and not _outside(_allowed, cwd, f))
 
     results = []
     total_hits = 0
@@ -2709,6 +2744,7 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
                        "(raise with max_file_bytes=)")
     if reasons:
         skipped_note = ("\n[not searched: " + "; ".join(reasons) + "]")
+    skipped_note += _outside_note(left_out)
 
     if not results:
         msg = f"No matches for '{pattern}'"
@@ -2742,6 +2778,7 @@ def tool_search_replace(
     dry_run: bool = False,
     _restricted: bool = False,
     _overlay=None,
+    _allowed: _Allowed = None,
 ) -> ToolResult:
     """
     Search for *pattern* across files and replace all matches.
@@ -2761,6 +2798,8 @@ def tool_search_replace(
         ``RESTRICTED_UNWRITABLE_DIRS`` directory, in a folder such an entry
         redirects to, or with another hard link is left unchanged and listed
         in the output; when every match is such a file, the call is an error.
+    _allowed:
+        The check of the session's scope. Files it does not cover are left out and counted.
 
     A file over the ``coder_grep_max_file_bytes`` cap is not searched and is
     named in the output, whatever else the call returns.
@@ -2786,6 +2825,8 @@ def tool_search_replace(
     )
     if _overlay is not None:
         candidates = sorted({*candidates, *_overlay.new_files(cwd, glob)})
+    there = len(candidates)
+    candidates = [p for p in candidates if not _outside(_allowed, cwd, p)]
     changes: list[tuple[Path, Path, str, int, bytes]] = []  # (abs, rel, new_text, count, old_bytes)
     joins: list[str] = []       # warnings for files whose lines the replacement joined
     joined_files: set[Path] = set()
@@ -2877,12 +2918,12 @@ def tool_search_replace(
 
     # Warn about unreadable files: matches in them were skipped, not applied, so the
     # replacement may be partial.
-    unreadable_note = ""
+    unreadable_note = _outside_note(there - len(candidates))
     if unreadable:
         shown = ", ".join(unreadable[:20])
         if len(unreadable) > 20:
             shown += f", ... (+{len(unreadable) - 20} more)"
-        unreadable_note = (
+        unreadable_note += (
             f"\n[WARNING: {len(unreadable)} file(s) could not be read and were "
             f"skipped; any matches there were NOT replaced: {shown}]"
         )

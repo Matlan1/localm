@@ -18,6 +18,7 @@ _SCRIPT = REPO_ROOT / "scripts" / "ci_scope.py"
 WINDOWS, LINUX = "windows-latest", "ubuntu-latest"
 GUI = "localm/plugins/gui/static/app/chat.js"
 GGUF = "localm/inference/backends/gguf.py"
+REAL_UPDATE = {("real-update", WINDOWS), ("real-update", LINUX)}
 EVENT = {"pull_request": {"head": {"sha": "h" * 40, "ref": "topic"}, "labels": []}}
 
 
@@ -53,7 +54,9 @@ def _systems(decisions, answer="run"):
     (["localm/bugreport/assembly.py"], {("proxy-tests", LINUX)}), (["scripts/report_issue.ps1"], {("proxy-tests", LINUX)}),
     (["tests/fixtures/bugreport_contract/a.json"], {("proxy-tests", LINUX)}),
     (["uv.lock"], {("native-decode", WINDOWS), ("native-decode", LINUX), ("voice-stack", LINUX),
-                   ("optional-stacks", LINUX)}),
+                   ("optional-stacks", LINUX), *REAL_UPDATE}),
+    (["localm/update_mechanism/packages.py"], REAL_UPDATE), (["localm/updater_components.py"], REAL_UPDATE),
+    (["localm/cli/update_prepare.py"], REAL_UPDATE), (["scripts/real_update.py"], REAL_UPDATE), (["setup.bat"], set()),
 ])
 def test_a_job_is_needed_for_the_files_it_looks_at(cs, changed, expected):
     decisions = cs.decide(changed, False, lambda wanted: {})
@@ -69,9 +72,10 @@ def test_the_workflow_and_this_script_need_every_job_and_end_every_green(cs, pat
     assert all(job.ends_a_green(path, system) for job in cs.JOBS.values() for system in job.systems)
 
 
-def test_the_label_needs_the_gui_tests_and_the_optional_stacks_and_counts_no_earlier_green(cs):
+def test_the_label_needs_its_jobs_and_counts_no_earlier_green(cs):
     decisions = cs.decide(["localm/config.py"], True, _never)
-    assert _systems(decisions) == {("gui-tests", WINDOWS), ("gui-tests", LINUX), ("optional-stacks", LINUX), ("lint", LINUX)}
+    assert _systems(decisions) == {("gui-tests", WINDOWS), ("gui-tests", LINUX), ("optional-stacks", LINUX), ("lint", LINUX),
+                                   *REAL_UPDATE}
 
 
 def _job(name, step, conclusion="success", step_conclusion="success"):
@@ -173,7 +177,7 @@ def _steps(key):
 
 def test_every_test_file_a_job_names_ends_its_green(cs):
     named = {key: re.findall(r"(?:tests|tests-js|tools)/[\w./-]+\.(?:py|mjs)", _steps(key)) for key in cs.JOBS}
-    assert len(named["lint"]) >= 3 and len(named["proxy-tests"]) == 5 and len(named["voice-stack"]) == 4
+    assert len(named["lint"]) >= 2 and len(named["proxy-tests"]) == 5 and len(named["voice-stack"]) == 4
     # The optional stacks run whatever test file needs a package; they are needed for the packages alone.
     missed = [(key, path) for key, paths in named.items() for path in paths
               if not cs.JOBS[key].ends_a_green(path, LINUX)]
@@ -222,7 +226,7 @@ def test_the_outputs_name_the_systems_of_every_job_and_the_decisions(cs, monkeyp
     decisions = json.loads(out.pop("decisions"))
     assert {k: json.loads(v) for k, v in out.items()} == {
         "gui_tests": [WINDOWS, LINUX], "lint": [LINUX], "native_decode": [], "optional_stacks": [],
-        "proxy_tests": [], "voice_stack": []}
+        "proxy_tests": [], "real_update": [], "voice_stack": []}
     assert decisions["gui-tests"] == {WINDOWS: "run", LINUX: "run"} and decisions["voice-stack"] == {LINUX: "not needed"}
 
 

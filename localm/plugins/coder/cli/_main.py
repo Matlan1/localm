@@ -274,8 +274,9 @@ def _resolve_languages(work_dir: Path, languages, toolchains, ci: bool,
 @click.option("--scope",            default=None,
               help=(
                   "Restrict all file-access tools to paths matching this glob, "
-                  "e.g. 'src/**/*.py'.  Requests touching files outside the "
-                  "scope are rejected.  Does NOT confine run_shell/run_tests: "
+                  "e.g. 'src/**/*.py'.  A path outside the scope is rejected; "
+                  "searches and folder lists leave out what is outside.  Does "
+                  "NOT confine git_diff/git_log, nor run_shell/run_tests: "
                   "they start a process, which a path check cannot bound, so a "
                   "command can still reach outside the scope (the session warns "
                   "about this).  Disable those tools for a hard boundary."

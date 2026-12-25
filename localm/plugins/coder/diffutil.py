@@ -143,7 +143,7 @@ def compute_multifile_diff(cwd: Path, edits: object) -> Optional[str]:
 
 def compute_search_replace_diff(cwd: Path, pattern: str, replacement: str,
                                 glob_pattern: str = "**/*",
-                                restricted: bool = False) -> Optional[str]:
+                                restricted: bool = False, allowed=None) -> Optional[str]:
     """
     Unified diff a ``search_replace`` call would produce, concatenated over
     every file it would touch, or None when nothing would change or the
@@ -156,11 +156,11 @@ def compute_search_replace_diff(cwd: Path, pattern: str, replacement: str,
     matching pass a real apply runs (see ToolResult.changes), rather than
     re-implementing the sweep here. *restricted* applies the same filter a
     restricted session's real apply does, so the diff never covers a file
-    inside a ``.localcoder`` directory.
+    inside a ``.localcoder`` directory; *allowed* is the check of a scope, or None.
     """
     from .tools.files import tool_search_replace
     result = tool_search_replace(cwd, pattern, replacement, glob_pattern,
-                                 dry_run=True, _restricted=restricted)
+                                 dry_run=True, _restricted=restricted, _allowed=allowed)
     if not result.ok or not result.changes:
         return None
     chunks = []

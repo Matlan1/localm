@@ -38,6 +38,7 @@ export const SETTINGS_BASIC = [
   "c:keys-card",
   // Plugins
   "t:voice", "t:speed", "f:voice_stt_language", "f:voice_stt_model",
+  "f:coder_schedules",
   // Privacy & data
   "f:mode", "f:privacy_keep", "f:memory_enabled", "f:memory_auto_consolidate",
   "f:keep_diagnostics", "c:sec-privacy-data",
@@ -47,10 +48,11 @@ export const SETTINGS_BASIC = [
   "f:update_ignore_net_policy", "c:sec-bugreport",
 ];
 
-/** Items of the Basic view that show there only while their plugin is active. */
+/** Items of the Basic view that show there only while their plugins are active. */
 export const SETTINGS_BASIC_PLUGIN = {
   "f:voice_stt_language": "voice", "f:voice_stt_model": "voice",
   "f:memory_enabled": "memory", "f:memory_auto_consolidate": "memory",
+  "f:coder_schedules": "coder jobs",
 };
 
 export const SETTINGS_VIEWS = ["basic", "advanced", "custom"];
@@ -208,7 +210,7 @@ export function settingsViewHas(name, pluginOn = () => true) {
   if (_settingsViewEditing) return true;
   if (_settingsView === "custom") return _settingsTicks.has(name);
   const plugin = SETTINGS_BASIC_PLUGIN[name];
-  return SETTINGS_BASIC.includes(name) && (!plugin || pluginOn(plugin));
+  return SETTINGS_BASIC.includes(name) && (!plugin || plugin.split(" ").every(pluginOn));
 }
 
 /** The name a person reads on item *node*: the text of its heading or label

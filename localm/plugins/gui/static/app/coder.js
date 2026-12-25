@@ -10,6 +10,7 @@ import { addMessageRow, isWarnStatus, lsSetScoped, statusLabel } from "./chat.js
 import { initCoderLanguages, languageRequestFields, refreshLanguages } from "./coder-languages.js";
 import { $, authHeaders, autoGrow, chooseAsync, closeModal, confirmDanger, confirmDangerAsync, el, liveThinkText, nearBottom, openModal, readSSE, renderMarkdown, toast } from "./helpers.js";
 import { currentLanguage, hasKey, t, tn } from "./i18n.js";
+import { keepFolderAnswer, scheduleQuestion, showFolderAnswer } from "./schedule-answers.js";
 import { TOOLS, argRow, diffFiles, drawStep, foldSteps, newAnswer, newStep, newSteps, renderDiff, restOn, seen, slimArgs, stepWords, warnStep } from "./coder-steps.js";
 import { emptyState, iconEl } from "./icons.js";
 import { confirmLoadLoop, confirmLoadText, maybeRoutePeer, modelCache, modelOptionText, refreshModels, warnOnModelPick } from "./models-sidebar.js";
@@ -155,7 +156,7 @@ window.addEventListener("focus", () => {
 });
 
 // What answers on a card.
-const CARD_BUTTONS = ".confirm-card :is(.buttons, .actions) :is(button, .always-allow)";
+const CARD_BUTTONS = ":is(.confirm-card, .notice) :is(.buttons, .actions) :is(button, .always-allow)";
 
 // A press by mouse or finger on a button of a card counts only when it began on
 // a card that is not held, in a window that had the keyboard, and not as the rest
@@ -166,7 +167,7 @@ document.addEventListener("pointerdown", (e) => {
   const before = _lastPress;
   _lastPress = { at: Date.now(), x: e.clientX, y: e.clientY };
   _strayPress = !document.hasFocus()
-    || !!(e.target.closest && e.target.closest(".confirm-card.held"))
+    || !!(e.target.closest && e.target.closest(".held"))
     || (!!before && _lastPress.at - before.at < CARD_HOLD_MS
         && Math.hypot(e.clientX - before.x, e.clientY - before.y) <= SAME_SPOT_PX);
 }, true);
@@ -872,7 +873,7 @@ function renderLiveBlock(s) {
 
 // The bracketed lines the harness appends to a run's final text.
 const FINAL_NOTE_RE =
-  /(?<=^|\n)\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*|(?:tests fail|not finished|tool use not achieved|the tests did not finish|failed and is no longer there|your check|the reviewer only saw|cut off)[: ][^\n]*|the answer (?:is cut off|was held back|broke off)[^\]]*|there is no final answer|no file changed, although the task asks for a change)\]$/;
+  /(?<=^|\n)\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*|(?:tests fail|not finished|tool use not achieved|the tests did not finish|failed and is no longer there|your check|the reviewer only saw|cut off)[: ][^\n]*|the answer (?:is cut off|was held back|broke off)[^\]]*|there is no final answer|refused edits were never made[^\n]*|no scheduled job was set up|no file changed, although the task asks for a change)\]$/;
 
 /** The final text without the harness's trailing bracketed lines
  *  ("[max_turns=40 reached]", "[session record: ...]"), and those lines apart. */
@@ -897,7 +898,7 @@ function fewNames(names, marks = []) {
 /** The last line of a task from its *final* event: the name of its icon (or ""), how it
  *  ended and what about the tests, and the details. */
 export function finalLine(ev) {
-  const { red = [], cut, gone = [], weaker = [], passed, why, answer } = ev.tests || {};
+  const { red = [], cut, gone = [], weaker = [], passed, why, answer, left = [], no_job: noJob } = ev.tests || {};
   const parts = [];
   if (red.length) {
     const marks = red.flatMap((r) => {
@@ -916,12 +917,14 @@ export function finalLine(ev) {
   if (ev.ok && parts.length && weaker.length) {
     parts.push(`${parts.pop()}, ${tn("coder.final.weaker", weaker.length, { files: weaker.length > 3 ? fewNames(weaker) : new Intl.ListFormat(currentLanguage()).format(weaker) })}`);
   }
+  if (left.length) parts.push(t("coder.final.left", { places: fewNames(left) }));
+  if (noJob) parts.push(t("coder.final.noJob"));
   if (answer) parts.push(t(answer === "empty" ? "coder.final.noAnswer" : "coder.final.answerBroke"));
   if (ev.end !== "tests fail" || !parts.length) parts.unshift(t(ev.ok ? "coder.final.taskFinished" : "coder.final.taskEnded"));
   const title = parts.join(", ");
   const details = [tn("coder.final.turnsTokens", ev.turns, { turns: ev.turns, tokens: ev.total_tokens })];
   if (ev.changed_files?.length) details.unshift(t("coder.final.changed", { files: fewNames(ev.changed_files) }));
-  const unsure = !ev.ok || cut || answer || gone.length || weaker.length || (why && !passed);
+  const unsure = !ev.ok || cut || answer || left.length || noJob || gone.length || weaker.length || (why && !passed);
   return { icon: red.length ? "close" : unsure ? "warning" : passed ? "check" : "",
            title: title[0].toUpperCase() + title.slice(1), details: details.join(" · ") };
 }
@@ -1531,16 +1534,21 @@ export function handleCoderEvent(s, ev) {
       break;
     }
     case "job_port": {
-      // A background job of this session opened a port: a card that does not
-      // block the run, to keep it running or stop it.
-      if (!ev.open || !ev.job_id) break;
-      s.jobPortCards = s.jobPortCards || new Set();
-      if (s.jobPortCards.has(ev.job_id)) break;
-      s.jobPortCards.add(ev.job_id);
+      // A background job of this session opened a port or closed one: a line that
+      // does not block the run, to keep it running or stop it.
+      const shown = s.jobPortCards?.get(ev.job_id);
+      if (shown) shown.read();
+      if (shown || !ev.open || !ev.job_id) break;
+      s.jobPortCards = s.jobPortCards || new Map();
       flushAssistantBlock(s);
       const card = buildJobPortCard(s, ev);
+      s.jobPortCards.set(ev.job_id, card);
       feedAppend(s, card);
       holdCard(card);
+      break;
+    }
+    case "job_changed": {
+      s.jobPortCards?.get(ev.job_id)?.read(ev);
       break;
     }
     case "coder_schedule": {
@@ -1703,7 +1711,7 @@ export function handleCoderEvent(s, ev) {
         _applyPendingModel(s);
         if (s.info.id === coder.activeId) setCoderState("error");
       }
-      feedAppend(s, el("div", "feed-final feed-error", t("coder.event.agentError") + ev.text));
+      feedAppend(s, el("div", "feed-final feed-error", t("coder.event.agentError") + pageText(ev.text)));
       if (!ev.kept) toast(t("coder.event.agentError") + ev.text, true);
       break;
     }
@@ -2034,6 +2042,7 @@ export async function startCoderSession(opts = {}) {
   if (resume) {
     const already = _liveSessionForCwd(cwd);
     if (already) {
+      keepFolderAnswer(cwd);
       if (_sameCheckpoint(already, opts.checkpointId)) {
         const wantedModel = opts.model || $("setup-model").value.trim() || null;
         if (wantedModel && already.info.model && already.info.model !== wantedModel) {
@@ -2059,6 +2068,7 @@ export async function startCoderSession(opts = {}) {
   const startLabel = startBtn.textContent;
   startBtn.disabled = true;
   startBtn.textContent = t("coder.setup.starting");
+  await keepFolderAnswer(cwd);
   try {
     const body = {
       cwd,
@@ -2206,6 +2216,7 @@ export function coderContinueButton() {
 export async function refreshResumable() {
   const btn = coderContinueButton();
   const cwd = ($("setup-cwd")?.value || "").trim();
+  showFolderAnswer(cwd);
   if (!cwd) { btn.style.display = "none"; return; }
   try {
     const r = await fetch("/api/coder/resumable?cwd=" + encodeURIComponent(cwd),
@@ -3831,6 +3842,54 @@ export async function openCoderMemoryModal(s = activeSession()) {
   });
 }
 
+/* ---- Notices: a line of text in the conversation, with small buttons ---- */
+
+/** A notice: an icon, a title, facts beside it, small buttons in the line, and what
+ *  unfolds below them. It has no frame and never folds away. */
+function newNotice(cls) {
+  const line = el("div", `notice ${cls}`);
+  line.tabIndex = -1;
+  const icon = el("span");
+  icon.setAttribute("aria-hidden", "true");
+  const text = el("div", "notice-text");
+  const title = el("b");
+  title.setAttribute("aria-live", "polite");
+  const facts = el("span", "notice-facts");
+  const buttons = el("span", "buttons");
+  const row = el("div", "notice-row");
+  row.append(title, facts, buttons);
+  text.appendChild(row);
+  line.append(icon, text);
+  return { line, text, row, title, facts, buttons,
+           show: (name, tone) => icon.replaceChildren(iconEl(name, `ic ${tone}`)) };
+}
+
+const fact = (text) => el("span", "", text);
+
+/** Draw the buttons `[action, label, run, danger]` of the notice *n* again. The keyboard
+ *  stays on the button it was on; when that is gone, it goes to the line itself. Other
+ *  buttons than before are held, so that a second click does not press what took the place. */
+function drawButtons(n, list) {
+  const at = document.activeElement;
+  const held = n.buttons.contains(at) ? at.dataset.action : at === document.body && n.pressed;
+  n.pressed = null;
+  const before = [...n.buttons.children].map((b) => b.dataset.action).join();
+  if (before && before !== list.map(([action]) => action).join()) holdCard(n.line);
+  n.buttons.replaceChildren(...list.map(([action, label, run, danger]) => {
+    const b = el("button", danger ? "btn-secondary btn-danger" : "btn-secondary", label);
+    b.dataset.action = action;
+    b.onclick = () => run(action);
+    return b;
+  }));
+  if (held) (n.buttons.querySelector(`[data-action="${held}"]`) || n.line).focus({ preventScroll: true });
+}
+
+/** Switch the buttons of the notice *n* off while the answer *action* is on its way. */
+function sendingNotice(n, action) {
+  n.pressed = n.buttons.contains(document.activeElement) ? action : null;
+  for (const b of n.buttons.querySelectorAll("button")) b.disabled = true;
+}
+
 /* ---- Coder background shell jobs: keep, let go, stop (/api/coder/jobs) ---- */
 
 /** POST one action on the background shell job `id`: "stop", "keep" (until
@@ -3868,7 +3927,7 @@ function jobAddresses(job) {
     if (!url) continue;
     if (box.childNodes.length) box.appendChild(document.createTextNode(", "));
     if (/^https?:\/\//i.test(url)) {
-      const a = el("a", "", url);
+      const a = el("a", "", url.replace(/^http:\/\//i, ""));
       a.href = url;
       a.target = "_blank";
       a.rel = "noopener noreferrer";
@@ -3880,59 +3939,150 @@ function jobAddresses(job) {
   return box;
 }
 
-/** One running shell job's row: command, id, state pill, addresses, and the
- *  Stop / Keep running / Let it stop with its run buttons. `onDone` runs after
- *  an action took effect. `getScope`, when given, answers the scope ("job",
- *  "session" or "project") the next action applies to. */
-export function buildCoderJobRow(job, onDone, getScope) {
-  const card = el("div", "card coder-job");
-  card.dataset.jobId = job.id;
-  card.appendChild(el("div", "row", job.label || job.id));
-  const line = el("div", "sub");
-  line.appendChild(document.createTextNode(job.id + " "));
-  const kept = job.state === "running" && job.disposition === "keep";
-  const pill = el("span", "job-state " + (job.state === "running" ? "st-running" : "st-done"),
-                  job.state !== "running" ? job.state
-                    : kept ? t("coder.jobs.kept") : t("coder.jobs.running"));
-  line.appendChild(pill);
-  const addresses = jobAddresses(job);
-  if (addresses.childNodes.length) {
-    line.appendChild(document.createTextNode(" "));
-    line.appendChild(addresses);
+/** What an answer reaches: this job, later ones of the session or of the project. */
+function scopePicker() {
+  const select = el("select", "job-scope-select");
+  select.setAttribute("aria-label", t("coder.jobs.scopeLabel"));
+  for (const [value, key] of [["job", "coder.jobs.scopeJob"],
+                              ["session", "coder.jobs.scopeSession"],
+                              ["project", "coder.jobs.scopeProject"]]) {
+    const o = el("option", "", t(key));
+    o.value = value;
+    select.appendChild(o);
   }
-  card.appendChild(line);
-  card.appendChild(el("div", "sub", kept ? t("coder.jobs.keptNote") : t("coder.jobs.withRunNote")));
-  if (job.state !== "running") return card;
-  const buttons = el("div", "actions");
-  const act = async (action, btn) => {
-    for (const b of buttons.querySelectorAll("button")) b.disabled = true;
+  return select;
+}
+
+/** The line of one background job: what it is and how it stands, where it listens, how
+ *  long it runs, and its buttons. With *ev*, the event that told of it, the title says how
+ *  the server stands and the answers can reach further than this job; without it, as in the
+ *  window "Background", the title is the command. `onDone` runs after an answer. The line's
+ *  `read` asks the server for the job again. */
+function jobNotice(job, { ev = null, onDone = null, closed = () => false } = {}) {
+  const n = newNotice(ev ? "coder-job job-port-card" : "coder-job");
+  n.line.dataset.jobId = job.id;
+  const pick = ev && scopePicker();
+  const level = ev && (["session", "project"].includes(ev.level) ? ev.level : "settings");
+  let choice = ev && ev.decided;
+  let remembered = "";
+  let refused = false;
+  let turn = 0;
+  let sending = false;
+  let reading = false;
+  let again = false;
+
+  const draw = () => {
+    const running = job.state === "running";
+    const kept = running && job.disposition === "keep";
+    const left = running || job.left === undefined ? 0 : job.left;
+    const agent = job.kind === "agent";
+    const stopped = job.state === "killed" || (job.state === "failed" && !agent);
+    const state = running ? (refused ? "refused" : kept ? "kept" : "running")
+      : left !== 0 ? "left" : stopped ? "stopped" : "ended";
+    const chosen = running && choice === (kept ? "keep" : "stop");
+    const res = job.result || {};
+    const facts = [];
+    const addresses = jobAddresses(job);
+    if (running && addresses.childNodes.length) facts.push(addresses);
+    if (ev && job.label) facts.push(el("code", "", job.label));
+    if (!ev) {
+      if (agent) facts.push(t("coder.bg.agent"));
+      facts.push(job.id);
+      if (!running) facts.push(`${Math.round(job.elapsed)} s`);
+      if (state === "stopped") facts.push(t("coder.bg.stopped"));
+      else if (job.state === "failed" && agent) facts.push(t("coder.bg.failed"));
+    }
+    if (refused && running) facts.push(t("coder.jobs.noRight"));
+    else if (chosen && kept) facts.push(t(`coder.jobs.choice.${level}`));
+    else if (kept) facts.push(t("coder.jobs.untilStop"));
+    else if (running) facts.push(t("coder.jobs.withSession"));
+    if (chosen && !kept) facts.push(t(`coder.jobs.choice.${level}`));
+    if (state === "left") facts.push(left === null ? t("coder.jobs.leftUnknown") : tn("coder.jobs.left", left));
+    if (state === "ended" && res.exit_code) facts.push(t("coder.bg.exitCode", { code: res.exit_code }));
+    if (remembered) facts.push(remembered);
+    if (agent) {
+      if (res.turns !== undefined) facts.push(tn("coder.bg.turnsCount", res.turns));
+      if (res.branch) facts.push(t("coder.bg.branch", { branch: res.branch }));
+    }
+    if (!ev && job.error) facts.push(job.error);
+    if (pick && running && !refused && !chosen && !remembered) facts.push(pick);
+    const title = ev ? t(`coder.jobs.title.${state}`) : job.label || job.id;
+    if (n.title.textContent !== title) n.title.textContent = title;
+    const at = n.facts.contains(document.activeElement) && document.activeElement;
+    n.facts.replaceChildren(...facts.map((f) => (typeof f === "string" ? fact(f) : f)));
+    if (at) {
+      (n.facts.contains(at) ? at : [...n.facts.querySelectorAll("a")].find((a) => a.href === at.href)
+        || n.line).focus({ preventScroll: true });
+    }
+    const trouble = state === "left" || state === "refused";
+    n.show(trouble ? "warning" : !running ? "stop" : ev || addresses.childNodes.length ? "web" : "play",
+           trouble ? "warn" : running ? "on" : "");
+    n.line.classList.toggle("answered", !running && !left);
+    drawButtons(n, refused || agent ? [] : [
+      ...(running ? [kept ? ["unkeep", t("coder.jobs.unkeepBtn"), press]
+                          : ["keep", t("coder.jobs.keepBtn"), press]] : []),
+      ...(running || left ? [["stop", t("coder.jobs.stopBtn"), press, true]] : []),
+    ]);
+  };
+  const press = async (action) => {
+    turn += 1;
+    sending = true;
+    sendingNotice(n, action);
+    let done = false;
     try {
-      const res = await coderJobAction(job.id, action, getScope ? getScope() : "job");
-      const outcome = res && typeof res.outcome === "string" ? res.outcome : "";
-      if (action === "stop" && /^(kill FAILED|killed; )/.test(outcome)) {
-        toast(t("coder.jobs.stopFailed", { id: job.id, outcome }), true);
-      } else if (action === "stop") {
-        toast(t("coder.jobs.stopped", { id: job.id }));
+      const { answer, ...now } = await coderJobAction(job.id, action,
+        pick && pick.isConnected ? pick.value : "job");
+      job = { ...job, ...now };
+      choice = null;
+      remembered = answer && answer.remembered ? t(answer.scope === "project"
+        ? "coder.jobs.rememberedProject" : "coder.jobs.rememberedSession") : "";
+      if (answer && answer.note && !remembered) {
+        toast(t("coder.jobs.notRemembered", { note: answer.note }), true);
       }
-      if (onDone) onDone(action, res);
+      done = true;
     } catch (e) {
       toast(t("coder.jobs.actionFailed", { id: job.id }) + e.message, true);
-      for (const b of buttons.querySelectorAll("button")) b.disabled = false;
+      again = !!ev;
     }
-    return btn;
+    sending = false;
+    draw();
+    if (again) read();
+    if (done && onDone) onDone(action);
   };
-  const stop = el("button", "btn-secondary btn-danger", t("coder.jobs.stopBtn"));
-  stop.dataset.action = "stop";
-  stop.onclick = () => act("stop", stop);
-  const toggle = kept
-    ? el("button", "btn-secondary", t("coder.jobs.unkeepBtn"))
-    : el("button", "btn-primary", t("coder.jobs.keepBtn"));
-  toggle.dataset.action = kept ? "unkeep" : "keep";
-  toggle.onclick = () => act(toggle.dataset.action, toggle);
-  buttons.appendChild(toggle);
-  buttons.appendChild(stop);
-  card.appendChild(buttons);
-  return card;
+  const read = async (told = {}) => {
+    if (told.state && told.state !== "running") job = { ...job, state: told.state, left: told.left };
+    if (sending || reading) { again = true; return; }
+    if (closed()) return;
+    reading = true;
+    again = false;
+    const mine = turn;
+    try {
+      const r = await fetch(`/api/coder/jobs/${encodeURIComponent(job.id)}`, { headers: authHeaders() });
+      const now = r.ok ? await r.json() : null;
+      if (mine !== turn) again = true;
+      else {
+        refused = r.status === 403;
+        if (r.status === 404) {
+          job = { ...job, state: job.state === "running" ? "done" : job.state, left: job.left ? null : 0 };
+        }
+        else if (now && now.id === job.id) job = now;
+        draw();
+      }
+    } catch { /* what the line says stays; its buttons still work */ }
+    reading = false;
+    if (again && !sending) read();
+  };
+  n.line.read = read;
+  draw();
+  return n.line;
+}
+
+/** The line of one background job in the window "Background": see jobNotice. */
+export function buildCoderJobRow(job, onDone) {
+  const line = jobNotice(job, { onDone });
+  // Non-fatal problems the job recorded are shown, not dropped.
+  for (const w of job.warnings || []) line.lastChild.appendChild(el("div", "modal-warn", w));
+  return line;
 }
 
 /** The kept jobs on this server that are not in `exclude` (ids), rendered into
@@ -3954,101 +4104,23 @@ export async function renderKeptJobs(box, exclude, onDone) {
     return;
   }
   const kept = (data.jobs || []).filter(
-    (j) => j && j.state === "running" && j.disposition === "keep" && !exclude.has(j.id));
+    (j) => j && (j.state === "running" || j.left !== 0) && j.disposition === "keep" && !exclude.has(j.id));
   if (!kept.length) {
     box.appendChild(el("div", "sub", t("coder.jobs.noneKept")));
   }
   for (const j of kept) box.appendChild(buildCoderJobRow(j, onDone));
 }
 
-/** The card shown when a background job of this session opened a port: what
- *  listens where, and Keep running / Stop now, for this job, for this session's
- *  later jobs or always in this project. It never blocks the run, but the
- *  server keeps the session open while it waits; unanswered, the job stops when
- *  the session ends. A job already decided by the session's or the project's
- *  remembered choice says so and offers no scope. */
+/** The line shown when a background job of this session opened a port: what listens
+ *  where, and Keep running / Stop, for this job, for this session's later jobs or always
+ *  in this project. It never blocks the run, but the server keeps the session open while
+ *  it waits; unanswered, the job stops when the session ends. The job's own record, when
+ *  it can be read, replaces what the event said. */
 export function buildJobPortCard(s, ev) {
-  const card = el("div", "confirm-card job-port-card");
-  const inner = el("div", "inner");
-  const title = el("div", "title");
-  title.appendChild(el("span", "name", ev.job_id));
-  title.appendChild(document.createTextNode(" " + t("coder.jobs.listening")));
-  inner.appendChild(title);
-  const job = { id: ev.job_id, label: "", state: "running", disposition: "with_run",
-                ports: ev.url ? [{ url: ev.url }] : [] };
-  const body = el("div", "job-port-body");
-  let scopeBox = null;
-  let scopeSelect = null;
-  const getScope = () => (scopeSelect ? scopeSelect.value : "job");
-  const dropScope = () => { if (scopeBox) scopeBox.remove(); scopeBox = null; scopeSelect = null; };
-  const done = (action, res) => {
-    card.classList.add("answered");
-    dropScope();
-    body.textContent = "";
-    body.appendChild(el("div", "sub", action === "keep" ? t("coder.jobs.keptNote")
-      : action === "stop" ? t("coder.jobs.stopped", { id: ev.job_id })
-      : t("coder.jobs.withRunNote")));
-    const ans = res && res.answer;
-    if (ans && ans.remembered) {
-      body.appendChild(el("div", "sub job-remembered", t(ans.scope === "project"
-        ? "coder.jobs.rememberedProject" : "coder.jobs.rememberedSession")));
-    } else if (ans && ans.note) {
-      toast(t("coder.jobs.notRemembered", { note: ans.note }), true);
-    }
-  };
-  body.appendChild(buildCoderJobRow(job, done, getScope));
-  inner.appendChild(body);
-  if (ev.decided === "keep" || ev.decided === "stop") {
-    const level = t("coder.jobs.level." + (ev.level === "session" || ev.level === "project"
-      ? ev.level : "settings"));
-    inner.appendChild(el("div", "sub job-decided", t(ev.decided === "keep"
-      ? "coder.jobs.decidedKeep" : "coder.jobs.decidedStop", { level })));
-  } else {
-    scopeBox = el("div", "job-scope");
-    const id = `job-scope-${ev.job_id}`;
-    const label = el("label", "", t("coder.jobs.scopeLabel") + " ");
-    label.htmlFor = id;
-    scopeSelect = el("select", "job-scope-select");
-    scopeSelect.id = id;
-    for (const [value, key] of [["job", "coder.jobs.scopeJob"],
-                                ["session", "coder.jobs.scopeSession"],
-                                ["project", "coder.jobs.scopeProject"]]) {
-      const o = el("option", "", t(key));
-      o.value = value;
-      scopeSelect.appendChild(o);
-    }
-    scopeBox.appendChild(label);
-    scopeBox.appendChild(scopeSelect);
-    inner.appendChild(scopeBox);
-  }
-  card.appendChild(inner);
-  // The job's own record, when it can be read, replaces the event's view: it
-  // may be kept already (the session's or project's choice) or have ended. A
-  // key that may not use background jobs gets the banner and no buttons.
-  (async () => {
-    try {
-      const r = await fetch(`/api/coder/jobs/${encodeURIComponent(ev.job_id)}`,
-                            { headers: authHeaders() });
-      if (!r.ok) {
-        if (r.status === 404) {
-          card.classList.add("answered");
-          dropScope();
-          body.textContent = "";
-          body.appendChild(el("div", "sub", t("coder.jobs.gone", { id: ev.job_id })));
-        } else if (r.status === 403) {
-          dropScope();
-          body.textContent = "";
-          body.appendChild(el("div", "modal-warn coder-jobs-banner", t("coder.jobs.needFull")));
-        }
-        return;
-      }
-      const rec = await r.json();
-      if (s.closed || !rec || rec.id !== ev.job_id) return;
-      body.textContent = "";
-      body.appendChild(buildCoderJobRow(rec, done, getScope));
-    } catch { /* the event's view stays; its buttons still work */ }
-  })();
-  return card;
+  const line = jobNotice({ id: ev.job_id, label: "", state: "running", disposition: "with_run",
+                           ports: ev.url ? [{ url: ev.url }] : [] }, { ev, closed: () => s.closed });
+  line.read();
+  return line;
 }
 
 // The page's language for dates; English keeps the browser's own format.
@@ -4076,31 +4148,27 @@ export function scheduleText(when) {
     : tn("coder.schedule.minutes", when.minutes);
 }
 
-/** The card of a scheduled job the coder set up in this session: what will run, when
+/** The line of a scheduled job the coder set up in this session: what will run, when
  *  and with what rights, and the buttons that turn it on or off or remove it. It is
  *  drawn from what the server says about the job, read again after every click and
  *  when the window gets the focus. It never blocks the run. */
 export function buildScheduleCard(s, ev) {
   const url = `/api/coder/sessions/${s.info.id}/schedules/${encodeURIComponent(ev.job_id)}`;
-  const card = el("div", "confirm-card schedule-card");
-  card.tabIndex = -1;
-  const inner = el("div", "inner");
-  const title = el("div", "title");
-  const [before, after] = t("coder.schedule.title", { name: "\n" }).split("\n");
-  const name = el("span", "name", ev.name || ev.job_id);
-  title.append(before, name, after || "");
-  const what = el("div", "sched-what");
-  const task = el("div", "sched-task");
-  const state = el("div", "sched-state");
+  const n = newNotice("schedule-card");
+  const card = n.line;
+  n.show("clock", "info");
+  const what = el("span", "sched-what");
+  const state = el("span", "sched-state");
   state.setAttribute("aria-live", "polite");
+  const task = el("div", "sched-task");
   const problem = el("div", "modal-warn sched-problem");
-  const buttons = el("div", "buttons");
-  const details = el("details", "think-block");
-  details.appendChild(el("summary", "", t("coder.schedule.details")));
-  const lines = el("div");
-  details.appendChild(lines);
-  inner.append(title, what, task, state, problem, buttons, details);
-  card.appendChild(inner);
+  const lines = el("div", "sched-details");
+  lines.hidden = true;
+  const next = scheduleQuestion(ev.job_id, () => job.folder, readScheduleCards);
+  n.facts.append(what, state);
+  n.row.insertBefore(task, n.buttons);
+  n.row.insertBefore(problem, n.buttons);
+  n.text.append(lines, next.box);
 
   let job = null;
   let busy = false;
@@ -4114,13 +4182,34 @@ export function buildScheduleCard(s, ev) {
     return data;
   };
 
+  const unfold = (open) => {
+    lines.hidden = !open;
+    n.buttons.querySelector('[data-action="details"]')?.setAttribute("aria-expanded", String(open));
+  };
   const draw = (trouble = "", known = true) => {
     problem.textContent = trouble;
     problem.hidden = !trouble;
-    const focused = buttons.contains(document.activeElement) && document.activeElement.dataset.action;
-    buttons.textContent = "";
     lines.textContent = "";
-    details.hidden = !job || !!job.gone;
+    const there = !!job && !job.gone;
+    if (!there) lines.hidden = true;
+    const name = there ? job.name : ev.name || ev.job_id;
+    const title = job && (job.gone || job.on || job.ran_at) ? name : t("coder.schedule.title", { name });
+    if (n.title.textContent !== title) n.title.textContent = title;
+    const buttons = [];
+    if (there && known) {
+      buttons.push([job.on ? "off" : "on", t(job.on ? "coder.schedule.turnOff" : "coder.schedule.turnOn"),
+        (action) => act(action, "POST", { on: !job.on })]);
+      if (job.on && !started && job.running === null) buttons.unshift(["run", t("jobs.runNow"), runNow]);
+      buttons.push(["remove", t("coder.schedule.remove"), async (action) => {
+        if (job.ran_at && !await confirmDangerAsync(t("jobs.deleteTitle", { name: job.name }),
+          t("jobs.deleteBody"), t("coder.schedule.remove"))) return;
+        act(action, "DELETE");
+      }, true]);
+    }
+    if (there) buttons.push(["details", t("coder.schedule.details"), () => unfold(lines.hidden)]);
+    drawButtons(n, buttons);
+    unfold(!lines.hidden);
+    next.show(there ? job.answer : null);
     card.classList.toggle("answered", !!(job && job.gone));
     task.textContent = job && !job.gone
       ? t("coder.schedule.task", { text: job.task.trim().split(/\s+/).join(" ") }) : "";
@@ -4133,17 +4222,18 @@ export function buildScheduleCard(s, ev) {
       state.textContent = t("coder.schedule.removed");
       return;
     }
-    name.textContent = job.name;
     what.textContent = [scheduleText(job.when),
       t(job.programs ? "coder.schedule.programs" : "coder.schedule.files"),
       job.paid ? t("coder.schedule.paid", { provider: job.paid }) : ""].filter(Boolean).join(" ");
     if (job.on) {
       const time = job.next_run ? new Date(job.next_run * 1000).toLocaleString(dateLanguage(),
         { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "-";
-      state.textContent = t(job.ran_at ? "coder.schedule.next" : "coder.schedule.on", { time });
+      state.textContent = t(job.ran_at ? "coder.schedule.next"
+        : job.started ? "coder.schedule.started" : "coder.schedule.on", { time });
     } else {
-      state.textContent = t("coder.schedule.off")
-        + (job.stored ? "" : " " + t("coder.schedule.unsaved"));
+      state.textContent = [t("coder.schedule.off"), job.stored ? "" : t("coder.schedule.unsaved"),
+        job.why ? t(`coder.schedule.why.${job.why}`) : "",
+        job.replaces ? t("coder.schedule.replaces", { name: job.replaces }) : ""].filter(Boolean).join(" ");
     }
     clearTimeout(again);
     if (job.running !== null) {
@@ -4157,30 +4247,11 @@ export function buildScheduleCard(s, ev) {
       job.private ? t("coder.schedule.private") : ""]) {
       if (text) lines.appendChild(el("div", "", text));
     }
-    if (!known) return;
-    const add = (label, cls, action, run) => {
-      const b = el("button", cls, label);
-      b.dataset.action = action;
-      b.onclick = run;
-      buttons.appendChild(b);
-    };
-    add(t(job.on ? "coder.schedule.turnOff" : "coder.schedule.turnOn"),
-      job.on ? "btn-secondary" : "btn-primary", job.on ? "off" : "on",
-      () => act("POST", { on: !job.on }));
-    if (job.on && !started && job.running === null) {
-      add(t("jobs.runNow"), "btn-secondary", "run", runNow);
-    }
-    add(t("coder.schedule.remove"), "btn-secondary", "remove", async () => {
-      if (job.ran_at && !await confirmDangerAsync(t("jobs.deleteTitle", { name: job.name }),
-        t("jobs.deleteBody"), t("coder.schedule.remove"))) return;
-      act("DELETE");
-    });
-    if (focused) (buttons.querySelector(`[data-action="${focused}"]`) || card).focus();
   };
 
-  const act = async (method, body) => {
+  const act = async (action, method, body) => {
     busy = true;
-    for (const b of buttons.querySelectorAll("button")) b.disabled = true;
+    sendingNotice(n, action);
     try {
       job = await ask(method, body);
       draw();
@@ -4266,35 +4337,15 @@ export async function openBackgroundModal(s = activeSession()) {
     }
 
     const reopen = () => { if (!s.closed) openBackgroundModal(s); };
-    const section = (title, rows, cls) => {
+    const section = (title, rows) => {
       if (!rows.length) return;
       body.appendChild(el("h4", "media-sub-head", title));
       for (const j of rows) {
-        // A running shell job: its addresses, whether it is kept, and the
-        // keep / let go / stop buttons.
-        if (j.kind === "shell" && j.state === "running") {
-          body.appendChild(buildCoderJobRow(j, reopen));
-          continue;
-        }
-        const card = el("div", "card");
-        card.appendChild(el("div", "row", `${j.kind}  ${j.label}`));
-        const bits = [j.id, `${Math.round(j.elapsed)}s`];
-        if (j.state !== "running") bits.push(j.state);
-        const res = j.result || {};
-        if (j.kind === "shell" && res.exit_code !== undefined && res.exit_code !== null)
-          bits.push(t("coder.bg.exitCode", { code: res.exit_code }));
-        if (j.kind === "agent" && res.turns !== undefined)
-          bits.push(tn("coder.bg.turnsCount", res.turns));
-        if (res.branch) bits.push(t("coder.bg.branch", { branch: res.branch }));
-        if (j.error) bits.push(j.error);
-        card.appendChild(el("div", cls, bits.join(" · ")));
-        // Non-fatal problems the job recorded are shown, not dropped.
-        for (const w of j.warnings || []) card.appendChild(el("div", "modal-warn", w));
-        body.appendChild(card);
+        body.appendChild(buildCoderJobRow(j, reopen));
       }
     };
-    section(t("coder.bg.runningHeading"), running, "sub");
-    section(t("coder.bg.finishedHeading"), done, "sub");
+    section(t("coder.bg.runningHeading"), running);
+    section(t("coder.bg.finishedHeading"), done);
 
     // Kept jobs of every session and terminal run on this server, which run
     // until localm stops. A session whose key runs no commands gets the banner.
