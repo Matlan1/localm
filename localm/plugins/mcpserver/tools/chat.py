@@ -172,19 +172,6 @@ def _named_embedding_path(model: Optional[str]) -> Optional[str]:
     return reranker.named_embedding_path(name, entry) or _CONFIGURED_EMBEDDER
 
 
-def _registered_embedding_model() -> bool:
-    """True when the registry holds an entry of model type 'embedding'; False
-    when the registry cannot be read."""
-    try:
-        from localm.config import load_registry
-        return any(isinstance(e, dict) and e.get("model_type") == "embedding"
-                   for e in load_registry().values())
-    except Exception as e:
-        from localm.debuglog import logger
-        logger.debug("mcp: registered-embedding probe failed: %s", e)
-        return False
-
-
 def build(engines: EngineCache) -> dict[str, dict]:
     """``chat`` and ``embed``, both served from *engines*, and ``rerank``,
     served by the reranker model."""
@@ -249,6 +236,12 @@ def build(engines: EngineCache) -> dict[str, dict]:
         try:
             with _quiet_stdout():
                 named_path = _named_embedding_path(args.get("model"))
+                if named_path is None and not (args.get("model") or "").strip():
+                    try:
+                        engines.resolve_model(None)
+                    except ValueError:
+                        # No chat model to ask: the configured embedder answers.
+                        named_path = _CONFIGURED_EMBEDDER
         except reranker.RerankerModelError as e:
             return _text_result(str(e), is_error=True)
         if named_path is not None:
@@ -260,7 +253,7 @@ def build(engines: EngineCache) -> dict[str, dict]:
                         if vecs is None:
                             return _text_result(
                                 f"Embedding model unavailable ({last_error() or 'not installed'}). "
-                                "Run 'localm setup-embeddings'.", is_error=True)
+                                "Call setup_embeddings first.", is_error=True)
                     else:
                         vecs = reranker.embed(named_path, texts)
             except (reranker.RerankerUnavailableError, PretokenizerUnsafeInputError,

@@ -474,11 +474,13 @@ def build(engines: EngineCache, coder_shell: bool = False,
             # api_url sanitize_comfy_url permits to be a LAN or public host on
             # plaintext http, so it is read-AND-TRANSMIT and the data dir is the
             # wrong boundary for it. Same policy the image/video HTTP routes use
-            # (uploads inbox + the generated-media galleries), via the non-HTTP
+            # (uploads inbox + the generated-media galleries) plus this tool's own
+            # output folder, via the non-HTTP
             # entry point so a refusal becomes an error REPLY here rather than an
             # HTTPException escaping the stdio handler. InputImageRefused is a
             # ValueError, so the existing except catches it.
-            input_p = (_media_paths.check_input_image(args["input_image"])
+            input_p = (_media_paths.check_input_image(args["input_image"],
+                                                      extra_dirs=(_MCP_IMAGES_DIR,))
                        if args.get("input_image") else None)
         except ValueError as e:
             return _text_result(str(e), is_error=True)

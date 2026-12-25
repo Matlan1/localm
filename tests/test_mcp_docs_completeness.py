@@ -26,7 +26,6 @@ def _all_tools(monkeypatch) -> dict:
     _memory_available and tests/test_config_admin_gating.py's build_tools
     call shape."""
     import localm.plugins.mcpserver.server as srv
-    monkeypatch.setattr(srv, "_backend_can_embed", lambda *a, **k: True)
     monkeypatch.setattr(srv, "_coder_available", lambda: True)
     monkeypatch.setattr(srv, "_memory_available", lambda: True)
     engines = EngineCache(default_model=None, engine_factory=lambda *a, **k: None)
