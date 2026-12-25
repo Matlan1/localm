@@ -279,6 +279,32 @@ def test_an_edit_without_a_line_of_its_own(tmp_path, text, old, new, line):
     assert _open(tmp_path, edit, X, then=[("m.py", old, new)]) == []
 
 
+GROWN = {"path": "m.py", "old": "def f(x):\n    return x", "new": "def f(x):\n    return x or 0"}
+
+
+@pytest.mark.parametrize("text", [
+    "def f(x):\n    return x or 1\n", "def f(x):\n    return x.value\n", "def f(x):\n    y = 1; return x\n"])
+def test_a_line_that_has_grown_is_no_old_line(tmp_path, text):
+    (tmp_path / "m.py").write_text("def f(x):\n    return x\n", encoding="utf-8")
+    kept = refused_edits(tmp_path, [GROWN, X])
+    assert [tuple(p)[:3] for p in open_places(tmp_path, kept)] == [("m.py", 2, "return x")]
+    (tmp_path / "m.py").write_text(text, encoding="utf-8")
+    assert open_places(tmp_path, kept) == []
+
+
+def test_a_long_line_is_cut_in_the_question_only(tmp_path):
+    (tmp_path / "m.py").write_text("y" * 150 + "\n", encoding="utf-8")
+    left = open_places(tmp_path, refused_edits(tmp_path, [{"path": "m.py", "old": "y" * 150, "new": "z"}, X]))
+    assert left[0].text == "y" * 150 and f": {'y' * 100}...\n" in question([Source("One:", left)])
+
+
+def test_an_edit_inside_a_line_is_looked_for_inside_lines(tmp_path):
+    (tmp_path / "m.py").write_text("go(total, 1)\n", encoding="utf-8")
+    kept = refused_edits(tmp_path, [{"path": "m.py", "old": "total", "new": "summe"}, X])
+    (tmp_path / "m.py").write_text("go(total, 2, 3)\n", encoding="utf-8")
+    assert [tuple(p)[:3] for p in open_places(tmp_path, kept)] == [("m.py", 1, "total")]
+
+
 @pytest.mark.parametrize("made, still", [
     ({"path": "m.py", "old": "a()", "new": "z()"}, 0), ({"path": "m.py", "old": "# call\na()", "new": "a()"}, 0),
     ({"path": "n.py", "old": "a()", "new": "z()"}, 1), ({"path": "m.py", "old": "b()", "new": "z()"}, 1)],

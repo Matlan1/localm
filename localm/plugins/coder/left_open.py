@@ -33,12 +33,13 @@ class RefusedEdit(NamedTuple):
     """An edit that was not made: *old* is the text of the file it would replace, which stood
     there *times* times, or the text it looks for when the file has none (0). *gone* are the
     lines it takes away, *added* those it adds when it takes none away, each with how often
-    it stood in the file then."""
+    it stood in the file then. *find* and those in *gone*: see :func:`_as_found`."""
     path: str
     old: str
     new: str
     times: int
-    gone: dict[str, int]
+    find: tuple[re.Pattern, bool]
+    gone: dict[str, tuple[int, tuple[re.Pattern, bool]]]
     added: dict[str, int]
 
 
@@ -47,12 +48,31 @@ def _lines(text: str) -> list[str]:
     return [ln.strip() for ln in text.splitlines() if re.search(r"\w", ln)]
 
 
-def _pattern(line: str) -> re.Pattern:
-    """*line* with any white space between its words, never inside a longer word."""
+def _words(line: str) -> str:
+    """The pattern of *line* with any white space between its words, never inside a longer word."""
     first, *rest = map(re.escape, line.split())
     # The look-behind stands after the first word: a pattern that begins with plain text is found faster.
-    return re.compile(first + (rf"(?<!\w{first})" if re.match(r"\w", line) else "")
-                      + "".join(rf"\s+{word}" for word in rest) + (r"(?!\w)" if re.search(r"\w\Z", line) else ""))
+    return (first + (rf"(?<!\w{first})" if re.match(r"\w", line) else "")
+            + "".join(rf"\s+{word}" for word in rest) + (r"(?!\w)" if re.search(r"\w\Z", line) else ""))
+
+
+def _starts_line(text: str, at: int) -> bool:
+    return not text[max(0, at - 300):at].rsplit("\n", 1)[-1].strip()
+
+
+def _as_found(text: str, pattern: str, start: int = 0) -> tuple[re.Pattern, bool]:
+    """The search for *pattern*, only at the end of a line where it stands at one in *text*, at
+    its first place from *start* on, and whether it begins a line there, white space aside."""
+    plain = re.compile(pattern)
+    at = plain.search(text, start) or plain.search(text)
+    if at and at[0][-1:] != "\n" and re.compile(r"[ \t]*$", re.M).match(text, at.end()):
+        plain = re.compile(pattern + r"(?=[ \t]*$)", re.M)
+    return plain, bool(at and _starts_line(text, at.start()))
+
+
+def _places(text: str, find: tuple[re.Pattern, bool]) -> list[int]:
+    """Where *find*, one of :func:`_as_found`, stands in *text*."""
+    return [at.start() for at in find[0].finditer(text) if not find[1] or _starts_line(text, at.start())]
 
 
 def _without(text: str, old: str, new: list[str]) -> str:
@@ -95,12 +115,16 @@ def refused_edits(cwd: Path, edits: Any) -> dict[tuple[str, str], RefusedEdit]:
             continue
         place = _resolve_edit(text, old)
         there = text[place[0]:place[1]] if place else old
-        times = _without(text, there, [new]).count(there)
+        rest = _without(text, there, [new])
+        find = _as_found(rest, re.escape(there))
+        times, gone = len(_places(rest, find)), {}
         before, after = _lines(old), _lines(new)
-        gone = {ln: len(_pattern(ln).findall(_without(text, ln, after))) for ln in before if ln not in after}
-        added = {} if gone else {ln: len(_pattern(ln).findall(text)) for ln in after if ln not in before}
-        if times or any(gone.values()) or added and before:
-            found[name, old] = RefusedEdit(name, there, new, times, {ln: n for ln, n in gone.items() if times or n}, added)
+        for ln in (ln for ln in before if ln not in after):
+            rest = _without(text, ln, after)
+            gone[ln] = len(_places(rest, at := _as_found(rest, _words(ln), place[0] if place else 0))), at
+        added = {} if gone else {ln: len(re.findall(_words(ln), text)) for ln in after if ln not in before}
+        if times or any(n for n, _at in gone.values()) or added and before:
+            found[name, old] = RefusedEdit(name, there, new, times, find, gone, added)
     return found
 
 
@@ -122,27 +146,22 @@ def open_places(cwd: Path, edits: dict[tuple[str, str], RefusedEdit]) -> list[Pl
         text = texts[edit.path]
         if text is None:
             continue
-        rest = _without(text, edit.old, [edit.new])
-        now = rest.count(edit.old) if edit.times else 0
-        whole = 0 < edit.times <= now
-        if edit.times and not whole and (now or not edit.gone):
+        spots = _places(_without(text, edit.old, [edit.new]), edit.find) if edit.times else []
+        whole = 0 < edit.times <= len(spots)
+        if edit.times and not whole and (spots or not edit.gone):
             continue
-        before, after = _lines(edit.old), _lines(edit.new)
-        near = _pattern(before[0]).search(text) if before and not whole else None
-        start = rest.index(edit.old) if whole else near.start() if near else 0
-
-        def add(line: str, sure: bool = True, says: str = "", text=text, start=start, path=edit.path) -> None:
-            at = _pattern(line).search(text, start) or _pattern(line).search(text) if sure and line else None
-            shown = line if len(line) <= _SHOWN else line[:_SHOWN - 3] + "..."
-            found[Place(path, text.count("\n", 0, at.start() if at else start) + 1, says + shown, sure)] = None
-        for line, then in edit.gone.items():
-            if whole or len(_pattern(line).findall(_without(text, line, after))) >= then:
-                add(line)
-        for line, then in edit.added.items():
-            if len(_pattern(line).findall(text)) <= then:
-                add(line, False, "not added: ")
+        before, after, left = _lines(edit.old), _lines(edit.new), []
+        near = re.search(_words(before[0]), text) if before and not whole else None
+        start = spots[0] if whole else near.start() if near else 0
+        for line, (then, find) in edit.gone.items():
+            at = _places(_without(text, line, after), find)
+            if whole or len(at) >= then > 0:
+                left.append((line, next((n for n in at if n >= start), at[0] if at else start), True))
+        left += [(f"not added: {line}", start, False) for line, then in edit.added.items()
+                 if len(re.findall(_words(line), text)) <= then]
         if whole and not edit.gone and not edit.added:
-            add(before[0] if before else "")
+            left.append((before[0] if before else "", start, True))
+        found.update({Place(edit.path, text.count("\n", 0, at) + 1, line, sure): None for line, at, sure in left})
     return list(found)
 
 
@@ -155,8 +174,8 @@ def question(sources: list[Source]) -> str:
         fresh = [p for p in places if (p.path, p.line) not in seen]
         seen.update((p.path, p.line) for p in fresh)
         if fresh:
-            parts += [says, *(f"- {p.path}" + (f" line {p.line}" if p.line else "") + (f": {p.text}" if p.text else "")
-                              for p in fresh[:MOST_PLACES])]
+            parts += [says, *(f"- {p.path}" + (f" line {p.line}" if p.line else "") + (f": {p.text[:_SHOWN]}" if p.text else "")
+                              + ("..." if len(p.text) > _SHOWN else "") for p in fresh[:MOST_PLACES])]
         if len(fresh) > MOST_PLACES:
             parts.append(f"- and {len(fresh) - MOST_PLACES} more")
     return "\n".join([*parts, "Do this now. If the task is done without it, begin your reply with [not needed] and "
