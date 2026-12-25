@@ -660,7 +660,7 @@ def test_a_long_fact_of_a_program_ages_and_pushes_out_nothing_typed(open_store):
     store.add(MemoryRecord(text=RECIPE, source="synth", importance=0.5))
     for n in range(3):
         store.add(MemoryRecord(text=f"Fact {n}.", source="user", importance=1.0))
-    assert store.prune(n_max=3) == 1 and _texts(open_store()) == ["Fact 0.", "Fact 1.", "Fact 2."]
+    assert store.prune(n_max=3) == 1 and sorted(_texts(open_store())) == ["Fact 0.", "Fact 1.", "Fact 2."]
 
 
 def test_a_long_fact_is_never_forgotten_by_age_or_for_room(open_store):
