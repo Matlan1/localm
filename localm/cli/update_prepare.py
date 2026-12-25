@@ -296,6 +296,7 @@ def _prepare_browser(root: Path, update_id: str, say: Say) -> str:
     from localm import updater_handoff
     from localm.browser import provision
     from localm.config import load_config
+    from localm.jobmanager import _terminate_process_tree
     from localm.update_mechanism import mover
     python = root / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     try:
@@ -303,7 +304,7 @@ def _prepare_browser(root: Path, update_id: str, say: Say) -> str:
             return ""
         begun = (mover.work_folder(root, update_id) / "applier").stat().st_ctime
         left = updater_handoff.CHECK_S - (time.time() - begun) - 120
-        why = provision.bring_along(str(python), time_left=left, say=say)
+        why = provision.bring_along(str(python), time_left=left, say=say, kill=_terminate_process_tree)
     except Exception as e:  # noqa: BLE001 - the update goes on without the browser
         logger.warning("could not prepare the browser of the new version", exc_info=True)
         why = f"{type(e).__name__}: {e}"

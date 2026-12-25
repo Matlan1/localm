@@ -651,7 +651,7 @@ def test_the_installed_playwright_is_asked_through_its_own_interpreter(monkeypat
 
 @pytest.mark.parametrize("engine, why, note", [("bundled", "", False), ("bundled", "no line", True), ("system", "no line", False)])
 def test_an_update_goes_on_without_the_browser_and_says_so(monkeypatch, tmp_path, engine, why, note):
-    from localm import config
+    from localm import config, jobmanager
     from localm.cli import update_prepare
     from localm.update_mechanism import mover
     python = tmp_path / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
@@ -661,12 +661,13 @@ def test_an_update_goes_on_without_the_browser_and_says_so(monkeypatch, tmp_path
     asked = []
     monkeypatch.setattr(config, "load_config", lambda: {"browser_engine": engine})
     monkeypatch.setattr(bprovision, "bring_along",
-                        lambda installed, *, time_left, say: asked.append((installed, time_left)) or why)
+                        lambda installed, *, time_left, say, kill: asked.append((installed, time_left, kill)) or why)
     said = update_prepare._prepare_browser(tmp_path, "one", print)
     assert bool(said) is note and (not note or ("no line" in said and "Download browser button" in said))
     assert len(asked) == (engine == "bundled")
     if asked:
         assert asked[0][0] == str(python) and 3000 < asked[0][1] <= 3480
+        assert asked[0][2] is jobmanager._terminate_process_tree
 
 
 def test_a_fault_while_fetching_the_browser_does_not_stop_the_update(monkeypatch, tmp_path):

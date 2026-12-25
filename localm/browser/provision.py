@@ -329,10 +329,12 @@ def install_chromium(*, force: bool = False,
     return ProvisionResult(
         ok=True, message=f"Chromium installed at {chromium_executable_path()}.")
 
-def bring_along(installed_python: str, *, time_left: float, say: Callable[[str], None]) -> str:
+def bring_along(installed_python: str, *, time_left: float, say: Callable[[str], None],
+                kill: Callable[[subprocess.Popen], None] = subprocess.Popen.kill) -> str:
     """For an update, run by the new version's interpreter: when the browser that the
     playwright of *installed_python* drives is there, fetch the one this interpreter's
-    playwright drives, beside it, in at most *time_left* seconds. The installed one stays;
+    playwright drives, beside it, in at most *time_left* seconds (*kill* ends an installer that
+    takes longer). The installed one stays;
     builds older than it are removed first, as playwright's installer does. Returns why
     the new one is not there, "" when it is or none is wanted."""
     installed = launch_build_locations(installed_python)
@@ -344,7 +346,6 @@ def bring_along(installed_python: str, *, time_left: float, say: Callable[[str],
     if not download_allowed():
         return "network access is off"
     from localm.install_manifest import _tree_size, human_size
-    from localm.jobmanager import _terminate_process_tree as kill
     size = sum(_tree_size(folder)[0] for folder in installed.values())
     install = ("playwright", "install", "chromium")
     if time_left < 120:
