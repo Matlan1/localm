@@ -36,8 +36,9 @@ class _FakeAgent:
         self.typed: list = []
         self.met = 0
 
-    def goal_met(self) -> None:
+    def goal_met(self, response: str, command: str) -> str:
         self.met += 1
+        return response
 
     def goal_missed(self, response: str, said: str, tests: bool) -> str:
         self.missed = (said, tests)

@@ -529,7 +529,7 @@ def tool_run_shell(
         summary=f"$ {command[:60]}  [{status}]",
         truncated=trunc,
         tests_state=state if said else "",
-        test_output=combined if runs_tests(command) else "",
+        test_output=combined,
         shown=f"{said}\n\n{shown}".strip(),
         **facts,
     )
@@ -868,7 +868,7 @@ def tool_check_shell_job(cwd: Path, job_id: str, _owner: str | None = None,
     command = str(st.get("label") or "")
     result = ToolResult(ok=ok, output=output, summary=summary, truncated=trunc,
                         shown=st["shown"], **_job_facts(st, runs_tests(command)))
-    if (st["state"] not in ("running", "killed") and runs_tests(command)
+    if (st["state"] not in ("running", "killed")
             and (st["result"] or {}).get("exit_code") is not None):
         out, err, _dropped = job.output()
         result.test_command, result.test_output = command, _job_text(out, err)

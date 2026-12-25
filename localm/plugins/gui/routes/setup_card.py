@@ -140,6 +140,7 @@ def register(app: FastAPI, ctx) -> None:
             needed, owner = seen.get("needed"), hs.caller_is_operator(request)
             return {"owner": owner, "judged": state["look"] is not None,
                     "card": seen.get("card"), "later": state["later"] or seen.get("later", False), "needed": needed,
+                    "driver": seen.get("driver", ""),
                     "running": {**{k: progress.get(k) for k in ("part", "number", "of")},
                                 "log": show(_log(job)) if owner else ""} if job else None,
                     "ready": card_setup.ready() if needed and not job else [],
@@ -163,8 +164,8 @@ def register(app: FastAPI, ctx) -> None:
                     _command("--later")
                     state["look"] = None
                     with lock:
-                        if going() is None and (card_setup.read().get("last") or {}).get("status") == "failed":
-                            card_setup.discard()
+                        if going() is None:
+                            card_setup.forget_failure()
                 return {"status": "later"}
             seen = state["look"]
             if not (seen or body.restart or going()):

@@ -50,10 +50,12 @@ def _gpu_refusal(fmt: str) -> Optional[str]:
     """The sentence refusing a load on a machine whose GPUs include no NVIDIA
     one, or None when an NVIDIA GPU was found or the GPU probe could not run
     (the worker then checks CUDA itself)."""
-    from localm.hwdetect import detect
+    from localm.hwdetect import detect, driver_missing
     found = detect()
     if "nvidia" in found.vendors or found.gpu_state == "unknown":
         return None
+    if "nvidia" in found.driverless:
+        return driver_missing(found)
     names = [str(_VENDOR_NAMES.get(v, v)) for v in found.vendors]
     if not names:
         have = "no GPU"
