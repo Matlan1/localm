@@ -194,7 +194,7 @@ QUERIES = {
     "python": Queries(_named("function_definition", "class_definition"), """
 (module (expression_statement (assignment left:(identifier) @name) @t))
 (class_definition body:(block (expression_statement (assignment left:(identifier) @name) @t)))
-""", "(call function:(_) @f)", also=("private",), traits="modules", gives=r"^\s*self\.@\s*(?::[^=\n]+)?=(?!=)|^\w+\.@\s*=(?!=)|^[ \t]*(?:[\w, ]*,\s*)?@\s*(?:,[\w, ]*)?=(?!=)"),
+""", "(call function:(_) @f)", also=("private",), traits="modules", gives=r"\bself\.@\s*(?::[^=\n]+)?=(?!=)|^\w+\.@\s*=(?!=)|^[ \t]*(?:[\w, ]*,\s*)?@\s*(?:,[\w, ]*)?=(?!=)"),
     "ruby": Queries(_named("class", "module", "method", "singleton_method", "alias") + """
 (assignment left:(constant) @name right:(call method:(identifier) @m) (#eq? @m "new")) @t
 (call method:(identifier) @m arguments:(argument_list (simple_symbol) @name)

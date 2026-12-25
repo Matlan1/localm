@@ -62,7 +62,7 @@ _DESCRIBES = re.compile(r"staticmethod|classmethod|(?:cached_)?property|setter|g
                         r"|available|discardableresult|mainactor|flags|safevarargs|functionalinterface", re.I)
 _CLASS_LIKE = re.compile(r"^(?:class|struct|impl|object|interface|enum|trait|protocol|record)\w*(?<!body)(?<!list)$|_type_defn$")
 # A header that is C++ and no C.
-_CPP = re.compile(rb"^\s*(?:class|namespace|template|public|private|protected|using)\b[^=\n]*[{<:;]|^\s*(?:class|namespace)\s+\w+", re.M)
+_CPP = re.compile(rb"^[ \t]*(?:class|namespace|template|public|private|protected|using)\b[^=\n]*[{<:;]|^[ \t]*(?:class|namespace)[ \t]+\w+", re.M)
 # A declaration that only its own body can use.
 _FUNCTION = re.compile(r"function|method|constructor|arrow|lambda|^init_declaration$|^func")
 # What gives a value to the name that stands first in it.
@@ -77,7 +77,7 @@ _FIRST = ("name", "pattern", "left", "declarator", "bound_identifier", "paramete
 # What a C or C++ function cannot be declared in.
 _INSIDE = re.compile(r"_statement$|^else_clause$")
 # A module of Ruby or a trait of PHP that a class takes in, looked for in the first bytes of its body.
-_MIXED = re.compile(rb"^\s*(?:include|extend|prepend|use)[ \t]+([A-Z\\][\w:\\, ]*)\s*[;\n{]", re.M)
+_MIXED = re.compile(rb"^[ \t]*(?:include|extend|prepend|use)[ \t]+([A-Z\\][\w:\\, ]*)\s*[;\n{]", re.M)
 # What a type of F# takes over or implements, looked for there as well.
 _TAKES = re.compile(rb"^\s*(?:inherit|interface(?=[^\n{]*\bwith\b))[ \t]+([\w.]+)", re.M)
 _BODY = 20_000

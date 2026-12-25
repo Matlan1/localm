@@ -36,7 +36,7 @@ _IMPORTS = {True: re.compile(r"^[ \t]*from[ \t]+(?P<of>[.\w]+)[ \t]+import[ \t]+
             False: re.compile(r"\b(?:import|export)\s+(?:type\s+)?(?P<what>[\w$*{},\s]{1,4000}?)\s*from\s*['\"](?P<of>[^'\"\n]+)"
                               r"|\b(?:const|let|var)\s+(?P<all>[\w$]+|\{[^}]*\})\s*=\s*(?:await\s+)?(?:require|import)\(\s*['\"](?P<at>[^'\"\n]+)")}
 _OPEN = re.compile(r"__getattr__|method_missing|\b__call\b|\b__get\b|\[ObservableProperty|\bpub\s+use\b[^;]{0,200}\*|@(?:Getter|Setter|Data|Value)\b"
-                   r"|^\s*\*?(?:\w+\.)?[A-Z]\w*[ \t]*$", re.M)
+                   r"|^[ \t]*\*?(?:\w+\.)?[A-Z]\w*[ \t]*$", re.M)
 
 
 class Spot(NamedTuple):
@@ -335,7 +335,7 @@ def look(found: list[Gone], files: Files, came: set[tuple[str, str, str]], late:
             if imports or not one.owner:
                 foreign = any(one.owner in (*each.names, *each.names.values()) and each not in ours for each in imports)
             else:
-                taken = re.search(rb"^\s*(?:import|using|use)\b[^\n;]*\b" + re.escape(one.owner.encode()) + rb"\b", data, re.M)
+                taken = re.search(rb"^[ \t]*(?:import|using|use)\b[^\n;]*\b" + re.escape(one.owner.encode()) + rb"\b", data, re.M)
                 foreign = taken is not None and not re.search(rf"\b{re.escape(one.package or Path(one.path).stem)}\b", taken.group().decode("utf-8", "replace"))
             try:
                 near = path in known or one in close and _names_one(data, ending, one.labels, late)
@@ -352,7 +352,7 @@ def look(found: list[Gone], files: Files, came: set[tuple[str, str, str]], late:
             shadowed = any(re.search(rb"[(,]\s*[*&]?" + re.escape(word.encode()) + rb"\s*(?:[,:)=]|\s[\w*&\[])"
                                      rb"|(?<![\w.])" + re.escape(word.encode()) + rb"\s*:?=(?!=)|\bfor\s+" + re.escape(word.encode()) + rb"\b", data) for word in holders)
             keyed = path != one.path and any(use.binds == "pair" for use in places)     # an object here has a key of that name
-            held = [] if re.search(rb"[^\n]{4000}", data) else sorted({use.before for use in places if use.before and one.owner} - {"this", "self", *one.exact})[:_HELD]
+            held = [] if re.search(rb"[^\n]{4000}", data) else sorted({use.before for use in places if use.before and one.owner} - {"this", "self"})[:_HELD]
             about = _Here(near, own, code, bool(bound) or shadowed, foreign, linked, called, strange, {word: _types(data, word, path) for word in held})
             for use in places:
                 deep = not use.before and use.kind in (uses.OTHER, uses.CALLED) and not use.binds and any(
