@@ -31,7 +31,7 @@ import re
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, Iterable, Optional
 
 from localm.jsonl import UNDECODED_BYTE, read_lines, split_jsonl
 from localm.rag import BM25
@@ -160,6 +160,9 @@ FORMAT_VERSION = 1
 
 # ---- bounds (DoS / poisoning / bloat) ------------------------------------- #
 MAX_TEXT_LEN = 500          # per-record text cap; a longer text is refused
+
+#: Vector files an older version made for the archive and for the pending corrections.
+SIDECAR_VECTORS = (".forgotten.vec.json", ".corrections.vec.json")
 
 N_MAX = 256                 # records per namespace; prune evicts the weakest
 K_CAP = 32                  # hard ceiling on a recall k
@@ -626,6 +629,21 @@ class MemoryStore:
     def _vec_file(self) -> Path:
         return self._file.with_suffix(".vec.json")
 
+    def _leftovers(self) -> list[Path]:
+        """Files of this namespace that nothing reads any more: the vectors of the
+        archive and the corrections, and temporary files of a write that was cut off."""
+        vectors = [self._file.with_suffix(suffix) for suffix in SIDECAR_VECTORS]
+        return [*(p for p in vectors if p.is_file()), *self._file.parent.glob(f"{self._file.stem}.*.tmp")]
+
+    def _remove(self, paths: Iterable[Path]) -> None:
+        """Delete *paths*; one that cannot be deleted is logged and the others still go."""
+        for path in paths:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                from localm.debuglog import logger as _dbg
+                _dbg.warning("memory store %s: could not delete %s (%s)", self._file, path, exc)
+
     def _load(self) -> None:
         self._records = []
         self._telling_of: dict[str, frozenset] = {}
@@ -867,6 +885,8 @@ class MemoryStore:
             return rec
 
     def delete(self, mem_id: str, *, save: bool = True) -> bool:
+        """Drop the record *mem_id*, and with it the temporary files of a write of this
+        namespace that was cut off, which can hold its text. False when there is none."""
         with self._wlock('a delete'):
             if save:
                 self._load()
@@ -877,6 +897,7 @@ class MemoryStore:
             removed = len(self._records) != before
             if removed and save:
                 self._save()
+                self._remove(self._file.parent.glob(f"{self._file.name}.*.tmp"))
             return removed
 
     def clear(self, *, include_forgotten: bool = False) -> None:
@@ -907,11 +928,12 @@ class MemoryStore:
                 self._forgotten_file().unlink(missing_ok=True)
                 self._corrections_file().unlink(missing_ok=True)
                 self._dismissed_file().unlink(missing_ok=True)
+            self._remove(self._leftovers())
 
     def remnants(self) -> list[str]:
         """Names of the parts of this namespace that still hold something on
         disk: any of "live records", "unreadable record lines", "forgotten
-        archive", "pending corrections", "dismissed corrections". Empty means
+        archive", "leftover files", "pending corrections", "dismissed corrections". Empty means
         genuinely nothing
         remains.
 
@@ -928,6 +950,8 @@ class MemoryStore:
             out.append("unreadable record lines")
         if self._forgotten_file().is_file():
             out.append("forgotten archive")
+        if self._leftovers():
+            out.append("leftover files")
         if self._corrections_file().is_file():
             out.append("pending corrections")
         if self._dismissed_file().is_file():

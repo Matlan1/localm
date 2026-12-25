@@ -120,6 +120,6 @@ def test_comfy_upload_with_a_hostile_reply_raises_value_error(doc, tmp_path):
     from localm.media import comfy_client
     image = tmp_path / "in.png"
     image.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 64)
-    with serve({"/upload/image": doc}) as base:
+    with serve({"/api/upload/image": doc}) as base:
         with pytest.raises(ValueError):
             comfy_client._upload_image(image, base)

@@ -2239,6 +2239,8 @@ def register(host) -> None:
     # fresh via _live_engine() at every use site, so a later model switch is picked up
     # rather than pinned to whatever was loaded at register() time.
     _HOST = host
+    from localm.memory.backfill import drop_sidecar_vectors
+    drop_sidecar_vectors(_memory_root())
 
 
 def unregister() -> None:

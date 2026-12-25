@@ -21,13 +21,26 @@ def _namespaces(root: Path):
     """Every namespace store file under *root*.
 
     Layout is ``<root>/<agent>/<ns_hash>.jsonl`` (see store.namespace_file). The
-    sidecars that live beside a store - the episodic watermark, the forgotten
-    archive, the pending corrections - are JSON, not JSONL, so matching the
-    store extension excludes them by construction.
+    files that live beside a store have a second part in their name
+    (``<ns_hash>.forgotten.jsonl``, ``<ns_hash>.corrections.jsonl``) and are none.
     """
     if not root.is_dir():
         return []
-    return sorted(root.glob("*/*.jsonl"))
+    return sorted(p for p in root.glob("*/*.jsonl") if "." not in p.stem)
+
+
+def drop_sidecar_vectors(root: Path) -> None:
+    """Delete the vector files older versions made for the archives of dropped facts
+    and for the pending corrections under *root*. Never raises; a file that cannot be
+    deleted is logged."""
+    from localm.memory.store import SIDECAR_VECTORS
+    for suffix in SIDECAR_VECTORS:
+        for path in root.glob(f"*/*{suffix}"):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as e:
+                from localm.debuglog import logger as _dbg
+                _dbg.warning("memory: could not delete the leftover file %s (%s)", path.name, e)
 
 
 def backfill_all(root: Path, embed_fn: Optional[Callable], *,
@@ -49,6 +62,7 @@ def backfill_all(root: Path, embed_fn: Optional[Callable], *,
 
     from localm.memory.store import MemoryStore
 
+    drop_sidecar_vectors(root)
     embedded = 0
     remaining = 0
     unreadable = 0

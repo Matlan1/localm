@@ -63,7 +63,7 @@ def comfy(tmp_path):
         def do_GET(self):
             url = urllib.parse.urlparse(self.path)
             query = dict(urllib.parse.parse_qsl(url.query))
-            if url.path == "/view":
+            if url.path == "/api/view":
                 path = (state.output if query["type"] == "output" else state.temp) / query["filename"]
                 if not path.is_file():
                     return self._json({}, 404)
@@ -72,30 +72,30 @@ def comfy(tmp_path):
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 return self.wfile.write(data)
-            if url.path.startswith("/history/"):
+            if url.path.startswith("/api/history/"):
                 pid = url.path.rsplit("/", 1)[1]
                 return self._json({pid: state.history[pid]} if pid in state.history else {})
-            if url.path == "/queue":
+            if url.path == "/api/queue":
                 return self._json({"queue_running": [
                     p if isinstance(p, list) else [0, p] for p in state.running],
                                    "queue_pending": []})
-            if url.path == "/history":
+            if url.path == "/api/history":
                 return self._json(state.history)
             return self._json({}, 404)
 
         def do_POST(self):
             body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-            if self.path == "/history" and not state.history_ok:
+            if self.path == "/api/history" and not state.history_ok:
                 return self._json({}, 500)
-            if self.path == "/history":
+            if self.path == "/api/history":
                 for pid in json.loads(body).get("delete", []):
                     state.history.pop(pid, None)
                 return self._json({})
-            if self.path == "/interrupt":
+            if self.path == "/api/interrupt":
                 if state.stops and not state.ignores_stop:
                     state.running.clear()
                 return self._json({}, 200 if state.stops else 500)
-            if self.path == "/prompt":
+            if self.path == "/api/prompt":
                 sent = json.loads(body)
                 state.sent.append(sent)
                 pid = sent.get("prompt_id") if state.takes_ids else "p1"
@@ -109,7 +109,7 @@ def comfy(tmp_path):
                 if state.reply == "unreadable":
                     return self._json({})
                 return self._json({"prompt_id": pid})
-            if self.path == "/upload/image":
+            if self.path == "/api/upload/image":
                 (state.input / state.uploaded_as(body)).write_bytes(state.upload_bytes)
                 if state.upload_replies:
                     return self._json({"name": state.uploaded_as(body)})

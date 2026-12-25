@@ -37,8 +37,8 @@ SOURCE_RECORD = ".localm-source.json"
 
 # sha256 of the GitHub zip archive of each pinned commit, keyed by commit.
 ARCHIVE_SHA256 = {
-    "81ede5430d11d1b4020e8bf0d84fbf990896696e":
-        "2cfbd899f0dc2a5ad3f5ed7102c6b21ddc6ed942dc4127579513f2600e3f30b6",
+    "908b255d84823bcd8449ce149bdd1ef3706a6490":
+        "27157c9600699b0f4e23771d214fb166f764169f20cd6beb1e9a9f336e57d8a9",
     "6ea2651e7df66d7585f6ffee804b20e92fb38b8a":
         "aad273a0b774684285b4496f6edff7e2293bd29d71ef89926d6861bfdf4947ac",
 }
