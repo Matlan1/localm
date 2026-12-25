@@ -878,7 +878,7 @@ def test_doctor_reports_no_fault_for_an_old_amd_card_that_is_left_out(monkeypatc
         card_code.Unfit("Old", chip, 0x20, "code", "GGUF models") for chip in left_out if ask])
     found = diagnostics.check_gpu_kernels(lambda: tmp_path)
     assert found.status == getattr(diagnostics, status.upper())
-    assert said in found.findings[0].message
+    assert said in found.findings[0].text
 
 
 # ------------------------------------------------------------------ nothing changes
