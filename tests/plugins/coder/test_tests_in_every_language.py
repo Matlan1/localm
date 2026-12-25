@@ -665,7 +665,7 @@ def test_only_a_package_that_is_needed_and_not_there_keeps_dotnet_from_starting(
 
 @pytest.mark.parametrize("task, refused", [
     ('"deno test -A"', False), ('"DENO_ENV=test deno test -A"', False), ('{"description": "runs tests", "command": "deno test -A"}', False),
-    ('"deno test --allow-read=\\"./a\\""', False), ('"deno test $(deno run npm:x)"', True), ('"deno test -A && deno lint"', True),
+    ('"deno test --allow-read=\\"./a\\""', False), ('"deno test $(deno run npm:x)"', True), ('"deno test $FLAGS"', True), ('"deno test -A && deno lint"', True),
     ('{"command": "deno test", "dependencies": ["b"]}', True), ('"deno test > out.txt"', True), ('"deno test src/*_test.ts"', True), ('"deno testing"', True), ('"deno test -A --"', True)])
 def test_a_task_of_deno_that_only_tests_is_started(tmp_path, task, refused):
     _put(tmp_path, {"deno.jsonc": '{\n  // the tasks\n  "tasks": {"dev": "deno run a.ts", "test": %s,},\n}' % task})
@@ -1116,15 +1116,15 @@ def test_a_test_that_did_not_run_again_stays_watched_and_the_others_are_not(tmp_
     assert tests.weakened() == {"test_a.py": ["assert f(1) == 2"]}
 
 
-@pytest.mark.parametrize("tool, args", [("edit_file", {"path": "./b_test.go", "old": "t, 7", "new": "t, 8"}), ("edit_files", {"edits": [{"path": "b_test.go", "old": "t, 7", "new": "t, 8"}]}),
-                                        ("search_replace", {"pattern": "t, 7", "replacement": "t, 8", "glob": "*_test.go"})])
+@pytest.mark.parametrize("tool, args", [("edit_file", {"path": "./pkg/c_test.go", "old": "t, 7", "new": "t, 8"}), ("edit_files", {"edits": [{"path": "pkg/c_test.go", "old": "t, 7", "new": "t, 8"}]}),
+                                        ("search_replace", {"pattern": "t, 7", "replacement": "t, 8", "glob": "**/c_test.go"})])
 def test_a_change_of_a_test_that_did_not_fail_is_named_whichever_tool_makes_it(tmp_path, monkeypatch, tool, args):
-    _put(tmp_path, {"go.mod": "module x\n", "a.go": _GO_F["a.go"], "a_test.go": _GO["a_test.go"], "b_test.go": "package x\n\nfunc TestB(t *testing.T) {\n\tcheck(t, 7)\n}\n"})
+    _put(tmp_path, {"go.mod": "module x\n", "a.go": _GO_F["a.go"], "a_test.go": _GO["a_test.go"], "pkg/c_test.go": "package pkg\n\nfunc TestC(t *testing.T) {\n\tcheck(t, 7)\n}\n"})
     code = [_xml("edit_file", path="a.go", old=f"return {old}", new=f"return {new}") for old, new in ((1, 2), (2, 1))]
     change = '<tool_call>\n' + json.dumps({"name": tool, "args": args}) + '\n</tool_call>'
     agent, answer, _backend, _events = _session(tmp_path, monkeypatch, [code[0], "Done.", code[1], change, "Done."], [
-        (1, "--- FAIL: TestA (0.00s)\n    a_test.go:5: 1\nFAIL\nFAIL\tx\t0.1s\nFAIL\n"), (0, "--- PASS: TestA (0.00s)\n--- PASS: TestB (0.00s)\nok  \tx\t0.1s\n")])
-    assert "[tests pass, with changes in b_test.go:4 after a failed test run: check that they are what you asked for]" in answer
+        (1, "--- FAIL: TestA (0.00s)\n    a_test.go:5: 1\nFAIL\nFAIL\tx\t0.1s\nFAIL\n"), (0, "--- PASS: TestA (0.00s)\n--- PASS: TestC (0.00s)\nok  \tx\t0.1s\n")])
+    assert "[tests pass, with changes in pkg/c_test.go:4 after a failed test run: check that they are what you asked for]" in answer
 
 
 def _changed_after_red(folder: Path, path: str, before: str, after: str) -> SessionTests:
