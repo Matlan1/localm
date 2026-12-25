@@ -334,8 +334,9 @@ export function errorToastLifetimeMs(text) {
  *  one.
  *
  *  A message of the server in *msg* is shown as pageText() says it, unless *asIs*
- *  is true: then *msg* holds words a person wrote. */
-export function toast(msg, isError = false, asIs = false) {
+ *  is true: then *msg* holds words a person wrote. *recorded* is what the recent errors
+ *  list and the server log get in its place, for a *msg* with something private. */
+export function toast(msg, isError = false, asIs = false, recorded = "") {
   const el = $("toast");
   const text = asIs ? String(msg ?? "") : pageText(msg);
   el.textContent = text;
@@ -343,7 +344,7 @@ export function toast(msg, isError = false, asIs = false) {
   if (isError) {
     el.className = "error";
     showErrorToast(text);
-    recordGuiError(text, "toast");
+    recordGuiError(recorded || text, "toast");
     return () => dismissErrorToast(text);
   }
   el.className = "show";

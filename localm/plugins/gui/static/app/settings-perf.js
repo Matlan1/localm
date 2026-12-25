@@ -2834,7 +2834,7 @@ export async function resolveCorrection(cid, accept) {
         (accept ? "/accept" : "/reject"),
       { method: "POST", headers: authHeaders() });
     const data = await r.json();
-    if (!r.ok) throw new Error(data.detail || r.statusText);
+    if (!r.ok) throw memoryRefusal(data, r);
     await refreshMemory();
     toast(t(accept ? "memory.correctionApplied" : "memory.suggestionDismissed"));
     return data;
@@ -2843,18 +2843,33 @@ export async function resolveCorrection(cid, accept) {
   }
 }
 
+/** The error for the refused memory request *data* answers, in the page's language when
+ *  a fact is too long: *key* is the sentence, it gets `count`, `limit` and `begins`. */
+function memoryRefusal(data, r, key = "memory.tooLong") {
+  const long = data.too_long;
+  const e = new Error(long ? t(key, { count: long.chars, limit: long.limit, begins: long.begins })
+    : data.detail || r.statusText);
+  e.recorded = long ? t("memory.couldNotSave",
+    { message: t("memory.tooLong", { count: long.chars, limit: long.limit }) }) : "";
+  return e;
+}
+
+/** Saves *fact* for `/remember`. One that was not saved goes back into the message box
+ *  of the conversation it was typed in. */
 export async function rememberFact(fact) {
   if (!fact) { toast(t("memory.rememberUsage"), true); return; }
+  const conv = currentConv();
   try {
     const r = await fetch("/api/memory/append", {
       method: "POST", headers: authHeaders(),
       body: JSON.stringify({ text: fact }),
     });
     const data = await r.json();
-    if (!r.ok) throw new Error(data.detail || r.statusText);
-    toast(t("memory.remembered"));
+    if (!r.ok) throw memoryRefusal(data, r);
+    toast(data.status === "exists" ? t("chat.memory.exists", { text: fact }) : t("memory.remembered"));
     refreshMemory();
   } catch (e) {
+    returnComposer(conv || currentConv() || { id: "" }, { text: "/remember " + fact, attachments: [], docs: [], clips: [] });
     toast(t("memory.couldNotSave", { message: e.message }), true);
   }
 }
@@ -2986,14 +3001,16 @@ export async function openMemoryModal() {
             body: JSON.stringify({ text: ta.value, base }),
           });
           const data = await r.json();
-          if (!r.ok) throw new Error(data.detail || r.statusText);
+          if (!r.ok) throw memoryRefusal(data, r, "memory.tooLongInList");
           await refreshMemory();
           toast(data.kept_newer
             ? t("memory.savedKeptNewer", { count: data.kept_newer })
             : t("memory.saved"));
           $("modal").style.display = "none";
         } catch (e) {
-          toast(t("memory.saveFailed", { message: e.message }), true);
+          const why = e.recorded ? e.message : t("memory.saveFailed", { message: e.message });
+          status.textContent = why;
+          toast(why, true, false, e.recorded);
         }
       };
       // btn-secondary: `.btn` has no rule in style.css and rendered native.
@@ -3298,6 +3315,9 @@ export function parseRoutingData(data) {
   } catch { return null; }
 }
 
+const memoryOutcome = (f) => ({ text: String(f.text || ""), status: f.status,
+  ...(f.status === "too_long" ? { chars: Number(f.chars) || 0, limit: Number(f.limit) || 0 } : {}) });
+
 /** F11 observability: read the per-turn memory-recall summary the server attaches
  *  to a chat completion (the `X-Localm-Memory` response header) so the UI can show
  *  a "used N memories" chip and the recall degrade reason. Returns null when the
@@ -3311,10 +3331,11 @@ export function parseMemoryHeader(resp) {
     if (!data || typeof data.n !== "number") return null;
     const saved = data.saved && typeof data.saved === "object"
       && typeof data.saved.status === "string"
-      ? { text: String(data.saved.text || ""), status: data.saved.status,
+      ? { ...memoryOutcome(data.saved),
           ...(Array.isArray(data.saved.facts) ? { facts: data.saved.facts
-            .filter((f) => f && typeof f.status === "string")
-            .map((f) => ({ text: String(f.text || ""), status: f.status })) } : {}) } : null;
+            .filter((f) => f && typeof f.status === "string").map(memoryOutcome) } : {}),
+          ...(data.saved.rest && data.saved.rest.text
+            ? { rest: { text: String(data.saved.rest.text) } } : {}) } : null;
     return {
       n: data.n,
       degrade: data.degrade ?? null,
@@ -3975,9 +3996,10 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // show a "used N memories" chip (survives reload; opens the memory modal).
   if (memUsed && (memUsed.n > 0 || memUsed.saved)) reply.memory = memUsed;
   if (memUsed && memUsed.saved) {
-    const unsaved = (memUsed.saved.facts || [memUsed.saved])
-      .some((f) => f.status !== "saved" && f.status !== "exists");
-    toast(memorySavedText(memUsed.saved), unsaved, true);
+    const facts = memUsed.saved.facts || [memUsed.saved];
+    const kept = facts.filter((f) => f.status === "saved" || f.status === "exists").length;
+    toast(memorySavedText(memUsed.saved), kept < facts.length, true,
+      t(kept ? "chat.memory.partFailed" : "chat.memory.saveFailed"));
     if (memUsed.saved.status === "saved") refreshMemory();
   }
   // Save usage on the reply itself, not just the DOM, so tok/s and the context
@@ -4642,7 +4664,7 @@ export async function sendChat() {
       autoGrow(input);
     }
     saveDraftsSoon();
-    handleSlashSubmit(text, execChatCommand);
+    handleSlashSubmit(text, execChatCommand, input);
     return;
   }
 

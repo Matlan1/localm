@@ -2329,7 +2329,7 @@ export async function sendCoderTask() {
   if (text.startsWith("/")) {
     input.value = "";
     autoGrow(input);
-    handleSlashSubmit(text, (c, a) => execCoderCommand(c, a));
+    handleSlashSubmit(text, (c, a) => execCoderCommand(c, a), input);
     return;
   }
 
