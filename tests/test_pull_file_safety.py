@@ -24,6 +24,7 @@ from localm.model_manager import pending_pulls
 from localm.model_manager import placing
 from localm.model_manager import pull as pull_mod
 from localm.model_manager import registry as registry_mod
+from localm.model_manager.sources import ResolvedDownload
 from tests import test_folder_import_progress as _progress
 from tests.test_cached_download_reverify import (
     _corrupt, _snapshot_hub, CONFIG, DAMAGED_WEIGHTS, GOOD_WEIGHTS)
@@ -618,8 +619,8 @@ class TestADirectUrlIsPlacedOnlyVerified:
         dest = home / "models" / "lora.safetensors"
         part = dest.with_name(dest.name + ".part")
         body = b"lora" * 50
-        resolved = SimpleNamespace(url="https://civitai.example/d", size_bytes=None, file_id="1",
-                                   source_tag="civitai:1:1", filename=dest.name)
+        resolved = ResolvedDownload(url="https://civitai.example/d", file_id="1", model_type="lora",
+                                    source_tag="civitai:1:1", filename=dest.name)
         ident = pull_mod._civitai_part_identity("1", resolved, _sha(body))
         pull_mod._start_part(part, ident).close()
         part.write_bytes(body)
