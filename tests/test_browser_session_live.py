@@ -11,7 +11,8 @@ than the caller asked for, so gating only the top-level navigation would leave
 every image, script and fetch on a loaded page ungoverned.
 
 Skipped unless the browser extra is installed, so this does not run in CI. Run
-it locally with the extra present.
+it locally with the extra present. What needs an installed Chrome or Edge is
+skipped where there is none.
 """
 
 from __future__ import annotations
@@ -307,39 +308,33 @@ def _ws_seen():
             and not p.startswith("/ws-page")]
 
 
-def test_no_websocket_reaches_its_host(browser, origin):
-    """WebSockets are refused, and the refusal is reported rather than left as a
-    socket that looks open and dies. The denied-host reason is the policy's own;
-    an otherwise-allowed host is refused for the stated availability reason."""
+def test_a_websocket_to_a_denied_host_never_reaches_it(browser, origin):
     port = origin.server_address[1]
     _set(net_mode="allow", net_allow_private=True, net_deny=["127.0.0.1"])
     b = browser()
     assert b.navigate("http://localhost:%d/ws-page.html" % port)["ok"] is True
-    time.sleep(1.5)
+    blocked = _wait_until(lambda: [x for x in b.blocked_requests()
+                                   if x["url"].startswith("ws")])
     assert _ws_seen() == [], (
         "a websocket reached its host: %r" % (_Recorder.seen,))
-    blocked = [x for x in b.blocked_requests() if x["url"].startswith("ws")]
     assert blocked, b.blocked_requests()
     assert "deny list" in blocked[0]["reason"], blocked
 
 
-def test_an_allowed_websocket_is_refused_for_the_stated_reason(browser, origin):
-    """The control for the shape above: with nothing denied, the refusal must
-    still happen and must NOT claim a policy reason it does not have."""
+def test_a_websocket_to_an_allowed_host_reaches_it(browser, origin):
     port = origin.server_address[1]
     _set(net_mode="allow", net_allow_private=True)
     b = browser()
     assert b.navigate("http://localhost:%d/ws-page.html" % port)["ok"] is True
-    time.sleep(1.5)
-    assert _ws_seen() == [], _Recorder.seen
-    blocked = [x for x in b.blocked_requests() if x["url"].startswith("ws")]
-    assert blocked, "the refusal was not recorded, so nothing tells the caller"
-    assert "not available" in blocked[0]["reason"], blocked
+    assert _wait_until(_ws_seen), _Recorder.seen
+    url = "ws://127.0.0.1:%d/ws" % port
+    assert _wait_until(lambda: url in b.allowed_requests()), b.allowed_requests()
+    assert not [x for x in b.blocked_requests() if x["url"].startswith("ws")]
 
 
 # --------------------------------------------------------------------------- #
-#  Workers. Their WebSockets, and a SharedWorker's requests, are not routed, so
-#  they must fail inside the browser without connecting anywhere.
+#  Workers. No page event names their WebSockets, but they connect through the
+#  session's proxy like everything else.
 # --------------------------------------------------------------------------- #
 
 class _ConnectCounter:
@@ -418,72 +413,71 @@ def _wait_for(path_prefix: str, timeout: float = 15.0) -> bool:
 
 @pytest.mark.parametrize("kind", ["worker", "shared", "sw"])
 @pytest.mark.parametrize("counter, host", [
-    ("127.0.0.1", "127.0.0.1"), ("127.0.0.1", "localhost"), ("[::1]", "[::1]"),
+    ("127.0.0.1", "127.0.0.1"), ("[::1]", "[::1]"),
 ], indirect=["counter"])
-def test_a_worker_websocket_never_connects(browser, origin, counter, kind, host):
-    """A WebSocket opened from a dedicated worker, a SharedWorker or a service
-    worker never makes a TCP connection, even to a host the policy allows."""
+def test_a_worker_websocket_follows_the_rules(browser, origin, counter, kind, host):
+    """A WebSocket opened from a dedicated worker, a SharedWorker or a service worker
+    never connects to a denied host, and does once the host is allowed."""
     port = origin.server_address[1]
-    _set(net_mode="allow", net_allow_private=True)
+    _set(net_mode="allow", net_allow_private=True, net_deny=[host])
     _worker_page(kind, "ws://%s:%d/ws" % (host, counter.port))
     b = browser()
-    assert b.navigate("http://localhost:%d/wk-page" % port)["ok"] is True
+    page, place = "http://localhost:%d/wk-page" % port, "%s:%d" % (host, counter.port)
+    assert b.navigate(page)["ok"] is True
     assert _wait_for("/ran?src=" + kind), (
         "the %s never ran, so nothing was measured: %r" % (kind, _Recorder.seen))
-    time.sleep(1.5)
+    assert _wait_until(lambda: any(place in x["url"] and "deny list" in x["reason"]
+                                   for x in b.blocked_requests())), b.blocked_requests()
     assert counter.accepted == 0, (
         "a %s WebSocket connected to its host %d time(s)" % (kind, counter.accepted))
+    b.stop()
+    _set(net_deny=[])
+    assert browser().navigate(page)["ok"] is True
+    assert _wait_until(lambda: counter.accepted > 0), "the allowed host was not reached"
 
 
-def test_the_system_engine_carries_the_resolver_rule(browser, origin, counter,
-                                                     monkeypatch):
-    """The system engine, driven with the downloaded Chromium as the installed
-    browser, keeps a worker's WebSocket from connecting too."""
-    from localm.browser import discovery, provision
-    exe = provision.chromium_executable_path()
-    if exe is None or not exe.exists():
-        pytest.skip("the downloaded Chromium is not installed")
-    monkeypatch.setattr(discovery, "find_system_browsers",
-                        lambda **kw: [discovery.SystemBrowser("Chromium", str(exe))])
-    port = origin.server_address[1]
-    _set(net_mode="allow", net_allow_private=True)
-    _worker_page("worker", "ws://127.0.0.1:%d/ws" % counter.port)
-    b = browser(engine="system")
-    assert b.browser_name == "Chromium"
-    assert b.navigate("http://localhost:%d/wk-page" % port)["ok"] is True
-    assert _wait_for("/ran?src=worker"), _Recorder.seen
-    time.sleep(1.5)
-    assert counter.accepted == 0, (
-        "a worker WebSocket from the system engine connected %d time(s)"
-        % counter.accepted)
-
-
-@pytest.fixture(params=["Google Chrome", "Microsoft Edge"])
-def branded(request, monkeypatch):
-    """Only the installed browser named by the parameter is offered to the
-    system engine."""
+@pytest.fixture(params=["bundled", "Google Chrome", "Microsoft Edge"])
+def engine(request, monkeypatch):
+    """The engine to start: the bundled browser, or the one installed browser the
+    parameter names."""
+    if request.param == "bundled":
+        return "bundled"
     from localm.browser import discovery
     found = [b for b in discovery.find_system_browsers() if b.name == request.param]
     if not found:
         pytest.skip("%s is not installed" % request.param)
     monkeypatch.setattr(discovery, "find_system_browsers", lambda **kw: found)
-    return request.param
+    return "system"
 
 
-@pytest.mark.parametrize("kind", ["worker", "shared", "sw"])
-def test_a_branded_browser_keeps_a_worker_websocket_from_connecting(
-        browser, origin, counter, branded, kind):
-    port = origin.server_address[1]
+def test_nothing_gets_out_past_the_proxy(browser, counter, engine):
+    """A page that does not use the proxy reaches nothing, however it names a host."""
     _set(net_mode="allow", net_allow_private=True)
-    _worker_page(kind, "ws://127.0.0.1:%d/ws" % counter.port)
-    b = browser(engine="system")
-    assert b.browser_name == branded
-    assert b.navigate("http://localhost:%d/wk-page" % port)["ok"] is True
-    assert _wait_for("/ran?src=" + kind), _Recorder.seen
-    time.sleep(1.5)
-    assert counter.accepted == 0, (
-        "a %s WebSocket from %s connected %d time(s)"
-        % (kind, branded, counter.accepted))
+    b = browser(engine=engine)
+    urls = ["http://%s:%d/" % (host, counter.port) for host in ("127.0.0.1", "localhost")]
+
+    async def without_the_proxy():
+        context = await b._browser.new_context()
+        page = await context.new_page()
+        said = []
+        for url in urls:
+            try:
+                await page.goto(url, timeout=10000)
+                said.append("loaded")
+            except Exception as exc:
+                said.append(str(exc))
+        await context.close()
+        return said
+    said = b._call(without_the_proxy)
+    assert counter.accepted == 0 and all("ERR_NAME_NOT_RESOLVED" in x for x in said), said
+    b.navigate(urls[0])
+    assert counter.accepted > 0, "the same page does connect through the proxy"
+
+
+@pytest.fixture
+def branded(engine):
+    if engine == "bundled":
+        pytest.skip("this test is about an installed browser")
 
 
 def test_a_branded_browser_leaves_no_profile_folder_after_stop(
@@ -502,27 +496,9 @@ def test_a_branded_browser_leaves_no_profile_folder_after_stop(
     assert not (set(glob.glob(pattern)) - before)
 
 
-def test_a_branded_browser_connects_without_the_resolver_rule(
-        browser, origin, counter, branded, monkeypatch):
-    """The control for the test above: the same page, with the launch switches
-    dropped, does reach the listener, so a zero there is a measurement."""
+def test_a_shared_workers_request_follows_the_rules(browser, origin):
     port = origin.server_address[1]
-    _set(net_mode="allow", net_allow_private=True)
-    monkeypatch.setattr(bsession, "_LAUNCH_ARGS", ())
-    _worker_page("worker", "ws://127.0.0.1:%d/ws" % counter.port)
-    b = browser(engine="system")
-    assert b.navigate("http://localhost:%d/wk-page" % port)["ok"] is True
-    assert _wait_for("/ran?src=worker"), _Recorder.seen
-    deadline = time.monotonic() + 5
-    while counter.accepted == 0 and time.monotonic() < deadline:
-        time.sleep(0.1)
-    assert counter.accepted > 0, "%s never connected without the rule" % branded
-
-
-def test_a_shared_worker_request_never_reaches_its_host(browser, origin):
-    """A SharedWorker's fetch is not routed, so it must not leave the browser."""
-    port = origin.server_address[1]
-    _set(net_mode="allow", net_allow_private=True)
+    _set(net_mode="allow", net_allow_private=True, net_deny=["127.0.0.1"])
     _WORKER_FILES.clear()
     _WORKER_FILES["/wk-page"] = (
         "text/html",
@@ -531,29 +507,29 @@ def test_a_shared_worker_request_never_reaches_its_host(browser, origin):
         "</script></body></html>")
     _WORKER_FILES["/wk.js"] = (
         "text/javascript",
-        "onconnect = (e) => { fetch('/shared-fetch')"
-        ".catch(() => {}).finally(() => e.ports[0].postMessage('ran')); };")
+        "onconnect = (e) => { Promise.allSettled([fetch('/shared-fetch'), "
+        "fetch('http://127.0.0.1:%d/denied-fetch')])"
+        ".finally(() => e.ports[0].postMessage('ran')); };" % port)
     b = browser()
     assert b.navigate("http://localhost:%d/wk-page" % port)["ok"] is True
     assert _wait_for("/ran?src=shared"), _Recorder.seen
-    assert not any(p.startswith("/shared-fetch") for p in _Recorder.seen), (
-        "a SharedWorker request reached its host: %r" % (_Recorder.seen,))
+    assert "/shared-fetch" in _Recorder.seen and "/denied-fetch" not in _Recorder.seen
+    assert _wait_until(lambda: any("127.0.0.1:%d" % port in x["url"]
+                                   for x in b.blocked_requests())), b.blocked_requests()
 
 
-def test_a_routed_request_still_loads_under_the_resolver_rule(browser, origin):
-    """The control for the worker tests: a dedicated worker's own fetch is
-    routed, so it is decided by the gate and reaches an allowed host."""
+def test_a_dedicated_workers_request_is_listed(browser, origin):
     port = origin.server_address[1]
     _set(net_mode="allow", net_allow_private=True)
     _WORKER_FILES.clear()
     _WORKER_FILES["/wk-page"] = (
         "text/html", "<html><body>w<script>new Worker('/wk.js');</script></body></html>")
     _WORKER_FILES["/wk.js"] = (
-        "text/javascript", "fetch('http://127.0.0.1:%d/routed-fetch');" % port)
+        "text/javascript", "fetch('http://127.0.0.1:%d/worker-fetch');" % port)
     b = browser()
     assert b.navigate("http://localhost:%d/wk-page" % port)["ok"] is True
-    assert _wait_for("/routed-fetch"), _Recorder.seen
-    assert any(u.endswith("/routed-fetch") for u in b.allowed_requests())
+    assert _wait_for("/worker-fetch"), _Recorder.seen
+    assert any(u.endswith("/worker-fetch") for u in b.allowed_requests())
 
 
 class _DatagramCounter:
@@ -653,14 +629,14 @@ def test_a_branded_browser_sends_no_webrtc_traffic_to_an_ip_literal(
     assert _wait_for("/ran?step=4"), _Recorder.seen
     time.sleep(1.5)
     assert datagrams.received == 0, (
-        "%s sent %d UDP datagram(s) to an IP literal" % (branded, datagrams.received))
+        "%s sent %d UDP datagram(s) to an IP literal" % (b.browser_name, datagrams.received))
     assert counter.accepted == 0, (
-        "%s opened %d TCP connection(s) to an IP literal" % (branded, counter.accepted))
+        "%s opened %d TCP connection(s) to an IP literal" % (b.browser_name, counter.accepted))
 
 
 # --------------------------------------------------------------------------- #
-#  Redirects. A browser follows these itself, and a followed redirect is not
-#  routed, so its target would never be decided. Every hop is gated instead.
+#  Redirects. The browser follows these itself, and every hop needs a connection,
+#  so every hop is decided.
 # --------------------------------------------------------------------------- #
 
 def test_a_redirect_to_a_denied_host_never_reaches_it(browser, origin):
@@ -701,22 +677,21 @@ def test_an_allowed_redirect_still_follows(browser, origin):
     assert "page" in b.read_text()
 
 
-def test_a_gate_that_raises_refuses_the_request(browser, origin, monkeypatch):
-    """A handler that raises would otherwise leave the request hanging until the
-    caller's own timeout, which reads as a slow site rather than a broken gate."""
-    port = origin.server_address[1]
+def test_a_decision_that_fails_refuses_the_request(browser, origin, monkeypatch):
+    port, real = origin.server_address[1], bsession.netgate._policy
     _set(net_mode="allow", net_allow_private=True)
+
+    def broken(url):
+        if "127.0.0.1" in url:
+            raise RuntimeError("exploded")
+        return real(url)
+    monkeypatch.setattr(bsession.netgate, "_policy", broken)
     b = browser()
-
-    async def boom(*a, **kw):
-        raise RuntimeError("gate exploded")
-    monkeypatch.setattr(bsession.netgate, "decide_async", boom)
-
-    res = b.navigate("http://localhost:%d/index.html" % port)
-    assert res["ok"] is False, res
-    assert _Recorder.seen == [], "the request went out while the gate was broken"
-    assert any("gate failed" in x["reason"] for x in b.blocked_requests()), \
-        b.blocked_requests()
+    assert b.navigate("http://localhost:%d/index.html" % port)["ok"] is True
+    assert _wait_until(lambda: any(
+        x["url"].endswith("/sub.png") and "could not be evaluated" in x["reason"]
+        for x in b.blocked_requests())), b.blocked_requests()
+    assert "/sub.png" not in _Recorder.seen
 
 
 # --------------------------------------------------------------------------- #
@@ -918,10 +893,10 @@ def test_a_navigation_timeout_is_not_reported_as_a_refused_window(
 
 def test_an_address_that_changes_after_the_check_is_refused_with_its_reason(
         browser, origin, monkeypatch):
-    """The name is public while the gate decides the URL and this computer when the driver
-    asks for the connection."""
+    """The name is public while the URL is decided and leads to this computer when the
+    connection is."""
     import socket
-    real, answers = socket.getaddrinfo, ["93.184.215.14"] * 2
+    real, answers = socket.getaddrinfo, ["93.184.215.14"]
 
     def answer(host, *args, **kw):
         if host in ("changes.test", b"changes.test"):
@@ -944,7 +919,7 @@ def test_a_redirect_to_this_computer_is_refused_however_it_is_written(
     from localm.browser import netgate
     port, real = origin.server_address[1], netgate.addresses
     monkeypatch.setattr(netgate, "addresses", lambda name, **kw: (
-        ("http://site.test/", ["127.0.0.1"], None) if name == "site.test" else real(name, **kw)))
+        (["127.0.0.1"], None) if name == "site.test" else real(name, **kw)))
     monkeypatch.setitem(_REDIRECTS, "/to-this-computer", f"http://{host}:{port}/index.html")
     _set(net_mode="allow")
     res = browser().navigate(f"http://site.test:{port}/to-this-computer")
@@ -1005,3 +980,249 @@ def test_a_first_visit_opens_about_as_many_connections_as_a_browser(browser):
         site.server_close()
     assert len(set(pictures)) == 40
     assert now["most"] <= 20
+
+
+# --------------------------------------------------------------------------- #
+#  Two sites in one session are as separate as in an ordinary Chromium.
+# --------------------------------------------------------------------------- #
+
+class _Site:
+    """A server on *host* that answers with ``app(handler, path, body)`` and records
+    ``(method, path, headers, size of the body)``."""
+
+    def __init__(self, host, app):
+        seen = self.seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def answer(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                seen.append((self.command, self.path, self.headers, len(body)))
+                app(self, self.path, body)
+            do_GET = do_POST = do_PUT = do_OPTIONS = answer     # noqa: N815
+
+            def out(self, body=b"", ctype="text/html", status=200, headers=()):
+                self.send_response(status)
+                for name, value in (("Content-Type", ctype), *headers,
+                                    ("Content-Length", str(len(body)))):
+                    self.send_header(name, value)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+        self.server = http.server.ThreadingHTTPServer((host, 0), Handler)
+        self.server.daemon_threads = True
+        self.base = "http://%s:%d" % (host, self.server.server_address[1])
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def last(self, path):
+        return next((x for x in reversed(self.seen) if x[1].startswith(path)), None)
+
+
+@pytest.fixture
+def site():
+    made = []
+
+    def make(host, app):
+        made.append(_Site(host, app))
+        return made[-1]
+    yield make
+    for one in made:
+        one.server.shutdown()
+        one.server.server_close()
+
+
+def _js(b, script):
+    return b._call(lambda: b._page.evaluate(script))
+
+
+def _fetch(url, options="{credentials: 'include'}"):
+    return ("fetch('%s', %s).then(async r => 'READ ' + await r.text())"
+            ".catch(e => 'refused')" % (url, options))
+
+
+@pytest.fixture
+def two_sites(browser, site, engine):
+    """``(session, bank, evil)``: signed in at *bank*, with a page of *evil* open."""
+    def bank_app(h, path, body):
+        if path == "/login":
+            h.out(b"in", headers=[("Set-Cookie", "lax=L; Path=/; SameSite=Lax"),
+                                  ("Set-Cookie", "strict=S; Path=/; SameSite=Strict")])
+        else:
+            h.out(b"SECRET", ctype="text/plain")
+    bank = site("127.0.0.2", bank_app)
+
+    def evil_app(h, path, body):
+        if path.startswith("/to/"):
+            h.out(status=302, headers=[("Location", bank.base + path[3:])])
+        else:
+            h.out(b"evil")
+    evil = site("127.0.0.1", evil_app)
+    _set(net_mode="allow", net_allow_private=True)
+    b = browser(engine=engine)
+    assert b.navigate(bank.base + "/login")["ok"] and b.navigate(evil.base + "/")["ok"]
+    return b, bank, evil
+
+
+def test_a_page_cannot_read_what_another_site_answers(two_sites):
+    b, bank, _evil = two_sites
+    assert _js(b, _fetch(bank.base + "/account")) == "refused"
+    assert _js(b, _fetch("/to/account?via")) == "refused"
+    framed = _js(b, """new Promise(done => {
+        const f = document.createElement('iframe');
+        f.src = '/to/account?frame';
+        f.onload = () => {
+            try { done('READ ' + f.contentDocument.body.innerText); }
+            catch (e) { done('refused'); }
+        };
+        document.body.append(f);
+    })""")
+    assert framed == "refused"
+    for path in ("/account", "/account?via", "/account?frame"):
+        assert bank.last(path), "%s never arrived, so nothing was measured" % path
+        assert not bank.last(path)[2].get("Cookie"), "signed in at a foreign page's request"
+
+
+def test_a_page_cannot_change_anything_at_another_site_without_its_consent(two_sites):
+    b, bank, _evil = two_sites
+    bank.seen.clear()
+    assert _js(b, _fetch(bank.base + "/put", "{method: 'PUT', body: 'x'}")) == "refused"
+    assert [x[0] for x in bank.seen] == ["OPTIONS"]
+
+
+def test_a_sign_in_header_does_not_follow_a_redirect_to_another_site(two_sites):
+    b, bank, _evil = two_sites
+    _js(b, _fetch("/to/auth", "{headers: {Authorization: 'Bearer TOKEN'}}"))
+    assert not [x for x in bank.seen if x[2].get("Authorization")]
+
+
+def test_a_page_reached_through_a_redirect_has_its_own_address(two_sites):
+    b, bank, evil = two_sites
+    res = b.navigate(evil.base + "/to/account?page")
+    assert res["ok"] and res["url"] == bank.base + "/account?page"
+    assert _js(b, "location.origin") == bank.base
+    assert "lax=L" in bank.last("/account?page")[2]["Cookie"]
+
+
+def test_a_large_upload_and_a_password_page_arrive_whole(browser, site, engine):
+    def app(h, path, body):
+        if path == "/locked":
+            h.out(b"please sign in", status=401,
+                  headers=[("WWW-Authenticate", 'Basic realm="x"')])
+        else:
+            h.out(b"start")
+    one = site("127.0.0.1", app)
+    _set(net_mode="allow", net_allow_private=True)
+    b = browser(engine=engine)
+    assert b.navigate(one.base + "/")["ok"]
+    _js(b, _fetch("/up", "{method: 'POST', body: new Uint8Array(20000000)}"))
+    assert one.last("/up")[3] == 20_000_000
+    res = b.navigate(one.base + "/locked", timeout_ms=10000)
+    assert (res["ok"], res.get("status")) == (True, 401), res
+    assert "please sign in" in b.read_text()
+
+
+# --------------------------------------------------------------------------- #
+#  Rules that change while a page is open, and what cannot be reached.
+# --------------------------------------------------------------------------- #
+
+@pytest.mark.parametrize("rule", [
+    {"net_deny": ["127.0.0.2"]}, {"net_mode": "off"},
+    {"browser_custom_domain_rules": True, "browser_deny": ["127.0.0.2"]}])
+def test_a_new_rule_ends_a_running_download_with_an_error(browser, site, rule):
+    def endless(h, path, body):
+        h.send_response(200)
+        h.send_header("Access-Control-Allow-Origin", "*")
+        h.send_header("Content-Length", "1000000000")
+        h.end_headers()
+        try:
+            while True:
+                h.wfile.write(b"x" * 1000)
+                time.sleep(0.02)
+        except OSError:
+            pass
+    page, other = site("127.0.0.1", lambda h, p, b: h.out(b"page")), site("127.0.0.2", endless)
+    _set(net_mode="allow", net_allow_private=True)
+    b = browser()
+    assert b.navigate(page.base + "/")["ok"]
+    _js(b, "window.end = 'running'; fetch('%s/big').then(r => r.blob())"
+           ".then(() => window.end = 'whole').catch(() => window.end = 'error'); 1" % other.base)
+    assert _wait_until(lambda: other.last("/big"))
+    _set(**rule)
+    assert _wait_until(lambda: _js(b, "window.end") != "running")
+    assert _js(b, "window.end") == "error"
+    refused = [x for x in b.blocked_requests() if x["url"] == other.base + "/big"]
+    assert len(refused) == 1 and other.base + "/big" not in b.allowed_requests(), refused
+
+
+def test_nothing_of_a_site_refused_now_is_shown_from_the_cache(browser, site):
+    page = site("127.0.0.1", lambda h, p, b: h.out(
+        b"<script src='%s/a.js'></script>" % other.base.encode()))
+    other = site("127.0.0.2", lambda h, p, b: h.out(
+        b"window.loaded = 1", ctype="text/javascript",
+        headers=[("Cache-Control", "max-age=3600")]))
+    _set(net_mode="allow", net_allow_private=True)
+    b = browser()
+    for _ in range(2):
+        assert b.navigate(page.base + "/")["ok"]
+        assert _js(b, "window.loaded") == 1
+    assert len(other.seen) == 1, "the script was not kept, so this checks nothing"
+    _set(net_deny=["127.0.0.2"])
+    assert b.navigate(page.base + "/")["ok"]
+    assert _js(b, "window.loaded") is None
+    _set(net_deny=[])
+    assert b.navigate(page.base + "/")["ok"]
+    assert _js(b, "window.loaded") == 1
+
+
+def test_what_cannot_be_reached_is_named(browser, site, monkeypatch):
+    import socket
+    real = socket.getaddrinfo
+
+    def answer(host, *args, **kw):
+        if host in ("nowhere.test", b"nowhere.test"):
+            raise socket.gaierror(socket.EAI_NONAME, "unknown")
+        return real(host, *args, **kw)
+    monkeypatch.setattr(socket, "getaddrinfo", answer)
+    one = site("127.0.0.1", lambda h, p, b: h.out(
+        status=302, headers=[("Location", "http://nowhere.test/x")]))
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        free = probe.getsockname()[1]
+    _set(net_mode="allow", net_allow_private=True)
+    b = browser()
+    for url, says in ((one.base + "/", "The address nowhere.test was not found."),
+                      ("http://nowhere.test/", "The address nowhere.test was not found."),
+                      ("http://127.0.0.1:%d/" % free, "127.0.0.1 did not answer.")):
+        res = b.navigate(url)
+        assert (res["ok"], res["refused"], res["error"]) == (False, None, says)
+
+
+def test_a_session_starts_while_another_one_stops(browser, site, engine):
+    one = site("127.0.0.1", lambda h, p, b: h.out(b"page"))
+    _set(net_mode="allow", net_allow_private=True)
+    first = browser(engine=engine)
+    assert first.navigate(one.base + "/")["ok"]
+    stopping = threading.Thread(target=first.stop)
+    stopping.start()
+    second = browser(engine=engine)
+    assert second.navigate(one.base + "/")["ok"]
+    stopping.join()
+    assert second.navigate(one.base + "/again")["ok"]
+
+
+def test_an_installed_browser_asks_for_nothing_by_itself(browser, site, branded):
+    """A page with a form to fill in is open for a while."""
+    one = site("127.0.0.1", lambda h, p, b: h.out(
+        b"<form><input name=email><input name=cc-number autocomplete=cc-number>"
+        b"<input type=password name=p></form>"))
+    _set(net_mode="allow", net_allow_private=True)
+    b = browser(engine="system")
+    assert b.navigate(one.base + "/")["ok"]
+    b.fill("input[name=email]", "someone@example.com")
+    time.sleep(10)
+    elsewhere = [u for u in [*b.allowed_requests(), *(x["url"] for x in b.blocked_requests())]
+                 if one.base.partition("://")[2] not in u]
+    assert elsewhere == []

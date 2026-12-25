@@ -11,6 +11,7 @@ only ever REFUSE MORE. No combination of them reaches a destination the global
 policy already denied.
 """
 
+import socket
 from pathlib import Path
 
 import pytest
@@ -41,6 +42,10 @@ def _set(**values):
     save_config(cfg)
 
 
+def _browser_rules(*, deny=(), allow=(), on=True):
+    _set(browser_custom_domain_rules=on, browser_deny=list(deny), browser_allow=list(allow))
+
+
 class TestSchemeTriage:
     @pytest.mark.parametrize("url", [
         "about:blank", "data:text/html,<b>x</b>", "blob:http://x/y",
@@ -60,8 +65,8 @@ class TestSchemeTriage:
 
     def test_file_scheme_is_refused_even_with_a_browser_allow_rule(self, cfg_home):
         _set(net_mode="allow")
-        assert netgate.decide("file:///etc/passwd",
-                              extra_allow=["*"]) is not None
+        _browser_rules(allow=["*"])
+        assert netgate.decide("file:///etc/passwd") is not None
 
 
 class TestGlobalPolicyGoverns:
@@ -98,46 +103,42 @@ class TestBrowserRulesOnlyNarrow:
     """The invariant the whole opt-in exists under: browser rules refuse more,
     never less."""
 
-    def test_extra_deny_refuses_a_host_the_policy_allowed(self, cfg_home):
+    def test_a_denied_host_is_refused_although_the_policy_allows_it(self, cfg_home):
         _set(net_mode="allow")
         assert netgate.decide("https://example.com/") is None
-        reason = netgate.decide("https://example.com/", extra_deny=["example.com"])
-        assert reason and "browser deny list" in reason
+        _browser_rules(deny=["example.com"])
+        assert "browser deny list" in (netgate.decide("https://example.com/") or "")
 
-    def test_extra_allow_refuses_everything_not_listed(self, cfg_home):
+    def test_the_lists_count_only_while_they_are_switched_on(self, cfg_home):
         _set(net_mode="allow")
-        assert netgate.decide("https://a.example/", extra_allow=["b.example"]) is not None
-        assert netgate.decide("https://b.example/", extra_allow=["b.example"]) is None
+        _browser_rules(deny=["example.com"], allow=["other.example"], on=False)
+        assert netgate.decide("https://example.com/") is None
 
-    def test_extra_allow_cannot_reopen_net_mode_off(self, cfg_home):
-        _set(net_mode="off")
-        reason = netgate.decide("https://example.com/", extra_allow=["example.com"])
-        assert reason and "net_mode=off" in reason
+    def test_an_allow_list_refuses_everything_not_on_it(self, cfg_home):
+        _set(net_mode="allow")
+        _browser_rules(allow=["b.example"])
+        assert "browser allow list" in (netgate.decide("https://a.example/") or "")
+        assert netgate.decide("https://b.example/") is None
 
-    def test_extra_allow_cannot_reopen_a_denied_host(self, cfg_home):
-        _set(net_mode="allow", net_deny=["example.com"])
-        reason = netgate.decide("https://example.com/",
-                                extra_allow=["example.com"])
-        assert reason and "deny list" in reason
-
-    def test_extra_allow_cannot_reach_a_private_address(self, cfg_home):
-        _set(net_mode="allow", net_allow_private=False)
-        reason = netgate.decide("http://127.0.0.1:8080/",
-                                extra_allow=["127.0.0.1"])
-        assert reason and "non-public" in reason
-
-    def test_extra_allow_cannot_bypass_the_global_allow_list(self, cfg_home):
-        _set(net_mode="allow", net_allow=["good.example"])
-        reason = netgate.decide("https://evil.example/",
-                                extra_allow=["evil.example"])
-        assert reason and "allow list" in reason
+    @pytest.mark.parametrize("url, reason, settings", [
+        ("https://example.com/", "net_mode=off", {"net_mode": "off"}),
+        ("https://example.com/", "deny list", {"net_deny": ["example.com"]}),
+        ("http://127.0.0.1:8080/", "non-public", {"net_allow_private": False}),
+        ("https://evil.example/", "allow list", {"net_allow": ["good.example"]}),
+    ])
+    def test_the_allow_list_opens_nothing_the_policy_refuses(self, cfg_home, url, reason,
+                                                             settings):
+        _set(**{"net_mode": "allow", **settings})
+        _browser_rules(allow=["example.com", "127.0.0.1", "evil.example"])
+        said = netgate.decide(url) or ""
+        assert reason in said and "browser" not in said
 
 
 class TestFailSafe:
     def test_a_policy_error_refuses_rather_than_passes(self, cfg_home, monkeypatch):
         def boom(url, **kw):
             raise RuntimeError("config exploded")
-        monkeypatch.setattr(netgate.netpolicy, "check_url", boom)
+        monkeypatch.setattr(netgate.netpolicy, "_check_policy", boom)
         reason = netgate.decide("https://example.com/")
         assert reason and "could not be evaluated" in reason
 
@@ -294,3 +295,136 @@ class TestWebSocketsUseTheSameHostPolicy:
         assert netgate._policy_url("ws://h:81/p?q=1", "ws") == "http://h:81/p?q=1"
         assert netgate._policy_url("wss://h/p", "wss") == "https://h/p"
         assert netgate._policy_url("http://h/p", "http") == "http://h/p"
+
+
+# --------------------------------------------------------------------------- #
+#  A connection: one look-up decides the host and gives its addresses.        #
+# --------------------------------------------------------------------------- #
+
+_PUBLIC, _OTHER_PUBLIC = "93.184.215.14", "2606:2800:21f:cb07::1"
+
+
+@pytest.fixture
+def names(monkeypatch):
+    """Hosts of the test, as a list of answers per name; the last one stays."""
+    table: dict = {}
+    real = socket.getaddrinfo
+
+    def answer(host, port, *args, **kw):
+        text = host.decode() if isinstance(host, bytes) else host
+        if text not in table:
+            if text and text.endswith(".test"):
+                raise socket.gaierror(socket.EAI_NONAME, "unknown")
+            return real(host, port, *args, **kw)
+        found = table[text].pop(0) if len(table[text]) > 1 else table[text][0]
+        return [(socket.AF_INET6 if ":" in a else socket.AF_INET, socket.SOCK_STREAM, 6, "",
+                 (a, 0)) for a in found]
+    monkeypatch.setattr(socket, "getaddrinfo", answer)
+    return table
+
+
+def test_an_allowed_host_gets_its_checked_addresses_from_one_look_up(cfg_home, names):
+    _set(net_mode="allow")
+    names["site.test"] = [[_PUBLIC, _OTHER_PUBLIC], ["127.0.0.1"]]
+    assert netgate.addresses("site.test") == ([_PUBLIC, _OTHER_PUBLIC], None)
+    found, reason = netgate.addresses("site.test")
+    assert found == [] and "non-public address 127.0.0.1" in reason
+
+
+@pytest.mark.parametrize("private, found, reason", [
+    (False, [], "non-public address 192.168.1.1"), (True, [_PUBLIC, "192.168.1.1"], None)])
+def test_a_name_with_one_address_inside_the_network_is_refused_as_a_whole(
+        cfg_home, names, private, found, reason):
+    _set(net_mode="allow", net_allow_private=private)
+    names["mixed.test"] = [[_PUBLIC, "192.168.1.1", "169.254.169.254"]]
+    got, why = netgate.addresses("mixed.test")
+    assert got == found and (why is None if reason is None else reason in why)
+
+
+def test_a_name_that_leads_only_to_the_metadata_address_is_always_refused(cfg_home, names):
+    _set(net_mode="allow", net_allow_private=True)
+    names["meta.test"] = [["169.254.169.254"]]
+    assert netgate.addresses("meta.test")[1]
+
+
+def test_a_host_nobody_knows_has_no_address_and_no_reason(cfg_home, names):
+    _set(net_mode="allow")
+    assert netgate.addresses("nowhere.test") == ([], None)
+
+
+def test_what_needs_no_look_up_is_decided_without_one(cfg_home, monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: pytest.fail("looked up"))
+    _set(net_mode="allow", net_deny=["no.test"])
+    assert netgate.addresses("site.test", look_up=False) is None
+    assert netgate.addresses(_OTHER_PUBLIC, look_up=False) == ([_OTHER_PUBLIC], None)
+    assert "deny list" in netgate.addresses("no.test", look_up=False)[1]
+    assert "non-public" in netgate.addresses("127.0.0.1", look_up=False)[1]
+
+
+def test_an_open_connection_is_decided_by_the_settings_as_they_are_now(cfg_home, monkeypatch):
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *a, **kw: pytest.fail("looked up"))
+    _set(net_mode="allow", net_allow_private=True)
+    assert netgate.still_allowed("site.test", "192.168.1.1") is None
+    _set(net_allow_private=False)
+    assert "non-public address 192.168.1.1" in netgate.still_allowed("site.test", "192.168.1.1")
+    assert netgate.still_allowed("site.test", _PUBLIC) is None
+    _browser_rules(deny=["site.test"])
+    assert "browser deny list" in netgate.still_allowed("site.test", _PUBLIC)
+
+
+def test_settings_that_cannot_be_read_refuse_every_connection(cfg_home):
+    _set(net_mode="allow")
+    (cfg_home / "config.json").write_text("{", encoding="utf-8")
+    assert "could not be read" in netgate.addresses(_PUBLIC)[1]
+    assert "could not be read" in netgate.still_allowed("site.test", _PUBLIC)
+
+
+def test_every_saved_setting_and_the_mode_variable_count_as_a_change(cfg_home, monkeypatch):
+    _set(net_mode="allow")
+    seen = [netgate.settings_now()]
+    _set(net_deny=["a-longer-entry.test"])
+    seen.append(netgate.settings_now())
+    monkeypatch.setenv("LOCALM_NET_MODE", "off")
+    seen.append(netgate.settings_now())
+    assert len(set(seen)) == 3 and netgate.settings_now() == seen[-1]
+
+
+@pytest.mark.parametrize("private", [False, True])
+@pytest.mark.parametrize("host", ["%31%32%37.0.0.1", "127.0.0.1%2e", "0x7f.0x.0x.1", "0x",
+                                  "%31%36%39.254.169.254", "l%6fcalhost", "site.0x", "127.0.0.08"])
+def test_an_address_only_the_browser_would_recognise_is_refused(cfg_home, monkeypatch, host,
+                                                                private):
+    def unknown(*args, **kw):
+        raise socket.gaierror(socket.EAI_NONAME, "unknown")
+    monkeypatch.setattr(socket, "getaddrinfo", unknown)
+    _set(net_mode="allow", net_allow_private=private)
+    assert "unusual way to write an address" in netgate.decide(f"http://{host}:81/")
+
+
+@pytest.mark.parametrize("number", ["127.0.0.1", "127.1", "0177.0.0.1", "0x7f000001", "2130706433"])
+@pytest.mark.parametrize("end", ["\u3002", "\uff0e", "\uff61", ".\u00ad", ".\u200b", "\u3002\u200b"])
+def test_a_number_address_with_a_special_last_dot_is_refused(cfg_home, number, end):
+    _set(net_mode="allow")
+    for url in (f"http://{number}{end}/", f"http://{number}{end}:81/"):
+        assert "non-public address 127.0.0.1" in netgate.decide(url)
+
+
+@pytest.mark.parametrize("host", ["93.184.215.14", "1572394766", "[2606:2800:21f:cb07::1]",
+                                  "[::ffff:93.184.215.14]", "site1.test", "a.1a.test"])
+def test_ordinary_addresses_and_names_stay_allowed(cfg_home, names, host):
+    _set(net_mode="allow")
+    names["site1.test"] = names["a.1a.test"] = [[_PUBLIC]]
+    assert netgate.decide(f"http://{host}/") is None
+
+
+@pytest.mark.parametrize("entry", ["192.168.1.1", "[::ffff:192.168.1.1]", "3232235777"])
+@pytest.mark.parametrize("host", ["192.168.1.1", "3232235777", "0xc0a80101", "192.168.257",
+                                  "[::ffff:192.168.1.1]", "[::ffff:c0a8:101]"])
+def test_a_denied_address_is_denied_in_every_spelling(cfg_home, host, entry):
+    _set(net_mode="allow", net_allow_private=True, net_deny=[entry])
+    assert "deny list" in netgate.decide(f"http://{host}/")
+    assert netgate.decide("http://192.168.1.2/") is None
+    _set(net_deny=[])
+    assert netgate.decide(f"http://{host}/") is None
+    _browser_rules(deny=[entry])
+    assert "browser deny list" in netgate.decide(f"http://{host}/")

@@ -93,32 +93,28 @@ def test_a_reason_that_quotes_the_url_is_shortened_too(monkeypatch, caplog):
         "URL is not allowed: search.example.com:8443")
 
 
-def test_a_failed_gate_logs_the_host_only(monkeypatch, caplog):
+def test_work_that_fails_logs_the_host_only(monkeypatch, caplog):
     import asyncio
     monkeypatch.setenv("LOCALM_MODE", "privacy")
     caplog.set_level(logging.DEBUG, logger=bs.logger.name)
 
-    class _Request:
-        url = URL
+    async def fails():
+        raise RuntimeError(f"could not decide {URL}")
 
-    class _Route:
-        aborted = False
+    async def run():
+        s = _session()
+        s._spawn(fails(), "a decision")
+        await asyncio.gather(*s._tasks)
+    asyncio.run(run())
+    assert _messages(caplog)[-1] == (
+        "browser s1: a decision failed: could not decide search.example.com:8443")
 
-        async def abort(self):
-            self.aborted = True
 
-    async def _raises(route, request):
-        raise RuntimeError(f"could not decide {request.url}")
-
-    s = _session()
-    s._route = _raises
-    route = _Route()
-    asyncio.run(s._on_route(route, _Request()))
-    assert route.aborted
-    blob = "\n".join(_messages(caplog))
-    assert "gate failed for search.example.com:8443" in blob
-    for secret in ("diagnosis", "abc123", "hunter2", "/find"):
-        assert secret not in blob
+def test_a_refusal_known_only_by_host_and_port_names_them(monkeypatch, caplog):
+    monkeypatch.setenv("LOCALM_MODE", "privacy")
+    caplog.set_level(logging.INFO, logger=bs.logger.name)
+    _session()._refuse("search.example.com:81", "host not allowed", address=False)
+    assert _messages(caplog)[-1] == "browser s1 blocked search.example.com:81: host not allowed"
 
 
 @pytest.mark.parametrize("mode,full", [("privacy", False), ("full", True)])

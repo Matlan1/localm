@@ -122,7 +122,7 @@ def fleet(monkeypatch):
     fleet = _Fleet()
     monkeypatch.setattr(bsession, "BrowserSession", fleet.build)
     monkeypatch.setattr(bt, "_browser_config", lambda: {
-        "headless": True, "engine": "bundled", "deny": [], "allow": []})
+        "headless": True, "engine": "bundled"})
     real_existing = bt._existing
 
     def existing(session):

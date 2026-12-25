@@ -598,10 +598,11 @@ def test_the_real_missing_headless_shell_marks_a_half_installed_build(
     assert provision.is_chromium_installed() is False
 
 
-#: The switches a launch must carry so the browser's own network stack resolves
-#: no host and a page's WebRTC sends no UDP.
-_NO_OWN_NETWORK = ["--host-resolver-rules=MAP * ~NOTFOUND",
-                   "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]
+#: The switches a launch must carry so the browser's own network stack resolves no
+#: host but the session's proxy and a page's WebRTC sends no UDP.
+def _switches(sess):
+    return [f"--host-resolver-rules=MAP {sess._proxy.name} 127.0.0.1,MAP * ~NOTFOUND",
+            "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]
 
 
 def test_a_bundled_launch_passes_the_headless_setting_and_no_channel():
@@ -610,7 +611,7 @@ def test_a_bundled_launch_passes_the_headless_setting_and_no_channel():
 
     assert asyncio.run(sess._launch_bundled()) is sentinel
 
-    assert sess._pw.chromium.calls == [{"headless": False, "args": _NO_OWN_NETWORK}]
+    assert sess._pw.chromium.calls == [{"headless": False, "args": _switches(sess)}]
     assert sess.browser_name == "Bundled Chromium"
 
 
@@ -622,7 +623,7 @@ def test_the_system_engine_launches_chrome_by_its_channel(monkeypatch):
     assert _launch_system(sess) is sentinel
 
     assert sess._pw.chromium.calls == [
-        {"headless": True, "args": _NO_OWN_NETWORK, "channel": "chrome"}]
+        {"headless": True, "args": _switches(sess), "channel": "chrome"}]
     assert sess.browser_name == "Google Chrome"
 
 
@@ -654,7 +655,7 @@ def test_the_system_engine_launches_a_browser_with_no_channel_by_its_path(monkey
     _launch_system(sess)
 
     assert sess._pw.chromium.calls == [
-        {"headless": True, "args": _NO_OWN_NETWORK,
+        {"headless": True, "args": _switches(sess),
          "executable_path": "/usr/bin/brave-browser"}]
     assert sess.browser_name == "Brave"
 
@@ -678,7 +679,7 @@ def test_every_system_browser_tried_carries_the_resolver_rule(monkeypatch):
     _launch_system(sess)
 
     assert [c.get("args") for c in sess._pw.chromium.calls] == [
-        _NO_OWN_NETWORK, _NO_OWN_NETWORK]
+        _switches(sess), _switches(sess)]
 
 
 def test_the_system_engine_with_no_browser_launches_nothing_and_says_what_it_sought(
