@@ -105,6 +105,7 @@ _GUI_ROUTES = {
     ('api', 'GET', '/api/pairing/qr'): ('scope:admin',),
     ('api', 'POST', '/api/pairing/qr'): ('scope:keys:admin',),
     ('api', 'GET', '/api/runtime/check'): ('scope:config:read',),
+    ('api', 'POST', '/api/runtime/finish'): ('scope:config:write',),
     ('api', 'POST', '/api/runtime/keep'): ('scope:config:write',),
     ('api', 'POST', '/api/runtime/update'): ('scope:config:write',),
     ('api', 'GET', '/api/setup-card'): ('scope:models:read',),
