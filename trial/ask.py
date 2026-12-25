@@ -8,7 +8,8 @@ from localm.memory.explicit import explicit_request
 
 
 def main():
-    model, name, show = sys.argv[1], sys.argv[2], len(sys.argv) < 4
+    model, name, show = sys.argv[1], sys.argv[2], len(sys.argv) < 5
+    prompt = {"many": A.QUESTION, "few": A.QUESTION_SHORT}[sys.argv[3]]
     data = json.loads(Path(name).read_text(encoding="utf-8"))
     from localm.inference.engine import Engine
     engine = Engine(model, n_ctx=8192, n_gpu_layers=0)
@@ -30,7 +31,7 @@ def main():
             return "rules", facts[0], ""
         if not A.worth_asking(text):
             return "none", None, ""
-        raw = complete(A.question(text))
+        raw = complete(A.question(text, prompt))
         return "model", A.read_answer(raw, text), raw
 
     def words(t):
@@ -54,7 +55,7 @@ def main():
         wrong += got is not None
         if show and got is not None:
             print("WRONG", m["language"], how, repr(m["message"][:130]), "->", repr(got[:120]))
-    print(f"RESULT {Path(model).name} {Path(name).name}: asked {len(ask)}, saved {found}, with what was meant {whole} | "
+    print(f"RESULT {Path(model).name} {sys.argv[3]} {Path(name).name}: asked {len(ask)}, saved {found}, with what was meant {whole} | "
           f"not asked {len(rest)}, saved wrongly {wrong}")
     never = data.get("never", [])
     if never:

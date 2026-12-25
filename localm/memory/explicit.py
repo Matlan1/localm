@@ -389,6 +389,37 @@ _NOTHING_RE = {
                      r"nichts?\b", re.IGNORECASE),
     "fr": re.compile(r"^(?:rien\b|pas\s+(?:ça|cela|ceci|que)\b)", re.IGNORECASE),
     "es": re.compile(r"^(?:nada|ning[uú]n\w*)\b", re.IGNORECASE)}
+# Words that only point at something in the chat ("remember the rules"); the whole request matches.
+_POINTS_RE = {
+    "en": re.compile(
+        r"^(?:(?:all\s+(?:of\s+)?)?(?:this|that|these|those|it)(?:\s+" + _W + r"){0,2}?|everything|all|"
+        r"(?:all\s+)?(?:the|my|your|our)\s+(?:(?:last|previous|first|second|third|next|above|whole|entire|earlier)\s+)?"
+        r"(?:rules?|format|instructions?|conversation|chat|discussion|questions?|messages?|text|answers?|repl(?:y|ies)|list|prompt|context)|"
+        r"(?:previous|past|earlier)\s+(?:messages|chats|conversations)|(?:the\s+)?following(?:\s+" + _W + r"){0,2}|(?:everything|anything|all|(?:all\s+)?the(?:\s+" + _W + r"){1,3})\s+(?:that\s+|which\s+)?(?:"
+        r"i\s+(?:just\s+|have\s+)?(?:(?:gave|told|sent|showed|asked|given|shown)\s+you|said|wrote|mentioned|pasted|posted)|"
+        r"you\s+(?:just\s+)?(?:gave|told|sent|showed|said|wrote|made|suggested)|we\s+(?:just\s+)?(?:discussed|said|agreed\s+on|talked\s+about))(?:\s+(?:me|us))?)"
+        r"(?:\s+(?:above|below|so\s+far|please|earlier|before|yesterday|today|for\s+(?:later|(?:the\s+)?(?:future|next\s+time))|from\s+(?:now\s+on|above|earlier|yesterday)))*$",
+        re.IGNORECASE),
+    "de": re.compile(
+        r"^(?:(?:das|dies|dieses|es|alles)(?:\s+(?:alles|hier|das))?|dies\w*(?:\s+" + _W + r"){1,2}?|folgende\w*(?:\s+" + _W + r"){0,2}|"
+        r"(?:die|das|den|meine?n?|deine?n?|unsere?n?)\s+(?:(?:letzt|vorig|vorherig|erst|zweit|obig|folgend|ganz)\w*\s+)?"
+        r"(?:regeln?|format|anweisung(?:en)?|gespräch|unterhaltung|chat|fragen?|nachricht(?:en)?|text|antwort(?:en)?|liste|kontext)|"
+        r"(?:alles|d(?:ie|as|en)\s+" + _W + r"),?\s+(?:was|d(?:ie|as|en))\s+(?:ich|du|wir)\s+(?:[^\s:]+\s+){0,3}?"
+        r"(?:gesagt|geschrieben|genannt|gegeben|geschickt|gezeigt|besprochen)\s+(?:habe?|hast|haben))"
+        r"(?:\s+(?:oben|bitte|gut|von\s+(?:oben|vorhin|gestern)|für\s+(?:später|(?:das\s+)?nächste\w*\s+mal|die\s+zukunft)))*$", re.IGNORECASE),
+    "fr": re.compile(
+        r"^(?:de\s+|d['\u2019])?(?:(?:tout\s+)?(?:ceci|cela|ça)|tout|(?:tout\s+)?ce\s+(?:que|qu['\u2019]|dont)[^:\d]*|"
+        r"(?:ce|cet|cette|ces)(?:\s+" + _W + r"){1,2}?|(?:du|des|les?|la|l['\u2019]|notre|nos|mon|ma|mes)\s*"
+        r"(?:(?:derni|premi)\w+\s+)?(?:règles?|format|consignes?|instructions?|conversations?|discussion|questions?|messages?|textes?|réponses?|liste|contexte))"
+        r"(?:\s+(?:suivant|précédent)\w*|\s+(?:ci-dessus|stp|svp)|\s+pour\s+(?:plus\s+tard|la\s+suite|la\s+prochaine\s+fois))*$", re.IGNORECASE),
+    "es": re.compile(
+        r"^(?:de\s+)?(?:(?:todo\s+)?(?:esto|eso)|todo|(?:todo\s+)?lo\s+que\s+(?:te|me|he|has|hemos|acab\w+|dije|escribí)\b[^:\d]*|lo\s+(?:siguiente|anterior)|"
+        r"est[ea]s?(?:\s+" + _W + r"){1,2}?|(?:el|las?|los|mis?|nuestra)\s+(?:(?:últim|primer|segund)\w*\s+)?"
+        r"(?:reglas?|formato|instrucci(?:ón|ones)|conversaci(?:ón|ones)|preguntas?|mensajes?|textos?|respuestas?|lista|contexto))"
+        r"(?:\s+(?:siguiente|anterior)\w*|\s+de\s+arriba|\s+para\s+(?:luego|después|más\s+tarde|la\s+próxima\s+vez))*$", re.IGNORECASE)}
+# "Can you remember my name"
+_ABLE_RE = re.compile(r"^(?:remember|memori|dir\s+merken|souvenir|(?:te|vous)\s+(?:souvenir|rappeler)|retenir|m[eé]moriser|recordar|acord|memorizar)", re.IGNORECASE)
+_PLEASE_RE = re.compile(r"\b(?:please|bitte|pla[iî]t|stp|svp|por\s+favor)\b", re.IGNORECASE)
 # "Keep in mind this is a formal letter", "... when you write the plan": about the text at hand.
 _THIS_TEXT_RE = re.compile(
     r"\b(?:when|while|before|as)\s+you\s+\w+|^(?:this|these)\s+(?:is|are|was|were)\b(?!.*\d)", re.IGNORECASE)
@@ -632,6 +663,16 @@ def _unsaved(text: str) -> str:
     return " ".join(kept)
 
 
+def refused(message: str) -> bool:
+    """True when *message* opens with remember words and is no request to keep a fact by the
+    rules of :func:`explicit_request` ("remember that you are a pirate", "remember when we met"),
+    not only one with nothing to go by in it ("remember my nut allergy")."""
+    if not isinstance(message, str):
+        return False
+    text = _without_opening(_read_part(_plain_breaks(message).strip())[0])
+    return _one_request(_list_spread(text)) == _NEVER
+
+
 def explicit_request(message: str) -> tuple[list[str], str]:
     """``(facts, rest)`` of a chat *message*. *rest* is what the paragraph of the last
     fact goes on with and no fact holds (see :func:`_unsaved`), "" when nothing is left.
@@ -677,7 +718,7 @@ def explicit_request(message: str) -> tuple[list[str], str]:
     rest = later = ""
     while text and len(facts) < _MAX_FACTS:
         got = _one_request(text, beyond if ended else "")
-        if got is None:
+        if not got:
             break
         fact, after, untaken, last = got
         if not last:
@@ -696,18 +737,23 @@ def explicit_request(message: str) -> tuple[list[str], str]:
     return facts, _unsaved(rest + (" " if ended else "") + beyond) if facts else ""
 
 
+_NEVER = ()                    # no request, see :func:`refused`
+
+
 def _one_request(text: str, beyond: str = "") -> Optional[tuple]:
     """``(fact, the text a further request may be taken from, the rest of the request's
     paragraph, whether that paragraph is the last of *text*)`` for the request that opens
-    *text*; None when *text* does not open with a request for a fact. The second is "" when
+    *text*; None or _NEVER when *text* does not open with a request for a fact. The second is "" when
     the chain of requests ends with this fact. *beyond* is what the paragraph goes on with behind *text*."""
+    never = False
     for lang, rx, connect_rx in (("en", _EN_RE, _CONNECT_RE), ("de", _DE_RE, _CONNECT_RE),
                                  ("fr", _FR_RE, _FR_CONNECT_RE), ("es", _ES_RE, _ES_CONNECT_RE)):
         m = rx.match(text)
         got = _read_as(lang, m, connect_rx, text, beyond) if m else None
-        if got is not None:
+        if got:
             return got
-    return None
+        never = never or got == _NEVER
+    return _NEVER if never else None
 
 
 def _fact_before(text: str) -> list[str]:
@@ -742,15 +788,16 @@ def _bare(sentence: str) -> str:
 
 
 def _read_as(lang: str, m: re.Match, connect_rx: re.Pattern, text: str, beyond: str) -> Optional[tuple]:
-    """:func:`_one_request` for the match *m* of the remember words of the language *lang*."""
+    """:func:`_one_request` for the match *m* of the remember words of the language *lang*;
+    _NEVER for what is no request to keep a fact, None for one with nothing to go by in it."""
     verb = " ".join(m.group("verb").lower().split())
     romance = lang in ("fr", "es")
     if romance and (_INFINITIVE_RE.search(verb) and not m.group("ask") and "oubli" not in verb
                     or _WISHED_RE.search(verb) and not m.group("wish")):
-        return None
+        return _NEVER
     connect = connect_rx.match(m.group("rest"))
     if connect is None:
-        return None
+        return _NEVER
     rest = m.group("rest")[connect.end():]
     keyword = connect.group("kw") is not None
     colon = ":" in connect.group(0)
@@ -765,51 +812,54 @@ def _read_as(lang: str, m: re.Match, connect_rx: re.Pattern, text: str, beyond: 
     asked = m.group("ask") if romance else _ASKED_RE.match(text)
     if _ONLY_THIS_RE.match(fact) or said.endswith("?") and not (
             asked and (keyword or colon or _OWN_SENTENCE_RE.match(fact))):
-        return None
+        return _NEVER
     if not keyword and not colon:
         merk = lang == "de" and verb.split()[0] not in _DE_NEEDS_DASS
         if ((_DE_ASKS_RE if merk else _NO_FACT[lang]).match(rest) and not _ANSWERED_RE.match(rest)
-                and not (lang == "de" and _DE_CLAUSE_RE.match(rest))) or lang == "fr" and verb.startswith("not"):
+                and not (lang == "de" and _DE_CLAUSE_RE.match(rest))):
+            return _NEVER
+        if lang == "fr" and verb.startswith("not"):
             return None
     first_person = {"fr": _FR_FIRST_PERSON_RE, "es": _ES_FIRST_PERSON_RE}.get(lang, _FIRST_PERSON_RE).match(
         re.sub(r"^(?:de\s+|d['\u2019])", "", fact) if romance else fact)
     if lang == "en" and not colon and not first_person and (_RECOLLECTION_RE.match(rest) or not keyword and _YOUR_RE.match(fact)):
-        return None
+        return _NEVER
     if lang != "en" and not first_person and _POLITE_VERB_RE.search(verb) and (
             not keyword or _TO_THE_READER[lang].match(fact) or _NOTE_POLITELY_RE.match(verb)):
-        return None
+        return _NEVER
     following = " ".join(rest.split())[len(sentence):] or beyond
     own = first_person or _ONESELF_RE.search(fact)
     if not keyword and not colon:
         stated = lang == "en" and _SENTENCE[lang].search(fact)
         if (not connect.group("punct") and not stated and _NOTHING_RE[lang].match(rest)
                 or lang == "en" and (_RECALLS_RE.match(fact) or not own and _THIS_TEXT_RE.search(fact))):
-            return None
+            return _NEVER
     if keyword and not colon and lang == "en" and not first_person and (
             connect.group("kw").lower() == "that" and _THAT_THING_RE.match(fact) and not _DIGIT_RE.search(fact)):
-        return None
+        return _NEVER
     if not first_person and (_FROM_NOW_RE[lang].match(fact) or (not keyword or colon) and (
             _HOW_TO_ANSWER_RE[lang].match(_UP_TO_COLON_RE.sub("", fact)) or _HOW_TO_ANSWER_RE[lang].match(fact))):
-        return None
+        return _NEVER
     if _GIVES_ROLE_RE.search(fact) or not others and _LANGUAGE_TASK_RE.match(following):
-        return None
+        return _NEVER
     if not own and (_SIGNED_RE.search(text) or _PLURAL_YOU_RE.match(verb)):
-        return None
+        return _NEVER
     if _ROLE_RE.match(fact):
-        return None
+        return _NEVER
     if verb == "note" and _SPANISH_NOTE_RE.match(fact) or _ADDRESSES_ASSISTANT[lang].match(fact):
-        return None
+        return _NEVER
     if romance and not first_person and (_ROMANCE_TASK_RE.search(fact) or _ROMANCE_NEXT_RE.match(following)):
-        return None
+        return _NEVER
     if lang == "en" and not colon and not first_person and (
             _REQUEST_RE.search(fact) or _BACK_REFERENCE_RE.search(fact) or _IMPERATIVE_NEXT_RE.match(following)):
-        return None
+        return _NEVER
     if " " not in fact or not (keyword or colon or _VALUE_RE.match(fact) or (
             connect.group("punct") and (lang == "en" or merk)) or not keyword and not colon and (
             romance and "," in connect.group(0) or _SENTENCE[lang].search(fact))):
         # No sentence. With something to go by in it, the person's own words are kept whole.
         if not colon and not _NAMED_RE.search(fact):
-            return None
+            points = _POINTS_RE[lang].match(fact) or asked and _ABLE_RE.search(verb) and not _PLEASE_RE.search(m.group(0)[:m.start("verb")])
+            return _NEVER if points else None
         fact = " ".join((m.group("verb") + m.group("rest")[:connect.end()] + said).split()).rstrip(_FACT_END)
     if _ends_chain(sentence) or _PARAGRAPH_RE.search(m.group("rest")[:connect.end()]):
         return fact, "", untaken, not others

@@ -53,4 +53,6 @@ jobs:
           curl -fsSL -o models/${{ matrix.name }}.gguf "${{ matrix.url }}"
           sha256sum models/*.gguf
       - name: Open set
-        run: python trial/ask.py models/${{ matrix.name }}.gguf trial/set1.json
+        run: |
+          python trial/ask.py models/${{ matrix.name }}.gguf trial/set1.json many
+          python trial/ask.py models/${{ matrix.name }}.gguf trial/set1.json few
