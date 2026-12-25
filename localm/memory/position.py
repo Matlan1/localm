@@ -144,4 +144,3 @@ def add_marks(store: Path, source: str, new: Iterable[str], start: float) -> Non
     read_up_to(store, source, start)
     known = (_load(store) or {}).get(source, {}).get("marks", [])
     _change(store, source, marks=list(dict.fromkeys([*known, *new]))[-_MAX_MARKS:])
-

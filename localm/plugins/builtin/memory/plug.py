@@ -1531,7 +1531,8 @@ def _session_text(path: Path, max_chars: int = 6000, *, by_itself: bool = False)
             continue
         if not isinstance(rec, dict) or rec.get("type") not in ("user", "llm"):
             continue
-        data = rec.get("data") if isinstance(rec.get("data"), dict) else {}
+        data = rec.get("data")
+        data = data if isinstance(data, dict) else {}
         if rec["type"] == "user":
             learned = not by_itself or data.get("learn") is not False
         if learned:
