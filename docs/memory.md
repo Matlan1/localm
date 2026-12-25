@@ -42,6 +42,10 @@ If you do not see a setting named here, choose **Advanced** at the top of the Se
   say it first: "I use metric units. Remember that."
 - Or in a terminal: `localm memory add "I use metric units"`.
 
+In the chat and in `localm run` you can also ask in your own words: "my exam is on the 14th, keep that in mind for me". When a message may be
+such a request, LocaLM asks the model before it answers, and saves only words that you wrote. Small models find fewer of these requests.
+"Remember that" saves what was said just before.
+
 The same fact is not stored twice.
 
 ## See and change what it knows
