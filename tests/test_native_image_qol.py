@@ -241,7 +241,7 @@ def test_the_hires_suggestion_follows_the_curated_model_then_the_family(qol, tmp
     turbo.write_bytes(b"weights")
     s["native"]["model"] = str(turbo)
     monkeypatch.setattr(families, "defaults_for",
-                        lambda info: families.Defaults(25, 6.0, 1024, 1024))
+                        lambda info, **k: families.Defaults(25, 6.0, 1024, 1024))
     assert native.resolve_models(s)["hires"]["scale"] == 2.0
     big = tmp_path / "big-model.gguf"
     big.write_bytes(b"weights")
@@ -251,8 +251,24 @@ def test_the_hires_suggestion_follows_the_curated_model_then_the_family(qol, tmp
                               hires=native_models.validate_hires(native_models.HiresChoice()))
     assert ok, msg
     assert runner.generates[0]["hires"]["scale"] == 1.5
-    monkeypatch.setattr(families, "defaults_for", lambda info: None)
+    monkeypatch.setattr(families, "defaults_for", lambda info, **k: None)
     assert native.resolve_models(s)["hires"] == sampling.suggested_hires(None)
+
+
+def test_the_job_says_its_values_and_when_the_name_decided(qol, tmp_path, monkeypatch):
+    from localm.media.sdcpp import families
+    _runner, s = qol
+    model = tmp_path / "some-model.gguf"
+    model.write_bytes(b"weights")
+    s["native"]["model"] = str(model)
+    monkeypatch.setattr(families, "defaults_for", lambda info, **k: families.Defaults(
+        8, 1.0, 64, 64, by_name=True))
+    for given, says in (({}, "8 steps, CFG 1 (by the model's name), seed"),
+                        ({"steps": 3}, "3 steps, CFG 1, seed")):
+        lines = []
+        ok, msg = native.generate(s, "p", tmp_path / "a.png", on_progress=lines.append, **given)
+        assert ok, msg
+        assert any(says in line for line in lines), lines
 
 
 def test_fill_hires_keeps_requested_values_and_fits_a_suggested_scale():

@@ -788,7 +788,7 @@ def preview(media: str, model_name: str, explicit: Optional[dict] = None,
     try:
         main = resolve_model_file(model_name, f"{media} model")
         info = families.inspect_file(main)
-        dflt = families.defaults_for(info)
+        dflt = families.defaults_for(info, names=(main.stem, out["model"]))
         out.update(kind=info.kind, family=info.family, variant=info.detail.get("variant"),
                    family_label=families.FAMILY_LABELS.get(info.family or "", info.family),
                    needs=[r.slot for r in families.requirements(info) if r.required],

@@ -34,11 +34,12 @@ ControlNet, embeddings) a model takes in stable-diffusion.cpp.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import struct
 import threading
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Optional
 
@@ -175,7 +176,7 @@ _LLM_GGUF_ARCHS = frozenset({
 class Defaults:
     """Generation settings a model works with when none are set. ``fps`` is the frame
     rate a video model was made for, ``moe_boundary`` the noise level at which the
-    second model of a pair takes over."""
+    second model of a pair takes over, ``by_name`` says that the model's name decided."""
     steps: int
     cfg_scale: float
     width: int
@@ -183,6 +184,7 @@ class Defaults:
     flow_shift: Optional[float] = None
     fps: Optional[int] = None
     moe_boundary: Optional[float] = None
+    by_name: bool = False
 
     def shown(self) -> dict:
         """The settings a page shows: steps, CFG and size, and for a video model the
@@ -213,10 +215,41 @@ _WAN22_A14B_IMAGE = Defaults(30, 3.5, 832, 480, 5.0, 16, 0.9)
 _WAN22_A14B_TEXT = Defaults(30, 3.5, 832, 480, 3.0, 16, 0.875)
 
 
-def defaults_for(info: FileInfo, pair: bool = False) -> Optional[Defaults]:
+_STEPS_IN_NAME = re.compile(r"(?<!\d)(\d{1,2})[\W_]*steps?(?![a-z])")
+# The parts of a name that say how a file is stored, not which model it is.
+_STORAGE_WORD = re.compile(r"base|v?\d+|b?f\d+|fp\d+\w*|nvfp\d+|i?q\d\w*|[ksmln]|nl|xl|xs|xxs|int\d+\w*"
+                           r"|convrot|scaled|mixed|pruned|ud|e\dm\dfn")
+
+
+def _named_values(info: FileInfo, names, d: Defaults) -> Optional[Defaults]:
+    """The settings of a fast or full model whose tensors are those of its sibling, by the
+    *names* its maker gives it; None when they say nothing."""
+    for name in (n.lower() for n in names if n):
+        is_named = functools.partial(re.search, string=name)
+        steps = _STEPS_IN_NAME.search(name)
+        if steps and is_named(r"lightning|hyper") and 1 <= int(steps[1]) <= 16:
+            return replace(d, steps=int(steps[1]),
+                           cfg_scale=d.cfg_scale if is_named(r"(?<![a-z])cfg") else 1.0)
+        if info.family == "sdxl" and is_named(r"sd[\W_]*xl[\W_]*turbo"):
+            return replace(d, steps=4, cfg_scale=1.0, width=512, height=512)
+        if info.family == "sd3" and is_named(r"3[\W_]*5[\W_]*large[\W_]*turbo"):
+            return replace(d, steps=4, cfg_scale=1.0)
+        if info.family == "ernie-image" and is_named("turbo"):
+            return replace(d, steps=8, cfg_scale=1.0)
+        if info.detail.get("klein") and is_named(r"klein[\W_]*(?:\d+b[\W_]*)?base"):
+            return replace(d, steps=50, cfg_scale=4.0)
+        words = re.split(r"[^a-z0-9]+", re.sub(r"^z[\W_]*image", "", name))
+        if (info.family == "z-image" and is_named(r"^z[\W_]*image")
+                and all(not w or _STORAGE_WORD.fullmatch(w) for w in words)):
+            return replace(d, steps=28, cfg_scale=4.0)
+    return None
+
+
+def defaults_for(info: FileInfo, pair: bool = False, names: tuple = ()) -> Optional[Defaults]:
     """Settings the model *info* works with, or None for an unknown family. *pair* says
-    that it runs with a high-noise model. A FLUX.1 model without a guidance input
-    (schnell) gets 4 steps."""
+    that it runs with a high-noise model. *names* are the names of its file and of its
+    entry in the model list, which tell fast from full models with the same tensors. A
+    FLUX.1 model without a guidance input (schnell) and FLUX.2 klein get 4 steps."""
     if info.detail.get("variant") == "i2v-a14b":
         return _WAN22_A14B_IMAGE
     if info.family == "wan2.1" and pair:
@@ -224,9 +257,12 @@ def defaults_for(info: FileInfo, pair: bool = False) -> Optional[Defaults]:
     if info.family == "wan2.1" and info.detail.get("small"):
         return WAN21_SMALL
     d = _FAMILY_DEFAULTS.get(info.family or "")
-    if d is not None and info.family == "flux" and info.detail.get("guidance") is False:
-        return Defaults(4, 1.0, d.width, d.height)
-    return d
+    if d is None:
+        return None
+    if info.detail.get("klein") or (info.family == "flux" and info.detail.get("guidance") is False):
+        d = replace(d, steps=4, cfg_scale=1.0)
+    named = _named_values(info, names, d)
+    return d if named is None else replace(named, by_name=True)
 
 
 def requirements(info: FileInfo) -> list[Requirement]:
@@ -474,7 +510,7 @@ def _diffusion_family(t: dict) -> Optional[tuple[str, dict]]:
     if _has(names, p + "joint_blocks."):
         return "sd3", {}
     if _has(names, p + "double_stream_modulation_img.lin.weight"):
-        return "flux2", {}
+        return "flux2", {} if _has(names, p + "guidance_in.") else {"klein": True}
     if _has(names, p + "double_blocks.0.img_mlp.gate_proj.weight"):
         return "ovis-image", {}
     if _has(names, p + "nerf_final_layer_conv."):
