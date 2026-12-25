@@ -349,7 +349,7 @@ def test_an_old_error_between_two_far_edits_is_still_old():
     assert versioncheck.new_errors([(2002, "m")], new, old, lambda text: [(2002, "m")]) == []
 
 
-@pytest.mark.parametrize("rows", [150, 199, 1500, 2300])
+@pytest.mark.parametrize("rows", [150, 199, 1400, 1500, 2300])
 def test_an_edit_before_many_equal_lines_makes_none_of_their_errors_new(rows):
     old = "let one = 1;\nlet t = [\n" + "  [1 = = 2],\n" * rows
     had = [(n, "m") for n in range(3, rows + 3)]
@@ -367,6 +367,24 @@ def test_a_closing_bracket_that_is_deleted_is_told(name, word, broken):
         before = start + _THREE.format(word)
         assert other_syntax_note(Path(name), before.replace("  return 2;\n}\n", "  return 2;\n"), before=before)
         assert other_syntax_note(Path(name), before.replace("  return 2;\n", ""), before=before) is None
+
+
+def test_an_old_error_of_the_compiler_of_python_is_not_told_again(tmp_path):
+    judge = SimpleNamespace(target="3.99", reason="Python 3.99 is not installed here")
+    old = "x = 1\nreturn x\n\n\ndef f():\n    return 1\n"
+    assert "'return' outside function" in (syntaxcheck.python_fallback_note(tmp_path / "m.py", old, judge) or "")
+    for new in (old.replace("return 1", "return 2"), "import os\n" + old):
+        assert syntaxcheck.python_fallback_note(tmp_path / "m.py", new, judge, old) is None
+    fine = old.replace("return x\n", "", 1)
+    assert "'return' outside function" in (syntaxcheck.python_fallback_note(tmp_path / "m.py", old, judge, fine) or "")
+    assert "'break' outside loop" in (syntaxcheck.python_fallback_note(tmp_path / "m.py", old.replace("return x", "break"), judge, old) or "")
+
+
+def test_a_changed_map_of_equal_lines_is_made_in_no_time():
+    for old in (["x"] * 1500, ["a", "b"] * 750):
+        began = time.process_time()
+        same = versioncheck.line_map(old, [*old[:700], "new", *old[701:]])
+        assert len(same) > 1400 and time.process_time() - began < 3
 
 
 def test_a_deleted_import_is_told_at_the_call_far_below(monkeypatch):

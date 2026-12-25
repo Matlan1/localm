@@ -71,8 +71,10 @@ def _warn_once(exe: str, message: str) -> None:
 
 
 def line_map(old: list[str], new: list[str]) -> dict[int, int]:
-    """For each line of *new* that *old* has too, at a place that fits: its index in *new* and that in *old*. Of a changed
-    middle of more than 4,000 lines: the longest row of lines that both have once, and the equal lines before and behind each."""
+    """For each line of *new* that *old* has too, at a place that fits: its index in *new* and that in *old*. For more than
+    3,000 lines: the equal start and end, the longest row of lines that both have once, and the equal lines beside each."""
+    if len(old) + len(new) <= 3000:
+        return {block.b + n: block.a + n for block in difflib.SequenceMatcher(None, old, new, autojunk=False).get_matching_blocks() for n in range(block.size)}
     start, end, least = 0, 0, min(len(old), len(new))
     while start < least and old[start] == new[start]:
         start += 1
@@ -80,10 +82,6 @@ def line_map(old: list[str], new: list[str]) -> dict[int, int]:
         end += 1
     same = {row: row for row in range(-1, start)} | {len(new) - n: len(old) - n for n in range(end + 1)}
     gone, came = old[start:len(old) - end], new[start:len(new) - end]
-    if len(gone) + len(came) <= 4000:
-        for block in difflib.SequenceMatcher(None, gone, came).get_matching_blocks():
-            same.update({start + block.b + n: start + block.a + n for n in range(block.size)})
-        return {row: at for row, at in same.items() if 0 <= row < len(new)}
     was, now, at = Counter(gone), Counter(came), {line: row for row, line in enumerate(gone, start)}
     tops: list[int] = []            # of each length the row of lines that ends first in *old*, and where it ends in *new*
     ends: list[int] = []

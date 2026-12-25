@@ -860,10 +860,11 @@ _LIB = ("fn div(b: i32) -> Option<i32> {\n    if b == 0 {\n        panic!(\"zero
     ("a.test.js", _REQUEST, "    .expect(200)\n", "", True, ":3"), ("ATest.java", _ROUTES, "    assertEquals(2, f(1));\n", "", True, ":7"),
     ("ATest.java", _ROUTES, "  @Test\n", "", False, ":5"), ("test_a.py", "def test_a():\n    f(1)\n    done()\n", "    done()\n", "", False, ":2"),
     ("src/lib.rs", _LIB, 'panic!("zero");', "return None;", False, ""), ("src/lib.rs", _LIB, "None);", "Some(1));", False, ":11"), ("src/lib.rs", _LIB, "        assert_eq!(div(0), None);\n", "", True, ":11"),
+    ("src/lib.rs", _LIB, "    #[test]", "    #[ignore]\n    #[test]", True, ":9"), ("src/lib.rs", _LIB, "    #[test]", "    #[should_panic]\n    // later\n    #[test]", True, ":9,10"),
     ("a.test.js", "expect(f(1)).toBe(2);\n", "f(1)).", "f(1))\n  .", False, ":1,2"), ("test_a.py", "from t import assert_ok, b\nx()\n", "from t import assert_ok, b\n", "", True, ":1"),
     ("test_a.py", "assert old(1) == 1\nassert old(2) == 2\n", "old", "new", False, ":1,2"), ("test_a.py", "a()\nb()\nc()\n", "a()\nb()\nc()", "b()\nc()\na()", False, ":1,3")],
     ids=["a row of a table in Go", "a row of parametrize", "an assertion of a mock", "expect of supertest", "behind /* in a text", "the mark of a test", "the last line", "code above the tests",
-         "a test in a file of code", "an assertion in a file of code", "an expect over two lines", "an import", "a renamed function", "a moved line"])
+         "a test in a file of code", "an assertion in a file of code", "ignored above the first test", "should_panic above the first test", "an expect over two lines", "an import", "a renamed function", "a moved line"])
 def test_no_change_of_a_failed_test_ends_as_a_bare_pass(tmp_path, path, before, old, new, asked, named):
     assert _became(tmp_path, path, before, before.replace(old, new)) == (asked, named)
     assert _became(tmp_path, path, before, before) == (False, "")

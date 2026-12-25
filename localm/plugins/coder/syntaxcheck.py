@@ -137,7 +137,8 @@ def python_fallback_note(path: Path, text: str, judge: PythonJudge, before: Opti
     target = judge.target or "the project's version"
     found, cause = _new_tree_errors("python", text, before)
     if found == []:
-        error = _compile_stage_error(text, str(path.name))
+        error, old = (_compile_stage_error(one, str(path.name)) or "" for one in (text, before or ""))
+        error = "" if re.sub(r"line \d+", "", error) == re.sub(r"line \d+", "", old) else error
         return (f"Python {target} could not be checked here ({judge.reason}). "
                 f"localm's own Python {_OWN} reports {error}.") if error else None
     if found:
