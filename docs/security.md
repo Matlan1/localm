@@ -386,7 +386,7 @@ Use the Python that LocaLM was installed with. A `git clone` is not signed this 
 
 ## Log of logins and key changes
 
-In log and full mode LocaLM records keys created and revoked, refused logins, saved settings, plugin changes and updates in
+In log and full mode LocaLM records keys created, changed and revoked, refused logins, saved settings, plugin changes and updates in
 `logs/management.jsonl` in the data folder. It holds names, never keys or values.
 
 For a refused login it says whether it came

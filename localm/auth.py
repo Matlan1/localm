@@ -1362,9 +1362,11 @@ def set_key_chat(key_id: str, allowed: bool,
         if wanted != held:
             target["scopes"] = S.normalize(wanted)
             _save_keystore(records)
+        # Under the keystore lock: the copies follow the order of the switches.
+        copied = sessions.set_scopes_by_key_hash(target.get("hash"), wanted)
     if wanted != held:
         _record_event("key_changed", principal=key_id)
-    if sessions.set_scopes_by_key_hash(target.get("hash"), wanted) is None:
+    if copied is None:
         logger.warning("key %s was changed, but the copies of its scopes in the "
                        "session store were not", key_id)
         if problems is not None:

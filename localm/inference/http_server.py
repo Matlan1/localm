@@ -5666,8 +5666,8 @@ def _principal_from_token(token, source):
 
     A ``header`` token is a raw API key -> ``auth.key_grant()``. A ``cookie`` token is
     now an OPAQUE SESSION ID -> the server-side session store (``localm.sessions``),
-    which returns the scope / owning-key / fs-access / rag-roots SNAPSHOT taken at
-    login. So a cookie session stays valid across an owner-key roll (the reported
+    which returns the owning-key / fs-access / rag-roots SNAPSHOT taken at login; the
+    scopes are the ones a named key holds now (``_valid_session``). So a cookie session stays valid across an owner-key roll (the reported
     bug), and the durable key never has to live in the cookie. ``key_hash`` is the
     sha256 of the key that minted the session, so ``principal_id`` over a cookie
     matches the same key presented as a bearer (job ownership parity). ``rag_roots``

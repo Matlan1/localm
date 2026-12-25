@@ -218,7 +218,18 @@ class TestTerminal:
         code, out = run("chat", made["id"], "off")
         assert code == 0 and "cannot chat" in out
         assert _stored(made["id"])["scopes"] == ["image"]
-        assert "warning" not in out.lower()
+        assert "could not be saved" not in out
+
+    def test_a_session_store_that_cannot_be_written_is_told(self, run, monkeypatch):
+        made = auth.create_key("phone", [])
+        sessions.create(scopes=set(), key_hash=auth.key_hash_of(made["id"]))
+
+        def refuse(records):
+            raise OSError("no")
+        monkeypatch.setattr(sessions, "_save", refuse)
+        code, out = run("chat", made["id"], "on")
+        assert _stored(made["id"])["scopes"] == ["chat"]
+        assert code == 0 and "can chat now" in out and "could not be saved" in out
 
     def test_unknown_key_admin_key_and_wrong_word_end_with_an_error(self, run):
         admin = auth.create_key("laptop", ["admin"], allow_privileged=True)
