@@ -5069,7 +5069,7 @@
   "parts.undone": "La mise à jour vers {any} a été annulée.",
   "parts.runs": "LocaLM {any} est en place comme avant.",
   "parts.ownFiles": "Des fichiers à vous ont été déplacés dans {path} ({count}).",
-  "parts.ownFilesNamed": "Des fichiers à vous ont été déplacés dans {path} : {why}.",
+  "parts.ownFilesNamed": "Des fichiers à vous ({why}) ont été déplacés dans {path}.",
   "parts.notTidied": "Le nettoyage après la mise à jour n'est pas terminé.",
   "parts.notStarted": "La mise à jour vers {any} n'a pas été lancée.",
   "parts.halfBack": "La mise à jour vers {any} a échoué ({why}) et LocaLM {name} n'a pas pu être entièrement rétabli.",
