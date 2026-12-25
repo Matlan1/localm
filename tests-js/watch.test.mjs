@@ -41,7 +41,7 @@ function server({ news = () => [] } = {}) {
       const sources = u.searchParams.getAll("s");
       const hold = u.searchParams.get("hold") !== "0";
       return answer(sources, opts.signal, (c) => {
-        s.asked.push({ sources, hold });
+        s.asked.push({ sources, hold, cache: opts.cache });
         c.send(...sources.map((_, i) => [i, { type: "started" }]), ...news(sources));
         if (!hold) c.end();
         else { held.add(c); s.most = Math.max(s.most, held.size); }
@@ -139,6 +139,15 @@ test("what a window follows comes on one connection, each reader gets its own", 
   await until(() => late.status === 200);
   assert.deepEqual([...last(s).sources].sort(), ["coder:a:7", "coder:b:replay", "job:j1:4", "live"].sort());
   assert.equal(a.ended, null, "a new source does not end the others");
+});
+
+test("two windows that ask for the same address do not wait for each other in the browser's cache", LIMIT, async () => {
+  const s = server();
+  const locks = someLocks();
+  const all = [page(s, locks), page(s, locks)].map((w) => reading(w, session("a")));
+  await until(() => all.every((r) => r.status === 200));
+  assert.ok(s.asked.length >= 2);
+  assert.deepEqual([...new Set(s.asked.map((x) => x.cache))], ["no-store"]);
 });
 
 test("a history that is cut off comes again from its start", LIMIT, async () => {
