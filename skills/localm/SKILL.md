@@ -41,10 +41,11 @@ only when the user reconnects this MCP server.
    memory.
 4. Take a smaller quant if memory is tight. localm unloads another model by itself when it needs the room.
 
-`pull_model` accepts only a repository that a registered model came from, `bartowski/Qwen2.5-7B-Instruct-GGUF` and
-`TheBloke/Mixtral-8x7B-v0.1-GGUF`. For any other, ask the user to run `localm pull <repo>:<file>`. The refusal contains the command.
+`pull_model` takes any Hugging Face repository (`owner/name`) and any CivitAI version (`civitai:VERSION`). For picture models and
+LoRAs, call `search_models` with `source: civitai`.
 
-If the reply says that the scan found something in the model, tell the user. Do not set `keep_anyway` on your own.
+If the reply says that the scan found something in the model, or that a file is in an older format, tell the user. Do not set
+`keep_anyway` or `legacy_formats` on your own.
 
 ## `chat` or `run_coder_task`
 

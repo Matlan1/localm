@@ -19,6 +19,7 @@ _HF_REPO = re.compile(r"[A-Za-z0-9][\w.-]*/[A-Za-z0-9_][\w.-]*(@[^\s:]+)?", re.A
 _CIVITAI = re.compile(r"civitai:(\d+)(:\d+)?", re.ASCII)
 _NOT_A_SOURCE = ("'repo' must be a HuggingFace repository ('owner/name') or a CivitAI version "
                  "('civitai:VERSION', from search_models).")
+_MOST_VERSIONS = 10
 
 
 def _civitai_row(item: dict) -> dict:
@@ -26,8 +27,9 @@ def _civitai_row(item: dict) -> dict:
     versions = [v for v in item.get("modelVersions") or [] if isinstance(v, dict)]
     return {"name": item.get("name"), "type": item.get("type"), "nsfw": item.get("nsfw") is True,
             "downloads": (item.get("stats") or {}).get("downloadCount"),
+            "more_versions": max(0, len(versions) - _MOST_VERSIONS),
             "versions": [{"repo": f"civitai:{v.get('id')}", "name": v.get("name"),
-                          "base_model": v.get("baseModel")} for v in versions]}
+                          "base_model": v.get("baseModel")} for v in versions[:_MOST_VERSIONS]]}
 
 
 def _civitai_file(repo: str, f: dict) -> dict:
@@ -40,18 +42,35 @@ def _civitai_file(repo: str, f: dict) -> dict:
             "pull": {**pull, "legacy_formats": True} if f["legacy"] else pull}
 
 
-def _why_not_added(spec: str, legacy_formats: bool) -> str:
-    """What a program can do after the download of *spec* failed, or an empty string."""
+def _held() -> dict:
+    """``{record id: what the check said}`` of the downloads that the check kept out."""
     from localm.model_manager import pending_pulls
-    held = next((d["held"] for d in pending_pulls.list_interrupted()
-                 if d["spec"] == spec and d["held"]), None)
+    return {d["id"]: d["held"] for d in pending_pulls.list_interrupted() if d["held"]}
+
+
+def _why_not_added(held: list, spec: str, legacy_formats: bool) -> str:
+    """What a program can do after the download of *spec* failed, or an empty string. *held*
+    is what the check said when it kept the file of this download out."""
     if held:
         return (" Not added: the check found something or could not read the whole file: "
-                f"{'; '.join(held)}. Call again with keep_anyway to add it all the same.")
+                f"{'; '.join(held)}. Ask the user first; keep_anyway adds it all the same.")
     if spec.startswith("civitai:") and not legacy_formats:
-        return (" Files in older formats, such as .ckpt, need legacy_formats: true. They can "
-                "run code when they are loaded.")
+        return (" If the file is in an older format, such as .ckpt, it needs legacy_formats: "
+                "true. Such files can run code when they are loaded: ask the user first.")
     return ""
+
+
+def _from_civitai(ask) -> dict:
+    """The answer of a tool that asks CivitAI: *ask*'s result as JSON, or the error."""
+    from localm.model_manager.sources import ModelSourceError
+    try:
+        return _text_result(json.dumps(ask()))
+    except ModelSourceError as e:
+        return _text_result(str(e), is_error=True)
+    except (TypeError, ValueError, AttributeError) as e:
+        from localm.debuglog import logger
+        logger.warning("mcp: an answer of CivitAI could not be read", exc_info=True)
+        return _text_result(f"LocaLM cannot read what CivitAI answered ({e}).", is_error=True)
 
 
 def build(engines: EngineCache) -> dict[str, dict]:
@@ -105,13 +124,9 @@ def build(engines: EngineCache) -> dict[str, dict]:
         source = args.get("source") or "huggingface"
         nsfw = bool_arg(args, "nsfw", False)
         if source == "civitai":
-            from localm.model_manager.sources import ModelSourceError, civitai_search
-            try:
-                found = civitai_search(args.get("query", ""), limit=args.get("limit", 20),
-                                       nsfw=nsfw)
-            except ModelSourceError as e:
-                return _text_result(str(e), is_error=True)
-            return _text_result(json.dumps([_civitai_row(item) for item in found["items"]]))
+            from localm.model_manager.sources import civitai_search
+            return _from_civitai(lambda: [_civitai_row(item) for item in civitai_search(
+                args.get("query", ""), limit=min(int(args.get("limit", 20)), 50), nsfw=nsfw)["items"]])
         if source != "huggingface":
             return _text_result("'source' must be 'huggingface' or 'civitai'.", is_error=True)
         from localm.discover import DiscoverError, hf_search
@@ -127,12 +142,9 @@ def build(engines: EngineCache) -> dict[str, dict]:
             return _text_result("'repo' is required (e.g. 'bartowski/Qwen2.5-7B-Instruct-GGUF')",
                                  is_error=True)
         if version := _CIVITAI.fullmatch(repo):
-            from localm.model_manager.sources import ModelSourceError, civitai_list_files
-            try:
-                files = civitai_list_files(version[1], include_legacy_formats=True)
-            except ModelSourceError as e:
-                return _text_result(str(e), is_error=True)
-            return _text_result(json.dumps([_civitai_file(f"civitai:{version[1]}", f) for f in files]))
+            from localm.model_manager.sources import civitai_list_files
+            return _from_civitai(lambda: [_civitai_file(f"civitai:{version[1]}", f) for f in
+                                          civitai_list_files(version[1], include_legacy_formats=True)])
         from localm.discover import DiscoverError, fit_label, hf_gguf_files, vram_capacity_joined
         try:
             files = hf_gguf_files(repo)
@@ -206,6 +218,7 @@ def build(engines: EngineCache) -> dict[str, dict]:
         # module-level singleton in model_manager/_shared.py, imported by value
         # into pull.py at load time). redirect_stdout catches it regardless of
         # which Console instance is in play.
+        before = _held()
         with _quiet_stdout(), progress_listener(report_progress):
             try:
                 ok = _pull(spec, name=name, allow_local=False, keep_anyway=keep_anyway,
@@ -213,8 +226,9 @@ def build(engines: EngineCache) -> dict[str, dict]:
             except Exception as e:
                 return _text_result(f"pull failed: {e}", is_error=True)
         if not ok:
+            held = [line for pull_id, said in _held().items() if pull_id not in before for line in said]
             return _text_result(f"pull failed for {spec!r} - see server stderr for detail."
-                                f"{_why_not_added(spec, legacy_formats)}", is_error=True)
+                                f"{_why_not_added(held, spec, legacy_formats)}", is_error=True)
 
         from localm.model_manager.model_scan import load_check
         refusal, note = load_check(name, keep_anyway=keep_anyway)
