@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from localm import hwdetect
+from localm import comgr_temp, hwdetect
 from localm.inference import pretokenizer_guard as guard
 from localm.inference.backends.llamacpp import _loader
 from localm.setup_llama import pins, runtime_dir
@@ -85,7 +85,11 @@ def test_loading_records_the_build_of_the_folder(monkeypatch, tmp_path):
     (tmp_path / runtime_dir._BACKEND_MARKER).write_text("cpu b13361", encoding="utf-8")
     (tmp_path / _loader.lib_filename()).write_bytes(b"not a library")
     monkeypatch.setattr(_loader, "_settled_binary_dir", lambda explicit: tmp_path)
-    with pytest.raises(RuntimeError):
+
+    def stop(folder):
+        raise RuntimeError("far enough")
+    monkeypatch.setattr(comgr_temp, "register_if_hip", stop)
+    with pytest.raises(RuntimeError, match="far enough"):
         _loader.load_lib()
     assert _loader._loaded_build == "b13361"
 
