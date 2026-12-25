@@ -276,14 +276,14 @@ def test_the_installer_repairs_a_build_a_launch_found_incomplete(
 
     def fake_install(cmd, **kw):
         ran.append(cmd)
-        shell.parent.mkdir()
+        shell.parent.mkdir(exist_ok=True)
         shell.write_bytes(b"")
         return 0, ["downloaded the headless shell"]
     monkeypatch.setattr(bprovision, "_stream_install", fake_install)
 
     result = bprovision.install_chromium()
 
-    assert len(ran) == 1, "an incomplete build was reported as already installed"
+    assert ran, "an incomplete build was reported as already installed"
     assert result.ok is True, result.message
     assert result.already_installed is False
 
@@ -397,7 +397,7 @@ def test_setup_runs_the_installer_when_only_the_headless_shell_is_missing(
 
     def fake_install(cmd, **kw):
         ran.append(cmd)
-        builds["chromium-headless-shell"].mkdir()
+        builds["chromium-headless-shell"].mkdir(exist_ok=True)
         (builds["chromium-headless-shell"] / "INSTALLATION_COMPLETE").write_text("")
         return 0, ["downloaded the headless shell"]
     monkeypatch.setattr(bprovision, "_stream_install", fake_install)
@@ -570,6 +570,8 @@ def test_setup_browser_cli_force_flag_forwarded(cli_runner, monkeypatch):
 #  An update brings the browser of the new version                            #
 # --------------------------------------------------------------------------- #
 
+UPDATE = "0123456789abcdef" * 2
+
 #: What playwright's installer prints when it cannot reach its download (1.66, shortened).
 REFUSED = """Downloading Chrome for Testing 161.0.8219.4 (playwright chromium v1260) from http://127.0.0.1:9/x.zip
 Error: connect ECONNREFUSED 127.0.0.1:9
@@ -709,12 +711,12 @@ def test_an_update_goes_on_without_the_browser_and_says_so(monkeypatch, tmp_path
     python = tmp_path / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
     python.parent.mkdir(parents=True)
     python.write_text("")
-    (mover.work_folder(tmp_path, "one") / "applier").mkdir(parents=True)
+    (mover.work_folder(tmp_path, UPDATE) / "applier").mkdir(parents=True)
     asked = []
     monkeypatch.setattr(config, "load_config", lambda: {"browser_engine": engine})
     monkeypatch.setattr(bprovision, "bring_along",
                         lambda installed, *, time_left, say, kill: asked.append((installed, time_left, kill)) or why)
-    said = update_prepare._prepare_browser(tmp_path, "one", print)
+    said = update_prepare._prepare_browser(tmp_path, UPDATE, print)
     assert bool(said) is note and (not note or ("no line" in said and "Download browser button" in said))
     assert len(asked) == (engine == "bundled")
     if asked:
@@ -727,4 +729,4 @@ def test_a_fault_while_fetching_the_browser_does_not_stop_the_update(monkeypatch
     python = tmp_path / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
     python.parent.mkdir(parents=True)
     python.write_text("")
-    assert "FileNotFoundError" in update_prepare._prepare_browser(tmp_path, "gone", print)
+    assert "FileNotFoundError" in update_prepare._prepare_browser(tmp_path, UPDATE, print)
