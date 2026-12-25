@@ -212,7 +212,7 @@ By default only this computer can open the page. [Use LocaLM on your phone](phon
 key and an encrypted connection. Another browser asks for the key once.
 
 To give somebody else access, create a key under **Settings > Security > Keys & devices** and tick what it may do. The page shows
-it once, with a QR code. Every key can chat; tick **Saved conversations and
-personas** if its chats should be kept on the server. [Security](security.md) explains the rest.
+it once, with a QR code. **Chat** is ticked at first; without it the key cannot chat. You can change that later with **Allow chat** and
+**Stop chat** in the list of keys, and the device stays signed in. [Security](security.md) explains the rest.
 
 A phone signed in with the owner key can send files to the computer under **Settings > System > Upload files** (Advanced view).

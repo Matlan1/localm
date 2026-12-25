@@ -2656,8 +2656,29 @@ function _pluginNavButton(p, cls) {
  * /api/capabilities .core. If the active view becomes hidden (e.g. a remembered
  * Settings tab on a key without config:read), fall back to chat so the user is
  * never parked on an inaccessible view. */
+/** In place of the message box, the page of a key that may not chat says so and who can
+ *  allow it. Once it is allowed the page loads anew with all a chat needs. */
+export function syncChatAllowed(allowed) {
+  const note = $("chat-not-allowed");
+  if (!note) return;
+  if (allowed && !note.hidden) { reloadPage(); return; }
+  clearTimeout(_chatRightTimer);
+  if (!allowed) _chatRightTimer = setTimeout(refreshPluginCommands, CHAT_RIGHT_POLL_MS);
+  note.hidden = allowed;
+  note.textContent = allowed ? "" : t("chat.notAllowed", { settings: t("nav.settings"),
+    security: t("settings.group.security"), keys: t("settings.keys.title") });
+  for (const row of document.querySelectorAll(".composer-wrap .composer, .composer-wrap .composer-row")) {
+    row.style.display = allowed ? "" : "none";
+  }
+}
+let reloadPage = () => window.location.reload();
+const CHAT_RIGHT_POLL_MS = 30000;
+let _chatRightTimer = null;
+onLanguageReload(() => { if (!$("chat-not-allowed")?.hidden) syncChatAllowed(false); });
+
 export function applyCoreTabVisibility(core) {
   if (!core) return;
+  syncChatAllowed(core.chat !== false);
   const activeView = (document.querySelector(".view.active") || {}).id;
   let activeHidden = false;
   for (const view of ["models", "plugins", "settings"]) {
@@ -3773,6 +3794,7 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     readOk = true;
   } catch (e) {
     removeStatusIndicator(liveBody);
+    if (e.status === 403) refreshPluginCommands();   // the owner may have stopped this key's chat
     if (e.name === "AbortError" && cutAtCall && !signal.aborted) {
       // The stream was cut at its first tool call: the reply is complete.
       readOk = true;

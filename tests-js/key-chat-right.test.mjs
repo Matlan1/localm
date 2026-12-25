@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Whether a key can chat: the form ticks Chat at first and says what the new key can
+// do, each row says it and lets the owner change it, and the page of a key without
+// the right says who can allow it.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { loadAppWithPages, runScript } from "./harness.mjs";
+
+const KEYS = [
+  { id: "a", name: "phone", scopes: ["chat"], can_chat: true },
+  { id: "b", name: "old phone", scopes: [], can_chat: false },
+  { id: "c", name: "laptop", scopes: ["admin"], can_chat: true },
+];
+
+async function open({ keys = KEYS, isOwner = true, change = {}, status = 200 } = {}) {
+  const sent = [];
+  const { window } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
+    const u = String(url), method = (opts.method || "GET").toUpperCase();
+    if (method !== "GET") sent.push([method, u, JSON.parse(opts.body || "null")]);
+    const patched = method === "PATCH" && u.startsWith("/v1/keys/");
+    const data = u === "/v1/keys" && method === "GET"
+      ? { keys, is_owner: isOwner, presets: [{ name: "Pictures", scopes: ["image"] }, { name: "Both", scopes: ["chat", "image"] }] }
+      : patched ? change : { models: [], active: "" };
+    return { ok: !patched || status < 400, status: patched ? status : 200, statusText: "", headers: { get: () => null },
+      text: async () => "", json: async () => data };
+  } });
+  await window.__localmModelsReady;
+  await window.refreshKeysPanel();
+  const el = (id) => window.document.getElementById(id);
+  const box = (scope) => [...window.document.querySelectorAll(".key-scope-cb")].find((c) => c.value === scope);
+  const rows = () => [...window.document.querySelectorAll("#keys-list .key-row")];
+  const button = (row, label) => [...row.querySelectorAll("button")].find((b) => b.textContent === label);
+  return { window, sent, el, box, rows, button };
+}
+
+test("Chat is the first box and ticked, and the line follows ticks and presets", async () => {
+  const { window, el, box } = await open();
+  assert.equal(window.document.querySelector(".key-scope-cb").value, "chat");
+  assert.deepEqual([...window.document.querySelectorAll(".key-scope-cb")].filter((c) => c.checked).map((c) => c.value), ["chat"]);
+  const line = () => el("key-chat-line").textContent;
+  assert.equal(line(), "This key can chat.");
+  box("chat").click();
+  assert.equal(line(), "This key cannot chat.");
+  box("admin").click();
+  assert.equal(line(), "This key can chat.");
+  const press = (name) => [...window.document.querySelectorAll(".key-preset-btn")].find((b) => b.textContent.startsWith(name)).onclick();
+  press("Pictures");
+  assert.equal(line(), "This key cannot chat.");
+  press("Both");
+  assert.equal(line(), "This key can chat.");
+});
+
+test("no text of the key page says that every key can chat", async () => {
+  const { window } = await open();
+  assert.doesNotMatch(window.document.getElementById("keys-card").textContent, /every key can chat|any key can chat|NOT needed/i);
+});
+
+test("each row says whether the key can chat, and the owner changes only that", async () => {
+  const { sent, rows, button } = await open();
+  const [phone, old, admin] = rows();
+  assert.match(phone.textContent, /can chat/);
+  assert.match(old.textContent, /cannot chat/);
+  assert.match(admin.textContent, /can chat/);
+  assert.equal(button(admin, "Stop chat"), undefined);
+  await button(old, "Allow chat").onclick();
+  await button(phone, "Stop chat").onclick();
+  assert.deepEqual(sent.filter(([m]) => m === "PATCH"),
+    [["PATCH", "/v1/keys/b", { chat: true }], ["PATCH", "/v1/keys/a", { chat: false }]]);
+});
+
+test("a refusal and a warning of the server are shown", async () => {
+  const refused = await open({ change: { detail: "No such key" }, status: 404 });
+  await refused.button(refused.rows()[1], "Allow chat").onclick();
+  assert.match(refused.el("toast").textContent, /No such key/);
+  const warned = await open({ change: { can_chat: true, warnings: ["The copies could not be saved."] } });
+  await warned.button(warned.rows()[1], "Allow chat").onclick();
+  assert.match(warned.el("toast").textContent, /copies could not be saved/);
+});
+
+test("who is not the owner sees the state without the button", async () => {
+  const { rows, button } = await open({ isOwner: false });
+  assert.match(rows()[1].textContent, /cannot chat/);
+  assert.equal(button(rows()[1], "Allow chat"), undefined);
+});
+
+test("the page of a key that may not chat says who can allow it, and loads anew once allowed", async () => {
+  const { window, el } = await open();
+  let loads = 0;
+  window.__loaded__ = () => { loads += 1; };
+  runScript(window, "reloadPage = () => window.__loaded__();");
+  const composer = window.document.querySelector(".composer-wrap .composer");
+  window.applyCoreTabVisibility({ chat: true });
+  assert.deepEqual([el("chat-not-allowed").hidden, composer.style.display, loads], [true, "", 0]);
+  window.applyCoreTabVisibility({ chat: false });
+  assert.equal(el("chat-not-allowed").textContent, "This key may not chat. The owner of this LocaLM can allow it under "
+    + "Settings > Security > Keys & devices. You do not have to pair this device again.");
+  assert.deepEqual([el("chat-not-allowed").hidden, composer.style.display], [false, "none"]);
+  window.applyCoreTabVisibility({ chat: true });
+  assert.equal(loads, 1);
+});
