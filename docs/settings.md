@@ -238,9 +238,9 @@ See [the coding agent](coder.md).
 | **Coder grep file size cap (bytes)**<br>`coder_grep_max_file_bytes` | The coder's search and replace skip larger files and say so. 0 = no limit. The model can raise it for one search. | `4194304` | at once |
 | **Keep the coder's tool calls correctly formatted**<br>`coder_tool_grammar` | Makes sure the coder's tool calls have the right format. If a needed call does not come, the model is asked again. Only for local models that support this. | `on` | at once |
 | **Coder tool-call format**<br>`coder_tool_format` | "The model's own" lets a model call tools in its own format if LocaLM knows it, else in JSON. "JSON" is always JSON. Choices: The model's own (`auto`), JSON (`json`). | `auto` | at once |
-| **Coder episodic memory**<br>`coder_episodic_memory` | Writes down a lesson after a session that changed files or failed, and uses it later in the same project. Costs one request. Never in privacy mode. For new sessions. | `on` | next session |
+| **Coder episodic memory**<br>`coder_episodic_memory` | Records a lesson after a session that changed files or failed, and uses it later in the same project. Costs one request. Never in privacy mode. For new sessions. | `on` | next session |
 | **Tag untrusted external content**<br>`coder_untrusted_provenance`<br>*admin* | Marks text from the web, the browser, Knowledge and MCP servers as untrusted and tells the model not to obey it. It blocks nothing. Leave it on. Applies to new sessions. | `on` | next session |
-| **Network tools in unattended coder runs**<br>`coder_unattended_network`<br>*admin* | May the coder use the web, the browser and git_push when nobody watches? Used while "Network access" is on "Ask first". After it has read outside content, only in runs that may do everything unasked. Choices: Refuse (`deny`), Allow (`allow`). | `deny` | at once |
+| **Network tools in unattended coder runs**<br>`coder_unattended_network`<br>*admin* | Allows the coder to use the web, the browser and git_push in unattended runs, while "Network access" is on "Ask first". After outside content, only in runs that may do everything unasked. Choices: Refuse (`deny`), Allow (`allow`). | `deny` | at once |
 | **Coder background servers**<br>`coder_background_servers`<br>*admin* | What happens to programs the coder started when its run ends: "Ask me" (only those with a port, others stop), "Keep running until LocaLM stops" or "Stop when the run ends". A project's answer wins. Choices: Ask me (`ask`), Keep running until LocaLM stops (`keep`), Stop when the run ends (`stop`). | `ask` | at once |
 | **Coder background jobs per run**<br>`coder_background_jobs_per_run`<br>*admin* | How many programs one coder run or session may keep running in the background at the same time. The limit for all sessions together applies too. | `4` | at once |
 | **Coder background jobs per server**<br>`coder_background_jobs_per_server`<br>*admin* | How many programs all coder runs and sessions together may keep running in the background at the same time. | `12` | at once |
@@ -281,7 +281,7 @@ The microphone button in the chat.
 
 | Setting | What it does | Default | Applies |
 |---|---|---|---|
-| **Speech-to-text model**<br>`voice_stt_model` | Size of the Whisper model that writes down what you say. Larger ones understand better, but are slower and use more memory. Choices: `tiny`, `base`, `small`, `medium`. | `base` | at once |
+| **Speech-to-text model**<br>`voice_stt_model` | Size of the Whisper model used for transcription. Larger models are more accurate, but slower and use more memory. Choices: `tiny`, `base`, `small`, `medium`. | `base` | at once |
 | **Speech-to-text language**<br>`voice_stt_language` | The language you speak, such as en or de. Blank = LocaLM detects it from the audio. | detected | at once |
 
 ### Text-to-speech

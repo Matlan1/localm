@@ -1139,7 +1139,7 @@ CORE_FIELDS: list = [
     # `--forget-episodes`.
     SettingField("coder_episodic_memory", Widget.TOGGLE,
                  "Coder episodic memory",
-                 "Writes down a lesson after a session that changed files or failed, and uses it "
+                 "Records a lesson after a session that changed files or failed, and uses it "
                  "later in the same project. Costs one request. Never in privacy mode. For new "
                  "sessions.",
                  group="Coder", owner="coder", tier=Tier.CONFIG_WRITE),
@@ -1155,9 +1155,9 @@ CORE_FIELDS: list = [
                  group="Coder", owner="coder", tier=Tier.OWNER),
     SettingField("coder_unattended_network", Widget.SELECT,
                  "Network tools in unattended coder runs",
-                 "May the coder use the web, the browser and git_push when nobody watches? Used "
-                 "while \"Network access\" is on \"Ask first\". After it has read outside "
-                 "content, only in runs that may do everything unasked.",
+                 "Allows the coder to use the web, the browser and git_push in unattended runs, "
+                 "while \"Network access\" is on \"Ask first\". After outside content, only in "
+                 "runs that may do everything unasked.",
                  group="Coder", owner="coder", options=["deny", "allow"],
                  tier=Tier.OWNER),
     # Owner-only: these decide which of the coder's processes keep running on
@@ -1557,8 +1557,8 @@ CORE_FIELDS: list = [
                  group="Chat", tier=Tier.OWNER),
     # ---- Voice (plugin) ----
     SettingField("voice_stt_model", Widget.SELECT, "Speech-to-text model",
-                 "Size of the Whisper model that writes down what you say. Larger ones understand "
-                 "better, but are slower and use more memory.",
+                 "Size of the Whisper model used for transcription. Larger models are more "
+                 "accurate, but slower and use more memory.",
                  group="Voice", owner="voice",
                  options=["tiny", "base", "small", "medium"], tier=Tier.CONFIG_WRITE),
     SettingField("voice_stt_language", Widget.TEXT, "Speech-to-text language",

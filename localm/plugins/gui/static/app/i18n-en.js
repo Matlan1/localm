@@ -3072,14 +3072,14 @@ export const I18N_EN = {
   "settings.field.coderToolFormat.option.auto": "The model's own",
   "settings.field.coderToolFormat.option.json": "JSON",
   "settings.field.coderEpisodicMemory.label": "Coder episodic memory",
-  "settings.field.coderEpisodicMemory.help": "Writes down a lesson after a session that changed files or failed, and uses it later in the same project. Costs one request. Never in privacy mode. For new sessions.",
+  "settings.field.coderEpisodicMemory.help": "Records a lesson after a session that changed files or failed, and uses it later in the same project. Costs one request. Never in privacy mode. For new sessions.",
   "settings.field.coderEpisodicMemory.short": "Learns from past sessions on a project.",
   "settings.field.coderUntrustedProvenance.label": "Tag untrusted external content",
   "settings.field.coderUntrustedProvenance.help": "Marks text from the web, the browser, Knowledge and MCP servers as untrusted and tells the model not to obey it. It blocks nothing. Leave it on. Applies to new sessions.",
   "settings.field.coderUntrustedProvenance.short": "Tells the model not to obey web content; leave it on.",
   "settings.field.coderUnattendedNetwork.label": "Network tools in unattended coder runs",
-  "settings.field.coderUnattendedNetwork.help": "May the coder use the web, the browser and git_push when nobody watches? Used while \"Network access\" is on \"Ask first\". After it has read outside content, only in runs that may do everything unasked.",
-  "settings.field.coderUnattendedNetwork.short": "May unwatched coder runs go online and push code unasked?",
+  "settings.field.coderUnattendedNetwork.help": "Allows the coder to use the web, the browser and git_push in unattended runs, while \"Network access\" is on \"Ask first\". After outside content, only in runs that may do everything unasked.",
+  "settings.field.coderUnattendedNetwork.short": "Unattended runs may go online and push code without asking.",
   "settings.field.coderUnattendedNetwork.option.deny": "Refuse",
   "settings.field.coderBackgroundServers.label": "Coder background servers",
   "settings.field.coderBackgroundServers.help": "What happens to programs the coder started when its run ends: \"Ask me\" (only those with a port, others stop), \"Keep running until LocaLM stops\" or \"Stop when the run ends\". A project's answer wins.",
@@ -3316,7 +3316,7 @@ export const I18N_EN = {
 
   // Settings > schema fields: Voice
   "settings.field.voiceSttModel.label": "Speech-to-text model",
-  "settings.field.voiceSttModel.help": "Size of the Whisper model that writes down what you say. Larger ones understand better, but are slower and use more memory.",
+  "settings.field.voiceSttModel.help": "Size of the Whisper model used for transcription. Larger models are more accurate, but slower and use more memory.",
   "settings.field.voiceSttModel.short": "Larger understands better but is slower.",
   "settings.field.voiceSttLanguage.label": "Speech-to-text language",
   "settings.field.voiceSttLanguage.help": "The language you speak, such as en or de. Blank = LocaLM detects it from the audio.",
@@ -3693,7 +3693,7 @@ export const I18N_EN = {
   // ---- Settings > Keys & devices ----
   "settings.keys.title": "Keys & devices",
   "settings.keys.intro":
-    "Mint a named, scope-limited key to pair another device or person - each key gets only the capabilities you check, and a QR is shown to scan (no typing). A <b>coder</b> key is restricted (read + edit, no shell); <b>coder (full)</b> and <b>admin</b> are owner-only. The secret is shown once - revoke a key to unpair that device.",
+    "Create a named key with limited rights to pair another device or person - each key gets only the capabilities you check, and a QR code is shown for scanning. A <b>coder</b> key is restricted (read + edit, no shell); <b>coder (full)</b> and <b>admin</b> are owner-only. The secret is shown once - revoke a key to unpair that device.",
   "settings.keys.intro.short": "Create a key for a phone or another computer.",
   "settings.keys.namePlaceholder": "device or person name (e.g. phone)",
   "settings.keys.expiresLabel": "Expires",
@@ -3885,7 +3885,7 @@ export const I18N_EN = {
     "This app talks only to the server that served it. To use LocaLM on your phone, open one of these addresses on the phone (on the same Wi-Fi, or over a private network like Tailscale), trust the certificate once, and install it from there.",
   "settings.companion.help.short": "How to open localm on your phone.",
   "settings.companion.pairingHelp":
-    "Pair a phone: open LocaLM on the phone, tap <b>Scan QR code</b> on the onboarding screen, and point it at this code to copy the owner key (full access) over - no typing. For a limited key, use Keys & devices.",
+    "Pair a phone: open LocaLM on the phone, tap <b>Scan QR code</b> on the onboarding screen, and point it at this code to transfer the owner key (full access). For a limited key, use Keys & devices.",
   "settings.companion.installButton": "Install as app",
   "settings.companion.installHint": "Use your browser's <b>Install app</b> / <b>Add to Home screen</b> to pin LocaLM as an app.",
   "settings.companion.iosTitle": "Add to Home Screen (iPhone / iPad):",
