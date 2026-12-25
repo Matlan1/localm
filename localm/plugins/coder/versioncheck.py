@@ -71,10 +71,9 @@ def _warn_once(exe: str, message: str) -> None:
 
 
 def line_map(old: list[str], new: list[str]) -> dict[int, int]:
-    """For each line of *new* that *old* has too, at a place that fits: its index in *new* and that in *old*. For more than
-    3,000 lines: the equal start and end, the longest row of lines that both have once, and the equal lines beside each."""
-    if len(old) + len(new) <= 3000:
-        return {block.b + n: block.a + n for block in difflib.SequenceMatcher(None, old, new, autojunk=False).get_matching_blocks() for n in range(block.size)}
+    """For each line of *new* that *old* has too, at a place that fits: its index in *new* and that in *old*. Up to 3,000
+    lines: the blocks difflib finds, or the equal start and end if those are more lines and no line between them is in both.
+    For more: the equal start and end, the longest row of lines that both have once, and the equal lines beside each."""
     start, end, least = 0, 0, min(len(old), len(new))
     while start < least and old[start] == new[start]:
         start += 1
@@ -82,6 +81,11 @@ def line_map(old: list[str], new: list[str]) -> dict[int, int]:
         end += 1
     same = {row: row for row in range(-1, start)} | {len(new) - n: len(old) - n for n in range(end + 1)}
     gone, came = old[start:len(old) - end], new[start:len(new) - end]
+    if len(old) + len(new) <= 3000:
+        found = {b.b + n: b.a + n for b in difflib.SequenceMatcher(None, old, new, autojunk=False).get_matching_blocks() for n in range(b.size)}
+        if len(found) >= start + end or not set(gone).isdisjoint(came):
+            return found
+        return {row: at for row, at in same.items() if 0 <= row < len(new)}
     was, now, at = Counter(gone), Counter(came), {line: row for row, line in enumerate(gone, start)}
     tops: list[int] = []            # of each length the row of lines that ends first in *old*, and where it ends in *new*
     ends: list[int] = []

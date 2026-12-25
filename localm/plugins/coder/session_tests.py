@@ -262,7 +262,7 @@ _ALWAYS_TRUE = re.compile(r"(?:assert[ (]*(?:[Tt]rue|1)|(?:self\.|Assert\.|Asser
 
 def _test_lines(text: str, rel: str) -> list[str]:
     """The lines of *text*, that of the file *rel*; in a file of code those above its first test, and above what is written right on top of it, are empty."""
-    lines, lang = text.splitlines(), languages.of_file(rel)
+    lines, lang = text.split("\n"), languages.of_file(rel)
     if lang and lang.test_inside and not test_file_kind(rel):
         first = next((n for n, line in enumerate(lines) if re.match(lang.test_inside, line)), len(lines))
         while 0 < first < len(lines) and re.match(r"\s*(?:#\[|//)", lines[first - 1]):
