@@ -11,7 +11,7 @@ from typing import Any, Callable, Iterator, Optional
 
 
 #: What a message carries for the server's own record of it, and no model gets.
-MESSAGE_NOTES = frozenset({"origin", "user_spans", "again", "learn"})
+MESSAGE_NOTES = frozenset({"origin", "user_spans", "again", "turns", "learn"})
 
 
 def without_notes(messages: list[dict]) -> list[dict]:

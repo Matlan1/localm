@@ -1443,16 +1443,39 @@ export function noteConversion(conversion) {
   if (conversion || was) _renderLoadBanner();
 }
 
+/** Milliseconds a load runs before its line says that the driver may be at work. */
+export const PREPARES_AFTER_MS = 15000;
+// The load the wait below belongs to, its timer, and whether the driver prepares the engine.
+let _preparing = { model: "", timer: 0, says: false };
+
+/** Once the load of *model* has run for PREPARES_AFTER_MS, ask the server whether the NVIDIA
+ *  driver prepares the engine for this card at a first start, and say so. */
+function _watchForPreparing(model) {
+  if (model === _preparing.model) return;
+  clearTimeout(_preparing.timer);
+  const mine = _preparing = { model, timer: 0, says: false };
+  if (!model) return;
+  mine.timer = setTimeout(async () => {
+    try {
+      const r = await fetch("/api/backend?loading=" + encodeURIComponent(model), { headers: authHeaders() });
+      mine.says = r.ok && (await r.json()).driver_prepares_engine === true;
+    } catch { return; }
+    if (mine.says && mine === _preparing) _renderLoadBanner();
+  }, PREPARES_AFTER_MS);
+}
+
 /** Show or hide the chat area's loading line to match the load in flight. */
 function _renderLoadBanner() {
   const banner = $("chat-load-banner");
   if (!banner) return;
   const loading = _announcedLoading(_peerSelected !== null);
+  _watchForPreparing(loading);
   if (_conversion) {
     banner.textContent = t("chat.modelConvertingBanner",
       { model: _conversion.model, pct: _conversion.pct });
   } else {
-    banner.textContent = loading ? t("chat.modelLoadingBanner", { model: loading }) : "";
+    banner.textContent = loading ? t(_preparing.says ? "chat.modelPreparingBanner"
+      : "chat.modelLoadingBanner", { model: loading }) : "";
   }
   banner.hidden = !loading && !_conversion;
   _releaseLoadWaiters();

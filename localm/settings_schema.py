@@ -858,7 +858,8 @@ CORE_FIELDS: list = [
     # never be opted back in.
     SettingField("memory_auto_consolidate", Widget.TOGGLE, "Grow memory automatically",
                  "Learns facts about you from your chats by itself, at most about every 15 "
-                 "minutes. Needs \"Memory recall\". Never in privacy mode. Off: only when you ask.",
+                 "minutes, but not from chats before 0.3.7. Needs \"Memory recall\". Never in "
+                 "privacy mode. Off: only when you ask.",
                  group="Memory", owner="memory", tier=Tier.CONFIG_WRITE),
     SettingField("memory_recall_in_privacy", Widget.TOGGLE,
                  "Allow memory recall in privacy mode",

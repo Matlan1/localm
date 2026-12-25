@@ -41,6 +41,7 @@ import secrets
 import threading
 import time
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
@@ -367,6 +368,65 @@ def _would_lose_turns(stored: dict | None, req: ConversationUpsert) -> bool:
     except RecursionError:
         return True
     return bool(have - _all_turn_keys(req.messages, req.branches))
+
+
+def _rows_in_order(messages) -> Iterator[dict]:
+    """The rows of *messages*, those a compaction archived in a row before that row."""
+    for m in messages if isinstance(messages, list) else ():
+        if isinstance(m, dict):
+            yield from _rows_in_order(m.get("compacted"))
+            yield m
+
+
+def _tell_the_memory(names: list) -> None:
+    """The chat with the messages *names* is deleted: the memory looks for them no more."""
+    from localm.plugins.lookup import PluginUnavailable, plugin_api
+    try:
+        plugin_api("memory", "plug").chat_deleted(names)
+    except PluginUnavailable:
+        pass
+    except Exception as e:
+        from localm.debuglog import logger
+        logger.warning("chat store: the memory was not told of a deleted chat: %s", e)
+
+
+def owner_talks(after: float) -> list[tuple[str, list[tuple], list[tuple]]]:
+    """``(id, rows, parked)`` of the owner's stored conversations that changed after *after*
+    (ms since 1970); *parked* are the rows of the timelines that are not on screen. A row is ``(name, role, text)``, with the page's name (``turn``) of a
+    message of the user, or "". Left out are web and tool results, knowledge excerpts,
+    attached documents, the summary of a compaction, and a message the server refused. A
+    file that cannot be read now is passed over."""
+    talks = []
+    root = _chats_root(None)
+    for p in sorted(root.glob("*.json")) if root.is_dir() else ():
+        try:
+            if p.stat().st_mtime * 1000 < after:
+                continue
+            with _LOCKS.get(str(p)):
+                data = _load_json(p)
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError) as e:
+            _log_unreadable(p, e)
+            continue
+        if not isinstance(data, dict):
+            continue
+        forks = data.get("branches")
+        tails = [t for f in (forks if isinstance(forks, list) else ()) if isinstance(f, dict)
+                 for t in (f["tails"] if isinstance(f.get("tails"), list) else ())]
+        talks.append((p.stem, _said_rows(data.get("messages")), [r for t in tails for r in _said_rows(t)]))
+    return talks
+
+
+def _said_rows(messages) -> list[tuple]:
+    """The rows of :func:`owner_talks` for *messages*."""
+    rows = []
+    for m in _rows_in_order(messages):
+        role, turn = m.get("role"), m.get("turn")
+        if role in ("user", "assistant") and not any(m.get(k) for k in ("kind", "bridge", "refused", "origin")) \
+                and not (role == "user" and m.get("tag")) and (text := _message_text(m).strip()):
+            rows.append((turn if role == "user" and isinstance(turn, str) else "", role, text))
+    return rows
 
 
 _NOT_THIS_STORE = {"error": "owner",
@@ -740,6 +800,8 @@ def conversation_delete(conv_id: str, request: Request):
             raise HTTPException(
                 500, "The deletion could not be recorded, so nothing was deleted.") from e
         if path.is_file():
+            names = [m["turn"] for m in _rows_in_order((_stored_data(path) or {}).get("messages"))
+                     if isinstance(m.get("turn"), str)] if principal is None else []
             try:
                 _riding_out(path.unlink)
             except OSError as e:
@@ -753,6 +815,8 @@ def conversation_delete(conv_id: str, request: Request):
                                    "could not be taken back (%s)", conv_id, type(e2).__name__)
                 raise HTTPException(500, "The conversation could not be deleted.") from e
             _META_CACHE.pop(str(path), None)
+            if names:
+                _tell_the_memory(names)
             return {"status": "deleted", "id": conv_id}
     return {"status": "absent", "id": conv_id}
 

@@ -66,6 +66,14 @@ def pypi_libraries(target: Path) -> bool:
     return _sl._provisioned_family(target) != _CUDA_UPSTREAM
 
 
+def driver_compiles(folder: Path) -> bool:
+    """Whether the NVIDIA driver compiles the CUDA build in *folder* for a card of this machine
+    at the first use, and again after a driver update."""
+    line = _sl._provisioned_family(folder)
+    pick = cuda_build_on(line, served_caps(_sl.nvidia_preflight().caps)) if line else None
+    return bool(pick and pick.compiles)
+
+
 def served_caps(caps: list) -> list:
     """:func:`cuda_fit.served_caps` for this machine."""
     return cuda_fit.served_caps(_builds(), caps)
