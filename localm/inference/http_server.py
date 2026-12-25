@@ -1879,7 +1879,10 @@ def _probe_free_reader(probe: switch_admission.VramProbe):
     from localm import discover
 
     if not probe.implicit_split:
-        return lambda: discover.vram_capacity(llama=isinstance(probe, _LlamaProbe)).get("free")
+        def _free() -> Optional[int]:
+            info = discover.vram_capacity(llama=isinstance(probe, _LlamaProbe))
+            return info.get("free") if isinstance(info, dict) else None
+        return _free
 
     def _read() -> Optional[int]:
         gpus, status = discover._list_gpus_reading()

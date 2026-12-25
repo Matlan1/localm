@@ -4654,7 +4654,7 @@ def vram_capacity(config: Optional[dict] = None, *, return_status: bool = False,
         if wait_for_inflight:
             kw["wait_for_inflight"] = True
         got = vram_info(**kw)
-        if llama and left_out_cards(gpus := getattr(_vram_info_reading, "gpus", None)):
+        if llama and left_out_cards(gpus := getattr(_vram_info_reading, "gpus", None) or []):
             info = _vram_info_from(_engine_devices(gpus), GPU_PROBE_OK, cfg)
             return (info, got[1]) if return_status else info
         return got

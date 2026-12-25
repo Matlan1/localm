@@ -149,7 +149,7 @@ def _read(engine: Engine, amd: list) -> dict:
     """Read the cards (*amd*: :func:`_separate_amd_cards`) and judge them for *engine*:
     ``{"unfit", "show" (for the first visibility variable), "note" (for the person)}``."""
     if engine.maker == "nvidia":
-        cards, driver = linux_gpus._bounded(_nvidia_cards, _NVML_LIMIT_S)
+        cards, driver = linux_gpus._bounded(_nvidia_cards, _NVML_LIMIT_S) or ([], ())
         shown = _shown_nvidia(cards)
     else:
         shown = cards = _amd_cards(engine.folders) if len(amd) > 1 else []
