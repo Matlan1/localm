@@ -462,6 +462,8 @@
   "coder.bg.unsupportedHint": "Una sesión con clave compartida no ejecuta nada en segundo plano - no tiene ninguna herramienta de shell ni de subagentes.",
   "coder.bg.unsupportedTitle": "No disponible en esta sesión",
   "coder.bg.stopped": "detenido",
+  "coder.bg.failed": "fallido",
+  "coder.bg.agent": "subagente",
   "coder.jobs.actionFailed": "No se pudo cambiar {id}: ",
   "coder.jobs.heading": "Trabajos conservados en este servidor",
   "coder.jobs.keepBtn": "Mantener en marcha",

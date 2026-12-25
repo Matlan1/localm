@@ -449,6 +449,8 @@
   "coder.bg.unsupportedHint": "Eine Sitzung mit gemeinsamem Schlüssel führt nichts im Hintergrund aus - sie hat weder Shell- noch Unteragenten-Tools.",
   "coder.bg.unsupportedTitle": "In dieser Sitzung nicht verfügbar",
   "coder.bg.stopped": "beendet",
+  "coder.bg.failed": "fehlgeschlagen",
+  "coder.bg.agent": "Unteragent",
   "coder.jobs.actionFailed": "{id} konnte nicht geändert werden: ",
   "coder.jobs.heading": "Behaltene Jobs auf diesem Server",
   "coder.jobs.keepBtn": "Weiterlaufen lassen",

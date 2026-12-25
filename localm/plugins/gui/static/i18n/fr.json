@@ -462,6 +462,8 @@
   "coder.bg.unsupportedHint": "Une session à clé partagée n'exécute rien en arrière-plan - elle n'a aucun outil shell ni sous-agent.",
   "coder.bg.unsupportedTitle": "Indisponible dans cette session",
   "coder.bg.stopped": "arrêté",
+  "coder.bg.failed": "échec",
+  "coder.bg.agent": "sous-agent",
   "coder.jobs.actionFailed": "Impossible de modifier {id} : ",
   "coder.jobs.heading": "Tâches conservées sur ce serveur",
   "coder.jobs.keepBtn": "Laisser tourner",

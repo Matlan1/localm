@@ -641,6 +641,7 @@ def test_what_a_stop_left_running_is_told_and_stopped_again(app, tmp_path, monke
         assert (first["state"], first["left"]) == ("killed", 1)
         (listed,) = client.get("/api/coder/jobs", headers=OWNER).json()["jobs"]
         assert (listed["left"], listed["disposition"]) == (1, "keep")
+        assert client.delete("/api/coder/jobs", headers=OWNER).json() == {"cleared": []}
         _until(lambda: _changes(session), [(job_id, "running"), (job_id, "killed")])
         if ending == "by itself":
             program.kills = 2
@@ -652,6 +653,7 @@ def test_what_a_stop_left_running_is_told_and_stopped_again(app, tmp_path, monke
         _until(lambda: _changes(session)[2:], [(job_id, "killed")])
         (listed,) = client.get("/api/coder/jobs", headers=OWNER).json()["jobs"]
         assert listed["left"] == 0
+        assert client.delete("/api/coder/jobs", headers=OWNER).json() == {"cleared": [job_id]}
 
 
 def test_a_sub_agent_that_ends_tells_the_page_nothing(app, tmp_path):

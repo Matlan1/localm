@@ -890,6 +890,22 @@ def _fast_kill(monkeypatch):
     monkeypatch.setattr(bg, "_POLL_INTERVAL", 0.01)
 
 
+@pytest.mark.parametrize("seen,now,ours", [
+    ({"created": 5.0}, {"created": 5.0}, True),
+    ({"created": 5.0}, {"created": 9.0}, False),
+    ({"created": 5.0}, None, False),
+    ({"boot": None, "ticks": 7}, {"boot": None, "ticks": 7}, True),
+    ({"boot": None, "ticks": 7}, {"boot": None, "ticks": 8}, False),
+])
+def test_only_a_program_seen_before_counts_as_left_over(monkeypatch, seen, now, ours):
+    """Its number alone is not enough: another program may have it by now."""
+    import os
+    monkeypatch.setattr(bg.instances, "process_start_identity", lambda pid: now)
+    job = ShellJob.__new__(ShellJob)
+    job._tree_snapshot = [(os.getpid(), seen)]
+    assert len(job._surviving_descendants()) == ours
+
+
 def test_a_job_that_could_not_be_stopped_says_so_until_it_is_gone(make_registry, _fast_kill):
     job = make_registry(kind_caps={"shell": 4}).submit(_UnkillableJob, kind="shell")
     assert job.status()["left"] == 0

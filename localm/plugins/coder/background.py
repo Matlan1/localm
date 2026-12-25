@@ -730,7 +730,9 @@ class ShellJob(BackgroundJob):
             if not instances.pid_alive(pid):
                 continue
             current = instances.process_start_identity(pid)
-            if instances.start_identity_differs(start_identity, current):
+            # What cannot be recognised as the program seen before is not ours.
+            if (current is None or current.get("ticks") != start_identity.get("ticks")
+                    or instances.start_identity_differs(start_identity, current)):
                 continue
             try:
                 alive.append(psutil.Process(pid))
@@ -1246,10 +1248,11 @@ class JobRegistry:
 
     def remove_finished(self, select: Callable[[BackgroundJob], bool]) -> list[str]:
         """Take every job that has ended and that *select* accepts out of the
-        table. A running job is never taken out. Returns the ids taken out."""
+        table. A running job, or one a stop left programs of, is never taken
+        out. Returns the ids taken out."""
         with self._lock:
             gone = [j for j in self._jobs.values()
-                    if j.state != "running" and select(j)]
+                    if j.state != "running" and not j.left and select(j)]
             for job in gone:
                 self._jobs.pop(job.id, None)
         return [j.id for j in gone]

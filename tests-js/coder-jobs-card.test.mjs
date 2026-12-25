@@ -242,6 +242,33 @@ test("a key without the right sees the address and why it has no buttons, and th
   assert.deepEqual([v.facts(), v.buttons()], [[], []]);
 });
 
+test("a key without the right is told of programs a stop left running", async () => {
+  const v = await serverLine({ job: 403 });
+  await v.tell({ type: "job_changed", job_id: "job_p", state: "killed", left: 1 });
+  assert.deepEqual([v.title(), v.facts(), v.buttons()],
+    ["The server was not fully stopped", ["1 program still runs"], []]);
+});
+
+test("a stopped server whose record is gone stays stopped, and nothing is promised about its programs", async () => {
+  for (const [left, title, facts] of [[0, "Server stopped", [CMD]],
+    [1, "The server was not fully stopped", [CMD, "It could not be checked whether all its programs have ended."]]]) {
+    const v = await serverLine({ job: { ...RECORD, state: "killed", left } });
+    v.server.job = 404;
+    await v.tell({ type: "job_changed", job_id: "job_p", state: "killed", left });
+    assert.deepEqual([v.title(), v.facts(), v.buttons()], [title, facts, []]);
+  }
+});
+
+test("a sub-agent in the window says what it is and that it failed or was stopped", () => {
+  const { window } = loadApp();
+  const facts = (job) => [...window.buildCoderJobRow({ id: "job_a", kind: "agent", label: "look", elapsed: 2,
+    left: 0, ports: [], ...job }).querySelectorAll(".notice-facts > *")].map((f) => f.textContent);
+  assert.deepEqual(facts({ state: "running" }), ["sub-agent", "job_a", "stops with this session"]);
+  assert.deepEqual(facts({ state: "failed", result: { turns: 5 } }), ["sub-agent", "job_a", "2 s", "failed", "5 turns"]);
+  assert.deepEqual(facts({ state: "killed" }), ["sub-agent", "job_a", "2 s", "stopped"]);
+  assert.deepEqual(facts({ state: "done", result: { turns: 1, branch: "b1" } }), ["sub-agent", "job_a", "2 s", "1 turn", "branch b1"]);
+});
+
 test("a server whose record is gone has ended", async () => {
   const v = await serverLine({ job: 404 });
   assert.deepEqual([v.title(), v.facts(), v.buttons()], ["The server has ended", [], []]);
@@ -398,6 +425,9 @@ test("the keyboard stays on its button, and goes to the line when that is gone",
   v.line.querySelector("select").focus();
   await v.tell({ type: "job_changed", job_id: "job_p", state: "running" });
   assert.equal(at(), v.line.querySelector("select"));
+  v.line.querySelector("a").focus();
+  await v.tell({ type: "job_changed", job_id: "job_p", state: "running" });
+  assert.equal(at(), v.line.querySelector("a"), "the address keeps it");
   at().blur();
   await v.tell({ type: "job_changed", job_id: "job_p", state: "running" });
   assert.equal(at(), v.window.document.body, "a line that is read again takes no keyboard");

@@ -3061,7 +3061,8 @@ def _push_job_changed(job) -> None:
     was kept or let go, so its line reads the job again."""
     session = _session_of_job(job) if job.kind == "shell" else None
     if session is not None:
-        session._push({"type": "job_changed", "job_id": job.id, "state": job.state})
+        session._push({"type": "job_changed", "job_id": job.id, "state": job.state,
+                       "left": job.left})
 
 
 def _follow_model_rename(old_name: str, new_name: str) -> None:

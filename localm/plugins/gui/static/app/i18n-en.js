@@ -580,6 +580,8 @@ export const I18N_EN = {
     "A shared-key session runs nothing in the background - it has no shell or sub-agent tools at all.",
   "coder.bg.unsupportedTitle": "Not available in this session",
   "coder.bg.stopped": "stopped",
+  "coder.bg.failed": "failed",
+  "coder.bg.agent": "sub-agent",
   "coder.jobs.actionFailed": "Could not change {id}: ",
   "coder.jobs.heading": "Kept jobs on this server",
   "coder.jobs.keepBtn": "Keep running",

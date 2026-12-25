@@ -1544,7 +1544,7 @@ export function handleCoderEvent(s, ev) {
       break;
     }
     case "job_changed": {
-      s.jobPortCards?.get(ev.job_id)?.read(ev.state);
+      s.jobPortCards?.get(ev.job_id)?.read(ev);
       break;
     }
     case "coder_schedule": {
@@ -3965,7 +3965,8 @@ function jobNotice(job, { ev = null, onDone = null, closed = () => false } = {})
     const running = job.state === "running";
     const kept = running && job.disposition === "keep";
     const left = running || job.left === undefined ? 0 : job.left;
-    const stopped = job.state === "killed" || job.state === "failed";
+    const agent = job.kind === "agent";
+    const stopped = job.state === "killed" || (job.state === "failed" && !agent);
     const state = running ? (refused ? "refused" : kept ? "kept" : "running")
       : left !== 0 ? "left" : stopped ? "stopped" : "ended";
     const chosen = running && choice === (kept ? "keep" : "stop");
@@ -3975,9 +3976,11 @@ function jobNotice(job, { ev = null, onDone = null, closed = () => false } = {})
     if (running && addresses.childNodes.length) facts.push(addresses);
     if (ev && job.label) facts.push(el("code", "", job.label));
     if (!ev) {
+      if (agent) facts.push(t("coder.bg.agent"));
       facts.push(job.id);
       if (!running) facts.push(`${Math.round(job.elapsed)} s`);
       if (state === "stopped") facts.push(t("coder.bg.stopped"));
+      else if (job.state === "failed" && agent) facts.push(t("coder.bg.failed"));
     }
     if (refused && running) facts.push(t("coder.jobs.noRight"));
     else if (chosen && kept) facts.push(t(`coder.jobs.choice.${level}`));
@@ -3987,7 +3990,7 @@ function jobNotice(job, { ev = null, onDone = null, closed = () => false } = {})
     if (state === "left") facts.push(left === null ? t("coder.jobs.leftUnknown") : tn("coder.jobs.left", left));
     if (state === "ended" && res.exit_code) facts.push(t("coder.bg.exitCode", { code: res.exit_code }));
     if (remembered) facts.push(remembered);
-    if (!ev && job.kind === "agent") {
+    if (agent) {
       if (res.turns !== undefined) facts.push(tn("coder.bg.turnsCount", res.turns));
       if (res.branch) facts.push(t("coder.bg.branch", { branch: res.branch }));
     }
@@ -3995,14 +3998,17 @@ function jobNotice(job, { ev = null, onDone = null, closed = () => false } = {})
     if (pick && running && !refused && !chosen && !remembered) facts.push(pick);
     const title = ev ? t(`coder.jobs.title.${state}`) : job.label || job.id;
     if (n.title.textContent !== title) n.title.textContent = title;
-    const picking = document.activeElement === pick;
+    const at = n.facts.contains(document.activeElement) && document.activeElement;
     n.facts.replaceChildren(...facts.map((f) => (typeof f === "string" ? fact(f) : f)));
-    if (pick && picking) pick.focus({ preventScroll: true });
+    if (at) {
+      (n.facts.contains(at) ? at : [...n.facts.querySelectorAll("a")].find((a) => a.href === at.href)
+        || n.line).focus({ preventScroll: true });
+    }
     const trouble = state === "left" || state === "refused";
     n.show(trouble ? "warning" : !running ? "stop" : ev || addresses.childNodes.length ? "web" : "play",
            trouble ? "warn" : running ? "on" : "");
     n.line.classList.toggle("answered", !running && !left);
-    drawButtons(n, refused || job.kind === "agent" ? [] : [
+    drawButtons(n, refused || agent ? [] : [
       ...(running ? [kept ? ["unkeep", t("coder.jobs.unkeepBtn"), press]
                           : ["keep", t("coder.jobs.keepBtn"), press]] : []),
       ...(running || left ? [["stop", t("coder.jobs.stopBtn"), press, true]] : []),
@@ -4033,8 +4039,8 @@ function jobNotice(job, { ev = null, onDone = null, closed = () => false } = {})
     if (again) read();
     if (done && onDone) onDone(action);
   };
-  const read = async (state) => {
-    if (state && state !== "running") job = { ...job, state };
+  const read = async (told = {}) => {
+    if (told.state && told.state !== "running") job = { ...job, state: told.state, left: told.left };
     if (sending || reading) { again = true; return; }
     if (closed()) return;
     reading = true;
@@ -4046,7 +4052,9 @@ function jobNotice(job, { ev = null, onDone = null, closed = () => false } = {})
       if (mine !== turn) again = true;
       else {
         refused = r.status === 403;
-        if (r.status === 404) job = { ...job, state: "done" };
+        if (r.status === 404) {
+          job = { ...job, state: job.state === "running" ? "done" : job.state, left: job.left ? null : 0 };
+        }
         else if (now && now.id === job.id) job = now;
         draw();
       }
