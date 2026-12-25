@@ -512,5 +512,5 @@ def test_a_stop_during_the_search_ends_it(tmp_path):
 
 @pytest.mark.parametrize("family", ["small", "default"])
 def test_the_rule_to_ask_first_is_there_when_the_tool_is(family):
-    assert "delete a function, method or class, call find_references" in _rules_section(family)
+    assert re.search(r"(?i)call find_references.*|before you rename.*find_references", _rules_section(family))
     assert "find_references" not in _rules_section(family, frozenset({"find_references"}))

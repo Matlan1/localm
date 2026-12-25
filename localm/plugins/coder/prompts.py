@@ -318,13 +318,13 @@ def _rules_section(family: str, disabled_tools: frozenset = frozenset()) -> str:
 RULES
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
 0. GROUNDING: before answering a question about the project, read or search the relevant files first - never answer from assumption or memory.
-1. Always read_file before edit_file or patch_file.
+1. Always read_file before edit_file or patch_file.""" + (
+            " Call find_references before you rename, change or delete a function, method or class."
+            if asks_uses else "") + """
 2. Use relative paths.
 3. Run tests after changes (pytest / cargo test / npm test).
 4. Delete your scratch files (debug scripts), then summarise what you changed when done.
-5. If a tool errors, diagnose and retry.""" + (
-            "\n6. Before you rename, change or delete a function, method or class, call find_references."
-            if asks_uses else "")
+5. If a tool errors, diagnose and retry."""
 
     # Never advertise a capability this session does not have: a narrowed role can
     # remove the shell, write and test tools. The applicable rules are collected
