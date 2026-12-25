@@ -138,6 +138,14 @@ def _learn(model=None, **more):
     return plug.synthesize_memory(model, **{"owner_chats": True, **more}), model
 
 
+def _learn_all(model):
+    """Passes until nothing is left; how many there were."""
+    for passes in range(1, 20):
+        if not _learn(model)[0].get("more"):
+            return passes
+    pytest.fail("the passes never come to an end")
+
+
 def _facts(kind="semantic"):
     return [r.text for r in plug._chat_store(None).all() if r.kind == kind]
 
@@ -181,11 +189,10 @@ def test_a_chat_that_is_stored_late_or_by_a_device_with_a_slow_clock_is_read(pag
 
 def test_nothing_of_a_long_chat_that_is_stored_at_once_is_jumped_over(page):
     page.save("c1", *(f"Note number {n}: " + "word " * 300 for n in range(12)))
-    model, passes = _Model(), 0
-    while _learn(model)[0].get("more"):
-        passes += 1
+    model = _Model()
+    passes = _learn_all(model)
     read = "\n".join(model.read)
-    assert passes and [read.count(f"Note number {n}:") for n in range(12)] == [1] * 12
+    assert passes > 1 and [read.count(f"Note number {n}:") for n in range(12)] == [1] * 12
 
 
 def test_a_deleted_fact_is_learned_again_when_it_is_said_again(page):
@@ -229,8 +236,7 @@ def test_each_message_is_learned_once_while_the_mode_changes(page, modes):
     _learn(model)
     talk("log", *(f"{n} long " + "word " * 390 for n in range(4)))
     talk("privacy", "Last in the chat only.")
-    while _learn(model)[0].get("more"):
-        pass
+    _learn_all(model)
     talk("log")
     _learn(model)
     read = "\n".join(model.read)
