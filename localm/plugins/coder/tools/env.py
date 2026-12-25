@@ -101,13 +101,14 @@ def _redact_env_value(name: str, value: str,
     return shown, shown != value
 
 
-def tool_read_env(cwd: Path, path: str = "") -> ToolResult:
+def tool_read_env(cwd: Path, path: str = "", _allowed=None) -> ToolResult:
     """
     Read environment configuration with secrets stripped.
 
     Without arguments, reads the project's ``.env`` file (if present) and the
     active process environment. With ``path``, reads that env-format file
-    instead. See ``_redact_env_value`` for what is redacted; a secret in an
+    instead. A project ``.env`` that the scope's check *_allowed* does not cover
+    is named, not read. See ``_redact_env_value`` for what is redacted; a secret in an
     unrecognised format under an ordinary variable name is shown as is. The
     summary reports how many values were redacted.
     """
@@ -125,7 +126,9 @@ def tool_read_env(cwd: Path, path: str = "") -> ToolResult:
         env_file = _confine(cwd, path) if path else (cwd / ".env")
     except PermissionError as e:
         return ToolResult.error(str(e))
-    if env_file.is_file():
+    if not path and _allowed is not None and not _allowed(".env"):
+        lines.append("# .env is outside this session's scope and was not read")
+    elif env_file.is_file():
         lines.append(f"# {env_file.name}")
         for raw in env_file.read_text(encoding="utf-8", errors="replace").splitlines():
             stripped = raw.strip()

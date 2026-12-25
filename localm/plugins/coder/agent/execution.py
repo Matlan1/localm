@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import inspect
 import itertools
 import json
 import os
@@ -16,7 +17,7 @@ import shlex
 import threading
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterable, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Optional, Sequence
 
 from localm.storekit import ConfigUnreadable, replace_file
 from localm.web_retrieval.consent import choice_needed, keep_choice
@@ -59,7 +60,7 @@ from .constants import (
     _BROWSER_TOOLS, _PATCH_MODE_ELIGIBLE_TOOLS, _PATCH_MODE_REFUSED_TOOLS,
     _PATCH_OVERLAY_READ_TOOLS,
     _RESTRICTED_PATH_WRITE_TOOLS, _SCOPE_PATH_ARGS,
-    _SCOPED_TOOLS, _SHELL_COMMAND_ARGS, _SHELL_DECLARED_PATH_ARGS,
+    _SCOPE_FILTERING_TOOLS, _SCOPED_TOOLS, _SHELL_COMMAND_ARGS, _SHELL_DECLARED_PATH_ARGS,
     _SHELL_EXEC_TOOLS, _SHELL_GUARDED_TOOLS, _SKILL_STATE_TOOLS,
     _CANCELLABLE_SUBPROCESS_TOOLS,
     _SHELL_UNSCOPED_TOOLS,
@@ -785,8 +786,8 @@ class _ExecutionMixin:
         """
         raw = str(value).replace("\\", "/")
         p = Path(raw)
-        cwd = self.cwd.resolve()
         if p.is_absolute():
+            cwd = self.cwd.resolve()
             try:
                 # No resolve(): the path may contain glob chars or not exist, and
                 # resolving it would STAT what this gate exists to refuse.
@@ -803,12 +804,20 @@ class _ExecutionMixin:
             return None   # escapes cwd
         return "/".join(parts)
 
-    def _scope_allows(self, value: str) -> bool:
-        """True if *value* (a path or glob arg) is within the active scope."""
+    def _scope_allows(self, value: str, folder: bool = False) -> bool:
+        """True if *value* (a path or glob arg) is within the active scope. With
+        *folder* also if it is a folder that files of the scope may lie under."""
         rel = self._scope_rel(value)
         if rel is None:
             return False
-        return _scope_pattern(self.scope).match(rel) is not None
+        if _scope_pattern(self.scope).match(rel) is not None:
+            return True
+        fixed = itertools.takewhile(lambda part: not {"*", "?"} & set(part), self.scope.split("/"))
+        return folder and all(a == b for a, b in zip(filter(None, rel.split("/")), fixed, strict=False))
+
+    def _scope_filter(self) -> Optional[Callable[..., bool]]:
+        """The check a tool that gathers files gets as ``_allowed``, None without a scope."""
+        return self._scope_allows if self.scope else None
 
     def _scope_rel_lexical(self, value: str) -> Optional[str]:
         """Filesystem-free twin of :meth:`_scope_rel`, for the shell WARNING only.
@@ -859,8 +868,14 @@ class _ExecutionMixin:
 
         Defaults to checking the ``path`` arg; ``_SCOPE_PATH_ARGS`` overrides
         this for tools whose primary target is a ``glob`` or ``output_path``
-        arg (and may add ``path`` alongside it).
+        arg (and may add ``path`` alongside it). An arg not given counts with its
+        default. A tool in ``_SCOPE_FILTERING_TOOLS`` is refused only for a
+        ``path`` that can hold nothing of the scope.
         """
+        if call.name in _SCOPE_FILTERING_TOOLS:
+            value = str(call.args.get("path") or ".")
+            return None if self._scope_allows(value, folder=True) else value
+        defaults: dict[str, Any] = {}
         # MCP and PLUGIN tools are registered dynamically with unknown arg schemas,
         # so an owner's --scope confines their file ops via a broad set of common
         # path-arg names. Best-effort: an unusual path-arg name is not caught.
@@ -875,8 +890,10 @@ class _ExecutionMixin:
                 if not self._scope_allows(value):
                     return value
             arg_names = _SCOPE_PATH_ARGS.get(call.name, ("path",))
+            params = inspect.signature(_agent.TOOL_REGISTRY[call.name].fn).parameters
+            defaults = {name: p.default for name, p in params.items() if isinstance(p.default, str)}
         for name in arg_names:
-            value = call.args.get(name)
+            value = call.args.get(name) or defaults.get(name)
             if value:
                 if not self._scope_allows(str(value)):
                     return str(value)
@@ -1916,9 +1933,9 @@ class _ExecutionMixin:
         # it they get None.
         if call.name in _PATCH_OVERLAY_READ_TOOLS:
             args["_overlay"] = self._patch_overlay if self.patch_mode else None
-        # A restricted session searches only the files of its scope.
-        if call.name == "find_references":
-            args["_allowed"] = self._scope_allows if self.scope else None
+        # With a scope, a tool that gathers files leaves out what lies outside.
+        if call.name in _SCOPE_FILTERING_TOOLS or call.name == "read_env":
+            args["_allowed"] = self._scope_filter()
         # The interaction tools prompt this session's user (tools/interact.py).
         # Injected after the copy, so a model-supplied "_session" or
         # "_interactive" cannot win.
@@ -3056,7 +3073,8 @@ class _ExecutionMixin:
                 self.cwd, call.args.get("pattern", ""),
                 call.args.get("replacement", ""),
                 call.args.get("glob", "**/*"),
-                dry_run=True, _restricted=self.restricted, _overlay=overlay)
+                dry_run=True, _restricted=self.restricted, _overlay=overlay,
+                _allowed=self._scope_filter())
             if not result.ok or not result.changes:
                 return None
             return self._capture_changes(
