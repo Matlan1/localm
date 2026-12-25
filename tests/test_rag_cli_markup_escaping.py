@@ -162,11 +162,12 @@ class TestRagResyncMarkupEscaping:
         d = tmp_path / "docs"
         d.mkdir()
         (d / BRACKET_STYLE_NAME).write_text("beta content", encoding="utf-8")
+        (d / "stays.md").write_text("gamma content", encoding="utf-8")
         add = runner.invoke(ragcli.rag_group, ["add", "kb", str(d)])
         assert add.exit_code == 0, add.output
 
         from localm.rag import Collection
-        target = next(iter(Collection("kb").documents()))
+        target = next(d for d in Collection("kb").documents() if "stays" not in d)
         assert BRACKET_STYLE_NAME in target, "setup did not index the bracketed name"
         (d / BRACKET_STYLE_NAME).unlink()   # the file really vanishes
 
