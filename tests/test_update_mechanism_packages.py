@@ -53,13 +53,14 @@ def library() -> bytes:
 
 
 def wheel(folder: Path, name: str, version: str, files: dict, scripts: dict | None = None,
-          requires: tuple = ()) -> None:
+          requires: tuple = (), tag: str = "py3-none-any", wrong: tuple = ()) -> None:
+    """*tag* is the one its WHEEL names, *wrong* the files its RECORD describes wrongly."""
     info = f"{name}-{version}.dist-info"
     entries = {**files,
                f"{info}/METADATA": f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
                                    + "".join(f"Requires-Dist: {r}\n" for r in requires),
                f"{info}/WHEEL": "Wheel-Version: 1.0\nGenerator: test\nRoot-Is-Purelib: true\n"
-                                "Tag: py3-none-any\n"}
+                                f"Tag: {tag}\n"}
     for script, content in (scripts or {}).items():
         entries[f"{name}-{version}.data/scripts/{script}"] = content
     rows = io.StringIO()
@@ -68,6 +69,7 @@ def wheel(folder: Path, name: str, version: str, files: dict, scripts: dict | No
         for path, content in entries.items():
             data = content.encode("utf-8") if isinstance(content, str) else content
             z.writestr(path, data)
+            data += b"more" if path in wrong else b""
             digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
             out.writerow([path, f"sha256={digest}", len(data)])
         out.writerow([f"{info}/RECORD", "", ""])
@@ -278,6 +280,29 @@ def test_a_package_that_is_renewed_in_the_same_exchange_does_not_leave(root, wor
     mover.write_plan(root, ID, made)
     packages.forward(root, ID, made, None, env=world.env)
     assert versions(root)["beta"] == "1.0" and (site(root) / "beta.py").exists()
+
+
+def test_a_package_whose_own_labels_are_wrong_is_updated_and_put_back(template, tmp_path):
+    """As decord on Linux: its WHEEL names Python 3.6, so uv installs it again each time,
+    and its RECORD states another hash and size for its top_level.txt."""
+    own = World(tmp_path / "own")
+    root = tmp_path / "root"
+    for v in ("1.0", "2.0"):
+        wheel(own.wheels, "alpha", v, {"alpha/__init__.py": f"V = {v}\n"})
+    top = "decord-0.6.dist-info/top_level.txt"
+    wheel(own.wheels, "decord", "0.6", {"decord.py": "", top: "decord\n"},
+          tag="cp36-cp36m-manylinux2010_x86_64", wrong=(top,))
+    own.install(root, ["alpha==1.0", "decord==0.6"])
+    before = tree(root)
+    begin(root)
+    command = [own.uv, "pip", "install", "--no-config", "--no-index", "--find-links",
+               str(own.wheels), "-p", ".venv", "alpha==2.0", "decord==0.6"]
+    assert packages.stage_packages(root, ID, command, env=own.env)
+    made = packages.plan_packages(root, ID)
+    mover.write_plan(root, ID, made)
+    packages.forward(root, ID, made, command, env=own.env)
+    assert versions(root)["alpha"] == "2.0" and versions(root)["decord"] == "0.6"
+    assert undo(root).state == "old" and tree(root) == before
 
 
 def test_the_way_back_needs_no_uv_no_cache_and_no_wheel(template, tmp_path):
