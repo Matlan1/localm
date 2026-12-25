@@ -452,7 +452,7 @@ def listing(venv: Path) -> set:
 def plan_packages(root, update_id: str, step: str = PACKAGES) -> Plan:
     """The plan that moves what :func:`stage_packages` staged into the venv and takes
     out what it replaces; the file by which Python finds localm is never absent. Every file in the place of a new one is moved aside, also
-    one of another package or of the user, whose own file is kept. Reads only.
+    one of another package or of the user. Reads only.
 
     Raises :class:`Refused` when nothing is staged or the packages to replace are no
     longer those, and what :func:`.mover.build` raises."""

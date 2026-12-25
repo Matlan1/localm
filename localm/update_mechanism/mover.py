@@ -647,13 +647,14 @@ GATE_PLANS = (lambda rel: is_gate(rel) and rel != GATE, lambda rel: rel == GATE)
 
 
 def plan_gate(root, update_id: str, part: int, new_files: Mapping,
-              old_files: Optional[Mapping], *, protect: Iterable[str]) -> Plan:
+              old_files: Optional[Mapping], *, protect: Iterable[str],
+              checked: bool = True) -> Plan:
     """The plan *part* (0 or 1, :data:`GATE_PLANS`) of the gate files of an update into a
     release without the gate, made after every other step, each after the one before is
     made: :func:`plan_files` of those paths only, in the order of :data:`GATE_FILES_LAST`.
     The other files went before with *among* :func:`is_not_gate` and no *swap*."""
     return plan_files(root, update_id, new_files, old_files, swap=GATE_FILES_LAST,
-                      protect=protect, among=GATE_PLANS[part])
+                      protect=protect, among=GATE_PLANS[part], checked=checked)
 
 
 def plan_files(root, update_id: str, new_files: Mapping, old_files: Optional[Mapping] = None, *,

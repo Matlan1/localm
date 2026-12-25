@@ -228,6 +228,17 @@ def test_a_lost_old_file_is_never_called_restored(root):
         assert (root / "VERSION").read_text(encoding="utf-8") == "2"
 
 
+def test_a_lost_file_that_no_list_names_does_not_stop_the_way_back(root):
+    (root / "localm" / "added.py").write_bytes(b"left there by an earlier version")
+    plan = planned(root)
+    mover.forward(root, ID, plan)
+    (root / ".localm-update" / ID / "old" / "01" / "localm" / "added.py").unlink()
+    (root / "localm" / "added.py").write_bytes(b"something else")
+    result = undo(root)
+    assert (result.state, result.errors) == ("old", [])
+    assert (root / "VERSION").read_text(encoding="utf-8") == "1"
+
+
 def test_a_lost_removed_file_is_never_called_restored(root):
     plan = planned(root)
     mover.forward(root, ID, plan)

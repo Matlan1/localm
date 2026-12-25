@@ -305,8 +305,7 @@ def reinstall(root, update_id: str, step: str, wanted: Iterable, uv, *, env: Map
     lock of *root* when it names that version, else from *indexes*
     (:func:`index_args`), the index of a PyTorch build, the one the lock names for
     another version and the default index; localm
-    itself from *root*; without *network* from uv's cache only. Files in them that the
-    user edited are copied to the *kept* folder first. *ask* is called
+    itself from *root*; without *network* from uv's cache only. *ask* is called
     about a file of theirs that is still held after *wait_s*. A venv of the install that
     is gone is made anew from its lock, with *extras*. Raises :class:`.disk.Held`, and
     :class:`.mover.Refused` and OSError: the packages may then be incomplete, and the way
