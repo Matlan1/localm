@@ -146,7 +146,7 @@ def test_sh_an_unreachable_server_asks_and_enter_means_yes(tmp_path, answers, ca
     _clone_dir, result = _run_sh(tmp_path, [[2, UNREACHABLE], [0, ""]], answers=answers)
     assert outcome in result.stdout, (result.stdout, result.stderr)
     assert "Setup cannot reach 127.0.0.1." in result.stdout
-    assert len(_calls(tmp_path)) == calls
+    assert len([call for call in _calls(tmp_path) if call[0] != "cache"]) == calls
 
 
 @needs_bash
@@ -301,7 +301,7 @@ def test_bat_a_broken_download_is_tried_again_and_the_half_installed_package_rei
 def test_bat_an_unreachable_server_asks(tmp_path, answers, calls, outcome):
     _clone_dir, result = _run_bat(tmp_path, [[2, UNREACHABLE], [0, ""]], answers=answers)
     assert outcome in result.stdout, (result.stdout, result.stderr)
-    assert len(_calls(tmp_path)) == calls
+    assert len([call for call in _calls(tmp_path) if call[0] != "cache"]) == calls
 
 
 @windows_only
