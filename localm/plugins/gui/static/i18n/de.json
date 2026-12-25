@@ -2827,7 +2827,7 @@
   "chat.knowledgeFailed": "Wissensabruf fehlgeschlagen: {message}",
   "chat.stillLoading": "{model} lädt noch - versuchen Sie es gleich noch einmal.",
   "chat.noModelToast": "Kein Modell geladen - laden Sie vor dem Chatten ein Modell in der Seitenleiste.",
-  "chat.noModelLimited": "Es ist kein Modell geladen. Der Besitzer dieses LocaLM muss eines laden.",
+  "chat.noModelLimited": "Es ist kein Modell geladen. Der Besitzer dieses LocaLM kann eines laden.",
   "chat.webStillRunning": "Eine Webanfrage läuft noch - warten Sie vor dem Senden auf ihr Ergebnis",
   "chat.nothingToExport": "Nichts zu exportieren",
   "chat.nothingToCompact": "Noch gibt es nichts zusammenzufassen",

@@ -110,7 +110,7 @@ test("nothing loaded: the page names who can load a model", async () => {
   const { window, el } = open({ models: [], active: "" });
   await window.refreshModels();
   assert.equal(window.refuseWithoutModel(), true);
-  assert.ok(el("toast").textContent.includes("The owner of this LocaLM has to load one."));
+  assert.ok(el("toast").textContent.includes("The owner of this LocaLM can load one."));
 });
 
 test("Web access and Memory are offered only to who can use them", async () => {
