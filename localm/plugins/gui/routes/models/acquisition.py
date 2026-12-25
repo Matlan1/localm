@@ -89,6 +89,13 @@ def _remote_only_args(request: Request) -> list[str]:
     return [] if effective_fs_access(request) == "host" else ["--remote-only"]
 
 
+def _require_owner_for_legacy(request: Request) -> None:
+    from localm.inference.http_server import caller_is_operator
+    if not caller_is_operator(request):
+        raise HTTPException(403, "Only the owner of this LocaLM can download files in older "
+                                 "formats, because they can run code when they are loaded.")
+
+
 def register(app: FastAPI, context: ModelRouteContext) -> None:
     jobs = context.jobs
 
@@ -119,6 +126,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         # The textual check runs first, so a UNC spec never reaches a stat.
         if _spec_names_a_host_path(spec):
             require_fs_host(request)
+        if req.legacy_formats:
+            _require_owner_for_legacy(request)
         # Fails here rather than starting a second download of the same spec
         # that cannot finish. ADVISORY ONLY, not the guard: reading the job list
         # and then starting a job are two steps, so two requests can both find
@@ -155,6 +164,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
             args += ["--type", req.model_type]
             if req.type_is_hint:
                 args += ["--type-hint"]
+        if req.legacy_formats:
+            args += ["--legacy-formats"]
         args += ["--", spec]
         # Stream structured download progress; suppress huggingface_hub's own
         # tqdm bars.
@@ -259,6 +270,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
         spec = str(rec["request"]["spec"])
         if rec["request"].get("dest_dir") or _spec_names_a_host_path(spec):
             require_fs_host(request)
+        if rec["request"].get("legacy_formats"):
+            _require_owner_for_legacy(request)
         if network_mode() == "off" and not downloads_allowed_when_off():
             from localm.config import net_off_download_refusal
             raise HTTPException(
@@ -294,7 +307,8 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                 return {"status": "changed", "detail": check["detail"], "spec": spec,
                         "compared": check["compared"]}
             note = check["detail"]
-        job = jobs.start_cli("pull", ["pull", *_remote_only_args(request),
+        keep = ["--keep-anyway"] if req.keep_anyway else []
+        job = jobs.start_cli("pull", ["pull", *_remote_only_args(request), *keep,
                                       *pending_pulls.resume_args(rec)], extra_env={
             "LOCALM_PROGRESS_JSON": "1",
             "HF_HUB_DISABLE_PROGRESS_BARS": "1",

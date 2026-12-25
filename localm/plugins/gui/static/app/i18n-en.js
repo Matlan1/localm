@@ -1873,6 +1873,9 @@ export const I18N_EN = {
   "models.civitai.scanBadgeTitle":
     "CivitAI's own upload-time safety scan - evidence, not a guarantee.",
   "models.civitai.unnamed": "(unnamed)",
+  "models.civitai.legacyTitle": "Download {name}?",
+  "models.civitai.legacyBody": "This file is in an older format that can run code when it is loaded. CivitAI's own check says: viruses {virus}, code in the file {pickle}. LocaLM checks the file before it goes into your models.",
+  "models.civitai.legacyConfirm": "Download",
   "models.col.modified": "Modified",
   "models.col.name": "Name",
   "models.col.role": "Type",
@@ -2051,6 +2054,7 @@ export const I18N_EN = {
   "models.interrupted.resumeFailed": "Could not resume the download: {message}",
   "models.interrupted.busy": "Another download is running in the Add a model card; wait for it or stop it first.",
   "models.interrupted.recordGone": "This download is no longer recorded, so it cannot be resumed with its original options. Start it again from the Add a model card.",
+  "models.interrupted.held": "The check found something or could not read the whole file, so this download stays outside your models:",
   "activity.interruptedPill.one": "{count} interrupted download",
   "activity.interruptedPill.other": "{count} interrupted downloads",
   "activity.interruptedHead": "Interrupted downloads",

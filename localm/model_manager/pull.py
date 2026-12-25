@@ -7,6 +7,7 @@ from localm import instances
 from localm import models_folder
 
 import contextlib
+import contextvars
 import errno
 import hashlib
 import json
@@ -1082,6 +1083,7 @@ def pull_model(
     type_is_hint: bool = False,
     allow_local: bool = True,
     keep_anyway: bool = False,
+    legacy_formats: bool = False,
 ) -> bool:
     """Download a model from HuggingFace or a URL, then scan it.
 
@@ -1091,7 +1093,8 @@ def pull_model(
     shown and stored on the entry (``model_scan.scan_after_change``); a result
     never changes what the pull returns. *keep_anyway* acknowledges findings
     without asking; otherwise a terminal user is asked whether to keep a model
-    with findings as it is."""
+    with findings as it is. A PyTorch file from CivitAI, which *legacy_formats* asks for,
+    is checked before it goes into the models folder (:func:`_may_go_in`)."""
     from . import model_scan
     snapshot = None
     snapshot_error = None
@@ -1101,10 +1104,17 @@ def pull_model(
         except Exception as exc:  # noqa: BLE001 - the pull goes on; the missing scan is reported below.
             snapshot_error = exc
             logger.warning("could not read the registry before a pull", exc_info=True)
-    ok = _pull_model_unscanned(
-        model_spec, name, expected_sha256=expected_sha256, redownload=redownload,
-        mmproj_spec=mmproj_spec, model_type=model_type, store=store, dest_dir=dest_dir,
-        register=register, type_is_hint=type_is_hint, allow_local=allow_local)
+    kept = {"keep": keep_anyway}
+    token = _KEEP.set(kept)
+    try:
+        ok = _pull_model_unscanned(
+            model_spec, name, expected_sha256=expected_sha256, redownload=redownload,
+            mmproj_spec=mmproj_spec, model_type=model_type, store=store, dest_dir=dest_dir,
+            register=register, type_is_hint=type_is_hint, allow_local=allow_local,
+            legacy_formats=legacy_formats)
+    finally:
+        _KEEP.reset(token)
+    keep_anyway = kept["keep"]
     if snapshot is not None:
         model_scan.scan_after_change(snapshot, keep_anyway=keep_anyway)
     elif snapshot_error is not None:
@@ -1112,6 +1122,44 @@ def pull_model(
         console.print(f"[yellow]The integrity scan did not run:[/yellow] "
                       f"{escape(str(snapshot_error))}. {model_scan.how_to_scan()}")
     return ok
+
+
+# {"keep": bool} of the pull running here: whether findings are acknowledged already.
+_KEEP: contextvars.ContextVar[dict | None] = contextvars.ContextVar("localm_pull_keep", default=None)
+
+
+def _may_go_in(part_file: Path, dest: Path) -> bool:
+    """Whether the complete download *part_file* may become *dest*. A file that is neither
+    ``.safetensors`` nor ``.gguf`` is checked as a PyTorch checkpoint, without loading it. One
+    with a finding, or that could not be checked to its end, goes in only when the pull was
+    told to keep it or the user at the terminal says so; else its report is recorded on the
+    interrupted download, which stays as it is, and the result is False."""
+    if dest.suffix.lower() in (".safetensors", ".gguf"):
+        return True
+    from . import _shared, model_scan, pending_pulls
+    from .weight_scan import scan_checkpoint
+    report = scan_checkpoint(part_file)
+    for finding in report.findings:
+        finding.message = finding.message.replace(part_file.name, dest.name)
+    report.incomplete[:] = [line.replace(part_file.name, dest.name) for line in report.incomplete]
+    if not report.findings and not report.incomplete:
+        return True
+    record = model_scan.result_record(report, None)
+    model_scan.print_report(dest.name, record, report=report, can_keep=False)
+    kept = _KEEP.get() or {"keep": False}
+    if kept["keep"] or model_scan.ask_to_keep(dest.name):
+        kept["keep"] = True
+        return True
+    pull_id = pending_pulls.note_held(
+        [f["message"] for f in record["findings"]] + record["incomplete"])
+    console.print("The download stays outside your models, and nothing in it was run.")
+    if _shared._gui_job():
+        console.print("On the Models page, under Interrupted downloads, you can delete it or "
+                      "keep it anyway.")
+    elif pull_id:
+        console.print(f"[dim]Delete it: localm pull --delete-interrupted {pull_id[:8]}\n"
+                      f"Keep it all the same: localm pull --resume {pull_id[:8]} --keep-anyway[/dim]")
+    return False
 
 
 def _pull_model_unscanned(
@@ -1126,6 +1174,7 @@ def _pull_model_unscanned(
     register: bool = True,
     type_is_hint: bool = False,
     allow_local: bool = True,
+    legacy_formats: bool = False,
 ) -> bool:
     """Download a model from HuggingFace or a URL.
 
@@ -1221,10 +1270,11 @@ def _pull_model_unscanned(
             "spec": model_spec, "name": name, "sha256": expected_sha256,
             "mmproj": mmproj_spec, "type": model_type, "redownload": redownload,
             "dest_dir": str(dest_dir) if dest_dir is not None else None,
-            "register": register, "type_is_hint": type_is_hint}) as outcome:
+            "register": register, "type_is_hint": type_is_hint,
+            "legacy_formats": legacy_formats}) as outcome:
         res = _pull_remote(model_spec, spec, name, expected_sha256, redownload,
                            mmproj_spec, model_type, dest_dir, register, type_is_auto,
-                           type_user_set)
+                           type_user_set, legacy_formats)
         outcome["ok"] = bool(res)
     return res
 
@@ -1240,7 +1290,7 @@ def _pull_remote(model_spec: str, spec: str, name: Optional[str],
                  expected_sha256: Optional[str], redownload: bool,
                  mmproj_spec: Optional[str], model_type: str,
                  dest_dir: Optional[Path], register: bool, type_is_auto: bool,
-                 type_user_set: bool) -> bool:
+                 type_user_set: bool, legacy_formats: bool = False) -> bool:
     """The remote half of :func:`pull_model`: *spec* is *model_spec* resolved
     by ``resolve_spec`` and is not a local path."""
     from rich.markup import escape
@@ -1288,7 +1338,10 @@ def _pull_remote(model_spec: str, spec: str, name: Optional[str],
         return _mm._pull_civitai_file(
             version_id, name, file_id=file_id or None,
             expected_sha256=expected_sha256, redownload=redownload,
-            register=register, model_type=model_type, type_user_set=type_user_set)
+            register=register, model_type=model_type, type_user_set=type_user_set,
+            include_legacy_formats=legacy_formats)
+    if legacy_formats:
+        console.print("[yellow]--legacy-formats only applies to a civitai: spec[/yellow]")
 
     # A Hugging Face spec: the hub endpoint must pass the network policy
     # (domain lists, private-address guard) before any metadata or download call.
@@ -5604,7 +5657,8 @@ def _finish_civitai_pull(part_file: Path, dest: Path, verify_digest: Optional[st
         )
         _discard_part(part_file)
         return False
-
+    if not _may_go_in(part_file, dest):
+        return False
     replacing = old is not None
     try:
         with _digest_forgotten(dest if replacing else None):
@@ -6007,6 +6061,13 @@ def _pull_civitai_file(
     try:
         resolved = _sources.CivitAISource().resolve_download(
             version_id, file_id, include_legacy_formats=include_legacy_formats)
+    except _sources.LegacyFormatRefused as e:
+        from . import _shared
+        console.print(f"[red]Not downloaded:[/red] {escape(str(e))} " + (
+            "To download it all the same, tick Legacy formats in the CivitAI search on the "
+            "Models page and choose the file there." if _shared._gui_job() else
+            "To download it all the same, add --legacy-formats."))
+        return False
     except _sources.ModelSourceError as e:
         console.print(f"[red]CivitAI:[/red] {escape(str(e))}")
         return False

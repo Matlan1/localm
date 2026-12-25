@@ -174,8 +174,11 @@ def build(engines: EngineCache) -> dict[str, dict]:
             except Exception as e:
                 return _text_result(f"pull failed: {e}", is_error=True)
         if not ok:
-            return _text_result(f"pull failed for {spec!r} - see server stderr for detail",
-                                 is_error=True)
+            older = (" A file in an older format, such as .ckpt, is downloaded only on the "
+                     "Models page of LocaLM or with 'localm pull --legacy-formats'."
+                     if spec.startswith("civitai:") else "")
+            return _text_result(f"pull failed for {spec!r} - see server stderr for detail."
+                                f"{older}", is_error=True)
 
         from localm.model_manager.model_scan import load_check
         refusal, note = load_check(name, keep_anyway=keep_anyway)

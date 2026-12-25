@@ -255,6 +255,11 @@ def civitai_search(query: str = "", *, limit: int = 20,
             "next_cursor": (data.get("metadata") or {}).get("nextCursor")}
 
 
+class LegacyFormatRefused(CivitAIError):
+    """The file is in a format outside ``CIVITAI_SAFE_FORMATS`` and was not asked for as
+    such."""
+
+
 def civitai_list_files(version_id: object, *,
                         include_legacy_formats: bool = False,
                         api_key: Optional[str] = None) -> list[dict]:
@@ -365,10 +370,9 @@ class CivitAISource:
             raise CivitAIError(f"No matching file on CivitAI version {version_id}.")
         fmt = (picked.get("metadata") or {}).get("format")
         if not include_legacy_formats and fmt not in CIVITAI_SAFE_FORMATS:
-            raise CivitAIError(
-                f"{picked.get('name', '(unnamed file)')} is a legacy "
-                f"({fmt or 'unknown'}) format - pass include_legacy_formats=True "
-                "to download it anyway.")
+            raise LegacyFormatRefused(
+                f"{picked.get('name', '(unnamed file)')} is in an older format "
+                f"({fmt or 'unknown'}) that can run code when it is loaded.")
 
         download_url = picked.get("downloadUrl")
         if not download_url:

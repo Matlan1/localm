@@ -194,6 +194,8 @@ function _syncViewOptControls() {
 // edit. {spec, type} - the Add handler attaches model_type only while spec
 // still matches exactly what was prefilled.
 let pendingPullTypeHint = null;
+// The CivitAI file in an older format chosen in the search: {spec, name, virus, pickle}.
+let pendingLegacyPull = null;
 
 // The source as pulled: "hf:owner/repo", followed by "@revision" when the model was pulled at a named branch, tag or commit.
 function modelSourceText(m) {
@@ -1649,6 +1651,9 @@ export async function discoverCivitaiFiles(versionId, filesBox, btn) {
       const pull = el("button", "btn-secondary", t("models.disc.pullButton"));
       pull.onclick = () => {
         $("pull-spec").value = `civitai:${versionId}:${f.id}`;
+        pendingLegacyPull = fmt === "SafeTensor" ? null
+          : { spec: $("pull-spec").value, name: f.name || String(f.id),
+              virus: f.virusScanResult, pickle: f.pickleScanResult };
         $("pull-name").value = (f.name || `civitai-${versionId}`).replace(/\.[^.]+$/, "");
         const nameInput = $("pull-name");
         if (typeof nameInput.scrollIntoView === "function") {
@@ -4460,6 +4465,15 @@ $("pull-start").onclick = async () => {
   if (pendingPullTypeHint && pendingPullTypeHint.spec === spec) {
     payload.model_type = pendingPullTypeHint.type;
     payload.type_is_hint = true;
+  }
+  if (pendingLegacyPull && pendingLegacyPull.spec === spec) {
+    const said = (v) => String(v || "").trim() || t("models.civitai.flag.unknown");
+    const go = await confirmDangerAsync(
+      t("models.civitai.legacyTitle", { name: pendingLegacyPull.name }),
+      t("models.civitai.legacyBody", { virus: said(pendingLegacyPull.virus), pickle: said(pendingLegacyPull.pickle) }),
+      t("models.civitai.legacyConfirm"));
+    if (!go) return;
+    payload.legacy_formats = true;
   }
   await runPull(payload);
 };
