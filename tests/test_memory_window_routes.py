@@ -284,16 +284,17 @@ def test_the_button_and_the_automatic_pass_learn_a_fact_once(home, monkeypatch, 
         return json.dumps({"facts": [{"fact": f"{FACTS['nurse'][:-1]}, number {len(asked)}.", "confidence": 0.9}]})
     monkeypatch.setattr("localm.inference.background_generation.background_complete", model)
     runs = {"pass": _automatic_pass, "button": lambda: answers.append(_press(NURSE))}
-    threads = [threading.Thread(target=runs[name]) for name in sorted(runs, key=lambda n: n != first)]
+    threads = [threading.Thread(target=runs[name], daemon=True) for name in sorted(runs, key=lambda n: n != first)]
     threads[0].start()
     assert begun.wait(20)
     threads[1].start()
     threads[1].join(0.5)
-    assert threads[1].is_alive() and len(asked) == 1
+    waited = threads[1].is_alive() and len(asked) == 1
     go_on.set()
     for thread in threads:
         thread.join(20)
-    assert len(asked) == 1 and len(_items()) == 1
+    assert not any(thread.is_alive() for thread in threads)
+    assert waited and len(asked) == 1 and len(_items()) == 1
     assert answers[0]["status"] == ("ask" if first == "pass" else "ok")
     assert _press(NURSE)["status"] == "ask"
 
