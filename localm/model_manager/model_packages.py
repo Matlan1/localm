@@ -59,6 +59,7 @@ class OnDemand:
     floor: str
     platforms: tuple[str, ...] = ()
     needs: tuple[str, ...] = ()
+    any_torch: bool = False   # it brings nothing that is built against torch
 
 
 # Importable module -> the PyPI project localm installs for it. Each needs the
@@ -68,7 +69,7 @@ ON_DEMAND: dict[str, OnDemand] = {
     "open_clip": OnDemand("open-clip-torch", "3.3.0"),
     "torchaudio": OnDemand("torchaudio", "2.0"),
     "fla": OnDemand("flash-linear-attention", "0.6.0", platforms=("linux",), needs=("triton",)),
-    "xgrammar": OnDemand("xgrammar", "0.2.2"),
+    "xgrammar": OnDemand("xgrammar", "0.2.2", any_torch=True),
 }
 
 _KERNELS = "a CUDA kernel package that PyPI publishes only as source code to compile"
@@ -291,10 +292,11 @@ def plan(modules: list, *, run: Callable = subprocess.run) -> Plan:
         if reason is not None:
             raise PlanError(f"localm cannot add {package_label(m)}: {reason}.")
     installed = installed_distributions()
-    elsewhere = torch_from_elsewhere()
+    any_torch = all(ON_DEMAND[m].any_torch for m in modules)
+    elsewhere = None if any_torch else torch_from_elsewhere()
     if elsewhere is not None:
         raise _unmatched_torch(elsewhere)
-    backend = torch_backend(installed)
+    backend = None if any_torch else torch_backend(installed)
     check_network(backend)
     uv = _uv()
     requested = "".join(f"{ON_DEMAND[m].project}>={ON_DEMAND[m].floor}\n" for m in modules)
@@ -304,6 +306,9 @@ def plan(modules: list, *, run: Callable = subprocess.run) -> Plan:
                                encoding="utf-8")
         cmd = [uv, "pip", "compile", "-", "-c", str(constraints), "--generate-hashes",
                "--no-header", "--no-annotate", "--quiet", *_index_args(backend)]
+        if any_torch:
+            (left_out := Path(tmp) / "left-out.txt").write_text("torch\n", encoding="utf-8")
+            cmd += ["--excludes", str(left_out)]
         try:
             proc = run(cmd, input=requested, capture_output=True, encoding="utf-8",
                        errors="replace",

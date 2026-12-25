@@ -196,6 +196,26 @@ def test_plan_refuses_a_torch_installed_from_a_file_or_url_without_running_uv(on
     assert run.calls == []
 
 
+@pytest.mark.parametrize("version", ["2.9.0", "2.11.0+rocm7.13.0", "2.9.0+cu126"])
+def test_a_package_that_goes_with_any_torch_is_planned_without_looking_for_torch(online, available,
+                                                                                 monkeypatch, version):
+    monkeypatch.setattr(mpk, "torch_from_elsewhere", lambda: version)
+    monkeypatch.setattr(mpk, "installed_distributions", lambda: {"torch": version})
+    left_out = []
+
+    class Reads(FakeRun):
+        def __call__(self, cmd, **kw):
+            left_out.append(Path(cmd[cmd.index("--excludes") + 1]).read_text(encoding="utf-8").split())
+            return super().__call__(cmd, **kw)
+
+    run = Reads(_compile_output(("xgrammar", "0.2.9"), ("apache-tvm-ffi", "0.1.16")))
+    p = mpk.plan(["xgrammar"], run=run)
+    assert p.adds == [("apache-tvm-ffi", "0.1.16"), ("xgrammar", "0.2.9")]
+    assert left_out == [["torch"]] and "--torch-backend" not in run.calls[0][0]
+    with pytest.raises(mpk.PlanError, match="did not come from"):
+        mpk.plan(["timm", "xgrammar"], run=run)
+
+
 def test_a_torch_label_uv_does_not_know_is_reported_as_an_unmatched_torch(online, available,
                                                                           monkeypatch):
     monkeypatch.setattr(mpk, "installed_distributions", lambda: {"torch": "2.11.0+rocm9.9"})
