@@ -144,7 +144,8 @@ def test_the_name_of_a_message_is_noted_with_the_place_it_is_learned_from(server
     for foreign in ("n1", 5, {"a": 1}, [["n1"], 3, "", "a b", "x" * 41, "../n1", "n\n"]):
         noted(only_chats, turns=foreign)
     assert list(position.noted(plug._chat_store(None).path)) == ["n0"]
-    assert noted(only_chats, key=auth.create_key("phone", ["chat"])["key"]) is None
+    phone = auth.create_key("phone", ["chat"])["key"]
+    assert [noted(only_chats, headers=headers, key=phone) for headers in (PAGE, {})] == [None, None]
     assert noted(only_chats, headers=PRIVATE) is None
     assert noted(only_chats, headers={"X-Client-Id": "coder"}) is None
     assert noted({**only_chats, "memory_auto_consolidate": False}) == position.OFF
