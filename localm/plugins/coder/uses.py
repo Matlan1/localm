@@ -8,6 +8,7 @@ from __future__ import annotations
 import re
 import time
 from bisect import bisect_left, bisect_right
+from collections import Counter
 from dataclasses import dataclass
 from itertools import islice
 from typing import Any, Callable, Iterator, Optional
@@ -60,6 +61,8 @@ _DESCRIBES = re.compile(r"staticmethod|classmethod|(?:cached_)?property|setter|g
                         r"|derive|allow|warn|deny|doc|cfg|repr|suppress\w*|null\w*|notnull|nonnull|jvm\w+|serializable|serial"
                         r"|available|discardableresult|mainactor|flags|safevarargs|functionalinterface", re.I)
 _CLASS_LIKE = re.compile(r"^(?:class|struct|impl|object|interface|enum|trait|protocol|record)\w*(?<!body)(?<!list)$")
+# A declaration that only its own body can use.
+_FUNCTION = re.compile(r"function|method|constructor|arrow|lambda|^init_declaration$|^func")
 # What a C or C++ function cannot be declared in.
 _INSIDE = re.compile(r"_statement$|^else_clause$")
 _NO_BASE = frozenset({"extends", "implements", "public", "private", "virtual", "object", "ABC", "Protocol"})
@@ -319,6 +322,36 @@ def _places(key: str, data: bytes, hits: list[tuple[int, int]], late: Callable[[
         names = [_owner(d[3]) for d in inside[-3:] if d[2] != start]
         found.append((kind, word, ".".join(n for n in names[-2:] if n)))
     return found
+
+
+def declared(data: bytes, ending: str, late: Callable[[], bool], seconds: float) -> Optional[tuple[Counter, int]]:
+    """How often the file text *data* declares each name, as (the class around it, name), without what lies
+    in a function, and how many lines could not be read. None for a file that is not read as code or takes too long."""
+    key = GRAMMARS.get(ending, ("",))[0]
+    end = time.monotonic() + seconds
+    try:
+        root, rows = _parsed(key, data, late, seconds) if key else (None, set())
+        if root is None:
+            return None
+        spans, names = [], []
+        for which in ("owners", "definitions", "values"):
+            for node, declaration in _named(key, which, root, lambda: late() or time.monotonic() > end):
+                name = last_name(node)
+                text = data[node.start_byte:node.end_byte].decode("utf-8", "replace")
+                if which != "values":
+                    spans.append((declaration.start_byte, declaration.end_byte, name.start_byte if name and which != "owners" else -1,
+                                  "(" if _FUNCTION.search(declaration.type) else _owner(text)))
+                if which != "owners" and name:
+                    ahead = data[node.start_byte:name.start_byte].decode("utf-8", "replace").rstrip(": ")
+                    names.append((name.start_byte, re.split(r"\W+", ahead)[-1], data[name.start_byte:name.end_byte].decode("utf-8", "replace")))
+    except TimeoutError:
+        return None
+    found: Counter = Counter()
+    for at, ahead, name in set(names):
+        around = max((span for span in spans if span[0] <= at < span[1] and span[2] != at), default=(0, 0, 0, ""))[3]
+        if around != "(":
+            found[ahead or around, name] += 1
+    return found, len(rows)
 
 
 # The name before the one that was found: ``cart`` in ``cart->``, ``cart().`` or ``Cart<T>::``.
