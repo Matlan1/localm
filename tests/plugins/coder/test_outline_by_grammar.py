@@ -447,12 +447,14 @@ _KOTLIN = ("package x\nval z = 1\nfun a(x: Any) = when (x) {\n    is String if x
            "fun b() {}\nclass Q {\n    fun c() {}\n}\n")
 _BRACES = ("void good(int a) {\n  if (a) {\n#ifdef X\n    if (b) {\n#else\n    if (c) {\n#endif\n      d();\n    }\n  }\n}\n\n"
            "void jv_dumpf(jv x, FILE *f, int flags) {\n  g();\n}\n")
+_QUOTED = "  }\n  fun total() {\n    check(listOf(\"one(path=$source)\", \"two($target)\"), log)\n"
 _ELSE = "class C {\n#if X\n    void One() {}\n#else\n    void Two() {}\n#endif\n    void Three() {}\n}\n"
 
 
 @pytest.mark.parametrize("text, ending, names_there, by_pattern", [
     (_KOTLIN, ".kt", ["Q", "a", "b", "c"], ["a", "b", "Q", "c"]),
     (_BRACES, ".c", ["good", "jv_dumpf"], []),
+    (_QUOTED, ".kt", ["total"], ["total"]),
     (_ELSE, ".cs", ["C", "One", "Two", "Three"], ["Two"])])
 def test_a_declaration_the_parser_misses_is_still_listed(text, ending, names_there, by_pattern):
     found = outline_source(text, ending)
@@ -474,7 +476,7 @@ def test_the_answer_says_which_lines_are_an_estimate(tmp_path):
 
 
 def test_a_block_a_macro_opens_is_listed_and_gives_no_name():
-    text = "TEST(Cart, Total) {\n  int x = f();\n}\nint run() { return 1; }\n"
+    text = "TEST(Cart, Total) {\n  Cart c(one);\n}\nint run() { return 1; }\n"
     assert _body(text, ".cc") == ["L1-3  TEST(Cart, Total)", "L4-4  int run()"]
     assert names(text, ".cc", 12) == ["run"]
 

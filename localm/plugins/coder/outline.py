@@ -263,7 +263,7 @@ _PARSE_S = 5.0          # seconds for one file
 _TYPE = re.compile(r"class|struct|union|enum|interface|trait|protocol|record|object|type|namespace|module|concept"
                    r"|^(?:impl|mod|alias|delegate|exception|given)(?:_|$)")
 _HOLDER = re.compile(r"namespace|module|^mod_item$")       # what it holds is outer
-_UNSAID = re.compile(r"impl_item|namespace")               # its name is no news in the map
+_UNSAID = re.compile(r"impl_item|namespace")               # gives no name to the map
 _NO_NESTING = frozenset({"c", "cpp"})                      # no function lies in a function there
 
 
@@ -302,8 +302,6 @@ def _by_grammar(key: str, root: Any, data: bytes, starts: list[int], values: boo
                 continue
             name, kind = uses.last_name(node), declaration.type
             at = (name or node).start_byte
-            if at >= len(data):
-                continue
             macro = key in _NO_NESTING and name is not None and uses._is_macro(declaration, name, data)
             if macro and kind != "function_definition":
                 continue
@@ -388,9 +386,9 @@ def _outline_code(text: str, suffix: str, lang: str, seconds: float, values: boo
     return Outline(_outline_regex(text, lang), "regex", lang, lines, why)
 
 
-# A name as every language allows it, without marks a model could take for an order.
+# A name of letters, digits and the marks that stand in names.
 _PLAIN = re.compile(r"[$@#]?[^\W\d][\w$]{0,100}[!?]?")
-# Names that say nothing: each class has them.
+# Names of members the map leaves out.
 _EVERY = frozenset({"constructor", "initialize", "__init__", "__construct"})
 _NAMES_S = 1.0          # seconds the map gives one file
 _NAMES_CHARS = 1_000_000  # and of how much of it
