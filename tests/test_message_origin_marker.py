@@ -315,6 +315,8 @@ def test_no_note_of_a_message_reaches_a_backend():
     engine, got = Engine.__new__(Engine), []
 
     class Backend:
+        loaded = True
+
         def count_messages_tokens(self, messages):
             got.append(messages)
             return 1
