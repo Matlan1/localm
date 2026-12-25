@@ -652,7 +652,7 @@ def _handle_command(raw: str, agent: Agent) -> bool:
                        if agent.run_nothing else "The coder may run commands and tests again.")
             from ..jobs_run import running_commands
             if agent.run_nothing and (n := running_commands(agent)):
-                print_info(f"{n} background command{'s run' if n > 1 else ' runs'} on. /bg lists and stops them.")
+                print_info(f"{n} background command{'s are' if n > 1 else ' is'} still running. /bg lists and stops them.")
 
     elif cmd == "reindex":
         n = agent.reindex()

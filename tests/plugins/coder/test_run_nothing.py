@@ -224,7 +224,7 @@ def test_the_terminal_command(tmp_path, monkeypatch, typed, before, after):
     agent.set_run_nothing(before)
     assert not repl._handle_command("/run-nothing" + typed, agent)
     assert agent.run_nothing is after and said
-    assert ("1 background command runs on." in said[-1]) is after or typed == " maybe"
+    assert ("1 background command is still running." in said[-1]) is after or typed == " maybe"
 
 
 def test_running_background_commands_are_counted(tmp_path):

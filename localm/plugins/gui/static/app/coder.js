@@ -3246,7 +3246,7 @@ export async function toggleCoderRunNothing() {
     syncComposerSwitches(s);
     const still = d.run_nothing && d.commands_running;
     toast(t(d.run_nothing ? "coder.runNothing.on" : "coder.runNothing.off")
-      + (still ? ". " + tn("coder.runNothing.still", still) : ""));
+      + (still ? ". " + tn("coder.runNothing.still", still, { button: t("coder.bar.bgBtn") }) : ""));
   } catch (e) {
     toast(t("coder.runNothing.toggleFailed") + e.message, true);
   } finally {

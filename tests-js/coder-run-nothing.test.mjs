@@ -27,7 +27,7 @@ function open({ running = 0, ok = true } = {}) {
            said: () => win.document.body.textContent };
 }
 
-for (const [running, words] of [[0, null], [1, "1 background command runs on"], [3, "3 background commands run on"]]) {
+for (const [running, words] of [[0, null], [1, "1 background command is still running. Stop it under \"bg\"."], [3, "3 background commands are still running. Stop them under \"bg\"."]]) {
   test(`the switch posts run_nothing and names ${running} running commands`, async () => {
     const page = open({ running });
     assert.equal(page.btn.getAttribute("aria-pressed"), "false");
@@ -35,7 +35,7 @@ for (const [running, words] of [[0, null], [1, "1 background command runs on"], 
     await ticks();
     assert.deepEqual(page.calls.at(-1).body, { run_nothing: true });
     assert.ok(page.said().includes("The coder runs nothing until you turn this off"));
-    assert.equal(/background commands? runs? on/.test(page.said()), !!words);
+    assert.equal(/still running/.test(page.said()), !!words);
     if (words) assert.ok(page.said().includes(words));
   });
 }
