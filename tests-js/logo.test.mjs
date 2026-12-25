@@ -55,6 +55,21 @@ test("every tile has its own tooltip, naming the blue part", () => {
   assert.equal(titles[1], 'Use the LocaLM wordmark, with "LM" in blue');
 });
 
+test("the tooltips of the tiles follow the language of the page", async () => {
+  const german = { "appearance.logoStyle.tile": "Schriftzug {name}, {blue} in Blau" };
+  const fetchImpl = async (url, opts) =>
+    String(url).includes("/i18n/de.json") ? ok(german) : goodFetch()(url, opts);
+  const { window } = loadApp({ fetchImpl });
+  const tiles = [...window.document.querySelectorAll("#logo-style-picker .logo-tile")];
+  tiles[1].click();
+  assert.equal(await window.applyLanguage("de"), true);
+  assert.deepEqual(tiles.map((t) => t.title),
+    ["Schriftzug LocaLM, M in Blau", "Schriftzug LocaLM, LM in Blau", "Schriftzug localm, m in Blau"]);
+  assert.equal(window.document.querySelector("#logo-style-picker .logo-tile.active"), tiles[1]);
+  assert.equal(await window.applyLanguage("en"), true);
+  assert.equal(tiles[0].title, 'Use the LocaLM wordmark, with "M" in blue');
+});
+
 test("clicking a tile applies live, caches locally, and PATCHes the shared config", async () => {
   const calls = [];
   const { window } = loadApp({ fetchImpl: goodFetch({ calls }) });

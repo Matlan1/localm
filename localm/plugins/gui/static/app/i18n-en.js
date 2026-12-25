@@ -3201,8 +3201,8 @@ export const I18N_EN = {
   "settings.field.privacyKeep.short": "Ticked: pictures, music and videos stay saved in privacy mode.",
   "settings.field.privacyKeep.option.media": "Generated images, music and video",
   "settings.field.keepDiagnostics.label": "Keep diagnostics for bug reports",
-  "settings.field.keepDiagnostics.help": "Writes crash and hang diagnostics (stack traces, a debug log) even in privacy mode, never chat content. Debug log, crash guard and stall watchdog change from the next server start, the rest at once.",
-  "settings.field.keepDiagnostics.short": "On: saves crash details, in privacy mode too; no chat text.",
+  "settings.field.keepDiagnostics.help": "Writes crash and freeze diagnostics (stack traces, a debug log) even in privacy mode, there never with chat content; outside it the debug log can hold some. Partly from the next server start.",
+  "settings.field.keepDiagnostics.short": "On: saves crash details; in privacy mode never chat text.",
 
   // Settings > schema fields: Embeddings
   "settings.field.embeddingModel.label": "Embedding model",
@@ -3225,16 +3225,16 @@ export const I18N_EN = {
 
   // Settings > schema fields: Updates
   "settings.field.updateAllowPrerelease.label": "Offer prerelease updates",
-  "settings.field.updateAllowPrerelease.help": "Also offer release-candidate builds when checking for updates. A prerelease is signed and verified like a stable release but is less field-tested. Turn on only to help test rc builds.",
+  "settings.field.updateAllowPrerelease.help": "Also offer prereleases (dev, alpha, beta, rc) when checking for updates. A prerelease is signed and verified like a stable release but is less field-tested. Turn on only to help test.",
   "settings.field.updateAllowPrerelease.short": "On: also offers test versions, which are less proven.",
   "settings.field.updateIgnoreNetPolicy.label": "Check for updates even when network access is off",
-  "settings.field.updateIgnoreNetPolicy.help": "The update check normally obeys Network access, so setting that to Off also turns off update checks. Turn this on to let the update channel through regardless.",
+  "settings.field.updateIgnoreNetPolicy.help": "The update check normally obeys Network access, so setting that to Off also turns off updates. Turn this on to look for updates and download them regardless.",
   "settings.field.updateIgnoreNetPolicy.short": "On: looks for updates even when network access is off.",
   "settings.field.integrityCheckAtStart.label": "Check integrity at startup",
   "settings.field.integrityCheckAtStart.help": "Compares localm's files with the list of the installed release each time localm starts. Off: nothing is read at startup; the check still runs when you ask for it.",
   "settings.field.integrityCheckAtStart.short": "Checks at every start whether localm's files were changed.",
   "settings.field.integrityNotice.label": "Show a notice when files differ",
-  "settings.field.integrityNotice.help": "When the check at startup finds files that differ from the release, localm shows a notice. Off: the check still runs and its result is still listed under Updates.",
+  "settings.field.integrityNotice.help": "When the check finds files that differ from the release, LocaLM shows a notice. Off: the check still runs and its result is still listed under Updates.",
   "settings.field.integrityNotice.short": "Tells you when that check finds changed files.",
 
   // Settings > schema fields: Knowledge
@@ -3956,7 +3956,7 @@ export const I18N_EN = {
   // ---- Settings > Diagnostics ----
   "settings.diagnostics.title": "Diagnostics",
   "settings.diagnostics.help":
-    "Run localm's active self-checks. They try the things that silently break an install: loading the runtime, spawning the worker process every model load needs, and creating a nested venv. Nothing is installed or changed, and a run takes about half a minute.",
+    "Checks whether models can run on this computer: whether the runtime is there, fits LocaLM and starts, and whether LocaLM can set up extra programs. Nothing is installed or changed.",
   "settings.diagnostics.help.short": "Tests whether models can run here; changes nothing.",
   "settings.diagnostics.runButton": "Run diagnostics",
   "settings.diagnostics.runScanButton": "Run model scan",
@@ -4077,13 +4077,13 @@ export const I18N_EN = {
   "settings.feedback.help.short": "Your opinion or a question; you see it before it is sent.",
   "settings.feedback.placeholder": "My feedback",
   "settings.suggestion.title": "Suggestion",
-  "settings.suggestion.help": "Suggest an improvement or a new feature. Only your text, the localm version and any files you attach are included, with no diagnostics, log, settings or chat content. Before anything is sent you see the whole text and confirm it.",
-  "settings.suggestion.help.short": "An idea for localm; you see it before it is sent.",
+  "settings.suggestion.help": "Suggest an improvement or a new feature. Only your text, the LocaLM version and files you attach are sent. You see all of it before sending, and can change it.",
+  "settings.suggestion.help.short": "An idea for LocaLM; you see it before it is sent.",
   "settings.suggestion.placeholder": "My suggestion",
   "settings.feedback.empty": "Write something first",
   "settings.feedback.saveButton": "Save",
   "settings.feedback.reviewHelp": "This is the whole text as it will be sent. You can change it here before you press Send; the closing note about editing it is removed when it is sent. It becomes a public GitHub issue. Nothing has been sent yet.",
-  "settings.feedback.editChanged": "Not sent. Your edited text is saved: {where}  -  something in it was removed (a secret or a path). Check the text below, then press Send again.",
+  "settings.feedback.editChanged": "Not sent yet: a secret or a path was removed from your text. Read it again below, then send it. Saved: {where}",
   "settings.feedback.earlierKept": "The earlier text was not deleted ({message}): {where}. Delete that file yourself if it holds something you removed.",
   "settings.feedback.reviewPrompt": "Saved: {where}  -  review it below, then press Send.",
   "settings.feedback.previewLabel": "Text to send",
@@ -4097,13 +4097,13 @@ export const I18N_EN = {
   // ---- Settings > Report a bug ----
   "settings.bug.title": "Report a bug",
   "settings.bug.help":
-    "Describe what went wrong. We save an editable report to your data folder with a safe diagnostic snapshot (OS, GPU, backend, loaded model, settings subset, dependency versions, recent activity, and any browser console errors) - never your API key, config secrets, or chat content. Before anything is sent to the maintainer you see the whole report and confirm it.",
+    "Describe what went wrong. We save an editable report to your data folder with diagnostics (OS, GPU, backend, loaded model, part of the settings, dependency versions, recent activity and freezes, and browser console errors) - never your API key, config secrets, or chat content. Before anything is sent to the maintainer you see the whole report and confirm it.",
   "settings.bug.help.short": "Write what went wrong; you see everything before it is sent.",
   "settings.bug.descPlaceholder": "What were you doing?",
   "settings.bug.expectedPlaceholder": "What did you expect to happen? (optional)",
   "settings.bug.happenedPlaceholder": "What actually happened?",
   "settings.bug.includeLogLabel":
-    "Include this session's debug log, if one exists (debug mode only; scrubbed, never chat content)",
+    "Include this session's debug log, if one exists (scrubbed, never chat content)",
   "settings.bug.autoRetryLabel": "Automatically retry if rate limited",
   "settings.bug.saveButton": "Save report",
   "settings.bug.sendButton": "Send to maintainer",
@@ -4113,7 +4113,7 @@ export const I18N_EN = {
   "settings.bug.unnamedReport": "report",
   "settings.bug.sent": "Sent.",
   "settings.bug.trackingIssue": " Tracking issue: {url}",
-  "settings.bug.savedRateLimited": "Saved: {where}  -  rate limited; wait a bit and click Send again.",
+  "settings.bug.savedRateLimited": "Saved: {where}  -  too many reports right now; wait a bit and send it again.",
   "settings.bug.whereSuffix": " ({where})",
   "settings.bug.defaultMaintainer": "the maintainer",
   "settings.bug.couldNotSend":
@@ -4121,7 +4121,7 @@ export const I18N_EN = {
   "settings.bug.saved": "Saved: {where}",
   "settings.bug.maintainerSuffix": "  -  send it to {maintainer}",
   "settings.bug.sentToast": "Bug report sent",
-  "settings.bug.rateLimitedToast": "Rate limited; wait a bit and click Send again",
+  "settings.bug.rateLimitedToast": "Too many reports right now; wait a bit and send it again",
   "settings.bug.couldNotSendToast": "Could not send: {message}",
   "settings.bug.savedToast": "Bug report saved",
   "settings.bug.fileFailed": "Could not save or send the report: {message}",
@@ -4147,7 +4147,7 @@ export const I18N_EN = {
   "settings.bug.reviewUnavailable": "Saved: {where}  -  it could not be loaded for review, so it was not sent.",
   "settings.bug.notSent": "Not sent. The report is saved: {where}",
   "settings.bug.attach.pick": "Attach files",
-  "settings.bug.attach.hint": "Drop, paste or pick screenshots and files (JSON, text, logs, YAML). Up to {max} files.",
+  "settings.bug.attach.hint": "Drop, paste or pick screenshots and files (text, logs, JSON, YAML, CSV). Up to {max} files.",
   "settings.bug.attach.warning": "Only obvious secrets and personal paths are removed from files. Read each file before you send. A picture cannot be scrubbed: black out anything private.",
   "settings.bug.attach.remove": "Remove",
   "settings.bug.attach.removeLabel": "Remove {name}",
@@ -4174,7 +4174,7 @@ export const I18N_EN = {
   "settings.changelog.help.short": "What changed in each version.",
   "settings.changelog.showButton": "Show changelog",
   "settings.changelog.loading": "Loading the changelog...",
-  "settings.changelog.none": "No changelog is available in this build.",
+  "settings.changelog.none": "The changelog could not be read.",
   "settings.changelog.failed": "Could not load the changelog: {message}",
 
   // ---- Settings > Updates ----
@@ -4204,7 +4204,7 @@ export const I18N_EN = {
   "settings.update.nothingToApply": "Nothing to apply.",
   "settings.update.applyFailed": "Update failed: {message}",
   "settings.update.versionsButton": "Choose a version",
-  "settings.update.versionsHelp": "Install a specific release, older or newer. A downgrade asks first and backs up your settings and data.",
+  "settings.update.versionsHelp": "Install a specific release, older or newer. A downgrade asks first and copies your settings, keys, jobs, Knowledge and memory.",
   "settings.update.versionsHelp.short": "Install a certain version, older or newer.",
   "settings.update.versionLabel": "Version to install",
   "settings.update.installVersionButton": "Install this version",
@@ -4229,7 +4229,7 @@ export const I18N_EN = {
   "settings.update.reinstallConfirm": "Reinstall",
   "settings.update.downgradeTitle": "Downgrade to {version}?",
   "settings.update.downgradeBody":
-    "{version} is older than the {current} you are running. Problems fixed since then come back. Your settings, model registry, coder sessions, memory and plugins are first copied to updates/data-before-<version>-<date>-<time>-<id> in your data folder (to restore them, copy those files back while LocaLM is stopped), and Roll back returns you to {current}.",
+    "{version} is older than the {current} you are running. Problems fixed since then come back. Your settings, keys, model registry, jobs, Knowledge, memory and plugins are first copied to updates/data-before-<version>-<date>-<time>-<id> in your data folder; conversations are not copied. To restore them, copy those files back while LocaLM is stopped. Roll back returns you to {current}.",
   "settings.update.downgradeConfirm": "Downgrade",
   "settings.update.installing": "Downloading and checking {version}…",
   "settings.update.unverifiedStatus": "The signature of {version} does not verify: {reason}",
@@ -4250,12 +4250,12 @@ export const I18N_EN = {
   // ---- Settings > Updates > Roll back ----
   "settings.rollback.subHead": "Roll back",
   "settings.rollback.help":
-    "Go back to the version the last update replaced, then restart. This is for an update that applied cleanly but turned out worse. An update keeps no backup once it is done, so that version is downloaded and installed again, which needs a connection to the update server. A backup left by an update from LocaLM 0.3.2 to 0.3.4b4 is restored from disk instead.",
+    "Go back to the version the last update replaced, then restart. This is for an update that applied cleanly but turned out worse. If the backup of that last update is still on disk, it is restored from there; otherwise the version is downloaded and installed again, which needs a connection to the update server.",
   "settings.rollback.help.short": "Back to the version before the last update; restarts localm.",
   "settings.rollback.rollbackButton": "Roll back",
   "settings.rollback.confirmTitle": "Roll back to the previous build?",
   "settings.rollback.confirmBody":
-    "This replaces the running LocaLM code with the version from before the last update, then restarts the server. That version is downloaded again, so you need a connection (except where a backup from LocaLM 0.3.2 to 0.3.4b4 is restored from disk). Anything the newer version fixed comes back.",
+    "This replaces LocaLM with the version from before the last update, then restarts the server. That version is downloaded again, unless the backup of that last update is still on disk. Anything the newer version fixed comes back.",
   "settings.rollback.confirmLabel": "Roll back",
   "settings.rollback.availableBase": "This restores {version}",
   "settings.rollback.runningSuffix": " (you are running {current})",
@@ -4280,7 +4280,7 @@ export const I18N_EN = {
   "settings.parts.repaired": "Repaired. Restarting...",
   "settings.parts.repairedNoRestart": "Repaired.",
   "settings.parts.failed": "Repair failed: {message}",
-  "settings.parts.lastSteps": "Last runtime and component updates:",
+  "settings.parts.lastSteps": "Last updates:",
   "settings.integrity.subHead": "Integrity",
   "settings.integrity.help": "Compares localm's files with the list of the installed release. Repair writes the differing files again from the signed release; Keep my changes stops reporting them.",
   "settings.integrity.help.short": "Compares localm's files with the release; Repair fixes them.",
@@ -4332,7 +4332,7 @@ export const I18N_EN = {
   // ---- Settings > Updates > Inference runtime ----
   "settings.runtime.subHead": "Inference runtime",
   "settings.runtime.help":
-    "Check for a newer llama.cpp runtime build for your installed backend, or install one on a machine that has none yet. When localm starts with a runtime that is not the build this release uses and no build is pinned, it updates the runtime first. A build that fails to load on this machine is not kept.",
+    "Check whether another llama.cpp runtime build fits this release better, or install one on a machine that has none yet. When LocaLM starts with a runtime that is not the build this release uses, it updates the runtime first, unless you pinned a build.",
   "settings.runtime.help.short": "Installs or updates the engine that runs your models.",
   "settings.runtime.backendLabel": "Backend",
   "settings.runtime.optKeepBackend": "Keep the installed backend",
@@ -4388,10 +4388,10 @@ export const I18N_EN = {
   "settings.runtime.reason.processor": "runs on the processor only",
   "settings.runtime.reason.no-card": "no graphics card found; runs on the processor",
   "settings.runtime.backendHelp":
-    "Which prebuilt to install. Changing this re-downloads the runtime. On Windows it is refused while a model is loaded; on Linux and macOS a loaded model keeps its build until it is loaded again. Your pick is never swapped silently if it turns out not to load here.",
+    "Which prebuilt to install. The button below downloads and installs it. On Windows it is refused while a model is loaded; on Linux and macOS a loaded model keeps its build until it is loaded again. If your pick does not load here, LocaLM installs one that does and says so.",
   "settings.runtime.backendHelp.short": "Which engine to use; a change downloads it again.",
   "settings.runtime.buildLabel": "Build",
-  "settings.runtime.tagPlaceholder": "leave blank to keep the current build",
+  "settings.runtime.tagPlaceholder": "blank = the build that applies now",
   "settings.runtime.tagHelp":
     "Optional. A llama.cpp release tag such as <code>b10355</code> installs exactly that build and pins it; <code>default</code> returns to the build localm ships and confirmed, and <code>latest</code> tracks upstream's newest, which localm has not tested.",
   "settings.runtime.tagHelp.short": "A certain llama.cpp version; blank = keep the current one.",
@@ -4431,16 +4431,16 @@ export const I18N_EN = {
   "settings.runtime.labelInstallRuntime": "Install runtime",
   "settings.runtime.switchTitle": "Switch the inference runtime",
   "settings.runtime.switchBody":
-    "This replaces the installed {installed} runtime with {target}. On Windows it cannot run while a model is loaded. If the new build does not work here, localm says so and does not keep it.",
+    "This replaces the installed {installed} runtime with {target}. On Windows it cannot run while a model is loaded. If the new build does not work here, LocaLM installs one that does.",
   "settings.runtime.switchTargetAuto": "whichever backend localm detects for this machine",
   "settings.runtime.switchTargetNamed": "a {wanted} build",
   "settings.runtime.switchConfirm": "Switch",
   "settings.runtime.rollbackTitle": "Roll back the inference runtime",
-  "settings.runtime.rollbackBody": "This replaces the installed {backend} runtime with the previous build ({previous}). The next model load uses it.",
+  "settings.runtime.rollbackBody": "This replaces the installed {backend} runtime with the previous build ({previous}) and stays with it until you choose another. The next model load uses it. On Windows it cannot run while a model is loaded.",
   "settings.runtime.rollbackConfirm": "Roll back",
 
   // ---- Settings > Issues ----
-  "settings.issues.title": "Issues",
+  "settings.issues.title": "Sent reports",
   "settings.issues.help": "The reports you sent from this install (read-only) - see whether one has been answered or fixed.",
   "settings.issues.help.short": "The reports you sent, and whether they were answered.",
   "settings.issues.refreshButton": "Refresh",
@@ -4451,13 +4451,13 @@ export const I18N_EN = {
   "settings.issues.openSuffix": " (view)",
   "settings.issues.allLink": "All issues on GitHub",
   "settings.issues.rowError": "(could not check: {error})",
-  "settings.issues.sessionOnly": "Privacy mode: this list is kept only until localm quits.",
+  "settings.issues.sessionOnly": "Privacy mode: new reports stay in this list only until LocaLM quits.",
   "settings.issues.loadFailed": "Could not load issues: {message}",
 
   // ---- Settings > Logs ----
   "settings.logs.title": "Logs",
   "settings.logs.help":
-    "Copy every log file of this running instance into a folder you choose - handy when sending diagnostics. Each export goes into its own timestamped subfolder, so nothing is overwritten.",
+    "Copies the log files from the data folder into a folder you choose, for example for a bug report. Each export goes into its own timestamped subfolder, so nothing is overwritten.",
   "settings.logs.help.short": "Copies all log files into a folder you choose.",
   "settings.logs.exportButton": "Export logs to a folder…",
   "settings.logs.pickTitle": "Choose a folder for the exported logs",

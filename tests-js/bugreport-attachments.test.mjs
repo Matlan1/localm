@@ -323,6 +323,23 @@ const REVIEW = { report_markdown: "# localm bug report: x", report_sha256: "a".r
   files_folder: "/h/bug-x.attachments",
   sections: [{ heading: "# localm bug report: x", text: "", place: "issue", fenced: false }] };
 
+test("the hint and the button of a staged file follow the language of the page", async () => {
+  const log = [];
+  const base = makeFetch(log);
+  const german = { "settings.bug.attach.hint": "Höchstens {max}.", "settings.bug.attach.remove": "Entfernen" };
+  const { window } = loadAppWithPages({
+    fetchImpl: async (url, opts) => String(url).includes("/i18n/de.json") ? reply(german) : base(url, opts),
+  });
+  const doc = window.document;
+  await flush();
+  await stageOn(window, doc, "bug", "a.txt");
+  assert.equal(await window.applyLanguage("de"), true);
+  for (const card of ["bug", "feedback", "suggestion"]) {
+    assert.equal(doc.getElementById(`${card}-attach-hint`).textContent, "Höchstens 5.");
+  }
+  assert.match(doc.getElementById("bug-attach-list").textContent, /Entfernen/);
+});
+
 test("the review step shows the pictures that will be uploaded and the folder note", async () => {
   const { window, doc } = load({ imageSendable: true, review: REVIEW });
   await flush();

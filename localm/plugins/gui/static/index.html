@@ -1240,11 +1240,7 @@
             <section class="card settings-section" id="sec-bugreport" data-group="system" data-view-item="c:sec-bugreport" data-sec-label="Report a bug">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="send"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.bug.title">Report a bug</h3></div></div>
-              <div class="sub" data-i18n="settings.bug.help">Describe what went wrong. We save an editable report to your
-              data folder with a safe diagnostic snapshot (OS, GPU, backend, loaded model,
-              settings subset, dependency versions, recent activity, and any browser console
-              errors) - never your API key, config secrets, or chat content. Before anything
-              is sent to the maintainer you see the whole report and confirm it.</div>
+              <div class="sub" data-i18n="settings.bug.help">Describe what went wrong. We save an editable report to your data folder with diagnostics (OS, GPU, backend, loaded model, part of the settings, dependency versions, recent activity and freezes, and browser console errors) - never your API key, config secrets, or chat content. Before anything is sent to the maintainer you see the whole report and confirm it.</div>
               <textarea id="bug-desc" rows="3" placeholder="What were you doing?" data-i18n-placeholder="settings.bug.descPlaceholder"></textarea>
               <textarea id="bug-expected" rows="2" placeholder="What did you expect to happen? (optional)" data-i18n-placeholder="settings.bug.expectedPlaceholder"></textarea>
               <textarea id="bug-happened" rows="3" placeholder="What actually happened?" data-i18n-placeholder="settings.bug.happenedPlaceholder"></textarea>
@@ -1257,7 +1253,7 @@
                 <div id="bug-attach-list" role="list"></div>
                 <div id="bug-attach-warning" class="sub" hidden data-i18n="settings.bug.attach.warning">Only obvious secrets and personal paths are removed from files. Read each file before you send. A picture cannot be scrubbed: black out anything private.</div>
               </div>
-              <label class="check" data-i18n="settings.bug.includeLogLabel"><input type="checkbox" id="bug-include-log" checked> Include this session's debug log, if one exists (debug mode only; scrubbed, never chat content)</label>
+              <label class="check" data-i18n="settings.bug.includeLogLabel"><input type="checkbox" id="bug-include-log" checked> Include this session's debug log, if one exists (scrubbed, never chat content)</label>
               <label class="check" data-i18n="settings.bug.autoRetryLabel"><input type="checkbox" id="bug-autoretry" checked> Automatically retry if rate limited</label>
               <div class="actions">
                 <!-- btn-SECONDARY: with an upload endpoint configured both this and
@@ -1347,7 +1343,7 @@
             <section class="card settings-section" id="sec-suggestion" data-group="system" data-view-item="c:sec-suggestion" data-sec-label="Suggestion">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="send"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.suggestion.title">Suggestion</h3></div></div>
-              <div class="sub" data-i18n="settings.suggestion.help">Suggest an improvement or a new feature. Only your text, the localm version and any files you attach are included, with no diagnostics, log, settings or chat content. Before anything is sent you see the whole text and confirm it.</div>
+              <div class="sub" data-i18n="settings.suggestion.help">Suggest an improvement or a new feature. Only your text, the LocaLM version and files you attach are sent. You see all of it before sending, and can change it.</div>
               <textarea id="suggestion-text" rows="4" maxlength="50000" placeholder="My suggestion" aria-label="Suggestion" data-i18n-aria-label="settings.suggestion.title" data-i18n-placeholder="settings.suggestion.placeholder"></textarea>
               <div id="suggestion-attach" class="bug-attach">
                 <div class="actions">
@@ -1424,7 +1420,7 @@
                   <button class="btn-secondary" id="update-versions" data-i18n="settings.update.versionsButton">Choose a version</button>
                   <button class="btn-primary" id="update-apply" hidden data-i18n="settings.update.applyButton">Update now</button>
                 </div>
-                <div class="sub" data-i18n="settings.update.versionsHelp">Install a specific release, older or newer. A downgrade asks first and backs up your settings and data.</div>
+                <div class="sub" data-i18n="settings.update.versionsHelp">Install a specific release, older or newer. A downgrade asks first and copies your settings, keys, jobs, Knowledge and memory.</div>
                 <div id="update-version-picker" hidden>
                   <label class="sub" for="update-version-select" data-i18n="settings.update.versionLabel">Version to install</label>
                   <select id="update-version-select"></select>
@@ -1468,10 +1464,7 @@
                    install that has never updated it is simply not there. -->
               <div class="update-subsection" id="app-rollback-block" data-view-with="c:app-update" hidden>
                 <h4 class="update-sub-head" data-i18n="settings.rollback.subHead">Roll back</h4>
-                <div class="sub" data-i18n="settings.rollback.help">Go back to the version the last update replaced, then restart.
-                This is for an update that applied cleanly but turned out worse.
-                An update keeps no backup once it is done, so that version is downloaded and installed again, which needs a connection to the update server.
-                A backup left by an update from LocaLM 0.3.2 to 0.3.4b4 is restored from disk instead.</div>
+                <div class="sub" data-i18n="settings.rollback.help">Go back to the version the last update replaced, then restart. This is for an update that applied cleanly but turned out worse. If the backup of that last update is still on disk, it is restored from there; otherwise the version is downloaded and installed again, which needs a connection to the update server.</div>
                 <div class="actions">
                   <button class="btn-secondary" id="update-rollback" data-i18n="settings.rollback.rollbackButton">Roll back</button>
                 </div>
@@ -1498,7 +1491,7 @@
                 <h4 class="update-sub-head" data-i18n="settings.parts.subHead">Installed parts</h4>
                 <div class="sub" id="update-parts-help" data-i18n="settings.parts.help">Some parts of this install are not at the installed localm version. Repair brings each one to it, then restarts.</div>
                 <ul id="update-parts-list" class="sub"></ul>
-                <div class="sub" id="update-parts-steps-head" data-i18n="settings.parts.lastSteps" hidden>Last runtime and component updates:</div>
+                <div class="sub" id="update-parts-steps-head" data-i18n="settings.parts.lastSteps" hidden>Last updates:</div>
                 <ul id="update-parts-steps" class="sub"></ul>
                 <div class="actions" id="update-repair-actions">
                   <button class="btn-secondary" id="update-repair" data-i18n="settings.parts.repairButton">Repair</button>
@@ -1563,7 +1556,7 @@
                    reads THIS file. Do not add, rename or drop one here alone. -->
               <div class="update-subsection" data-view-item="c:runtime">
                 <h4 class="update-sub-head" data-i18n="settings.runtime.subHead">Inference runtime</h4>
-                <div class="sub" data-i18n="settings.runtime.help">Check for a newer llama.cpp runtime build for your installed backend, or install one on a machine that has none yet. When localm starts with a runtime that is not the build this release uses and no build is pinned, it updates the runtime first. A build that fails to load on this machine is not kept.</div>
+                <div class="sub" data-i18n="settings.runtime.help">Check whether another llama.cpp runtime build fits this release better, or install one on a machine that has none yet. When LocaLM starts with a runtime that is not the build this release uses, it updates the runtime first, unless you pinned a build.</div>
                 <div id="runtime-choice" class="key-warn" hidden>
                   <span id="runtime-choice-text"></span>
                   <div class="actions">
@@ -1585,10 +1578,10 @@
                   <option value="metal" data-i18n="settings.runtime.optMetal">metal - for Apple Silicon</option>
                   <option value="amd-rocm" data-i18n="settings.runtime.optAmdRocm">amd-rocm - for AMD cards, RX 6000 or newer</option>
                 </select>
-                <div class="sub" data-i18n="settings.runtime.backendHelp">Which prebuilt to install. Changing this re-downloads the runtime. On Windows it is refused while a model is loaded; on Linux and macOS a loaded model keeps its build until it is loaded again. Your pick is never swapped silently if it turns out not to load here.</div>
+                <div class="sub" data-i18n="settings.runtime.backendHelp">Which prebuilt to install. The button below downloads and installs it. On Windows it is refused while a model is loaded; on Linux and macOS a loaded model keeps its build until it is loaded again. If your pick does not load here, LocaLM installs one that does and says so.</div>
                 <label for="runtime-tag" data-i18n="settings.runtime.buildLabel">Build</label>
                 <input type="text" id="runtime-tag" style="max-width:min(340px,100%)"
-                       placeholder="leave blank to keep the current build" data-i18n-placeholder="settings.runtime.tagPlaceholder">
+                       placeholder="blank = the build that applies now" data-i18n-placeholder="settings.runtime.tagPlaceholder">
                 <div class="sub" data-i18n-rich="settings.runtime.tagHelp">Optional. A llama.cpp release tag such as
                 <code>b10355</code> installs exactly that build and pins it;
                 <code>default</code> returns to the build localm ships and confirmed, and
@@ -1647,9 +1640,9 @@
               <div id="model-scan-checks" class="doctor-checks"></div>
             </section>
 
-            <section class="card settings-section" id="sec-issues" data-group="system" data-view-item="c:sec-issues" data-sec-label="Issues" hidden>
+            <section class="card settings-section" id="sec-issues" data-group="system" data-view-item="c:sec-issues" data-sec-label="Sent reports" hidden>
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="book"></span>
-                <div class="card-head-text"><h3 data-i18n="settings.issues.title">Issues</h3></div></div>
+                <div class="card-head-text"><h3 data-i18n="settings.issues.title">Sent reports</h3></div></div>
               <div class="sub" data-i18n="settings.issues.help">The reports you sent from this install (read-only) - see
               whether one has been answered or fixed.</div>
               <div class="actions">
@@ -1661,9 +1654,7 @@
             <section class="card settings-section" id="sec-logs" data-group="system" data-view-item="c:sec-logs" data-sec-label="Logs">
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="file"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.logs.title">Logs</h3></div></div>
-              <div class="sub" data-i18n="settings.logs.help">Copy every log file of this running instance into a folder you
-              choose - handy when sending diagnostics. Each export goes into its own
-              timestamped subfolder, so nothing is overwritten.</div>
+              <div class="sub" data-i18n="settings.logs.help">Copies the log files from the data folder into a folder you choose, for example for a bug report. Each export goes into its own timestamped subfolder, so nothing is overwritten.</div>
               <div class="actions">
                 <button class="btn-secondary" id="logs-export" data-i18n="settings.logs.exportButton">Export logs to a folder…</button>
               </div>
