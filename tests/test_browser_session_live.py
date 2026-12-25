@@ -1255,6 +1255,18 @@ def test_a_new_rule_ends_an_open_websocket(browser, site):
     assert url not in b.allowed_requests()
 
 
+def test_a_websocket_of_a_page_that_was_left_is_no_longer_under_way(browser, site):
+    page = site("127.0.0.1", _open_websocket)
+    _set(net_mode="allow", net_allow_private=True)
+    b = browser()
+    assert b.navigate(page.base + "/")["ok"]
+    _js(b, "window.said = []; new WebSocket('%s').onmessage = e => said.push(e.data); 1"
+        % (page.base.replace("http", "ws") + "/chat"))
+    assert _wait_until(lambda: _js(b, "said.join()") == "hello")
+    assert b.navigate(page.base + "/next")["ok"]
+    assert _wait_until(lambda: not b._listing._open), list(b._listing._open.values())
+
+
 def test_many_refused_and_many_allowed_files_of_one_page_each_stand_in_their_list(
         browser, site):
     allowed = site("127.0.0.2", lambda h, p, b: h.out(b"x", ctype="image/png"))

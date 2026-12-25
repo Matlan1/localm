@@ -100,6 +100,8 @@ class Proxy:
         self._rules, self._events = rules, events
         self.probe_host = secrets.token_hex(12) + ".localm.invalid"
         self.probe_text = secrets.token_hex(16)
+        #: Whether anybody has asked for ``probe_host``.
+        self.probed = False
         #: The name the browser is given for this server; it resolves nothing else.
         self.name = "p" + secrets.token_hex(12) + ".localm.invalid"
         self.port = 0
@@ -207,6 +209,7 @@ class Proxy:
             if target is None:
                 return
             if target[0] == self.probe_host:
+                self.probed = True
                 await self._answer_probe(sock)
                 return
             before = self._rules.settings()

@@ -144,18 +144,18 @@ def _addresses(url: str, look_up: bool = True) -> Optional[tuple]:
     return None if found is None else (found, None)
 
 
-def decide(url: str) -> Optional[str]:
+def decide(url: str, *, look_up: bool = True) -> Optional[str]:
     """Return None to allow *url*, or a string reason to refuse it. A host that
-    cannot be resolved is allowed. Never raises."""
+    cannot be resolved, or that needs a look-up while *look_up* is off, is allowed.
+    Never raises."""
     scheme = _scheme_of(url)
     if scheme in INERT_SCHEMES:
         return None
     if scheme not in NETWORK_SCHEMES and scheme not in WEBSOCKET_SCHEMES:
         return (f"scheme '{scheme or '(none)'}' is not allowed in the "
                 "automated browser")
-    decided = _addresses(_policy_url(url, scheme))
-    assert decided is not None
-    return decided[1]
+    decided = _addresses(_policy_url(url, scheme), look_up)
+    return None if decided is None else decided[1]
 
 
 def addresses(host: str, *, look_up: bool = True) -> Optional[tuple]:
@@ -188,7 +188,8 @@ def settings_now() -> Any:
     return saved, os.environ.get(netpolicy.NET_MODE_ENV_VAR)
 
 
-async def decide_async(url: str) -> Optional[str]:
+async def decide_async(url: str, *, look_up: bool = True) -> Optional[str]:
     """``decide`` on a worker thread, so its DNS lookup never stalls the event
     loop driving the browser."""
-    return await asyncio.get_running_loop().run_in_executor(None, decide, url)
+    return await asyncio.get_running_loop().run_in_executor(
+        None, lambda: decide(url, look_up=look_up))

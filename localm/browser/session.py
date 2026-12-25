@@ -234,8 +234,6 @@ class _Listing:
         #: Requests and WebSockets under way: the event's object -> (destination, URL,
         #: whether it stands in the allowed list).
         self._open: dict = {}
-        #: Destinations an event has named.
-        self._named: dict = {}
         #: destination -> (reason, how) of the last connection to it that was not made:
         #: the reason of a refusal, or how it was not reached.
         self.outcomes: dict = {}
@@ -248,7 +246,6 @@ class _Listing:
         at = _destination(url)
         if at is None:
             return
-        _remember(self._named, at)
         requests = self._state.requests
         if (name := _name(at)) in requests:
             requests[requests.index(name)] = url
@@ -291,26 +288,14 @@ class _Listing:
     def refused(self, host: str, port: int, reason: str) -> None:
         at = (host, port)
         _remember(self.outcomes, at, (reason, None))
-
-        def name() -> None:
-            if not any(known.kind == "request" and known.reason == reason
-                       and at in (_destination(known.url), known.destination)
-                       for known in self._state.blocked):
-                self._refuse(_name(at), reason, destination=at)
-        self._later(name)
+        self._later(self._refuse_name, at, reason)
 
     def connected(self, host: str, port: int) -> None:
-        at = (host, port)
-
-        def name() -> None:
-            if at not in self._named:
-                _remember(self._named, at)
-                if len(self._state.requests) < _LOG_CAP:
-                    self._state.requests.append(_name(at))
-        self._later(name)
+        self._later(self._allow_name, (host, port))
 
     def unreached(self, host: str, port: int, how: str) -> None:
         _remember(self.outcomes, (host, port), (None, how))
+        self._later(self._allow_name, (host, port))
 
     def cut(self, host: str, port: int, reason: str) -> None:
         at = (host, port)
@@ -319,6 +304,20 @@ class _Listing:
             self.turned_down(source, reason)
         if not under_way:
             self._take_off(_name(at))
+            self._refuse_name(at, reason)
+
+    # -- connections no event names
+
+    def _allow_name(self, at: tuple) -> None:
+        requests = self._state.requests
+        if len(requests) < _LOG_CAP and not any(
+                url == _name(at) or _destination(url) == at for url in requests):
+            requests.append(_name(at))
+
+    def _refuse_name(self, at: tuple, reason: str) -> None:
+        if not any(known.kind == "request" and known.reason == reason
+                   and at in (_destination(known.url), known.destination)
+                   for known in self._state.blocked):
             self._refuse(_name(at), reason, destination=at)
 
     def _take_off(self, url: str) -> None:
@@ -327,10 +326,10 @@ class _Listing:
         if url in requests:
             del requests[len(requests) - 1 - requests[::-1].index(url)]
 
-    def _later(self, name: Callable[[], None]) -> None:
+    def _later(self, name: Callable[..., None], *args) -> None:
         def run() -> None:
             self._timers.discard(timer)
-            name()
+            name(*args)
         timer = asyncio.get_running_loop().call_later(_NAMED_WITHIN, run)
         self._timers.add(timer)
 
@@ -520,8 +519,9 @@ class BrowserSession:
         except Exception as exc:                     # noqa: BLE001
             cause = str(exc).partition("\n")[0]
         if cause is not None:
-            logger.warning("the browser did not use LocaLM's proxy for the page of the "
-                           "start check: %s", cause)
+            logger.warning("the browser did not show the page of the start check: %s", cause)
+            if self._proxy.probed:
+                raise BrowserUnavailableError("The browser did not start in time.")
             raise BrowserUnavailableError(
                 launch_errors.OTHER_WAY_SYSTEM if self.engine == "system"
                 else launch_errors.OTHER_WAY_BUNDLED)
@@ -990,15 +990,14 @@ class BrowserSession:
         failure = request.failure or ""
         if "ERR_SOCKS_CONNECTION" in failure:
             self._listing.not_connected(request)
-        elif "ERR_UNSAFE_PORT" in failure:
-            self._spawn(self._judge(request), "the decision on a refused port")
         else:
-            self._listing.ended(request)
+            self._spawn(self._judge(request, look_up="ERR_UNSAFE_PORT" in failure),
+                        "the decision on a request that was given up")
 
-    async def _judge(self, request) -> None:
-        """List a request the browser itself did not send as refused if the rules refuse
-        it too."""
-        reason = await netgate.decide_async(request.url)
+    async def _judge(self, request, *, look_up: bool) -> None:
+        """List a request the browser gave up or did not send by itself as refused if the
+        rules refuse it. Without *look_up* only what needs none is decided."""
+        reason = await netgate.decide_async(request.url, look_up=look_up)
         if reason is None:
             self._listing.ended(request)
         else:
@@ -1085,15 +1084,16 @@ class BrowserSession:
         # a completed one sitting on its own error URL.
         if res.get("ok") and str(res.get("url", "")).startswith("chrome-error://"):
             res = {"ok": False, "url": url, "error": "the page did not load"}
-        # A refusal recorded DURING this call is the real reason a failed
-        # navigation failed, and it names the destination, which after a
-        # redirect is not the URL that was asked for. A refusal on a
-        # SUBRESOURCE does not fail the navigation: the page itself loaded.
-        # A window closed during the call is not a network refusal.
-        if "ERR_SOCKS_CONNECTION" in str(res.get("error")):
+        # A refusal of the page's own address recorded DURING this call is the
+        # reason a failed navigation failed. After a redirect that address is not
+        # the URL that was asked for. A refused file of a page is not its failure.
+        if not res.get("ok") and self._closed:
+            res = {"ok": False, "url": url, "error": "The browser was closed."}
+        elif "ERR_SOCKS_CONNECTION" in str(res.get("error")):
             res.update(self._not_reached(url))
         elif not res.get("ok"):
-            refused = [b for b in self.state.blocked[mark:] if b.kind == "request"]
+            refused = [b for b in self.state.blocked[mark:]
+                       if b.kind == "request" and b.url == (self._heading_for or url)]
             if refused:
                 res["refused"] = refused[0].reason
                 res["refused_url"] = refused[0].url

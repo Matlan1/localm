@@ -97,7 +97,16 @@ def serve():
         return listener.getsockname()[1]
     yield start
     for listener in listeners:
+        try:
+            listener.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
         listener.close()
+
+
+async def _until(condition):
+    while not condition():
+        await asyncio.sleep(0.01)
 
 
 def _echo(sock):
@@ -175,20 +184,30 @@ def test_only_an_address_of_the_one_decision_is_dialled(serve):
     rules.names["turns.test"] = lambda: answers.pop(0)
 
     async def scenario(server, rules):
-        return await _code((await _ask(server, "turns.test", port))[0])
+        code = await _code((await _ask(server, "turns.test", port))[0])
+        await _until(lambda: came)
+        return code
     code, _ = _run(scenario, rules)
     assert code == 0 and len(came) == 1 and rules.asked == ["turns.test"]
 
 
-def test_the_address_that_answered_is_tried_first_the_next_time(serve):
-    port = serve(_echo)
+def test_the_address_that_answered_is_tried_first_the_next_time(serve, monkeypatch):
+    port, tried, real = serve(_echo), [], proxy.Proxy._connect
+
+    async def connect(address, port):
+        tried.append(address)
+        return await real(address, port)
+    monkeypatch.setattr(proxy.Proxy, "_connect", staticmethod(connect))
     rules = _Rules()
     rules.names["two.test"] = (["127.0.0.77", "127.0.0.1"], None)
 
     async def scenario(server, rules):
         first = await _code((await _ask(server, "two.test", port))[0])
-        return first, server._answered["two.test", port]
-    assert _run(scenario, rules)[0] == (0, "127.0.0.1")
+        before = len(tried)
+        return first, await _code((await _ask(server, "two.test", port))[0]), before
+    (first, second, before), _ = _run(scenario, rules)
+    assert (first, second) == (0, 0)
+    assert tried[:before] == ["127.0.0.77", "127.0.0.1"] and tried[before] == "127.0.0.1"
 
 
 @pytest.mark.skipif(not socket.has_ipv6, reason="this machine has no IPv6")
@@ -413,12 +432,20 @@ def test_look_ups_that_hang_do_not_hold_up_an_address(serve):
         code = await _code((await _ask(server, "127.0.0.1", port))[0])
         for _reader, writer in many:
             writer.close()
-        again = await _ask(server, "hang1.test", port)
-        while len(server._asking) > proxy.LOOKUPS:
-            await asyncio.sleep(0.01)
-        again[1].close()
-        return code, rules.asked.count("hang1.test")
-    assert _run(scenario)[0] == (0, 1)
+        await _until(lambda: len(server._asking) == proxy.LOOKUPS)
+        return code, len(rules.asked)
+    assert _run(scenario)[0] == (0, proxy.LOOKUPS), "one given up before it began was looked up"
+
+
+def test_connections_to_one_host_share_a_look_up(serve):
+    port = serve(_echo)
+
+    async def scenario(server, rules):
+        both = [await _ask(server, "hang.test", port) for _ in range(2)]
+        await _until(lambda: [entry[1] for entry in server._asking.values()] == [2])
+        rules.hang.set()
+        return [await _code(reader) for reader, _writer in both], rules.asked
+    assert _run(scenario)[0] == ([0, 0], ["hang.test"])
 
 
 def test_a_look_up_that_takes_too_long_is_not_called_not_found(monkeypatch):
@@ -486,6 +513,43 @@ def test_a_refused_request_stands_once_with_its_whole_address(listing):
         lists.refused("no.test", 80, "denied")
         session._on_request_failed(request)
     assert listing(steps) == ([], [("http://no.test/a?b=1", "denied")])
+
+
+def test_a_connection_made_again_after_a_refusal_is_listed_as_allowed(listing):
+    def steps(lists, session):
+        request = _Request("http://w.test:81/")
+        session._on_request(request)
+        lists.refused("w.test", 81, "denied")
+        session._on_request_failed(request)
+        lists.connected("w.test", 81)
+    assert listing(steps) == (["w.test:81"], [("http://w.test:81/", "denied")])
+
+
+def test_an_allowed_host_that_was_not_reached_is_listed_as_allowed(listing):
+    def steps(lists, session):
+        lists.unreached("w.test", 81, proxy.NOT_FOUND)
+    assert listing(steps) == (["w.test:81"], [])
+
+
+def test_a_rule_switched_on_again_and_again_is_listed_once(listing):
+    def steps(lists, session):
+        for _ in range(3):
+            lists.cut("h.test", 80, "now denied")
+    assert listing(steps) == ([], [("h.test:80", "now denied")])
+
+
+def test_a_request_of_a_denied_host_that_was_given_up_is_listed_as_refused(listing, monkeypatch):
+    async def judge(url, *, look_up):
+        assert look_up is False
+        return "denied" if "no.test" in url else None
+    monkeypatch.setattr(bsession.netgate, "decide_async", judge)
+
+    def steps(lists, session):
+        for url in ("http://no.test/", "http://yes.test/"):
+            request = _Request(url, "net::ERR_ABORTED")
+            session._on_request(request)
+            session._on_request_failed(request)
+    assert listing(steps) == (["http://yes.test/"], [("http://no.test/", "denied")])
 
 
 def test_a_request_named_late_takes_the_place_of_its_host(listing):
@@ -569,7 +633,8 @@ def test_a_closed_window_does_not_hide_the_refusal_of_the_same_host(listing):
 
 
 def test_a_port_the_browser_refuses_by_itself_is_judged_by_the_rules(listing, monkeypatch):
-    async def judge(url):
+    async def judge(url, *, look_up):
+        assert look_up is True
         return "denied" if "no.test" in url else None
     monkeypatch.setattr(bsession.netgate, "decide_async", judge)
 
@@ -651,12 +716,40 @@ def test_a_session_whose_pages_go_another_way_does_not_start(shown, engine, mess
     assert said.endswith("net::ERR_FAILED" if shown is None else "shows something else")
 
 
+def test_a_browser_that_is_only_slow_is_not_said_to_go_another_way():
+    session = bsession.BrowserSession("t-slow")
+    session._proxy.probed = True
+    with pytest.raises(bsession.BrowserUnavailableError) as caught:
+        asyncio.run(session._check_way_out(_Page(None)))
+    assert str(caught.value) == "The browser did not start in time."
+
+
+@pytest.mark.parametrize("closed, listed, expected", [
+    (False, "http://good.test/x.js", {"error": "Timeout 30000ms exceeded.", "refused": None}),
+    (False, "http://good.test/", {"error": "Timeout 30000ms exceeded.", "refused": "denied",
+                                  "refused_url": "http://good.test/"}),
+    (True, "http://good.test/", {"error": "The browser was closed.", "refused": None})])
+def test_a_page_that_failed_says_why_and_not_why_a_file_of_it_was_refused(
+        monkeypatch, closed, listed, expected):
+    session = bsession.BrowserSession("t-navigate")
+    monkeypatch.setattr(bsession.netgate, "decide", lambda url: None)
+
+    def call(*args, **kw):
+        session._refuse(listed, "denied")
+        session._heading_for, session._closed = "http://good.test/", closed
+        raise TimeoutError("Timeout 30000ms exceeded.")
+    monkeypatch.setattr(session, "_call", call)
+    assert session.navigate("http://good.test/") == {
+        "ok": False, "url": "http://good.test/", **expected}
+
+
 def test_the_page_of_the_start_check_comes_from_the_proxy_only_under_its_name():
     async def scenario(server, rules):
         reader, writer = await _ask(server, server.probe_host, 80)
         assert await _code(reader) == 0
         writer.write(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
         answer, how = await _until_end(reader)
+        assert server.probed
         return answer.decode(), how, server.probe_text
     (answer, how, text), events = _run(scenario)
     assert answer.endswith("\r\n\r\n" + text) and how == "end" and events == []

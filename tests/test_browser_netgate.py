@@ -379,6 +379,18 @@ def test_settings_that_cannot_be_read_refuse_every_connection(cfg_home):
     assert "could not be read" in netgate.still_allowed("site.test", _PUBLIC)
 
 
+def test_a_save_of_the_same_size_at_the_same_moment_counts_as_a_change(cfg_home):
+    import os
+    _set(net_mode="allow", net_deny=["one.test"])
+    path = cfg_home / "config.json"
+    first, stat = netgate.settings_now(), path.stat()
+    _set(net_deny=["two.test"])
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    now = path.stat()
+    assert (now.st_mtime_ns, now.st_size) == (stat.st_mtime_ns, stat.st_size)
+    assert netgate.settings_now() != first
+
+
 def test_every_saved_setting_and_the_mode_variable_count_as_a_change(cfg_home, monkeypatch):
     _set(net_mode="allow")
     seen = [netgate.settings_now()]
