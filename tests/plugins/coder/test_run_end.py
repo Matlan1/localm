@@ -54,7 +54,9 @@ _SCRIPT = ("import sys\nfrom calc import add\nif add(1, 2) != 3:\n    print('1 f
     (Facts(tests_pass=True, weaker=("a", "b", "c", "d", "e")), FINISHED,
      "[tests pass, but a, b, c and 2 more were changed after they failed]"),
     (Facts(tests_pass=True, expects=("a.c:3,4",)), FINISHED,
-     "[tests pass, with what a failed test expects changed in a.c:3,4: check that it is what you asked for]"),
+     "[tests pass, with what a failed test checks changed in a.c:3,4: check that it is what you asked for]"),
+    (Facts(tests_pass=True, weaker=("a.c",), expects=("a.c:3",)), FINISHED,
+     "[tests pass, but a.c was changed after it failed, with what a failed test checks changed in a.c:3: check that it is what you asked for]"),
     (Facts(), FINISHED, ""),
 ])
 def test_the_end_and_what_it_says(facts, end, notes):

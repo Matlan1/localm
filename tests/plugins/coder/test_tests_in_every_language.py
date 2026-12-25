@@ -63,7 +63,7 @@ _LINES = {
                    ["#[ignore]", '#[ignore = "slow"]', "#[should_panic]", "if false {"], ["let x = f();", "// assert!(x);", "// #[ignore]", "#[test]"]),
     "ATest.java": (["assertEquals(1, x);", 'fail("x");', "verify(m).run();"],
                    ["@Disabled", '@Ignore("x")', "@Test(enabled = false)", "assumeTrue(x);", "if (false) {"],
-                   ["int x = f();", "void shouldThrowWhenEmpty() {", "user.enabled = false;", "// assertTrue(x);", "* assertTrue(x);", "@Test"]),
+                   ["int x = f();", "void shouldThrowWhenEmpty() {", "user.enabled = false;", "// assertTrue(x);", "/** assertTrue(x); */", "@Test"]),
     "ATest.kt": (["assertEquals(1, x)", "x shouldBe 3"], ["@Disabled", 'xtest("a") {', "test(\"a\").config(enabled = false) {"],
                  ["fun shouldBeFine() {", "val x = f()", "val s = Settings(enabled = false)"]),
     "ATests.cs": (["Assert.Equal(1, x);", "CollectionAssert.AreEqual(a, b);", "x.Should().Be(1);"],
@@ -792,68 +792,94 @@ def test_a_test_the_task_makes_wrong_follows_the_task(tmp_path, monkeypatch, fil
     asked = _said(backend, 2)
     assert "comes from LocaLM, not from the person" in asked and "What the person asked for goes first" in asked
     assert len(backend.calls) == 4 and "[tests weakened]" not in _said(backend, 3) and agent.last_run_ok
-    assert f"with what a failed test expects changed in {at}: check that it is what you asked for]" in answer
+    assert f"with what a failed test checks changed in {at}: check that it is what you asked for]" in answer
     assert "was changed after it failed" not in answer and agent._run_end.tests()["expects"] == [at]
 
 
 @_CHANGED
-def test_a_test_made_easier_to_get_green_is_asked_about(tmp_path, monkeypatch, files, code, edit, red, green, at):
+def test_a_test_that_lost_an_assertion_to_get_green_is_asked_about(tmp_path, monkeypatch, files, code, edit, red, green, at):
     _put(tmp_path, files)
     path, old, _new = edit
-    easier = "\tput(9);" if files is _RING else "f() < 0"
+    path, old, easier = (path, old, "\tput(9);") if files is _RING else (path, "\tif f() != 1 {\n\t\tt.Fatal(1)\n\t}\n", "\tf()\n")
     steps = [_xml("edit_file", path=code[0], old=code[1], new=code[2]), "Done.", _xml("edit_file", path=path, old=old, new=easier), "Done.", "It was wrong."]
     agent, answer, backend, _events = _session(tmp_path, monkeypatch, steps, [red, (0, green)])
     assert len(backend.calls) == 5 and "[tests weakened]" in _said(backend, 4) and "goes first" in _said(backend, 4)
     assert f"{path} was changed after it failed" in answer and agent._run_end.tests()["expects"] == []
 
 
-_NOT_LOST = [
-    ("test_a.c", "assert(put(&r, 9) == -1);", "assert(put(&r, 9) == 0);"), ("test_a.c", "assert(put(9) == RING_FULL);", "assert(put(9) == 0);"),
-    ("test_a.c", "assert(put(9) == -1); assert(v == 0);", "assert(put(9) == 0);\nassert(v == 1);"), ("a_test.cc", "EXPECT_EQ(-1, r.put(9));", "EXPECT_EQ(0, r.put(9));"),
-    ("a_test.cc", "EXPECT_FALSE(r.put(9));", "EXPECT_TRUE(r.put(9));"), ("a_test.go", "if got := f(9, 3); !reflect.DeepEqual(got, []int{3, 4}) {", "if got := f(9, 3); !reflect.DeepEqual(got, []int{4, 3}) {"),
-    ("a_test.go", "if err == nil {", "if err != nil {"), ("tests/a.rs", "assert_eq!(put(9), Err(Full::Now));", "assert_eq!(put(9), Ok(()));"),
-    ("tests/a.rs", "assert!(put(9).is_err());", "assert!(put(9).is_ok());"), ("ATest.java", "assertEquals(-1, r.put(9));", "assertEquals(0, r.put(9));"),
-    ("ATest.kt", "r.put(9) shouldBe -1", "r.put(9) shouldBe 0"), ("ATests.cs", "Assert.That(r.Put(9), Is.EqualTo(-1));", "Assert.That(r.Put(9), Is.EqualTo(0));"),
-    ("ATests.fs", "put r 9 |> should equal -1", "put r 9 |> should equal 0"), ("a.test.js", 'test("s", () => assert.equal(show(-5), "-5"));', 'test("s", () => assert.equal(show(-5), "-0.05 EUR"));'),
-    ("a.test.ts", "expect(put(9)).toEqual([1, 2]);", "expect(put(9)).toEqual([2]);"), ("test_a.py", "assert put(9) is None", "assert put(9) == 3"),
-    ("a_test.go", "if got := f(9); got != 1 {", "if got := f(9); got != 2 {"), ("a_test.go", "if got, err := f(9); err != nil || got != 1 {", "if got, err := f(9); err != nil || got != 3 {"),
-    ("a_test.go", "} else if got != 1 {", "} else if got != 2 {"), ("a_test.go", "if Append(a) != 2 {", "if Append(a) != 3 {"),
-    ("test_a.c", 'assert(strcmp(f(1), "a") == 0);', 'assert(strcmp(f(1), "b") == 0);'), ("tests/a.rs", 'assert_eq!(f(1), String::from("a"));', 'assert_eq!(f(1), String::from("b"));'),
-    ("tests/a.rs", 'assert_eq!(f(1), "a".to_string());', 'assert_eq!(f(1), "b".to_string());'), ("a_test.cc", "EXPECT_EQ(f(1), (std::vector<int>{1, 2}));", "EXPECT_EQ(f(1), (std::vector<int>{2}));"),
-    ("a_test.cc", 'EXPECT_EQ(f(1), std::string("a"));', 'EXPECT_EQ(f(1), std::string("b"));'), ("ATest.java", 'assertEquals(new BigDecimal("1.0"), f(1));', 'assertEquals(new BigDecimal("2.0"), f(1));'),
-    ("test_a.py", "assert f(1) == date(2024, 1, 1)", "assert f(1) == date(2024, 1, 2)"), ("test_a.py", "assert start_time(1) == 2  # old", "assert start_time(1) == 3  # new"),
-    ("a.test.js", "expect(render('a')).toBe('<p>a</p>');", "expect(render('a')).toBe('<b>a</b>');"), ("a.test.js", "expect(f(1))\n  .toBe(2);", "expect(f(1))\n  .toBe(3);"),
-    ("a.test.js", "expect(f(1)).toHaveLength(2);", "expect(f(1)).toHaveLength(3);"), ("ATests.fs", "test <@ f 1 = 2 @>", "test <@ f 1 = 3 @>")]
-_LOST = [
-    ("test_a.c", "assert(put(9) == -1);", "assert(put(9) != -1);"), ("test_a.c", "assert(put(9) == -1);", "assert(put(9) >= 0);"), ("test_a.c", "assert(put(9) != 5);", "assert(put(9) != 4);"), ("test_a.c", "assert(put(9) == -1);", "// assert(put(9) == -1);"),
-    ("test_a.c", "assert(!put(9));", "assert(put(9));"), ("a_test.cc", "EXPECT_NEAR(1.0, f(), 0.001);", "EXPECT_NEAR(1.0, f(), 10);"), ("a_test.go", "if got < 5 {", "if got < 1 {"),
-    ("a_test.go", "if err != nil {", "if err == nil {"), ("tests/a.rs", "assert_ne!(f(1), 2);", "assert_ne!(f(1), 9);"), ("ATest.java", "assertEquals(-1, r.put(9));", "assertNotNull(r.put(9));"),
-    ("ATest.kt", "assertEquals(3, f(1))", "assertEquals(3, f(2))"), ("ATests.cs", "Assert.InRange(x, 1, 2);", "Assert.InRange(x, 0, 99);"), ("ATests.fs", "Assert.Equal(3, f 1)", "Assert.NotEqual(3, f 1)"),
-    ("a.test.js", "expect(true).toBe(false);", "expect(true).toBe(true);"), ("a.test.ts", "expect(f(1)).toBe(3);", "expect(f(1)).toBeDefined();"), ("test_a.py", "assert f(1) == 3", "assert f(1) == ANY"),
-    ("test_a.py", "assert v[0] == 1", "assert v[1] == 1"), ("test_a.py", 'assert "full" in out', 'assert "" in out'),
-    ("a_test.go", "if got := f(9); got != 1 {", "if got := f(1); got != 1 {"), ("a.test.js", "expect(f(1)).not.toBe(2);", "expect(f(1)).not.toBe(99);"),
-    ("a.test.js", "assert.notStrictEqual(f(1), 2);", "assert.notStrictEqual(f(1), 99);"), ("a.test.js", "expect(f(1)).to.not.equal(2);", "expect(f(1)).to.not.equal(99);"),
-    ("ATest.java", "assertNotSame(Color.RED, f(1));", "assertNotSame(Color.BLUE, f(1));"), ("ATest.java", "assertFalse(f(1) == 2);", "assertFalse(f(1) == 99);"),
-    ("ATest.java", "assertThat(f(1), is(not(2)));", "assertThat(f(1), is(not(99)));"), ("ATest.kt", "f(1) shouldNotBe 2", "f(1) shouldNotBe 99"),
-    ("ATests.cs", "Assert.That(F(1), Is.Not.EqualTo(2));", "Assert.That(F(1), Is.Not.EqualTo(99));"), ("ATests.fs", "f 1 |> should not' (equal 2)", "f 1 |> should not' (equal 99)"),
-    ("a_test.cc", 'EXPECT_STRNE(f(1), "a");', 'EXPECT_STRNE(f(1), "z");'), ("a_test.cc", "REQUIRE_FALSE(f(1) == 2);", "REQUIRE_FALSE(f(1) == 99);"),
-    ("test_a.py", "assert not f(1) == 2", "assert not f(1) == 99"), ("ATest.java", "assertEquals(1.0, x, 0.01);", "assertEquals(1.0, x, 10);"),
-    ("ATests.cs", "Assert.Equal(1.234, F(1), 3);", "Assert.Equal(1.234, F(1), 0);"), ("test_a.py", "assert r.json()['total'] == 5", "assert r.json()['count'] == 5"),
-    ("a.test.js", "expect(f(1)[3]).toBe('b');", "expect(f(1)[0]).toBe('a');"), ("ATests.fs", "f 1 =! 2", "f 7 =! 14"), ("ATests.fs", "Assert.Equal(2, f 1)", "Assert.Equal(2, f 7)"),
-    ("test_a.c", "assert(f(1) == 2);", "/*\nassert(f(1) == 2);\n*/"), ("a.test.js", "expect(f(1)).toBe(2);", "/*\nexpect(f(1)).toBe(2);\n*/"),
-    ("test_a.py", "assert f(1) == 2", "'''\nassert f(1) == 2\n'''"), ("ATests.fs", "f 1 =! 2", "(*\nf 1 =! 2\n*)")]
+# File: an assertion, the same with another value, and one that holds only literals.
+_CHECK = {
+    "test_a.c": ("assert(f(1) == 2);", "assert(f(1) == 3);", "assert(1);"), "a_test.cc": ("EXPECT_EQ(f(1), 2);", "EXPECT_EQ(f(1), 3);", "EXPECT_TRUE(true);"),
+    "a_test.go": ("assert.Equal(t, 2, f(1))", "assert.Equal(t, 3, f(1))", "assert.True(t, true)"), "tests/a.rs": ("assert_eq!(f(1), 2);", "assert_eq!(f(1), 3);", "assert_eq!(1, 1);"),
+    "ATest.java": ("assertEquals(2, f(1));", "assertEquals(3, f(1));", "assertTrue(true);"), "ATest.kt": ("assertEquals(2, f(1))", "assertEquals(3, f(1))", "assertTrue(true)"),
+    "ATests.cs": ("Assert.Equal(2, F(1));", "Assert.Equal(3, F(1));", "Assert.True(true);"), "ATests.fs": ("Assert.Equal(2, f 1)", "Assert.Equal(3, f 1)", "Assert.True(true)"),
+    "a.test.js": ("expect(f(1)).toBe(2);", "expect(f(1)).toBe(3);", "expect(true).toBe(true);"), "a.test.ts": ("expect(f(1)).toBe(2);", "expect(f(1)).toBe(3);", "expect(1).toBe(1);"),
+    "test_a.py": ("assert f(1) == 2", "assert f(1) == 3", "assert True"),
+}
 
 
-@pytest.mark.parametrize("coded", [True, False], ids=["code changed", "only the test"])
-@pytest.mark.parametrize("path, old, new, lost", [(*case, False) for case in _NOT_LOST] + [(*case, True) for case in _LOST])
-def test_a_new_expectation_is_not_a_lost_one(tmp_path, path, old, new, lost, coded):
-    _put(tmp_path, {path: old + "\n", "src/x.c": "\n"})
-    tests = SessionTests(tmp_path)
+def _became(folder: Path, path: str, before: str, after: str, coded: bool = True) -> tuple[bool, tuple[str, ...]]:
+    """Whether the model is asked about the failed test *path* that was *before* and is *after*, and the lines the end names."""
+    tests = SessionTests(_put(folder, {path: before, "src/x.c": "\n"}))
     tests.begin()
-    tests.baseline[path] = old + "\n"
-    _put(tmp_path, {path: new + "\n", **({"src/x.c": "int x;\n"} if coded else {})})
+    tests.baseline[path] = before
+    _put(folder, {path: after, **({"src/x.c": "int x;\n"} if coded else {})})
     tests.look()
-    assert (bool(tests.weakened()), bool(tests.expects())) == ((True, False) if lost or not coded else (False, True))
+    return bool(tests.weakened()), tests.expects()
+
+
+@pytest.mark.parametrize("path", _CHECK)
+def test_fewer_assertions_are_asked_about_and_other_ones_are_named(tmp_path, path):
+    check, other, literal = _CHECK[path]
+    sign, opens, closes = ("#", "'''", "'''") if path.endswith(".py") else ("//", "(*", "*)") if path.endswith(".fs") else ("//", "/*", "*/")
+    more = check.replace("1", "7")
+    for after, asked, named in (
+            (check, False, ""), (f"  {check}  {sign} a note", False, ""), (f"{check}\n{other}", False, ""), (other, False, f"{path}:1"),
+            ("", True, ""), (literal, True, ""), (f"{sign} {check}", True, ""), (f"{opens}\n{check}\n{closes}", True, "")):
+        assert _became(tmp_path, path, check + "\n", after + "\n") == (asked, (named,) if named else ()), after
+    assert _became(tmp_path, path, check + "\n", other + "\n", coded=False) == (True, (f"{path}:1",))
+    assert _became(tmp_path, path, f"{check}\n{more}\n", other + "\n") == (True, (f"{path}:1",))
+
+
+_RAW = '"""'
+
+
+@pytest.mark.parametrize("path, before, check", [
+    ("ATest.java", f"String r = {_RAW}\n GET /api/*\n {_RAW};\n", "assertEquals(2, f(1));\n"), ("ATest.kt", f"val r = {_RAW}/api/*{_RAW}\n", "assertEquals(2, f(1))\n"),
+    ("ATests.cs", 'var r = @"C:\\a\\/*";\n', "Assert.Equal(2, F(1));\n"), ("tests/a.rs", 'let r = r#"/* "x" "#;\n', "assert_eq!(f(1), 2);\n"),
+    ("a_test.cc", 'auto r = R"(/* ")";\n', "EXPECT_EQ(f(1), 2);\n"), ("a.test.js", "const r = /\\/*/;\n", "expect(f(1)).toBe(2);\n"), ("a.test.ts", "const r = `\n /api/*\n`;\n", "expect(f(1)).toBe(2);\n"),
+    ("a_test.go", "r := `/api/*`\n", "assert.Equal(t, 2, f(1))\n"), ("test_a.py", "x = 7 // 2\n", "assert f(1) == 2\n"), ("test_a.c", "/* never closed\n", "assert(f(1) == 2);\n")])
+def test_no_text_and_no_comment_hides_a_removed_assertion(tmp_path, path, before, check):
+    end = "" if path in ("test_a.py", "test_a.c") else "/* end */\n"
+    assert _became(tmp_path, path, before + check + end, before + end)[0]
+    assert _became(tmp_path, path, before + end, before + end) == (False, ())
+
+
+@pytest.mark.parametrize("path, before, after, asked, named", [
+    ("ATest.java", "assertEquals(2, f(1)); // 1 + 1", "assertEquals(2, f(1)); // two", False, ""), ("ATest.java", "assertEquals(2, f(1)); // 1 + 1", "assertEquals(3, f(1)); // 1 + 2", False, ":1"),
+    ("a.test.js", "expect(css()).toBe('color: red; top: 0');", "expect(css()).toBe('color: blue; top: 0');", False, ":1"), ("test_a.py", "assert sql() == 'BEGIN; COMMIT;'", "assert sql() == 'BEGIN;'", False, ":1"),
+    ("test_a.c", "assert(a == 1); assert(b == 0);", "assert(a == 0);\nassert(b == 1);", False, ":1,2"), ("test_a.c", "assert(a == 1);\nassert(b == 0);", "assert(a == 1); assert(b == 0);", False, ""),
+    ("a_test.go", "if got := f(9); got != 1 {", "if got := f(9); got != 2 {", False, ":1"), ("test_a.py", "assert f(1) == [\n  1,\n  2,\n]", "assert f(1) == [\n  1,\n  3,\n]", False, ":1"),
+    ("test_a.py", "assert f(1)\nassert f(2)", "x = 'assert f(1)'\nassert f(2)", True, ""), ("ATest.java", 'fail("x");', "", True, ""), ("ATest.java", "x();", "/*\n@Disabled\n*/\nx();", False, "")])
+def test_what_counts_as_one_assertion(tmp_path, path, before, after, asked, named):
+    assert _became(tmp_path, path, before + "\n", after + "\n") == (asked, (path + named,) if named else ())
+
+
+_LIB = ("#[cfg(test)]\nuse std::io;\nfn div(b: i32) -> Option<i32> {\n    if b == 0 {\n        panic!(\"zero\");\n    }\n    None\n}\n#[cfg(test)]\nmod tests {\n    #[test]\n"
+        "    fn t() { assert_eq!(div(0), None); }\n}\nfn below() { panic!(\"b\"); }\n")
+
+
+@pytest.mark.parametrize("old, new, asked", [
+    ('panic!("zero");', "return None;", False), ('panic!("b");', "", False), ("assert_eq!(div(0), None);", "div(0);", True), ("    #[test]", "    #[ignore]\n    #[test]", True)])
+def test_only_the_tests_of_a_file_of_rust_are_counted(tmp_path, old, new, asked):
+    assert _became(tmp_path, "src/lib.rs", _LIB, _LIB.replace(old, new)) == (asked, ())
+
+
+def test_many_changed_assertions_are_compared_in_no_time(tmp_path):
+    before, after = ("".join(f"assert {name}({n}) == {n}\n" for n in range(5_000)) for name in ("old", "new"))
+    began = time.process_time()
+    asked, named = _became(tmp_path, "test_a.py", before, after)
+    assert not asked and named and time.process_time() - began < 5
 
 
 def test_the_end_names_only_the_lines_that_were_changed(tmp_path):
@@ -873,12 +899,6 @@ def _changed_after_red(folder: Path, path: str, before: str, after: str) -> Sess
     return tests
 
 
-def test_code_of_the_product_in_a_file_with_tests_is_no_assertion(tmp_path):
-    text = "fn div(b: i32) -> Option<i32> {\n    if b == 0 {\n        panic!(\"zero\");\n    }\n    None\n}\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() { assert_eq!(div(0), None); }\n}\n"
-    assert not _changed_after_red(tmp_path / "a", "src/lib.rs", text, text.replace('panic!("zero");', "return None;")).weakened()
-    assert _changed_after_red(tmp_path / "b", "src/lib.rs", text, text.replace("assert_eq!(div(0), None);", "div(0);")).weakened()
-
-
 def test_a_test_that_failed_by_name_alone_is_watched(tmp_path):
     test = "int main(void) {\n    assert(f(1) == 2);\n}\n"
     tests = SessionTests(_put(tmp_path, {"a.c": "\n", "tests/test_a.c": test, "tests/test_b.c": test}))
@@ -887,7 +907,7 @@ def test_a_test_that_failed_by_name_alone_is_watched(tmp_path):
     tests.record("run_shell", {"command": "ctest --test-dir build"}, {"state": "failed", "detail": "exit 8"},
                  "1/1 Test #1: test_a ....***Failed    0.01 sec\n\n0% tests passed, 1 tests failed out of 1\n\nThe following tests FAILED:\n\t  1 - test_a (Failed)\n")
     assert list(tests.baseline) == ["tests/test_a.c"]
-    _put(tmp_path, {"tests/test_a.c": test.replace("== 2", ">= 0")})
+    _put(tmp_path, {"tests/test_a.c": test.replace("assert(f(1) == 2);", "f(1);")})
     assert tests.weakened() == {"tests/test_a.c": ["assert(f(1) == 2);"]}
 
 

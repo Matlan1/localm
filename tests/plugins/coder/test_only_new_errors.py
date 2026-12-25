@@ -306,7 +306,7 @@ _EITHER = "this file had a syntax error before this edit ("
     ("w.ts", _TS_ROWS, _TS_ROWS.replace("k5:", "k55555:"), ""), ("w.ts", _TS_ROWS, _TS_ROWS.replace("  k5:", "  k77: 'word',\n  k5:"), ""),
     ("m.rs", _RUST_ROWS.partition("}")[0], _RUST_ROWS.partition("}")[0] + "  77,\n", ""),
     ("A.fsi", "module A\nval q: (int\nval b: int\n", "module A\nval q: (int\nval b: string\n", ""), ("A.fsi", "module A\nval q: int\n", "module A\nval q: (int\n", "new"),
-    ("a.js", "let q = ;\nf();\n", "f(1);\nf(2);\nlet q = ;\nf();\n", ""), ("m.rs", "fn one() {\n  1\n}\nfn two() {\n  if a > {\n}\n", "fn two() {\n  if a > {\n}\n", "(its line is gone)")])
+    ("a.js", "let q = ;\nf();\n", "f(1);\nf(2);\nlet q = ;\nf();\n", ""), ("m.rs", "fn one() -> i32 {\n  1\n}\nfn two() {\n  if a > {\n  x\n}\nfn three() {}\n", "fn two() {\n  if a > {\n  x\n}\nfn three() {}\n", "(its line is gone)")])
 def test_a_note_says_when_an_old_error_can_be_the_cause(name, before, after, said):
     note = other_syntax_note(Path(name), after, before=before)
     assert (note is None) is (not said) and (said in ("", "new") or f"{_EITHER}{said[1:]}" in note) and (said != "new" or _EITHER not in note)

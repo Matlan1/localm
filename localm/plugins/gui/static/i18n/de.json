@@ -693,7 +693,7 @@
   "coder.final.noAnswer": "es gibt keine abschließende Antwort",
   "coder.final.gone": "fehlgeschlagen und nicht mehr da: {files}",
   "coder.final.testsPass": "Tests bestanden",
-  "coder.final.expects": "was ein fehlgeschlagener Test erwartet, wurde geändert in {files}: prüfen Sie, ob es das ist, was Sie wollten",
+  "coder.final.expects": "was ein fehlgeschlagener Test prüft, wurde geändert in {files}: prüfen Sie, ob es das ist, was Sie wollten",
   "coder.final.noneFailed": "die Tests liefen und keiner schlug fehl",
   "coder.final.notTested": "nicht getestet: {why}",
   "coder.final.weaker.one": "aber {files} wurde nach dem Fehlschlag geändert",

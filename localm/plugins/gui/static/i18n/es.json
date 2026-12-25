@@ -706,7 +706,7 @@
   "coder.final.noAnswer": "no hay respuesta final",
   "coder.final.gone": "falló y ya no está: {files}",
   "coder.final.testsPass": "las pruebas pasan",
-  "coder.final.expects": "se cambió lo que espera una prueba fallida en {files}: comprueba que sea lo que pediste",
+  "coder.final.expects": "se cambió lo que comprueba una prueba fallida en {files}: comprueba que sea lo que pediste",
   "coder.final.noneFailed": "las pruebas se ejecutaron y ninguna falló",
   "coder.final.notTested": "sin probar: {why}",
   "coder.final.weaker.one": "pero {files} se modificó después de fallar",

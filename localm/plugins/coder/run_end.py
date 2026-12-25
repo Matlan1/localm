@@ -77,7 +77,7 @@ class Facts:
     when it did not, and *denied* names the calls nobody could allow. *red* holds a phrase for every test run that failed and was
     not green since (parts: the *tests* by name, *old* when they failed before the task, *stale* when a file changed
     since), *deleted* the test files that failed and are gone, *weaker* those that lost an assertion since and
-    *expects* those that lost none and expect other values.
+    *expects* where those that failed check something else now.
     *cut* says how the last test run was stopped before its end.
     *change_owed* is True when the task asks for a change and nothing that can
     make one ran. *tests_pass* and *not_tested* (a reason) describe the state of
@@ -168,7 +168,7 @@ class RunEnd:
         if self.end == FINISHED and said and facts.weaker:
             said[-1] += ", but " + changed_after_failing(facts.weaker)
         if self.end == FINISHED and said and facts.expects:
-            said[-1] += (f", with what a failed test expects changed in {', '.join(facts.expects)}: "
+            said[-1] += (f", with what a failed test checks changed in {', '.join(facts.expects)}: "
                          "check that it is what you asked for")
         if self.end == FINISHED:
             said += kept
