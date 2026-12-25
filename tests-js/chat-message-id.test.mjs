@@ -42,18 +42,14 @@ test("each message typed gets a name of its own, also the same words twice, and 
   assert.deepEqual([last.again, last.turns], [true, [names[1]]]);
 });
 
-test("messages without an answer between them, or with a failed one, are sent with all their names, in a chat of this tab only with none", async () => {
+test("messages without an answer between them are sent with all their names, in a chat of this tab only with none", async () => {
   const { window, conv, sent } = open();
   conv.messages.push({ role: "user", content: "first", turn: "t1" }, { role: "user", content: "refused", turn: "t2", refused: true });
   await window.dispatchChatTurn(conv, "second");
-  const names = ["t1", typed(conv).at(-1).turn];
-  assert.deepEqual(sent[0].messages.at(-1).turns, names);
-  conv.messages.at(-1).failed = true;
-  await window.dispatchChatTurn(conv, "third");
-  assert.deepEqual(sent[1].messages.at(-1).turns, [...names, typed(conv).at(-1).turn]);
+  assert.deepEqual(sent[0].messages.at(-1).turns, ["t1", typed(conv).at(-1).turn]);
   conv.tabOnly = true;
   await window.dispatchChatTurn(conv, "for this tab");
-  assert.doesNotMatch(JSON.stringify(sent[2]), /"turns"/);
+  assert.doesNotMatch(JSON.stringify(sent[1]), /"turns"/);
 });
 
 test("a document and a request to go on carry no name", async () => {

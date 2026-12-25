@@ -1125,8 +1125,16 @@ def _was_learned(principal: str | None, marks: list) -> None:
     from localm.memory import position
     store = _chat_store(principal)
     position.add_marks(store.path, "logs", marks, _LOADED_MS)
-    if principal is None and (names := [n for n, m in _marks_in_chats(store, read=False).items() if m in marks]):
-        position.note(store.path, names, read=True)
+    if principal is not None:
+        return
+    unread, talks = _saved_chats(store, position.UNREAD)
+    read: list = []
+    turn: list = []
+    for _chat, rows, _parked in talks:
+        for name, _text, _reply, mark, nth in _said_in(rows):
+            turn = [name] if nth == 1 else [*turn, name]
+            read += turn if mark in marks else []
+    position.note(store.path, unread.keys() & set(read), position.READ, anew=True)
 
 
 def _unread(store, turns: list, read: set, again: bool, owner: bool = False) -> list[tuple]:
@@ -1138,7 +1146,7 @@ def _unread(store, turns: list, read: set, again: bool, owner: bool = False) -> 
     if not again:
         read = read | position.marks(store.path, "logs") | _read_in_logs(store)
         if owner:
-            read |= set(_marks_in_chats(store, read=True).values())
+            read |= _marks_in_chats(store, position.READ)
     left = []
     for turn in turns:
         marks = [position.mark("\n\n".join(turn.parts[:n + 1]), turn.reply) for n in range(len(turn.parts))]
@@ -1183,10 +1191,10 @@ def _only_chats_are_kept() -> bool:
     return not automatic_write_allowed("server")
 
 
-def _saved_chats(store, *, read: bool | None = None) -> tuple[dict, list]:
-    """``({name: when it was said}, [(chat, rows)])``: the messages that *store* learns from
-    in the owner's saved chats, of those only what was *read* or not, and the chats that can
-    hold them (``owner_talks`` of the chat plugin)."""
+def _saved_chats(store, *states: int, after: float | None = None) -> tuple[dict, list]:
+    """``({name: when it was said}, talks)``: the messages noted with one of *states*, and
+    ``owner_talks`` of the chat plugin for the chats that can hold them, or that changed
+    after *after*."""
     from localm.memory import position
     from localm.plugins.lookup import plugin_api
     try:
@@ -1195,16 +1203,17 @@ def _saved_chats(store, *, read: bool | None = None) -> tuple[dict, list]:
         from localm.debuglog import logger
         logger.warning("memory: which messages to read from the saved chats cannot be read now: %s", e)
         return {}, []
-    names = {n: at for n, (at, was_read) in known.items() if read in (None, was_read)}
+    names = {n: at for n, (at, state) in known.items() if state in states}
     if not names:
         return {}, []
     # A chat can have been stored for the last time before the end of the answer.
-    return names, plugin_api("chat", "plug").owner_talks(min(names.values()) - _LONGEST_ANSWER_MS)
+    after = min(names.values()) if after is None else after
+    return names, plugin_api("chat", "plug").owner_talks(after - _LONGEST_ANSWER_MS)
 
 
 def _said_in(rows: list):
-    """``(name, text, reply, mark)`` of each user message in the *rows* of a saved chat; the
-    reply before it is "" when another message comes right before."""
+    """``(name, text, reply, mark, nth)`` of each user message in the *rows* of a saved chat,
+    the *nth* one without a reply between them; only the first has the reply before it."""
     from localm.memory.position import mark
     reply, parts = "", []
     for name, role, text in rows:
@@ -1212,13 +1221,14 @@ def _said_in(rows: list):
             reply, parts = text, []
             continue
         parts.append(text)
-        yield name, text, "" if parts[1:] else reply, mark("\n\n".join(parts), reply)
+        yield name, text, "" if parts[1:] else reply, mark("\n\n".join(parts), reply), len(parts)
 
 
-def _marks_in_chats(store, *, read: bool) -> dict:
-    """``{name: mark}`` of the messages in the saved chats that a pass has *read*, or not."""
-    names, talks = _saved_chats(store, read=read)
-    return {name: mark for _chat, rows in talks for name, _text, _reply, mark in _said_in(rows) if name in names}
+def _marks_in_chats(store, *states: int) -> set:
+    """The marks of the messages in the saved chats that are noted with one of *states*."""
+    names, talks = _saved_chats(store, *states)
+    return {mark for _chat, *both in talks for rows in both for name, _t, _r, mark, _n in _said_in(rows)
+            if name in names}
 
 
 def _portion(turns: list, max_chars: int = 8000) -> tuple:
@@ -1359,11 +1369,12 @@ def _unread_chats_text(store, max_chars: int = 8000) -> tuple:
     """``(text, names, more)``: the oldest messages that *store* has not read yet in the
     owner's saved chats, at most *max_chars* together, their names, and whether more is left.
     One whose chat is not stored yet waits."""
-    names, talks = _saved_chats(store, read=False)
+    from localm.memory import position
+    names, talks = _saved_chats(store, position.UNREAD)
     rows: list = []
     found: dict = {}
-    for chat, said in talks:
-        for n, (name, text, reply, _mark) in enumerate(_said_in(said)):
+    for chat, said in [(chat, rows) for chat, *both in talks for rows in both]:
+        for n, (name, text, reply, _mark, _nth) in enumerate(_said_in(said)):
             if name in names and name not in found:
                 at = found[name] = names[name]
                 rows += [(at, chat, 2 * n, None, reply)] if reply else []
@@ -1472,7 +1483,8 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
         sessions, read_to, more = _unread_sessions_text(
             position.read_up_to(store.path, "logs", _LOADED_MS), max_chars=max_chars,
             known=(known := position.marks(store.path, "logs")),
-            earlier=lambda: known | _read_in_logs(store))
+            earlier=lambda: known | _read_in_logs(store) | (
+                _marks_in_chats(store, position.UNREAD, position.READ) if owner_chats else set()))
         places.append(("logs", sessions, read_to, more))
         room = max_chars - len(sessions) - 1
         if owner_chats and room > _LONGEST_TURN_CHARS:
@@ -1515,7 +1527,7 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
         if source == "logs":
             position.move(store.path, "logs", read, keep_marks=left, left_out=given_up)
         elif read:
-            position.note(store.path, read, read=True)
+            position.note(store.path, read, position.READ, anew=True)
             position.move(store.path, "chats", 0.0)
     episodic = sum(_store_episodes(store, complete, embed_fn=embed_fn, errors=model_errors,
                                    model_answered=bool(sessions) and (
@@ -1664,13 +1676,14 @@ def _newest_text(rows, max_chars: int) -> str:
     return "\n".join(pieces)
 
 
-def _learned_chats(store) -> list[tuple]:
+def _learned_chats(store, after: float | None = None) -> list[tuple]:
     """``(when something was last said, chat, rows)`` of the owner's saved chats: the messages
     that *store* learns from, with the replies to them; ``(said by the user, text)``, the
     newest first."""
-    names, talks = _saved_chats(store)
+    from localm.memory import position
+    names, talks = _saved_chats(store, position.UNREAD, position.READ, after=after)
     out = []
-    for chat, said in talks:
+    for chat, said, _parked in talks:
         rows, last, kept = [], 0.0, False
         for name, role, text in said:
             if role == "user" and (kept := name in names):
@@ -1703,9 +1716,9 @@ def _logged_talks(store) -> list[_Talk]:
             for f in (logs.glob("*.jsonl") if logs.is_dir() else ())]
 
 
-def _saved_talks(store) -> list[_Talk]:
+def _saved_talks(store, after: float) -> list[_Talk]:
     return [_Talk("chat:" + chat, lambda last=last: last / 1000, lambda rows=rows: _newest_text(rows, 6000))
-            for last, chat, rows in _learned_chats(store)]
+            for last, chat, rows in _learned_chats(store, after * 1000)]
 
 
 _UNSET = object()
@@ -1841,7 +1854,7 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
         # watermark mtime but its stem was not yet summarised. Sorted by (mtime, stem)
         # for a total, stable oldest-first order even when mtimes tie.
         new_files = sorted(
-            (f for f in (_saved_talks if chats else _logged_talks)(store)
+            (f for f in (_saved_talks(store, watermark) if chats else _logged_talks(store))
              if f.last() > watermark
              or (f.last() == watermark and f.stem not in wm_stems)),
             key=lambda p: (p.last(), p.stem))
@@ -2126,13 +2139,12 @@ def learning_from(principal: str | None) -> str:
 _LEARNING_LOGGED: dict[str, str] = {}
 
 
-def _follow_learning(principal: str | None) -> str:
+def _follow_learning(principal: str | None) -> None:
     """Keep for the memory of *principal* from when on it learns: what is said while
-    ``memory_enabled`` or ``memory_auto_consolidate`` is off is not read by itself later.
-    Returns ``learning_from``."""
+    ``memory_enabled`` or ``memory_auto_consolidate`` is off is not read by itself later."""
     source = learning_from(principal)
     if source == "privacy":
-        return source
+        return
     from localm.debuglog import logger
     from localm.memory import position
     path = _chat_store(principal).path
@@ -2140,7 +2152,6 @@ def _follow_learning(principal: str | None) -> str:
         _LEARNING_LOGGED[str(path)] = source
         logger.info("memory: what is learned from by itself: %s", source)
     position.follow(path, "logs", _LOADED_MS, source not in ("recall_off", "grow_off"))
-    return source
 
 
 # The name the page gives a message.
@@ -2148,22 +2159,33 @@ _TURN_NAME = re.compile(r"[A-Za-z0-9._-]{1,40}\Z")
 
 
 def chat_deleted(names: list) -> None:
-    """The owner deleted the saved chat that held the messages *names*."""
+    """The owner deleted the saved chat that held the messages *names*. Those that another
+    chat holds, too, stay."""
     from localm.memory import position
-    path = _chat_store(None).path
-    if gone := set(names) & set(position.noted(path)):
-        position.note(path, gone, gone=True)
+    store = _chat_store(None)
+    known, talks = _saved_chats(store, position.UNREAD, position.READ)
+    gone = known.keys() & set(names) - {row[0] for _chat, *both in talks for rows in both for row in rows}
+    position.note(store.path, gone, None, anew=True)
 
 
-def _note_said(messages, principal: str | None) -> None:
-    """What the user said last in *messages*, which is answered now and is in no log of the
-    server's, is to be learned from in the saved chat, where the page stores it by its name."""
+def _note_said(messages, ctx, *, at_the_end: bool = False) -> None:
+    """Note for what the owner says in *messages*, by the names the page gave, where it is
+    learned from: when the message comes, and once more *at_the_end* of its answer, when the
+    server's log is written."""
     from localm.inference.protocol import is_user_written
     from localm.memory import position
+    state = {"saved": position.UNREAD, "logs": position.LOGGED, "recall_off": position.OFF,
+             "grow_off": position.OFF}.get(learning_from(principal := _ctx_principal(ctx)))
+    if state is None or principal is not None or ctx is None or ctx.state.get("client_id") == "coder":
+        return
+    if at_the_end:
+        names, before = ctx.state.get("said") or ((), state)
+        if names and state != before:
+            position.note(_chat_store(None).path, names, state, anew=True)
+        return
     last = next((m for m in reversed(messages or []) if is_user_written(m)), {})
     names = [n for n in last.get("turns") or [] if isinstance(n, str) and _TURN_NAME.match(n)]
-    if names:
-        position.note(_chat_store(principal).path, names)
+    ctx.state["said"] = (position.note(_chat_store(None).path, names, state) if names else (), state)
 
 
 def _maybe_auto_consolidate(principal: str | None = None) -> None:
@@ -2398,8 +2420,8 @@ def _memory_outlet(text, messages, ctx):
         # A pass reads what is kept: of a private request, only a chat of the owner's that is saved.
         from localm.audit import request_chat_is_kept, request_is_privacy
         if not request_is_privacy() or request_chat_is_kept():
-            if _follow_learning(_ctx_principal(ctx)) == "saved":
-                _note_said(messages, None)
+            _follow_learning(_ctx_principal(ctx))
+            _note_said(messages, ctx, at_the_end=True)
             _maybe_auto_consolidate(_ctx_principal(ctx))
     except Exception as e:
         from localm.debuglog import logger
@@ -2749,7 +2771,15 @@ async def _memory_inlet_hook(messages, ctx):
 
         def announce(status: str) -> None:
             loop.call_soon_threadsafe(on_status, status)
-    return await _off_loop(lambda: _memory_inlet(messages, ctx, announce=announce))
+
+    def run():
+        try:
+            _note_said(messages, ctx)
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.warning("memory: could not note where a message is learned from: %s", e)
+        return _memory_inlet(messages, ctx, announce=announce)
+    return await _off_loop(run)
 
 
 def register(host) -> None:

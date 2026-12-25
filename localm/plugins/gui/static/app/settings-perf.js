@@ -3516,9 +3516,8 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
     const sent = messages.findLast((m) => m.role === "user" && !m.origin && (m.own === undefined || m.own.length));
     if (sent) sent.again = true;
   }
-  // The names of the messages this request answers: also of those whose answer failed.
-  const answered = conv.messages.slice(0, lastOwn + 1)
-    .findLastIndex((m) => m.role === "assistant" && !m.failed) + 1;
+  // The names of the messages this request answers.
+  const answered = conv.messages.slice(0, lastOwn + 1).findLastIndex((m) => m.role === "assistant") + 1;
   const turns = conv.messages.slice(answered, lastOwn + 1).filter((m) => m.turn && !m.refused).map((m) => m.turn);
   const asks = messages.findLast((m) => m.role === "user" && !m.origin && (m.own === undefined || m.own.length));
   if (asks && turns.length && !conv.tabOnly) asks.turns = turns.slice(-20);

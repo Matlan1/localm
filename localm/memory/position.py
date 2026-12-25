@@ -5,8 +5,8 @@ One small file beside a memory holds, for every source it learns from ("logs"), 
 milliseconds since 1970, how often a pass failed there, marks of the turns behind it that
 were read out of order, and the stretches before it that were passed over; and the time of the last turn while learning was off. It holds no text.
 
-A second file holds the names of the messages that are to be read from the saved chats, each
-with the time it was said and whether it was read."""
+A second file holds the names of the messages the owner wrote on the page, each with the time
+it was said and where it is learned from."""
 
 from __future__ import annotations
 
@@ -25,6 +25,9 @@ MAX_TRIES = 3
 _MAX_MARKS = 400
 _MAX_NOTED = 3000
 _NOTED_LOCK = threading.Lock()
+#: Where a message of the page is learned from: the saved chat, not read yet or read; not
+#: there, because a log holds it; nowhere, because learning was off.
+UNREAD, READ, LOGGED, OFF = range(4)
 
 
 def _now() -> float:
@@ -126,7 +129,8 @@ def move_all(store: Path) -> None:
         move(store, source, _now())
     with _NOTED_LOCK:
         try:
-            _noted_file(store).unlink(missing_ok=True)
+            if known := noted(store):
+                _save(store, {name: (at, LOGGED) for name, (at, _state) in known.items()}, _noted_file(store))
         except OSError as e:
             from localm.debuglog import logger
             logger.warning("memory: what to read from the saved chats could not be cleared: %s", e)
@@ -142,37 +146,46 @@ def _noted_file(store: Path) -> Path:
     return store.with_name(store.stem + ".chats.json")
 
 
-def noted(store: Path) -> dict[str, tuple[float, bool]]:
-    """``{name: (when it was said, whether it was read)}`` of the messages that the memory in
-    the file *store* reads from the saved chats, the oldest first. Raises OSError when the
-    file is there and cannot be opened now."""
+def noted(store: Path) -> dict[str, tuple[float, int]]:
+    """``{name: (when it was said, UNREAD, READ, LOGGED or OFF)}`` for the memory in the file
+    *store*, the oldest first. Raises OSError when the file is there and cannot be opened."""
+    from localm.storekit import retry_refused
+    path = _noted_file(store)
     try:
-        data = json.loads(_noted_file(store).read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError, RecursionError):
+        data = json.loads(retry_refused(lambda: path.read_text(encoding="utf-8"), path=path))
+    except FileNotFoundError:
         return {}
-    return {name: (entry[0], bool(entry[1])) for name, entry in (data.items() if isinstance(data, dict) else ())
-            if isinstance(entry, list) and len(entry) == 2 and _is_time(entry[0])}
+    except (ValueError, RecursionError):
+        from localm.debuglog import logger
+        logger.warning("memory: %s is damaged; messages it named are not learned from", path.name)
+        return {}
+    return {name: tuple(entry) for name, entry in (data.items() if isinstance(data, dict) else ())
+            if isinstance(entry, list) and len(entry) == 2 and _is_time(entry[0]) and entry[1] in range(4)}
 
 
-def note(store: Path, names: Iterable[str], *, read: bool = False, gone: bool = False) -> None:
-    """The messages *names* were said now, one after the other, and are to be read from the
-    saved chats; with *read*, they were read; with *gone*, their chat was deleted. One that
-    is noted already keeps its time."""
+def note(store: Path, names: Iterable[str], state: Optional[int], *, anew: bool = False) -> list[str]:
+    """The messages *names* were said now, one after the other, and are learned from as
+    *state* says; None: their chat was deleted. A name that is noted already keeps its time
+    and, unless *anew* or while it is OFF, its state. Returns the names that got the state."""
     from localm.debuglog import logger
     with _NOTED_LOCK:
         try:
             known, now = noted(store), _now()
-            for n, name in enumerate(names):
-                at, was_read = known.get(name, (now + n, False))
-                known[name] = (at, read or was_read)
-                if gone:
-                    del known[name]
+            given = [n for n in names if anew or known.get(n, (0, OFF))[1] == OFF]
+            for i, name in enumerate(given):
+                at = known.pop(name, (now + i, OFF)) if anew else (now + i, OFF)
+                if state is not None:
+                    known[name] = (at[0], state)
+            known = dict(sorted(known.items(), key=lambda item: item[1][0]))
             for name in list(known)[:-_MAX_NOTED]:
-                if not known.pop(name)[1]:
+                if known.pop(name)[1] == UNREAD:
                     logger.warning("memory: a message in the saved chats is too long ago and is not learned from")
-            _save(store, known, _noted_file(store))
+            if given:
+                _save(store, known, _noted_file(store))
+            return given
         except OSError as e:
-            logger.warning("memory: could not note which messages to read from the saved chats: %s", e)
+            logger.warning("memory: could not note where messages are learned from: %s", e)
+            return []
 
 
 def failed(store: Path, source: str) -> bool:

@@ -55,10 +55,17 @@ class _Page:
         self.count += 1
         return {"role": "user", "content": text, "turn": f"t{self.count}", **more}
 
-    def answered(self, row, **more):
-        """The end of the server's answer to *row*: the memory's hook, then the log."""
-        plug._memory_outlet("I see.", [{"role": "user", "content": row["content"], "turns": [row["turn"]], **more}],
-                            types.SimpleNamespace(outcome="success", scopes=("admin",), principal=None))
+    def answered(self, row, *, stopped=False, failed=False, meanwhile=lambda: None, **more):
+        """The server answers *row*: the memory's hooks at both ends, then the log. A stopped
+        answer has no end, a failed one only the log."""
+        said = [{"role": "user", "content": row["content"], "turns": [row["turn"]], **more}]
+        ctx = types.SimpleNamespace(outcome="success", scopes=("admin",), principal=None, state={})
+        plug._note_said(said, ctx)
+        meanwhile()
+        if stopped:
+            return
+        if not failed:
+            plug._memory_outlet("I see.", said, ctx)
         if automatic_write_allowed("server"):
             self.log("server", row["content"], **more)
 
@@ -245,21 +252,61 @@ def test_a_message_that_is_stored_later_counts_by_the_moment_it_was_said(page, m
     assert "nurse" not in read and read.count("Momo") == 1 and "tennis" in read
 
 
-@pytest.mark.parametrize("mode", ["privacy", "log"])
-def test_a_reply_made_anew_repeats_nothing_and_counts_when_learning_is_on_again(page, modes, mode):
-    modes(mode=mode)
+@pytest.mark.parametrize("before", ["privacy", "log"])
+@pytest.mark.parametrize("after", ["privacy", "log"])
+@pytest.mark.parametrize("read", [True, False])
+def test_a_reply_made_anew_repeats_nothing_in_any_mode(page, modes, before, after, read):
+    modes(mode=before)
     page.save("c1", NURSE)
-    _learn()
-    _forget_all()
+    model = _learn()[1] if read else _Model()
+    modes(mode=after)
     page.answered(page.chats["c1"][0], again=True)
     page.now += 60_000
-    assert _learn()[1].read == []
+    _learn(model)
+    assert "".join(model.read).count(NURSE) == 1
+
+
+def test_a_reply_made_anew_counts_when_learning_is_on_again(page, modes):
     modes(memory_auto_consolidate=False)
     page.save("c1", TENNIS)
     modes(memory_auto_consolidate=True)
-    page.answered(page.chats["c1"][2], again=True)
+    assert _learn()[1].read == []
+    page.answered(page.chats["c1"][0], again=True)
+    assert _learn()[1].read == ["User: " + TENNIS]
+
+
+def test_a_message_whose_answer_was_stopped_or_failed_is_learned_once(page, modes):
+    for text, how in ((NURSE, "stopped"), (TENNIS, "failed")):
+        page.answered(row := page.said(text), **{how: True})
+        page.store("c1", row, {"role": "assistant", "content": "I", how: True})
+    assert _learn()[1].read == [f"User: {NURSE}\nAssistant: I\nUser: {TENNIS}"]
+    modes(mode="log")
+    page.answered(row := page.said(LONG), failed=True)
+    page.store("c1", row)
+    modes(mode="privacy")
+    page.save("c1", "Something else then.")
+    assert "".join(_learn()[1].read).count("Danube") == 1
+
+
+@pytest.mark.parametrize("before, after", [("privacy", "log"), ("log", "privacy")])
+def test_the_mode_at_the_end_of_an_answer_decides(page, modes, before, after):
+    modes(mode=before)
+    page.answered(row := page.said(NURSE), meanwhile=lambda: modes(mode=after))
+    page.store("c1", row)
     page.now += 60_000
-    assert "tennis" in "".join(_learn()[1].read)
+    model = _learn()[1]
+    _learn(model)
+    assert "".join(model.read).count(NURSE) == 1
+
+
+def test_what_an_edit_parked_is_still_learned_but_not_summarised(page):
+    page.save("c1", "Hello there, how are you?", NURSE)
+    tail, page.chats["c1"] = page.chats["c1"], []
+    page.save("c1", TENNIS, LONG, branches=[{"parent": "root", "tails": [tail, None], "current": 1}],
+              wait=plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000)
+    model = _learn()[1]
+    assert "nurse" in model.read[0] and "tennis" in model.read[0]
+    assert len(model.summed) == 1 and "Danube" in model.summed[0] and "nurse" not in model.summed[0]
 
 
 def test_the_terminals_log_and_the_saved_chats_are_read_in_one_pass(page):
@@ -290,6 +337,15 @@ def test_the_button_and_the_pass_know_what_the_other_has_read(page, monkeypatch)
     page.save("c2", TENNIS)
     _learn()
     assert _press_the_button(_Model(), page.chats["c2"], monkeypatch)["status"] == "ask"
+
+
+def test_the_button_marks_every_message_of_a_turn(page, monkeypatch):
+    for text in (NURSE, TENNIS):
+        page.answered(row := page.said(text))
+        page.store("c1", row)
+    page.store("c1", {"role": "assistant", "content": "I see."})
+    assert _press_the_button(_Model(), page.chats["c1"], monkeypatch)["added"] == 2
+    assert _learn()[1].read == []
 
 
 def test_the_button_without_a_chat_reads_the_newest_again(page, monkeypatch):
@@ -400,6 +456,8 @@ def test_clearing_the_memory_forgets_what_was_to_be_read(page):
     page.save("c1", NURSE)
     position.move_all(plug._chat_store(None).path)
     assert _learn()[1].read == []
+    page.answered(page.chats["c1"][0], again=True)
+    assert _learn()[1].read == []
 
 
 def test_a_deleted_chat_is_not_read_and_takes_its_names_along(page):
@@ -408,6 +466,10 @@ def test_a_deleted_chat_is_not_read_and_takes_its_names_along(page):
     assert page.client.delete("/api/conversations/c1").status_code == 200
     assert list(position.noted(plug._chat_store(None).path)) == ["t2"]
     assert _learn()[1].read == ["User: " + TENNIS]
+    page.save("c3", NURSE)
+    page.store("copy", *page.chats["c3"])
+    page.client.delete("/api/conversations/c3")
+    assert _learn()[1].read == ["User: " + NURSE]
 
 
 def test_each_chat_gets_one_summary_and_a_pin_or_an_old_chat_none(page):
@@ -430,6 +492,38 @@ def test_a_damaged_list_of_what_to_read_stops_nothing(page, content):
     _learn()
     page.save("c1", TENNIS)
     assert _learn()[1].read == ["Assistant: I see.\nUser: " + TENNIS]
+
+
+def test_a_list_in_use_for_a_moment_loses_no_message(page, monkeypatch):
+    real, refused = type(page.home).read_text, []
+
+    def read_text(path, *a, **kw):
+        if path.name.endswith(".chats.json") and len(refused) < 3:
+            refused.append(1)
+            error = PermissionError(13, "in use")
+            error.winerror = 32
+            raise error
+        return real(path, *a, **kw)
+
+    page.save("c1", TENNIS)
+    monkeypatch.setattr(type(page.home), "read_text", read_text)
+    monkeypatch.setattr("localm.storekit._is_transient_permission_error", lambda e: True)
+    page.save("c1", NURSE)
+    assert len(refused) == 3 and "nurse" in _learn()[1].read[0]
+
+
+def test_a_pass_opens_only_chats_that_changed_since(page, monkeypatch):
+    for n in range(4):
+        page.save(f"c{n}", LONG + f" Part {n}.", wait=plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000)
+        os.utime(page.home / "chats" / f"c{n}.json", (page.now / 1000,) * 2)
+    _learn()
+    page.now += 86_400_000
+    page.save("new", LONG, wait=plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000)
+    monkeypatch.setattr(plug, "_LONGEST_ANSWER_MS", 0)
+    opened, real = [], chat._load_json
+    monkeypatch.setattr(chat, "_load_json", lambda p: opened.append(p.stem) or real(p))
+    _learn()
+    assert "new" in opened and not {"c0", "c1", "c2"} & set(opened)
 
 
 def test_the_list_of_what_to_read_holds_no_text_and_says_what_falls_out_unread(page, monkeypatch, caplog):

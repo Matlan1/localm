@@ -125,7 +125,7 @@ def test_a_page_turn_starts_the_pass_when_only_chats_are_kept(server):
 
 
 @pytest.mark.parametrize("stream", [False, True])
-def test_the_name_of_a_message_reaches_the_memory_only_when_nothing_else_keeps_it(server, stream):
+def test_the_name_of_a_message_is_noted_with_the_place_it_is_learned_from(server, stream):
     from localm.memory import position
 
     def noted(modes, headers=PAGE, key=OWNER_KEY, **more):
@@ -133,21 +133,22 @@ def test_the_name_of_a_message_reaches_the_memory_only_when_nothing_else_keeps_i
         name = f"n{len(names)}"
         names.append(name)
         r = c.post("/v1/chat/completions", headers={"Authorization": f"Bearer {key}", **headers}, json={
-            "model": "standin", "stream": stream, "messages": [{"role": "user", "content": ASK, "turns": [name], **more}]})
+            "model": "standin", "stream": stream,
+            "messages": [{"role": "user", "content": ASK, "turns": [name], **more}]})
         assert r.status_code == 200 and name not in r.text
-        r.read()
-        return name in position.noted(plug._chat_store(None).path)
+        return position.noted(plug._chat_store(None).path).get(name, (0, None))[1]
 
     names: list = []
     only_chats = {"mode": "privacy", "chat_mode": "log"}
-    assert noted(only_chats)
+    assert noted(only_chats) == position.UNREAD
     for foreign in ("n1", 5, {"a": 1}, [["n1"], 3, "", "a b", "x" * 41, "../n1", "n\n"]):
         noted(only_chats, turns=foreign)
     assert list(position.noted(plug._chat_store(None).path)) == ["n0"]
-    assert not noted(only_chats, key=auth.create_key("phone", ["chat"])["key"])
-    assert not noted(only_chats, headers=PRIVATE)
-    assert not noted({**only_chats, "memory_auto_consolidate": False})
-    assert not noted({"mode": "log", "chat_mode": None, "memory_auto_consolidate": True})
+    assert noted(only_chats, key=auth.create_key("phone", ["chat"])["key"]) is None
+    assert noted(only_chats, headers=PRIVATE) is None
+    assert noted(only_chats, headers={"X-Client-Id": "coder"}) is None
+    assert noted({**only_chats, "memory_auto_consolidate": False}) == position.OFF
+    assert noted({"mode": "log", "chat_mode": None, "memory_auto_consolidate": True}) == position.LOGGED
 
 
 def test_with_a_server_log_a_page_turn_starts_the_pass(server):
