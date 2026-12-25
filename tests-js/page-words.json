@@ -67,7 +67,21 @@
   {
     "thing": "memory",
     "is": "All that LocaLM remembers about you.",
-    "en": "memory", "de": "Gedächtnis", "es": "memoria", "fr": "mémoire"
+    "en": "memory", "de": "Erinnerungen", "es": "recuerdos", "fr": "souvenirs",
+    "not": {
+      "de": ["*gedächtnis*"],
+      "es": ["Usar la memoria", "Memoria también"],
+      "fr": ["Utiliser la mémoire", "Mémoire aussi"]
+    }
+  },
+  {
+    "thing": "project memory",
+    "is": "The notes in LOCALCODER.md that the coder reads for a project at every turn.",
+    "en": "memory", "de": "Projektnotizen", "es": "notas del proyecto", "fr": "notes du projet",
+    "not": {
+      "es": ["memoria del proyecto"],
+      "fr": ["mémoire du projet"]
+    }
   },
   {
     "thing": "memory entry",
