@@ -270,7 +270,8 @@ def config_for(path, name_hint: str, tensors: dict, prefix: str,
             "model size; " + "; ".join(mismatched) + ". Put the model's config.json beside it")
     if variant not in VARIANTS:
         from .sampling import turbo_by_name
-        guess = {True: "turbo", False: "base"}.get(turbo_by_name(f"{name_hint} {p.name}"))
+        turbo = turbo_by_name(f"{name_hint} {p.name}")
+        guess = None if turbo is None else "turbo" if turbo else "base"
         raise VariantNeeded(
             "No config.json is beside this ACE-Step 1.5 DiT, and turbo and base models hold the "
             "same tensors: choose the variant (turbo, or base for base and SFT models)"

@@ -52,7 +52,9 @@ def fill(request: dict, dit, name: str = "") -> str:
     turbo = is_turbo(dit, name)
     for key, value in values_for(turbo).items():
         request.setdefault(REQUEST_KEYS[key], value)
-    kind = {True: "a turbo model", False: "a base or SFT model"}.get(
-        turbo, "the file does not say whether it is a turbo model")
+    if turbo is None:
+        kind = "the file does not say whether it is a turbo model"
+    else:
+        kind = "a turbo model" if turbo else "a base or SFT model"
     return (f"{request['inference_steps']} steps, CFG {request['guidance_scale']:g}, shift "
             f"{request['shift']:g} ({kind}).")
