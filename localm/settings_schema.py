@@ -825,9 +825,9 @@ CORE_FIELDS: list = [
     # Both children name the parent setting rather than pointing at a position:
     # in the two-column grid the parent sits to the LEFT, not above.
     SettingField("chat_mode", Widget.SELECT, "Saved from chats",
-                 "A choice of its own for chat, stricter or looser than \"What is kept\". It "
-                 "never makes the server record more of the chat, only less. Memory follows it "
-                 "too.",
+                 "A choice of its own for chat, in either direction: chats can be kept on disk "
+                 "even if \"What is kept\" keeps nothing. Memory follows it too. The server's own "
+                 "record only gets more private.",
                  group="Privacy", owner="chat", options=_PRIVACY_INHERIT,
                  tier=Tier.OWNER),
     SettingField("coder_mode", Widget.SELECT, "Saved from the coder",

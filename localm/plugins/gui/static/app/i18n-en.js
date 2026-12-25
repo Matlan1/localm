@@ -3199,7 +3199,7 @@ export const I18N_EN = {
   "settings.field.mode.help": "\"Keep nothing\" is privacy mode. \"Keep a log\" saves chats and an activity log; \"Keep everything\" adds transcripts, the coder's in the project folder. Until you choose, the coder keeps everything.",
   "settings.field.mode.short": "What is saved. Until you choose: chats nothing, coder all.",
   "settings.field.chatMode.label": "Saved from chats",
-  "settings.field.chatMode.help": "A choice of its own for chat, stricter or looser than \"What is kept\". It never makes the server record more of the chat, only less. Memory follows it too.",
+  "settings.field.chatMode.help": "A choice of its own for chat, in either direction: chats can be kept on disk even if \"What is kept\" keeps nothing. Memory follows it too. The server's own record only gets more private.",
   "settings.field.chatMode.short": "A different choice for chats alone.",
   "settings.field.chatMode.option.": "Like \"What is kept\"",
   "settings.field.coderMode.label": "Saved from the coder",

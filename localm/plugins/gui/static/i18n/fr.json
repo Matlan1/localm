@@ -3185,7 +3185,7 @@
   "settings.field.browserInlineLiveView.help": "Activé : l'image du navigateur apparaît aussi dans la session Coder, pas seulement sur la page « Navigateur ». Lu une fois par session, à son premier usage du navigateur. Désactivé par défaut.",
   "settings.field.browserInlineLiveView.short": "Montre aussi le navigateur du modèle dans la session Coder.",
   "settings.field.browserInlineLiveView.label": "Montrer le navigateur du modèle dans la session",
-  "settings.field.chatMode.help": "Un choix propre au chat, plus strict ou plus souple que « Ce qui est conservé ». Ce choix peut réduire ce que le serveur enregistre du chat, jamais l'étendre. La mémoire le suit aussi.",
+  "settings.field.chatMode.help": "Un choix propre au chat, dans les deux sens : les chats peuvent rester sur le disque même si « Ce qui est conservé » ne garde rien. La mémoire suit aussi ce choix. Ce que le serveur enregistre du chat ne peut que devenir plus privé.",
   "settings.field.chatMode.short": "Un choix à part, seulement pour le chat.",
   "settings.field.chatMode.label": "Conservé du chat",
   "settings.field.chatMode.option.": "Comme « Ce qui est conservé »",

@@ -2972,7 +2972,7 @@
   "settings.field.browserInlineLiveView.help": "Standardmäßig aus. Zeigt den Browser des Modells auch in der Coder-Sitzung, nicht nur auf der Seite „Browser“. Eine Sitzung sieht nur einmal nach: wenn sie den Browser zum ersten Mal benutzt.",
   "settings.field.browserInlineLiveView.short": "Zeigt den Browser des Modells auch in der Coder-Sitzung.",
   "settings.field.browserInlineLiveView.label": "Browser des Modells in der Sitzung zeigen",
-  "settings.field.chatMode.help": "Eine eigene Wahl für den Chat, strenger oder lockerer als „Was behalten wird“. Was der Server vom Chat aufzeichnet, kann sie nur verringern, niemals erweitern. Auch das Gedächtnis richtet sich danach.",
+  "settings.field.chatMode.help": "Eine eigene Wahl für den Chat, in beide Richtungen: Chats können auf der Festplatte bleiben, auch wenn „Was behalten wird“ nichts behält. Auch das Gedächtnis richtet sich danach. Was der Server selbst vom Chat aufzeichnet, wird nur weniger, nie mehr.",
   "settings.field.chatMode.short": "Eine eigene Wahl nur für den Chat.",
   "settings.field.chatMode.label": "Was vom Chat behalten wird",
   "settings.field.chatMode.option.": "Wie „Was behalten wird“",

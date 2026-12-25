@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // The chat page follows the chat surface's session mode (/v1/config
-// effective_chat_mode, which applies the Chat persistence override), and its
+// effective_chat_mode, which applies the "Saved from chats" setting), and its
 // chat requests name the chat surface with X-Client-Id: chat.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -47,7 +47,7 @@ function boot(cfg) {
   return window;
 }
 
-test("a Chat persistence override of privacy puts the chat page in privacy mode " +
+test("a chat setting of privacy puts the chat page in privacy mode " +
      "while the server mode is full", async () => {
   const window = boot({ effective_mode: "full", effective_chat_mode: "privacy" });
   await drain();
@@ -58,7 +58,7 @@ test("a Chat persistence override of privacy puts the chat page in privacy mode 
     "privacy mode leaves no conversation in localStorage");
 });
 
-test("a Chat persistence override of full keeps the chat page out of privacy " +
+test("a chat setting of full keeps the chat page out of privacy " +
      "mode while the server mode is privacy", async () => {
   const window = boot({ effective_mode: "privacy", effective_chat_mode: "full" });
   await drain();
@@ -100,7 +100,7 @@ test("a chat request names the chat surface", async () => {
   assert.equal(posts[0].headers["X-Client-Id"], "chat");
 });
 
-test("a Chat persistence override of full does not start saving non-chat keys " +
+test("a chat setting of full does not start saving non-chat keys " +
      "while the server mode is privacy", async () => {
   const { window } = loadApp({
     seedLocalStorage: {
@@ -124,7 +124,7 @@ test("a Chat persistence override of full does not start saving non-chat keys " 
     "a chat setting follows the chat mode");
 });
 
-test("a Chat persistence override of privacy keeps saving non-chat keys while " +
+test("a chat setting of privacy keeps saving non-chat keys while " +
      "the server mode is full", async () => {
   const { window } = loadApp({
     seedLocalStorage: {
