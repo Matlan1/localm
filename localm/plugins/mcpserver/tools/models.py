@@ -169,8 +169,7 @@ def build(engines: EngineCache) -> dict[str, dict]:
         # which Console instance is in play.
         with _quiet_stdout(), progress_listener(report_progress):
             try:
-                ok = (_pull(spec, name=name, keep_anyway=True) if keep_anyway
-                      else _pull(spec, name=name))
+                ok = _pull(spec, name=name, keep_anyway=keep_anyway, keep_held=False)
             except Exception as e:
                 return _text_result(f"pull failed: {e}", is_error=True)
         if not ok:

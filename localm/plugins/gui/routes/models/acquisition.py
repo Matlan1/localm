@@ -226,7 +226,7 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
 
     @app.get("/api/models/pulls/interrupted",
              dependencies=[Depends(require_scope(scopes.MODELS_WRITE))])
-    async def interrupted_pulls(include_dismissed: bool = False):
+    async def interrupted_pulls(request: Request, include_dismissed: bool = False):
         """Downloads that stopped before finishing and are not running, and
         partial files no download claims. Returns {"downloads": [...],
         "orphans": [...]}; see pending_pulls.describe / list_orphans."""
@@ -244,6 +244,9 @@ def register(app: FastAPI, context: ModelRouteContext) -> None:
                    if j.get("kind") == "pull" and j.get("status") == "running"}
         out["downloads"] = [d for d in out["downloads"]
                             if _pull_label(d['spec']) not in running]
+        show = path_formatter(request)
+        for d in out["downloads"]:
+            d["held"] = [show(line) for line in d["held"]]
         return out
 
     @app.post("/api/models/pulls/interrupted/{pull_id}/resume",

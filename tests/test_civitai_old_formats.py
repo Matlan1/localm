@@ -188,6 +188,21 @@ def test_the_answer_at_the_terminal_decides_once(site, tmp_path, monkeypatch):
     assert dest.is_file() and len(asked) == 1 and "old.ckpt" in asked[0]
 
 
+@pytest.mark.parametrize("keep", [True, False])
+def test_an_mcp_program_cannot_keep_a_file_the_check_held(site, tmp_path, monkeypatch, keep):
+    from localm.plugins.mcpserver.tools import models as tools
+    from tests.test_mcpserver import _req, _server
+    dest = site(_ckpt(tmp_path, RUNS_CODE), fmt="SafeTensor")
+    monkeypatch.setattr(tools, "_known_pull_repo", lambda repo: True)
+    monkeypatch.setattr(mm, "can_prompt", lambda: True)
+    monkeypatch.setattr("click.confirm", lambda *a, **k: True)
+    server, _engines = _server()
+    result = _req(server, "tools/call", {"name": "pull_model", "arguments": {
+        "repo": SPEC, "name": "mine", "load": False, "keep_anyway": keep}})["result"]
+    assert result["isError"] is True and "Models page" in result["content"][0]["text"]
+    assert not dest.exists() and "mine" not in load_registry() and _held()["held"]
+
+
 def test_records_of_other_downloads_keep_their_shape():
     with pending_pulls.tracking({"spec": "a/b", "legacy_formats": False}):
         assert "legacy_formats" not in pending_pulls.current_request()
@@ -244,6 +259,37 @@ class TestPage:
         assert client.post(resume, json={"keep_anyway": True}, headers=limited).status_code == 403
         assert started == []
         assert client.post(resume, json={}, headers=limited).status_code == 200
+
+
+    def test_only_the_owner_sees_the_folder_in_what_the_check_said(self, page, site, tmp_path, monkeypatch):
+        from localm.model_manager import weight_scan
+        client, _started = page
+        site(_ckpt(tmp_path, UNKNOWN))
+
+        def refuse(path, *a):
+            raise PermissionError(13, "Permission denied", str(path))
+        monkeypatch.setattr(weight_scan, "_stray_bytes", refuse)
+        assert mm.pull_model(SPEC, legacy_formats=True) is False
+
+        def said(headers):
+            (one,) = client.get("/api/models/pulls/interrupted", headers=headers).json()["downloads"]
+            assert "Permission denied" in " ".join(one["held"])
+            return " ".join(one["held"])
+        assert tmp_path.name in said({})
+        assert tmp_path.name not in said(self._writer())
+
+    def test_a_held_file_can_be_deleted(self, page, site, tmp_path):
+        client, _started = page
+        data = _ckpt(tmp_path, UNKNOWN)
+        dest = site(data)
+        assert mm.pull_model(SPEC, legacy_formats=True) is False
+
+        def files():
+            return [p for p in dest.parent.rglob("*") if p.is_file() and p.stat().st_size == len(data)]
+        assert len(files()) == 1
+        r = client.post(f"/api/models/pulls/interrupted/{_held()['id']}/delete")
+        assert r.status_code == 200 and r.json()["removed_bytes"] == len(data)
+        assert files() == [] and pending_pulls.list_interrupted(True) == []
 
 
 def test_the_list_of_files_says_which_are_in_an_older_format(monkeypatch):
