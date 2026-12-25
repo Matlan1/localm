@@ -258,7 +258,7 @@ def unread_lines(root: Any, late: Callable[[], bool]) -> set[int]:
     return rows
 
 
-def _parsed(key: str, data: bytes, late: Callable[[], bool], seconds: float) -> tuple[Any, set[int]]:
+def parsed(key: str, data: bytes, late: Callable[[], bool], seconds: float) -> tuple[Any, set[int]]:
     """The root of *data* read with the grammar *key* and its unread rows; (None, set())
     when the grammar cannot be loaded."""
     tree = grammars.parse(key, data, seconds, late)
@@ -272,9 +272,9 @@ def read_code(data: bytes, ending: str, late: Callable[[], bool], seconds: float
     key = GRAMMARS.get(ending, ("",))[0]
     if ending == ".h" and _CPP.search(data):
         key = "cpp"
-    root, rows = _parsed(key, data, late, seconds) if key else (None, set())
+    root, rows = parsed(key, data, late, seconds) if key else (None, set())
     if key == "c" and rows:
-        other, fewer = _parsed("cpp", data, late, seconds)
+        other, fewer = parsed("cpp", data, late, seconds)
         if other is not None and len(fewer) < len(rows):
             return "cpp", other, fewer
     return key, root, rows

@@ -25,6 +25,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
+from bisect import bisect_left
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
@@ -34,12 +36,14 @@ from localm.debuglog import logger
 
 from . import grammars, languages
 from .toolchains import LanguageContext, PythonJudge, active_context
-from .uses import unread_lines
-from .versioncheck import new_errors, version_note
+from .uses import parsed
+from .versioncheck import MAPPED_MAX, line_map, new_errors, not_there, version_note
 
 TOOL_TIMEOUT_S = 10.0
 MAX_TREE_SITTER_BYTES = 2 * 1024 * 1024
 _NOTE_ERRORS = 3
+_COMPARED = 2000        # errors of a file that are compared with those it had
+_COMPARE_S = 2.0        # for finding what the parser left out
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _OWN = f"{sys.version_info[0]}.{sys.version_info[1]}"
 
@@ -182,8 +186,8 @@ class _Error:
     missing: str     # the token the parser inserted, "" for an ERROR node
 
 
-def _tree_sitter_errors(key: str, text: str) -> Optional[list[_Error]]:
-    """Up to ``_NOTE_ERRORS`` errors the tree-sitter grammar *key* finds in
+def _tree_sitter_errors(key: str, text: str, most: int = _NOTE_ERRORS) -> Optional[list[_Error]]:
+    """Up to *most* errors the tree-sitter grammar *key* finds in
     *text*, in file order; [] when it parses; None when no parser is available,
     the text is too large to check or reading it took too long."""
     data = text.encode("utf-8", "replace")
@@ -201,7 +205,7 @@ def _tree_sitter_errors(key: str, text: str) -> Optional[list[_Error]]:
         return []
     found: list[_Error] = []
     stack = [root]
-    while stack and len(found) < _NOTE_ERRORS:
+    while stack and len(found) < most:
         node = stack.pop()
         if node.is_missing:
             found.append(_Error(node.start_point.row + 1, node.start_point.column,
@@ -218,44 +222,46 @@ def _tree_sitter_errors(key: str, text: str) -> Optional[list[_Error]]:
 
 
 def _new_tree_errors(key: str, text: str, before: Optional[str]) -> Optional[list[_Error]]:
-    """:func:`_tree_sitter_errors` of *text* that *before* did not have: those in a line the edit wrote and, when there are
-    more than of the old ones that are left, all that are new. Without one, the lines that the grammar reads no more: the
-    ones the edit wrote or, when more are unread than before, those with a text that was read everywhere."""
-    errors = _tree_sitter_errors(key, text)
-    if not errors or not before or not (had := _tree_sitter_errors(key, before)):
-        return errors
+    """:func:`_tree_sitter_errors` of *text* that *before* did not have, by their place: those at a line the edit wrote, at the
+    line behind one, on both sides of lines it took out, and at the end of the file. Without one, the lines it wrote that the
+    grammar does not read beside one it read before, else, when there are fewer lines now, those it read before and reads no
+    more. No line is named when comparing takes too long or too much was written."""
+    errors = _tree_sitter_errors(key, text, _COMPARED)
+    had = _tree_sitter_errors(key, before, _COMPARED) if errors and before else []
+    if had is None or len(had) == _COMPARED:
+        return []
+    if not errors or not had:
+        return errors and errors[:_NOTE_ERRORS]
+    old, new = (before or "").split("\n"), text.split("\n")
+    same, rows = line_map(old, new), range(len(new))
 
-    def shown(e: _Error, source: str) -> str:
-        return source.split("\n")[e.line - 1].strip()
+    def said(found: list[_Error], lines: list[str]) -> list[tuple[int, str]]:
+        return [(e.line, e.missing or f"at {e.column - len(line) + len(line.lstrip())}") for e in found for line in [lines[e.line - 1]]]
+    fresh = [errors[n] for n in not_there(said(errors, new), said(had, old), old, new, same)]
 
-    def only_in(found: list[_Error], source: str, other: list[_Error], there: str) -> list[tuple[_Error, str]]:
-        def said(errors: list[_Error], at: str) -> list[tuple[int, str]]:      # only what is missing can be so at the end
-            return [(e.line, e.missing or f"{e.column} {shown(e, at)}") for e in errors]
-        new = new_errors(said(found, source), source, there, lambda _: said(other, there))
-        return [(e, shown(e, source)) for e, one in zip(found, said(found, source), strict=True) if one in new]
-    stood, stands = ({"", *map(str.strip, source.split("\n"))} for source in (before, text))
-    new, gone = only_in(errors, text, had, before), only_in(had, before, errors, text)
-    written = [e for e, line in new if line not in stood]
-    if written or len(new) > sum(line in stands and all(line != other for _, other in new) for _, line in gone):
-        return written or [e for e, _ in new]
-
-    def unread(source: str) -> list[tuple[int, str]]:
-        tree = grammars.parse(key, source.encode("utf-8", "replace"))
-        return [(row + 1, "") for row in sorted(unread_lines(tree.root_node, lambda: False))]
+    def beside(row: int, among: list[int]) -> list[int]:
+        """The last of the rows *among* before *row* and the first from it on."""
+        at = bisect_left(among, row)
+        return among[max(at - 1, 0):at + 1]
+    said_rows = [row for row in rows if new[row].strip()]
+    written = [row for row in rows if row not in same]
+    gaps = [row for row in rows if row in same and (row - 1 in same or not row) and same[row] != same.get(row - 1, -1) + 1]
+    near = {*written, *said_rows[-1:], *(at for row in written for at in beside(row + 1, said_rows) if at > row),
+            *(at for row in gaps for at in beside(row, said_rows))}
+    if told := [e for e in fresh if e.line - 1 in near or e.line > len(new) - 1]:
+        return told[:_NOTE_ERRORS]
+    if len(old) + len(new) - 2 * len(same) > MAPPED_MAX:
+        return []
+    end = time.monotonic() + _COMPARE_S
     try:
-        now, was = unread(text), unread(before)
+        now, was = (parsed(key, source.encode("utf-8", "replace"), lambda: time.monotonic() > end, _COMPARE_S)[1] for source in (text, before or ""))
     except TimeoutError:
-        return errors
-    lines_now = {line: text.split("\n")[line - 1].strip() for line, _ in new_errors(now, text, before, lambda _: was)}
-    old = {before.split("\n")[line - 1].strip() for line, _ in was}
-    lines = [line for line, said in lines_now.items() if said not in stood] or [
-        line for line, said in lines_now.items() if said not in old and len(now) > len(was)]
-    if lines:
-        return [e for e in errors if e.line in lines] or [_Error(line, 0, "") for line in lines[:_NOTE_ERRORS]]
-    # Without the lines that had an error before, which can hide one behind them.
-    old |= {shown(e, before) for e in had}
-    rest = "\n".join("" if line.strip() in old else line for line in text.split("\n"))
-    return [e for e in _tree_sitter_errors(key, rest) or [] if shown(e, rest) not in stood]
+        return []
+    kept, dark = [row for row in said_rows if row in same], [row for row in said_rows if row in now]
+    moved = {old[row].strip() for row in was - set(same.values())}
+    lost = [row for row in dark if row not in same and new[row].strip() not in moved and any(same[at] not in was for at in beside(row, kept))] or [
+        row for row in dark if len(new) < len(old) and row in same and same[row] not in was]
+    return [_Error(row + 1, 0, "") for row in lost[:_NOTE_ERRORS]]
 
 
 def _describe_errors(errors: list[_Error], text: str) -> str:

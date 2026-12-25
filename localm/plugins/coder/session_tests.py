@@ -259,12 +259,10 @@ def _squash(line: str) -> str:
 _QUOTED = r""""(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'"""
 
 
-def _code_lines(text: str, rel: str) -> list[str]:
-    """The lines of *text*, that of the file *rel*, each empty when it is no code of a test: it begins inside a block comment or
+def _code_lines(text: str, rel: str, lang: languages.Language) -> list[str]:
+    """The lines of *text*, that of the file *rel* in *lang*, each empty when it is no code of a test: it begins inside a block comment or
     a text over several lines (``Language.no_code``), or the tests of a file of code begin below it (``Language.test_part``)."""
-    lang, lines, at = languages.of_file(rel), text.splitlines(), 0
-    if lang is None:
-        return lines
+    lines, at = text.splitlines(), 0
     marks = "|".join(map(re.escape, lang.lexer.line_comments if lang.lexer else ("//",)))
     raw = r"|`(?:\\.|[^`\\])*`" if lang.lexer and lang.lexer.backtick else ""
     for found in re.finditer(rf"(?P<none>{lang.no_code})|{_QUOTED}{raw}|(?:{marks})[^\n]*", text):
@@ -289,7 +287,7 @@ def lines_only_in(text: str, other: str, rel: str, what: str) -> list[tuple[int,
     pattern = re.compile(getattr(lang, what))
     marks = lang.lexer.line_comments if lang.lexer else ("#", "//")
     comment = re.compile(rf"\s*(?:{'|'.join(map(re.escape, marks))}|/\*|\*[\s/])")
-    lines, there = _code_lines(text, rel), list(map(_squash, _code_lines(other, rel)))
+    lines, there = _code_lines(text, rel, lang), list(map(_squash, _code_lines(other, rel, lang)))
     said = list(map(_squash, lines))
     same, remaining, found = line_map(there, said), Counter(there), []
     remaining.subtract(said[row] for row in same)
@@ -618,7 +616,6 @@ class SessionTests:
         *runner* names what ran the tests, *took* is its time in seconds and
         *began* the files (``look``) before it, None when not known. *found* is True for the command localm found for
         the project, which runs all its tests whatever its words are."""
-        from .failure_report import failing_ids
         from .testcalls import _ASSIGNMENT, _split, entered_folder, run_words, runner_call
         from .testrunners import _makefile_target
         text, printed = complete or output or "", f"{output or ''}\n{complete}"
@@ -684,7 +681,7 @@ class SessionTests:
         if new.state == "did not finish":
             self.cut = new
             return
-        listed, here = self._count(new, text)
+        listed = self._count(new)
         new.unnamed = not listed.passed and any(tool.hides_passed and re.match(tool.labels, runner) for tool in languages.TEST_TOOLS)
         new.whole = listed.whole and "|" not in command
         early = new.state == "failed" and (_STOPS_EARLY.search(command) or re.search(
@@ -693,8 +690,6 @@ class SessionTests:
         if new.state == "failed":
             shown = self._test_files_in("\n".join(
                 ln for ln in printed.splitlines() if _FAILURE_LINE.search(ln) and "PASSED" not in ln), base)
-            names = failing_ids(text)
-            self._name(new, names, listed, here, text)
             in_names = {n.split("::", 1)[0] for n in new.names if _IN_FILE.match(n)}
             new.failing = {f for f in in_names if (self.cwd / f).is_file()} or shown or set(new.files)
             if not any(map(is_code, self.changed())):
@@ -707,25 +702,23 @@ class SessionTests:
             if self._covers(new, rel) and not any(self._checks_since(rel)):
                 self.baseline.pop(rel)
 
-    def _count(self, new: TestRun, text: str) -> tuple[Shown, Callable[[Iterable[str]], set[str]]]:
-        """Put what the output *text* of *new* shows and counts into it. ``(listed, here)``: that, and what gives names of tests
-        their folder in the project."""
-        within, listed = new.base.resolve().relative_to(self.cwd.resolve()), shown_tests(text)
+    def _count(self, new: TestRun) -> Shown:
+        """Put the tests that the output of *new* names and counts into it, a file from the folder of the project on."""
+        from .failure_report import failing_ids, named_failures
+        within, listed = new.base.resolve().relative_to(self.cwd.resolve()), shown_tests(new.text)
 
         def here(names: Iterable[str]) -> set[str]:
             return {(within / n).as_posix() if _IN_FILE.match(n) else n for n in names}
         new.passed, new.skipped = here(listed.passed), here(listed.skipped)
         new.counted, new.left_out, new.parts, new.empty = listed.all, listed.left, listed.parts, listed.empty
         new.ran, new.whole = listed.all - listed.left, listed.whole
-        return listed, here
-
-    def _name(self, new: TestRun, names: Iterable[str], listed: Shown, here: Callable[[Iterable[str]], set[str]], text: str) -> None:
-        """Put the failing tests *names* of the output *text* of *new* into it."""
-        from .failure_report import named_failures
-        new.names = here(names)
-        new.single = {n for n in new.names if ("::" in n or n in here(listed.failed)) and not _NO_TEST.search(n)}
-        new.more = listed.red > max(len(new.names), named_failures(text))
-        new.ran -= 0 if new.more else max(0, listed.red - len(new.names))         # one that failed twice
+        if new.state == "failed":
+            names = failing_ids(new.text)
+            new.names = here(names)
+            new.single = {n for n in new.names if ("::" in n or n in here(listed.failed)) and not _NO_TEST.search(n)}
+            new.more = listed.red > max(len(names), named_failures(new.text))
+            new.ran -= 0 if new.more else max(0, listed.red - len(names))         # one that failed twice
+        return listed
 
     def _files_of(self, red: TestRun) -> set[str]:
         """The test files a failed run is about that names none: those its failing tests are named for, else those the task needs."""
@@ -941,8 +934,7 @@ class SessionTests:
     def expects(self) -> tuple[str, ...]:
         """``file:lines`` of every test that failed in this run, lost nothing and now expects other values, at those."""
         from .left_open import Place, in_short
-        found = {rel: self._checks_since(rel) for rel in sorted(self.baseline)}
-        return in_short([Place(rel, number) for rel, (lost, other) in found.items() if not lost for number in sorted(other)])
+        return in_short([Place(rel, number) for rel in sorted(self.baseline) for lost, other in [self._checks_since(rel)] if not lost for number in sorted(other)])
 
     def _green(self, rel: str, named: bool = False) -> bool:
         """Whether a run of the whole test file *rel* passed and no code changed
@@ -1041,8 +1033,7 @@ class SessionTests:
                     self.baseline.pop(rel, None)
             new = TestRun("", {}, "", outcome.state, f"own {members}", self.cwd, set(members), unnamed=not code and set(members) <= outcome.unnamed,
                           failing=hit if code else set(), detail=f"exit {code}", text=text, began=began, ended=ended)
-            listed, here = self._count(new, text)
-            self._name(new, names, listed, here, text)
+            self._count(new)
             self._take(new)
 
 

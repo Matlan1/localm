@@ -24,6 +24,8 @@ import shlex
 import subprocess
 import tempfile
 import threading
+from collections import Counter
+from itertools import pairwise
 from pathlib import Path
 from typing import Callable, Iterable, Optional
 
@@ -67,44 +69,63 @@ def _warn_once(exe: str, message: str) -> None:
         "version check: %s; no version note for this file", message)
 
 
-_MAPPED_MAX = 4000        # lines in the middle of an edit that are compared one by one
+MAPPED_MAX = 4000        # lines in the middle of an edit that are compared one by one
 
 
 def line_map(old: list[str], new: list[str]) -> dict[int, int]:
     """For each line of *new* that *old* has too, at a place that fits: its index in *new* and that in *old*."""
-    start, end = 0, 0
-    least = min(len(old), len(new))
+    start, end, least = 0, 0, min(len(old), len(new))
     while start < least and old[start] == new[start]:
         start += 1
     while end < least - start and old[-1 - end] == new[-1 - end]:
         end += 1
     same = {row: row for row in range(start)} | {len(new) - n: len(old) - n for n in range(1, end + 1)}
     was, now = old[start:len(old) - end], new[start:len(new) - end]
-    if was and now and len(was) + len(now) <= _MAPPED_MAX:
+    if was and now and len(was) + len(now) <= MAPPED_MAX:
         for block in difflib.SequenceMatcher(None, was, now).get_matching_blocks():
             same.update({start + block.b + n: start + block.a + n for n in range(block.size)})
     return same
 
 
+def not_there(errors: list[tuple[int, str]], had: Iterable[tuple[int, str]], old: list[str], new: list[str],
+              same: dict[int, int]) -> list[int]:
+    """Which of *errors* (line and message) of the lines *new* the lines *old* did not have in *had*: an old one has the
+    same message at the line it stands at by *same* (:func:`line_map`), at a line that was only moved, or at the end."""
+    known = Counter((line - 1, message) for line, message in had)
+    left, ends = [], [max((row for row, line in enumerate(lines) if line.strip()), default=0) for lines in (old, new)]
+    for n, (line, message) in enumerate(errors):
+        place = (same.get(line - 1, -1), message)
+        if known[place] > 0:
+            known[place] -= 1
+        else:
+            left.append(n)
+    gone, pairs = set(), [(-1, -1), *sorted(same.items()), (len(new), len(old))]
+    for (row, was), (after, then) in pairwise(pairs):
+        gone.update(range(was + 1, then) if after == row + 1 else ())          # taken out, and nothing written in their place
+    moved = Counter((old[row].strip(), message) for row, message in known.elements() if row in gone and row < len(old))
+    ended, fresh = Counter(message for row, message in known.elements() if row >= ends[0]), []
+    for n in left:
+        row, message = errors[n][0] - 1, errors[n][1]
+        place = (new[row].strip() if row < len(new) else "", message)
+        if row not in same and moved[place] > 0:
+            moved[place] -= 1
+            ended[message] -= place[0] == old[ends[0]].strip()
+        elif row >= ends[1] and ended[message] > 0:
+            ended[message] -= 1
+        else:
+            fresh.append(n)
+    return fresh
+
+
 def new_errors(errors: Iterable[tuple[int, str]], text: str, before: Optional[str],
                look: Callable[[str], Iterable[tuple[int, str]]]) -> list[tuple[int, str]]:
-    """The *errors* of *text*, ``(line, message)`` pairs, without those that *before* had too, as *look* gives them: the
-    same message at the same text of a line or, for what is left, at the end. All for a new or empty file."""
+    """The *errors* of *text*, ``(line, message)`` pairs, that *before* did not have (:func:`not_there`), as *look* gives
+    those, wherever they stand. All for a new or empty file."""
     errors = list(errors)
     if not errors or not before or not before.strip():
         return errors
-
-    def read(found: Iterable[tuple[int, str]], source: str) -> list[tuple[str, str, bool]]:
-        lines = source.rstrip().split("\n")
-        return [(message, lines[min(line, len(lines)) - 1].strip(), line >= len(lines)) for line, message in found]
-    had, new = read(look(before), before), []
-    for error, (message, shown, last) in zip(errors, read(errors, text), strict=True):
-        same = next((one for one in had if one[:2] == (message, shown)), None)
-        if same:
-            had.remove(same)
-        else:
-            new.append((error, message, last))
-    return [error for error, message, last in new if not (last and any(one[::2] == (message, True) for one in had))]
+    old, new = before.split("\n"), text.split("\n")
+    return [errors[n] for n in not_there(errors, look(before), old, new, line_map(old, new))]
 
 
 def release_number(version: str) -> Optional[int]:
