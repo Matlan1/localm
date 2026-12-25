@@ -103,11 +103,16 @@ def append_lines(path: Path, lines: list) -> None:
     missing. The bytes already there are not written again. A last line without
     its line feed is ended first, so it never runs into a new one. When the write
     fails part way, the file is cut back to its earlier length and the OSError is
-    raised."""
-    if not lines:
-        return
-    data = "".join(ln + "\n" for ln in lines).encode("utf-8", errors="surrogateescape")
-    with retry_refused(lambda: open(path, "a+b", buffering=0)) as fh:
+    raised; a write that another program refused for a moment is tried again. When the
+    file cannot be cut back either, that OSError is raised at once."""
+    if lines:
+        data = "".join(ln + "\n" for ln in lines).encode("utf-8", errors="surrogateescape")
+        retry_refused(lambda: _append(path, data))
+
+
+def _append(path: Path, data: bytes) -> None:
+    """One try of ``append_lines``."""
+    with open(path, "a+b", buffering=0) as fh:
         size = fh.seek(0, os.SEEK_END)
         if size:
             fh.seek(size - 1)
@@ -117,8 +122,13 @@ def append_lines(path: Path, lines: list) -> None:
             left = memoryview(data)
             while left:
                 left = left[fh.write(left) or 0:]
-        except OSError:
-            fh.truncate(size)
+        except OSError as refused:
+            try:
+                fh.truncate(size)
+            except OSError as e:
+                # No PermissionError, so that retry_refused does not write a second time.
+                raise OSError(f"{path.name}: only a part was written, and it could not be "
+                              f"taken back ({e})") from refused
             raise
 
 
