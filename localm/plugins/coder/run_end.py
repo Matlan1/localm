@@ -171,7 +171,7 @@ class RunEnd:
             said[-1] += ", but " + changed_after_failing(facts.weaker) + (
                 f": check that the changes in {', '.join(facts.touched)} are what you asked for" if facts.touched else "")
         elif self.end == FINISHED and said and facts.touched:
-            said[-1] += f", with changes in {', '.join(facts.touched)} after a test had failed: check that they are what you asked for"
+            said[-1] += f", with changes in {', '.join(facts.touched)} after a failed test run: check that they are what you asked for"
         if self.end == FINISHED:
             said += kept
         elif self.end != NOT_FINISHED:

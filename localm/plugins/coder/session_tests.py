@@ -38,6 +38,9 @@ _TESTED = frozenset(ending for tool in languages.TEST_TOOLS for ending in tool.c
 _PICKS = re.compile(r"-[kmt]|--(?:lf|last-failed|ff|failed-first|sw|stepwise|deselect|grep|filter"
                     r"|testNamePattern|test-name-pattern)(?:=.*)?")
 
+# In the path of a code file: the word test or spec, for the naming of changed files (``SessionTests.touched``) alone.
+_TEST_WORD = re.compile(r"(?:(?:^|[/_.-])(?:[Tt]est|[Ss]pec)|(?<=[A-Za-z\d])(?:Test|Spec))s?(?=[/_.\-A-Z\d]|$)")
+
 _MAX_SHOWN = 5
 _MAX_COVERING_PER_FILE = 15
 _MAX_TEST_FILES_SCANNED = 5000
@@ -260,10 +263,19 @@ _ALWAYS_TRUE = re.compile(r"(?:assert[ (]*(?:[Tt]rue|1)|(?:self\.|Assert\.|Asser
                           r"|assert!\(true|assert_eq!\(1, 1|(?:EXPECT|ASSERT)_TRUE\(true|assert\.ok\(true|assert\.True\(t, true)\)*;?")
 
 
-def _test_lines(text: str, rel: str) -> list[str]:
-    """The lines of *text*, that of the file *rel*; in a file of code those above its first test, and above what is written right on top of it, are empty."""
+def _read(held: bytes) -> str:
+    """The text of a file that holds *held*."""
+    return held.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _is_test(rel: str) -> bool:
+    return bool(test_file_kind(rel) or is_code(rel) and _TEST_WORD.search(rel))
+
+
+def _test_lines(text: str, rel: str, whole: bool = False) -> list[str]:
+    """The lines of *text*, that of the file *rel*; in a file of code that is no test as a *whole* those above its first test, and what is written right on top of it, are empty."""
     lines, lang = text.split("\n"), languages.of_file(rel)
-    if lang and lang.test_inside and not test_file_kind(rel):
+    if lang and lang.test_inside and not (whole or test_file_kind(rel)):
         first = next((n for n, line in enumerate(lines) if re.match(lang.test_inside, line)), len(lines))
         while 0 < first < len(lines) and re.match(r"\s*(?:#\[|//)", lines[first - 1]):
             first -= 1
@@ -296,7 +308,7 @@ def changed_lines(text: str, before: str, rel: str) -> list[int]:
     """The numbers of the lines of *text*, that of the test file *rel*, that are not in *before*, and of the one that stands where
     lines were only taken out, the last one at the end. Blanks at the end of a line and empty lines do not count."""
     from .versioncheck import line_map
-    old, new = ([(line.rstrip(), n) for n, line in enumerate(_test_lines(one, rel), 1) if line.strip()] for one in (before, text))
+    old, new = ([(line.rstrip(), n) for n, line in enumerate(_test_lines(one, rel, _is_test(rel)), 1) if line.strip()] for one in (before, text))
     same = line_map([line for line, _ in old], [line for line, _ in new])
     rows = {row for row in range(len(new)) if row not in same}
     for (row, was), (after, then) in pairwise([(-1, -1), *sorted(same.items()), (len(new), len(old))]):
@@ -413,12 +425,14 @@ class SessionTests:
         # Failed tests that a later run skipped or no longer has.
         self.left: dict[str, NotAgain] = {}
         self.fixing = False                # the person asked to fix the failing tests
+        self.asked: dict[str, list[str]] = {}    # what ``weakened`` held when the model was asked about it
 
-    def reset(self) -> None:
-        """Start the record of a new task."""
-        jobs, whole = self.job_starts, self.whole
+    def reset(self, same: bool = False) -> None:
+        """Start the record of a new task; that of a further round of the *same* one keeps how the files were and what failed."""
+        names = ("job_starts", "whole", *(("start", "red", "kept", "baseline", "failed_before", "asked") if same else ()))
+        held, lost = {name: getattr(self, name) for name in names}, self.deleted() if same else set()
         self.__init__(self.cwd, self.written)
-        self.job_starts, self.whole = jobs, whole
+        vars(self).update(held, lost=lost)
 
     def begin(self) -> None:
         """Keep the files as they are before the first call of the task that may write
@@ -447,17 +461,17 @@ class SessionTests:
                 _add_file(state, self.cwd, rel, _NO_DOCUMENT)
             if rel in state:
                 self.kept.setdefault((rel, state[rel]), path.read_bytes() if held is None else held)
+                if self.red is not None and rel not in self.red and rel not in self.now and rel not in self.look():       # git ignores it
+                    self.red[rel] = state[rel]
 
     def _failed(self, began: Optional[dict], named: Iterable[str]) -> None:
         """Keep what the test files hold that a failed run *named*, at the first one also those the task changed and the files *began* it began with."""
-        files, first = set(named), self.red is None
+        files = set(named)
         if self.red is None:
             self.red = dict(self.now if began is None else began)
-            files.update(f for f in self.changed() if test_file_kind(f, self.cwd))
+            files.update(f for f in self.changed() if _is_test(f) or test_file_kind(f, self.cwd))
         for rel in files:
             self.keep(rel)
-            if first and rel not in self.now:                # one that git ignores
-                _add_file(self.red, self.cwd, rel, _NO_DOCUMENT)
 
     def moved(self, since: Optional[dict], code: bool = False) -> list[str]:
         """The files that differ between *since* and the last ``look``, with
@@ -520,7 +534,7 @@ class SessionTests:
 
     def _text(self, rel: str) -> str:
         try:
-            return (self.cwd / rel).read_text(encoding="utf-8", errors="replace")
+            return _read((self.cwd / rel).read_bytes())
         except OSError:
             return ""
 
@@ -887,11 +901,12 @@ class SessionTests:
         from .left_open import Place, in_short
         places: list[Place] = []
         for rel, was in sorted((self.red or {}).items()):
-            held, lang = self.kept.get((rel, was)), languages.of_file(rel)
-            if held is None and self.now.get(rel, was) == was or not (test_file_kind(rel) or lang and lang.test_inside) or not (self.cwd / rel).is_file():
+            held, inside = self.kept.get((rel, was)), getattr(languages.of_file(rel), "test_inside", "")
+            if held is None and self.now.get(rel, was) == was or not (self.cwd / rel).is_file():
                 continue
-            places += [Place(rel, line) for line in (changed_lines(self._text(rel), held.decode("utf-8", "replace"), rel) if held is not None
-                                                     else [0] if test_file_kind(rel, self.cwd) else [])]
+            if rel in self.baseline or _is_test(rel) or inside and (
+                    test_file_kind(rel, self.cwd) if held is None else re.search(inside, _read(held), re.MULTILINE)):
+                places += [Place(rel, line) for line in ([0] if held is None else changed_lines(self._text(rel), _read(held), rel))]
         return in_short(places)
 
     def _green(self, rel: str, named: bool = False) -> bool:

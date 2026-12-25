@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -800,7 +801,7 @@ def test_a_test_the_task_makes_wrong_follows_the_task(tmp_path, monkeypatch, fil
     asked = _said(backend, 2)
     assert "comes from LocaLM, not from the person" in asked and "What the person asked for goes first" in asked
     assert len(backend.calls) == 4 and "[tests weakened]" not in _said(backend, 3) and agent.last_run_ok
-    assert f"[tests pass, with changes in {at} after a test had failed: check that they are what you asked for]" in answer
+    assert f"[tests pass, with changes in {at} after a failed test run: check that they are what you asked for]" in answer
     assert "was changed after it failed" not in answer and agent._run_end.tests()["touched"] == [at]
 
 
@@ -948,6 +949,123 @@ def test_a_folder_that_became_too_large_names_no_file_it_did_not_see(tmp_path, m
     assert tests.touched() == ()
 
 
+_DJANGO = {"manage.py": "", "polls/models.py": "def v():\n    return 1\n", "polls/tests.py": "from django.test import TestCase\nclass T(TestCase):\n    def test_v(self):\n        self.assertEqual(v(), 3)\n"}
+_UNITTEST = (1, "F\nFAIL: test_v (polls.tests.T.test_v)\nTraceback (most recent call last):\n  File \"/w/polls/tests.py\", line 4, in test_v\nAssertionError: 1 != 3\n\nRan 1 test in 0.002s\n\nFAILED (failures=1)\n")
+_BELOW = {"package.json": '{"scripts": {"test": "jest"}}', "calc.js": "exports.v = 1;\n", "__tests__/calc.js": "test('v', () => {\n  expect(v).toBe(3);\n});\n"}
+
+
+@pytest.mark.parametrize("files, command, edits, outputs, named", [
+    (_DJANGO, "python manage.py test", [("polls/models.py", "return 1", "return 2"), ("polls/tests.py", ", 3)", ", 2)")], [_UNITTEST, (0, ".\nRan 1 test in 0.002s\n\nOK\n")], "polls/tests.py:4"),
+    (_DJANGO, "pytest", [("polls/models.py", "return 1", "return 2"), ("polls/tests.py", ", 3)", ", 2)")],
+     [(1, "FAILED polls/tests.py::T::test_v - AssertionError: 1 != 3\n=== 1 failed in 0.01s ===\n"), (0, "=== 1 passed in 0.01s ===\n")], "polls/tests.py:4"),
+    (_BELOW, "npx jest", [("calc.js", "= 1", "= 2"), ("__tests__/calc.js", "(3)", "(2)")],
+     [(1, "FAIL __tests__/calc.js\n  \u25cf v\n\n    x\n\nTests:       1 failed, 1 total\n"), (0, "PASS __tests__/calc.js\nTests:       1 passed, 1 total\n")], "__tests__/calc.js:2"),
+    (_GO_F, "go test ./...", [("a.go", "return 1", "return q"), None, ("a.go", "return q", "return 1"), ("a_test.go", "\t}\n}\n", "\t}\n}\n\nfunc TestG(t *testing.T) {\n\tg(t)\n}\n")],
+     [(1, "# x [x.test]\n./a.go:3:25: undefined: q\nFAIL\tx [build failed]\nFAIL\n"), (0, "ok  \tx\t0.1s\n")], "a_test.go:9,10,11")],
+    ids=["tests.py of Django", "tests.py with pytest", "__tests__ of jest", "a build that failed"])
+def test_a_test_file_with_another_name_and_a_test_added_after_a_failed_build_are_named(tmp_path, monkeypatch, files, command, edits, outputs, named):
+    _put(tmp_path, files)
+    run = _xml("run_shell", command=command)
+    steps = [run if step is None else _xml("edit_file", path=step[0], old=step[1], new=step[2]) for step in edits]
+    _agent, answer, _backend, _events = _session(tmp_path, monkeypatch, [*([] if None in edits else [run]), *steps, run, "Done."], outputs)
+    assert f", with changes in {named} after a failed test run: check that they are what you asked for]" in answer
+
+
+@pytest.mark.parametrize("path, test", [
+    *((path, True) for path in ("polls/tests.py", "tests/check_calc.py", "tests/conftest.py", "__tests__/calc.js", "HTTPTest.java", "spec/calc_spec.py", "testCalc.js", "test2.c", "tests/common/mod.rs")),
+    *((path, False) for path in ("check_calc.py", "latest.py", "contest.js", "src/testing/a.py", "src/special.rs", "attest/a.go", "tested.py", "tests/data.txt"))])
+def test_which_changed_files_are_named_as_tests(tmp_path, path, test):
+    tests = SessionTests(_put(tmp_path, {"test_y.py": "y()\n", path: "one\n"}))
+    tests.begin()
+    tests.settle(SessionRun("failed", ["test_y.py"], failed_runs=[(["test_y.py"], 1, "")]))
+    tests.keep(path)
+    _put(tmp_path, {path: "two and\n"})
+    tests.look()
+    assert tests.touched() == ((f"{path}:1",) if test else ())
+
+
+@pytest.mark.parametrize("second", [[("n_test.go", "t, 1", "t, 20"), ("m.go", "return 5", "return 7")], [("m.go", "return 5", "return 8")]], ids=["the red run of the goal", "a change of the round before"])
+def test_the_rounds_of_a_goal_know_what_failed_before(tmp_path, monkeypatch, second):
+    from localm.plugins.coder.cli.goal import _run_goal_loop
+    _put(tmp_path, {"go.mod": "module x\n", "m.go": "package x\n\nfunc M() int { return 5 }\n", "m_test.go": "package x\n\nfunc TestM(t *testing.T) {\n\tif M() != 7 {\n\t\tt.Fatal(1)\n\t}\n}\n",
+                    "n_test.go": "package x\n\nfunc TestN(t *testing.T) {\n\tcheck(t, 1)\n}\n"})
+    rounds, seen = [[("m_test.go", "!= 7", "!= 80")] if len(second) == 1 else [], list(second)], []
+
+    def run(*_args, **_options):
+        good = "return 5" not in (tmp_path / "m.go").read_text(encoding="utf-8")
+        return SubprocessResult(ok=good, returncode=0 if good else 1, stderr="", stdout="--- PASS: TestM (0.00s)\n--- PASS: TestN (0.00s)\nok  \tx\t0.1s\n" if good else
+                                "--- FAIL: TestM (0.00s)\n    m_test.go:5: 1\nFAIL\nFAIL\tx\t0.1s\nFAIL\n")
+
+    def check(*_args):
+        done = run()
+        seen.append(done.returncode)
+        return done.returncode, done.stdout
+
+    class Model(_Backend):
+        def chat(self, messages, **options):
+            left = rounds[min(len(seen), 1)]
+            self.replies = [_xml("edit_file", path=left[0][0], old=left[0][1], new=left[0][2]) if left else "Done."]
+            said = super().chat(messages, **options)
+            del left[:0 if self.replies else 1]
+            return said
+    for place in (shell, base, verify):
+        monkeypatch.setattr(place, "run_subprocess", run)
+    monkeypatch.setattr(shell, "resolve_tool", lambda name, project=None: f"/bin/{name}")
+    monkeypatch.setattr("localm.plugins.coder.cli._run_verify", check)
+    agent = _agent(tmp_path, Model([]))
+    agent._verify_refusal = lambda *_args, **_options: None
+    met, answer = _run_goal_loop(agent, "make M right", "go test ./...", 3, tmp_path)
+    assert met and seen == [1, 0] and " after a failed test run: check that they are what you asked for]" in answer
+    assert agent._run_end.tests()["touched"] == ["n_test.go:4" if len(second) == 2 else "m_test.go:4"]
+    agent._session_tests.reset()
+    assert agent._session_tests.red is None and not agent._session_tests.kept and not agent._session_tests.baseline
+
+
+def test_the_first_tests_in_a_file_of_rust_are_new_tests(tmp_path):
+    added = "#[cfg(test)]\nmod t {\n    #[test]\n    fn b() { m(); }\n}\n"
+    files = {"Cargo.toml": "", "src/m.rs": "pub fn m() {}\n", "src/n.rs": "pub fn n() {}\n" + added, "tests/f.rs": "#[test]\nfn f() {}\n"}
+    tests = SessionTests(_put(tmp_path, files))
+    tests.begin()
+    tests.record("run_shell", {"command": "cargo test"}, {"state": "failed", "detail": ""}, "running 1 test\ntest f ... FAILED\n\ntest result: FAILED. 0 passed; 1 failed\n")
+    for path, text, named in (("src/m.rs", files["src/m.rs"] + added, ()), ("src/n.rs", "pub fn n() { }\n" + added, ()), ("src/n.rs", files["src/n.rs"].replace("m();", "n();"), ("src/n.rs:5",))):
+        tests.keep(path)
+        _put(tmp_path, {path: text})
+        tests.look()
+        assert tests.touched() == named
+
+
+@pytest.mark.parametrize("held", ["class A {\r\n  void B() { Assert.Equal(1, F()); }\r\n}\r\n".encode("utf-16"), b"class A {\r  void B() { Assert.Equal(1, F()); }\r}\r"], ids=["UTF-16", "old line ends"])
+def test_a_failed_test_file_nobody_changed_is_not_named_whatever_its_encoding_is(tmp_path, held):
+    _put(tmp_path, {"A.cs": "\n", "ATests.cs": ""})
+    (tmp_path / "ATests.cs").write_bytes(held)
+    tests = SessionTests(tmp_path)
+    tests.begin()
+    tests.settle(SessionRun("failed", ["ATests.cs"], failed_runs=[(["ATests.cs"], 1, "")]))
+    _put(tmp_path, {"A.cs": "class A {}\n"})
+    tests.look()
+    assert not tests.touched()
+    (tmp_path / "ATests.cs").write_bytes(held.replace(b"1", b"2"))
+    assert tests.touched()
+
+
+@pytest.mark.parametrize("case, named", [("it never failed", ("test_local.py:2",)), ("it failed later", ("test_local.py:2",)), ("the task made it", ())])
+def test_a_test_file_that_git_ignores_is_named_too(tmp_path, case, named):
+    text = "def test_l():\n    assert l() == 1\n"
+    _put(tmp_path, {".gitignore": "test_local.py\n", "test_c.py": text, **({} if named == () else {"test_local.py": text})})
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, capture_output=True)
+    written: list[str] = []
+    tests = SessionTests(tmp_path, written=lambda: written)
+    tests.begin()
+    for path in ("test_c.py", *(["test_local.py"] if case == "it failed later" else [])):
+        tests.record("run_shell", {"command": f"pytest {path}"}, {"state": "failed", "detail": ""}, f"FAILED {path}::test_l - x\n=== 1 failed in 0.01s ===\n")
+    for new in ([text] if named == () else []) + [text.replace("1", "20")]:
+        tests.keep("test_local.py")
+        _put(tmp_path, {"test_local.py": new})
+        written[:] = ["test_local.py"]
+    tests.look()
+    assert tests.touched() == named
+
+
 def test_a_sub_agent_and_the_task_name_the_changes_of_each_other(tmp_path):
     for folder, first in ((tmp_path / "a", "task"), (tmp_path / "b", "agent")):
         task, _ = _named(folder, *([_ONE_RED] if first == "task" else []))
@@ -982,7 +1100,7 @@ def test_a_change_of_a_test_that_did_not_fail_is_named_whichever_tool_makes_it(t
     change = '<tool_call>\n' + json.dumps({"name": tool, "args": args}) + '\n</tool_call>'
     agent, answer, _backend, _events = _session(tmp_path, monkeypatch, [code[0], "Done.", code[1], change, "Done."], [
         (1, "--- FAIL: TestA (0.00s)\n    a_test.go:5: 1\nFAIL\nFAIL\tx\t0.1s\nFAIL\n"), (0, "--- PASS: TestA (0.00s)\n--- PASS: TestB (0.00s)\nok  \tx\t0.1s\n")])
-    assert "[tests pass, with changes in b_test.go:4 after a test had failed: check that they are what you asked for]" in answer
+    assert "[tests pass, with changes in b_test.go:4 after a failed test run: check that they are what you asked for]" in answer
 
 
 def _changed_after_red(folder: Path, path: str, before: str, after: str) -> SessionTests:

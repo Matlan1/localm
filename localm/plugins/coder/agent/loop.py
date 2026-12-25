@@ -1410,14 +1410,15 @@ class _LoopMixin:
                                      for f in self._written_files(keep_gone=True)}
         self._refused_tests = {}
         self._cut_in_run = set()           # see _never_written
-        if not self.__dict__.pop("_same_task", False) or "_questions" not in self.__dict__:
+        same = self.__dict__.pop("_same_task", False)
+        if not same or "_questions" not in self.__dict__:
             self._refused_edits = {}       # see left_open.refused_edits
             self._names_left = LeftBehind()
             self._questions = []           # the places of each question, see _note_not_needed
             self._not_needed = set()
         self._review_partial = ""          # what the newest review did not read
         self._hook_objections = Objections(self.cwd)
-        self._session_tests.reset()
+        self._session_tests.reset(same)
 
     @in_payers_environment
     def _loop(self, interactive: bool, again: bool = False) -> str:
@@ -3658,6 +3659,10 @@ class _LoopMixin:
         self._last_run_ok = True
         return response
 
+    def goal_failed(self, command, outcome) -> None:
+        """Take the run of the *command* that decides this run (``--until``), which failed, into its tests before the next round."""
+        self._note_check_run(command, outcome, self._session_tests.now or self._session_tests.look())
+
     def goal_missed(self, response: str, said: str, tests: bool) -> str:
         """The command that decides this run (``--until``) did not end well: *said*
         names it and how it ended, *tests* says whether it ran tests and they failed.
@@ -4287,9 +4292,9 @@ class _LoopMixin:
         if self._session_tests.baseline:
             self._session_tests.look()
         weakened = self._session_tests.weakened()
-        if not weakened:
+        if not weakened or weakened == self._session_tests.asked:
             return None
-        st.weakened_refused = True
+        st.weakened_refused, self._session_tests.asked = True, weakened
         from ..session_tests import weakened_feedback
         self._add_assistant(response)
         self._add_user(weakened_feedback(weakened))

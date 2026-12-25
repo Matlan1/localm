@@ -387,6 +387,10 @@ def test_a_changed_map_of_equal_lines_is_made_in_no_time():
         assert len(same) > 1400 and time.process_time() - began < 3
 
 
+def test_equal_lines_between_two_edits_are_the_same_lines():
+    assert len(versioncheck.line_map(["one", *["w"] * 900, "end"], ["two", *["w"] * 900, "stop"])) == 900
+
+
 def test_a_deleted_import_is_told_at_the_call_far_below(monkeypatch):
     old = "package a\n\nimport x\n\nbad\n" + "\n// text\n" * 30 + "\nx.Call()\n\n// end\n"
     new = old.replace("import x\n", "")

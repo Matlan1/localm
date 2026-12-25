@@ -707,7 +707,7 @@
   "coder.final.gone": "falló y ya no está: {files}",
   "coder.final.testsPass": "las pruebas pasan",
   "coder.final.checkChanges": "{said}: comprueba que los cambios en {files} sean lo que pediste",
-  "coder.final.touched": "con cambios en {files} después de que fallara una prueba: comprueba que sean lo que pediste",
+  "coder.final.touched": "con cambios en {files} tras una ejecución de pruebas fallida: comprueba que sean lo que pediste",
   "coder.final.noneFailed": "las pruebas se ejecutaron y ninguna falló",
   "coder.final.notTested": "sin probar: {why}",
   "coder.final.weaker.one": "pero {files} se modificó después de fallar",
