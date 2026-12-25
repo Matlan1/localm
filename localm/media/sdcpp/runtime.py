@@ -390,18 +390,22 @@ def installed(backend: str) -> Optional[Runtime]:
                    devices=devices)
 
 
-def machine_now() -> str:
-    """The cards, the drivers and the system of this machine, as a failed load test records them."""
+def machine_now() -> list[str]:
+    """The cards, the drivers and the system of this machine, as a failed load test records them;
+    "" for what was not read."""
     import platform
     d = _detected()
-    return "|".join([d.gpu_names, d.cuda_driver, d.rocm_version, "-".join(platform.libc_ver())])
+    return ["\n".join(sorted(d.gpu_names.splitlines())), d.cuda_driver, d.rocm_version, platform.libc_ver()[1]]
 
 
 def load_test_failed(backend: str) -> Optional[str]:
     """The recorded load-test failure for *backend* at the pinned tag, or None; None also once
-    the cards, a driver or the system are others than at the test."""
+    the cards, a driver or the system are others than at the test, or when it did not record them."""
     meta = _read_json(runtime_dir(backend) / FAILED_MARKER)
-    if meta and meta.get("tag") == pins.TAG and meta.get("machine") == machine_now():
+    if not meta or meta.get("tag") != pins.TAG or not isinstance(meta.get("machine"), list):
+        return None
+    now = machine_now()
+    if len(now) == len(meta["machine"]) and all(n in ("", was) for n, was in zip(now, meta["machine"])):
         return str(meta.get("reason") or "load-test failed")
     return None
 
@@ -666,15 +670,15 @@ def _install(backend: str, *, force: bool, say: Progress,
         except netpolicy.NetworkPolicyError as e:
             raise DownloadError(refused_download_message(e)) from e
         _flatten(staging)
-        _fit_to_linux(staging, say)
         _require_vc_runtime(staging, say, ask)
         if any(name.startswith("cudart-")
                for name, _sha in pins.EXTRA_ASSETS.get((plat, backend), [])):
             (staging / NVIDIA_CUDA_LICENSE).write_text(NVIDIA_CUDA_LICENSE_NOTICE,
                                                        encoding="utf-8")
         new = Runtime(backend=backend, path=staging, extra_dirs=extra_dirs_for(backend))
-        say(f"Testing the {RUNTIME_LABEL} ({backend})...")
         try:
+            _fit_to_linux(staging, say)
+            say(f"Testing the {RUNTIME_LABEL} ({backend})...")
             devices = twice(lambda: _tested_devices(new, probe or _probe), LoadTestError)
         except LoadTestError as e:
             if into is None and installed(backend) is None and not damaged(backend):

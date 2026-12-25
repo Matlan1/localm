@@ -41,8 +41,7 @@ _OLDER = {62: _older("GLIBC_2.2.5", _C99), 183: _older("GLIBC_2.17", "GLIBC_2.17
 #: opened with an older C++ library.
 _STREAMS_SET_UP, _STREAMS_SET_UP_IN = "_ZSt21ios_base_library_initv", "GLIBCXX_3.4"
 _STREAM = re.compile(r"_ZSt[345]w?(?:cout|cerr|clog|cin)")
-_NEWEST = {"GLIBC": _CUDA_LINUX_GLIBC_ADAPTED, "GLIBCXX": elf_deps.LIBSTDCXX_HAS,
-           "CXXABI": (1, 3, 13)}
+_NEWEST = {"GLIBCXX": elf_deps.LIBSTDCXX_HAS, "CXXABI": (1, 3, 13)}
 _VERSION = re.compile(rb"(GLIBC|GLIBCXX|CXXABI)_(\d+(?:\.\d+)+)")
 #: The libraries localm opens. The others belong to llama.cpp's own programs.
 OPENED = re.compile(r"lib(?:ggml[\w.-]*|llama|mtmd|stable-diffusion)\.so[\d.]*")
@@ -55,11 +54,13 @@ class Unknown(ArtifactError):
     """A library that cannot be adapted."""
 
 
-def _too_new(version: str) -> bool:
+def _too_new(version: str, glibc: tuple) -> bool:
+    """Whether a system with *glibc* lacks *version*."""
     known = _VERSION.fullmatch(version.encode())
     if not known:
         return version.startswith("GLIBC_ABI_")
-    return tuple(map(int, known[2].split(b"."))) > _NEWEST[known[1].decode()]
+    kind, number = known[1].decode(), tuple(map(int, known[2].split(b".")))
+    return number > (glibc if kind == "GLIBC" else _NEWEST[kind])
 
 
 def _elf_hash(name: str) -> int:
@@ -178,14 +179,15 @@ class _Library:
             self.write("I", n.entry + 8, at)
 
 
-def adapt(data) -> tuple[Optional[list], bool]:
-    """Give the library in *data*, a buffer that can be written, the older names. Returns the
+def adapt(data, glibc: tuple = _CUDA_LINUX_GLIBC_ADAPTED) -> tuple[Optional[list], bool]:
+    """Give the library in *data*, a buffer that can be written, the older names for what a
+    system with *glibc* lacks. Returns the
     functions renamed and whether the library takes the C++ streams to be set up; None in place
     of the list when it needs nothing and is as it was. Raises :class:`Unknown`, with *data* as
     far as it got."""
     try:
         lib = _Library(data)
-        new = {number for number, n in lib.needs.items() if _too_new(n.version)}
+        new = {number for number, n in lib.needs.items() if _too_new(n.version, glibc)}
         if not new:
             return None, False
         used, imports = lib.used(), list(lib.imports())
@@ -210,7 +212,7 @@ def adapt(data) -> tuple[Optional[list], bool]:
             lib.ask_for(number, wanted[number])
         lib.write_needs([lib.needs[number] for number in new])
         left = next((v[0].decode() for v in _VERSION.finditer(
-            lib.data, lib.texts[4], lib.texts[4] + lib.texts[5]) if _too_new(v[0].decode())), None)
+            lib.data, lib.texts[4], lib.texts[4] + lib.texts[5]) if _too_new(v[0].decode(), glibc)), None)
     except (struct.error, OverflowError, ValueError, IndexError) as e:
         raise Unknown(f"it cannot be read ({e})") from e
     if left:
@@ -224,6 +226,7 @@ def adapt_folder(folder: Path, system: str) -> list:
     one that localm opens takes the C++ streams to be set up. Returns the functions
     renamed. Raises :class:`Unknown`, naming the file; the folder is then to be thrown away."""
     files, functions, streams = {}, set(), False
+    glibc = max(_CUDA_LINUX_GLIBC_ADAPTED, tuple(map(int, system.split(".")[:2])))
     for path in sorted(p for p in folder.iterdir()
                        if p.is_file() and not p.is_symlink() and ".so" in p.name):
         with path.open("rb") as file:
@@ -233,7 +236,7 @@ def adapt_folder(folder: Path, system: str) -> list:
         try:
             with path.open("r+b") as file, mmap.mmap(file.fileno(), 0) as data:
                 before = hashlib.sha256(data).hexdigest()
-                renamed, sets_up = adapt(data)
+                renamed, sets_up = adapt(data, glibc)
                 after = hashlib.sha256(data).hexdigest()
             other = [n for n in elf_deps.needed_libraries(path) if opened
                      and re.match(r"lib(?:llama|mtmd)\b", n) and not OPENED.fullmatch(n)]

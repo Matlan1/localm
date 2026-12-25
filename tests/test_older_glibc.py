@@ -243,6 +243,18 @@ def test_without_a_library_that_uses_them_the_streams_are_left_alone(tmp_path, m
     elf_deps.open_cxx_library(tmp_path)
 
 
+@pytest.mark.parametrize("system, fits", [("2.36", True), ("2.37", True), ("2.35", False)])
+def test_what_the_system_has_itself_is_left_to_it(tmp_path, system, fits):
+    needs = ("arc4random", LIBC, "GLIBC_2.36")
+    (tmp_path / "libllama.so").write_bytes(library(needs, ("__isoc23_strtol", LIBC, "GLIBC_2.38")))
+    if not fits:
+        with pytest.raises(og.Unknown, match="arc4random"):
+            og.adapt_folder(tmp_path, system)
+        return
+    assert og.adapt_folder(tmp_path, system) == ["__isoc23_strtol"]
+    assert needs in asks_for((tmp_path / "libllama.so").read_bytes())
+
+
 def test_a_file_that_cannot_be_adapted_is_named(tmp_path):
     (tmp_path / "libllama.so").write_bytes(library(("strlcpy", LIBC, "GLIBC_2.38")))
     with pytest.raises(og.Unknown, match="^libllama.so of the engine cannot be adapted .*glibc 2.35.*strlcpy"):
@@ -392,6 +404,7 @@ def test_a_picture_engine_that_cannot_be_adapted_is_not_installed(linux, monkeyp
     linux("2.35")
     with pytest.raises(runtime.LoadTestError, match="strlcpy"):
         _picture_engine(monkeypatch, tmp_path, ("strlcpy", LIBC, "GLIBC_2.38"))
+    assert "strlcpy" in runtime.load_test_failed("cpu")                  # so it is not fetched again
 
 
 def test_a_build_that_cannot_be_adapted_gives_vulkan_and_the_true_reason(linux, monkeypatch, tmp_path, capsys):

@@ -101,7 +101,7 @@ def test_pictures_take_rocm_by_the_rule_of_the_text_engine(monkeypatch, tmp_path
 
 @pytest.mark.parametrize("change, tried_again", [
     ({}, False), ({"cuda_driver": "12.4"}, True), ({"gpu_names": "nvidia another card"}, True),
-    ({"rocm_version": "7.2"}, True)])
+    ({"rocm_version": "7.2"}, True), ({"cuda_driver": "", "gpu_names": ""}, False)])      # not read this time
 def test_a_failed_trial_holds_until_card_driver_or_system_change(monkeypatch, tmp_path, change, tried_again):
     now = {"gpu_names": "nvidia card", "cuda_driver": "12.0"}
     monkeypatch.setattr(sdcpp, "runtimes_root", lambda: tmp_path)

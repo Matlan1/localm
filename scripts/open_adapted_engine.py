@@ -5,13 +5,14 @@
     python scripts/open_adapted_engine.py pictures  # the installed stable-diffusion.cpp runtimes
 
 Run by .github/workflows/older-linux.yml. Exit 1 when a library was not adapted or does not
-open, or when the C++ streams of one that is recorded to need them can be written to without
-them being set up."""
+open, or when writing to the C++ streams does not crash without them being set up although a
+library is recorded to need that."""
 
 from __future__ import annotations
 
 import ctypes
 import json
+import signal
 import subprocess
 import sys
 import tempfile
@@ -20,8 +21,9 @@ from pathlib import Path
 
 def open_all(folder: Path, parts: list, set_up: bool) -> None:
     from localm import elf_deps
-    if set_up:
-        elf_deps.open_cxx_library(folder)
+    if not set_up:
+        elf_deps._streams.append(None)              # as if they were set up already
+    elf_deps.open_cxx_library(folder)
     for part in parts:
         ctypes.CDLL(str(folder / f"lib{part}.so"), mode=ctypes.RTLD_GLOBAL)
         print(f"  {part} opened", flush=True)
@@ -47,7 +49,7 @@ def check(folder: Path, parts: list) -> bool:
     if record["streams"]:
         ended = run("--not-set-up")
         print(f"  without the streams set up it ends with {ended}")
-        good = good and ended != 0
+        good = good and ended == -signal.SIGSEGV
     return good
 
 

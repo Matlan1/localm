@@ -13,9 +13,11 @@ on:
       - "localm/elf_deps.py"
       - "localm/media/sdcpp/_binding.py"
       - "localm/media/sdcpp/pins.py"
+      - "localm/media/sdcpp/runtime.py"
       - "localm/setup_llama/native_deps.py"
       - "localm/setup_llama/older_glibc.py"
       - "localm/setup_llama/pins.py"
+      - "localm/setup_llama/provision.py"
 
 concurrency:
   group: older-linux-${{ github.ref }}
