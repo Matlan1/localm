@@ -1789,6 +1789,9 @@ export async function refreshMediaRuntimes() {
   renderMediaRuntimes(rows);
 }
 
+/** What the page calls the runtime *name* of the server. */
+const engineName = (name) => t(/image/.test(name) ? "sidebar.media.pictures" : "sidebar.media.music");
+
 /** List *rows* (the runtimes of GET /api/media/runtimes: name, state "busy",
  *  "idle" or "unknown", idle_unload_seconds) under the model status, one line
  *  each, plus one Unload button while any of them is idle. Hidden when *rows*
@@ -1798,7 +1801,7 @@ export function renderMediaRuntimes(rows) {
   if (!box) return;
   box.replaceChildren();
   for (const row of rows) {
-    const name = String((row && row.name) || "");
+    const name = engineName(row?.name);
     const secs = Number(row && row.idle_unload_seconds);
     const state = row && row.state;
     const key = state === "busy" ? "sidebar.media.busy"
@@ -1829,9 +1832,9 @@ export async function unloadMediaRuntimes(btn) {
     const d = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(d.detail || r.statusText || "HTTP " + r.status);
     for (const o of Array.isArray(d.outcomes) ? d.outcomes : []) {
-      if (o.outcome === "stopped") toast(t("sidebar.media.stopped", { name: o.name }));
-      else if (o.outcome === "busy") toast(t("sidebar.media.stillBusy", { name: o.name }));
-      else toast(t("sidebar.media.stopFailed", { name: o.name }), true);
+      if (o.outcome === "stopped") toast(t("sidebar.media.stopped", { name: engineName(o.name) }));
+      else if (o.outcome === "busy") toast(t("sidebar.media.stillBusy", { name: engineName(o.name) }));
+      else toast(t("sidebar.media.stopFailed", { name: engineName(o.name) }), true);
     }
   } catch (e) {
     toast(t("sidebar.media.unloadFailed", { message: e.message }), true);

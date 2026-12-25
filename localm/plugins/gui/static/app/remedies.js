@@ -317,7 +317,7 @@ export const REMEDIES = {
     { "to": "remedy.noCollections", "says": [
       "No RAG collections have been indexed yet. Create one with: localm rag add <name> <path>"] },
     { "to": "remedy.turnsUsed", "says": [
-      "This task used all {count} turns of its turn limit. To give a task more turns, raise the limit: --max-turns N on localm coder, max_turns in .localcoder/config.toml, or Max turns in the GUI coder setup. 0 means no turn limit"] },
+      "This task used all {count} turns of its turn limit, so localm ended it. Split it into smaller jobs"] },
     { "to": "remedy.packagesHere", "says": [
       "Packages are installed on the machine running localm only, and this server is on a network bind. Run localm install-packages <model> there"] },
     { "to": "remedy.ownBuild", "says": [
@@ -331,6 +331,10 @@ export const REMEDIES = {
       "Missing: huggingface-hub (run: uv pip install huggingface-hub)"] },
     { "to": "remedy.goneFolders", "says": [
       "If they are gone for good, localm removes them under \"info\" in the row of the collection on the Knowledge page"] },
+    { "to": "remedy.nothingSynced", "says": [
+      "Nothing was synced: every indexed folder of '{name}' was skipped, so nothing under it was indexed or flagged ({any}). If they are gone for good, localm removes them under \"info\" in the row of the collection on the Knowledge page"] },
+    { "to": "remedy.comfyNoVersion", "says": [
+      "This managed ComfyUI has no recorded source commit (its source record is missing or unreadable), so a pinned-version update is not possible. Remove it and set it up again to move to the version localm ships"] },
     { "to": "remedy.setting", "key": "comfy_workdir", "group": "media", "may": "owner", "says": [
       "Point localm at your ComfyUI install so it can start it for you: localm config comfy_workdir \"<path-to-your-ComfyUI-folder>\""] },
     { "to": "remedy.setting", "key": "comfy_launch_cmd", "group": "media", "may": "owner", "says": [
@@ -377,6 +381,27 @@ export const REMEDIES = {
   "starts": [
     { "to": "said.latestNotRocm", "says": [
       "Note: '--tag latest' does not apply to the amd-rocm backend - it ships from lemonade-sdk's own release numbering ({any}), a different tag series, fixed by the localm release you are running. The setting stays and applies to every other backend"] },
+    { "to": "said.undone", "says": [
+      "Undid {key}: restored {path} ({count} lines)",
+      "Undid {key}: deleted {path} (file was new)"] },
+    { "to": "said.undoneFiles", "says": [
+      "Undid {key}: {count} of {count} file(s) - {any}"] },
+    { "to": "said.undoneNot", "says": [
+      "WARNING: the undo did NOT fully succeed: {any} - these files still hold the change"] },
+    { "to": "said.resumed", "says": [
+      "Resumed {any} (saved {path}). Your next message continues this conversation",
+      "Resumed {any} (saved {path}). Continue where you left off"] },
+    { "to": "said.comfyWaits", "says": [
+      "Waiting for ComfyUI… ({count}s)"] },
+    { "to": "said.comfyStarts", "says": [
+      "ComfyUI not running - launching: {any}"] },
+    { "to": "said.comfyFolder", "says": [
+      "Found a ComfyUI launcher in {path}",
+      "Running the launcher from {path}"] },
+    { "to": "said.whisperMissing", "says": [
+      "The Whisper '{name}' speech model is not downloaded yet, and net_mode={key} does not download automatically. Use the one-time download action (or set net_mode=allow); transcription itself runs fully offline afterwards"] },
+    { "to": "said.lessonsKept", "says": [
+      "Nothing was changed, because LocaLM could not read or write its files for lessons. Another program may keep one of them open, or the disk may be full. Try again"] },
     { "to": "said.packageBroken", "says": [
       "the package {name} is not complete ({any}), so it cannot be replaced safely"] },
     { "to": "said.driverMissing", "says": [
@@ -388,6 +413,7 @@ export const REMEDIES = {
     { "to": "said.runtimeCardAway", "says": [
       "kept the {backend} runtime {name}: no graphics card it can use is in this PC now"] },
     { "to": "said.netNoDownload", "says": [
+      "the download was refused: Network access is off (net_mode=off)",
       "Network access is off (net_mode=off), so {any} was not downloaded",
       "Network access is off (net_mode=off), so the Whisper '{name}' speech model is not downloaded (transcription itself runs fully offline once it is)",
       "Network access is off (net_mode=off), so nothing was pulled",
@@ -1323,7 +1349,7 @@ function _sentence(remedy, gaps) {
  *  content or what a person typed. */
 export function pageText(text) {
   const out = String(text ?? "");
-  return /localm|LocaLM can use|pip install|_mode to |[ (]--[a-z]/.test(out) ? _swap(out, _PATTERNS) : out;
+  return /localm|LocaLM c|ComfyUI|^Undid |^Resumed |net_mode=|pip install|_mode to |[ (]--[a-z]/.test(out) ? _swap(out, _PATTERNS) : out;
 }
 
 /** A line of the self-checks or of the model scan as the page says it. */
