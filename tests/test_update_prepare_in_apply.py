@@ -19,7 +19,7 @@ from localm.update_mechanism import applier, restoring, steps_update
 from tests.test_update_applier import _STEPS, Update, _end
 from tests.test_update_gate import HIDDEN, ID
 
-#: Appended to the copy of ``steps_update.py`` the update runs: ``prepare`` behaves as HOW
+#: Appended to the copy of ``steps_update.py`` the update runs: ``prepare`` behaves as __HOW__
 #: says and counts its calls in ``home/prepare.log``.
 _PREPARE = """
 
@@ -30,16 +30,16 @@ def prepare(update, *, uv, home, env, say, older=False):
     with open(log, "a") as f:
         f.write("called\\n")
     say("Fetching the stand-in parts...")
-    if HOW == "refuse":
+    if __HOW__ == "refuse":
         raise mover.Refused("the disk is full")
-    if HOW == "break":
+    if __HOW__ == "break":
         raise RuntimeError("broken on purpose")
-    if HOW == "hang":
+    if __HOW__ == "hang":
         child = "import os,time; print('CHILD', os.getpid(), flush=True); time.sleep(600)"
         code, _last = run_child([sys.executable, "-c", child], cwd=update.root, env=env, say=say)
         raise mover.Refused(f"the child ended with {code}")
-    disk.write_json(update.path / STEPS_FILE, STEPS)
-    return STEPS
+    disk.write_json(update.path / STEPS_FILE, __STEPS__)
+    return __STEPS__
 """
 
 #: A window program that shows nothing: it logs what it is sent to LOG and closes itself
@@ -79,7 +79,7 @@ def _unprepared(tmp_path, how: str) -> Update:
     update = _with_uv(Update(tmp_path / "inst"))
     program = update.root / ".localm-update" / ID / "applier" / "update_mechanism"
     with open(program / "steps_update.py", "a", encoding="utf-8") as f:
-        f.write(_PREPARE.replace("HOW", repr(how)).replace("STEPS", repr(_STEPS)))
+        f.write(_PREPARE.replace("__HOW__", repr(how)).replace("__STEPS__", repr(_STEPS)))
     return update
 
 
