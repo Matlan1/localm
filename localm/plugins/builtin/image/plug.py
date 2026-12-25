@@ -267,6 +267,8 @@ def _make_generate(req, *, input_image, lora_name, out_path, owner, self_url,
             from localm.media import native_offer
             from .backends import native
             native_offer.push_missing(job, native_offer.job_missing("image", native, s), msg)
+        from localm.media.comfy_client import push_not_running
+        push_not_running(job, msg)
         job.push({"type": "line", "outcome": not ok, "text": msg})
         if not ok:
             return False
