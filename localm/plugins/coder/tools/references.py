@@ -50,7 +50,7 @@ def _name_of(symbol: str) -> tuple[str, str]:
     (``Cart::total()``, ``Shop\\format_price``, ``Apply<Order>``, "`total`") and what
     stands before it ("" for nothing). ("", "") when there is no name in it, as in
     ``operator+``."""
-    text = re.sub(r"\(.*", "", _KEYWORD.sub("", symbol.strip().strip("`'\""), count=1), flags=re.S)
+    text = re.sub(r"\(.*", "", _KEYWORD.sub("", symbol.strip().split("\n")[0].strip("`'\" \r"), count=1))
     text = re.sub(r"^[\w./\\-]+\.\w+:(?=[^:])", "", text)              # file.py:name
     cut = 1
     while cut:
@@ -85,7 +85,7 @@ def _text_of(path: Path, holds: Callable[[bytes, str], object], overlay, late: C
             if code != "utf-8":
                 data = data[2:].decode(code, "replace").encode("utf-8", "replace")
             try:
-                ascii_name or data.decode("utf-8")
+                data.decode("utf-8" if not ascii_name else "latin-1")
             except UnicodeDecodeError:
                 data = data.decode("cp1252", "replace").encode("utf-8")
                 if not holds(data, "utf-8"):
@@ -182,7 +182,7 @@ def tool_find_references(cwd: Path, symbol: str = "", path: str = ".", _overlay=
     if stopped():
         return ToolResult.error("The search was stopped.")
     if not search.found and before and f".{name}".lower() in uses.GRAMMARS:
-        return ToolResult.error(f"{symbol} looks like a file. Ask for a function, method or class in it, or grep for {before}.")
+        return ToolResult.error(f"{_shown(symbol)} looks like a file. Ask for a function, method or class in it, or grep for {before}.")
     return search.answer()
 
 
@@ -343,7 +343,7 @@ class _Search:
         said = "; ".join(doubt for doubt in doubts if doubt)
         done = (("Besides its declaration, the name" if self._of(uses.DECLARED) else "The name") + " stands "
                 + ("only in comments" if self._of(uses.COMMENT) else "nowhere") + f" in the {self.searched} files searched.")
-        return " ".join(filter(None, (not used and done, said and f"There may be uses that are not listed: {said}.")))
+        return " ".join(([] if used else [done]) + ([f"There may be uses that are not listed: {said}."] if said else []))
 
     def answer(self) -> ToolResult:
         """The result for the model, within its room. When not every place fits, each group

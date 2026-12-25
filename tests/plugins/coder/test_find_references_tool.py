@@ -238,7 +238,8 @@ def test_too_many_places_are_summed_up(tmp_path):
     ("`total`", ("total", "")), ("'total'", ("total", "")), ("Cart.total=", ("total", "Cart")), ("~Cart", ("Cart", "")), ("@total", ("total", "")),
     ("V::operator+", ("", "")), ("operator()", ("", "")), ("operator/", ("", "")), ("operators", ("operators", "")), ("user-card", ("user-card", "")), ("total_=", ("total_", "")),
     ("def total", ("total", "")), ("async def total(x):", ("total", "")), ("class Cart", ("Cart", "")), ("shop/cart.py:total", ("total", "")),
-    ("src\\cart.py:Cart.total", ("total", "Cart")), ("define", ("define", "")), ("functional", ("functional", ""))])
+    ("src\\cart.py:Cart.total", ("total", "Cart")), ("define", ("define", "")), ("functional", ("functional", "")),
+    ("Apply\n</parameter>\n</path>\nPricing/PriceRules.cs", ("Apply", "")), ("`Apply`\r\n", ("Apply", ""))])
 def test_a_symbol_is_understood_as_it_is_written(symbol, name):
     assert _name_of(symbol) == name
 
