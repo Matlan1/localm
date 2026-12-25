@@ -5293,6 +5293,8 @@
   "setupCard.ends.jobs.other": "{count} Jobs",
   "setupCard.done": "LocaLM ist für Ihre {card} eingerichtet.",
   "setupCard.notStarted": "Das Einrichten hat nicht begonnen: {message}",
+  "setupCard.title.cuda": "LocaLM kann Ihre {card} jetzt mit CUDA nutzen",
+  "setupCard.why.cuda": "Damit liest es lange Texte und Unterhaltungen meist schneller ein. Antworten schreibt es etwa gleich schnell. Bisher lief die Karte mit Vulkan.",
   "setupCard.noAnswer": "Keine Antwort: Ihre {card} wird nicht genutzt. LocaLM wurde für {made} eingerichtet, und Modelle brechen bei der ersten Antwort ab.",
   "loadNotice.title": "{model} wurde nicht geladen",
   "loadNotice.dismiss": "Schließen",
