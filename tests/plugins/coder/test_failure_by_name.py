@@ -157,7 +157,7 @@ def test_more_failures_than_names_need_a_run_of_as_many_tests(tmp_path, monkeypa
     project.run("FAILED test_a.py::test_x - assert 1\n==== 10 failed, 4 passed in 0.1s ====\n", code=1, command="pytest | tail -2")
     project.run(_GREEN, command="pytest test_a.py")
     assert project.tests.open_reds()
-    project.run(_GREEN, command="pytest")
+    project.run("==== 14 passed in 0.1s ====\n", command="pytest")
     assert not project.tests.open_reds() and not project.tests.not_again()
 
 
@@ -332,7 +332,7 @@ _ANY = {   # a run that is good in the end, or the words of the reason
 def test_what_is_said_in_the_end(tmp_path, monkeypatch, case):
     file, words, *runs = _ANY[case]
     (tmp_path / "t").mkdir()
-    project = _Project(tmp_path, monkeypatch, file, **{"test_a.py": "x", "t/test_c.py": "x"})
+    project = _Project(tmp_path, monkeypatch, file, **{"test_a.py": "x", "a.test.js": "x", "t/test_c.py": "x"})
     tried = tmp_path / ("tried" + Path(file).suffix)
     steps = {"edit": project.change, "try": lambda: tried.write_text("x"), "drop": tried.unlink}
     for run in runs:

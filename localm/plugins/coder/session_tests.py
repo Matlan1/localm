@@ -755,7 +755,7 @@ class SessionTests:
                 red.again = set()
             red.again = (red.again | found) - new.names
             red.again_at = new.began if found else red.again_at
-            if found >= self._tests_of(red) and red.picked > new.picked and not (early or red.more):       # *new* ran more
+            if found and found >= self._tests_of(red) and red.picked > new.picked and not (early or red.more):       # *new* ran more
                 del self.runs[red.key]
         for key, red in list(self.runs.items()) if not (new.part or early) else ():
             wide = not red.more or bool(red.files) and red.files <= new.files or not (
