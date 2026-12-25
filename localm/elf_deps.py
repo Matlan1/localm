@@ -28,7 +28,7 @@ LIBSTDCXX, LIBSTDCXX_HAS = "libstdc++.so.6.0.30", (3, 4, 30)
 ADAPTED = ".localm-adapted"
 #: What ``std::ios_base::Init`` wrote; the C++ library may read it until the program ends.
 _streams: list = []
-_SYSTEM_FOLDERS = ("/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/usr/lib")
+_SYSTEM_FOLDERS = ("/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/usr/lib/aarch64-linux-gnu", "/usr/lib")
 
 
 def glibcxx(path: Path) -> tuple:

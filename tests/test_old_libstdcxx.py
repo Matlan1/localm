@@ -105,6 +105,14 @@ def test_a_local_build_without_it_is_refused_with_the_reason(linux, monkeypatch,
     assert "older C++ library" in said and "The installed runtime was left as it was" in said
 
 
+def test_an_arm_pc_gets_the_library_for_arm(linux, debian, monkeypatch):
+    target = linux("3.4.29")
+    monkeypatch.setattr(sl, "_machine_arch", lambda: "arm64")
+    monkeypatch.setattr(native_deps, "_sha256_file", lambda p: native_deps._LIBSTDCXX_ARM64[1])
+    sl._bundle_missing_native_deps(target)
+    assert debian == [native_deps._LIBSTDCXX_ARM64[0]] and (target / "libstdc++.so.6.0.30").is_file()
+
+
 @pytest.mark.parametrize("why", ["Network access is off", "sha256", "no route"])
 def test_a_library_that_cannot_be_fetched_is_said_and_nothing_is_placed(
         linux, debian, monkeypatch, why):
