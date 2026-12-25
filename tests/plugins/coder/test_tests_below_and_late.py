@@ -79,7 +79,8 @@ def test_a_change_in_a_package_is_tested_there(tmp_path, sign, end, note):
         "test('adds', () => assert.equal(add(1, 2), 3));\n", encoding="utf-8")
     code = "exports.add = (a, b) => a {} b;\n"
     (tmp_path / "packages/a/calc.js").write_text(code.format("-"), encoding="utf-8")
-    agent, answer, _backend = _go(tmp_path, [_write(code.format(sign), "packages/a/calc.js"), *["Done."] * 6],
+    agent, answer, _backend = _go(tmp_path, [_xml("read_file", path="packages/a/calc.js"),
+                                             _write(code.format(sign), "packages/a/calc.js"), *["Done."] * 6],
                                   "fix add in packages/a/calc.js", {"calc.py": _RIGHT})
     assert agent._run_end.end == end and note in answer
     assert not (tmp_path / "top.txt").exists(), "the script of the top folder is not the one of the package"
