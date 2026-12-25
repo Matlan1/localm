@@ -730,7 +730,7 @@ def test_every_caller_that_loads_a_gguf_model_asks_for_the_memory_of_its_cards()
 
 # ------------------------------------------------------------------ lists, estimate, scheduled jobs
 
-BIG = {"file": "m.gguf", "size_bytes": 30 * GIB}      # fits two cards of 24 GB, not one
+BIG = {"file": "m.gguf", "size_bytes": 30 * GIB, "n_parts": 1}      # fits two cards of 24 GB, not one
 
 
 @pytest.fixture
@@ -747,7 +747,15 @@ def two(pc, monkeypatch):
         yield pc
 
 
-page = test_discover_route.gui_app
+gui_app = test_discover_route.gui_app
+_VRAM_INFO = discover.vram_info
+
+
+@pytest.fixture
+def page(gui_app, monkeypatch):
+    """The page's server with the real reading of the cards."""
+    monkeypatch.setattr(discover, "vram_info", _VRAM_INFO)
+    return gui_app
 
 
 def _get(page, path, known=True):
