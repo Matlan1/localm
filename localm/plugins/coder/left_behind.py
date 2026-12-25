@@ -117,7 +117,7 @@ def _means(one: Gone, use: uses.Use, path: str, here: _Here) -> str:
     if use.kind != uses.TEXT and one.owner and before in _SELF and where & one.labels:
         return NAMES
     if not one.others and _WORDS.search(one.name.strip("_")) and (          # nothing else has this name
-            use.kind == uses.CALLED or before or use.word in ("import", "type", "base", "attribute")
+            use.kind == uses.CALLED or before or use.word in ("import", "base", "attribute", *(["type"] if one.name[0].isupper() else []))
             if use.kind != uses.TEXT else not here.code and not _PROSE.search(path)):
         return MAY
     if not here.near or use.kind == uses.TEXT or not one.owner and before not in _SELF:

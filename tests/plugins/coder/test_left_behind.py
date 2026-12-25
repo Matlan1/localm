@@ -1,0 +1,157 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""Names an edit took away: where the project still means them, said after each edit."""
+
+import pytest
+
+from localm.plugins.coder import left_behind
+from localm.plugins.coder.left_behind import MAY, NAMES, LeftBehind
+
+RULES = "namespace Shop;\npublic class PriceRules {\n    public decimal Apply(decimal x) { return x; }\n}\n"
+TAX = "namespace Shop;\npublic class Tax {\n    public decimal Rate() { return 1; }\n}\n"
+BOTH = RULES + TAX.split("\n", 1)[1]
+CART = "namespace Shop;\npublic class Cart {\n    PriceRules rules = new PriceRules();\n    decimal Total() { return rules.Apply(3); }\n}\n"
+
+
+class Project:
+    """Files in a folder that are edited step by step, as the coder's tools do it."""
+
+    def __init__(self, root, files, allowed=None):
+        self.root, self.allowed, self.left = root, allowed, LeftBehind()
+        for name, text in files.items():
+            self._write(name, text)
+
+    def _write(self, name, text):
+        file = self.root / name
+        before = file.read_text(encoding="utf-8") if file.exists() else ""
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text, encoding="utf-8", newline="\n")
+        return name, before, text
+
+    def edit(self, stopped=lambda: False, **files):
+        changes = [self._write(name.replace("__", "/").replace("_dot_", "."), text) for name, text in files.items()]
+        return self.left.after(self.root, changes, self.allowed, stopped)
+
+    def places(self, means):
+        return sorted((spot.path, spot.line) for spot in self.left.places(means, self.allowed))
+
+
+def test_a_renamed_method_is_followed_until_nothing_is_left(tmp_path):
+    at = Project(tmp_path, {"Rules.cs": RULES, "Cart.cs": CART, "Log.cs": "class Log { string S() => nameof(PriceRules.Apply); }\n",
+                            "Theme.cs": "class Theme { void Apply(string n) { } void Dark() { this.Apply(\"x\"); } }\n",
+                            "Window.cs": "class Window { Theme theme; void Dark() { theme.Apply(\"dark\"); } }\n"})
+    said = at.edit(Rules_dot_cs=RULES.replace("Apply", "Discount"))
+    assert "`Apply` is no longer declared in Rules.cs (new there: `Discount`)" in said
+    assert "still named at: Log.cs:1; may be meant at: Cart.cs:4." in said
+    assert "Theme" not in said.split("Something else")[0] and "Window" not in said
+    assert at.edit(Log_dot_cs="class Log { string S() => nameof(PriceRules.Discount); }\n") == "[left behind] `Apply`: may be meant at: Cart.cs:4."
+    assert at.edit(Other_dot_cs="class Other { }\n") == ""
+    assert at.edit(Cart_dot_cs=CART.replace("Apply", "Discount")) == "[left behind] `Apply`: none left."
+    assert at.places(NAMES) == at.places(MAY) == []
+
+
+def test_another_thing_with_the_name_is_named_as_one_to_leave_alone(tmp_path):
+    at = Project(tmp_path, {"cart.py": "class Cart:\n    def total(self): pass\n", "bill.py": "from cart import Cart\nclass Bill:\n"
+                            "    def total(self): return self.total() + Cart().total()\n"})
+    said = at.edit(cart_dot_py="class Cart:\n    def subtotal(self): pass\n")
+    assert "Something else is called `total` too, in bill.py: leave that as it is." in said and "bill.py:3" in said
+
+
+@pytest.mark.parametrize("steps", [
+    [{"PriceRules_dot_cs": RULES}, {"All_dot_cs": TAX}], [{"PriceRules_dot_cs": RULES, "All_dot_cs": TAX}]])
+def test_a_class_that_moved_leaves_nothing_behind(tmp_path, steps):
+    at = Project(tmp_path, {"All.cs": BOTH, "Cart.cs": CART})
+    assert [at.edit(**step) for step in steps] == [""] * len(steps)
+    assert at.places(NAMES) == at.places(MAY) == []
+
+
+def test_a_class_that_is_put_elsewhere_later_is_taken_back(tmp_path):
+    at = Project(tmp_path, {"All.cs": BOTH, "Cart.cs": CART})
+    assert "Cart.cs:4" in at.edit(All_dot_cs=TAX)
+    said = at.edit(PriceRules_dot_cs=RULES)
+    assert "`PriceRules`: none left." in said and "`Apply`: none left." in said
+    assert at.places(NAMES) == at.places(MAY) == []
+
+
+def test_of_a_moved_python_class_only_the_import_of_the_old_place_is_left(tmp_path):
+    rules, tax = "class PriceRules:\n    def apply(self, x):\n        return x\n", "class Tax:\n    def rate(self):\n        return 1\n"
+    user = "from shop.{} import PriceRules\n\n\ndef total():\n    return PriceRules().apply(3)\n"
+    at = Project(tmp_path, {"shop/all.py": rules + tax, "shop/cart.py": user.format("all")})
+    assert at.edit(shop__rules_dot_py=rules) == ""
+    assert at.edit(shop__all_dot_py=tax) == ("[left behind] `PriceRules` moved from shop/all.py to shop/rules.py, but its old place is "
+                                             "still named at: shop/cart.py:1.")
+    assert at.edit(shop__cart_dot_py=user.format("rules")) == "[left behind] `PriceRules`: none left."
+
+
+def test_a_method_that_moves_between_the_files_of_one_class_is_not_gone(tmp_path):
+    a, b = "public partial class Rules { public int One() { return 1; } }\n", "public partial class Rules { public int Two() { return One(); } }\n"
+    at = Project(tmp_path, {"A.cs": a, "B.cs": b})
+    assert at.edit(A_dot_cs="public partial class Rules { }\n", B_dot_cs=b.replace("{ public", "{ public int One() { return 1; } public", 1)) == ""
+
+
+@pytest.mark.parametrize("files,edit,named,may", [
+    ({"Rules.cs": RULES.replace("Apply", "ApplyDiscount"), "Run.cs": "class Run { void All(Shelf s) { foreach (var r in s.Items) r.ApplyDiscount(3); } }\n"},
+     {"Rules_dot_cs": RULES.replace("Apply", "Reduce")}, [], [("Run.cs", 1)]),
+    ({"rules.js": "function applyDiscount(x) { return x; }\n", "page.js": "function show() { return applyDiscount(3); }\n",
+      "index.html": "<button onclick='applyDiscount(1)'>x</button>\n", "NOTES.md": "applyDiscount is old\n"},
+     {"rules_dot_js": "function reducePrice(x) { return x; }\n"}, [], [("index.html", 1), ("page.js", 1)]),
+    ({"rules.c": "int apply_discount(int x) { return x; }\n", "shop.h": "int apply_discount(int x);\n",
+      "main.c": "#include \"shop.h\"\nint main(void) { return apply_discount(3); }\n"},
+     {"rules_dot_c": "int reduce_price(int x) { return x; }\n"}, [("shop.h", 1)], [("main.c", 2)])],
+    ids=["C#", "JavaScript", "C"])
+def test_a_name_of_several_words_counts_without_its_class_being_named(tmp_path, files, edit, named, may):
+    at = Project(tmp_path, files)
+    assert "[left behind]" in at.edit(**edit)
+    assert at.places(NAMES) == named and at.places(MAY) == may
+
+
+@pytest.mark.parametrize("files,edit", [
+    # a word that many things use, in a file that never names the class
+    ({"a.py": "class Web:\n    def search(self): pass\n", "b.py": "import re\nre.search('a', 'b')\n"}, {"a_dot_py": "class Web:\n    pass\n"}),
+    # the file passes the name on
+    ({"a.py": "def pay_now(): pass\n", "b.py": "from a import pay_now\npay_now()\n"}, {"c_dot_py": "def pay_now(): pass\n", "a_dot_py": "from c import pay_now\n"}),
+    # a file with a function of its own, and one of another module
+    ({"a.py": "def _git(): pass\n", "b.py": "# a\nimport a\ndef _git(): pass\n_git()\n", "c.py": "import a, tools\ntools._git()\n"}, {"a_dot_py": "x = 1\n"}),
+    # a function inside a function
+    ({"a.py": "def outer():\n    def send_it(): pass\n    send_it()\n", "b.py": "import a\nsend_it()\n"}, {"a_dot_py": "def outer():\n    pass\n"}),
+    # a parameter, a comment, prose
+    ({"a.py": "def backend_label(): pass\n", "b.py": "def f(backend_label: str): return 1\n# backend_label\n", "c.md": "backend_label\n"}, {"a_dot_py": "x = 1\n"}),
+    # one of two versions, a renamed class with its method, a text that cannot be read any more
+    ({"a.cs": "class A { void Go(int x) { } void Go(string x) { } }\n", "b.cs": "class B { void F(A a) { a.Go(1); } }\n"}, {"a_dot_cs": "class A { void Go(int x) { } }\n"}),
+    ({"a.py": "class Cart:\n    def total(self): pass\n", "b.py": "# Cart\nx.total()\n"}, {"a_dot_py": "class Basket:\n    def total(self): pass\n"}),
+    ({"a.py": "def pay_now(): pass\n", "b.py": "from a import pay_now\n"}, {"a_dot_py": "def pay_no(((\n"}),
+    ({"a.txt": "pay_now\n", "b.py": "pay_now()\n"}, {"a_dot_txt": "x\n"})])
+def test_nothing_is_said_when_nothing_that_was_removed_is_meant(tmp_path, files, edit):
+    at = Project(tmp_path, files)
+    assert at.edit(**edit) == ""
+    assert at.places(NAMES) == at.places(MAY) == []
+
+
+def test_places_outside_of_the_scope_are_only_counted(tmp_path):
+    files = {"src/a.py": "class Cart:\n    def total(self): pass\n", "src/b.py": "from a import Cart\nCart.total\n", "private/c.py": "from a import Cart\nCart.total\n"}
+    at = Project(tmp_path, files, allowed=lambda path: path.startswith("src/"))
+    said = at.edit(src__a_dot_py="class Cart:\n    pass\n")
+    assert "src/b.py:2; 1 more outside of this session's scope." in said and "private" not in said
+    assert at.places(NAMES) == [("src/b.py", 2)]
+
+
+def test_the_time_is_kept_and_a_look_that_was_cut_says_so(tmp_path, monkeypatch):
+    files = {"a.py": "class Cart:\n    def total(self): pass\n", **{f"b{i}.py": "from a import Cart\nCart.total\n" for i in range(9)}}
+    at = Project(tmp_path, files)
+    looked = []
+    real = left_behind.uses.find
+    monkeypatch.setattr(left_behind.uses, "find", lambda *a, **k: looked.append(1) or real(*a, **k))
+    said = at.edit(stopped=lambda: len(looked) > 6, a_dot_py="class Cart:\n    pass\n")
+    assert "Not every file was looked at." in said and len(looked) < 20
+
+
+def test_many_places_are_shown_in_short(tmp_path):
+    at = Project(tmp_path, {"a.py": "class Cart:\n    def total(self): pass\n", "b.py": "from a import Cart\n" + "Cart.total\n" * 20})
+    assert "b.py:2,3,4,5,6,7,8,9,10,11,12,13 and 8 more" in at.edit(a_dot_py="class Cart:\n    pass\n")
+
+
+def test_localms_own_files_are_not_named(tmp_path, monkeypatch):
+    at = Project(tmp_path, {"a.py": "class Cart:\n    def total(self): pass\n", "own.py": "from a import Cart\nCart.total\n", "b.py": "from a import Cart\nCart.total\n"})
+    real = left_behind.data_guard.protected_file
+    monkeypatch.setattr(left_behind.data_guard, "protected_file", lambda file, **k: "own" if file.name == "own.py" else real(file, **k))
+    said = at.edit(a_dot_py="class Cart:\n    pass\n")
+    assert "b.py:2" in said and "own.py" not in said
