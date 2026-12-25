@@ -570,7 +570,7 @@ def test_no_query_asks_what_the_parser_library_does_not_answer():
 
 
 def test_a_long_run_of_blank_lines_takes_no_time():
-    text = b"type A() =\n" + b"\n" * 40_000 + b"    inherit B()\n"
+    text = b"type A() =\n    inherit B()\n" + b"\n" * 40_000 + b"    member _.C = 1\n"
     start = time.perf_counter()
     assert uses._TAKES.findall(text) == [b"B"]
     assert time.perf_counter() - start < 2.0
