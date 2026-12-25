@@ -42,6 +42,9 @@ nothing from the coding agent either, set **Saved from the coder** to **Keep not
 
 Each server also sees your IP address and the time.
 
+Hugging Face's download library can send Hugging Face a report after a large transfer: your system, the size and the outcome,
+not the name of the model. LocaLM switches these reports off. To send them, set `HF_HUB_DISABLE_TELEMETRY=0` yourself.
+
 Session modes control your disk. They do not make requests invisible to your network or to the server that is asked. To stay
 offline, set **Settings > Server & network > Network access** to **Off**. [Internet access](network.md) explains what off still allows.
 

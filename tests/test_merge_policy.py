@@ -3,8 +3,8 @@
 ci.yml, and the shape of that job.
 
 The policy's contract: lint and mutation-scope must succeed on every pull
-request; without the `full-ci` label python-pr-gate must succeed and the
-change must not be a final release (a beta may be); with the label the matrix and gui-tests must
+request; without the `full-ci` label the plan and every shard it asks for must
+succeed and the change must not be a final release (a beta may be); with the label the matrix and gui-tests must
 succeed; mutation-test must succeed when mutation-scope selected a mutation
 shard, and otherwise blocks when it ran and failed and is neutral when it
 was skipped; a release
@@ -21,6 +21,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -30,12 +31,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 _SCRIPT = REPO_ROOT / "scripts" / "merge_policy.py"
 _CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 
-GREEN_UNLABELLED = {"python-pr-gate": "success", "python-pr-gate-windows": "success",
+GREEN_UNLABELLED = {"python-pr-gate-plan": "success", "python-pr-gate-shard": "success",
                     "lint": "success",
                     "gui-tests": "skipped", "test": "skipped", "proxy-tests": "skipped",
                     "voice-stack": "skipped", "optional-stacks": "skipped",
                     "mutation-scope": "success", "mutation-test": "skipped"}
-GREEN_LABELLED = {"python-pr-gate": "skipped", "python-pr-gate-windows": "skipped",
+GREEN_LABELLED = {"python-pr-gate-plan": "skipped", "python-pr-gate-shard": "skipped",
                   "lint": "success",
                   "gui-tests": "success", "test": "success", "proxy-tests": "skipped",
                   "voice-stack": "skipped", "optional-stacks": "success",
@@ -61,7 +62,14 @@ def mp():
 
 
 def _decide(mp, *args, scope=SCOPE, **kwargs):
-    return mp.decide(*args, scope=scope, **kwargs)
+    return mp.decide(*args, scope=scope, **{"gate": mp.Gate([]), **kwargs})
+
+
+def _nothing(folder):
+    """The arguments that name a plan without a test, written to *folder*."""
+    plan = Path(folder) / "plan.json"
+    plan.write_text(json.dumps({"mode": "nothing", "paths": [], "count": 1, "reason": "docs only"}), encoding="utf-8")
+    return ["--plan", str(plan), "--shards", str(Path(folder) / "shards")]
 
 
 # --- classifying the change -------------------------------------------------
@@ -216,7 +224,7 @@ def test_a_release_without_the_label_fails_naming_version_and_the_label(mp):
 def test_a_release_tested_from_a_finished_matrix_needs_no_label(mp):
     changed = mp.classify(["VERSION", "CHANGELOG.md"])
     assert _decide(mp, False, GREEN_UNLABELLED, changed, matrix_at="a" * 40).ok
-    for job in ("python-pr-gate", "python-pr-gate-windows"):
+    for job in ("python-pr-gate-plan", "python-pr-gate-shard"):
         assert not _decide(mp, False, {**GREEN_UNLABELLED, job: "failure"}, changed, matrix_at="a" * 40).ok
 
 
@@ -227,26 +235,26 @@ def test_only_a_named_commit_lifts_the_label_for_a_release(mp, tmp_path, base, c
     results = [a for job, res in GREEN_UNLABELLED.items() for a in ("--result", f"{job}={res}")]
     assert mp.main(["--full-ci", "false", "--mutation-modules", "[]", "--files", "VERSION",
                     "--version", "1.2.3", "--since", str(since), "--scope", json.dumps(SCOPE),
-                    *results]) == code
+                    *_nothing(tmp_path), *results]) == code
 
 
 @pytest.mark.parametrize("version, code", [
     ("1.2.3b1", 0), ("1.2.3b12\n", 0), ("1.2.3", 1), ("1.2.3rc1", 1), ("1.2.3b", 1),
     ("1.2.3b1.dev0", 1), ("", 1)])
-def test_only_a_beta_needs_no_label(mp, version, code):
+def test_only_a_beta_needs_no_label(mp, tmp_path, version, code):
     results = [a for job, res in GREEN_UNLABELLED.items() for a in ("--result", f"{job}={res}")]
     assert mp.main(["--full-ci", "false", "--mutation-modules", "[]", "--files", "VERSION",
-                    "--version", version, "--scope", json.dumps(SCOPE), *results]) == code
+                    "--version", version, "--scope", json.dumps(SCOPE), *_nothing(tmp_path), *results]) == code
 
 
 @pytest.mark.parametrize("version, ok", [("1.2.3b1\n", True), ("1.2.3\n", False)])
 def test_the_version_is_read_from_the_version_file(mp, monkeypatch, tmp_path, version, ok):
     (tmp_path / "VERSION").write_text(version, encoding="utf-8")
     monkeypatch.setattr(mp, "REPO", tmp_path)
-    assert mp.evaluate(False, GREEN_UNLABELLED, "origin/master", ["VERSION"], scope=SCOPE).ok is ok
+    assert mp.evaluate(False, GREEN_UNLABELLED, "origin/master", ["VERSION"], scope=SCOPE, gate=mp.Gate([])).ok is ok
 
 
-@pytest.mark.parametrize("job", ["python-pr-gate", "python-pr-gate-windows", "lint"])
+@pytest.mark.parametrize("job", ["python-pr-gate-plan", "python-pr-gate-shard", "lint"])
 def test_a_beta_still_needs_every_other_job(mp, job):
     changed = mp.classify(["VERSION", "CHANGELOG.md"])
     assert _decide(mp, False, GREEN_UNLABELLED, changed, beta=True).ok
@@ -334,14 +342,25 @@ def test_an_unlabelled_pr_fails_when_its_gui_tests_failed(mp):
     assert v.reasons == ["gui-tests: failure"]
 
 
-@pytest.mark.parametrize("gate", ["python-pr-gate", "python-pr-gate-windows"])
-def test_the_unlabelled_arm_fails_when_the_gate_was_skipped_rather_than_passing_silently(mp, gate):
+@pytest.mark.parametrize("gate,why", [("python-pr-gate-plan", "must be success on an unlabelled PR"),
+                                      ("python-pr-gate-shard", "the plan has tests to run")])
+def test_the_unlabelled_arm_fails_when_the_gate_was_skipped_rather_than_passing_silently(mp, gate, why):
     v = _decide(mp, False, {**GREEN_UNLABELLED, gate: "skipped"}, {})
     assert not v.ok
-    assert v.reasons == [f"{gate}: skipped (must be success on an unlabelled PR)"]
+    assert v.reasons == [f"{gate}: skipped ({why})"]
 
 
-@pytest.mark.parametrize("gate", ["python-pr-gate", "python-pr-gate-windows"])
+def test_no_shard_is_right_only_under_the_label_or_a_plan_without_a_test(mp):
+    skipped = {**GREEN_UNLABELLED, "python-pr-gate-shard": "skipped"}
+    assert _decide(mp, False, skipped, {}, gate=mp.Gate([], tests=False)).ok
+    assert _decide(mp, True, GREEN_LABELLED, {}, gate=None).ok
+    assert _decide(mp, False, GREEN_UNLABELLED, {}, gate=None).reasons == [
+        "the plan and the results of the shards were not read"]
+    assert _decide(mp, True, {**GREEN_LABELLED, "python-pr-gate-shard": "success"}, {}).reasons == [
+        "python-pr-gate-shard: success (the label replaces it)"]
+
+
+@pytest.mark.parametrize("gate", ["python-pr-gate-plan", "python-pr-gate-shard"])
 def test_the_unlabelled_arm_fails_on_a_red_gate(mp, gate):
     v = _decide(mp, False, {**GREEN_UNLABELLED, gate: "failure"}, {})
     assert not v.ok
@@ -367,7 +386,7 @@ def test_a_red_mutation_scope_fails_an_otherwise_green_pr(mp, full_ci, results):
     assert v.reasons == ["mutation-scope: failure"]
 
 
-@pytest.mark.parametrize("job", ["python-pr-gate", "python-pr-gate-windows", "test", "gui-tests"])
+@pytest.mark.parametrize("job", ["python-pr-gate-plan", "python-pr-gate-shard", "test", "gui-tests"])
 @pytest.mark.parametrize("result", ["failure", "cancelled"])
 def test_a_job_skipped_by_design_on_one_arm_still_fails_that_arm_when_it_ran_red(mp, job, result):
     v = _decide(mp, job.startswith("python-pr-gate"), {**GREEN_LABELLED, **GREEN_UNLABELLED,
@@ -404,7 +423,7 @@ def test_no_selected_shard_keeps_a_skipped_mutation_test_neutral(mp):
     assert _decide(mp, False, GREEN_UNLABELLED, {}, None).ok
 
 
-@pytest.mark.parametrize("job", ["python-pr-gate", "lint", "gui-tests", "test",
+@pytest.mark.parametrize("job", ["python-pr-gate-plan", "python-pr-gate-shard", "lint", "gui-tests", "test",
                                  "mutation-scope", "mutation-test"])
 def test_a_missing_result_never_passes(mp, job):
     for full_ci, results in ((False, GREEN_UNLABELLED), (True, GREEN_LABELLED)):
@@ -428,7 +447,7 @@ def test_the_summary_carries_the_verdict_the_results_and_the_reasons(mp):
     assert "**FAIL**" in text and "**PASS**" not in text
     assert "- this is a release (VERSION changed)" in text
     assert "`full-ci` label: no" in text
-    assert "| python-pr-gate | success |" in text and "| test | skipped |" in text
+    assert "| python-pr-gate-plan | success |" in text and "| test | skipped |" in text
     assert "| mutation-scope | success |" in text
     assert "- release: `VERSION`" in text
     assert "`localm/auth.py`" in text
@@ -437,20 +456,21 @@ def test_the_summary_carries_the_verdict_the_results_and_the_reasons(mp):
 
 
 def _run(args, env_extra=None):
-    return subprocess.run([sys.executable, str(_SCRIPT), *args], cwd=str(REPO_ROOT),
-                          capture_output=True, text=True, encoding="utf-8",
-                          env={**os.environ, "GITHUB_STEP_SUMMARY": "", **(env_extra or {})})
+    with tempfile.TemporaryDirectory() as folder:
+        return subprocess.run([sys.executable, str(_SCRIPT), *_nothing(folder), *args], cwd=str(REPO_ROOT),
+                              capture_output=True, text=True, encoding="utf-8",
+                              env={**os.environ, "GITHUB_STEP_SUMMARY": "", **(env_extra or {})})
 
 
 _SCOPE_ARGS = ["--result", "proxy-tests=skipped", "--result", "voice-stack=skipped",
                "--result", "optional-stacks=skipped", "--scope", json.dumps(SCOPE)]
-_GREEN_UNLABELLED_ARGS = ["--full-ci", "false", "--result", "python-pr-gate=success",
-                          "--result", "python-pr-gate-windows=success",
+_GREEN_UNLABELLED_ARGS = ["--full-ci", "false", "--result", "python-pr-gate-plan=success",
+                          "--result", "python-pr-gate-shard=skipped",
                           "--result", "lint=success", "--result", "gui-tests=success",
                           "--result", "test=skipped", "--result", "mutation-scope=success",
                           "--result", "mutation-test=skipped", *_SCOPE_ARGS, "--mutation-modules", "[]"]
-_GREEN_LABELLED_ARGS = ["--full-ci", "true", "--result", "python-pr-gate=skipped",
-                        "--result", "python-pr-gate-windows=skipped",
+_GREEN_LABELLED_ARGS = ["--full-ci", "true", "--result", "python-pr-gate-plan=skipped",
+                        "--result", "python-pr-gate-shard=skipped",
                         "--result", "lint=success", "--result", "gui-tests=success",
                         "--result", "test=success", "--result", "mutation-scope=success",
                         "--result", "mutation-test=skipped", *_SCOPE_ARGS, "--mutation-modules", "[]"]
@@ -547,7 +567,7 @@ def test_main_writes_the_summary_to_the_step_summary_file(tmp_path):
 def test_main_refuses_a_result_for_a_job_the_policy_does_not_know():
     proc = _run(["--full-ci", "false", "--result", "abi-check=success"])
     assert proc.returncode == 2
-    assert ("python-pr-gate, python-pr-gate-windows, lint, gui-tests, proxy-tests, voice-stack, "
+    assert ("python-pr-gate-plan, python-pr-gate-shard, lint, gui-tests, proxy-tests, voice-stack, "
             "optional-stacks, test, mutation-scope, mutation-test") in proc.stderr
 
 
@@ -556,7 +576,7 @@ def test_evaluate_reads_the_change_from_git_when_no_files_are_given(mp, monkeypa
     monkeypatch.setattr(mp.affected_tests, "changed_files",
                         lambda base: (seen.setdefault("base", base) and ["VERSION"],
                                       "deadbeef"))
-    v = mp.evaluate(False, GREEN_UNLABELLED, "origin/master", None, version="1.2.3", scope=SCOPE)
+    v = mp.evaluate(False, GREEN_UNLABELLED, "origin/master", None, version="1.2.3", scope=SCOPE, gate=mp.Gate([]))
     assert seen["base"] == "origin/master"
     assert not v.ok and "VERSION" in v.reasons[0]
 
@@ -569,6 +589,144 @@ def test_a_change_to_the_policy_itself_selects_this_file(mp):
         cwd=str(REPO_ROOT), capture_output=True, text=True, encoding="utf-8")
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert "tests/test_merge_policy.py" in proc.stdout
+
+
+# --- the plan and the results of its shards --------------------------------------
+
+_FILES = sorted(p.relative_to(REPO_ROOT).as_posix() for p in (REPO_ROOT / "tests").glob("test_*.py"))[:76]
+_RUNNERS = {"linux": "ubuntu-latest", "win32": "windows-latest"}
+_JOB = "https://github.example/job/"
+
+
+@pytest.fixture
+def gate(mp, tmp_path, monkeypatch):
+    """A plan of 76 test files in two shards for each system, all green, and the 104
+    jobs GitHub lists for it, the shards on the second page. gate(...) runs main()
+    and returns (exit status, the lines of the summary)."""
+    parts = [_FILES[::2], _FILES[1::2]]
+    named = _load_workflow(_CI)["jobs"]["python-pr-gate-shard"]["name"]
+    plan, shards, jobs = tmp_path / "plan.json", tmp_path / "shards", [{"name": f"other {n}"} for n in range(100)]
+    plan.write_text(json.dumps({"mode": "selected", "paths": _FILES, "count": 2, "summary": "",
+                                "parts": {"linux": parts, "win32": parts}}), encoding="utf-8")
+    for platform, runner in _RUNNERS.items():
+        (shards / runner).mkdir(parents=True)
+        for i, files in enumerate(parts, 1):
+            name = named.replace("${{ matrix.os }}", runner).replace("${{ matrix.shard }}", str(i))
+            jobs.append({"name": re.sub(r"\$\{\{.*?\}\}", "2", name), "conclusion": "success",
+                         "html_url": f"{_JOB}{runner}/{i}"})
+            nodes = [f"{p}::test_x" for p in files]
+            (shards / runner / f"ids-{i}.json").write_text(json.dumps(
+                {"index": i, "count": 2, "all_total": len(nodes), "selected": nodes, "platform": platform,
+                 "files": files}), encoding="utf-8")
+            (shards / runner / f"status-{i}.txt").write_text("success\n", encoding="utf-8")
+
+    def api(path):
+        assert "/repos/o/r/actions/runs/7/jobs?per_page=100&page=" in path
+        page = int(path.rpartition("=")[2])
+        return {"jobs": jobs[100 * (page - 1):100 * page]}
+    monkeypatch.setattr(mp.tests_since, "_api", api)
+    summary = tmp_path / "summary.md"
+    for name, value in {"GITHUB_RUN_ID": "7", "GITHUB_REPOSITORY": "o/r", "GITHUB_SERVER_URL": "https://github.example",
+                        "GITHUB_STEP_SUMMARY": str(summary)}.items():
+        monkeypatch.setenv(name, value)
+
+    def run(shard="success", full_ci="false", results=GREEN_UNLABELLED, **ended):
+        for (runner, i), conclusion in ended.get("jobs", {}).items():
+            next(j for j in jobs if f"({runner}, shard {i}/" in j["name"])["conclusion"] = conclusion
+        given = {**results, "python-pr-gate-shard": shard}
+        status = mp.main(["--full-ci", full_ci, "--mutation-modules", "[]", "--files", "docs/architecture.md",
+                          "--scope", json.dumps(SCOPE), "--plan", str(plan), "--shards", str(shards),
+                          *(a for job, res in given.items() for a in ("--result", f"{job}={res}"))])
+        return status, summary.read_text(encoding="utf-8").splitlines()
+    run.plan, run.shards = plan, shards
+    return run
+
+
+def _red(gate, runner="windows-latest", index=2):
+    """The files of a shard with two failed tests; their ids."""
+    failed = [f"{_FILES[1]}::test_x", f"{_FILES[3]}::test_x"]
+    (gate.shards / runner / f"status-{index}.txt").write_text("failure\n", encoding="utf-8")
+    (gate.shards / runner / f"results-{index}.jsonl").write_text(
+        "".join(json.dumps(entry) + "\n" for entry in ([failed[1], "failed"], [failed[0], "failed"], {"exit": 1})),
+        encoding="utf-8")
+    return failed
+
+
+def test_a_plan_whose_shards_are_all_there_and_green_passes(gate):
+    status, lines = gate()
+    assert status == 0 and lines[0] == "### Merge policy"
+    assert sum("2 shards ran 76 tests, each exactly once" in line for line in lines) == 2
+
+
+def test_the_first_line_names_the_red_shard_its_failed_tests_and_its_job(gate):
+    failed = _red(gate)
+    status, lines = gate("failure", jobs={("windows-latest", 2): "failure"})
+    assert status == 1
+    assert lines[0] == f"**FAIL**: Windows, shard 2 of 2: {failed[0]} and 1 more ([job]({_JOB}windows-latest/2))"
+    assert "- python-pr-gate-shard: failure" in lines
+
+
+@pytest.mark.parametrize("earlier", ["red", "green", "none"])
+def test_a_cancelled_shard_says_how_it_ended_last_whatever_an_earlier_attempt_left(gate, earlier):
+    if earlier == "red":
+        _red(gate)
+    elif earlier == "none":
+        for path in (gate.shards / "windows-latest").glob("*-2.*"):
+            path.unlink()
+    status, lines = gate("cancelled", jobs={("windows-latest", 2): "cancelled"})
+    assert status == 1
+    assert lines[0] == ("**FAIL**: Windows, shard 2 of 2: ended cancelled, no failed test recorded "
+                        f"([job]({_JOB}windows-latest/2))")
+    assert not any("'failure'" in line for line in lines), "the file of the earlier attempt is not quoted"
+
+
+def test_without_an_answer_from_github_the_verdict_is_the_same_and_the_link_goes_to_the_run(mp, gate, monkeypatch):
+    def down(path):
+        raise OSError("no answer")
+    monkeypatch.setattr(mp.tests_since, "_api", down)
+    failed = _red(gate)
+    status, lines = gate("failure")
+    assert status == 1
+    assert lines[0].endswith(f"{failed[0]} and 1 more ([job](https://github.example/o/r/actions/runs/7))")
+
+
+@pytest.mark.parametrize("runner", sorted(_RUNNERS.values()))
+@pytest.mark.parametrize("gone", ["*-2.*", "*"], ids=["one shard", "the whole system"])
+def test_a_shard_the_plan_asks_for_and_that_did_not_arrive_is_red(gate, runner, gone):
+    for path in (gate.shards / runner).glob(gone):
+        path.unlink()
+    status, lines = gate()
+    arrived = "[1]" if gone == "*-2.*" else "[]"
+    assert status == 1 and f"- {runner}: expected shards 1..2, got {arrived}" in lines
+
+
+@pytest.mark.parametrize("text", [None, "", "{", "[]", '{"mode": "nothing", "paths": [], "count": 1}'],
+                         ids=["missing", "empty", "torn", "no object", "nothing without a reason"])
+def test_a_plan_that_is_missing_or_does_not_say_why_it_has_no_test_is_red(gate, text):
+    gate.plan.unlink()
+    if text is not None:
+        gate.plan.write_text(text, encoding="utf-8")
+    status, lines = gate("skipped")
+    assert status == 1 and lines[0].startswith("**FAIL**: the plan ")
+
+
+@pytest.mark.parametrize("shard", ["skipped", "failure"])
+def test_a_plan_without_a_test_passes_with_its_reason_and_no_shard(gate, shard):
+    _nothing(gate.plan.parent)
+    for path in gate.shards.glob("*/*"):
+        path.unlink()
+    status, lines = gate(shard)
+    assert status == (0 if shard == "skipped" else 1)
+    assert "- ubuntu-latest: no test file is selected: docs only" in lines
+
+
+def test_the_label_alone_says_that_there_are_no_shards(gate):
+    gate.plan.unlink()
+    for path in gate.shards.glob("*/*"):
+        path.unlink()
+    assert gate("skipped", "true", GREEN_LABELLED)[0] == 0
+    status, lines = gate("skipped")
+    assert status == 1 and "- python-pr-gate-shard: skipped (the plan has tests to run)" in lines
 
 
 # --- the ci.yml job ----------------------------------------------------------
@@ -614,7 +772,7 @@ def test_the_merge_policy_job_cannot_be_skipped_green():
     job = ci["jobs"]["merge-policy"]
     assert _merge_policy_names(job["name"]) == ("merge-policy", "merge-policy (pull_request runs only)")
     assert sorted(job["needs"]) == ["gui-tests", "lint", "mutation-scope", "mutation-test", "optional-stacks",
-                                    "proxy-tests", "python-pr-gate", "python-pr-gate-windows", "test", "voice-stack"]
+                                    "proxy-tests", "python-pr-gate-plan", "python-pr-gate-shard", "test", "voice-stack"]
     cond = _norm(job["if"])
     assert "!cancelled()" in cond or "always()" in cond, (
         "without a status function success() is implied and a failed or skipped needed job "
@@ -646,6 +804,7 @@ def test_the_merge_policy_job_feeds_the_script_every_needed_result_and_the_label
         assert env[var] == "${{ needs.%s.result }}" % needed
         assert f'--result "{needed}=${var}"' in cmd
     assert '--full-ci "$FULL_CI"' in cmd
+    assert env["GITHUB_TOKEN"] == "${{ github.token }}", "the links to the shard jobs"
     assert env["MUTATION_MODULES"] == "${{ needs.mutation-scope.outputs.modules }}"
     assert '--mutation-modules "$MUTATION_MODULES"' in cmd
     assert env["SCOPE"] == "${{ needs.mutation-scope.outputs.decisions }}" and '--scope "$SCOPE"' in cmd
@@ -656,8 +815,7 @@ def test_the_merge_policy_job_feeds_the_script_every_needed_result_and_the_label
 def test_the_jobs_the_policy_needs_still_exist_with_their_gating():
     ci = _load_workflow(_CI)
     assert "full-ci" in ci["jobs"]["test"]["if"]
-    assert "full-ci" in ci["jobs"]["python-pr-gate"]["if"]
-    assert "full-ci" in ci["jobs"]["python-pr-gate-windows"]["if"]
+    assert "full-ci" in ci["jobs"]["python-pr-gate-plan"]["if"]
     gated = "!cancelled() && needs.changes.outputs.run != 'false' && "
     for name in ("lint", "gui-tests"):
         assert _norm(ci["jobs"][name]["if"]).startswith(
