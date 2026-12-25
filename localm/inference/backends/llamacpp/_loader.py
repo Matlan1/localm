@@ -793,7 +793,6 @@ def compute_backends_available() -> bool:
 # runtime actually provisioned rather than add a constant here.
 GGML_DEV_TYPE_CPU = 0
 GGML_DEV_TYPE_GPU = 1
-GGML_DEV_TYPE_ACCEL = 3
 
 
 def _ggml_dev_handles() -> list[ctypes.CDLL]:
@@ -1266,15 +1265,16 @@ def _resolve_gpu_memory():
     # Exactly one GPU is an unambiguous device to budget against. Zero GPUs (a
     # cpu build) or two or more answer None; the caller reads the device of a
     # load that runs on one of them through discover.load_device_memory_isolated.
-    # An accelerator (BLAS) has no memory of its own to report.
-    if len(gpus) != 1 or int(type_fn(gpus[0])) == GGML_DEV_TYPE_ACCEL:
+    if len(gpus) != 1:
         return None
-    return (gpus[0], mem_fn)
+    return (gpus[0], mem_fn, int(type_fn(gpus[0])) == GGML_DEV_TYPE_GPU)
 
 
 # What gpu_memory answers for a GPU device that reports 0 of 0 bytes: the runtime
 # sees the card and cannot open it (no video memory left, or its driver fails).
 NO_ROOM = (0, 0)
+# The probe daemon's refusal to measure a load on such a card.
+NO_ROOM_REASON = "the graphics card has no room for a reading"
 
 
 def gpu_memory() -> Optional[tuple]:
@@ -1313,7 +1313,7 @@ def gpu_memory() -> Optional[tuple]:
         _gpu_mem_cache = _resolve_gpu_memory() or False
     if not _gpu_mem_cache:
         return None
-    dev, mem_fn = _gpu_mem_cache
+    dev, mem_fn, *a_gpu = _gpu_mem_cache
     free = ctypes.c_size_t(0)
     total = ctypes.c_size_t(0)
     try:
@@ -1321,7 +1321,8 @@ def gpu_memory() -> Optional[tuple]:
     except Exception:
         return None
     if total.value <= 0:
-        return NO_ROOM if free.value == 0 else None
+        # An accelerator such as BLAS has no memory and reports 0 of 0 too.
+        return NO_ROOM if free.value == 0 and a_gpu == [True] else None
     return (int(free.value), int(total.value))
 
 

@@ -175,10 +175,6 @@ def read(params: dict, n_ctx: int, *, fetch: Optional[Callable] = None
     default = fetch is None
     if default:
         from . import _loader
-        # A reading needs a context on the card, which ends the probe daemon
-        # where there is no room for one. Nothing is remembered: asked again.
-        if _loader.gpu_memory_isolated() == _loader.NO_ROOM:
-            return None, "the graphics card has no room for a reading"
         fetch = _loader.breakdown_isolated
     started = time.monotonic()
     answer = fetch(dict(params, n_ctx=int(n_ctx), n_ctx_max=int(n_ctx)), [int(n_ctx)])
@@ -190,6 +186,8 @@ def read(params: dict, n_ctx: int, *, fetch: Optional[Callable] = None
         if default:
             from . import _loader
             reason = _loader.last_probe_error()
+            if reason == _loader.NO_ROOM_REASON:
+                return None, reason          # not remembered: room may be back by then
         return _failed(key, reason or "the runtime probe gave no answer")
     figures = answer["read"].get(int(n_ctx))
     if figures is None:

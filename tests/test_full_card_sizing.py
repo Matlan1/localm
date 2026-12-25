@@ -83,15 +83,6 @@ def test_a_card_that_answers_zero_of_zero_takes_no_layer(tmp_path, card, capsys)
     assert b.held_by is None
 
 
-def test_no_breakdown_is_asked_of_a_card_with_no_room(tmp_path, card):
-    b = _backend(tmp_path)
-
-    b._effective_gpu_layers()
-    assert b.gpu_offload_needs() is not None
-
-    assert card.breakdowns == []
-
-
 def test_the_other_localm_that_holds_the_card_is_named(tmp_path, card, capsys):
     card.peers = [_peer()]
     b = _backend(tmp_path)
@@ -144,63 +135,60 @@ def test_no_room_forgets_an_earlier_video_memory_budget(tmp_path, card):
     assert GgufBackend._idle_cap_thread.note is None
 
 
-@pytest.mark.parametrize("kind, expected", [
-    (_loader.GGML_DEV_TYPE_GPU, True),
-    (_loader.GGML_DEV_TYPE_ACCEL, False),
-])
-def test_an_accelerator_alone_is_no_graphics_card(monkeypatch, kind, expected):
+def _one_device(monkeypatch, kind, free, total):
+    """The runtime with one non-CPU device of ggml type *kind*."""
+    def reads(device, free_out, total_out):
+        ctypes.cast(free_out, ctypes.POINTER(ctypes.c_size_t))[0] = free
+        ctypes.cast(total_out, ctypes.POINTER(ctypes.c_size_t))[0] = total
+
     def function(result):
         def call(*args):
             return result
         return call
 
     fakes = {"ggml_backend_dev_count": function(1), "ggml_backend_dev_get": function(7),
-             "ggml_backend_dev_type": function(kind),
-             "ggml_backend_dev_memory": function(None)}
+             "ggml_backend_dev_type": function(kind), "ggml_backend_dev_memory": reads}
     monkeypatch.setattr(_loader, "_ggml_dev_handles", lambda: [])
     monkeypatch.setattr(_loader, "_ggml_sym", lambda handles, name: fakes[name])
-
-    assert (_loader._resolve_gpu_memory() is not None) is expected
-
-
-@pytest.mark.parametrize("free, total, expected", [
-    (0, 0, _loader.NO_ROOM),
-    (5, 0, None),
-    (3, 8, (3, 8)),
-])
-def test_what_the_runtime_answers_for_its_one_gpu(monkeypatch, free, total, expected):
-    def reads(device, free_out, total_out):
-        ctypes.cast(free_out, ctypes.POINTER(ctypes.c_size_t))[0] = free
-        ctypes.cast(total_out, ctypes.POINTER(ctypes.c_size_t))[0] = total
     monkeypatch.setattr(_loader, "_loaded_lib", object())
-    monkeypatch.setattr(_loader, "_gpu_mem_cache", (None, reads))
+    monkeypatch.setattr(_loader, "_gpu_mem_cache", None)
+
+
+@pytest.mark.parametrize("kind, free, total, expected", [
+    (1, 0, 0, _loader.NO_ROOM),
+    (1, 5, 0, None),
+    (1, 3, 8, (3, 8)),
+    (2, 0, 0, None),     # an accelerator on an older runtime, or an integrated GPU
+    (3, 0, 0, None),     # an accelerator
+])
+def test_what_the_runtime_answers_for_its_one_device(monkeypatch, kind, free, total, expected):
+    _one_device(monkeypatch, kind, free, total)
 
     assert _loader.gpu_memory() == expected
 
 
-def test_a_reading_refused_for_no_room_is_asked_again_once_there_is_room(tmp_path, card):
+def test_the_probe_daemon_measures_nothing_on_a_card_with_no_room(tmp_path, monkeypatch):
+    from tests.test_measured_sizing import _daemon, _request
+    monkeypatch.setattr(_loader, "gpu_memory", lambda: _loader.NO_ROOM)
+    f = tmp_path / "m.gguf"
+    f.write_bytes(b"\0" * 64)
+
+    replies, workers = _daemon(monkeypatch, [_request(f, [8])])
+
+    assert replies == ["ERR " + _loader.NO_ROOM_REASON]
+    assert workers == []
+
+
+def test_a_reading_refused_for_no_room_is_asked_again_at_once(tmp_path, card, monkeypatch):
+    monkeypatch.setattr(_loader, "last_probe_error", lambda: _loader.NO_ROOM_REASON)
     f = tmp_path / "m.gguf"
     f.write_bytes(b"\0" * 64)
     params = {"model_path": str(f), "n_gpu_layers": 99, "n_cpu_moe": 0}
 
-    figures, why = _measured.read(params, 4096)
-    assert figures is None and "no room" in why
-    assert card.breakdowns == []
+    for _ in range(2):
+        assert _measured.read(params, 4096) == (None, _loader.NO_ROOM_REASON)
 
-    card.probe = (8 * GB, 12 * GB)
-    _measured.read(params, 4096)
-
-    assert len(card.breakdowns) == 1
-
-
-def test_figures_already_read_are_used_on_a_card_with_no_room(tmp_path, card):
-    f = tmp_path / "m.gguf"
-    f.write_bytes(b"\0" * 64)
-    params = {"model_path": str(f), "n_gpu_layers": 99, "n_cpu_moe": 0}
-    kept = _measured.Measured(3, 2, 1, 0)
-    _measured._KEPT[_measured._key(params, 4096)] = kept
-
-    assert _measured.read(params, 4096) == (kept, "")
+    assert len(card.breakdowns) == 2
 
 
 @pytest.mark.parametrize("offloaded, expected", [
