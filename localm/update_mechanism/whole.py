@@ -227,8 +227,14 @@ def pytorch(root, tree, F, uv, benv, env, update_id):
     """PyTorch and what is around it, by the commands of the new version's setup."""
     marker = next(root.glob("runtime/**/.localm-backend"), None); backend = marker.read_text(encoding="utf-8").split()[0] if marker else "cpu"
     own = steps_update.child_env(env, tree, os.environ["LOCALM_HOME"], update_id); hw = [str(python_in(F)), "-P", "-m", "localm.hwdetect"]
-    spec = run(root, "torch-args", [*hw, "torch-args", backend], cwd=tree, env=own).strip().splitlines()[-1:]; log(root, f"PyTorch for {backend}: {spec}")
-    if not spec: raise No(f"the new version names no PyTorch for {backend}")
+    have = names(site_of(root / ".venv"))["torch"].name[len("torch-"):-len(".dist-info")]; label = have.partition("+")[2]
+    family = next((b for mark, b in (("cu", "cuda"), ("xpu", "sycl"), ("rocm", "hip")) if label.startswith(mark)), "")
+    for asked in dict.fromkeys((backend, family)):                     # no card shows now: the family that is there stays
+        spec = run(root, "torch-args", [*hw, "torch-args", asked], cwd=tree, env=own).strip().splitlines()[-1:] if asked else []
+        log(root, f"PyTorch {have}; for {asked or 'its family'}: {spec}")
+        if spec: break
+    else: spec = [f"torch=={have} torchvision"] if not label or label == "cpu" else []
+    if not spec: raise No(f"the new version names no PyTorch for {backend} or {label}")
     pip = [uv, "pip", "install", "--no-config", "-p", F]; around = ["-r", "pyproject.toml", "--extra", "hf", "--extra", "audio"]; pins, coupled = F / "localm-torch-pins.txt", F / "localm-torch-coupled.txt"
     if spec[0] == "-e .[gpu]": run(root, "PyTorch", [*pip, "-r", "pyproject.toml", "--extra", "gpu", "--extra", "audio"], cwd=tree, env=benv); return
     run(root, "PyTorch", [*pip, *shlex.split(spec[0])], cwd=tree, env=benv)
@@ -349,6 +355,13 @@ def spawn(root, *more, env=None):
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **FLAGS)
 
 
+def start_again(root, st, env):
+    """The person waits and LocaLM is closed: the version that is there starts, whatever went wrong."""
+    if st["mode"] != "window" or not st["relaunch"] or servers(root, st["home"]): return
+    st["mode"] = "meanwhile"; save(nxt(root) / "state.json", st); log(root, "the version that is there starts again")
+    subprocess.Popen(st["relaunch"], cwd=st.get("cwd") or str(root), env={**env, "LOCALM_HOME": st["home"]}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **FLAGS)
+
+
 def fetch(root, again=False):
     if again == "later": time.sleep(60)
     root = Path(root); n = nxt(root); fd = open(root / ".localm-update/next.lock", "a+b")
@@ -368,6 +381,7 @@ def fetch(root, again=False):
     env, uv, update_id = restoring.environment(root), restoring.find_uv(root), uuid.uuid4().hex
     try:
         with steps.Work(root, update_id) as mine:
+            if there(root.parent / "nobuild"): (root.parent / "nobuild").unlink(); raise No("the build fails, on purpose")
             if not st.get("complete"): cut(root, "building"); build(root, st, env, uv, update_id)
             parts(root, st, env, uv, update_id)
             quiet = 0
@@ -389,7 +403,7 @@ def fetch(root, again=False):
         if code == 2: log(root, "tries again later"); fd.close(); spawn(root, "later")
         return code
     except (No, *steps.STEP_ERRORS, OSError, ValueError, KeyError) as e:
-        log(root, f"NOT DONE: {type(e).__name__}: {e}"); return 1
+        log(root, f"NOT DONE: {type(e).__name__}: {e}"); start_again(root, st, env); return 1
 
 
 def line_of(root, entry):
