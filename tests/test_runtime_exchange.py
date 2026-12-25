@@ -404,3 +404,38 @@ def test_a_reply_driven_by_a_plugin_is_not_held_back_and_only_while_it_runs():
     with hs.driving_engine(engine):
         assert hs._answering_here.get() is True
     assert hs._answering_here.get() is False
+
+
+def test_a_background_pass_does_not_hold_the_exchange(server):
+    from localm.inference import background_generation as bg
+    server.busy, stop, ended = False, threading.Event(), []
+
+    def stream(messages, **k):
+        while not stop.wait(0.05):
+            yield "word "
+    engine = types.SimpleNamespace(loaded=True, display_name="chat-model", active_requests=0,
+                                   unloading=False, chat_stream=stream)
+    hs._engines["chat-model"] = engine
+
+    def background():
+        try:
+            with hs.driving_engine(engine):
+                bg.background_complete(engine, "p", yield_to_foreground=True)
+            ended.append("ran on")
+        except bg.BackgroundYield:
+            ended.append("gave way")
+    running = threading.Thread(target=background, daemon=True)
+    running.start()
+    exchange, job = runtime_exchange.Exchange(), _Job()
+    try:
+        deadline = time.monotonic() + 10
+        while not engine.active_requests and time.monotonic() < deadline:
+            time.sleep(0.01)
+        ready = threading.Thread(target=exchange.ready, args=(job,), daemon=True)
+        ready.start()
+        ready.join(10)
+        assert not ready.is_alive() and ended == ["gave way"]
+    finally:
+        stop.set()
+        running.join(10)
+        exchange.after(job, True)
