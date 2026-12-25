@@ -28,7 +28,7 @@ class Project:
         return name, before, text
 
     def edit(self, stopped=lambda: False, **files):
-        changes = [self._write(name.replace("__", "/").replace("_dot_", "."), text) for name, text in files.items()]
+        changes = [self._write(name if "." in name else name.replace("__", "/").replace("_dot_", "."), text) for name, text in files.items()]
         return self.left.after(self.root, changes, self.allowed, stopped)
 
     def places(self, means):
@@ -198,7 +198,7 @@ def test_an_import_and_a_use_in_the_file_itself_are_named(tmp_path):
                             "pkg/parallel.py": "from pkg.git import WORKTREE_SUBDIR\n\nprint(WORKTREE_SUBDIR)\n", "pkg/other.py": "X = 1\n"})
     said = at.edit(pkg__git_dot_py="PRIVATE_PATHS = ('a',)\n\n\ndef path():\n    return WORKTREE_SUBDIR\n")
     assert "`WORKTREE_SUBDIR` is no longer declared in pkg/git.py" in said and "other.py" not in said
-    assert at.places(NAMES) == [("pkg/git.py", 5), ("pkg/parallel.py", 1)] and at.places(MAY) == [("pkg/parallel.py", 3)]
+    assert at.places(NAMES) == [("pkg/git.py", 5), ("pkg/parallel.py", 1), ("pkg/parallel.py", 3)] and at.places(MAY) == []
 
 
 def test_every_way_to_reach_a_python_module_counts(tmp_path):
@@ -257,6 +257,7 @@ HEADER = "#pragma once\nclass Cart {\npublic:\n  int total() { return 1; }\n};\n
     ({"Cart.java": JAVA}, {"Cart_dot_java": JAVA.replace("private int total", "private int sum").replace("this.total", "this.sum")}),
     ({"cart.py": "class Cart:\n    def total(self): pass\n    def add(self, total): return dict(total=total)\n"},
      {"cart_dot_py": "class Cart:\n    def subtotal(self): pass\n    def add(self, total): return dict(total=total)\n"}),
+    ({"m.py": "def total(): pass\ndef make(**k): pass\nmake(total=1)\n"}, {"m_dot_py": "def whole(): pass\ndef make(**k): pass\nmake(total=1)\n"}),
     ({"cart.py": PYTHON, "base.py": "class Base:\n    def total(self): pass\n", "u.py": "from cart import Cart\nCart().total()\n"},
      {"cart_dot_py": "class Cart(Base):\n    def twice(self): return self.total()\n"}),
     ({"utils.py": "def slug(): pass\nK = 1\n", "lib/string_utils.py": "", "page.py": "from lib.string_utils import slug\nslug()\n"}, {"utils_dot_py": "K = 1\n"}),
@@ -273,7 +274,7 @@ HEADER = "#pragma once\nclass Cart {\npublic:\n  int total() { return 1; }\n};\n
     ({"cart.rb": "class Cart\n  def total; 1; end\n  def sum; 1; end\nend\n", "u.rb": "Cart.new.total\n"},
      {"cart_dot_rb": "class Cart\n  def sum; 1; end\n  alias_method :total, :sum\nend\n"}),
     ({"a.js": "export function tax() {}\n", "b.js": "import * as a from './a';\na.tax(1);\n"}, {"a_dot_js": "export const { tax } = make();\n"}),
-], ids=["a parameter with the name", "the name of an argument", "the class above has it", "the end of another module's name", "a shorter module",
+], ids=["a parameter with the name", "the name of an argument", "the name of an argument outside of a function", "the class above has it", "the end of another module's name", "a shorter module",
         "a longer module", "handed on from the old place", "handed on, with a comment", "handed on in TypeScript, with a comment", "an attribute now", "an alias now", "taken out of an object now"])
 def test_a_place_that_is_right_is_never_named(tmp_path, files, edit):
     at = Project(tmp_path, files)
@@ -289,7 +290,7 @@ def test_a_text_that_spells_out_the_old_place_is_named_after_a_move(tmp_path):
 
 def test_a_module_that_became_a_package_leaves_its_imports_right(tmp_path):
     at = Project(tmp_path, {"utils.py": "def price(): pass\n", "u.py": "from utils import price\nprice()\n"})
-    at.edit(utils____init___dot_py="from .price import price\n", utils__price_dot_py="def price(): pass\n")
+    at.edit(**{"utils/__init__.py": "from .price import price\n", "utils/price.py": "def price(): pass\n"})
     assert at.edit(utils_dot_py="") == "" and at.places(NAMES) == []
 
 
@@ -371,13 +372,11 @@ def test_of_many_names_a_few_are_spoken_of(tmp_path):
     defs = "".join(f"def old_{i}(): pass\n" for i in range(100))
     at = Project(tmp_path, {"lib.py": defs, "u.py": "import lib\n" + "".join(f"lib.old_{i}()\n" for i in range(100))})
     said = at.edit(lib_dot_py=defs.replace("old_", "new_"))
-    assert said.count("is no longer") == 8 and "52 more names went or changed" in said and len(said) < 2500
+    assert said.count("is no longer") == 8 and "92 more names went or changed" in said and len(said) < 2500
 
 
 def test_a_name_with_other_letters_and_a_file_without_letters(tmp_path):
     at = Project(tmp_path, {"b.py": "class Bericht:\n    def \u00dcbersicht(self): pass\n", "u.py": "from b import Bericht\nBericht.\u00dcbersicht\n",
                             "_.js": "export function row() {}\n", "v.js": "import { row } from './_';\n"})
-    at.edit(b_dot_py="class Bericht:\n    def Liste(self): pass\n", __dot_js="export function line() {}\n")
-    assert at.places(NAMES) == [("u.py", 2)]
-    changes = [("_.js", "export function row() {}\n", "export function line() {}\n")]
-    assert "v.js:1" in at.left.after(tmp_path, changes, None, lambda: False)
+    at.edit(**{"b.py": "class Bericht:\n    def Liste(self): pass\n", "_.js": "export function line() {}\n"})
+    assert at.places(NAMES) == [("u.py", 2), ("v.js", 1)]

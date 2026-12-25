@@ -164,7 +164,7 @@ def gone(path: str, before: str, after: str, late: Callable[[], bool]) -> Option
     found: dict[str, Gone] = {}
     for owner, name, head in had[0] - now[0]:
         sets = _SETS.get(key)
-        if (left[name] <= 0 or name == owner or name.startswith("__") or name in found or _TEST.match(name) and _TEST.search(Path(path).stem)
+        if (left[name] <= 0 or now[0][owner, name, head] or name == owner or name.startswith("__") or name in found or _TEST.match(name) and _TEST.search(Path(path).stem)
                 or not owner and name in taken or sets and re.search(sets.replace("@@", "\0").replace("@", re.escape(name)).replace("\0", f"@{re.escape(name)}"), after, re.M)):
             continue
         labels = {owner, *(fresh_classes if owner not in now[2] and len(fresh_classes) == 1 else [])} if owner else _spaces(data) or {Path(path).stem}
