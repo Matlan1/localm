@@ -5164,6 +5164,7 @@
   "said.noHearing": "LocaLM hat unter Ihren Modellen keines gefunden, das Ton anhören kann.",
   "said.civitai": "CivitAI hat den Download abgelehnt. Er braucht einen CivitAI-API-Schlüssel, der Zugriff darauf hat.",
   "said.notAllowed": "{name} steht nicht bei den erlaubten Domains.",
+  "said.engineMissing": "LocaLM kann gerade keine Bilder und Videos erstellen.",
   "said.engineAgain": "Die Engine für Bilder und Videos ist beschädigt. Es fehlen oder sind unvollständig: {files}. LocaLM lädt sie noch einmal herunter.",
   "said.engineBusy": "Die Engine für Bilder und Videos ist beschädigt, aber ein anderer Job benutzt sie gerade. Starten Sie diesen Job noch einmal, wenn der andere fertig ist.",
   "said.engineGone": "Die Engine für Bilder und Videos ist wieder beschädigt, obwohl LocaLM sie gerade neu heruntergeladen hatte. Es fehlen oder sind unvollständig: {files}. Vielleicht hat ein Virenscanner die Dateien entfernt. Nach einem Neustart versucht LocaLM es noch einmal.",

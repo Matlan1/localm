@@ -5560,6 +5560,7 @@ export const I18N_EN = {
   "said.noHearing": "LocaLM found no model among yours that can listen to audio.",
   "said.civitai": "CivitAI refused the download. It needs a CivitAI API key that has access to it.",
   "said.notAllowed": "{name} is not among the allowed domains.",
+  "said.engineMissing": "LocaLM cannot make pictures and videos at the moment.",
   "said.engineAgain": "The engine for pictures and videos is damaged. Missing or incomplete: {files}. LocaLM is downloading it again.",
   "said.engineBusy": "The engine for pictures and videos is damaged, but another job is using it. Start this job again when the other one has finished.",
   "said.engineGone": "The engine for pictures and videos is damaged again, although LocaLM had just downloaded it. Missing or incomplete: {files}. A virus scanner may have removed the files. After a restart, LocaLM tries once more.",

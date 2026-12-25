@@ -347,8 +347,10 @@ def _carry_over(old: Path, new: Path, *, clean: bool) -> None:
     did not install under its name, one that took the place of an installed file as ``<name>.own``,
     and with *clean* every library so. Raises :class:`ProvisionError` when one cannot be copied."""
     listed = (_read_json(old / MARKER) or {}).get("files")
+    if not isinstance(listed, dict):
+        return
     try:
-        for name, have in (_files(old) if isinstance(listed, dict) else {}).items():
+        for name, have in _files(old).items():
             was = listed.get(name)
             if was is not None and (have == was or _harmed(have, was)):
                 continue
@@ -737,8 +739,7 @@ def _repair(choice: str, say: Progress, probe) -> Optional[Runtime]:
     says why. None in every other case. Caller must hold ``_repair_lock``."""
     order = [choice] if choice != "auto" else [recommended_backend(), "vulkan", "cpu"]
     backend = next((b for b in dict.fromkeys(order) if installed(b) or damaged(b)), None)
-    lost = damaged(backend) if backend else ()
-    if not lost:
+    if backend is None or not (lost := damaged(backend)):
         return None
     from . import shared
     names = ", ".join(lost)
@@ -746,10 +747,10 @@ def _repair(choice: str, say: Progress, probe) -> Optional[Runtime]:
     if before is not None and before[0] == lost:
         why = before[1]
     elif shared.free_if_idle() is None:   # its files cannot be replaced while a job uses them
-        raise ProvisionError(f"The {RUNTIME_LABEL} is damaged (missing or incomplete: {names}) and in use, so "
+        raise ProvisionError(f"The native image and video runtime is damaged (missing or incomplete: {names}) and in use, so "
                              "localm cannot replace it now. Start this job again when the other one has ended.")
     else:
-        say(f"The {RUNTIME_LABEL} is damaged (missing or incomplete: {names}); localm downloads it again.")
+        say(f"The native image and video runtime is damaged (missing or incomplete: {names}); localm downloads it again.")
         try:
             install(backend, on_progress=say, probe=probe)
         except Exception as e:  # noqa: BLE001
@@ -758,7 +759,7 @@ def _repair(choice: str, say: Progress, probe) -> Optional[Runtime]:
                 why = f"{why.rstrip('.')}. After a restart localm tries once more."
                 _repaired[backend] = (lost, why)
         else:
-            _repaired[backend] = (lost, f"The {RUNTIME_LABEL} is damaged again (missing or incomplete: {names}), "
+            _repaired[backend] = (lost, f"The native image and video runtime is damaged again (missing or incomplete: {names}), "
                                   "although localm had downloaded it again. A virus scanner may have removed the "
                                   "files. After a restart localm tries once more.")
             return None

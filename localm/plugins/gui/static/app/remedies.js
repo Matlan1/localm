@@ -349,12 +349,13 @@ export const REMEDIES = {
       "CivitAI refused {any} (HTTP {any}): it needs a CivitAI API key with access to it"] },
     { "to": "said.notAllowed", "says": [
       "'{name}' is not on the allow list (net_allow)"] },
+    { "to": "said.engineMissing", "says": [
+      "The native {type} runtime is not available"] },
     { "to": "said.engineAgain", "says": [
       "The native image and video runtime is damaged (missing or incomplete: {files}); localm downloads it again"] },
     { "to": "said.engineBusy", "says": [
-      "The native {type} runtime is not available: The native image and video runtime is damaged (missing or incomplete: {files}) and in use, so localm cannot replace it now. Start this job again when the other one has ended"] },
+      "The native image and video runtime is damaged (missing or incomplete: {files}) and in use, so localm cannot replace it now. Start this job again when the other one has ended"] },
     { "to": "said.engineGone", "says": [
-      "The native {type} runtime is not available: The native image and video runtime is damaged again (missing or incomplete: {files}), although localm had downloaded it again. A virus scanner may have removed the files. After a restart localm tries once more",
       "The native image and video runtime is damaged again (missing or incomplete: {files}), although localm had downloaded it again. A virus scanner may have removed the files. After a restart localm tries once more"] },
     { "to": "said.noImageModel", "says": [
       "No native image model is set up"] },
