@@ -72,6 +72,42 @@ def _wrapper(cwd: Path, name: str) -> Optional[str]:
     return None
 
 
+def wrapped_tools(root: Path, wrapper: str) -> list[Path]:
+    """The folders of the build tool that *wrapper* (``gradlew``, ``mvnw``) starts by its settings file in *root*, empty
+    when it was not downloaded."""
+    gradle = wrapper == "gradlew"
+    text = _read(root / ("gradle/wrapper/gradle-wrapper.properties" if gradle else ".mvn/wrapper/maven-wrapper.properties"))
+    said = dict(re.findall(r"^[ \t]*(\w+)[ \t]*[=:][ \t]*(\S+)", text, re.M))
+    archive = said.get("distributionUrl", "").rsplit("/", 1)[-1]
+    variable, folder = ("GRADLE_USER_HOME", ".gradle") if gradle else ("MAVEN_USER_HOME", ".m2")
+    base = root if said.get("distributionBase") == "PROJECT" else Path(os.environ.get(variable) or Path.home() / folder)
+    kept, name = base / said.get("distributionPath", "wrapper/dists"), archive.rpartition(".")[0]
+    if not name:
+        return []
+    if gradle:
+        return [done.parent for done in (kept / name).glob(f"*/{archive}.ok")]
+    return [program.parent.parent for stem in sorted({name, name.removesuffix("-bin")}) for below in ("", "/*")
+            for program in (kept / stem).glob(f"*{below}/bin/mvn*")]
+
+
+def offline_build(cwd: Path, kind: str) -> Optional[list[str]]:
+    """The start of a *kind* (``gradle`` or ``maven``) command that only checks and downloads nothing, None without the
+    program: the version of the project's wrapper script, without such a script the one on PATH. Raises
+    :class:`NotRunnable` when the script would have to download it."""
+    program, script = ("gradle", "gradlew") if kind == "gradle" else ("mvn", "mvnw")
+    exe = _which(program, cwd)
+    if _wrapper(cwd, script):
+        ends = (".cmd", ".bat") if sys.platform == "win32" else ("",)
+        exe = next((str(path) for folder in wrapped_tools(cwd, script) for deep in ("", "*/") for end in ends
+                    for path in folder.glob(f"{deep}bin/{program}{end}")), None)
+        if exe is None:
+            raise NotRunnable(f"{script} would have to download {kind.capitalize()} first")
+    guard = Path(languages.__file__).with_name("only_checks.gradle")
+    options = ("--no-daemon", "--continue", "--console=plain", "--init-script", str(guard),
+               f"-Pkotlin.project.persistent.dir={cwd / 'build' / 'kotlin'}") if kind == "gradle" else ("-B", "-ntp", "-fae")
+    return [exe, *next(tool.offline for tool in languages.TEST_TOOLS if tool.name == kind), *options] if exe else None
+
+
 def _java_env(ctx: Optional[LanguageContext], cwd: Path) -> dict:
     """``JAVA_HOME`` for the user's java/javac toolchain path, else {}."""
     if ctx is None:

@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Ends a build before its first task when one of its tasks changes files of the project: one that is known for it, one
+// named like a formatter that reads or writes files outside of the build folders or declares neither, or any that writes
+// outside of them.
+// No task corrects what it finds.
+gradle.taskGraph.whenReady { graph ->
+    def known = /(?i)spotless.*apply|ktlint.*format|runKtlintFormat.*|(?:ktfmt|kotlinter|autostyle).*(?:format|apply).*|formatKotlin.*|googleJavaFormat|licenseFormat.*|updateLicen[sc]e.*|rewriteRun|fixGradleLint|lintFix.*/
+    def named = /(?i)(?!check|verify).*(?:apply|format|fix)(?:[A-Z].*)?/
+    def begins = /(?:format|apply|fix)(?:[A-Z].*)?/
+    graph.allTasks.each { task ->
+        def root = task.project.rootDir.toPath().normalize()
+        def builds = [task.project, task.project.rootProject].collect { it.layout.buildDirectory.get().asFile.toPath().normalize() }
+        def harmless = [*builds.findAll { !root.startsWith(it) && !task.project.projectDir.toPath().startsWith(it) },
+                        root.resolve('.gradle'), gradle.gradleUserHomeDir.toPath().normalize()]
+        def outside = { files -> files.files*.toPath()*.normalize().find { file -> !harmless.any { file.startsWith(it) } } }
+        def written = outside(task.outputs.files)
+        if (task.name ==~ known) {
+            throw new GradleException("the build runs ${task.path}, which changes files of the project")
+        }
+        if (written != null) {
+            throw new GradleException("the build runs ${task.path}, which writes ${written}, outside of the build folders")
+        }
+        if (task.name ==~ begins && !task.actions.empty && !task.inputs.hasInputs && !task.outputs.hasOutput) {
+            throw new GradleException("the build runs ${task.path}, which by its name could change files, and it does not say which")
+        }
+        if (task.name ==~ named) {
+            def read = task.inputs.files.files*.toPath()*.normalize().find { it.startsWith(root) && !harmless.any { place -> it.startsWith(place) } }
+            if (read != null) {
+                throw new GradleException("the build runs ${task.path}, which by its name could change ${read}")
+            }
+        }
+        if (task.hasProperty('autoCorrect')) {
+            task.autoCorrect = false
+        }
+    }
+}
