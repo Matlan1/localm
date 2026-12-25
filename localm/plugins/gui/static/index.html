@@ -188,7 +188,7 @@
                   title="Attach images, audio or documents (pdf, docx, txt, md, …)"
                   data-i18n-title="chat.attach"></button>
           <button class="attach" id="chat-mic" data-icon="mic"
-                  title="Dictate - click to record, click again to put your words in the box as text (needs the [voice] extra)"
+                  title="Dictate - click to record, click again to insert the transcript into the message box (needs the [voice] extra)"
                   data-i18n-title="chat.mic"></button>
           <button class="attach chat-camera" id="chat-camera" data-icon="camera"
                   title="Take a photo with the camera" data-i18n-title="chat.camera"></button>
@@ -255,7 +255,7 @@
         auto-approve. The coder works in one project folder; it can read, write, and run code.</div>
         <label for="setup-cwd" data-i18n="coder.setup.cwdLabel">Project directory</label>
         <div class="row">
-          <input type="text" id="setup-cwd" placeholder="path to your project" spellcheck="false" data-i18n-placeholder="coder.setup.cwdPlaceholder">
+          <input type="text" id="setup-cwd" placeholder="path to the project" spellcheck="false" data-i18n-placeholder="coder.setup.cwdPlaceholder">
           <button class="btn-secondary" id="setup-browse" title="Pick the project directory" data-i18n-title="coder.setup.browseTitle" data-i18n="coder.setup.browseBtn">browse…</button>
         </div>
         <div class="grid2">
@@ -506,7 +506,7 @@
         </div>
         <div class="card">
           <div class="card-head"><span class="ic cat-ic cat-blue" data-icon="models"></span>
-            <div class="card-head-text"><h3 data-i18n="models.table.title">Registered models</h3></div></div>
+            <div class="card-head-text"><h3 data-i18n="models.table.title">My models</h3></div></div>
           <div class="tab-nav" id="models-tab-nav">
             <button class="tab-btn active" data-type="all" data-i18n="models.tab.all">All</button>
             <button class="tab-btn" data-type="llm" data-i18n="models.tab.llm">LLMs</button>
@@ -541,9 +541,9 @@
                     data-i18n="models.remove.selected">Remove selected</button>
           </div>
           <div class="models-search-row">
-            <label for="models-search" class="models-search-label" data-i18n="models.search.label">Search your models</label>
+            <label for="models-search" class="models-search-label" data-i18n="models.search.label">Search my models</label>
             <input type="search" id="models-search" autocomplete="off" spellcheck="false"
-                   placeholder="Search your models…" data-i18n-placeholder="models.search.placeholder">
+                   placeholder="Search my models…" data-i18n-placeholder="models.search.placeholder">
             <button type="button" class="btn-secondary" id="models-search-clear" hidden
                     aria-label="Clear search" data-i18n-aria-label="models.search.clear"
                     data-i18n="models.search.clear">Clear search</button>
@@ -1215,7 +1215,7 @@
 
             <section class="card settings-section" id="sec-privacy-data" data-group="privacy" data-view-item="c:sec-privacy-data" data-sec-label="My data">
               <div class="card-head"><span class="ic cat-ic cat-green" data-icon="memory"></span>
-                <div class="card-head-text"><h3 data-i18n="settings.privacyData.title">Your data</h3></div></div>
+                <div class="card-head-text"><h3 data-i18n="settings.privacyData.title">My data</h3></div></div>
               <div class="sub" data-i18n="settings.privacyData.help">Erase every saved conversation: in this browser, and on the server too when the server keeps them. This cannot be undone. Memory facts, generated images, music and video, coder sessions and logs are not touched. In privacy mode the server's conversation store is closed, so conversations it kept earlier stay until you delete them with chat persistence on.</div>
               <div class="actions">
                 <!-- btn-danger: gui-design.md rule 3 reserves it for destructive
@@ -1307,7 +1307,7 @@
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="chat"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.feedback.title">Feedback</h3></div></div>
               <div class="sub" data-i18n="settings.feedback.help">Tell us what you think, or ask a question. Only your text, the localm version and any files you attach are included, with no diagnostics, log, settings or chat content. Before anything is sent you see the whole text and confirm it.</div>
-              <textarea id="feedback-text" rows="4" maxlength="50000" placeholder="Your feedback" aria-label="Feedback" data-i18n-aria-label="settings.feedback.title" data-i18n-placeholder="settings.feedback.placeholder"></textarea>
+              <textarea id="feedback-text" rows="4" maxlength="50000" placeholder="My feedback" aria-label="Feedback" data-i18n-aria-label="settings.feedback.title" data-i18n-placeholder="settings.feedback.placeholder"></textarea>
               <div id="feedback-attach" class="bug-attach">
                 <div class="actions">
                   <button type="button" class="btn-secondary" id="feedback-attach-pick" data-i18n="settings.bug.attach.pick">Attach files</button>
@@ -1348,7 +1348,7 @@
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="send"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.suggestion.title">Suggestion</h3></div></div>
               <div class="sub" data-i18n="settings.suggestion.help">Suggest an improvement or a new feature. Only your text, the localm version and any files you attach are included, with no diagnostics, log, settings or chat content. Before anything is sent you see the whole text and confirm it.</div>
-              <textarea id="suggestion-text" rows="4" maxlength="50000" placeholder="Your suggestion" aria-label="Suggestion" data-i18n-aria-label="settings.suggestion.title" data-i18n-placeholder="settings.suggestion.placeholder"></textarea>
+              <textarea id="suggestion-text" rows="4" maxlength="50000" placeholder="My suggestion" aria-label="Suggestion" data-i18n-aria-label="settings.suggestion.title" data-i18n-placeholder="settings.suggestion.placeholder"></textarea>
               <div id="suggestion-attach" class="bug-attach">
                 <div class="actions">
                   <button type="button" class="btn-secondary" id="suggestion-attach-pick" data-i18n="settings.bug.attach.pick">Attach files</button>
