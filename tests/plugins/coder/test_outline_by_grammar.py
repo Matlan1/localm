@@ -498,6 +498,17 @@ def test_a_line_with_several_declarations_shows_each_on_its_own():
     assert _body("class A { int a(); int b(); }\n", ".java")[-1] == "  L1-1  int b();"
 
 
+@pytest.mark.parametrize("ending, text, lines", [
+    (".fs", "module A\n\ntype Kind =\n    | One\n    | Two\n\n// a note\n\n/// About f.\nlet f x = x\n\ntype C() =\n"
+            "    member _.M() = 1\n\n    /// About N.\n    member _.N() = 2\n", [(1, 16), (3, 5), (10, 10), (12, 16), (13, 13), (16, 16)]),
+    (".scala", "object A:\n  def f(x: Int) =\n    x\n\n  // about g\n  def g(x: Int) = x\n\n/* about B */\nclass B\n",
+     [(1, 6), (2, 3), (6, 6), (9, 9)]),
+    (".scala", "object A:\n  def f(x: Int) =\n    x\n\n  def g(x: Int) = x\n", [(1, 5), (2, 3), (5, 5)]),
+])
+def test_a_declaration_ends_with_its_last_line_of_code(ending, text, lines):
+    assert [(e.start, e.end) for e in outline_source(text, ending).entries] == lines
+
+
 def test_lines_are_counted_the_way_read_file_counts_them(tmp_path):
     text = "int a(void)\n{\n}\n\x0c\nint b(void)\n{\n}\n"
     (tmp_path / "f.c").write_text(text, encoding="utf-8", newline="")

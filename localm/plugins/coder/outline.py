@@ -291,11 +291,23 @@ def _declaration_text(declaration: Any, at: int, data: bytes, starts: list[int])
     return _clip((head + data[begin:min(end, begin + 1000)]).decode("utf-8", "replace").rstrip("{:= \r\n\t"))
 
 
+def _end(node: Any, ends: dict[int, int]) -> int:
+    """Where the last code of *node* ends, without the comments and the blank space behind it; *ends* keeps it for each node."""
+    way = [node.id]
+    while node.id not in ends and (last := next((c for c in reversed(node.children) if c.end_byte > c.start_byte
+                                                 and "comment" not in c.type and c.type != "xml_doc"), None)):
+        node = last
+        way.append(node.id)
+    ends.update(dict.fromkeys(way, ends.get(node.id, node.end_byte)))
+    return ends[node.id]
+
+
 def _by_grammar(key: str, root: Any, data: bytes, starts: list[int], values: bool,
                 late: Callable[[], bool]) -> dict[int, _Found]:
     """What the queries of the grammar *key* find under *root*, by the place of the name; with *values*
     also the constants a module exports."""
     found: dict[int, _Found] = {}
+    ends: dict[int, int] = {}
     for which in ("definitions", "listed", *(["values"] if values else [])):
         for node, declaration in uses._named(key, which, root, late):
             around = declaration.parent and declaration.parent.parent
@@ -309,7 +321,7 @@ def _by_grammar(key: str, root: Any, data: bytes, starts: list[int], values: boo
             unnamed = (name is None or not name.is_named or bool(_UNSAID.match(kind))
                        or macro and declaration.child_by_field_name("type") is None)
             found.setdefault(at, _Found(
-                declaration.start_byte, declaration.end_byte, "value" if which == "values" else kind,
+                declaration.start_byte, _end(declaration, ends), "value" if which == "values" else kind,
                 _declaration_text(declaration, at, data, starts),
                 "" if unnamed or name is None else data[at:name.end_byte].decode("utf-8", "replace")))
     rows: dict[tuple[int, int], set[int]] = {}                  # the lines of the names of one declaration
