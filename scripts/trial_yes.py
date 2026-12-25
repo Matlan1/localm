@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import socket
 import subprocess
 import sys
 import urllib.request
@@ -25,10 +26,17 @@ def ask(t) -> str:
         return json.load(reply)["choices"][0]["message"]["content"].strip()
 
 
+def free_port() -> int:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--work", type=Path, required=True)
     args = ap.parse_args()
+    ru.PORT, ru.UPDATES = free_port(), free_port()
     t = None
     try:
         t = tc.Chain(args.work.resolve(), args.work.resolve() / "pictures", "0.3.7b3")
