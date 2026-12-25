@@ -403,7 +403,7 @@ def checklist(tag: str) -> str:
         "       must pass against the rewritten allowlist",
         f"  3. python scripts/check_pretokenizer_redos.py --ref {tag}; then tokenize runs of 65536 and",
         "     1000000 characters of every kind with every name of pretokenizer_guard.UNSAFE_PRE_TYPES, on",
-        f"     Windows and on Linux, and enter {tag} in CLEAN_BUILDS where none crashes",
+        f"     every system of CLEAN_BUILDS, and enter {tag} there where none crashes",
         "       needs MSVC: run it on a Windows box with Build Tools, or dispatch",
         "       .github/workflows/pin-currency.yml with candidate_tag",
         "  4. _PIN_CONFIRMATION in localm/setup_llama/pins.py: re-read every entry against the receipt",

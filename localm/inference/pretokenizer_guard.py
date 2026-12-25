@@ -416,6 +416,8 @@ def refused_runs(kind: str, limit: int, text: str) -> Iterator[RefusedRun]:
 #: 65536 and of 1000000 characters.
 CLEAN_BUILDS: dict[tuple[str, str], frozenset] = {
     ("win32", "x64"): frozenset({"b13576", "b13683"}),
+    ("win32", "arm64"): frozenset({"b13683"}),
+    ("darwin", "arm64"): frozenset({"b13683"}),
     ("linux", "x64"): frozenset({"b13683"}),
     ("linux", "arm64"): frozenset({"b13683"}),
 }
