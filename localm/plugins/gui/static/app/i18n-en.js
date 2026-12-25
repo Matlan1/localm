@@ -5181,6 +5181,7 @@ export const I18N_EN = {
   "nativeWorkflows.input.start_image": "a start image",
   "nativeWorkflows.input.end_image": "an end image",
   "video.workflowImagePlaceholder": "the applied workflow takes this image: pick a file",
+  "video.fpsPlaceholderWorkflow": "the workflow's own",
   "video.highNoiseStepsLabel": "High-noise steps",
   "video.highNoiseStepsPlaceholder": "as set in Settings",
   "video.highNoiseStepsTitle": "With a high-noise model: how many of the steps it runs before the low-noise model takes over",

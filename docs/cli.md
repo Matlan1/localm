@@ -711,7 +711,7 @@ localm video "waves rolling in at dusk" --image beach.png -d 5
 |---|---|---|
 | `-o`, `--out FILE` | The MP4 file to write | `video_DATE_TIME.mp4` here |
 | `-d`, `--duration SECONDS` | 0.1 to 20 | 5 |
-| `--fps N` | Frames per second | 24 |
+| `--fps N` | Frames per second | the model's or the workflow's own |
 | `--width N`, `--height N` | Size in multiples of 16 | the model's own |
 | `--negative TEXT` | What to avoid | blur, watermarks and similar |
 | `--image FILE` | First frame | |
