@@ -209,6 +209,85 @@ def test_a_git_folder_on_the_network_is_not_opened(tmp_path, monkeypatch, files)
     assert "a.py" in _paths(ProjectMap.build(tmp_path))
 
 
+def _link(link: Path, target: str, folder: bool = False) -> None:
+    try:
+        os.symlink(target, link, target_is_directory=folder)
+    except OSError as e:
+        pytest.skip(f"no symbolic links here: {e}")
+
+
+@pytest.mark.parametrize("git", [True, False])
+def test_links_are_counted_and_not_followed(tmp_path, git):
+    root = _project(tmp_path / "p", {"src/a.py": "x"}, git=git)
+    _link(root / "loop", "loop")
+    _link(root / "b.py", "src/a.py")
+    _link(root / "gone.py", "nowhere.py")
+    _link(root / "more", "src", folder=True)
+    pm = ProjectMap.build(root)
+    assert _paths(pm) == {"src/a.py"} and pm.by_git is git
+    assert "(also here, not listed: 4 links; list_dir shows them)" in pm.to_context_string()
+    _link(root / "loop2", "loop2")
+    pm.mark_dirty()
+    assert "5 links" in pm.to_context_string()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="NTFS junctions")
+def test_a_junction_to_a_folder_above_is_not_followed(tmp_path):
+    root = _project(tmp_path, {"src/a.py": "x"})
+    subprocess.run(["cmd", "/c", "mklink", "/J", str(root / "src" / "up"), str(root)], check=True, capture_output=True)
+    pm = ProjectMap.build(root)
+    assert _paths(pm) == {"src/a.py"} and "1 links" in pm.to_context_string()
+
+
+def test_a_git_folder_behind_a_link_to_the_network_is_not_opened(tmp_path, monkeypatch):
+    monkeypatch.setattr(git_tools, "run_git", lambda *a, **kw: pytest.fail("git was started"))
+    root = _project(tmp_path, {"a.py": "x", ".git": "gitdir: .g/x\n"})
+    _link(root / ".h", "//host/share", folder=True)
+    _link(root / ".g", ".h", folder=True)
+    opened, real = [], Path.read_text
+    monkeypatch.setattr(Path, "read_text", lambda self, *a, **kw: opened.append(self.name) or real(self, *a, **kw))
+    pm = ProjectMap.build(root)
+    assert _paths(pm) == {"a.py"} and ".git" in opened and "commondir" not in opened
+
+
+def test_a_git_folder_behind_a_link_on_this_machine_is_used(tmp_path):
+    root = _project(tmp_path / "p", {"a.py": "x", "own.py": "x", ".gitignore": "own.py\n"}, git=True)
+    (root / ".git").rename(tmp_path / "kept")
+    _link(root / ".git", str(tmp_path / "kept"), folder=True)
+    pm = ProjectMap.build(root)
+    assert pm.by_git and _paths(pm) == {"a.py"}
+
+
+@pytest.mark.parametrize("git", [True, False])
+def test_a_folder_that_cannot_be_opened_for_a_moment_keeps_its_files(tmp_path, monkeypatch, git):
+    pm = ProjectMap.build(_project(tmp_path, {"a.py": "x", "sub/b.py": "x", "sub/deep/c.py": "x"}, git=git))
+    real = os.scandir
+
+    def locked(folder):
+        if Path(folder).name == "sub":
+            raise PermissionError(13, "locked", str(folder))
+        return real(folder)
+    with monkeypatch.context() as moment:
+        moment.setattr(os, "scandir", locked)
+        pm.mark_dirty()
+        assert _paths(pm) == {"a.py", "sub/b.py", "sub/deep/c.py"} and pm.look_cut
+    pm.mark_dirty()
+    assert _paths(pm) == {"a.py", "sub/b.py", "sub/deep/c.py"} and not pm.look_cut
+
+
+def test_what_was_found_before_the_time_ran_out_is_kept(tmp_path, monkeypatch):
+    root = _project(tmp_path, {"top.py": "x", **{f"d{n}/m.py": "x" for n in range(9)}})
+    now, real = [0.0], os.scandir
+
+    def slow(folder):
+        now[0] += 2.0
+        return real(folder)
+    monkeypatch.setattr(indexer.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(os, "scandir", slow)
+    pm = ProjectMap.build(root, deadline_s=16.0)
+    assert pm.walk_capped and _paths(pm) == {"top.py", *(f"d{n}/m.py" for n in range(6))}
+
+
 def test_what_only_this_copy_of_the_project_ignores_stays_out(tmp_path):
     root = _project(tmp_path, {"a.py": "x", "own.py": "x"}, git=True)
     (root / ".git" / "info").mkdir(exist_ok=True)

@@ -385,13 +385,13 @@ def _inside(path: Path, root_resolved: Path) -> bool:
 
 
 def _summarize(abs_path: Path, rel: Path, root_resolved: Path) -> Optional[FileSummary]:
-    """Read and index one file; never raises. None for a path that is gone, is no
+    """Read and index one file; never raises. None for a path that is gone, is a link, no
     regular file or a binary one, or lies outside the root. A file that cannot be read or indexed
     is listed by name only, with a line in the log."""
     lang = _lang_for_ext(abs_path.suffix.lower())
     unread = FileSummary(path=rel, lang=lang, lines=-1)
     try:
-        if not _inside(abs_path, root_resolved):
+        if os.path.islink(abs_path) or not _inside(abs_path, root_resolved):
             return None
         st = abs_path.stat()
         if not stat.S_ISREG(st.st_mode):
@@ -443,6 +443,7 @@ class _Found:
     left_out: set[str] = field(default_factory=set)          # names of folders not entered
     capped:   bool = False             # stopped early
     by_git:   bool = False             # git listed the files
+    unopened: list[str] = field(default_factory=list)        # folders that could not be opened
 
     def add(self, name: str) -> bool:
         """Take the file *name* in when the map knows its kind; False once the cap is reached."""
@@ -463,36 +464,36 @@ def _enters(name: str) -> bool:
 
 def _walk(found: _Found, git: Optional[_Git], level: int = logging.DEBUG, on_progress=None) -> None:
     """Add the files of the project by walking its folders, the shallowest first. Hidden
-    folders, those of ``_SKIP_DIRS``, those that are ignored and those that lie outside
-    the root are not entered. *git* says what is ignored; without it, and in a project
+    folders, those of ``_SKIP_DIRS`` and those that are ignored are not entered. Links and
+    junctions are not followed, only counted in ``others``. *git* says what is ignored; without it, and in a project
     inside this one, the ``.gitignore`` there and that of the root do. *level* is that
     of the line in the log when that ``.gitignore`` cannot be read. Raises OSError when
     git gives no answer."""
-    from .shell_guard import _network_path
-    root_resolved = found.root.resolve()
     own = None if git else _load_gitignore_patterns(found.root, level)
     folders: list[tuple[str, Optional[list[str]]]] = [("", own)]
-    while folders:
+    while folders and not found.capped:
         seen: list[tuple[str, bool, Optional[list[str]]]] = []       # name, is a folder, patterns
         for folder, patterns in folders:
             if found.late():
-                found.capped = True
-                return
+                found.capped = True                    # what this level gave so far is taken in
+                break
             try:
                 with os.scandir(found.root / folder) as listing:
                     entries = sorted(listing, key=lambda entry: entry.name)
             except OSError as e:
                 logger.debug("coder: project map: folder %a could not be opened (%s)",
                              folder, type(e).__name__)
+                found.unopened.append(folder)
                 continue
             if git and folder and any(entry.name == ".git" for entry in entries):
                 patterns = _load_gitignore_patterns(found.root / folder) + _load_gitignore_patterns(found.root)
             for entry in entries:
-                if entry.is_symlink():
+                if entry.is_symlink() or entry.is_junction():
                     if git and entry.name == ".gitignore":
                         raise OSError("a .gitignore is a link")
-                    if _network_path(os.readlink(entry.path)) or entry.is_dir():
-                        continue
+                    if _enters(entry.name):
+                        found.others["links"] = found.others.get("links", 0) + 1
+                    continue
                 is_folder = entry.is_dir(follow_symlinks=False)
                 if is_folder and not _enters(entry.name):
                     found.left_out.update({entry.name} - _HISTORY_DIRS)
@@ -506,8 +507,7 @@ def _walk(found: _Found, git: Optional[_Git], level: int = logging.DEBUG, on_pro
                 if is_folder and patterns:
                     found.left_out.add(last)
             elif is_folder:
-                if _inside(found.root / name, root_resolved):
-                    folders.append((name, patterns))
+                folders.append((name, patterns))
             elif not found.add(name):
                 return
         if on_progress is not None:
@@ -517,15 +517,33 @@ def _walk(found: _Found, git: Optional[_Git], level: int = logging.DEBUG, on_pro
                 pass
 
 
+def _real_local(path: str) -> Optional[str]:
+    """*path* with every link on the way replaced by its target, each read
+    before anything follows it. None when one leads to a network path or in a circle."""
+    from .shell_guard import _network_path
+    for _link in range(40):
+        drive, rest = os.path.splitdrive(os.path.abspath(path))
+        parts = [part for part in rest.split(os.sep) if part]
+        here = drive + os.sep
+        for at, part in enumerate(parts):
+            here = os.path.join(here, part)
+            if os.path.islink(here) or os.path.isjunction(here):
+                target = re.sub(r"^\\\\\?\\(?=[A-Za-z]:)", "", os.readlink(here))     # \\?\C:\x is C:\x
+                if _network_path(target):
+                    return None
+                path = os.path.join(os.path.dirname(here), target, *parts[at + 1:])
+                break
+        else:
+            return here
+    return None
+
+
 def _text_of(folder: str, *names: str) -> Optional[str]:
     """The text of the file *names* below *folder*, "" when there is none. None when a
     link on the way to it leads to a network path."""
-    from .shell_guard import _network_path
-    path = folder
-    for name in names:
-        path = os.path.join(path, name)
-        if os.path.islink(path) and _network_path(os.readlink(path)):
-            return None
+    path = _real_local(os.path.join(folder, *names))
+    if path is None:
+        return None
     return Path(path).read_text(encoding="utf-8", errors="replace") if os.path.isfile(path) else ""
 
 
@@ -533,16 +551,16 @@ def _git_folders(root: str) -> Optional[tuple[str, str]]:
     """The git folder of the project at *root* and the one its worktrees share, the same
     for an ordinary project. None when one of them is a network path; none is opened."""
     from .shell_guard import _network_path
-    folder = os.path.join(root, ".git")
     pointer = _text_of(root, ".git")
     target = (pointer or "").strip().removeprefix("gitdir:").strip()
     if pointer is None or _network_path(target):
         return None
-    folder = os.path.join(root, target) if target else folder
-    common = _text_of(folder, "commondir")
-    if common is None or _network_path(common.strip()) or _text_of(folder, "index") is None:
+    folder = _real_local(os.path.join(root, target or ".git"))
+    common = None if folder is None else _text_of(folder, "commondir")
+    if folder is None or common is None or _network_path(common.strip()):
         return None
-    return folder, os.path.join(folder, common.strip())
+    shared = _real_local(os.path.join(folder, common.strip()))
+    return None if shared is None else (folder, shared)
 
 
 @contextmanager
@@ -555,6 +573,9 @@ def _own_git_folder(root: str):
     if folders is None:
         raise OSError("the git folder is a network path")
     folder, common = folders
+    index = _real_local(os.path.join(folder, "index"))
+    if index is None:
+        raise OSError("the index is on a network path")
     config = _text_of(common, "config") or ""
     sha256 = re.search(r"(?im)^\s*objectformat\s*=\s*\"?sha256", config) is not None
     with tempfile.TemporaryDirectory(prefix="localm-git-", ignore_cleanup_errors=True) as own:
@@ -568,7 +589,7 @@ def _own_git_folder(root: str):
                            + ("[extensions]\n\tobjectformat = sha256\n" if sha256 else ""))):
             Path(own, name).write_text(text, encoding="utf-8", newline="\n")
         env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_") or key.startswith("GIT_CONFIG")}
-        yield {**env, "GIT_DIR": own, "GIT_WORK_TREE": root, "GIT_INDEX_FILE": os.path.join(folder, "index"),
+        yield {**env, "GIT_DIR": own, "GIT_WORK_TREE": root, "GIT_INDEX_FILE": index,
                "GIT_OPTIONAL_LOCKS": "0"}
 
 
@@ -980,11 +1001,13 @@ class ProjectMap:
             found = _find_files(self.root, _MAX_WALK_FILES, _LOOK_AGAIN_S, again=True, level=level)
             took = time.monotonic() - start
             self.next_look = time.monotonic() + _REST * took if took > _QUICK_S else 0.0
-            self.look_cut = found.capped
+            below = tuple(f"{folder}/" if folder else "" for folder in found.unopened)
+            unseen = {name for name in known if below and name.startswith(below)}
+            self.look_cut = found.capped or bool(unseen)
             if not found.capped:
                 self.others, self.left_out, self.by_git = found.others, found.left_out, found.by_git
                 if found.by_git:
-                    listed = set(found.files)
+                    listed = unseen.union(found.files)
                     self.files = [f for f in self.files if f.path.as_posix() in listed]
                     self.unindexed_paths &= listed
             created = [name for name in found.files if name not in known]
@@ -993,7 +1016,7 @@ class ProjectMap:
         for f in self.files:
             abs_path = self.root / f.path
             try:
-                st = abs_path.stat()
+                st = abs_path.lstat()
             except OSError:
                 stale.append(abs_path)                      # deleted
                 continue
