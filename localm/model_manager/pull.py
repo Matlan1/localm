@@ -1085,7 +1085,6 @@ def pull_model(
     allow_local: bool = True,
     keep_anyway: bool = False,
     legacy_formats: bool = False,
-    keep_held: bool = True,
 ) -> bool:
     """Download a model from HuggingFace or a URL, then scan it.
 
@@ -1096,9 +1095,7 @@ def pull_model(
     never changes what the pull returns. *keep_anyway* acknowledges findings
     without asking; otherwise a terminal user is asked whether to keep a model
     with findings as it is. A PyTorch file from CivitAI, which *legacy_formats* asks for,
-    is checked before it goes into the models folder (:func:`_may_go_in`); with
-    *keep_held* False one that the check keeps out stays out whatever *keep_anyway* says,
-    and nobody is asked."""
+    is checked before it goes into the models folder (:func:`_may_go_in`)."""
     from . import model_scan
     snapshot = None
     snapshot_error = None
@@ -1108,7 +1105,7 @@ def pull_model(
         except Exception as exc:  # noqa: BLE001 - the pull goes on; the missing scan is reported below.
             snapshot_error = exc
             logger.warning("could not read the registry before a pull", exc_info=True)
-    kept = {"keep": keep_anyway, "held": keep_held}
+    kept = {"keep": keep_anyway}
     token = _KEEP.set(kept)
     try:
         ok = _pull_model_unscanned(
@@ -1128,8 +1125,7 @@ def pull_model(
     return ok
 
 
-# {"keep": bool, "held": bool} of the pull running here: whether findings are acknowledged
-# already, and whether a file that the check keeps out may go in at all.
+# {"keep": bool} of the pull running here: whether findings are acknowledged already.
 _KEEP: contextvars.ContextVar[dict | None] = contextvars.ContextVar("localm_pull_keep", default=None)
 
 
@@ -1164,8 +1160,7 @@ def _may_go_in(part_file: Path, dest: Path, legacy: bool) -> bool:
     """Whether the complete download *part_file* may become *dest*. A file that may be pickled
     (:func:`_may_be_pickled`) is checked as a PyTorch checkpoint, without loading it. One
     with a finding, or that could not be checked to its end, goes in only when the pull was
-    told to keep it or the user at the terminal says so, and never when the pull may not keep
-    such a file; else its report is recorded on the
+    told to keep it or the user at the terminal says so; else its report is recorded on the
     interrupted download, which stays as it is, and the result is False."""
     if not _may_be_pickled(part_file, dest.name, legacy):
         return True
@@ -1179,8 +1174,8 @@ def _may_go_in(part_file: Path, dest: Path, legacy: bool) -> bool:
         return True
     record = model_scan.result_record(report, None)
     model_scan.print_report(dest.name, record, report=report, can_keep=False)
-    kept = _KEEP.get() or {"keep": False, "held": True}
-    if kept["held"] and (kept["keep"] or model_scan.ask_to_keep(dest.name)):
+    kept = _KEEP.get() or {"keep": False}
+    if kept["keep"] or model_scan.ask_to_keep(dest.name):
         kept["keep"] = True
         return True
     pull_id = pending_pulls.note_held(

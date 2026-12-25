@@ -1850,7 +1850,7 @@ class TestModelDiscoveryTools:
                            {"repo": repo, "file": "m.Q4_K_M.gguf", "name": "m"})
         assert r["result"]["isError"] is False
         assert "loaded" in r["result"]["content"][0]["text"]
-        mock_pull.assert_called_once_with(f"{repo}:m.Q4_K_M.gguf", name="m", keep_anyway=False, keep_held=False)
+        mock_pull.assert_called_once_with(f"{repo}:m.Q4_K_M.gguf", name="m")
         assert engines._loaded_name == "m"
         # "loaded ... ready to use" must mean an actual backend load, not just
         # cache registration - engines.get() alone leaves the engine
@@ -1945,7 +1945,7 @@ class TestModelDiscoveryTools:
             r = self._call(server, "pull_model",
                            {"repo": repo, "name": "m", "load": False})
         assert r["result"]["isError"] is False
-        mock_pull.assert_called_once_with(repo, name="m", keep_anyway=False, keep_held=False)
+        mock_pull.assert_called_once_with(repo, name="m")
 
 
 class TestRunCoderTask:

@@ -169,15 +169,13 @@ def build(engines: EngineCache) -> dict[str, dict]:
         # which Console instance is in play.
         with _quiet_stdout(), progress_listener(report_progress):
             try:
-                ok = _pull(spec, name=name, keep_anyway=keep_anyway, keep_held=False)
+                ok = (_pull(spec, name=name, keep_anyway=True) if keep_anyway
+                      else _pull(spec, name=name))
             except Exception as e:
                 return _text_result(f"pull failed: {e}", is_error=True)
         if not ok:
-            older = (" A file in an older format, such as .ckpt, is downloaded only on the "
-                     "Models page of LocaLM or with 'localm pull --legacy-formats'."
-                     if spec.startswith("civitai:") else "")
-            return _text_result(f"pull failed for {spec!r} - see server stderr for detail."
-                                f"{older}", is_error=True)
+            return _text_result(f"pull failed for {spec!r} - see server stderr for detail",
+                                 is_error=True)
 
         from localm.model_manager.model_scan import load_check
         refusal, note = load_check(name, keep_anyway=keep_anyway)

@@ -643,7 +643,7 @@ class TestClientSuppliedStringsAreGuarded:
             reply = _call(all_tools, "pull_model",
                           {"repo": "nobody/registered", "name": "m", "load": False})
         assert reply["isError"] is False
-        pull.assert_called_once_with("nobody/registered", name="m", keep_anyway=False, keep_held=False)
+        pull.assert_called_once_with("nobody/registered", name="m")
         assert "not loaded" in _text(reply)
 
     def _pull_registers(self, monkeypatch, tmp_path, *, template, tensors=None):

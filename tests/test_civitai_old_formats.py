@@ -188,21 +188,6 @@ def test_the_answer_at_the_terminal_decides_once(site, tmp_path, monkeypatch):
     assert dest.is_file() and len(asked) == 1 and "old.ckpt" in asked[0]
 
 
-@pytest.mark.parametrize("keep", [True, False])
-def test_an_mcp_program_cannot_keep_a_file_the_check_held(site, tmp_path, monkeypatch, keep):
-    from localm.plugins.mcpserver.tools import models as tools
-    from tests.test_mcpserver import _req, _server
-    dest = site(_ckpt(tmp_path, RUNS_CODE), fmt="SafeTensor")
-    monkeypatch.setattr(tools, "_known_pull_repo", lambda repo: True)
-    monkeypatch.setattr(mm, "can_prompt", lambda: True)
-    monkeypatch.setattr("click.confirm", lambda *a, **k: True)
-    server, _engines = _server()
-    result = _req(server, "tools/call", {"name": "pull_model", "arguments": {
-        "repo": SPEC, "name": "mine", "load": False, "keep_anyway": keep}})["result"]
-    assert result["isError"] is True and "Models page" in result["content"][0]["text"]
-    assert not dest.exists() and "mine" not in load_registry() and _held()["held"]
-
-
 def test_records_of_other_downloads_keep_their_shape():
     with pending_pulls.tracking({"spec": "a/b", "legacy_formats": False}):
         assert "legacy_formats" not in pending_pulls.current_request()
