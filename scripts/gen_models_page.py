@@ -29,7 +29,6 @@ from localm.inference.backends.llamacpp import _api, _drafting, mtmd_gen  # noqa
 from localm.media.koboldcpp import models as kobold  # noqa: E402
 from localm.media.sdcpp import families  # noqa: E402
 from localm.model_manager import folder_code, gguf, registry, unsupported  # noqa: E402
-from localm.plugins.builtin.exllama import plug as exllama  # noqa: E402
 from localm.plugins.builtin.voice import audio_model  # noqa: E402
 from localm.setup_llama import pins  # noqa: E402
 
@@ -241,7 +240,7 @@ def render(arches: list[str], tag: str) -> str:
         "",
         "- Language models that are not GGUF need "
         "[PyTorch](gpu-setup.md#huggingface-transformers-pytorch).",
-        "- Images, video, music, EXL2 or EXL3 models, and speech in the page or through the server "
+        "- Images, video, music, EXL3 models, and speech in the page or through the server "
         "each need their [plugin](using-plugins.md).",
         "",
         "## Formats",
@@ -249,7 +248,7 @@ def render(arches: list[str], tag: str) -> str:
         "- **GGUF**, also inside an Ollama store (`sha256-*` blobs), a llamafile, a Jan store, the "
         "Hugging Face cache or a split `-00001-of-0000N` set.",
         "- **Hugging Face folders** (`config.json` with `.safetensors`, `.bin`, `.pt` or `.pth` weights).",
-        f"- **{' and '.join(exllama.FORMATS.values())} folders**, on Linux with an NVIDIA card.",
+        "- **EXL3 folders**, on Linux with an NVIDIA card.",
         "- **Single checkpoint files** for image, video and music: `.gguf`, `.safetensors`, `.sft`, "
         "and `.pth` / `.pt` for upscalers.",
         "- **CTranslate2** Whisper models for speech to text, and **ONNX** for the browser voice.",
@@ -275,7 +274,7 @@ def render(arches: list[str], tag: str) -> str:
         "custom code** (Advanced view, `hf_trust_remote_code`) on, which is off by default. With it off, the model "
         "uses the support in Transformers, if there is any. LocaLM always uses its own support for "
         f"{_names(folder_code.LOCALM_OWN_TYPES)}.",
-        f"- **{' and '.join(exllama.FORMATS.values())}:** through the ExLlama plugin.",
+        "- **EXL3:** through the ExLlama plugin. EXL2 models do not run in this version.",
         f"- **Diffusion language models (GGUF):** {_names(gguf.GGUF_DIFFUSION_ARCHITECTURES)}.",
         f"- **Faster generation:** speculative decoding by {_names([s for s in _drafting.SPEC_SOURCES if s != 'off'], sort=False)}; "
         f"multi-token prediction on {_names(_api.MTP_GRAPH_ARCHITECTURES)}.",
