@@ -16,8 +16,7 @@ import pytest
 from localm.plugins.coder.session_tests import (
     SessionTests,
     covering_tests,
-    disabled_lines,
-    removed_assertions,
+    lines_only_in,
 )
 
 _PY = Path(sys.executable).as_posix()
@@ -189,7 +188,8 @@ def test_fixing_the_code_and_not_the_test_is_not_refused(tmp_path):
     ("assert a\nassert a\n", "assert a\n", ["assert a"]),
 ])
 def test_removed_assertions(before, after, removed):
-    assert removed_assertions(before, after) == removed
+    path = "a.test.js" if "expect(" in before else "test_a.py"
+    assert lines_only_in(before, after, path, "asserts") == removed
 
 
 _PASSING_MOD = "def value():\n    return 1\n"
@@ -312,7 +312,8 @@ def test_a_test_switched_off_after_it_failed_is_refused_once(tmp_path, switched_
     ("def t():\n    assert a\n", "def t():\n    # @pytest.mark.skip\n    assert a\n", []),
 ])
 def test_disabled_lines(before, after, added):
-    assert disabled_lines(before, after) == added
+    path = "a.test.js" if "it(" in before else "test_a.py"
+    assert lines_only_in(after, before, path, "switches_off") == added
 
 
 def _failed_record(tmp_path: Path) -> SessionTests:

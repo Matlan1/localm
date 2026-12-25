@@ -16,6 +16,7 @@ NOT_FINISHED = "not finished"
 STOPPED = "stopped"
 TESTS_FAIL = "tests fail"
 NO_CHANGE = "no file changed"
+NONE_FAILED = "the tests ran and none failed"
 
 
 class Said(str):
@@ -43,6 +44,7 @@ REASONS = {
     "changed": ("changed", "{} changed after the last test run began"),
     "late": ("late", "no test ran after the last change"),
     "partial": ("unsure", "the last test run is not known to cover {}"),
+    "own run": ("unsure", "nothing is known of {}"),
     "unread": ("unsure", "the result of the last test run could not be read"),
     "not again": ("again", "{} failed before and did not run again"),
     "gone": ("gone", "{} failed before and could not be found again"),
@@ -57,7 +59,7 @@ REASONS = {
 
 
 def changed_after_failing(files) -> str:
-    """The sentence about the test *files* that failed and lost or changed an assertion since."""
+    """The sentence about the test *files* that failed and lost an assertion since."""
     shown = ", ".join([*files[:3], *([f"{len(files) - 3} more"] if len(files) > 3 else [])]).rsplit(", ", 1)
     return f"{' and '.join(shown)} {'was changed after it' if len(files) == 1 else 'were changed after they'} failed"
 
@@ -74,11 +76,12 @@ class Facts:
     """What a run recorded. *broke_off* says why it stopped before its end, ""
     when it did not, and *denied* names the calls nobody could allow. *red* holds a phrase for every test run that failed and was
     not green since (parts: the *tests* by name, *old* when they failed before the task, *stale* when a file changed
-    since), *deleted* the test files that failed and are gone, *weaker* those that lost or changed an assertion since.
+    since), *deleted* the test files that failed and are gone, *weaker* those that lost an assertion since and
+    *touched* the places changed since in test files that failed.
     *cut* says how the last test run was stopped before its end.
     *change_owed* is True when the task asks for a change and nothing that can
     make one ran. *tests_pass* and *not_tested* (a reason) describe the state of
-    the changed code. *never_written* names the files whose writing was cut off and
+    the changed code, *unnamed* is True when the tests ran without a word which of them passed. *never_written* names the files whose writing was cut off and
     that are not there. *answer* is what is wrong with the final answer
     (:func:`broken_answer`), *delivered* is True when the run changed a file, and *acted*
     when it did something else for a request that is no question, or said something
@@ -106,6 +109,8 @@ class Facts:
     left_asked: bool = False
     named: tuple[str, ...] = ()
     no_job: str = ""
+    unnamed: bool = False
+    touched: tuple[str, ...] = ()
     unneeded: tuple[str, ...] = ()
 
 
@@ -159,11 +164,14 @@ class RunEnd:
             said.append(f"failed and is no longer there: {', '.join(facts.deleted)}")
         if self.end == FINISHED and not said:
             if facts.tests_pass:
-                said.append("tests pass")
+                said.append(NONE_FAILED if facts.unnamed else "tests pass")
             elif facts.not_tested:
                 said.append(f"not tested: {facts.not_tested}")
         if self.end == FINISHED and said and facts.weaker:
-            said[-1] += ", but " + changed_after_failing(facts.weaker)
+            said[-1] += ", but " + changed_after_failing(facts.weaker) + (
+                f": check that the changes in {', '.join(facts.touched)} are what you asked for" if facts.touched else "")
+        elif self.end == FINISHED and said and facts.touched:
+            said[-1] += f", with changes in {', '.join(facts.touched)} after a failed test run: check that they are what you asked for"
         if self.end == FINISHED:
             said += kept
         elif self.end != NOT_FINISHED:
@@ -178,14 +186,14 @@ class RunEnd:
 
     def tests(self) -> dict:
         """What the run knows about its tests, for a page: *red* (the parts of each), *cut*, *gone*
-        and *weaker* (files), *passed*, and *why* it is not tested (its parts and its *text*);
+        and *weaker* (files), *passed*, *touched* (places), *unnamed* (it is not known which passed), and *why* it is not tested (its parts and its *text*);
         *answer* is what is wrong with the final answer, *left* where refused edits are missing."""
         facts, why = self.facts, self.facts.not_tested
         short = [name.split("::", 1)[-1] for red in facts.red for name in vars(red)["tests"]]
         red = [{**vars(red), "tests": [tail if short.count(tail := name.split("::", 1)[-1]) == 1 else name
                                        for name in vars(red)["tests"]]} for red in facts.red]
         return {"red": red, "cut": bool(facts.cut),
-                "gone": list(facts.deleted), "weaker": list(facts.weaker), "passed": facts.tests_pass,
+                "gone": list(facts.deleted), "weaker": list(facts.weaker), "touched": list(facts.touched), "passed": facts.tests_pass, "unnamed": facts.tests_pass and facts.unnamed,
                 "answer": self.answer, "left": list(facts.left), "named": list(facts.named), "no_job": bool(facts.no_job),
                 "unneeded": list(facts.unneeded),
                 "why": {"text": str(why), **getattr(why, "__dict__", {})} if why else None}

@@ -271,7 +271,7 @@ def test_a_python_that_is_not_installed_gives_notes_and_no_refusal(tmp_path, mon
 
 def test_the_fallback_note_never_orders_a_rewrite(tmp_path, monkeypatch):
     _no_pythons(monkeypatch)
-    monkeypatch.setattr(syntaxcheck, "_tree_sitter_errors", lambda key, text: None)
+    monkeypatch.setattr(syntaxcheck, "_tree_sitter_errors", lambda *args: None)
     ctx = _project(tmp_path, "==3.99.*")
     (tmp_path / "m.py").write_text("x = (1\n")
     with using_context(ctx):
@@ -1085,7 +1085,7 @@ def test_rustfmt_gets_an_edition_never_a_compiler_version(tmp_path, monkeypatch)
     from localm.plugins.coder import syntaxcheck
     seen = []
     monkeypatch.setattr(syntaxcheck, "_run_formatter",
-                        lambda argv, text: seen.append(argv) or ("", None))
+                        lambda argv, text: seen.append(argv) or [])
     rustc = tmp_path / ("rustc.exe" if sys.platform == "win32" else "rustc")
     rustc.write_text("")
     monkeypatch.setattr(toolchains, "probe_version", lambda name, path: "1.80.0")

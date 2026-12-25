@@ -275,7 +275,7 @@ class TestHonestFailures:
         monkeypatch.setattr(diagnostics, "TIMEOUT_SECONDS", 0.001)
         _write(tmp_path)
         monkeypatch.setattr(diagnostics, "TIMEOUT_SECONDS", 5.0)
-        assert "F401" in _write(tmp_path).output
+        assert "F401" in _write(tmp_path, name="new.py").output
         monkeypatch.setattr(diagnostics, "TIMEOUT_SECONDS", 0.001)
         assert "off for this project" not in _write(tmp_path).output
 

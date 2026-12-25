@@ -16,6 +16,10 @@ PYTHON = Language(
     folders=("__pycache__", ".mypy_cache", ".ruff_cache", ".pytest_cache", "venv", ".venv",
              "env", ".env", ".tox", ".eggs", "*.egg-info"),
     test_family="python", test_tools=("python",),
+    test_files=r"(?:^|/)(?:test_[^/]*|[^/]*_test)\.py$",
+    asserts=r"\bassert\w*\b|\bexpect\s*\(|\bpytest\.raises\b|\.should\b",
+    switches_off=(r"@pytest\.mark\.(?:skip|skipif|xfail)\b|\bpytest\.(?:skip|xfail)\s*\(|\.skipTest\s*\("
+                  r"|@(?:unittest\.)?(?:skip|skipIf|skipUnless|expectedFailure)\b|^\s*if\s+(?:False|0|not\s+True)\s*:"),
     without={"lexer": "Python's own parser says where a text stops"},
 )
 

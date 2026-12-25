@@ -97,7 +97,7 @@ def test_a_later_passing_run_replaces_an_earlier_failed_one(tmp_path):
         "import unittest\nclass T(unittest.TestCase):\n    def test_a(self):\n"
         "        self.assertEqual(1, 1)\nif __name__ == '__main__':\n    unittest.main()\n"))
     result = _run(agent, "fix it", [first, fix, first, "Fixed, the test passes."])
-    assert "last test run: passed" in result and "[tests pass]" in result
+    assert "last test run: passed" in result and "[tests pass, with changes in tests.py:4 after a failed test run: " in result
     assert "FAILED" not in result
     assert agent._last_run_ok is True
 

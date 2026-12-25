@@ -12,13 +12,15 @@ pass stops for that project until the process restarts."""
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Callable, Mapping, Optional, Sequence
 
 log = logging.getLogger(__name__)
 
@@ -32,7 +34,7 @@ MAX_FAILURES = 2
 _RULES = "F,E9"
 _DEFAULT_PATHEXT = ".EXE;.COM"
 _OFF_WORDS = frozenset({"false", "off", "no", "0"})
-_FINDING = re.compile(r"^.+?:\d+:\d+: \S")
+_FINDING = re.compile(r"^(.+?):(\d+):\d+: (\S.*)")
 
 # Consecutive timeouts/failures per project directory.
 _failures: dict[str, int] = {}
@@ -123,10 +125,18 @@ def _target_version(path: Path) -> Optional[str]:
     return f"py{m.group(1)}{m.group(2)}" if m else None
 
 
-def run_diagnostics(cwd: Path, paths: Sequence[Path]) -> Optional[str]:
+def _without_place(findings: list[str], read: Callable[[str], str]) -> list[tuple[str, str, str]]:
+    """Each finding as its path, its message without a line number, and the text of its line in what *read* gives."""
+    parts = [_FINDING.findall(line)[0] for line in findings]
+    lines = {path: read(path).splitlines() for path in {path for path, _, _ in parts}}
+    return [(path, re.sub(r"\bline \d+", "line", said), "".join(lines[path][int(at) - 1:int(at)]).strip())
+            for path, at, said in parts]
+
+
+def run_diagnostics(cwd: Path, paths: Sequence[Path], before: Mapping[Path, Optional[str]] | None = None) -> Optional[str]:
     """The ``[ruff]`` block for the Python files in *paths*, or None when there is
     nothing to say (ruff absent, opted out, stopped after repeated failures, no
-    Python file, or no findings).
+    Python file, or no findings). A finding that the text of *before* had is left out.
 
     A timeout or a ruff failure returns a one-line note instead of None, because
     silence would read as a clean result."""
@@ -167,6 +177,18 @@ def run_diagnostics(cwd: Path, paths: Sequence[Path]) -> Optional[str]:
                 argv, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
                 errors="replace", stdin=subprocess.DEVNULL, timeout=TIMEOUT_SECONDS,
                 **kwargs)
+        now = _without_place(_finding_lines(proc.stdout), lambda path: (cwd / path).read_text(
+            encoding="utf-8", errors="replace")) if proc.returncode == 1 and before else []
+        had: list[tuple[str, str, str]] = []
+        until = time.monotonic() + TIMEOUT_SECONDS
+        for p in py if now else ():
+            old, found = (before or {}).get(p), {shown for path, _, shown in now if (cwd / path).resolve() == p.resolve()}
+            if old and any(shown in old for shown in found) and time.monotonic() < until:
+                with contextlib.suppress(subprocess.TimeoutExpired):       # all its findings are told then
+                    was = subprocess.run(
+                        [*argv[:argv.index("--")], "--stdin-filename", _target_arg(p, cwd), "-"], cwd=str(cwd), input=old,
+                        capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TIMEOUT_SECONDS, **kwargs)
+                    had += _without_place(_finding_lines(was.stdout), lambda _path, old=old: old)
     except subprocess.TimeoutExpired:
         return _note_failure(
             cwd, f"[ruff] diagnostics skipped: timed out after {TIMEOUT_SECONDS:g}s")
@@ -185,6 +207,10 @@ def run_diagnostics(cwd: Path, paths: Sequence[Path]) -> Optional[str]:
     findings = _finding_lines(proc.stdout)
     if not findings:
         return "[ruff] reported issues but its output could not be read"
+    if had:
+        findings = [line for i, line in enumerate(findings) if now[:i + 1].count(now[i]) > had.count(now[i])]
+    if not findings:
+        return None
     shown = findings[:MAX_DIAGNOSTICS]
     more = len(findings) - len(shown)
     head = f"[ruff {_RULES}] {len(findings)} issue(s):"

@@ -175,16 +175,14 @@ def test_many_places_are_named_in_short_at_the_end():
 
 def test_the_page_gets_the_places_and_only_open_ones_are_a_warning(make):
     agent, results = make(), []
-    agent.on_event = lambda event: results.append(event) if "warnings" in event or event["type"] == "step_end" else None
     _run(agent, [RENAME, "All done."])
     assert agent._run_end.tests()["named"] == ["other/bill.py:3", "src/bill.py:3"]
     assert "unless the task tells you to leave them" in _told(agent, NOTE)[0]
     agent = make()
-    agent.on_event = lambda event: results.append(event) if "warnings" in event or event["type"] == "step_end" else None
-    results.clear()
+    agent.on_event = lambda event: results.append(event) if event["type"] == "tool_result" else None
     _run(agent, [RENAME, BILL, OTHER, SHOP])
     codes = [[warning["code"] for warning in event.get("warnings") or ()] for event in results]
-    assert "definition_gone" in codes[0] and "definition_gone" not in codes[-1]
+    assert ["definition_gone" in told for told in codes] == [True, True, True, False]
 
 
 def test_a_task_that_goes_on_keeps_the_names(make):

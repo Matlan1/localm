@@ -140,6 +140,34 @@ def test_no_further_language_and_no_further_linter_starts(tmp_path, monkeypatch)
     assert lint.notes == ["ruff was not started: running was switched off"] and not started
 
 
+_GO = "package x\nfunc TestA(t *testing.T) {}\n"
+
+
+@pytest.mark.parametrize("files, tests, first", [
+    ({"CMakeLists.txt": "", "build/CMakeCache.txt": "CMAKE_HOME_DIRECTORY:INTERNAL={}\n", "test_a.c": "int main(void) { return 0; }\n"}, ["test_a.c"], "cmake"),
+    ({"a/go.mod": "module a\n", "a/a_test.go": _GO, "b/go.mod": "module b\n", "b/b_test.go": _GO}, ["b/b_test.go"], "go"),
+    ({"package.json": '{"scripts": {"test": "node --test"}}', "a.test.js": "", "b.test.js": ""}, ["b.test.js"], "npm")],
+    ids=["between build and ctest", "between two folders", "between two files"])
+def test_nothing_starts_after_the_switch_is_turned_on_in_a_run(tmp_path, monkeypatch, files, tests, first):
+    from localm.plugins.coder.session_tests import run_session_tests
+    from localm.plugins.coder.tools import base, shell
+    started = []
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text.replace("{}\n", f"{tmp_path.as_posix()}\n") if name.endswith("Cache.txt") else text, encoding="utf-8")
+
+    def _start(argv, _cwd, **_kwargs):
+        started.append(str(argv))
+        return base.SubprocessResult(ok=True, returncode=0, stdout="ok\n", stderr="")
+    monkeypatch.setattr(base, "run_subprocess", _start)
+    monkeypatch.setattr(shell, "run_subprocess", _start)
+    monkeypatch.setattr(shell, "resolve_tool", lambda name, project=None: f"/bin/{name}")
+    given = [name for name in files if "test" in Path(name).name]
+    run = run_session_tests(tmp_path, given, may_start=lambda: not started)
+    assert len(started) == 1 and first in started[0] and not run.failed_runs
+    assert set(tests) <= set(run.unrun) and {run.why[name] for name in tests} == {"running was switched off"}
+
+
 def test_every_tool_is_classed():
     """A new tool that starts nothing belongs in MAY_RUN; one that starts something belongs here."""
     own = {name for name, tool in TOOL_REGISTRY.items() if not tool.untrusted_docs}
@@ -151,7 +179,7 @@ def test_every_tool_is_classed():
 _STARTS = {
     "background.py": 1, "cli/_main.py": 1, "hooks.py": 1, "mcp_watch.py": 1, "predone_checks.py": 1, "pyenv.py": 1,
     "server.py": 1, "shell_guard.py": 1, "syntaxcheck.py": 1, "toolchains.py": 2, "tools/base.py": 2,
-    "tools/diagnostics.py": 2, "versioncheck.py": 1}
+    "tools/diagnostics.py": 3, "versioncheck.py": 1}
 
 
 def test_every_place_that_starts_a_process_is_known():

@@ -170,8 +170,6 @@ _OTHER_LISTS = {
     "requirements.py _FILE_SUFFIXES": "how a file name looks in a request",
     "schedules.py _COMMAND": "how a command line looks, scripts by their ending",
     "session_tests.py _COUNTED": "files whose change outdates a test run",
-    "session_tests.py _FAILURE_LINE": "how a runner names the place of a failure",
-    "session_tests.py _FILE_NAME": "how a file name looks in a runner's output",
     "shell_guard.py _INTERPRETERS": "programs that run code they are given",
     "syntaxcheck.py other_syntax_note": "languages checked by release or standard",
     "testcalls.py _PLAIN_RUNNER": "test commands, not languages",

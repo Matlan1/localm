@@ -591,7 +591,7 @@ def test_the_web_oracle_is_the_same_one_until_uses():
     from localm.plugins.coder.cli import goal as g
     assert g._run_verify is v.run_verify
     assert g._goal_feedback is v.verify_feedback
-    assert "Do not modify the check itself" in v.verify_feedback("pytest", 1,
+    assert "What the person asked for goes first" in v.verify_feedback("pytest", 1,
                                                                 "boom")
 
 # --------------------------------------------------------------------------- #
