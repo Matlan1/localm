@@ -527,7 +527,7 @@ def test_a_project_opened_through_a_link_runs_its_tests(tmp_path, monkeypatch):
 def test_no_argument_of_a_call_turns_the_check_off():
     import inspect
     assert set(inspect.signature(shell.tool_run_tests).parameters) == {
-        "cwd", "runner", "path", "extra_args", "_cancel", "_changed"}
+        "cwd", "runner", "path", "extra_args", "tests", "_cancel", "_changed", "_failed"}
 
 
 def test_a_cargo_path_runs_what_it_names(tmp_path, monkeypatch):
@@ -554,6 +554,10 @@ def test_a_cargo_path_runs_what_it_names(tmp_path, monkeypatch):
 ])
 def test_a_typed_test_command_is_read_the_same_way(tmp_path, monkeypatch, command, output, state):
     _tools(monkeypatch, output)
+    reports = tmp_path / "build" / "test-results" / "test"            # what Gradle leaves beside its output
+    (reports / "binary").mkdir(parents=True)
+    (reports / "binary" / "output-events.bin").write_text("")
+    (reports / "TEST-p.ATest.xml").write_text('<testsuite name="p.ATest" tests="1" skipped="0">')
     result = shell.tool_run_shell(tmp_path, command)
     run = read_test_run("run_shell", command, result)
     assert result.ok and (run["state"] if run else None) == state

@@ -874,7 +874,9 @@ function renderLiveBlock(s) {
 
 // The bracketed lines the harness appends to a run's final text.
 const FINAL_NOTE_RE =
-  /(?<=^|\n)\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*|(?:tests fail|not finished|tool use not achieved|the tests did not finish|failed and is no longer there|your check|the reviewer only saw|cut off)[: ][^\n]*|the answer (?:is cut off|was held back|broke off)[^\]]*|there is no final answer|refused edits were never made[^\n]*|a name that was taken away still stands at[^\n]*|no scheduled job was set up|While [^\n]* ran, files changed: [^\n]*|no file changed, although the task asks for a change)\]$/;
+  /(?<=^|\n)\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*|(?:tests fail|not finished|tool use not achieved|not checked|the tests did not finish|failed and is no longer there|your check|the reviewer only saw|cut off)[: ][^\n]*|the answer (?:is cut off|was held back|broke off)[^\]]*|there is no final answer|refused edits were never made[^\n]*|a name that was taken away still stands at[^\n]*|no scheduled job was set up|While [^\n]* ran, files changed: [^\n]*|no file changed, although the task asks for a change)\]$/;
+// What an info event says: the page's sentence for its code, or its own text where the page has none.
+const infoText = (ev, key = `coder.info.${ev.code}`) => hasKey(`${key}.other`) ? tn(key, ev.count, ev) : hasKey(key) ? t(key, ev) : ev.text;
 
 /** The final text without the harness's trailing bracketed lines
  *  ("[max_turns=40 reached]", "[session record: ...]"), and those lines apart. */
@@ -899,7 +901,7 @@ function fewNames(names, marks = []) {
 /** The last line of a task from its *final* event: the name of its icon (or ""), how it
  *  ended and what about the tests, and the details. */
 export function finalLine(ev) {
-  const { red = [], cut, gone = [], weaker = [], touched = [], passed, unnamed, why, answer, left = [], named = [], no_job: noJob, unneeded = [], by_check: byCheck = [] } = ev.tests || {};
+  const { red = [], cut, gone = [], weaker = [], touched = [], passed, unnamed, why, answer, left = [], named = [], no_job: noJob, unneeded = [], by_check: byCheck = [], not_built: notBuilt, not_checked: notChecked = [] } = ev.tests || {};
   const parts = [];
   if (red.length) {
     const marks = red.flatMap((r) => {
@@ -919,10 +921,12 @@ export function finalLine(ev) {
     const said = `${parts.pop()}, ${tn("coder.final.weaker", weaker.length, { files: weaker.length > 3 ? fewNames(weaker) : new Intl.ListFormat(currentLanguage()).format(weaker) })}`;
     parts.push(touched.length ? t("coder.final.checkChanges", { said, files: fewNames(touched) }) : said);
   } else if (ev.ok && parts.length && touched.length) parts.push(t("coder.final.touched", { files: fewNames(touched) }));
+  if (notBuilt) parts.push(t("coder.final.notBuilt"));
   if (left.length) parts.push(t("coder.final.left", { places: fewNames(left) }));
   if (noJob) parts.push(t("coder.final.noJob"));
   if (named.length) parts.push(t("coder.final.named", { places: fewNames(named) }));
   if (byCheck.length) parts.push(t("coder.final.byCheck", { files: fewNames(byCheck) }));
+  if (notChecked.length) parts.push(t("coder.final.notChecked", { what: fewNames(notChecked) }));
   if (answer) parts.push(t(answer === "empty" ? "coder.final.noAnswer" : "coder.final.answerBroke"));
   if (ev.end !== "tests fail" || !parts.length) parts.unshift(t(ev.ok ? "coder.final.taskFinished" : "coder.final.taskEnded"));
   const title = parts.join(", ");
@@ -1596,7 +1600,7 @@ export function handleCoderEvent(s, ev) {
         feedAppend(s, el("div", "feed-info", t("coder.notes.info", { file: ev.file })));
       } else if (ev.code === "changed_by_build" || ev.code === "changed_by_check") {
         feedInfoOnce(s, t(ev.code === "changed_by_build" ? "coder.checks.byBuild" : "coder.checks.bySettings", { name: ev.name, files: ev.file }));
-      } else if (ev.text) feedInfoOnce(s, ev.text);
+      } else if (ev.text && feedInfoOnce(s, infoText(ev))) s.shownInfo.add(ev.text.trim());
       break;
     }
     case "episodes_recalled": {
@@ -2936,7 +2940,7 @@ export function coderLogToMarkdown(log, header) {
     } else if (ev.type === "assistant_text") {
       if ((ev.text || "").trim()) lines.push("", ev.text.trim(), "");
     } else if (ev.type === "info") {
-      lines.push(`> ${ev.text}`, "");
+      lines.push(`> ${infoText(ev)}`, "");
     } else if (ev.type === "estimate") {
       lines.push("", `${t("coder.export.estimateLabel")}${ev.task || ""}`, "",
         ev.text || "", "");

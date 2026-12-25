@@ -263,6 +263,9 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
         "copies the update program with the modules it takes along and starts the copy"),
     "tests/plugins/coder/test_run_nothing.py": (
         ("localm/plugins/coder/*.py",), "parses every module of the coder for the places that start a process"),
+    "tests/plugins/coder/test_agent_stand_ins.py": (
+        ("localm/plugins/coder/*.py", *_TESTS_PY),
+        "parses every coder module for those that keep the agent and searches the tests for stand-ins of it"),
     "tests/plugins/coder/test_child_environment.py": (
         ("localm/plugins/coder/*.py",),
         "parses every coder module for program starts that pass no environment"),

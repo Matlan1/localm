@@ -24,7 +24,7 @@ _OFF = (r"\b(?:it|test|describe)\.(?:skip|todo|ignore)\b|\b(?:xit|xtest|xdescrib
         r"|\b(?:it|test|describe)\s*\(.*\b(?:skip|todo|ignore)\s*:\s*(?:true|['\"`])|^\s*(?:skip|todo|ignore)\s*:\s*true,?\s*$" + NEVER)
 
 JAVASCRIPT = Language(
-    name="javascript", shown="JavaScript", endings=(".js", ".mjs", ".cjs", ".jsx"),
+    name="javascript", tests_in="*.test.js, *.spec.js and __tests__/", shown="JavaScript", endings=(".js", ".mjs", ".cjs", ".jsx"),
     aliases=("js", "node", "nodejs"),
     not_in=left_out((".mjs", ".cjs"), "text"),
     grammar="javascript", lexer=_LEXER, lexers={".jsx": _JSX},
@@ -35,7 +35,7 @@ JAVASCRIPT = Language(
 )
 
 TYPESCRIPT = Language(
-    name="typescript", shown="TypeScript", endings=(".ts", ".tsx", ".mts", ".cts"),
+    name="typescript", tests_in="*.test.ts, *.spec.ts and __tests__/", shown="TypeScript", endings=(".ts", ".tsx", ".mts", ".cts"),
     aliases=("ts",),
     not_in=left_out((".mts", ".cts"), "counted", "text"),
     grammar="typescript", grammars={".tsx": "tsx"},

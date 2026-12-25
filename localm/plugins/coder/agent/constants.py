@@ -166,7 +166,7 @@ _SHELL_UNSCOPED_TOOLS: frozenset[str] = frozenset({
 _SHELL_COMMAND_ARGS: dict[str, tuple[str, ...]] = {
     "run_shell": ("command",),
     "run_shell_background": ("command",),
-    "run_tests": ("path", "extra_args"),
+    "run_tests": ("path", "extra_args", "tests"),
 }
 
 # Which of the args above the tool's own schema DECLARES to be a path, as opposed
