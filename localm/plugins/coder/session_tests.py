@@ -168,10 +168,10 @@ class NotAgain(NamedTuple):
 # in unittest, a program that is not built in CTest.
 _NO_TEST = re.compile(r"_FailedTest|^(?:setUp|tearDown)(?:Class|Module) |_NOT_BUILT(?:-\w+)?$")
 _GO_TEST = re.compile(r"(?:Test|Fuzz|Example)\w*")
-# The options in _PICKS and those of go test and CTest that pick tests by name.
 # Options whose value names tests that do not run.
 _LEAVES_OUT = re.compile(r"--(?:deselect|ignore|ignore-glob|skip|exclude|exclude-task|testPathIgnorePatterns|test-skip-pattern)"
                          r"|-(?:skip|E|LE|x)")
+# The options in _PICKS and those of go test and CTest that pick tests by name.
 _PICKS_BY_NAME = re.compile(_PICKS.pattern + "|-run|-R")
 
 
