@@ -226,7 +226,7 @@ def test_a_job_the_user_turned_off_and_on_did_not_start_without_asking(proj):  #
 
 def _terminal(monkeypatch, capsys, agent, *answers):
     asked, left = [], iter(answers)
-    monkeypatch.setattr(job_prompt, "_read", lambda prompt: (asked.append(prompt), next(left))[1])
+    monkeypatch.setattr(job_prompt, "_read", lambda prompt: (asked.append(prompt), next(left, ""))[1])
     monkeypatch.setattr(job_prompt, "_localm_open", lambda: False)
     job_prompt.ask_schedules(agent)
     assert next(left, "all read") == "all read"
