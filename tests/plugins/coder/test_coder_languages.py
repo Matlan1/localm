@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from localm.plugins.coder import langdetect, syntaxcheck, testrunners, toolchains
+from localm.plugins.coder import grammars, langdetect, syntaxcheck, testrunners, toolchains
 from localm.plugins.coder.langdetect import (
     detect_languages, parse_language_spec, parse_python_requirement)
 from localm.plugins.coder.toolchains import (
@@ -332,7 +332,7 @@ def test_other_languages_get_a_note_never_a_refusal(tmp_path, name, good, bad):
 
 
 def test_without_tree_sitter_other_languages_get_no_note_and_no_error(tmp_path, monkeypatch):
-    monkeypatch.setattr(syntaxcheck, "_parser", lambda key: None)
+    monkeypatch.setattr(grammars, "language", lambda key: None)
     result = tool_write_file(tmp_path, "A.java", "class A { void f() { int x = 1 } }\n")
     assert result.ok and "[syntax check]" not in result.output
 
@@ -1200,9 +1200,9 @@ def test_a_tree_sitter_that_cannot_load_is_a_warning_and_a_note(tmp_path, monkey
     def broken(key):
         raise ValueError("Incompatible Language version 99")
 
-    monkeypatch.setattr(syntaxcheck, "_parsers", {})
-    monkeypatch.setattr(syntaxcheck, "_load_errors", {})
-    monkeypatch.setattr(syntaxcheck, "_grammar", broken)
+    monkeypatch.setattr(grammars, "_loaded", {})
+    monkeypatch.setattr(grammars, "_load_errors", {})
+    monkeypatch.setattr(grammars, "_grammar", broken)
     with caplog.at_level(logging.WARNING):
         note = syntaxcheck.python_fallback_note(
             tmp_path / "m.py", "def f(:\n", PythonJudge("fallback", None, "3.99", "not installed"))
