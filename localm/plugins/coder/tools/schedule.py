@@ -14,11 +14,15 @@ _STARTED = ("Nothing more to do for it, no script and no trial run. Tell the use
 _WHICH = ("Not set up yet: 'programs' is missing. Call this again with 'programs' alone, the rest stays as you gave "
           "it. false: each run lists, reads, checks and writes files with its own tools, which is no program. "
           "true: the task cannot be done without starting something, like tests or a build.")
+_STARTS = ("Not set up yet: this task starts something, so its runs need 'programs' true. Call this again with "
+           "'programs' alone; false once more keeps them to reading and changing files.")
 _TIMES = ("Not set up yet: you first gave the time as '{}' and now as '{}'. Call this again with 'when' alone, as the "
           "user asked for it.")
 _FILES_ONLY = (" Its runs can read and change files but start nothing: no tests, no script, no "
                "command. If the task needs one, call this again now with 'programs' true; that "
                "takes the place of this job.")
+_NOTHING_TO_START = (" Set up with 'programs' false: its runs list, read and change files with their own tools, and the "
+                     "task names nothing to start. Only if it does, call this again with 'programs' true.")
 
 
 def tool_schedule_job(cwd: Path, name=None, task=None, when=None, programs=None,
@@ -33,8 +37,11 @@ def tool_schedule_job(cwd: Path, name=None, task=None, when=None, programs=None,
     if isinstance(programs, str) and programs.strip().lower() in ("true", "false"):
         programs = programs.strip().lower() == "true"
     call, taken, times = schedules.fill({"name": name, "task": task, "when": when, "programs": programs})
-    if call["programs"] is None or times:
-        return ToolResult.error(_TIMES.format(*times) if times else _WHICH)
+    if times:
+        return ToolResult.error(_TIMES.format(*times))
+    call["programs"], note = schedules.rights(call["task"], call["programs"])
+    if call["programs"] is None:
+        return ToolResult.error(_STARTS if note else _WHICH)
     try:
         job, new = schedules.propose(_session, call["name"], call["task"], call["when"], programs=call["programs"])
     except Refused as e:
@@ -59,7 +66,7 @@ def tool_schedule_job(cwd: Path, name=None, task=None, when=None, programs=None,
     if taken:
         said += f" Taken from your call before: {', '.join(taken)}."
     if not job.allow_shell:
-        said += _FILES_ONLY
+        said += _NOTHING_TO_START if note else _FILES_ONLY
     if job.schedule_kind == "cron" and job.schedule.split()[2] in ("29", "30", "31"):
         said += " In a month without that day it does not run."
     left = schedules.not_needed(_session)

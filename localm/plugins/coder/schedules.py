@@ -21,6 +21,7 @@ from localm.audit import mode_writes
 
 from . import schedule_choices
 from .mcp_launch import _BATCH, _SCRIPTS
+from .schedule_rights import needs_programs
 from .shell_guard import _INTERPRETERS
 
 MIN_MINUTES = 15
@@ -456,6 +457,16 @@ class Schedules:
         self.asked = {**call, "when": first or call["when"]}
         return call, taken, times
 
+    def rights(self, task, programs) -> tuple:
+        """``(programs, note)`` for a job with *task*: what the model says, unless the words of the task say
+        otherwise (:func:`needs_programs`). Then ``programs`` is what they say, once for each task, and *note*
+        is "files", or it is None and *note* is "starts" for a task that starts something without the right to."""
+        needs, key = needs_programs(_text(task), self._request), " ".join(_text(task).casefold().split())
+        if programs not in (None, True, False) or needs in (None, programs) or key in self._judged:
+            return programs, ""
+        self._judged.add(key)
+        return (None, "starts") if programs is False else (needs, "" if needs else "files")
+
     def _check(self, job, jobs: list):
         """The job that is *job* already, or None. Raises :class:`Refused` at a limit."""
         everything = [*jobs, *self._unsaved.values()]
@@ -491,7 +502,7 @@ class Schedules:
     def new_task(self, request: str, created=()) -> None:
         """A task with the user's words *request* begins; *created* are the files the
         session created before it. *asked* is the last call that set nothing up (:meth:`fill`)."""
-        self._told, self.asked = set(), None
+        self._told, self.asked, self._judged = set(), None, set()
         self._stopped, self._passed = "", ""
         self._request, self._before = request or "", frozenset(created)
         self._set_up_before = len(self.set_up)
@@ -536,14 +547,16 @@ class Schedules:
     def after_answer(self, text: str, asks: bool = False) -> Optional[str]:
         """What the model reads after an answer while the regular work asked for has no job, or None. It
         needs a sign that the model turned to the system's scheduler, or a time of day in the request
-        and an answer that *asks* the user nothing."""
+        and an answer that *asks* the user nothing. Only without such a sign it names a way to decline."""
         if self._wished() and any(_SCHEDULER_NAMES.search(part) and _SET_UP.search(part) and not _NOT.search(part)
                                   for part in _SENTENCE.split(text)):
             self._told.add("sent away")
         hint = self._hint("answer", self._wished() and (self._told or (not asks and _asks_again(self._request, True))))
-        return hint and ("[not scheduled] Nothing is set up yet. If the user wants no such job, begin your reply "
-                         "with [no tool needed] and give your answer again. In every other case do this now: "
-                         + hint.rstrip())
+        if self._told - {"answer"} or _SCHEDULER_NAMES.search(self._stopped + self._passed):
+            return hint and ("[not scheduled] The user's request stands and nothing is set up yet. " + hint + "Do it now. "
+                             "A command that was refused only means that it is not done that way.")
+        return hint and ("[not scheduled] Nothing is set up yet. " + hint + "Only if the user wants no such job, "
+                         "begin your reply with [no tool needed] and give your answer again.")
 
     def missing(self) -> str:
         """What the regular work asked for lacks after the hint at the answer: "other" is no job because the
