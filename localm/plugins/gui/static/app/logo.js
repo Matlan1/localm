@@ -75,13 +75,21 @@ export function renderLogoPicker() {
     tile.type = "button";
     tile.className = "logo-tile" + (style.id === current ? " active" : "");
     tile.dataset.style = style.id;
-    tile.title = t("appearance.logoStyle.tile", { name: style.white + style.blue, blue: style.blue });
     drawWordmark(tile, style);
     tile.onclick = () => setLogoStyle(style.id);
     wrap.appendChild(tile);
+  }
+  titleLogoTiles();
+}
+
+// Set the tooltip of every tile in the current language.
+function titleLogoTiles() {
+  for (const tile of document.querySelectorAll("#logo-style-picker .logo-tile")) {
+    const style = LOGO_STYLES.find((s) => s.id === tile.dataset.style);
+    tile.title = t("appearance.logoStyle.tile", { name: style.white + style.blue, blue: style.blue });
   }
 }
 
 applyLogoStyle(safeStorageGet("localm.logoStyle") || LOGO_DEFAULT);
 renderLogoPicker();
-
+document.addEventListener("localm:language", titleLogoTiles);

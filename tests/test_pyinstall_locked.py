@@ -22,6 +22,14 @@ from localm.plugins import deps
 ROOT = uv_tool.install_root()
 
 
+@pytest.fixture(autouse=True)
+def _markers_read_on_this_machine():
+    """Make ``packaging`` read this machine again before each test, so a system an
+    earlier test faked is not in its per-process cache."""
+    from packaging import markers
+    markers._cached_default_environment.cache_clear()
+
+
 def _uv():
     uv = uv_tool.find_uv(ROOT)
     if not uv or pyinstall.lock_file(ROOT) is None:

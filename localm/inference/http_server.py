@@ -3493,8 +3493,11 @@ async def get_engine(model_name: str | None, *, load: bool = True,
                      routed: bool = False,
                      on_status: Optional[Callable[[str], None]] = None,
                      allow_embedding: bool = False,
-                     spare_busy: bool = False) -> Engine:
-    """Resolve the engine for *model_name*, loading it if necessary. An
+                     spare_busy: bool = False,
+                     caller: Optional[Request] = None) -> Engine:
+    """Resolve the engine for *model_name*, loading it if necessary. The 404 for
+    an unknown name lists the registered ones only when *caller* is a request that
+    may list models. An
     embedding-typed *model_name* (an embedding model, a reranker, a media text
     encoder) is refused with a 422 unless *allow_embedding*, which only
     /v1/embeddings sets.
@@ -3563,7 +3566,8 @@ async def get_engine(model_name: str | None, *, load: bool = True,
     if registry:
         if (name not in registry and name != _default_model_name
                 and name != _active_model_name and name != _last_active_model_name):
-            registered = sorted(registry.keys())
+            registered = (sorted(registry.keys()) if caller is not None
+                          and caller_grants(caller, scopes.MODELS_READ) else [])
             msg = f"Model '{name}' is not registered."
             if registered:
                 msg += f" Registered models in your library: {', '.join(registered)}. Use 'localm pull' to add a new model."
@@ -5912,6 +5916,42 @@ def require_scope(scope: str):
     return dep
 
 
+def require_any_scope(*wanted: str):
+    """Like :func:`require_scope`, for a route that any one of *wanted* opens."""
+    def dep(request: Request) -> None:
+        _enforce_request(request, None)
+        if not any(caller_grants(request, scope) for scope in wanted):
+            raise HTTPException(status_code=403,
+                                detail=f"Key lacks required scope: {' or '.join(wanted)}")
+    return dep
+
+
+async def model_in_use() -> Optional[dict]:
+    """What a caller that may chat but not list models is told about the model that
+    answers it: ``name``, ``active``, ``loaded`` and, where known, ``vision`` and
+    ``audio_input``; None when no model would answer."""
+    from localm.executor import get_plugin_executor
+    from localm.model_manager import capabilities as caps
+    loop = asyncio.get_running_loop()
+    registry, read_ok = await loop.run_in_executor(get_plugin_executor(), load_registry_checked)
+    prune_removed_models(registry, read_ok)
+    name = _resolve_unnamed_model_name()
+    if not name:
+        return None
+    engine = _engines.get(name)
+    row = {"name": name, "active": name == _active_model_name,
+           "loaded": bool(engine is not None and engine.loaded)}
+
+    def _known() -> dict:
+        found = {field: caps.model_capability(name, capability, reg=registry)
+                 for field, capability in (("vision", caps.VISION), ("audio_input", caps.AUDIO))}
+        return {field: value for field, value in found.items() if value is not None}
+
+    if name in registry:
+        row.update(await loop.run_in_executor(get_plugin_executor(), _known))
+    return row
+
+
 def caller_scopes(request: Request) -> Optional[set]:
     """The scope set the presented key grants (the owner key -> {ADMIN}), or
     None in open mode / when no valid key is presented. None therefore conflates
@@ -8122,8 +8162,12 @@ def _audit_exchange(audit, transcript, messages: list, reply: str,
     if audit is None:
         return
     try:
+        from localm.inference.protocol import is_user_written, user_turns
+        from localm.memory.position import mark
         user_text = _last_user_text(messages)
-        audit.user(user_text)
+        last = next((m for m in reversed(messages) if is_user_written(m)), {})
+        audit.user(user_text, "".join(mark(t.text, t.reply) for t in user_turns(messages)[-1:]),
+                   again=bool(last.get("again")), learn=last.get("learn"))
         audit.llm(reply)
         if outcome != "success":
             audit.notice("finish_reason", outcome)
@@ -10791,7 +10835,8 @@ def _reply_logprobs(generated: str, records: list, top_n: int, answer: str, *,
 def _protocol_messages_to_dicts(messages: list[Message]) -> list:
     """Convert Pydantic Message objects to plain dicts for backends. A message's
     ``origin`` marker, when set, is kept as an ``"origin"`` key, and a string
-    message's ``user_spans`` as a ``"user_spans"`` key; a message without them
+    message's ``user_spans`` as a ``"user_spans"`` key; the last message of the user has
+    in ``"learn"`` whether the memory learns by itself now; a message without them
     has no such key."""
     result = []
     for msg in messages:
@@ -10828,8 +10873,15 @@ def _protocol_messages_to_dicts(messages: list[Message]) -> list:
         user_spans = getattr(msg, "user_spans", None)
         if user_spans is not None and isinstance(msg.content, str):
             result[-1]["user_spans"] = [list(s) for s in user_spans]
+        if getattr(msg, "again", None):
+            result[-1]["again"] = True
         if msg.tool_calls:
             result[-1]["tool_calls"] = msg.tool_calls
+    from localm.audit import memory_learns
+    from localm.inference.protocol import is_user_written
+    last = next((m for m in reversed(result) if is_user_written(m)), None)
+    if last is not None:
+        last["learn"] = memory_learns()
     return result
 
 

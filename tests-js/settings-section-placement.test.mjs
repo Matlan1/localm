@@ -21,7 +21,7 @@ const CASES = [
   ["Coder", "coder_rail_side", "select", "plugins", "Coder"],
   ["Knowledge", "rag_rerank", "toggle", "plugins", "Knowledge (RAG)"],
   ["Voice", "voice_stt_language", "text", "plugins", "Voice"],
-  ["Privacy", "mode", "select", "privacy", "Session persistence"],
+  ["Privacy", "mode", "select", "privacy", "What is kept"],
   ["Memory", "memory_enabled", "toggle", "privacy", "Memory"],
   ["Diagnostics", "keep_diagnostics", "toggle", "privacy", "Crash diagnostics"],
   ["General", "temp_location", "text", "system", "General"],
@@ -70,7 +70,7 @@ test("each schema group's card lands in its nav group under its own heading", as
     assert.equal(sec.id, "settings-sec-core-" + group, `${key} sits in the ${group} card`);
     assert.equal(sec.dataset.group, nav, `the ${group} card is in the ${nav} nav group`);
     assert.equal(heading(sec), head, `the ${group} card is headed "${head}"`);
-    assert.equal(sec.querySelector(".settings-section-save").textContent, "Save " + head,
+    assert.equal(sec.querySelector(".settings-section-save").textContent, `Save "${head}"`,
       `the ${group} card's save button names its own heading`);
   }
 });

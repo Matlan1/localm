@@ -53,23 +53,27 @@ def test_every_private_store_write_rides_out_a_reader():
 
 
 def _held_for(path: Path, seconds: float) -> threading.Thread:
-    """Open *path* for reading (no delete sharing on Windows) and close it after
-    *seconds*, on a thread. Returns once the handle is open and a bare
-    ``os.replace`` onto *path* has been refused."""
-    opened = threading.Event()
+    """Open *path* for reading (no delete sharing on Windows) on a thread. Returns
+    once a bare ``os.replace`` onto *path* has been refused; the thread closes the
+    file *seconds* after that."""
+    opened, probed = threading.Event(), threading.Event()
 
     def hold():
         with open(path, "rb"):
             opened.set()
+            probed.wait()
             threading.Event().wait(seconds)
 
     t = threading.Thread(target=hold, daemon=True)
     t.start()
     assert opened.wait(5)
     probe = path.with_name(path.name + ".probe")
-    probe.write_text("{}", encoding="utf-8")
-    with pytest.raises(PermissionError):
-        os.replace(probe, path)
+    try:
+        probe.write_text("{}", encoding="utf-8")
+        with pytest.raises(PermissionError):
+            os.replace(probe, path)
+    finally:
+        probed.set()
     probe.unlink()
     return t
 

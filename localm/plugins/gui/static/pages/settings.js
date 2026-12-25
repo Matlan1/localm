@@ -12,6 +12,7 @@ import { onLanguageReload, t, tn, tOr, tOrFirst } from "../app/i18n.js";
 import { emptyState } from "../app/icons.js";
 import { keyGateErrorText, loginWithKeyResult, modelCache } from "../app/models-sidebar.js";
 import { samplerPanel, samplerSearchText } from "../app/samplers.js";
+import { buildScheduleAnswers, noteGeneralAnswer } from "../app/schedule-answers.js";
 import { addSimpleForms } from "../app/settings-simple.js";
 import { showView } from "../app/tabs.js";
 import { openRemoveWindow } from "./models-remove.js";
@@ -857,6 +858,7 @@ export function buildSettingControl(field) {
       : t("settings.field.livePort.knownValue", { port: field.live_port, value });
     wrap.appendChild(el("div", "sub", msg));
   }
+  if (field.key === "coder_schedules") wrap.appendChild(buildScheduleAnswers());
   if (field.link) {
     const link = el("a", "settings-field-link",
       tOr(`settings.field.${settingsFieldCatalogKey(field.key)}.link.label`, field.link.label));
@@ -1850,12 +1852,14 @@ export function gotoSettingsSection(secId, item) {
 window.gotoSettingsSection = gotoSettingsSection;
 
 /** Open Settings at the control of setting *key* and mark it. The Settings page builds
- *  its controls when it is shown, so the control is looked for until it exists. */
-export function gotoSetting(key) {
+ *  its controls when it is shown, so the control is looked for until it exists. *plugin*
+ *  ("image", "music", "video") names whose field it is where each has one. */
+export function gotoSetting(key, plugin = "") {
   if (typeof window.showView === "function") window.showView("settings");
   const started = Date.now();
   const find = () => {
-    const row = document.querySelector(`#view-settings [data-field-key="${key}"]`);
+    const row = document.querySelector(
+      `#view-settings ${plugin && `[data-plugin="${plugin}"] `}[data-field-key="${key}"]`);
     if (!row) {
       if (Date.now() - started < 5000) setTimeout(find, 100);
       return;
@@ -2110,6 +2114,7 @@ export async function saveSettingsSection(secId, within) {
     // security decision behind a diff.
     clearImageProxyCache();
     for (const [ctrl, value] of saved) ctrl.shown = value;
+    noteGeneralAnswer(updates.coder_schedules);
     refreshSettingsPage();   // re-render to reflect server-normalized values
     // Re-reads the session mode and the other chat values a save can change.
     refreshCtxLimit();

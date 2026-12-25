@@ -17,7 +17,7 @@ import threading
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Callable, Iterable, Optional, Union
+from typing import IO, Callable, Iterable, Optional, Union
 
 from localm import pathsafe
 from localm.textguard import written_out
@@ -34,7 +34,7 @@ CAPTURED = "captured"      # patch mode: kept as a patch, nothing written
 NOTHING = "nothing"        # it ran and found, or changed, nothing
 INCOMPLETE = "incomplete"  # a sub-agent that did not finish its task
 
-_NOT_FOUND = re.compile(r"(?:\S+: )?(?:File|Path) not found: ")
+_NOT_FOUND = re.compile(r"(?:Edits NOT applied - no file was changed: )?(?:\S+: )?(?:File|Path) not found: ")
 
 
 def because(code: str, **values) -> dict:
@@ -775,6 +775,7 @@ def run_subprocess(
     env: Optional[dict] = None,
     cancel: Optional[Callable[[], bool]] = None,
     idle_timeout: Optional[float] = None,
+    stdin: Optional[IO[bytes]] = None,
 ) -> SubprocessResult:
     """
     Run a subprocess, capturing stdout+stderr as text with a timeout.
@@ -782,7 +783,8 @@ def run_subprocess(
     *timeout* is the wall-clock limit in seconds, or None for none. With
     *idle_timeout* the process is also killed once it has written nothing to
     stdout or stderr and its process tree has used no CPU time for that many
-    seconds; the result then has *timed_out* and *idle_timed_out* set.
+    seconds; the result then has *timed_out* and *idle_timed_out* set. *stdin* is
+    an open file the process reads as its input, or None for no input.
 
     *argv_or_cmd* is an argument list, run directly, unless *shell_wrap* is
     true - then it must be a command STRING, routed through the platform
@@ -807,7 +809,7 @@ def run_subprocess(
     argv = platform_shell(argv_or_cmd) if shell_wrap else argv_or_cmd
     env = command_env(env)
     result = _run_cancellable(argv, cwd, timeout=timeout, env=env, cancel=cancel,
-                              idle_timeout=idle_timeout)
+                              idle_timeout=idle_timeout, stdin=stdin)
     said = result.stderr
     if result.returncode not in (None, 0) and isinstance(said, str):
         from localm import sysprog
@@ -925,7 +927,8 @@ def _tree_cpu_seconds(pid: int) -> Optional[float]:
 
 def _run_cancellable(argv, cwd: Path, *, timeout: Optional[float], env: Optional[dict],
                      cancel: Optional[Callable[[], bool]],
-                     idle_timeout: Optional[float] = None) -> SubprocessResult:
+                     idle_timeout: Optional[float] = None,
+                     stdin: Optional[IO[bytes]] = None) -> SubprocessResult:
     """The body of :func:`run_subprocess`: the process is polled every
     _CANCEL_POLL_SECONDS against *cancel* (when given) and killed the moment it
     answers True, at *timeout* (None: no wall-clock limit), or after
@@ -933,11 +936,11 @@ def _run_cancellable(argv, cwd: Path, *, timeout: Optional[float], env: Optional
     time, keeping the output captured so far.
 
     stdout and stderr are read by daemon threads, so the wait on the process
-    never depends on the pipes reaching EOF. stdin is the null device: the
-    process never reads the coder's terminal."""
+    never depends on the pipes reaching EOF. Without *stdin* it
+    is the null device: the process never reads the coder's terminal."""
     try:
         proc = subprocess.Popen(
-            argv, cwd=str(cwd), stdin=subprocess.DEVNULL,
+            argv, cwd=str(cwd), stdin=subprocess.DEVNULL if stdin is None else stdin,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
         )
     except FileNotFoundError as e:

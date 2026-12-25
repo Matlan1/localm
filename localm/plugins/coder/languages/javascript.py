@@ -15,7 +15,6 @@ _OUTLINE = (
     ("method", rf"^(\s+)(?:(?:public|private|protected|static|readonly|override|async|get|set)\s+)*"
                rf"({IDENT})\s*(?:<[^>()]*>)?\([^()]*\)\s*(?::\s*[^{{;=()]+)?\{{\s*$"),
 )
-_DEFINITION = r"^\s*(?:export\s+)?(?:async\s+)?(?:function|class)\s+\w"
 _VERSION = (("--version",), r"^v(\d+\.\d+\.\d+)")
 _LEXER = Lexer(squote="string", backtick="template", regex=True)
 _JSX = Lexer(squote="string", backtick="template", regex=True, jsx=True)
@@ -23,22 +22,22 @@ _JSX = Lexer(squote="string", backtick="template", regex=True, jsx=True)
 JAVASCRIPT = Language(
     name="javascript", shown="JavaScript", endings=(".js", ".mjs", ".cjs", ".jsx"),
     aliases=("js", "node", "nodejs"),
-    not_in={**left_out((".mjs", ".cjs"), "map", "reminded"), "named": (".cjs",)},
+    not_in={**left_out((".mjs", ".cjs"), "text", "reminded"), "named": (".cjs",)},
     grammar="javascript", lexer=_LEXER, lexers={".jsx": _JSX},
     project_files=("package.json",), helping_files=(".nvmrc", ".node-version"),
-    version_program=_VERSION, outline=_OUTLINE, definition_line=_DEFINITION,
+    version_program=_VERSION, outline=_OUTLINE,
     folders=("node_modules", ".next", ".nuxt"), test_family="js", test_tools=("js",),
 )
 
 TYPESCRIPT = Language(
     name="typescript", shown="TypeScript", endings=(".ts", ".tsx", ".mts", ".cts"),
     aliases=("ts",),
-    not_in=left_out((".mts", ".cts"), "counted", "map", "outline", "reminded", *NO_TESTS),
+    not_in=left_out((".mts", ".cts"), "counted", "text", "outline", "reminded", *NO_TESTS),
     grammar="typescript", grammars={".tsx": "tsx"},
     grammar_shown={"tsx": "TypeScript (TSX)"},
     lexer=_LEXER, lexers={".tsx": _JSX},
     helping_files=("tsconfig.json",),
-    version_program=_VERSION, outline=_OUTLINE, definition_line=_DEFINITION,
+    version_program=_VERSION, outline=_OUTLINE,
     test_family="js", test_tools=("js",),
 )
 

@@ -17,6 +17,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from localm.inference.http_server import create_app
+from localm.inference.protocol import user_turns
 from localm.memory import MemoryStore, explicit_fact
 from localm.plugins.builtin.memory import plug
 from tests._shared_model_guard import (  # noqa: F401
@@ -236,12 +237,14 @@ def test_the_conversation_text_keeps_the_users_words_and_drops_the_rest():
             {"role": "user", "content": [{"type": "text", "text": "and i dislike horror"},
                                          {"type": "image_url", "image_url": {"url": "x"}}]},
             "not a row", {"role": "user", "content": None}]
-    text = plug._conversation_text(rows)
+    turns = user_turns(rows)
+    text, taken = plug._portion(turns)
+    assert taken == len(turns) == 2
     assert "User: remember that i love rpg games" in text
     assert "User: and i dislike horror" in text
     assert "secret" not in text and "WEB RESULT" not in text and "SYSTEM" not in text
     assert len(text) < 1200, "a long assistant reply does not crowd out the user"
-    assert plug._conversation_text([]) == "" and plug._conversation_text(None) == ""
+    assert user_turns([]) == user_turns(None) == [] and plug._portion([]) == ("", 0)
 
 
 def test_one_long_paste_does_not_drop_the_users_earlier_facts():
@@ -249,7 +252,7 @@ def test_one_long_paste_does_not_drop_the_users_earlier_facts():
             {"role": "assistant", "content": "hi"},
             {"role": "user", "content": "z" * 9000},
             {"role": "assistant", "content": "ok"}]
-    text = plug._conversation_text(rows)
+    text, _taken = plug._portion(user_turns(rows))
     assert "I am Tom and i love rpg games" in text
     assert text.count("z") <= plug._CONVERSATION_USER_CHARS
 
@@ -272,11 +275,16 @@ def test_a_fact_list_with_nothing_readable_in_it_is_a_failure(tmp_path, monkeypa
     assert r.status_code == 500 and "could not be read" in r.json()["detail"]
 
 
-def test_the_conversation_text_keeps_the_newest_turns_within_the_cap():
-    rows = [{"role": "user", "content": f"fact number {i} " + "y" * 200} for i in range(100)]
-    text = plug._conversation_text(rows, max_chars=1000)
-    assert len(text) <= 1000
-    assert "fact number 99 " in text and "fact number 0 " not in text
+def test_a_long_conversation_is_taken_in_portions_and_nothing_is_left_out():
+    rows = [m for i in range(100) for m in ({"role": "user", "content": f"fact number {i} " + "y" * 200},
+                                            {"role": "assistant", "content": "ok"})]
+    left, portions = user_turns(rows), []
+    while left:
+        text, taken = plug._portion(left, max_chars=1000)
+        assert taken and len(text) <= 1000
+        portions.append(text)
+        left = left[taken:]
+    assert [sum(f"fact number {i} " in p for p in portions) for i in range(100)] == [1] * 100
 
 
 # --------------------------------------------------- explicit remember ------ #

@@ -300,7 +300,8 @@ def _server(tmp_path, mode, engine=None):
     from localm.inference.http_server import create_app
     config = _Config(mode)
     with patch("localm.audit._SESSIONS_DIR", tmp_path), \
-         patch("localm.config.load_config", side_effect=config.load):
+         patch("localm.config.load_config", side_effect=config.load), \
+         patch("localm.config.load_config_checked", side_effect=lambda: (config.load(), True)):
         app = create_app(engine or _engine())
         with TestClient(app) as client:
             client.headers["Authorization"] = f"Bearer {app.state.shell_token}"
@@ -555,6 +556,17 @@ class TestSurfaceOverridesOnServerTraffic:
         assert "plain api call" in _session_text(tmp_path, "*_server.jsonl")
         assert "plain api call" in _session_text(tmp_path, "*_server.md")
         assert "gui chat secret" not in _session_text(tmp_path, "*_server.*")
+
+    @pytest.mark.parametrize("route,stream", [
+        ("chat", False), ("chat", True), ("completions", False), ("completions", True)])
+    def test_every_route_notes_what_was_said_while_the_memory_does_not_learn(self, tmp_path, route, stream):
+        with _server(tmp_path, "log") as (client, config):
+            for learns in (True, False):
+                config.set(memory_auto_consolidate=learns)
+                self._post(client, f"learns: {learns}", stream=stream, route=route)
+        said = [json.loads(line)["data"] for line in _session_text(tmp_path, "*_server.jsonl").splitlines()
+                if json.loads(line)["type"] == "user"]
+        assert [(d["content"], d.get("learn", True)) for d in said] == [("learns: True", True), ("learns: False", False)]
 
     def test_chat_log_override_drops_the_transcript_only(self, tmp_path):
         with _server(tmp_path, "full") as (client, config):

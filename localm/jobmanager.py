@@ -1739,9 +1739,12 @@ class JobManager:
         """Whether a job of *kind* is currently running, so a caller can tell
         "still actively installing" apart from "abandoned mid-install" without
         its own job-tracking state."""
+        return bool(self.running(kind))
+
+    def running(self, kind: str) -> list[Job]:
+        """The jobs of *kind* that are currently running."""
         with self._lock:
-            return any(j.kind == kind and j.status == "running"
-                      for j in self._jobs.values())
+            return [j for j in self._jobs.values() if j.kind == kind and j.status == "running"]
 
     def _gc(self) -> None:
         """Drop jobs that finished more than _TTL_S ago.

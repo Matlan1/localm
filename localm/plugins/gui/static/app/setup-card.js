@@ -97,12 +97,14 @@ const _stops = () => (_setup.needed?.effect || "").startsWith("models stop");
 function _why() {
   const { made_for: made, torch_for: torch, effect } = _setup.needed;
   if (!made) return t("setupCard.why.torch", { made: _madeFor(torch) });
+  if (made === "Vulkan") return t("setupCard.why.cuda");
   return t(_stops() ? "setupCard.why.stops" : effect ? "setupCard.why.slow" : "setupCard.why.plain",
     { made: _madeFor(made) });
 }
 
 function _title() {
-  if (_setup.needed.made_for) return t("setupCard.title.offer", { card: _card() });
+  const made = _setup.needed.made_for;
+  if (made) return t(made === "Vulkan" ? "setupCard.title.cuda" : "setupCard.title.offer", { card: _card() });
   const who = _setup.needed.parts.some((p) => p.part === "pytorch")
     ? t("setupCard.huggingface") : "ComfyUI";
   return t("setupCard.title.part", { card: _card(), who });
@@ -141,7 +143,7 @@ function _words(kind) {
       : "setupCard.ready.seconds", { card: _card() }), ""];
   }
   // ComfyUI comes after all other parts.
-  const key = last.part === "comfyui" ? "comfyui" : last.when === "prepare" ? (last.backend ? "prepareRest" : "prepare") : last.backend && last.part !== "runtime" ? "exchangeRest" : "exchange";
+  const key = last.part === "comfyui" ? "comfyui" : last.when === "prepare" && last.code !== "unusable" ? (last.backend ? "prepareRest" : "prepare") : last.backend && last.part !== "runtime" ? "exchangeRest" : "exchange";
   return [t("setupCard.title.failed", { card: _card() }), t(`setupCard.failed.${key}`,
     { part: _upper(last.part ? _part(last.part) : t("setupCard.part.runtime")) }), partsText(last.detail)];
 }

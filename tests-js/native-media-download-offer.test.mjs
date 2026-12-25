@@ -268,3 +268,80 @@ for (const [kind, run] of [["video", "runVideoInChat"], ["image", "runImagineInC
     assert.ok(seen.every((text) => !/localm pull/.test(text)), "no reply text ever named the command");
   });
 }
+
+const LISTED = "ComfyUI is missing model files this workflow needs:\n  - 'ae.safetensors' ...\n  - 'own.ckpt' ...";
+const COMFY_EVENT = { type: "missing_model", comfy: "video", text: LISTED, files: ["ae.safetensors", "own.ckpt"],
+  ask: { model_overrides: { 4: { vae_name: "ae.safetensors" } } } };
+const AE = { filename: "ae.safetensors", class_type: "VAELoader", input_name: "vae_name", searchable: false,
+  source: { repo: "Comfy-Org/x", file: "vae/ae.safetensors", size_bytes: 335304388, origin: "curated" } };
+const OWN = { filename: "own.ckpt", class_type: "CheckpointLoader", input_name: "ckpt_name", source: null, searchable: false, reason: "format" };
+
+/** A page whose check answers *answer* (null: it refuses), after a ComfyUI job that sent COMFY_EVENT. */
+function afterComfyJob(answer) {
+  const asks = [], pulls = [];
+  const base = makeFetch({ missing: [], pulls: [] });
+  const { window: win } = loadApp({ fetchImpl: async (url, opts = {}) => {
+    if (url === "/api/media/video/preflight") {
+      asks.push(JSON.parse(opts.body));
+      return { ok: answer !== null, status: answer ? 200 : 403, statusText: "Forbidden", json: async () => answer || {} };
+    }
+    if (url === "/api/models/pull-comfy-source") {
+      pulls.push(JSON.parse(opts.body).filename);
+      return { ok: true, status: 200, json: async () => ({ job_id: "job-1" }) };
+    }
+    return base(url, opts);
+  } });
+  const log = logEl(win);
+  const offer = win.createMissingModelOffer(log);
+  offer.onEvent(COMFY_EVENT);
+  assert.equal(offer.show(LISTED), false);
+  assert.equal(offer.show("ComfyUI is up."), true);
+  return { win, log, offer, asks, pulls, toast: () => win.document.getElementById("toast").textContent };
+}
+
+test("a ComfyUI job that finds files missing asks the check once more and offers what can be downloaded", async () => {
+  const { win, log, offer, asks, pulls, toast } = afterComfyJob({ status: "verified", missing: [AE, OWN] });
+  const done = offer.offer();
+  await until(() => modalOpen(win), "the download box");
+  assert.match(win.document.getElementById("modal-title").textContent, /ae\.safetensors/);
+  click(win, "Download");
+  assert.equal(await done, "done");
+  assert.deepEqual(asks, [COMFY_EVENT.ask]);
+  assert.deepEqual(pulls, ["ae.safetensors"]);
+  assert.match(log.textContent, /own\.ckpt/, "a file without a download is named");
+  assert.ok(!log.textContent.includes(LISTED));
+  assert.match(toast(), /Press Generate again/);
+  assert.equal(await offer.offer(), null);
+  assert.equal(asks.length, 1, "asked once only");
+});
+
+const NEEDED = "Needed before generating: ae.safetensors, own.ckpt.";
+
+test("after a ComfyUI job, what was not downloaded is named, also after Not now", async () => {
+  for (const answer of ["Not now", "Download"]) {
+    const { win, log, offer, toast } = afterComfyJob({ status: "verified", missing: [AE] });
+    const done = offer.offer();
+    await until(() => modalOpen(win), "the download box");
+    click(win, answer);
+    assert.equal(await done, answer === "Download" ? "done" : null);
+    assert.ok(log.textContent.includes(answer === "Download" ? LISTED : NEEDED), answer);
+    assert.doesNotMatch(toast(), /Press Generate again/);
+  }
+});
+
+test("when the second check finds nothing, cannot look or refuses, the files are named", async () => {
+  for (const answer of [{ status: "verified", missing: [] }, { status: "unavailable", missing: [] }, null]) {
+    const { win, log, offer, asks } = afterComfyJob(answer);
+    assert.equal(await offer.offer(), null);
+    assert.ok(log.textContent.includes(NEEDED), JSON.stringify(answer));
+    assert.equal(asks.length, 1);
+    assert.equal(modalOpen(win), false);
+  }
+});
+
+test("in chat the reply names the file of a ComfyUI job that nothing can be offered for", async () => {
+  const { window: win } = loadApp({ fetchImpl: slashFetch({ kind: "video", missing: [OWN], posts: [], jobEvents: [
+    COMFY_EVENT, { type: "line", text: LISTED }, { type: "end", status: "failed" }] }) });
+  await win.runVideoInChat("a fox");
+  assert.ok(win.document.getElementById("chat-messages").textContent.includes(NEEDED));
+});

@@ -15,7 +15,7 @@ import json
 import os
 import re
 from pathlib import Path
-from typing import Optional
+from typing import IO, Optional
 
 from .base import (
     NOTHING, ToolResult, _confine, _partial_on_timeout, _truncate, because, run_subprocess,
@@ -124,10 +124,10 @@ def git_start_note(programs: tuple[str, ...]) -> str:
 
 
 def run_git(argv_args: tuple, cwd: Path, *, timeout: float,
-            env: Optional[dict] = None, config: tuple[str, ...] = ()):
+            env: Optional[dict] = None, config: tuple[str, ...] = (), stdin: Optional[IO[bytes]] = None):
     """Run a hardened git and return the raw SubprocessResult."""
     return run_subprocess(git_argv(*argv_args, config=config), cwd, timeout=timeout,
-                          env=git_env(env))
+                          env=git_env(env), stdin=stdin)
 
 
 def _not_run(result, command: str) -> Optional[str]:

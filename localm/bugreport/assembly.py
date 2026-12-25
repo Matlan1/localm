@@ -101,6 +101,7 @@ def _environment_lines(diag: dict) -> list:
         "native_runtime_requested_reason": "Why the chosen backend is not in use",
         "native_runtime_in_use": "Native runtime in use",
         "native_runtime_build": "Native runtime build",
+        "native_runtime_adapted": "Native runtime adapted to",
         "native_runtime_pin": "Native runtime pinned to",
         "native_libs": "Native libraries", "operation": "Operation",
         "backend": "Backend (effective)", "requested_backend": "Backend (requested)",

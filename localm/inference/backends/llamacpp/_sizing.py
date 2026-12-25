@@ -82,6 +82,13 @@ MTP_DRAFT_SCORE_BYTES = 4
 
 # VRAM the MTP draft context takes beyond its KV cache and per-row buffers.
 MTP_DRAFT_COMPUTE_MARGIN_BYTES = 384 * 1024 * 1024
+# Compute buffer beside the logits of one micro batch, in the estimate used when
+# the runtime's reading fails.
+COMPUTE_GRAPH_BYTES = 256 * 1024 * 1024
+
+# How far the bytes the video memory guard refused may differ from the MoE expert
+# cache for the refused buffer to be that cache.
+_REFUSED_CACHE_SLACK_BYTES = 64 * 1024 * 1024
 
 
 def _sysstats():
@@ -943,8 +950,44 @@ class VramSizingMixin:
         them. It also absorbs the two residuals a free-proportional split leaves
         behind: layers are integral, so a device can receive at most one layer
         more than its exact share, and the free reading is a snapshot another
-        process can invalidate between the probe and the load."""
-        return self._VRAM_OVERHEAD_BYTES * max(1, int(devices or 1)) + self._moe_cache_charge()
+        process can invalidate between the probe and the load.
+
+        On one device, after a memory reading of this load has failed, the
+        constant is raised to :meth:`_logits_overhead_bytes` when that is
+        larger."""
+        overhead = self._VRAM_OVERHEAD_BYTES * max(1, int(devices or 1))
+        if int(devices or 1) <= 1 and self._reading_failed:
+            overhead = max(overhead, self._logits_overhead_bytes())
+        return overhead + self._moe_cache_charge()
+
+    # True once a memory reading of the current load has failed.
+    _reading_failed = False
+
+    def _logits_overhead_bytes(self) -> int:
+        """Video memory of a context beside its KV cache, from the file's
+        header: the logits of one micro batch (``min(n_ctx, _MAX_BATCH)`` rows
+        of the vocabulary), ``COMPUTE_GRAPH_BYTES`` for the rest of the compute
+        buffer and ``_measured.runtime_context_bytes``. 0 when the header gives
+        no vocabulary size. Never raises."""
+        try:
+            from localm.inference.backends.llamacpp._split_fit import logits_buffer_bytes
+            from localm.model_manager.gguf import _gguf_split_layout_meta
+            from . import _measured
+            meta = _gguf_split_layout_meta(Path(self.model_path))
+            if not meta or not meta[1]:
+                return 0
+            return (logits_buffer_bytes(meta[1], self.n_ctx, max_batch=self._MAX_BATCH)
+                    + COMPUTE_GRAPH_BYTES + _measured.runtime_context_bytes())
+        except Exception as exc:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("logits overhead not read (%s)", type(exc).__name__)
+            return 0
+
+    def _repair_for_reading(self, why: str) -> bool:
+        """Whether the file a memory reading failed on with *why* was repaired,
+        so the reading is to be made again. False here; the GGUF backend
+        overrides it."""
+        return False
 
     # Largest n_batch/n_ubatch llama.py gives a context: n_batch = min(n_ctx,
     # this), n_ubatch = n_batch.
@@ -1710,6 +1753,21 @@ class VramSizingMixin:
                     on_gpu = free >= need
         self.draft_model_on_gpu = on_gpu
         return on_gpu
+
+    def _draft_moved_after_failed_reading(self) -> bool:
+        """Place a draft model that is on the GPU again after a memory reading
+        of this load has failed. True when it moved to the CPU, which is logged
+        at WARNING. Reads free VRAM, like :meth:`_decide_draft_placement`."""
+        if not (self._reading_failed and getattr(self, "spec_source", None) == "draft"
+                and getattr(self, "draft_model_on_gpu", False)):
+            return False
+        if self._decide_draft_placement():
+            return False
+        from localm.debuglog import logger as _dbg
+        _dbg.warning("draft model %s does not fit in VRAM beside %s; it runs on the CPU",
+                     Path(str(getattr(self, "spec_draft_model", None))).name,
+                     Path(self.model_path).name)
+        return True
 
     def _spec_extra_vram_bytes(self) -> int:
         """VRAM the configured draft source needs beyond the main model and
@@ -2884,8 +2942,11 @@ class VramSizingMixin:
         measured before the context is created (``LlamaCpp.measure_compute_buffer``),
         less the one measured the same way for the live context's cells while its
         KV cache is in VRAM, else less the live context's logged one (all of the
-        target when that was not logged), never below 0. With *measure* False it
-        creates no measuring context when the sizes measured so far give an estimate
+        target when that was not logged). What the video memory guard let be
+        created outside video memory, and the free figure does not already leave
+        out, is no part of the live one (the MoE expert cache is not counted).
+        Never below 0. With *measure* False it creates no measuring context when
+        the sizes measured so far give an estimate
         (``LlamaCpp.compute_buffer_estimate``). 0 when the target cannot be
         measured, with one WARNING per load: the charge is then the KV cache
         alone. Never raises."""
@@ -2915,6 +2976,25 @@ class VramSizingMixin:
             _dbg.debug("compute buffer of the %d-token context not measured (%s)",
                        n_ctx, type(exc).__name__)
             target, live = None, None
+        moe = getattr(llm, "moe_cache_bytes", 0)
+
+        def compute_outside(name: str) -> Optional[int]:
+            refused = getattr(llm, name, None)
+            if not isinstance(refused, int):
+                return None
+            # A refused buffer of the MoE expert cache's size is that cache.
+            is_cache = (isinstance(moe, int) and moe > 0
+                        and abs(refused - moe) <= _REFUSED_CACHE_SLACK_BYTES)
+            return 0 if is_cache else refused
+
+        outside = compute_outside("_born_outside") or 0
+        at_load = compute_outside("_born_outside_at_baseline")
+        if at_load is not None:
+            # What was born outside after the load's shared memory reading is
+            # already taken off the free figure (_vram_pushed_out).
+            outside = min(outside, at_load)
+        if live is not None:
+            live = max(0, live - outside)
         if target is None:
             if not self._compute_unmeasured_warned:
                 self._compute_unmeasured_warned = True
@@ -3526,6 +3606,11 @@ class VramSizingMixin:
             return None
         from . import _measured
         figures, why = _measured.read(params, int(n_ctx))
+        if figures is None and self._repair_for_reading(why):
+            params = build(int(gpu_layers), int(n_cpu_moe), int(n_ctx))
+            figures, why = _measured.read(params, int(n_ctx))
+        if figures is None:
+            self._reading_failed = True
         if figures is None and why not in VramSizingMixin._measured_refusals:
             VramSizingMixin._measured_refusals.add(why)
             from localm.debuglog import logger as _dbg
@@ -3799,6 +3884,7 @@ class VramSizingMixin:
             # nothing that reaches this needs them (auto >= 99 skips the notice).
             return _AutoLayerBudget(self._DEFAULT_GPU_LAYERS, free, total, 0, 0, 0,
                                      split_devices)
+        failed_before = self._reading_failed
         # Only the EXISTENCE check above needs the raw file size; an n_cpu_moe
         # load's pinned expert weights never draw on this budget.
         auto_moe = int(getattr(self, "n_cpu_moe", 0) or 0) <= 0
@@ -3824,6 +3910,9 @@ class VramSizingMixin:
                 fitting = self._smallest_fitting_n_cpu_moe(free, kv, overhead)
                 if fitting is not None:
                     fitting, figures = self._measured_moe_fit(free, fitting, all_layers)
+                    if figures is None and self._reading_failed and not failed_before:
+                        # The placement above was made before the reading failed.
+                        return self._layers_budget(reading)
                     if figures is not None:
                         model, kv = figures.model, figures.context
                         overhead = figures.compute + self._measured_extra_bytes(figures.compute)
@@ -3855,6 +3944,9 @@ class VramSizingMixin:
             layers = max(0, min(self._DEFAULT_GPU_LAYERS, int(fraction * layer_count)))
         if split_devices == 1:
             found = self._measured_layer_fit(free, max(layers, 1), moe_cpu_layers)
+            if found is None and self._reading_failed and not failed_before:
+                # The estimate above was made before the reading failed.
+                return self._layers_budget(reading)
             if found is not None:
                 layers, figures = found
                 if figures is not None:
@@ -4446,6 +4538,8 @@ class VramSizingMixin:
             self._record_gpu_sizing("configured", self.n_gpu_layers)
             return self.n_gpu_layers
         budget = self._auto_gpu_layers_budget()
+        if budget is not None and self._draft_moved_after_failed_reading():
+            budget = self._auto_gpu_layers_budget()
         if budget is None:
             # Unmeasurable VRAM still needs a working default: attempt the
             # configured value. A debug line rather than a per-load console

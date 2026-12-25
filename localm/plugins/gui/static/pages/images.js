@@ -12,6 +12,7 @@ import { t } from "../app/i18n.js";
 import { createImageInputs } from "../app/image-inputs.js";
 import { bindReloadToggle, createGallery, createJobFollower, imagePreview, refreshReloadToggle } from "../app/media-gallery.js";
 import { createNativeGenControls, createNativeModelPicker, mountEnhanceButton } from "../app/native-models.js";
+import { createComfyCard, resumeComfySetup } from "../app/comfy-card.js";
 import { createNativeWorkflowCard, nwfNumber, nwfSetField, nwfSetSelect } from "../app/native-workflows.js";
 import { chatPageModelChoice } from "../app/slash.js";
 import { showView } from "../app/tabs.js";
@@ -109,7 +110,8 @@ const imageGallery = createGallery({
   beforeRefresh: () => {
     refreshImageBackend().then(() => { if (imageBackend.active !== "native") refreshLoraPicker(); });
     refreshReloadToggle("image", "img-reload-llm");
-    imageJobs.adopt("imagine", followAdoptedImageJob);
+    imageJobs.adopt("imagine", followAdoptedImageJob)
+      .then(() => { if (!imageJobs.busy) resumeComfySetup("image", $("img-log")); });
   },
 });
 
@@ -372,22 +374,23 @@ function addResultImage(name, shown) {
 
 /* Follow image job *jobId*: log lines into *log*, each saved image into the
    result area as it arrives, then the end status. */
-async function followImageJob(jobId, log) {
+async function followImageJob(jobId, log, comfy = createComfyCard("image", log)) {
   showStop("img-stop", jobId);
   const shown = new Set();
   const missing = createMissingModelOffer(log);
-  const end = await streamJob(jobId, (line) => {
-    if (!missing.show(line)) return;
+  const end = await streamJob(jobId, (line, raw) => {
+    if (!missing.show(line) || !comfy.show(raw)) return;
     log.textContent += line + "\n";
     log.scrollTop = log.scrollHeight;
   }, undefined, imageLivePreview.show, (ev) => {
     missing.onEvent(ev);
+    comfy.onEvent(ev);
     if (ev.type === "image" && ev.name) addResultImage(ev.name, shown);
   });
   imageLivePreview.clear();
   if (end.status === "done" && end.result) addResultImage(end.result, shown);
   refreshImageHistory();
-  if (end.status !== "done") await missing.offer();
+  if (end.status !== "done") { await missing.offer(); await comfy.offer(); }
   return end;
 }
 
@@ -474,7 +477,7 @@ $("img-generate").onclick = async () => {
    nothing was picked). */
 function imageModelFields(native) {
   if (native) return imageModelPicker.choice();
-  const picks = modelOverrides.image;
+  const picks = JSON.parse(JSON.stringify(modelOverrides.image || {}));
   return picks && Object.keys(picks).length ? { model_overrides: picks } : {};
 }
 
@@ -500,9 +503,10 @@ async function generateImage(body, native, loraName, nativeChoice) {
   log.style.display = "block";
   log.textContent = "";
   $("img-result").replaceChildren();
+  const comfy = createComfyCard("image", log, () => imageJobs.run(() => generateImage(body, native, loraName, nativeChoice)));
   try {
     const proceed = await checkModelsBeforeGenerate("image", log,
-      { model_overrides: native ? undefined : modelOverrides.image, lora_name: loraName || undefined,
+      { model_overrides: native ? undefined : body.model_overrides, lora_name: loraName || undefined,
         native_models: nativeChoice.native_models });
     if (!proceed) return;
     if (native) refreshImageBackend();
@@ -511,7 +515,7 @@ async function generateImage(body, native, loraName, nativeChoice) {
     });
     const data = await r.json();
     if (!r.ok) throw new Error(data.detail || r.statusText);
-    const end = await followImageJob(data.job_id, log);
+    const end = await followImageJob(data.job_id, log, comfy);
     if (end.status === "done" && end.result) toast(t("images.generatedToast"));
     else toast(t("images.generationStatus", { status: jobStatusWord(end.status) }), end.status !== "cancelled");
   } catch (e) {

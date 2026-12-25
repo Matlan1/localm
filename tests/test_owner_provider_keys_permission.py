@@ -159,5 +159,5 @@ def test_the_terminal_creates_and_lists_the_permission(cli_runner, monkeypatch):
     lines = listed.replace("\u2503", "\u2502").splitlines()
     table = [[cell.strip() for cell in line.split("\u2502")]
              for line in lines if "\u2502" in line]
-    column = {row[2]: row[table[0].index("Your keys")] for row in table[1:]}
+    column = {row[2]: row[table[0].index("My keys")] for row in table[1:]}
     assert column == {"dev": "yes", "other": "no"}, listed

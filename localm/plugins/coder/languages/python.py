@@ -13,7 +13,6 @@ PYTHON = Language(
     version_program=(("--version",), r"Python\s+(\d+\.\d+(?:\.\d+)?)"),
     outline=(("class", rf"^(\s*)class\s+({IDENT})"),
              ("function", rf"^(\s*)(?:async\s+)?def\s+({IDENT})")),
-    definition_line=r"^\s*(?:async\s+)?(?:def|class)\s+\w",
     folders=("__pycache__", ".mypy_cache", ".ruff_cache", ".pytest_cache", "venv", ".venv",
              "env", ".env", ".tox", ".eggs", "*.egg-info"),
     test_family="python", test_tools=("python",),

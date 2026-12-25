@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
+import localm.config
 from localm.audit import SessionMode
 from localm.plugins.builtin.jobs.store import Job, JobStore
 from localm.plugins.coder.agent import Agent
@@ -42,7 +43,7 @@ def _agent(proj, schedules=None, mode=SessionMode.LOG, **kwargs):
 
 
 def _ask(agent, **args):
-    wish = {"name": "Morning tests", "task": "Run the tests", "when": "every day at 09:00", **args}
+    wish = {"name": "Morning tests", "task": "Run the tests", "when": "every day at 09:00", "programs": False, **args}
     return agent._execute_tool(
         ToolCall(name="schedule_job", args=wish, raw="", start=0, end=0), interactive=False)
 
@@ -344,6 +345,7 @@ def test_a_session_reaches_only_its_own_jobs(proj):
 def test_the_terminal_asks(proj, monkeypatch, capsys, mode, answer, left):
     agent = _agent(proj, Schedules(), mode=mode)
     _ask(agent, name="Morning [red]tests", programs=True)
+    localm.config.update_config(lambda c: c.update(coder_schedules="ask"))      # so that nothing is asked about the next time
     asked = []
     answers = iter(["what?", answer])
     monkeypatch.setattr(job_prompt, "_read", lambda prompt: (asked.append(prompt), next(answers))[1])
@@ -362,6 +364,15 @@ def test_the_model_reads_what_a_run_cannot_do(proj, mode):
     agent = _agent(proj, Schedules(), mode=mode)
     assert "start nothing" in _ask(agent, programs=False).output
     assert "start nothing" not in _ask(agent, programs=True).output
+
+
+@pytest.mark.parametrize("args", [{}, {"programs": None}])
+def test_without_the_word_about_programs_the_model_is_asked_and_nothing_is_set_up(proj, args):
+    agent = _agent(proj, Schedules())
+    result = agent._execute_tool(ToolCall(name="schedule_job", raw="", start=0, end=0, args={
+        "name": "Morning tests", "task": "Run the tests", "when": "every day at 09:00", **args}), interactive=False)
+    assert not result.ok and "Not set up yet: 'programs' is missing" in result.output
+    assert JobStore().list() == [] == agent.schedules.to_ask
 
 
 def test_the_model_reads_the_time_and_whose_job_it_is(proj):
@@ -547,7 +558,7 @@ def _write(name, text):
 def test_a_file_for_the_systems_scheduler_brings_one_hint(proj, wish, text):
     _result, agent, read = _run(proj, wish, [_write("a.bat", "echo x\n"), _write("set_up.txt", text),
                                              _write("again.txt", text), "Done."])
-    assert read.count("Call schedule_job") == 1 and "ot needed" not in read
+    assert read.count("[hint] The file is written.") == 1 == read.count("[not scheduled]") and "ot needed" not in read
     assert [(proj / name).read_text(encoding="utf-8") for name in ("set_up.txt", "again.txt")] == [text] * 2
 
 
@@ -556,8 +567,9 @@ _FRIDAYS = "Jeden Freitag um 18 Uhr die TODO-Kommentare sammeln."
 
 @pytest.mark.parametrize("wish, replies, hints", [
     (_FRIDAYS, [_write("a.bat", "echo x\n"), _SENDS, "Set up."], 1), (_FRIDAYS, [_SENDS, _SENDS], 1),
-    (_FRIDAYS, ["All done."], 0), ("Can you collect the TODO comments every Friday at 6 pm?", [_SENDS, _SENDS], 1)])
-def test_an_answer_that_sends_the_user_to_the_systems_scheduler_brings_one_hint(proj, wish, replies, hints):
+    (_FRIDAYS, ["All done."], 1), (_FRIDAYS, ["Where should the list go?"], 0),
+    (_FRIDAYS, ["Should I open the Task Scheduler and create a task?"], 1), ("Can you collect the TODO comments every Friday at 6 pm?", [_SENDS, _SENDS], 1)])
+def test_an_answer_without_a_job_brings_one_hint(proj, wish, replies, hints):
     _result, _agent_, read = _run(proj, wish, replies)
     assert read.count("[not scheduled] Nothing is set up yet.") == hints
 
@@ -713,8 +725,144 @@ _DAILY = "Every Friday at 18:00 collect the TODO comments in TODO.md."
     ("Behebe den Fehler im Skript, das jede Nacht läuft.", "Behoben. Öffne die Aufgabenplanung.", False),
     ("Rename daily.py to nightly.py.", "Renamed. Open the crontab and change the name.", False),
     ("Le rapport est envoyé chaque lundi. Change le titre.", "Fait. Ouvrez le planificateur de tâches.", False),
-    (_DAILY, "Collected. Your crontab entry needs no change.", False),
-    (_DAILY, "Collected. You do not need to add a cron job.", False)])
-def test_the_hint_after_an_answer_needs_a_wish_and_a_way_past_localm(proj, wish, answer, hinted):
+    # It is asked for and there is no job, whatever the answer says.
+    (_DAILY, "Collected. Your crontab entry needs no change.", True),
+    (_DAILY, "Collected. You do not need to add a cron job.", True),
+    # Without a time of day only a way past localm brings it.
+    ("Every Friday collect the TODO comments in TODO.md.", "Collected.", False),
+    ("Every 30 minutes write the file list to a.txt.", "Written.", False),
+    ("Every 30 minutes write the file list to a.txt.", "Written. Add a cron job for it.", True),
+    ("Show the sum for every day in the table.", "The table has it.", False)])
+def test_the_hint_after_an_answer_needs_a_wish_without_a_job(proj, wish, answer, hinted):
     _result, _agent_, read = _run(proj, wish, [answer, answer])
     assert ("[not scheduled]" in read) is hinted
+
+
+@pytest.mark.parametrize("sentence, named", [
+    ("On weekdays at 7:45, check the links.", True), ("Every morning at 9, run the tests.", True), ("Run it daily at 9am.", True),
+    ("On the first of every month at 8 in the morning run the tests.", True), ("Every night, run it by 11 p.m.", True),
+    ("Jeden Freitag um 18 Uhr die TODOs sammeln.", True), ("Jeden Montag 8:30 die Links prüfen.", True),
+    ("Lance les tests chaque matin à 9h30.", True), ("Lance les tests chaque jour à 9 h.", True),
+    ("Ejecuta las pruebas cada día a las 9.", True), ("Ejecuta las pruebas cada día, 8 de la mañana.", True),
+    ("Jeden Tag um 18.30 Uhr die Tests starten.", True), ("Every Friday at 6.30 run the tests.", True),
+    ("Run the tests every night at midnight.", True), ("Chaque lundi, 18h30, lance les tests.", True),
+    ("Every day: at 9:00 run the tests.", True), ("Run the tests every day:\nat 9:00.", True), ("Every day at 9 tidy up.", True),
+    ("Every week look at 3 files.", False), ("Every day, count the errors at 12 places.", False),
+    ("Every 30 minutes, write the file list.", False), ("Run the tests every night.", False),
+    ("Every hour look at 10.5 percent of the files.", False), ("Fix it at 9:00. Every week, check the links.", False)])
+def test_a_time_of_day_counts_where_the_same_sentence_wants_it_again_and_again(sentence, named):
+    assert _asks_again(sentence) and _asks_again(sentence, True) is named
+
+
+_ENDS = "no scheduled job was set up"
+_LOOKS = '<tool_call>\n{"name": "list_dir", "args": {}}\n</tool_call>'
+
+
+@pytest.mark.parametrize("ok, replies, hints, end, finished", [
+    # What a model did for "On the first of every month run the tests": a file, the command, an answer.
+    (False, [_write("set_up.ps1", _SETS_UP), _CREATE, _CREATE, _SENDS, _SENDS], 3, f"[not finished: {_ENDS}]", False),
+    (False, [_write("set_up.ps1", _SETS_UP), "My solution is complete and working correctly."], 2, f"[not finished: {_ENDS}]", False),
+    (False, ["All done.", _SENDS], 1, f"[not finished: {_ENDS}]", False),
+    (False, ["Collected.", "All done."], 1, f"[{_ENDS}]", True),
+    (False, [_LOOKS, "The table has the sum.", "[no tool needed] The table has the sum of each Friday."], 1, "", True),
+    (False, [_LOOKS, "The table has the sum.", "[no tool needed]"], 1, "", True),
+    (False, ["The table has the sum.", "[no tool needed]"], 1, "", True),
+    (False, ["At what time on Fridays?"], 0, "", True),
+    (False, [_LOOKS, _SENDS, _job(), "It waits for you."], 1, "", True),
+    (True, [_CREATE, _CREATE, "It is set up."], 1, "", True)])
+def test_each_way_past_localm_brings_the_hint_once_and_the_end_says_that_there_is_no_job(
+        proj, monkeypatch, ok, replies, hints, end, finished):
+    from localm.plugins.coder.tools import TOOL_REGISTRY, ToolResult
+    monkeypatch.setattr(TOOL_REGISTRY["run_shell"], "fn", lambda cwd, command, **_kw: (
+        ToolResult.success("ran") if ok else ToolResult.error("not allowed")))
+    result, agent, read = _run(proj, "Look at the TODO comments every Friday at 18:00.", replies)
+    assert read.count("Call schedule_job") == hints
+    assert (end in result if end else _ENDS not in result) and "[no tool needed]" not in result, result
+    assert "[no tool needed]" not in replies or result.startswith("The table has the sum."), result
+    assert (agent.last_run_ok, agent._run_end.tests()["no_job"]) == (finished, bool(end))
+
+
+@pytest.mark.parametrize("facts, end, notes", [
+    ({"no_job": "other"}, "not finished", "\n\n[not finished: no scheduled job was set up]"),
+    ({"no_job": "none"}, "finished", "\n\n[no scheduled job was set up]"),
+    ({"no_job": "other", "cut": "stopped"}, "tests fail", "\n\n[the tests did not finish: stopped]\n\n[no scheduled job was set up]"),
+    ({"no_job": "none", "change_owed": True}, "no file changed",
+     "\n\n[no scheduled job was set up]\n\n[no file changed, although the task asks for a change]")])
+def test_failing_tests_decide_first_and_the_missing_job_is_always_named(facts, end, notes):
+    from localm.plugins.coder.run_end import Facts, decide
+    ended = decide(Facts(**facts))
+    assert (ended.end, ended.notes()) == (end, notes)
+
+
+def _call(agent, **args):
+    return agent._execute_tool(ToolCall(name="schedule_job", raw="", start=0, end=0, args=args), interactive=False).output
+
+
+_FIRST = {"name": "List", "task": "Write the file names to list.txt", "when": "every day at 07:04"}
+
+
+def test_what_the_first_call_said_stays_and_another_time_is_asked_about_once(proj):
+    agent = _agent(proj, Schedules())
+    assert "'programs' alone" in _call(agent, **_FIRST)
+    said = _call(agent, **{**_FIRST, "when": "every day at 07:00"}, programs=False)
+    assert "'every day at 07:04' and now as 'every day at 07:00'" in said and JobStore().list() == []
+    said = _call(agent, when="every day at 07:04")
+    assert "Every day at 07:04." in said and "Taken from your call before: name, task, programs." in said
+    (job,) = JobStore().list()
+    assert (job.name, job.prompt, job.schedule, job.allow_shell) == ("List", _FIRST["task"], "4 7 * * *", False)
+    assert "a short name" in _call(agent, programs=True), "a job that is set up leaves nothing for the next call"
+
+
+@pytest.mark.parametrize("calls, schedule, taken", [
+    ([{"programs": True}], "4 7 * * *", "name, task, when"),
+    ([{**_FIRST, "when": "daily at 7:04", "programs": True}], "4 7 * * *", ""),
+    ([{**_FIRST, "when": "every day at 08:00", "programs": True}] * 2, "0 8 * * *", ""),
+    ([{"when": "every day at 08:00"}, {"programs": True}], "4 7 * * *", "name, task, when"),
+    ([{**_FIRST, "name": "Bad", "task": "Bad", "when": "every morning"}, {"name": "Bad", "when": "every day at 08:00"},
+      {"programs": True}], "0 8 * * *", "name, task, when"),
+    ([{"name": "Tests", "task": "Run the tests", "when": "every day at 09:00", "programs": True}], "0 9 * * *", "")])
+def test_the_second_call_may_leave_out_what_the_first_said(proj, calls, schedule, taken):
+    agent = _agent(proj, Schedules())
+    said = [_call(agent, **call) for call in [_FIRST, *calls]][-1]
+    (job,) = JobStore().list()
+    assert job.schedule == schedule and said.partition("before: ")[2].partition(".")[0] == taken
+
+
+def test_another_jobs_call_takes_nothing_from_the_one_before(proj):
+    agent = _agent(proj, Schedules())
+    _call(agent, **_FIRST)
+    assert "what the job should do" in _call(agent, name="Tests", when="every day at 09:00", programs=True)
+    assert JobStore().list() == []
+
+
+@pytest.mark.parametrize("command, asked", [("schtasks /create /tn T /tr x", False), ("schtasks /create /?", True),
+                                            ("crontab --help", True), ("dir", True)])
+def test_only_a_command_that_sets_something_up_settles_the_wish(command, asked):
+    schedules = Schedules()
+    schedules.new_task("Run the tests every day at 9.")
+    schedules.ran(command)
+    assert bool(schedules.after_answer("Done.")) is asked
+
+
+def test_a_new_task_forgets_the_call_before(proj):
+    agent = _agent(proj, Schedules())
+    _call(agent, **_FIRST)
+    agent.schedules.new_task("Something else")
+    assert "a short name" in _call(agent, programs=True) and JobStore().list() == []
+
+
+@pytest.mark.parametrize("days, said", [(0, "today, Friday, at 09:00"), (1, "tomorrow, Saturday, at 09:00"),
+                                        (7, "2027-01-01, Friday, at 09:00"), (None, "at the next of these times")])
+def test_the_first_run_is_told_with_its_day(monkeypatch, days, said):
+    from datetime import datetime, timedelta
+
+    from localm.plugins.coder import schedules
+
+    class Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 25, 6, 46)
+    monkeypatch.setattr(schedules, "datetime", Now)
+    at = None if days is None else (datetime(2026, 12, 25, 9) + timedelta(days=days)).timestamp()
+    monkeypatch.setattr("localm.plugins.builtin.jobs.scheduler.next_run", lambda job: at)
+    assert schedules.first_run(None) == said

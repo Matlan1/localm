@@ -723,7 +723,7 @@ test("Runtime: the server's answer words the list, and a new language words it a
   runScript(window, 'setLanguageReloadOpen(true); applyLanguage("de");');
   await until(() => amd().endsWith("(empfohlen)"));
   assert.equal(button(), "hip installieren");
-  assert.equal(amd(), "Läuft auf diesem PC > amd-rocm - die Version für Ihre RX 9070 XT, alles dabei (empfohlen)");
+  assert.equal(amd(), "Laufen auf diesem Computer > amd-rocm - die Version für Ihre RX 9070 XT, alles dabei (empfohlen)");
   assert.equal(doc.getElementById("runtime-card").textContent, "Meine Grafikkarte: AMD Radeon RX 9070 XT");
   assert.equal(doc.getElementById("runtime-backend").value, "hip", "the selection stays");
 });
@@ -790,7 +790,7 @@ test("Runtime: the check names a runtime loaded from an override", async () => {
   await flush();
   const status = doc.getElementById("runtime-update-status").textContent;
   assert.match(status, /Up to date/);
-  assert.match(status, /localm loads hip from the llama.cpp binary folder setting/);
+  assert.match(status, /LocaLM loads hip from the "llama.cpp binary folder" setting/);
 });
 
 test("Runtime: a finished provision keeps 'Runtime provisioned.' in front of the re-check's line", async () => {

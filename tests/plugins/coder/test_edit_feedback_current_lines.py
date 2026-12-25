@@ -56,6 +56,20 @@ def test_a_miss_names_the_line_of_old_that_is_not_in_the_file(tmp_path):
     assert "The file has, at line 19: `self.quit = self.root.quit`" in result.output
 
 
+def test_a_miss_says_that_the_lines_do_not_stand_one_after_the_other(tmp_path):
+    (tmp_path / "t.cc").write_text("int main() {\n  assert(c.total() == 0);\n  c.add(1);\n  assert(c.total() == 1);\n}\n",
+                                   encoding="utf-8")
+    result = tool_edit_file(tmp_path, "t.cc", "assert(c.total() == 0);\nassert(c.total() == 1);", "x")
+    assert not result.ok and "is not in the file" not in result.output
+    assert "Each line of `old` is in the file, but not one after the other: they are at lines 2, 4." in result.output
+
+
+def test_lines_that_fit_in_two_places_are_not_called_apart(tmp_path):
+    (tmp_path / "t.cc").write_text("  a();\n  b();\nc();\n    a();\n    b();\n", encoding="utf-8")
+    result = tool_edit_file(tmp_path, "t.cc", "a();\nb();", "x")
+    assert not result.ok and "one after the other" not in result.output and "is not in the file" not in result.output
+
+
 def test_a_rewrite_that_keeps_an_old_error_is_told_its_content_has_it(tmp_path):
     cwd = _project(tmp_path)
     out = tool_write_file(cwd, "game.py", BROKEN.replace("self button0", "self.button0")).output

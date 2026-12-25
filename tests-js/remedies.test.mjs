@@ -17,7 +17,7 @@ const ALL = { owner: true, settings: true, models: true, plugins: true };
 const NONE = { owner: false, settings: false, models: false, plugins: false };
 const COMMAND = /localm (?:[a-z]+-)?(?:setup|pull|add|config|plugin|rerank|list|set|llama|embeddings)\b|pip install|(?:^|\s)--[a-z]/;
 const SAMPLE = { version: "0.3.8", backend: "cuda", tag: "latest", plugin: "voice", spec: "owner/repo:file.gguf", name: "my model",
-  type: "embedding", any: "x", count: "12", key: "net_mode", rest: "Send the clip as WAV" };
+  type: "embedding", any: "x", system: "Linux", count: "12", files: "a.dll, b.dll", key: "net_mode", rest: "Send the clip as WAV" };
 
 async function page(lang = "en", may = ALL, network_bind = false, load = loadApp) {
   const { window } = load();
@@ -172,7 +172,7 @@ const NOTES = [
   ["the venv does not have the dependencies localm 0.3.7 needs: av missing (wants >=12), Pillow 9.0 (wants >=10,<12) (and 3 more)",
     "Pakete, die LocaLM 0.3.7 braucht, fehlen oder haben die falsche Version: av fehlt (nötig: >=12), Pillow 9.0 (nötig: >=10,<12), 3 weitere"],
   ["the stable-diffusion.cpp image runtime is a-1, but localm 0.3.7 pins a-2", "stable-diffusion.cpp hat die Version a-1, zu LocaLM 0.3.7 gehört a-2."],
-  ["kept your own uv 0.1 (D:\\a b\\uv.exe); this release pins uv 0.2", "Ihr eigenes uv 0.1 wurde behalten (D:\\a b\\uv.exe). Zu diesem Release gehört uv 0.2."],
+  ["kept your own uv 0.1 (D:\\a b\\uv.exe); this release pins uv 0.2", "Ihr eigenes uv 0.1 wurde behalten (D:\\a b\\uv.exe). Zu dieser Version von LocaLM gehört uv 0.2."],
   ["the components were not updated: close python.exe (pid 12), then start localm again",
     "Es wurde nichts aktualisiert. Schließen Sie python.exe (pid 12) und starten Sie LocaLM dann neu."],
   ["a note in words the page does not know", "a note in words the page does not know"],
@@ -318,9 +318,9 @@ const SAID = [
   ["the native runtime is in use (x). To repair it: close the program that uses it, then run: localm integrity --repair",
     "the native runtime is in use (x). To repair it: close the program that uses it. Then press \"Repair\" in Settings > System > Updates, under \"Integrity\"."],
   ["No managed ComfyUI is installed. Run 'localm comfy setup' first.",
-    "No managed ComfyUI is installed. Press \"Set up localm's own ComfyUI\" in Settings > Media."],
+    "No managed ComfyUI is installed. Press \"Set up LocaLM's own ComfyUI\" in Settings > Media."],
   ["Chat persistence is off (privacy mode). Set mode/chat_mode to 'log' or 'full' to enable it.",
-    "Chat persistence is off (privacy mode). The person who runs LocaLM can choose \"Keep a log\" or \"Keep everything\" for Session persistence in Settings > Privacy & data."],
+    "Chat persistence is off (privacy mode). The person who runs LocaLM can choose \"Keep a log\" or \"Keep everything\" for \"What is kept\" in Settings > Privacy & data."],
   ["No installed model can. Pull one, for example 'localm pull owner/repo'.",
     "LocaLM found no model among yours that can listen to audio. Add one that can on the Models page, under \"Add a model\", for example owner/repo."],
   ["This model cannot accept image input (it is text-only), so the attached image would be ignored. A vision-capable model is already in your library: a-1.5, b. Switch to it (e.g. `localm run a-1.5`, or pick it in the GUI) and attach the image again.",
@@ -376,16 +376,16 @@ test("somebody who may not press the button reads the sentence without it", asyn
   const runtime = "It broke. Repair it with:  localm setup-llama --force";
   const packages = "It needs a package. Install it with: pip install \"localm[voice]\"";
   const none = (await page("en", NONE)).__p;
-  assert.equal(none.pageText(runtime), "It broke. Only the person who runs this localm can fix this.");
-  assert.equal(none.pageText(packages), "It needs a package. Only the person who runs this localm can fix this.");
+  assert.equal(none.pageText(runtime), "It broke. Only the person who runs this LocaLM can fix this.");
+  assert.equal(none.pageText(packages), "It needs a package. Only the person who runs this LocaLM can fix this.");
   const scoped = (await page("en", { ...NONE, settings: true })).__p;
   assert.match(scoped.pageText(runtime), /Reinstall the runtime in Settings/);
   assert.match(scoped.pageText("Network access is off. Turn it on in Settings > Server & network > Network access, "
-    + "or run: localm config net_mode ask."), /off\. Only the person who runs this localm can fix this\.$/);
+    + "or run: localm config net_mode ask."), /off\. Only the person who runs this LocaLM can fix this\.$/);
   const shared = (await page("en", ALL, true)).__p;
   assert.match(shared.pageText(packages), /While other devices can reach LocaLM, it installs no packages\..*"Install dependencies" beside voice/);
   const scopedAndShared = (await page("en", { ...NONE, plugins: true }, true)).__p;
-  assert.match(scopedAndShared.pageText(packages), /Only the person who runs this localm can fix this\.$/);
+  assert.match(scopedAndShared.pageText(packages), /Only the person who runs this LocaLM can fix this\.$/);
 });
 
 test("a toast, a line under a card, a live log and a sentence with a gap all say it", async () => {
@@ -409,6 +409,22 @@ test("a toast, a line under a card, a live log and a sentence with a gap all say
   const lines = [];
   await p.streamJob("j", (l) => lines.push(l));
   assert.deepEqual(lines, [said]);
+});
+
+test("a damaged engine for pictures is told in the language of the page", async () => {
+  const { __p: p } = await page("de");
+  const files = "ggml-vulkan.dll, stable-diffusion.dll";
+  const what = `The native image and video runtime is damaged (missing or incomplete: ${files})`;
+  assert.equal(p.pageText(`${what}; localm downloads it again.`),
+    `Die Engine für Bilder und Videos ist beschädigt. Es fehlen oder sind unvollständig: ${files}. LocaLM lädt sie noch einmal herunter.`);
+  assert.equal(p.pageText(`The native image runtime is not available: ${what} and in use, so localm cannot replace it now. Start this job again when the other one has ended.`),
+    `${LANGS.de["said.engineMissing"].slice(0, -1)}: ${LANGS.de["said.engineBusy"]}`);
+  assert.equal(p.pageText(`The native video runtime is not available: The native image and video runtime is damaged again (missing or incomplete: ${files}), `
+    + "although localm had downloaded it again. A virus scanner may have removed the files. After a restart localm tries once more."),
+  `${LANGS.de["said.engineMissing"].slice(0, -1)}: ${LANGS.de["said.engineGone"].replace("{files}", files)}`);
+  assert.ok(p.pageText(`The native image and video runtime is damaged again (missing or incomplete: ${files}), although localm had downloaded it again. `
+    + "A virus scanner may have removed the files. After a restart localm tries once more. Until then localm uses the installed cpu runtime.")
+    .startsWith(LANGS.de["said.engineGone"].replace("{files}", files)));
 });
 
 test("what the model wrote and what a person typed keep their commands", async () => {

@@ -144,13 +144,6 @@ def test_a_uncapped_walk_is_not_flagged_as_a_lower_bound(tmp_path):
     assert "lower bound" not in _text(pm)
 
 
-def test_find_references_still_covers_the_indexed_files_of_a_big_repo(tmp_path):
-    (tmp_path / "a.py").write_text("def helper():\n    pass\n\nhelper()\n", encoding="utf-8")
-    _make_tree(tmp_path, dirs=5, per_dir=80)
-    pm = ProjectMap.build(tmp_path)
-    assert pm.find_references("helper") == [(Path("a.py"), 4)]
-
-
 # ---------------------------------------------------------------------------
 #  Cache
 # ---------------------------------------------------------------------------

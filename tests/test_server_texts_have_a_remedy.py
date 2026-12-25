@@ -512,6 +512,7 @@ PLACES = {
     "keepChats": ("settings.title", "settings.group.privacy", "settings.field.mode.label", "settings.option.log", "settings.option.full"),
     "addImageModel": ("nav.models", "models.pull.title", "settings.group.media"),
     "embeddingModel": ("nav.models", "models.col.role"),
+    "goneFolders": ("knowledge.title", "knowledge.infoButton"),
     "setType": ("nav.models", "models.col.role"),
     "setRole": ("nav.models", "models.col.role"),
     "downloadEmbedding": ("knowledge.title",),

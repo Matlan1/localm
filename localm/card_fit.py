@@ -16,10 +16,12 @@ from typing import Callable, Optional
 
 from localm import hwdetect, runtime_choice
 from localm.debuglog import logger
-from localm.setup_llama import card_family
+from localm.setup_llama import card_family, cuda
 
 COMMAND = "localm setup-card"
 _STOPS, _SLOW = "models stop at the first answer", "runs on the processor"
+#: What :class:`Misfit` names as ``made_for`` when a card with Vulkan can have CUDA now.
+VULKAN = "Vulkan"
 MADE_FOR = {"nvidia": "an NVIDIA card", "amd": "an AMD card", "intel": "Intel graphics",
             "other nvidia": "another NVIDIA card"}
 #: Seconds the end of a command waits for :data:`_trying`.
@@ -47,6 +49,10 @@ class Misfit:
     def sentence(self) -> str:
         if self.driver:
             return self.driver
+        if self.made_for == VULKAN:
+            return (f"LocaLM can now use your {self.card} with CUDA. It then usually reads long texts "
+                    "and conversations faster and writes answers at about the same speed. Until now "
+                    "the card ran with Vulkan.")
         if self.made_for:
             effect = f" and {self.effect}" if self.effect else ""
             return f"Your {self.card} is not used: LocaLM was set up for {self.made_for}{effect}."
@@ -111,6 +117,10 @@ def _runtime(lib: Path, backend: str, det, cards: list, record: dict, key: list)
                 return fits
             card_family.write_cards(lib, {**record, "idle": key})
         return card, MADE_FOR[maker], _SLOW, foreign
+    if backend == "vulkan" and best == "cuda" and cards == ["nvidia"] and not record["table"]:
+        new = set(cuda.new_to_cuda(sl.nvidia_preflight()))
+        if new:
+            return runtime_choice.short_card(new.pop()) if len(new) == 1 else "graphics card", VULKAN, "", best
     had = record["cards"]
     if had is None or best == backend or not card_family.idle(backend, cards):
         return fits
@@ -185,6 +195,8 @@ def misfit(*, asked: bool = False) -> Optional[Misfit]:
             plan = uc.plan_torch_for_card(updater.repo_root(), coming)
             if not plan["update"] or hwdetect.torch_maker(f"+{plan['wanted']}", []) not in cards:
                 torch = ""
+        if made_for == VULKAN and (torch or comfy):
+            made_for, coming = "", backend   # what does not run is told first, this offer after it
         fit = Misfit(card, made_for, effect, coming, torch, comfy, key)
         return fit if made_for or torch or comfy else driver
     except Exception as e:  # noqa: BLE001 - a notice never stops what it stands beside

@@ -322,7 +322,7 @@ test("an untouched field sends nothing, chosen or not", async () => {
 // ---------------------------------------------------------------- //
 
 function modeSchema(value, chosen) {
-  return { fields: [{ key: "mode", widget: "select", label: "Session persistence",
+  return { fields: [{ key: "mode", widget: "select", label: "What is kept",
     help: "", group: "Privacy", owner: "core", options: ["privacy", "log", "full"],
     default: value, shipped_default: "privacy", chosen }] };
 }

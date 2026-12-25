@@ -7,7 +7,7 @@
  * ctx.registerTTS(); from then on the chat "speak" button and auto-speak use
  * Kokoro instead of the browser's robotic offline voices.
  *
- * The model (~86 MB) is fetched from Hugging Face on first use and cached by the
+ * The model (up to 330 MB) is fetched from Hugging Face on first use and cached by the
  * browser, so synthesis is fully local thereafter. No text ever leaves the
  * machine and nothing is written to the server, so privacy mode stays intact.
  * The fetch itself is gated on the resolved net_mode (net_mode=off refuses it
@@ -40,7 +40,7 @@ export function requestDownloadConsent() {
     };
     window.openModal("Download voice model?", (body) => {
       body.appendChild(window.el("p", "",
-        "Kokoro (~86 MB) will be downloaded from huggingface.co once, then " +
+        "Kokoro (up to 330 MB) will be downloaded from huggingface.co once, then " +
         "cached in the browser. Network access is set to \"ask first\"."));
       const row = window.el("div", "actions");
       const skip = window.el("button", "btn-secondary", "Not now");
@@ -66,7 +66,7 @@ function consentWithoutShell() {
     box.className = "tts-consent";
     box.setAttribute("role", "dialog");
     const text = document.createElement("p");
-    text.textContent = "Download the Kokoro voice model (~86 MB) from huggingface.co now?";
+    text.textContent = "Download the Kokoro voice model (up to 330 MB) from huggingface.co now?";
     const answer = (label, value) => {
       const btn = document.createElement("button");
       btn.type = "button";

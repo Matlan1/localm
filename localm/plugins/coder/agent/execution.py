@@ -44,8 +44,8 @@ from ..parser import ToolCall
 from ..run_end import reason
 from ..testresults import FAILED, NONE, NOT_BUILT, RAN, UNSURE, _by_any_tool
 from ..testcalls import (
-    PASSED, RED, RunnerCall, cut_off_before, all_skipped, may_run_tests, never_started, not_begun, only_tests,
-    runner_call, shows_failure, unknown_run, verdict)
+    PASSED, RED, RunnerCall, cut_off_before, all_skipped, may_run_tests, never_started, not_begun, only_checks,
+    only_tests, runner_call, shows_failure, unknown_run, verdict)
 from ..tools import ToolResult
 from ..tools.base import (
     CAPTURED, DECLINED, DONE, FAILED as CALL_FAILED, NOT_RUN, NOTHING, because,
@@ -57,7 +57,7 @@ from .constants import (
     _CODE_EXTS, _GLOBAL_ERROR_ABORT, _MAX_SHELL_SCOPE_FLAGS,
     _MCP_SCOPE_PATH_ARGS, _MUTATING_TOOLS, _NETWORK_TOOLS, _PARENT_AGENT_TOOLS,
     _BROWSER_TOOLS, _PATCH_MODE_ELIGIBLE_TOOLS, _PATCH_MODE_REFUSED_TOOLS,
-    _PATCH_OVERLAY_READ_TOOLS, _PROJECT_MAP_TOOLS,
+    _PATCH_OVERLAY_READ_TOOLS,
     _RESTRICTED_PATH_WRITE_TOOLS, _SCOPE_PATH_ARGS,
     _SCOPED_TOOLS, _SHELL_COMMAND_ARGS, _SHELL_DECLARED_PATH_ARGS,
     _SHELL_EXEC_TOOLS, _SHELL_GUARDED_TOOLS, _SKILL_STATE_TOOLS,
@@ -740,9 +740,9 @@ class _ExecutionMixin:
                 raw="".join(calls[k].raw for k in group),
                 start=first.start, end=last.end, native=first.native)
             dropped.update(group[1:])
-            notes.append(f"[edit group] Your {len(group)} edit_file calls were applied "
-                         "together as one edit_files change: all of them or none, and one "
-                         "undo step.")
+            notes.append(f"[edit group] Your {len(group)} edit_file calls ran as one edit_files call "
+                         f"(edits[0] to edits[{len(group) - 1}]): all of them are made or none, as its result "
+                         "says, and they are one undo step.")
             self._audit.notice("edit_group", f"{len(group)} native edit_file calls "
                                "applied as one edit_files call")
         out = [merged_at.get(k, c) for k, c in enumerate(calls) if k not in dropped]
@@ -1898,13 +1898,11 @@ class _ExecutionMixin:
         if call.name in _PARENT_AGENT_TOOLS:
             args["_parent_agent"] = self
         # The task-list tools operate on THIS session's state (tools/tasks.py),
-        # use_skill arms this session's active-skill restriction (skills.py), and
-        # find_references reads this session's live ProjectMap (tools/references.py),
+        # use_skill arms this session's active-skill restriction (skills.py),
         # and search_tools activates tools on this session (tools/toolsearch.py).
         # Injected after the copy, so a model-supplied "_session" cannot win and
         # choose its own restriction.
         if call.name in _TODO_TOOLS or call.name in _SKILL_STATE_TOOLS \
-                or call.name in _PROJECT_MAP_TOOLS \
                 or call.name in _BROWSER_TOOLS \
                 or call.name in ("search_tools", "schedule_job"):
             args["_session"] = self
@@ -1918,6 +1916,9 @@ class _ExecutionMixin:
         # it they get None.
         if call.name in _PATCH_OVERLAY_READ_TOOLS:
             args["_overlay"] = self._patch_overlay if self.patch_mode else None
+        # A restricted session searches only the files of its scope.
+        if call.name == "find_references":
+            args["_allowed"] = self._scope_allows if self.scope else None
         # The interaction tools prompt this session's user (tools/interact.py).
         # Injected after the copy, so a model-supplied "_session" or
         # "_interactive" cannot win.
@@ -2021,7 +2022,9 @@ class _ExecutionMixin:
 
         self._post_tool_success(call, result, snapshots)
 
-        if self.schedules and result.ok and call.name in _MUTATING_TOOLS - {"run_shell"}:
+        if self.schedules and result.ok and call.name in _SHELL_GUARDED_TOOLS:
+            self.schedules.ran(call.args.get("command"))
+        elif self.schedules and result.ok and call.name in _MUTATING_TOOLS:
             hint = self.schedules.beside_file(_written_text(call.args))
             if hint:
                 self._audit.notice("system_scheduler_in_file", hint)
@@ -2161,6 +2164,7 @@ class _ExecutionMixin:
         result = ToolResult.error(err_msg)
         if summary == REJECTED_SUMMARY:
             result = self._track_tool_failure(call, result, rejected=True)
+        result.outcome = outcome
         if interactive:
             print_tool_result(call.name, result, verbose=False)
         self._step_ended(call, outcome, summary, because(code))
@@ -2958,10 +2962,26 @@ class _ExecutionMixin:
                 job or typed is None or not typed.plain) and not (
                 typed and typed.own_exit and _by_any_tool(text)[0] == RAN):
             run = {"state": "unknown", "detail": ""}
+        before = self._newest_run()
         self._last_test_run, self._last_test_run_at = run, time.time()
         tests.record("run_shell" if job else call.name, args, run, result.output or "", text,
                      runner=runner, took=took, began=began)
         self._tests_not_begun = ""
+        started = command or (runner if str(args.get("path") or ".") == "." and not args.get("extra_args") else "")
+        if run["state"] == "passed":
+            self._note_only_checks(started, before)
+
+    def _newest_run(self) -> tuple:
+        """What the newest test run left behind, for ``_note_only_checks``."""
+        return self._session_tests.standing(), (self._last_test_run, self._last_test_run_at)
+
+    def _note_only_checks(self, command: str, before: tuple) -> None:
+        """When the run of *command* that was just recorded as passed runs a script that
+        only checks the code, take it for no test run. *before* is ``_newest_run`` from
+        before it."""
+        if only_checks(command, self.cwd):
+            if self._session_tests.ran_only_checks(command, before[0]):
+                self._last_test_run, self._last_test_run_at = before[1]
 
     def _post_tool_success(self, call: ToolCall, result: ToolResult,
                            snapshots: dict[str, bytes | None]) -> None:
