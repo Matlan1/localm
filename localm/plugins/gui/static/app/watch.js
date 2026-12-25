@@ -52,9 +52,10 @@ async function lastingPlace(signal) {
   const settled = new AbortController();
   signal?.addEventListener("abort", () => settled.abort(), { once: true });
   if (signal?.aborted) throw aborted();
-  // One request of all windows chooses at a time: no place is taken over twice.
+  // One window at a time chooses a place.
   let closing = null;
   const now = await watchLocks.request("localm-choosing", async () => {
+    if (signal?.aborted) throw aborted();
     const free = await freePlace("lasting");
     if (free) return free;
     const names = new Set((await watchLocks.query()).held.map((lock) => lock.name));
@@ -158,7 +159,7 @@ async function connect() {
   if (!sources.length) return;
   if (watchLocks && wanted && !myPlace) {
     const got = { free: null, lost: false };
-    got.free = await freePlace("watching", () => { got.lost = true; if (myPlace === got) { myPlace = null; watching?.abort(); watching = null; reopen(0); } });
+    got.free = await watchLocks.request("localm-choosing", () => freePlace("watching", () => { got.lost = true; if (myPlace === got) { myPlace = null; watching?.abort(); watching = null; reopen(0); } }));
     if (watching !== me) { got.free?.(); return; }
     if (got.free && !got.lost) myPlace = got;
   }
@@ -254,7 +255,7 @@ export function boundedFetch(raw) {
       return onPlace(() => raw(input, init), init?.signal);
     }
     const answer = raw(input, init);
-    // What the person did shows at once, not at the next look.
+    // A window without a place looks for news after its own click.
     if (method !== "GET" && asking && !document.hidden) answer.then(() => reopen(WATCH_GATHER_MS), () => {});
     return answer;
   };
