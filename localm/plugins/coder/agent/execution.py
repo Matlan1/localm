@@ -2083,7 +2083,7 @@ class _ExecutionMixin:
 
         self._post_tool_success(call, result, snapshots)
 
-        if self.schedules and call.name == "ask_user":
+        if self.schedules and call.name in INTERACTION_TOOLS:
             self.schedules.said_more = True
         if self.schedules and result.ok and call.name in _SHELL_GUARDED_TOOLS:
             self.schedules.ran(call.args.get("command"))
@@ -2196,6 +2196,8 @@ class _ExecutionMixin:
         reject_reason = consume_reject_reason()
         unanswered = consume_unanswered()
         ended = consume_prompt_ended()
+        if self.schedules and reject_reason:
+            self.schedules.said_more = True
         if not unanswered and not ended:
             self._user_declines += 1
         self._remember_refusal(call, asked_again=unanswered or bool(ended))

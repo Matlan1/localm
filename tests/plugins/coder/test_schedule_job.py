@@ -706,6 +706,7 @@ _MAKES, _SETS_LIST = _write("list_files.sh", "ls > list.txt\n"), _job("Write the
     ("Make me a small calculator, and " + _LIST_IT.lower(), [_write("calc.py", "x = 1\n"), _SETS_LIST], []),
     ("Write the installer for the second PC. " + _LIST_IT, [_write("install.ps1", _SETS_UP), _SETS_LIST], []),
     (_LIST_IT, [_MAKES, _write("set_up.ps1", _SETS_UP), _shell("powershell -File set_up.ps1"), _SETS_LIST], []),
+    (_LIST_IT, [_write("set_up.ps1", _SETS_UP), _write("go.sh", "pwsh set_up.ps1\n"), _shell("bash go.sh"), _SETS_LIST], []),
     ("Write list_files.sh, and every day at 7:04 the file names into list.txt.", [_MAKES, _SETS_LIST], [])])
 def test_the_end_names_the_scripts_of_the_task_that_the_job_does_not_need(proj, wish, replies, left):
     (proj / "old.sh").write_text("echo old\n", encoding="utf-8")
@@ -741,6 +742,11 @@ def test_who_says_more_during_the_task_gets_no_such_line(proj, monkeypatch):
     assert not agent.schedules.said_more
     asked = agent._execute_tool(ToolCall(name="ask_user", raw="", start=0, end=0, args={"question": "Keep it?"}), interactive=True)
     assert "Yes, keep it." in asked.output and agent.schedules.said_more
+    for reason, said_more in (("", False), ("no, and keep the script", True)):
+        agent.schedules.new_task(_LIST_IT)
+        monkeypatch.setattr("localm.plugins.coder.agent.execution.consume_reject_reason", lambda said=reason: said)
+        agent._not_approved(ToolCall(name="run_shell", raw="", start=0, end=0, args={"command": "dir"}), interactive=False)
+        assert agent.schedules.said_more is said_more
 
 
 @pytest.mark.parametrize("wish, regular", [

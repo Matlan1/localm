@@ -613,7 +613,8 @@ class Schedules:
         mine = {p for p in agent._created_files()
                 if p in texts and p not in self._before and p.lower().endswith((*_BATCH, *_SCRIPTS))}
         found = {p for p in mine if _SCHEDULING_FILE.search(texts[p])}
-        if _SYSTEMS_SCHEDULER.search(self._passed) or any(_may_mean(self._passed, p) for p in found):
+        if _SYSTEMS_SCHEDULER.search(self._passed) or found and any(
+                _may_mean(self._passed, p) for p in (mine if every else found)):
             return []
         if every:
             found = set(mine)
