@@ -2108,12 +2108,15 @@ def stop_recorded_comfy(*, skip_live_owner: bool = False) -> list[tuple[str, boo
             continue
         _remember_spawned(api_url, handle)
         rec.drop(record)   # before the stop: a localm process waiting for this start reads it
-        ok, message = stop_comfy(api_url)
-        if ok and not handle.gone_within(_ADOPTED_EXIT_WAIT_S):
-            ok, message = False, (f"Asked the ComfyUI localm launched (process {pid}) "
-                                  "to stop, but it is still running.")
-        if not ok:
-            rec.restore(record)
+        ok = False
+        try:
+            ok, message = stop_comfy(api_url)
+            if ok and not handle.gone_within(_ADOPTED_EXIT_WAIT_S):
+                ok, message = False, (f"Asked the ComfyUI localm launched (process {pid}) "
+                                      "to stop, but it is still running.")
+        finally:
+            if not ok:
+                rec.restore(record)
         results.append((api_url, ok, message, True))
     return results
 

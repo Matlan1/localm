@@ -318,6 +318,19 @@ def test_a_stop_whose_process_survives_is_a_failure_and_keeps_the_record(monkeyp
     assert _record()["pid"] == sleeper.pid and recorded == [False]
 
 
+@needs_psutil
+def test_a_stop_that_is_broken_off_keeps_the_record(monkeypatch, sleeper):
+    """Break: take the restore out of the finally in stop_recorded_comfy."""
+    def broken_off(api_url):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(cc, "stop_comfy", broken_off)
+    assert rec.write_record(URL, sleeper.pid) == (True, "")
+    with pytest.raises(KeyboardInterrupt):
+        cc.stop_recorded_comfy()
+    assert _record()["pid"] == sleeper.pid
+
+
 # --------------------------------------------------------------------------
 #  (b) a process that does not match the record is never touched
 # --------------------------------------------------------------------------
