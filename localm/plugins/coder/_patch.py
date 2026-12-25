@@ -13,8 +13,8 @@ Handles standard ``patch -u`` output:
 
 File-header lines (``---``/``+++``) and ``\\ No newline at end of file``
 markers are tolerated but ignored.  Line numbers in ``@@`` headers are
-used only as *hints* - the applier does a fuzzy search (±20 lines) so
-that minor off-by-one errors from the LLM are silently corrected.
+used only as *hints*: a hunk goes where its old lines stand, at the hint or
+nearest to it within 20 lines, else at the one place in the file that has them.
 
 Public API
 ----------
@@ -146,6 +146,11 @@ def _old_side(hunk: _Hunk) -> list[str]:
     return [l[1:] for l in hunk.lines if l.startswith((" ", "-"))]
 
 
+def _places(lines: list[str], wanted: list[str]) -> list[int]:
+    """The 0-based places in *lines* where all of *wanted* stand."""
+    return [at for at in range(len(lines) - len(wanted) + 1) if lines[at : at + len(wanted)] == wanted]
+
+
 def _find_hunk_position(
     orig: list[str],
     hunk: _Hunk,
@@ -155,8 +160,9 @@ def _find_hunk_position(
     """
     Find the 0-indexed position in *orig* where *hunk*'s old-side matches.
 
-    Tries the hint first, then searches ±fuzz lines around it.
-    Returns None if no match is found.
+    Tries the hint first, then ±fuzz lines around it, then the whole file.
+    Returns None when nothing matches, or when only places further off than
+    *fuzz* match and there are several or the old side is blanks and brackets.
     """
     old_lines = _old_side(hunk)
     n = len(old_lines)
@@ -185,7 +191,8 @@ def _find_hunk_position(
         if matches(hint - delta):
             return hint - delta
 
-    return None
+    places = _places(orig, old_lines)
+    return places[0] if len(places) == 1 and any(c.isalnum() for c in "".join(old_lines)) else None
 
 
 # ---------------------------------------------------------------------------
@@ -262,13 +269,17 @@ def _first_difference(expected: list[str], lines: list[str], base: int) -> str:
     return ""
 
 
-def _hunk_miss(number: int, hunk: _Hunk, start: int, lines: list[str]) -> str:
+def _hunk_miss(number: int, hunk: _Hunk, start: int, lines: list[str], file: list[str]) -> str:
     """The error for hunk *number* whose old side was found nowhere near line
     *start* (1-based) of *lines*: the lines the diff expects, the file's own
     lines at that place, and the closest match elsewhere, so the model can copy
     the real text. The closest line is found as an ``edit_file`` miss finds it
-    (:func:`closest_snippet`)."""
+    (:func:`closest_snippet`). Lines that stand further off in *file*: where."""
     expected = _old_side(hunk)
+    if _places(lines, expected) and (places := [str(at + 1) for at in _places(file, expected)]):
+        return (f"Hunk {number} (near line {hunk.old_start}) could not be applied - its lines do not stand near there, but at "
+                f"line {', '.join(places[:_SHOWN_FILE])}{' and more' * (len(places) > _SHOWN_FILE)}. Put the line you mean "
+                "into the @@ header, or add lines around it to the hunk that stand only there.")
     count = len(expected)
     shown = expected[:_SHOWN_EXPECTED]
     more = f"\n  ... and {count - len(shown)} more" if count > len(shown) else ""
@@ -330,7 +341,7 @@ def apply_diff(original_text: str, diff_text: str) -> str:
         )
         pos = _find_hunk_position(result, adjusted_hunk)
         if pos is None:
-            raise PatchError(_hunk_miss(idx + 1, hunk, adjusted_hunk.old_start, result))
+            raise PatchError(_hunk_miss(idx + 1, hunk, adjusted_hunk.old_start, result, texts))
 
         old_count = len([l for l in hunk.lines if l.startswith((" ", "-"))])
         new_lines = [l[1:] for l in hunk.lines if l.startswith((" ", "+"))]

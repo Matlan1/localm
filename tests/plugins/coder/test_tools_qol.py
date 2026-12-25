@@ -47,6 +47,15 @@ class TestReadFileSlicing:
         r = tool_read_file(big, "big.txt", limit=2)
         assert r.ok and "line 1" in r.output and "line 3" not in r.output
 
+    @pytest.mark.parametrize("lines, part, told", [(101, {}, True), (100, {}, False), (30, {"offset": 5}, True),
+                                                   (30, {"limit": 3}, True), (30, {}, False)])
+    def test_a_long_file_and_a_part_say_that_their_lines_carry_no_numbers(self, tmp_path, lines, part, told):
+        (tmp_path / "f.txt").write_text("a\n" * lines, encoding="utf-8")
+        r = tool_read_file(tmp_path, "f.txt", **part)
+        assert (r.output.split("</content>")[1].startswith("\n[The lines above carry no numbers. For line numbers call "
+                                                           "outline_file(path)")) is told
+        assert "carry no numbers" not in r.shown
+
     def test_offset_past_end_is_clear_error(self, big):
         r = tool_read_file(big, "big.txt", offset=9999)
         assert not r.ok and "past the end" in r.output

@@ -247,7 +247,7 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         description=(
             "Apply a unified diff (patch -u format) to a file. "
             "More reliable than edit_file for multi-hunk or large changes. "
-            "Always read_file first so line numbers are accurate."
+            "Always read_file first: a hunk goes where the lines it expects stand, its line numbers are only a hint."
         ),
         params={
             "path": {"type": "string", "description": "File path (relative to cwd)",              "required": True},
