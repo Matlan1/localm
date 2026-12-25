@@ -167,7 +167,7 @@ class TestWhereTheRuleDoesNotApply:
 
         def floored(cos_gpu):
             return _names(coll.query(
-                ASK, k=4, embed_fn=_embedder({ASK: _vec(cos_gpu)}), relevant_only=True,
+                UNKNOWN_WORD, k=4, embed_fn=_embedder({UNKNOWN_WORD: _vec(cos_gpu)}), relevant_only=True,
                 rerank_fn=fn, rerank_candidates=10, rerank_lean_score=LEAN))
 
         assert floored(BGE_WEAK + 0.01) == []

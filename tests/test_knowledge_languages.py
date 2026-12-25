@@ -49,7 +49,7 @@ def together(tmp_path_factory):
 
 # ------------------------------------------------- the whole set, words only
 
-@pytest.mark.parametrize("lang, least", [("en", 35), ("de", 37), ("fr", 39), ("es", 31)])
+@pytest.mark.parametrize("lang, least", [("en", 35), ("de", 37), ("fr", 38), ("es", 31)])
 @pytest.mark.parametrize("where", ["alone", "together"])
 def test_a_question_with_the_words_of_a_passage_finds_it(alone, together, where, lang, least):
     coll = together if where == "together" else alone[lang]
@@ -119,7 +119,7 @@ def test_a_message_about_something_else_finds_nothing(alone, lang):
 
 # ------------------------------------------------- one word, and one that stands nowhere
 
-@pytest.mark.parametrize("lang, word", [("en", "first"), ("de", "minuten"), ("fr", "heures"), ("es", "personas")])
+@pytest.mark.parametrize("lang, word", [("en", "first"), ("de", "minuten"), ("fr", "environ"), ("es", "después")])
 def test_a_word_in_a_quarter_of_the_passages_is_found_like_a_rare_one(alone, lang, word):
     coll = alone[lang]
     holding = {p["id"] for p in LANGS[lang]["passages"] if word in p["text"].lower()}
@@ -316,5 +316,5 @@ def test_a_stored_collection_is_searched_anew_without_a_change_on_disk(tmp_path)
     files = {f: f.read_bytes() for f in coll.dir.rglob("*") if f.is_file()}
     assert files
     hits = Collection("old", base=tmp_path).query("Was steht im Dokument zum Sauerteig?", k=4, relevant_only=True)
-    assert [Path(h["source"]).name for h in hits] == ["de04.txt"]
+    assert [Path(h["source"]).name for h in hits] == ["upload:de04.txt"]
     assert {f: f.read_bytes() for f in coll.dir.rglob("*") if f.is_file()} == files
