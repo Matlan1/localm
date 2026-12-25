@@ -218,7 +218,7 @@ def test_reject_keeps_record_and_clears_pending(tmp_path, allow_writes):
 def test_corrections_drops_stale_target(tmp_path, allow_writes):
     s, target = _seed_pending(tmp_path)
     assert len(s.corrections()) == 1
-    s.delete(target.id)                                # target gone
+    s.replace([r for r in s.all() if r.id != target.id])   # target gone
     assert s.corrections() == []                       # stale proposal dropped
     # And the sidecar was cleaned so it is not shown next time either.
     fresh = MemoryStore("owner", "chat", root=tmp_path)
