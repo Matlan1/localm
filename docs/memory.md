@@ -148,11 +148,12 @@ refuse, and `corrections` shows nothing. If you switch to privacy mode while mem
 Which choice counts:
 
 - Your own chats on the page and in `localm run`: **Chat persistence override** if it is set, otherwise **Session persistence**.
-- The chat page with a [limited key](security.md): **Session persistence**.
+- The chat page with a [limited key](security.md): the more private of the two. `/remember` and the memory window follow the same
+  choice as your own chats.
 - Other programs, with your key or a limited one: the same as your own chats.
 
-A private chat of yours counts as private even on a server that runs in `log` or `full`. So does a chat that is kept in one tab only:
-nothing from it is remembered.
+A private chat of yours counts as private even on a server that runs in `log` or `full`. So does a chat of yours that is kept in one
+tab only. With a limited key, only the server's own choices count.
 
 An [MCP](mcp.md) program can read your memory with `memory_recall`, and write to it if you start the server with `--memory-write`. Both
 are refused in privacy mode, even with recall allowed. `localm mcp --no-memory` hides them. If that program uses a cloud model, the

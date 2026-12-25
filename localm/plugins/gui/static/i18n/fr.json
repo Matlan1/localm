@@ -2980,7 +2980,7 @@
   "memory.updateFailed": "Impossible de mettre à jour la mémoire : {message}",
   "memory.rememberUsage": "Utilisation : /remember <fait>",
   "memory.remembered": "Mémorisé",
-  "memory.tabOnly": "Cette conversation reste dans cet onglet seulement, donc rien n'en est mémorisé.",
+  "memory.tabOnly": "Cette conversation reste dans cet onglet seulement, donc cela n'a pas été envoyé à la mémoire.",
   "memory.couldNotSave": "Enregistrement impossible : {message}",
   "memory.synth.running": "Extraction des faits de votre chat...",
   "memory.synth.privacy": "En mode privé, rien n'est écrit dans la mémoire.",

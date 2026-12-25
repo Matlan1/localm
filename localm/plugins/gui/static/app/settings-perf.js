@@ -2866,7 +2866,7 @@ export async function rememberFact(fact) {
   }
   try {
     const r = await fetch("/api/memory/append", {
-      method: "POST", headers: authHeaders(),
+      method: "POST", headers: authHeaders(privateChatHeader()),
       body: JSON.stringify({ text: fact }),
     });
     const data = await r.json();
@@ -2877,6 +2877,11 @@ export async function rememberFact(fact) {
     returnComposer(conv || currentConv() || { id: "" }, { text: "/remember " + fact, attachments: [], docs: [], clips: [] });
     toast(t("memory.couldNotSave", { message: e.message }), true);
   }
+}
+
+/** Asks the server to handle a request as private while this page is in privacy mode. */
+function privateChatHeader() {
+  return chat.privacy ? { "X-Localm-Session-Mode": "privacy" } : {};
 }
 
 /** The open conversation as `{role, content}` rows for the memory pass: what
@@ -2911,7 +2916,7 @@ export async function synthesizeMemoryNow(statusEl) {
   if (statusEl) statusEl.textContent = t("memory.synth.running");
   try {
     const r = await fetch("/api/memory/consolidate", {
-      method: "POST", headers: authHeaders(),
+      method: "POST", headers: authHeaders(privateChatHeader()),
       body: JSON.stringify({ messages: memoryConversation() }),
     });
     const data = await r.json();

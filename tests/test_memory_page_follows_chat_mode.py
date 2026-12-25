@@ -149,6 +149,22 @@ def test_what_must_stay_private_neither_reads_nor_stores(server, modes, headers)
     assert c.passes == []
 
 
+def test_a_write_marked_private_is_refused_and_an_unmarked_one_is_saved(server):
+    """The page marks `/remember` while it is in privacy mode itself, also when the
+    server's choice for chats has changed meanwhile."""
+    c = server(mode="privacy", chat_mode="log")
+    c.app.include_router(plug._router)
+
+    def append(text, **headers):
+        return c.post("/api/memory/append", json={"text": text}, headers={
+            "Authorization": f"Bearer {OWNER_KEY}", **headers}).status_code
+
+    assert append("I am moving to Lisbon", **{"X-Localm-Session-Mode": "privacy"}) == 403
+    assert _facts() == []
+    assert append("I like tea") == 200
+    assert _facts() == ["I like tea"]
+
+
 def test_a_coder_turn_starts_no_pass_when_the_server_keeps_nothing(server):
     c = server(mode="privacy", chat_mode="log", coder_mode="full")
     _say(c, "fix the parser", {"X-Client-Id": "coder", "X-Localm-Session-Mode": "full"})

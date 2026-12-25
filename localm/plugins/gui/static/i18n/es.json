@@ -2980,7 +2980,7 @@
   "memory.updateFailed": "No se pudo actualizar la memoria: {message}",
   "memory.rememberUsage": "Uso: /remember <dato>",
   "memory.remembered": "Recordado",
-  "memory.tabOnly": "Esta conversación se queda solo en esta pestaña, así que no se recuerda nada de ella.",
+  "memory.tabOnly": "Esta conversación se queda solo en esta pestaña, así que esto no se ha enviado a la memoria.",
   "memory.couldNotSave": "No se pudo guardar: {message}",
   "memory.synth.running": "Extrayendo datos de tu chat...",
   "memory.synth.privacy": "En modo privado no se escribe en la memoria.",

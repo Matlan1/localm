@@ -2767,7 +2767,7 @@
   "memory.updateFailed": "Gedächtnis konnte nicht aktualisiert werden: {message}",
   "memory.rememberUsage": "Verwendung: /remember <Fakt>",
   "memory.remembered": "Gemerkt",
-  "memory.tabOnly": "Diese Unterhaltung bleibt nur in diesem Tab, deshalb wird nichts daraus gemerkt.",
+  "memory.tabOnly": "Diese Unterhaltung bleibt nur in diesem Tab, deshalb wurde das nicht ins Gedächtnis übernommen.",
   "memory.couldNotSave": "Speichern nicht möglich: {message}",
   "memory.synth.running": "Fakten werden aus Ihrem Chat verdichtet...",
   "memory.synth.privacy": "Im Privatmodus wird nichts ins Gedächtnis geschrieben.",
