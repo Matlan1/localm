@@ -599,7 +599,11 @@ def register(app: FastAPI, ctx) -> None:
                         _hs._engine_reply_reserve(engine))
                         or not state.pop("less_memory")(messages)):
                     return tokens
-                return await loop.run_in_executor(None, engine.count_messages_tokens, messages)
+                try:
+                    return await loop.run_in_executor(None, engine.count_messages_tokens, messages)
+                except PretokenizerUnsafeInputError as e:
+                    raise HTTPException(400, str(e), headers=await _input_refusal_headers(
+                        engine, client_messages)) from e
 
             from localm.inference.compact import compactable
             prompt_tokens = await less_memory(engine, engine.context_capacity(), prompt_tokens)
