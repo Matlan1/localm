@@ -38,7 +38,8 @@ class Found(NamedTuple):
 
 def model_of(embed_fn) -> str:
     """The name of the model behind *embed_fn*, "" when it has none."""
-    embed_fn = getattr(embed_fn, "_fn", None) or embed_fn
+    while getattr(embed_fn, "_fn", None) is not None:
+        embed_fn = embed_fn._fn
     path = getattr(getattr(embed_fn, "__self__", None), "model_path", None) or getattr(embed_fn, "model", "")
     return Path(str(path)).name if path else ""
 
@@ -170,6 +171,22 @@ def by_meaning(texts: Sequence[str], near: Sequence[Optional[list[float]]], bar:
                            key=lambda i: (-cosines[i], i))[:_PLACES]
             found[n] = Found(min(1.0, best), "meaning", tuple(sorted(cut[i] for i in close)))
     return found
+
+
+def holds(texts: Sequence[str], fact: str) -> bool:
+    """Whether every topic word of the short *fact* stands in one part of one of *texts*, or
+    in two that follow each other. False for a fact with fewer than two such words."""
+    if not texts:
+        return False
+    index = _index(texts)
+    topic, _lang = index.topic(fact)
+    topic -= {"user", "nutzer", "benutzer", "utilisateur", "usuario"}
+    if len(topic) < 2:
+        return False
+    every = list(range(len(index.owner)))
+    held = [{d for d, c in zip(every, index.words.coverage(fact, every, {t}), strict=True) if c} for t in topic]
+    return any(all(d in docs or (d + 1 in docs and d + 1 < len(every) and index.owner[d + 1] == index.owner[d])
+                   for docs in held) for d in every)
 
 
 def same_language(query: str, text: str) -> bool:

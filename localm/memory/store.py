@@ -130,12 +130,22 @@ class DeferredEmbed:
         return fn(texts)
 
 
+#: Seconds a recall waits at most for its turn at the embedding model.
+QUERY_WAIT = 3.0
+#: Seconds a vector fill gives way to other users of the embedding model at most, before
+#: each text it embeds.
+FILL_GIVES_WAY = 5.0
+
+
 class _AskedTogether:
-    """The embed callable for the texts of one recall: all are embedded in one call."""
+    """The embed callable for the texts of one recall: all are embedded in one call, which
+    waits QUERY_WAIT seconds at most for its turn where the model allows it
+    (``embed_within``). When it failed, every further call fails, too, without a try."""
 
     def __init__(self, embed_fn: EmbedFn, texts: list[str]):
         self._fn, self._texts = embed_fn, texts
         self._vectors: dict = {}
+        self._error: Optional[Exception] = None
 
     @property
     def unavailable(self) -> bool:
@@ -146,8 +156,16 @@ class _AskedTogether:
         return english_only(self._fn)
 
     def __call__(self, texts: list[str]) -> list[list[float]]:
+        if self._error is not None:
+            raise self._error
         if not self._vectors:
-            self._vectors = dict(zip(self._texts, self._fn(self._texts), strict=True))
+            within = getattr(getattr(self._fn, "__self__", None), "embed_within", None)
+            try:
+                made = within(self._texts, QUERY_WAIT) if within else self._fn(self._texts)
+                self._vectors = dict(zip(self._texts, made, strict=True))
+            except Exception as e:
+                self._error = e
+                raise
         return [self._vectors[t] for t in texts]
 
 
@@ -650,7 +668,8 @@ class MemoryStore:
         batch under ``lock()`` calls it first: an embedder can take minutes, and no
         lock a request waits for is held that long. Called while this thread holds
         the lock it computes nothing (the records get their vector from the next
-        fill). An ``EmbeddedAhead`` is returned as it is; no *embed_fn* gives None."""
+        fill, and so does every long one). An ``EmbeddedAhead`` is returned as it is; no
+        *embed_fn* gives None."""
         if embed_fn is None or isinstance(embed_fn, EmbeddedAhead):
             return embed_fn
         if self._lock_held():
@@ -659,7 +678,7 @@ class MemoryStore:
                        "are left for the vector fill")
             return None
         vectors = {}
-        for text in dict.fromkeys(texts):
+        for text in dict.fromkeys(t for t in texts if len(t) <= SHORT_TEXT_LEN):
             vec = self._embed_one(text, embed_fn)
             if vec is not None:
                 vectors[text] = vec
@@ -1077,7 +1096,7 @@ class MemoryStore:
         instead of blind-accumulating. Compares against THIS store's cached
         vectors keyed by record id. With an English-only model two texts that are
         not in English are not compared."""
-        if embed_fn is None or not self._vectors:
+        if embed_fn is None or not (self._vectors or self._parts):
             return -1, 0.0
         if isinstance(embed_fn, DeferredEmbed):
             embed_fn.ensure()
@@ -1094,7 +1113,13 @@ class MemoryStore:
             return -1, 0.0
         qdim = len(qvec)
         best_i, best_s = -1, 0.0
+        parts = self._parts if self._parts_model == longrecall.model_of(embed_fn) else {}
         for i, r in enumerate(records):
+            if r.id in parts and not (asked is not None and foreign_language(asked | self._telling(r))):
+                near = max(longrecall.nearness(parts[r.id]["q"], parts[r.id]["n"], qvec) or [0.0])
+                if near > best_s:
+                    best_i, best_s = i, near
+                continue
             vec = self._vectors.get(r.id)
             if (not vec or len(vec) != qdim
                     or (asked is not None and foreign_language(asked | self._telling(r)))):
@@ -1104,6 +1129,15 @@ class MemoryStore:
                 best_i, best_s = i, s
         return best_i, best_s
 
+    def nearest_part(self, text: str, record: MemoryRecord, embed_fn: Optional[EmbedFn]) -> str:
+        """The part of the long *record* nearest in meaning to *text*, with the ones before and
+        after it; its beginning when that cannot be told."""
+        from .passages import parts
+        cut = parts(record.text)
+        near = self._long_cosines(text, [record], embed_fn)[0]
+        at = near.index(max(near)) if near and len(near) == len(cut) else 0
+        return record.text[cut[max(0, at - 1)][0]:cut[min(len(cut) - 1, at + 1)][1]].strip()
+
     def lacks_vector(self, records=None) -> bool:
         """Whether any of *records* (default: every record in the store) has no
         vector yet. Side-effect free; reads the in-memory state without a reload."""
@@ -1111,7 +1145,8 @@ class MemoryStore:
 
     def backfill_vectors(self, embed_fn: EmbedFn, *, limit: int = 64,
                          allowed: Optional[Callable[[], bool]] = None,
-                         failed: Optional[set] = None) -> int:
+                         failed: Optional[set] = None,
+                         waiting: Optional[Callable[[], bool]] = None, long: bool = True) -> int:
         """Embed records that have no vector yet, newest first, up to *limit* per
         call, and save. Returns the number that got a vector.
 
@@ -1131,12 +1166,15 @@ class MemoryStore:
         and again before the write; a False answer ends the pass with nothing more
         written. *failed*, when given, holds the records (id and text) whose embedding
         failed: they are left out, and those that fail now are added, so a caller that
-        drives several passes tries each text once."""
+        drives several passes tries each text once. *waiting*, when given, says before each
+        embedding whether somebody else waits for the model, who then goes first
+        (FILL_GIVES_WAY). When every short record has its vector, a call gives one long
+        record, the newest, the vectors of its parts, unless *long* is False."""
         if embed_fn is None:
             return 0
         with _namespace_lock(self._ns_hash):
             self._load()
-        pending = sorted((r for r in self._records if r.id not in self._vectors),
+        pending = sorted((r for r in self._short() if r.id not in self._vectors),
                          key=lambda r: r.created, reverse=True)
         vectors: dict = {}
         ready: list = []
@@ -1145,6 +1183,7 @@ class MemoryStore:
                 break
             if failed is not None and (r.id, r.text) in failed:
                 continue
+            _give_way(waiting)
             if allowed is not None and not allowed():
                 return 0
             vec = self._embed_one(r.text, embed_fn)
@@ -1154,7 +1193,7 @@ class MemoryStore:
             elif failed is not None:
                 failed.add((r.id, r.text))
         if not ready:
-            return 0
+            return self._fill_long(embed_fn, allowed, failed, waiting) if long else 0
         with self._wlock('a vector backfill'):
             if allowed is not None and not allowed():
                 return 0
@@ -1167,6 +1206,49 @@ class MemoryStore:
             if done:
                 self._save()
             return done
+
+    def lacks_parts(self, model: str) -> bool:
+        """Whether a long record has no vectors of the embedding model *model*."""
+        return any(r.id not in self._parts or self._parts_model != model for r in self._long())
+
+    def _fill_long(self, embed_fn: EmbedFn, allowed, failed: Optional[set], waiting) -> int:
+        """Give the newest long record without vectors of this model those of its parts, one
+        part per call of *embed_fn*, and write them together. Returns 1 when it did."""
+        from .passages import parts
+        model = longrecall.model_of(embed_fn)
+        rec = next((r for r in sorted(self._long(), key=lambda r: r.created, reverse=True)
+                    if (r.id not in self._parts or self._parts_model != model)
+                    and not (failed and (r.id, r.text) in failed)), None)
+        if rec is None:
+            return 0
+        vectors: list = []
+        for a, b in parts(rec.text):
+            _give_way(waiting)
+            if allowed is not None and not allowed():
+                return 0
+            try:
+                vectors.append(embed_fn([rec.text[a:b]])[0])
+            except Exception as e:
+                from localm.debuglog import logger as _dbg
+                _dbg.debug("memory: a part of a long fact could not be embedded: %s", e)
+                vectors.append(None)
+            if not vectors[-1] or len(vectors[-1]) != len(vectors[0]):
+                if failed is not None:
+                    failed.add((rec.id, rec.text))
+                return 0
+        made = {"fp": _text_fp(rec.text), "n": len(vectors), "q": longrecall.pack(vectors)}
+        with self._wlock('a vector backfill'):
+            if allowed is not None and not allowed():
+                return 0
+            self._load()
+            now = self.get(rec.id)
+            if now is None or now.text != rec.text:
+                return 1
+            if self._parts_model != model:
+                self._parts, self._parts_model = {}, model
+            self._parts[rec.id] = made
+            self._save_vectors()
+            return 1
 
     def replace(self, records: list[MemoryRecord], *,
                 embed_fn: Optional[EmbedFn] = None,
@@ -1475,7 +1557,7 @@ class MemoryStore:
         k = max(1, min(int(k), K_CAP))
         now = time.time() if now is None else now
         texts = [query, also] if also.strip() and also != query else [query]
-        if embed_fn is not None:
+        if embed_fn is not None and not isinstance(embed_fn, _AskedTogether):
             embed_fn = _AskedTogether(embed_fn, texts)
         short = self._short()
         rel = self._relevance(query, embed_fn, diagnostics=diagnostics)
@@ -1814,7 +1896,7 @@ class MemoryStore:
         """Forget decayed, low-value memories and enforce the size cap. User- and
         import-sourced records are never auto-dropped by decay (only the size cap
         may evict them, weakest first); synth memories below ``PRUNE_FLOOR`` are
-        forgotten. Evicted records are archived to a ``.forgotten.jsonl`` sidecar
+        forgotten. A long record is dropped by neither while a short one is left. Evicted records are archived to a ``.forgotten.jsonl`` sidecar
         (recoverable, not a silent hard delete) and the user-sourced evictions are
         exposed on ``last_evicted_user`` so a caller can surface them. When the
         archive could not be written nothing is removed, and ``last_prune_kept`` is
@@ -1830,10 +1912,11 @@ class MemoryStore:
             now = time.time() if now is None else now
             kept = [
                 r for r in self._records
-                if r.source in ("user", "import") or self._decayed(r, now) >= PRUNE_FLOOR
+                if r.source in ("user", "import") or len(r.text) > SHORT_TEXT_LEN
+                or self._decayed(r, now) >= PRUNE_FLOOR
             ]
             if len(kept) > n_max:
-                kept.sort(key=lambda r: self._decayed(r, now), reverse=True)
+                kept.sort(key=lambda r: (len(r.text) > SHORT_TEXT_LEN, self._decayed(r, now)), reverse=True)
                 kept = kept[:n_max]
             kept_ids = {r.id for r in kept}
             evicted = [r for r in self._records if r.id not in kept_ids]
@@ -2025,11 +2108,13 @@ class MemoryStore:
                     self._corrections_file(), e)
                 return 0
             seen = {c.dedup_key() for c in existing}
+            self._load()
+            long = {r.id for r in self._long()}
             added = 0
             for p in proposals:
                 key = p.dedup_key()
-                if key in seen or key in dismissed:
-                    continue                          # already pending, or rejected
+                if key in seen or key in dismissed or p.target_id in long:
+                    continue                          # already pending, rejected, or about a long one
                 existing.append(p)
                 seen.add(key)
                 added += 1
@@ -2038,8 +2123,8 @@ class MemoryStore:
             return added
 
     def corrections(self) -> list[PendingCorrection]:
-        """Pending corrections whose target record still exists. A proposal whose
-        target was deleted/evicted meanwhile is stale and dropped (and pruned from
+        """Pending corrections whose target record still exists and is short. A proposal whose
+        target was deleted/evicted, or became long, meanwhile is stale and dropped (and pruned from
         the sidecar) so the modal never shows an un-actionable suggestion.
 
         This READS but may also prune, so it wants the write lock - yet it backs
@@ -2073,7 +2158,7 @@ class MemoryStore:
                 "memory corrections %s: unreadable, showing none for now: %s",
                 self._corrections_file(), e)
             return []
-        ids = {r.id for r in self._records}
+        ids = {r.id for r in self._short()}
         live = [c for c in corrs if c.target_id in ids]
         if prune and len(live) != len(corrs):
             self._save_corrections(live)          # drop stale entries
@@ -2126,6 +2211,8 @@ class MemoryStore:
                 return None
             now = time.time() if now is None else now
             target = self.get(corr.target_id)
+            if target is not None and len(target.text) > SHORT_TEXT_LEN:
+                target = None                     # a suggestion never replaces or deletes a long one
             outcome = "target_gone"
             if target is not None and accept:
                 if corr.action != "delete":
@@ -2180,6 +2267,13 @@ class MemoryStore:
             self._save_corrections([c for c in corrs if c.id != correction_id])
             return {"status": outcome, "id": correction_id,
                     "target_id": corr.target_id, "action": corr.action}
+
+
+def _give_way(waiting: Optional[Callable[[], bool]]) -> None:
+    """Return when *waiting* says that nobody waits, after FILL_GIVES_WAY seconds at most."""
+    until = time.monotonic() + FILL_GIVES_WAY
+    while waiting is not None and waiting() and time.monotonic() < until:
+        time.sleep(0.02)
 
 
 def _text_fp(text: str) -> str:

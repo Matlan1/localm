@@ -73,6 +73,12 @@ def _chat_store(principal: str | None = None):
     return _mem.open_store(principal, "chat", "", root=_memory_root())
 
 
+def _chat_path(principal: str | None = None) -> Path:
+    """The file of ``_chat_store`` without opening it."""
+    from localm import memory as _mem
+    return _mem.namespace_file(_mem.principal_of(principal), "chat", "", root=_memory_root())
+
+
 def _ctx_principal(ctx) -> str | None:
     """The memory-namespace principal for a chat-pipeline ctx, mirroring
     memory_principal() on the request-based paths: an ADMIN-scoped (owner) caller
@@ -711,6 +717,12 @@ def _fill_allowed() -> bool:
     return not _stop.is_set() and _persist_enabled()
 
 
+def _embedder_waited_for() -> bool:
+    """Whether another call uses or waits for the embedding model right now."""
+    from localm.inference.embedder import active_requests
+    return active_requests() > 0
+
+
 def _fill_vectors_later(store) -> None:
     """Embed the records of *store* that have no vector yet on a background thread,
     newest first (one thread at a time; stores that asked, of any principal, take
@@ -777,7 +789,7 @@ def _fill_one(path, failed: set) -> bool:
         return False
     store = MemoryStore.open_file(path)
     filled = store.backfill_vectors(embed_fn, limit=_FILL_STEP, allowed=_fill_allowed,
-                                    failed=failed)
+                                    failed=failed, waiting=_embedder_waited_for)
     return bool(filled) and store.lacks_vector()
 
 
@@ -1028,7 +1040,7 @@ async def memory_consolidate(req: MemoryConsolidate | None = None,
                                     conversation=conversation, again=req.again)
         if res.get("reason") == "nothing_new":
             return {**res, "status": "ask", "reason": "already_read"}
-        path, read = _chat_store(principal).path, [mark for mark, _turn in taken]
+        path, read = _chat_path(principal), [mark for mark, _turn in taken]
         if read and res.get("status") == "ok":
             # The session logs hold the same words: the next pass does not read them again.
             position.add_marks(path, "logs", read, _LOADED_MS)
@@ -1334,7 +1346,7 @@ _PASS_LOCKS: dict[str, _threading.RLock] = {}
 def _one_pass(principal: str | None) -> _threading.RLock:
     """Held by whoever reads conversations for the memory of *principal*, from the look at
     what is new until it is kept as read: the button, the automatic pass and a job."""
-    return _PASS_LOCKS.setdefault(str(_chat_store(principal).path), _threading.RLock())
+    return _PASS_LOCKS.setdefault(str(_chat_path(principal)), _threading.RLock())
 
 
 def _one_at_a_time(run):
@@ -1431,9 +1443,12 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
     if store.lacks_vector():
         try:
             embed_fn.ensure()
-            filled = store.backfill_vectors(embed_fn, allowed=_fill_allowed)
+            filled = store.backfill_vectors(embed_fn, allowed=_fill_allowed, waiting=_embedder_waited_for,
+                                            long=False)
             if filled:
                 res["backfilled"] = filled
+            if store.lacks_vector():
+                _fill_vectors_later(store)
         except Exception as e:
             from localm.debuglog import logger
             logger.debug("memory vector backfill skipped: %s", e)
@@ -1963,7 +1978,7 @@ def _begin_to_read(principal: str | None) -> None:
     """Keep for the memory of *principal* from when on the session logs are read."""
     if _persist_enabled():
         from localm.memory import position
-        position.read_up_to(_chat_store(principal).path, "logs", _LOADED_MS)
+        position.read_up_to(_chat_path(principal), "logs", _LOADED_MS)
 
 
 def _maybe_auto_consolidate(principal: str | None = None) -> None:
@@ -2069,7 +2084,7 @@ def _backfill_sweep_bg() -> None:
         if _stop.is_set():
             return
         from localm.memory.backfill import backfill_all
-        res = backfill_all(_memory_root(), _embed_fn(), allowed=_fill_allowed)
+        res = backfill_all(_memory_root(), _embed_fn(), allowed=_fill_allowed, waiting=_embedder_waited_for)
         if res["embedded"]:
             logger.info("memory backfill sweep: embedded %d record(s) across "
                         "%d namespace(s)", res["embedded"], res["namespaces"])
@@ -2470,6 +2485,8 @@ def _memory_inlet(messages, ctx, announce=None):
         block_records = store.recall(query, also=end, k=_mem.MAX_INJECT,
                                      embed_fn=embed_fn, reinforce=writes_ok,
                                      diagnostics=diag)
+        if writes_ok and embed_fn is not None and store.lacks_parts(_mem.model_of(embed_fn)):
+            _fill_vectors_later(store)
         if not block_records and not writes_ok:
             # Privacy-recall opt-in with an un-migrated store: read the legacy flat
             # file, strictly read-only (no migration, no write).

@@ -8,7 +8,8 @@ import re
 
 import pytest
 
-from localm.memory import MAX_TEXT_LEN, FactTooLong, MemoryRecord, MemoryStore
+from localm.memory import (MAX_TEXT_LEN, FactTooLong, MemoryRecord, MemoryStore, PendingCorrection, fit_facts,
+                           longrecall, run_consolidation)
 from localm.memory.longtext import SHORT_TEXT_LEN, beginning, join_line, line_key, split_line
 
 
@@ -204,3 +205,272 @@ def test_the_vector_file_is_written_only_when_a_vector_changed(open_store, monke
     file.write_text("{", encoding="utf-8")
     open_store().update(one.id, importance=0.5)
     assert len(written) == 3 and not file.is_file()
+
+
+# ---- recall ------------------------------------------------------------------- #
+
+LEASE = ("Lease of the flat in Lindenstrasse. " + "The tenant keeps the stairs clean every second week. " * 12
+         + "The deposit is three monthly rents and is paid back within six months. "
+         + "Pets need the written consent of the landlord. " + "The heating is serviced every autumn. " * 12)
+RECIPE = ("Sourdough bread of my grandmother. " + "Stir the starter with lukewarm water. " * 14
+          + "Bake it for fifty minutes at 230 degrees. " + "Let the loaf rest on a rack. " * 14)
+SHORT = ["I am allergic to nuts.", "My sister Mia plays football.", "I work as a nurse in Hamburg.",
+         "I like green tea.", "My car is a red Skoda.", "The dentist is Dr. Weber.", "I drink no coffee after noon.",
+         "My flat is on the third floor.", "I am learning the violin.", "My cat is called Momo."]
+
+
+class Model:
+    """A stand-in for the search model: one number per topic; counts and can hold its calls."""
+
+    TOPICS = (("deposit", "bail", "security"), ("bake", "oven", "degrees"), ("pets", "cat", "dog"), ("tea", "drink"))
+
+    def __init__(self, path="models/one.gguf", error=None):
+        self.model_path, self.error, self.calls = path, error, []
+
+    def embed(self, texts):
+        self.calls.append(list(texts))
+        if self.error:
+            raise self.error
+        return [[0.01, *(float(sum(w in t.lower() for w in words)) for words in self.TOPICS)] for t in texts]
+
+
+def _fill(store, model):
+    while store.backfill_vectors(model.embed):
+        pass
+
+
+@pytest.fixture
+def store(open_store):
+    made = open_store()
+    for text in [LEASE, *SHORT, RECIPE]:
+        made.add(MemoryRecord(text=text, source="user"))
+    return made
+
+
+QUESTIONS = ["How much is the deposit for the flat?", "What does my sister play?", "Which tea do I like?",
+             "How long does the bread bake?", "What is my name?", "What is the capital of Peru?", "Who is my dentist?"]
+
+
+@pytest.mark.parametrize("model", [None, Model()])
+def test_the_short_facts_are_found_as_without_long_ones(open_store, tmp_path, model):
+    alone, beside = MemoryStore("owner", "chat", root=tmp_path / "alone"), open_store()
+    for text in SHORT:
+        alone.add(MemoryRecord(text=text, source="user", created=1000.0, last_used=1000.0))
+    for text in [LEASE, *SHORT, RECIPE]:
+        beside.add(MemoryRecord(text=text, source="user", created=1000.0, last_used=1000.0))
+    embed = model.embed if model else None
+    if model:
+        _fill(alone, model)
+        _fill(beside, model)
+    for question in QUESTIONS:
+        assert beside._relevance(question, embed) == alone._relevance(question, embed), question
+        assert beside._eligible(question, embed) == alone._eligible(question, embed), question
+        one, two = {}, {}
+        found = [r.text for r in beside.recall(question, embed_fn=embed, k=32, now=2000.0, diagnostics=one)]
+        assert ([t for t in found if len(t) <= SHORT_TEXT_LEN]
+                == [r.text for r in alone.recall(question, embed_fn=embed, k=32, now=2000.0, diagnostics=two)]), question
+        assert one["common"] == two["common"] and one["degrade_reason"] == two["degrade_reason"]
+
+
+def test_a_long_fact_is_found_by_its_words_with_the_place(store):
+    found = {}
+    first = store.recall("How much is the deposit in the lease?", diagnostics=found)[0]
+    assert first.text == LEASE.strip()
+    match = found["matches"][first.id]
+    assert match.how == "word" and any("deposit" in first.text[a:b] for a, b in match.places)
+    block, sent = fit_facts([first], ["How much is the deposit in the lease?"], found["matches"])
+    assert "three monthly rents" in block and "of" in sent[0]
+
+
+@pytest.mark.parametrize("message", ["What is the capital of Peru?", "Write a poem about the sea and every wave.",
+                                     "Explain how a transistor works.", "Thanks, that is all for this week!"])
+def test_a_message_about_something_else_brings_no_long_fact(store, message):
+    assert not [r for r in store.recall(message) if len(r.text) > SHORT_TEXT_LEN]
+
+
+def test_a_long_fact_is_found_by_the_meaning_of_one_part(store):
+    model = Model()
+    _fill(store, model)
+    found = {}
+    first = store.recall("When do I get my security back?", embed_fn=model.embed, diagnostics=found)[0]
+    match = found["matches"][first.id]
+    assert (first.text, match.how) == (LEASE.strip(), "meaning")
+    assert all("deposit" in first.text[a:b] for a, b in match.places)
+    assert found["n_vectors"] == len(store) and found["degrade_reason"] is None
+
+
+def test_only_long_facts_say_why_meaning_was_not_used(open_store):
+    store = open_store()
+    store.add(MemoryRecord(text=LEASE, source="user"))
+    for model, reason in ((None, "no_embedder"), (Model(), "no_vectors")):
+        found = {}
+        store.recall("deposit", embed_fn=model and model.embed, diagnostics=found)
+        assert found["degrade_reason"] == reason
+    _fill(store, Model())
+    for model, reason in ((Model(error=RuntimeError("x")), "query_embed_failed"), (Model(), None)):
+        found = {}
+        assert store.recall("deposit", embed_fn=model.embed, diagnostics=found)
+        assert found["degrade_reason"] == reason
+
+
+# ---- the vectors of a long fact -------------------------------------------------- #
+
+def test_the_parts_are_embedded_one_by_one_newest_fact_first_and_saved_per_fact(store, open_store):
+    model = Model()
+    assert store.backfill_vectors(model.embed) == len(SHORT)
+    model.calls.clear()
+    assert store.backfill_vectors(model.embed) == 1
+    assert all(len(call) == 1 for call in model.calls) and "".join(c[0] for c in model.calls) == RECIPE.strip()
+    assert open_store().vectorless_count() == 1
+    assert store.backfill_vectors(model.embed) == 1 and store.backfill_vectors(model.embed) == 0
+    kept = json.loads(store.path.with_suffix(".vec.json").read_text())
+    assert len(kept["vectors"]) == len(SHORT) and len(kept["parts"]) == 2 and kept["parts_model"] == "one.gguf"
+
+
+def test_another_model_or_text_makes_them_again(store, open_store):
+    _fill(store, Model())
+    assert not open_store().lacks_parts("one.gguf") and open_store().lacks_parts("two.gguf")
+    other = Model("models/two.gguf")
+    assert open_store().recall("security", embed_fn=other.embed) == []
+    _fill(open_store(), other)
+    assert not open_store().lacks_parts("two.gguf")
+    lease = next(r for r in open_store().all() if r.text == LEASE.strip())
+    open_store().update(lease.id, text=LEASE + "And the garden.")
+    assert open_store().lacks_parts("two.gguf") and open_store().vectorless_count() == 1
+
+
+def test_saving_a_long_fact_embeds_nothing(open_store):
+    model, store = Model(), open_store()
+    fact = store.add(MemoryRecord(text=LEASE), embed_fn=model.embed)
+    store.update(fact.id, text=RECIPE, embed_fn=model.embed)
+    store.replace([*store.all(), MemoryRecord(text=LEASE)], embed_fn=model.embed)
+    assert model.calls == [] and store.lacks_vector()
+
+
+def test_a_part_that_cannot_be_embedded_ends_only_that_fact(store):
+    class Weak(Model):
+        def embed(self, texts):
+            if any("230 degrees" in t for t in texts):
+                raise RuntimeError("too much")
+            return super().embed(texts)
+    failed, model = set(), Weak()
+    while store.backfill_vectors(model.embed, failed=failed):
+        pass
+    assert [text for _id, text in failed] == [RECIPE.strip()] and store.vectorless_count() == 1
+
+
+def test_whoever_waits_for_the_model_goes_before_the_next_part(store, monkeypatch):
+    model, order, asked = Model(), [], iter([False] * 3 + [True, True] + [False] * 999)
+    store.backfill_vectors(model.embed)
+    real = model.embed
+    monkeypatch.setattr(model, "embed", lambda texts: (order.append("part"), real(texts))[1])
+    monkeypatch.setattr("localm.memory.store.time.sleep", lambda s: order.append("wait"))
+    store.backfill_vectors(model.embed, waiting=lambda: next(asked))
+    assert order[:6] == ["part", "part", "part", "wait", "wait", "part"]
+
+
+def test_a_vector_fill_that_is_not_allowed_any_more_writes_nothing(store):
+    store.backfill_vectors(Model().embed)
+    answers = iter([True, True, False])
+    assert store.backfill_vectors(Model().embed, allowed=lambda: next(answers)) == 0
+    assert store.vectorless_count() == 2
+
+
+def test_a_recall_asks_the_model_once_even_when_it_fails(store):
+    _fill(store, Model())
+    broken = Model(error=RuntimeError("x"))
+    store.recall("When is the deposit paid back?", also="And pets?", embed_fn=broken.embed)
+    assert len(broken.calls) == 1
+
+
+def test_a_question_waits_for_the_model_only_a_moment(store):
+    class Busy(Model):
+        def embed_within(self, texts, seconds):
+            self.calls.append(seconds)
+            raise TimeoutError
+    _fill(store, Model())
+    busy, found = Busy(), {}
+    assert store.recall("How much is the deposit in the lease?", embed_fn=busy.embed, diagnostics=found)
+    assert busy.calls == [3.0] and found["degrade_reason"] == "query_embed_failed"
+
+
+def test_packed_vectors_keep_their_nearness():
+    vectors = [[0.3, -0.2, 0.9], [0.0, 0.0, 0.0], [1e-9, 2e-9, 0.0]]
+    near = longrecall.nearness(longrecall.pack(vectors), 3, [0.3, -0.2, 0.9])
+    assert near[0] == pytest.approx(1.0, abs=1e-3) and near[1] == 0.0
+    assert longrecall.nearness(longrecall.pack(vectors), 3, [1.0, 2.0]) is None
+    assert longrecall.nearness("no base64!", 3, [1.0]) is None
+
+
+# ---- learning ------------------------------------------------------------------- #
+
+def _learn(store, facts, decision="UPDATE", embed_fn=None):
+    asked = []
+
+    def complete(prompt):
+        asked.append(prompt)
+        if "CANDIDATE:" in prompt:
+            return json.dumps({"decision": decision, "confidence": 0.99})
+        return json.dumps({"facts": [{"fact": f, "confidence": 0.9} for f in facts]})
+    out = run_consolidation(store, "User: " + " ".join(facts), complete, embed_fn=embed_fn)
+    return out, asked
+
+
+@pytest.fixture
+def learns(monkeypatch):
+    monkeypatch.setattr("localm.memory.consolidate.writes_allowed", lambda surface: True)
+
+
+@pytest.mark.parametrize("decision", ["UPDATE", "DELETE", "ADD"])
+def test_what_is_learned_never_replaces_or_deletes_a_long_fact(open_store, learns, decision):
+    store, model = open_store(), Model()
+    store.add(MemoryRecord(text=LEASE, source="import"))
+    _fill(store, model)
+    out, asked = _learn(store, ["The user pays a security of 900 euros."], decision, model.embed)
+    assert sorted(_texts(open_store())) == sorted([LEASE.strip(), "The user pays a security of 900 euros."])
+    assert out["proposed"] == 0 and len(asked) == 2
+    assert "three monthly rents" in asked[1] and len(asked[1]) < 3000
+
+
+def test_what_stands_in_a_long_fact_is_not_learned_again(open_store, learns):
+    store = open_store()
+    store.add(MemoryRecord(text=LEASE, source="user"))
+    out, _ = _learn(store, ["The user's deposit is three monthly rents."])
+    assert (out["added"], out["noop"], len(open_store())) == (0, 1, 1)
+    out, _ = _learn(store, ["The user's deposit was a bicycle."])
+    assert out["added"] == 1
+
+
+def test_a_fact_that_became_long_meanwhile_is_left_alone(open_store, learns):
+    store = open_store()
+    fact = store.add(MemoryRecord(text="The user lives in Berlin.", source="synth"))
+
+    def complete(prompt):
+        if "CANDIDATE:" in prompt:
+            open_store().update(fact.id, text=LEASE)
+            return json.dumps({"decision": "UPDATE", "confidence": 0.99})
+        return json.dumps({"facts": [{"fact": "The user lives in Bern.", "confidence": 0.9}]})
+    run_consolidation(store, "User: I live in Bern. The user lives in Bern.", complete)
+    assert _texts(open_store())[0] == LEASE.strip()
+
+
+def test_a_suggestion_about_a_long_fact_is_neither_kept_nor_applied(open_store):
+    store = open_store()
+    fact = store.add(MemoryRecord(text="I live in Berlin.", source="user"))
+    def suggestion():
+        return PendingCorrection(target_id=fact.id, action="delete", target_text="x", proposed_text="")
+    old = suggestion()
+    assert store.propose_corrections([old]) == 1
+    store.update(fact.id, text=LEASE)
+    assert open_store().resolve_correction(old.id, True)["status"] == "target_gone"
+    assert open_store().propose_corrections([suggestion()]) == 0
+    assert _texts(open_store()) == [LEASE.strip()] and open_store().corrections() == []
+
+
+def test_a_long_fact_is_never_forgotten_by_age_or_for_room(open_store):
+    store = open_store()
+    store.add(MemoryRecord(text=LEASE, source="synth", importance=0.0, created=1.0))
+    for n in range(4):
+        store.add(MemoryRecord(text=f"Fact {n}.", source="user", importance=1.0))
+    assert store.prune(n_max=3) == 2
+    assert LEASE.strip() in _texts(open_store())
