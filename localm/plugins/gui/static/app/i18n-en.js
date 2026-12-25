@@ -587,7 +587,7 @@ export const I18N_EN = {
   "coder.jobs.heading": "Kept jobs on this server",
   "coder.jobs.keepBtn": "Keep running",
   "coder.jobs.kept": "kept",
-  "coder.jobs.keptNote": "Kept: it runs until LocaLM stops.",
+  "coder.jobs.keptNote": "Kept: it runs until localm stops.",
   "coder.jobs.level.project": "project",
   "coder.jobs.level.session": "session",
   "coder.jobs.level.settings": "settings",
