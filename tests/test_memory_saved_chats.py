@@ -279,14 +279,14 @@ def test_what_was_said_while_learning_was_off_is_read_only_when_asked_for(page, 
     modes(mode=mode)
     _learn()
     modes(memory_auto_consolidate=False)
-    page.save("c1", LONG, NURSE, wait=plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000)
+    page.save("c1", NURSE)
+    assert "".join(_learn(by_itself=False)[1].read).count("nurse") == 1
+    page.save("c1", LONG, wait=plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000)
     modes(memory_auto_consolidate=True)
-    page.answered(page.chats["c1"][0], again=True)
+    page.answered(page.chats["c1"][2], again=True)
     page.now += 60_000
     model = _learn()[1]
-    assert model.read == [] and (mode == "log" or model.summed == [])
-    model = _learn(by_itself=False)[1]
-    assert "".join(model.read).count("Danube") == 1 and "".join(model.read).count("nurse") == 1
+    assert model.read == [] and "Danube" not in "".join(model.summed if mode == "privacy" else [])
     assert _learn(by_itself=False)[1].read == []
 
 

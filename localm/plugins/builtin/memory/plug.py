@@ -1543,6 +1543,8 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
         elif read:
             position.note(store.path, read, position.READ, anew=True)
             position.move(store.path, "chats", 0.0)
+        if source == "chats" and by_itself and not left:
+            position.pass_over(store.path, position.OFF)
     episodic = sum(_store_episodes(store, complete, embed_fn=embed_fn, errors=model_errors,
                                    model_answered=bool(sessions) and (
                                        res.get("status") != "error"

@@ -27,8 +27,8 @@ _MAX_MARKS = 400
 _MAX_NOTED = 3000
 _NOTED_LOCK = threading.Lock()
 #: Where a message of the page is learned from: the saved chat, not read yet or read; not
-#: there, because a log holds it; there, but only by an asked pass (said while the memory did
-#: not learn by itself).
+#: there, because a log holds it or it was passed over; there, but only by an asked pass (said
+#: while the memory did not learn by itself).
 UNREAD, READ, LOGGED, OFF = range(4)
 
 
@@ -124,10 +124,17 @@ def move_all(store: Path) -> None:
     """Everything up to now is read, in every source the memory has read before."""
     for source in _load(store) or {}:
         move(store, source, _now())
+    pass_over(store, UNREAD, READ, OFF)
+
+
+def pass_over(store: Path, *states: int) -> None:
+    """The messages of the page that are noted with one of *states* are learned from no more."""
     with _NOTED_LOCK:
         try:
-            if known := noted(store):
-                _save(store, {name: (at, LOGGED) for name, (at, _state) in known.items()}, _noted_file(store))
+            known = noted(store)
+            if any(state in states for _at, state in known.values()):
+                _save(store, {name: (at, LOGGED if state in states else state)
+                              for name, (at, state) in known.items()}, _noted_file(store))
         except OSError as e:
             from localm.debuglog import logger
             logger.warning("memory: what to read from the saved chats could not be cleared: %s", e)
