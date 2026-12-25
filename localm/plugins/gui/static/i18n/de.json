@@ -4115,7 +4115,7 @@
   "settings.runtime.notLoaded": "Die Engine ist installiert, aber {model} lässt sich damit nicht laden: {error}",
   "settings.runtime.loadingAgain": "{model} wird wieder geladen...",
   "settings.runtime.replacing": "Die Engine wird ausgetauscht...",
-  "settings.runtime.finishNow": "Abbrechen und jetzt fertigstellen",
+  "settings.runtime.finishNow": "Antwort abbrechen und jetzt fertigstellen",
   "settings.runtime.waiting": "Die neue Engine ist bereit. LocaLM wartet noch auf die laufende Antwort von {models}, höchstens bis {time}. Neue Antworten warten so lange.",
   "settings.runtime.rollbackBody": "LocaLM ersetzt die Engine {backend} durch die Version {previous} und behält sie, bis Sie eine andere wählen. Laufende Antworten werden vorher fertig, und Ihr Modell wird wieder geladen.",
   "settings.runtime.rollbackButton": "Vorherige Version wiederherstellen",
