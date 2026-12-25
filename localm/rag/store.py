@@ -31,6 +31,7 @@ absolute relevance floor, so an unrelated query returns nothing.
 from __future__ import annotations
 
 import contextlib
+import errno
 import hashlib
 import json
 import os  # noqa: F401
@@ -623,12 +624,66 @@ class Collection(_CollectionFiles, _CollectionSidecar, _CollectionIndexing,
             key = self._stored_doc_key(source)
             if key is None:
                 return False
-            keep = [i for i, c in enumerate(self._chunks)
-                    if c.get("source") != key]
-            self._chunks = [self._chunks[i] for i in keep]
-            if self._vectors is not None:
-                self._vectors = [self._vectors[i] for i in keep]
-            del self._meta["docs"][key]
-            self._drop_left_out(key)
+            self._drop_docs({key})
             self._save()
             return True
+
+    def _drop_docs(self, keys: set) -> None:
+        """Take the documents *keys* out of the loaded collection. Caller must hold the locks and save."""
+        keep = [i for i, c in enumerate(self._chunks) if c.get("source") not in keys]
+        self._chunks = [self._chunks[i] for i in keep]
+        if self._vectors is not None:
+            self._vectors = [self._vectors[i] for i in keep]
+        for key in keys:
+            del self._meta["docs"][key]
+            self._drop_left_out(key)
+
+    def folder_is_gone(self, folder: str) -> Optional[bool]:
+        """:func:`is_gone` for one of :meth:`roots`; None for a mount point without its drive too."""
+        state = is_gone(folder)
+        return None if state is False and self._unmounted_reason(Path(folder)) else state
+
+    def gone_folders(self, states: dict) -> tuple[dict, list, list]:
+        """``({folder: its documents}, folders that could not be looked at, documents to look at)``
+        from *states*, the :meth:`folder_is_gone` answer for each of :meth:`roots`. The documents to look at
+        are those a re-sync flagged as missing, without the ones under the folders named before."""
+        docs = {os.path.normcase(d): d for d in self._meta.get("docs", {}) if not d.startswith("upload:")}
+        gone, unsure = {}, []
+        for root, state in states.items():
+            if state is False:
+                continue
+            inside = Path(os.path.normcase(root))
+            under = [docs.pop(d) for d in list(docs) if Path(d).is_relative_to(inside)]
+            if state:
+                gone[root] = sorted(under)
+            else:
+                unsure.append(root)
+        return gone, unsure, sorted(d for d in docs.values() if self._meta["docs"][d].get("missing"))
+
+    def remove_gone(self, docs: list, folders: list) -> dict:
+        """Take *docs* and the record of *folders* out, each only when it is (still) gone. Returns
+        ``{"removed": number of documents, "kept": documents that are there or could not be looked at}``."""
+        known = self._meta.get("docs", {})
+        gone = {d for d in docs if d in known and is_gone(d)}
+        away = [f for f in folders if f in self.roots() and self.folder_is_gone(f)]
+        with _collection_lock(self.name), self._write_lock("a document removal"):
+            self._load(use_cache=False)
+            here = [d for d in dict.fromkeys(docs) if d in self._meta["docs"]]
+            self._drop_docs(gone.intersection(here))
+            for folder in away:
+                self._meta["roots"].pop(folder, None)
+            self._save()
+        return {"removed": len(gone.intersection(here)), "kept": [d for d in here if d not in gone]}
+
+
+def is_gone(path: str) -> Optional[bool]:
+    """True when nothing is at *path*, False when something is, None when that cannot be told
+    (a share that does not answer, no right to look). Blocks as long as the system does."""
+    try:
+        os.stat(path)
+        return False
+    except OSError as e:
+        # Windows gives a server that is not reachable the errno of a missing file, with another winerror.
+        code = getattr(e, "winerror", None)
+        missing = code in (2, 3) if code else e.errno in (errno.ENOENT, errno.ENOTDIR)
+        return True if missing else None

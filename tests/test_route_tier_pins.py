@@ -300,6 +300,8 @@ _RAG_PLUGIN_ROUTES = {
     ('api', 'POST', '/api/rag/collections/{name}/query'): ('scope:rag',),
     ('api', 'POST', '/api/rag/collections/{name}/reembed'): ('scope:rag',),
     ('api', 'POST', '/api/rag/collections/{name}/remove-doc'): ('scope:rag',),
+    ('api', 'GET', '/api/rag/collections/{name}/gone'): ('scope:rag',),
+    ('api', 'POST', '/api/rag/collections/{name}/remove-gone'): ('scope:rag',),
     ('api', 'POST', '/api/rag/collections/{name}/repair'): ('scope:rag',),
     ('api', 'POST', '/api/rag/collections/{name}/upload'): ('scope:rag',),
     ('api', 'GET', '/api/rag/embedding'): ('scope:rag',),

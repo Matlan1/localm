@@ -125,6 +125,11 @@ class RagRemoveDocRequest(BaseModel):
     path: str
 
 
+class RagRemoveGoneRequest(BaseModel):
+    docs: list[str] = Field(default_factory=list)
+    folders: list[str] = Field(default_factory=list)
+
+
 class RagExtractRequest(BaseModel):
     filename: str
     content_b64: str              # in-memory extraction - no disk writes
@@ -2038,6 +2043,46 @@ async def rag_remove_doc(name: str, req: RagRemoveDocRequest, request: Request):
     if not await _write_off_loop(lambda: coll.remove_doc(req.path)):
         raise HTTPException(404, f"Not in this collection: {req.path}")
     return {"status": "removed", "path": req.path}
+
+
+#: Seconds a folder has to answer, and all flagged documents together, before they count as unknown.
+_FOLDER_LOOK_S = 5.0
+_DOCS_LOOK_S = 10.0
+
+
+@_router.get("/api/rag/collections/{name}/gone")
+async def rag_gone(name: str, request: Request):
+    """What the collection holds that is no longer on disk: ``folders`` (``{"folder", "docs"}``),
+    ``docs`` (flagged by a re-sync and gone now) and ``unsure``, the folders that did not answer."""
+    from localm.inference._threadpool_timeout import ThreadCallTimeout, run_in_threadpool_bounded
+    from localm.rag.store import is_gone
+    coll = await _get_collection_off_loop(name)
+    _require_rag_confinement(name, request)
+    loop = asyncio.get_running_loop()
+
+    async def look(folder: str) -> Optional[bool]:
+        try:
+            return await run_in_threadpool_bounded(coll.folder_is_gone, folder, timeout=_FOLDER_LOOK_S)
+        except ThreadCallTimeout:
+            return None
+
+    roots = coll.roots()
+    states = dict(zip(roots, await asyncio.gather(*map(look, roots)), strict=True))
+    folders, unsure, flagged = await loop.run_in_executor(get_plugin_executor(), coll.gone_folders, states)
+    docs: list = []
+    try:
+        await run_in_threadpool_bounded(lambda: docs.extend(d for d in flagged if is_gone(d)), timeout=_DOCS_LOOK_S)
+    except ThreadCallTimeout:
+        docs = []
+    return {"folders": [{"folder": f, "docs": d} for f, d in folders.items()], "docs": docs, "unsure": unsure}
+
+
+@_router.post("/api/rag/collections/{name}/remove-gone")
+async def rag_remove_gone(name: str, req: RagRemoveGoneRequest, request: Request):
+    """Remove exactly the named documents and folders, each only when it is still gone."""
+    coll = await _get_collection_off_loop(name)
+    _require_rag_confinement(name, request)
+    return await _write_off_loop(lambda: coll.remove_gone(req.docs, req.folders))
 
 
 def _extract_refusal(message: str, filename: str) -> str:

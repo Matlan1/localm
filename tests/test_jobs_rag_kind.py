@@ -283,6 +283,7 @@ def test_run_job_reports_an_unreachable_folder_instead_of_deleting(home, docs):
 
     assert result["status"] == "error"
     assert "Nothing was synced" in result["error"]
+    assert 'remove them under "info" in the row of the collection on the Knowledge page' in result["error"]
     assert "nothing under it was indexed or flagged" in result["error"]
     assert Collection("kb").stats()["n_missing"] == 0
 
@@ -305,6 +306,7 @@ def test_run_job_applies_the_indexing_policy(home, docs):
 
     assert result["status"] == "error"
     assert "Nothing was synced" in result["error"]
+    assert 'remove them under "info" in the row of the collection on the Knowledge page' in result["error"]
     assert "denied list" in result["error"]
     coll = Collection("kb")
     assert not any(s.endswith("two.txt") for s in coll.documents())

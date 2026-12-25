@@ -918,7 +918,8 @@ def _run_rag(job: Job) -> str:
         why = "; ".join(f"{r['root']}: {r['reason']}" for r in skipped[:5])
         raise JobError(
             f"Nothing was synced: every indexed folder of '{name}' was "
-            f"skipped, so nothing under it was indexed or flagged ({why}).")
+            f"skipped, so nothing under it was indexed or flagged ({why}). If they are gone for good, "
+            "remove them under \"info\" in the row of the collection on the Knowledge page.")
     return _format_rag_result(name, result, lines,
                               embedded=embed_fn is not None,
                               had_vectors=had_vectors)

@@ -1193,6 +1193,40 @@ function lookedRow(box, name, left) {
   return row;
 }
 
+/** Fills *box* with what *name* holds that is no longer on this computer: a line to fold out
+ *  for each folder and for single files, with a button that removes exactly that list. */
+async function paintGone(box, name) {
+  const url = `/api/rag/collections/${encodeURIComponent(name)}/`;
+  const ask = async (what, body) => {
+    const r = await fetch(url + what, { method: body ? "POST" : "GET", headers: authHeaders(), body: body && JSON.stringify(body) });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(data.detail || r.statusText || r.status);
+    return data;
+  };
+  const line = (said, docs, folders) => {
+    const label = docs.length ? tn("knowledge.gone.remove", docs.length) : t("knowledge.gone.removeFolder");
+    const remove = el("button", "btn-secondary btn-small", label);
+    remove.onclick = async () => {
+      if (await confirmDangerAsync(said, t("knowledge.gone.ask"), label)) {
+        try {
+          const { kept } = await ask("remove-gone", { docs, folders });
+          toast(kept.length ? tn("knowledge.gone.kept", kept.length) : t("knowledge.removed"), kept.length > 0);
+        } catch (e) { toast(t("knowledge.removeFailedMsg", { message: e.message }), true); }
+        refreshKnowledgePage();
+      }
+      kbInfoModal(name);
+    };
+    const row = el("div", "kb-folder");
+    row.append(foldOut(said, () => docs.map((path) => el("div", "log-entry", path))), remove);
+    box.appendChild(row);
+  };
+  const { folders = [], docs: files = [], unsure = [], error } = await ask("gone").catch((e) => ({ error: e.message }));
+  if (error) box.appendChild(el("div", "sub", pageText(error)));
+  for (const { folder, docs } of folders) line(tn("knowledge.gone.folder", docs.length, { folder }), docs, [folder]);
+  if (files.length) line(tn("knowledge.gone.files", files.length), files, []);
+  for (const folder of unsure) box.appendChild(el("div", "sub", t("knowledge.gone.unsure", { folder })));
+}
+
 export async function kbInfoModal(name) {
   let r, data;
   try {
@@ -1240,6 +1274,7 @@ export async function kbInfoModal(name) {
     if (data.n_missing) {
       body.appendChild(warnLine(tn("knowledge.info.missingDocs", data.n_missing), "var(--yellow)"));
     }
+    if (data.n_missing || data.n_roots) paintGone(body.appendChild(el("div", "kb-left")), name);
     paintLeftOut(body, name, data);
     if (data.docs.length && data.left_out) body.appendChild(el("b", "", t("knowledge.info.documents")));
     for (const d of data.docs) {
