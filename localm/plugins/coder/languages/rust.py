@@ -3,7 +3,7 @@
 
 import re
 
-from .spec import IDENT, NO_TESTS, Language, Lexer, left_out
+from .spec import IDENT, NEVER, NO_TESTS, Language, Lexer, left_out
 
 # A function up to its name, within one line (blanks and tabs, never \s).
 FUNCTION = (r"(?:pub(?:\([^)\n]*\))?[ \t]+)?"
@@ -25,6 +25,9 @@ RUST = Language(
              ("mod", rf"{_PUB}mod\s+({IDENT})"),
              ("function", rf"{_PUB}(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?fn\s+({IDENT})")),
     folders=("target",), test_tools=("cargo",),
+    test_family="rust", test_files=r"(?:^|/)tests/(?:[^/]+|[^/]+/main)\.rs$|(?:^|/)tests?\.rs$",
+    test_inside=r"^\s*#\[(?:\w+::)*test\b", asserts=r"\w*assert\w*!|\bpanic!",
+    switches_off=r"#\[(?:ignore|should_panic|cfg_attr\(.*\bignore)\b" + NEVER,
 )
 
 LANGUAGES = (RUST,)

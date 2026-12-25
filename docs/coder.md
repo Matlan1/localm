@@ -296,16 +296,20 @@ next.
 
 ### Which tests it finds
 
-LocaLM recognises Cargo, Go, npm and yarn, Maven, Gradle, .NET, pytest, CMake, Meson, and a Makefile with a `test` or `check`
-target. The tool has to be installed. If a project has several, a language you set yourself goes first.
+LocaLM recognises Cargo, Go, npm, yarn, pnpm, bun, Deno, Maven, Gradle, .NET, pytest, CMake, Meson, and a Makefile with a `test`
+or `check` target. The tool has to be installed. If a project has several, a language you set yourself goes first.
+
+A task without a check command runs the tests of the files it changed before it ends: those named after a file or using it, in Go
+those of its folder. CMake, Meson, Make and Rust unit tests run as a whole. If a test that failed asserts less afterwards or is
+switched off, the agent is asked about it once.
 
 A test run that prints nothing and uses no processor time for 5 minutes is stopped. A build may run for 10 minutes.
 
 ### Checks on every edit
 
-LocaLM checks the syntax after each edit and tells the agent about errors. An edit that breaks a working Python or TOML file is
-usually refused. If `ruff` is on your `PATH`, unused imports and undefined names in Python files are reported too. Turn that off with
-`diagnostics = false` in the [project settings](#project-settings).
+LocaLM checks the syntax after each edit and tells the agent about errors the file did not have before. An edit that breaks a
+working Python or TOML file is usually refused. If `ruff` is on your `PATH`, new unused imports and undefined names in Python files are
+reported too. Turn that off with `diagnostics = false` in the [project settings](#project-settings).
 
 ### A second opinion
 

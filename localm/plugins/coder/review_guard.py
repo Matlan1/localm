@@ -16,10 +16,6 @@ from __future__ import annotations
 
 from . import languages
 
-# JS/TS test files by suffix.
-_TEST_SUFFIXES = tuple(f".{kind}{ending}" for ending in languages.endings("named", "js")
-                       for kind in ("test", "spec"))
-
 # CI / lint / format config by exact filename. pyproject.toml is NOT here: it
 # also holds dependencies and project metadata, so flagging every edit to it
 # would be noise. Files here exist primarily to define a gate.
@@ -37,18 +33,7 @@ def _norm(path: str) -> str:
 def _is_test_file(path: str) -> bool:
     p = _norm(path)
     parts = p.split("/")
-    name = parts[-1] if parts else p
-    if "tests" in parts or "test" in parts:
-        return True
-    if name == "conftest.py":
-        return True
-    if name.startswith("test_") and name.endswith(".py"):
-        return True
-    if name.endswith("_test.py"):
-        return True
-    if any(name.endswith(s) for s in _TEST_SUFFIXES):
-        return True
-    return False
+    return "tests" in parts or "test" in parts or parts[-1] == "conftest.py" or bool(languages.test_family(p))
 
 
 def _is_ci_config(path: str) -> bool:

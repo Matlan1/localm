@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """The programs that run tests, one entry each."""
 
-from .spec import TestTool
+from .spec import DENO_FILES, TestTool
 
-_JS_FILES = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".vue", ".svelte")
-_JVM_FILES = (".java", ".kt", ".scala", ".groovy")
-_C_FILES = (".c", ".cc", ".cpp", ".h", ".hh", ".hpp")
+_JS_FILES = (".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".mts", ".cts", ".vue", ".svelte")
+_JVM_FILES = (".java", ".kt", ".kts", ".scala", ".groovy")
+_C_FILES = (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx")
 
 _FOUND_BY_SHELL = "tools/shell.py looks for its project file"
 _TAKES_A_PATH = "its tests are picked by path"
@@ -32,29 +32,37 @@ _GO = TestTool(
 )
 
 _JS = TestTool(
-    name="js", labels=r"(?:npm|pnpm|yarn|bun|deno) test$|jest|vitest|mocha|ava$|jasmine|node --test",
+    name="js", labels=r"(?:npm|pnpm|yarn|bun) test$|jest|vitest|mocha|ava$|jasmine|node --test",
     covers=_JS_FILES, programs={name: name for name in ("npm", "yarn", "pnpm", "bun")}, asks="own",
     picks=r"-t|-g|--(?:testNamePattern|grep|test-name-pattern)",
     without={"project_files": _FOUND_BY_SHELL, "hint": _TAKES_A_PATH, "module_files": _NO_MODULES},
 )
 
+_DENO = TestTool(
+    name="deno", labels="deno test$", covers=_JS_FILES, programs={"deno": "deno"}, asks="own",
+    project_files=DENO_FILES, picks=r"--filter",
+    without={"hint": _TAKES_A_PATH, "module_files": _NO_MODULES},
+)
+
 _MAVEN = TestTool(
     name="maven", labels="maven|mvn", covers=_JVM_FILES, programs={"mvn": "mvn", "mvnw": "mvn"},
     asks="own", project_files=("pom.xml",), module_files=("pom.xml",),
-    hint="extra_args=\"-Dtest=ClassName#method\"", picks=r"-D(?:it\.)?test",
+    hint="extra_args=\"-Dtest=ClassName#method\"", by_class=("-Dsurefire.failIfNoSpecifiedTests=false -Dtest=", "{}", ","),
+    picks=r"-D(?:it\.)?test",
 )
 
 _GRADLE = TestTool(
     name="gradle", labels="gradle", covers=_JVM_FILES,
     programs={"gradle": "gradle", "gradlew": "gradle"}, asks="own",
-    project_files=("build.gradle", "build.gradle.kts"),
+    project_files=("build.gradle", "build.gradle.kts", "settings.gradle", "settings.gradle.kts"),
     module_files=("build.gradle", "build.gradle.kts"),
-    hint="extra_args=\"--tests ClassName\"", picks=r"--tests",
+    hint="extra_args=\"--tests ClassName\"", by_class=("", "--tests {}", " "), picks=r"--tests",
 )
 
 _DOTNET = TestTool(
     name="dotnet", labels="dotnet", covers=(".cs", ".fs", ".vb"), programs={"dotnet": "dotnet"},
-    asks="word", hint="extra_args=\"--filter FullyQualifiedName~Name\"", picks=r"--filter[\w-]*",
+    asks="word", hint="extra_args=\"--filter FullyQualifiedName~Name\"",
+    by_class=("--filter ", "FullyQualifiedName~{}", "|"), picks=r"--filter[\w-]*",
     without={"project_files": _OWN_CHECK, "module_files": _NO_MODULES},
 )
 
@@ -91,7 +99,7 @@ _PHPUNIT = TestTool(
     without=_NOT_STARTED,
 )
 
-_ONE_LANGUAGE = (_CARGO, _GO, _JS, _MAVEN, _GRADLE, _DOTNET, _PYTHON, _CMAKE, _MESON, _RSPEC, _PHPUNIT)
+_ONE_LANGUAGE = (_CARGO, _GO, _JS, _DENO, _MAVEN, _GRADLE, _DOTNET, _PYTHON, _CMAKE, _MESON, _RSPEC, _PHPUNIT)
 # Its tests can be of any language.
 _MAKE = TestTool(
     name="make", labels=r"(?:g?make|mingw32-make|just) ",
@@ -103,6 +111,6 @@ _MAKE = TestTool(
 )
 
 # The tools run_tests starts, in the order a project is asked for them.
-STARTED = (_CARGO, _GO, _JS, _MAVEN, _GRADLE, _DOTNET, _PYTHON, _CMAKE, _MESON, _MAKE)
+STARTED = (_CARGO, _GO, _JS, _DENO, _MAVEN, _GRADLE, _DOTNET, _PYTHON, _CMAKE, _MESON, _MAKE)
 # Those only a typed command starts.
 TYPED = (_RSPEC, _PHPUNIT)

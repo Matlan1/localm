@@ -141,10 +141,10 @@ def run_verify(command: VerifyCommand, work_dir: Path,
     if missing is not None:
         return VerifyOutcome(125, "failed to run verification command: command "
                              "not found: %s" % missing, launch_failed=True)
-    from .testresults import english_env
+    from .testresults import test_env
     result = run_subprocess(command, work_dir, timeout=None, cancel=cancel,
                             idle_timeout=CHECK_IDLE_TIMEOUT_S,
-                            shell_wrap=isinstance(command, str), env=english_env(command))
+                            shell_wrap=isinstance(command, str), env=test_env(command))
     if result.cancelled:
         return VerifyOutcome(124, "stopped with the run", cancelled=True)
     if result.timed_out:
@@ -297,14 +297,16 @@ def _has_project_check(cwd: Path) -> bool:
     answer is no oracle rather than one that returns 125 on every gated turn. A
     build-tool project whose run would first have to configure a new build
     folder is not a check either (the oracle runs every gated turn)."""
-    from .tools.shell import _detect_test, _has_js_test_script
+    from .tools.shell import _detect_test, _has_js_test_script, _package_manager
     kind, value = _detect_test(cwd)
     if kind in ("cargo", "go"):
         # `cargo test` and `go test ./...` also compile, so they are never vacuous.
         return _runner_available(kind, cwd)
     if kind == "js":
-        lock = "yarn" if (cwd / "yarn.lock").exists() else "npm"
-        return _has_js_test_script(cwd) and _runner_available(lock, cwd)
+        return _has_js_test_script(cwd) and _runner_available(_package_manager(cwd), cwd)
+    if kind == "deno":
+        from .session_tests import _test_files, test_file_kind
+        return "task" in value or any(test_file_kind(file) == "js" for file in _test_files(cwd))
     if kind == "python":
         return _has_python_tests(cwd) and _project_pytest_available(cwd)
     if kind == "plan":

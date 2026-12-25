@@ -124,6 +124,10 @@ _TOOLS = (
     _Tool(re.compile(r"^(?:  Failed (\S.*) \[(?:< )?[\d.,]+ (?:ms|s|m|h)\b.*\]|\[xUnit\.net [\d:.]+\] +(\S.*) \[FAIL\])$"),
           re.compile(r"^  (?:Passed|Skipped) \S|^\S+!\s+[-:] "), re.compile(r"^\S+!\s+[-:] .*"),
           re.compile(r"Error|Exception|Expected|Actual|\.(?:cs|fs|vb):line \d+")),
+    # Deno
+    _Tool(re.compile(r"^(\S.*?) => \S+:\d+:\d+$"), re.compile(r"^(?: FAILURES|FAILED \| )"),
+          re.compile(r"^FAILED \| \d+ passed.*"), re.compile(r"Error|error:|^\s*[-+] |^\s+at "),
+          re.compile(r"^ ERRORS$"), re.compile(r"^ FAILURES$"), has=re.compile(r"^(?:ok|FAILED) \| \d+ passed")),
     # CTest
     _Tool(re.compile(r"^ *\d+/\d+ Test +#\d+: (?=.*\*\*\*(?!Skipped|Not Run \(Disabled\)))(\S+(?: [^ .]\S*)*)"),
           re.compile(r"^ *(?:\d+/\d+ Test |Start +\d+: |\d+% tests passed)"),

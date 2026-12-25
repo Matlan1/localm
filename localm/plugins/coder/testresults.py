@@ -106,7 +106,8 @@ def _asks_make(name: str, words: list[str]) -> bool:
     return _make_runner(name, words) is not None
 
 
-_OWN = {"maven": _asks_maven, "gradle": _asks_gradle, "js": _asks_js, "make": _asks_make}
+_OWN = {"maven": _asks_maven, "gradle": _asks_gradle, "js": _asks_js, "make": _asks_make,
+        "deno": lambda name, words: words[:1] == ["test"] or words[:2] == ["task", "test"]}
 _BY_NAME = {tool.called: tool for tool in languages.TEST_TOOLS}
 
 
@@ -237,6 +238,20 @@ def _meson(text: str) -> tuple[str, str]:
     if re.search(r"^Skipped:\s+[1-9]", text, re.M):
         return NONE, "meson skipped every test"
     return UNREAD, ""
+
+
+# "ok | 2 passed (1 step) | 0 failed | 1 ignored | 3 filtered out (5ms)"
+_DENO_TOTAL = re.compile(r"^(?:ok|FAILED) \| (\d+) passed(?: \([^)]*\))? \| (\d+) failed(.*)$", re.M)
+
+
+def _deno(text: str) -> tuple[str, str]:
+    totals = _DENO_TOTAL.findall(text)
+    passed, failed = (sum(int(total[i]) for total in totals) for i in (0, 1))
+    if failed:
+        return FAILED, _ALLOWED
+    if passed or not totals:
+        return RAN if passed else UNREAD, ""
+    return NONE, SKIPPED if any(" ignored" in rest for *_, rest in totals) else "deno found no test that matches"
 
 
 def _ctest(text: str) -> tuple[str, str]:
@@ -422,6 +437,8 @@ def read_failed(command: Union[list, tuple, str], output: str) -> tuple[str, str
     program, text = test_program(command), _ANSI.sub("", (output or "").replace("\r\n", "\n"))
     if program == "js" and _NPM_STUB.search(text) and _by_any_tool(text)[0] == UNREAD:
         return NONE, NO_SCRIPT
+    if program == "deno" and re.search(r"^error: No test modules found", text, re.M):
+        return NONE, "deno found no test files"
     if program not in _NOT_BUILT:
         return "", ""
     broken, tested, failed = _NOT_BUILT[program]
@@ -463,7 +480,7 @@ def _phpunit(text: str) -> tuple[str, str]:
 
 
 _READERS = {"go": _go, "cargo": _cargo, "maven": _maven, "gradle": _gradle,
-            "dotnet": _dotnet, "meson": _meson, "ctest": _ctest, "js": _js, "make": _make,
+            "dotnet": _dotnet, "meson": _meson, "ctest": _ctest, "js": _js, "deno": _deno, "make": _make,
             "rspec": _rspec, "phpunit": _phpunit}
 
 
@@ -489,3 +506,18 @@ def english_env(command: Union[list, tuple, str, None],
     if test_program(command) not in ("dotnet", "make", "js"):
         return base
     return {**(os.environ if base is None else base), **ENGLISH_OUTPUT}
+
+
+# Keeps pnpm from installing packages, or another version of itself, before it runs a script.
+_NO_INSTALL = {f"{prefix}_{name}": value for prefix in ("npm_config", "pnpm_config") for name, value in (
+    ("verify_deps_before_run", "false"), ("pm_on_fail", "ignore"), ("manage_package_manager_versions", "false"))}
+
+
+def test_env(command: Union[list, tuple, str]) -> Optional[dict]:
+    """The environment for a test *command*: :func:`english_env`, for the argument list of a pnpm that localm starts
+    itself also one in which it installs nothing; None for the inherited one."""
+    from .testcalls import _name
+    env = english_env(command)
+    if isinstance(command, str) or not command or _name(str(command[0])) != "pnpm":
+        return env
+    return {**(os.environ if env is None else env), **_NO_INSTALL, "COREPACK_ENABLE_NETWORK": "0"}

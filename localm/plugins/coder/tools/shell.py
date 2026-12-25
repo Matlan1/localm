@@ -1024,10 +1024,10 @@ def _script_runner_takes_no_tests_flag(cwd: Path) -> bool:
 
 
 def _js_test_command(cwd: Path, package_manager: str) -> list[str]:
-    """The ``npm``/``yarn`` test command for *cwd*.
+    """The test command of the *package_manager* (``npm``, ``yarn``, ``pnpm``, ``bun``) for *cwd*.
 
     ONE definition, used by both :func:`_detect_test_runner` and ``run_tests``'s
-    explicit npm/yarn branch, so the command the verify oracle runs and the
+    explicit branch for them, so the command the verify oracle runs and the
     command the model's own tool runs cannot drift apart.
 
     ``--passWithNoTests`` keeps a project whose suite is still empty from being
@@ -1043,8 +1043,10 @@ def _js_test_command(cwd: Path, package_manager: str) -> list[str]:
       forwards the bare flag correctly, and warns that a future yarn "will
       forward any explicit -- as-is to the scripts", which would hand the runner
       a literal ``--`` and demote the flag to a positional argument.
+    * pnpm and bun hand on what follows the script. ``bun test`` is bun's own test runner, used when there is no
+      script; the script is started with ``bun run test``.
 
-    Positional arguments need no separator on either (``npm test somepath``
+    Positional arguments need no separator on any (``npm test somepath``
     reaches the script), so ``run_tests`` can append its ``path`` after this
     command.
 
@@ -1054,7 +1056,8 @@ def _js_test_command(cwd: Path, package_manager: str) -> list[str]:
     Raises ``testrunners.NotRunnable`` when the package manager is not on PATH
     outside the project (:func:`_runner_path`).
     """
-    cmd = [_runner_path(package_manager, cwd), "test"]
+    script = package_manager == "bun" and _has_js_test_script(cwd)
+    cmd = [_runner_path(package_manager, cwd), *(["run"] if script else []), "test"]
     if _script_runner_takes_no_tests_flag(cwd):
         # npm forwards nothing flag-shaped without the separator; yarn forwards
         # it fine and warns that a future version will pass an explicit `--`
@@ -1062,6 +1065,17 @@ def _js_test_command(cwd: Path, package_manager: str) -> list[str]:
         separator = ["--"] if package_manager == "npm" else []
         cmd += separator + ["--passWithNoTests"]
     return cmd
+
+
+def _deno_command(cwd: Path) -> Optional[list[str]]:
+    """``deno task test`` where the deno.json of *cwd* has that task, else ``deno test``; None without a deno.json.
+    Raises ``testrunners.NotRunnable`` as :func:`_js_test_command` does."""
+    from ..testrunners import _read
+    settings = [_read(cwd / name) for name in languages.DENO_FILES if (cwd / name).is_file()]
+    if not settings:
+        return None
+    task = re.search(r'"tasks"\s*:\s*\{(?:[^{}]|\{[^{}]*\})*?"test"\s*:', settings[0])
+    return [_runner_path("deno", cwd), *(["task"] if task else []), "test"]
 
 
 def _append_caller_args(cmd: list[str], args: list[str]) -> list[str]:
@@ -1186,7 +1200,7 @@ def _no_runner_message(cwd: Path) -> str:
                 "with their own build files: " + ", ".join(f"{p}/" for p in parts[:12])
                 + ". Run one part's tests with run_tests path=<part>.")
     return ("No test runner was recognised for this project (looked for Cargo.toml, "
-            "go.mod, package.json, pom.xml, build.gradle, a .NET project, "
+            "go.mod, package.json, deno.json, pom.xml, build.gradle, a .NET project, "
             "CMakeLists.txt, meson.build, a Makefile test or check target, and "
             "Python files). Run the project's own test command with run_shell, or "
             "set `verify` in .localcoder/config.toml.")
@@ -1195,13 +1209,13 @@ def _no_runner_message(cwd: Path) -> str:
 def _detect_test(cwd: Path) -> tuple[str, Any]:
     """The project's test run as ``(kind, value)``.
 
-    *kind* is ``cargo``, ``go``, ``js`` or ``python`` with an argv list,
+    *kind* is ``cargo``, ``go``, ``js``, ``deno`` or ``python`` with an argv list,
     ``plan`` with a ``testrunners.TestPlan``, ``blocked`` with a message (a
     build tool is recognised but its tests cannot run as the project is, and
     no other runner fits), or ``none`` with a message (nothing recognised).
 
     Kinds are tried in ``testrunners.preferred_order``: the user's language
-    choice first, then cargo, go, js, maven, gradle, dotnet, python, cmake,
+    choice first, then cargo, go, js, deno, maven, gradle, dotnet, python, cmake,
     meson, make. A kind that cannot run falls through to the next. A
     ``package.json`` without a ``test`` script and Python seen only weakly
     (see :func:`_python_evidence`) are used only when nothing else fits; a
@@ -1224,10 +1238,12 @@ def _detect_test(cwd: Path) -> tuple[str, Any]:
                 if _has_js_test_script(cwd):
                     return kind, _js_test_command(cwd, _package_manager(cwd))
                 late.append(kind)
+            if kind == "deno" and kind in build:
+                return kind, _deno_command(cwd)
         except NotRunnable as e:
             blocked = blocked or str(e)
             continue
-        if kind in build:
+        if kind in build and kind != "deno":
             try:
                 return "plan", build_plan(kind, cwd)
             except NotRunnable as e:
@@ -1249,7 +1265,7 @@ def _detect_test(cwd: Path) -> tuple[str, Any]:
     return "none", _no_runner_message(cwd)
 
 
-_JS_TEST_SUFFIXES = languages.endings("tests", "js")
+_JS_TEST_SUFFIXES = languages.endings("reminded", "js")
 
 
 def _file_language(name: str) -> Optional[str]:
@@ -1304,7 +1320,8 @@ def _path_language(cwd: Path, path: str,
 
 
 def _package_manager(cwd: Path) -> str:
-    return "yarn" if (cwd / "yarn.lock").exists() else "npm"
+    from ..langdetect import package_manager
+    return package_manager(cwd)
 
 
 def _python_test_command(cwd: Path) -> list[str]:
@@ -1471,9 +1488,8 @@ def _runner_label(cmd: list[str]) -> str:
     if len(cmd) >= 3 and cmd[1] == "-m":
         return cmd[2]
     name = Path(cmd[0]).stem if cmd else ""
-    if len(cmd) >= 2 and not cmd[1].startswith("-"):
-        return f"{name} {cmd[1]}"
-    return name
+    words = [word for word in cmd[1:] if word not in ("run", "task")]
+    return f"{name} {words[0]}" if words and not words[0].startswith("-") else name
 
 
 _BUILD_RUNNERS = {"maven": "maven", "gradle": "gradle", "dotnet": "dotnet",
@@ -1726,7 +1742,7 @@ def tool_run_tests(
     runner:
         ``auto`` (default) detects from project files, the user's language
         choice first; or specify ``pytest``, ``unittest``, ``cargo``, ``go``,
-        ``npm``, ``yarn``, ``maven``, ``gradle``, ``dotnet``, ``ctest``,
+        ``npm``, ``yarn``, ``pnpm``, ``bun``, ``deno``, ``maven``, ``gradle``, ``dotnet``, ``ctest``,
         ``meson`` or ``make`` explicitly.
     path:
         Subdirectory or file to limit the test run (default: whole project).
@@ -1787,13 +1803,15 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
         if python.python is None:
             return ToolResult.error(python.reason)
         cmd = _pytest_command(python.python)
-    elif runner in ("cargo", "go", "npm", "yarn"):
+    elif runner in ("cargo", "go", "npm", "yarn", "pnpm", "bun", "deno"):
         from ..testrunners import NotRunnable
         try:
             if runner == "cargo":
                 cmd = [_runner_path("cargo", cwd), "test", "--color=never"]
             elif runner == "go":
                 cmd = [_runner_path("go", cwd), "test", "./..."]
+            elif runner == "deno":
+                cmd = _deno_command(cwd) or [_runner_path("deno", cwd), "test"]
             else:
                 cmd = _js_test_command(cwd, runner)
         except NotRunnable as e:
@@ -1801,10 +1819,10 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
     else:
         return ToolResult.error(
             f"Unknown runner '{runner}'. Use: auto, pytest, unittest, cargo, go, npm, "
-            "yarn, maven, gradle, dotnet, ctest, meson, make")
+            "yarn, pnpm, bun, deno, maven, gradle, dotnet, ctest, meson, make")
 
     from ..testresults import (
-        FAILED, NO_SCRIPT, NONE, NOT_BUILT, UNSURE, narrows, read_failed, read_run, test_program,
+        FAILED, NO_SCRIPT, NONE, NOT_BUILT, UNSURE, narrows, read_failed, read_run, test_env, test_program,
     )
     program = test_program(cmd)
     if program == "js" and _js_test_script(cwd) == "":
@@ -1840,7 +1858,7 @@ def _run_tests(cwd: Path, runner: str, path: str, extra_args: str, _cancel, _cha
         return ToolResult.error(str(e))
     from ..testrunners import TEST_IDLE_TIMEOUT_S
     result = run_subprocess(launch, cwd, timeout=None, cancel=_cancel,
-                            idle_timeout=TEST_IDLE_TIMEOUT_S)
+                            idle_timeout=TEST_IDLE_TIMEOUT_S, env=test_env(cmd))
 
     if result.not_found:
         return ToolResult.error(

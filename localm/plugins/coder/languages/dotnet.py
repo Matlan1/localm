@@ -6,6 +6,10 @@ import re
 from .spec import CLASS_LIKE, NO_TESTS, TYPED_METHOD, Language, Lexer, left_out
 
 _VERSION = (("--version",), r"^(\d+\.\d+\.\d+)")
+_TESTS = r"(?:Tests?|Specs?|Facts)\d*\.(?:cs|fs)$"
+_ASSERTS = r"Assert\.(?!Skip|Ignore)|\.Should\w*\(|\|>\s*should\b|\btest\s*<@|=!|\bExpect\.|\.Verify\("
+_OFF = (r"\bSkip\s*=|[\[<,]\s*(?:Ignore|Explicit)\b|\bptest\w*\b|\bAssert\.(?:Skip|Ignore)\w*|^\s*#\s*if\s+false\b"
+        r"|^\s*if\b[\s(]*false\s*(?:\)|then\b)")
 
 CSHARP = Language(
     name="csharp", shown="C#", endings=(".cs",),
@@ -18,13 +22,15 @@ CSHARP = Language(
     version_program=_VERSION,
     outline=(("class", CLASS_LIKE), ("method", TYPED_METHOD)),
     test_tools=("dotnet",),
+    test_family="dotnet", test_files=_TESTS, asserts=_ASSERTS, switches_off=_OFF,
 )
 
 _NOT_YET = "not known yet"
 FSHARP = Language(
     name="fsharp", shown="F#", endings=(".fs",), aliases=("f#", "fs"),
-    not_in=left_out((".fs",), "text", "outline", "syntax", "cut_off", "reminded", *NO_TESTS),
+    not_in=left_out((".fs",), "text", "outline", "syntax", "cut_off", *NO_TESTS),
     project_endings=(".fsproj",), version_program=_VERSION, test_tools=("dotnet",),
+    test_family="dotnet", test_files=_TESTS, asserts=_ASSERTS, switches_off=_OFF,
     without={"grammar": _NOT_YET, "lexer": _NOT_YET, "outline": _NOT_YET},
 )
 

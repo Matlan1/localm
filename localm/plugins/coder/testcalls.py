@@ -199,7 +199,7 @@ def _task_runner(manager: str, words: list[str]) -> Optional[str]:
     words = _skip_options(words, manager)
     if manager == "yarn" and words[:1] == ["workspace"]:
         words = _skip_options(words[2:])
-    if words[:1] in (["run"], ["run-script"]):
+    if words[:1] in (["run"], ["run-script"]) or manager == "deno" and words[:1] == ["task"]:
         words = _skip_options(words[1:])
     task = words[0].strip("\"'") if words else ""
     if manager == "npm" and task in ("t", "tst"):

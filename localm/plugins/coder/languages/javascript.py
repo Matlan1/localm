@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """JavaScript and TypeScript."""
 
-from .spec import IDENT, NO_TESTS, Language, Lexer, left_out
+from .spec import DENO_FILES, IDENT, NEVER, NO_TESTS, Language, Lexer, left_out
 
 _MODS = r"(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?"
 _OUTLINE = (
@@ -18,27 +18,33 @@ _OUTLINE = (
 _VERSION = (("--version",), r"^v(\d+\.\d+\.\d+)")
 _LEXER = Lexer(squote="string", backtick="template", regex=True)
 _JSX = Lexer(squote="string", backtick="template", regex=True, jsx=True)
+_TESTS = r"\.(?:test|spec)\.[mc]?[jt]sx?$|(?:^|[/_])test\.[mc]?[jt]sx?$"
+_ASSERTS = r"\bassert\w*\b|\bexpect\s*\(|\.should\b|\.to(?:Be|Equal|Throw|Match|Contain|Have)\w*\("
+_OFF = (r"\b(?:it|test|describe)\.(?:skip|todo|ignore)\b|\b(?:xit|xtest|xdescribe)\s*\("
+        r"|\b(?:skip|todo|ignore)\s*:\s*(?:true|['\"`])" + NEVER)
 
 JAVASCRIPT = Language(
     name="javascript", shown="JavaScript", endings=(".js", ".mjs", ".cjs", ".jsx"),
     aliases=("js", "node", "nodejs"),
-    not_in={**left_out((".mjs", ".cjs"), "text", "reminded"), "named": (".cjs",)},
+    not_in=left_out((".mjs", ".cjs"), "text"),
     grammar="javascript", lexer=_LEXER, lexers={".jsx": _JSX},
     project_files=("package.json",), helping_files=(".nvmrc", ".node-version"),
     version_program=_VERSION, outline=_OUTLINE,
-    folders=("node_modules", ".next", ".nuxt"), test_family="js", test_tools=("js",),
+    folders=("node_modules", ".next", ".nuxt"), test_family="js", test_tools=("js", "deno"),
+    test_files=_TESTS, asserts=_ASSERTS, switches_off=_OFF,
 )
 
 TYPESCRIPT = Language(
     name="typescript", shown="TypeScript", endings=(".ts", ".tsx", ".mts", ".cts"),
     aliases=("ts",),
-    not_in=left_out((".mts", ".cts"), "counted", "text", "outline", "reminded", *NO_TESTS),
+    not_in=left_out((".mts", ".cts"), "counted", "text", "outline", *NO_TESTS),
     grammar="typescript", grammars={".tsx": "tsx"},
     grammar_shown={"tsx": "TypeScript (TSX)"},
     lexer=_LEXER, lexers={".tsx": _JSX},
-    helping_files=("tsconfig.json",),
+    project_files=DENO_FILES, helping_files=("tsconfig.json",),
     version_program=_VERSION, outline=_OUTLINE,
-    test_family="js", test_tools=("js",),
+    test_family="js", test_tools=("js", "deno"),
+    test_files=_TESTS, asserts=_ASSERTS, switches_off=_OFF,
 )
 
 LANGUAGES = (JAVASCRIPT, TYPESCRIPT)
