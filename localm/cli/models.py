@@ -1654,7 +1654,7 @@ def convert_cmd(model, mode):
 @click.option("--json", "as_json", is_flag=True, help="Print the results as JSON.")
 @click.option("-v", "--verbose", is_flag=True, help="List every check that ran.")
 @click.option("--found", "found", is_flag=True, hidden=True,
-              help="Internal: check the models found in a folder and not checked since.")
+              help="Internal: check TARGET, a model found in a folder, for a running server.")
 def scan_cmd(target, sanitize, chat_template_file, drop_chat_template, keep_anyway,
              as_json, verbose, found):
     """Scan models for hidden data and a poisoned chat template.
@@ -1691,11 +1691,7 @@ def scan_cmd(target, sanitize, chat_template_file, drop_chat_template, keep_anyw
     if found:
         from ..model_manager import found_scan
         if target:
-            found_scan.check_one(target, lambda name, _path, report, rec:
-                                 model_scan.print_report(name, rec, report=report))
-            return
-        n = found_scan.check_waiting()
-        console.print(f"{n} new model{'' if n == 1 else 's'} checked.")
+            found_scan.check_one(target)
         return
     if (chat_template_file or drop_chat_template) and not sanitize:
         console.print("[red]--chat-template-file and --drop-chat-template go with --sanitize.[/red]")

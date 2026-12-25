@@ -4837,7 +4837,7 @@ def offer_found_models(app, registry: dict) -> None:
 def _loads_or_answers() -> bool:
     engines = [*_engines.values(), *([_engine] if _engine is not None else [])]
     return bool(_loads_in_flight) or any(
-        getattr(e, "active_requests", 0) > 0 for e in engines)
+        getattr(e, "loading", False) or getattr(e, "active_requests", 0) > 0 for e in engines)
 
 
 async def _mmproj_backfill_once(app) -> None:

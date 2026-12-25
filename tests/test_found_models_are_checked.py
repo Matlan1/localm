@@ -7,7 +7,6 @@ import json
 import os
 import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -44,28 +43,23 @@ def _sync(folder):
     return load_registry()
 
 
-def _no_result(*_a):
-    pass
-
-
 def test_a_dropped_model_is_marked_checked_once_and_its_finding_shown(folder):
     path = _drop(folder)
     reg = _sync(folder)
-    assert found_scan.waiting(reg) == ["new"]
+    assert found_scan.waiting(reg) == {str(path): "new"}
     assert "not been checked for hidden content yet" in model_scan.load_warning_for(reg["new"], path, "new")
-    r = CliRunner().invoke(main, ["scan", "--found"])
-    assert r.exit_code == 0 and "1 new model checked." in r.output
+    assert found_scan._start("new").wait(100) == 0
     reg = load_registry()
     assert reg["new"]["integrity"]["verdict"] == "findings" and found_scan.FOUND_KEY not in reg["new"]
     assert "found" in model_scan.load_warning_for(reg["new"], path, "new")
     assert path.is_file() and "new" in _sync(folder)
-    assert found_scan.waiting(load_registry()) == [] and found_scan.check_waiting() == 0
+    assert found_scan.waiting(load_registry()) == {} and found_scan._reading() is None
 
 
 def test_a_model_the_person_added_or_had_before_is_not_marked(folder):
     path = _drop(folder)
     mm._register("own", path)
-    assert found_scan.waiting(_sync(folder)) == []
+    assert found_scan.waiting(_sync(folder)) == {}
 
 
 def test_the_comfyui_import_marks_what_it_adds(folder, tmp_path):
@@ -75,7 +69,7 @@ def test_the_comfyui_import_marks_what_it_adds(folder, tmp_path):
     write_ckpt(comfy / "models" / "loras" / "style.pt")
     from localm.model_manager.scan import scan_comfy_models
     assert scan_comfy_models(workdir=str(comfy)).added == 1
-    assert found_scan.waiting(load_registry()) == ["style"]
+    assert list(found_scan.waiting(load_registry()).values()) == ["style"]
 
 
 def test_the_list_says_how_many_wait(folder):
@@ -90,8 +84,8 @@ class _Jobs:
     def __init__(self):
         self.started = []
 
-    def start_cli(self, kind, args, **kw):
-        self.started.append(SimpleNamespace(kind=kind, args=args, status="running", **kw))
+    def start_fn(self, kind, fn, **kw):
+        self.started.append(SimpleNamespace(kind=kind, fn=fn, status="running", **kw))
         return self.started[-1]
 
 
@@ -105,13 +99,16 @@ def test_the_server_starts_one_job_and_none_again_after_it_was_stopped(folder):
     http_server.offer_found_models(app, _sync(folder))
     _drop(folder, "b")
     http_server.offer_found_models(app, _sync(folder))
-    assert [(j.args, j.host_label) for j in jobs.started] == [(["scan", "--found"], "Check of new models")]
+    assert [j.label for j in jobs.started] == ["Check of new models"]
     jobs.started[0].status = "cancelled"
     http_server.offer_found_models(app, {"a": load_registry()["a"]})
     assert len(jobs.started) == 1
     http_server.offer_found_models(app, load_registry())
     assert len(jobs.started) == 2
     jobs.started[1].status = "done"
+    http_server.offer_found_models(app, {})
+    http_server.offer_found_models(app, load_registry())
+    assert len(jobs.started) == 3
 
 
 def test_the_server_is_busy_while_a_model_loads_or_answers(monkeypatch):
@@ -123,6 +120,9 @@ def test_the_server_is_busy_while_a_model_loads_or_answers(monkeypatch):
     monkeypatch.setattr(hs, "_engines", {"m": SimpleNamespace(active_requests=1)})
     assert hs._loads_or_answers() is True
     monkeypatch.setattr(hs, "_engines", {})
+    monkeypatch.setattr(hs, "_engine", SimpleNamespace(loading=True))
+    assert hs._loads_or_answers() is True
+    monkeypatch.setattr(hs, "_engine", None)
     monkeypatch.setattr(hs, "_loads_in_flight", {"m": 1})
     assert hs._loads_or_answers() is True
 
@@ -134,37 +134,47 @@ def _until(what, seconds=15.0):
         time.sleep(0.02)
 
 
-_HOLDS = "import sys, time; f = open(sys.argv[1], 'rb'); print('open', flush=True); time.sleep(120)"
+# Holds the model's file open in a process below the one that is started, as llama.cpp's own
+# reading of it does.
+_HOLDS = """
+import json, subprocess, sys, time
+from localm.model_manager import found_scan
+from localm.model_manager.pending_pulls import _owner_record
+below = subprocess.Popen([sys.executable, "-c", "import sys, time; f = open(sys.argv[1], 'rb'); "
+                          "print('open', flush=True); time.sleep(120)", sys.argv[1]], stdout=subprocess.PIPE)
+below.stdout.readline()
+found_scan._record().write_text(json.dumps({"path": sys.argv[1], "owner": _owner_record()}), encoding="utf-8")
+print("open", flush=True)
+time.sleep(120)
+"""
 
 
 @pytest.fixture
 def reading(folder, monkeypatch):
-    """The check at work: for each waiting model a real process that holds its file open and
-    ends only when it is ended. ``reading(names)`` returns once the first file is open."""
-    opened = []
+    """The check at work in a job: for each waiting model a real process that has its file
+    open and ends only when it is ended. ``reading(*names)`` returns once the first is open."""
+    from localm.jobmanager import JobManager
+    opened, busy, jobs = [], [], JobManager()
 
     def start(name):
-        proc = subprocess.Popen([sys.executable, "-c", _HOLDS, load_registry()[name]["path"]],
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        proc = found_scan._Process([sys.executable, "-c", _HOLDS, load_registry()[name]["path"]],
+                                   stdout=subprocess.PIPE)
         assert proc.stdout.readline().strip() == b"open"
         opened.append((name, proc))
         return proc
     monkeypatch.setattr(found_scan, "_start", start)
-    done = []
-    thread = threading.Thread(target=lambda: done.append(found_scan.check_waiting()), daemon=True)
+    checker = found_scan.Checker(jobs, lambda: bool(busy))
 
     def go(*names):
         paths = [_drop(folder, name) for name in names]
-        _sync(folder)
-        thread.start()
-        _until(lambda: opened)
+        checker.offer(_sync(folder))
+        _until(lambda: opened, 60)
         return paths
-    go.opened, go.done = opened, done
+    go.opened, go.busy = opened, busy
+    go.job = lambda: checker._job
     yield go
-    while thread.is_alive():
-        for _name, proc in list(opened):
-            proc.kill()
-        thread.join(0.2)
+    checker._job.cancel()
+    _until(lambda: checker._job.finished_at is not None, 60)
 
 
 def _written(path):
@@ -198,51 +208,44 @@ def test_a_change_of_the_file_wins_over_its_check_at_once(reading, change, stays
     assert path.exists() is stays
 
 
-def test_the_file_is_free_although_the_next_model_is_read_already(reading):
+def test_a_wanted_file_is_free_and_the_next_model_has_its_turn(reading):
     a, b = reading("a", "b")
-    before = time.monotonic()
     assert found_scan.let_go(a.parent / "other.gguf") is False
     assert found_scan.let_go(a) is True
-    assert time.monotonic() - before < found_scan._LET_GO_S
-    assert reading.opened[0][1].poll() is not None
-    _until(lambda: found_scan.being_checked(b) and len(reading.opened) == 2)
+    assert reading.opened[0][1].wait(10) is not None
+    _until(lambda: found_scan.being_checked(b), 60)
     assert found_scan.let_go(b) is True
-    _until(lambda: reading.done == [0])
-    assert found_scan.waiting(load_registry()) == ["a", "b"]
-    assert not any(found_scan._file(n).exists() for n in ("json", "stop"))
+    _until(lambda: reading.job().status == "done")
+    assert [name for name, _proc in reading.opened] == ["a", "b"]
+    assert sorted(found_scan.waiting(load_registry()).values()) == ["a", "b"]
 
 
-def test_a_second_check_does_nothing_beside_the_first(reading):
-    reading("new")
-    other = subprocess.run([sys.executable, "-m", "localm", "scan", "--found"],
-                           capture_output=True, text=True, encoding="utf-8", timeout=100)
-    assert "0 new models checked" in other.stdout and len(reading.opened) == 1
-    assert found_scan._reading() is not None
+def test_a_busy_server_ends_the_check_and_it_starts_again_after_that(reading):
+    (path,) = reading("new")
+    reading.busy.append(1)
+    assert reading.opened[0][1].wait(20) is not None
+    time.sleep(1.0)
+    assert len(reading.opened) == 1 and not found_scan.being_checked(path)
+    reading.busy.clear()
+    _until(lambda: len(reading.opened) == 2, 60)
+    assert found_scan.being_checked(path)
 
 
-def test_the_process_of_a_model_ends_with_the_job_that_started_it(folder):
+def test_stopping_the_job_ends_the_check_and_starts_no_other_model(reading):
+    a, _b = reading("a", "b")
+    reading.job().cancel()
+    _until(lambda: reading.job().finished_at is not None, 60)
+    assert reading.job().status == "cancelled" and len(reading.opened) == 1
+    assert mm.registry._delete_files(a) is None and not a.exists()
+
+
+def test_the_process_of_a_second_server_leaves_the_first_alone(folder):
+    from localm.storekit import store_lock
     _drop(folder)
     _sync(folder)
-    found_scan._file("wait").touch()
-    proc = found_scan._start("new")
-    os.utime(found_scan._file("wait"), (time.time() + 600,) * 2)
-    proc.stdin.close()
-    assert proc.wait(100) == 1
-    assert found_scan.waiting(load_registry()) == ["new"]
-
-
-def test_it_waits_while_the_server_is_busy_and_not_for_a_server_that_is_gone(folder, monkeypatch):
-    calls = []
-    monkeypatch.setattr(found_scan, "_end_with_the_job", lambda: None)
-    monkeypatch.setattr(model_scan, "scan_registered", lambda names, **k: calls.append(names))
-    wait = found_scan._file("wait")
-    wait.touch()
-    thread = threading.Thread(target=found_scan.check_one, args=("new", _no_result), daemon=True)
-    thread.start()
-    time.sleep(1.0)
-    assert calls == []
-    os.utime(wait, (time.time() - 60,) * 2)
-    _until(lambda: calls == [["new"]])
+    with store_lock(found_scan._record()):
+        assert found_scan._start("new").wait(100) == 0
+    assert list(found_scan.waiting(load_registry()).values()) == ["new"]
 
 
 def test_a_file_replaced_during_its_check_stays_to_be_checked(folder, monkeypatch):
@@ -256,7 +259,7 @@ def test_a_file_replaced_during_its_check_stays_to_be_checked(folder, monkeypatc
         return report
     monkeypatch.setattr(model_scan, "scan_model_path", read)
     model_scan.scan_registered(["new"])
-    assert found_scan.waiting(load_registry()) == ["new"]
+    assert list(found_scan.waiting(load_registry()).values()) == ["new"]
 
 
 def test_the_record_of_a_process_that_is_gone_holds_nothing_up(folder):
@@ -264,8 +267,7 @@ def test_the_record_of_a_process_that_is_gone_holds_nothing_up(folder):
     _sync(folder)
     gone = subprocess.Popen([sys.executable, "-c", "pass"])
     gone.wait()
-    found_scan._file("json").write_text(json.dumps({"path": str(path), "owner": {"pid": gone.pid}}),
-                                        encoding="utf-8")
+    found_scan._record().write_text(json.dumps({"path": str(path), "owner": {"pid": gone.pid}}), encoding="utf-8")
     assert found_scan.let_go(path) is False and found_scan.being_checked(path) is False
 
 
