@@ -264,8 +264,6 @@ export const I18N_EN = {
   "chat.memory.off": "Not saved: memory is off (privacy mode, or Memory recall in Settings is off).",
   "chat.memory.rest": "Not saved: {text}",
   "chat.memory.saveFailed": "Could not save this to memory.",
-  "chat.memory.notUnderstood": "Nothing was saved to memory.",
-  "chat.memory.saveAnyway": "Save anyway",
   "chat.memory.partFailed": "Part of a remember request was not saved.",
   "chat.memory.saved": "Saved to memory: {text}",
   "chat.memory.tooLong": "Not saved to memory: that fact has {count} characters, and one fact can have at most {limit}. Shorten it or add it as a document in Knowledge.",

@@ -259,7 +259,6 @@ _MEMORY_PLUGIN_ROUTES = {
     ('api', 'PUT', '/api/memory'): ('scope:memory',),
     ('api', 'POST', '/api/memory/append'): ('scope:memory',),
     ('api', 'POST', '/api/memory/back'): ('scope:memory',),
-    ('api', 'POST', '/api/memory/from-message'): ('scope:memory',),
     ('api', 'POST', '/api/memory/consolidate'): ('scope:memory',),
     ('api', 'POST', '/api/memory/corrections/{cid}/accept'): ('scope:memory',),
     ('api', 'POST', '/api/memory/corrections/{cid}/reject'): ('scope:memory',),

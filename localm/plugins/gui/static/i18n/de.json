@@ -147,8 +147,6 @@
   "chat.memory.off": "Nicht gespeichert: Die Erinnerungen sind aus (Privatmodus, oder „Erinnerungen benutzen“ ist in den Einstellungen aus).",
   "chat.memory.rest": "Nicht gespeichert: {text}",
   "chat.memory.saveFailed": "Das ließ sich nicht als Erinnerung speichern.",
-  "chat.memory.notUnderstood": "Nichts wurde als Erinnerung gespeichert.",
-  "chat.memory.saveAnyway": "Doch speichern",
   "chat.memory.partFailed": "Ein Teil wurde nicht als Erinnerung gespeichert.",
   "chat.memory.saved": "Als Erinnerung gespeichert: {text}",
   "chat.memory.tooLong": "Nicht gespeichert: Diese Erinnerung hat {count} Zeichen, eine Erinnerung kann höchstens {limit} haben. Kürzen Sie sie oder legen Sie sie als Dokument unter „Wissen“ ab.",

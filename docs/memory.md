@@ -38,8 +38,7 @@ If you do not see a setting named here, choose **Advanced** at the top of the Se
 
 - Type `/remember I use metric units` in the chat.
 - Or start a message with "Remember that I use metric units." End each fact with a full stop; up to 8 fit in one message. This works
-  in English, German, French and Spanish. The reply shows what was saved. When LocaLM is not sure what you mean, it says that nothing
-  was saved, with a button that saves it anyway.
+  in English, German, French and Spanish. The reply shows what was saved.
 - Or in a terminal: `localm memory add "I use metric units"`.
 
 The same fact is not stored twice.

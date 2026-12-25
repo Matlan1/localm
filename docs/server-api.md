@@ -1602,7 +1602,6 @@ is refused (`403`).
 | `GET` | All facts, and suggested corrections | `text`, `items`, `corrections`, `writable`, `recall`, `limit` and others |
 | `PUT` | Saves an edited list: `{"text", "base"}` | `status`, `count`, `kept_newer` |
 | `POST /append` | Adds one: `{"text"}` | `status` (`appended` or `exists`), `id` |
-| `POST /from-message` | Saves what a message of the user asks to remember: `{"text"}` | `saved`, as in `X-Localm-Memory` |
 | `PATCH /{id}` | Changes its `text` or `importance`. A changed text counts as typed by you. With `base`, the text you started from, a fact that was changed meanwhile stays (`409`, with the fact in `changed`). | `status`, `item` |
 | `DELETE /{id}` | Deletes it. Works in privacy mode. | `status` (`deleted` or `absent`), `id`, `item`, `next` |
 | `POST /back` | Undoes a delete. Send the fields of the `item` that `DELETE` returned, and its `next`. | `status` (`back` or `exists`), `item` |
@@ -1661,7 +1660,7 @@ them.
 | `query_embed_failed` | This message could not be embedded |
 
 `saved` says what became of a "remember this". It is `{"text", "status"}`, or `{"status", "facts": [...]}` for several facts.
-`status` is `saved`, `exists`, `full`, `too_long`, `failed`, `off` or `not_understood` (it looked like a request, and nothing was saved). `too_long` comes with `chars` and `limit`. `rest` with a `text` is what
+`status` is `saved`, `exists`, `full`, `too_long`, `failed` or `off`. `too_long` comes with `chars` and `limit`. `rest` with a `text` is what
 the message went on with after the fact and was not saved, up to the next question or task for the model.
 
 ## Web search routes (web plugin)

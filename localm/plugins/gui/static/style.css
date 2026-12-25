@@ -2819,7 +2819,6 @@ input.auto-detected, select.auto-detected { color: var(--text-dim); font-style: 
 .msg-meta button.mem-chip:hover { color: var(--accent); border-color: var(--accent); }
 .msg-meta .mem-part { color: var(--text-dim); font-size: 12px; align-self: center; }
 .msg-meta .mem-saved { color: var(--accent); font-size: 12px; align-self: center; white-space: pre-line; }
-.msg-meta .mem-saved button { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
 
 /* model-autoswitch "ask": offers the better model (chat.js buildRoutedChip). */
 .msg-meta button.routed-suggest {

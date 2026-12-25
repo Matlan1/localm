@@ -165,8 +165,6 @@
   "chat.memory.off": "Non enregistré : les souvenirs sont désactivés (mode privé, ou « Utiliser les souvenirs » désactivé dans les paramètres).",
   "chat.memory.rest": "Non enregistré : {text}",
   "chat.memory.saveFailed": "Impossible d'enregistrer cela comme souvenir.",
-  "chat.memory.notUnderstood": "Rien n'a été enregistré comme souvenir.",
-  "chat.memory.saveAnyway": "Enregistrer quand même",
   "chat.memory.partFailed": "Une partie n'a pas été enregistrée comme souvenir.",
   "chat.memory.saved": "Enregistré comme souvenir : {text}",
   "chat.memory.tooLong": "Non enregistré : ce souvenir contient {count} caractères, et un souvenir peut en avoir {limit} au maximum. Raccourcissez-le ou ajoutez-le comme document dans « Connaissances ».",

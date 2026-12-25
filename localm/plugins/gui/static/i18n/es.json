@@ -165,8 +165,6 @@
   "chat.memory.off": "No se ha guardado: los recuerdos están desactivados (modo privado, o «Usar los recuerdos» está desactivado en Ajustes).",
   "chat.memory.rest": "No se ha guardado: {text}",
   "chat.memory.saveFailed": "No se pudo guardar esto como recuerdo.",
-  "chat.memory.notUnderstood": "No se ha guardado nada como recuerdo.",
-  "chat.memory.saveAnyway": "Guardar de todos modos",
   "chat.memory.partFailed": "Una parte no se guardó como recuerdo.",
   "chat.memory.saved": "Guardado como recuerdo: {text}",
   "chat.memory.tooLong": "No se ha guardado: ese recuerdo tiene {count} caracteres y un recuerdo puede tener como máximo {limit}. Acórtalo o añádelo como documento en «Conocimiento».",
