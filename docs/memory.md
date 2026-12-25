@@ -90,10 +90,10 @@ facts from one person's chat can end up in the memory of another.
 - A fact it learned by itself is updated or deleted when you say something else later. The old text is not kept. A fact it once learned
   in another language can stay beside the new one; delete the old one then.
 - It does not change a fact you typed, and removes one only when memory is full (see [Limits](#limits)). If it finds a contradiction,
-  the fact stands first in `/memory`, with the old and the new text. Choose **Change**, **Leave as it is** or **Edit it myself**. A
-  suggestion you turned down is not shown again in the same words.
+  the fact stands first in `/memory`, with the old and the new text. Choose **Change**, **Leave as it is** or **Edit it myself**. If a
+  fact no longer seems true, the first button is **Delete**. A suggestion you turned down is not shown again in the same words.
 - To start it at once, press **Learn from conversations now** in `/memory`. This reads what is new in the chat on the screen, a long one
-  part by part until you press **Stop**. If nothing is new, it asks whether to read everything once more. Facts you deleted can come back
+  part by part until you press **Stop** or close the window. If nothing is new, it asks whether to read everything once more. Facts you deleted can come back
   then.
 - To run it on a schedule, install the Jobs plugin and add a [job](jobs.md):
 

@@ -139,6 +139,38 @@ test("what is typed survives a suggestion, a new memory and learning meanwhile",
   assert.ok(p.row("From another window.") && p.row("Works as a teacher."));
 });
 
+test("Cancel leaves the memory as it was", async () => {
+  const p = page();
+  await p.open();
+  await p.press("Edit", p.row("Mia plays"));
+  p.type("Mia plays chess.");
+  await p.press("Cancel");
+  await p.press("Add");
+  p.type("I like tea.");
+  await p.press("Cancel");
+  assert.equal(p.root().querySelector("textarea"), null);
+  assert.deepEqual([p.sent, p.rows()[1]], [[], "Mia plays football."]);
+});
+
+test("what the server could not do is said", async () => {
+  const p = page({ corrections: [{ id: "k1", action: "delete", target_id: "c", target_text: "Works as a nurse.", proposed_text: "" }],
+                   refuse: { "DELETE /api/memory/b": [{ detail: "disk" }, 500], "POST /api/memory/corrections/k1/reject": [{ detail: "disk" }, 500],
+                             "DELETE /api/memory/a": [{ status: "deleted", item: item("a", "x"), next: "b", suggestions_lost: true }, 200] } });
+  await p.open();
+  await p.press("Delete", p.row("Mia plays"));
+  assert.equal(p.note(), "Not deleted: disk");
+  await p.press("Leave as it is");
+  assert.equal(p.note(), "Could not update memory: disk");
+  await p.press("Delete", p.row("allergic"));
+  assert.match(p.note(), /suggested changes was damaged/);
+});
+
+test("the window says when the model gets no memories", async () => {
+  const p = page({ recall: false });
+  await p.open();
+  assert.match(p.root().textContent, /does not get these memories now: "Memory recall" is off/);
+});
+
 test("a memory deleted elsewhere does not take the typed text along", async () => {
   const p = page();
   await p.open();
@@ -146,7 +178,7 @@ test("a memory deleted elsewhere does not take the typed text along", async () =
   p.type("Mia plays chess.");
   p.s.items = p.s.items.filter((i) => i.id !== "b");
   await p.press("Save");
-  assert.match(p.note(), /deleted elsewhere/);
+  assert.match(p.note(), /no longer there. Your text is now in the box for a new memory/);
   assert.equal(p.root().querySelector("textarea").value, "Mia plays chess.");
   await p.press("Save");
   assert.deepEqual(p.asked("/api/memory/append").map(([, , b]) => b.text), ["Mia plays chess."]);
@@ -356,6 +388,8 @@ test("learning reads part after part and keeps with the chat what was read", asy
   assert.deepEqual(bodies[0].messages.map((m) => m.role), ["user", "assistant"]);
   assert.doesNotMatch(JSON.stringify(bodies), /hidden|web result|a document/);
   assert.deepEqual([...p.window.memoryMarks(conv.messages)], ["m1", "m2", "m3"]);
+  const kept = p.sent.filter(([m, u]) => m === "PUT" && u.includes("/conversations/")).at(-1);
+  assert.deepEqual(kept && [...p.window.memoryMarks(kept[2].messages)], ["m1", "m2", "m3"], "the marks are saved with the chat");
   await p.press("Learn from conversations now");
   assert.deepEqual(p.asked("/api/memory/consolidate")[2][2].read, ["m1", "m2", "m3"]);
 });
@@ -392,6 +426,14 @@ test("what LocaLM learned by itself a moment ago is shown instead of the questio
   assert.ok(p.row("Moves to Lisbon.").querySelector(".fresh"));
 });
 
+test("a memory somebody typed elsewhere is not called learned", async () => {
+  const p = page({ answers: [async () => { p.s.items.push(item("x", "From another window.")); return { status: "ask", added: 0 }; }] });
+  await p.open();
+  await p.press("Learn from conversations now");
+  assert.equal(p.note(), "");
+  assert.match(p.doc.getElementById("mem-ask-again").textContent, /nothing new in your saved conversations/);
+});
+
 test("Stop ends the reading after the part that runs, closing the window too", async () => {
   for (const end of ["stop", "close"]) {
     let go;
@@ -404,7 +446,8 @@ test("Stop ends the reading after the part that runs, closing the window too", a
     go();
     await settle();
     assert.equal(p.asked("/api/memory/consolidate").length, 1);
-    if (end === "close") assert.match(p.doc.getElementById("toast").textContent, /Added 1 new memory/);
+    const said = end === "close" ? p.doc.getElementById("toast").textContent : p.note();
+    assert.match(said, /Added 1 new memory\. Reading was stopped\. The rest is read the next time\./);
   }
 });
 
@@ -464,7 +507,7 @@ test("the search model: offered, downloading, stopped, going on, ready", async (
 
 test("the search model: a failed download says why in plain words and can be tried again", async () => {
   for (const [line, says] of [["error: x failed (Max retries exceeded, getaddrinfo failed)", /no connection to huggingface\.co\. LocaLM keeps/],
-                              ["error: [Errno 28] No space left on device", /not enough space/], ["error: the checksum is wrong", /failed: the checksum is wrong\./], ["", /The download failed\. LocaLM keeps/]]) {
+                              ["error: [Errno 28] No space left on device", /not enough space/], ["error: embedding model 'x' download failed (503 Server Error.); lexical-only", /failed: 503 Server Error\. LocaLM keeps/], ["", /The download failed\. LocaLM keeps/]]) {
     const p = page({ more: { ...OFFER } }), job = jobOf(p);
     await p.open();
     await p.press("Download (25 MB)");

@@ -341,9 +341,9 @@ async function learn(w, again = false) {
   await refreshMemory();
   const fresh = memory.items.filter((i) => !known.has(i.id));
   for (const i of fresh) w.fresh.add(i.id);
-  const nothingRead = asks && !rounds;
+  const nothingRead = asks && !rounds, byItself = fresh.some((i) => i.source === "synth");
   if (failure) say(w, failure, true);
-  else if (nothingRead && fresh.length) say(w, t("memory.window.alreadyLearned"));
+  else if (nothingRead && byItself) say(w, t("memory.window.alreadyLearned"));
   else if (nothingRead && !again) {
     say(w, "");
     w.asking = messages.length ? "memory.window.readAgainAsk" : "memory.window.readAgainAskSaved";
@@ -352,8 +352,9 @@ async function learn(w, again = false) {
       : last.evicted_user ? tn("memory.synth.evicted", last.evicted_user) : "";
     const said = last.status === "skipped"
       ? t(last.reason === "privacy" ? "memory.synth.privacy" : "memory.synth.nothingNew")
-      : added ? tn("memory.synth.added", added) : t("memory.synth.noFacts");
-    say(w, last.reason === "archive" ? note : [said, note].filter(Boolean).join(" "), !!last.archive_failed);
+      : added ? tn("memory.synth.added", added) : last.more ? "" : t("memory.synth.noFacts");
+    const rest = last.more && !last.archive_failed ? t("memory.window.stopped") : "";
+    say(w, last.reason === "archive" ? note : [said, rest, note].filter(Boolean).join(" "), !!last.archive_failed);
   }
   draw(w);
   if (isOpen(w) && fresh.length) show(w, fresh[0].id, false);
@@ -416,7 +417,9 @@ async function findDownload() {
 }
 
 /** Why the download failed, in plain words where the reason is a known one. */
-function downloadReason(why) {
+function downloadReason(said) {
+  const inner = /^embedding model .*? download failed \((.*)\); lexical-only$/s.exec(said);
+  const why = (inner ? inner[1] : said).trim().replace(/[.\s]+$/, "");
   if (/getaddrinfo|name resolution|connect|timed? ?out|max retries|unreachable|network is/i.test(why)) return t("memory.window.noConnection");
   if (/no space|disk full|errno 28/i.test(why)) return t("memory.window.noSpace");
   return why;
@@ -630,6 +633,7 @@ function draw(w) {
       other(t("memory.window.discard"), close, "discard")], "mem-unsaved"),
     el("p", "mem-intro", t("memory.window.intro")),
     !memory.writable && el("p", "mem-privacy", t(memory.recall ? "memory.window.privacyGiven" : "memory.window.privacyNotGiven")),
+    memory.writable && !memory.recall && el("p", "mem-privacy", t("memory.window.recallOff")),
     offerNode(w), headNode(w), w.noteNode,
     w.asking && aside([el("div", "", t(w.asking))], [
       main(t("memory.window.readAgain"), () => learn(w, true), "again"),
