@@ -114,6 +114,6 @@ test("knowledge.js re-embed toast (pattern: ternary + status): disconnected read
   await tick(); await tick(); await tick();
 
   const toastEl = win.document.getElementById("toast");
-  assert.match(toastEl.textContent, /Re-embedding interrupted/);
+  assert.match(toastEl.textContent, /Computing anew interrupted/);
   assert.doesNotMatch(toastEl.textContent, /disconnected/i);
 });

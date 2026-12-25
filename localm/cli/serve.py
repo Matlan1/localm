@@ -54,7 +54,7 @@ from ._core import (
                    "stderr, and log requests.")
 @click.option("--mode", default=None,
               type=click.Choice(["privacy", "log", "full"], case_sensitive=False),
-              help="Session persistence for every surface of this server, the "
+              help="What is kept for every surface of this server, the "
                    "coder's included [default: the settings: chat and the server "
                    "privacy, the coder full]. privacy = nothing saved; log = JSONL "
                    "audit of chat traffic; full = log + markdown transcript.")

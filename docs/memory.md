@@ -16,14 +16,14 @@ If you do not see a setting named here, choose **Advanced** at the top of the Se
    localm plugin install memory
    ```
 
-2. Set **Settings > Privacy & data > Session persistence** to **Keep a log** or **Keep everything**. Or in a terminal:
+2. Set **Settings > Privacy & data > What is kept** to **Keep a log** or **Keep everything**. Or in a terminal:
 
    ```bash
    localm config mode full
    ```
 
    This also saves your chats and a log of requests from other programs. [Privacy](privacy.md#1-session-modes) explains the modes.
-   With only **Chat persistence override** set, LocaLM uses facts and saves what you ask it to remember, but it does not learn
+   With only **Saved from chats** set, LocaLM uses facts and saves what you ask it to remember, but it does not learn
    from chats on the page by itself.
 
 3. Recommended: install the small model that compares meanings. Without it, memory mostly finds a fact only if your message shares
@@ -89,7 +89,7 @@ facts from one person's chat can end up in the memory of another.
 - It does not change a fact you typed, and removes one only when memory is full (see [Limits](#limits)). If it finds a contradiction,
   you get a **suggested correction** in `/memory`. Choose **Apply** or **Keep as is**. A suggestion you turned down is not shown again
   in the same words.
-- To start it at once, press **Synthesize now** in `/memory`. This reads the chat on the screen.
+- To start it at once, press **Learn from conversations now** in `/memory`. This reads the chat on the screen.
 - To run it on a schedule, install the Jobs plugin and add a [job](jobs.md):
 
   ```bash
@@ -148,7 +148,7 @@ Facts you stored earlier are prepared for the new model in the background.
 | Session mode | Uses facts | Learns facts |
 |---|---|---|
 | **Keep nothing** (`privacy`, default) | No, unless you turn on **Allow memory recall in privacy mode** | No |
-| **Keep a log** (`log`), **Keep everything** (`full`) | Yes, while **Memory** is on | Yes, while **Memory** and **Grow memory automatically** are on. From chats on the page only if **Session persistence** keeps a log or everything. |
+| **Keep a log** (`log`), **Keep everything** (`full`) | Yes, while **Memory** is on | Yes, while **Memory** and **Grow memory automatically** are on. From chats on the page only if **What is kept** keeps a log or everything. |
 
 With **Allow memory recall in privacy mode**, facts are only read. Nothing is stored or updated. The setting covers your chats and
 the coding agent's lessons. Turn off **Privacy-mode recall: chat** or **Privacy-mode recall: coder** to leave one out.
@@ -158,7 +158,7 @@ refuse, and `corrections` shows nothing. If you switch to privacy mode while mem
 
 Which choice counts:
 
-- Your own chats on the page and in `localm run`: **Chat persistence override** if it is set, otherwise **Session persistence**.
+- Your own chats on the page and in `localm run`: **Saved from chats** if it is set, otherwise **What is kept**.
 - The chat page with a [limited key](security.md): the more private of the two. `/remember` and the memory window follow the same
   choice as your own chats.
 - Other programs, with your key or a limited one: the same as your own chats.

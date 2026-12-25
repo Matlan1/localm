@@ -146,7 +146,7 @@ test("a missing bundled browser offers the download, in words and a button", asy
   await until(() => tab.buttons().length === 1, "the download button");
 
   assert.equal(tab.setup.hidden, false);
-  assert.match(textOf(tab), /bundled browser has not been downloaded yet/);
+  assert.match(textOf(tab), /bundled browser is missing or incomplete/);
   assert.equal(tab.buttons()[0].textContent, "Download browser");
   assert.ok(!tab.calls.some((c) => c.method === "POST"),
             "showing the offer must not start the download");
@@ -276,7 +276,7 @@ test("a system engine with no browser lists what was looked for and offers the b
   await until(() => tab.buttons().length === 1, "the switch button");
 
   assert.match(textOf(tab),
-    /No supported browser was found on this computer\. localm looked for Google Chrome, Chromium, Microsoft Edge, Brave\./);
+    /No supported browser was found on this computer\. LocaLM looked for Google Chrome, Chromium, Microsoft Edge, Brave\./);
   assert.equal(tab.buttons()[0].textContent, "Use the bundled browser instead");
 });
 
@@ -350,7 +350,7 @@ test("an open that fails brings the download offer up", async () => {
   open.onclick();
   await until(() => tab.buttons().length === 1, "the download offer after the failure");
 
-  assert.match(textOf(tab), /has not been downloaded yet/);
+  assert.match(textOf(tab), /bundled browser is missing or incomplete/);
   assert.equal(tab.status.textContent, "", "the setup area says it");
   assert.equal(tab.buttons()[0].textContent, "Download browser");
 });

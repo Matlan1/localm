@@ -264,7 +264,7 @@ def _resolve_languages(work_dir: Path, languages, toolchains, ci: bool,
 @click.option("--mode",             default=None,
               type=click.Choice(["privacy", "log", "full"], case_sensitive=False),
               help=(
-                  "Session persistence mode [default: the project's "
+                  "What is kept [default: the project's "
                   ".localcoder/config.toml, the coder_mode or mode setting, "
                   "else full]. "
                   "privacy = nothing saved automatically; "

@@ -167,8 +167,8 @@ test("other reasons are boxes in the page's language; an unknown reason stays as
   runScript(win, 'window.__p = applyLanguage("de");');
   await win.__p;
   await info(win);
-  assert.deepEqual(boxes().map((b) => b.textContent), ["60 × binäres oder nicht unterstütztes Format (.gguf)",
-    "1 × binäres oder nicht unterstütztes Format (ohne Endung)", "1 × PNG unter dem Namen einer Textdatei (.txt)",
+  assert.deepEqual(boxes().map((b) => b.textContent), ["60 × kein Text oder unbekanntes Format (.gguf)",
+    "1 × kein Text oder unbekanntes Format (ohne Endung)", "1 × PNG unter dem Namen einer Textdatei (.txt)",
     "1 × Ordner .git (nicht durchsucht)", "1 × something new"]);
 });
 
@@ -221,7 +221,7 @@ test("a key the server sends no list to sees no word about it", async () => {
   const { win, body } = setup({ detail: { ...detail, docs: [{ path: "D:\\docs\\notes.md", chunks: 1 }] } });
   await info(win);
   assert.equal(body.querySelector(".kb-left"), null);
-  assert.ok(!/left out|key|Look/i.test(body.textContent), body.textContent);
+  assert.ok(!/left out|\bkeys?\b|Look/i.test(body.textContent), body.textContent);
 });
 
 test("an uploaded archive goes up again with its key files", async () => {

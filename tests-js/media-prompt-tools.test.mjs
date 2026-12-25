@@ -248,7 +248,7 @@ test("importing a localm image fills the fields, the model and the LoRAs", async
   runScript(win, "globalThis.__c = JSON.stringify(imageModelPicker.choice());");
   assert.deepEqual(JSON.parse(win.__c), {
     native_models: { model: "fluxunchained" }, loras: [{ name: "detail", strength: 0.6 }] });
-  assert.match($("toast").textContent, /Imported parameters from a localm image\./);
+  assert.match($("toast").textContent, /Imported parameters from a LocaLM image\./);
 });
 
 test("importing a foreign image matches the model by file stem and reports what it could not apply", async () => {

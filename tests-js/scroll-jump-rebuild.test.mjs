@@ -42,7 +42,7 @@ const SCHEMA = {
   fields: [
     { key: "n_ctx", widget: "number", label: "Context window", help: "",
       group: "Engine", owner: "core", min: 512, step: 512, default: 4096 },
-    { key: "mode", widget: "select", label: "Session persistence", help: "",
+    { key: "mode", widget: "select", label: "What is kept", help: "",
       group: "Privacy", owner: "core", options: ["privacy", "log", "full"],
       default: "log" },
     { key: "require_auth", widget: "toggle", label: "Require an API key",
