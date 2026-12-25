@@ -233,6 +233,34 @@ def register(app: FastAPI, ctx) -> None:
             reply["warnings"] = [show(problem) for problem in problems]
         return reply
 
+    @app.patch("/v1/keys/{key_id}", dependencies=[Depends(require_scope(scopes.KEYS_ADMIN))])
+    async def change_key_ep(key_id: str, request: Request, body: dict):
+        """Let a named key chat, or stop it: ``{"chat": true}`` or ``{"chat": false}``.
+        Owner or admin only. Counts from the key's next request on, in browsers that
+        are signed in with it too; a reply that is being written is finished. Returns
+        ``{"id", "scopes", "can_chat"}``, and ``warnings`` when something could not be
+        saved. 400 for any other body and for stopping a key that holds ``admin``,
+        404 for an unknown key, 409 when the key file cannot be read."""
+        from fastapi.concurrency import run_in_threadpool
+
+        from localm.auth import set_key_chat
+        from localm.config import ConfigUnreadable
+        if not _hs.caller_is_operator(request):
+            raise HTTPException(403, "Only the owner or an admin key can change "
+                                     "what another key may do.")
+        if set(body) != {"chat"} or not isinstance(body["chat"], bool):
+            raise HTTPException(400, 'The body must be {"chat": true} or {"chat": false}')
+        problems: list = []
+        try:
+            changed = await run_in_threadpool(set_key_chat, key_id, body["chat"], problems)
+        except ConfigUnreadable as e:
+            raise HTTPException(409, str(e)) from e
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        if changed is None:
+            raise HTTPException(404, f"No such key: {key_id}")
+        return {**changed, "warnings": problems} if problems else changed
+
     @app.delete("/v1/keys/{key_id}/provider-keys",
                 dependencies=[Depends(require_scope(scopes.KEYS_ADMIN))])
     async def remove_provider_keys_ep(key_id: str, request: Request):
