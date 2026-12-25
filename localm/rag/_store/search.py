@@ -15,6 +15,8 @@ from typing import Callable, Optional
 from localm.debuglog import logger as _log
 from localm.rag import store as _st
 
+from localm.textlang import leading_language
+
 from ..bm25 import BM25, ENGLISH_STOP_WORDS, tokenize
 from .cache import _COLLECTION_CACHE
 from .types import EmbedFn, RerankFn
@@ -55,17 +57,27 @@ def calibrated_floors(model: str, *, deep: bool = False
     sha256 of the file it is registered as, so a known model registered under
     another name keeps its floors. None for a model that has no measured
     floors."""
-    table = DEEP_RELEVANCE_FLOORS if deep else RELEVANCE_FLOORS
-    floors = table.get(model)
-    if floors is not None or not model:
-        return floors
+    known = known_model(model)
+    return (DEEP_RELEVANCE_FLOORS if deep else RELEVANCE_FLOORS).get(known) if known else None
+
+
+def known_model(model: str) -> Optional[str]:
+    """The name in ``RELEVANCE_FLOORS`` of the embedding model recorded as *model*,
+    found as ``calibrated_floors`` says, or None."""
+    if model in RELEVANCE_FLOORS or not model:
+        return model or None
     from localm.config import load_registry
     from localm.inference.embedder import known_embedding_model_for_sha256
     entry = load_registry().get(model)
     if not isinstance(entry, dict):
         return None
-    known = known_embedding_model_for_sha256(str(entry.get("sha256") or ""))
-    return table.get(known) if known else None
+    return known_embedding_model_for_sha256(str(entry.get("sha256") or ""))
+
+
+def _best_first(scores: list[float]) -> list[int]:
+    """The indexes of *scores* above 0, the highest first."""
+    return [i for i in sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
+            if scores[i] > 0]
 
 
 #: Phrasings that point back at the conversation rather than at a topic
@@ -74,7 +86,7 @@ def calibrated_floors(model: str, *, deep: bool = False
 _CONVERSATION_REF_RE = re.compile(
     r"\b(?:that|this|those|these|it)\W*\Z"
     r"|\b(?:why|how|what|when|where)\s+(?:did|does|do|is|was|were|has|had)\s+"
-    r"(?:that|this|those|these|it)\b"
+    r"(?:that|this|those|these|it)\b(?!\s+(?:say|mention)\s+(?:about|on)\b)"
     r"|\b(?:your|my|our)\s+(?:last|previous|earlier|first|second)\b"
     r"|\b(?:previous|last|earlier)\s+(?:answer|reply|message|response|question|search)\b"
     r"|\bwe\s+(?:just\s+)?(?:talked|discussed|said|did)\b"
@@ -99,12 +111,16 @@ def refers_to_conversation(text: str) -> bool:
 #: or a chunk stored without a vector.
 LEXICAL_RELEVANCE_COVERAGE = 0.6
 
+#: The same for a chunk in German, French or Spanish, whose word forms ``stem``
+#: matches less often.
+FOREIGN_LEXICAL_RELEVANCE_COVERAGE = 0.45
+
 #: The coverage a chunk judged on keywords must reach when it ranks below the
 #: top chunks (see ``DEEP_RELEVANCE_FLOORS``).
 DEEP_LEXICAL_RELEVANCE_COVERAGE = 0.75
 
 #: Distinct query words a chunk must contain to pass on that coverage, unless
-#: the whole query is a single word.
+#: the query is a single word or about one (``BM25.subject``).
 LEXICAL_RELEVANCE_MIN_TERMS = 2
 
 
@@ -170,7 +186,11 @@ class _CollectionSearch:
         ``LEXICAL_RELEVANCE_COVERAGE`` of the query's words (``BM25.coverage``;
         ``DEEP_LEXICAL_RELEVANCE_COVERAGE`` below the top chunks), or every
         query word that some chunk holds together with a phrase of the query
-        (``BM25.shares_phrase``), for a chunk with no calibrated cosine. A query that ``refers_to_conversation``
+        (``BM25.shares_phrase``), for a chunk with no calibrated cosine. A chunk that
+        holds the one word a query is about (``BM25.subject``) always clears it. A query
+        in German, French or Spanish on a collection whose embedding model tells only
+        English apart is judged and ranked by its words alone, and with the vectors only
+        when no chunk clears the floor that way. A query that ``refers_to_conversation``
         keeps only hits over the strong cosine floor, and none without one. A
         query unrelated to the collection then returns [].
 
@@ -221,6 +241,7 @@ class _CollectionSearch:
         top = max(scores) if scores else 0.0
         if top > 0:
             scores = [s / top for s in scores]
+        lexical = scores
 
         cosines = self._raw_cosines(text, embed_fn)
         if cosines is not None:
@@ -230,14 +251,23 @@ class _CollectionSearch:
 
         k = max(1, k)
         pool = k if rerank_fn is None else max(k, rerank_candidates)
-        ranked = [i for i in sorted(range(len(scores)), key=lambda i: scores[i],
-                                    reverse=True) if scores[i] > 0]
+        ranked = _best_first(scores)
+
+        def judged() -> tuple[list[int], list[float]]:
+            """The chunks that clear the floor, best first, and every chunk's score."""
+            if cosines is not None and self._strange_to_model(text):
+                found = self._relevant(text, _best_first(lexical), index, None,
+                                       conversational, measured=pool)
+                if found:
+                    return found, lexical
+            return self._relevant(text, ranked, index, cosines, conversational,
+                                  measured=pool), scores
+
         gate_min = None
         if relevant_only and rerank_fn is not None and not conversational:
             gate_min = rerank_min_score
         if relevant_only and gate_min is None:
-            ranked = self._relevant(text, ranked, index, cosines, conversational,
-                                    measured=pool)
+            ranked, scores = judged()
         order = ranked[:pool]
         reranked: dict[int, float] = {}
         if rerank_fn is not None and (len(order) > 1
@@ -253,8 +283,7 @@ class _CollectionSearch:
                     order = [i for i in order
                              if reranked[i] >= gate_min or i in agreed]
             elif gate_min is not None:
-                order = self._relevant(text, ranked, index, cosines, conversational,
-                                       measured=pool)
+                order, scores = judged()
         order = order[:k]
         return [
             {**self._chunks[i], "score": round(scores[i], 4),
@@ -305,7 +334,10 @@ class _CollectionSearch:
         deep floors keeps none; a chunk without one is judged on keywords, by
         ``LEXICAL_RELEVANCE_COVERAGE`` among those first members and by
         ``DEEP_LEXICAL_RELEVANCE_COVERAGE`` after them, or at any rank by holding
-        every query word some chunk holds and a phrase of the query."""
+        every query word some chunk holds and a phrase of the query. A chunk known to
+        be in German, French or Spanish needs only ``FOREIGN_LEXICAL_RELEVANCE_COVERAGE``
+        among the first. Whatever its rank and its cosine, a chunk with the only word
+        of ``BM25.subject`` clears it."""
         if not order:
             return []
         floors = deep = None
@@ -323,10 +355,15 @@ class _CollectionSearch:
         coverage = index.coverage(text, order)
         held = index.held_terms(text)
         matched = index.matched_terms(text, order)
+        subject = index.subject(text)
+        about = list(zip(index.coverage(text, order, subject),
+                         index.matched_terms(text, order, subject), strict=True))
         single_word = len(tokenize(text)) == 1
         head = len(order) if measured is None else measured
 
         def passes(rank: int, i: int, cov: float, terms: int) -> bool:
+            if len(subject) == 1 and about[rank][1] and not conversational:
+                return True
             if floors is not None and i < len(vectors) and vectors[i]:
                 judged_by = floors if rank < head else deep
                 if judged_by is None:
@@ -335,10 +372,14 @@ class _CollectionSearch:
                 if conversational:
                     return cosines[i] >= strong
                 return cosines[i] >= strong or (cosines[i] >= weak and cov >= need)
-            wanted = (LEXICAL_RELEVANCE_COVERAGE if rank < head
-                      else DEEP_LEXICAL_RELEVANCE_COVERAGE)
-            if conversational or not (terms >= LEXICAL_RELEVANCE_MIN_TERMS
-                                      or single_word):
+            wanted = (DEEP_LEXICAL_RELEVANCE_COVERAGE if rank >= head
+                      else FOREIGN_LEXICAL_RELEVANCE_COVERAGE if index.language_of(i)
+                      else LEXICAL_RELEVANCE_COVERAGE)
+            if conversational:
+                return False
+            if about[rank][1] >= LEXICAL_RELEVANCE_MIN_TERMS and about[rank][0] >= wanted:
+                return True
+            if not (terms >= LEXICAL_RELEVANCE_MIN_TERMS or single_word):
                 return False
             return cov >= wanted or (
                 terms == held and index.shares_phrase(text, self._chunks[i]["text"]))
@@ -352,6 +393,15 @@ class _CollectionSearch:
                        "cosine" if floors is not None else "keyword coverage",
                        ", conversation reference" if conversational else "")
         return keep
+
+    def _strange_to_model(self, text: str) -> bool:
+        """Whether *text* is in German, French or Spanish and the collection's vectors
+        come from a known model that tells only English texts apart."""
+        if self.embedding_model_mixed() or leading_language(text) is None:
+            return False
+        from localm.inference.embedder import KNOWN_EMBEDDING_MODELS, is_english_only
+        known = known_model(self.embedding_model() or "")
+        return known is not None and is_english_only(KNOWN_EMBEDDING_MODELS[known][1])
 
     def _retrieval_agrees(self, text: str, order: list[int], index: BM25,
                           cosines: Optional[list[float]]) -> set[int]:
@@ -389,9 +439,10 @@ class _CollectionSearch:
                 and all(map(operator.is_, chunks, snap.chunks))):
             index = _COLLECTION_CACHE.lexical_index(snap)
         else:
-            # Filter English stopwords from the lexical index, so a query and a
-            # chunk that overlap ONLY on a stopword cannot win the BM25 half.
-            index = BM25([c["text"] for c in chunks], stop_words=ENGLISH_STOP_WORDS)
+            # Without small words in the lexical index, a query and a chunk that
+            # overlap ONLY on one cannot win the BM25 half.
+            index = BM25([c["text"] for c in chunks], stop_words=ENGLISH_STOP_WORDS,
+                         languages=True)
         self._bm25, self._bm25_source, self._bm25_size = index, chunks, len(chunks)
         return index
 

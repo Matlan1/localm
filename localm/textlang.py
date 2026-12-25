@@ -55,6 +55,67 @@ SMALL_WORDS: dict[str, frozenset[str]] = {
         tu tus tú un una uno unos va vamos voy y ya yo él""".split()),
 }
 
+#: Words that say how something is asked, or greet, thank and answer, and not what a question
+#: is about. Small words are not repeated here.
+ASKING_WORDS: dict[str, frozenset[str]] = {
+    "en": frozenset("""
+        actually also am anybody anyone anywhere appear appears ask asked asking bit bye cheers come comes
+        compare compared comparing concerning cover covered covers d deal deals described describes detail
+        details document documents don everything exactly explained explains file files find get give gives
+        good great happen happens hear help here idea ideas info information involve involves involving
+        kindly let like ll look looking looks m maybe means mention mentioned mentions might more must name
+        need nice note noted notes now page pages paragraph part parts passage question re really regarding
+        related remember remind s said say saying says search section sections see shall show showing shown
+        shows somebody someone somewhere sorry stated summarise summarising summarize summarizing summary
+        sure t talk talks telling tells text today told topic trying ve versus wants whether whom whose
+        wonder wondering written yeah yes""".split()),
+    "de": frozenset("""
+        absatz abschnitt angabe angaben auftaucht auskunft aussage aussagen beachten bedeuten bedeutet
+        beschreib beschreibe beschreiben beschrieben betreff betrifft bisschen brauch brauche brauchen
+        bräuchte ciao cool dank danke dankeschön datei dateien denke details dokument dokumente dokumenten
+        dokuments drin eben echt eigentlich einzelheiten entschuldigung erinnere erklär erkläre erklären
+        erklärung erwähnt erzähl erzähle erzählen fass fasse find finde finden findest frage fragen ganz
+        gebe geben geh gehen geht gemeint genannt genau genauer gesagt geschrieben gesucht gib guck gut gute
+        guten hallo heißen heißt hilf info information informationen infos irgendwas irgendwie irgendwo
+        kapitel kenne kennst kennt klar kommt kurz lies meinst melde moin möchtest nein nenn nenne nennen
+        nennt nett nochmal notiert notizen oft passiert perfekt prima raus rausfinden sag sage sagen sagst
+        sagt schau schreib schreibe schreiben seite seiten servus sorry stehen steht stelle stellen
+        stichwort stimmt suche suchen super taucht text texte texten thema themen toll tschüss unterlage
+        unterlagen vergleich vergleiche vergleichen vielen vielleicht vorkommt wegen weiß weißt weshalb
+        wieso wieviele willst wirklich wissen wofür womöglich woran worauf worum worüber wovon wozu wärst
+        wüsste zeig zeige zeigen zeigt zusammen zusammenfassen zusammenfassung zusammengefasst überhaupt
+        übrigens""".split()),
+    "fr": frozenset("""
+        abord aide aider aidez aimerais alors apparaît apprends aurais auriez besoin bientôt bon bonjour
+        bonsoir bravo chapitre cherche chercher cherches chose choses cite combien comparer comprendre
+        concernant concerne connais connaissez connaître contient cool coucou dedans demande dire dis disent
+        dit dites document documents donne donner donnez déjà désolé détail détails exactement existe
+        explication explications explique expliquer expliques expliquez fichier fichiers génial indique
+        indiquer indiquez info information informations infos laquelle lequel lesquelles lesquels lire lis
+        mention mentionne mentionnent mentionner mentionné mentionnée merci montre montrer montrez note
+        noter notes noté ouais oui page pages paragraphe pardon parfait parle parlent parler parles parlez
+        partie passage peuvent plait plaît pourriez propos précise préciser précisez précision précisions
+        précisément quelqu question questions raconte rappelle rappelles recherche regarde relatif retrouve
+        retrouver revoir récapitule résume résumer résumé sait salut saurais savez savoir section signifie
+        souhaite souhaiterais stp sujet super svp texte textes traite trouve trouver trouves veut voir vois
+        voudrait voulais vrai vraiment écris écrit écrite énumère""".split()),
+    "es": frozenset("""
+        acerca adiós adónde aparece aparecen apartado apuntado apuntes archivo archivos artículo averiguar
+        ayúdame buenas bueno buenos busca buscar búscame capítulo claro comentan comparar concierne conoces
+        contar contarme cosa cosas cuentas cuestión cuánta cuántas cuántos cuéntame cuéntanos dame dato
+        datos decir decirme dice dicen dices dicho dime dinos disculpa disculpe documento documentos durante
+        dígame encontrar encuentra encuentras encuentro enseñar enséñame entender entendido enumera escribe
+        escribir escrita escrito estupendo exactamente explica explicar explicarme explicas explícame favor
+        fichero ficheros genial gracias gustaría habla hablan hablar haz hazme hola háblame indica indicar
+        indicarme info información lee leer menciona mencionado mencionan mencionar mostrar muchas
+        muchísimas muestra muéstrame necesitaría necesito nombra nombran oiga oye parte partes pasa pasaje
+        perdona perdón perfecto podemos podría podríais podrías pone porfa pregunta preguntaba preguntar
+        pueden página páginas párrafo querría quería quiere quieres quisiera quiénes recuérdame referente
+        relacionada relacionado relación relativo relativos respecto resume resumen resumir resumirme
+        resúmeme sabe saber sabes sabrías saludos sección según significa sitio sobre tema temas texto
+        textos trata tratan ver""".split()),
+}
+
 #: Words of one list that are an ordinary word in another of the languages ("die", "car").
 _ELSEWHERE_A_WORD = frozenset("also am bin car den die est fort hat man or pain plus pour sale war".split())
 #: Small word -> the one language it tells, for the words that tell one.
@@ -68,6 +129,7 @@ _WORD_RE = re.compile(r"\w+(?:['\u2019]\w+)*")
 _ENGLISH_ENDS = frozenset("t re ve ll m".split())
 _FRENCH_BEGINS = frozenset("c d j l m n s t qu".split())
 _TELLS.update({f"'{_end}": "en" for _end in _ENGLISH_ENDS} | {f"{_begin}'": "fr" for _begin in _FRENCH_BEGINS})
+_FRENCH_LEFT_OUT = SMALL_WORDS["fr"] | _FRENCH_BEGINS
 _FOREIGN_SMALL = SMALL_WORDS["de"] | SMALL_WORDS["fr"] | SMALL_WORDS["es"]
 _FOREIGN_SMALL -= SMALL_WORDS["en"] | _ELSEWHERE_A_WORD | frozenset("son sea sin solo era".split())
 #: Different words that tell a language together.
@@ -119,6 +181,21 @@ def small_words(telling: frozenset[str]) -> frozenset[str]:
     if most - 1 > second:
         return SMALL_WORDS[lang]
     return SMALL_WORDS[lang] - {word for word in telling if _TELLS[word] == lang}
+
+
+def leading_language(text: str) -> Optional[str]:
+    """"de", "fr" or "es" when the small words of *text* tell more of it than of any other
+    language, one word being enough, else None."""
+    lang, most, second = _leading(telling_words(text))
+    return lang if lang != "en" and most > second else None
+
+
+def left_out(lang: Optional[str]) -> frozenset[str]:
+    """What a search leaves out of a text in *lang* beside the English small words: its small
+    words, and in French the letters that go before an apostrophe. Empty for None and "en"."""
+    if lang in (None, "en"):
+        return frozenset()
+    return _FRENCH_LEFT_OUT if lang == "fr" else SMALL_WORDS[lang]
 
 
 def has_foreign_word(text: str) -> bool:

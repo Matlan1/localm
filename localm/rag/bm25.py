@@ -12,6 +12,10 @@ import copy
 import math
 import re
 from collections import Counter
+from typing import Optional
+
+from localm.textlang import (
+    ASKING_WORDS, SMALL_WORDS, foreign_language, leading_language, left_out, telling_words)
 
 _K1 = 1.5
 _B = 0.75
@@ -88,6 +92,9 @@ def stem(term: str) -> str:
     return term
 
 
+_ASKING_STEMS = {lang: frozenset(map(stem, words)) for lang, words in ASKING_WORDS.items()}
+
+
 def tokenize(text: str, stop_words: frozenset[str] | None = None) -> list[str]:
     """Lowercase unicode word tokens.
 
@@ -131,17 +138,27 @@ class BM25:
     # a text that is not visible.
     _place: list[int] | None = None
 
-    def __init__(self, texts: list[str],
-                 stop_words: frozenset[str] | None = None) -> None:
+    def __init__(self, texts: list[str], stop_words: frozenset[str] | None = None,
+                 languages: bool = False) -> None:
+        """*stop_words* are left out of every text and query. With *languages*, the
+        small words of a German, French or Spanish text are left out of it too, and
+        those of a query's own language out of the query."""
         # Applied to BOTH sides: indexed here, queries in scores(). Filtering at
         # index time also keeps stopwords out of the IDF table and document
         # lengths, so a stopword contributes no lexical signal at all.
         self._stop_words = stop_words
+        # With *languages*: the language of each text, None for English and unknown.
+        self._langs: list[Optional[str]] | None = [] if languages else None
+        self._foreign: frozenset[str] = frozenset()
         self._lengths: list[int] = []
         self._postings: dict[str, list[tuple[int, int]]] = {}
         df: Counter = Counter()
         for i, text in enumerate(texts):
             tokens = tokenize(text, stop_words)
+            if self._langs is not None:
+                self._langs.append(foreign_language(telling_words(text)))
+                small = left_out(self._langs[-1])
+                tokens = [t for t in tokens if t not in small] if small else tokens
             tf = Counter(tokens)
             self._lengths.append(len(tokens))
             for term, count in tf.items():
@@ -149,6 +166,7 @@ class BM25:
                     self._postings[term] = []
                 self._postings[term].append((i, count))
             df.update(tf.keys())
+        self._foreign = frozenset(filter(None, self._langs or ()))
         self._n = len(texts)
         self._avg_len = (sum(self._lengths) / self._n) if self._n else 0.0
         self._idf = {term: _idf(self._n, count) for term, count in df.items()}
@@ -161,6 +179,9 @@ class BM25:
         for new, old in enumerate(keep):
             out._place[old] = new
         out._lengths = [self._lengths[i] for i in keep]
+        if self._langs is not None:
+            out._langs = [self._langs[i] for i in keep]
+            out._foreign = frozenset(filter(None, out._langs))
         out._n = len(keep)
         out._avg_len = (sum(out._lengths) / out._n) if out._n else 0.0
         out._idf = {}
@@ -183,8 +204,7 @@ class BM25:
         out = [0.0] * self._n
         if not self._n or not self._avg_len:
             return out
-        terms = tokenize(query, self._stop_words)
-        for term in terms:
+        for term in self._terms(query):
             postings = self._texts_with(term)
             if not postings:
                 continue
@@ -194,23 +214,53 @@ class BM25:
                 out[i] += idf * (f * (_K1 + 1)) / denom
         return out
 
-    def coverage(self, query: str, docs: list[int]) -> list[float]:
+    def _terms(self, query: str) -> list[str]:
+        """The words of *query* that are looked up: all but the stop words and, with
+        *languages*, the small words of its own language and those the indexed texts
+        were stripped of and hold nowhere. All but the stop words when nothing else is
+        left."""
+        terms = tokenize(query, self._stop_words)
+        if self._langs is None:
+            return terms
+        own = left_out(leading_language(query))
+        stripped = frozenset().union(*map(left_out, self._foreign))
+        return [t for t in terms if t not in own
+                and not (t in stripped and not self._texts_with(t))] or terms
+
+    def subject(self, query: str) -> set[str]:
+        """The counted terms of *query* (see ``coverage``) without the small words and
+        the ``textlang.ASKING_WORDS`` (compared by ``stem``) of its language: what it is
+        about. When no small word tells its language, without those of English and of
+        the languages of the indexed texts."""
+        lang = leading_language(query)
+        langs = {lang} if lang else self._foreign | {"en"}
+        return {t for t in self._counted(query)
+                if not any(t in SMALL_WORDS[each] or stem(t) in _ASKING_STEMS[each] for each in langs)}
+
+    def language_of(self, doc: int) -> Optional[str]:
+        """"de", "fr" or "es" for an indexed text known to be in it, else None."""
+        return self._langs[doc] if self._langs is not None else None
+
+    def coverage(self, query: str, docs: list[int],
+                 terms: Optional[set[str]] = None) -> list[float]:
         """IDF-weighted fraction of *query*'s distinct terms that occur in each
         of *docs* (indexes into the indexed texts), in the order given.
 
-        Words in ``QUERY_FILLER`` are not counted. A query term matches any indexed term with the same ``stem`` and weighs as the
-        rarest of them; a term with no indexed match weighs as much as the
-        rarest possible term. Every value is 0.0 when the query has no counted
-        terms or the index is empty; otherwise each lies in [0, 1]."""
-        total, weight, _ = self._match(query, docs)
+        Words in ``QUERY_FILLER`` are not counted; *terms* are the terms to count
+        instead of all others. A query term matches any indexed term with the same
+        ``stem`` and weighs as the rarest of them; a term with no indexed match
+        weighs as much as the rarest possible term. Every value is 0.0 when there are
+        no counted terms or the index is empty; otherwise each lies in [0, 1]."""
+        total, weight, _ = self._match(query, docs, terms)
         if not total:
             return [0.0] * len(docs)
         return [weight[d] / total for d in docs]
 
-    def matched_terms(self, query: str, docs: list[int]) -> list[int]:
+    def matched_terms(self, query: str, docs: list[int],
+                      terms: Optional[set[str]] = None) -> list[int]:
         """How many of *query*'s distinct counted terms (see ``coverage``) occur
         in each of *docs*, in the order given."""
-        _, _, count = self._match(query, docs)
+        _, _, count = self._match(query, docs, terms)
         return [count[d] for d in docs]
 
     def counted_terms(self, query: str) -> int:
@@ -255,7 +305,7 @@ class BM25:
                 or any(run in chars for run in runs(held, _CJK_PHRASE_CHARS)))
 
     def _counted(self, query: str) -> set[str]:
-        return set(tokenize(query, self._stop_words)) - QUERY_FILLER
+        return set(self._terms(query)) - QUERY_FILLER
 
     def _variants(self, term: str) -> list[str]:
         """The indexed terms that share *term*'s ``stem``."""
@@ -264,11 +314,11 @@ class BM25:
                                      for s in ("", "s", "es", "d", "ed", "ing")}
                 if stem(v) == root and self._texts_with(v)]
 
-    def _match(self, query: str, docs: list[int]):
+    def _match(self, query: str, docs: list[int], terms: Optional[set[str]] = None):
         """``(total weight, matched weight per doc, matched term count per doc)``
         of *query*'s counted terms against *docs*; the total is 0.0 when the
         query has no counted terms or the index is empty."""
-        terms = self._counted(query)
+        terms = self._counted(query) if terms is None else terms
         weight = dict.fromkeys(docs, 0.0)
         count = dict.fromkeys(docs, 0)
         if not terms or not self._n:

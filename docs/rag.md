@@ -200,11 +200,16 @@ It is used as soon as it is installed. With several rerankers, choose one in the
 ## How it works
 
 1. A document is cut into pieces of about 1200 characters.
-2. A question is compared with every piece by its words (BM25). If the collection has embeddings, also by meaning. The two
+2. A question is compared with every piece by its words (BM25). Small words such as "the" or "ich" do not count, in English,
+   German, French and Spanish. If the collection has embeddings, also by meaning. The two
    scores count equally. If fewer than 80% of the pieces have embeddings, only the words count. The page shows
    **keywords and meaning** or **keywords only** for each collection.
 3. If a reranker is installed, it scores the best pieces again.
-4. Pieces that do not fit the question well enough are dropped. Up to four go to the model.
+4. Pieces that do not fit the question well enough are dropped. Up to four go to the model. When a question is about one word
+   ("What does it say about treacle?"), every piece with that word fits.
+
+The two small embedding models know only English. A question in German, French or Spanish is therefore looked up by its words
+first, and by meaning only when no piece fits. A question in other words than the document often finds nothing.
 
 The search on the Knowledge page and `localm rag query` skip step 4 and show the best matches however weak they are.
 `localm rag query --relevant-only` applies it.
