@@ -10,6 +10,7 @@ from typing import Optional
 from .. import server as _srv
 from ..server import (EngineCache, ModelEvictedError, ModelLoadSkipped, _quiet_stdout,
                       _text_result)
+from localm.inference.protocol import CUT_SHORT_NOTE, status_code_of
 from ._common import MODEL_PARAM
 
 # Largest image file the chat tool reads from disk.
@@ -216,12 +217,22 @@ def build(engines: EngineCache) -> dict[str, dict]:
         decision = engines.route(args.get("model"), messages)
 
         def _run(engine, _name):
-            with engines.serving(engine):
-                return "".join(engine.chat_stream(
-                    messages, on_status=_srv.report_progress, **gen))
+            pieces: list[str] = []
+            cut: list[str] = []
 
-        text, decision = answer_with(engines, decision, _run)
+            def _on_status(status: str) -> None:
+                if pieces and status_code_of(status) == "window_short":
+                    cut.append(CUT_SHORT_NOTE)
+                _srv.report_progress(status)
+
+            with engines.serving(engine):
+                for piece in engine.chat_stream(messages, on_status=_on_status, **gen):
+                    pieces.append(piece)
+            return "".join(pieces), cut[:1]
+
+        (text, notes), decision = answer_with(engines, decision, _run)
         result = _text_result(text)
+        result["content"].extend({"type": "text", "text": note} for note in notes)
         note = routing_note(decision)
         if note:
             result["content"].append({"type": "text", "text": note})

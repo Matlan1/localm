@@ -169,7 +169,22 @@ test("what the server could not do is said", async () => {
 test("the window says when the model gets no memories", async () => {
   const p = page({ recall: false });
   await p.open();
-  assert.match(p.root().textContent, /does not get these memories now: "Memory recall" is off/);
+  assert.match(p.root().textContent, /"Memory recall" is off in the settings: the model does not get these memories now, and LocaLM learns nothing/);
+});
+
+test("the window says what LocaLM learns from, or why it learns nothing by itself", async () => {
+  const lines = {};
+  for (const learning of ["logs", "saved", "recall_off", "grow_off", "not_kept", "privacy", undefined]) {
+    const p = page({ writable: learning !== "privacy", recall: learning !== "recall_off", more: { learning } });
+    await p.open();
+    const line = p.doc.getElementById("mem-learning");
+    lines[learning] = line && line.textContent;
+  }
+  assert.match(lines.logs, /what other programs send/);
+  assert.match(lines.saved, /what is saved: your chats.*other programs send is not saved/);
+  assert.match(lines.grow_off, /"Grow memory automatically" is off/);
+  assert.match(lines.not_kept, /With this key LocaLM learns nothing by itself/);
+  assert.deepEqual([lines.recall_off, lines.privacy, lines.undefined], [null, null, null]);
 });
 
 test("a memory deleted elsewhere does not take the typed text along", async () => {

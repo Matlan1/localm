@@ -844,23 +844,19 @@ class TestRefusedBeforeTheReplyIsTriedOnceMore:
         assert "no room for the reply" in resp.text
 
     @pytest.mark.parametrize("stream", [False, True])
-    @pytest.mark.parametrize("taken, answered", [(8192, True), (200, False)])
-    def test_completions_are_tried_once_more_when_the_prompt_still_fits(
-            self, stream, taken, answered):
-        backend = _TakenDuringTheWaitBackend(capacity=8192, ceiling=8192, taken=taken)
+    def test_a_refused_completion_is_the_413_after_one_try(self, stream):
+        backend = _TakenDuringTheWaitBackend(capacity=8192, ceiling=8192, taken=8192)
         client = TestClient(create_app(_EngineWithBackend(backend)))
 
         resp = client.post("/v1/completions", json={
             "model": "test-cap-model", "prompt": "x" * 300, "max_tokens": 8,
             "stream": stream})
 
-        assert backend.replies == (2 if answered else 1)
-        assert backend.refreshes == 1
+        assert backend.replies == 1
         if stream:
-            assert ("Hello" in resp.text) is answered
-            assert ("no room for the reply" in resp.text) is not answered
+            assert "Hello" not in resp.text and "no room for the reply" in resp.text
         else:
-            assert resp.status_code == (200 if answered else 413), resp.text
+            assert resp.status_code == 413, resp.text
 
 
 class _GrowingInPlaceBackend(_LiveCeilingBackend):

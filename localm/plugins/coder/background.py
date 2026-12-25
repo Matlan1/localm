@@ -116,6 +116,7 @@ _KEEP_FINISHED = 16
 
 _POLL_INTERVAL = 0.05     # seconds between liveness polls
 _READ_CHUNK = 65_536      # bytes per raw pipe read
+_LEFT_INTERVAL = 2.0      # seconds between looks at what an ended command left running
 _KILL_GRACE = 3.0         # seconds to wait after a graceful terminate
 _DRAIN_GRACE = 2.0        # seconds to wait for reader threads at finish
 
@@ -286,11 +287,16 @@ class BackgroundJob:
         # Listening ports, set by the port sampler (ports.py): dicts with
         # port, host, url and proven.
         self.ports: list[dict] = []
-        # How many of its programs still run after a stop; None when that could
-        # not be checked.
+        # How many of its programs still run after the command ended or was
+        # stopped; None when that could not be checked.
         self.left: Optional[int] = 0
         self._lock = threading.RLock()
         self._watcher: Optional[threading.Thread] = None
+
+    @property
+    def active(self) -> bool:
+        """The command runs, or something it started still does."""
+        return self.state == "running" or bool(self.left)
 
     # -- subclass hooks ---------------------------------------------------- #
 
@@ -330,6 +336,20 @@ class BackgroundJob:
         """
         return None
 
+    def _find_left(self, search: bool = True) -> Optional[list]:
+        """What the ended command left running, None when that cannot be told.
+        With *search* every process is read, for seconds on a busy system;
+        without it what is known and what that started."""
+        return []
+
+    def _pin_left(self, found: Optional[list]) -> None:
+        """Remember *found* (:meth:`_find_left`). Under ``self._lock``."""
+
+    def _keep_left(self, found: Optional[list]) -> None:
+        """Remember *found* and count what still runs. Under ``self._lock``."""
+        self._pin_left(found)
+        self.left = self._count_left()
+
     # -- lifecycle --------------------------------------------------------- #
 
     def start_watcher(self) -> None:
@@ -338,20 +358,33 @@ class BackgroundJob:
         self._watcher.start()
 
     def _watch(self) -> None:
-        while True:
+        """Record the end of the job, then follow what it left running."""
+        while self.state == "running":
             with self._lock:
-                if self.state != "running":
-                    return
-                value = self._poll()
-                if value is not None:
+                value = self._poll() if self.state == "running" else None
+            if value is None:
+                time.sleep(_POLL_INTERVAL)
+                continue
+            found = self._find_left()
+            with self._lock:
+                if self.state == "running":
+                    self._keep_left(found)
                     self._finish("done", self._result_for(value))
-                    return
-            time.sleep(_POLL_INTERVAL)
+        while self.left:
+            time.sleep(_LEFT_INTERVAL)
+            found = self._find_left(False) or self._find_left()
+            with self._lock:
+                before = self.left
+                if before:
+                    self._keep_left(found)
+                if self.left != before and not (self.state == "done" and self.left):
+                    _note_change(self)
 
     def _finish(self, state: str, result: Optional[dict],
                 error: Optional[str] = None) -> None:
         """Record the terminal state. Caller must hold ``self._lock``."""
-        if not self._drain(_DRAIN_GRACE):
+        # A program that was left may hold the pipe for as long as it runs.
+        if not self._drain(_DRAIN_GRACE / 4 if self.left else _DRAIN_GRACE) and not self.left:
             self.warnings.append(
                 "output readers did not reach EOF within "
                 f"{_DRAIN_GRACE:g}s - a detached child may still hold the pipe; "
@@ -369,43 +402,42 @@ class BackgroundJob:
         be checked. Under ``self._lock``."""
         return int(self._poll() is None)
 
-    def _recount_left(self) -> None:
-        """Bring ``left`` up to date once a stop left something running, and have
-        it told when it changed. Under ``self._lock``."""
-        before = self.left
-        if before:
-            self.left = self._count_left()
-            if self.left != before:
-                _note_change(self)
-
     def _stop_left(self) -> str:
-        """Stop what an earlier stop left running. Under ``self._lock``."""
+        """Stop what the command or an earlier stop left running. Under
+        ``self._lock``."""
+        self._keep_left(self._find_left())
+        if not self.left:
+            _note_change(self)
+            return f"already {self.state}"
         if self._poll() is None:
             self._terminate(force=True)
             if self._wait_for_exit(_KILL_GRACE) is None:
                 return "kill FAILED - the process is still running"
         note = self._verify_tree_gone()
+        self._keep_left(self._find_left())
+        if self.left and not note:
+            note = f"{self.left} program(s) it started still run"
+        if self.state == "done":
+            self.state = "killed"
         _note_change(self)
         return f"killed; {note}" if note else "killed"
 
     def kill(self) -> str:
-        """Stop the job and its process tree, or what an earlier stop left
-        running. Returns a human-readable outcome:
+        """Stop the job and its process tree, or what it or an earlier stop
+        left running. Returns a human-readable outcome:
         "killed", "killed; <what the tree check found>" when descendants
         survived or could not be checked, "kill FAILED - ..." when the job
         itself still runs, or "already <state>"."""
         with self._lock:
             if self.state != "running":
-                self._recount_left()
-                if self.left:
-                    return self._stop_left()
-                return f"already {self.state}"
+                return self._stop_left() if self.left else f"already {self.state}"
             # Reaped here, under the lock, so the pid cannot be recycled between
             # this check and the kill below.
             value = self._poll()
             if value is not None:
+                self._keep_left(self._find_left())
                 self._finish("done", self._result_for(value))
-                return "already finished"
+                return self._stop_left() if self.left else "already finished"
 
             # Pin the tree before reaping: descendants are unreachable from the
             # child's pid once it is reaped.
@@ -442,7 +474,6 @@ class BackgroundJob:
 
     def status(self) -> dict:
         with self._lock:
-            self._recount_left()
             return {
                 "id": self.id,
                 "kind": self.kind,
@@ -494,6 +525,8 @@ class ShellJob(BackgroundJob):
 
         from .tools.base import command_env
         env = command_env(env)
+        mark = procs.new_label()
+        procs.add_label(env, mark)
         kwargs: dict = {
             "cwd": str(cwd),
             "stdout": subprocess.PIPE,
@@ -514,6 +547,11 @@ class ShellJob(BackgroundJob):
         self._proc = procs.start(argv, purpose="coder shell", **kwargs)
         self.pid = self._proc.pid
         self._create_time = _process_create_time(self.pid)
+        # Every program the command starts carries the mark, also one whose starter
+        # has ended. A command that has ended by now is given the start of this process.
+        self._tree = procs.Descendants(
+            procs.key_of(self.pid) or (self.pid, (procs.key_of(os.getpid()) or (0, "0"))[1]),
+            label=mark)
         # (pid, create_time) of every descendant seen just before a kill. None
         # means "not looked at / could not look", which is not the same as an
         # empty list. The reason is kept alongside.
@@ -524,6 +562,18 @@ class ShellJob(BackgroundJob):
             self._start_reader(self._proc.stderr, self.stderr, "stderr"),
         ]
         self.start_watcher()
+
+    def _watch(self) -> None:
+        try:
+            super()._watch()
+        finally:
+            self._tree.close()
+
+    @property
+    def pids(self) -> list[int]:
+        """The command while it runs, then what it left running."""
+        return [self.pid] if self._proc.returncode is None else [
+            p.pid for p in self._surviving_descendants() or []]
 
     @property
     def exit_code(self) -> Optional[int]:
@@ -705,6 +755,7 @@ class ShellJob(BackgroundJob):
                     raise LookupError(f"no start identity for pid {child.pid}")
                 snapshot.append((child.pid, identity))
             self._tree_snapshot = snapshot
+            self._tree_snapshot += [p for p in self._find_left() or [] if p not in snapshot]
         except Exception as e:
             # Nothing to pin. The reason is kept so the warning names the real
             # one.
@@ -741,12 +792,32 @@ class ShellJob(BackgroundJob):
                 continue
         return alive
 
+    def _find_left(self, search: bool = True) -> Optional[list]:
+        """The programs below the command or with its label, pinned as
+        ``_tree_snapshot`` pins them. A window opened for the user is not one."""
+        try:
+            self._tree.refresh()
+            label, unread = self._tree.label, []
+            if search:
+                found, unread = procs.find_labelled({label: self._tree.root[1]}, ())
+                self._tree.adopt(found.get(label, []))
+            pinned = [(pid, instances.process_start_identity(pid))
+                      for pid, _start in self._tree.doomed() if pid != self.pid]
+        except Exception as e:
+            self._tree_unverified_reason = f"the processes could not be read: {type(e).__name__}"
+            return None
+        return [p for p in pinned if p[1] is not None] or (None if unread else [])
+
+    def _pin_left(self, found: Optional[list]) -> None:
+        # The latest look counts: a program that shows a window by now is not in it.
+        if found is not None or not self._tree_snapshot:
+            self._tree_snapshot = found
+
     def _count_left(self) -> Optional[int]:
         alive = self._surviving_descendants()
         return None if alive is None else len(alive) + (self._poll() is None)
 
     def _verify_tree_gone(self) -> Optional[str]:
-        self.left = 0
         survivors = self._surviving_descendants()
         if survivors is None:
             self.left = None
@@ -757,6 +828,7 @@ class ShellJob(BackgroundJob):
                 "would go unnoticed here")
             return f"its descendants could not be checked ({reason})"
         if not survivors:
+            self.left = 0
             return None
         # Every entry is pinned by (pid, create_time) to a process seen as our
         # own descendant, so this cannot signal a recycled pid.
@@ -773,6 +845,7 @@ class ShellJob(BackgroundJob):
             time.sleep(_POLL_INTERVAL)
             remaining = self._surviving_descendants()
             if not remaining:
+                self.left = 0
                 return None
         if remaining:
             self.left = len(remaining)
@@ -1058,6 +1131,11 @@ class JobRegistry:
             return [j for j in self._jobs.values()
                     if j.state == "running" and (kind is None or j.kind == kind)]
 
+    def active(self) -> list:
+        """The jobs whose command runs or left something running."""
+        with self._lock:
+            return [j for j in self._jobs.values() if j.active]
+
     def submit(self, factory: Callable[[], BackgroundJob], kind: str,
                owner=_ANY_OWNER) -> BackgroundJob:
         """Create and register a job of *kind*, enforcing that kind's cap and,
@@ -1203,7 +1281,7 @@ class JobRegistry:
         """
         by_kind: dict[str, list] = {}
         for job in self._jobs.values():
-            if job.state != "running":
+            if not job.active:
                 by_kind.setdefault(job.kind, []).append(job)
 
         for kind, finished in by_kind.items():
@@ -1248,7 +1326,7 @@ class JobRegistry:
 
     def remove_finished(self, select: Callable[[BackgroundJob], bool]) -> list[str]:
         """Take every job that has ended and that *select* accepts out of the
-        table. A running job, or one a stop left programs of, is never taken
+        table. A running job, or one that left programs running, is never taken
         out. Returns the ids taken out."""
         with self._lock:
             gone = [j for j in self._jobs.values()
@@ -1277,7 +1355,7 @@ class JobRegistry:
                 principal=_ANY_OWNER,
                 kind: Optional[str] = None,
                 include_kept: bool = False) -> list[tuple[str, str]]:
-        """The run of *owner* has ended: stop its running jobs that are not
+        """The run of *owner* has ended: stop its active jobs that are not
         kept. Kept jobs keep running until the server stops (shutdown_all).
         *stop* stops one job (default ``job.kill``); *principal*, when given,
         narrows it to the jobs that caller started, and *kind* to one kind of
@@ -1286,7 +1364,7 @@ class JobRegistry:
         job's outcome; the rest still stop."""
         with self._lock:
             jobs = [j for j in self._jobs.values()
-                    if j.state == "running" and j.owner == owner
+                    if j.active and j.owner == owner
                     and (include_kept or j.disposition != "keep")
                     and (kind is None or j.kind == kind)
                     and (principal is _ANY_OWNER or j.principal == principal)]
@@ -1308,7 +1386,7 @@ class JobRegistry:
         return out
 
     def shutdown_all(self) -> int:
-        """Kill every running job, kept ones included. Returns how many were
+        """Kill every active job, kept ones included. Returns how many were
         killed. Never raises.
 
         This is the atexit hook, so it is the LAST chance to say anything: a job
@@ -1318,7 +1396,7 @@ class JobRegistry:
         would report the orphan case as a clean shutdown. Failures are counted
         out and printed instead.
         """
-        running = self.running()
+        running = self.active()
         if running:
             # Each kill can take a grace period, so announce the pause.
             self._report_at_exit(
@@ -1485,10 +1563,10 @@ def terminate_all_for_exit() -> int:
 
 def exit_budget_s() -> float:
     """The seconds ending the background jobs running now can take at exit: a
-    graceful wait, then a hard one, per job."""
+    graceful wait, a hard one and a look for what it started, per job."""
     with _registry_lock:
         reg = _registry
-    return 0.0 if reg is None else len(reg.running()) * 2 * _KILL_GRACE
+    return 0.0 if reg is None else len(reg.active()) * (2 * _KILL_GRACE + procs.SCAN_LIMIT_S)
 
 
 from localm import instances as _instances  # noqa: E402

@@ -407,6 +407,7 @@ changed. To avoid doing this again every turn, shorten your copy when you see th
 | `origin` | `"tool"` or `"client"`: the user did not write this message. It is not used to look up memories, and not saved as the user's words. |
 | `user_spans` | `[[start, end], ...]`: the only parts of a mixed `user` message the user wrote. Works like `origin` for the rest. |
 | `again` | `true` on the last `user` message when it was sent before, for a reply made anew. Memory does not learn from it twice. |
+| `turns` | Names of the messages answered now, on the last `user` message. A client that stores its chats with `PUT /api/conversations/{id}` gives each `user` message there the same name as `turn`; memory then finds it in the stored chat. Up to 20 texts of letters, digits, `.`, `_` and `-`, each up to 40 characters; anything else is ignored. |
 
 ### Images and audio
 
@@ -1615,6 +1616,9 @@ is refused (`403`).
   `proposed_text`, `target_id`, `target_text`, `confidence`, `created` and `target_updated`.
 - `recall` says whether chats get the facts. That is a setting, and privacy mode has one of its own. `limit` is the number of characters
   a fact can have.
+- `learning` in the list says what this memory learns from by itself: `logs` (all that is said to this server) or `saved` (the owner's
+  saved chats, the terminal and the coder). Or why it does not: `not_kept` (what this key says is not kept for it), `recall_off`,
+  `grow_off` or `privacy`.
 - `embedder_missing` in the list names an embedding model that is not installed. `embedder_bytes` is its size, and `embedder_partial` how
   many bytes of it a stopped download has left.
 - `POST /consolidate` with `messages` leaves out what LocaLM has already learned from. When nothing is left, `status` is `ask`. Send

@@ -28,6 +28,7 @@ import time
 from collections.abc import Sequence
 from typing import Any, NamedTuple, Optional
 
+from localm import gpu_choice
 from localm.debuglog import logger
 
 HF_API = "https://huggingface.co"
@@ -3193,6 +3194,30 @@ def _llama_visible_devices(devices: list) -> list:
     if not gpus:
         return list(devices)
     return [{**d, "index": i} for i, d in enumerate(gpus)]
+
+
+def _cards_by_number() -> Optional[dict]:
+    """``{number: name}`` of the cards in the numbers the settings use, None when they
+    cannot be told now. Asks the driver or the runtime."""
+    from localm.runtime_choice import short_card
+    if _native_gpu_index_space_is_opaque():
+        gpus = native_gpu_devices()
+    else:
+        gpus, status = list_gpus(return_status=True, wait_for_inflight=True)
+        if status != GPU_PROBE_OK or any(map(_own_numbering, gpus)):
+            gpus = None
+    return {g["index"]: short_card(str(g.get("name") or "")) for g in gpus} if gpus else None
+
+
+def settle_gpu_choice() -> None:
+    """:func:`localm.gpu_choice.settle` with this PC's cards and runtime. Can take seconds."""
+    gpu_choice.settle(_cards_by_number, _native_backend_ggml_names())
+
+
+def gpu_choice_lines() -> list:
+    """What a terminal says about GPU numbers that changed, once (:func:`settle_gpu_choice`)."""
+    settle_gpu_choice()
+    return gpu_choice.lines()
 
 
 def native_gpu_devices() -> Optional[list]:

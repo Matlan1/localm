@@ -171,8 +171,9 @@ In privacy mode none of these are written, and:
 
 LocaLM cannot remove what the operating system records about started programs.
 
-In every mode, LocaLM ends programs that the agent's [MCP servers](mcp.md#give-the-coding-agent-more-tools) left
-running. To find them, it reads the environment variable `STARTED_BY_LOCALM` of your programs that started after those servers.
+In every mode, LocaLM ends programs that the agent's [MCP servers](mcp.md#give-the-coding-agent-more-tools) and
+[background jobs](coder.md#background-jobs) left running. To find them, it reads the environment variable `STARTED_BY_LOCALM` of your
+programs that started after those servers and jobs.
 Nothing it reads is kept.
 
 ### Which mode applies to a request

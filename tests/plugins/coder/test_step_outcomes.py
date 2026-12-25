@@ -46,7 +46,7 @@ def _call(name, **args):
 def _agent(cwd, events, **kw):
     (cwd / "a.txt").write_text("one\ntwo\n", encoding="utf-8")
     (cwd / "b.txt").write_text("one\n", encoding="utf-8")
-    (cwd / "m.py").write_text("def f():\n    return 1\n\n\ndef g():\n    return 2\n",
+    (cwd / "m.py").write_text("def fun():\n    return 1\n\n\ndef g():\n    return 2\n",
                               encoding="utf-8")
     with patch("localm.plugins.coder.agent.ProjectMap") as PM, \
          patch("localm.plugins.coder.agent.make_audit_log"), \
@@ -383,7 +383,7 @@ def test_a_change_tool_that_reports_success_without_a_change_changed_nothing(tmp
 def test_a_warning_after_a_change_has_a_code(tmp_path):
     end = _end(tmp_path, _call("write_file", path="new.py", content="def f(:\n"))
     assert (end["outcome"], [w["code"] for w in end["warnings"]]) == ("done", ["syntax_error"])
-    gone = "def f():\n    return 1\n\n\n"
+    gone = "def fun():\n    return 1\n\n\n"
     end = _end(tmp_path, _call("edit_file", path="m.py", old=gone, new=""))
     assert [w["code"] for w in end["warnings"]] == ["definition_gone"]
 

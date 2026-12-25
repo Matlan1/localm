@@ -1273,13 +1273,13 @@ def _say_unused_card(console, self_host: str, port: int, stopped: threading.Even
     import socket
 
     def look() -> None:
-        from localm.discover import left_out_sentences
+        from localm.discover import gpu_choice_lines, left_out_sentences
         while not stopped.wait(0.25):
             try:
                 socket.create_connection((self_host, port), 0.5).close()
             except OSError:
                 continue
-            for lines in (card_fit.notice, left_out_sentences):
+            for lines in (card_fit.notice, gpu_choice_lines, left_out_sentences):
                 for line in lines():
                     console.print(line, style="yellow", markup=False)
             return

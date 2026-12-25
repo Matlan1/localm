@@ -31,6 +31,7 @@ from typing import Optional
 import click
 
 from ..display import console, print_info, print_warning, safe_markup
+from ..jobs_run import runs
 
 _JOB_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 _LOG_CHARS = 64_000
@@ -142,7 +143,7 @@ def _find(job_id: str, port: Optional[int]):
 
 def _state(rec: dict) -> str:
     state = str(rec.get("state") or "")
-    if state == "running":
+    if runs(rec):
         return "kept" if rec.get("disposition") == "keep" else "running"
     code = (rec.get("result") or {}).get("exit_code") if isinstance(rec.get("result"), dict) else None
     if state == "done" and code is not None:
@@ -154,7 +155,7 @@ def _age(rec: dict) -> str:
     started = rec.get("started_at")
     if not isinstance(started, (int, float)) or not started:
         return "?"
-    end = (time.time() if rec.get("state") == "running"
+    end = (time.time() if runs(rec)
            else rec.get("finished_at") or time.time())
     seconds = max(0.0, end - started)
     if seconds < 120:
@@ -165,7 +166,7 @@ def _age(rec: dict) -> str:
 
 
 def _order(rec: dict) -> tuple:
-    running = rec.get("state") == "running"
+    running = runs(rec)
     kept = running and rec.get("disposition") == "keep"
     return (0 if kept else 1 if running else 2, rec.get("started_at") or 0.0)
 
@@ -253,7 +254,7 @@ def list_cmd(as_json, port):
             table.add_column(column, overflow="fold")
         for rec in rows:
             urls = ", ".join(str(p.get("url")) for p in rec.get("ports") or []
-                             if isinstance(p, dict)) if rec.get("state") == "running" else ""
+                             if isinstance(p, dict)) if runs(rec) else ""
             run = str(rec.get("run_label") or rec.get("owner") or "")[:32]
             state = _state(rec)
             if rec.get("error") and rec.get("state") in ("unreadable", "failed"):
@@ -314,7 +315,7 @@ def stop_cmd(job_id, all_kept, all_jobs, port):
             failed = True
             continue
         for rec in records:
-            if rec.get("state") != "running" or (
+            if not runs(rec) or (
                     all_kept and rec.get("disposition") != "keep"):
                 continue
             count += 1
@@ -334,7 +335,7 @@ def stop_cmd(job_id, all_kept, all_jobs, port):
 
 def _set(job_id: str, port: Optional[int], disposition: str) -> None:
     server, job = _find(_check_id(job_id), port)
-    if job.state != "running":
+    if not runs(job.status()):
         print_warning(f"{job_id} is not running ({job.state}).")
         sys.exit(1)
     try:

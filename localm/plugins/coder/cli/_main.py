@@ -404,9 +404,9 @@ def main(
     # episodic recall uses) go to the debug log, not into the session.
     from localm.debuglog import native_console_paused
     click.get_current_context().with_resource(native_console_paused())
-    from localm import card_fit
+    from localm import card_fit, discover
     click.get_current_context().call_on_close(
-        card_fit.look(lambda text: click.echo(text, err=True)))
+        card_fit.look(lambda text: click.echo(text, err=True), discover.gpu_choice_lines))
 
     if output_format == "jsonl" and not task:
         click.echo("--output-format jsonl needs a TASK to run.", err=True)

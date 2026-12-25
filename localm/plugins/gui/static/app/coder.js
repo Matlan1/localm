@@ -873,7 +873,7 @@ function renderLiveBlock(s) {
 
 // The bracketed lines the harness appends to a run's final text.
 const FINAL_NOTE_RE =
-  /(?<=^|\n)\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*|(?:tests fail|not finished|tool use not achieved|the tests did not finish|failed and is no longer there|your check|the reviewer only saw|cut off)[: ][^\n]*|the answer (?:is cut off|was held back|broke off)[^\]]*|there is no final answer|refused edits were never made[^\n]*|no scheduled job was set up|no file changed, although the task asks for a change)\]$/;
+  /(?<=^|\n)\[(?:max_turns=\d+ reached|turn limit: [^\]]*|stopped by user at the turn limit [^\]]*|session record: [^\]]*|unverified code: [^\]]*|refused, not run: [^\]]*|(?:tests fail|not finished|tool use not achieved|the tests did not finish|failed and is no longer there|your check|the reviewer only saw|cut off)[: ][^\n]*|the answer (?:is cut off|was held back|broke off)[^\]]*|there is no final answer|refused edits were never made[^\n]*|a name that was taken away still stands at[^\n]*|no scheduled job was set up|no file changed, although the task asks for a change)\]$/;
 
 /** The final text without the harness's trailing bracketed lines
  *  ("[max_turns=40 reached]", "[session record: ...]"), and those lines apart. */
@@ -898,7 +898,7 @@ function fewNames(names, marks = []) {
 /** The last line of a task from its *final* event: the name of its icon (or ""), how it
  *  ended and what about the tests, and the details. */
 export function finalLine(ev) {
-  const { red = [], cut, gone = [], weaker = [], passed, why, answer, left = [], no_job: noJob } = ev.tests || {};
+  const { red = [], cut, gone = [], weaker = [], passed, why, answer, left = [], named = [], no_job: noJob } = ev.tests || {};
   const parts = [];
   if (red.length) {
     const marks = red.flatMap((r) => {
@@ -919,12 +919,13 @@ export function finalLine(ev) {
   }
   if (left.length) parts.push(t("coder.final.left", { places: fewNames(left) }));
   if (noJob) parts.push(t("coder.final.noJob"));
+  if (named.length) parts.push(t("coder.final.named", { places: fewNames(named) }));
   if (answer) parts.push(t(answer === "empty" ? "coder.final.noAnswer" : "coder.final.answerBroke"));
   if (ev.end !== "tests fail" || !parts.length) parts.unshift(t(ev.ok ? "coder.final.taskFinished" : "coder.final.taskEnded"));
   const title = parts.join(", ");
   const details = [tn("coder.final.turnsTokens", ev.turns, { turns: ev.turns, tokens: ev.total_tokens })];
   if (ev.changed_files?.length) details.unshift(t("coder.final.changed", { files: fewNames(ev.changed_files) }));
-  const unsure = !ev.ok || cut || answer || left.length || noJob || gone.length || weaker.length || (why && !passed);
+  const unsure = !ev.ok || cut || answer || left.length || named.length || noJob || gone.length || weaker.length || (why && !passed);
   return { icon: red.length ? "close" : unsure ? "warning" : passed ? "check" : "",
            title: title[0].toUpperCase() + title.slice(1), details: details.join(" · ") };
 }
@@ -3919,6 +3920,9 @@ export async function coderJobAction(id, action, scope = "job") {
   return data;
 }
 
+/** Whether the command of a job runs, or a program it started before it ended. */
+const jobRuns = (job) => job.state === "running" || (job.state === "done" && job.left > 0);
+
 /** The addresses a job listens on, as links. Only http(s) URLs are linked. */
 function jobAddresses(job) {
   const box = el("span", "job-addresses");
@@ -3972,13 +3976,13 @@ function jobNotice(job, { ev = null, onDone = null, closed = () => false } = {})
   let again = false;
 
   const draw = () => {
-    const running = job.state === "running";
+    const running = jobRuns(job);
     const kept = running && job.disposition === "keep";
     const left = running || job.left === undefined ? 0 : job.left;
     const agent = job.kind === "agent";
     const stopped = job.state === "killed" || (job.state === "failed" && !agent);
     const state = running ? (refused ? "refused" : kept ? "kept" : "running")
-      : left !== 0 ? "left" : stopped ? "stopped" : "ended";
+      : left || (stopped && left === null) ? "left" : stopped ? "stopped" : "ended";
     const chosen = running && choice === (kept ? "keep" : "stop");
     const res = job.result || {};
     const facts = [];
@@ -3997,7 +4001,8 @@ function jobNotice(job, { ev = null, onDone = null, closed = () => false } = {})
     else if (kept) facts.push(t("coder.jobs.untilStop"));
     else if (running) facts.push(t("coder.jobs.withSession"));
     if (chosen && !kept) facts.push(t(`coder.jobs.choice.${level}`));
-    if (state === "left") facts.push(left === null ? t("coder.jobs.leftUnknown") : tn("coder.jobs.left", left));
+    if (left === null) facts.push(t("coder.jobs.leftUnknown"));
+    else if (state === "left") facts.push(tn("coder.jobs.left", left));
     if (state === "ended" && res.exit_code) facts.push(t("coder.bg.exitCode", { code: res.exit_code }));
     if (remembered) facts.push(remembered);
     if (agent) {
@@ -4063,7 +4068,7 @@ function jobNotice(job, { ev = null, onDone = null, closed = () => false } = {})
       else {
         refused = r.status === 403;
         if (r.status === 404) {
-          job = { ...job, state: job.state === "running" ? "done" : job.state, left: job.left ? null : 0 };
+          job = { ...job, state: job.state === "running" ? "done" : job.state, left: job.left && !jobRuns(job) ? null : 0 };
         }
         else if (now && now.id === job.id) job = now;
         draw();
@@ -4325,8 +4330,8 @@ export async function openBackgroundModal(s = activeSession()) {
   openModal(t("coder.bg.modalTitle", { label: sessionLabel(s.info) }), (body) => {
     _bindModalToSession(body, s);
     const jobs = data.jobs || [];
-    const running = jobs.filter((j) => j.state === "running");
-    const done = jobs.filter((j) => j.state !== "running");
+    const running = jobs.filter(jobRuns);
+    const done = jobs.filter((j) => !jobRuns(j));
 
     if (!jobs.length) {
       // "none yet" and "this session can never have any" are different answers
