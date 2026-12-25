@@ -3234,6 +3234,7 @@ export function renderIntegrity(state) {
   const rtFiles = r && r.available && r.runtime
     && ((r.runtime.differ || []).length + (r.runtime.missing || []).length) > 0;
   if ($("integrity-repair")) $("integrity-repair").hidden = !(releaseFiles || rtFiles);
+  if ($("integrity-repair-stops")) $("integrity-repair-stops").hidden = !rtFiles;
   if ($("integrity-keep")) $("integrity-keep").hidden = !releaseFiles;
   return differs;
 }

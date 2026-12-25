@@ -4489,6 +4489,7 @@ export const I18N_EN = {
   "settings.integrity.checkButton": "Check now",
   "settings.integrity.fullButton": "Check every file in full",
   "settings.integrity.repairButton": "Repair",
+  "settings.integrity.repairStops": "A reply that is being written right now stops.",
   "settings.integrity.keepButton": "Keep my changes",
   "settings.integrity.saveButton": "Save integrity settings",
   "settings.integrity.repairing": "Fetching the signed release and repairing...",
@@ -4578,7 +4579,7 @@ export const I18N_EN = {
   "settings.runtime.reason.processor": "runs on the processor only",
   "settings.runtime.reason.no-card": "no graphics card found; runs on the processor",
   "settings.runtime.backendHelp":
-    "Which prebuilt to install. The button below downloads it, tests it and then replaces the installed one; running replies are finished first. If your pick does not work here, the installed one stays. A reply running in another LocaLM breaks off.",
+    "Which prebuilt to install. The button below downloads it, tests it and then replaces the installed one; running replies are finished first. If your pick does not work here, the installed one stays. A reply that another LocaLM is writing right now stops.",
   "settings.runtime.backendHelp.short": "Which engine to use; a change downloads it again.",
   "settings.runtime.buildLabel": "Build",
   "settings.runtime.tagPlaceholder": "blank = the build that applies now",
