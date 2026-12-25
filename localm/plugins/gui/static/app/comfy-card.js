@@ -139,7 +139,7 @@ export function createComfyCard(media, log, again = null) {
     }
     if (!mayDo("settings")) say("loadNotice.askOwner");
     card.append(warning, actions);
-    const lines = !noStart ? [[found.holder, found.pid].filter(Boolean).join(", "), pageText(found.detail)].filter(Boolean)
+    const lines = !noStart ? [[found.holder, found.pid && `PID ${found.pid}`].filter(Boolean).join(", "), pageText(found.detail)].filter(Boolean)
       : [t("comfyCard.asked", { url: found.api_url }), ...(mayDo("settings")
         ? [t("comfyCard.files", { files: found.starters.join(", ") }), t("comfyCard.elsewhere")] : [])];
     if (!lines.length) return;

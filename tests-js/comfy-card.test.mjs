@@ -79,6 +79,8 @@ test("each reason has its sentence and only the buttons that help", async () => 
   }
   await p.show({ reason: "ended", code: 3, detail: "no module" });
   assert.equal(p.card().querySelector("details div").textContent, "no module");
+  await p.show({ reason: "held", holder: "python.exe", pid: 7 });
+  assert.equal(p.card().querySelector("details div").textContent, "python.exe, PID 7");
   assert.equal(p.window.document.querySelectorAll(".comfy-card").length, 1);
 });
 
