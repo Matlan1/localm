@@ -571,9 +571,14 @@ def _home(home=None) -> Path:
     return home_dir()
 
 
+def _sdcpp():
+    """The module that installs the runtimes for pictures."""
+    from localm.media.sdcpp import runtime
+    return runtime
+
+
 def _platform() -> Optional[str]:
-    from localm.media.sdcpp.runtime import platform_key
-    return platform_key()
+    return _sdcpp().platform_key()
 
 
 def _read_json(path: Path) -> Optional[dict]:
@@ -664,11 +669,6 @@ def _plan_tagged(name: str, staged: Optional[dict], installed_pin: Optional[dict
                      + "; ".join(skipped))
     out["note"] = "; ".join(notes)
     return out
-
-
-def _sdcpp_failed(folder: Path, tag: str) -> bool:
-    from localm.media.sdcpp import runtime
-    return runtime.failed_before(folder, tag) is not None
 
 
 def _git_head(root: Path) -> Optional[str]:
@@ -986,7 +986,7 @@ def plan(staged_root, installed_root, *, home=None, deep: bool = True,
         "pytorch": lambda: _plan_torch(staged_root, installed_root, deep, new_maker),
         "sdcpp": lambda: _plan_tagged(
             "sdcpp", staged["sdcpp"], installed["sdcpp"], home / "runtimes" / "sdcpp",
-            _SDCPP_MARKER, "backend", plat, failed=_sdcpp_failed),
+            _SDCPP_MARKER, "backend", plat, failed=_sdcpp().failed_before),
         "koboldcpp": lambda: _plan_tagged(
             "koboldcpp", staged["koboldcpp"], installed["koboldcpp"],
             home / "runtimes" / "koboldcpp", _KOBOLD_MARKER, "build", plat),
