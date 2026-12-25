@@ -5910,6 +5910,7 @@ export const I18N_EN = {
   "comfyCard.asked": "LocaLM asked at {url} and received no answer.",
   "comfyCard.files": "LocaLM looks for these files in the ComfyUI folder: {files}. For another start file, use \"ComfyUI launch command\" in Settings > Media.",
   "comfyCard.elsewhere": "If ComfyUI runs on another computer, enter its address as \"ComfyUI API URL\" in Settings > Media.",
+  "chat.modelPreparingBanner": "Loading {model}. On this card the first load after an installation or an update takes longer, because the NVIDIA driver prepares the runtime for it.",
   "chat.modelLoadingBanner": "Loading {model}. A large model can take a while to load.",
   "chat.modelConvertingBanner": "Converting {model} ({pct}%). llama.cpp cannot read its weight format; the weights keep their exact values.",
   "chat.usage.firstToken": "first token after {ms} ms",
