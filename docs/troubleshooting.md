@@ -89,7 +89,7 @@ localm setup-llama --backend vulkan
 | `the model is newer than the runtime` | [Update LocaLM](updating.md). |
 | `llama.cpp could not load this model` | The file may be damaged. Remove the model and download it again. |
 | `the context did not fit` | Choose a smaller context window under **Settings > Model**. |
-| The whole desktop freezes while a large model loads | Turn on **Keep host weights unpinned** under **Settings > Model**. Long prompts are then read more slowly. See [model tuning](model-tuning.md). |
+| The whole desktop freezes while a large model loads | Turn on **Prevent freezing while large models load** under **Settings > Model**. Long prompts are then read more slowly. See [model tuning](model-tuning.md). |
 
 ### "does not fit" when you load a model
 

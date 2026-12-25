@@ -105,7 +105,7 @@ test("the hint LEADS with the exact file when the workflow's own file is registe
     registry_models: {},
   });
   const hint = box.querySelector(".comfy-model-registry-hint");
-  assert.match(hint.textContent, /ae\.safetensors IS registered/);
+  assert.match(hint.textContent, /ae\.safetensors is in LocaLM/);
   assert.match(hint.textContent, /the-ae/, "names the registry entry to look for");
   assert.ok(!/my_own_vae/.test(hint.textContent),
     "the exact match is the message; the also-rans would only dilute it");
@@ -138,7 +138,7 @@ test("a REQUIRED role the active workflow has no slot for is called out", async 
   });
   const notes = [...box.querySelectorAll(".comfy-model-missing")]
     .map((n) => n.textContent).join(" ");
-  assert.match(notes, /no slot for: VAE/);
+  assert.match(notes, /uses no model for: VAE/);
 });
 
 test("an OPTIONAL role with no slot is not reported as a problem", async () => {
@@ -173,7 +173,7 @@ test("an unreachable ComfyUI still lists the roles and what is registered", asyn
   assert.match(text, /not running/, "the honest unreachable message stays");
   assert.match(text, /Diffusion model \(UNet\)/, "the workflow's needs are named");
   assert.match(text, /flux-q8/, "a registered model that could fill it is shown");
-  assert.match(text, /none registered in localm/,
+  assert.match(text, /none that fits in LocaLM/,
     "and a role with nothing registered says so, rather than showing blank");
   assert.ok(!box.querySelector(".comfy-model-select"),
     "still no dropdowns - nothing may be picked without ComfyUI");

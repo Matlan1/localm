@@ -159,8 +159,8 @@ describe the task. It asks before it changes a file or runs a command, unless yo
 ## Models
 
 - **Find models** searches Hugging Face or CivitAI. A mark shows whether a file fits your graphics card.
-- **Add a model** downloads by name or link, or adds a file you already have. **Curated shortcuts** lists good first models.
-- **Registered models** is your own list. Load, rename, inspect or remove models here.
+- **Add a model** downloads by name or link, or adds a file you already have. **Recommended models** lists good first models.
+- **My models** is your own list. Load, rename, inspect or remove models here.
 - **Interrupted downloads** appears when a download did not finish. **Resume** continues it.
 
 [Managing models](managing-models.md) explains each step.

@@ -239,7 +239,7 @@ test("the picker shows a set high-noise model as its own line, with the preview'
   const mount = $("img-native-models");
   const line = mount.querySelector(".native-high-noise");
   assert.ok(line, "a line for the high-noise model");
-  assert.equal(line.textContent, "High-noise model: Wan-HighNoise (runs the first steps)");
+  assert.equal(line.textContent, "Extra model for the first steps (high noise): Wan-HighNoise");
   assert.match(mount.textContent, /They look swapped\./);
   assert.equal(mount.querySelector("select[data-slot='high_noise_model']"), null);
 });

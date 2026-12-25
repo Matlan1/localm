@@ -3263,7 +3263,7 @@ export function askReasonText({ askReason, askFacts } = {}) {
   const { fit, evicts, layers, gb } = askFacts || {};
   const why = [];
   if (evicts && evicts.length) {
-    why.push(t("chat.routed.ask.unloads", { names: evicts.map((n) => `'${n}'`).join(", ") }));
+    why.push(t("chat.routed.ask.unloads", { names: evicts.map((n) => t("common.quotedName", { name: n })).join(", ") }));
   }
   if (fit === "disk") {
     why.push(gb ? t("chat.routed.ask.diskSized", { gb: gb.toLocaleString(currentLanguage()) })

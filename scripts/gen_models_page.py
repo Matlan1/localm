@@ -65,7 +65,7 @@ TYPE_TEXT = {
     "decision": "Decision models: answer a typed question with option probabilities "
                 "(for example Perplexity pplx-decider). LocaLM cannot run them.",
     "tts": "Text to speech models.",
-    "diffusion-unet": "Image and video generation checkpoints and diffusion models.",
+    "diffusion-unet": "Image, video and music generation checkpoints and diffusion models.",
     "text-encoder": "Text encoders used by image, video and music models.",
     "vae": "VAEs that turn image, video or music latents into output.",
     "lora": "LoRA adapters: GGUF adapters for language models, and LoRA files for image and video "

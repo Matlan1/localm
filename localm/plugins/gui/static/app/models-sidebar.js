@@ -2025,7 +2025,7 @@ async function _postLoad(model, force, asChat = false, activate = true, keepOthe
 function _unloadNames(data) {
   const busy = Array.isArray(data.busy) ? data.busy : [];
   const names = (Array.isArray(data.unloaded) ? data.unloaded : []).map(
-    (n) => (busy.includes(n) ? t("models.switch.busyModel", { model: n }) : `'${n}'`));
+    (n) => (busy.includes(n) ? t("models.switch.busyModel", { model: n }) : t("common.quotedName", { name: n })));
   if (data.unloads_shared) names.push(t("models.switch.sharedModels"));
   if (data.unloads_peers) names.push(t("models.switch.peerModels"));
   for (const p of Array.isArray(data.peers) ? data.peers : []) {

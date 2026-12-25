@@ -13,7 +13,7 @@ const SCHEMA = {
       group: "Engine", owner: "core", min: 512, step: 512, default: 4096 },
     { key: "require_auth", widget: "toggle", label: "Require an API key",
       help: "", group: "Security", owner: "core", default: false },
-    { key: "user_name", widget: "hidden", label: "Your name", help: "",
+    { key: "user_name", widget: "hidden", label: "My name", help: "",
       group: "Chat", owner: "chat", default: "" },
     { key: "user_avatar", widget: "hidden", label: "user_avatar", help: "",
       group: "Chat", owner: "chat", default: "" },

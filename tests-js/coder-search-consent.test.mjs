@@ -42,7 +42,7 @@ test("the card says who gets the words and offers three answers", () => {
   assert.deepEqual(said, [
     "Your search words leave this computer and go to Parallel. " +
       "If it does not answer: Keenable, Exa or You.com, last Wikipedia.",
-    "These companies keep them and may use them to train AI. " +
+    "These companies keep your search words and may use them to train AI. " +
       "Keenable is for personal use only.",
     "Your choice is kept, also for scheduled jobs and connected apps. " +
       "Change it any time in Settings.",

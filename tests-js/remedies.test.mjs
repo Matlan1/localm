@@ -336,7 +336,7 @@ const SAID = [
   ["needs a VAE (download it with 'localm pull owner/repo:ae.gguf --type vae --sha256 ab'); a text encoder (set it in Settings)",
     "needs a VAE (Add owner/repo:ae.gguf on the Models page, under \"Add a model\"); a text encoder (set it in Settings)"],
   ["'m' is a llm model. Choose an embedding model, or if it is one, run 'localm set-type m embedding' first.",
-    "'m' is a llm model. Choose an embedding model. To use it as embedding, choose that in the Role column of m on the Models page."],
+    "'m' is a llm model. Choose an embedding model. To use it as embedding, choose that in the Type column of m on the Models page."],
   ["The 'x' is over the limit. Change 'MoE' in Settings > Media (or run: localm config comfy_launch_timeout 600). See the log.",
     "The 'x' is over the limit. Change 'MoE' in Settings > Media. See the log."],
   ["Install it with: pip install \"localm[rag]\" (or: pip install pypdf)",
@@ -346,7 +346,7 @@ const SAID = [
   ["Speech-to-text needs a package. Install it with: pip install \"localm[voice]\" (worker import failed: no module)",
     "Speech-to-text needs a package. Press \"Install dependencies\" beside voice on the Plugins page. No module."],
   ["'m' is a model of unknown type that no chat backend can load. Set its type with 'localm set-type m <type>'.",
-    "LocaLM does not know what kind of model m is, so it cannot chat with it. Choose its role in the Role column of m on the Models page."],
+    "LocaLM does not know what kind of model m is, so it cannot chat with it. Choose its type in the Type column of m on the Models page."],
   ["  - Keep MoE experts in system RAM:  localm config n_cpu_moe 12\n  - Run on the CPU",
     "  - Keep MoE experts in system RAM. Set \"MoE expert layers on CPU\" to 12 in Settings > Model.\n  - Run on the CPU"],
 ];

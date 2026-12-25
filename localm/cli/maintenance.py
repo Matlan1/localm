@@ -581,7 +581,7 @@ def feedback_cmd(message: str, suggestion: bool, send: bool, send_anyway: bool,
     text = bugreport.feedback_text(message)
     if interactive and not text:
         text = bugreport.feedback_text(click.prompt(
-            "Your suggestion" if suggestion else "Your feedback", default="", show_default=False))
+            "My suggestion" if suggestion else "My feedback", default="", show_default=False))
     if not text:
         console.print("[yellow]Write something first (-m, or answer the prompt).[/yellow]")
         sys.exit(1)

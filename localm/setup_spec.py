@@ -216,10 +216,10 @@ OWN_LABEL = "I will build or provide my own (skip the download)"
 OWN_INSTALLED = "own-build"
 OWN_INSTALLED_LABEL = "your own build; it stays as it is, nothing is downloaded"
 #: The marks behind an entry, in the order they are written.
-CHOSEN, INSTALLED, RECOMMENDED = "your earlier choice", "installed", "recommended"
+CHOSEN, INSTALLED, RECOMMENDED = "my earlier choice", "installed", "recommended"
 
-CARD_LINE = "Your graphics card: {card}"
-CARDS_LINE = "Your graphics cards: {card}"
+CARD_LINE = "My graphics card: {card}"
+CARDS_LINE = "My graphics cards: {card}"
 RUNS_HEADING = "Runs on this PC:"
 OTHER_HEADING = "For other hardware:"
 UNREAD_LINE = "LocaLM could not read your graphics card. Pick the build that fits it:"
@@ -266,7 +266,7 @@ REASONS = {
     "no-card": "no graphics card found; runs on the processor",
 }
 FOUND_SUFFIX = "; found: {found}"
-CPU_CHOSEN = "your choice: runs on the processor only"
+CPU_CHOSEN = "my choice: runs on the processor only"
 NO_CARD_NAME = "graphics card"
 UNNAMED_CARD = "{maker} graphics chip"
 

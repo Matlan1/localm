@@ -275,15 +275,15 @@ CORE_FIELDS: list = [
                  "needed, before a whole layer moves to the CPU.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=0, max=999, tier=Tier.CONFIG_WRITE),
     SettingField("ctx_reserve", Widget.NUMBER, "Context window (minimum)",
-                 "Every load keeps a window of at least this many tokens usable. "
-                 "MoE models keep more experts in system RAM to hold it on the GPU; "
-                 "the coding agent asks for 32768.",
+                 "Every load keeps a window of at least this many tokens usable, as far as "
+                 "the model and the maximum allow. MoE models keep more experts in system RAM "
+                 "for it; the coding agent asks for 32768.",
                  group="Engine", applies=Applies.NEXT_LOAD, min=0, max=1048576,
                  step=1024, tier=Tier.CONFIG_WRITE),
     SettingField("unload_for_room", Widget.SELECT, "Unload other models to make room",
-                 "When a new model needs VRAM that idle models of this instance hold. If they "
-                 "stay, the new one is slower; a manual switch asks. Another instance's model is "
-                 "only unloaded after asking.",
+                 "For when a new model needs VRAM that idle models of this instance hold. If "
+                 "they stay, the new one is slower. Unless this is Always, a manual switch asks. "
+                 "Another instance's model always asks first.",
                  group="Engine", applies=Applies.LIVE,
                  options=["always", "ask", "never"], tier=Tier.CONFIG_WRITE),
     SettingField("moe_cache_mib", Widget.NUMBER, "MoE expert GPU cache (MB)",
@@ -293,8 +293,8 @@ CORE_FIELDS: list = [
                  group="Engine", applies=Applies.NEXT_LOAD, min=0, max=262144, tier=Tier.CONFIG_WRITE),
     SettingField("use_mmap", Widget.SELECT, "Memory-map model files",
                  "On: the model runs from the disk instead of being read into memory first. "
-                 "Automatic: only when it may not fit in the free RAM, with a warning when parts "
-                 "on the CPU then run at disk speed.",
+                 "Automatic: when part of it runs on the CPU, or when it may not fit in RAM. "
+                 "LocaLM warns when that makes it slow.",
                  group="Engine", applies=Applies.NEXT_LOAD,
                  options=["auto", "on", "off"], tier=Tier.CONFIG_WRITE),
     SettingField("kv_cache_type", Widget.SELECT, "KV cache type",
@@ -309,7 +309,7 @@ CORE_FIELDS: list = [
                  "still loads instead of being refused. An explicit value is kept.",
                  group="Engine", applies=Applies.NEXT_LOAD, tier=Tier.CONFIG_WRITE),
     SettingField("gguf_unpin_host_weights", Widget.TOGGLE,
-                 "Keep host weights unpinned",
+                 "Prevent freezing while large models load",
                  "Stops the GPU driver pinning host-held weights. Turn on if "
                  "loading a large model freezes the desktop. Prompts are then "
                  "read several times slower; replies stay as fast (see the GPU "
@@ -358,7 +358,7 @@ CORE_FIELDS: list = [
     # VRAM reserved beyond model weights for the KV cache's compute buffers and
     # llama.cpp's graph/scratch allocations, deducted before GPU layers or
     # context are auto-sized.
-    SettingField("vram_overhead_mb", Widget.NUMBER, "Reserved VRAM overhead (MB)",
+    SettingField("vram_overhead_mb", Widget.NUMBER, "VRAM kept free (MB)",
                  "Lowering this risks a native crash or GPU driver hang, not just "
                  "a slower load: it is VRAM the loader genuinely needs for the KV "
                  "cache and llama.cpp's scratch buffers.",
@@ -597,7 +597,7 @@ CORE_FIELDS: list = [
                  "Thinking models need plenty of room. 0 = unlimited.",
                  group="Chat", owner="chat", min=0, step=1, tier=Tier.CONFIG_WRITE),
     SettingField("chat_tool_grammar", Widget.TOGGLE,
-                 "Grammar-constrain chat tool calls",
+                 "Keep tool calls in the chat correctly formatted",
                  "Once the model starts a <tool_call> (the web search/fetch tool), "
                  "force it to be valid tool-call JSON (lazy GBNF grammar; local "
                  "grammar-capable backends only). Free text and thinking are "
@@ -619,7 +619,7 @@ CORE_FIELDS: list = [
                  group="Chat", owner="chat", applies=Applies.LIVE, tier=Tier.CONFIG_WRITE),
     # HIDDEN: the Settings > Model > Avatars panel renders these with its own
     # upload/emoji picker, not a generic text box - see settings.js.
-    SettingField("user_avatar", Widget.HIDDEN, "Your icon",
+    SettingField("user_avatar", Widget.HIDDEN, "My icon",
                  "An emoji or a small uploaded image shown next to your own "
                  "messages. Blank shows nothing.",
                  group="Chat", owner="chat", applies=Applies.LIVE, tier=Tier.CONFIG_WRITE),
@@ -627,7 +627,7 @@ CORE_FIELDS: list = [
     # generic text box - see settings.js buildAvatarsSection. A general display
     # name (not avatar-specific): it also doubles as the future per-user name
     # once multi-user support lands.
-    SettingField("user_name", Widget.HIDDEN, "Your name",
+    SettingField("user_name", Widget.HIDDEN, "My name",
                  "Shown next to your messages instead of \"You\". Blank keeps "
                  "the default.",
                  group="Chat", owner="chat", applies=Applies.LIVE, tier=Tier.CONFIG_WRITE),
