@@ -555,7 +555,7 @@ def test_the_list_of_what_to_read_holds_no_text_and_says_what_falls_out_unread(p
     _learn()
     page.save("c1", *(f"Message {n} about nothing." for n in range(4)))
     body = position._noted_file(plug._chat_store(None).path).read_text(encoding="utf-8")
-    assert list(json.loads(body)) == ["t3", "t4", "t5"] and "nurse" not in body
+    assert list(json.loads(body)) == ["t3", "t4", "t5", position._MORE] and "nurse" not in body
     assert sum("too long ago" in r.getMessage() for r in caplog.records) == 1        # t2; t1 was read
 
 
@@ -617,7 +617,7 @@ def test_a_chat_without_a_usable_summary_is_not_asked_for_again_and_again(page, 
     def model(prompt):
         if '"facts"' in prompt:
             return '{"facts": []}'
-        calls.append(1)
+        calls.append("Danube" in prompt)
         if answer == "fail":
             raise ConsolidationModelError("no")
         return answer
@@ -627,7 +627,7 @@ def test_a_chat_without_a_usable_summary_is_not_asked_for_again_and_again(page, 
     for n in range(5):
         page.save("other", f"Number {n}.")                          # the model answers something each time
         _learn(model)
-    assert len(calls) == asked
+    assert calls.count(True) == asked, calls
 
 
 def test_what_is_learned_from_is_said(page, modes, monkeypatch, caplog):
