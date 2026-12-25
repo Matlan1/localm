@@ -140,7 +140,7 @@ def test_an_index_that_names_the_folders_own_files_still_counts(tmp_path, method
 
 def test_an_old_exl2_upload_that_declares_nothing_is_known_by_its_tensors(tmp_path, monkeypatch):
     weights = ("output-00001-of-00002.safetensors", "output-00002-of-00002.safetensors")
-    for file, layer in zip(weights, ("model.layers.0.block_sparse_moe.experts.0.w1", "lm_head")):
+    for file, layer in zip(weights, ("model.layers.0.block_sparse_moe.experts.0.w1", "lm_head"), strict=True):
         _write(tmp_path / file, _layer("exl2", layer))
     (tmp_path / "config.json").write_text(json.dumps({"model_type": "mixtral"}))
     assert unread_tensors.quantization_method(tmp_path) == "exl2"
