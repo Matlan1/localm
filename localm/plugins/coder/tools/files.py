@@ -20,7 +20,7 @@ import textwrap
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable, Optional
+from typing import Callable, Iterable, Optional, cast
 
 from localm import storekit as _storekit
 from localm.pathsafe import is_unc_or_device_path
@@ -2002,7 +2002,7 @@ def plan_edit_files(cwd: Path, edits: object,
         if broken:
             problems.append(("", f"{rel} would have a {broken}. " + _refusal_advice(broken, current[p], "edits")))
             continue
-        unfit = p in snapshots and textfile.unwritable(textfile.load(snapshots[p]), current[p])
+        unfit = p in snapshots and textfile.unwritable(cast(textfile.TextFile, textfile.load(snapshots[p])), current[p])
         if unfit:
             problems.append(("", f"{rel} would hold {unfit}."))
     if problems:
@@ -2036,7 +2036,7 @@ def tool_edit_files(cwd: Path, edits: list, _restricted: bool = True) -> ToolRes
     written: list[Path] = []
     for p in targets:
         try:
-            _write_keeping_eol(p, textfile.load(snapshots[p]), current[p])
+            _write_keeping_eol(p, cast(textfile.TextFile, textfile.load(snapshots[p])), current[p])
             written.append(p)
         except Exception as e:
             # The failing file is restored too: a file with hard links is written
@@ -2341,19 +2341,22 @@ def tool_tree(
 _JSON_GAP = re.compile(r"[ \t\r\n,:]*")
 
 
+def _past_gap(text: str, at: int) -> int:
+    return cast("re.Match[str]", _JSON_GAP.match(text, at)).end()
+
 def _json_parts(text: str, at: int) -> tuple[dict, int]:
     """The values of the JSON object or array that starts at *at* in *text*, as
     ``{key or index: (start, end)}``, and the place of its closing bracket."""
     decoder, parts, keyed = json.JSONDecoder(), {}, text[at] == "{"
-    at = _JSON_GAP.match(text, at + 1).end()
+    at = _past_gap(text, at + 1)
     while text[at] not in "]}":
         key = len(parts)
         if keyed:
             key, at = decoder.raw_decode(text, at)
-            at = _JSON_GAP.match(text, at).end()
+            at = _past_gap(text, at)
         end = decoder.raw_decode(text, at)[1]
         parts[key] = (at, end)
-        at = _JSON_GAP.match(text, end).end()
+        at = _past_gap(text, end)
     return parts, at
 
 
@@ -3107,7 +3110,7 @@ def tool_search_replace(
     applied: list[tuple[str, bytes, str]] = []  # files actually written, for changes=
     for fp, rel, new_text, _, old_bytes in changes:
         try:
-            _write_keeping_eol(fp, textfile.load(old_bytes), new_text)
+            _write_keeping_eol(fp, cast(textfile.TextFile, textfile.load(old_bytes)), new_text)
         except Exception as e:
             # A file whose own write failed and could not be put back is
             # modified: it is reported and tracked for undo like the files
