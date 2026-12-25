@@ -160,7 +160,7 @@ def test_the_coders_jobs_are_turned_off_and_nobody_elses(app, jobs_plugin):  # n
     store = JobStore()
 
     def job(name, **kwargs):
-        return store.add(Job(name=name, prompt="p", schedule_kind="cron", schedule="0 9 * * *", **kwargs))
+        return store.add(Job(name=name, prompt=name, schedule_kind="cron", schedule="0 9 * * *", **kwargs))
     for name in ("one", "two"):
         job(name, by_coder=True)
     job("the person's own")
