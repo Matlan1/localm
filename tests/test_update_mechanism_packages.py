@@ -422,14 +422,37 @@ def test_a_command_that_would_replace_localm_unasked_is_refused(world, tmp_path)
 def test_a_package_without_a_record_is_refused_by_name(root, world):
     (site(root) / "alpha-1.0.dist-info" / "RECORD").unlink()
     before = tree(root)
-    with pytest.raises(mover.Refused, match="alpha has no list of its files"):
+    with pytest.raises(mover.Refused, match="alpha is not complete .*setup again, which repairs that"):
         plan(root, world)
     assert tree(root) == before
 
 
+def test_a_package_without_its_description_is_refused_with_the_way_out(root, world):
+    (site(root) / "alpha-1.0.dist-info" / "METADATA").unlink()
+    begin(root)
+    with pytest.raises(mover.Refused) as e:
+        packages.stage_packages(root, ID, argv(world), env=world.env)
+    assert str(e.value) == ("the package alpha is not complete (its METADATA is missing), so it cannot "
+                            "be replaced safely. Run localm's setup again, which repairs that.")
+
+
+@pytest.mark.parametrize("folder, way_out", [
+    (".venv", " Run localm's setup again, which repairs that."),
+    ("venv", " Reinstall it: 'localm comfy remove' then 'localm comfy setup'."), ("stage", "")])
+def test_the_way_out_is_the_one_of_the_environment(tmp_path, folder, way_out):
+    info = tmp_path / folder / "Lib" / "site-packages" / "alpha-1.0.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text("Name: alpha\nVersion: 1.0\n", encoding="utf-8")
+    (info / "RECORD").write_bytes(b"")
+    with pytest.raises(mover.Refused) as e:
+        packages._records(info.parent, tmp_path / folder, info.name, "alpha")
+    assert str(e.value) == ("the package alpha is not complete (its RECORD is empty), so it cannot be "
+                            f"replaced safely.{way_out}")
+
+
 def test_a_package_with_an_empty_record_is_refused_by_name(root, world):
     (site(root) / "alpha-1.0.dist-info" / "RECORD").write_bytes(b"")
-    with pytest.raises(mover.Refused, match="alpha has an empty list"):
+    with pytest.raises(mover.Refused, match="alpha is not complete .its RECORD is empty.*setup again, which repairs that"):
         plan(root, world)
 
 
@@ -765,7 +788,7 @@ def test_a_staged_file_that_names_the_staging_folder_is_refused(root, world, enc
 
 def test_a_zeroed_record_in_the_venv_is_refused_by_name(root, world):
     (site(root) / "alpha-1.0.dist-info" / "RECORD").write_bytes(b"\0" * 200000)
-    with pytest.raises(mover.Refused, match="alpha has no"):
+    with pytest.raises(mover.Refused, match="alpha is not complete .its RECORD cannot be read: .*setup again, which repairs that"):
         plan(root, world)
 
 

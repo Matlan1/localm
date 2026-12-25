@@ -4365,7 +4365,7 @@ export async function refreshKbSelect(isCurrent = () => true) {
     for (const c of data.collections) {
       const opt = document.createElement("option");
       opt.value = c.name;
-      opt.textContent = `${c.name} (${c.n_docs} docs, ${c.n_chunks} chunks)`;
+      opt.textContent = `${c.name} (${tn("knowledge.docsCount", c.n_docs)}, ${tn("knowledge.chunksCount", c.n_chunks)})`;
       sel.appendChild(opt);
     }
     if ([...sel.options].some((o) => o.value === current)) sel.value = current;

@@ -1127,9 +1127,9 @@ CORE_FIELDS: list = [
                  group="Coder", owner="coder", tier=Tier.OWNER),
     SettingField("coder_unattended_network", Widget.SELECT,
                  "Network tools in unattended coder runs",
-                 "Allows the coder to use the web, the browser and git_push in unattended runs, "
-                 "while \"Network access\" is on \"Ask first\". After outside content, only in "
-                 "runs that may do everything unasked.",
+                 "Whether the coder may use the web, the browser and git_push in unattended runs "
+                 "while \"Network access\" is on \"Ask first\". After it has read outside "
+                 "content, only in runs that may do everything unasked.",
                  group="Coder", owner="coder", options=["deny", "allow"],
                  tier=Tier.OWNER),
     # Owner-only: these decide which of the coder's processes keep running on
@@ -1324,8 +1324,8 @@ CORE_FIELDS: list = [
                  group="Media", owner="image", tier=Tier.CONFIG_WRITE),
     SettingField("reload_llm_after_imagine", Widget.TOGGLE,
                  "Reload chat model after generating",
-                 "Free the media model's VRAM and reload the chat model after a "
-                 "gen. Turn off when making many in a row.",
+                 "Loads the chat model again as soon as the generation is finished. Off: only "
+                 "with your next message. Turn it off if you generate several in a row.",
                  group="Media", owner="image", tier=Tier.CONFIG_WRITE),
     SettingField("model_swap_policy", Widget.SELECT, "Unload the chat model for pictures, music "
                                                      "and video",
