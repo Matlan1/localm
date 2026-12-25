@@ -504,9 +504,9 @@ class ComfyModelsMissing(str):
 
     files: list
 
-    def __new__(cls, text: str, files: list = ()):
+    def __new__(cls, text: str, files: Optional[list] = None):
         said = super().__new__(cls, text)
-        said.files = files
+        said.files = files or []
         return said
 
 
