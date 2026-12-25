@@ -98,8 +98,8 @@ def test_a_tracked_file_that_was_deleted_is_not_listed(tmp_path):
     _project(tmp_path, {"a.py": "x", "b.py": "x"}, git=True)
     _git(tmp_path, "add", "a.py", "b.py")
     (tmp_path / "b.py").unlink()
-    pm = ProjectMap.build(tmp_path)
-    assert pm.by_git and _paths(pm) == {"a.py"}
+    pm = ProjectMap.build(tmp_path, max_files=1)
+    assert pm.by_git and _paths(pm) == {"a.py"} and not pm.unindexed_paths
 
 
 def test_a_command_that_writes_files_goes_by_the_same_rules(tmp_path):
