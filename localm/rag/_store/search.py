@@ -39,6 +39,9 @@ RELEVANCE_FLOORS: dict[str, tuple[float, float, float]] = {
     "nomic-embed-text-v1.5": (0.72, 0.56, 0.55),
 }
 
+#: Those of them that tell only English texts apart.
+ENGLISH_ONLY_MODELS = frozenset({"bge-small-en-v1.5", "nomic-embed-text-v1.5"})
+
 #: Floors, in the form of ``RELEVANCE_FLOORS``, for a hit that ranks below the
 #: chunks the floors above are measured on (the top *k* by the blend, or the
 #: reranker's candidate pool).
@@ -418,13 +421,11 @@ class _CollectionSearch:
         return keep
 
     def _strange_to_model(self, lang: Optional[str]) -> bool:
-        """Whether *lang* is not English (None) and the collection's vectors come from a
-        known model that tells only English texts apart."""
+        """Whether *lang* is not English (None) and the collection's vectors come from one
+        of ``ENGLISH_ONLY_MODELS``."""
         if self.embedding_model_mixed() or lang is None:
             return False
-        from localm.inference.embedder import KNOWN_EMBEDDING_MODELS, is_english_only
-        known = known_model(self.embedding_model() or "")
-        return known is not None and is_english_only(KNOWN_EMBEDDING_MODELS[known][1])
+        return known_model(self.embedding_model() or "") in ENGLISH_ONLY_MODELS
 
     def _retrieval_agrees(self, text: str, order: list[int], index: BM25,
                           cosines: Optional[list[float]]) -> set[int]:
