@@ -386,7 +386,7 @@ class StopSetup(StepFailed):
 
 
 # Whether uv verifies against the platform's certificate store
-# (UV_SYSTEM_CERTS=1). Turned off for the rest of the run after a certificate
+# (UV_SYSTEM_CERTS=1). Turned off (false) for the rest of the run after a certificate
 # error, the console installers' fallback to uv's bundled roots.
 _CERTS = {"system": True}
 
@@ -459,10 +459,7 @@ def _env_for(plan: Plan) -> dict:
     env = dict(os.environ)
     env["LOCALM_SETUP"] = "1"
     env["LOCALM_SETUP_FAILURE_LOG"] = str(failure_log())
-    if _CERTS["system"]:
-        env["UV_SYSTEM_CERTS"] = "1"
-    else:
-        env.pop("UV_SYSTEM_CERTS", None)
+    env["UV_SYSTEM_CERTS"] = "1" if _CERTS["system"] else "false"
     # Put the uv being used on PATH for everything the steps run. localm's own
     # plugin dependency installer shells out to a bare uv, and a portable copy
     # inside the folder is not on PATH; its fallback cannot help either,
@@ -2582,7 +2579,7 @@ class Wizard:
                   "stderr": subprocess.DEVNULL} if os.environ.get(LOG_ENV) else {})
         try:
             subprocess.Popen([str(exe), "gui"], cwd=str(ROOT), **quiet, env={
-                k: v for k, v in os.environ.items() if k != "LOCALM_SETUP"})
+                k: v for k, v in os.environ.items() if k not in ("LOCALM_SETUP", "UV_SYSTEM_CERTS")})
         except OSError:
             pass
         self.root.destroy()

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
-"""The command lines of the Python child processes localm starts.
+"""The command lines of the Python child processes localm starts, and the certificates its uv uses.
 
 None of them takes a module from the folder it starts in: ``-P`` leaves the working folder
 off the import path, so the child imports what its interpreter has installed, also when it
@@ -8,6 +8,9 @@ folder). Imports only the standard library, so the update programs that run with
 ``localm`` on their path load this file from beside themselves."""
 
 import sys
+
+#: The variables that name the certificates uv checks a server with.
+UV_CERTIFICATES = ("UV_TLS_CA_STORE", "UV_SYSTEM_CERTS")
 
 #: ``-c`` code that runs the module named by its first argument. ``sys`` is built in, so no
 #: file of the working folder is imported before that folder leaves the path.
@@ -37,3 +40,13 @@ def foreign_argv(python: str, module: str, *args: str) -> list:
     takes the working folder off the import path before it imports anything; the
     ``PYTHON*`` variables and the user's site-packages apply as they do for ``-m``."""
     return [str(python), "-c", _RUN_MODULE, module, *args]
+
+
+def uv_certificates(env: dict) -> dict:
+    """*env* with uv told to accept a server that the system's certificates or uv's own list
+    vouch for. What *env* already says (:data:`UV_CERTIFICATES`) is kept; an empty value counts
+    as not set."""
+    env = {k: v for k, v in env.items() if v or k.upper() not in UV_CERTIFICATES}
+    if not any(k.upper() in UV_CERTIFICATES for k in env):
+        env["UV_TLS_CA_STORE"] = "system,bundled"
+    return env

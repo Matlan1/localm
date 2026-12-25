@@ -66,12 +66,6 @@ updates:
       # release is still proposed.
       - dependency-name: "regex"
         versions: ["2026.11.25"]
-      # From uv 0.14 an unset UV_SYSTEM_CERTS means the system certificate store on
-      # Windows and macOS instead of uv's bundled roots. localm's setup falls back by
-      # unsetting it, and in-app installs run the locked uv without it. Lift once both
-      # set UV_SYSTEM_CERTS=false where they want the bundled roots.
-      - dependency-name: "uv"
-        versions: [">=0.14.0"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

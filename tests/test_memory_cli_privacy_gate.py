@@ -182,7 +182,7 @@ def test_corrections_prints_the_privacy_note_and_leaves_the_sidecar_untouched(ho
                           target_text=stale_target.text, confidence=0.9,
                           source="consolidation", id="corr-stale"),
     ])
-    store.delete(stale_target.id)          # hard delete: leaves this correction's target gone
+    store.replace([live])                  # leaves this correction's target gone
 
     corrections_file = store.path.with_suffix(".corrections.jsonl")
     assert corrections_file.exists(), "precondition: a pending correction is on disk"

@@ -162,9 +162,13 @@ def _persist_enabled() -> bool:
     rest of the app, memory treats privacy as FULLY off: this gates recall too, so
     no past facts are injected in privacy mode (not just "no new traces"). A
     request that carries privacy mode to a server in another mode
-    (``audit.request_is_privacy``) counts as privacy mode."""
-    from localm.audit import SessionMode, effective_mode, request_is_privacy
-    return not request_is_privacy() and effective_mode("chat") != SessionMode.PRIVACY
+    (``audit.request_is_privacy``) counts as privacy mode, unless it is a chat of
+    the owner that its own mode keeps (``audit.request_chat_is_kept``)."""
+    from localm.audit import (SessionMode, effective_mode, request_chat_is_kept,
+                              request_is_privacy)
+    if request_is_privacy() and not request_chat_is_kept():
+        return False
+    return effective_mode("chat") != SessionMode.PRIVACY
 
 
 def _recall_enabled() -> bool:
@@ -993,7 +997,7 @@ async def memory_consolidate(req: MemoryConsolidate | None = None,
         if res.get("reason") == "nothing_new" and not requested:
             return {**res, "status": "ask", "reason": "already_read"}
         res["read"] = len(said)
-        if conversation and res.get("status") == "ok":
+        if rows and conversation and res.get("status") == "ok":
             # The session logs hold the same words: the next pass does not read them again.
             from localm.inference.protocol import user_written_text
             from localm.memory import position
@@ -1259,7 +1263,7 @@ def _unread_sessions_text(after: float, max_chars: int = 8000, known: frozenset 
             if not isinstance(rec, dict) or rec.get("type") not in ("user", "llm"):
                 continue
             t, data = rec.get("t"), rec.get("data")
-            at = float(t) if type(t) in (int, float) else min(changed, now)
+            at = float(t) if isinstance(t, (int, float)) and not isinstance(t, bool) else min(changed, now)
             text = data.get("content") if isinstance(data, dict) else None
             if not isinstance(text, str) or not after < at <= now:
                 continue
@@ -2140,8 +2144,11 @@ def _memory_outlet(text, messages, ctx):
         # Owner (ADMIN scope) collapses to the shared "owner" namespace, matching
         # memory_principal on the request-based paths and the recall inlet. Shared with
         # _memory_inlet via _ctx_principal, so reads and writes use one namespace.
-        _follow_learning(_ctx_principal(ctx))
-        _maybe_auto_consolidate(_ctx_principal(ctx))
+        # A pass reads the session logs, and the server writes none for a private request.
+        from localm.audit import request_is_privacy
+        if not request_is_privacy():
+            _follow_learning(_ctx_principal(ctx))
+            _maybe_auto_consolidate(_ctx_principal(ctx))
     except Exception as e:
         from localm.debuglog import logger
         logger.debug("memory outlet skipped: %s", e)

@@ -331,9 +331,9 @@ def test_clear_erases_the_corrections_sidecars_too(home):
 
 def test_clear_does_not_wave_through_an_orphaned_corrections_sidecar(home):
     """The fast path ("Nothing to clear") used to gate only on `all()` and
-    `forgotten()`. A pending correction whose target record was hard-deleted
-    (`forget`, not archived) is invisible to both: `all()` no longer has the
-    record and `forget` never writes the forgotten archive. So a namespace could
+    `forgotten()`. A pending correction whose target record was hard-deleted by a
+    version that left the corrections behind is invisible to both: `all()` no longer
+    has the record and nothing wrote the forgotten archive. So a namespace could
     reach 0 live and 0 forgotten while `.corrections.jsonl` and
     `.corrections-dismissed.json` still held verbatim text on disk, and `clear -y`
     would print "Nothing to clear" and exit without even trying to erase it -
@@ -345,7 +345,7 @@ def test_clear_does_not_wave_through_an_orphaned_corrections_sidecar(home):
     first_id = store.corrections()[0].id
     _run("reject", first_id)                      # populates the dismissed sidecar
     _propose(store, target, "second, still-pending proposal about the rare sentence")
-    _run("forget", target, "--yes")                # hard delete: no forgotten archive
+    store.replace([])                              # the record goes, the sidecars stay
 
     fresh = _cli_store()
     assert fresh.all() == [], "precondition: nothing live"
