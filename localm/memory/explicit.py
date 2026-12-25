@@ -359,11 +359,13 @@ def _without_opening(text: str) -> str:
 def _list_spread(text: str) -> str:
     """*text* with a list behind the remember words ("Remember:\\n1. I like tea") as one request a line."""
     m = _LIST_RE.match(text)
-    asked = m and next(filter(None, (rx.match(m.group(1)) for rx in (_EN_RE, _DE_RE, _FR_RE, _ES_RE))), None)
-    if not asked:
+    if m is None:
+        return text
+    asked = next(filter(None, (rx.match(m.group(1)) for rx in (_EN_RE, _DE_RE, _FR_RE, _ES_RE))), None)
+    if asked is None:
         return text
     connect = {_FR_RE: _FR_CONNECT_RE, _ES_RE: _ES_CONNECT_RE}.get(asked.re, _CONNECT_RE).match(asked.group("rest"))
-    if connect.end() < len(asked.group("rest")):              # "Remember that my hobbies are:"
+    if connect is None or connect.end() < len(asked.group("rest")):              # "Remember that my hobbies are:"
         return text
     items = [re.sub(r"^\S+ ", "", line).rstrip(".; ") for line in m.group(2).strip().split("\n")]
     if any(len(list(_sentences(item))) != 1 for item in items):
@@ -557,9 +559,10 @@ def _ends_there(text: str, m: re.Match) -> bool:
     if _DAY_RE.search(before) and _MONTH_RE.match(after):
         return False
     following = text[m.end():m.end() + 200].lstrip()
+    month = _SHORT_MONTH_RE.search(before)
     if not (_OPENS_SENTENCE_RE.match(following) or _LATER_TASK_RE.match(following) or _opens_request(following)) and (
             _ORDINAL_RE.search(before) or _is_initial(text, m) and (after[:1].isupper() or after[:1].isalpha() and after[1:2] == ".")
-            or _SHORT_MONTH_RE.search(before) and (after[:1].isdigit() or _SHORT_MONTH_RE.search(before).group(1))
+            or month and (after[:1].isdigit() or month.group(1))
             or _SHORT_TITLE_RE.search(before) and after[:1].isupper()):
         return False
     if before.lower().endswith("str") and after[:1].isdigit():
@@ -766,8 +769,8 @@ def _read_as(lang: str, m: re.Match, connect_rx: re.Pattern, text: str, beyond: 
     if _ONLY_THIS_RE.match(fact) or said.endswith("?") and not (
             asked and (keyword or colon or _OWN_SENTENCE_RE.match(fact))):
         return None
+    merk = lang == "de" and verb.split()[0] not in _DE_NEEDS_DASS
     if not keyword and not colon:
-        merk = lang == "de" and verb.split()[0] not in _DE_NEEDS_DASS
         if ((_DE_ASKS_RE if merk else _NO_FACT[lang]).match(rest) and not _ANSWERED_RE.match(rest)
                 and not (lang == "de" and _DE_CLAUSE_RE.match(rest))) or lang == "fr" and verb.startswith("not"):
             return None
