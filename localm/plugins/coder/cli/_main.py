@@ -895,7 +895,7 @@ def _handle_episode_flags(work_dir: Path, show_episodes: bool,
 
     eps = store.all()
     if not eps:
-        click.echo("No episodic-memory lessons stored for this project yet.")
+        click.echo("No lessons stored for this project yet.")
         return True
     click.echo(f"{len(eps)} episode(s) for {work_dir}:")
     for e in eps:
