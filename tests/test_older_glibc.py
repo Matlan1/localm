@@ -282,6 +282,7 @@ def test_a_build_that_cannot_be_adapted_gives_vulkan_and_the_true_reason(linux, 
     monkeypatch.setattr(sl, "_install_runtime_wheel", lambda *_a: None)
     monkeypatch.setattr(sl, "_lib_name", lambda: "libllama.so")
     monkeypatch.setattr(sl, "_native_loads_ok", lambda *a, **k: (True, ""))
+    monkeypatch.setattr(sl, "_fetch_cuda_runtime_libs", lambda *a: 0)
     monkeypatch.setattr(sl, "_resolve_backend_asset", lambda backend, *a, **k: (backend, "s", "b1"))
     monkeypatch.setattr(sl, "_fetch_verified", lambda url, target, *a: (target / "libllama.so").write_bytes(
         library(("strlcpy", LIBC, "GLIBC_2.38")) if url == "cuda" else library()))
@@ -347,6 +348,7 @@ def test_an_engine_carried_to_an_older_linux_says_why_it_does_not_start(monkeypa
 
 def test_doctor_and_the_problem_report_name_an_adapted_engine(monkeypatch, tmp_path, capsys):
     from localm import bugreport
+    from localm.bugreport import assembly
     (tmp_path / og.RECORD).write_text('{"glibc": "2.36"}', encoding="utf-8")
     monkeypatch.setattr(sl, "installed_build", lambda: "b1")
     monkeypatch.setattr(sl, "installed_backend", lambda: "cuda")
@@ -354,7 +356,9 @@ def test_doctor_and_the_problem_report_name_an_adapted_engine(monkeypatch, tmp_p
                                                        "backend": "cuda"})
     doctor._check_runtime_build(lambda: tmp_path)
     assert "adapted by LocaLM for glibc 2.36" in " ".join(capsys.readouterr().out.split())
-    assert bugreport.collect_diagnostics({})["native_runtime_adapted"] == "glibc 2.36"
+    diag = bugreport.collect_diagnostics({})
+    assert diag["native_runtime_adapted"] == "glibc 2.36"
+    assert "Native runtime adapted to: glibc 2.36" in " ".join(assembly._environment_lines(diag))
     (tmp_path / og.RECORD).unlink()
     doctor._check_runtime_build(lambda: tmp_path)
     assert "adapted" not in capsys.readouterr().out
