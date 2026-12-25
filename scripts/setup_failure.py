@@ -673,7 +673,7 @@ def _run(args: argparse.Namespace, command: list) -> int:
     cause = classify(text, code)
     if cause == "stop":
         return EXIT_STOP
-    if cause == "cert_unknown_issuer" and not os.environ.get("UV_SYSTEM_CERTS"):
+    if cause == "cert_unknown_issuer" and os.environ.get("UV_SYSTEM_CERTS", "false") == "false":
         args.again = True   # uv already uses its own certificate list
     kept = f"{SCROLLED}\n{text}" if scrolled and text else text
     written = record(Path(args.log), args.step, code, cause, kept)

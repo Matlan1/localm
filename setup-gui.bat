@@ -204,9 +204,13 @@ set "UV_CACHE_DIR=%CD%\.cache"
 :window_env_done
 call :write_bootstrap
 set "UV_SYSTEM_CERTS=1"
+:run_window_now
 if defined LOCALM_GUI_LOG call :run_window > "%LOCALM_GUI_LOG%" 2>&1
 if not defined LOCALM_GUI_LOG call :run_window
 set "RC=%errorlevel%"
+rem  2: uv itself failed, before the window opened. One more try with uv's own
+rem  certificate list instead of the system's.
+if "%RC%"=="2" if not "%UV_SYSTEM_CERTS%"=="false" goto uv_own_certs
 call :splash_stop
 if "%RC%"=="0" call :drop_log
 if "%RC%"=="46" call :drop_log
@@ -234,6 +238,12 @@ if defined LOCALM_GUI_LOG if exist "%LOCALM_GUI_LOG%" set "LOCALM_MSG3=What it p
 if defined LOCALM_MSG3 set "LOCALM_MSG_TAIL=%LOCALM_GUI_LOG%"
 call :notify Error
 exit /b %RC%
+
+:uv_own_certs
+echo  [i] uv could not open the setup window. Trying once more with uv's own
+echo      certificate list ...
+set "UV_SYSTEM_CERTS=false"
+goto run_window_now
 
 :use_shared
 rem ---- Shared: drop what this run put in the folder, reopen on the per-user uv -

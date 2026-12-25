@@ -194,6 +194,15 @@ while : ; do
     export UV_SYSTEM_CERTS=1
     rc=0
     "$UVEXE" run --no-project --isolated --python 3.12 python installer/gui.py || rc=$?
+    # 2: uv itself failed, before the window opened. One more try with uv's own
+    # certificate list instead of the system's.
+    if [ "$rc" = 2 ]; then
+        echo "  [i] uv could not open the setup window. Trying once more with uv's own"
+        echo "      certificate list ..."
+        export UV_SYSTEM_CERTS=false
+        rc=0
+        "$UVEXE" run --no-project --isolated --python 3.12 python installer/gui.py || rc=$?
+    fi
     if [ "$rc" != 46 ] && [ "$rc" != 47 ]; then break; fi
     if [ -n "${LOCALM_GUI_REPOINTED:-}" ]; then break; fi
     if [ "$rc" = 47 ]; then export LOCALM_GUI_UV_INSTALLED=1; fi

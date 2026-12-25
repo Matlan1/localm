@@ -389,7 +389,7 @@ rem  store) - the same trust a browser, or an IT-provisioned corporate/security-
 rem  product proxy's injected root, already has, so a managed machine behind one
 rem  verifies on the very first attempt with nothing ever shown (verified live:
 rem  uv's own bundled-only default fails such a network with "invalid peer
-rem  certificate: UnknownIssuer"; --system-certs does not). Falls back to empty
+rem  certificate: UnknownIssuer"; --system-certs does not). Falls back to false
 rem  (uv's own bundled Mozilla root list) below ONLY on a certificate error - the
 rem  one case native-store-first misses: a freshly-imaged Windows box whose ROOT
 rem  store has not yet cached a legitimate CA chain (Windows updates that store
@@ -456,9 +456,9 @@ if "!errorlevel!"=="0" (
 call :heartbeat_stop
 
 rem  Failed silently so far. Only ever falls back once: if UV_SYSTEM_CERTS is
-rem  already empty, the fallback was already tried - show it for real below
+rem  already false, the fallback was already tried - show it for real below
 rem  instead of guessing again.
-if not defined UV_SYSTEM_CERTS goto venv_show_failure
+if "%UV_SYSTEM_CERTS%"=="false" goto venv_show_failure
 findstr /i "certificate" "%STMP%\localm_uv_err.txt" >nul 2>nul
 if errorlevel 1 goto venv_show_failure
 del "%STMP%\localm_uv_err.txt" 2>nul
@@ -466,7 +466,7 @@ echo  [i] Your system's certificate store did not verify a required download
 echo      ^(possibly a freshly-installed Windows that has not cached the real
 echo      certificate yet^). Falling back to uv's own verified certificate
 echo      bundle ...
-set "UV_SYSTEM_CERTS="
+set "UV_SYSTEM_CERTS=false"
 goto venv_retry
 
 :venv_show_failure
@@ -1553,7 +1553,7 @@ if "!UVRC!"=="0" exit /b 0
 set "STEPFAILED=1"
 if "!UVRC!"=="13" goto uv_step_gave_up
 if "!UVRC!"=="10" set "UVAGAIN=--again" & goto uv_step_try
-if "!UVRC!"=="14" set "UV_SYSTEM_CERTS=" & set "UVAGAIN=--again" & goto uv_step_try
+if "!UVRC!"=="14" set "UV_SYSTEM_CERTS=false" & set "UVAGAIN=--again" & goto uv_step_try
 rem  Input that has ended reads as Enter: stop asking after 10 answers.
 set /a UVASKED+=1
 if !UVASKED! GTR 10 goto uv_step_gave_up
