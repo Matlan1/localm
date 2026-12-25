@@ -362,6 +362,8 @@ def _place_build(backend: str, tag: str, dest: Path, cuda_line: str | None = Non
         try:
             sl._provision_backend(backend, dest, None, with_cudart=True,
                                   cuda_line=cuda_line or sl._CUDA_LINE, tag=tag)
+            if sys.platform == "linux":
+                sl._bundle_missing_native_deps(dest)
             if sl.needs_hip_libraries(dest):
                 sl.supply_hip_libraries(dest)
                 fetched.extend(_hip_wheels(dest))

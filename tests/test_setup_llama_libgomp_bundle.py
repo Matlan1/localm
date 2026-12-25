@@ -29,6 +29,7 @@ import tarfile
 import pytest
 
 from localm import setup_llama as sl
+from localm.setup_llama import native_deps
 
 
 # --------------------------------------------------------------------------- #
@@ -224,6 +225,19 @@ def test_bundles_libgomp_when_an_extracted_so_needs_it(tmp_path, monkeypatch, fa
     assert calls, "libgomp1 must actually have been fetched"
     assert (target / "libgomp.so.1").read_bytes() == b"THE-REAL-LIBGOMP"
     assert (target / "LICENSE.libgomp").exists()
+
+
+@pytest.mark.parametrize("arch, address", [
+    ("arm64", native_deps._LIBGOMP_ARM64[0]), ("x64", native_deps._LIBGOMP_DEB_URL)])
+def test_each_processor_gets_its_own_libgomp(tmp_path, monkeypatch, fake_download, arch, address):
+    deb = _build_fake_deb(so_content=b"libgomp")
+    calls = fake_download(deb)
+    monkeypatch.setattr(sl, "_machine_arch", lambda: arch)
+    monkeypatch.setattr(native_deps, "_LIBGOMP_ARM64",
+                        (native_deps._LIBGOMP_ARM64[0], hashlib.sha256(deb).hexdigest()))
+    (tmp_path / "libllama.so").write_bytes(_minimal_elf64_needing("libgomp.so.1"))
+    sl._bundle_missing_native_deps(tmp_path)
+    assert calls == [address] and (tmp_path / "libgomp.so.1").read_bytes() == b"libgomp"
 
 
 def test_does_not_bundle_when_nothing_needs_libgomp(tmp_path, monkeypatch, fake_download):

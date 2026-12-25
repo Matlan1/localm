@@ -101,16 +101,17 @@ def available_backends(plat: Optional[str] = None) -> list[str]:
 
 def recommended_backend(det=None) -> str:
     """The backend ``auto`` uses on this machine: metal on Apple Silicon, cuda
-    for NVIDIA where a CUDA build is published, cpu when no GPU was found,
+    for NVIDIA where the published CUDA build runs, cpu when no GPU was found,
     vulkan otherwise (AMD and Intel included)."""
     plat = platform_key()
     if plat == "macos-arm64":
         return "metal"
-    from localm import hwdetect
+    from localm import cuda_fit, hwdetect
     d = det if det is not None else hwdetect.detect()
-    if d.gpu_state == "none":
+    if d.gpu_state == "none" and not hwdetect.on_nouveau(d):
         return "cpu"
-    if "nvidia" in d.vendors and (plat, "cuda") in pins.ASSETS:
+    if "nvidia" in d.vendors and (plat, "cuda") in pins.ASSETS and not cuda_fit.one_build_runs(
+            pins.CUDA_MIN_CAPABILITY, pins.CUDA_MAJOR, d.cuda_caps, d.cuda_driver):
         return "cuda"
     return "vulkan"
 

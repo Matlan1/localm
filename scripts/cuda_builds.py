@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Read out of llama.cpp's CUDA archives which GPU chips they have code for, and compare it
-with localm's table (``_CUDA_BUILDS`` and ``_CUDA_LINUX_GLIBC`` in localm/setup_llama/pins.py).
+with localm's table (``BUILDS`` and ``LINUX_GLIBC`` in localm/cuda_fit.py).
 
-Every library of a Linux x64 build has to be one localm can adapt to a system with an older
-glibc (localm/setup_llama/older_glibc.py).
+Every library of a Linux build, the ROCm one and the one for ARM64 included, has to be one
+localm can adapt to a system with an older glibc (localm/setup_llama/older_glibc.py), and may
+ask for no version of any other library that is not known here (``KNOWN``).
 
 The minor version of the toolkit is not in the files: that of upstream's builds is in their
 names, that of hybridgroup's in the build workflow of that repository. The major version is
@@ -18,7 +19,7 @@ NVIDIA's math libraries (cublas, cublasLt) that upstream publishes beside its bu
 every chip of the table too. The builds of hybridgroup get theirs from PyPI, which is not read.
 
 Usage:
-    python scripts/cuda_builds.py --tag b13361                # downloads eight archives, about 2.5 GB
+    python scripts/cuda_builds.py --tag b13361                # downloads ten archives, about 3 GB
     python scripts/cuda_builds.py --tag b13361 --dir <folder>  # keeps them there, uses those it has
 
 Exit codes: 0 when the table is right, 1 when it differs or an archive cannot be read.
@@ -48,6 +49,15 @@ ARCHIVES = {
         UPSTREAM, "llama-{tag}-bin-ubuntu-cuda-{toolkit}-x64.tar.gz"),
     ("linux", "x64", "cuda-13"): (HYBRIDGROUP, "llama-{tag}-bin-ubuntu-cuda-13-x64.tar.gz"),
 }
+#: Further Linux archives that localm adapts: repository, name, and the toolkit of the pin.
+ADAPTED = (
+    (UPSTREAM, "llama-{tag}-bin-ubuntu-rocm-{toolkit}-x64.tar.gz", "10.0"),
+    (UPSTREAM, "llama-{tag}-bin-ubuntu-cuda-{toolkit}-arm64.tar.gz", "13.5"),
+)
+#: The versions a Linux library may ask for, besides those older_glibc.py judges: they are in
+#: the libraries of every system localm supports, or in those localm puts beside the engine.
+KNOWN = re.compile(r"GLIBC_.*|GLIBCXX_.*|CXXABI_.*|GCC_3\.[04]|GOMP_4\.[05]|OMP_1\.0|OPENSSL_3\.0\.0"
+                   r"|libcu(?:dart|blas|blasLt)\.so\.\d+")
 #: NVIDIA's libraries for a build, in an archive of their own in upstream's release.
 BUNDLES = {
     ("win32", "x64", "cuda-12"): "cudart-llama-bin-win-cuda-{toolkit}-x64.zip",
@@ -139,7 +149,8 @@ def math_problems(archive: Path, cards: str) -> list[str]:
 
 
 def not_adaptable(archive: Path) -> list[str]:
-    """Why localm cannot adapt the libraries in *archive* to an older glibc, [] when it can."""
+    """Why localm cannot adapt the libraries in *archive* to an older glibc, and what they ask
+    for that is not :data:`KNOWN`; [] when they fit."""
     from localm.setup_llama import older_glibc, pins
     with tempfile.TemporaryDirectory() as tmp:
         for name, data in members(archive):
@@ -148,7 +159,11 @@ def not_adaptable(archive: Path) -> list[str]:
             older_glibc.adapt_folder(Path(tmp), ".".join(map(str, pins._CUDA_LINUX_GLIBC_ADAPTED)))
         except older_glibc.Unknown as e:
             return [f"{archive.name}: {e}"]
-    return []
+        return [f"{archive.name}: {path.name} asks {need.library} for {need.version}, which is not "
+                "known here: find out which systems have it"
+                for path in sorted(Path(tmp).iterdir()) if path.read_bytes()[:4] == b"\x7fELF"
+                for need in older_glibc._Library(bytearray(path.read_bytes())).needs.values()
+                if not KNOWN.fullmatch(need.version)]
 
 
 def archive_name(pattern: str, tag: str, toolkit: str, names) -> str:
@@ -184,6 +199,12 @@ def problems(tag: str, table: dict, oldest_glibc: tuple, get, names=()) -> list[
             if stated != there:
                 out.append(f"{archive.name}: {what} for {there or 'nothing'}, "
                            f"the table says {stated} ({' '.join(key)})")
+    for repo, pattern, toolkit in ADAPTED:
+        name = archive_name(pattern, tag, toolkit, names)
+        try:
+            out += not_adaptable(get(repo, name))
+        except (OSError, struct.error, tarfile.TarError) as e:
+            out.append(f"{name}: {e}")
     for key, pattern in BUNDLES.items():
         toolkit, code, ptx = table[key[:2]][key[2]]
         name = archive_name(pattern, tag, toolkit, names)

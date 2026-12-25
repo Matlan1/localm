@@ -261,6 +261,8 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
         ("localm/update_mechanism/*.py", "localm/_apply_update.py", "localm/update_package.py",
          "localm/updater_components.py", "localm/procs.py", "localm/_home_cfg.py", "localm/filetimes.py"),
         "copies the update program with the modules it takes along and starts the copy"),
+    "tests/plugins/coder/test_run_nothing.py": (
+        ("localm/plugins/coder/*.py",), "parses every module of the coder for the places that start a process"),
     "tests/plugins/coder/test_child_environment.py": (
         ("localm/plugins/coder/*.py",),
         "parses every coder module for program starts that pass no environment"),
@@ -387,6 +389,9 @@ _TREE_SCANNERS: dict[str, tuple[tuple[str, ...], str]] = {
                                                  "reads every text of the GUI for commands of the terminal"),
     "tests/test_server_texts_have_a_remedy.py": (("localm/*.py", _GUI_STATIC + "*", "tests/data/server_texts_open.json"),
                                                  "sends every string of the server through the GUI's list of remedies"),
+    "tests/test_server_texts_name_no_switch.py": (("localm/*.py", _GUI_STATIC + "app/remedies.js",
+                                                   "tests/data/server_switches_terminal.json"),
+                                                  "looks for switches of the terminal in every string of the server"),
     "tests/test_server_texts_are_swapped_whole.py": (("localm/*.py", _GUI_STATIC + "app/remedies.js"),
                                                      "holds the GUI's list of remedies against every sentence of the server"),
     "tests/test_static_cache.py": (_GUI_JS, "checks the cache headers of every GUI script"),

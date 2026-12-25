@@ -828,7 +828,13 @@ def _provision_from_url(url: str, target: Path, lib_name: str,
 def _refuse_without_prebuilt(chosen: str) -> None:
     """Exit 1, before anything is cleared or downloaded, when *chosen* has no
     prebuilt build for this platform and CPU architecture; the message names the
-    backends that have one. No fallback backend is installed in its place."""
+    backends that have one. Exit :data:`BUILD_UNUSABLE_EXIT` when this system is too old
+    for every build; the message names the one it takes. No fallback backend is installed
+    in its place."""
+    from localm.hwdetect import system_too_old
+    if old := system_too_old():
+        console.print(f"[red]{escape(old)}[/red] Nothing was downloaded.")
+        sys.exit(BUILD_UNUSABLE_EXIT)
     try:
         _require_prebuilt(chosen, _sl._platform_key(), _sl._machine_arch())
     except click.ClickException as e:
@@ -848,6 +854,11 @@ def _provision_release(backend: str, target: Path, sha256: Optional[str],
     backend and build for the runtime history."""
     requested = None if backend == "auto" else backend
     chosen = _sl._auto_backend() if backend == "auto" else backend
+    if chosen == "vulkan" and requested is None:
+        from localm import setup_spec
+        off = setup_spec.what_keeps_cuda_off()
+        if off:
+            console.print(f"[yellow]{escape(off)}[/yellow]")
     _refuse_without_prebuilt(chosen)
     # warn-once-then-comply: an explicit off-profile choice is the user's to
     # make, but flag a vendor mismatch a single time so a misclick is visible.

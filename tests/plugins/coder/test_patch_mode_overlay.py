@@ -101,6 +101,17 @@ def test_read_file_sees_a_file_written_in_the_session(project):
     assert "beta" in _run(agent, "read_file", path="notes.txt").output
 
 
+def test_outline_file_sees_the_captured_edit_and_a_file_written_in_the_session(project):
+    agent = _agent(project)
+    _run(agent, "edit_file", path="calc.py",
+         old="def mul(a, b):", new="def multiply(a, b):")
+    out = _run(agent, "outline_file", path="calc.py").output
+    assert "def multiply(a, b)" in out and "def mul(a, b)" not in out
+    _run(agent, "write_file", path="cart.go", content="package shop\n\nfunc total() {\n}\n")
+    assert not (project / "cart.go").exists()
+    assert "L3-4  func total()" in _run(agent, "outline_file", path="cart.go").output
+
+
 def test_grep_sees_the_captured_edit_and_not_the_replaced_text(project):
     agent = _agent(project)
     _run(agent, "edit_file", path="calc.py",

@@ -41,6 +41,11 @@ ASSETS: dict[tuple[str, str], tuple[str, int, str]] = {
 }
 
 
+#: Lowest NVIDIA compute capability the CUDA build has code for, and the CUDA major version
+#: it was made with; a driver of that one or a newer one runs it.
+CUDA_MIN_CAPABILITY, CUDA_MAJOR = (5, 0), 12
+
+
 def asset_url(name: str) -> str:
     """The download URL of release asset *name* at ``TAG``."""
     return _BASE_URL + name

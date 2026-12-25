@@ -64,6 +64,9 @@ KERNELS_VERIFIED_TAG = "master-1300-43c763e"
 #: Blackwell), and PTX runs on any newer card.
 CUDA_MIN_CAPABILITY = (6, 1)
 
+#: The CUDA major version the archive was made with; a driver of it or a newer one runs it.
+CUDA_MAJOR = 12
+
 #: The AMD GPU architectures the ROCm archive of each platform carries kernels
 #: for (the gfx names in its ggml-hip device code).
 ROCM_ARCHS: dict[str, tuple[str, ...]] = {

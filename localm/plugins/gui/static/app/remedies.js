@@ -34,6 +34,7 @@ export const REMEDIES = {
     "rest": "[^\\n]{1,300}?",
     "program": "(?<![^\\s();])[^\\s();]{1,300}(?: [^\\s();]{1,300}){0,2}",
     "files": "(?<![\\w.+-])[\\w.+-]{1,100}(?:, [\\w.+-]{1,100}){0,40}",
+    "file": "(?:(?<=[:.!?]\\s)|(?<![^\\n]))(?:(?![.!?]\\s)[^\\n:]){1,200}",
     "package": "(?<![\\w.-])[\\w.-]{1,100}",
     "version": "\\d[\\w.+!-]{0,99}",
     "path": "[^\\n]{1,300}?",
@@ -279,14 +280,14 @@ export const REMEDIES = {
       "'{name}' is {any}, not a model that can be loaded or chatted with. Use it with 'localm speak'",
       "Detected as a text-to-speech model (GGUF metadata). Speak with it using 'localm speak'"] },
     { "to": "remedy.convertFirst", "says": [
-      "{package} stores its weights in a format llama.cpp cannot read. Convert it first, either in place or as a copy beside it: click Convert on the model's card on the Models page, or run: localm convert {any}"] },
+      "{file} stores its weights in a format llama.cpp cannot read. Convert it first, either in place or as a copy beside it: click Convert on the model's card on the Models page, or run: localm convert {any}"] },
     { "to": "remedy.addPackages", "says": [
       "{package} cannot be loaded yet: its own code needs the Python {any}, which localm can add to its own environment. Add them with `localm install-packages {name}`, or with Install packages on the Models page",
       "{package} cannot be loaded yet: its own code needs the Python {any}, which localm can add to its own environment. Add it with `localm install-packages {name}`, or with Install packages on the Models page",
       "{package} cannot be loaded yet: its own code needs the Python {any}, which localm can add to its own environment. It also needs {any}{why} After that, add {any} with `localm install-packages {name}`, or with Install packages on the Models page",
       "`localm install-packages {name}`, or with Install packages on the Models page"] },
     { "to": "remedy.projectorKept", "says": [
-      "{package} was changed since it was downloaded from {any} and stays as it is; the published file gets another name. To use that one, attach it with localm attach-mmproj"] },
+      "{file} was changed since it was downloaded from {any} and stays as it is; the published file gets another name. To use that one, attach it with localm attach-mmproj"] },
     { "to": "remedy.projectorOfOther", "says": [
       "Give that model another projector first (localm attach-mmproj), then pull again with --redownload"] },
     { "to": "remedy.projectorWhich", "says": [
@@ -348,6 +349,69 @@ export const REMEDIES = {
       "This managed ComfyUI has no recorded source commit (its source record is missing or unreadable), so a pinned-version update is not possible. Remove it and set it up again to move to the version localm ships"] },
     { "to": "said.netNoDownload", "says": [
       "embedding model '{name}' not present and not auto-downloading (net_mode=off); download it once with the Download button on the Knowledge or memory page, or run localm setup-embeddings (with net_mode=off this also needs net_allow_model_downloads), or set net_mode=allow. Memory and Knowledge use keyword (BM25) search until then"] },
+    { "to": "remedy.setting", "key": "keep_diagnostics", "group": "privacy", "may": "owner", "says": [
+      "rerun with --debug to save the full trace to a log file"] },
+    { "to": "said.needsFile", "says": [
+      "This workflow needs a file for: {any}. Give one in the field of that name on the media page, as \"images\" in the API request, or with --input on the command line"] },
+    { "to": "said.musicSlow", "says": [
+      "the KoboldCpp launcher did not answer --version in {count} s"] },
+    { "to": "said.comfyDeps", "says": [
+      "ComfyUI's requirements.txt changed at this pin; if ComfyUI misbehaves, re-run with --reinstall-requirements"] },
+    { "to": "remedy.otherEngine", "says": [
+      "stable-diffusion.cpp publishes no '{name}' build for this platform (available: {any}). {any}; the Vulkan build (--backend vulkan) runs on that GPU"] },
+    { "to": "said.nameTaken", "says": [
+      "Pull again with --redownload to replace it. To keep it, move it out of this folder first, then pull again",
+      "Pull again with --redownload to replace it"] },
+    { "to": "said.orSha", "says": [
+      "Or pass --sha256 with the expected digest to check the file already here",
+      "Or pass --sha256 with this file's expected digest to check the one already here"] },
+    { "to": "said.shaOther", "says": [
+      "SHA256 mismatch (before download): --sha256 {package}… does not match {any}'s metadata for {name} ({package}…). Refusing to download"] },
+    { "to": "said.shaMany", "says": [
+      "--sha256 is not supported for a full HuggingFace repo ({any}): a snapshot has many files and no single digest to verify. Drop --sha256, or pull a single file with owner/repo:file.gguf --sha256 <hash>",
+      "--sha256 is not supported for a local directory ({any}): a folder has many files and no single digest to verify. Drop --sha256, or point at a single .gguf file"] },
+    { "to": "said.shaWrong", "says": [
+      "SHA256 mismatch! {any} is {package}…, not --sha256 {package}…. Refusing to register",
+      "SHA256 mismatch! The file already at {any} ({package}…) does not match --sha256 ({package}…). It was left as it is"] },
+    { "to": "said.alreadyThere", "says": [
+      "Non-interactive session - skipping. Use --redownload to force"] },
+    { "to": "said.starterChanged", "says": [
+      "{file} has changed on Hugging Face. This release of localm pins it at sha256 {line}, and the hub now serves {any}. Refusing to download it. Update localm, or accept the file the hub serves now with --sha256 {package}"] },
+    { "to": "said.janInPlace", "says": [
+      "Cannot {name} models out of the Jan model store ({any}): every file in it is named model.gguf and the names would collide in the models folder. Register them in place (leave out --store, and do not answer a duplicate with copy or move)"] },
+    { "to": "said.builtInOnly", "says": [
+      "High-noise steps apply to the native backend; with ComfyUI set the workflow's own sampler steps (Add field on the Video page, workflow_inputs in the API, --set on the command line)",
+      "Flow shift applies to the native backend; with ComfyUI set the workflow's own shift field (Add field on the Video page, workflow_inputs in the API, --set on the command line)",
+      "Sampler and scheduler apply to the native backend; with ComfyUI set the workflow's own sampler fields (Add field on the Video page, workflow_inputs in the API, --set on the command line)",
+      "A native model choice (the diffusion model, --diffusion-model, native_models) applies to the built-in music backend, but Settings > Media > Music has the backend set to '{name}'. Switch the backend to the built-in one, or leave the model unset"] },
+    { "to": "parts.ownBuild", "says": [
+      "it is a build you installed yourself (setup-llama --from or --url), and no download holds it"] },
+    { "to": "said.notTrusted", "says": [
+      "The project settings and files in {path} are not trusted, so they are not used: {line}. Review them and trust them with /hooks trust or --trust-hooks",
+      "MCP servers {line} are not trusted, so none were started. Review them and trust them with /hooks trust or --trust-hooks (or the coder's hooks button in the GUI), or remove them from the file",
+      "Tool hooks in {path} are not trusted, so none of them run: {line}. Review them and trust them with /hooks trust or --trust-hooks, or remove them from the file",
+      "Tool hooks and MCP servers in {path} are not trusted: {line}. Review them and trust them with /hooks trust or --trust-hooks, or remove them from the file",
+      "memory_file in the project config is not used: the project is not trusted (/hooks to review and trust it); using the default memory file",
+      "Project memory {path} is not used: the project is not trusted (/hooks to review and trust it)",
+      "User instructions {path} are not used: the project is not trusted (/hooks to review and trust it)"] },
+    { "to": "said.noAddOn", "says": [
+      "Note: {any} came along but is not attached: localm could not tell whether it is {name}'s vision projector. To use it, pass --mmproj {path} when you run the model",
+      "Note: {any} came along but none is attached: localm could not tell which one is {name}'s vision projector. To use one, pass its path with --mmproj when you run the model",
+      "Note: this looks like a vision-language model, but no vision projector (mmproj) file was found in {name}. It may not be able to see images - if the projector lives in a different repo, pull it explicitly with --mmproj <repo>:<file>"] },
+    { "to": "said.notTrustedTool", "says": [
+      "{file} was not run: the project's pre_tool_use hooks in {line}"] },
+    { "to": "said.customLong", "says": [
+      "The --system instructions are {count} characters; only the first {count} are injected into the system prompt ({count} omitted). Shorten the --system text so all of it is followed"] },
+    { "to": "said.gitPrograms", "says": [
+      "this repository's git settings start programs on it, which needs your yes (--yes, or yes with --coder-shell in an MCP task)"] },
+    { "to": "said.languageUnknown", "says": [
+      "--toolchain takes language=path or folder/language=path (for example python=/usr/bin/python3.13), got {any}"] },
+    { "to": "said.versionOther", "says": [
+      "--language {any} was given, but {path} reports {version}; the coder uses {version}, read from the binary"] },
+    { "to": "", "says": [
+      " Also not used until trusted: {line}",
+      " (pass --on-duplicate alias or register to change that)",
+      "--toolchain {any}:", "--mmproj was not applied:", "--mmproj is ignored for a civitai: spec (vision projectors are an HF/GGUF concept)"] },
     { "to": "remedy.setting", "key": "comfy_workdir", "group": "media", "may": "owner", "says": [
       "Point localm at your ComfyUI install so it can start it for you: localm config comfy_workdir \"<path-to-your-ComfyUI-folder>\""] },
     { "to": "remedy.setting", "key": "comfy_launch_cmd", "group": "media", "may": "owner", "says": [
@@ -1050,7 +1114,8 @@ export const REMEDIES = {
       "could not back up your data before the downgrade"] },
     { "to": "why.updOlder", "says": [
       "could not prepare the older version to verify later updates",
-      "could not prepare the older version to install later updates"] },
+      "could not prepare the older version to install later updates",
+      "could not prepare the older version to replace the Python packages"] },
     { "to": "why.backNoCopy", "says": [
       "the copy this update kept of the parts it replaced cannot be read, so nothing was rolled back",
       "could not keep a copy of the current components, so nothing was rolled back",
@@ -1364,7 +1429,7 @@ function _sentence(remedy, gaps) {
  *  content or what a person typed. */
 export function pageText(text) {
   const out = String(text ?? "");
-  return /localm|LocaLM c|ComfyUI|^Undid |^Resumed |net_mode=|pip install|_mode to |[ (]--[a-z]/.test(out) ? _swap(out, _PATTERNS) : out;
+  return /localm|LocaLM c|ComfyUI|^Undid |^Resumed |net_mode=|pip install|_mode to |(?:^|[ (])--[a-z]|\/hooks |pre_tool_use|until trusted/.test(out) ? _swap(out, _PATTERNS) : out;
 }
 
 /** A line of the self-checks or of the model scan as the page says it. */
@@ -1387,7 +1452,7 @@ function _swap(text, patterns) {
       const stop = found[0].endsWith(".") ? "." : "";
       // Nothing is left of a sentence of its own; of the end of another one, its full stop.
       if (!remedy.to) return /(^|[.!?\n])\s*$/.test(found.at(-1).slice(0, found.at(-2))) ? "" : stop;
-      let said = (/^[^\w'{]/.test(says) ? ". " : "") + _sentence(remedy, { ...gaps, said: found[0].replace(/\.$/, "") })
+      let said = (/^[^\w'{-]/.test(says) ? ". " : "") + _sentence(remedy, { ...gaps, name: gaps.name ?? gaps.file, package: gaps.package ?? gaps.file, said: found[0].replace(/\.$/, "") })
         + (rest && ` ${rest[0].toUpperCase()}${rest.slice(1)}.`);
       if (_opens(remedy, found.at(-1).slice(0, found.at(-2)))) said = said[0].toUpperCase() + said.slice(1);
       return !stop && /[,;:)]/.test(after) ? said.replace(/\.$/, "") : said;

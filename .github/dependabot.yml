@@ -73,6 +73,11 @@ updates:
       # release is still proposed.
       - dependency-name: "regex"
         versions: ["2026.11.25"]
+      # uv 0.14 refuses AMD's rocm-sdk-core ("Invalid entry point name in
+      # [console_scripts]: amdclang++"), and with it AMD's PyTorch.
+      # .github/workflows/uv-installs-amd.yml shows when a newer uv takes it.
+      - dependency-name: "uv"
+        versions: [">=0.14.0"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

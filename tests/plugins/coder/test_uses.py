@@ -39,6 +39,24 @@ WRITTEN = {
         ('passed_on comment', '  object C(List<int> l) => l.Select(total);  // total'),
         ('', '}'),
     ],
+    ".fs": [
+        ('import', 'open Shop.total'),
+        ('declared', 'let total x = x'),
+        ('called called', 'let half c = total c / total<int> 2'),
+        ('read comment', 'let read = [1] |> List.map total  // total'),
+        ('called', 'let piped = 1 |> total'),
+        ('', 'type Cart() ='),
+        ('declared called', '    member this.total() = total 1'),
+        ('declared', 'type Bill = { total: int }'),
+        ('text', 'let s = "total"'),
+    ],
+    ".fsi": [
+        ('', 'module Shop'),
+        ('declared', 'val total : int -> int'),
+        ('', 'type Cart ='),
+        ('declared comment', '    member total : unit -> int  // total'),
+        ('declared', 'type Bill = { total: int }'),
+    ],
     ".go": [
         ('', 'package main'),
         ('declared', 'func (c *Cart) total() int { return 0 }'),
@@ -162,7 +180,7 @@ def test_every_grammar_has_its_written_text_and_queries_that_load():
     known = languages.grammars()
     assert {known[ending][0] for ending in WRITTEN} == set(languages.grammar_names()) == set(QUERIES)
     for key in QUERIES:
-        for which in ("definitions", "values", "calls"):
+        for which in ("definitions", "values", "calls", "owners", "listed"):
             assert grammars.query(key, which) is not None, (key, which)
 
 

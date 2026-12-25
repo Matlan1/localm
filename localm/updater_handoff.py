@@ -184,6 +184,8 @@ def prepare(asset_id, *, signature=None, target_version=None, allow_unverified=F
         older = not (new_folder / APPLIER).is_file()
         if older:
             out.notes += _ready_older(root, new_folder, new_version, target_version)
+        elif target_version is not None:
+            out.notes += _ready_packages(new_folder, new_version)
         try:
             program = shared.copy_applier(
                 Path(__file__).resolve().parent if older else new_folder / "localm",
@@ -224,18 +226,11 @@ def _ready_older(root: Path, new_folder: Path, new_version: str, target_version)
     that list made from its verified files. A list the release ships is checked against it
     first (``update_package.check``). Returns the notes for the user. Raises LocalmError."""
     from localm import update_package, updater
-    from localm.bugreport import LocalmError
-    from localm.update_mechanism import shared
     notes: list = []
     bridged = False
     statement = new_folder / update_package.NAME
     if statement.is_file():
-        try:
-            update_package.check(new_folder, new_version,
-                                 shared.updater_components.stated_components)
-        except update_package.PackageError as e:
-            raise LocalmError("the update package does not match what it states, so nothing "
-                              "was updated", reason=str(e)) from None
+        _check_list(new_folder, new_version)
     if target_version is not None:
         if updater._needs_trust_bridge(new_folder):
             updater._install_trust_bridge(new_folder)
@@ -248,16 +243,51 @@ def _ready_older(root: Path, new_folder: Path, new_version: str, target_version)
                          "later updates.")
             bridged = True
     if bridged or not statement.is_file():
-        try:
-            listed = {"format": update_package.FORMAT, "version": new_version,
-                      "files": update_package.files(new_folder),
-                      "components": shared.updater_components.stated_components(new_folder)}
-            statement.write_text(json.dumps(listed, indent=1, sort_keys=True), encoding="utf-8")
-        except (OSError, KeyError, ValueError) as e:
-            raise LocalmError("the update was not started; nothing was changed",
-                              reason=f"the list of the files of localm {new_version} could "
-                                     f"not be made: {e}") from None
+        _list_anew(new_folder, new_version)
     return notes
+
+
+def _ready_packages(new_folder: Path, new_version: str) -> list:
+    """Give the extracted release *new_folder*, which ships its own update program, this
+    build's handling of the packages where that program stops at one
+    (``updater._install_packages_bridge``), and make the list of its files anew. Returns
+    the notes for the user. Raises LocalmError."""
+    from localm import updater
+    if not updater._needs_packages_bridge(new_folder):
+        return []
+    _check_list(new_folder, new_version)
+    updater._install_packages_bridge(new_folder)
+    _list_anew(new_folder, new_version)
+    return [f"localm {new_version} gets this version's way of replacing Python packages, so "
+            "that it can be installed."]
+
+
+def _check_list(new_folder: Path, new_version: str) -> None:
+    from localm import update_package
+    from localm.bugreport import LocalmError
+    from localm.update_mechanism import shared
+    try:
+        update_package.check(new_folder, new_version,
+                             shared.updater_components.stated_components)
+    except update_package.PackageError as e:
+        raise LocalmError("the update package does not match what it states, so nothing "
+                          "was updated", reason=str(e)) from None
+
+
+def _list_anew(new_folder: Path, new_version: str) -> None:
+    from localm import update_package
+    from localm.bugreport import LocalmError
+    from localm.update_mechanism import shared
+    try:
+        listed = {"format": update_package.FORMAT, "version": new_version,
+                  "files": update_package.files(new_folder),
+                  "components": shared.updater_components.stated_components(new_folder)}
+        (new_folder / update_package.NAME).write_text(
+            json.dumps(listed, indent=1, sort_keys=True), encoding="utf-8")
+    except (OSError, KeyError, ValueError) as e:
+        raise LocalmError("the update was not started; nothing was changed",
+                          reason=f"the list of the files of localm {new_version} could "
+                                 f"not be made: {e}") from None
 
 
 def look_around(prepared: Prepared) -> Prepared:

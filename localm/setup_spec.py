@@ -225,7 +225,7 @@ OTHER_HEADING = "For other hardware:"
 UNREAD_LINE = "LocaLM could not read your graphics card. Pick the build that fits it:"
 
 #: The sentence of each reason of ``runtime_choice.judge_builds``. ``{card}`` is the
-#: card's short name, ``{first}`` the recommended entry.
+#: card's short name, ``{first}`` the recommended entry, ``{needs}`` the version it takes.
 REASONS = {
     "amd-build": "the build for your {card}, everything included",
     "amd-no-build": "has no build for your {card}",
@@ -243,6 +243,10 @@ REASONS = {
     "for-amd": "for AMD cards",
     "nvidia-build": "for NVIDIA cards, everything included",
     "nvidia-arm": "needs a Blackwell card or newer on this ARM PC",
+    "nvidia-no-code": "does not support your {card}",
+    "nvidia-driver": "runs on your {card} with a newer NVIDIA driver, one for CUDA {needs} or newer",
+    "nvidia-old-linux": "needs a newer Linux, with glibc {needs} or newer",
+    "nvidia-nouveau": "needs NVIDIA's own driver instead of nouveau",
     "needs-nvidia": "needs an NVIDIA card",
     "for-nvidia": "for NVIDIA cards",
     "intel-build": "for Intel graphics, everything included",
@@ -279,7 +283,7 @@ def reason_text(build, first: str = "", installed: bool = False) -> str:
     reason = build.reason
     if installed and f"{reason}-installed" in REASONS:
         reason += "-installed"
-    text = REASONS[reason].format(card=card, first=first)
+    text = REASONS[reason].format(card=card, first=first, needs=build.params.get("needs", ""))
     return text + FOUND_SUFFIX.format(**build.params) if build.params.get("found") else text
 
 
@@ -291,6 +295,13 @@ def build_text(key: str, det) -> tuple:
     best = next((b.key for b in builds if b.verdict == runtime_choice.BEST), "")
     row = next((b for b in builds if b.key == key), None)
     return (row.verdict, reason_text(row, best)) if row else ("", "")
+
+
+def what_keeps_cuda_off() -> str:
+    """Why the NVIDIA card of this PC cannot use CUDA ("cuda: does not support your
+    GT 730"), "" when it can or there is none. Detects the hardware."""
+    det = _hw().detect()
+    return f"cuda: {build_text('cuda', det)[1]}" if _hw().cuda_obstacle(det) else ""
 
 
 def card_names(det) -> list:

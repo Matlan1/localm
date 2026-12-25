@@ -1,0 +1,86 @@
+name: uv installs AMD's packages
+
+# uv checks the packages it installs, and a newer uv can refuse one that an older uv
+# took: uv 0.14 refuses rocm-sdk-core. This installs that package from AMD's
+# server with each uv that LocaLM pins, when a pull request changes one of these pins.
+
+on:
+  pull_request:
+    paths:
+      - setup.bat
+      - uv.lock
+      - localm/hwdetect.py
+      - .github/workflows/uv-installs-amd.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: uv-installs-amd-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    name: uv installs AMD's packages (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      BASE: ${{ github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Which uv and which of AMD's packages does LocaLM pin?
+        id: pins
+        run: |
+          locked() { git show "$1:uv.lock" | tr -d '\r' | grep -A1 -x 'name = "uv"' | sed -n 's/^version = "\(.*\)"$/\1/p'; }
+          setup() { git show "$1:setup.bat" | tr -d '\r' | sed -n 's/^set "UV_INSTALLER_VERSION=\(.*\)"$/\1/p'; }
+          sdk() { git show "$1:localm/hwdetect.py" | sed -n 's/^_AMD_ROCM_WIN_SDK = "\(.*\)"$/\1/p'; }
+          test -n "$(locked HEAD)" && test -n "$(setup HEAD)" && test -n "$(sdk HEAD)"
+          from="$(git merge-base "$BASE" HEAD)"
+          if [ "$(locked HEAD) $(setup HEAD) $(sdk HEAD)" = "$(locked "$from") $(setup "$from") $(sdk "$from")" ] \
+              && git diff --quiet "$from" HEAD -- .github/workflows/uv-installs-amd.yml; then
+            echo "The pins of uv and of AMD's packages are unchanged."
+            exit 0
+          fi
+          { echo "changed=true"; echo "locked=$(locked HEAD)"; echo "setup=$(setup HEAD)"; echo "sdk=$(sdk HEAD)"; } >> "$GITHUB_OUTPUT"
+      - name: Get the uv of uv.lock
+        if: steps.pins.outputs.changed == 'true'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: ${{ steps.pins.outputs.locked }}
+          enable-cache: false
+      - name: Install rocm-sdk-core with it
+        if: steps.pins.outputs.changed == 'true'
+        env:
+          SDK: ${{ steps.pins.outputs.sdk }}
+          WANTED: ${{ steps.pins.outputs.locked }}
+        run: |
+          uv --version | grep -F "uv $WANTED"
+          uv venv --python 3.12 "$RUNNER_TEMP/venv-$WANTED"
+          uv pip install --no-config --no-deps -p "$RUNNER_TEMP/venv-$WANTED" \
+            "rocm-sdk-core==$SDK" --index-url https://repo.amd.com/rocm/whl/gfx120X-all/
+      - name: Get the uv of setup
+        if: steps.pins.outputs.changed == 'true' && steps.pins.outputs.setup != steps.pins.outputs.locked
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          version: ${{ steps.pins.outputs.setup }}
+          enable-cache: false
+      - name: Install rocm-sdk-core with that one too
+        if: steps.pins.outputs.changed == 'true' && steps.pins.outputs.setup != steps.pins.outputs.locked
+        env:
+          SDK: ${{ steps.pins.outputs.sdk }}
+          WANTED: ${{ steps.pins.outputs.setup }}
+        run: |
+          uv --version | grep -F "uv $WANTED"
+          uv venv --python 3.12 "$RUNNER_TEMP/venv-$WANTED"
+          uv pip install --no-config --no-deps -p "$RUNNER_TEMP/venv-$WANTED" \
+            "rocm-sdk-core==$SDK" --index-url https://repo.amd.com/rocm/whl/gfx120X-all/
