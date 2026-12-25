@@ -557,7 +557,6 @@
   "settings.uploads.help": {"en":["localm"],"de":["Tool*"],"es":["localm"],"fr":["localm"]},
   "settings.uploads.help.short": {"en":["localm"],"de":["localm"],"es":["localm"],"fr":["localm"]},
   "settings.voice.readyToast": {"fr":["label Modèle de reconnaissance vocale"]},
-  "setupCard.failed.exchangeRest": {"de":["Laufzeit*"]},
   "setupCard.part.runtime": {"de":["Laufzeit*"]},
   "setupCard.updateBrings": {"de":["Laufzeit*"]},
   "video.advancedHint": {"de":["CFG"],"es":["CFG"],"fr":["CFG"]},

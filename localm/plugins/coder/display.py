@@ -703,7 +703,7 @@ def ask_project_checks(names: list[str]) -> tuple[bool, bool] | None:
             "LocaLM can run them, and checks added later, after each task that changes "
             "files. They are programs from this project: they can do anything you can do "
             "on this PC.",
-            "Say yes if this is your project or you trust the people who made it."):
+            "Allow this only if the project is yours or you trust its authors."):
         console.print(_sanitized_text(f"  {text}", style="yellow"))
     prompt = _sanitized_text(
         "  [a] yes, and don't ask again here   [y] yes, this session   "

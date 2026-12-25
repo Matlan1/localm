@@ -114,7 +114,7 @@ def test_a_set_model_that_cannot_load_gives_way_to_the_first_one_and_says_so(mod
 
     picked, model_less, said = _start()
     assert (picked, model_less) == ("alpha", False)
-    assert "beta should load at the start, but it is not there any more. alpha was loaded instead." in said
+    assert "beta is set to load at start but is no longer available. alpha was loaded instead." in said
     (held,) = _held()
     assert (held.model, held.code, held.other, held.kind) == ("beta", "start_gone", "alpha", "start")
     load_notices.loaded("alpha")
@@ -185,7 +185,7 @@ def test_the_menu_shows_the_setting_and_starts_what_it_shows(
     try:
         assert app.model.get() == (shown or launcher.NO_MODEL_LABEL)
         assert _args(app) == ["gui", shown or "--no-model"]
-        assert (app.model_warn.cget("text").startswith("gone should load at the start")
+        assert (app.model_warn.cget("text").startswith("gone is set to load at start")
                 and bool(app.model_warn.grid_info())) is (setting == "gone")
         app.model_display.set("alpha")
         app._model_picked()

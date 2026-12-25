@@ -89,7 +89,7 @@ test("while it runs the card says the step and stays still while its lines chang
   assert.match(card.textContent, /300 of 598 MB/);
   p.s = state({ ready: ["runtime", "pytorch"] });
   await p.w.pollSetupCard();
-  assert.match(p.box().textContent, /away for a few minutes while it exchanges PyTorch/);
+  assert.match(p.box().textContent, /unavailable for a few minutes while it replaces PyTorch/);
   assert.deepEqual(buttons(p.box()), ["Restart now", "Later"]);
   p.s = state({ ready: ["runtime"], later: true });
   await p.w.pollSetupCard();
@@ -99,7 +99,7 @@ test("while it runs the card says the step and stays still while its lines chang
 test("a restart names what it ends and asks first", async () => {
   const p = await page(state({ ready: ["runtime"], ends: { replies: 1, coder: 1, jobs: 2 } }),
     { status: "restarting" });
-  assert.match(p.box().textContent, /away for a few seconds/);
+  assert.match(p.box().textContent, /unavailable for a few seconds/);
   const waits = [];
   Object.defineProperty(p.w, "onServerUnreachable", { value: (o) => waits.push(o) });
   await p.press("Restart now");
