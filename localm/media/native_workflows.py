@@ -446,9 +446,10 @@ def _video_builtin_data(wan) -> list[tuple[str, dict]]:
         ("video", {"slug": "wan2.1-t2v-1.3b", "name": "Wan 2.1 text to video 1.3B",
                    "description": "Wan 2.1 T2V 1.3B with the UMT5 encoder and the Wan 2.1 VAE.",
                    "models": wan_models,
-                   "params": {"steps": wan.steps, "cfg": wan.cfg_scale,
-                              "flow_shift": wan.flow_shift, "width": wan.width,
-                              "height": wan.height, "negative_prompt": wan.negative_prompt}}),
+                   "params": {"steps": wan.values.steps, "cfg": wan.values.cfg_scale,
+                              "flow_shift": wan.values.flow_shift, "fps": wan.values.fps,
+                              "width": wan.values.width, "height": wan.values.height,
+                              "negative_prompt": wan.negative_prompt}}),
     ]
 
 

@@ -38,6 +38,8 @@ EMBEDS_OUTPUT_METADATA = True
 MIN_SIDE = 64
 MAX_SIDE = 1920
 MAX_FRAMES = 241
+# The frame rate for a model whose own is not known.
+UNKNOWN_MODEL_FPS = 24
 DEFAULT_WIDTH, DEFAULT_HEIGHT = 832, 480
 RUNTIME_PLACE = "Settings > Media > Video > Native runtime"
 
@@ -66,11 +68,7 @@ class RecommendedVideoModel:
     """A curated public video model set the native backend can use as is."""
     name: str
     parts: tuple[RecommendedPart, ...]
-    steps: int
-    cfg_scale: float
-    flow_shift: float
-    width: int
-    height: int
+    values: families.Defaults
     negative_prompt: str
     start_image: bool = False
     end_image: bool = False
@@ -94,7 +92,7 @@ RECOMMENDED_VIDEO_MODELS: tuple[RecommendedVideoModel, ...] = (
                             "17cf97a5bbbc60a646d6105b832b6f657ce904a8a1ad970e4b59df0c67584a40",
                             "text-encoder"),
         ),
-        steps=30, cfg_scale=6.0, flow_shift=3.0, width=DEFAULT_WIDTH, height=DEFAULT_HEIGHT,
+        values=families.WAN21_SMALL,
         negative_prompt="static, blurry, low quality, watermark, text"),
 )
 
@@ -217,6 +215,17 @@ def swap_note(model: str, high_noise_model: str) -> Optional[str]:
     return None
 
 
+def pair_defaults(model: str) -> Optional[dict]:
+    """``families.Defaults.shown`` of the native model *model* (a registered name or
+    path) running with a high-noise model, or None when it cannot be read."""
+    try:
+        values = families.defaults_for(families.inspect_file(_resolve_file(model, "model")),
+                                       pair=True)
+    except _ModelError:
+        return None
+    return values.shown() if values else None
+
+
 def pair_error(model: str, high_noise_model: str) -> Optional[str]:
     """Why *high_noise_model* (a registered name or path) cannot be the high-noise
     half for the native model *model* (``_high_noise``), or None, also when either
@@ -281,7 +290,7 @@ def resolve_models(s: dict) -> dict:
         return {"key": tuple(sorted(ctx.items())), "ctx": ctx, "label": label,
                 "recommended": None, "family": info.family,
                 "components": components, "notes": notes,
-                "defaults": families.defaults_for(info)}
+                "defaults": families.defaults_for(info, pair=high is not None)}
     rec = RECOMMENDED_VIDEO_MODELS[0]
     if (blk.get("high_noise_model") or "").strip():
         raise _ModelError(
@@ -304,7 +313,7 @@ def resolve_models(s: dict) -> dict:
     ctx["diffusion_flash_attn"] = True
     key = tuple(sorted(ctx.items()))
     return {"key": key, "ctx": ctx, "label": label, "recommended": rec,
-            "family": "wan2.1", "components": {}, "notes": [], "defaults": None,
+            "family": "wan2.1", "components": {}, "notes": [], "defaults": rec.values,
             "registered": registered}
 
 
@@ -378,8 +387,7 @@ def status(s: dict) -> dict:
         "notes": notes,
         "loaded": shared.worker_pid() is not None,
         "recommended": {
-            "name": rec.name, "width": rec.width, "height": rec.height,
-            "steps": rec.steps, "cfg_scale": rec.cfg_scale,
+            "name": rec.name, **rec.values.shown(),
             "size_bytes": sum(p.size_bytes for p in rec.parts),
             "parts": [{"role": p.role, "repo": p.repo, "file": p.file, "spec": p.spec,
                        "filename": p.filename, "size_bytes": p.size_bytes,
@@ -408,6 +416,21 @@ def vram_estimate_bytes(s: dict) -> Optional[int]:
             except OSError:
                 return None
     return int(total * 1.2) + COMPUTE_ALLOWANCE_BYTES
+
+
+def job_fps(fps: Optional[int], values: Optional[families.Defaults]) -> int:
+    """The frame rate of a job: *fps* when given, else the one of the model with the
+    defaults *values*, else ``UNKNOWN_MODEL_FPS``."""
+    return int(fps or (values.fps if values else None) or UNKNOWN_MODEL_FPS)
+
+
+def _too_many_frames(seconds: float, fps: int) -> Optional[str]:
+    wanted = max(1, round(float(seconds) * fps))
+    if wanted <= MAX_FRAMES:
+        return None
+    return (f"The native backend makes at most {MAX_FRAMES} frames per clip "
+            f"({seconds:g} s at {fps} fps is {wanted}); shorten the clip or "
+            "lower the frame rate.")
 
 
 def frame_count(seconds: float, fps: int) -> int:
@@ -502,7 +525,8 @@ def refusal(*, model_overrides=None, placement=None, width=None, height=None,
     settings), an unknown sampler in Settings is refused
     (``sampling.settings_refusal``), and with an *input_image* or *end_image* too
     a configured model known not to take a start or end image; others are
-    checked once loaded."""
+    checked once loaded. Without *fps* the clip's length is checked by ``_generate``,
+    which knows the model's own frame rate."""
     if unsupported:
         return ("The native video backend does not support: "
                 + ", ".join(sorted(unsupported)) + ".")
@@ -524,11 +548,9 @@ def refusal(*, model_overrides=None, placement=None, width=None, height=None,
         if bad:
             return bad
     if seconds is not None and fps is not None:
-        wanted = max(1, round(float(seconds) * int(fps)))
-        if wanted > MAX_FRAMES:
-            return (f"The native backend makes at most {MAX_FRAMES} frames per clip "
-                    f"({seconds:g} s at {int(fps)} fps is {wanted}); shorten the clip or "
-                    "lower the frame rate.")
+        bad = _too_many_frames(seconds, int(fps))
+        if bad:
+            return bad
     if s is not None:
         bad = sampling.settings_refusal(_native_block(s), "video")
         if bad:
@@ -747,11 +769,11 @@ SDCPP_MOE_BOUNDARY = 0.875
 
 
 def _switch_line(two_models: bool, high_noise_steps: Optional[int], steps: Optional[int],
-                 boundary) -> str:
+                 boundary, *, chosen: bool = True) -> str:
     """The job-output line saying what switches a two-model job from the
     high-noise to the low-noise model: the step count *high_noise_steps* of
     *steps*, else the noise-level *boundary* (None: stable-diffusion.cpp's
-    ``SDCPP_MOE_BOUNDARY``). ``""`` for a one-model job; ``"refuse:<reason>"``
+    ``SDCPP_MOE_BOUNDARY``), *chosen* in Settings or the model's own. ``""`` for a one-model job; ``"refuse:<reason>"``
     when *high_noise_steps* does not leave each model at least one step."""
     if not two_models:
         return ""
@@ -762,13 +784,14 @@ def _switch_line(two_models: bool, high_noise_steps: Optional[int], steps: Optio
                     "and at least 1, so each model runs at least one step.")
         line = (f"The high-noise model runs the first {high_noise_steps} of {steps} steps, the "
                 f"low-noise model the other {steps - high_noise_steps} (High-noise steps).")
-        if boundary is not None:
+        if boundary is not None and chosen:
             line += " The high-noise boundary in Settings is not used: the step count decides."
         return line
     level = f"{float(boundary):g}" if boundary is not None else (
         f"{SDCPP_MOE_BOUNDARY:g}, stable-diffusion.cpp's default")
     return (f"The high-noise model runs until the noise level drops under {level} "
-            "(Native high-noise boundary), then the low-noise model takes over.")
+            + ("(Native high-noise boundary)" if chosen else "(this model's own)")
+            + ", then the low-noise model takes over.")
 
 
 def generate(s: dict, prompt: str, out_path: Path, **kwargs) -> tuple[bool, str]:
@@ -788,7 +811,7 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
               instance_token: Optional[str] = None,
               negative_prompt: Optional[str] = None,
               seconds: float = 5.0,
-              fps: int = 16,
+              fps: Optional[int] = None,
               width: Optional[int] = None,
               height: Optional[int] = None,
               steps: Optional[int] = None,
@@ -827,7 +850,9 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
     high-noise model of a two-model job runs (the rest go to the low-noise
     model, on one schedule of *steps*); it decides the switch instead of the
     Settings noise-level boundary, says so in the job output, and is not used
-    without a high-noise model. Without it the boundary decides, also said."""
+    without a high-noise model. Without it the boundary decides, also said. *fps*,
+    size, *steps*, *cfg*, flow shift and boundary left unset are those of Settings, else
+    those of the model (``families.defaults_for``)."""
     say = _say(on_progress)
     refused = refusal(model_overrides=model_overrides, placement=placement,
                       width=width, height=height, seconds=seconds, fps=fps,
@@ -849,6 +874,10 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
     blk = _native_block(s)
     rec = models["recommended"]
     defaults = models.get("defaults")
+    fps = job_fps(fps, defaults)
+    refused = _too_many_frames(seconds, fps)
+    if refused:
+        return False, refused
     refused = sampling.settings_refusal(blk, "video", steps)
     if refused:
         return False, refused
@@ -881,8 +910,7 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
     if any(c.get("auto") for c in (models.get("components") or {}).values()):
         say("Using " + pairing.describe_components(models["components"]) + ".")
     if width is None or height is None:
-        width, height = ((rec.width, rec.height) if rec else
-                         (defaults.width, defaults.height) if defaults else
+        width, height = ((defaults.width, defaults.height) if defaults else
                          (DEFAULT_WIDTH, DEFAULT_HEIGHT))
     width, height = int(width), int(height)
     frames = frame_count(seconds, fps)
@@ -894,16 +922,18 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
     runner = shared.runner
     if seed is None or seed < 0:
         seed = secrets.randbelow(2 ** 31)
-    steps = steps or blk.get("steps") or (rec.steps if rec else None) or (
-        defaults.steps if defaults else None)
+    steps = steps or blk.get("steps") or (defaults.steps if defaults else None)
     cfg_scale = cfg if cfg is not None else (
         blk.get("cfg_scale") if blk.get("cfg_scale") is not None
-        else (rec.cfg_scale if rec else (defaults.cfg_scale if defaults else None)))
+        else (defaults.cfg_scale if defaults else None))
     flow_shift = blk.get("flow_shift") if blk.get("flow_shift") is not None else (
-        rec.flow_shift if rec else (defaults.flow_shift if defaults else None))
+        defaults.flow_shift if defaults else None)
+    boundary = blk.get("moe_boundary") if blk.get("moe_boundary") is not None else (
+        defaults.moe_boundary if defaults else None)
     negative = negative_prompt if negative_prompt is not None else (
         rec.negative_prompt if rec else "")
-    switch = _switch_line(two_models, high_noise_steps, steps, blk.get("moe_boundary"))
+    switch = _switch_line(two_models, high_noise_steps, steps, boundary,
+                          chosen=blk.get("moe_boundary") is not None or boundary is None)
     if switch.startswith("refuse:"):
         return False, switch[len("refuse:"):]
     if switch:
@@ -949,7 +979,7 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
                                "or pick another GPU runtime in Settings > Media > Video > "
                                "Native runtime.")
             params = {
-                "moe_boundary": (blk.get("moe_boundary")
+                "moe_boundary": (boundary
                                  if "high_noise_diffusion_model_path" in ctx
                                  and high_noise_steps is None else None),
                 "high_noise_steps": high_noise_steps,
@@ -966,8 +996,10 @@ def _generate(s: dict, prompt: str, out_path: Path, *,
             }
             if negative_prompt and cfg_scale is not None and abs(float(cfg_scale) - 1.0) < 1e-5:
                 say("The negative prompt has no effect at CFG 1. Raise CFG to apply it.")
-            say(f"Generating {frames} frames at {width}x{height}"
-                + (f", {steps} steps" if steps else "") + f", seed {seed}...")
+            say(f"Generating {frames} frames at {width}x{height}, {fps} per second"
+                + (f", {steps} steps" if steps else "")
+                + (f", CFG {float(cfg_scale):g}" if cfg_scale is not None else "")
+                + f", seed {seed}...")
 
             def reload_model(load: dict) -> None:
                 runner.ensure_loaded(key, rt.path, load, extra_dirs=rt.extra_dirs,
