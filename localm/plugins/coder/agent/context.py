@@ -1882,7 +1882,8 @@ ws     ::= [ \t\n\r]*
             last_run = getattr(self, "_last_test_run", None)
             body = compose("[Session summary]\n", CLAIM_NOTE + "\n",
                            mark_claims(str(summary), changed,
-                                       last_run.get("state") if last_run else None))
+                                       "unknown" if getattr(getattr(self, "_session_tests", None), "unclear", None)
+                                       else last_run.get("state") if last_run else None))
         else:
             from localm.debuglog import logger
             from localm.inference.compact import digest_messages

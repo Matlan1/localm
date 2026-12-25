@@ -3105,8 +3105,8 @@ export async function updatePartsCheck() {
     }
     if (list) list.replaceChildren(...(differs ? d.problems || [] : []).map((p) => item(partsText(p))));
     const notes = steps.map((s) => partsText(s.note));
-    const away = kept && t("said.runtimeCardAway", { backend: kept.backend, name: kept.build });
-    if (away && !notes.some((note) => note.includes(away))) notes.push(`${away} ${t("said.runtimeCardBack")}`);
+    const away = kept && t(kept.driver ? "said.runtimeNoDriver" : "said.runtimeCardAway", { backend: kept.backend, name: kept.build });
+    if (away && !notes.some((note) => note.includes(away))) notes.push(`${away} ${t(kept.driver ? "said.runtimeDriverBack" : "said.runtimeCardBack")}`);
     if ($("update-parts-steps-head")) $("update-parts-steps-head").hidden = !notes.length;
     if ($("update-parts-steps")) $("update-parts-steps").replaceChildren(...notes.map(item));
     if (kept && mayDo("settings")) $("update-parts-steps")?.appendChild(_updateKeptRuntime());

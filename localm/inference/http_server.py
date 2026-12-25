@@ -477,8 +477,8 @@ def _load_gpu_indices() -> set:
     opportunity (the pre-existing 503), never a wrong yank."""
     try:
         from localm.config import load_config
-        from localm.discover import resolve_gpu_split
-        cfg = load_config()
+        from localm.discover import llama_settings, resolve_gpu_split
+        cfg = llama_settings(load_config())
         pairs = resolve_gpu_split(cfg.get("gpu_split_indices"),
                                   cfg.get("gpu_split_ratios"))
         if len(pairs) >= 2:
@@ -1683,7 +1683,7 @@ def routing_vram_reading():
     discover = _discover_module()
     info, status = discover.vram_capacity(
         return_status=True, deadline=discover._GPU_PROBE_CLI_DEADLINE,
-        wait_for_inflight=True)
+        wait_for_inflight=True, llama=True)
     ok = status == discover.GPU_PROBE_OK
     free, total = info.get("free"), info.get("total")
     scoped = info.get("free_scope") == discover.FREE_SCOPE_PROCESS
@@ -1694,8 +1694,7 @@ def routing_vram_reading():
             free = implicit["free"]
             devices = int(implicit.get("devices") or 1)
             scoped = implicit.get("free_scope") == discover.FREE_SCOPE_PROCESS
-    from localm.config import load_config
-    split = load_config().get("gpu_split_indices")
+    split = discover.llama_settings().get("gpu_split_indices")
     if isinstance(split, (list, tuple)) and len(split) >= 2:
         devices = max(devices, len(split))
     present = not (ok and not total)
@@ -1767,6 +1766,10 @@ def _routed_load_fit(name: str, engine):
     return fits[name]
 
 
+class _LlamaProbe(switch_admission.VramProbe):
+    """A reading for a GGUF load: free VRAM of the cards llama.cpp uses."""
+
+
 async def _switch_probe_vram(loop, budget: switch_admission.LoadBudget, *,
                              reading: Optional[_FirstPassReading] = None
                              ) -> switch_admission.VramProbe:
@@ -1793,7 +1796,7 @@ async def _switch_probe_vram(loop, budget: switch_admission.LoadBudget, *,
     v_info, probe_status = await run(loop, reading, functools.partial(
         vram_capacity, return_status=True,
         deadline=discover._GPU_PROBE_CLI_DEADLINE,
-        wait_for_inflight=True))
+        wait_for_inflight=True, llama=budget.check_split_fit))
     free = v_info.get("free")
     process_scoped = v_info.get("free_scope") == discover.FREE_SCOPE_PROCESS
     implicit = None
@@ -1807,7 +1810,7 @@ async def _switch_probe_vram(loop, budget: switch_admission.LoadBudget, *,
             gpu_split_shortfall, budget.split_share_bytes,
             return_shares_adaptive=True))
         if budget.check_split_fit else ([], False))
-    return switch_admission.VramProbe(
+    return (_LlamaProbe if budget.check_split_fit else switch_admission.VramProbe)(
         free=free, probe_ok=probe_status == discover.GPU_PROBE_OK,
         process_scoped=process_scoped, shortfall=shortfall,
         shares_adaptive=shares_adaptive, implicit_split=implicit is not None)
@@ -1876,7 +1879,10 @@ def _probe_free_reader(probe: switch_admission.VramProbe):
     from localm import discover
 
     if not probe.implicit_split:
-        return lambda: discover.vram_capacity().get("free")
+        def _free() -> Optional[int]:
+            info = discover.vram_capacity(llama=isinstance(probe, _LlamaProbe))
+            return info.get("free") if isinstance(info, dict) else None
+        return _free
 
     def _read() -> Optional[int]:
         gpus, status = discover._list_gpus_reading()

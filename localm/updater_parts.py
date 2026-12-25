@@ -211,7 +211,7 @@ def installed_parts(root=None) -> dict:
     the runtime and component update results of the last day for this version
     (:func:`_last_steps`). ``runtime_to_update`` is ``{"backend", "build"}`` of a runtime
     that an update kept because its graphics card was away, once a card for it is there,
-    else None."""
+    with ``"driver": True`` when that card had no driver, else None."""
     from localm import _version, updater
     root = Path(root) if root else updater.repo_root()
     app = _version.read_version()
@@ -225,6 +225,8 @@ def installed_parts(root=None) -> dict:
         from localm import updater_runtime
         p = updater_runtime.plan(root, root)
         to_update = {"backend": p["backend"], "build": p["current"]} if p.get("card_back") else None
+        if to_update and p["card_back"] == updater_runtime.NO_DRIVER:
+            to_update["driver"] = True
         runtime.update(backend=p.get("backend"), current=p.get("current"),
                        target=p.get("target"))
         if p.get("current") is not None and p.get("target"):
@@ -281,8 +283,9 @@ def _last_steps(version: Optional[str], root=None) -> list:
         update = updater.last_result()
         if update:
             kept = updater_runtime.kept_runtime(updater_runtime.runtime_lib(root or updater.repo_root()))
-            away = bool(kept) and kept["why"] == updater_runtime.NO_CARD
-            notes = [n for n in map(str, update.get("notes") or ()) if away or updater_runtime.NO_CARD not in n]
+            away = bool(kept) and kept["why"] in updater_runtime.AWAY
+            notes = [n for n in map(str, update.get("notes") or ()) if away or not any(
+                w in n for w in updater_runtime.AWAY)]
             update = dict(update, note="\n".join([str(update.get("note") or ""),
                                                  *notes]).strip())
         for part, st in (("update", update),

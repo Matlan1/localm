@@ -27,7 +27,7 @@ ORDER = ("amd-rocm", "hip", "cuda", "sycl", "metal", "vulkan", "cpu")
 #: is here, it has no code for the card, or the libraries it links do not load.
 CANNOT_RUN = frozenset({"needs-amd-rx6000", "needs-amd", "needs-nvidia", "needs-intel",
                         "amd-no-build", "hip-no-support", "hip-needs-rocm", "nvidia-arm",
-                        "needs-card"})
+                        "needs-card", "needs-driver"})
 
 
 class Build(NamedTuple):
@@ -138,7 +138,8 @@ def _vulkan(det, best: str) -> tuple:
 
 
 def _cpu(det, best: str) -> tuple:
-    no_card = det.gpu_state == "none" and not det.other_gpus and sys.platform != "darwin"
+    no_card = (det.gpu_state == "none" and not det.other_gpus and not det.driverless
+               and sys.platform != "darwin")
     return RUNS, "no-card" if no_card else "processor"
 
 
@@ -173,6 +174,9 @@ def judge_builds(det: hwdetect.Detection) -> list:
         else:
             verdict, reason, *rest = judge(det, best)
             extra = rest[0] if rest else {}
+            if reason == "needs-card" and det.driverless or (
+                    vendor in det.driverless and vendor not in det.vendors):
+                verdict, reason = OTHER, "needs-driver"
         covers = _AMD_COVERS.get(key)
         maker = vendor or main_vendor(det)
         card = short_card(_amd_card(det, covers) if covers else card_label(det, maker))

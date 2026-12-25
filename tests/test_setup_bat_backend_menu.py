@@ -269,6 +269,7 @@ def test_the_real_list_is_shown_and_its_numbers_give_the_backends(tmp_path):
         "from localm import hwdetect, runtime_location\n"
         f"hwdetect._win_gpu_names = lambda: ({AWKWARD!r}, True)\n"
         "hwdetect.amd_gpu_archs = lambda: ['gfx1201']\n"
+        "hwdetect._win_driverless = lambda listed: ([], False)\n"
         "hwdetect._nvidia_smi_cards = lambda: []\n"
         "hwdetect.machine_arch = lambda: 'x64'\n"
         "runtime_location.installed_record = lambda: ('', '')\n", encoding="utf-8")
