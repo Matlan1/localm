@@ -955,6 +955,8 @@ class _LoopMixin:
         _reads_seen: dict
         _write_window: Any
         _changed_files: dict
+        _changed_by_checks: list[tuple[str, bool, tuple[str, ...]]]
+        _checks_counted_from: int
         _step_ended: Any
 
         def _accumulate_usage(self) -> None: ...
@@ -962,6 +964,9 @@ class _LoopMixin:
         def changed_files(self) -> list[dict]: ...
         def created_and_deleted_files(self) -> list[str]: ...
         def _created_files(self) -> list[str]: ...
+        def _in_this_folder(self) -> list: ...
+        def _bytes_of_own_files(self) -> dict[str, bytes]: ...
+        def _keep_apart(self, check: str, build: bool, files: list[str], held: dict[str, bytes]) -> None: ...
         schedules: Any
 
         def _call_llm(self, messages: list[dict], interactive: bool) -> str: ...
@@ -1413,6 +1418,8 @@ class _LoopMixin:
         self._refused_tests = {}
         self._cut_in_run = set()           # see _never_written
         same = self.__dict__.pop("_same_task", False)
+        if not same:
+            self._checks_counted_from = len(self._changed_by_checks)
         if not same or "_questions" not in self.__dict__:
             self._refused_edits = {}       # see left_open.refused_edits
             self._names_left = LeftBehind()
@@ -3639,8 +3646,10 @@ class _LoopMixin:
             self._run_end = decide(self._run_facts(st))
             self._last_run_ok = self._run_end.ok
             notes = self._run_end.notes()
-            if notes and not self._run_end.ok:
-                self._emit("info", text=notes.strip())
+            # What changed while a check ran was said when it happened.
+            rest = replace(self._run_end, facts=replace(self._run_end.facts, by_check=())).notes()
+            if rest and not self._run_end.ok:
+                self._emit("info", text=rest.strip())
                 self._audit.notice("run_end", notes.strip())
             left = [self._review_partial, *self._hook_objections.still_open()]
             text += notes + "".join(f"\n\n[{line}]" for line in left if line)
@@ -3674,13 +3683,16 @@ class _LoopMixin:
         if self._user_stopped:
             return response
         red = Said(said, tests=[said], old=False, stale=False)
-        self._run_end = decide(Facts(red=old.facts.red or (red,), left=old.facts.left) if tests
-                               else Facts(broke_off=said, left=old.facts.left))
+        kept = {"left": old.facts.left, "by_check": old.facts.by_check}
+        self._run_end = decide(Facts(red=old.facts.red or (red,), **kept) if tests else Facts(broke_off=said, **kept))
         self._last_run_ok = self._run_end.ok
         if old.notes():
             response = response.replace(old.notes(), "")
-        notes = self._run_end.notes() or f"\n\n[not finished: {said}]"
-        return response + (notes if said in notes or tests else notes.replace("not finished: ", f"not finished: {said}; ", 1))
+        notes = self._run_end.notes()
+        if said in notes or tests:
+            return response + notes
+        return response + (notes.replace("not finished: ", f"not finished: {said}; ", 1) if "[not finished: " in notes
+                           else f"\n\n[not finished: {said}]{notes}")
 
     def _run_facts(self, st) -> Facts:
         """What the run recorded, for ``run_end.decide``."""
@@ -3711,7 +3723,9 @@ class _LoopMixin:
             what = ", ".join(sorted(tests.cut.files)) or tests.cut.command()
             cut = f"{what}, {cut_short((tests.cut.state, tests.cut.text))}"
         # A new file that no write tool wrote may be left behind by a build.
-        delivered = bool(self._files_changed_this_task(st) or any(f in (tests.start or {}) for f in changed))
+        by_check = tuple(self._changed_by_checks[self._checks_counted_from:])
+        of_checks = {file for *_, files in by_check for file in files}
+        delivered = bool(self._files_changed_this_task(st) or any(f in (tests.start or {}) and f not in of_checks for f in changed))
         answer, request = getattr(st, "answer", ""), self._last_user_request or ""
         asks = _is_question(request.rstrip(" ?!\n")) and not demands_action(request)
         acted = bool(answer and ((st.acted or st.plan_submitted or tests.last_run) and not asks
@@ -3730,6 +3744,7 @@ class _LoopMixin:
                      in_short(left), any(map(self._was_asked, left)), unnamed=tests.unnamed, touched=tests.touched(),
                      named=in_short([p for p in self._old_names(NAMES).places if p.key not in self._not_needed]),
                      no_job=self.schedules.missing() if getattr(st, "job_asked", False) and not st.nocall_declined else "",
+                     by_check=by_check,
                      unneeded=tuple(self.schedules.leftovers(self)) if self.schedules else ())
 
     def _why_not_tested(self, changed: list[str]) -> str:
@@ -4656,7 +4671,10 @@ class _LoopMixin:
                 or not self._task_turns_left()):
             return None
         written = [f["path"] for f in self._files_changed_this_task(st)]
-        from ..predone_checks import configured_linters, lint_feedback, run_lint
+        from ..predone_checks import Watch, configured_linters, lint_feedback, run_lint
+        from ..languages import LINTERS
+        from ..run_end import changed_by_check
+        from ..toolchains import using_context
         if not written or not configured_linters(self.cwd):
             return None
         label = "lint: " + ", ".join(sorted(written))
@@ -4668,10 +4686,23 @@ class _LoopMixin:
                 f"controls and {refusal}"))
             return None
         self._emit("info", text=f"running the project's linters over: {', '.join(written)}")
-        run = run_lint(self.cwd, written, cancel=self._cancel_check, may_start=lambda: not self.run_nothing, started=(
-            lambda name, files: print_info(
-                f"(running the project's linter: {name} over {', '.join(files)})"))
-            if interactive else None)
+        held = self._bytes_of_own_files()
+
+        def wrote(name: str, files: list[str]) -> None:
+            build = any(linter.builds for linter in LINTERS if linter.name == name)
+            self._keep_apart(name, build, files, held)
+            said = changed_by_check(name, build, files)
+            self._emit("info", code="changed_by_build" if build else "changed_by_check", text=said, name=name,
+                       file=", ".join(files[:5]) + (f" (+{len(files) - 5})" if len(files) > 5 else ""))
+            if interactive:
+                _agent.print_warning(f"({said})")
+        with using_context(self.language_context):
+            run = run_lint(self.cwd, written, cancel=self._cancel_check, wrote=wrote, may_start=lambda: not self.run_nothing,
+                           watch=self._in_this_folder()[-1].__dict__.setdefault("_lint_watch", Watch()),
+                           before=lambda rel: self._start_text_of(st, rel), started=(
+                lambda name, files: print_info(
+                    f"(running the project's linter: {name} over {', '.join(files)})"))
+                if interactive else None)
         for note in run.notes:
             self._emit("info", text=f"lint: {note}")
             if interactive:

@@ -3,7 +3,7 @@
 
 import re
 
-from .spec import IDENT, NEVER, NO_TESTS, STATEMENT_START, Language, Lexer, left_out
+from .spec import IDENT, NEVER, STATEMENT_START, Language, Lexer, left_out
 
 _LEXER = Lexer(preproc=True, bail=re.compile(
     r"(?m)^[ \t]*#[ \t]*(?:else|elif|elifdef|elifndef)\b|(?<![\w])(?:u8|u|U|L)?R\""))
@@ -19,7 +19,7 @@ _OFF = r"\bGTEST_SKIP\b|\bDISABLED_\w+|^\s*#\s*if\s+0\b|\bSKIP\s*\(|\bTEST_IGNOR
 
 C = Language(
     name="c", shown="C", endings=(".c", ".h"),
-    not_in={**left_out((".h",), "counted", "text"), **left_out((".c", ".h"), *NO_TESTS)},
+    not_in=left_out((".h",), "counted", "text"),
     grammar="c", lexer=_LEXER,
     project_files=("CMakeLists.txt", "meson.build"),
     helping_files=("Makefile", "makefile", "GNUmakefile", "compile_commands.json"),
@@ -32,7 +32,7 @@ C = Language(
 _CPP_FILES = (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx")
 CPP = Language(
     name="cpp", shown="C++", endings=_CPP_FILES, aliases=("c++", "cxx", "cc"),
-    not_in={"text": (".cc", ".cxx", ".hpp", ".hh", ".hxx"), **left_out(_CPP_FILES, *NO_TESTS)},
+    not_in={"text": (".cc", ".cxx", ".hpp", ".hh", ".hxx")},
     grammar="cpp", lexer=_LEXER,
     version_program=(("--version",), r"(?:g\+\+|clang|c\+\+|GCC)[^\n]*?(\d+\.\d+(?:\.\d+)?)"),
     outline=_OUTLINE, test_tools=_TOOLS,

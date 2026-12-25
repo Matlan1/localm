@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """JavaScript and TypeScript."""
 
-from .spec import DENO_FILES, IDENT, NEVER, NO_TESTS, Language, Lexer, left_out
+from .spec import DENO_FILES, IDENT, NEVER, Language, Lexer, left_out
 
 _MODS = r"(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?"
 _OUTLINE = (
@@ -37,7 +37,7 @@ JAVASCRIPT = Language(
 TYPESCRIPT = Language(
     name="typescript", shown="TypeScript", endings=(".ts", ".tsx", ".mts", ".cts"),
     aliases=("ts",),
-    not_in=left_out((".mts", ".cts"), "counted", "text", *NO_TESTS),
+    not_in=left_out((".mts", ".cts"), "counted", "text"),
     grammar="typescript", grammars={".tsx": "tsx"},
     grammar_shown={"tsx": "TypeScript (TSX)"},
     lexer=_LEXER, lexers={".tsx": _JSX},

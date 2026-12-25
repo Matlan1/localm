@@ -551,6 +551,10 @@ class Agent(
         # last_tool: str}. The first-seen original is kept so session_diff()
         # can show the cumulative change, not just the last edit.
         self._changed_files: dict[str, dict] = {}
+        # What changed while checks of the project ran, in no way a change of the agent: the name of the check, whether it
+        # goes through the build, the rel paths. Those of the running task start at _checks_counted_from.
+        self._changed_by_checks: list[tuple[str, bool, tuple[str, ...]]] = []
+        self._checks_counted_from = 0
         # Notes the pre-compaction flush kept, oldest first; re-pinned into every
         # compaction summary verbatim (see context._compact_history).
         self._durable_notes: list[str] = []

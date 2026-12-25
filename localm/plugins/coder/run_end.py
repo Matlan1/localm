@@ -64,6 +64,14 @@ def changed_after_failing(files) -> str:
     return f"{' and '.join(shown)} {'was changed after it' if len(files) == 1 else 'were changed after they'} failed"
 
 
+def changed_by_check(name: str, build: bool, files) -> str:
+    """The sentences about the *files* that changed while the check *name* ran, which goes through the *build* of the
+    project or not."""
+    shown = ", ".join([*files[:5], *([f"{len(files) - 5} more"] if len(files) > 5 else [])])
+    return (f"While {name} ran, files changed: {shown}. This can come from the project's own {'build' if build else 'settings'}, "
+            "or from somebody who saved them meanwhile.")
+
+
 def reason(kind: str, *names: str) -> Said:
     """The reason *kind* of :data:`REASONS` about *names*, with its parts *group* and *names*."""
     group, sentence = REASONS[kind]
@@ -88,6 +96,7 @@ class Facts:
     before it ended without a word. *left* names the places of refused edits that nobody
     made or called not needed, *left_asked* is True when the model was asked about one of them.
     *named* is where a name that was taken away still stands, which keeps no run from finishing.
+    *by_check* holds, for each check during which files changed, its name, whether it goes through the build, and these files.
     *no_job* is not "" when regular work was asked for and nothing is set up: "other" when the
     model turned to the system's scheduler, else "none". *unneeded* names the scripts of the task
     that the job it set up does not need."""
@@ -112,6 +121,7 @@ class Facts:
     unnamed: bool = False
     touched: tuple[str, ...] = ()
     unneeded: tuple[str, ...] = ()
+    by_check: tuple[tuple[str, bool, tuple[str, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -182,12 +192,13 @@ class RunEnd:
         if facts.named:
             said.append(f"a name that was taken away still stands at: {'; '.join(facts.named[:10])}"
                         + (f" and {len(facts.named) - 10} more" if len(facts.named) > 10 else ""))
+        said += dict.fromkeys(changed_by_check(*one) for one in facts.by_check)
         return "".join(f"\n\n[{line}]" for line in said)
 
     def tests(self) -> dict:
         """What the run knows about its tests, for a page: *red* (the parts of each), *cut*, *gone*
         and *weaker* (files), *passed*, *touched* (places), *unnamed* (it is not known which passed), and *why* it is not tested (its parts and its *text*);
-        *answer* is what is wrong with the final answer, *left* where refused edits are missing."""
+        *answer* is what is wrong with the final answer, *left* where refused edits are missing, *by_check* the files that changed while a check ran."""
         facts, why = self.facts, self.facts.not_tested
         short = [name.split("::", 1)[-1] for red in facts.red for name in vars(red)["tests"]]
         red = [{**vars(red), "tests": [tail if short.count(tail := name.split("::", 1)[-1]) == 1 else name
@@ -195,7 +206,7 @@ class RunEnd:
         return {"red": red, "cut": bool(facts.cut),
                 "gone": list(facts.deleted), "weaker": list(facts.weaker), "touched": list(facts.touched), "passed": facts.tests_pass, "unnamed": facts.tests_pass and facts.unnamed,
                 "answer": self.answer, "left": list(facts.left), "named": list(facts.named), "no_job": bool(facts.no_job),
-                "unneeded": list(facts.unneeded),
+                "unneeded": list(facts.unneeded), "by_check": list(dict.fromkeys(file for *_, files in facts.by_check for file in files)),
                 "why": {"text": str(why), **getattr(why, "__dict__", {})} if why else None}
 
 

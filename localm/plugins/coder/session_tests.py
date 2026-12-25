@@ -328,16 +328,19 @@ def test_file_kind(path: str, cwd: Optional[Path] = None) -> Optional[str]:
     return kind or None
 
 
-def files_state(cwd: Path) -> Optional[dict]:
+def files_state(cwd: Path, every: bool = False) -> Optional[dict]:
     """``{path: (size, time of the last change)}`` of the code, test and
     configuration files under *cwd* without what git ignores, or without tool,
-    build and dot folders where git cannot tell. None for a folder with more than
-    ``_MAX_ENTRIES`` entries."""
+    build and dot folders where git cannot tell. With *every* of all files outside of the tool folders and
+    of what a build writes (:func:`_is_output`), and of those that git keeps there too; None then when git
+    did not answer in time. None for a folder with more than ``_MAX_ENTRIES`` entries."""
     from .tools.git import run_git
     listed = run_git(("ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory"), cwd, timeout=10)
     ignored = {path.rstrip("/") for path in str(listed.stdout or "").split("\0")}
     by_git = listed.returncode == 0 and not listed.timed_out and "." not in ignored
-    skipped = _SKIPPED_DIRS - ({"env", "build", "dist", "target"} if by_git else set())
+    if every and listed.timed_out:
+        return None
+    skipped = languages.folders("map", ".gradle", ".localcoder") - _OUTPUT if every else _SKIPPED_DIRS - ({"env", "build", "dist", "target"} if by_git else set())
     found: dict = {}
     seen, folders = 0, [""]
     while folders:
@@ -354,11 +357,31 @@ def files_state(cwd: Path) -> Optional[dict]:
             if by_git and rel in ignored:
                 continue
             if not entry.is_dir(follow_symlinks=False):
-                _add_file(found, cwd, rel, _COUNTED)
+                _add_file(found, cwd, rel, re.compile("") if every else _COUNTED)
             elif entry.name not in skipped and not entry.is_junction() and (
-                    by_git or not entry.name.startswith(".")):
+                    by_git or every or not entry.name.startswith(".")) and not (every and _is_output(rel, entries)):
                 folders.append(rel + "/")
+    if every and by_git:
+        kept = run_git(("ls-files", "-z"), cwd, timeout=30)
+        if kept.returncode != 0 or kept.timed_out:
+            return None
+        for rel in str(kept.stdout or "").split("\0"):
+            if rel and rel not in found and (cwd / rel).is_file():
+                _add_file(found, cwd, rel, re.compile(""))
     return found
+
+
+# Folders that hold what a build writes where they lie beside a build file, and may hold sources elsewhere.
+_OUTPUT = frozenset({"build", "dist", "target", "env", "obj", "bin"})
+
+
+def _is_output(rel: str, beside: list[os.DirEntry]) -> bool:
+    """Whether the folder *rel*, which has the entries *beside* it, holds what a build writes."""
+    from .own_run import _is_build_file
+    folder, _, name = rel.rpartition("/")
+    if name in ("obj", "bin"):
+        return any(re.search(r"\.\w{2}proj$", entry.name) for entry in beside)
+    return name in _OUTPUT and (folder in ("", "buildSrc") or any(_is_build_file(entry.name) for entry in beside))
 
 
 def _add_file(found: dict, cwd: Path, rel: str, wanted: re.Pattern) -> None:
