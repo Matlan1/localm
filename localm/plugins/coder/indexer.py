@@ -50,6 +50,7 @@ import stat
 import sys
 import tempfile
 import time
+from bisect import bisect_left
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -106,9 +107,11 @@ _BUILD_DEADLINE_S = 20.0
 _FIND_SHARE = 0.75
 # Seconds git may take to list the files; after that the folders are walked.
 _GIT_LIST_S = 5.0
-# Seconds a look for new files after a command may take. One that took longer than
-# _QUICK_S is followed by a rest of _REST times its length.
+# Seconds a look for new files after a command may take: twice what the look before it
+# took, within these two. One that took longer than _QUICK_S is followed by a rest of
+# _REST times its length.
 _LOOK_AGAIN_S = 3.0
+_LOOK_AGAIN_MAX_S = 10.0
 _QUICK_S = 0.5
 _REST = 10
 
@@ -351,7 +354,7 @@ def _load_gitignore_patterns(root: Path, level: int = logging.DEBUG) -> list[str
     """The patterns of the root's .gitignore. One that cannot be read counts as
     empty, with a line in the log at *level*."""
     try:
-        text = _text_of(str(root), ".gitignore") or ""
+        text = _text_of(os.path.join(root, ".gitignore"), str(root))
     except OSError as e:
         logger.log(level, "coder: .gitignore could not be read (%s); the project map "
                    "may list files it names", type(e).__name__)
@@ -471,13 +474,32 @@ def _walk(found: _Found, git: Optional[_Git], level: int = logging.DEBUG, on_pro
     inside this one, the ``.gitignore`` there and that of the root do. *level* is that
     of the line in the log when that ``.gitignore`` cannot be read. Raises OSError when
     git gives no answer."""
-    own = None if git else _load_gitignore_patterns(found.root, level)
-    folders: list[tuple[str, Optional[list[str]]]] = [("", own)]
+    def take(seen: list[tuple[str, bool, Optional[list[str]]]]) -> list[tuple[str, Optional[list[str]]]]:
+        """Add the files of *seen* (name, is a folder, patterns); return its folders to look into."""
+        ignored = git.ignored([name for name, _folder, patterns in seen if patterns is None]) if git else set()
+        inside = []
+        for name, is_folder, patterns in seen:
+            if patterns and found.late():
+                found.capped = True
+                continue
+            last = name.rpartition("/")[2]
+            if name in ignored or (patterns and _is_ignored(last, patterns)):
+                if is_folder and patterns:
+                    found.left_out.add(last)
+            elif is_folder:
+                inside.append((name, patterns))
+            elif not found.add(name):
+                break
+        return inside
+
+    folders = [("", None if git else _load_gitignore_patterns(found.root, level))]
     while folders and not found.capped:
-        seen: list[tuple[str, bool, Optional[list[str]]]] = []       # name, is a folder, patterns
+        seen: list[tuple[str, bool, Optional[list[str]]]] = []
+        below: list[tuple[str, Optional[list[str]]]] = []
         for folder, patterns in folders:
             if found.late():
                 found.capped = True                    # what this level gave so far is taken in
+            if found.capped:
                 break
             try:
                 with os.scandir(found.root / folder) as listing:
@@ -501,17 +523,10 @@ def _walk(found: _Found, git: Optional[_Git], level: int = logging.DEBUG, on_pro
                     found.left_out.update({entry.name} - _HISTORY_DIRS)
                 elif is_folder or not entry.name.startswith("."):
                     seen.append((f"{folder}/{entry.name}" if folder else entry.name, is_folder, patterns))
-        ignored = git.ignored([name for name, _folder, patterns in seen if patterns is None]) if git else set()
-        folders = []
-        for name, is_folder, patterns in seen:
-            last = name.rpartition("/")[2]
-            if name in ignored or (patterns and _is_ignored(last, patterns)):
-                if is_folder and patterns:
-                    found.left_out.add(last)
-            elif is_folder:
-                folders.append((name, patterns))
-            elif not found.add(name):
-                return
+            if not git:
+                below += take(seen)
+                seen = []
+        folders = below + take(seen)
         if on_progress is not None:
             try:
                 on_progress(len(found.files))
@@ -519,50 +534,53 @@ def _walk(found: _Found, git: Optional[_Git], level: int = logging.DEBUG, on_pro
                 pass
 
 
-def _real_local(path: str) -> Optional[str]:
-    """*path* with every link on the way replaced by its target, each read
-    before anything follows it. None when one leads to a network path or in a circle."""
-    from .shell_guard import _network_path
-    for _link in range(40):
-        drive, rest = os.path.splitdrive(os.path.abspath(path))
-        parts = [part for part in rest.split(os.sep) if part]
-        here = drive + os.sep
-        for at, part in enumerate(parts):
-            here = os.path.join(here, part)
-            if os.path.islink(here) or os.path.isjunction(here):
-                target = re.sub(r"^\\\\\?\\(?=[A-Za-z]:)", "", os.readlink(here))     # \\?\C:\x is C:\x
-                if _network_path(target):
-                    return None
-                path = os.path.join(os.path.dirname(here), target, *parts[at + 1:])
-                break
-        else:
-            return here
+def _real_local(path: str, root: str) -> Optional[str]:
+    """*path* with every link on the way replaced by its target, each read before
+    anything follows it. None when one leads in a circle, to a network path or to a
+    mapped network drive, other than the one the project at *root* is on."""
+    from .data_guard import _MAX_LINK_HOPS, _first_link_target, _is_network_path
+    own = os.path.splitdrive(os.path.abspath(root))[0].lower()
+    for _hop in range(_MAX_LINK_HOPS):
+        path = os.path.abspath(path)
+        if _is_network_path(path) and os.path.splitdrive(path)[0].lower() != own:
+            return None
+        target = _first_link_target(path)
+        if target is None:
+            return path
+        path = target
     return None
 
 
-def _text_of(folder: str, *names: str) -> Optional[str]:
-    """The text of the file *names* below *folder*, "" when there is none. None when a
-    link on the way to it leads to a network path."""
-    path = _real_local(os.path.join(folder, *names))
-    if path is None:
-        return None
-    return Path(path).read_text(encoding="utf-8", errors="replace") if os.path.isfile(path) else ""
+def _text_of(path: str, root: str) -> str:
+    """The text of the file *path* of the project at *root*, "" when there is none. Raises
+    OSError when it is larger than the coder reads such a file or not on this machine
+    (:func:`_real_local`)."""
+    from .tools.base import _GIT_POINTER_MAX_BYTES     # tools import this module
+    real = _real_local(path, root)
+    if real is None:
+        raise OSError("a link or a path leads to the network")
+    if not os.path.isfile(real):
+        return ""
+    with open(real, "rb") as fh:
+        data = fh.read(_GIT_POINTER_MAX_BYTES + 1)
+    if len(data) > _GIT_POINTER_MAX_BYTES:
+        raise OSError(f"{os.path.basename(path)} is too large")
+    return data.decode("utf-8", "replace")
 
 
-def _git_folders(root: str) -> Optional[tuple[str, str]]:
+def _git_folders(root: str) -> tuple[str, str]:
     """The git folder of the project at *root* and the one its worktrees share, the same
-    for an ordinary project. None when one of them is a network path; none is opened."""
-    from .shell_guard import _network_path
-    pointer = _text_of(root, ".git")
-    target = (pointer or "").strip().removeprefix("gitdir:").strip()
-    if pointer is None or _network_path(target):
-        return None
-    folder = _real_local(os.path.join(root, target or ".git"))
-    common = None if folder is None else _text_of(folder, "commondir")
-    if folder is None or common is None or _network_path(common.strip()):
-        return None
-    shared = _real_local(os.path.join(folder, common.strip()))
-    return None if shared is None else (folder, shared)
+    for an ordinary project. Raises OSError when one is not on this machine
+    (:func:`_real_local`); none is opened then."""
+    dot_git = os.path.join(root, ".git")
+    pointer = _text_of(dot_git, root).strip().removeprefix("gitdir:").strip()
+    folder = _real_local(os.path.join(root, pointer or ".git"), root)
+    if folder is not None:
+        common = _text_of(os.path.join(folder, "commondir"), root).strip()
+        shared = _real_local(os.path.join(folder, common), root)
+        if shared is not None:
+            return folder, shared
+    raise OSError("the git folder is on the network")
 
 
 @contextmanager
@@ -571,21 +589,19 @@ def _own_git_folder(root: str):
     empty git folder of localm's, with the project's index and its ``info/exclude``. git
     then reads no setting, no object and no remote of the project. Raises OSError when the
     project has no git folder on this machine."""
-    folders = _git_folders(root)
-    if folders is None:
-        raise OSError("the git folder is a network path")
-    folder, common = folders
-    index = _real_local(os.path.join(folder, "index"))
+    folder, common = _git_folders(root)
+    index = _real_local(os.path.join(folder, "index"), root)
     if index is None:
-        raise OSError("the index is on a network path")
-    config = _text_of(common, "config") or ""
-    sha256 = re.search(r"(?im)^\s*objectformat\s*=\s*\"?sha256", config) is not None
+        raise OSError("the index is on the network")
+    config = _text_of(os.path.join(common, "config"), root)
+    exclude = _text_of(os.path.join(common, "info", "exclude"), root)
+    sha256 = re.search(r"(?im)^[ \t]*objectformat[ \t]*=[ \t]*\"?sha256", config) is not None
     with tempfile.TemporaryDirectory(prefix="localm-git-", ignore_cleanup_errors=True) as own:
         for name in ("objects", "refs", "info"):
             os.mkdir(os.path.join(own, name))
         any_case = "true" if sys.platform in ("win32", "darwin") else "false"
         for name, text in (
-                ("HEAD", "ref: refs/heads/none\n"), ("info/exclude", _text_of(common, "info", "exclude") or ""),
+                ("HEAD", "ref: refs/heads/none\n"), ("info/exclude", exclude),
                 ("config", f"[core]\n\trepositoryformatversion = {int(sha256)}\n\tbare = false\n\tignorecase = {any_case}\n"
                            "\tlongpaths = true\n\tprecomposeunicode = true\n"
                            + ("[extensions]\n\tobjectformat = sha256\n" if sha256 else ""))):
@@ -614,7 +630,7 @@ class _Git:
         self.root, self.env, self.left = root, env, seconds
         said = self._ask("ls-files", "--cached")
         self.tracked = {_unquoted(line) for line in said.split("\n") if line}
-        self.folders = {name[:at] for name in self.tracked for at, sign in enumerate(name) if sign == "/"}
+        self.in_order = sorted(self.tracked)
 
     def _ask(self, *args: str, given: bytes = b"") -> str:
         from .tools.git import run_git     # tools import this module
@@ -633,9 +649,14 @@ class _Git:
             raise OSError(f"git ended with {result.returncode}")
         return out
 
+    def _holds(self, folder: str) -> bool:
+        """Whether git tracks a file below *folder*."""
+        at = bisect_left(self.in_order, f"{folder}/")
+        return at < len(self.in_order) and self.in_order[at].startswith(f"{folder}/")
+
     def ignored(self, names: list[str]) -> set[str]:
         """Those of *names* that git ignores: none that it tracks or that holds a tracked file."""
-        asked = [name for name in names if name not in self.tracked and name not in self.folders]
+        asked = [name for name in names if name not in self.tracked and not self._holds(name)]
         if not asked:
             return set()
         said = self._ask("check-ignore", "--no-index", "--stdin", "-z", "--verbose", "--non-matching",
@@ -664,7 +685,7 @@ def _find_files(root: Path, cap: int, limit_s: Optional[float], on_progress=None
         found = _Found(root, cap, late, by_git=True)
         try:
             with _own_git_folder(top) as env:
-                seconds = _GIT_LIST_S if limit_s is None else min(_GIT_LIST_S, limit_s / 2)
+                seconds = _GIT_LIST_S if limit_s is None else min(_GIT_LIST_S, limit_s if again else limit_s / 2)
                 _walk(found, _Git(root, env, seconds), level, on_progress)
             return found
         except (OSError, ValueError) as e:
@@ -708,6 +729,8 @@ class ProjectMap:
     by_git: bool = False
     # True when the last look for new files was cut short, so that some may be missing.
     look_cut: bool = False
+    # Seconds the last look for the files took.
+    look_s: float = 0.0
     # True when a look for new files waits for ``next_look`` (time.monotonic).
     look_due: bool = False
     next_look: float = 0.0
@@ -767,6 +790,7 @@ class ProjectMap:
         # over max_files because some candidates are dropped below (gone, no file).
         found = _find_files(root, max(_MAX_WALK_FILES, max_files * 4, max_files + 50),
                             None if deadline_s is None else deadline_s * _FIND_SHARE, on_progress)
+        pm.look_s = time.monotonic() - start
         pm.others, pm.left_out, pm.by_git = found.others, found.left_out, found.by_git
         pm.truncated = pm.files_capped = pm.walk_capped = found.capped
         root_resolved = root.resolve()
@@ -820,6 +844,7 @@ class ProjectMap:
             "truncated": self.truncated,
             "files_capped": self.files_capped,
             "walk_capped": self.walk_capped,
+            "look_s": self.look_s,
             "unindexed": sorted(self.unindexed_paths),
             "files": [
                 {"path": str(f.path), "lang": f.lang, "lines": f.lines,
@@ -869,8 +894,8 @@ class ProjectMap:
             unindexed = []
         if not isinstance(unindexed, list) or not all(isinstance(p, str) for p in unindexed):
             return None
-        others, left_out = data.get("others") or {}, data.get("left_out") or []
-        if not (isinstance(others, dict) and isinstance(left_out, list)
+        others, left_out, look_s = data.get("others") or {}, data.get("left_out") or [], data.get("look_s") or 0.0
+        if not (isinstance(look_s, (int, float)) and isinstance(others, dict) and isinstance(left_out, list)
                 and all(isinstance(n, int) for n in others.values())
                 and all(isinstance(name, str) for name in left_out)):
             return None
@@ -878,7 +903,7 @@ class ProjectMap:
                    by_git=bool(data.get("by_git", False)),
                    truncated=bool(data.get("truncated", False)),
                    files_capped=files_capped,
-                   walk_capped=bool(data.get("walk_capped", False)),
+                   walk_capped=bool(data.get("walk_capped", False)), look_s=look_s,
                    unindexed_paths=set(unindexed), built_at=data.get("cached_at") or 0.0)
 
     @classmethod
@@ -976,7 +1001,7 @@ class ProjectMap:
         since the last read. Two bounded passes:
 
           1. Look for the files as build() does (``_find_files``), for at most
-             _LOOK_AGAIN_S seconds: new ones are indexed in detail, or only recorded
+             _LOOK_AGAIN_MAX_S seconds: new ones are indexed in detail, or only recorded
              in ``unindexed_paths`` when _MAX_FILE_COUNT are read already or
              files_capped is True; in a git project those git no longer lists are
              dropped. A look cut short takes in what it found and sets ``look_cut``.
@@ -1001,8 +1026,9 @@ class ProjectMap:
         created: list[str] = []
         if look:
             known = {f.path.as_posix() for f in self.files} | self.unindexed_paths
-            found = _find_files(self.root, _MAX_WALK_FILES, _LOOK_AGAIN_S, again=True, level=level)
-            took = time.monotonic() - start
+            limit = min(max(_LOOK_AGAIN_S, 2 * self.look_s), _LOOK_AGAIN_MAX_S)
+            found = _find_files(self.root, _MAX_WALK_FILES, limit, again=True, level=level)
+            took = self.look_s = time.monotonic() - start
             self.next_look = time.monotonic() + _REST * took if took > _QUICK_S else 0.0
             below = tuple(f"{folder}/" if folder else "" for folder in found.unopened)
             unseen = {name for name in known if below and name.startswith(below)}

@@ -8,6 +8,8 @@ import hashlib
 import os
 import subprocess
 import sys
+import time
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -246,10 +248,89 @@ def test_a_git_folder_behind_a_link_to_the_network_is_not_opened(tmp_path, monke
     root = _project(tmp_path, {"a.py": "x", ".git": "gitdir: .g/x\n"})
     _link(root / ".h", "//host/share", folder=True)
     _link(root / ".g", ".h", folder=True)
-    opened, real = [], Path.read_text
-    monkeypatch.setattr(Path, "read_text", lambda self, *a, **kw: opened.append(self.name) or real(self, *a, **kw))
+    opened, real = [], os.path.isfile
+    monkeypatch.setattr(os.path, "isfile", lambda path: opened.append(os.path.basename(path)) or real(path))
     pm = ProjectMap.build(root)
     assert _paths(pm) == {"a.py"} and ".git" in opened and "commondir" not in opened
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="drive letters")
+@pytest.mark.parametrize("own_drive", [False, True])
+def test_a_git_folder_on_a_mapped_network_drive_is_not_opened(tmp_path, monkeypatch, own_drive):
+    drive = tmp_path.drive if own_drive else next(f"{c}:" for c in "QRSTUVWXYZ" if not os.path.exists(f"{c}:/"))
+    monkeypatch.setattr("localm.pathsafe.is_mapped_network_drive", lambda path: os.path.splitdrive(path)[0] == drive)
+    if own_drive:
+        root = _project(tmp_path, {"a.py": "x"}, git=True)
+    else:
+        root = _project(tmp_path, {"a.py": "x", ".git": f"gitdir: {drive}/x\n"})
+        monkeypatch.setattr(git_tools, "run_git", lambda *a, **kw: pytest.fail("git was started"))
+    pm = ProjectMap.build(root)
+    assert _paths(pm) == {"a.py"} and pm.by_git is own_drive
+
+
+@pytest.mark.parametrize("name", [".git/config", ".git/info/exclude", ".git/commondir"])
+def test_a_git_file_of_any_size_is_not_read(tmp_path, name):
+    root = _project(tmp_path, {"a.py": "x"}, git=True)
+    assert ProjectMap.build(root).by_git
+    _project(root, {name: "# a line\n" * 150_000})
+    pm = ProjectMap.build(root)
+    assert not pm.by_git and _paths(pm) == {"a.py"}
+
+
+def test_a_long_run_of_empty_lines_in_the_git_settings_costs_no_time(tmp_path):
+    root = _project(tmp_path, {"a.py": "x"}, git=True)
+    with (root / ".git" / "config").open("a", encoding="utf-8") as fh:
+        fh.write("\n" * 40_000)
+    start = time.monotonic()
+    with indexer._own_git_folder(str(root)):
+        assert time.monotonic() - start < 2.0
+
+
+def test_a_very_deep_name_in_the_index_costs_no_memory(tmp_path, monkeypatch):
+    deep = "a/" * 8000 + "f"
+    monkeypatch.setattr(git_tools, "run_git", lambda *a, **kw: SubprocessResult(ok=True, returncode=0, stdout=f"{deep}\nb/c.py\n"))
+    tracemalloc.start()
+    try:
+        git = indexer._Git(tmp_path, {"GIT_DIR": str(tmp_path)}, 5.0)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 10_000_000 and git.tracked == {deep, "b/c.py"}
+    assert git.ignored(["a", "b", "a/a", "b/c.py"]) == set()
+
+
+def test_the_time_limit_holds_while_ignore_rules_are_compared(tmp_path, monkeypatch):
+    root = _project(tmp_path, {".gitignore": "gen.py\n", **{f"m{n:02}.py": "x" for n in range(50)}})
+    now, real = [0.0], indexer._is_ignored
+
+    def slow(*args):
+        now[0] += 1.0
+        return real(*args)
+    monkeypatch.setattr(indexer.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(indexer, "_is_ignored", slow)
+    pm = ProjectMap.build(root, deadline_s=16.0)
+    assert pm.walk_capped and now[0] == 13.0 and len(pm.files) + len(pm.unindexed_paths) == 13
+
+
+@pytest.mark.parametrize("stored", [False, True])
+def test_a_git_that_needs_some_seconds_finds_new_files_after_a_command(tmp_path, monkeypatch, stored):
+    root, cache = _project(tmp_path / "p", {"a.py": "x"}, git=True), tmp_path / "m.json"
+    now, real = [0.0], git_tools.run_git
+
+    def slow(args, *a, timeout, **kw):
+        if args[0] == "ls-files":
+            now[0] += min(timeout, 4.0)
+            if timeout < 4.0:
+                return SubprocessResult(ok=False, timed_out=True)
+        return real(args, *a, timeout=30, **kw)
+    monkeypatch.setattr(indexer.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(git_tools, "run_git", slow)
+    pm = ProjectMap.build(root, deadline_s=20.0, cache_path=cache)
+    assert pm.by_git
+    _project(root, {"new/n.py": "x"})
+    pm = ProjectMap.build(root, deadline_s=20.0, cache_path=cache) if stored else pm
+    pm.mark_dirty()
+    assert _paths(pm) == {"a.py", "new/n.py"} and not pm.look_cut and pm.from_cache is stored
 
 
 def test_a_git_folder_behind_a_link_on_this_machine_is_used(tmp_path):
