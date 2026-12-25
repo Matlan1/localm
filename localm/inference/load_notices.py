@@ -68,7 +68,7 @@ class StartModelGone(FileNotFoundError):
     def __init__(self, model: str, other: Optional[str]) -> None:
         self.notice_code = "start_gone" if other else "start_gone_alone"
         self.notice_other = other or ""
-        super().__init__(f"{model} should load at the start, but it is not there any more."
+        super().__init__(f"{model} is set to load at start but is no longer available."
                          + (f" {other} was loaded instead." if other else "")
                          + " You can choose another one in Settings > Model > Model at start.")
 

@@ -50,11 +50,11 @@ def require_native_runtime(setup_hint: str = "localm setup-llama") -> None:
 
 
 def _fetch_skip_types() -> tuple:
-    import httpx
+    import httpx2
     from huggingface_hub.errors import (
         HfHubHTTPError, LocalEntryNotFoundError, XetDownloadError)
     return (LocalEntryNotFoundError, HfHubHTTPError, XetDownloadError,
-            httpx.HTTPError)
+            httpx2.HTTPError)
 
 
 def fetch_gguf(repo_id: str, filename: str, **kwargs) -> str:
@@ -62,14 +62,14 @@ def fetch_gguf(repo_id: str, filename: str, **kwargs) -> str:
     return its path. Skips only when the fetch fails for a network, offline or
     Hub-side reason: the Hub unreachable or in offline mode with no cached
     copy (LocalEntryNotFoundError), an HTTP error from the Hub or the CDN
-    (HfHubHTTPError, httpx.HTTPError), or a transport failure of the download
-    itself (httpx transport errors, XetDownloadError). Any other exception
+    (HfHubHTTPError, httpx2.HTTPError), or a transport failure of the download
+    itself (httpx2 transport errors, XetDownloadError). Any other exception
     propagates.
 
     The download runs over plain HTTP for the duration of the call:
     ``huggingface_hub.constants.HF_HUB_DISABLE_XET`` is set and then restored
     to its previous value, so a transfer failure arrives as one of the typed
-    httpx errors above. See test_fetch_disables_xet_for_the_call."""
+    httpx2 errors above. See test_fetch_disables_xet_for_the_call."""
     from huggingface_hub import constants, hf_hub_download
     saved = constants.HF_HUB_DISABLE_XET
     constants.HF_HUB_DISABLE_XET = True

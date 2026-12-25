@@ -92,9 +92,13 @@ To stop the automatic part, turn off **Grow memory automatically** in **Settings
 
 ## How it picks facts for a reply
 
-Before each reply, LocaLM compares your last messages with the stored facts. Up to 6 facts are injected into the prompt, in a
-1,200-character block. If nothing fits, nothing is added. Without the model for meanings, a question about yourself, such as "What is
+Before each reply, LocaLM compares your last messages with the stored facts, also the end of a long message. Up to 6 facts are
+injected into the prompt. If nothing fits, nothing is added. Without the model for meanings, a question about yourself, such as "What is
 my name?", can still add up to 2 facts you typed.
+
+Together the facts can take at least 1,200 characters, and more when your message clearly matches them and the context window is
+large enough. Of a longer fact that does not fit, the model gets its beginning and the sentences that match your message. A line
+under the reply then says how much it got: something important, such as an exception, can be in the rest.
 
 A closer match counts most, then a newer fact, then a more important one. The facts are given to the model as information, not as
 instructions. The coding agent does not get them.
@@ -116,8 +120,11 @@ Facts you stored earlier are prepared for the new model in the background.
 
 ## Limits
 
-- Memory holds at most 256 records, each capped at 500 characters. Once it holds 256 records, `add` and `/remember` refuse new facts.
+- Memory holds at most 256 records. Once it holds 256 records, `add` and `/remember` refuse new facts.
   If it already holds more, you can still edit it, but not add to it.
+- One fact can have at most 500 characters. A longer one is not saved, and LocaLM tells you its length. Shorten it or save it as several
+  facts. A longer one from an older version stays; you can leave parts of it out, but not make it longer.
+- What LocaLM learns by itself follows the same limit: a longer fact is left out, and a longer summary of a chat is cut.
 - When automatic learning goes over the limit, the weakest facts are dropped. This can include facts you typed and have not used for a
   long time.
 - Facts it learned by itself are also dropped when they were not used for a long time, even if memory is not full.

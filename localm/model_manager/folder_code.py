@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from .template_lint import from_file
+
 logger = logging.getLogger(__name__)
 
 # Files transformers consults for an ``auto_map``.
@@ -67,7 +69,7 @@ LIST_MAX = 8
 # run text as code. Names are matched as written (``subprocess.run``) or by their
 # last part.
 _CALL_PREFIXES = ("subprocess.", "os.exec", "os.spawn", "socket.", "urllib.", "requests.",
-                  "httpx.", "http.client.", "ctypes.", "asyncio.create_subprocess")
+                  "httpx.", "httpx2.", "http.client.", "ctypes.", "asyncio.create_subprocess")
 _CALL_NAMES = frozenset({"os.system", "os.popen", "exec", "eval", "compile", "__import__",
                          "marshal.loads", "pickle.loads", "pickle.load", "importlib.import_module"})
 
@@ -208,6 +210,6 @@ def stamp_names(folder: Path) -> list[str]:
 
 def listed(names: list[str]) -> str:
     """*names* as one phrase, at most ``LIST_MAX`` shown."""
-    shown = ", ".join(names[:LIST_MAX])
+    shown = ", ".join(map(from_file, names[:LIST_MAX]))
     more = len(names) - LIST_MAX
     return shown + (f" and {more} more" if more > 0 else "")

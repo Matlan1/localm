@@ -1048,7 +1048,7 @@ class Launcher(tk.Tk):
         self.model_box["values"] = values
         start = self._start_model
         self._start_note = (
-            f"{start} should load at the start, but it is not there any more. Choose another one "
+            f"{start} is set to load at start but is no longer available. Choose another one "
             "here or in Settings." if start and not start.startswith(":") and start not in names else "")
         if self.model.get() not in names:
             self.model.set(models[0] if models else NO_MODEL_LABEL)

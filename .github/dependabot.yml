@@ -53,21 +53,19 @@ updates:
       # Pinned exactly: .github/basedpyright-baseline.json is regenerated with the
       # version it was written by. Bump by hand together with the baseline.
       - dependency-name: "basedpyright"
-      # Major versions stay held while tokenizers requires huggingface-hub<2.
+      # Major versions stay held while tokenizers and transformers require huggingface-hub<3.
       # See test_huggingface_hub_stays_below_what_tokenizers_accepts.
       - dependency-name: "huggingface-hub"
         update-types: ["version-update:semver-major"]
+      # transformers requires tokenizers<0.24, faster-whisper tokenizers<1.
+      # The pin currency check turns red when neither does any more.
+      - dependency-name: "tokenizers"
+        versions: [">=0.24.0"]
       # 2026.11.25 brings back the stale required-string cache ghost match (the heap-read
       # bug, regex issue 612) that tests/test_model_supplied_regex_bound.py pins; a newer
       # release is still proposed.
       - dependency-name: "regex"
         versions: ["2026.11.25"]
-      # From uv 0.14 an unset UV_SYSTEM_CERTS means the system certificate store on
-      # Windows and macOS instead of uv's bundled roots. localm's setup falls back by
-      # unsetting it, and in-app installs run the locked uv without it. Lift once both
-      # set UV_SYSTEM_CERTS=false where they want the bundled roots.
-      - dependency-name: "uv"
-        versions: [">=0.14.0"]
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:

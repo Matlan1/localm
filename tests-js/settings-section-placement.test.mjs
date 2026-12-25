@@ -13,7 +13,7 @@ const CASES = [
   ["Timeouts", "gguf_load_timeout_s", "number", "model", "Timeouts & limits"],
   ["Chat", "temperature", "number", "model", "Generation defaults"],
   ["Models", "confirm_remove", "toggle", "model", "Model Library & Sources"],
-  ["Embeddings", "embedding_pooling", "select", "model", "Embeddings"],
+  ["Embeddings", "embedding_pooling", "select", "model", "Embeddings (search by meaning)"],
   ["Server", "bind_host", "text", "server", "Server"],
   ["Network", "net_mode", "select", "server", "Outbound access"],
   ["Security", "allow_network_drives", "toggle", "security", "Access"],

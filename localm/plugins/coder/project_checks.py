@@ -17,7 +17,7 @@ from . import languages
 from .hook_trust import (
     TrustStoreUnreadable, checks_answer, config_key, forget_checks, remember_checks)
 
-DECLINED = "Not checked: you said no to this project's checks (/verify ask to be asked again)."
+DECLINED = "Not checked: you declined this project's checks (/verify ask to be asked again)."
 NOT_ASKED = "Not checked: nobody has said yes to this project's checks yet."
 NOBODY = ("Not checked: LocaLM asks about this project's checks only when you type in the "
           "terminal yourself. Use --yes to allow everything.")
@@ -202,7 +202,7 @@ def goal_refusal(agent, command) -> str:
     state, error = stand(agent, "goal", command, may_ask=True)
     return {"yes": "", "open": NOT_ASKED, "nobody": NOBODY, "unreadable": _unreadable(error),
             "refused": "Goal mode stays off: run_shell is disabled in this session.",
-            "no": f"Goal mode stays off: you said no to `{check_name(command)}` in this folder "
+            "no": f"Goal mode stays off: you declined `{check_name(command)}` in this folder "
                   "(/verify ask to be asked again)."}[state]
 
 
@@ -218,7 +218,7 @@ def status_line(agent) -> str:
     return {"yes": runs, "each": runs, "nobody": _nobody(command),
             "unreadable": _unreadable(error),
             "refused": f"Check found: `{name}`. Not run: run_shell is disabled in this session.",
-            "no": f"Check found: `{name}`. Not run: you said no to this project's checks "
+            "no": f"Check found: `{name}`. Not run: you declined this project's checks "
                   "(/verify ask to be asked again).",
             "open": f"Check found: `{name}`. LocaLM asks before it runs it here for the first "
                     "time."}[state]

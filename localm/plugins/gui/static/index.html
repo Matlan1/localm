@@ -188,7 +188,7 @@
                   title="Attach images, audio or documents (pdf, docx, txt, md, …)"
                   data-i18n-title="chat.attach"></button>
           <button class="attach" id="chat-mic" data-icon="mic"
-                  title="Dictate - click to record, click again to put your words in the box as text (needs the [voice] extra)"
+                  title="Dictate - click to record, click again to insert the transcript into the message box (needs the [voice] extra)"
                   data-i18n-title="chat.mic"></button>
           <button class="attach chat-camera" id="chat-camera" data-icon="camera"
                   title="Take a photo with the camera" data-i18n-title="chat.camera"></button>
@@ -255,7 +255,7 @@
         auto-approve. The coder works in one project folder; it can read, write, and run code.</div>
         <label for="setup-cwd" data-i18n="coder.setup.cwdLabel">Project directory</label>
         <div class="row">
-          <input type="text" id="setup-cwd" placeholder="path to your project" spellcheck="false" data-i18n-placeholder="coder.setup.cwdPlaceholder">
+          <input type="text" id="setup-cwd" placeholder="path to the project" spellcheck="false" data-i18n-placeholder="coder.setup.cwdPlaceholder">
           <button class="btn-secondary" id="setup-browse" title="Pick the project directory" data-i18n-title="coder.setup.browseTitle" data-i18n="coder.setup.browseBtn">browse…</button>
         </div>
         <div class="grid2">
@@ -416,8 +416,8 @@
                 <span class="sub disc-filter-label" data-i18n="models.disc.filterLabel.types">Types</span>
                 <label class="disc-chip" data-type="llm"><input type="checkbox" class="disc-type" value="llm" checked><span data-i18n="models.disc.type.llm">LLMs</span></label>
                 <label class="disc-chip" data-type="embedding"><input type="checkbox" class="disc-type" value="embedding" checked><span data-i18n="models.disc.type.embedding">Embedding</span></label>
-                <label class="disc-chip" data-type="diffusion-unet"><input type="checkbox" class="disc-type" value="diffusion-unet" checked><span data-i18n="models.disc.type.diffusionUnet">Diffusion</span></label>
-                <label class="disc-chip" data-type="text-encoder"><input type="checkbox" class="disc-type" value="text-encoder" checked><span data-i18n="models.disc.type.textEncoder">Encoders</span></label>
+                <label class="disc-chip" data-type="diffusion-unet"><input type="checkbox" class="disc-type" value="diffusion-unet" checked><span data-i18n="models.disc.type.diffusionUnet">Image, video and music</span></label>
+                <label class="disc-chip" data-type="text-encoder"><input type="checkbox" class="disc-type" value="text-encoder" checked><span data-i18n="models.disc.type.textEncoder">Text encoders</span></label>
                 <label class="disc-chip" data-type="vae"><input type="checkbox" class="disc-type" value="vae" checked><span data-i18n="models.disc.type.vae">VAEs</span></label>
                 <label class="disc-chip" data-type="lora"><input type="checkbox" class="disc-type" value="lora" checked><span data-i18n="models.disc.type.lora">LoRAs</span></label>
                 <label class="disc-chip" data-type="unknown"><input type="checkbox" class="disc-type" value="unknown" checked><span data-i18n="models.disc.type.unknown">Other</span></label>
@@ -454,7 +454,7 @@
         <div class="card" id="interrupted-card" hidden>
           <div class="card-head"><span class="ic cat-ic cat-blue" data-icon="download"></span>
             <div class="card-head-text"><h3 data-i18n="models.interrupted.title">Interrupted downloads</h3></div></div>
-          <div class="sub" data-i18n="models.interrupted.intro">These downloads stopped before they finished, for example because localm was closed. Resume continues from the data already saved.</div>
+          <div class="sub" data-i18n="models.interrupted.intro">These downloads stopped before they finished, for example because LocaLM was closed. Resume continues from the data already saved.</div>
           <div id="interrupted-list" class="interrupted-list"></div>
         </div>
         <div class="card">
@@ -463,7 +463,7 @@
           <div class="sub" data-i18n="models.pull.intro">From HuggingFace (owner/repo[:file.gguf]) or an https URL, or add one already on disk - paste a folder/file path, or use Browse to pick a folder.</div>
           <div class="row">
             <select id="pull-shortcut" style="max-width:min(200px,100%)" data-i18n-title="models.pull.shortcutTitle" title="Curated small models - picks a known-good quant and fills in the fields below. The list shows even with network access set to Off; the download itself needs network access or the model-downloads allowance.">
-              <option value="" data-i18n="models.pull.shortcutPlaceholder">Curated shortcuts…</option>
+              <option value="" data-i18n="models.pull.shortcutPlaceholder">Recommended models…</option>
             </select>
             <input type="text" id="pull-spec" data-i18n-placeholder="models.pull.specPlaceholder" placeholder="owner/repo:file.gguf  ·  https://…  ·  a local folder or .gguf path" spellcheck="false">
             <input type="text" id="pull-name" data-i18n-placeholder="models.pull.namePlaceholder" placeholder="name (optional)" spellcheck="false" style="max-width:min(180px,100%)">
@@ -472,9 +472,9 @@
             </select>
             <input type="text" id="pull-sha256" data-i18n-placeholder="models.pull.sha256Placeholder" placeholder="sha256 (optional)" spellcheck="false" maxlength="64" style="max-width:min(180px,100%)" data-i18n-title="models.pull.sha256Title" title="Expected SHA256. Verified against the downloaded (or local) file; refused on a mismatch. Not supported for a full HuggingFace repo or a local folder - both are many files with no single digest.">
             <select id="pull-store" style="max-width:min(180px,100%)" data-i18n-title="models.pull.storeTitle" title="Only applies to a local folder/file path - a HuggingFace or URL download always lands in the models folder of this instance's data folder, and a CivitAI download goes into your ComfyUI's model folders when a ComfyUI is set up, otherwise into that models folder.">
-              <option value="" data-i18n="models.pull.store.registerInPlace">Register in place</option>
-              <option value="copy" data-i18n="models.pull.store.copy">Copy into library</option>
-              <option value="move" data-i18n="models.pull.store.move">Move into library</option>
+              <option value="" data-i18n="models.pull.store.registerInPlace">Leave it in place</option>
+              <option value="copy" data-i18n="models.pull.store.copy">Copy into the models folder</option>
+              <option value="move" data-i18n="models.pull.store.move">Move into the models folder</option>
             </select>
             <button class="btn-secondary" id="pull-browse" data-i18n="models.pull.browseButton" data-i18n-title="models.pull.browseTitle" title="Pick a folder on this machine that holds the model(s)">Browse…</button>
             <button class="btn-primary" id="pull-start" data-i18n="models.pull.addButton">Add</button>
@@ -497,7 +497,7 @@
           <div class="row" id="models-scan-row" style="margin-top:8px">
             <span class="ic cat-ic cat-violet" data-icon="refresh"></span>
             <button class="btn-secondary" id="models-scan-btn" data-i18n="models.scan.button">Re-scan ComfyUI folder</button>
-            <span class="sub" data-i18n="models.scan.hint">Picks up new models from the ComfyUI folder already set in Settings - one click, no folder picker.</span>
+            <span class="sub" data-i18n="models.scan.hint">Adds new models from the ComfyUI folder that is set in Settings.</span>
           </div>
           <div id="scan-progress" class="dl-progress" style="display:none">
             <div class="dl-bar"><div class="dl-fill" id="scan-bar"></div></div>
@@ -506,13 +506,13 @@
         </div>
         <div class="card">
           <div class="card-head"><span class="ic cat-ic cat-blue" data-icon="models"></span>
-            <div class="card-head-text"><h3 data-i18n="models.table.title">Registered models</h3></div></div>
+            <div class="card-head-text"><h3 data-i18n="models.table.title">My models</h3></div></div>
           <div class="tab-nav" id="models-tab-nav">
             <button class="tab-btn active" data-type="all" data-i18n="models.tab.all">All</button>
             <button class="tab-btn" data-type="llm" data-i18n="models.tab.llm">LLMs</button>
             <button class="tab-btn" data-type="embedding" data-i18n="models.tab.embedding">Embedding</button>
-            <button class="tab-btn" data-type="diffusion-unet" data-i18n="models.tab.diffusionUnet">Diffusion</button>
-            <button class="tab-btn" data-type="text-encoder" data-i18n="models.tab.textEncoder">Encoders</button>
+            <button class="tab-btn" data-type="diffusion-unet" data-i18n="models.tab.diffusionUnet">Image, video and music</button>
+            <button class="tab-btn" data-type="text-encoder" data-i18n="models.tab.textEncoder">Text encoders</button>
             <button class="tab-btn" data-type="vae" data-i18n="models.tab.vae">VAEs</button>
             <button class="tab-btn" data-type="lora" data-i18n="models.tab.lora">LoRAs</button>
             <!-- Not a MODEL_TYPES value: this tab collects every model whose type has
@@ -525,7 +525,7 @@
             <div class="models-view-opts">
               <label class="inline-check" id="models-show-other-wrap"
                      data-i18n="models.view.showOther" data-i18n-title="models.view.showOtherTitle"
-                     title="Vision projectors and anything localm could not classify live on the Other tab. Tick this to list them here too.">
+                     title="Vision projectors and anything LocaLM could not classify live on the Other tab. Tick this to list them here too.">
                 <input type="checkbox" id="models-show-other"> show other types here
               </label>
               <label class="inline-check" id="models-group-wrap"
@@ -541,9 +541,9 @@
                     data-i18n="models.remove.selected">Remove selected</button>
           </div>
           <div class="models-search-row">
-            <label for="models-search" class="models-search-label" data-i18n="models.search.label">Search your models</label>
+            <label for="models-search" class="models-search-label" data-i18n="models.search.label">Search my models</label>
             <input type="search" id="models-search" autocomplete="off" spellcheck="false"
-                   placeholder="Search your models…" data-i18n-placeholder="models.search.placeholder">
+                   placeholder="Search my models…" data-i18n-placeholder="models.search.placeholder">
             <button type="button" class="btn-secondary" id="models-search-clear" hidden
                     aria-label="Clear search" data-i18n-aria-label="models.search.clear"
                     data-i18n="models.search.clear">Clear search</button>
@@ -670,7 +670,7 @@
               <div><label data-i18n="chat.seed">Seed</label><input type="number" id="music-seed" placeholder="random" data-i18n-placeholder="mediaGallery.randomPlaceholder"></div>
               <div><label data-i18n="mediaGallery.stepsLabel">Steps</label><input type="number" id="music-steps" placeholder="default (50)" data-i18n-placeholder="music.stepsPlaceholder"></div>
               <div><label data-i18n="mediaGallery.cfgLabel">CFG</label><input type="number" id="music-cfg" step="0.5" placeholder="default (5.0)" data-i18n-placeholder="music.cfgPlaceholder"></div>
-              <div class="music-native-only" hidden><label data-i18n="nativeWorkflows.shift">Shift</label><input type="number" id="music-shift" step="0.5" min="0" max="100" placeholder="model default" data-i18n-placeholder="nativeWorkflows.modelDefault"></div>
+              <div class="music-native-only" hidden><label data-i18n="nativeWorkflows.shift">Step shift (shift)</label><input type="number" id="music-shift" step="0.5" min="0" max="100" placeholder="model default" data-i18n-placeholder="nativeWorkflows.modelDefault"></div>
               <div class="music-comfy-only"><label data-i18n="music.bpmLabel">Tempo (BPM)</label><input type="number" id="music-bpm" min="10" max="300" step="1" placeholder="workflow default" data-i18n-placeholder="music.workflowDefault"></div>
               <div class="music-comfy-only"><label data-i18n="music.keyLabel">Key</label><input type="text" id="music-key" placeholder="e.g. C major" spellcheck="false" data-i18n-placeholder="music.keyPlaceholder"></div>
               <div class="music-comfy-only"><label data-i18n="music.timeSignatureLabel">Beats per bar</label><select id="music-time-signature"><option value="" data-i18n="music.workflowDefault">workflow default</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="6">6</option></select></div>
@@ -768,7 +768,7 @@
               <div><label data-i18n="mediaGallery.cfgLabel">CFG</label><input type="number" id="video-cfg" step="0.5" placeholder="default (5.0)" data-i18n-placeholder="video.cfgPlaceholder"></div>
               <div class="video-native-only" hidden><label data-i18n="nativeModels.sampler">Sampler</label><select id="video-sampler"><option value="" data-i18n="nativeModels.samplerDefault">Model default</option></select></div>
               <div class="video-native-only" hidden><label data-i18n="nativeModels.scheduler">Scheduler</label><select id="video-scheduler"><option value="" data-i18n="nativeModels.schedulerDefault">Model default</option></select></div>
-              <div class="video-native-only" hidden><label data-i18n="nativeWorkflows.flowShift">Flow shift</label><input type="number" id="video-flow-shift" step="0.5" min="0" max="100" placeholder="model default" data-i18n-placeholder="nativeWorkflows.modelDefault"></div>
+              <div class="video-native-only" hidden><label data-i18n="nativeWorkflows.flowShift">Step shift (flow shift)</label><input type="number" id="video-flow-shift" step="0.5" min="0" max="100" placeholder="model default" data-i18n-placeholder="nativeWorkflows.modelDefault"></div>
               <div class="video-native-only" hidden><label data-i18n="video.highNoiseStepsLabel">High-noise steps</label><input type="number" id="video-high-noise-steps" step="1" min="1" placeholder="the high-noise boundary in Settings" data-i18n-placeholder="video.highNoiseStepsPlaceholder" title="With a high-noise model: how many of the steps it runs before the low-noise model takes over" data-i18n-title="video.highNoiseStepsTitle"></div>
             </div>
           </details>
@@ -901,7 +901,7 @@
       <div class="page settings-page">
         <h2 data-i18n="settings.title">Settings</h2>
         <div class="sub" data-i18n-rich="settings.intro">Stored in <code>config.json</code> in your data directory. Pick a section below;
-        each card saves on its own. Engine values apply on the next model load.</div>
+        each card saves on its own. Most engine values apply on the next model load.</div>
         <!-- Searches every group at once, so a setting can be found without
              knowing which of the seven sections it lives in. -->
         <div class="settings-head">
@@ -1213,9 +1213,9 @@
               <div id="instances-list"></div>
             </section>
 
-            <section class="card settings-section" id="sec-privacy-data" data-group="privacy" data-view-item="c:sec-privacy-data" data-sec-label="Your data">
+            <section class="card settings-section" id="sec-privacy-data" data-group="privacy" data-view-item="c:sec-privacy-data" data-sec-label="My data">
               <div class="card-head"><span class="ic cat-ic cat-green" data-icon="memory"></span>
-                <div class="card-head-text"><h3 data-i18n="settings.privacyData.title">Your data</h3></div></div>
+                <div class="card-head-text"><h3 data-i18n="settings.privacyData.title">My data</h3></div></div>
               <div class="sub" data-i18n="settings.privacyData.help">Erase every saved conversation: in this browser, and on the server too when the server keeps them. This cannot be undone. Memory facts, generated images, music and video, coder sessions and logs are not touched. In privacy mode the server's conversation store is closed, so conversations it kept earlier stay until you delete them with chat persistence on.</div>
               <div class="actions">
                 <!-- btn-danger: gui-design.md rule 3 reserves it for destructive
@@ -1307,7 +1307,7 @@
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="chat"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.feedback.title">Feedback</h3></div></div>
               <div class="sub" data-i18n="settings.feedback.help">Tell us what you think, or ask a question. Only your text, the localm version and any files you attach are included, with no diagnostics, log, settings or chat content. Before anything is sent you see the whole text and confirm it.</div>
-              <textarea id="feedback-text" rows="4" maxlength="50000" placeholder="Your feedback" aria-label="Feedback" data-i18n-aria-label="settings.feedback.title" data-i18n-placeholder="settings.feedback.placeholder"></textarea>
+              <textarea id="feedback-text" rows="4" maxlength="50000" placeholder="My feedback" aria-label="Feedback" data-i18n-aria-label="settings.feedback.title" data-i18n-placeholder="settings.feedback.placeholder"></textarea>
               <div id="feedback-attach" class="bug-attach">
                 <div class="actions">
                   <button type="button" class="btn-secondary" id="feedback-attach-pick" data-i18n="settings.bug.attach.pick">Attach files</button>
@@ -1348,7 +1348,7 @@
               <div class="card-head"><span class="ic cat-ic cat-slate" data-icon="send"></span>
                 <div class="card-head-text"><h3 data-i18n="settings.suggestion.title">Suggestion</h3></div></div>
               <div class="sub" data-i18n="settings.suggestion.help">Suggest an improvement or a new feature. Only your text, the localm version and any files you attach are included, with no diagnostics, log, settings or chat content. Before anything is sent you see the whole text and confirm it.</div>
-              <textarea id="suggestion-text" rows="4" maxlength="50000" placeholder="Your suggestion" aria-label="Suggestion" data-i18n-aria-label="settings.suggestion.title" data-i18n-placeholder="settings.suggestion.placeholder"></textarea>
+              <textarea id="suggestion-text" rows="4" maxlength="50000" placeholder="My suggestion" aria-label="Suggestion" data-i18n-aria-label="settings.suggestion.title" data-i18n-placeholder="settings.suggestion.placeholder"></textarea>
               <div id="suggestion-attach" class="bug-attach">
                 <div class="actions">
                   <button type="button" class="btn-secondary" id="suggestion-attach-pick" data-i18n="settings.bug.attach.pick">Attach files</button>

@@ -8,6 +8,9 @@ get_kernel`` calls in quantizers, attention fallbacks and model files).
 ``sys.modules["kernels"] = None`` makes ``importlib.util.find_spec("kernels")``
 return None and ``import kernels`` raise ``ModuleNotFoundError``, so
 transformers treats the package as not installed for the rest of the process.
+``USE_HUB_KERNELS=NO`` beside it makes a ``from_pretrained`` call with no
+``use_kernels`` argument (a model's own code) load without kernels instead of
+failing because the package is missing.
 
 ``close_hub_gate`` runs first thing in the worker, before anything imports
 transformers or huggingface_hub. ``open_hub_kernels`` reverses the kernels
@@ -24,6 +27,10 @@ from typing import Optional
 from localm.debuglog import logger
 
 KERNELS_MODULE = "kernels"
+# The variable with which transformers turns its use of Hub kernels off.
+KERNELS_SWITCH = "USE_HUB_KERNELS"
+# The switch's value before the gate was closed, None when it was not set.
+_switch_before: Optional[str] = None
 HF_ENDPOINT_DEFAULT = "https://huggingface.co"
 
 # transformers quantization methods (other than "fp8", see _hf_fp8) whose
@@ -45,6 +52,9 @@ def close_hub_gate() -> None:
     # None in sys.modules blocks the import. See
     # test_closed_gate_hides_and_blocks_the_kernels_package.
     sys.modules[KERNELS_MODULE] = None  # pyright: ignore[reportArgumentType]
+    global _switch_before
+    _switch_before = os.environ.get(KERNELS_SWITCH)
+    os.environ[KERNELS_SWITCH] = "NO"
     logger.debug("hf worker: Hub kernels blocked")
     from localm.netpolicy import network_mode
     if network_mode() == "off":
@@ -72,6 +82,10 @@ def open_hub_kernels() -> None:
     when the gate was never closed."""
     if hub_kernels_blocked():
         del sys.modules[KERNELS_MODULE]
+        if _switch_before is None:
+            os.environ.pop(KERNELS_SWITCH, None)
+        else:
+            os.environ[KERNELS_SWITCH] = _switch_before
         logger.debug("hf worker: Hub kernels allowed for this load")
 
 

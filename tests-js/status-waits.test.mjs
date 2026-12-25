@@ -138,9 +138,9 @@ const SCHEMA = {
   fields: [
     { key: "n_ctx", widget: "number", label: "Context window", help: "",
       group: "Engine", owner: "core", min: 512, step: 512, default: 4096 },
-    { key: "user_avatar", widget: "hidden", label: "Your icon", help: "",
+    { key: "user_avatar", widget: "hidden", label: "My icon", help: "",
       group: "Chat", owner: "chat", default: "" },
-    { key: "user_name", widget: "hidden", label: "Your name", help: "",
+    { key: "user_name", widget: "hidden", label: "My name", help: "",
       group: "Chat", owner: "chat", default: "" },
     { key: "model_avatar_default", widget: "hidden", label: "Model icon", help: "",
       group: "Chat", owner: "chat", default: "" },

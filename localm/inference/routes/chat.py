@@ -354,6 +354,9 @@ def register(app: FastAPI, ctx) -> None:
                 )
                 ctx.state["client_id"] = request.headers.get("x-client-id", "")
                 ctx.state["capacity"] = engine.context_capacity()
+                live = getattr(engine, "live_context", None)
+                ctx.state["window"] = (live.get("n_ctx") if isinstance(live, dict)
+                                       else ctx.state["capacity"])
                 ctx.state["thinking"] = asked_thinking
                 ctx.on_status = say
                 if pipeline.has("inlet"):
@@ -367,6 +370,8 @@ def register(app: FastAPI, ctx) -> None:
                     and request.headers.get("x-client-id", "") == "chat"):
                 messages = [m for m in messages
                             if not (isinstance(m, dict) and m.get("role") == "system")]
+                if ctx is not None and ctx.state.get("memory_used"):
+                    ctx.state["memory_used"] = []
 
             sem = _hs._inference_sems.setdefault(engine.display_name, InferenceGate())
 
@@ -585,10 +590,27 @@ def register(app: FastAPI, ctx) -> None:
                 raise HTTPException(400, str(e), headers=await _input_refusal_headers(
                     engine, client_messages)) from e
 
+            async def less_memory(engine, capacity, tokens):
+                """The prompt's tokens after its remembered facts gave way to the small
+                block, when the prompt leaves too little of *capacity* for the reply."""
+                state = ctx.state if ctx is not None else {}
+                if ("less_memory" not in state or not _hs._reply_room_short(
+                        capacity, tokens, _hs._engine_is_encoder_decoder(engine),
+                        _hs._engine_reply_reserve(engine))
+                        or not state.pop("less_memory")(messages)):
+                    return tokens
+                try:
+                    return await loop.run_in_executor(None, engine.count_messages_tokens, messages)
+                except PretokenizerUnsafeInputError as e:
+                    raise HTTPException(400, str(e), headers=await _input_refusal_headers(
+                        engine, client_messages)) from e
+
             from localm.inference.compact import compactable
+            prompt_tokens = await less_memory(engine, engine.context_capacity(), prompt_tokens)
             declared = max(req.min_context or 0, req.context_reserve or 0)
             engine, capacity = await _hs.fit_context_window(
                 engine, prompt_tokens, declared, messages, on_status=say)
+            prompt_tokens = await less_memory(engine, capacity, prompt_tokens)
             compacted_here = False
             compact_in_stream = False
             if (_hs._needs_compaction(capacity, prompt_tokens, messages,

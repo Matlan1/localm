@@ -308,6 +308,55 @@ def lending_repo(repo):
     return mod, root
 
 
+def test_every_pattern_matches_where_its_plain_part_stands(repo, monkeypatch):
+    mod, root = repo
+    for rel, text in {
+        "localm/api.py": "from fastapi import FastAPI\nfrom localm import b\n\napp = FastAPI()\n\n\n"
+                         "@app.get('/api/other/state')\nasync def state():\n    return b.func()\n",
+        "localm/bugreport/__init__.py": "from localm.bugreport.text import x\n", "localm/bugreport/text.py": "x = 1\n",
+        "scripts/second.py": "import tool\n",
+    }.items():
+        (root / rel).parent.mkdir(exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "one file for each kind of pattern")
+    real, needles = mod._Needle, []
+    monkeypatch.setattr(mod, "_Needle", lambda *args: needles.append(real(*args)) or needles[-1])
+    _select(mod, ["localm/b.py", "localm/routes.py", "localm/bugreport/text.py", "localm/static/index.html",
+                  "scripts/tool.py"], depth=1)
+    assert {"names localm.b", "names route /api/thing/status", "names tool.py", "names index.html",
+            "names second.py, which uses a changed script", "names localm.bugreport",
+            "names route /api/other/state of localm.api, which imports localm.b"} <= {n.label for n in needles}
+    for needle in needles:
+        match = needle.pattern.search(f'"{needle.part}"')
+        assert match and needle.part in match[0], needle
+
+
+def _searched(mod, monkeypatch, make):
+    """The texts the patterns of the module's function *make* are asked to search."""
+    real, texts = getattr(mod, make), []
+
+    class Pattern:
+        def __init__(self, name):
+            self.found = real(name)
+
+        def search(self, text):
+            texts.append(text)
+            return self.found.search(text)
+    monkeypatch.setattr(mod, make, Pattern)
+    return texts
+
+
+@pytest.mark.parametrize("make,changed,name", [("_whole_file_name", "scripts/gate.sh", "gate.sh"),
+                                               ("_spelled", "scripts/tool.py", "tool")])
+def test_a_test_file_is_searched_with_a_pattern_only_when_it_has_the_name_somewhere(
+        lending_repo, monkeypatch, make, changed, name):
+    mod, _ = lending_repo
+    texts = _searched(mod, monkeypatch, make)
+    assert f"names {Path(changed).name}" in _select(mod, [changed])["tests/test_lender.py"]
+    assert texts and all(name in text for text in texts)
+
+
 _BORROWERS = {"tests/sub/test_borrower.py", "tests/test_second.py", "tests/test_bare.py"}
 
 
@@ -1066,6 +1115,15 @@ def test_a_lock_change_moving_only_a_package_spelled_in_a_string_selects_its_use
     assert _select(mod, ["uv.lock"]) == {"tests/test_music.py": [
         "imports localm.music, which names librosa in a string literal: changed dependency librosa"]}
     assert "tests/test_coder.py" not in _select(mod, ["uv.lock"], depth=1)
+
+
+def test_a_test_file_is_searched_for_a_package_only_when_it_has_the_name_somewhere(lazy_repo, monkeypatch):
+    mod, root = lazy_repo
+    (root / "tests" / "test_coder.py").write_text("NAME = 'LibRosa'\n", encoding="utf-8")
+    _bump(root, "librosa", "0.11.0", "1.0.1")
+    texts = _searched(mod, monkeypatch, "_names_in_a_string")
+    assert _select(mod, ["uv.lock"])["tests/test_coder.py"] == ["names librosa: changed dependency librosa"]
+    assert [text for text in texts if text] == ["NAME = 'LibRosa'\n"]
 
 
 def test_a_removed_package_selects_the_tests_of_the_package_that_dropped_it(lazy_repo):

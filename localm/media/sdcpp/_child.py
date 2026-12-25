@@ -138,7 +138,10 @@ def _arm_crash_trace(path) -> None:
 def _prepare_environment(runtime_dir: Path) -> None:
     """Environment the native runtime reads at initialisation: on a Windows
     Vulkan build, keep weights in dedicated VRAM unless the user opted out
-    (ggml switches on the variable's presence, so an opt-out value removes it)."""
+    (ggml switches on the variable's presence, so an opt-out value removes it); hides unfit cards."""
+    from localm.card_code import hide_unfit_cards
+    from localm.media.sdcpp.runtime import card_engine
+    hide_unfit_cards(card_engine(runtime_dir))
     if sys.platform != "win32":
         return
     if not (runtime_dir / "ggml-vulkan.dll").exists():

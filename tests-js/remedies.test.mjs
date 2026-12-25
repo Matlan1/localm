@@ -195,6 +195,10 @@ test("what the scan says of one model is in the page's language, and a quote fro
     ["hf-unread-tensors", "the weight files hold 9 weights the model has no place for, so no loader uses them: a, b and 7 more",
       "Die Gewichtsdateien enthalten Gewichte, für die das Modell keinen Platz hat, deshalb benutzt sie kein Programm (9): a, b und 7 weitere"],
     ["not checked", "m.gguf: a sentence nobody has words for", "m.gguf: a sentence nobody has words for"],
+    ["gguf-metadata-payload", "the metadata value 'kkk'... (100,000 characters) starts like a ZIP archive; no loader needs it",
+      "Der Metadaten-Wert 'kkk'... (100.000 Zeichen) beginnt wie ein ZIP-Archiv; kein Programm braucht das, um das Modell zu laden"],
+    ["not checked", "the weight file a named by i.json is missing", "Gewichtsdateien, die i.json nennt, fehlen: a"],
+    ["not checked", "weight files named by i.json are missing: a, b and 9992 more", "Gewichtsdateien, die i.json nennt, fehlen: a, b und 9.992 weitere"],
     ["gguf-metadata-payload", "the metadata value \"x' starts like a Windows program; no loader needs it\" starts like a ZIP archive; no loader needs it",
       "Der Metadaten-Wert \"x' starts like a Windows program; no loader needs it\" beginnt wie ein ZIP-Archiv; kein Programm braucht das, um das Modell zu laden"],
     ["gguf-metadata-payload", "the metadata value 'a\\' \" holds 1 bytes' holds 5.0 MiB; no loader needs it",
@@ -203,11 +207,12 @@ test("what the scan says of one model is in the page's language, and a quote fro
       "Die Datei ist um 16 Bytes zu kurz für ihre Tensoren (ein unvollständiger Download oder eine beschädigte Datei)"],
   ];
   for (const [kind, written, said] of lines) assert.equal(p.scanText(written, kind), said);
-  const integrity = { state: "fresh", verdict: "findings", severity: "high", findings: [lines[0][1]], finding_codes: [lines[0][0]] };
+  const integrity = { state: "fresh", verdict: "findings", severity: "high", findings: [lines[0][1]], finding_codes: [lines[0][0]], finding_count: 9982 };
   window.fetch = async () => ({ ok: true, status: 200, json: async () => ({ name: "m", aliases: [], integrity }) });
   await window.showModelDetail("m");
   const shown = [...window.document.querySelectorAll("#modal .sub")].map((line) => line.textContent);
   assert.equal(shown[0], lines[0][2]);
+  assert.equal(shown[1], "und 9.981 weitere");
 });
 
 test("a name in a model cannot turn a finding into another sentence", async () => {
@@ -331,7 +336,7 @@ const SAID = [
   ["needs a VAE (download it with 'localm pull owner/repo:ae.gguf --type vae --sha256 ab'); a text encoder (set it in Settings)",
     "needs a VAE (Add owner/repo:ae.gguf on the Models page, under \"Add a model\"); a text encoder (set it in Settings)"],
   ["'m' is a llm model. Choose an embedding model, or if it is one, run 'localm set-type m embedding' first.",
-    "'m' is a llm model. Choose an embedding model. To use it as embedding, choose that in the Role column of m on the Models page."],
+    "'m' is a llm model. Choose an embedding model. To use it as embedding, choose that in the Type column of m on the Models page."],
   ["The 'x' is over the limit. Change 'MoE' in Settings > Media (or run: localm config comfy_launch_timeout 600). See the log.",
     "The 'x' is over the limit. Change 'MoE' in Settings > Media. See the log."],
   ["Install it with: pip install \"localm[rag]\" (or: pip install pypdf)",
@@ -341,7 +346,7 @@ const SAID = [
   ["Speech-to-text needs a package. Install it with: pip install \"localm[voice]\" (worker import failed: no module)",
     "Speech-to-text needs a package. Press \"Install dependencies\" beside voice on the Plugins page. No module."],
   ["'m' is a model of unknown type that no chat backend can load. Set its type with 'localm set-type m <type>'.",
-    "LocaLM does not know what kind of model m is, so it cannot chat with it. Choose its role in the Role column of m on the Models page."],
+    "LocaLM does not know what kind of model m is, so it cannot chat with it. Choose its type in the Type column of m on the Models page."],
   ["  - Keep MoE experts in system RAM:  localm config n_cpu_moe 12\n  - Run on the CPU",
     "  - Keep MoE experts in system RAM. Set \"MoE expert layers on CPU\" to 12 in Settings > Model.\n  - Run on the CPU"],
 ];

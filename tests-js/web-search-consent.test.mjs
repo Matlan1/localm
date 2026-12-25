@@ -112,7 +112,7 @@ test("Allow: the window names who gets the words, nothing is sent before it, the
   assert.equal(a.body.querySelector("p").textContent,
     "The model wants to search the web and read the top result pages for:");
   assert.match(a.body.textContent, /go to Parallel\. If it does not answer: Keenable, Exa or You\.com, last Wikipedia\./);
-  assert.match(a.body.textContent, /keep them and may use them to train AI\. Keenable is for personal use only\./);
+  assert.match(a.body.textContent, /keep your search words and may use them to train AI\. Keenable is for personal use only\./);
   assert.match(a.body.textContent, /also for scheduled jobs and connected apps\. Change it any time in Settings\./);
   await tick(100);
   assert.deepEqual(a.searched(), []);

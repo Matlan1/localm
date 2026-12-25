@@ -42,6 +42,9 @@ nothing from the coding agent either, set **Coder persistence override** to **Ke
 
 Each server also sees your IP address and the time.
 
+Hugging Face's download library can send Hugging Face a report after a large transfer: your system, the size and the outcome,
+not the name of the model. LocaLM switches these reports off. To send them, set `HF_HUB_DISABLE_TELEMETRY=0` yourself.
+
 Session modes control your disk. They do not make requests invisible to your network or to the server that is asked. To stay
 offline, set **Settings > Server & network > Network access** to **Off**. [Internet access](network.md) explains what off still allows.
 
@@ -470,7 +473,7 @@ LocaLM does not delete session logs, transcripts or job results on its own.
 | What | How |
 |---|---|
 | One chat | **Delete conversation** in the sidebar |
-| All chats of your key | **Settings > Privacy & data > Your data > Delete all conversations** |
+| All chats of your key | **Settings > Privacy & data > My data > Delete all conversations** |
 | Session logs and transcripts | Delete the files in `sessions/`. The coding agent's transcripts are in `.localcoder/sessions/` of each project. |
 | A coding session | The delete button in its entry on the Coder page. The log in `sessions/` and the transcript in the project stay. |
 | Lessons of the coding agent | `localm coder --forget-episodes` in the project folder. Delete files in `coder/pending_lessons/` by hand. |

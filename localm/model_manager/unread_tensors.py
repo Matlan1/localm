@@ -19,7 +19,7 @@ from ..debuglog import logger
 from . import media_parts
 from .gguf import _fmt_bytes, newer_runtime_need
 from .template_lint import (SKIP_BAD_LLAMA, SKIP_NO_LLAMA, SKIP_NO_TRANSFORMERS, SKIP_OLD_LLAMA,
-                            SKIP_OLD_TRANSFORMERS, SKIP_UNUSED)
+                            SKIP_OLD_TRANSFORMERS, SKIP_UNUSED, from_file)
 
 # Seconds a metadata-only load of a GGUF file may take before it is abandoned.
 DRY_LOAD_TIMEOUT = 120
@@ -228,7 +228,7 @@ def transformers_identity() -> str:
 
 
 def _listed(names: Sequence[str]) -> str:
-    shown = ", ".join(names[:MAX_LISTED])
+    shown = ", ".join(map(from_file, names[:MAX_LISTED]))
     return shown + (f" and {len(names) - MAX_LISTED} more" if len(names) > MAX_LISTED else "")
 
 
@@ -258,7 +258,7 @@ def check_gguf(path, names: Sequence[str], architecture: Optional[str], report, 
                 else "; none of the tensor names stands out, so which ones are unused cannot be told")
         report.findings.append(Finding(
             "gguf-unread-tensors", severity,
-            f"this file holds {extra} tensor{'s' if extra != 1 else ''} the {architecture or 'model'} loader does "
+            f"this file holds {extra} tensor{'s' if extra != 1 else ''} the {from_file(architecture or 'model')} loader does "
             f"not use, so llama.cpp refuses it (the file lists {answer.expected} tensors, the loader builds "
             f"{answer.built}){hint}"))
     elif answer.status == "unknown_model":
@@ -390,7 +390,7 @@ def check_hf_folder(folder, runs_folder_code: bool, report, Finding, severity: s
                         f"({answer.reason}), so which weights it uses could not be compared; this says "
                         "nothing about the files")
     elif answer.status == "failed" and (method := _quantization_method(folder)):
-        report.skip(SKIP_UNUSED, f"{name}: this model is stored quantized ({method}) and the installed "
+        report.skip(SKIP_UNUSED, f"{name}: this model is stored quantized ({from_file(method)}) and the installed "
                     "transformers could not build it here without that quantizer's own hardware or "
                     f"packages ({answer.reason}), so which weights it uses could not be compared; "
                     "this says nothing about the files")

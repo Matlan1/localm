@@ -44,7 +44,6 @@ from localm.cancellation import Cancelled
 
 _router = APIRouter()
 
-_MEMORY_MAX = 64_000                 # characters - keep injection bounded
 _OWNER = "owner"
 
 # The plugin host, stashed at register(). The manual POST /api/memory/consolidate
@@ -421,6 +420,8 @@ def _migrate_legacy(store, before_embed=None, *, embed: bool = True) -> bool:
     only when a bullet actually needs embedding: an absent, empty or already-imported
     legacy file loads no model.
 
+    A bullet is imported whole, whatever its length.
+
     Only the owner's chat namespace imports the file (``_owns_legacy_file``);
     for any other namespace this does nothing and writes nothing."""
     if not _owns_legacy_file(store):
@@ -429,10 +430,10 @@ def _migrate_legacy(store, before_embed=None, *, embed: bool = True) -> bool:
     if marker.exists() or not _persist_enabled():
         return False
     try:
-        from localm.memory import MAX_TEXT_LEN, MemoryRecord
+        from localm.memory import MemoryRecord
         bullets = _legacy_bullets(store)
         known = {r.text.casefold() for r in store.all()}
-        missing = [b[:MAX_TEXT_LEN] for b in bullets if b.casefold() not in known]
+        missing = [b for b in bullets if b.casefold() not in known]
         ef = None
         if missing and embed:
             if before_embed is not None:
@@ -449,7 +450,7 @@ def _migrate_legacy(store, before_embed=None, *, embed: bool = True) -> bool:
                     continue
                 store.add(MemoryRecord(text=bullet, kind="semantic",
                                        source="import", importance=0.7),
-                          embed_fn=ef, save=False)
+                          embed_fn=ef, save=False, any_length=True)
                 existing.add(bullet.casefold())
                 added = True
             if added:
@@ -552,6 +553,19 @@ async def memory_get(request: Request = None):
     return await _off_loop(_read, embedder_bound=False)
 
 
+def _is_shortened(text: str, before: str) -> bool:
+    """Whether *text* is *before* with something left out or changed: not longer, and at
+    least three of four of its words stand in *before* in the same order. A script
+    without spaces between words is compared by characters."""
+    if len(text) > len(before):
+        return False
+    from difflib import SequenceMatcher
+    parts = str.split if len(text.split()) * 20 > len(text) else list
+    words = parts(text)
+    same = SequenceMatcher(None, words, parts(before), autojunk=False).get_matching_blocks()
+    return sum(block.size for block in same) * 4 >= len(words) * 3
+
+
 @_router.put("/api/memory")
 async def memory_put(req: MemoryUpdate, request: Request = None):
     """Bulk-edit from the memory dialog: *text* is the edited list and *base* the
@@ -563,7 +577,8 @@ async def memory_put(req: MemoryUpdate, request: Request = None):
     that repeats a kept fact is dropped; any other becomes a new user record. A record
     that is in neither (added after *base* was read, by another tab, the background
     pass, the CLI or an MCP client) is kept, so a dialog opened earlier never deletes
-    it.
+    it. A new or changed fact over MAX_TEXT_LEN refuses the whole list and changes
+    nothing, unless it is a longer one from *base* made shorter (``_is_shortened``).
 
     The existing/records diff below is a snapshot-then-decide-then-write sequence,
     so this route holds the namespace lock across the whole thing: a concurrent
@@ -571,9 +586,7 @@ async def memory_put(req: MemoryUpdate, request: Request = None):
     snapshot and store.replace() would otherwise be discarded by replace()'s
     whole-namespace overwrite."""
     _require_writable()
-    from localm.memory import MAX_TEXT_LEN, N_MAX, MemoryRecord
-    if len(req.text) > _MEMORY_MAX:
-        raise HTTPException(413, "Memory too large (max 64k chars)")
+    from localm.memory import MAX_TEXT_LEN, N_MAX, MemoryRecord, check_length
     facts, base = _parse_list(req.text), _parse_list(req.base)
     # Over the cap, a list is accepted only when it is no longer than the one that was
     # opened; _do_put checks the same against the store.
@@ -602,7 +615,7 @@ async def memory_put(req: MemoryUpdate, request: Request = None):
                     free.remove(same)
                     slots.append(same)
                 elif not opened[f]:
-                    slots.append(f.strip()[:MAX_TEXT_LEN])
+                    slots.append(f.strip())
                 opened[f] -= opened[f] > 0
             gone = {_fact_key(f) for f, left in opened.items() if left}
             seen = {_fact_key(s.text) for s in slots if not isinstance(s, str)}
@@ -617,6 +630,10 @@ async def memory_put(req: MemoryUpdate, request: Request = None):
                     continue                  # collapse duplicate lines
                 seen.add(key)
                 keep = next((r for r in free if _fact_key(r.text) == key), None)
+                if keep is None and len(s) > MAX_TEXT_LEN:
+                    keep = next((r for r in free if _fact_key(r.text) in gone
+                                 and _is_shortened(s, r.text)), None)
+                check_length(s, keep.text if keep else "")
                 if keep is None:
                     records.append(MemoryRecord(
                         text=s, kind="semantic", source="user", importance=0.8))
@@ -1852,6 +1869,20 @@ def _recall_query(messages, *, max_chars: int = 400, max_user_turns: int = 3) ->
     return "\n".join(texts)[:max_chars].strip()      # texts[0] is the newest turn
 
 
+def _message_end(messages, *, max_chars: int = 400) -> str:
+    """The last *max_chars* characters of the newest message the user wrote, for one that is
+    longer than that, else "". ``_recall_query`` searches for its beginning."""
+    from localm.inference.protocol import is_user_written, user_written_text
+    newest = next((m for m in reversed(messages) if is_user_written(m)
+                   and user_written_text(m).strip()), None)
+    text = user_written_text(newest).strip() if newest else ""
+    if len(text) <= max_chars:
+        return ""
+    end = text[-max_chars:]
+    cut = re.search(r"\s", end[:40])
+    return end[cut.end():] if cut else end
+
+
 def _ctx_outcome(ctx) -> str:
     """The turn's terminal outcome from a chat-pipeline ctx ("success" when the
     ctx carries none, so a pipeline-less caller counts as a completed turn)."""
@@ -1895,9 +1926,9 @@ def _degrade_reason(reason):
     return "embedder_failed" if configured_model_path() else reason
 
 
-def _stash_memory_used(ctx, records, diag) -> None:
-    """Record, in the per-request ``ctx.state``, WHICH memories the inlet injected
-    and WHY recall degraded, so the chat route can surface a
+def _stash_memory_used(ctx, sent, diag) -> None:
+    """Record, in the per-request ``ctx.state``, *sent* (WHICH memories the inlet injected,
+    ``fit_facts``' list) and WHY recall degraded, so the chat route can surface a
     "used N memories" affordance + the degrade reason in a response header. Only
     metadata + the already-injected memory text is stashed (in-memory, per request,
     returned to the same authenticated user) - never written to any log; the debug
@@ -1907,30 +1938,12 @@ def _stash_memory_used(ctx, records, diag) -> None:
     if ctx is None:
         return
     try:
-        from localm.memory import INJECT_LINE_CHARS
-        items = []
-        for r in records:
-            if isinstance(r, dict):
-                rid, text = r.get("id"), r.get("text", "")
-                source, kind = r.get("source"), r.get("kind")
-            else:
-                rid = getattr(r, "id", None)
-                text = getattr(r, "text", "") or ""
-                source, kind = getattr(r, "source", None), getattr(r, "kind", None)
-            item = {"text": (text or "").strip()[:INJECT_LINE_CHARS]}
-            if rid:
-                item["id"] = rid
-            if source:
-                item["source"] = source
-            if kind:
-                item["kind"] = kind
-            items.append(item)
         reason = _degrade_reason(diag.get("degrade_reason"))
-        ctx.state["memory_used"] = items
+        ctx.state["memory_used"] = sent
         ctx.state["memory_degrade_reason"] = reason
         from localm.debuglog import logger
         logger.debug("memory recall: injected %d record(s), degrade=%s",
-                     len(items), reason)
+                     len(sent), reason)
     except Exception as e:
         from localm.debuglog import logger
         logger.debug("memory stash skipped: %s", e)
@@ -1967,7 +1980,7 @@ def _add_requested_facts(principal: str | None, messages) -> list[str]:
     requested: list[str] = []
     for m in messages or []:
         if isinstance(m, dict) and m.get("role") == "user" and is_user_written(m):
-            for fact in explicit_facts(user_written_text(m)[:_CONVERSATION_USER_CHARS]):
+            for fact in explicit_facts(user_written_text(m)):
                 if fact not in requested:
                     requested.append(fact)
     if not requested:
@@ -1981,10 +1994,13 @@ def _add_requested_facts(principal: str | None, messages) -> list[str]:
 
 def _add_explicit_fact(store, fact: str, embed_fn) -> str:
     """Add *fact* as a user-typed record unless the store already holds it or is at
-    its cap. Returns "saved", "exists", "full", or "failed" when it could not be
-    written, so one fact's failure never hides the others. Blocking (embedder)."""
+    its cap. Returns "saved", "exists", "full", "too_long", or "failed" when it could
+    not be written, so one fact's failure never hides the others. Blocking (embedder)."""
+    from localm.memory import FactTooLong
     try:
         return add_user_fact(store, fact, embed_fn)[0]
+    except FactTooLong:
+        return "too_long"
     except Exception as e:
         from localm.debuglog import logger
         logger.warning("memory: could not store a remember request: %s", e)
@@ -1998,14 +2014,16 @@ def add_user_fact(store, fact: str, embed_fn, *, kind: str = "semantic",
     ``("saved", the new record)``, ``("exists", the stored record)`` or
     ``("full", None)``. A stored record with the same text that a person did not
     add (synthesised, imported) becomes a user record, and the answer is
-    ``("saved", that record)``. Blocking (embedder). Every place a person adds a
+    ``("saved", that record)``. Raises FactTooLong, and stores nothing, for a new
+    *fact* over MAX_TEXT_LEN. Blocking (embedder). Every place a person adds a
     fact (the chat's "remember that", ``/remember``, ``localm memory add``) goes
     through here."""
     from localm.memory import MemoryRecord
     from localm.memory import store as _store_mod
-    key = _fact_key(fact[:_store_mod.MAX_TEXT_LEN])
+    key = _fact_key(fact)
     if len(store) < _store_mod.N_MAX and not any(_fact_key(r.text) == key for r in store.all()):
-        embed_fn = store.embed_ahead(embed_fn, [fact[:_store_mod.MAX_TEXT_LEN]])
+        _store_mod.check_length(fact)
+        embed_fn = store.embed_ahead(embed_fn, [fact])
     with store.lock():
         store._load()
         same = next((r for r in store.all() if _fact_key(r.text) == key), None)
@@ -2021,16 +2039,21 @@ def add_user_fact(store, fact: str, embed_fn, *, kind: str = "semantic",
         return "saved", rec
 
 
-def _saved_header(facts: list, statuses: list) -> dict:
+def _saved_header(facts: list, statuses: list, rest: str = "") -> dict:
     """The ``memory_saved`` outcome of the remember requests *facts* with their
     *statuses*: ``{"text", "status"}`` for one fact, and for several
     ``{"status", "facts": [{"text", "status"}...]}`` with every fact in order, where
-    "status" is "saved" when any of them was saved, else the first one's."""
-    if len(facts) == 1:
-        return {"text": facts[0], "status": statuses[0]}
-    return {"status": "saved" if "saved" in statuses else statuses[0],
-            "facts": [{"text": f, "status": s}
-                      for f, s in zip(facts, statuses, strict=True)]}
+    "status" is "saved" when any of them was saved, else the first one's. A fact with
+    the status "too_long" also has "chars", its length, and "limit". *rest*, the part of
+    the message that belongs to the request and is in no fact, is added as
+    ``"rest": {"text"}`` when there is one."""
+    from localm.memory import MAX_TEXT_LEN
+    each = [{"text": f, "status": s,
+             **({"chars": len(f), "limit": MAX_TEXT_LEN} if s == "too_long" else {})}
+            for f, s in zip(facts, statuses, strict=True)]
+    out = each[0] if len(each) == 1 else {
+        "status": "saved" if "saved" in statuses else statuses[0], "facts": each}
+    return {**out, "rest": {"text": rest}} if rest else out
 
 
 def _remember_explicit(messages, ctx, before_embed=None) -> None:
@@ -2038,7 +2061,7 @@ def _remember_explicit(messages, ctx, before_embed=None) -> None:
     ...", "merk dir ..."), without the model. The outcome goes to
     ``ctx.state["memory_saved"]`` for the response header: ``{"text", "status"}``
     with status "saved", "exists" (the same fact is already stored), "full" (the
-    store is at its cap) or "failed", or, with several facts, each one's own status
+    store is at its cap), "too_long" or "failed", or, with several facts, each one's own status
     (see _saved_header); "off" is set by the caller. Only the user's
     own words count; a user row the client marked with an ``origin`` is not
     examined. Blocking (embedder); the caller runs it off the loop. Nothing is
@@ -2047,11 +2070,11 @@ def _remember_explicit(messages, ctx, before_embed=None) -> None:
     if ctx is None or not _persist_enabled():
         return
     from localm.inference.protocol import is_user_written, user_written_text
-    from localm.memory import explicit_facts
+    from localm.memory import explicit_request
     last = next((m for m in reversed(messages) if m.get("role") == "user"), None)
     if last is None or not is_user_written(last):
         return
-    facts = explicit_facts(user_written_text(last))
+    facts, rest = explicit_request(user_written_text(last))
     if not facts:
         return
     ctx.state["memory_saved"] = _saved_header(facts, ["failed"] * len(facts))
@@ -2061,7 +2084,7 @@ def _remember_explicit(messages, ctx, before_embed=None) -> None:
     _migrate_legacy(store)
     embed_fn = _embed_fn()
     statuses = [_add_explicit_fact(store, fact, embed_fn) for fact in facts]
-    ctx.state["memory_saved"] = _saved_header(facts, statuses)
+    ctx.state["memory_saved"] = _saved_header(facts, statuses, rest)
     status = ctx.state["memory_saved"]["status"]
     from localm.debuglog import logger
     logger.debug("memory: explicit remember request handled (%s)", status)
@@ -2139,7 +2162,8 @@ def _memory_inlet(messages, ctx, announce=None):
             if announce is not None and downloading:
                 announce(RECALLING_MEMORY_STATUS)
         diag: dict = {}
-        block_records = store.recall(query, k=_mem.MAX_INJECT,
+        end = _message_end(messages)
+        block_records = store.recall(query, also=end, k=_mem.MAX_INJECT,
                                      embed_fn=embed_fn, reinforce=writes_ok,
                                      diagnostics=diag)
         if not block_records and not writes_ok:
@@ -2147,12 +2171,19 @@ def _memory_inlet(messages, ctx, announce=None):
             # file, strictly read-only (no migration, no write).
             block_records = [{"text": b}
                              for b in _legacy_bullets(store)[:_mem.MAX_INJECT]]
-        # Stash what recall selected and why it degraded BEFORE the empty-block early
+
+        def fitted(room):
+            return _mem.fit_facts(block_records, [t for t in (query, end) if t], diag.get("matches"),
+                                  common=diag.get("common", frozenset()), room=room)
+        fit = fitted(_mem.room_for(ctx.state.get("window") if ctx is not None else None))
+        # Stash what the model gets and why recall degraded BEFORE the empty-block early
         # return, so a zero-recall or degraded turn is still visible to the client.
-        _stash_memory_used(ctx, block_records, diag)
-        block = _mem.render_memories(block_records)
+        block: str = fit.block
+        _stash_memory_used(ctx, fit.sent, diag)
         if not block:
             return None
+        if ctx is not None and len(block) > _mem.SMALL_CHARS:
+            ctx.state["less_memory"] = _swap_block(ctx, block, lambda: fitted(_mem.SMALL_CHARS), diag)
         from localm.textguard import compose
         for m in messages:
             if m.get("role") == "system" and isinstance(m.get("content"), str):
@@ -2164,6 +2195,23 @@ def _memory_inlet(messages, ctx, announce=None):
         from localm.debuglog import logger
         logger.debug("memory inlet skipped: %s", e)
         return None
+
+
+def _swap_block(ctx, block, smaller, diag):
+    """A function of the prompt's messages that puts the block of *smaller* in the place of
+    *block* and says so in the mark. False when *block* is not in them."""
+    def swap(messages) -> bool:
+        from localm.textguard import compose, slice_guarded
+        for m in messages:
+            text = m.get("content") if isinstance(m, dict) else None
+            if isinstance(text, str) and (at := text.find(block)) >= 0:
+                less, sent = smaller()
+                m["content"] = compose(slice_guarded(text, 0, at), less,
+                                       slice_guarded(text, at + len(block), len(text)))
+                _stash_memory_used(ctx, sent, diag)
+                return True
+        return False
+    return swap
 
 
 async def _memory_inlet_hook(messages, ctx):

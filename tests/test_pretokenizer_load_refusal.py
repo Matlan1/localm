@@ -182,6 +182,7 @@ def _backend(path):
     from localm.inference.backends.gguf import GgufBackend
     b = GgufBackend.__new__(GgufBackend)
     b.model_path = str(path)
+    b.n_gpu_layers = 0
     b._ram_kv_hint_shown = False
     b.effective_gpu_layers = None
     return b

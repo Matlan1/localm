@@ -637,20 +637,20 @@ test("the models page redraws its table headers and row badges when the language
     const activeTag = () => window.document.querySelector("#models-table .active-tag");
     const visionPill = () => window.document.querySelector("#models-table .cap-badge.cap-vision");
 
-    assert.equal(roleHeader() && roleHeader().textContent, "Role", "starts in English");
+    assert.equal(roleHeader() && roleHeader().textContent, "Type", "starts in English");
     assert.equal(activeTag() && activeTag().textContent, "active");
-    assert.equal(visionPill() && visionPill().textContent, "vision");
+    assert.equal(visionPill() && visionPill().textContent, "reads images");
 
     runScript(window, 'window.__p = applyLanguage("de");');
     await window.__p;
-    assert.ok(await waitFor(() => roleHeader() && roleHeader().textContent === "Rolle"),
+    assert.ok(await waitFor(() => roleHeader() && roleHeader().textContent === "Typ"),
       "the table must be redrawn after the language change");
 
-    assert.equal(roleHeader() && roleHeader().textContent, "Rolle",
+    assert.equal(roleHeader() && roleHeader().textContent, "Typ",
       "the table header must be rebuilt in German");
     assert.equal(activeTag() && activeTag().textContent, "aktiv",
       "the active tag must be rebuilt in German");
-    assert.equal(visionPill() && visionPill().textContent, "Vision",
+    assert.equal(visionPill() && visionPill().textContent, "liest Bilder",
       "the vision capability pill must be rebuilt in German too");
   });
 

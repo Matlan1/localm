@@ -375,9 +375,10 @@ def key_list():
     table.add_column("ID", style="bold")
     table.add_column("Name")
     table.add_column("Scopes")
+    table.add_column("Chat")
     table.add_column("FS access")
     table.add_column("RAG roots")
-    table.add_column("Your keys")
+    table.add_column("My keys")
     table.add_column("Age")
     table.add_column("Expires")
     table.add_column("Used")
@@ -385,6 +386,7 @@ def key_list():
         rag_roots = k.get("rag_roots", [])
         table.add_row(escape(str(k.get("id", ""))), escape(str(k.get("name", ""))),
                       ", ".join(escape(s) for s in k.get("scopes", [])),
+                      "yes" if k["can_chat"] else "no",
                       escape(str(k.get("fs_access", "none"))),
                       (", ".join(escape(r) for r in rag_roots)
                        if rag_roots else "(unrestricted)"),
@@ -502,6 +504,9 @@ def key_create(name, scopes, fs_access, rag_roots, expires_in, allow_privileged,
     console.print(f"  [bold]{escape(rec['key'])}[/bold]")
     if rec["owner_provider_keys"]:
         console.print("This key may use your Claude and OpenAI keys.")
+    if not rec["can_chat"]:
+        console.print("This key cannot chat. To let it chat, run:  "
+                      f"localm key chat {escape(rec['id'])} on")
     console.print(f"[dim]id {escape(rec['id'])}; revoke with: "
                   f"localm key rm {escape(rec['id'])}[/dim]")
     if not auth.get_api_key():
@@ -527,6 +532,35 @@ def key_create(name, scopes, fs_access, rag_roots, expires_in, allow_privileged,
         console.print(f"[yellow]Note:[/yellow] {escape(w)}")
     for command in fixes:
         console.print(f"[dim]To fix it, run on this machine:  {escape(command)}[/dim]")
+
+
+
+
+@key_group.command("chat")
+@click.argument("key_id")
+@click.argument("switch", type=click.Choice(["on", "off"]))
+def key_chat(key_id, switch):
+    """Let a named key chat, or stop it (IDs: 'localm key list').
+
+    Nothing else about the key changes, and a phone or browser that is signed in
+    with it does not have to sign in again."""
+    from localm import auth
+    from localm.config import ConfigUnreadable
+    from rich.markup import escape
+
+    problems: list = []
+    try:
+        changed = auth.set_key_chat(key_id, switch == "on", problems)
+    except (ValueError, ConfigUnreadable) as e:
+        console.print(f"[red]{escape(str(e))}[/red]")
+        sys.exit(1)
+    if changed is None:
+        console.print(f"[red]No such key:[/red] {escape(key_id)}")
+        sys.exit(1)
+    console.print(f"[green]✓[/green] {escape(key_id)} "
+                  f"{'can chat now' if changed['can_chat'] else 'cannot chat any more'}.")
+    for problem in problems:
+        console.print(f"[yellow]{escape(problem)}[/yellow]")
 
 
 
