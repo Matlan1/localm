@@ -67,7 +67,8 @@ def server(tmp_path, monkeypatch):
     cfg.save_config({**cfg.load_config(), "chat_system_prompt": "Call me Captain",
                      "mode": "privacy", "chat_mode": "log"})
     app = hs.create_app(_Model("in-use"))
-    web.attach_gui(app, engine_factory=_Model)
+    web.attach_gui(app, self_url="http://127.0.0.1:0/v1", switch_model=lambda name: None,
+                   active_model=lambda: hs._active_model_name or "")
     with TestClient(app) as client:
         yield client
 
