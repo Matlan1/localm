@@ -86,7 +86,7 @@ ask you first. LocaLM itself does not ask.
 | `memory_recall` | Searches what LocaLM remembers about you. Needs the [memory plugin](memory.md). | reads |
 | `memory_append` | Saves a fact about you, marked as unverified. Needs the memory plugin and `--memory-write`. | |
 
-The two memory tools refuse in privacy mode, which is the default. Set **Session persistence** or **Chat persistence override** to
+The two memory tools refuse in privacy mode, which is the default. Set **What is kept** or **Saved from chats** to
 **Keep a log** or **Keep everything** to use them.
 
 ### Coding tasks and images

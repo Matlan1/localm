@@ -459,8 +459,8 @@ The agent saves its sessions by default. That differs from chat, which starts in
 | `log` | The same without the transcript |
 | `privacy` | Nothing by itself. The files the agent edits stay, of course. |
 
-Choose with `--mode privacy`, or with **Session persistence** in the setup form. For all sessions, set **Coder persistence override** in
-Settings > Privacy & data, or **Session persistence** there, which covers chat too. A running session cannot change its mode.
+Choose with `--mode privacy`, or with **What is kept** in the setup form. For all sessions, set **Saved from the coder** in
+Settings > Privacy & data, or **What is kept** there, which covers chat too. A running session cannot change its mode.
 
 The page also remembers the project folders you used; turn that off with **Remember projects you have coded in**.
 [Privacy](privacy.md) has the details.

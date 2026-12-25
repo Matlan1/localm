@@ -123,7 +123,7 @@ Leave a field empty to use the model's own value. Most are under **Advanced** on
 | Guidance | `--guidance` | The same idea for FLUX models. |
 | Size | `--size 768x512` | 64 to 2048 pixels per side, in multiples of 8 |
 | Seed | `--seed` | The same seed and settings give the same image. Random by default. |
-| Input image path | `--image` | Start from this picture |
+| Input image | `--image` | Start from this picture |
 | Denoise | `--denoise` | With an input image: 0 keeps it, 1 replaces it. Default 0.75. |
 | LoRAs | `--lora NAME` | Up to 8 installed LoRAs, each with a strength. The command takes one. |
 | Steps | - | 1 to 200 |

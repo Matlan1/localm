@@ -473,9 +473,10 @@ def _running_session_modes(existing: dict) -> dict:
 # (surface, the key a server reports that surface's mode under, how a
 # conflict names that surface's own setting), for _chosen_mode_conflicts.
 _CHOSEN_MODE_SURFACES = (
-    ("server", "effective_mode", "Session persistence"),
-    ("chat", "effective_chat_mode", "chat persistence"),
-    ("coder", "effective_coder_mode", "coder persistence"),
+    ("server", "effective_mode", '"What is kept"'),
+    ("chat", "effective_chat_mode", '"Saved from chats"'),
+    ("coder", "effective_coder_mode",
+     '"Saved from the coder"'),
 )
 
 
@@ -1612,7 +1613,7 @@ def _serve_beside_native_window(serve, plan: _BindPlan, open_url: str, *, on_qui
                    "EXCEPT in privacy mode (chat content is never written there).")
 @click.option("--mode", default=None,
               type=click.Choice(["privacy", "log", "full"], case_sensitive=False),
-              help="Session persistence for every surface of this server, the "
+              help="What is kept for every surface of this server, the "
                    "coder's included [default: the settings: chat and the server "
                    "privacy, the coder full]. privacy = nothing saved; log = JSONL "
                    "audit of chat traffic; full = log + markdown transcript.")

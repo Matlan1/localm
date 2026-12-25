@@ -97,7 +97,7 @@ test("an edited text the server changed is shown again and not sent", async () =
   assert.equal(calls.length, 2, "nothing is sent");
   assert.equal($("feedback-preview").value, changed.report_markdown);
   assert.equal($("feedback-review").hidden, false);
-  assert.match($("feedback-result").textContent, /Not sent\..*feedback-2\.md.*removed/);
+  assert.match($("feedback-result").textContent, /Not sent yet: .*removed.*feedback-2\.md/);
   $("feedback-confirm").click();
   await flush();
   assert.equal(calls.length, 3, "the shown text is sent as it is, without another save");

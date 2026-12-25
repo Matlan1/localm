@@ -3020,9 +3020,10 @@ export async function openMemoryModal() {
           const data = await r.json();
           if (!r.ok) throw memoryRefusal(data, r, "memory.tooLongInList");
           await refreshMemory();
-          toast(data.kept_newer
+          const saved = data.kept_newer
             ? t("memory.savedKeptNewer", { count: data.kept_newer })
-            : t("memory.saved"));
+            : t("memory.saved");
+          toast(data.suggestions_lost ? saved + " " + t("memory.suggestionsLost") : saved);
           $("modal").style.display = "none";
         } catch (e) {
           const why = e.recorded ? e.message : t("memory.saveFailed", { message: e.message });
