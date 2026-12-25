@@ -16,6 +16,7 @@ definitions are read from ``compile_commands.json``."""
 
 from __future__ import annotations
 
+import difflib
 import json
 import os
 import re
@@ -23,8 +24,11 @@ import shlex
 import subprocess
 import tempfile
 import threading
+from bisect import bisect_left
+from collections import Counter
+from itertools import pairwise
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Iterable, Optional
 
 from localm.config import user_command_env
 from localm.debuglog import logger
@@ -64,6 +68,84 @@ def _warn_once(exe: str, message: str) -> None:
         _warned.add(exe)
     (logger.warning if first else logger.debug)(
         "version check: %s; no version note for this file", message)
+
+
+def line_map(old: list[str], new: list[str]) -> dict[int, int]:
+    """For each line of *new* that *old* has too, at a place that fits: its index in *new* and that in *old*. Up to 3,000
+    lines: the blocks difflib finds, or the equal start and end if those are more lines and no line between them is in both.
+    For more: the equal start and end, the longest row of lines that both have once, and the equal lines beside each."""
+    start, end, least = 0, 0, min(len(old), len(new))
+    while start < least and old[start] == new[start]:
+        start += 1
+    while end < least - start and old[-1 - end] == new[-1 - end]:
+        end += 1
+    same = {row: row for row in range(-1, start)} | {len(new) - n: len(old) - n for n in range(end + 1)}
+    gone, came = old[start:len(old) - end], new[start:len(new) - end]
+    if len(old) + len(new) <= 3000:
+        found = {b.b + n: b.a + n for b in difflib.SequenceMatcher(None, old, new, autojunk=False).get_matching_blocks() for n in range(b.size)}
+        if len(found) >= start + end or not set(gone).isdisjoint(came):
+            return found
+        return {row: at for row, at in same.items() if 0 <= row < len(new)}
+    was, now, at = Counter(gone), Counter(came), {line: row for row, line in enumerate(gone, start)}
+    tops: list[int] = []            # of each length the row of lines that ends first in *old*, and where it ends in *new*
+    ends: list[int] = []
+    links: dict[int, int] = {}
+    for row, line in enumerate(came, start):
+        if was[line] == now[line] == 1:
+            n = bisect_left(tops, at[line])
+            tops[n:n + 1], ends[n:n + 1], links[row] = [at[line]], [row], ends[n - 1] if n else -1
+    row = ends[-1] if ends else -1
+    while row >= 0:
+        same[row], row = at[new[row]], links[row]
+    taken = set(same.values())
+    for step in (1, -1):
+        for row in range(len(new))[::step]:
+            beside = same.get(row - step, -2) + step
+            if row not in same and 0 <= beside < len(old) and beside not in taken and old[beside] == new[row]:
+                same[row] = beside
+                taken.add(beside)
+    return {row: at for row, at in same.items() if 0 <= row < len(new)}
+
+
+def not_there(errors: list[tuple[int, str]], had: Iterable[tuple[int, str]], old: list[str], new: list[str],
+              same: dict[int, int]) -> list[int]:
+    """Which of *errors* (line and message) of the lines *new* the lines *old* did not have in *had*: an old one has the
+    same message at the line it stands at by *same* (:func:`line_map`), at a line that was only moved, or at the end."""
+    known = Counter((line - 1, message) for line, message in had)
+    left, ends = [], [max((row for row, line in enumerate(lines) if line.strip()), default=0) for lines in (old, new)]
+    for n, (line, message) in enumerate(errors):
+        place = (same.get(line - 1, -1), message)
+        if known[place] > 0:
+            known[place] -= 1
+        else:
+            left.append(n)
+    gone, pairs = set(), [(-1, -1), *sorted(same.items()), (len(new), len(old))]
+    for (row, was), (after, then) in pairwise(pairs):
+        gone.update(range(was + 1, then) if after == row + 1 else ())          # taken out, and nothing written in their place
+    moved = Counter((old[row].strip(), message) for row, message in known.elements() if row in gone and row < len(old))
+    ended, fresh = Counter(message for row, message in known.elements() if row >= ends[0]), []
+    for n in left:
+        row, message = errors[n][0] - 1, errors[n][1]
+        place = (new[row].strip() if row < len(new) else "", message)
+        if row not in same and moved[place] > 0:
+            moved[place] -= 1
+            ended[message] -= place[0] == old[ends[0]].strip()
+        elif row >= ends[1] and ended[message] > 0:
+            ended[message] -= 1
+        else:
+            fresh.append(n)
+    return fresh
+
+
+def new_errors(errors: Iterable[tuple[int, str]], text: str, before: Optional[str],
+               look: Callable[[str], Iterable[tuple[int, str]]]) -> list[tuple[int, str]]:
+    """The *errors* of *text*, ``(line, message)`` pairs, that *before* did not have (:func:`not_there`), as *look* gives
+    those, wherever they stand. All for a new or empty file."""
+    errors = list(errors)
+    if not errors or not before or not before.strip():
+        return errors
+    old, new = before.split("\n"), text.split("\n")
+    return [errors[n] for n in not_there(errors, look(before), old, new, line_map(old, new))]
 
 
 def release_number(version: str) -> Optional[int]:
@@ -109,7 +191,7 @@ def _java_errors(output: str) -> list[tuple[int, str]]:
             for m in _JAVA_ERROR.finditer(output)]
 
 
-def _java_note(path: Path, text: str, ctx: LanguageContext) -> Optional[str]:
+def _java_note(path: Path, text: str, ctx: LanguageContext, before: Optional[str] = None) -> Optional[str]:
     lang = ctx.language("java", path)
     release = release_number(lang.version) if lang is not None else None
     exe = ctx.tool("java", "javac", path)
@@ -119,11 +201,11 @@ def _java_note(path: Path, text: str, ctx: LanguageContext) -> Optional[str]:
     if newest is None or newest <= release or newest < 9 or release < 8:
         return None
     with tempfile.TemporaryDirectory(prefix="localm-javac-") as tmp:
-        (Path(tmp) / _JAVA_FILE).write_text(text, encoding="utf-8")
         out_dir = Path(tmp) / "out"
         out_dir.mkdir()
 
-        def compile_for(rel: int) -> list[tuple[int, str]]:
+        def compile_for(rel: int, source: str = text) -> list[tuple[int, str]]:
+            (Path(tmp) / _JAVA_FILE).write_text(source, encoding="utf-8")
             _, out = _run([exe, "--release", str(rel), "-proc:none", "-encoding", "UTF-8",
                            "-nowarn", "-Xmaxerrs", "30", "-J-Duser.language=en", "-d",
                            str(out_dir), _JAVA_FILE],
@@ -135,10 +217,10 @@ def _java_note(path: Path, text: str, ctx: LanguageContext) -> Optional[str]:
             if not mine:
                 return None
             theirs = set(compile_for(newest))
+            only = new_errors([e for e in mine if e not in theirs], text, before, lambda old: compile_for(release, old))
         except (OSError, subprocess.TimeoutExpired) as e:
             _warn_once(exe, f"{exe} could not run ({e})")
             return None
-    only = [e for e in mine if e not in theirs]
     if not only:
         return None
     return _format(path, text, only, f"javac --release {release}", f"Java {release}",
@@ -232,7 +314,7 @@ def _gcc_errors(output: str) -> list[tuple[int, str]]:
 
 
 def _c_family_note(language: str, path: Path, text: str,
-                   ctx: LanguageContext) -> Optional[str]:
+                   ctx: LanguageContext, before: Optional[str] = None) -> Optional[str]:
     lang = ctx.language(language, path)
     version = lang.version if lang is not None else ""
     std = _std_flag(language, version)
@@ -248,12 +330,11 @@ def _c_family_note(language: str, path: Path, text: str,
     if entry is not None:
         extra += _entry_flags(entry)
     lang_flag = "c++" if language == "cpp" else "c"
-    data = text.encode("utf-8")
 
-    def compile_for(standard: str) -> tuple[list[tuple[int, str]], bool]:
+    def compile_for(standard: str, source: str = text) -> tuple[list[tuple[int, str]], bool]:
         code, out = _run([exe, "-x", lang_flag, f"-std={standard}", "-fsyntax-only",
                           "-fdiagnostics-color=never",
-                          *extra, "-"], cwd=folder, stdin=data)
+                          *extra, "-"], cwd=folder, stdin=source.encode("utf-8"))
         return _gcc_errors(out), code != 0 and bool(_STD_REJECTED.search(out)) and not _gcc_errors(out)
 
     try:
@@ -267,13 +348,11 @@ def _c_family_note(language: str, path: Path, text: str,
             if not rejected:
                 newest = candidate
                 break
+        only = new_errors([e for e in mine if e not in set(theirs)], text, before, lambda old: compile_for(std, old)[0])
     except (OSError, subprocess.TimeoutExpired) as e:
         _warn_once(exe, f"{exe} could not run ({e})")
         return None
-    if newest is None:
-        return None
-    only = [e for e in mine if e not in set(theirs)]
-    if not only:
+    if newest is None or not only:
         return None
     name = Path(exe).stem
     shown = {"cpp": "C++", "c": "C"}[language] + (version if version else "")
@@ -295,17 +374,17 @@ def _format(path: Path, text: str, errors: list[tuple[int, str]], command: str,
 
 
 def version_note(language: str, path: Path, text: str,
-                 ctx: Optional[LanguageContext]) -> Optional[str]:
+                 ctx: Optional[LanguageContext], before: Optional[str] = None) -> Optional[str]:
     """The note for a Java (*language* ``java``), C or C++ file whose text only
-    the project's own release or standard rejects; None when it passes, when
+    the project's own release or standard rejects; None when it passes or *before* had the same errors, when
     the version, the compiler or a newer release to compare with is not
     available, or in a restricted session. Never raises."""
     if ctx is None or ctx.restricted or language not in ("java", "c", "cpp"):
         return None
     try:
         if language == "java":
-            return _java_note(path, text, ctx)
-        return _c_family_note(language, path, text, ctx)
+            return _java_note(path, text, ctx, before)
+        return _c_family_note(language, path, text, ctx, before)
     except Exception as e:                                     # noqa: BLE001
         logger.warning("version check of %s failed: %s", path.name, e)
         return None

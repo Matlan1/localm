@@ -156,6 +156,23 @@ type `/plan`. The agent can then only read, until you answer its plan:
 | **Approve and auto-run** | `a` | It changes files and runs commands for this task without asking, then runs the project's check, if there is one |
 | **Send back** | `n`, or your changes as text | It stays in plan mode and revises the plan |
 
+### Run nothing
+
+Press **run nothing** under the message box, or type `/run-nothing`, and the coder reads and changes files but starts no command and no
+test until you turn it off again. That also holds for the tests LocaLM runs by itself, for sub-agents and for the next tasks of the
+conversation, whatever was approved before. The last line of a task then says `not tested: "run nothing" is on`.
+
+- A hook of your project still runs before a change, but not after one.
+- A tool of an MCP server or a plugin asks each time, since LocaLM cannot see what it starts. The MCP servers themselves still start.
+- A task with a goal does not start, because the goal needs its command.
+
+A program you started yourself, such as a test watcher, still reacts to the changed files. Background commands that already run go on. **bg** on the page, or `/bg` on the terminal, stops them.
+
+When your task itself says not to run the tests, the line at its end has a **Run the tests** button. It runs the tests of the changed
+files without asking the model. If they fail, **Keep fixing** comes next. The button is not there while **run nothing** is on.
+
+For a single task in the terminal: `localm coder --run-nothing "TASK"`.
+
 ### Change direction or stop
 
 - **Page:** a message you send while the agent works is delivered at its next step. **Stop** halts it.
@@ -260,6 +277,11 @@ says that the check fails.
 On the page, the last line of a task says what the tests say:
 
 - `Task finished · tests pass · changed: calc.py`
+- `Task finished · the tests ran and none failed · changed: Calc.kt`. Gradle and .NET do not print which tests passed,
+  and with CTest and Meson no test that passed may be named for the file.
+- `Task finished · tests pass, with changes in test_calc.py:4 after a failed test run: check that they are what you asked for`.
+  After the first failed test run, LocaLM names every test file that existed then and reads differently at the end, whether a test
+  in it failed or not, and also a source file with tests in it. Without a line number, a command changed the file.
 - `Tests fail: test_add, test_sub · changed: calc.py`
 - `Task finished · not tested: pytest is not installed · changed: calc.py`
 - `Task ended, the answer broke off`, for a question. When work was done all the same, the task counts as finished and the line says both.
@@ -305,14 +327,18 @@ next.
 
 ### Which tests it finds
 
-LocaLM recognises Cargo, Go, npm and yarn, Maven, Gradle, .NET, pytest, CMake, Meson, and a Makefile with a `test` or `check`
-target. The tool has to be installed. If a project has several, a language you set yourself goes first.
+LocaLM recognises Cargo, Go, npm, yarn, pnpm, bun, Deno, Maven, Gradle, .NET, pytest, CMake, Meson, and a Makefile with a `test`
+or `check` target. The tool has to be installed. If a project has several, a language you set yourself goes first.
+
+A task without a check command first runs the tests of the files it changed: those named after a file or using it, in Go those of its
+folder. These runs download nothing; if something is missing, the answer says so. If a test that failed asserts less afterwards or
+is switched off, the agent is asked about it once.
 
 A test run that prints nothing and uses no processor time for 5 minutes is stopped. A build may run for 10 minutes.
 
 ### Checks on every edit
 
-LocaLM checks the syntax after each edit and tells the agent about errors. An edit that breaks a working Python or TOML file is
+LocaLM checks the syntax after each edit and tells the agent about new errors. An edit that breaks a working Python or TOML file is
 usually refused. If `ruff` is on your `PATH`, unused imports and undefined names in Python files are reported too. Turn that off with
 `diagnostics = false` in the [project settings](#project-settings).
 
@@ -433,6 +459,11 @@ classes in them as far as there is room.
   folder of the project.
 - **Left out everywhere:** hidden folders, installed packages and build output such as `node_modules` and `build`.
 - **The map says what is left out:** the folders, and how many files are of a kind LocaLM does not know.
+- **Names beside a file** are its types and functions first, then the members of its classes.
+- **The outline of a file** (`outline_file`) lists what it declares, with first and last lines. Where the parser could not read the
+  file, a line is marked `[by pattern]` and its last line is an estimate. Shell and Lua are listed by pattern as a whole.
+- **F# files** (`.fs`, `.fsi`, `.fsx`) are in the map, the outline and the search for uses. An edit that brings a new
+  syntax error into one is told to the agent. A new F# file is not checked, because the parser does not know all of the language.
 
 ### Language and version
 
@@ -604,6 +635,7 @@ In the terminal:
 | `/cwd`, `/cd PATH` | Shows or changes the project folder |
 | `/reindex` | Reads the project's file list again |
 | `/plan [on\|off]` | Plan mode |
+| `/run-nothing [on\|off]` | [Starts no command and no test](#run-nothing) |
 | `/approve` | Turns auto-approve on or off |
 | `/verbose` | Turns full tool output on or off |
 | `/changes`, `/diff [PATH]` | Changed files, and the differences |
@@ -637,7 +669,7 @@ someone who uses your server with a key that has the `coder` scope but not `code
 | `tree` | Folder tree with file sizes | no | yes |
 | `search_files` | Find files by name pattern | no | yes |
 | `grep` | Search file contents with a regular expression | no | yes |
-| `outline_file` | List the classes and functions of a file | no | yes |
+| `outline_file` | List the classes and functions of a file, with their lines | no | yes |
 | `find_references` | Find every place that calls or uses a function, method or class | no | yes |
 | `read_output` | Read back a tool result that was too long to show | no | yes |
 | `git_status` | Git status | no | yes |

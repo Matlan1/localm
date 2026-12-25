@@ -11,6 +11,189 @@ permanent public record of what shipped and are never rewritten; the in-progress
 
 ## [Unreleased]
 
+## [0.3.7b3] - 2026-12-25
+
+### Security
+
+- **Libraries with published security fixes are updated.** The one LocaLM uses for its web requests (urllib3) had four known holes, three of them rated high.
+- In the Browser plugin, sites open in the same session are now kept apart by the browser's own rules, so one site cannot read another. The browser sends its own requests, and LocaLM checks every connection. The bundled browser with its window shown follows the same network rules as the hidden one. WebSocket connections work and follow the same rules, and changed rules count at once, also for open connections.
+
+### Added
+
+- **Keep fixing: when a coder task ends with failing tests, one click goes on until they pass.** The button stands at the end of the last line on the Coder page; in a terminal session LocaLM asks. It runs the failing tests again and gives the task a new turn limit. An order to wait or only to report is lifted by the click; what your task forbids by name, and what you refused, still counts.
+- **The coder can set up scheduled jobs.** Ask for something regular, such as "every morning at 9, run the tests", and the page shows what will run, when and with what rights. Nothing runs before you turn it on, and auto-approve does not turn a job on.
+- **When the coder schedules work**: choose for one folder or for all folders whether the coder's scheduled jobs wait for you, only the risky ones wait, or all start without asking. Jobs still wait after the coder read a web page, among other cases, and the page says why.
+- You can let an existing API key chat, or stop it, with `localm key chat ID on` or `off`. The phone or program that uses it stays signed in. `localm key list` shows which keys can chat.
+- Memory: a fact you deleted can be brought back, and facts can be deleted in privacy mode.
+- The Info window of a Knowledge collection lists missing files, deleted folders and drives that are not connected, and removes them with one button.
+- **A lost device is signed out with one button.** Under Settings > Security > Owner key, LocaLM makes a new key, shows it to copy, and signs out all other browsers at once. This browser stays signed in, and all other keys keep working.
+- API: `POST /api/auth/key/rotate` takes `"sign_out": true`.
+- **A fixed answer format works with models in Hugging Face format, too.** When the package for it is missing, the chat offers to install it, shows what it would install, and then answers. This also works with AMD's own PyTorch.
+- The coder notices when an edit renames, moves or removes something that other files still use. It is told where, in 14 languages, is asked once before it ends, and the last line of the task names what is left.
+- CUDA on Ubuntu 22.04, Debian 12, Red Hat 9 and other Linux systems with glibc 2.34 or newer (x64). Before, LocaLM used Vulkan there.
+- The coder can look up where a function, method or class is used, in 15 languages and in templates, and says when it could not look everywhere.
+- Ctrl+C while the coder reads a very large file stops it right away.
+- **More NVIDIA cards run with CUDA.** RTX 50 cards no longer need the newest driver, GTX 900 and GTX 10 cards get CUDA on Linux, and RTX 30 and 40 cards work with older drivers too.
+- **LocaLM tells you when your NVIDIA card can use CUDA now.** If it had to use Vulkan until now, one button sets it up.
+- **Settings says when an update brings the runtime your graphics card needs.** If the card was not in the PC during an update, Installed parts says that its runtime was not updated, and **Update the runtime** does it once the card is back.
+- **PCs with several graphics cards: LocaLM stays with the card you chose.** When cards change places, it finds the card again and tells you. You can keep the number instead, in Settings below "Main GPU".
+- **Coder: "run nothing".** With this switch under the message box the coder reads and changes files, but starts no command and no test, whatever you approved before, until you turn it off. In the terminal: `/run-nothing`, or `localm coder --run-nothing "TASK"`.
+- **Coder: "Run the tests".** When your task says not to run the tests, one click on its last line runs them afterwards, without the model. If they fail, **Keep fixing** comes next.
+
+### Changed
+
+- The last line of a coder task has a clearer look: an icon, how the task ended and what the tests say in bold, the details in small print.
+- **The logs of downloads, the runtime, ComfyUI and updates name the button to press** instead of a command for a terminal.
+- How a download, a picture, music, a video or an indexing ended is said in your language. Before, the word "failed" or "cancelled" stood in English in the middle of the sentence.
+- **Coder page: a task reads like a conversation.** Each step is a line of text instead of a box, and finished steps fold into one line that still names what failed. Click a line to see the change and the output.
+- **Coder page: a step you said no to stays visible,** and an error that ends a task stays in the conversation.
+- **Coder page: a question says what will happen and shows everything it is about.** It is the only box in the conversation; after your answer a line of text stays. The box for later calls says what it allows.
+- **Coder page: you see which session waits for your answer,** and if an answer does not get through, the page says so instead of waiting without a word.
+- When installing the runtime or updating ComfyUI fails, the page gives the reason in your language and says what you can do. Messages from Windows, GitHub or pip stand behind it unchanged.
+- When an update, a roll back or a repair of LocaLM fails, the page says why in your language, whether anything was installed, and what helps after a roll back that did not finish.
+- The card "Installed parts" says in your language which part does not fit the installed version and what the last update did with the runtime and the components.
+- When an installed runtime does not work, the page says in your language what is missing or does not fit, such as a driver or the Microsoft Visual C++ Redistributable. The same goes for Python packages that are damaged or incomplete after an update.
+- **Coder page: a conversation you continue shows its steps again,** with results, changes and your answers, instead of only its texts. A change you undid is marked at its step.
+- **Memory: the model gets the sentences that fit your message,** also from the middle of a long memory. When it got only a part, a line under the reply says how much. The mark counts only the memories the model really got, and a question at the end of a long pasted text finds its memories, too.
+- What the scan for hidden data finds in a model, what it could not check and what it left out is in the language of the page. Names and texts quoted from the model appear exactly as they are.
+- The Jobs page, the Coder page and `localm job list` say when a job runs in the same words, such as "Mondays and Fridays at 18:30", instead of a cron expression. The coder understands more ways to ask for regular work and no longer mistakes a question about it for a wish.
+- If ComfyUI is not running, the Images, Music and Video pages say why in one sentence and offer the buttons that help: choose the ComfyUI folder, set up or repair LocaLM's own ComfyUI, try again. The same job then starts again.
+- LocaLM uses the current Hugging Face libraries, which know more model families, among them Qwen4, Molmo3 and Ovis2.5.
+- The libraries that download models no longer report transfers to Hugging Face, unless you switch that on yourself.
+- **Memory: LocaLM learns about you in German, French and Spanish, too,** and writes the facts in the language you chat in. Text from other people, such as a mail you want shortened, is kept out much better.
+- A fact you delete no longer comes back by itself from the same chat, and in a long talk nothing is skipped.
+- **Learn from conversations now** reads only what is new. It no longer brings back what you deleted.
+- The download of a search model shows how much is there, can be stopped, and goes on from there.
+- **Coder page: a running server and a scheduled job are a line in the conversation,** no longer a yellow box. The line changes by itself when the server ends, is stopped or is kept.
+- Coder: several reasons why a task is not finished stand in one line.
+- If a ComfyUI job ends because model files are missing, LocaLM offers them for download at once, on the Images, Music and Video pages and in the chat.
+- If a file of the built-in engine for pictures and videos is missing or damaged, LocaLM downloads the engine again by itself and then makes the picture.
+- **You see on the page which keys can chat, and allow or block it with one button.** The device stays connected. A new key can chat unless you take the tick away; before, the page said that every key can chat, but one without a tick could not.
+- A device whose key may not chat says so in the middle of the page, and who can allow it. Once it is allowed, the page notices by itself.
+- The window for memory says what LocaLM learns from, or why it learns nothing by itself.
+- A scheduled memory job says in a sentence why it learned nothing.
+- **Messages of LocaLM say in your language what is wrong and which button helps.** Many of them named a command for the terminal before, in English, for example for a model that needs Python packages or a collection that cannot be synced.
+- A scheduled Coder job that reaches its turn limit gives advice that fits a job.
+- **Knowledge finds more in German, French and Spanish documents.** Small words such as "ich" or "que" no longer count, and German and Spanish questions also find other forms of a word, such as "Katze" and "Katzen".
+- **Ask about one word and every passage with it is found,** also when a search model is installed. Before, a search model often missed it.
+- A question close to a topic can bring up the passage on it more often, even when the answer is not in it.
+- German, Spanish and French: what LocaLM remembers about you is now called "Erinnerungen", "Recuerdos" and "Souvenirs". The box on the coder's questions says shorter what it allows, for example "Allow all commands in this session", and messages about the engine and the graphics card are clearer.
+- The text engine is llama.cpp b13683. Aion, NemoChonk and Quark models run. Models that see pictures take about 400 MB more memory.
+- The Coder page says what each thing does, in all four languages. Settings have clearer names: **Speculative drafting** is **Drafts**, **Media VRAM swap** is **Unload the chat model for pictures, music and video**, and **Coder episodic memory** is **Coder learns from earlier sessions**.
+- The media pages, Knowledge, Jobs, Plugins, Browser, all settings and the messages say what each thing does, in all four languages. **Session persistence** is now **What is kept**, **re-embed** is **compute the search anew**, and the card **Issues** is **Sent reports**. Before LocaLM deletes its own ComfyUI, it says that the results and custom nodes in that folder go too.
+- The texts of the Models page, the settings for models and the web search say what each thing does, in all four languages. The list of your models is called **My models**. Three wrong explanations are corrected: when a model runs from the disk, when a switch asks before it unloads other models, and how much context a load keeps.
+- The texts of the chat, the sidebar and the activity window are written anew in German, Spanish and French: they say what a thing does, and one thing has one name everywhere. The activity window no longer shows English words in other languages. The **canvas** button is called **preview** and **compact** is called **summarise**.
+- **Pictures and video: stable-diffusion.cpp master-1300.**
+- **Music: KoboldCpp v1.127.1.** It makes ACE-Step 1.5 songs with a new engine, so an old seed gives a different song.
+- **The coder knows which tests failed in Rust, Java, Kotlin, C#, F#, C, C++, Ruby and PHP.** They are named with their error, as in Python, JavaScript and Go, and the coder can tell whether a fix helped.
+- **CMake projects for Visual Studio can pass in the coder.** Their tests were started without a build type and always failed.
+- The coder says that the code does not compile instead of "tests failed", for Rust, Go, Java, Kotlin and .NET.
+- A run in which pytest or unittest skipped every test, or in which a filter of Maven or Gradle matched nothing, is no longer called passed or failed: the coder says that no test ran.
+- **The page says what things do, in German, Spanish and French.** Many texts said something else than what the button or setting does, or mixed languages and forms of address. The page now also gives the reason in your language when it suggests another model but does not switch by itself, and no longer says that a model has changed when its server only names no size or version.
+- LocaLM's own ComfyUI is now v0.50.0.
+- **The memory window shows every memory on its own.** You see who it is from and since when, edit one without touching the others, and undo a delete until you close the window. What you typed is kept when something else changes meanwhile.
+- Learning from a long conversation reads it to the end and can be stopped. When nothing is new, it asks before it reads everything again.
+- The small search model downloads with a progress bar, and you can stop and continue it.
+- A memory that LocaLM learned and you changed counts as yours.
+- API: `PATCH /api/memory/{id}` takes `base` and answers `409` when the memory was changed meanwhile.
+- The coder reads files with a real parser for the outline and for the map of the project, in every language except shell and Lua: exact line ranges, many more names, and F# files are understood too.
+
+### Fixed
+
+- **An NVFP4 model that needs a repaired file keeps its context on the graphics card.** LocaLM worked out how many layers fit from the original file, which llama.cpp cannot read, so it could put too many layers on the card and the context's cache ended up in system RAM. The repair now happens first. When the memory a load needs cannot be read at all, a model with a large vocabulary keeps more video memory free.
+- A very long word or line of characters without spaces could freeze the page for seconds. It now appears at once.
+- The coder no longer reports a syntax error in some valid PHP files.
+- A file name with a line break can no longer put a line of its own under the coder's answer.
+- "Do not run anything" and "do not run pytest" now hold side by side, also when one of them comes later, and any test tool LocaLM knows can be forbidden by name.
+- Coder page: nothing starts any more while an undo, a change of folder or the shortening of a conversation is under way. A message sent meanwhile runs afterwards.
+- **The coder no longer calls a task finished when you pressed Stop during its tests, or when a file it began was never written.**
+- In a large project the coder now sees new files. A new file could stay out of its map for good.
+- On Linux, a file with a name in an old encoding no longer keeps a coder session from being saved, and the coder says how to rename it.
+- The reason of a failed runtime change no longer starts with technical log lines.
+- **Coder: the export of a session no longer lists steps twice** and contains the texts between the steps.
+- **Memory page: saving changes only what you changed.** Pressing Save could split a fact with several lines, add a second one without its leading dash or star, or drop one of two that differ only in upper and lower case. Such facts can now also be deleted there.
+- A fact you deleted in another window no longer comes back when you save an older one.
+- `/remember -5 C is the limit` keeps the minus sign.
+- **Coding agent: lessons no longer disappear.** A lesson leaves the list only when its copy is in the file of dropped lessons, two programs working on the same project no longer overwrite each other, and a damaged line no longer blocks the others.
+- Different lessons are no longer taken for the same one: "do not use tabs" could replace "use tabs".
+- A lesson you restore stays in use, also when the list is full.
+- The text box of the memory window has the colours of the chosen look; it was white in the dark one.
+- **Coder: Undo in a session with a shared key no longer saves that conversation** on the computer of the owner.
+- **Coder: what you have it forget is gone from the whole saved conversation** when you use an online model, also from its title, task list, notes and pinned requests.
+- **Memory: a fact is kept as you wrote it, or LocaLM says at once that it was not saved.** Facts over 500 characters were cut without a word. They are now refused with their length, everywhere, and your text stays where you typed it. After "Remember that ..." the reply names a part it did not save.
+- **Memory: a list full of long facts can be saved again** on the memory page.
+- **Chat: `/remember` works when the text begins on a new line,** and a command that cannot be carried out goes back into the message box.
+- **Error list and log: no text of a fact** that was not saved.
+- **Memory: "clear everything" leaves nothing of a dropped fact on the disk.** Search data of dropped facts could stay in a file. The archive of dropped facts also keeps its dates now.
+- **Memory in German, French and Spanish: only facts that belong to your message are used.** Before, nearly every message got facts that had nothing to do with it, because both held a word like "ich" or "que". "Zahnarzttermin" now also finds the fact about your "Zahnarzt". The coding assistant's lessons are found the same way.
+- "Run now" on the Jobs page no longer freezes the page while several coder sessions are open, and **Stop** appears for the running job.
+- When you ask the coder for something at a set time of day and it sets up no job, the last line of the task says so.
+- The coder says where a scheduled job waits instead of sending you to the system's task scheduler, and it writes the task of the job in your language.
+- The scan for hidden data cuts very long names from a model and shows the worst findings first; page and terminal say how many more there are. Characters that hide text or turn the reading direction are spelled out. Results saved before are shown the same way.
+- When LocaLM keeps your chats but the setting "What is kept" keeps nothing, the chat page uses what LocaLM remembers about you again, and "Remember that ..." is saved. Before, only other programs had memory in this setting. A chat that is kept in one tab only gives nothing to the memory.
+- The same fact is no longer stored twice when you press the button while LocaLM is learning by itself.
+- What you say while **Memory** or **Grow memory automatically** is off is no longer learned by itself later, and does not get into the line LocaLM keeps about a session. What you said before is still learned.
+- Coder: a lesson is saved also when another program, such as a virus scanner, holds its file for a moment.
+- **Coder: if a stop left programs of a server running, you see how many,** and a second Stop ends them. Before, it did nothing.
+- **Coder: a server whose start script has ended keeps its line,** with its address, Keep running and Stop. Before, the page said that it had ended, nothing could stop it, and it stayed on after you closed LocaLM.
+- Setup's second try after a certificate error also works on Windows and macOS when the PC has a uv 0.14 of its own, and the graphical setup has one too.
+- Packages that LocaLM installs from inside the app also install behind a company network whose certificate only your system knows.
+- A key that may only chat works on the page and in other programs. It sees the model in use and chats with it; before, the page said that no model was loaded, and programs that ask for the list of models could not start. It does not see your other models.
+- A wrong model name in a request no longer tells a key without the right to list models which models you have.
+- **Coder: a question whose answer broke off or never came is no longer told as finished.** The last line says what happened: cut off by the reply limit, held back by a content filter, ended by a server error, or no answer. `localm coder` ends with exit code 1, and a scheduled job is marked as failed and keeps the text there is. When the work itself was done, the task stays finished and the line says both.
+- Coder: a long answer in words that is cut no longer makes the model write a file nobody asked for. LocaLM asks for a shorter answer instead.
+- Coder page: a cut answer is no longer shown twice.
+- If ComfyUI stops with an error while it starts, LocaLM says so at once, with the end of ComfyUI's own output, instead of waiting until the start time is over.
+- **Memory also learns from your chats on the page when only your chats are kept.** Before, it learned nothing from them in this setting. It learns from what you say after the update, not from older chats. Keys of other people never have your chats read.
+- Memory: a chat that is saved late gets its summary line, and what you said while learning was off stays out of it when you have the answer made anew.
+- Long runs of the same character, for example thousands of digits or line breaks, are no longer refused with any model, and EXAONE-MoE models load now. With ROCm on Linux LocaLM still refuses both.
+- When the first load of a model takes longer because the NVIDIA driver prepares the engine for your card, the page says so.
+- **Coder: when one of several changes does not fit and nothing is changed, the model is told so.** Before, it corrected the one place and could report all of them as done. It now reads first that no file was changed, which edits do not fit, and that all have to be sent again. The same for patches and for search and replace.
+- Coder: a failed edit whose lines are in the file, but not one after the other, says at which lines they are.
+- **Coder: changes that were refused and then forgotten are no longer reported as done.** When one of several changes does not fit, none is made, and the model often corrected only that one. Before the task ends, LocaLM now looks at the files and asks once about every place that still has its old text. What is still missing then stands in the last line: "Task ended, edits never made: src/report.cc:7,11".
+- A reply no longer ends before its first word when the PC cannot give more memory for its context: it goes on in the context memory can hold, at least the one the model already has. With a model in system RAM a coder task could end this way as soon as another program took a few MB. `localm run`, MCP chat and scheduled jobs now say so when an answer was cut short for this reason. (#3815)
+- After an update the Browser plugin works right away: the update brings the browser that belongs to the new version, and keeps the old one for going back.
+- After a quick setup on Windows, the line "still creating the environment" no longer keeps coming, and LocaLM's folder is not held any more.
+- With an old second graphics card the engine cannot use, file lists, the memory estimate and scheduled jobs count only the other cards, and Settings, `localm gpus` and `localm doctor` name the old card. Settings no longer loses the saved shares of a split over several cards.
+- With a limited scope, the coder's search and replace without a file pattern could change files outside of it, and searches and folder lists showed the whole project. The coder's file search no longer looks outside of the project folder.
+- A long syntax check no longer makes the coder's other sessions wait, and stops after five seconds.
+- On Windows, `localm stop` and the clean-up of old entries no longer take a server that has just ended for a running one.
+- **The coder sees every source file of your project from the start.** Files such as `.h`, `.cc`, `.mjs` and `.scala` were missing from its map, and in a git project what `.gitignore` names now stays out.
+- The coder's map lists more files of large projects and says which folders and kinds of files are not in it.
+- **A failed test is taken back only when it is shown to have passed.** If it was skipped, renamed or removed, or passed alone without the whole run, the coder says that instead of "tests pass".
+- Test runs of a sub-agent in the same folder now count for the main run of the coder, failures too.
+- A `npm test` that only starts a linter no longer counts as passed tests in the coder.
+- A chat model no longer ends at the first answer in a PC with a second, older graphics card that the installed engine has no code for. That card is left out, and LocaLM says so when your GPU split names it.
+- **The coder no longer says "tests pass" when a run it did not know failed.** A failure is noticed whatever started the tests: `bundle exec rspec`, `cargo nextest run`, `php vendor/bin/phpunit`, a container or a script of your own.
+- **A failed test in one part of a project stays reported until that part passes.** A green run in another folder, workspace, module or container no longer takes it back.
+- Setting up a scheduled task that runs tests, or listing the tests, no longer counts as passed tests in the coder.
+- When the coder cannot tell whether tests failed, it says so and names the command.
+- A longer chat no longer counts more graphics memory than it needs, which could make it slower on a nearly full AMD card with ROCm.
+- The text engine now installs and runs on Rocky Linux 9, Red Hat Enterprise Linux 9 and other Linux systems with an older C++ library.
+- **An empty test run of Jest, Vitest, Mocha, Node, RSpec or PHPUnit no longer counts as tested.** These programs end without an error when they find no test or skip all of them. The coder now says that no test ran.
+- **A green `make test` counts.** The coder said that a change was not tested although `make test` had passed, and kept an earlier failed run open. Failed tests now count as failed also when `make test` or `npm test` ends without an error.
+- The coder no longer uses `npm test` as its check in a project whose test script is still the one `npm init` writes, which always fails.
+- The coder finds ESLint settings in `eslint.config.mts` and `eslint.config.cts`, and names every changed settings file of ESLint and Pyright to you.
+- **PCs with several NVIDIA cards: the card you choose is the card that is used.** Without PyTorch, the list could show the cards in the wrong order. If you chose a main GPU, please check it once in Settings.
+- **Linux: LocaLM says when a graphics card has no driver.** An NVIDIA card on the driver nouveau now gets Vulkan instead of CUDA, which cannot run there.
+- **Setup really repairs damaged packages.** It downloads them again. Until now it could take the damaged copy once more.
+- **"Repair" also brings back packages with lost files, PyTorch included.** Until now LocaLM looked only at their versions and said that everything matched.
+- **LocaLM says when a graphics card has no working driver.** On Windows it names the card and what to do, instead of setting itself up for the processor without a word.
+- **The setup for a new graphics card installs PyTorch when it is missing.** After a setup for the processor, models in the HuggingFace format did not run on a card that came later.
+- AMD: when an exchange of PyTorch is undone, a damaged package is fetched for the right cards.
+- The setup for a graphics card says what to do when a Python package is damaged.
+- **AMD: PyTorch fits again after going back to an older or newer card.** After a change between, for example, an RX 6000 and an RX 9000 and back, the PyTorch of the other card stayed in place. The setup for the card and an update now exchange it, for ComfyUI too, and the libraries of the other card no longer stay on the disk.
+- The notice about an unused graphics card stayed until the next start after the runtime had been changed in Settings.
+- **LocaLM says when PyTorch does not fit your NVIDIA card.** If the installed PyTorch was made for another NVIDIA card, for example after a change to an RTX 50, the notice about the graphics card names it and offers the setup.
+- **The offer to set LocaLM up for a new graphics card always appears.** Now and then it only came after the page was loaded again.
+- More messages name the button on the page instead of a switch for the terminal, in English, German, Spanish and French: when a ComfyUI workflow lacks a file, when a model file is already there or its SHA256 value does not match, when no add-on for images and audio was found, and when a project's hooks are not trusted yet. A model file with an umlaut or a blank in its name is named correctly when it has to be converted first.
+- Setup, Settings, `localm doctor` and the problem report agree on whether CUDA runs on your NVIDIA card, and say what is missing: a newer driver, a newer Linux, or a card CUDA supports. The CUDA container images start with older drivers than before (CUDA 12.0 for `cuda`, 13.0 for `cuda13`) and say when they do not support the card. With the nouveau driver, pictures, video and music use the card.
+- Pictures and video with LocaLM's own engine work on older Linux systems such as Ubuntu 22.04, Debian 12 and Rocky 9. On ARM computers with these systems the text engine starts as well.
+- The ROCm picture engine starts on Linux.
+- LocaLM says before a download when a Linux, an NVIDIA driver or a card is too old for an engine, and takes the one that runs. When NVIDIA's Vulkan driver lacks packages on Linux, it names them.
+- On Linux, LocaLM with PyTorch and the packages for Hugging Face models can be updated again, and can go back to an older version. It stopped with "top_level.txt was not staged completely".
+- Setup installs PyTorch for AMD cards when the PC has a uv 0.14 of its own. That version refuses one of AMD's packages, so setup now uses LocaLM's own uv for it.
+
 ## [0.3.7b2] - 2026-12-24
 
 ### Security

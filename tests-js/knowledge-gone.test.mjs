@@ -69,6 +69,18 @@ test("a folder that is gone goes with its documents, an empty one too, and one t
   assert.deepEqual(removals, [{ docs: [], folders: ["E:\\old"] }, { docs: folders[0].docs, folders: ["D:\\boats"] }]);
 });
 
+test("an empty folder is named as empty, asks for its drive and sends only what was gone inside", async () => {
+  const empty = [{ folder: "/mnt/usb", docs: ["/mnt/usb/docs/a.txt", "/mnt/usb/docs/b.txt"], folders: ["/mnt/usb/docs"] }];
+  const { body, press, removals } = await info({ answers: [{ ...NOTHING, empty }] });
+  assert.match(body.textContent, /The folder \/mnt\/usb is empty\. 2 documents came from it\. Is its drive perhaps not connected\?/);
+  assert.doesNotMatch(body.textContent, /is gone|are gone/);
+  await press("Remove 2 documents");
+  assert.match(body.textContent, /If the drive is only unplugged/);
+  assert.equal(removals.length, 0);
+  await press("Remove 2 documents");
+  assert.deepEqual(removals, [{ docs: empty[0].docs, folders: ["/mnt/usb/docs"] }]);
+});
+
 test("a drive that is not connected is named once, for its folders and single files, and nothing else", async () => {
   const folders = [{ folder: "E:\\Doku", docs: ["E:\\Doku\\a.txt"] }, { folder: "D:\\boats", docs: ["D:\\boats\\b.txt"] }];
   const { body, press, removals } = await info({ answers: [{ folders, docs: ["E:\\c.txt", "D:\\d.txt"], drives: ["E:\\"], unsure: [] }] });

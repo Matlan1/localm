@@ -1114,7 +1114,8 @@ export const REMEDIES = {
       "could not back up your data before the downgrade"] },
     { "to": "why.updOlder", "says": [
       "could not prepare the older version to verify later updates",
-      "could not prepare the older version to install later updates"] },
+      "could not prepare the older version to install later updates",
+      "could not prepare the older version to replace the Python packages"] },
     { "to": "why.backNoCopy", "says": [
       "the copy this update kept of the parts it replaced cannot be read, so nothing was rolled back",
       "could not keep a copy of the current components, so nothing was rolled back",

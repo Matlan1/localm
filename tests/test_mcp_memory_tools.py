@@ -321,14 +321,20 @@ class TestTrustBoundary:
         assert records[0].id == seeded.id
         assert records[0].source == "user"
 
-    @pytest.mark.parametrize("text", ["x" * 612, CONTRADICTION + " " * 3 + "y" * 600])
+    @pytest.mark.parametrize("text", ["x" * 20_012, CONTRADICTION + " " * 3 + "y" * 20_000])
     def test_a_text_that_is_too_long_is_refused_with_its_length(self, mem_home, text):
         self._seed(mem_home)
         resp = _call(_server(), "memory_append", {"text": text})
         assert resp["result"]["isError"] is True
-        assert str(len(text)) in _text(resp) and "500" in _text(resp)
+        assert str(len(text)) in _text(resp) and "20000" in _text(resp)
         store = _store(mem_home)
         assert [r.text for r in store.all()] == [self.TRUSTED] and store.corrections() == []
+
+    def test_a_long_text_is_remembered_once(self, mem_home):
+        text = "The lease of the flat. " * 60
+        assert _call(_server(), "memory_append", {"text": text})["result"].get("isError") is not True
+        assert "Already remembered" in _text(_call(_server(), "memory_append", {"text": text.upper()}))
+        assert len(_store(mem_home).all()) == 1
 
     def test_the_contradiction_is_queued_for_review(self, mem_home):
         seeded = self._seed(mem_home)

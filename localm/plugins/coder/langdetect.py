@@ -19,7 +19,7 @@ import os
 import re
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Optional
 
@@ -64,10 +64,10 @@ class ProjectLanguage:
     ``below`` an exclusive upper bound from the same declaration ("" for
     none). ``source`` names where it came from. For TypeScript ``version`` is
     the TypeScript version, ``target`` the tsconfig target and ``runtime``
-    the Node version; for JavaScript the Node version is ``version``.
+    the Node version or ``Deno``; for JavaScript the Node version is ``version``.
     ``toolchain`` names the compiler or runtime the user set and the version
-    it reports (``compiler g++ 13.2.0``), "" for none; it is never the
-    language version."""
+    it reports (``compiler g++ 13.2.0``), else the one the project's files ask
+    for (``toolchain go1.22.5``), "" for none; it is never the language version."""
     name: str
     version: str = ""
     source: str = ""
@@ -100,7 +100,7 @@ class ProjectLanguage:
         if self.name == "typescript":
             head = f"{shown} {self.version}" if self.version else shown
             bits = ([f"target {self.target}"] if self.target else []) + (
-                [f"Node {self.runtime}"] if self.runtime else [])
+                [f"Node {self.runtime}" if self.runtime[0].isdigit() else self.runtime] if self.runtime else [])
             return f"{head} ({', '.join(bits)})" if bits else head
         if not self.version:
             return shown
@@ -297,7 +297,22 @@ _GRADLE_PATTERNS = (r"JavaLanguageVersion\.of\(\s*(\d+)\s*\)",
                     r"jvmToolchain\(\s*(\d+)\s*\)", r"jvmTarget\s*(?:=|\.set\()\s*['\"]?(?:JvmTarget\.JVM_)?([\d.]+)")
 
 
-def _jvm(root: Path, names: set[str]) -> list[ProjectLanguage]:
+_KOTLIN_VERSION = re.compile(
+    r"(?:kotlin\(\s*['\"][\w.-]+['\"]\s*\)|id(?:\s*\(\s*|\s+)['\"]org\.jetbrains\.kotlin[\w.]*['\"](?:\s*\))?)\s*version\s*['\"]([\d.]+)"
+    r"|kotlin_version\s*=\s*['\"]([\d.]+)|kotlin-gradle-plugin:([\d.]+)|<kotlin\.version>\s*([\d.]+)")
+
+
+def _kotlin(root: Path, text: str, source: str) -> ProjectLanguage:
+    """Kotlin with the version of its plugin in *text*, the build file *source*, else in the catalog of versions."""
+    if m := _KOTLIN_VERSION.search(re.sub(r"(?s)(?<!:)//[^\n]*|/\*.*?(?:\*/|\Z)|<!--.*?(?:-->|\Z)", "", text)):
+        return ProjectLanguage("kotlin", next(filter(None, m.groups())), source)
+    catalog = "gradle/libs.versions.toml"
+    named = re.search(r"^[ \t]*kotlin(?:[-_]?version)?[ \t]*=[ \t]*[\"']([\d.]+)", _read(root / catalog), re.M | re.I)
+    return ProjectLanguage("kotlin", named.group(1), catalog) if named else ProjectLanguage("kotlin", "", source)
+
+
+def _jvm(root: Path, names: set[str], top: Optional[Path] = None) -> list[ProjectLanguage]:
+    """Java and Kotlin by the build files *names* in *root*, a module of *top*, or by those of its Gradle modules."""
     found: list[ProjectLanguage] = []
     if "pom.xml" in names:
         text = _read(root / "pom.xml")
@@ -309,7 +324,7 @@ def _jvm(root: Path, names: set[str]) -> list[ProjectLanguage]:
                 break
         found.append(ProjectLanguage("java", version, "pom.xml" + (f" {key}" if key else "")))
         if "kotlin-maven-plugin" in text or (root / "src" / "main" / "kotlin").is_dir():
-            found.append(ProjectLanguage("kotlin", "", "pom.xml kotlin-maven-plugin"))
+            found.append(_kotlin(root, text, "pom.xml kotlin-maven-plugin"))
         return found
     for name in ("build.gradle.kts", "build.gradle"):
         if name not in names:
@@ -327,8 +342,16 @@ def _jvm(root: Path, names: set[str]) -> list[ProjectLanguage]:
         if java:
             found.append(ProjectLanguage("java", version, name))
         if kotlin:
-            found.append(ProjectLanguage("kotlin", "", name))
+            found.append(_kotlin(top or root, text, name))
         return found
+    if settings := next((name for name in sorted(names) if name.startswith("settings.gradle")), None):
+        from .testrunners import gradle_projects
+        for folder in sorted(gradle_projects(root) or ()):
+            below = {name for name in ("build.gradle.kts", "build.gradle") if (root / folder / name).is_file()}
+            for lang in _jvm(root / folder, below, root):
+                if all(lang.name != other.name for other in found):
+                    found.append(lang if "/" in lang.source else replace(lang, source=f"{folder}/{lang.source}"))
+        return found or [ProjectLanguage("java", "", settings)]
     return found
 
 
@@ -426,10 +449,29 @@ def _dotnet(root: Path, entries: list[Path]) -> list[ProjectLanguage]:
             version = mm.group(1).strip() if mm else ""
         rel = proj.relative_to(root).as_posix()
         found.append(ProjectLanguage(lang, version, rel))
-    return found
+    sdk = re.search(r'"sdk"\s*:\s*\{[^{}]*?"version"\s*:\s*"([\w.+-]+)"', _read(root / "global.json"))
+    return [replace(lang, toolchain=f".NET SDK {sdk.group(1)}") for lang in found] if sdk else found
+
+
+_LOCKS = {"pnpm-lock.yaml": "pnpm", "bun.lock": "bun", "bun.lockb": "bun", "yarn.lock": "yarn", "package-lock.json": "npm"}
+
+
+def package_manager(root: Path) -> str:
+    """What runs the scripts of the package in *root*: what its package.json names, else what its lock file belongs to,
+    the same for the nearest folder above in the same git repository, else ``npm``."""
+    folders = (root, *root.parents)
+    top = next((i for i, folder in enumerate(folders) if (folder / ".git").exists()), 0)
+    for folder in folders[:top + 1]:
+        if named := re.search(r'"packageManager"\s*:\s*"(npm|yarn|pnpm|bun)@', _read(folder / "package.json")):
+            return named.group(1)
+        if lock := next((lock for lock in _LOCKS if (folder / lock).is_file()), ""):
+            return _LOCKS[lock]
+    return "npm"
 
 
 def _js(root: Path, names: set[str]) -> list[ProjectLanguage]:
+    if (deno := names & set(languages.DENO_FILES)) and "package.json" not in names:
+        return [ProjectLanguage("typescript", "", min(deno), runtime="Deno")]
     if not names & {"package.json", "tsconfig.json", ".nvmrc", ".node-version"}:
         return []
     node, node_source = "", ""
@@ -475,8 +517,9 @@ def _js(root: Path, names: set[str]) -> list[ProjectLanguage]:
 def _go(root: Path, names: set[str]) -> list[ProjectLanguage]:
     if "go.mod" not in names:
         return []
-    m = re.search(r"^go\s+(\d+\.\d+(?:\.\d+)?)", _read(root / "go.mod"), re.M)
-    return [ProjectLanguage("go", m.group(1) if m else "", "go.mod")]
+    m, named = (re.search(line, _read(root / "go.mod"), re.M) for line in (
+        r"^go\s+(\d+\.\d+(?:\.\d+)?)", r"^toolchain[ \t]+go[\w.+-]+(?=\s|$)"))
+    return [ProjectLanguage("go", m.group(1) if m else "", "go.mod", toolchain=named.group(0) if named else "")]
 
 
 def _rust(root: Path, names: set[str]) -> list[ProjectLanguage]:
@@ -493,7 +536,10 @@ def _rust(root: Path, names: set[str]) -> list[ProjectLanguage]:
     source = "Cargo.toml edition"
     if isinstance(package.get("rust-version"), str):
         source += f" (rust-version {package['rust-version']})"
-    return [ProjectLanguage("rust", edition if isinstance(edition, str) else "", source)]
+    named = re.search(r"^[ \t]*(?:channel[ \t]*=[ \t]*[\"'])?([\w.-]+)[\"']?\s*(?:#.*)?$", "\n".join(
+        _read(root / file) for file in ("rust-toolchain.toml", "rust-toolchain")), re.M)
+    return [ProjectLanguage("rust", edition if isinstance(edition, str) else "", source,
+                            toolchain=f"toolchain {named.group(1)}" if named else "")]
 
 
 # --------------------------------------------------------------------------- #

@@ -21,7 +21,7 @@ import re
 import sys
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Optional, Union
+from typing import Any, Callable, Optional, Union
 
 from . import languages
 from .testcalls import is_test_command, runs_tests  # noqa: F401
@@ -644,6 +644,75 @@ def build_plan(kind: str, cwd: Path, ctx: Optional[LanguageContext] = None,
     if kind in _PLANS:
         return _PLANS[kind](cwd, ctx, subdir)
     raise ValueError(f"unknown build kind {kind!r}")
+
+
+def tool_for(cwd: Path, test: str) -> tuple[str, Optional[TestPlan]]:
+    """The test tool the project in *cwd* has for the language of the file *test*, with its plan when it is a build
+    tool (:func:`build_plan`). Raises :class:`NotRunnable` when it has none, or none that can run."""
+    lang, here, why = languages.of_file(test), present_kinds(cwd), None
+    tools, files = (lang.test_tools, lang.project_files) if lang else ((), ())
+    for name in tools:
+        if name in ("cargo", "go") and any((cwd / file).is_file() for file in files):
+            return name, None
+        if name in _PLANS and name in here:
+            try:
+                return name, build_plan(name, cwd)
+            except NotRunnable as e:
+                why = why or e
+    raise why or NotRunnable(f"the project has no test tool for {test} that is known")
+
+
+# Most characters of the options that pick tests; Windows takes about 32,000 for a whole command.
+_PICKS_MAX = 6000
+# A Gradle module whose ``test`` task takes no ``--tests``, or that has none.
+_TEST_TASK_ONLY_STARTS = re.compile(r"com\.android\.|plugins\.android|\bandroid *\{|multiplatform", re.I)
+_TEST_CLASS = re.compile(r"^[ \t]*(?:[\w@]+[ \t]+)*(?:class|object|module|type)[ \t]+(\w+)", re.MULTILINE)
+
+
+def picked(kind: str, cwd: Path, files: list[str]) -> list[tuple[list[str], str, str]]:
+    """The runs of the test *files* (relative to *cwd*) with the test tool *kind*, each as its files and the ``path``
+    and ``extra_args`` of run_tests: the tests of the files in one Go package, the integration tests of a Rust crate,
+    the test classes in one module of a build. All tests where they cannot be picked by file or are too many."""
+    whole = [(files, ".", "")]
+    if kind == "cargo":
+        named = " ".join(f"--test {Path(Path(f).parts[1]).stem}" for f in files if f.startswith("tests/"))
+        return [(files, ".", named)] if all(f.startswith("tests/") for f in files) and len(named) < _PICKS_MAX else whole
+    if kind == "go":
+        return _go_packages(cwd, files)
+    by_class = next(tool.by_class for tool in languages.STARTED if tool.name == kind)
+    if not by_class or kind == "dotnet" and any(
+            "Microsoft.Testing.Platform" in _read(folder / "global.json") for folder in (cwd, *cwd.parents)):
+        return whole
+    before, each, between = by_class
+    runs = []
+    for module, mine in grouped(files, lambda file: module_of(cwd, kind, file) or ".").items():
+        names = dict.fromkeys(name for file in mine for name in (Path(file).stem, *_TEST_CLASS.findall(_read(cwd / file))))
+        extra = before + between.join(each.format(name) for name in names)
+        by_name = len(extra) < _PICKS_MAX and not (kind == "gradle" and any(_TEST_TASK_ONLY_STARTS.search(
+            _read(cwd / module / file)) for file in ("build.gradle", "build.gradle.kts")))
+        runs.append((mine, module, extra if by_name else ""))
+    return runs
+
+
+def grouped(files: list[str], key: Callable[[str], Any]) -> dict[Any, list[str]]:
+    """The *files* by their *key*, in order."""
+    found: dict[Any, list[str]] = {}
+    for file in files:
+        found.setdefault(key(file), []).append(file)
+    return found
+
+
+def _go_packages(cwd: Path, files: list[str]) -> list[tuple[list[str], str, str]]:
+    """:func:`picked` for Go. With a file that holds no test itself all tests of its package run."""
+    from .tools.shell import _RE_GO_TEST
+    runs = []
+    for folder, mine in grouped(files, lambda file: Path(file).parent.as_posix()).items():
+        tests = {f: _RE_GO_TEST.findall(_read(cwd / f)) for f in (
+            *mine, *(p.relative_to(cwd).as_posix() for p in sorted((cwd / folder).glob("*_test.go"))))}
+        names = [name for f in mine for name in tests[f]] if all(tests[f] for f in mine) else []
+        holder, picks = next((f for f in tests if tests[f]), mine[0]), f"-run ^({'|'.join(names)})$"
+        runs.append((mine, holder, picks if names and len(picks) < _PICKS_MAX else "-run ."))
+    return runs
 
 
 def chosen_kinds(cwd: Path, ctx: Optional[LanguageContext] = None) -> list[str]:

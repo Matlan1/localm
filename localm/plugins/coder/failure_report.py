@@ -14,6 +14,11 @@ import re
 import time
 from typing import NamedTuple, Optional
 
+# How every message about a red run ends.
+HOW_TO_CORRECT = (
+    "This message comes from LocaLM, not from the person you work for. What the person asked for goes first: if a test "
+    "expects the old behaviour, change the test to what the task asks for and keep your change. Otherwise find the cause and "
+    "correct it. Do not weaken, switch off or remove a check only to get it green.")
 TOTAL_BUDGET = 14000
 MIN_PER_TEST = 500
 MAX_PER_TEST = 3000
@@ -36,7 +41,7 @@ _SPEC_GROUP = re.compile(r"^✖ failing tests:")
 _SPEC_ITEM = re.compile(r"^test at ")
 _SPEC_NAME = re.compile(r"^\s*✖ (.+?)(?: \([\d.]+ms\))?$")
 _NODE_COUNT = re.compile(r"^\s*(?:ℹ|#)\s*(tests|suites|pass|fail|cancelled|skipped|todo)\s+(\d+)\s*$")
-_JEST_ITEM = re.compile(r"^\s*● (?!Console)(.+)$")
+_JEST_ITEM = re.compile(r"^\s*● (?!Console|(?:Validation|Deprecation) (?:Error|Warning):$|Multiple configurations found:$)(.+)$")
 _JEST_END = re.compile(r"^(?:Test Suites:|Tests:|Snapshots:)")
 _JEST_SUMMARY = re.compile(r"^\s*(Tests:.*|Test Files\s+.*|Tests\s+\d+.*)$")
 _GO_FAIL = re.compile(r"^(?:[ \t]*--- FAIL: |FAIL\t)(\S+)", re.MULTILINE)
@@ -124,6 +129,17 @@ _TOOLS = (
     _Tool(re.compile(r"^(?:  Failed (\S.*) \[(?:< )?[\d.,]+ (?:ms|s|m|h)\b.*\]|\[xUnit\.net [\d:.]+\] +(\S.*) \[FAIL\])$"),
           re.compile(r"^  (?:Passed|Skipped) \S|^\S+!\s+[-:] "), re.compile(r"^\S+!\s+[-:] .*"),
           re.compile(r"Error|Exception|Expected|Actual|\.(?:cs|fs|vb):line \d+")),
+    # .NET with Microsoft.Testing.Platform
+    _Tool(re.compile(r"^failed (\S.*?) \((?:\d[\d.]*(?:ms|s|m|h) ?)+\)$"), re.compile(r"^(?:failed|passed|skipped) \S|^\S+\.(?:dll|exe) \(|^Test run summary: "),
+          re.compile(r"^Test run summary: .*"), re.compile(r"Error|Exception|Expected|Actual|Assert|\.(?:cs|fs|vb):(?:line )?\d+"),
+          has=re.compile(r"^Test run summary: ")),
+    # Deno
+    _Tool(re.compile(r"^(\S.*?) => \S+:\d+:\d+$"), re.compile(r"^(?: FAILURES|FAILED \| )"),
+          re.compile(r"^FAILED \| \d+ passed.*"), re.compile(r"Error|error:|^\s*[-+] |^\s+at "),
+          re.compile(r"^ ERRORS$"), re.compile(r"^ FAILURES$"), has=re.compile(r"^(?:ok|FAILED) \| \d+ passed")),
+    # bun
+    _Tool(re.compile(r"^\(fail\) (\S.*?)(?: \[[\d.]+m?s\])?$"), re.compile(r"^\((?:pass|skip|todo)\) |^ *\d+ pass$"),
+          re.compile(r"^ *[1-9]\d* fail$"), re.compile(r"error:|Expected|Received"), before=re.compile(r"^bun test v")),
     # CTest
     _Tool(re.compile(r"^ *\d+/\d+ Test +#\d+: (?=.*\*\*\*(?!Skipped|Not Run \(Disabled\)))(\S+(?: [^ .]\S*)*)"),
           re.compile(r"^ *(?:\d+/\d+ Test |Start +\d+: |\d+% tests passed)"),

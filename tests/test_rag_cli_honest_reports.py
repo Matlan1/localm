@@ -170,6 +170,7 @@ class TestSecondResyncRepeatsTheMissingWarning:
         c.add_paths([d])
         for p in d.glob("*.md"):
             p.unlink()
+        (d / "stays.txt").write_text("a list of harbours", encoding="utf-8")
         r = runner.invoke(ragcli.rag_group, ["resync", "fold"])
         assert "12 document(s) are no longer on disk" in r.output, r.output
         assert "and 2 more" in r.output, r.output

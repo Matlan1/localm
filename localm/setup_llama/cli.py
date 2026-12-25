@@ -828,7 +828,13 @@ def _provision_from_url(url: str, target: Path, lib_name: str,
 def _refuse_without_prebuilt(chosen: str) -> None:
     """Exit 1, before anything is cleared or downloaded, when *chosen* has no
     prebuilt build for this platform and CPU architecture; the message names the
-    backends that have one. No fallback backend is installed in its place."""
+    backends that have one. Exit :data:`BUILD_UNUSABLE_EXIT` when this system is too old
+    for every build; the message names the one it takes. No fallback backend is installed
+    in its place."""
+    from localm.hwdetect import system_too_old
+    if old := system_too_old():
+        console.print(f"[red]{escape(old)}[/red] Nothing was downloaded.")
+        sys.exit(BUILD_UNUSABLE_EXIT)
     try:
         _require_prebuilt(chosen, _sl._platform_key(), _sl._machine_arch())
     except click.ClickException as e:

@@ -41,7 +41,8 @@ from .clauses import names_a_person, self_statement_stems, split_foreign, stems
 from .corrections import PendingCorrection
 from .gating import writes_allowed
 from .record import MemoryRecord
-from .store import MAX_TEXT_LEN, N_MAX, TRUSTED_SOURCES, DeferredEmbed, MemoryStore
+from .longtext import SHORT_TEXT_LEN
+from .store import N_MAX, TRUSTED_SOURCES, DeferredEmbed, MemoryStore
 
 Complete = Callable[[str], str]
 EmbedFn = Callable[[list[str]], list[list[float]]]
@@ -49,7 +50,7 @@ EmbedFn = Callable[[list[str]], list[list[float]]]
 MAX_CANDIDATES = 20         # cap facts per run (a noisy/hostile session can't flood)
 CONFIDENCE_FLOOR = 0.5      # discard low-confidence extractions (hallucinations)
 DEDUP_RATIO = 0.85          # candidates this similar collapse to one
-NEAR_DUP_RATIO = 0.90       # candidate ~= existing -> NO_OP without an LLM call
+NEAR_DUP_RATIO = 0.90       # candidate ~= existing, same words -> NO_OP without an LLM call
 # Textual similarity (difflib ratio) below this -> treat as a new fact (ADD),
 # above -> ask the model ADD/UPDATE/DELETE/NO_OP. Set at 0.7, not lower: short
 # facts share a "User ..." stem that inflates the ratio, so a lower gate sends
@@ -260,9 +261,9 @@ def extract(complete: Complete, session_text: str, *,
         text = " ".join(text.split())
         if not text:
             continue
-        if len(text) > MAX_TEXT_LEN:
+        if len(text) > SHORT_TEXT_LEN:
             logger.info("memory consolidation: a learned fact of %d characters was left out, "
-                        "one fact can have at most %d", len(text), MAX_TEXT_LEN)
+                        "a learned one can have at most %d", len(text), SHORT_TEXT_LEN)
             continue
         try:
             conf = float(confidence)
@@ -406,9 +407,20 @@ def _single_facts(raw: str) -> Optional[list]:
     return found or None
 
 
+#: Words that change nothing about what a fact says.
+_ARTICLES = frozenset("the a an der die das den dem ein eine einen einem einer le la les un une el los las una".split())
+
+
+def _same_words(one: str, other: str) -> bool:
+    """Whether two facts have the same words in the same order, whatever their case,
+    punctuation and articles: "lives in Bern" and "lives in Berlin" do not."""
+    first, second = ([w for w in re.findall(r"\w+", text.lower()) if w not in _ARTICLES] for text in (one, other))
+    return first == second
+
+
 def _is_dup(text: str, existing: list[str], ratio: float = DEDUP_RATIO) -> bool:
     lo = text.lower()
-    return any(SequenceMatcher(None, lo, e.lower()).ratio() > ratio for e in existing)
+    return any(_same_words(text, e) and SequenceMatcher(None, lo, e.lower()).ratio() > ratio for e in existing)
 
 
 _EPISODE_PROMPT = (
@@ -467,7 +479,7 @@ def summarize_session(complete: Complete, session_text: str) -> str:
             return ""                        # the model declined; later prose is not a summary
         if not _is_usable_summary(line):
             continue
-        return line[:MAX_TEXT_LEN]
+        return line[:SHORT_TEXT_LEN]
     return ""
 
 
@@ -487,7 +499,7 @@ def judge_episode(complete: Complete, summary: str) -> bool:
     if not (summary or "").strip():
         return True
     try:
-        raw = complete(_JUDGE_PROMPT + summary[:MAX_TEXT_LEN] + "\n=== end ===\n") or ""
+        raw = complete(_JUDGE_PROMPT + summary[:SHORT_TEXT_LEN] + "\n=== end ===\n") or ""
     except Cancelled:
         raise
     except Exception:
@@ -532,30 +544,32 @@ def _nearest(candidate: str, records: list[MemoryRecord]) -> tuple:
     Uses an ABSOLUTE difflib ratio, not a normalized BM25 score: a normalized
     score is meaningless on a tiny store (a single existing record always
     normalizes to 1.0 and would match every candidate), while the ratio is
-    size-independent, which is what the ADD-vs-decide gate compares against. Texts
-    are short (<= MAX_TEXT_LEN) and the store is capped, so the O(n) scan per
-    candidate is cheap for an out-of-band job."""
+    size-independent, which is what the ADD-vs-decide gate compares against. Long
+    records are left out (``MemoryStore.passage_like`` is for them), and the store is capped, so
+    the O(n) scan per candidate is cheap for an out-of-band job."""
     lo = candidate.lower()
     best_i, best_r = -1, 0.0
     for i, r in enumerate(records):
+        if len(r.text) > SHORT_TEXT_LEN:
+            continue
         ratio = SequenceMatcher(None, lo, r.text.lower()).ratio()
         if ratio > best_r:
             best_i, best_r = i, ratio
     return best_i, best_r
 
 
-def _decide(complete: Complete, candidate: str, existing: str) -> tuple:
+def _decide(complete: Complete, candidate: str, existing: str, unread: str = "NO_OP") -> tuple:
     """Ask the model ADD/UPDATE/DELETE/NO_OP for *candidate* vs *existing*.
-    Returns (decision, confidence); defaults to NO_OP (safe: touch nothing) when the
+    Returns (decision, confidence); defaults to *unread* (NO_OP: touch nothing) when the
     reply does not parse. Raises ConsolidationModelError when the model call itself
     raises."""
     prompt = (_DECIDE_PROMPT + f"EXISTING: {existing}\nCANDIDATE: {candidate}\n"
               "\nJSON:")
     raw = _call_model(complete, prompt)
     obj = _parse_json_object(raw)
-    decision = str(obj.get("decision", "NO_OP")).strip().upper()
+    decision = str(obj.get("decision", unread)).strip().upper()
     if decision not in ("ADD", "UPDATE", "DELETE", "NO_OP"):
-        decision = "NO_OP"
+        decision = unread
     try:
         conf = float(obj.get("confidence", 0.5))
     except (TypeError, ValueError):
@@ -615,6 +629,7 @@ def _consolidate(store: MemoryStore, session_text: str, complete: Complete,
 
     require_writes()
     from localm.debuglog import logger
+    store.settle_replaced()
     now = time.time() if now is None else now
     if len(store) > N_MAX:
         store.prune(now=now)
@@ -756,7 +771,7 @@ def _decide_changeset(store: MemoryStore, snapshot: list, candidates: list,
                 semantic_hit = True
         if matched is None or (ratio < MATCH_THRESHOLD and not semantic_hit):
             decision = "ADD"
-        elif ratio > NEAR_DUP_RATIO:
+        elif ratio > NEAR_DUP_RATIO and _same_words(text, matched.text):
             decision = "NO_OP"                    # deterministic dedupe, no LLM
         else:
             decision, conf2 = _decide(complete, text, matched.text)
@@ -780,6 +795,10 @@ def _decide_changeset(store: MemoryStore, snapshot: list, candidates: list,
             elif decision == "DELETE" and conf2 < UPDATE_MIN_CONF:
                 decision = "NO_OP"
 
+        passage = store.passage_like(text, embed_fn, SEMANTIC_MATCH_THRESHOLD) if decision == "ADD" else ""
+        if passage and _decide(complete, text, passage, unread="ADD")[0] == "NO_OP":
+            # It stands in a long fact already. No other answer changes a long fact.
+            decision = "NO_OP"
         if not log_content("memory consolidation: decision for %r -> %s", text, decision):
             logger.debug("memory consolidation: candidate [%d/%d] -> %s", i + 1, len(candidates), decision)
         if decision == "ADD":
@@ -812,7 +831,8 @@ def _merge_changeset(fresh: list, working: list, snapshot_ids: set,
     during the lock-free decide window - a concurrent add, OR a last_used/uses
     reinforce bump on a NO_OP'd record - is preserved, EXCEPT records consolidation
     decided to DELETE (a snapshot id no longer in *working*) or UPDATE (in
-    *updated_ids*), which are applied onto the matching fresh record. New ADD
+    *updated_ids*), which are applied onto the matching fresh record unless it is long
+    by now. New ADD
     records (working ids not in the snapshot) are appended. A snapshot record a
     concurrent writer already deleted is simply absent from *fresh*, so a decided
     UPDATE/DELETE on it is a no-op (never a resurrection).
@@ -828,6 +848,9 @@ def _merge_changeset(fresh: list, working: list, snapshot_ids: set,
     merged: list = []
     invalidate: set = set()
     for fr in fresh:
+        if len(fr.text) > SHORT_TEXT_LEN:         # became long meanwhile: it stays
+            merged.append(fr)
+            continue
         if fr.id in deleted_ids:
             continue                              # consolidation deleted it
         upd = updates.get(fr.id)

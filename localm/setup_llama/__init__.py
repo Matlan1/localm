@@ -90,7 +90,7 @@ from localm.http_ssl import verified_urlopen as _verified_urlopen
 from localm.setup_llama._common import (
     console, _flush_stdin, _require_network_allowed, _interactive, _confirm, _choose,
 )
-from localm.setup_llama.older_glibc import adapted_for
+from localm.setup_llama.older_glibc import adapted_for, Unknown as NotAdaptable
 from localm.setup_llama.pins import (
     DEFAULT_URL, DEFAULT_URL_SHA256, _ROCM_TAG, _ROCM_BUILD, _ROCM_CPU_ASSET, _ROCM_CPU_TAG,
     _AMD_ROCM_ASSET_TAG, _UPSTREAM_REPO,
@@ -170,7 +170,7 @@ from localm.setup_llama.rocm_cpu import (
     rocm_cpu_overlay_url,
 )
 from localm.setup_llama.provision import (
-    _provision_backend, _warn_off_profile, _FLOOR_TAG_DESCRIPTION, _floor_at_pinned_tag,
+    adapt_to_this_linux, _provision_backend, _warn_off_profile, _FLOOR_TAG_DESCRIPTION, _floor_at_pinned_tag,
     _sycl_backend_note, _provision_with_fallback, BUILD_UNUSABLE_EXIT,
 )
 from localm.setup_llama.cli import (
@@ -186,6 +186,7 @@ def verified_urlopen(req, *, timeout=None, handlers=()):
 
 
 __all__ = [
+    "NotAdaptable", "adapt_to_this_linux",
     "adapted_for",
     "_ABI_REJECT_PREFIX", "_AMD_ROCM_ASSET_TAG", "_apply_version_request",
     "_CHOICE_MARKER", "_record_backend_choice", "_read_backend_choice", "backend_choice",

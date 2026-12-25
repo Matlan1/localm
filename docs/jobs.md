@@ -198,7 +198,7 @@ localm job add sync-manuals --rag --collection manuals --cron "0 3 * * *"
 - New files are added, changed files are indexed again, unchanged files are skipped.
 - A deleted file is marked as missing and stays searchable. Remove such entries with
   `localm rag resync manuals --prune-missing`.
-- A folder that cannot be reached, such as an unplugged drive, is skipped and left as it was.
+- A folder that cannot be reached or is empty now, such as an unplugged drive, is skipped and left as it was.
 - New or changed images, scanned PDF pages and audio are not read by a re-sync. Add those on the Knowledge page.
 - New files that look like keys or passwords are left out. See
   [Knowledge](rag.md#files-that-look-like-keys-passwords-or-certificates).

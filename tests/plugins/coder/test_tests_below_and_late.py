@@ -38,7 +38,8 @@ def started(monkeypatch):
 
     def _run(cmd, cwd, **_kwargs):
         seen.append((cwd, cmd))
-        return SubprocessResult(ok=True, returncode=0, stdout="1 passing\n" + "\n".join(map(str, cmd)), stderr="")
+        return SubprocessResult(ok=True, returncode=0, stderr="", stdout="".join(
+            f"\u2714 {word} (1.2ms)\n" for word in cmd if ".test." in word) + "\u2139 tests 1\n\u2139 pass 1\n\u2139 fail 0\n")
     monkeypatch.setattr(shell, "_launch_form", lambda cmd: cmd)
     monkeypatch.setattr("localm.plugins.coder.tools.base.run_subprocess", _run)
     return seen
@@ -51,8 +52,8 @@ def test_each_package_runs_its_own_tests_in_its_own_folder(tmp_path, started):
     _put(tmp_path, *files)
     run = run_session_tests(tmp_path, files)
     assert run.state == "passed" and run.unrun == []
-    named = {folder.relative_to(tmp_path).as_posix(): [w for w in cmd if w.endswith(".test.js")] for folder, cmd in started}
-    assert named == {".": ["top.test.js"], "packages/a": ["calc.test.js", "deep/x.test.js"], "packages/b": ["calc.test.js"]}
+    named = [(folder.relative_to(tmp_path).as_posix(), word) for folder, cmd in started for word in cmd if ".test." in word]
+    assert named == [(".", "top.test.js"), ("packages/a", "calc.test.js"), ("packages/a", "deep/x.test.js"), ("packages/b", "calc.test.js")]
 
 
 def test_a_package_without_a_test_script_is_named_as_not_run(tmp_path, started):
@@ -61,7 +62,7 @@ def test_a_package_without_a_test_script_is_named_as_not_run(tmp_path, started):
     _put(tmp_path, "a.test.js", "web/b.test.js")
     run = run_session_tests(tmp_path, ["a.test.js", "web/b.test.js"])
     assert run.unrun == ["web/b.test.js"] and "the project has no npm test script" in run.output
-    assert [folder for folder, _cmd in started] == [tmp_path]
+    assert {folder for folder, _cmd in started} == {tmp_path}
 
 
 @pytest.mark.parametrize("lock, manager", [(None, "npm"), (".", "yarn"), ("web", "yarn")])

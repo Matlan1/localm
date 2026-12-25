@@ -73,6 +73,12 @@ def _chat_store(principal: str | None = None):
     return _mem.open_store(principal, "chat", "", root=_memory_root())
 
 
+def _chat_path(principal: str | None = None) -> Path:
+    """The file of ``_chat_store`` without opening it."""
+    from localm import memory as _mem
+    return _mem.namespace_file(_mem.principal_of(principal), "chat", "", root=_memory_root())
+
+
 def _ctx_principal(ctx) -> str | None:
     """The memory-namespace principal for a chat-pipeline ctx, mirroring
     memory_principal() on the request-based paths: an ADMIN-scoped (owner) caller
@@ -573,6 +579,8 @@ async def memory_get(request: Request = None):
     # filled in the background.
     def _read():
         store = _request_store(request)
+        if writable:
+            store.settle_replaced()
         if writable and _migrate_legacy(store, embed=False):
             _fill_vectors_later(store)
         # Corrections are only surfaced when writes are allowed: accept/reject need a
@@ -710,11 +718,21 @@ _fill_stores: dict = {}
 # and several stores take turns.
 _FILL_STEP = 8
 
+# Long facts (id and text) by store and model whose embedding failed: they are not tried
+# again by this process.
+_fill_failed: dict[tuple, set] = {}
+
 
 def _fill_allowed() -> bool:
     """Whether a background vector write may go on: the plugin is still loaded and
     the mode still keeps memory."""
     return not _stop.is_set() and _persist_enabled()
+
+
+def _embedder_waited_for() -> bool:
+    """Whether another call uses or waits for the embedding model right now."""
+    from localm.inference.embedder import active_requests
+    return active_requests() > 0
 
 
 def _fill_vectors_later(store) -> None:
@@ -781,9 +799,14 @@ def _fill_one(path, failed: set) -> bool:
         logger.debug("memory: no embedder resolved, the new facts stay without a "
                      "vector for now")
         return False
+    from localm.memory import model_of
+    from localm.memory.longtext import SHORT_TEXT_LEN
+    known = _fill_failed.setdefault((str(path), model_of(embed_fn)), set())
+    failed |= known
     store = MemoryStore.open_file(path)
     filled = store.backfill_vectors(embed_fn, limit=_FILL_STEP, allowed=_fill_allowed,
-                                    failed=failed)
+                                    failed=failed, waiting=_embedder_waited_for)
+    known |= {(mem_id, text) for mem_id, text in failed if len(text) > SHORT_TEXT_LEN}
     return bool(filled) and store.lacks_vector()
 
 
@@ -1015,7 +1038,7 @@ async def memory_consolidate(req: MemoryConsolidate | None = None,
     def _do_consolidate():
         eng = _live_engine()
         if eng is None or not getattr(eng, "loaded", False):
-            raise HTTPException(503, "Load a model first to consolidate memory")
+            return None
 
         def complete(prompt: str) -> str:
             # strip_think: memory must never ingest the reasoning channel.
@@ -1047,7 +1070,7 @@ async def memory_consolidate(req: MemoryConsolidate | None = None,
                                     owner_chats=principal is None)
         if res.get("reason") == "nothing_new":
             return {**res, "status": "ask", "reason": "already_read"}
-        path, read = _chat_store(principal).path, [mark for mark, _turn in taken]
+        path, read = _chat_path(principal), [mark for mark, _turn in taken]
         if read and res.get("status") == "ok":
             _was_learned(principal, read)
             position.move(path, "button", 0.0)
@@ -1069,7 +1092,12 @@ async def memory_consolidate(req: MemoryConsolidate | None = None,
         with _one_pass(principal):
             return _do_consolidate()
 
-    return await _off_loop(_one_consolidate)
+    res = await _off_loop(_one_consolidate)
+    if res is None:
+        from starlette.responses import JSONResponse
+        return JSONResponse({"detail": "Load a model first, then LocaLM can learn from your conversations.",
+                             "no_model": True}, status_code=503)
+    return res
 
 
 async def _reload_if_unloaded() -> None:
@@ -1205,6 +1233,28 @@ def _read_in_logs(store, *, or_silent: bool = False) -> set:
     return marks
 
 
+def _stay_silent(messages) -> None:
+    """A message that is sent again stays (``learn``) what the newest line of the session logs
+    with its mark says; when a log cannot be read, the memory does not learn from it again."""
+    from localm.inference.protocol import is_user_written, user_turns
+    from localm.jsonl import split_jsonl
+    from localm.memory.position import mark
+    last = next((m for m in reversed(messages or []) if is_user_written(m)), {})
+    if not last.get("again") or last.get("learn") is False or _only_chats_are_kept():
+        return
+    try:
+        known = mark((turn := user_turns(messages)[-1]).text, turn.reply)
+        for path in sorted((_home() / "sessions").glob("*.jsonl"), key=lambda p: p.stat().st_mtime, reverse=True):
+            for line in reversed(split_jsonl(path.read_bytes().decode("utf-8", "replace"))):
+                if known in line and (data := json.loads(line)["data"]).get("mark") == known:
+                    last["learn"] = data.get("learn") is not False
+                    return
+    except (OSError, ValueError, LookupError, AttributeError, RecursionError) as e:
+        from localm.debuglog import logger
+        logger.debug("memory: a session log cannot be read now: %s", e)
+        last["learn"] = False
+
+
 def _only_chats_are_kept() -> bool:
     """True while the server writes no log of its own: the session logs then hold what was
     said in the terminal, and the saved chats of the owner what was said on the page."""
@@ -1212,10 +1262,10 @@ def _only_chats_are_kept() -> bool:
     return not automatic_write_allowed("server")
 
 
-def _saved_chats(store, *states: int, after: float | None = None) -> tuple[dict, list]:
+def _saved_chats(store, *states: int, to_sum: bool = False) -> tuple[dict, list]:
     """``({name: when it was said}, talks)``: the messages noted with one of *states*, and
-    ``owner_talks`` of the chat plugin for the chats that can hold them, or that changed
-    after *after*."""
+    ``owner_talks`` of the chat plugin for the chats that can hold them; with *to_sum*, only
+    for those that can hold one that is in no summary yet."""
     from localm.memory import position
     from localm.plugins.lookup import plugin_api
     try:
@@ -1224,12 +1274,12 @@ def _saved_chats(store, *states: int, after: float | None = None) -> tuple[dict,
         from localm.debuglog import logger
         logger.warning("memory: which messages to read from the saved chats cannot be read now: %s", e)
         return {}, []
-    names = {n: at for n, (at, state) in known.items() if state in states}
-    if not names:
+    names = {n: at for n, (at, state, _summed) in known.items() if state in states}
+    wanted = [at for n, at in names.items() if not (to_sum and known[n][2])]
+    if not wanted:
         return {}, []
     # A chat can have been stored for the last time before the end of the answer.
-    after = min(names.values()) if after is None else after
-    return names, plugin_api("chat", "plug").owner_talks(after - _LONGEST_ANSWER_MS)
+    return names, plugin_api("chat", "plug").owner_talks(min(wanted) - _LONGEST_ANSWER_MS)
 
 
 def _said_in(rows: list):
@@ -1455,7 +1505,7 @@ _PASS_LOCKS: dict[str, _threading.RLock] = {}
 def _one_pass(principal: str | None) -> _threading.RLock:
     """Held by whoever reads conversations for the memory of *principal*, from the look at
     what is new until it is kept as read: the button, the automatic pass and a job."""
-    return _PASS_LOCKS.setdefault(str(_chat_store(principal).path), _threading.RLock())
+    return _PASS_LOCKS.setdefault(str(_chat_path(principal)), _threading.RLock())
 
 
 def _one_at_a_time(run):
@@ -1573,9 +1623,12 @@ def synthesize_memory(complete, *, principal: str | None = None, max_facts: int 
     if store.lacks_vector():
         try:
             embed_fn.ensure()
-            filled = store.backfill_vectors(embed_fn, allowed=_fill_allowed)
+            filled = store.backfill_vectors(embed_fn, allowed=_fill_allowed, waiting=_embedder_waited_for,
+                                            long=False)
             if filled:
                 res["backfilled"] = filled
+            if store.lacks_vector():
+                _fill_vectors_later(store)
         except Exception as e:
             from localm.debuglog import logger
             logger.debug("memory vector backfill skipped: %s", e)
@@ -1670,8 +1723,9 @@ def _session_text(path: Path, max_chars: int = 6000, *, by_itself: bool = False)
         logger.debug("memory consolidation: unreadable session %s skipped "
                      "(excluded from this summary): %s", path, e)
         return ""
+    from localm.jsonl import split_jsonl
     turns, learned = [], True
-    for line in raw.splitlines():
+    for line in split_jsonl(raw):
         try:
             rec = json.loads(line)
         except (ValueError, TypeError, RecursionError):
@@ -1705,38 +1759,40 @@ def _newest_text(rows, max_chars: int) -> str:
     return "\n".join(pieces)
 
 
-def _learned_chats(store, after: float | None = None, by_itself: bool = False) -> list[tuple]:
-    """``(when something was last said, chat, rows)`` of the owner's saved chats: the messages
-    that *store* learns from, with the replies to them; ``(said by the user, text)``, the
-    newest first. *by_itself* is as for :func:`_unread_chats_text`."""
+def _learned_chats(store, by_itself: bool = False, to_sum: bool = False) -> list[tuple]:
+    """``(when something was last said, chat, rows, names)`` of the owner's saved chats: the
+    messages that *store* learns from, with the replies to them; ``(said by the user, text)``,
+    the newest first; and their names. *to_sum*: :func:`_saved_chats`; *by_itself*: :func:`_unread_chats_text`."""
     from localm.memory import position
     names, talks = _saved_chats(store, position.UNREAD, position.READ, *([] if by_itself else [position.OFF]),
-                                after=after)
+                                to_sum=to_sum)
     out = []
     for chat, said, _parked in talks:
-        rows, last, kept = [], 0.0, False
+        rows, last, kept, held = [], 0.0, False, []
         for name, role, text in said:
             if role == "user" and (kept := name in names):
                 last = max(last, names[name])
+                held.append(name)
             if kept:
                 rows.insert(0, (role == "user", text))
         if rows:
-            out.append((last, chat, rows))
+            out.append((last, chat, rows, held))
     return out
 
 
 def _recent_chats_text(store, max_chars: int = 8000) -> str:
     """The newest that is learned from in the owner's saved chats, read before or not."""
     talks = sorted(_learned_chats(store), key=lambda talk: talk[0], reverse=True)
-    return _newest_text((row for _last, _chat, rows in talks for row in rows), max_chars)
+    return _newest_text((row for _last, _chat, rows, _names in talks for row in rows), max_chars)
 
 
 class _Talk(NamedTuple):
     """A conversation to summarise: its name in the memory, when something was last said in
-    it (seconds since 1970), and its text."""
+    it (seconds since 1970), its text, and the names of its messages in a saved chat."""
     stem: str
     last: Callable[[], float]
     text: Callable[[], str]
+    names: list = []
 
 
 def _logged_talks(by_itself: bool) -> list[_Talk]:
@@ -1745,9 +1801,12 @@ def _logged_talks(by_itself: bool) -> list[_Talk]:
             for f in (logs.glob("*.jsonl") if logs.is_dir() else ())]
 
 
-def _saved_talks(store, after: float, by_itself: bool) -> list[_Talk]:
-    return [_Talk("chat:" + chat, lambda last=last: last / 1000, lambda rows=rows: _newest_text(rows, 6000))
-            for last, chat, rows in _learned_chats(store, after * 1000, by_itself)]
+def _saved_talks(store, by_itself: bool) -> list[_Talk]:
+    from localm.memory import position
+    talks = _learned_chats(store, by_itself, to_sum=True)
+    known = position.noted(store.path) if talks else {}
+    return [_Talk("chat:" + chat, lambda last=last: last / 1000, lambda rows=rows: _newest_text(rows, 6000), names)
+            for last, chat, rows, names in talks if not all(known[n][2] for n in names if n in known)]
 
 
 _UNSET = object()
@@ -1803,10 +1862,11 @@ def _prune_trivial_episodes(store, complete, allowed=lambda: True) -> int:
     call and each write; a False answer ends the run with nothing more written."""
     from localm.debuglog import logger
     from localm.memory.consolidate import judge_episode
+    from localm.memory.longtext import SHORT_TEXT_LEN
     try:
         pending = [r for r in store.all()
                    if r.kind == "episodic" and r.source == "synth"
-                   and not (r.meta or {}).get("judged")][:EPISODIC_JUDGE_MAX_PER_RUN]
+                   and not (r.meta or {}).get("judged") and len(r.text) <= SHORT_TEXT_LEN][:EPISODIC_JUDGE_MAX_PER_RUN]
         removed = 0
         for r in pending:
             if not allowed():
@@ -1815,10 +1875,10 @@ def _prune_trivial_episodes(store, complete, allowed=lambda: True) -> int:
             if not allowed():
                 break
             if not keep:
-                if store.forget(r.id):
-                    removed += 1
-                    continue
-                continue                           # archive failed: leave it, retry next run
+                with store.lock():
+                    # False: the archive failed or the user changed it; leave it, retry next run.
+                    removed += _own_summary(store, r) and store.forget(r.id)
+                continue
             store.update(r.id, meta={**(r.meta or {}), "judged": True})
         if removed:
             logger.info("memory consolidation: removed %d trivial episodic record(s)", removed)
@@ -1832,12 +1892,13 @@ def _prune_trivial_episodes(store, complete, allowed=lambda: True) -> int:
 
 def _own_summary(store, record) -> bool:
     """Whether *record* is, read anew, still a summary that LocaLM wrote. One that the user
-    changed is theirs and stays."""
+    changed, or that is a long text by now, is theirs and stays."""
     from localm.memory import TRUSTED_SOURCES
+    from localm.memory.longtext import SHORT_TEXT_LEN
     with store.lock():
         store._load()
         now = store.get(record.id)
-        return now is not None and now.source not in TRUSTED_SOURCES
+        return now is not None and now.source not in TRUSTED_SOURCES and len(now.text) <= SHORT_TEXT_LEN
 
 
 def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
@@ -1893,8 +1954,8 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
         # watermark mtime but its stem was not yet summarised. Sorted by (mtime, stem)
         # for a total, stable oldest-first order even when mtimes tie.
         new_files = sorted(
-            (f for f in (_saved_talks(store, watermark, by_itself) if chats else _logged_talks(by_itself))
-             if f.last() > watermark
+            (f for f in (_saved_talks(store, by_itself) if chats else _logged_talks(by_itself))
+             if chats or f.last() > watermark
              or (f.last() == watermark and f.stem not in wm_stems)),
             key=lambda p: (p.last(), p.stem))
         if not new_files:
@@ -1905,6 +1966,7 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
         gens = 0                                   # real model generations this run (bounded)
         newest = watermark
         newest_stems = set(wm_stems)               # carry forward stems recorded at `watermark`
+        summed: list = []                          # messages of saved chats that are done
         # This session's OWN existing episodes, keyed by source stem, so a resumed
         # session supersedes its earlier record instead of adding a duplicate. A stem
         # can map to several records, so this keeps a list and the supersede branch
@@ -1923,10 +1985,17 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
             file that ties `newest` ADDS its stem; a strictly-newer file resets the
             stem set to just itself (nothing else at that new mtime is done yet)."""
             nonlocal newest, newest_stems
+            summed.extend(next(f.names for f in new_files if f.stem == stem))
             if mt > newest:
                 newest, newest_stems = mt, {stem}
             elif mt == newest:
                 newest_stems.add(stem)
+
+        def _keep_place() -> None:
+            if summed:
+                from localm.memory import position
+                position.summed(store.path, summed)
+            _write_episodic_watermark(store, newest, newest_stems, failures, chats)
 
         for f in new_files:
             mt = f.last()
@@ -1951,7 +2020,7 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
                 summ = summarize_session(complete, text)
             except BackgroundYield:
                 if allowed():
-                    _write_episodic_watermark(store, newest, newest_stems, failures, chats)
+                    _keep_place()
                 raise
             except ConsolidationModelError as e:
                 if errors is not None:
@@ -2030,7 +2099,7 @@ def _store_episodes(store, complete, embed_fn=_UNSET, now=None, errors=None,
             stored += 1
         if not allowed():
             return stored
-        _write_episodic_watermark(store, newest, newest_stems, failures, chats)
+        _keep_place()
         if stored > 0:
             logger.info("memory consolidation: stored %d episodic summary record(s)", stored)
         return stored
@@ -2184,7 +2253,7 @@ def _begin_to_read(principal: str | None) -> None:
     source = learning_from(principal)
     from localm.debuglog import logger
     from localm.memory import position
-    path = _chat_store(principal).path
+    path = _chat_path(principal)
     if _LEARNING_LOGGED.get(str(path)) != source:
         _LEARNING_LOGGED[str(path)] = source
         logger.info("memory: what is learned from by itself: %s", source)
@@ -2211,6 +2280,8 @@ def _note_said(messages, ctx, *, at_the_end: bool = False) -> None:
     server's log is written. Whether the memory learned by itself is said in the message
     (``learn``), as it was when it came."""
     try:
+        if not at_the_end:
+            _stay_silent(messages)
         if getattr(ctx, "state", None) is not None and _ctx_principal(ctx) is None \
                 and ctx.state.get("client_id") != "coder" and _persist_enabled():
             _note_where(messages, ctx, at_the_end)
@@ -2228,9 +2299,13 @@ def _note_where(messages, ctx, at_the_end: bool) -> None:
         last = next((m for m in reversed(messages or []) if is_user_written(m)), {})
         names, learned, before = [n for n in last.get("turns") or [] if isinstance(n, str) and
                                   _TURN_NAME.match(n)], last.get("learn") is not False, None
-    state = (position.UNREAD if learned else position.OFF) if _only_chats_are_kept() else position.LOGGED
+        known = position.noted(_chat_store(None).path) if names and learned else {}
+        if any(known.get(n, (0, None))[1] in (position.OFF, position.SILENT) for n in names):
+            last["learn"] = False                    # the log's line holds these words, too
+    state = ((position.UNREAD if learned else position.OFF) if _only_chats_are_kept()
+             else position.LOGGED if learned else position.SILENT)
     if names and state != before:
-        names = position.note(_chat_store(None).path, names, state, anew=at_the_end)
+        names = position.note(_chat_path(None), names, state, anew=at_the_end)
     if not at_the_end:
         ctx.state["said"] = (names, learned, state)
 
@@ -2338,7 +2413,8 @@ def _backfill_sweep_bg() -> None:
         if _stop.is_set():
             return
         from localm.memory.backfill import backfill_all
-        res = backfill_all(_memory_root(), _embed_fn(), allowed=_fill_allowed)
+        res = backfill_all(_memory_root(), _embed_fn(), allowed=_fill_allowed, waiting=_embedder_waited_for,
+                           later=_fill_vectors_later)
         if res["embedded"]:
             logger.info("memory backfill sweep: embedded %d record(s) across "
                         "%d namespace(s)", res["embedded"], res["namespaces"])
@@ -2740,6 +2816,10 @@ def _memory_inlet(messages, ctx, announce=None):
         block_records = store.recall(query, also=end, k=_mem.MAX_INJECT,
                                      embed_fn=embed_fn, reinforce=writes_ok,
                                      diagnostics=diag)
+        if writes_ok and embed_fn is not None:
+            model = _mem.model_of(embed_fn)
+            if store.lacks_parts(model, _fill_failed.get((str(store.path), model), ())):
+                _fill_vectors_later(store)
         if not block_records and not writes_ok:
             # Privacy-recall opt-in with an un-migrated store: read the legacy flat
             # file, strictly read-only (no migration, no write).

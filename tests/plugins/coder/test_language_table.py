@@ -46,7 +46,7 @@ def _ending_answers(ending: str) -> dict:
         "counted": langdetect._EXTENSIONS.get(low),
         "file": langdetect.extension_language("x" + ending),
         "map": indexer._lang_for_ext(low), "in_map": indexer._is_indexable_ext(low),
-        "outline": outline._lang_of(ending), "outlined": low in outline.supported_suffixes(),
+        "outline": outline._EXT_LANG.get(low, "unknown"), "outlined": low in outline.supported_suffixes(),
         "grammar": _plain(syntaxcheck._GRAMMARS.get(low)),
         "checked": low in syntaxcheck.CHECKED_SUFFIXES,
         "cutoff": _plain(cutoff._LANGS.get(low)),
@@ -121,8 +121,7 @@ def test_an_entry_fits_together(lang):
         assert set(left_out) <= set(lang.endings), use
     assert all(e.startswith(".") and e == e.lower() for e in lang.endings)
     assert {*lang.grammars, *lang.lexers} <= set(lang.endings)
-    for use, point in (("syntax", "grammar"), ("outline", "outline")):
-        assert bool(lang.used_in(use)) <= bool(getattr(lang, point)), use
+    assert bool(lang.used_in("syntax")) <= bool(lang.grammar) and lang.outline
     for _kind, pattern in lang.outline:
         assert re.compile(pattern).groups >= 2
     if lang.partly:
@@ -166,14 +165,11 @@ _OTHER_LISTS = {
     "agent/loop.py _SHELL_FENCE_LANGS": "names of a code block that holds shell commands",
     "compaction_claims.py _PATH": "how a file name looks in the model's text",
     "grammars.py _PACKAGES": "grammar to its package; test_the_packages_are_those_localm_installs keeps it whole",
-    "indexer.py extractors": "language to the function that finds its names",
     "mcp_launch.py _SCRIPTS": "files an interpreter runs, programs and scripts alike",
     "predone_checks.py _SCRATCH_SUFFIXES": "files a task may leave behind by mistake",
     "requirements.py _FILE_SUFFIXES": "how a file name looks in a request",
     "schedules.py _COMMAND": "how a command line looks, scripts by their ending",
     "session_tests.py _COUNTED": "files whose change outdates a test run",
-    "session_tests.py _FAILURE_LINE": "how a runner names the place of a failure",
-    "session_tests.py _FILE_NAME": "how a file name looks in a runner's output",
     "shell_guard.py _INTERPRETERS": "programs that run code they are given",
     "syntaxcheck.py other_syntax_note": "languages checked by release or standard",
     "testcalls.py _PLAIN_RUNNER": "test commands, not languages",

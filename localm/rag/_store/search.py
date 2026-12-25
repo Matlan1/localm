@@ -15,7 +15,7 @@ from typing import Callable, Optional
 from localm.debuglog import logger as _log
 from localm.rag import store as _st
 
-from localm.textlang import BEFORE_NOT
+from localm.textlang import BEFORE_NOT, as_one
 
 from ..bm25 import BM25, ENGLISH_STOP_WORDS, tokenize
 from .cache import _COLLECTION_CACHE
@@ -392,11 +392,11 @@ class _CollectionSearch:
         single_word = len(tokenize(text)) == 1
         named = any(map(_is_word, subject))
         words = index.matched_terms(text, order, {t for t in index.counted(text) if _is_word(t)})
-        one_word = named and len(subject) == 1
+        one_word = named and len(as_one(subject, text)) == 1
         head = len(order) if measured is None else measured
 
         def passes(rank: int, i: int, cov: float, terms: int) -> bool:
-            if one_word and about[rank][1] and not conversational:
+            if one_word and about[rank][0] >= 1 and not conversational:
                 return True
             if floors is not None and i < len(vectors) and vectors[i]:
                 judged_by = floors if rank < head else deep

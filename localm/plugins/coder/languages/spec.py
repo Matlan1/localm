@@ -11,16 +11,12 @@ from typing import Mapping, Optional
 #   counted   counted to order the languages of a mixed project
 #   file      known as a file of its language
 #   text      read by grep without a look for binary data first
-#   outline   shown by outline_file
-#   syntax    read by the language's grammar after an edit
+#   syntax    checked with the language's grammar after an edit
 #   cut_off   scanned for a text that stops in the middle
-#   reminded  the model is asked to test it after a change
-#   tests     its covering tests are looked up and run before "done"
+#   reminded  the model is asked to test it after a change; where test files are known, those that cover it run before "done"
 #   lint      given to the project's linters
-#   named     a changed test file with it is named to the person
-USES = ("counted", "file", "text", "outline", "syntax", "cut_off", "reminded", "tests", "lint",
-        "named")
-NO_TESTS = ("tests", "lint", "named")
+USES = ("counted", "file", "text", "syntax", "cut_off", "reminded", "lint")
+NO_TESTS = ("lint",)
 
 
 def left_out(endings: tuple[str, ...], *uses: str) -> dict[str, tuple[str, ...]]:
@@ -58,7 +54,10 @@ class TestTool:
     matches the start of the names its runs carry, ``covers`` holds the endings
     of the code such a run tests. ``project_files`` show that a folder uses it,
     ``module_files`` that a folder below is a part of the same build. ``hint``
-    tells the model how to pick one test. ``picks`` matches an option that
+    tells the model how to pick one test. ``by_class`` holds the option that picks test classes: the text before them,
+    for each one and between two. With the options ``offline`` and the variables ``offline_env`` it downloads nothing;
+    with ``names_tests`` its output names each test, or holds the lines of the tests alone;
+    with ``hides_passed`` it does not say which tests passed. ``picks`` matches an option that
     limits a run, ``value_options`` are those whose next word is a value, None
     when the tool takes no test's name as a bare word. ``without`` gives the
     reason for each point the entry leaves empty."""
@@ -72,6 +71,11 @@ class TestTool:
     project_files: tuple[str, ...] = ()
     module_files: tuple[str, ...] = ()
     hint: str = ""
+    by_class: tuple[str, ...] = ()
+    offline: tuple[str, ...] = ()
+    offline_env: tuple[tuple[str, str], ...] = ()
+    names_tests: str = ""
+    hides_passed: bool = False
     picks: str = ""
     value_options: Optional[frozenset[str]] = None
     without: Mapping[str, str] = field(default_factory=dict)
@@ -110,10 +114,12 @@ class Language:
     ``(kind, pattern)`` pairs: group 1 is the indentation, group 2 the name.
     ``folders`` hold
     installed packages or build output. ``test_family`` groups the languages
-    one test runner takes, ``test_tools`` names those that run its tests
+    one test runner takes. ``test_files`` matches the path of a test file, ``test_inside`` the text of any other file
+    that holds tests, ``asserts`` a line that asserts something, ``switches_off`` one that switches a test off. ``test_tools`` names those that run its tests
     (:class:`TestTool`), the one asked first in front. ``partly`` marks a language only some parts of the
     coder know: it is no language of a project and cannot be set.
-    ``without`` gives the reason for each point the entry leaves empty."""
+    ``only_changes`` is True when the grammar does not know all of the language: a file without a text before its edit gets no
+    note. ``without`` gives the reason for each point the entry leaves empty."""
     name: str
     shown: str
     endings: tuple[str, ...]
@@ -132,8 +138,13 @@ class Language:
     outline: tuple[tuple[str, str], ...] = ()
     folders: tuple[str, ...] = ()
     test_family: str = ""
+    test_files: str = ""
+    test_inside: str = ""
+    asserts: str = ""
+    switches_off: str = ""
     test_tools: tuple[str, ...] = ()
     partly: bool = False
+    only_changes: bool = False
     without: Mapping[str, str] = field(default_factory=dict)
 
     def used_in(self, use: str) -> tuple[str, ...]:
@@ -143,6 +154,10 @@ class Language:
 
 
 # --- pattern pieces ---------------------------------------------------------
+
+DENO_FILES = ("deno.json", "deno.jsonc")
+# A block that never runs, in the languages with braces.
+NEVER = r"|^\s*if\b[\s(]*(?:false|0)\s*[){]"
 
 IDENT = r"[A-Za-z_$][\w$]*"
 

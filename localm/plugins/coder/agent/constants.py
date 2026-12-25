@@ -59,7 +59,7 @@ _PATCH_MODE_ELIGIBLE_TOOLS: frozenset[str] = _UNDOABLE_TOOLS | frozenset({
 
 # Read tools that, in patch mode, take the session's captured writes into
 # account (the dispatcher injects the overlay as ``_overlay``).
-_PATCH_OVERLAY_READ_TOOLS: frozenset[str] = frozenset({"read_file", "grep", "search_replace", "find_references"})
+_PATCH_OVERLAY_READ_TOOLS: frozenset[str] = frozenset({"read_file", "grep", "search_replace", "find_references", "outline_file"})
 
 # Write tools patch mode refuses: their output (an image file) has no text diff,
 # so they neither run nor are captured while patch mode is on.

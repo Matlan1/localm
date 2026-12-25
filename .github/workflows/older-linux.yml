@@ -1,0 +1,93 @@
+name: Older Linux
+
+# Installs localm with setup.sh on Linux systems older than the one the engines are
+# made on, and shows that the engines localm adapts to them start: text on ARM, where a
+# tiny model answers, and pictures and video on x64. Runs only for pull requests that
+# change which engine files are fetched or how they are adapted. Not a required check.
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/older-linux.yml"
+      - "scripts/open_adapted_engine.py"
+      - "localm/cuda_fit.py"
+      - "localm/elf_deps.py"
+      - "localm/media/sdcpp/_binding.py"
+      - "localm/media/sdcpp/pins.py"
+      - "localm/media/sdcpp/runtime.py"
+      - "localm/setup_llama/native_deps.py"
+      - "localm/setup_llama/older_glibc.py"
+      - "localm/setup_llama/pins.py"
+      - "localm/setup_llama/provision.py"
+
+concurrency:
+  group: older-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  text:
+    name: text engine (Ubuntu 22.04, ARM)
+    runs-on: ubuntu-22.04-arm
+    container: ubuntu:22.04
+    timeout-minutes: 45
+    steps:
+      - name: What setup.sh needs
+        run: |
+          apt-get update -q
+          apt-get install -qy curl ca-certificates tar xz-utils pciutils
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - name: Install with setup.sh (default answers)
+        run: /bin/bash setup.sh --yes
+      - name: The engine was adapted, and a tiny model answers
+        env:
+          MODEL_URL: https://huggingface.co/ggml-org/tiny-llamas/resolve/99dd1a73db5a37100bd4ae633f4cfce6560e1567/stories260K.gguf
+        run: |
+          .venv/bin/localm doctor > doctor.log 2>&1 || true
+          grep -F "adapted by LocaLM for glibc 2.35" doctor.log
+          curl -fsSL --retry 3 -o /tmp/tiny.gguf "$MODEL_URL"
+          .venv/bin/localm run /tmp/tiny.gguf -p "Once upon a time" -m 12 -g 0 --no-server -t 0 | tee answer.log
+          test "$(wc -w < answer.log)" -gt 3
+      - name: The Vulkan build opens
+        run: |
+          apt-get install -qy libvulkan1
+          .venv/bin/python scripts/open_adapted_engine.py text
+
+  pictures:
+    name: picture engine (${{ matrix.system }})
+    runs-on: ubuntu-latest
+    container: ${{ matrix.system }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ["ubuntu:22.04", "debian:12", "rockylinux:9"]
+    steps:
+      - name: What setup.sh needs
+        run: |
+          if command -v apt-get; then
+            apt-get update -q
+            apt-get install -qy curl ca-certificates tar xz-utils pciutils libvulkan1
+          else
+            dnf install -qy --allowerasing curl tar xz pciutils findutils diffutils which vulkan-loader
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - name: Install with setup.sh (default answers)
+        run: /bin/bash setup.sh --yes
+      - name: The picture engine starts, and names the processor as its device
+        run: |
+          .venv/bin/localm setup-sdcpp --backend cpu --force --yes
+          .venv/bin/python scripts/open_adapted_engine.py pictures
+      - name: Its Vulkan build starts, and finds no graphics card here
+        run: |
+          .venv/bin/localm setup-sdcpp --backend vulkan --force --yes 2>&1 | tee vulkan.log || true
+          grep -F "the vulkan runtime loaded but found no vulkan device" vulkan.log

@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import Counter
-from typing import Mapping, Optional
+from typing import Iterable, Mapping, Optional
 
 SMALL_WORDS: dict[str, frozenset[str]] = {
     "en": frozenset("""
@@ -225,6 +225,27 @@ def foreign_language(telling: frozenset[str]) -> Optional[str]:
     included, else None."""
     lang, most, second = _leading(telling)
     return lang if lang != "en" and most >= _MIN_TELLING and most > second else None
+
+
+#: A word with a hyphen or an apostrophe in it ("après-midi", "aujourd'hui").
+_JOINED_RE = re.compile(r"\w+(?:['\u2019\u2010\u2011-]\w+)+")
+
+
+def as_one(words: Iterable[str], text: str) -> list[frozenset[str]]:
+    """*words*, pieces of *text* as a search splits it, with those that *text* has as one
+    word, written with a hyphen or an apostrophe, together."""
+    left, out = set(words), []
+    for joined in _JOINED_RE.findall((text or "").lower()):
+        pieces = left & set(re.findall(r"\w+", joined))
+        if len(pieces) > 1:
+            out.append(frozenset(pieces))
+            left -= pieces
+    return out + [frozenset((word,)) for word in sorted(left)]
+
+
+def one_each(words: Iterable[str], text: str) -> set[str]:
+    """*words* of *text* with the longest piece alone for each word of ``as_one``: for a count."""
+    return {max(sorted(word), key=len) for word in as_one(words, text)}
 
 
 def small_words(telling: frozenset[str]) -> frozenset[str]:

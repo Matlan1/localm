@@ -13,8 +13,7 @@ from typing import NamedTuple, Optional
 #: Upstream's own CUDA 12 build for Linux x64, beside the one of ``pins._CUDA_LINUX_REPO``.
 UPSTREAM = "cuda-12-upstream"
 
-#: The oldest glibc the Linux CUDA builds load with; ADAPTED for x64, once older_glibc.py
-#: adapted them.
+#: The oldest glibc the Linux builds load with; ADAPTED: once older_glibc.py adapted them.
 LINUX_GLIBC = (2, 38)
 LINUX_GLIBC_ADAPTED = (2, 34)
 
@@ -138,15 +137,24 @@ def runs_with(driver: Optional[tuple], needs: tuple) -> bool:
     return bool(needs) and (driver is None or ver_at_least(driver, needs))
 
 
+def one_build_runs(oldest_chip: tuple, major: int, caps: list, driver: str) -> str:
+    """"" when a program with one CUDA build, for chips from *oldest_chip* on and made with
+    toolkit *major*, can run on cards of *caps* with a driver for CUDA *driver*, or when these
+    were not read; else what is missing, as part of a sentence."""
+    def dots(version: tuple) -> str:
+        return ".".join(map(str, version))
+    if caps and max(caps) < oldest_chip:
+        return (f"the GPU has compute capability {dots(max(caps))} and the CUDA build "
+                f"needs {dots(oldest_chip)} or newer")
+    if driver and not runs_with(ver_tuple(driver), (major, 0)):
+        return f"the NVIDIA driver supports CUDA {driver} and the CUDA build needs {major}.0 or newer"
+    return ""
+
+
 def glibc_below(name: str, version: str, limit: tuple) -> str:
     """*version* when ``platform.libc_ver()`` named a glibc older than *limit*, else ""."""
     have = ver_tuple(version) if name == "glibc" else None
     return version if have and not ver_at_least(have, limit) else ""
-
-
-def oldest_glibc(arch: str) -> tuple:
-    """The oldest glibc the CUDA builds can be made to load with on this processor."""
-    return LINUX_GLIBC_ADAPTED if arch == "x64" else LINUX_GLIBC
 
 
 class Obstacle(NamedTuple):
@@ -162,16 +170,16 @@ def obstacle(system: str, arch: str, caps: list, driver: str,
              libc: tuple[str, str] = ("", "")) -> Optional[Obstacle]:
     """The :class:`Obstacle` on a PC with cards of the compute capabilities *caps*, a driver
     that supports CUDA *driver* ("12.4") and ``platform.libc_ver()`` *libc*. None when CUDA
-    runs, and for everything that was not read ([] and ""): that is tried."""
+    runs. What was not read ([] and "") is no obstacle by itself; with *caps* not read, a driver
+    older than every build needs still is one."""
     if arch == "arm64" and caps and max(caps) < BLACKWELL:
         return Obstacle("arm")
     have = ver_tuple(driver) if driver else None
     needs = pick(system, arch, caps, have).needs
     if not needs:
         return Obstacle("code")
-    oldest = oldest_glibc(arch)
-    if system == "linux" and (old := glibc_below(*libc, oldest)):
-        return Obstacle("system", ".".join(map(str, oldest)), old)
+    if system == "linux" and (old := glibc_below(*libc, LINUX_GLIBC_ADAPTED)):
+        return Obstacle("system", ".".join(map(str, LINUX_GLIBC_ADAPTED)), old)
     if not runs_with(have, needs):
         return Obstacle("driver", ".".join(map(str, needs)), driver)
     return None

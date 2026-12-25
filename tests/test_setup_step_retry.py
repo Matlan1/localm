@@ -803,3 +803,67 @@ def test_window_the_summary_stays_as_before_when_no_uv_step_was_given_up(tmp_pat
     gui, _calls_, _asked, _shown = _gui(tmp_path, monkeypatch, [], [])
     monkeypatch.setattr(gui, "_GAVE_UP", [])
     assert _finished_window(gui, error) == summary
+
+
+# --------------------------------------------------------------------------- #
+# the uv of the PyTorch steps
+# --------------------------------------------------------------------------- #
+
+_SAYS_WHICH_UV = """
+import sys
+if "--" in sys.argv:
+    with open("commands.txt", "a", encoding="utf-8") as f:
+        f.write(" ".join(sys.argv[sys.argv.index("--") + 1:]) + "\\n")
+"""
+
+
+def _pytorch_commands(clone: Path) -> list:
+    lines = (clone / "commands.txt").read_text(encoding="utf-8").splitlines()
+    assert [line.split()[1:3] for line in lines] == [["pip", "install"]] * 3, lines
+    return [line.split()[0] for line in lines]
+
+
+@needs_bash
+@pytest.mark.parametrize("listed", [True, False])
+def test_sh_the_pytorch_steps_run_the_uv_of_localms_own_list(tmp_path, listed):
+    """An own uv of the person can refuse a package LocaLM installs, as uv 0.14 does with
+    AMD's rocm-sdk-core."""
+    source = (ROOT / "setup.sh").read_text(encoding="utf-8")
+    block = _sh_between(source, "  # The uv of LocaLM's own list", '\nelse\n  say ""\n  say "  Skipping the PyTorch')
+    helper = f"cat > scripts/setup_failure.py <<'EOF'\n{_SAYS_WHICH_UV}\nEOF\n"
+    own = "printf '#!/bin/sh\\n' > .venv/bin/uv; chmod +x .venv/bin/uv\n" if listed else ""
+    clone, result = _run_sh(tmp_path, [], body=helper + own + "TORCHSPEC=torch\n" + block + "\n")
+    assert _pytorch_commands(clone) == [".venv/bin/uv" if listed else "uv"] * 3, result.stderr
+
+
+@windows_only
+@pytest.mark.parametrize("listed", [True, False])
+def test_bat_the_pytorch_steps_run_the_uv_of_localms_own_list(tmp_path, listed):
+    text = (ROOT / "setup.bat").read_text(encoding="utf-8")
+    block = _block(text, "rem  The uv of LocaLM's own list", "\ncall :step_done torch")
+    (tmp_path / "which.py").write_text(_SAYS_WHICH_UV, encoding="utf-8")
+    own = "type nul > .venv\\Scripts\\uv.exe\n" if listed else ""
+    clone, result = _run_bat(tmp_path, [], body=(
+        'copy /y "%~dp0..\\which.py" scripts\\setup_failure.py >nul\n' + own
+        + f'set "PYTHONPATH={os.pathsep.join(p for p in (str(ROOT), *sys.path) if p)}"\nset "TORCHSPEC=torch"\n'
+        + block + "\n"))
+    assert _pytorch_commands(clone) == [".venv\\Scripts\\uv.exe" if listed else "uv"] * 3, result.stdout
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_window_the_pytorch_steps_run_the_uv_of_localms_own_list(tmp_path, monkeypatch, listed):
+    gui, _calls_, _asked, shown = _gui(tmp_path, monkeypatch, [], [])
+    ran: list = []
+
+    def run(cmd, emit, plan, *, allow_fail=False, collect=None, answers=False):
+        ran.append(cmd)
+        return 0
+
+    monkeypatch.setattr(gui, "_run", run)
+    monkeypatch.setattr(gui, "torch_spec_for", lambda backend: ("torch torchvision", None))
+    own = gui.venv_python(tmp_path).with_name("uv.exe" if sys.platform == "win32" else "uv")
+    if listed:
+        own.parent.mkdir(parents=True)
+        own.write_bytes(b"")
+    next(s for s in gui.build_steps(gui.Plan(backend="cpu"), None) if s.key == "torch").run(shown.append)
+    assert [cmd[0] for cmd in ran if cmd[1:3] == ["pip", "install"]] == [str(own) if listed else "uv"] * 3

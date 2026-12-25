@@ -86,8 +86,9 @@ uv_manual_hint() {  # the manual uv-install command; used from two call sites be
 }
 # The uv release this setup installs; its installer script runs only when its
 # sha256 matches UV_INSTALLER_SHA256.
-UV_INSTALLER_VERSION="0.14.0"
-UV_INSTALLER_SHA256="1cf969be5fcc047c827961e3d01261692caa370a456a3c422cdb1e8baed247f3"
+# 0.13.17, not 0.14: uv 0.14 refuses AMD's rocm-sdk-core (its command "amdclang++").
+UV_INSTALLER_VERSION="0.13.17"
+UV_INSTALLER_SHA256="36f357cce9558b7679f91d20c67afb0f8d48f5d782c377683ce72bf85f1142bc"
 file_sha256() {  # file_sha256 FILE  ->  prints the hex sha256, or nothing when no hashing tool exists
   if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
   elif command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d' ' -f1
@@ -228,6 +229,7 @@ record_text() {  # record_text STEP CODE TEXT  ->  keeps text captured by this s
 # the report next; "quiet" shows nothing unless it fails.
 GAVE_UP=""   # the uv steps given up, for the closing lines
 gave_up() { GAVE_UP="${GAVE_UP:+$GAVE_UP, }${1#Installing }"; return 1; }
+UVRUN=uv
 uv_step() {
   local name="$1" how="$2" flags="" again="" rc retry asked=0
   shift 2
@@ -241,14 +243,14 @@ uv_step() {
     if .venv/bin/python -I -S scripts/setup_failure.py probe >/dev/null 2>&1; then
       # shellcheck disable=SC2086
       .venv/bin/python -I -S scripts/setup_failure.py run --log "$FAILLOG" --step "$name" \
-        $again $flags -- uv "$@" || rc=$?
+        $again $flags -- "${UVRUN:-uv}" "$@" || rc=$?
     else
       if [ "$how" = quiet ]; then
         # shellcheck disable=SC2086
-        uv "$@" >/dev/null 2>&1 || rc=12
+        "${UVRUN:-uv}" "$@" >/dev/null 2>&1 || rc=12
       else
         # shellcheck disable=SC2086
-        uv "$@" || rc=12
+        "${UVRUN:-uv}" "$@" || rc=12
       fi
       [ "$rc" = 0 ] || record_text "$name" "?" "This step's output could not be recorded."
     fi
@@ -1226,6 +1228,8 @@ TORCHSPEC="$(.venv/bin/python -m localm.hwdetect torch-args "$BACKEND" 2>/dev/nu
 if [ -n "$TORCHSPEC" ]; then
   say ""
   say "  Installing PyTorch + transformers for HuggingFace models ..."
+  # The uv of LocaLM's own list, whatever uv this PC has.
+  if [ -x .venv/bin/uv ]; then UVRUN=.venv/bin/uv; fi
   # NO heartbeat around the installs below, deliberately - see the base install
   # above for the mechanism. uv's output goes straight to the terminal here, so it
   # already shows live per-package byte progress (which is exactly what a

@@ -17,8 +17,14 @@ const line = (end, tests, changed = ["calc.py"], win = page) => {
   return `${icon} | ${title} | ${details}`;
 };
 
+test("the scripts the job does not need stand behind the changed files", () => {
+  assert.equal(line("finished", { unneeded: ["list_files.sh"] }, ["list_files.sh"]),
+    ` | Task finished | changed: list_files.sh · not needed by the job: list_files.sh · ${END}`);
+});
+
 for (const [name, end, tests, expected] of [
   ["green", "finished", { passed: true }, "check | Task finished, tests pass"],
+  ["green without a name of a test", "finished", { passed: true, unnamed: true }, "check | Task finished, the tests ran and none failed"],
   ["red", "tests fail", { red: [red(["test_add", "test_sub"])] }, "close | Tests fail: test_add, test_sub"],
   ["a question cut off", "not finished", { answer: "cut" }, "warning | Task ended, the answer broke off"],
   ["a question without an answer", "not finished", { answer: "empty" }, "warning | Task ended, there is no final answer"],
@@ -28,6 +34,12 @@ for (const [name, end, tests, expected] of [
     "warning | Task finished, not tested: pytest is not installed"],
   ["green, a changed test", "finished", { passed: true, weaker: ["test_calc.py"] },
     "warning | Task finished, tests pass, but test_calc.py was changed after it failed"],
+  ["green, changes after a failed test", "finished", { passed: true, touched: ["a.c:3"] },
+    "check | Task finished, tests pass, with changes in a.c:3 after a failed test run: check that they are what you asked for"],
+  ["green without a name, changes after a failed test", "finished", { passed: true, unnamed: true, touched: ["a.c:3"] },
+    "check | Task finished, the tests ran and none failed, with changes in a.c:3 after a failed test run: check that they are what you asked for"],
+  ["green, a failed test with fewer assertions", "finished", { passed: true, weaker: ["test_calc.py"], touched: ["test_calc.py:3"] },
+    "warning | Task finished, tests pass, but test_calc.py was changed after it failed: check that the changes in test_calc.py:3 are what you asked for"],
   ["green, two changed tests", "finished", { passed: true, weaker: ["test_a.py", "test_b.py"] },
     "warning | Task finished, tests pass, but test_a.py and test_b.py were changed after they failed"],
   ["green, five changed tests", "finished", { passed: true, weaker: ["a", "b", "c", "d", "e"] },
@@ -97,6 +109,30 @@ for (const [code, expected] of [
     const words = readFileSync(new URL(`../localm/plugins/gui/static/i18n/${code}.json`, import.meta.url), "utf-8");
     runScript(win, `_catalog = ${words};`);
     assert.ok(line("tests fail", { red: [red(["test_add"], { old: true, stale: true })] }, ["calc.py"], win).startsWith(`close | ${expected}`));
+  });
+}
+
+for (const [code, expected] of [
+  ["de", "mit Änderungen in a.c:3 nach einem fehlgeschlagenen Testlauf: prüfen Sie, ob sie das sind, was Sie wollten"],
+  ["es", "con cambios en a.c:3 tras una ejecución de pruebas fallida: comprueba que sean lo que pediste"],
+  ["fr", "avec des modifications dans a.c:3 après une exécution des tests qui a échoué : vérifiez que ce sont celles que vous avez demandées"],
+]) {
+  test(`changes after a failed test in ${code}`, () => {
+    const { window: win } = loadApp();
+    const words = readFileSync(new URL(`../localm/plugins/gui/static/i18n/${code}.json`, import.meta.url), "utf-8");
+    runScript(win, `_catalog = ${words};`);
+    assert.ok(line("finished", { passed: true, touched: ["a.c:3"] }, [], win).includes(`, ${expected} | `));
+  });
+}
+
+for (const [code, expected] of [
+  ["de", "die Tests liefen und keiner schlug fehl"], ["es", "las pruebas se ejecutaron y ninguna falló"], ["fr", "les tests ont tourné et aucun n'a échoué"],
+]) {
+  test(`tests that ran without a name in ${code}`, () => {
+    const { window: win } = loadApp();
+    const words = readFileSync(new URL(`../localm/plugins/gui/static/i18n/${code}.json`, import.meta.url), "utf-8");
+    runScript(win, `_catalog = ${words};`);
+    assert.ok(line("finished", { passed: true, unnamed: true }, [], win).includes(`, ${expected} | `));
   });
 }
 

@@ -91,10 +91,12 @@ def set_by_person(agent, command) -> bool:
 
 
 def names(agent, command) -> list[str]:
-    """The checks the question lists, *command* among them unless the person
-    typed it; empty when none of them needs an answer."""
+    """The checks the question lists: *command*, or the runners of the tests where the person typed it, and the linters;
+    empty when none of them needs an answer."""
     typed = _typed(agent, command)
-    listed = folder_checks(agent.cwd, command, linters_only=typed)
+    if typed and not folder_checks(agent.cwd, command, linters_only=True):
+        return []
+    listed = folder_checks(agent.cwd, None if typed else command)
     return [] if not typed and len(listed) == 1 and _own_config(agent, command) else listed
 
 
@@ -186,7 +188,7 @@ def refusal(agent, check: str, label: str, interactive: bool) -> Optional[str]:
     """None when *check* (``verify``, ``tests`` or ``lint``) may run now, else why
     it does not: a Refusal, or the reason of the hook-run gate. Asks the person
     when their answer is missing."""
-    command = agent.verify_cmd
+    command = None if check == "tests" and set_by_person(agent, agent.verify_cmd) else agent.verify_cmd
     state, error = stand(agent, check, command, may_ask=True)
     if state == "yes":
         return None
@@ -229,7 +231,7 @@ def ask_early(agent, due: bool) -> None:
     """With *due*, ask before the first check runs: only when the folder has checks
     that need an answer and there is none, and the request does not forbid to run
     anything."""
-    if not due or agent._no_run_order or agent.checks_asker is None or not agent._predone_checks_apply():
+    if not due or agent.says_no() or agent.checks_asker is None or not agent._predone_checks_apply():
         return
     if stand(agent, "tests")[0] == "open" and names(agent, agent.verify_cmd):
         stand(agent, "tests", agent.verify_cmd, may_ask=True)

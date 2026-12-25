@@ -172,6 +172,11 @@ def matches_cron(compiled: tuple, when: Optional[float] = None) -> bool:
 _WEEKDAYS = ("Mondays", "Tuesdays", "Wednesdays", "Thursdays", "Fridays", "Saturdays", "Sundays")
 
 
+def utc_offset() -> int:
+    """How many minutes this machine's clock is ahead of UTC now, for a page whose clock differs."""
+    return time.localtime().tm_gmtoff // 60
+
+
 def time_of(job: Job) -> dict:
     """The times of *job* for a sentence: ``kind`` is ``daily``, ``weekly`` (``days``,
     Monday 0) or ``monthly`` (``day``), each with ``time`` as HH:MM; ``minutes`` or

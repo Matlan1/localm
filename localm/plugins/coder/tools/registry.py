@@ -382,9 +382,8 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
             "List the classes, functions and methods a source file declares, "
             "each with its exact line span (L<first>-<last>). Use it on a large "
             "file before read_file, then read only the span you need with "
-            "read_file(path, offset, limit). Python is parsed exactly; other "
-            "languages are scanned by pattern and the result is labelled "
-            "approximate."
+            "read_file(path, offset, limit). What the parser cannot read is "
+            "scanned by pattern and marked, its end line is an estimate."
         ),
         params={
             "path": {"type": "string", "description": "Source file path (relative to cwd)", "required": True},
@@ -674,12 +673,12 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
         name="run_tests",
         fn=tool_run_tests,
         description=(
-            "Run the project test suite. Auto-detects pytest, unittest, cargo test, go test, npm/yarn test, "
+            "Run the project test suite. Auto-detects pytest, unittest, cargo test, go test, npm/yarn/pnpm/bun/deno test, "
             "Maven, Gradle, dotnet test, CMake/ctest, meson or make test from project files. "
             "Returns pass/fail counts and failure output."
         ),
         params={
-            "runner":     {"type": "string", "description": "Test runner: auto (default), pytest, unittest, cargo, go, npm, yarn, maven, gradle, dotnet, ctest, meson, make", "required": False},
+            "runner":     {"type": "string", "description": "Test runner: auto (default), pytest, unittest, cargo, go, npm, yarn, pnpm, bun, deno, maven, gradle, dotnet, ctest, meson, make", "required": False},
             "path":       {"type": "string", "description": "Limit run to a file or directory (default: whole project)", "required": False},
             "extra_args": {"type": "string", "description": "Extra arguments appended to the test command", "required": False},
         },
@@ -777,8 +776,8 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
             "Do something again and again at set times: every morning, each Friday, "
             "every 30 minutes. Whenever the user asks for that, call this. A coder does "
             "the task at each of those times, so write no script for it, and use no other "
-            "scheduler (schtasks, cron) unless the user names it. The user sees a card; "
-            "the result says whether the job waits for them to turn it on or is on."
+            "scheduler (schtasks, cron) unless the user names it. The user sees it in "
+            "the conversation; the result says whether the job waits for them to turn it on or is on."
         ),
         params={
             "name": {"type": "string", "description": "Short name of the job", "required": True},

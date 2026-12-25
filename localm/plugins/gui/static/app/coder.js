@@ -612,7 +612,7 @@ export function activateSession(id) {
       ? t("coder.usage.tokTurn", { tokens: s.info.total_tokens, turn: s.info.turns }) : "";
     if (s.inlineBrowser) startInlineBrowserStream(s);
     readScheduleCards();
-    syncPlanToggle(s);
+    syncComposerSwitches(s);
     const modelBtn = $("coder-model");
     if (modelBtn) {
       modelBtn.textContent = s.info.model || "";
@@ -898,7 +898,7 @@ function fewNames(names, marks = []) {
 /** The last line of a task from its *final* event: the name of its icon (or ""), how it
  *  ended and what about the tests, and the details. */
 export function finalLine(ev) {
-  const { red = [], cut, gone = [], weaker = [], passed, why, answer, left = [], named = [], no_job: noJob } = ev.tests || {};
+  const { red = [], cut, gone = [], weaker = [], touched = [], passed, unnamed, why, answer, left = [], named = [], no_job: noJob, unneeded = [] } = ev.tests || {};
   const parts = [];
   if (red.length) {
     const marks = red.flatMap((r) => {
@@ -911,12 +911,13 @@ export function finalLine(ev) {
   if (gone.length) parts.push(t("coder.final.gone", { files: fewNames(gone) }));
   if (ev.ok && !parts.length && (passed || why)) {
     const key = `coder.why.${why?.group}`;
-    parts.push(passed ? t("coder.final.testsPass") : t("coder.final.notTested", {
+    parts.push(passed ? t(unnamed ? "coder.final.noneFailed" : "coder.final.testsPass") : t("coder.final.notTested", {
       why: hasKey(key) ? t(key, { names: fewNames(why.names || []) }) : why.text }));
   }
   if (ev.ok && parts.length && weaker.length) {
-    parts.push(`${parts.pop()}, ${tn("coder.final.weaker", weaker.length, { files: weaker.length > 3 ? fewNames(weaker) : new Intl.ListFormat(currentLanguage()).format(weaker) })}`);
-  }
+    const said = `${parts.pop()}, ${tn("coder.final.weaker", weaker.length, { files: weaker.length > 3 ? fewNames(weaker) : new Intl.ListFormat(currentLanguage()).format(weaker) })}`;
+    parts.push(touched.length ? t("coder.final.checkChanges", { said, files: fewNames(touched) }) : said);
+  } else if (ev.ok && parts.length && touched.length) parts.push(t("coder.final.touched", { files: fewNames(touched) }));
   if (left.length) parts.push(t("coder.final.left", { places: fewNames(left) }));
   if (noJob) parts.push(t("coder.final.noJob"));
   if (named.length) parts.push(t("coder.final.named", { places: fewNames(named) }));
@@ -925,6 +926,7 @@ export function finalLine(ev) {
   const title = parts.join(", ");
   const details = [tn("coder.final.turnsTokens", ev.turns, { turns: ev.turns, tokens: ev.total_tokens })];
   if (ev.changed_files?.length) details.unshift(t("coder.final.changed", { files: fewNames(ev.changed_files) }));
+  if (unneeded.length) details.splice(-1, 0, t("coder.final.unneeded", { files: fewNames(unneeded) }));
   const unsure = !ev.ok || cut || answer || left.length || named.length || noJob || gone.length || weaker.length || (why && !passed);
   return { icon: red.length ? "close" : unsure ? "warning" : passed ? "check" : "",
            title: title[0].toUpperCase() + title.slice(1), details: details.join(" · ") };
@@ -945,7 +947,7 @@ function showKeepFixing(s, ev) {
   s.feedEl.querySelector(".feed-final button")?.remove();
   const line = [...s.feedEl.querySelectorAll(".feed-final")].pop();
   if (!ev.id || !line) return;
-  const btn = el("button", "btn-secondary", t("coder.final.keepFixing"));
+  const btn = el("button", "btn-secondary", t(ev.tests ? "coder.final.runTests" : "coder.final.keepFixing"));
   _appendTo(s, line, btn);
   btn.onclick = async () => {
     btn.disabled = true;
@@ -1566,9 +1568,10 @@ export function handleCoderEvent(s, ev) {
       holdCard(card);
       break;
     }
-    case "plan_mode": {
-      s.info.plan_mode = !!ev.on;
-      syncPlanToggle(s);
+    case "plan_mode":
+    case "run_nothing": {
+      s.info[ev.type] = !!ev.on;
+      syncComposerSwitches(s);
       break;
     }
     case "user": {
@@ -1577,7 +1580,7 @@ export function handleCoderEvent(s, ev) {
       s.shownInfo = new Set();
       s.steps = null;
       const stick = feedFollows(s);
-      addMessageRow(s.feedEl, "user", ev.keep_fixing ? t("coder.final.keepFixing") : ev.text,
+      addMessageRow(s.feedEl, "user", ev.keep_fixing ? t(ev.run_tests ? "coder.final.runTests" : "coder.final.keepFixing") : ev.text,
         ev.queued ? { cls: "web-note", label: t("coder.task.queuedLabel") } : {});
       if (stick) s.feedEl.scrollTop = s.feedEl.scrollHeight;
       break;
@@ -1624,7 +1627,7 @@ export function handleCoderEvent(s, ev) {
       flushAssistantBlock(s);
       s.steps = null;
       if (ev.role === "assistant") addMessageRow(s.feedEl, "assistant", ev.text || "", { label: t("coder.step.speaker") });
-      else addMessageRow(s.feedEl, "user", ev.keep_fixing ? t("coder.final.keepFixing") : ev.text || "");
+      else addMessageRow(s.feedEl, "user", ev.keep_fixing ? t(ev.run_tests ? "coder.final.runTests" : "coder.final.keepFixing") : ev.text || "");
       break;
     }
     case "asked": {
@@ -1698,7 +1701,8 @@ export function handleCoderEvent(s, ev) {
     case "keep_fixing": {
       showKeepFixing(s, ev);
       if (!ev.started) break;
-      handleCoderEvent(s, { type: "user", text: t("coder.final.keepFixing") });
+      handleCoderEvent(s, { type: "user", keep_fixing: true, run_tests: ev.tests,
+                            text: t(ev.tests ? "coder.final.runTests" : "coder.final.keepFixing") });
       s.busy = true;
       if (s.info.id === coder.activeId) setCoderState("working");
       renderSessionSelect();
@@ -3225,14 +3229,33 @@ export async function estimateCoderTask() {
   }
 }
 
-/** Show *s*'s plan-mode state on the composer switch. Only the session on
- *  screen drives it. */
-export function syncPlanToggle(s = activeSession()) {
-  const btn = $("coder-plan");
-  if (!btn || !s || s.info.id !== coder.activeId) return;
-  const on = !!s.info.plan_mode;
-  btn.classList.toggle("active", on);
-  btn.setAttribute("aria-pressed", on ? "true" : "false");
+/** Show on the composer's switches whether *s* is in plan mode and whether it runs
+ *  nothing. Only the session on screen drives them. */
+export function syncComposerSwitches(s = activeSession()) {
+  if (!s || s.info.id !== coder.activeId) return;
+  for (const [id, on] of [["coder-plan", s.info.plan_mode], ["coder-run-nothing", s.info.run_nothing]]) {
+    $(id)?.classList.toggle("active", !!on);
+    $(id)?.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+}
+
+/** Switch "run nothing" of the active session (the REPL's `/run-nothing`). */
+export async function toggleCoderRunNothing() {
+  const s = activeSession();
+  if (!s) { toast(t("coder.session.none"), true); return; }
+  const btn = $("coder-run-nothing");
+  btn.disabled = true;
+  try {
+    const d = await postSessionSettings({ run_nothing: !s.info.run_nothing }, s);
+    syncComposerSwitches(s);
+    const still = d.run_nothing && d.commands_running;
+    toast(t(d.run_nothing ? "coder.runNothing.on" : "coder.runNothing.off")
+      + (still ? ". " + tn("coder.runNothing.still", still, { button: t("coder.bar.bgBtn") }) : ""));
+  } catch (e) {
+    toast(t("coder.runNothing.toggleFailed") + e.message, true);
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 /** Switch the active session's plan mode (the REPL's `/plan`). */
@@ -3243,7 +3266,7 @@ export async function toggleCoderPlanMode() {
   btn.disabled = true;
   try {
     const d = await postSessionSettings({ plan_mode: !s.info.plan_mode }, s);
-    syncPlanToggle(s);
+    syncComposerSwitches(s);
     toast(t(d.plan_mode ? "coder.plan.on" : "coder.plan.off"));
   } catch (e) {
     toast(t("coder.plan.toggleFailed") + e.message, true);
@@ -3254,6 +3277,7 @@ export async function toggleCoderPlanMode() {
 
 $("coder-files").onclick = openFilesModal;
 $("coder-plan").onclick = toggleCoderPlanMode;
+$("coder-run-nothing").onclick = toggleCoderRunNothing;
 $("coder-patch").onclick = downloadCoderPatch;
 $("coder-estimate").onclick = estimateCoderTask;
 $("setup-episodes").onclick = openEpisodesModal;
@@ -4131,6 +4155,11 @@ export function buildJobPortCard(s, ev) {
 // The page's language for dates; English keeps the browser's own format.
 const dateLanguage = () => (currentLanguage() === "en" ? undefined : currentLanguage());
 
+/** Whether *job* has a time of day and the clock of LocaLM's computer (`utc_offset`, minutes
+ *  ahead of UTC) differs from this browser's. */
+export const otherClock = (job) => job.utc_offset !== undefined
+  && job.utc_offset !== -new Date().getTimezoneOffset() && !!(job.when.time || job.when.kind === "other");
+
 /** The time line of a scheduled job (schedules.when on the server) as a sentence. */
 export function scheduleText(when) {
   const [hour, minute] = String(when.time || "0:0").split(":").map(Number);
@@ -4227,7 +4256,7 @@ export function buildScheduleCard(s, ev) {
       state.textContent = t("coder.schedule.removed");
       return;
     }
-    what.textContent = [scheduleText(job.when),
+    what.textContent = [scheduleText(job.when), otherClock(job) ? t("coder.schedule.clock") : "",
       t(job.programs ? "coder.schedule.programs" : "coder.schedule.files"),
       job.paid ? t("coder.schedule.paid", { provider: job.paid }) : ""].filter(Boolean).join(" ");
     if (job.on) {

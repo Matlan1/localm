@@ -268,9 +268,11 @@ def test_the_output_tells_whether_a_test_ran(program, state, output):
 
 
 @pytest.mark.parametrize("program", sorted(testresults._READERS))
-def test_an_output_nobody_can_read_is_never_called_empty(program):
-    for text in ("", "BUILD OK\n", "Alles erfolgreich, 3 Tests\n"):
+def test_an_output_nobody_can_read_is_unread_and_none_at_all_is_unsure(program):
+    for text in ("BUILD OK\n", "Alles erfolgreich, 3 Tests\n"):
         assert read_tests(program, text) == (UNREAD, "")
+    for text in ("", "(no output)", " \n"):
+        assert read_tests(program, text) == ((UNREAD, "") if program in ("js", "make") else (UNSURE, "it showed no output"))
 
 
 @pytest.mark.parametrize("command, program", [
@@ -290,7 +292,7 @@ def test_an_output_nobody_can_read_is_never_called_empty(program):
     ("go vet ./...", None), ("cargo build", None), ("gradle assemble", None),
     ("make test", "make"), (["C:/m/mingw32-make.exe", "check"], "make"), ("make -j 4 tests", "make"),
     ("make -n test", None), ("make -s test", "make"),
-    ("make -k -B test", "make"), ("bun test", None), ("pnpm -r test", None), ("npm t", "js"), ("make -C test", None), ("make", None), ("just test", None),
+    ("make -k -B test", "make"), ("bun test", "js"), ("pnpm -r test", None), ("npm t", "js"), ("make -C test", None), ("make", None), ("just test", None),
     ("npm test", "js"), (["C:/n/npm.CMD", "test", "--", "--passWithNoTests"], "js"),
     ("yarn run test", "js"), ("npm run test:unit", None), ("npm run build", None), ("npm install", None),
     ("vendor/bin/phpunit --filter a", "phpunit"), ("cd x && rspec a_spec.rb", "rspec"),
