@@ -3,8 +3,9 @@
 """Read out of llama.cpp's CUDA archives which GPU chips they have code for, and compare it
 with localm's table (``BUILDS`` and ``LINUX_GLIBC`` in localm/cuda_fit.py).
 
-Every library of a Linux x64 build has to be one localm can adapt to a system with an older
-glibc (localm/setup_llama/older_glibc.py).
+Every library of a Linux build, the ROCm one and the one for ARM64 included, has to be one
+localm can adapt to a system with an older glibc (localm/setup_llama/older_glibc.py), and may
+ask for no version of any other library that is not known here (``KNOWN``).
 
 The minor version of the toolkit is not in the files: that of upstream's builds is in their
 names, that of hybridgroup's in the build workflow of that repository. The major version is
@@ -15,7 +16,7 @@ or PTX, each for one compute capability. setup-llama picks a build by them, so a
 gained or lost a chip has to be entered in the table before it is pinned.
 
 Usage:
-    python scripts/cuda_builds.py --tag b13361                # downloads five archives, about 1.1 GB
+    python scripts/cuda_builds.py --tag b13361                # downloads seven archives
     python scripts/cuda_builds.py --tag b13361 --dir <folder>  # keeps them there, uses those it has
 
 Exit codes: 0 when the table is right, 1 when it differs or an archive cannot be read.
@@ -45,6 +46,15 @@ ARCHIVES = {
         UPSTREAM, "llama-{tag}-bin-ubuntu-cuda-{toolkit}-x64.tar.gz"),
     ("linux", "x64", "cuda-13"): (HYBRIDGROUP, "llama-{tag}-bin-ubuntu-cuda-13-x64.tar.gz"),
 }
+#: Further Linux archives that localm adapts: repository, name, and the toolkit of the pin.
+ADAPTED = (
+    (UPSTREAM, "llama-{tag}-bin-ubuntu-rocm-{toolkit}-x64.tar.gz", "10.0"),
+    (UPSTREAM, "llama-{tag}-bin-ubuntu-cuda-{toolkit}-arm64.tar.gz", "13.5"),
+)
+#: The versions a Linux library may ask for, besides those older_glibc.py judges: they are in
+#: the libraries of every system localm supports, or in those localm puts beside the engine.
+KNOWN = re.compile(r"GLIBC_.*|GLIBCXX_.*|CXXABI_.*|GCC_3\.[04]|GOMP_4\.[05]|OMP_1\.0|OPENSSL_3\.0\.0"
+                   r"|libcu(?:dart|blas|blasLt)\.so\.\d+")
 _MAGIC = b"\x50\xed\x55\xba"
 _PTX, _CODE = 1, 2
 _LIBRARY = re.compile(r"(?:lib)?ggml-cuda\.(?:dll|so)$")
@@ -111,7 +121,8 @@ def read(archive: Path) -> tuple[str, str, str, tuple]:
 
 
 def not_adaptable(archive: Path) -> list[str]:
-    """Why localm cannot adapt the libraries in *archive* to an older glibc, [] when it can."""
+    """Why localm cannot adapt the libraries in *archive* to an older glibc, and what they ask
+    for that is not :data:`KNOWN`; [] when they fit."""
     from localm.setup_llama import older_glibc, pins
     with tempfile.TemporaryDirectory() as tmp:
         for name, data in members(archive):
@@ -120,7 +131,11 @@ def not_adaptable(archive: Path) -> list[str]:
             older_glibc.adapt_folder(Path(tmp), ".".join(map(str, pins._CUDA_LINUX_GLIBC_ADAPTED)))
         except older_glibc.Unknown as e:
             return [f"{archive.name}: {e}"]
-    return []
+        return [f"{archive.name}: {path.name} asks {need.library} for {need.version}, which is not "
+                "known here: find out which systems have it"
+                for path in sorted(Path(tmp).iterdir()) if path.read_bytes()[:4] == b"\x7fELF"
+                for need in older_glibc._Library(bytearray(path.read_bytes())).needs.values()
+                if not KNOWN.fullmatch(need.version)]
 
 
 def archive_name(pattern: str, tag: str, toolkit: str, names) -> str:
@@ -156,6 +171,12 @@ def problems(tag: str, table: dict, oldest_glibc: tuple, get, names=()) -> list[
             if stated != there:
                 out.append(f"{archive.name}: {what} for {there or 'nothing'}, "
                            f"the table says {stated} ({' '.join(key)})")
+    for repo, pattern, toolkit in ADAPTED:
+        name = archive_name(pattern, tag, toolkit, names)
+        try:
+            out += not_adaptable(get(repo, name))
+        except (OSError, struct.error, tarfile.TarError) as e:
+            out.append(f"{name}: {e}")
     if newest != oldest_glibc:
         out.append(f"the Linux archives need glibc {'.'.join(map(str, newest))}, "
                    f"_CUDA_LINUX_GLIBC says {'.'.join(map(str, oldest_glibc))}")
