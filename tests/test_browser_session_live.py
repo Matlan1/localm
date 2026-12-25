@@ -1084,6 +1084,7 @@ def test_a_page_cannot_change_anything_at_another_site_without_its_consent(two_s
 def test_a_sign_in_header_does_not_follow_a_redirect_to_another_site(two_sites):
     b, bank, _evil = two_sites
     _js(b, _fetch("/to/auth", "{headers: {Authorization: 'Bearer TOKEN'}}"))
+    assert bank.last("/auth"), "the request never arrived, so nothing was measured"
     assert not [x for x in bank.seen if x[2].get("Authorization")]
 
 
