@@ -268,6 +268,7 @@ class TestCreateFailureKeepsTheContext:
         carried = (list(range(1, 50)), b"state", [])
         cls = type(llm)
         with patch(API, api), \
+                patch.object(cls, "_model_has_recurrent_layers", return_value=False), \
                 patch.object(cls, "_snapshot_cache", return_value=carried), \
                 patch.object(cls, "_restore_cache", return_value=True) as restore:
             with pytest.raises(ContextCapacityExceededError) as caught:
