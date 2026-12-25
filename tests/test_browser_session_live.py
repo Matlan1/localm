@@ -1207,7 +1207,7 @@ def test_an_installed_browser_asks_for_nothing_by_itself(browser, site, branded)
     one = site("127.0.0.1", lambda h, p, b: h.out(
         b"<form><input name=email><input name=cc-number autocomplete=cc-number>"
         b"<input type=password name=p></form>"))
-    _set(net_mode="allow", net_allow_private=True)
+    _set(net_mode="allow", net_allow_private=True, net_allow=["127.0.0.1"])
     b = browser(engine="system")
     assert b.navigate(one.base + "/")["ok"]
     b.fill("input[name=email]", "someone@example.com")
