@@ -58,7 +58,7 @@ _REMEMBERED = 5000
 #: connection is listed by host and port.
 _NAMED_WITHIN = 1.0
 
-#: Seconds emptying the browser's cache may take, tried twice.
+#: Seconds a change of the settings waits for the browser to forget what it stored.
 _CACHE_SECONDS = 5.0
 
 #: Characters sent to the browser per keyboard call when typing.
@@ -554,7 +554,7 @@ class BrowserSession:
         await cdp.send("Fetch.enable", {"handleAuthRequests": True,
                                         "patterns": [{"urlPattern": "*"}]})
 
-    def _spawn(self, coro, what: str) -> None:
+    def _spawn(self, coro, what: str) -> asyncio.Task:
         """Run *coro* on the session's loop until the session ends. A failure is logged."""
         async def run() -> None:
             try:
@@ -562,9 +562,10 @@ class BrowserSession:
             except Exception as exc:                 # noqa: BLE001
                 _log(logging.DEBUG, "browser %s: %s failed: %s", self.session_id, what,
                      str(exc).partition("\n")[0], urls=())
-        task = asyncio.ensure_future(run())
+        task = asyncio.create_task(run())
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+        return task
 
     def _launch_args(self) -> list:
         """The switches of every launch. The rule resolves every host, IP literals and
@@ -1032,22 +1033,28 @@ class BrowserSession:
         ws.on("socketerror", failed)
         ws.on("close", self._listing.ended)
 
-    async def _forget_answers(self) -> None:
-        """Empty the browser's cache after a change of the settings, so that nothing of a
-        site refused now is shown from it."""
+    async def _forget_answers(self, refused: list) -> None:
+        """After a change of the settings: empty the browser's cache, and remove the service
+        workers and stored pages of the *refused* (host, port), so that nothing of such a
+        site is shown from them. A page that hangs gets it done when it answers again."""
         if self._page is None:
             return
+        task = self._spawn(self._forget(refused), "forgetting stored pages")
+        if not (await asyncio.wait({task}, timeout=_CACHE_SECONDS))[0]:
+            logger.warning("browser %s: the page hangs, so what the browser stored is removed "
+                           "only when it answers again", self.session_id)
+
+    async def _forget(self, refused: list) -> None:
         for last in (False, True):
             try:
-                async with asyncio.timeout(_CACHE_SECONDS):
-                    await self._clear_cache()
+                await self._clear_stored(refused)
                 return
             except Exception as exc:                 # noqa: BLE001
                 if last:
                     logger.warning("browser %s: its cache could not be emptied after a change "
                                    "of the settings: %s", self.session_id, exc)
 
-    async def _clear_cache(self) -> None:
+    async def _clear_stored(self, refused: list) -> None:
         """Empty the cache on disk and, by switching the cache off and on, the one the
         pages hold in memory."""
         assert self._ctx is not None and self._page is not None
@@ -1056,6 +1063,11 @@ class BrowserSession:
             await cdp.send("Network.clearBrowserCache")
             for off in (True, False):
                 await cdp.send("Network.setCacheDisabled", {"cacheDisabled": off})
+            for origin in [f"{scheme}://{_name(at)}" for at in refused
+                           for scheme in ("http", "https") if _DEFAULT_PORTS[scheme] == at[1]
+                           or at[1] not in (80, 443)]:
+                await cdp.send("Storage.clearDataForOrigin", {
+                    "origin": origin, "storageTypes": "service_workers,cache_storage"})
         finally:
             await self._detach_quietly(cdp)
 

@@ -53,8 +53,8 @@ def _run(scenario, rules=None):
     def note(kind):
         return lambda *a: events.append((kind, *a))
 
-    async def changed():
-        events.append(("changed",))
+    async def changed(refused):
+        events.append(("changed", refused))
 
     async def main():
         server = proxy.Proxy(
@@ -334,7 +334,8 @@ def test_a_new_rule_ends_the_open_connection_and_leaves_the_allowed_one(serve):
         return how, await kept.readexactly(5)
     (how, kept), events = _run(scenario)
     assert how != "end" and kept == b"still"
-    assert events[2:] == [("cut", "a.test", streaming, "now denied"), ("changed",)]
+    assert events[2:] == [("cut", "a.test", streaming, "now denied"),
+                          ("changed", [("a.test", streaming)])]
 
 
 def test_nothing_a_page_sends_goes_out_after_a_new_rule(serve, monkeypatch):
@@ -358,7 +359,8 @@ def test_nothing_a_page_sends_goes_out_after_a_new_rule(serve, monkeypatch):
         return (await _until_end(reader))[1]
     how, events = _run(scenario)
     assert how != "end" and b"".join(got) == b"before"
-    assert events[1:] == [("cut", "a.test", port, "now denied"), ("changed",)]
+    assert events[1:] == [("cut", "a.test", port, "now denied"),
+                          ("changed", [("a.test", port)])]
 
 
 def test_a_second_new_rule_during_the_first_look_counts_too(serve, monkeypatch):
@@ -371,7 +373,7 @@ def test_a_second_new_rule_during_the_first_look_counts_too(serve, monkeypatch):
     port = serve(take)
 
     async def scenario(server, rules):
-        async def slow_change():
+        async def slow_change(refused):
             if rules.version == 2:
                 rules.deny("denied by the second")
         server._events = dataclasses.replace(server._events, settings_changed=slow_change)

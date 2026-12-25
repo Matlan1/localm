@@ -73,8 +73,9 @@ class Events:
     failed: Callable[[str, int, str], None]
     #: Open connections were ended for a reason, after the settings changed.
     cut: Callable[[str, int, str], None]
-    #: Awaited after the settings changed and before anything else goes out.
-    settings_changed: Callable[[], Awaitable[None]]
+    #: Awaited after the settings changed and before anything else goes out, with every
+    #: (host, port) that was reached before and is refused now.
+    settings_changed: Callable[[list], Awaitable[None]]
 
 
 def key_of(host: str, port: int) -> tuple:
@@ -161,14 +162,17 @@ class Proxy:
             now = self._rules.settings()
             if now == self._seen:
                 return
-            for (host, port), reason in (await self._cut_refused()).items():
+            reached = [(host, port, at) for (host, port), at in self._answered.items()]
+            reasons = await self._again({(host, at) for host, _, at in [*self._live.values(),
+                                                                       *reached]})
+            for (host, port), reason in self._cut_refused(reasons).items():
                 self._events.cut(host, port, reason)
-            await self._events.settings_changed()
+            await self._events.settings_changed(
+                [(host, port) for host, port, at in reached if reasons[host, at]])
             self._seen = now
 
-    async def _cut_refused(self) -> dict:
-        """End the open connections the rules refuse now: ``{(host, port): reason}``."""
-        reasons = await self._again({(host, at) for host, _, at in self._live.values()})
+    def _cut_refused(self, reasons: dict) -> dict:
+        """End the open connections *reasons* refuses: ``{(host, port): reason}``."""
         cut = {}
         for task, (host, port, at) in list(self._live.items()):
             if reasons.get((host, at)):

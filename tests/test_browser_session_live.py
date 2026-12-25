@@ -1167,6 +1167,48 @@ def test_nothing_of_a_site_refused_now_is_shown_from_the_cache(browser, site):
     assert _js(b, "window.loaded") == 1
 
 
+def test_a_site_refused_now_is_not_shown_from_its_own_store(browser, site, engine):
+    """Its service worker answers every request with a page it stored."""
+    def app(h, path, body):
+        if path == "/sw.js":
+            h.out(b"self.addEventListener('install', e => { self.skipWaiting();"
+                  b" e.waitUntil(caches.open('a').then(c => c.addAll(['/stored']))); });"
+                  b"self.addEventListener('activate', e => e.waitUntil(clients.claim()));"
+                  b"self.addEventListener('fetch', e => e.respondWith(caches.match('/stored')));",
+                  ctype="text/javascript")
+        else:
+            h.out(b"STORED PAGE" if path == "/stored" else
+                  b"<script>navigator.serviceWorker.register('/sw.js')</script>first")
+    stored = site("127.0.0.1", app)
+    address = stored.base.replace("127.0.0.1", "localhost")
+    page = site("127.0.0.2", lambda h, p, b: h.out(b"<a href='%s/x'>go</a>" % address.encode()))
+    _set(net_mode="allow", net_allow_private=True)
+    b = browser(engine=engine)
+    assert b.navigate(address + "/")["ok"]
+    assert _wait_until(lambda: b.navigate(address + "/again")["ok"]
+                       and "STORED PAGE" in b.read_text()), "its worker never answered"
+    assert b.navigate(page.base + "/")["ok"]
+    _set(net_deny=["localhost"])
+    assert _wait_until(lambda: b._call(b._proxy.look) or True)
+    b.click("a")
+    assert _wait_until(lambda: address + "/x" in [x["url"] for x in b.blocked_requests()])
+    assert "STORED PAGE" not in b.read_text()
+
+
+def test_a_rule_does_not_wait_for_a_page_that_hangs(browser, site):
+    page = site("127.0.0.1", lambda h, p, b: h.out(b"page"))
+    _set(net_mode="allow", net_allow_private=True)
+    b = browser()
+    assert b.navigate(page.base + "/")["ok"]
+    _js(b, "setTimeout(() => { const t = Date.now(); while (Date.now() - t < 15000); }, 100); 1")
+    time.sleep(0.5)
+    _set(net_deny=["127.0.0.9"])
+    start = time.monotonic()
+    b._call(b._proxy.look)
+    assert time.monotonic() - start < bsession._CACHE_SECONDS + 3
+    assert _wait_until(lambda: not b._tasks, timeout=30), "what was stored was never removed"
+
+
 def test_what_cannot_be_reached_is_named(browser, site, monkeypatch):
     import socket
     real = socket.getaddrinfo
