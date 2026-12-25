@@ -4,10 +4,9 @@
 The installed version extracts the release into ``<id>/new``, copies this package to
 ``<id>/applier`` and runs it twice with its base Python, ``-I -S``:
 
-- ``check <root> <id>``, while localm runs: prepares the steps
-  (:func:`.steps_update.prepare`) and lists the files of the user the update replaces.
-  It writes only below ``<id>`` (and the download caches) and changes nothing of the
-  install. Result in ``<id>/check.json``; exit status 0, else refused with the reason.
+- ``check <root> <id>``, while localm runs: lists the files of the user the update
+  replaces; downloads nothing and changes nothing of the install. Result in
+  ``<id>/check.json``; exit status 0, else refused with the reason.
 - ``apply <root> <id> [<command line>]``, as the last act of the installed version: reads
   the hand-off (:data:`HANDOFF_KEYS`) as one JSON line on standard input, takes the lock, writes the
   record in phase ENDING and prints ``ready`` on standard output. Then it waits, without
@@ -15,6 +14,7 @@ The installed version extracts the release into ``<id>/new``, copies this packag
   ``command`` also until the waiting ``localm update`` reports at the gate of
   ``localm/__init__.py``. It ends every other process of localm that was confirmed (in
   mode ``server`` also what that server re-executed into, waiting at the gate or not),
+  prepares the steps (:func:`.steps_update.prepare`, unless ``<id>`` already holds them)
   and goes through MOVING, STEPS, STARTING and DONE; in mode ``server`` it starts the
   new version itself with the server's command line and waits, without a time limit
   while it runs, until it answers. Any failure puts the old version back
@@ -22,7 +22,9 @@ The installed version extracts the release into ``<id>/new``, copies this packag
   outcome is written to
   :data:`RESULT` in the data folder's ``updates`` folder. Exit status 0 when the new
   version runs, 1 when the old one does or the install could not be put back, 3 when
-  another process is updating the install.
+  another process is updating the install. Until the first file of the install is moved
+the update can be stopped: by closing the window, or by ending the waiting ``localm
+update`` (Ctrl+C) at a terminal; the old version then stays.
 
 In mode ``server`` the progress shows in a small window (:mod:`.window`), which also asks
 "Try again" or "Cancel" about a held file or a process that does not end; where no window
@@ -42,6 +44,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import urllib.request
 from pathlib import Path
@@ -91,6 +94,11 @@ ARRIVE_S = 120.0
 RESTART_S = 30.0
 #: Seconds a process of localm has to end when asked before it is ended harder.
 END_S = 20.0
+#: Seconds below which the end of a waiting ``localm update`` is the person's: without a
+#: terminal to read from it gives up by itself after an hour (``localm._WAIT_S``).
+GIVES_UP_S = 3500.0
+#: Why an update the person stopped was not started.
+STOPPED = "you stopped it"
 #: Seconds after which a wait for the process that handed the update over is said.
 SAY_WAIT_S = 3.0
 #: Seconds the new version may show no running process after the process the update
@@ -98,6 +106,10 @@ SAY_WAIT_S = 3.0
 GONE_S = 5.0
 _LINES = 40
 _VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+_-]{0,63}")
+
+
+#: Why an install without its uv is not updated.
+NO_UV = "the uv of this install cannot be found; run setup again"
 
 
 class Abandoned(Exception):
@@ -135,14 +147,8 @@ def check(root, update_id: str, say: Callable[[str], None]) -> int:
         plan = mover.plan_files(root, update_id, statement["files"],
                                 old["files"] if old else None, protect=_protect(root))
         out["edited"] = sorted(op.path for op in plan.ops if op.edited and op.old is not None)
-        uv = restoring.find_uv(root)
-        if uv is None:
-            raise mover.Refused("the uv of this install cannot be found; run setup again")
-        spec = steps_update.prepare(steps.Place(root, update_id), uv=uv,
-                                    home=restoring.data_folder(root),
-                                    env=restoring.environment(root), say=say,
-                                    older=is_older(root, update_id))
-        out["notes"] = [str(n) for n in spec["notes"]]
+        if restoring.find_uv(root) is None:
+            raise mover.Refused(NO_UV)
     except (*steps.STEP_ERRORS, ValueError, LookupError) as e:
         out["refused"] = str(e)
     disk.write_json(work / CHECK, out)
@@ -239,6 +245,8 @@ class Applier:
         self.ask_back = lambda text: shown.ask(text, closing=None)
         for line in self.lines:
             self.window.say(line)
+        if not self._prepared():
+            self.window.stoppable(True)
 
     def close_window(self, text: str) -> None:
         """Show *text* in the window as the outcome; it then closes itself."""
@@ -275,6 +283,7 @@ class Applier:
                             f"{h['old']} as it is."):
                         raise
             self.server_ended = h["mode"] == SERVER
+            self._prepare(uv)
         except (Abandoned, OSError) as e:
             if h["mode"] == SERVER:
                 self._end_restarted()
@@ -374,6 +383,83 @@ class Applier:
         return self._result("old", f"The update to {h['new']} failed and was undone: "
                             f"{reason}. localm {h['old']} runs.",
                             notes=[n for n in back.notes if n != undone])
+
+    # ----------------------------------------------------------- preparing
+
+    def _prepared(self) -> bool:
+        """Whether the update's folder holds its prepared steps."""
+        return (mover.work_folder(self.root, self.id) / steps_update.STEPS_FILE).exists()
+
+    def _prepare(self, uv) -> None:
+        """Fetch and test what the steps of the update need (``steps_update.prepare``);
+        nothing of the install is changed yet. Steps already prepared are used as they
+        are. The update can be stopped meanwhile (:meth:`_stop_asked`). Raises
+        :class:`Abandoned` when it is stopped or cannot be made."""
+        if self._prepared():
+            return
+        if uv is None:
+            raise Abandoned(NO_UV)
+        failed: list = []
+
+        def work() -> None:
+            try:
+                steps_update.prepare(
+                    steps.Place(self.root, self.id), uv=uv, home=self.home,
+                    env=restoring.environment(self.root, self.env), say=self.say,
+                    older=self.older)
+            except BaseException as e:   # noqa: BLE001  (raised again below)
+                failed.append(e)
+
+        if self.h["mode"] == COMMAND and _at_terminal():
+            self.say("Press Ctrl+C to stop the update; nothing has been changed yet.")
+        begun = time.monotonic()
+        thread = threading.Thread(target=work, daemon=True)
+        if not self._stop_asked(begun):
+            thread.start()
+        while thread.is_alive():
+            if self._stop_asked(begun):
+                self._end_preparing()
+            thread.join(0.2)
+        if self.window is not None:
+            self.window.stoppable(False)
+        if self._stop_asked(begun):
+            raise Abandoned(STOPPED)
+        if failed:
+            e = failed[0]
+            known = (*steps.STEP_ERRORS, ValueError, LookupError)
+            raise Abandoned(str(e) if isinstance(e, known) else f"{type(e).__name__}: {e}")
+
+    def _stop_asked(self, begun: float) -> bool:
+        """Whether the person stopped the update: closed the window, or, at a terminal,
+        ended the waiting ``localm update``. Without an answer about the processes of
+        localm that command counts as running."""
+        if self.window is not None and self.window.stopped.is_set():
+            return True
+        if self.h["mode"] != COMMAND or not _at_terminal():
+            return False
+        procs = _procs()
+        key = procs._key(self.primary or "")
+        if key is None or procs.alive(procs.Entry(*key, "update")):
+            return False
+        return bool(self.h.get("ask")) or time.monotonic() - begun < GIVES_UP_S
+
+    def _end_preparing(self) -> None:
+        """End every process below this one but its window; one that cannot be ended
+        now is tried again at the next call."""
+        procs = _procs()
+        try:
+            table = procs._table()
+            children = procs._children(table)
+            keep, todo = set(), [self.window.proc.pid] if self.window is not None else []
+            while todo:
+                pid = todo.pop()
+                if pid not in keep:
+                    keep.add(pid)
+                    todo.extend(children.get(pid, ()))
+            for pid in self._mine(procs, table) - keep - {os.getpid()}:
+                procs._end(procs.Entry(pid, procs._text(table[pid][1]), "prepare"), True)
+        except OSError as e:
+            restoring.say(f"What prepares the update could not be ended yet: {e}")
 
     # -------------------------------------------------- the processes of localm
 
@@ -863,6 +949,10 @@ def try_again(text: str, answers, say: Callable[[str], None] = restoring.say) ->
     *answers*. True to try again; the end of *answers* counts as cancel."""
     say(text)
     return restoring._try_again(answers, then="", tell=say)
+
+
+def _at_terminal() -> bool:
+    return bool(sys.stderr and sys.stderr.isatty())
 
 
 def terminal_ask() -> Optional[Callable[[str], bool]]:

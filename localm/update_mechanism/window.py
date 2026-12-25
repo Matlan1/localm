@@ -22,12 +22,20 @@ SHOW_S = 20.0
 END_S = 5.0
 #: Seconds a question waits for its answer; then it is answered Cancel.
 ASK_S = 30 * 60.0
-#: What the program prints: the two answers to a question, and that it shows the window.
-AGAIN, CANCEL, SHOWN = "again", "cancel", "shown"
+#: What the program prints: the two answers to a question, that it shows the window, that
+#: the person closed it to stop the update, and that it will not say so any more.
+AGAIN, CANCEL, SHOWN, STOP, KEPT = "again", "cancel", "shown", "stop", "kept"
 #: The heading of the window while files are replaced: by a newer version, or, with the
 #: argument :data:`BACK` (a downgrade), by an earlier one.
 UPDATING, GOING_BACK = "LocaLM is being updated.", "LocaLM is going back to an earlier version."
 BACK = "--back"
+#: The heading while the update is prepared, when it can still be stopped; the line that
+#: says so; and the heading once the person stopped it.
+PREPARING, PREPARING_BACK = ("LocaLM is preparing the update.",
+                             "LocaLM is preparing to go back to an earlier version.")
+STOP_HINT = ("You can close this window to stop the update. LocaLM then opens again as "
+             "before.")
+STOPPING = "Stopping the update..."
 #: The outcome a window still open shows when the update stopped before its result.
 UPDATE_ENDED, GOING_BACK_ENDED = ("The update of localm ended.",
                                   "Going back to the earlier version of localm ended.")
@@ -44,6 +52,9 @@ class Window:
     def __init__(self, proc: subprocess.Popen, say: Callable[[str], None]) -> None:
         self.proc, self._say = proc, say
         self.gone = False
+        #: Set once the person closed the window to stop the update.
+        self.stopped = threading.Event()
+        self._kept = threading.Event()
         #: The lines the program printed after ``shown``; None once its output ended.
         self._out: queue.SimpleQueue = queue.SimpleQueue()
         threading.Thread(target=self._read, daemon=True).start()
@@ -92,6 +103,9 @@ class Window:
                 if line in (AGAIN, CANCEL):
                     self._out.put(line)
                     continue
+                if line in (STOP, KEPT):
+                    (self.stopped if line == STOP else self._kept).set()
+                    continue
                 try:
                     note = json.loads(line).get("note")
                 except (ValueError, AttributeError, RecursionError):
@@ -100,6 +114,7 @@ class Window:
                     self._say(note)
         except (OSError, ValueError):
             pass
+        self._kept.set()
         self._out.put(None)
 
     def _lost(self, how: str) -> None:
@@ -127,6 +142,13 @@ class Window:
 
     def say(self, text: str) -> None:
         self._send({"say": text})
+
+    def stoppable(self, on: bool, wait_s: float = 5.0) -> None:
+        """Let closing the window stop the update (*on*), or end that. Ending it returns
+        once the window said it, at most *wait_s* seconds later, so that
+        :attr:`stopped` then holds every close before it."""
+        if self._send({"stoppable": on}) and not on:
+            self._kept.wait(wait_s)
 
     def ask(self, text: str, closing: Optional[str] = CANCEL,
             limit_s: Optional[float] = None) -> bool:

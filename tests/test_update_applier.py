@@ -1793,7 +1793,8 @@ def test_prepare_downloads_checks_extracts_and_runs_the_check_of_the_new_build(
         assert (work / "new" / "VERSION").read_text(encoding="utf-8") == "2"
         assert (work / "applier" / "update_mechanism" / "applier.py").is_file()
         assert json.loads((work / "check.json").read_text(encoding="utf-8"))["refused"] is None
-        assert prepared.notes == ["prepared by 2"] and prepared.processes == []
+        assert prepared.notes == [] and prepared.processes == []
+        assert not (work / steps_update.STEPS_FILE).exists()
         assert "Checking localm 2..." in said
     finally:
         prepared.discard()

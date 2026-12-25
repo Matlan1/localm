@@ -1,0 +1,197 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""The program of the new version prepares the update in ``apply``, not in ``check``: the
+steps are made once, a preparing that fails or that the person stops leaves the old
+version, and stopping ends what preparing started."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from localm import procs
+from localm.update_mechanism import applier, restoring, steps_update
+from tests.test_update_applier import _STEPS, Update, _end
+from tests.test_update_gate import HIDDEN, ID
+
+#: Appended to the copy of ``steps_update.py`` the update runs: ``prepare`` behaves as HOW
+#: says and counts its calls in ``home/prepare.log``.
+_PREPARE = """
+
+def prepare(update, *, uv, home, env, say, older=False):
+    import sys
+    log = update.root / "home" / "prepare.log"
+    log.parent.mkdir(exist_ok=True)
+    with open(log, "a") as f:
+        f.write("called\\n")
+    say("Fetching the stand-in parts...")
+    if HOW == "refuse":
+        raise mover.Refused("the disk is full")
+    if HOW == "break":
+        raise RuntimeError("broken on purpose")
+    if HOW == "hang":
+        child = "import os,time; print('CHILD', os.getpid(), flush=True); time.sleep(600)"
+        code, _last = run_child([sys.executable, "-c", child], cwd=update.root, env=env, say=say)
+        raise mover.Refused(f"the child ended with {code}")
+    disk.write_json(update.path / STEPS_FILE, STEPS)
+    return STEPS
+"""
+
+#: A window program that shows nothing: it logs what it is sent to LOG and closes itself
+#: to stop the update once it is sent the line of a running child.
+_CLOSED_BY_HAND = """\
+import json, sys
+log = open(LOG, "a", encoding="utf-8")
+print("shown", flush=True)
+for line in sys.stdin:
+    log.write(line)
+    log.flush()
+    message = json.loads(line)
+    if message.get("say", "").startswith("CHILD "):
+        print("stop", flush=True)
+    if message.get("stoppable") is False:
+        print("kept", flush=True)
+"""
+
+
+def _with_uv(update: Update) -> Update:
+    """*update* with a uv its record names and no prepared steps."""
+    uv = update.root / ".uv" / ("uv.cmd" if os.name == "nt" else "uv.sh")
+    uv.parent.mkdir(parents=True)
+    uv.write_text("@exit /b 0\r\n" if os.name == "nt" else "#!/bin/sh\nexit 0\n",
+                  encoding="utf-8")
+    uv.chmod(0o755)
+    (update.root / ".cache").mkdir()
+    (update.root / ".localm-install.json").write_text(
+        json.dumps({"uv_exe": str(uv), "uv_cache_dir": str(update.root / ".cache")}),
+        encoding="utf-8")
+    (update.root / ".localm-update" / ID / steps_update.STEPS_FILE).unlink()
+    update.old = update.tree()
+    return update
+
+
+def _unprepared(tmp_path, how: str) -> Update:
+    update = _with_uv(Update(tmp_path / "inst"))
+    program = update.root / ".localm-update" / ID / "applier" / "update_mechanism"
+    with open(program / "steps_update.py", "a", encoding="utf-8") as f:
+        f.write(_PREPARE.replace("HOW", repr(how)).replace("STEPS", repr(_STEPS)))
+    return update
+
+
+def _calls(update: Update) -> int:
+    log = update.root / "home" / "prepare.log"
+    return len(log.read_text().splitlines()) if log.exists() else 0
+
+
+def _started(update: Update, limit_s: float = 30.0) -> list:
+    log = update.root / "home" / "started.jsonl"
+    deadline = time.monotonic() + limit_s
+    while not log.exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+
+
+def test_apply_prepares_the_steps_once_and_updates(tmp_path):
+    update = _unprepared(tmp_path, "ok")
+    proc = update.apply()
+    waiting = update.waiter()
+    (_, err), _ = _end(proc, waiting)
+    assert proc.returncode == 0, err
+    assert update.version() == "2" and _calls(update) == 1
+    assert "Fetching the stand-in parts..." in err
+
+
+def test_steps_already_prepared_are_not_prepared_again(tmp_path):
+    update = _unprepared(tmp_path, "ok")
+    (update.root / ".localm-update" / ID / steps_update.STEPS_FILE).write_text(
+        json.dumps(_STEPS), encoding="utf-8")
+    proc = update.apply()
+    waiting = update.waiter()
+    (_, err), _ = _end(proc, waiting)
+    assert proc.returncode == 0, err
+    assert update.version() == "2" and _calls(update) == 0
+
+
+@pytest.mark.parametrize("how, why", [("refuse", "the disk is full"),
+                                      ("break", "RuntimeError: broken on purpose")])
+def test_a_preparing_that_cannot_be_made_starts_the_old_version_again(tmp_path, how, why):
+    """A server that handed the update over: nothing is changed, the result says why and
+    localm 1 is started again."""
+    update = _unprepared(tmp_path, how)
+    proc = update.apply(mode=applier.SERVER, relaunch=[sys.executable, "-m", "localm", "stay"])
+    (_, err), = _end(proc)
+    assert proc.returncode == 1, err
+    assert update.is_old(), err
+    result = update.result()
+    assert result["note"] == f"The update to 2 was not started: {why}", result
+    assert [s["VERSION"] for s in _started(update)] == ["1"]
+
+
+def test_closing_the_window_while_it_prepares_stops_the_update(tmp_path):
+    """The window is closed while a child of preparing runs: the child is ended, nothing
+    of the install changes and localm 1 is started again."""
+    update = _unprepared(tmp_path, "hang")
+    log = tmp_path / "window.log"
+    program = update.root / ".localm-update" / ID / "applier" / "update_mechanism"
+    (program / "window_tk.py").write_text(_CLOSED_BY_HAND.replace("LOG", repr(str(log))),
+                                          encoding="utf-8")
+    proc = update.apply(mode=applier.SERVER, relaunch=[sys.executable, "-m", "localm", "stay"])
+    (_, err), = _end(proc)
+    assert proc.returncode == 1, err
+    assert update.is_old(), err
+    assert update.result()["note"] == f"The update to 2 was not started: {applier.STOPPED}"
+    sent = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert [m["stoppable"] for m in sent if "stoppable" in m] == [True, False], sent
+    child = next(int(m["say"].split()[1]) for m in sent if m.get("say", "").startswith("CHILD "))
+    assert procs.started_at(child) is None, "the child of preparing still runs"
+    assert [s["VERSION"] for s in _started(update)] == ["1"]
+
+
+@pytest.mark.parametrize("terminal, ask, runs, waited, stopped", [
+    (True, True, False, 0.0, True),
+    (True, False, False, 0.0, True),
+    (True, False, False, applier.GIVES_UP_S + 1, False),
+    (True, True, False, applier.GIVES_UP_S + 1, True),
+    (True, True, True, 0.0, False),
+    (False, False, False, 0.0, False)])
+def test_at_a_terminal_ending_the_waiting_update_stops_the_preparing(
+        monkeypatch, terminal, ask, runs, waited, stopped):
+    """Ctrl+C ends the ``localm update`` that waits. Without a terminal it gives up by
+    itself after an hour, which stops nothing."""
+    other = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
+                             stdin=subprocess.PIPE, **HIDDEN)
+    try:
+        key = f"{other.pid}-{procs.key_of(other.pid)[1]}"
+        if not runs:
+            other.communicate(timeout=60)
+        update = applier.Applier.__new__(applier.Applier)
+        update.window, update.primary = None, key
+        update.h = {"mode": applier.COMMAND, "ask": ask}
+        monkeypatch.setattr(applier, "_at_terminal", lambda: terminal)
+        monkeypatch.setattr(applier, "_procs", lambda: procs)
+        assert update._stop_asked(time.monotonic() - waited) is stopped
+    finally:
+        if other.poll() is None:
+            other.communicate(timeout=60)
+
+
+def test_check_prepares_nothing(tmp_path, monkeypatch):
+    """``check`` answers from what is on the disk: the old version waits for it with its
+    server running."""
+    update = _with_uv(Update(tmp_path / "inst"))
+    monkeypatch.setenv("LOCALM_HOME", str(update.root / "home"))
+
+    def never(*_a, **_kw):
+        raise AssertionError("check prepared the update")
+    monkeypatch.setattr(steps_update, "prepare", never)
+    said: list = []
+    assert applier.check(update.root, ID, said.append) == restoring.OK, said
+    work = update.root / ".localm-update" / ID
+    assert json.loads((work / applier.CHECK).read_text(encoding="utf-8")) == {
+        "refused": None, "edited": [], "notes": []}
+    assert not (work / steps_update.STEPS_FILE).exists()

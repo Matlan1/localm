@@ -337,7 +337,7 @@ def test_the_put_back_question_cannot_be_answered_by_closing_the_window(tmp_path
     log = tmp_path / "window.log"
     update = applier.Applier.__new__(applier.Applier)
     update.lines, update.window, update.ask_back = ["Replacing..."], None, None
-    update.root, update.h = tmp_path, {"old": "1"}
+    update.root, update.id, update.h = tmp_path, ID, {"old": "1"}
     update.show_window(_fake(tmp_path / "w.py", log, ["cancel", "again"]))
     assert update.window is not None
     assert update._held("x.dll is held") is False
@@ -459,3 +459,46 @@ def test_a_window_left_open_says_which_way_the_update_went(downgrade, ended):
                                                            close_window=closed.append))
     applier.Applier.end_window(stand_in)
     assert closed == [ended]
+
+
+def test_the_window_can_be_closed_only_while_the_update_is_prepared():
+    """While preparing the window heads so, says it can be closed and closing it asks to
+    stop; afterwards it is headed as the update again and closing does nothing."""
+    with allow_window():
+        root = _tk_root()
+        answers: list = []
+        shown = window_tk.UpdateWindow(root, answers.append, heading=window.GOING_BACK)
+        shown.stop_allowed(True)
+        assert shown.heading.cget("text") == window.PREPARING_BACK
+        assert shown.hint.winfo_manager() == "pack" and shown.hint.cget("text") == window.STOP_HINT
+        shown.stop_allowed(False)
+        assert answers == [window.KEPT] and shown.heading.cget("text") == window.GOING_BACK
+        assert shown.hint.winfo_manager() == ""
+        shown._close_pressed()
+        assert answers == [window.KEPT]
+        shown.stop_allowed(True)
+        shown._close_pressed()
+        shown._close_pressed()
+        assert answers == [window.KEPT, window.STOP]
+        assert shown.heading.cget("text") == window.STOPPING
+        shown.stop_allowed(False)
+        assert answers == [window.KEPT, window.STOP, window.KEPT]
+        assert shown.heading.cget("text") == window.STOPPING
+        shown.close()
+
+
+def test_the_window_program_says_it_will_stop_no_more(tmp_path):
+    """The real program over its pipes: ending the stoppable time is answered at once."""
+    stand_in = tmp_path / "withdrawn.py"
+    stand_in.write_text(_WITHDRAWN.replace("PROGRAM", repr(str(window.PROGRAM))),
+                        encoding="utf-8")
+    said: list = []
+    shown = window.Window.start(said.append, stand_in)
+    if shown is None:
+        pytest.skip(f"no window can be made here: {said}")
+    shown.stoppable(True)
+    begun = time.monotonic()
+    shown.stoppable(False, wait_s=20.0)
+    assert time.monotonic() - begun < 10
+    assert not shown.stopped.is_set()
+    shown.end("Done.")
