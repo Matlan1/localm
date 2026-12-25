@@ -37,14 +37,14 @@ export const REMEDIES = {
     "file": "(?:(?<=[:.!?]\\s)|(?<![^\\n]))(?:(?![.!?]\\s)[^\\n:]){1,200}",
     "package": "(?<![\\w.-])[\\w.-]{1,100}",
     "version": "\\d[\\w.+!-]{0,99}",
-    "need": "\\d{1,6}\\.\\d GB",
-    "free": "\\d{1,6}\\.\\d GB",
+    "need": "[^\\n]{1,20}?",
+    "free": "[^\\n]{1,20}?",
     "path": "[^\\n]{1,300}?",
     "folder": "[^\\n]{1,300}?(?=\\.(?:\\s|$)|;|$)"
   },
   "list": [
     { "to": "said.noRoomForPackages", "says": [
-      "LocaLM cannot install this: it needs {need} of free space on the disk of its data folder, which has {free}. Nothing was downloaded"] },
+      "localm cannot install this: it needs {need} of free space on the disk of its data folder, which has {free}. Nothing was downloaded"] },
     { "to": "remedy.runtimeChoose", "may": "settings", "says": [
       "Re-provision a backend that fits: localm setup-llama --backend vulkan --force (any GPU, no vendor toolkit) localm setup-llama --backend cpu --force (no GPU) localm setup-llama --backend cuda --force (NVIDIA) localm setup-llama --backend amd-rocm --force (AMD gfx103X, Windows)"] },
     { "to": "remedy.runtimeBackend", "may": "settings", "says": [
