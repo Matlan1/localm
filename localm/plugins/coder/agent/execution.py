@@ -2160,6 +2160,7 @@ class _ExecutionMixin:
         result = ToolResult.error(err_msg)
         if summary == REJECTED_SUMMARY:
             result = self._track_tool_failure(call, result, rejected=True)
+        result.outcome = outcome
         if interactive:
             print_tool_result(call.name, result, verbose=False)
         self._step_ended(call, outcome, summary, because(code))

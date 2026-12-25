@@ -43,7 +43,7 @@ def _agent(proj, schedules=None, mode=SessionMode.LOG, **kwargs):
 
 
 def _ask(agent, **args):
-    wish = {"name": "Morning tests", "task": "Run the tests", "when": "every day at 09:00", **args}
+    wish = {"name": "Morning tests", "task": "Run the tests", "when": "every day at 09:00", "programs": False, **args}
     return agent._execute_tool(
         ToolCall(name="schedule_job", args=wish, raw="", start=0, end=0), interactive=False)
 
@@ -364,6 +364,15 @@ def test_the_model_reads_what_a_run_cannot_do(proj, mode):
     agent = _agent(proj, Schedules(), mode=mode)
     assert "start nothing" in _ask(agent, programs=False).output
     assert "start nothing" not in _ask(agent, programs=True).output
+
+
+@pytest.mark.parametrize("args", [{}, {"programs": None}])
+def test_without_the_word_about_programs_the_model_is_asked_and_nothing_is_set_up(proj, args):
+    agent = _agent(proj, Schedules())
+    result = agent._execute_tool(ToolCall(name="schedule_job", raw="", start=0, end=0, args={
+        "name": "Morning tests", "task": "Run the tests", "when": "every day at 09:00", **args}), interactive=False)
+    assert not result.ok and "Not set up yet: 'programs' is missing" in result.output
+    assert JobStore().list() == [] == agent.schedules.to_ask
 
 
 def test_the_model_reads_the_time_and_whose_job_it_is(proj):

@@ -11,12 +11,14 @@ _DONE = ("Nothing more to do for it, no script and no trial run. Tell the user t
          "do not say that it is running or active.")
 _STARTED = ("Nothing more to do for it, no script and no trial run. Tell the user that it is on and when "
             "it runs.")
+_WHICH = ("Not set up yet: 'programs' is missing. Call this again with it: true when the task has to run "
+          "anything (tests, a script, a command), false when its runs only read and change files.")
 _FILES_ONLY = (" Its runs can read and change files but start nothing: no tests, no script, no "
                "command. If the task needs one, call this again now with 'programs' true; that "
                "takes the place of this job.")
 
 
-def tool_schedule_job(cwd: Path, name=None, task=None, when=None, programs=False,
+def tool_schedule_job(cwd: Path, name=None, task=None, when=None, programs=None,
                       _session=None) -> ToolResult:
     """Set up a job for the session's folder (schedules.Schedules.propose). It is off
     until the user turns it on."""
@@ -27,9 +29,10 @@ def tool_schedule_job(cwd: Path, name=None, task=None, when=None, programs=False
         return ToolResult.error("schedule_job is not available in this session.")
     if isinstance(programs, str) and programs.strip().lower() in ("true", "false"):
         programs = programs.strip().lower() == "true"
+    if programs is None:
+        return ToolResult.error(_WHICH)
     try:
-        job, new = schedules.propose(
-            _session, name, task, when, programs=programs if programs is not None else False)
+        job, new = schedules.propose(_session, name, task, when, programs=programs)
     except Refused as e:
         return ToolResult.error(str(e))
     runs = when_text(when_of(job))

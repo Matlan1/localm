@@ -25,7 +25,7 @@ from ..parser import (
     names_a_tool_as_command, split_response, strip_orphan_closers, strip_tool_calls, unfinished_call,
 )
 from ..tools import ToolResult
-from ..tools.base import FAILED, NOT_RUN, because
+from ..tools.base import DECLINED, FAILED, NOT_RUN, because
 from ..backends.http import CoderServerError, CoderServerLostError
 from localm.inference.backends.base import ContextCapacityExceededError
 from localm.textguard import written_out
@@ -4795,7 +4795,7 @@ class _LoopMixin:
         if id(call) not in self._answered_with_example:
             self._note_foreign_text(result.output)
         taints = taints_session(call.name, TOOL_REGISTRY.get(call.name), result)
-        if taints or reads_network(call.name, call.args):
+        if taints or (result.outcome not in (NOT_RUN, DECLINED) and reads_network(call.name, call.args)):
             agent = self
             while agent is not None:
                 agent._untrusted_in_context = taints or agent._untrusted_in_context

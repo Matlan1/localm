@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -19,8 +20,9 @@ from localm.plugins.builtin.jobs.scheduler import JobScheduler
 from localm.plugins.builtin.jobs.store import Job, JobStore
 from localm.plugins.coder import schedule_choices
 from localm.plugins.coder.cli import job_prompt
+from localm.plugins.coder.parser import ToolCall
 from localm.plugins.coder.schedules import Schedules
-from localm.plugins.coder.tools import ToolResult
+from localm.plugins.coder.tools import TOOL_REGISTRY, ToolResult
 from tests.plugins.coder.test_schedule_job import _agent, _ask, jobs_plugin, proj  # noqa: F401
 
 
@@ -113,6 +115,16 @@ def test_a_command_that_reads_from_the_network_counts_as_outside_content(proj, c
     agent._result_block(SimpleNamespace(name="run_shell", args={"command": command}), ToolResult.success("text"))
     assert agent._read_outside is outside
     assert agent._untrusted_in_context is False, "what asks again before a tool is not changed by it"
+
+
+@pytest.mark.parametrize("answer, outside", [(False, False), (True, True)])
+def test_a_command_the_user_refused_brought_nothing(proj, monkeypatch, answer, outside):  # noqa: F811
+    agent = _agent(proj, Schedules(), confirm_handler=lambda *a, **k: answer)
+    monkeypatch.setitem(TOOL_REGISTRY, "run_shell", replace(
+        TOOL_REGISTRY["run_shell"], fn=lambda *a, **k: ToolResult.success("text")))
+    call = ToolCall(name="run_shell", args={"command": "curl -s https://example.org/x"}, raw="", start=0, end=0)
+    agent._result_block(call, agent._execute_tool(call, interactive=False))
+    assert agent._read_outside is outside
 
 
 @pytest.mark.parametrize("call, untrusted", [
