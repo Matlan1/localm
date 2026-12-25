@@ -9,8 +9,10 @@ what the caller may see is decided there and nowhere else. Its frames come with 
 line ``event: I`` before them, I being its place in the query, from 0; the first is
 ``{"type": "started"}``, the last ``{"type": "ended", "status": S}``.
 
-With ``hold=0`` the response ends once every source has been quiet for QUIET_S
-seconds: what is new, without keeping the connection.
+With ``hold=0`` the response brings what is new without keeping the connection: once
+every source has answered, and sent the history it was asked for, it ends after
+QUIET_S seconds without a frame or LOOK_S seconds in all; before that, after ten
+times LOOK_S.
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ from localm.streaming_response import StreamingResponse
 
 MAX_SOURCES = 64
 QUIET_S = 0.1
+LOOK_S = 1.0
 _SOURCE = re.compile(r"live|(coder|job):([A-Za-z0-9_-]{1,64}):([0-9]{1,15}|replay)")
 # What an inner request keeps of the outer one's scope. The answers kept there
 # for the outer request, its sign-in above all, are not among them.
@@ -47,9 +50,10 @@ def _target(source: str) -> tuple[str, dict]:
 
 
 async def _follow(request: Request, number: int, path: str, query: dict,
-                  out: asyncio.Queue, gone: asyncio.Event) -> None:
+                  out: asyncio.Queue, gone: asyncio.Event, owing: set[int]) -> None:
     """Run GET *path* through the app and put its frames on *out*, until it ends
-    or *gone* is set."""
+    or *gone* is set. *number* is in *owing* until the source has answered, and
+    while a history of it is under way."""
     scope = {k: request.scope[k] for k in _KEPT if k in request.scope}
     scope.update(path=path, raw_path=path.encode(), query_string=urlencode(query).encode(), state={})
     label = f"event: {number}\n".encode()
@@ -72,15 +76,22 @@ async def _follow(request: Request, number: int, path: str, query: dict,
             status = message["status"]
             if status == 200:
                 await say(type="started")
+                if "replay" not in query:
+                    owing.discard(number)
         elif status == 200:
             *frames, rest = (rest + message.get("body", b"")).split(b"\n\n")
             for frame in frames:
                 if frame.startswith(b"data: "):
                     await out.put(label + frame + b"\n\n")
+                if frame.startswith(b'data: {"type": "reset"'):
+                    owing.add(number)
+                elif frame.startswith(b'data: {"type": "replay_done"'):
+                    owing.discard(number)
 
     try:
         await request.app(scope, receive, send)
     finally:
+        owing.discard(number)
         if not gone.is_set():
             await say(type="ended", status=status)
             await out.put(None)
@@ -95,13 +106,23 @@ def register(app: FastAPI, ctx) -> None:
         async def _stream():
             out: asyncio.Queue = asyncio.Queue(maxsize=16)
             gone = asyncio.Event()
-            tasks = [asyncio.create_task(_follow(request, i, *t, out, gone)) for i, t in enumerate(targets)]
+            owing = set(range(len(targets)))
+            tasks = [asyncio.create_task(_follow(request, i, *t, out, gone, owing)) for i, t in enumerate(targets)]
             following = len(tasks)
+            clock = asyncio.get_running_loop().time
+            over = latest = clock() + 10 * LOOK_S
             try:
-                while following:
+                while following and (hold or clock() < over):
+                    if owing:
+                        over = latest
+                    elif over == latest:
+                        over = clock() + LOOK_S
                     try:
-                        frame = await asyncio.wait_for(out.get(), _web._KEEPALIVE_S if hold else QUIET_S)
+                        frame = await asyncio.wait_for(
+                            out.get(), _web._KEEPALIVE_S if hold else LOOK_S if owing else QUIET_S)
                     except TimeoutError:
+                        if not hold and owing:
+                            continue
                         if not hold:
                             return
                         frame = b": keepalive\n\n"

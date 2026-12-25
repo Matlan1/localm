@@ -1857,8 +1857,7 @@ export function rebalanceStreams() {
   }
 }
 
-// A hidden window hears at once while a session works or waits for an answer: its
-// title calls for the person.
+// A hidden window hears at once while a session works or waits for an answer.
 followWhenHidden(() => [...coder.sessions.values()].some((s) => !s.closed && (s.busy || s.confirmCards.size > 0)));
 
 /** What `start` answers: the request that starts a job, which ends with the job's run.

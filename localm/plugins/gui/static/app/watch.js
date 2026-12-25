@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /* The connections of this window. A browser opens six to one address over all its
  * windows. What the page follows comes on one, GET /api/watch; it and every request
- * that lasts take one of WATCH_PLACES places the windows share, so that a click
- * always finds a free connection. */
+ * that lasts take one of WATCH_PLACES places the windows share. One connection stays
+ * free for a click. */
 "use strict";
 
 // --- ES module imports (auto-generated boundary; bodies unchanged) ---
@@ -14,29 +14,33 @@ const WATCH_GATHER_MS = 20;          // sources that come together share one con
 const WATCH_MOST = 60;               // sources of one window; the server takes 64
 const FOLLOWED = /^\/api\/(?:live$|coder\/sessions\/([\w-]+)\/events\?(?:after=(\d+)|replay=true)$|jobs\/([\w-]+)\/events(?:\?after=(\d+))?$)/;
 const LASTING_GET = /^\/api\/(models\/packages\/install|plugins\/[^/]+\/install-deps)\/events$/;
-const LASTING_POST = new RegExp("^/(v1/chat/completions|api/(web/(lookups|search|fetch)|models/(load|unload)|media/runtimes/unload" +
-  "|jobs/[^/]+/run|voice/transcribe|memory/consolidate|coder/(episodes/consolidate|sessions(/[^/]+/(compact|estimate|model|cwd))?)))$");
+const LASTING_POST = new RegExp("^/(v1/chat/completions|api/(web/(lookups|search|fetch|retrieve)|models/(load|unload)|media/runtimes/unload" +
+  "|jobs/[^/]+/run|voice/transcribe|memory/consolidate|coder/(episodes/consolidate|languages/install-python|sessions(/[^/]+/(compact|estimate|model|cwd))?)))$");
 
 let watchLocks = null;       // navigator.locks; missing on a page over plain http from another device
 const placeNumbers = [...Array(WATCH_PLACES).keys()];
 const aborted = () => new DOMException("The request was aborted.", "AbortError");
 
-/** Take place *i*. Resolves with the function that gives it back, or null when it is
- *  not to be had. *lost* is called when another window takes it over. */
-function takePlace(i, options, lost) {
+/** Take place *i* for *kind*, "watching" or "lasting", which a lock of that name says.
+ *  Resolves with the function that gives it back, or null when it is not to be had.
+ *  *lost* is called when another window takes it over. */
+function takePlace(i, kind, options, lost) {
   return new Promise((resolve) => {
     let free = null;
     watchLocks.request(`localm-place-${i}`, options, (lock) => {
       if (!lock) { resolve(null); return null; }
-      return new Promise((done) => { free = done; resolve(done); });
-    }).catch(() => (free ? lost?.() : resolve(null)));
+      const held = new Promise((done) => { free = done; });
+      watchLocks.request(`localm-${kind}-${i}`, { mode: "shared" }, () => held);
+      resolve(free);
+      return held;
+    }).catch(() => { if (free) { free(); lost?.(); } else resolve(null); });
   });
 }
 
-async function freePlace(lost) {
+async function freePlace(kind, lost) {
   for (const i of placeNumbers) {
-    const free = await takePlace(i, { ifAvailable: true }, lost);
-    if (free) return { i, free };
+    const free = await takePlace(i, kind, { ifAvailable: true }, lost);
+    if (free) return free;
   }
   return null;
 }
@@ -44,17 +48,20 @@ async function freePlace(lost) {
 /** A place for a request that lasts: a free one, else one a stream gives up, else the
  *  first that comes free. Throws an AbortError when *signal* aborts before that. */
 async function lastingPlace(signal) {
-  const got = await freePlace();
-  if (got) return got.free;
-  const { held } = await watchLocks.query();
-  const i = placeNumbers.find((n) => held.some((lock) => lock.name === `localm-watching-${n}`));
-  const taken = i === undefined ? null : await takePlace(i, { steal: true });
-  if (taken) return taken;
   const settled = new AbortController();
   signal?.addEventListener("abort", () => settled.abort(), { once: true });
-  if (signal?.aborted) settled.abort();
+  if (signal?.aborted) throw aborted();
+  // One request of all windows chooses at a time: no place is taken over twice.
+  const now = await watchLocks.request("localm-choosing", async () => {
+    const free = await freePlace("lasting");
+    if (free) return free;
+    const names = new Set((await watchLocks.query()).held.map((lock) => lock.name));
+    const i = placeNumbers.find((n) => names.has(`localm-watching-${n}`) && !names.has(`localm-lasting-${n}`));
+    return i === undefined ? null : takePlace(i, "lasting", { steal: true });
+  });
+  if (now) return now;
   return Promise.any(placeNumbers.map(async (n) => {
-    const free = await takePlace(n, { signal: settled.signal });
+    const free = await takePlace(n, "lasting", { signal: settled.signal });
     if (free && !settled.signal.aborted) { settled.abort(); return free; }
     free?.();
     throw aborted();
@@ -98,6 +105,7 @@ async function onPlace(start, signal) {
  * history has come whole. */
 let followed = [];
 let watching = null;        // AbortController of the open or opening connection
+let myPlace = null;         // {free}: the place this window's connection holds
 let watchTimer = null;
 let asking = false;         // this window has no place and looks from time to time
 let atWork = () => false;
@@ -135,22 +143,19 @@ function followSource(name, at, signal) {
 async function connect() {
   watching?.abort();
   const me = watching = new AbortController();
-  const sources = followed;
+  const sources = [...followed];
+  const wanted = sources.length > 0 && (!document.hidden || atWork());
+  if (!wanted) leavePlace();
   // A history that was cut off comes again from its start.
   for (const s of sources) if (s.started && s.at === "replay") s.out.enqueue(bytes.encode('data: {"type": "reset"}\n\n'));
   if (!sources.length) return;
-  const wanted = !document.hidden || atWork();
-  let place = null;
-  if (watchLocks && wanted) {
-    place = await freePlace(() => { if (watching === me) reopen(0); });
-    if (watching !== me) { place?.free(); return; }
-    if (place) {
-      watchLocks.request(`localm-watching-${place.i}`, () => new Promise((end) => {
-        if (me.signal.aborted) end(); else me.signal.addEventListener("abort", end);
-      }));
-    }
+  if (watchLocks && wanted && !myPlace) {
+    const got = { free: null, lost: false };
+    got.free = await freePlace("watching", () => { got.lost = true; if (myPlace === got) { myPlace = null; reopen(0); } });
+    if (watching !== me) { got.free?.(); return; }
+    if (got.free && !got.lost) myPlace = got;
   }
-  const hold = watchLocks ? !!place : wanted && !lastingHere;
+  const hold = watchLocks ? !!myPlace : wanted && !lastingHere;
   asking = !hold;
   try {
     const query = new URLSearchParams(sources.map((s) => ["s", s.name === "live" ? s.name : `${s.name}:${s.at}`]));
@@ -173,8 +178,13 @@ async function connect() {
     if (watching === me) for (const s of sources) drop(s, e);
   } finally {
     me.abort();
-    place?.free();
+    if (!followed.length) leavePlace();
   }
+}
+
+function leavePlace() {
+  myPlace?.free();
+  myPlace = null;
 }
 
 async function readFrames(reader, sources, hold, me) {
@@ -186,8 +196,8 @@ async function readFrames(reader, sources, hold, me) {
     const frames = (rest + decoder.decode(value, { stream: true })).split("\n\n");
     rest = frames.pop();
     for (const frame of frames) {
-      const m = /^event: (\d+)\n(data: .*)$/.exec(frame);
-      if (m) passOn(sources[+m[1]], m[2]);
+      const cut = frame.indexOf("\n");
+      if (frame.startsWith("event: ")) passOn(sources[+frame.slice(7, cut)], frame.slice(cut + 1));
       else for (const s of followed) if (s.started) s.out.enqueue(bytes.encode(frame + "\n\n"));
     }
     // A hidden window gives its place back once nothing is at work in it.
@@ -223,7 +233,7 @@ export function boundedFetch(raw) {
   if (typeof ReadableStream === "undefined" || typeof Response === "undefined") return raw;
   watchLocks = navigator.locks;
   document.addEventListener("visibilitychange", () => { if (followed.length) reopen(); });
-  window.addEventListener("pagehide", () => { pageLeft = true; clearTimeout(watchTimer); watching?.abort(); watching = null; });
+  window.addEventListener("pagehide", () => { pageLeft = true; clearTimeout(watchTimer); watching?.abort(); watching = null; leavePlace(); });
   window.addEventListener("pageshow", () => { if (pageLeft) { pageLeft = false; reopen(); } });
   return (input, init) => {
     const path = typeof input === "string" ? input : "";

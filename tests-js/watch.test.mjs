@@ -260,3 +260,57 @@ test("a hidden window keeps its place only while a coder session works or asks",
   [...s.held][0].raw(": keepalive\n\n");
   await until(() => s.held.size === 0 && !last(s).hold);
 });
+
+test("a line separator inside a text reaches its own reader only", async () => {
+  const s = server();
+  const w = page(s, someLocks());
+  const a = reading(w, session("a"));
+  const b = reading(w, session("b"));
+  await until(() => a.status === 200 && b.status === 200);
+  const [c] = s.held;
+  const text = "one\u2028two\u2029three";
+  c.send([c.sources.indexOf("coder:a:0"), { type: "info", text, seq: 1 }]);
+  await until(() => a.events.length === 1);
+  await wait(50);
+  assert.equal(a.events[0].text, text);
+  assert.deepEqual(b.events, []);
+});
+
+test("two requests that last and come at once take two places", async () => {
+  const s = server();
+  const locks = someLocks();
+  const pages = Array.from({ length: 5 }, () => page(s, locks));
+  const all = pages.map((w) => reading(w, session("a")));
+  await until(() => all.every((r) => r.status === 200) && s.held.size === 5);
+  pages.forEach((w) => { w.fetch("/v1/chat/completions", { method: "POST", body: "{}" }); });
+  await until(() => s.lasting.length === 5);
+  const { held } = await locks.query();
+  assert.equal(held.filter((l) => l.name.startsWith("localm-lasting-")).length, 5);
+  assert.equal(new Set(held.filter((l) => l.name.startsWith("localm-place-")).map((l) => l.name)).size, 5);
+  assert.ok(s.most <= 5, `${s.most} held at once`);
+});
+
+test("a window keeps its place when it follows one source more", async () => {
+  const s = server();
+  const locks = someLocks();
+  const pages = Array.from({ length: 6 }, () => page(s, locks));
+  const all = pages.map((w) => reading(w, session("a")));
+  await until(() => all.every((r) => r.status === 200) && s.held.size === 5);
+  s.asked.length = 0;
+  reading(pages[0], session("b"));
+  await until(() => s.asked.some((x) => x.sources.includes("coder:b:0")));
+  assert.ok(s.asked.find((x) => x.sources.includes("coder:b:0")).hold);
+});
+
+test("a window that follows nothing any more holds no place", async () => {
+  const s = server();
+  const locks = someLocks();
+  const w = page(s, locks);
+  w.eval("_closeLive()");
+  const a = reading(w, session("a"));
+  await until(() => a.status === 200);
+  a.stop();
+  await until(() => s.held.size === 0);
+  await wait(60);
+  assert.equal((await locks.query()).held.length, 0);
+});

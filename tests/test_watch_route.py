@@ -133,6 +133,49 @@ def test_a_revoked_key_ends_the_connection(app, server, monkeypatch):  # noqa: F
     assert _parts(reader.text)[0][-1] == {"type": "ended", "status": 200}
 
 
+@pytest.mark.usefixtures("close_coder_sessions")
+def test_a_look_ends_though_news_keeps_coming_and_brings_a_long_history_whole(tmp_path, monkeypatch):
+    coder, proj, owner = _owner(tmp_path, monkeypatch)
+    stop = threading.Event()
+    with TestClient(coder) as client:
+        sid = _start(client, owner, proj, mode="privacy")
+        session = coder.state.coder_sessions.get(sid)
+        for i in range(3000):
+            session._push({"type": "info", "text": f"line {i}"})
+
+        def talk():
+            while not stop.wait(0.02):
+                session._push({"type": "token", "text": "more "})
+
+        talker = threading.Thread(target=talk, daemon=True)
+        talker.start()
+        try:
+            begun = time.monotonic()
+            told = _ask(client, owner, f"coder:{sid}:replay", "live")
+            assert time.monotonic() - begun < 9, "the look did not end"
+        finally:
+            stop.set()
+            talker.join()
+        lines = [e["text"] for e in told[0] if e.get("text", "").startswith("line ")]
+        assert lines == [f"line {i}" for i in range(3000)]
+        assert "replay_done" in [e["type"] for e in told[0]]
+
+
+def test_a_look_waits_for_a_source_that_answers_late(app, monkeypatch):  # noqa: F811
+    from localm.plugins.gui.routes import watch
+    real = watch._follow
+
+    async def late(request, number, *rest):
+        if number == 1:
+            import asyncio
+            await asyncio.sleep(0.5)
+        await real(request, number, *rest)
+
+    monkeypatch.setattr(watch, "_follow", late)
+    with TestClient(app) as client:
+        assert _ask(client, {}, "live", "live")[1][0] == {"type": "started"}
+
+
 def test_every_event_stream_is_followed_or_waits_for_a_place():
     """A GET route of the page's server that answers with an event stream is a source of
     /api/watch or a request that lasts, in app/watch.js."""
