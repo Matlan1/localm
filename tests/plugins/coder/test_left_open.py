@@ -41,8 +41,8 @@ def make(tmp_path, monkeypatch):
         project.mkdir()
         (project / "a.txt").write_text("the total is one\n", encoding="utf-8")
         (project / "b.txt").write_text("first\nsee total here\nlast\n", encoding="utf-8")
-        agent = Agent(_StubBackend(), cwd=project, mode=SessionMode.PRIVACY, auto_approve=True,
-                      self_verify=False, **kwargs)
+        agent = Agent(_StubBackend(), cwd=project, auto_approve=True, self_verify=False,
+                      **{"mode": SessionMode.PRIVACY, **kwargs})
         agent.can_force_tool_calls = lambda: False
         agent.events = []
         agent.on_event = agent.events.append
@@ -77,6 +77,7 @@ def _asked(agent, words="refused together with others and never made") -> list[s
             and words in str(m["content"])]
 
 
+NO_JOB = "no scheduled job was set up"
 NOT_MADE = "refused edits were never made, still with the old text: "
 
 
@@ -176,9 +177,12 @@ def test_a_missing_addition_is_asked_about_and_never_stands_at_the_end(make):
 @pytest.mark.parametrize("facts, notes", [
     (Facts(left=("a.py:1",), left_asked=True), f"\n\n[not finished: {NOT_MADE}a.py:1]"),
     (Facts(left=("a.py:1",), tests_pass=True), f"\n\n[tests pass]\n\n[{NOT_MADE}a.py:1]"),
+    (Facts(left=("a.py:1",), no_job="other"), f"\n\n[not finished: {NOT_MADE}a.py:1; {NO_JOB}]"),
+    (Facts(left=("a.py:1",), no_job="none", cut="stopped"),
+     f"\n\n[the tests did not finish: stopped]\n\n[{NOT_MADE}a.py:1]\n\n[{NO_JOB}]"),
     (Facts(left=("a.py:1",), cut="stopped"), f"\n\n[the tests did not finish: stopped]\n\n[{NOT_MADE}a.py:1]"),
     (Facts(left=tuple(f"{i}.py:1" for i in range(12))), f"\n\n[{NOT_MADE}{'; '.join(f'{i}.py:1' for i in range(10))} and 2 more]"),
-], ids=["asked", "not asked", "tests cut", "twelve files"])
+], ids=["asked", "not asked", "and no job", "and no job, tests cut", "tests cut", "twelve files"])
 def test_the_end_line(facts, notes):
     assert decide(facts).notes() == notes
 
@@ -191,6 +195,28 @@ def test_stop_while_the_question_is_open_ends_as_stopped(make):
         return MAKE_A
     _run(agent, [REFUSED, "Done.", _stop])
     assert len(_asked(agent)) == 1 and agent._run_end.end == "stopped"
+
+
+@pytest.mark.parametrize("replies, last, end, start", [
+    ([MAKE_A, "Done."], "Done.", f"[not finished: {NOT_MADE}b.txt:2; {NO_JOB}]", "Done."),
+    ([MAKE_A, "Done."], "[not needed] [no tool needed] All said.", "", "All said."),
+    ([MAKE_A, "Done."], "[no tool needed] [not needed] All said.", "", "All said."),
+    ([MAKE_A, "It is done."], "[not needed]\n[no tool needed]", "", "It is done."),
+    ([MAKE_A, "Done.", MAKE_B], "[no tool needed] All said.", "", "All said."),
+    ([MAKE_A, "Done."], "[not needed] All said.", f"[{NO_JOB}]", "All said."),
+], ids=["done again", "both markers", "both the other way round", "the markers alone", "made, no job wanted", "only the edits"])
+def test_a_missing_job_stands_in_the_same_question(make, monkeypatch, replies, last, end, start):
+    from localm.plugins.coder.schedules import Schedules
+    monkeypatch.setattr("localm.plugins.lookup.is_available", lambda name: True)
+    agent = make(mode=SessionMode.LOG, schedules=Schedules())
+    answer = _run(agent, [REFUSED, *replies], last=last,
+                  task="Change total to sum in the two files, and check them again every day at 6:00")
+    asked = [str(m["content"]) for m in agent._messages if m["role"] == "user"
+             and ("[unfinished]" in str(m["content"]) or "[not scheduled]" in str(m["content"]))]
+    assert len(asked) == 1 and "\n\n[not scheduled] Nothing is set up yet." in asked[0]
+    assert answer.startswith(start) and "needed]" not in answer
+    assert (end in answer) if end else (NO_JOB not in answer and NOT_MADE not in answer), answer
+    assert agent.last_run_ok is not end.startswith("[not finished")
 
 
 LATE = _call("edit_files", edits=[{"path": "c.txt", "old": "late total", "new": "late sum"}, MISS])

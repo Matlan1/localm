@@ -26,7 +26,7 @@ from ..parser import (
     names_a_tool_as_command, split_response, strip_orphan_closers, strip_tool_calls, unfinished_call,
 )
 from ..tools import ToolResult
-from ..tools.base import FAILED, NOT_RUN, because
+from ..tools.base import DECLINED, FAILED, NOT_RUN, because
 from ..backends.http import CoderServerError, CoderServerLostError
 from localm.inference.backends.base import ContextCapacityExceededError
 from localm.textguard import written_out
@@ -86,8 +86,8 @@ _RE_POLITE_VERB = re.compile(
     r"\s+(?=([a-z]+)\b)", re.IGNORECASE)
 _RE_NO_TOOL_NEEDED = re.compile(r"\s*\[no tool needed\][ \t]*", re.IGNORECASE)
 _RUN_WORDS = frozenset({"run", "rerun", "execute"})
-# "[not needed]" at the start of a line or a sentence, outside a code block.
-_RE_NOT_NEEDED = re.compile(r"(?:^[ \t>]*|(?<=[.!?]) )[*_]*\[(?:file )?not needed\][*_]*[ \t]*",
+# "[not needed]" at the start of a line or a sentence or behind "[no tool needed]", outside a code block.
+_RE_NOT_NEEDED = re.compile(r"(?:^[ \t>]*|(?<=[.!?]) |(?<=\[no tool needed\])[ \t]*)[*_]*\[(?:file )?not needed\][*_]*[ \t]*",
                             re.IGNORECASE | re.MULTILINE)
 _RE_REASONING = re.compile(r"\A\s*<think>.*?</think>\s*", re.DOTALL)
 _RUNNING_WORDS = frozenset({"running", "rerunning", "executing"})
@@ -119,7 +119,7 @@ _MAX_RUN_REQUEST = 400
 # A tag this harness puts at the start of its own re-prompts.
 _RE_HARNESS_TAG = re.compile(
     r"\s*\[(?:no tool call|nothing written|code not written|tool-call format"
-    r"|unfinished|self-verification|unverified code|plan not submitted"
+    r"|unfinished|not scheduled|self-verification|unverified code|plan not submitted"
     r"|not verified|code review)\]", re.IGNORECASE)
 
 
@@ -973,6 +973,7 @@ class _LoopMixin:
         _refused_quotations: list
         _answered_with_example: set
         _typed_now: str
+        _read_outside: bool
         _force_not: frozenset
 
         def _ask_if_request_open(self, refused: str = "") -> bool | None: ...
@@ -1441,7 +1442,7 @@ class _LoopMixin:
                              verify_checked_at=self._write_total(),
                              partial_notice_count=0, partial_notice_cap_announced=False,
                              nocall_escalation=0, nocall_declined=False, tool_calls_made=0,
-                             nocall_response="", code_nudged=False, code_forced=False, code_reminded=0,
+                             nocall_response="", job_asked=False, code_nudged=False, code_forced=False, code_reminded=0,
                              announce_nudged=False, verify_answer="",
                              possible_write=False, announced_step="", acted=False, spoke=False,
                              faults={},   # what is wrong with each reply without a call, by its text
@@ -2987,7 +2988,7 @@ class _LoopMixin:
         # request that needs a tool.
         if self._plan_owed(request, response, st):
             return self._plan_not_submitted(response, interactive, st)
-        offered = st.nocall_escalation >= 1 or st.code_nudged
+        offered = st.nocall_escalation >= 1 or st.code_nudged or st.job_asked
         marker = _RE_NO_TOOL_NEEDED.match(response)
         if marker is not None and (self._change_still_owed(request, st)
                                    or self._tool_demanded(request, st)):
@@ -3004,7 +3005,7 @@ class _LoopMixin:
             # The marker with no answer after it: an imperative request keeps
             # climbing the ladder, anything else is answered by the reply the
             # nudge was sent for.
-            if demands_action(request) and not st.code_nudged:
+            if demands_action(request) and not (st.code_nudged or st.job_asked):
                 declined = None
             else:
                 st.nocall_declined = True
@@ -3203,8 +3204,8 @@ class _LoopMixin:
 
         Four cases:
 
-        * the request asks for something regular, no job was set up, and the reply sends
-          the user to the system's own scheduler: the agent is told once which tool does it;
+        * the request asks for something regular and no job was set up (:meth:`_job_hint`):
+          the agent is told once which tool does it;
         * in a run nobody answers, a short question while a change is still owed:
           the agent is told once to find out for itself, and a second question
           stands as the answer;
@@ -3221,11 +3222,8 @@ class _LoopMixin:
         the final answer when the run ends with the case still open (it is then
         reported as not finished), or ``""``."""
         turns_left = self._task_turns_left() and not self.plan_mode
-        hint = (self.schedules.after_answer(response)
-                if turns_left and getattr(self, "schedules", None) is not None else None)
+        hint = self._job_hint(response, st) if turns_left else ""
         if hint:
-            self._audit.notice("system_scheduler_named",
-                               "the answer sends the user to the system's scheduler")
             self._add_assistant(response)
             self._add_user(hint)
             self._emit("info", text="LocaLM schedules jobs itself - asking the agent to set one up")
@@ -3325,6 +3323,18 @@ class _LoopMixin:
                 return (f'\n\n[not finished: the run ended on "{announced}" and '
                         "that step was never taken]")
         return ""
+
+    def _job_hint(self, response: str, st) -> str:
+        """What the agent is told once when it answers with *response* although the regular work asked
+        for has no job (``schedules.after_answer``), or ""."""
+        schedules = getattr(self, "schedules", None)
+        hint = schedules.after_answer(response, _asks_a_question(response)) if schedules is not None else ""
+        if hint:
+            st.job_asked = True
+            if not _RE_NO_TOOL_NEEDED.fullmatch(response.strip()):
+                st.nocall_response = response
+            self._audit.notice("not_scheduled", "regular work was asked for and no job is set up")
+        return hint or ""
 
     def _change_still_owed(self, request: str, st) -> bool:
         """True when *request* tells the agent to change the project (an
@@ -3659,7 +3669,8 @@ class _LoopMixin:
                      tuple(f for f in tests.weakened() if (self.cwd / f).is_file()),
                      tuple(f for f in self._never_written() if Place(f).key not in self._not_needed),
                      answer, delivered, acted,
-                     in_short(left), any(map(self._was_asked, left)))
+                     in_short(left), any(map(self._was_asked, left)),
+                     self.schedules.missing() if getattr(st, "job_asked", False) and not st.nocall_declined else "")
 
     def _why_not_tested(self, changed: list[str]) -> str:
         """Why the tests are not known to pass, "" when none of the *changed* files
@@ -4455,7 +4466,8 @@ class _LoopMixin:
 
     def _run_left_open_gate(self, response, interactive, st):
         """Asks about everything of :meth:`_left_open` in one message, once per run
-        however much there is, and about no place twice in a task. ``[not needed]`` in a reply after that settles it
+        however much there is, and about no place twice in a task. A missing job
+        (:meth:`_job_hint`) stands in the same message. ``[not needed]`` in a reply after that settles it
         (:func:`without_not_needed`); the marker is taken off, and a final answer that
         was nothing else becomes the answer the question was sent for.
 
@@ -4473,7 +4485,8 @@ class _LoopMixin:
         self._questions.append({p.key for source in left for p in source.places})
         st.left_open_asked, st.answer_before = True, response
         self._add_assistant(response)
-        self._add_user(question(left))
+        job = self._job_hint(st.answer_before, st)
+        self._add_user(question(left) + (f"\n\n{job}" if job else ""))
         msg = f"left open: {', '.join(name for source in left for name in in_short(source.places))}; asking the agent for the rest"
         self._emit("info", text=msg)
         if interactive:
@@ -4873,13 +4886,15 @@ class _LoopMixin:
         unaffected. When the feature is off, every result uses the plain frame.
         """
         TOOL_REGISTRY = _agent.TOOL_REGISTRY  # live: honour a patched agent.TOOL_REGISTRY
-        from ..provenance import build_result_block, is_untrusted_tool, taints_session
+        from ..provenance import build_result_block, is_untrusted_tool, reads_network, taints_session
         if id(call) not in self._answered_with_example:
             self._note_foreign_text(result.output)
-        if taints_session(call.name, TOOL_REGISTRY.get(call.name), result):
+        taints = taints_session(call.name, TOOL_REGISTRY.get(call.name), result)
+        if taints or (result.outcome not in (NOT_RUN, DECLINED) and reads_network(call.name, call.args)):
             agent = self
             while agent is not None:
-                agent._untrusted_in_context = True
+                agent._untrusted_in_context = taints or agent._untrusted_in_context
+                agent._read_outside = True
                 agent = getattr(agent, "parent", None)
         if not getattr(self, "_untrusted_provenance", True):
             block = result.to_xml(call.name)

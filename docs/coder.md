@@ -625,7 +625,7 @@ someone who uses your server with a key that has the `coder` scope but not `code
 | `search_files` | Find files by name pattern | no | yes |
 | `grep` | Search file contents with a regular expression | no | yes |
 | `outline_file` | List the classes and functions of a file | no | yes |
-| `find_references` | Find where a function is called (best effort) | no | yes |
+| `find_references` | Find every place that calls or uses a function, method or class | no | yes |
 | `read_output` | Read back a tool result that was too long to show | no | yes |
 | `git_status` | Git status | no | yes |
 | `git_diff` | Unstaged or staged changes | no | yes |
@@ -643,7 +643,7 @@ someone who uses your server with a key that has the `coder` scope but not `code
 | `run_shell_background` | Start a background job | yes | no |
 | `check_shell_job` | State, addresses and output of a background job | no | no |
 | `kill_shell_job` | Stop a background job or sub-agent | yes | no |
-| `schedule_job` | Set up a [scheduled job](jobs.md#jobs-the-coder-sets-up) that is off until you turn it on | no | no |
+| `schedule_job` | Set up a [scheduled job](jobs.md#jobs-the-coder-sets-up). It waits until you turn it on, or starts as you [chose](jobs.md#how-much-the-coder-may-schedule-on-its-own) | no | no |
 | `run_tests` | Run the project's tests | yes | no |
 | `git_commit` | Commit files, or every change including new files | yes | no |
 | `git_create_branch` | Create a branch | yes | no |

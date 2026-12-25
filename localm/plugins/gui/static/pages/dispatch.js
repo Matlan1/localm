@@ -5,6 +5,7 @@
 "use strict";
 
 // --- ES module imports ---
+import { showFolderAnswer } from "../app/schedule-answers.js";
 import { foldShownRuns, populateSetupModels, readScheduleCards, refreshDormant, revealOldestPending } from "../app/coder.js";
 import { $, authHeaders } from "../app/helpers.js";
 import { refreshPerfEstimate, refreshPluginCommands } from "../app/settings-perf.js";
@@ -28,7 +29,7 @@ window.onViewShown = (name) => {
   // hints pick up a plugin toggled from the CLI or another tab.
   if (name === "chat" || name === "coder") refreshPluginCommands();
   // refreshDormant runs on ARRIVAL, not only when the directory field changes.
-  if (name === "coder") { populateSetupModels(); presetCoderMode(); refreshDormant(); foldShownRuns(); revealOldestPending(false); readScheduleCards(); }
+  if (name === "coder") { populateSetupModels(); presetCoderMode(); refreshDormant(); foldShownRuns(); revealOldestPending(false); readScheduleCards(); showFolderAnswer(($("setup-cwd")?.value || "").trim()); }
   if (name === "models") refreshModelsPage();
   if (name === "images") { refreshImageHistory(); refreshWorkflowPanel("image"); warmComfyStatus(); }
   if (name === "music") { refreshMusicHistory(); refreshWorkflowPanel("music"); warmComfyStatus(); }

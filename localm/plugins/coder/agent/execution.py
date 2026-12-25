@@ -57,7 +57,7 @@ from .constants import (
     _CODE_EXTS, _GLOBAL_ERROR_ABORT, _MAX_SHELL_SCOPE_FLAGS,
     _MCP_SCOPE_PATH_ARGS, _MUTATING_TOOLS, _NETWORK_TOOLS, _PARENT_AGENT_TOOLS,
     _BROWSER_TOOLS, _PATCH_MODE_ELIGIBLE_TOOLS, _PATCH_MODE_REFUSED_TOOLS,
-    _PATCH_OVERLAY_READ_TOOLS, _PROJECT_MAP_TOOLS,
+    _PATCH_OVERLAY_READ_TOOLS,
     _RESTRICTED_PATH_WRITE_TOOLS, _SCOPE_PATH_ARGS,
     _SCOPED_TOOLS, _SHELL_COMMAND_ARGS, _SHELL_DECLARED_PATH_ARGS,
     _SHELL_EXEC_TOOLS, _SHELL_GUARDED_TOOLS, _SKILL_STATE_TOOLS,
@@ -1899,13 +1899,11 @@ class _ExecutionMixin:
         if call.name in _PARENT_AGENT_TOOLS:
             args["_parent_agent"] = self
         # The task-list tools operate on THIS session's state (tools/tasks.py),
-        # use_skill arms this session's active-skill restriction (skills.py), and
-        # find_references reads this session's live ProjectMap (tools/references.py),
+        # use_skill arms this session's active-skill restriction (skills.py),
         # and search_tools activates tools on this session (tools/toolsearch.py).
         # Injected after the copy, so a model-supplied "_session" cannot win and
         # choose its own restriction.
         if call.name in _TODO_TOOLS or call.name in _SKILL_STATE_TOOLS \
-                or call.name in _PROJECT_MAP_TOOLS \
                 or call.name in _BROWSER_TOOLS \
                 or call.name in ("search_tools", "schedule_job"):
             args["_session"] = self
@@ -1919,6 +1917,9 @@ class _ExecutionMixin:
         # it they get None.
         if call.name in _PATCH_OVERLAY_READ_TOOLS:
             args["_overlay"] = self._patch_overlay if self.patch_mode else None
+        # A restricted session searches only the files of its scope.
+        if call.name == "find_references":
+            args["_allowed"] = self._scope_allows if self.scope else None
         # The interaction tools prompt this session's user (tools/interact.py).
         # Injected after the copy, so a model-supplied "_session" or
         # "_interactive" cannot win.
@@ -2022,7 +2023,9 @@ class _ExecutionMixin:
 
         self._post_tool_success(call, result, snapshots)
 
-        if self.schedules and result.ok and call.name in _MUTATING_TOOLS - {"run_shell"}:
+        if self.schedules and result.ok and call.name in _SHELL_GUARDED_TOOLS:
+            self.schedules.ran(call.args.get("command"))
+        elif self.schedules and result.ok and call.name in _MUTATING_TOOLS:
             hint = self.schedules.beside_file(_written_text(call.args))
             if hint:
                 self._audit.notice("system_scheduler_in_file", hint)
@@ -2162,6 +2165,7 @@ class _ExecutionMixin:
         result = ToolResult.error(err_msg)
         if summary == REJECTED_SUMMARY:
             result = self._track_tool_failure(call, result, rejected=True)
+        result.outcome = outcome
         if interactive:
             print_tool_result(call.name, result, verbose=False)
         self._step_ended(call, outcome, summary, because(code))

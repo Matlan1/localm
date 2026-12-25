@@ -57,6 +57,8 @@ for (const [name, end, tests, expected] of [
     "warning | Task finished, tests pass, edits never made: b.py:2"],
   ["red and refused edits", "tests fail", { red: [red(["test_add"])], left: ["b.py:2"] },
     "close | Tests fail: test_add, edits never made: b.py:2"],
+  ["regular work without a job", "finished", { no_job: true }, "warning | Task finished, no scheduled job was set up"],
+  ["the same after another way was tried", "not finished", { no_job: true }, "warning | Task ended, no scheduled job was set up"],
   ["no word about tests", "finished", undefined, " | Task finished"],
 ]) {
   test(`the finish line: ${name}`, () => assert.equal(line(end, tests), `${expected} | changed: calc.py · ${END}`));

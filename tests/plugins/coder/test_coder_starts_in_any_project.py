@@ -19,7 +19,7 @@ import pytest
 
 from localm.audit import SessionMode
 from localm.plugins.coder import indexer
-from localm.plugins.coder.indexer import ProjectMap, _extract_call_sites, _extract_symbols
+from localm.plugins.coder.indexer import ProjectMap, _extract_symbols
 
 RUST = b"pub fn add(a: i32, b: i32) -> i32 { a + b }\nfn main() { add(1, 2); }\n"
 ODD = "caf\udce9"     # the byte E9 in a file name, as Python reads it on Linux
@@ -171,9 +171,8 @@ def test_a_map_saved_by_an_earlier_version_is_not_used(tmp_path, version):
     "pub(crate) fn run() {}", "pub(in crate::a) fn run() {}", "const fn run() {}",
     "pub unsafe fn run() {}", 'pub unsafe extern "C" fn run() {}', "extern fn run() {}",
 ])
-def test_every_form_of_a_rust_function_is_a_definition_and_no_call(line):
+def test_every_form_of_a_rust_function_is_a_definition(line):
     assert _extract_symbols(line + "\n", "rust") == ["run"]
-    assert _extract_call_sites(line + "\n    run();\n", "rust") == [("run", 2)]
 
 
 @pytest.mark.parametrize("word", ["async", "const", "unsafe", "extern"])

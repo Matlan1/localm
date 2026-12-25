@@ -11,10 +11,9 @@ from __future__ import annotations
 import re
 import struct
 from pathlib import Path
+from typing import Optional
 
-_ELF_MAGIC = b"\x7fELF"
-_ELFCLASS64 = 2
-_ELFDATA2LSB = 1
+_ELF64_LSB = b"\x7fELF\x02\x01"
 _SHT_DYNAMIC = 6
 _DT_NULL = 0
 _DT_NEEDED = 1
@@ -26,19 +25,37 @@ _SYSTEM_FOLDERS = ("/usr/lib64", "/usr/lib/x86_64-linux-gnu", "/usr/lib")
 
 
 def glibcxx(path: Path) -> tuple:
-    """The newest GLIBCXX version the file at *path* names, as a tuple: for libstdc++ the
-    newest it has, for another library the newest it needs. () for none, or a file that
-    cannot be read."""
+    """The newest GLIBCXX version the file at *path* names to the loader, as a tuple: for
+    libstdc++ the newest it has, for another library the newest it needs. In a file without a
+    dynamic section the newest anywhere in it. () for none, or a file that cannot be read."""
     try:
-        found = re.findall(rb"GLIBCXX_(\d+(?:\.\d+)+)", path.read_bytes())
+        data = path.read_bytes()
     except OSError:
         return ()
+    _, _, start, size = _dynamic_tables(data) or (0, 0, 0, len(data))
+    found = re.findall(rb"GLIBCXX_(\d+(?:\.\d+)+)", data[start:start + size])
     return max((tuple(map(int, v.split(b"."))) for v in found), default=())
 
 
 def system_glibcxx() -> tuple:
     """:func:`glibcxx` of the system's libstdc++, () when it is not in the usual folders."""
     return next((v for d in _SYSTEM_FOLDERS if (v := glibcxx(Path(d) / "libstdc++.so.6"))), ())
+
+
+def _dynamic_tables(data: bytes) -> Optional[tuple]:
+    """``(offset, size, offset, size)`` of the dynamic section of the 64-bit little-endian ELF
+    file *data* and of the string table it links to; None for any other file."""
+    if len(data) < 64 or data[:6] != _ELF64_LSB:
+        return None
+    start, = struct.unpack_from("<Q", data, 0x28)
+    size, count = struct.unpack_from("<HH", data, 0x3A)
+    sections = (struct.unpack_from("<IIQQQQI", data, start + i * size) for i in range(count))
+    try:
+        dynamic = next(s for s in sections if s[1] == _SHT_DYNAMIC)
+        strings = struct.unpack_from("<IIQQQQI", data, start + dynamic[6] * size)
+        return (*dynamic[4:6], *strings[4:6])
+    except (struct.error, OverflowError, StopIteration):
+        return None
 
 
 def needed_libraries(path: Path) -> list[str]:
@@ -60,47 +77,10 @@ def needed_libraries(path: Path) -> list[str]:
         data = path.read_bytes()
     except OSError:
         return []
-    if len(data) < 64 or data[:4] != _ELF_MAGIC:
+    tables = _dynamic_tables(data)
+    if tables is None:
         return []
-    if data[4] != _ELFCLASS64 or data[5] != _ELFDATA2LSB:
-        return []
-
-    try:
-        e_shoff, = struct.unpack_from("<Q", data, 0x28)
-        e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", data, 0x3A)
-    except struct.error:
-        return []
-    if not e_shoff or not e_shnum or not e_shentsize:
-        return []
-
-    def section(i: int):
-        off = e_shoff + i * e_shentsize
-        if off + 0x40 > len(data):
-            return None
-        sh_type, = struct.unpack_from("<I", data, off + 0x04)
-        sh_offset, sh_size = struct.unpack_from("<QQ", data, off + 0x18)
-        sh_link, = struct.unpack_from("<I", data, off + 0x28)
-        return sh_type, sh_offset, sh_size, sh_link
-
-    dynamic = None
-    dyn_link = None
-    for i in range(e_shnum):
-        s = section(i)
-        if s is None:
-            return []
-        sh_type, sh_offset, sh_size, sh_link = s
-        if sh_type == _SHT_DYNAMIC:
-            dynamic = (sh_offset, sh_size)
-            dyn_link = sh_link
-            break
-    if dynamic is None or dyn_link is None:
-        return []
-    strtab_section = section(dyn_link)
-    if strtab_section is None:
-        return []
-    _, strtab_off, strtab_size, _ = strtab_section
-
-    d_off, d_size = dynamic
+    d_off, d_size, strtab_off, strtab_size = tables
     entry_size = 16  # Elf64_Dyn: Sxword d_tag; union { Xword d_val; Addr d_ptr; }
     needed_offsets = []
     pos = d_off

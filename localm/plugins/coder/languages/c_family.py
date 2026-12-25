@@ -13,7 +13,6 @@ _OUTLINE = (
                  rf"({IDENT}(?:::~?{IDENT})*)\s*\([^;]*$"),
 )
 _TOOLS = ("cmake", "meson", "make")
-_WITHOUT = {"definition_line": "the general one is used"}
 
 C = Language(
     name="c", shown="C", endings=(".c", ".h"),
@@ -23,7 +22,7 @@ C = Language(
     helping_files=("Makefile", "makefile", "GNUmakefile", "compile_commands.json"),
     module_of={"CMakeLists.txt": ("CMakeLists.txt",)},
     version_program=(("--version",), r"(?:gcc|clang|cc|GCC)[^\n]*?(\d+\.\d+(?:\.\d+)?)"),
-    outline=_OUTLINE, folders=("build",), test_tools=_TOOLS, without=_WITHOUT,
+    outline=_OUTLINE, folders=("build",), test_tools=_TOOLS,
 )
 
 _CPP_FILES = (".cpp", ".cc", ".cxx", ".hpp", ".hh", ".hxx")
@@ -34,7 +33,7 @@ CPP = Language(
     grammar="cpp", lexer=_LEXER,
     version_program=(("--version",), r"(?:g\+\+|clang|c\+\+|GCC)[^\n]*?(\d+\.\d+(?:\.\d+)?)"),
     outline=_OUTLINE, test_tools=_TOOLS,
-    without={**_WITHOUT, "project_files": "shares C's build files"},
+    without={"project_files": "shares C's build files"},
 )
 
 LANGUAGES = (C, CPP)

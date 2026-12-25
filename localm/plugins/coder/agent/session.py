@@ -207,15 +207,24 @@ class _SessionMixin:
         def get_todos(self) -> list[dict]: ...
         def set_todos(self, todos: list[dict]) -> None: ...
 
+        _read_outside: bool
+
         @property
         def _checkpoint_path(self) -> Path: ...
 
         @property
         def tool_format(self) -> Any: ...
 
+    def _keeps_something(self) -> bool:
+        """Whether something of the conversation outlives :meth:`reset`: the task list, or
+        a background job whose output can still be read."""
+        from ..background import get_registry
+        return bool(self.get_todos() or get_registry().list_status(owner=getattr(self, "job_owner", None)))
+
     def reset(self) -> None:
         """Clear conversation history. Allows answered with "a" end with it."""
         self._messages = []
+        self._read_outside = self._read_outside and self._keeps_something()
         self._session_allowed = set()
         store = getattr(self, "_spill_store", None)
         if store is not None:

@@ -229,6 +229,13 @@ class ProjectTargetRequest(BaseModel):
     path: str
 
 
+class ScheduleChoiceRequest(BaseModel):
+    """The answer for the coder's jobs in *folder*: ``ask``, ``risky`` or ``start``, or
+    None to use the general one."""
+    folder: str
+    choice: Optional[str] = None
+
+
 class SetModelRequest(BaseModel):
     model: str
     # Proceed with a model switch that answered 409 confirm_required.
@@ -2134,6 +2141,84 @@ async def coder_project_delete(request: Request, req: ProjectTargetRequest):
                 "forgotten": forgotten}
 
     return await _saved_session_op(_remove, "Could not remove the project")
+
+
+# ------------------------------------------------------------------ #
+#  How much the coder may schedule on its own                         #
+# ------------------------------------------------------------------ #
+
+def _coders_jobs_on() -> list:
+    """The ids of the owner's jobs that the coder set up and that are on."""
+    from localm.plugins.coder.schedules import jobs_active
+    if not jobs_active():
+        return []
+    from localm.plugins.lookup import plugin_api
+    return [j.id for j in plugin_api("jobs", "store").JobStore().list()
+            if j.by_coder and j.enabled and j.owner is None]
+
+
+def _schedule_choices() -> dict:
+    from localm.plugins.coder import schedule_choices
+    from localm.plugins.coder.schedules import jobs_active
+    return {"general": schedule_choices.general(), "folders": schedule_choices.folders(),
+            "on": len(_coders_jobs_on()), "jobs": jobs_active()}
+
+
+@_owner_router.get("/api/coder/schedule-choices", dependencies=[_owner_only(403, "Owner only")])
+async def coder_schedule_choices(folder: str = ""):
+    """Whether the coder's jobs wait: ``general`` (the setting) and ``folders`` with
+    their own answer, each None when it cannot be read; ``on``: how many of the
+    owner's jobs that the coder set up are on; ``jobs``: whether the Jobs plugin is.
+    With *folder* also ``answer``, the one that counts for it, and ``without``, the one
+    that would without its own."""
+    from localm.plugins.coder import schedule_choices
+    path = _local_path(folder, "folder") if folder else None
+    return await _saved_session_op(lambda: {
+        **_schedule_choices(), **({"answer": schedule_choices.answer(path),
+            "without": schedule_choices.answer(path, own=False)} if path else {})},
+        "Could not read the answers")
+
+
+@_owner_router.put("/api/coder/schedule-choices", dependencies=[_owner_only(403, "Owner only")])
+async def coder_schedule_choose(req: ScheduleChoiceRequest):
+    """Keep a folder's own answer, or drop it."""
+    from localm.plugins.coder import schedule_choices
+    folder = _local_path(req.folder, "folder")
+
+    def _choose():
+        try:
+            schedule_choices.choose(folder, req.choice)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        return _schedule_choices()
+
+    return await _saved_session_op(_choose, "Could not save the answer")
+
+
+@_owner_router.post("/api/coder/schedule-choices/discard", dependencies=[_owner_only(403, "Owner only")])
+async def coder_schedules_discard():
+    """Empty the file with the folders' answers when it cannot be read."""
+    def _discard():
+        from localm.plugins.coder import schedule_choices
+        schedule_choices.discard_unreadable()
+        return _schedule_choices()
+
+    return await _saved_session_op(_discard, "Could not discard the answers")
+
+
+@_owner_router.post("/api/coder/schedule-choices/turn-off", dependencies=[_owner_only(403, "Owner only")])
+async def coder_schedules_turn_off():
+    """Turn off the owner's jobs that the coder set up."""
+    def _turn_off():
+        from localm.plugins.lookup import plugin_api
+        for job_id in _coders_jobs_on():
+            try:
+                plugin_api("jobs", "store").JobStore().update(job_id, enabled=False)
+            except KeyError:
+                continue        # removed meanwhile
+        return _schedule_choices()
+
+    return await _saved_session_op(_turn_off, "Could not turn the jobs off")
 
 
 # ------------------------------------------------------------------ #

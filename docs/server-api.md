@@ -1123,7 +1123,7 @@ These settings widen a trust boundary. Only the owner sees and changes them:
 | Network | `net_mode`, `net_allow`, `net_deny`, `net_allow_private`, `net_allow_model_downloads`, `net_search_url`, `web_search_services`, `credential_redirects`, `allow_network_drives` |
 | Privacy | `mode`, `chat_mode`, `coder_mode`, `privacy_keep`, `keep_diagnostics`, `memory_recall_in_privacy`, `memory_recall_in_privacy_chat`, `memory_recall_in_privacy_coder`, `temp_location` |
 | Models | `hf_trust_remote_code`, `embedding_model`, `spec_draft_model`, `binary_dir`, `llama_runtime_pin`, `llama_runtime_history` |
-| Coder | `coder_reviewer`, `coder_reviewer_model`, `coder_anthropic_model`, `coder_openai_model`, `coder_unattended_network`, `coder_untrusted_provenance`, `coder_background_servers`, `coder_background_jobs_per_run`, `coder_background_jobs_per_server` |
+| Coder | `coder_reviewer`, `coder_reviewer_model`, `coder_anthropic_model`, `coder_openai_model`, `coder_unattended_network`, `coder_untrusted_provenance`, `coder_background_servers`, `coder_schedules`, `coder_background_jobs_per_run`, `coder_background_jobs_per_server` |
 | Browser | `browser_enabled`, `browser_engine`, `browser_allow`, `browser_deny`, `browser_custom_domain_rules` |
 | Knowledge | `rag_allowed_roots`, `rag_denied_roots`, `rag_indexing_mode` |
 | ComfyUI | `comfy_api_url`, `comfy_launch_cmd`, `comfy_workdir`, `comfy_output_dir` |
@@ -1767,6 +1767,19 @@ For the owner and `coder:full`.
 | `GET /languages?cwd=PATH` | The languages found in a project, and the Python versions installed |
 | `POST /languages/probe` | Runs a compiler or interpreter to read its version: `language`, `path` |
 | `POST /languages/install-python` | Installs a Python version: `version`. Owner. |
+
+### How much the coder may schedule on its own
+
+For the owner; others get `403`. The answer for everything is the setting `coder_schedules`.
+
+| Route | What it does |
+|---|---|
+| `GET /api/coder/schedule-choices` | `general` (`ask`, `risky` or `start`), `folders` with their own answer (`folder`, `choice`, and `state`: `ok`, `missing` or `replaced`), `on`: how many jobs the coder set up are on, and `jobs`: whether the Jobs plugin is on. `null` where an answer cannot be read. With `?folder=PATH` also `answer`, the one that counts for that folder, and `without`, the one that would without its own |
+| `PUT /api/coder/schedule-choices` | Keeps the answer of one folder: `folder`, `choice`. Without `choice` the folder uses the general one again |
+| `POST /api/coder/schedule-choices/discard` | Empties the folders' answers when they cannot be read |
+| `POST /api/coder/schedule-choices/turn-off` | Turns off the jobs the coder set up |
+
+Each answers with the same fields. The coder decides by them when it sets up a job; a change does not touch jobs that are there.
 
 ### Hooks and tool servers of a project
 
