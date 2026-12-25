@@ -266,7 +266,10 @@ def test_the_start_option_and_a_goal_exclude_each_other():
 #  "Run the tests"                                                             #
 # --------------------------------------------------------------------------- #
 
-def _left_out(folder, change=_write(_RIGHT)):
+_FIXED = _write(_RIGHT)
+
+
+def _left_out(folder, change=_FIXED):
     backend = _Backend([_xml("read_file", path="calc.py"), change, *["Done."] * 3])
     agent = _agent(_project(folder), backend)
     agent.run_task(_NO_TESTS)
