@@ -395,6 +395,14 @@ def test_which_edit_a_made_one_stands_for(tmp_path, made, still):
     assert len(kept) == 1 and len(left_open.without_made(tmp_path, kept, [made])) == still
 
 
+def test_one_of_two_equal_places_changed_in_a_file_written_whole_is_only_asked_about(tmp_path):
+    (tmp_path / "m.txt").write_text("a = total\nb = 1\na = total\n", encoding="utf-8")
+    kept = refused_edits(tmp_path, [{"path": "m.txt", "old": "a = total", "new": "a = sum"}, X])
+    assert [(p.line, p.sure) for p in open_places(tmp_path, kept)] == [(1, True)]
+    (tmp_path / "m.txt").write_text("a = sum\nb = 1\na = total\n", encoding="utf-8")
+    assert [(p.line, p.sure) for p in open_places(tmp_path, kept)] == [(3, False)]
+
+
 def test_a_line_that_is_there_twice_counts_as_made_once_one_is(tmp_path):
     (tmp_path / "m.py").write_text("a = total\nb = 1\na = total\n", encoding="utf-8")
     edit = {"path": "m.py", "old": "a = total", "new": "a = subtotal"}
