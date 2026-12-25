@@ -484,7 +484,7 @@ def _check_runtime_matches_release(build) -> None:
         console.print(f"  {_WARN_SYM}  kept the {escape(str(backend))} runtime {escape(build)}: "
                       f"this release's {escape(str(target))} "
                       f"{'was not installed' if kept['why'] in updater_runtime.AWAY else 'did not work here'} "
-                      f"({escape(updater_runtime.AWAY.get(kept['why'], kept['why']).split(';')[0])})")
+                      f"({escape(updater_runtime.AWAY.get(kept['why'], str(kept['why'])).split(';')[0])})")
         console.print(f"     [dim]to try it again: {escape(fix)}[/dim]")
         return
     if pending is not None:
