@@ -6,8 +6,8 @@ With invented cards; that the engine really passes over a hidden card is not sho
 from __future__ import annotations
 
 import ast
-import inspect
 import os
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -53,7 +53,7 @@ def _registry(readings, order):
 
 @pytest.fixture(autouse=True)
 def _own_environment(monkeypatch):
-    for name in (*card_code._VISIBILITY, "LOCALM_CARDS_FOR_GGUF", "LOCALM_CARDS_FOR_PICTURES"):
+    for name in (*card_code._VISIBLE["nvidia"], *card_code._VISIBLE["amd"], "LOCALM_CARDS_FOR_GGUF", "LOCALM_CARDS_FOR_PICTURES"):
         monkeypatch.setenv(name, "")
         monkeypatch.delenv(name)
     discover._LLAMA_SLOTS_CACHE.clear()
@@ -135,14 +135,26 @@ def test_numbers_in_an_unknown_order_stay_and_are_named(pc, monkeypatch):
     assert _visible(folder) == "0,1"
     assert card_code.unfit_cards(card_family.engine(folder)) == []
     note = discover.left_out_note()
-    assert "GTX 1080" in note and "CUDA_VISIBLE_DEVICES" in note
+    assert "GTX 1080. It may be in use" in note and "CUDA_VISIBLE_DEVICES" in note
 
 
-def test_a_process_that_hides_every_card_is_left_alone(pc, monkeypatch):
+@pytest.mark.parametrize("value", ["0", "GPU-b1", "-1", ""])
+def test_a_person_who_shows_one_card_or_none_is_told_nothing(pc, monkeypatch, value):
     folder = pc(NEW, OLD)
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "-1")
-    assert _visible(folder) == "-1"
-    assert pc.asked == []
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", value)
+    assert discover.left_out_note() == ""
+    assert _visible(folder) == value
+    assert pc.asked == ([] if value == "-1" else [1])
+
+
+@pytest.mark.parametrize("name", ["HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"])
+def test_a_variable_of_the_other_maker_changes_neither_the_plan_nor_the_start(pc, monkeypatch, name):
+    folder = pc(NEW, OLD)
+    monkeypatch.setenv(name, "-1")
+    engine = card_family.engine(folder)
+    assert [c.bus for c in card_code.unfit_cards(engine, ask=True)] == [0x20]
+    assert _visible(folder) == "GPU-a0"
+    assert os.environ[name] == "-1"
 
 
 @pytest.mark.parametrize("cards, kw", [
@@ -181,10 +193,46 @@ def test_the_answer_goes_with_the_processes_started_until_it_is_asked_anew(pc):
     assert len(card_code.unfit_cards(engine)) == 1
     assert _visible(folder) == "GPU-a0" and len(pc.asked) == 1
     assert card_code.unfit_cards(engine) == []                         # it sees one card now
-    del os.environ["CUDA_VISIBLE_DEVICES"]
-    pc(OSError("the driver does not answer"))
+
+
+def test_a_new_reading_replaces_the_answer_only_when_it_is_there(pc, monkeypatch):
+    engine = card_family.engine(pc(NEW, OLD))
+    assert len(card_code.unfit_cards(engine, ask=True)) == 1
+    read, during = card_code._nvidia_cards, []
+
+    def slowly():
+        during.append(len(card_code.unfit_cards(engine)))
+        return read()
+    monkeypatch.setattr(card_code, "_nvidia_cards", slowly)
+    card_code.unfit_cards(engine, ask=True)
+    assert during == [1]
+
+
+def test_a_failed_reading_is_not_repeated_by_the_engine_but_by_the_next_load(pc):
+    engine = card_family.engine(pc(OSError("the driver does not answer")))
     assert card_code.unfit_cards(engine, ask=True) == []
-    assert card_code.unfit_cards(engine) == []
+    card_code.hide_unfit_cards(engine)
+    assert len(pc.asked) == 1 and "CUDA_VISIBLE_DEVICES" not in os.environ
+    pc(NEW, OLD)
+    assert len(card_code.unfit_cards(engine, ask=True)) == 1
+
+
+@pytest.mark.parametrize("cards, level", [
+    ((NEW,), "DEBUG"), ((FileNotFoundError("nvml.dll"),), "DEBUG"),
+    ((OSError("nvmlInit_v2 returned 15"),), "WARNING"), ((NEW, OLD), "INFO")])
+def test_a_pc_with_one_card_or_without_nvml_gets_no_line_at_every_load(pc, caplog, cards, level):
+    engine = card_family.engine(pc(*cards))
+    with caplog.at_level("DEBUG", logger="localm"):
+        card_code.unfit_cards(engine, ask=True)
+    assert [r.levelname for r in caplog.records if "cards for GGUF" in r.getMessage()] == [level]
+
+
+def test_a_pc_without_nvml_is_told_apart_from_one_that_does_not_answer(monkeypatch):
+    def missing(name):
+        raise OSError(f"{name}: cannot open shared object file")
+    monkeypatch.setattr(card_code.ctypes, "CDLL", missing)
+    with pytest.raises(FileNotFoundError):
+        card_code._nvidia_cards()
 
 
 def test_nvml_gives_name_chip_bus_and_uuid_of_every_card_in_the_order_of_the_bus(monkeypatch):
@@ -235,10 +283,10 @@ def amd(monkeypatch, tmp_path):
     has code for gfx1201. Returns the runtime folder; ``amd.started`` counts the children."""
     started = []
 
-    def make(*lines, separate=2):
+    def make(*lines, separate=("card at 03", "card at 0c")):
         (tmp_path / sl._BACKEND_MARKER).write_text("hip b1 for=gfx120x\n", encoding="utf-8")
         (tmp_path / "libggml-hip.so").write_bytes(b"--gfx1201\0--gfx1200\0")
-        monkeypatch.setattr(card_code, "_separate_amd_cards", lambda: separate)
+        monkeypatch.setattr(card_code, "_separate_amd_cards", lambda: list(separate))
 
         def run(argv, **_kw):
             started.append(argv)
@@ -267,8 +315,40 @@ def test_an_old_amd_card_is_hidden_by_number(amd, monkeypatch, person, shown):
 
 
 def test_one_amd_card_beside_graphics_in_the_processor_starts_no_child(amd):
-    card_code.hide_unfit_cards(card_family.engine(amd(AMD_NEW, INSIDE, separate=1)))
+    card_code.hide_unfit_cards(card_family.engine(amd(AMD_NEW, INSIDE, separate=["card at 03"])))
     assert amd.started == [] and "HIP_VISIBLE_DEVICES" not in os.environ
+
+
+def test_the_same_amd_cards_are_asked_once_and_others_anew(amd):
+    engine = card_family.engine(amd(AMD_NEW, AMD_OLD))
+    for _load_number in range(3):
+        assert len(card_code.unfit_cards(engine, ask=True)) == 1
+    assert len(amd.started) == 1
+    amd(AMD_NEW, "1 0d 0 gfx1200 AMD Radeon RX 9060", separate=("card at 03", "card at 0d"))
+    assert card_code.unfit_cards(engine, ask=True) == [] and len(amd.started) == 2
+
+
+def test_amd_cards_that_could_not_be_read_are_asked_again_by_the_next_load_only(amd):
+    engine = card_family.engine(amd(AMD_NEW, "1 0c 0 ? AMD Radeon VII"))
+    card_code.unfit_cards(engine, ask=True)
+    card_code.hide_unfit_cards(engine)
+    assert len(amd.started) == 1
+    card_code.unfit_cards(engine, ask=True)
+    assert len(amd.started) == 2
+
+
+def test_the_separate_amd_cards_are_told_apart(monkeypatch):
+    monkeypatch.setattr(card_code.gpu_usage, "_dxgi_adapters", lambda group, with_luid=False: [
+        (0, 0, 0, "AMD Radeon RX 9070 XT", "0x0_0x1"), (0, 0, 0, "AMD Radeon RX 9070 XT", "0x0_0x2"),
+        (0, 0, 0, "AMD Radeon(TM) Graphics", "0x0_0x3"), (0, 0, 0, "NVIDIA GeForce RTX 4070", "0x0_0x4")])
+    monkeypatch.setattr(card_code.linux_gpus, "read_cards", lambda **_kw: [
+        SimpleNamespace(vendor=0x1002, integrated=None, address="0000:03:00.0", device_id=1),
+        SimpleNamespace(vendor=0x1002, integrated=None, address="0000:0c:00.0", device_id=1),
+        SimpleNamespace(vendor=0x1002, integrated=True, address="0000:7a:00.0", device_id=2),
+        SimpleNamespace(vendor=0x10de, integrated=None, address="0000:41:00.0", device_id=3)])
+    for system in ("win32", "linux"):
+        monkeypatch.setattr(card_code, "sys", SimpleNamespace(platform=system))
+        assert len(set(card_code._separate_amd_cards())) == 2, system
 
 
 @pytest.mark.parametrize("line", ["1 0c 0 ? AMD Radeon VII", "1 ? 0 gfx906 AMD Radeon VII"])
@@ -405,7 +485,10 @@ def test_memory_is_counted_without_the_old_card_and_pytorch_keeps_it(pc):
         split = dict(cfg, gpu_split_indices=[0, 1, 2])
         both = discover.vram_capacity(split, combined_only=True)
         assert (both["free"], both["devices"]) == (30 * GIB, 2)
-        assert discover.vram_capacity(cfg)["free"] == 38 * GIB
+        # A HuggingFace model with this main GPU loads on it.
+        on_old = dict(cfg, main_gpu_index=0)
+        with mock.patch("localm.config.load_config", return_value=on_old):
+            assert discover.vram_capacity(on_old)["free"] == 8 * GIB
         assert discover.resolve_preferred_device(dict(cfg, main_gpu_index=0)) == 0
     assert discover._llama_visible_torch_devices(readings) == readings
     assert "CUDA_VISIBLE_DEVICES" not in os.environ
@@ -434,24 +517,116 @@ def test_a_load_names_the_old_card_the_settings_chose(pc, tmp_path, saved, said,
     assert len(pc.asked) == 1
 
 
-#: The functions of ``discover`` that read the saved settings as they are: for PyTorch,
-#: ComfyUI and labels, or in the worker, whose reading has its own numbers.
-_AS_SAVED = {
+@pytest.mark.parametrize("cards, order, saved, gets", [
+    ((OLD, NEW), [1], {"gpu_split_indices": [0, 1], "main_gpu_index": 0}, {0: 1.0}),
+    ((OLD, NEW, NEWER), [1, 2], {"gpu_split_indices": [0, 2], "main_gpu_index": 0}, {1: 1.0}),
+    ((OLD, NEW), [1], {"gpu_split_indices": [0], "main_gpu_index": None}, {}),
+    ((OLD, NEW), [1], {"gpu_split_indices": None, "main_gpu_index": 0}, {}),
+    ((OLD, NEW, NEWER), [1, 2], {"gpu_split_indices": [0, 1, 2], "main_gpu_index": 0},
+     {0: 0.5, 1: 0.5})])
+def test_the_search_model_gets_a_split_and_a_main_card_without_the_old_one(
+        pc, monkeypatch, tmp_path, cards, order, saved, gets):
+    from localm.inference.embedder import IsolatedEmbedder
+    pc(*cards)
+    captured, checked = {}, []
+
+    class Runner:
+        def spawn_and_load(self, params, timeout=None):
+            captured.update(params)
+            return {"dim": 768, "n_ctx": 512}
+    monkeypatch.setattr("localm.inference._embedder_runner.EmbedderRunner", Runner)
+    monkeypatch.setattr(IsolatedEmbedder, "_check_vram", lambda self: checked.append(1))
+    model = tmp_path / "embed.gguf"
+    model.write_bytes(b"\0" * (2 * 1024 * 1024))
+    readings = _readings(*cards)
+    with _box(readings, _registry(readings, order)), \
+            mock.patch("localm.config.load_config", return_value=_config(
+                gpu_split_ratios=None, **saved)):
+        IsolatedEmbedder(str(model))
+    assert captured["gpu_split_ratios"] == pytest.approx(gets)
+    assert captured["main_gpu"] == (max(gets) if len(gets) == 1 else 0)
+    assert checked == ([] if len(gets) == 2 else [1])     # one card left is checked as one card
+
+
+#: The functions of ``discover`` that load the saved settings themselves: for PyTorch, ComfyUI
+#: and labels, or in the worker, whose reading has its own numbers.
+_LOAD_SAVED = {
     "llama_settings", "left_out_note", "load_gpu_entry", "apply_main_gpu", "apply_gpu_split",
     "_vram_info_from", "vram_capacity", "split_device_count", "applied_split_device_count",
     "gpu_split_shortfall", "resolve_preferred_device", "listed_gpu_order", "hf_gpu_order",
     "visible_device_order", "comfy_gpu_option", "plan_media_placement"}
 
+#: Every place that may read a GPU choice as it is saved, and why; a file or one function of it.
+_MAY_READ_SAVED = {
+    "inference/backends/_hf_worker.py": "PyTorch",
+    "media/koboldcpp/music.py": "KoboldCpp has code for every card",
+    "vram.py": "ComfyUI and the picture engine",
+    "cli/models.py": "shows the settings",
+    "plugins/gui/routes/models/inventory.py": "shows the settings",
+    "discover.py::_device_choice_configured": "PyTorch and ComfyUI",
+    "discover.py::resolve_preferred_device": "ComfyUI",
+    "discover.py::listed_gpu_order": "PyTorch, and the wording of a warning",
+    "discover.py::split_device_count": "a label",
+    "discover.py::applied_split_device_count": "counts the settings it is given",
+    "discover.py::_implicit_split_readings": "is given the settings",
+    "discover.py::_primary_slot": "is given the settings",
+    "discover.py::left_out_note": "names what the settings chose",
+    "discover.py::apply_gpu_split": "the worker",
+    "discover.py::apply_main_gpu": "the worker",
+    "inference/backends/llamacpp/_sizing.py::_split_free_total_bytes": "vram_capacity decides",
+    "inference/backends/llamacpp/_sizing.py::_implicit_split_inputs": "plans no saved split",
+    "inference/backends/llamacpp/_sizing.py::_gpu_split_configured": "whether one is saved",
+    "inference/http_server.py::_load_gpu_indices": "still counts every card",
+    "inference/http_server.py::routing_vram_reading": "still counts every card",
+    "inference/load_lease.py::lease_keys": "still leases every card",
+}
+_CHOICES = {"gpu_split_indices", "gpu_split_ratios", "main_gpu_index"}
+
+
+def _functions(body):
+    """The functions and methods in *body*, without those inside another one."""
+    for node in body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            yield node
+        elif isinstance(node, ast.ClassDef):
+            yield from _functions(node.body)
+
+
+def _called(function):
+    return {getattr(c.func, "id", getattr(c.func, "attr", ""))
+            for c in ast.walk(function) if isinstance(c, ast.Call)}
+
+
+def _reads_a_choice(function):
+    for node in ast.walk(function):
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "get" and node.args:
+            key = node.args[0]
+        elif isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+            key = node.slice
+        else:
+            continue
+        if isinstance(key, ast.Constant) and key.value in _CHOICES:
+            return True
+    return False
+
 
 def test_every_llama_cpp_plan_takes_the_settings_without_the_old_card():
-    calls = {}
-    for node in ast.parse(inspect.getsource(discover)).body:
-        if isinstance(node, ast.FunctionDef):
-            calls[node.name] = {getattr(c.func, "id", getattr(c.func, "attr", ""))
-                                for c in ast.walk(node) if isinstance(c, ast.Call)}
-    assert {name for name, called in calls.items() if "load_config" in called} <= _AS_SAVED
-    # These two serve both, and take the old card out for llama.cpp.
-    for name in ("vram_capacity", "gpu_split_shortfall", "gguf_split_devices"):
+    root = Path(discover.__file__).parent
+    raw = set()
+    for path in sorted(root.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if not any(choice in text for choice in _CHOICES):
+            continue
+        rel = path.relative_to(root).as_posix()
+        raw |= {f"{rel}::{f.name}" for f in _functions(ast.parse(text).body)
+                if _reads_a_choice(f) and "llama_settings" not in _called(f)}
+    assert {r for r in raw if r not in _MAY_READ_SAVED and r.split("::")[0] not in _MAY_READ_SAVED} == {
+        "discover.py::llama_settings"}
+    calls = {f.name: _called(f) for f in _functions(ast.parse(
+        Path(discover.__file__).read_text(encoding="utf-8")).body)}
+    assert {name for name, called in calls.items() if "load_config" in called} <= _LOAD_SAVED
+    # These serve PyTorch as well, and take the old card out for llama.cpp.
+    for name in ("vram_capacity", "gpu_split_shortfall"):
         assert "llama_settings" in calls[name], name
 
 

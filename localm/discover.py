@@ -3556,15 +3556,15 @@ def picture_cards(devices: list, settings: dict) -> list:
     return [g for g in devices if g.get("pci_bus_id") not in out] or devices
 
 
-def _lone_discrete_gpu_index(readings) -> Optional[int]:
+def _lone_discrete_gpu_index(readings, as_saved: bool = False) -> Optional[int]:
     """The ``index`` of the only discrete GPU in a torch reading of 2+ GPUs
     whose other entries are integrated GPUs llama.cpp leaves out
     (:func:`_llama_visible_torch_devices`), or the first GPU beside
-    :func:`left_out_cards`, else ``None``."""
+    :func:`left_out_cards` (unless *as_saved*), else ``None``."""
     if not isinstance(readings, list) or len(readings) < 2:
         return None
-    kept = _engine_devices(readings)
-    if len(kept) != 1 and not left_out_cards(readings):
+    kept = (_llama_visible_torch_devices if as_saved else _engine_devices)(readings)
+    if len(kept) != 1 and (as_saved or not left_out_cards(readings)):
         return None
     idx = kept[0].get("index") if isinstance(kept[0], dict) else None
     return idx if isinstance(idx, int) else None
@@ -3587,7 +3587,8 @@ def load_spans_several_gpus(config: dict, torch_device_count: int) -> bool:
 
 
 def resolve_load_gpu_index(config: Optional[dict] = None, *,
-                           gpus: Optional[list] = None, quiet: bool = False) -> int:
+                           gpus: Optional[list] = None, quiet: bool = False,
+                           as_saved: bool = False) -> int:
     """The device a GGUF load's single-device VRAM readings are taken from, in
     the numbering of :func:`list_gpus`:
 
@@ -3605,15 +3606,17 @@ def resolve_load_gpu_index(config: Optional[dict] = None, *,
     device number of torch or llama.cpp, so it is never taken from a reading
     numbered by the Linux driver files (:data:`GPU_NUMBERING_DRIVER`): step 2 skips
     such a reading, and a configured number comes back unchanged. To pick the
-    entry of a reading, use :func:`load_gpu_entry`."""
-    cfg = llama_settings(config, gpus)
+    entry of a reading, use :func:`load_gpu_entry`. *as_saved* takes *config* as it is, with
+    the cards llama.cpp leaves out (:func:`left_out_cards`)."""
+    cfg = config if as_saved and config else llama_settings(config, gpus)
     configured = cfg.get("gpu_split_indices")
     single = single_gpu_index(configured, gpus=gpus, quiet=quiet)
     if single is not None:
         return single
     if not configured and cfg.get("main_gpu_index") is None:
         own = gpus if gpus is not None else last_gpu_reading()
-        lone = None if _driver_numbered(own) else _lone_discrete_gpu_index(own)
+        lone = None if _driver_numbered(own) else (
+            _lone_discrete_gpu_index(own, True) if as_saved else _lone_discrete_gpu_index(own))
         if lone is not None and not _native_gpu_index_space_is_opaque():
             return lone
     return resolve_main_gpu_index(cfg.get("main_gpu_index"), gpus=gpus, quiet=quiet)
@@ -4498,7 +4501,7 @@ def _vram_info_from(gpus: list, status, config: Optional[dict] = None) -> dict:
         return _ret(out)
     if gpus:
         idx = resolve_load_gpu_index(config if config is not None else load_config(),
-                                     gpus=gpus, quiet=True)
+                                     gpus=gpus, quiet=True, as_saved=True)
         # Look up by the "index" field, not list position (list_gpus() can
         # have a gap when one device fails to report - see
         # resolve_main_gpu_index); gpus[0] is a defensive fallback that should

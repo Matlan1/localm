@@ -20,8 +20,9 @@ from typing import Callable, NamedTuple, Optional
 from localm import gpu_usage, hwdetect, linux_gpus, runtime_choice
 from localm.debuglog import logger
 
-_VISIBLE = {"nvidia": "CUDA_VISIBLE_DEVICES", "amd": "HIP_VISIBLE_DEVICES"}
-_VISIBILITY = (*_VISIBLE.values(), "ROCR_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER")
+# What the runtime of each maker reads; the first one hides the cards.
+_VISIBLE = {"nvidia": ("CUDA_VISIBLE_DEVICES", "CUDA_DEVICE_ORDER"),
+            "amd": ("HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES")}
 _HIP_PROBE = Path(__file__).with_name("setup_llama") / "_hip_probe.py"
 _NVML_LIMIT_S, _PROBE_LIMIT_S, _AMD_VENDOR_ID = 5.0, 30, 0x1002
 _WHY = {"code": "the installed engine has no code for it",
@@ -62,8 +63,12 @@ class Unfit(NamedTuple):
 
 def _nvidia_cards() -> tuple[list, tuple]:
     """Every NVIDIA card in the order of the PCI bus, and the CUDA version of the driver.
-    Raises OSError or AttributeError when one of them cannot be read."""
-    lib = ctypes.CDLL("nvml.dll" if sys.platform == "win32" else "libnvidia-ml.so.1")
+    Raises FileNotFoundError without NVML, OSError or AttributeError when one of them cannot
+    be read."""
+    try:
+        lib = ctypes.CDLL("nvml.dll" if sys.platform == "win32" else "libnvidia-ml.so.1")
+    except OSError as e:
+        raise FileNotFoundError(str(e)) from e
 
     def ask(function: str, *args) -> None:
         if rc := getattr(lib, function)(*args):
@@ -93,12 +98,15 @@ def _entries(value: Optional[str]) -> list:
 
 def _shown_nvidia(cards: list) -> Optional[list]:
     """Those of *cards* CUDA_VISIBLE_DEVICES shows, in its order; None when it numbers them
-    in an order that is not known here."""
+    in an order that is not known here. [] when it shows one card at most."""
     if "CUDA_VISIBLE_DEVICES" not in os.environ:
         return cards
+    entries = _entries(os.environ["CUDA_VISIBLE_DEVICES"])
+    if len(entries) < 2:
+        return []
     by_bus = os.environ.get("CUDA_DEVICE_ORDER") == "PCI_BUS_ID"
     shown = []
-    for entry in _entries(os.environ["CUDA_VISIBLE_DEVICES"]):
+    for entry in entries:
         found = (cards[int(entry):int(entry) + 1] if by_bus and entry.isdigit() else
                  [c for c in cards if entry.startswith("GPU-") and c.id.startswith(entry)])
         if len(found) != 1:
@@ -107,21 +115,20 @@ def _shown_nvidia(cards: list) -> Optional[list]:
     return shown
 
 
-def _separate_amd_cards() -> int:
-    """How many AMD cards this machine has beside graphics inside the processor."""
+def _separate_amd_cards() -> list:
+    """What tells the AMD cards of this machine apart, without graphics inside the processor."""
     if sys.platform == "win32":
-        names = [hwdetect._adapter_label(a[3]) for a in gpu_usage._dxgi_adapters(
-            gpu_usage._DXGI_MEMORY_SEGMENT_GROUP_LOCAL)]
-        return sum(hwdetect.label_vendor(n) == "amd" and not hwdetect.in_processor(n) for n in names)
-    return sum(c.vendor == _AMD_VENDOR_ID and not c.integrated
-               for c in linux_gpus.read_cards(nvml=False, load=False))
+        names = [(hwdetect._adapter_label(a[3]), a[4]) for a in gpu_usage._dxgi_adapters(
+            gpu_usage._DXGI_MEMORY_SEGMENT_GROUP_LOCAL, with_luid=True)]
+        return [f"{n} {luid}" for n, luid in names
+                if hwdetect.label_vendor(n) == "amd" and not hwdetect.in_processor(n)]
+    return [f"{c.address} {c.device_id}" for c in linux_gpus.read_cards(nvml=False, load=False)
+            if c.vendor == _AMD_VENDOR_ID and not c.integrated]
 
 
 def _amd_cards(folders: tuple) -> list:
-    """The AMD cards the HIP runtime in *folders* shows, in its order; [] with fewer than two
-    separate ones. Raises OSError or ValueError when one cannot be read."""
-    if _separate_amd_cards() < 2:
-        return []
+    """The AMD cards the HIP runtime in *folders* shows, in its order, read in a child. Raises
+    OSError or ValueError when one cannot be read."""
     r = subprocess.run([sys.executable, "-I", str(_HIP_PROBE), "--cards", *map(str, folders)],
                        stdin=subprocess.DEVNULL, capture_output=True, text=True,
                        timeout=_PROBE_LIMIT_S, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -138,14 +145,15 @@ def _amd_cards(folders: tuple) -> list:
     return cards
 
 
-def _read(engine: Engine) -> dict:
-    """Read the cards and judge them for *engine*: ``{"unfit", "show", "note"}``, *show* being
-    what the visibility variable gets and *note* a sentence for the person."""
+def _read(engine: Engine, amd: list) -> dict:
+    """Read the cards (*amd*: :func:`_separate_amd_cards`) and judge them for *engine*:
+    ``{"unfit", "show", "note"}``, *show* being what the first visibility variable gets and
+    *note* a sentence for the person."""
     if engine.maker == "nvidia":
         cards, driver = linux_gpus._bounded(_nvidia_cards, _NVML_LIMIT_S)
         shown = _shown_nvidia(cards)
     else:
-        shown = cards = _amd_cards(engine.folders)
+        shown = cards = _amd_cards(engine.folders) if len(amd) > 1 else []
         driver = ()
     judged = [c for c in (cards if shown is None else shown) if c.separate]
     lacks = engine.lacks([c.chip for c in judged], driver) if len(judged) > 1 else []
@@ -154,34 +162,44 @@ def _read(engine: Engine) -> dict:
     if lacks is None or len(out) == len(judged) or len({c.bus for c in cards}) != len(cards):
         out = {}
     elif out and shown is None:
-        note = (f"The installed engine cannot use {', '.join(c.name for c in out.values())}. LocaLM does "
-                "not leave it out: CUDA_VISIBLE_DEVICES numbers the cards in an order it does not know.")
+        note = (f"The installed engine cannot use {', '.join(c.name for c in out.values())}. It may be in "
+                "use: CUDA_VISIBLE_DEVICES numbers the cards in an order LocaLM does not know.")
         out = {}
-    logger.info("cards for %s: %s, not used: %s %s", engine.use, [c.chip for c in judged],
-                [c.sentence() for c in out.values()], note)
+    (logger.info if len(judged) > 1 else logger.debug)(
+        "cards for %s: %s, not used: %s %s", engine.use, [c.chip for c in judged],
+        [c.sentence() for c in out.values()], note)
     return {"unfit": list(out.values()), "note": note,
             "show": ",".join(c.id for c in shown or [] if c.id not in out)}
 
 
 def answer(engine: Optional[Engine], *, ask: bool = False, kept: bool = True) -> dict:
     """What :func:`_read` answers for *engine*: the *kept* answer, else with *ask* (blocks) a new
-    one. {} without either and, logged, when the cards cannot be read. Never raises."""
+    one. {} without either, in a process that hides every card of the maker ("-1"), and when the
+    cards cannot be read, which is kept as well. A kept answer about AMD cards also serves *ask*
+    as long as :func:`_separate_amd_cards` names the same ones. Never raises."""
     if engine is None:
         return {}
-    place = f"LOCALM_CARDS_FOR_{engine.use.split()[0].upper()}"
-    key = [engine.build, *(os.environ.get(name) for name in _VISIBILITY)]
+    seen = [os.environ.get(name) for name in _VISIBLE[engine.maker]]
+    if "-1" in seen:
+        return {}
+    place, key, amd = f"LOCALM_CARDS_FOR_{engine.use.split()[0].upper()}", [engine.build, *seen], []
     try:
-        last = json.loads(os.environ.get(place) or "[0, {}]")
+        last = json.loads(os.environ.get(place) or "[0, {}, 0]")
         if kept and last[0] == key:
             return last[1]
-        if ask:
-            os.environ.pop(place, None)
-            os.environ[place] = json.dumps([key, _read(engine)])
-            return json.loads(os.environ[place])[1]
+        if not ask:
+            return {}
+        amd = _separate_amd_cards() if engine.maker == "amd" else []
+        if amd and last[1] and last[::2] == [key, amd]:
+            return last[1]
+        found = _read(engine, amd)
     except Exception as e:  # noqa: BLE001 - the engine then runs with every card
-        logger.warning("the cards for %s could not be read, none is left out: %s: %s", engine.use,
-                       type(e).__name__, e)
-    return {}
+        (logger.debug if isinstance(e, FileNotFoundError) else logger.warning)(
+            "the cards for %s could not be read, none is left out: %s: %s", engine.use,
+            type(e).__name__, e)
+        found = {}
+    os.environ[place] = json.dumps([key, found, amd])
+    return json.loads(os.environ[place])[1]
 
 
 def unfit_cards(engine: Optional[Engine], *, ask: bool = False) -> list:
@@ -191,9 +209,9 @@ def unfit_cards(engine: Optional[Engine], *, ask: bool = False) -> list:
 
 def hide_unfit_cards(engine: Optional[Engine]) -> None:
     """Hide the :func:`unfit_cards` from this process, before it loads a library of the engine, by
-    narrowing what the visibility variable shows. Leaves one that hides every card ("-1")."""
-    if engine is None or "-1" in (os.environ.get(name) for name in _VISIBILITY):
-        return
-    if (found := answer(engine, ask=True)).get("unfit"):
+    narrowing what the visibility variable shows. It goes by the same :func:`answer` as the plan
+    of the load."""
+    found = answer(engine, ask=True)
+    if engine is not None and found.get("unfit"):
         os.environ.pop("CUDA_VISIBLE_DEVICES", None)    # HIP reads it as well
-        os.environ[_VISIBLE[engine.maker]] = found["show"]
+        os.environ[_VISIBLE[engine.maker][0]] = found["show"]
