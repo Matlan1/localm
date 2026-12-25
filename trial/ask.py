@@ -62,6 +62,9 @@ def main():
         print(f"RESULT {Path(model).name} never list: {len(never)}, saved wrongly {len(bad)}")
         for t, r in bad:
             print("NEVER", repr(t[:90]), "->", repr(r[:80]))
+    for t in data.get("worse", []):
+        how, got, raw = outcome(t)
+        print("TODAY SAVED", "ok" if got else "LOST", how, repr(t), "->", repr(got))
     print(f"QUESTION asked {asked_model} times, tokens read {read // max(asked_model, 1)} and written {written // max(asked_model, 1)} on average")
 
 
