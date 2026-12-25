@@ -212,7 +212,7 @@ def test_what_is_too_long_to_keep_is_said(chat):
 
 def test_an_unreadable_answer_leaves_it_to_the_rules(chat):
     assert chat("The milk is good", "remember the milk")[1] == ["remember the milk"]
-    assert chat("The milk is good", EXAM)[:2] == (None, [])
+    assert chat("The milk is good", EXAM)[:2] == (None, ["remember the milk"])
 
 
 @pytest.mark.parametrize("message", ["Can you remember my nut allergy", "Remember when we met? Anyway, I moved to Graz, hold on to that for me",
@@ -277,6 +277,13 @@ def test_nothing_is_saved_when_the_person_stopped(tmp_path, monkeypatch):
 
     model.chat_stream = stopped
     asyncio.run(plug._memory_inlet_hook([{"role": "user", "content": "my exam is on the 14th, hold on to that"}], ctx))
+    assert plug._chat_store().all() == [] and "memory_saved" not in ctx.state
+
+
+def test_nothing_is_saved_for_a_person_who_is_gone_already(tmp_path, monkeypatch):
+    ctx = _hook(tmp_path, monkeypatch, Model({"wants": "talk"}))
+    ctx.gone.set()
+    plug._remember_explicit([{"role": "user", "content": "Remember that my exam is on the 14th."}], ctx)
     assert plug._chat_store().all() == [] and "memory_saved" not in ctx.state
 
 
