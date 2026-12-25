@@ -157,7 +157,7 @@ def test_a_name_that_goes_in_two_classes_is_said_once(tmp_path):
 def test_nothing_is_said_when_nothing_that_was_removed_is_meant(tmp_path, files, edit):
     at = Project(tmp_path, files)
     said = at.edit(**edit)
-    assert "named at" not in said and "meant at" not in said
+    assert said == "" or "nothing in the project uses it" in said or "No place was found that means it" in said
     assert at.places(NAMES) == at.places(MAY) == []
 
 
