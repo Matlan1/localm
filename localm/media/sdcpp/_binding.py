@@ -375,6 +375,11 @@ def load_library(runtime_dir: Path, extra_dll_dirs: Optional[list] = None) -> ct
     _add_dll_dir(runtime_dir)
     for d in extra_dll_dirs or []:
         _add_dll_dir(Path(d))
+    if extra_dll_dirs:
+        from localm import rocm_paths
+        from localm.debuglog import logger
+        for why in rocm_paths.open_libraries(runtime_dir):
+            logger.warning("sdcpp runtime: a library of ROCm did not open: %s", why)
     mode = 0 if sys.platform == "win32" else ctypes.RTLD_GLOBAL
     lib = ctypes.CDLL(str(runtime_dir / lib_filename()), mode=mode)
     _register_backends(lib, runtime_dir)

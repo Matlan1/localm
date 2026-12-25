@@ -488,3 +488,14 @@ def test_a_media_runtime_that_is_broken_for_good_refuses_the_update(tmp_path, mo
         update_prepare._prepare_folders(root, ID, name, plan, {"notes": []}, lambda _t: None)
     assert command in str(refused.value)
     assert not (base / ".localm-update" / ID).exists()
+
+
+@pytest.mark.parametrize("said, cause", [
+    ("the rocm runtime did not load: could not load the stable-diffusion.cpp runtime from D:\\a (b)\\staging "
+     "(hipblas.dll, libhipblaslt.dll are missing (needed by stable-diffusion.dll); Could not find module 'D:\\x.dll' "
+     "(or one of its dependencies).). Reinstall it with 'localm setup-sdcpp --force', or pick another runtime backend "
+     "('localm setup-sdcpp --backend vulkan').", "hipblas.dll, libhipblaslt.dll are missing (needed by stable-diffusion.dll)"),
+    ("the rocm runtime loaded but found no rocm device, only the CPU", "the rocm runtime loaded but found no rocm device, only the CPU")])
+def test_the_note_names_the_cause_without_a_folder_or_a_command(said, cause):
+    from localm.cli import update_prepare
+    assert update_prepare._cause(RuntimeError(said)) == cause

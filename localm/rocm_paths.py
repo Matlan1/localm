@@ -83,6 +83,31 @@ def rocm_runtime_dirs(venv: Optional[Path] = None) -> list[Path]:
     return found
 
 
+def open_libraries(folder: Path) -> list[str]:
+    """On Linux, open those of AMD's libraries that the libraries in *folder* need and the
+    system itself does not find, from :func:`rocm_runtime_dirs`: a program looks for the
+    libraries of another one only in folders known when it was started, or among the open
+    ones. Returns what could not be opened. Does nothing on another system."""
+    if not sys.platform.startswith("linux"):
+        return []
+    import ctypes
+
+    from localm.elf_deps import needed_libraries
+    folders, failed = rocm_runtime_dirs(), []
+    for name in dict.fromkeys(n for p in sorted(folder.glob("*.so*")) for n in needed_libraries(p)):
+        path = next((d / name for d in folders if (d / name).is_file()), None)
+        if path is None or (folder / name).exists():
+            continue
+        try:
+            ctypes.CDLL(name, mode=ctypes.RTLD_GLOBAL)
+        except OSError:
+            try:
+                ctypes.CDLL(str(path), mode=ctypes.RTLD_GLOBAL)
+            except OSError as e:
+                failed.append(str(e))
+    return failed
+
+
 def hip_libraries_load(venv: Optional[Path] = None) -> bool:
     """Whether every one of :data:`HIP_LINUX_LIBRARIES` loads, by its name or from
     :func:`rocm_runtime_dirs`, tried in a child interpreter. True as well when the

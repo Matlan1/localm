@@ -850,3 +850,28 @@ def test_no_other_part_looks_for_packages_as_folders():
                     or ast.unparse(node) in ("sys.prefix", "sysconfig.get_paths", "sysconfig.get_path")):
                 found.add(path.relative_to(package).as_posix())
     assert found == set(_FOLDERS_OF_THIS_INTERPRETER)
+
+
+@pytest.mark.skipif(not __import__("sys").platform.startswith("linux") or not shutil.which("cc"),
+                    reason="Linux with a C compiler")
+def test_an_engine_opens_amds_libraries_of_the_python_packages(tmp_path):
+    """A folder added to LD_LIBRARY_PATH does not count for the program that runs already."""
+    import subprocess
+    import sys
+    site_dir, engine = tmp_path / "site-packages", tmp_path / "engine"
+    amd = site_dir / "_rocm_sdk_libraries" / "lib"
+    amd.mkdir(parents=True)
+    engine.mkdir()
+    (tmp_path / "a.c").write_text("int answer(void) { return 42; }", encoding="ascii")
+    (tmp_path / "e.c").write_text("int answer(void); int ask(void) { return answer(); }", encoding="ascii")
+    cc = shutil.which("cc")
+    subprocess.run([cc, "-shared", "-fPIC", "-Wl,-soname,libhipblas.so.3", "-o", str(amd / "libhipblas.so.3"),
+                    str(tmp_path / "a.c")], check=True)
+    subprocess.run([cc, "-shared", "-fPIC", "-o", str(engine / "libengine.so"), str(tmp_path / "e.c"),
+                    str(amd / "libhipblas.so.3")], check=True)
+    code = ("import ctypes, sys\nfrom pathlib import Path\nfrom localm import rocm_paths\n"
+            "assert rocm_paths.open_libraries(Path(sys.argv[1])) == []\n"
+            "print(ctypes.CDLL(sys.argv[1] + '/libengine.so').ask())")
+    done = subprocess.run([sys.executable, "-c", code, str(engine)], capture_output=True, text=True,
+                          env={**os.environ, "PYTHONPATH": os.pathsep.join([str(Path(runtime.__file__).parents[3]), str(site_dir)])})
+    assert done.stdout.strip() == "42", done.stderr

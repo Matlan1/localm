@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Optional
 
 from localm.debuglog import logger
-from localm.rocm_paths import rocm_runtime_dirs
+from localm.rocm_paths import open_libraries, rocm_runtime_dirs
 
 _loaded_lib: Optional[ctypes.CDLL] = None
 # The build recorded beside the library when this process loaded it, None when none was.
@@ -680,6 +680,8 @@ def load_lib() -> ctypes.CDLL:
         _add_to_search_path(d)
     for d in rocm_runtime_dirs():
         _add_to_search_path(d)
+    for why in open_libraries(binary_dir):
+        logger.warning("a library of ROCm did not open: %s", why)
     _ensure_rocblas_tensile_path([binary_dir, *hip_dirs])
     _preload_hip_libraries(binary_dir, hip_dirs)
 

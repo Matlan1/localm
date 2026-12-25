@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import textwrap
 from pathlib import Path
 from typing import Callable, Optional
@@ -209,6 +210,14 @@ def _run_localm(args: list, say: Say) -> tuple:
     return steps_update.run_child(selfcmd.argv(*args), cwd=os.getcwd(), env=os.environ, say=say)
 
 
+def _cause(error: Exception) -> str:
+    """What a person needs of the *error* of a test: which library is missing, not where it
+    was looked for nor the command to install it again."""
+    text = " ".join(str(error).split())
+    inner = re.search(r" runtime from .+? \((.+)\)\. Reinstall it with ", text)
+    return textwrap.shorten(inner[1].split("; ")[0] if inner else text, 250, placeholder=" ...").rstrip(".")
+
+
 def _chosen(item: str) -> bool:
     """Whether the person set the engine of pictures or of video to the build *item*."""
     from localm.config import load_config
@@ -242,7 +251,7 @@ def _prepare_folders(root: Path, update_id: str, name: str, plan: dict, out: dic
                 out["notes"].append(f"the {item} build of the {plan['label']} {plan['target']} needs the Microsoft "
                                     "Visual C++ Redistributable, which is not installed")
             except (sdcpp.LoadTestError, kobold.LoadTestError) as e:
-                why = textwrap.shorten(str(e), 250, placeholder=" ...").rstrip(".")
+                why = _cause(e)
                 out["notes"].append(
                     f"the {item} build of the {plan['label']} {plan['target']} does not work here ({why})"
                     + ("; pictures and videos are made with another one" if runtime is sdcpp and not _chosen(item) else ""))
