@@ -70,7 +70,8 @@ def build(*, enable_memory_write: bool) -> dict[str, dict]:
         if not query:
             return _text_result("'query' is required", is_error=True)
         from localm.memory import SMALL_CHARS, fit_facts
-        from localm.memory.store import K_CAP, MAX_TEXT_LEN
+        from localm.memory.longtext import SHORT_TEXT_LEN
+        from localm.memory.store import K_CAP
         try:
             k = int(args.get("limit") or _MEMORY_RECALL_DEFAULT_K)
         except (TypeError, ValueError):
@@ -93,8 +94,8 @@ def build(*, enable_memory_write: bool) -> dict[str, dict]:
         # instruction in the calling client's prompt. Its default size is the
         # CHAT prompt-injection budget, far below what an explicit request for k
         # facts needs, so the budget is sized to the request here and the block is
-        # still bounded (K_CAP * MAX_TEXT_LEN plus fence/bullet overhead).
-        size = max(SMALL_CHARS, k * (MAX_TEXT_LEN + 4) + 128)
+        # still bounded (K_CAP * SHORT_TEXT_LEN plus fence/bullet overhead).
+        size = max(SMALL_CHARS, k * (SHORT_TEXT_LEN + 4) + 128)
         block, sent = fit_facts(records, [query], found.get("matches"),
                                 common=found.get("common", frozenset()), room=size, small=size)
         if len(sent) < len(records):
@@ -128,6 +129,7 @@ def build(*, enable_memory_write: bool) -> dict[str, dict]:
         from localm.memory import N_MAX, FactTooLong, MemoryRecord, PendingCorrection, check_length
         from localm.memory.consolidate import (MATCH_THRESHOLD, SYNTH_IMP_CAP,
                                                _nearest)
+        from localm.memory.longtext import SHORT_TEXT_LEN, line_key
         from localm.memory.store import TRUSTED_SOURCES
         try:
             check_length(text)
@@ -135,6 +137,8 @@ def build(*, enable_memory_write: bool) -> dict[str, dict]:
             return _text_result(f"Not saved: {e}", is_error=True)
         store = _memory_store()
         existing = store.all()
+        if len(text) > SHORT_TEXT_LEN and any(line_key(r.text) == line_key(text) for r in existing):
+            return _text_result("Already remembered. Nothing was changed.")
 
         # A supersession of a TRUSTED (user/import) fact is PROPOSED, never
         # applied: an MCP client is not the user typing, so it may not rewrite

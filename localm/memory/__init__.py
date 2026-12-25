@@ -26,6 +26,7 @@ from .consolidate import (ConsolidationModelError, ConsolidationReplyError, extr
 from .corrections import PendingCorrection
 from .explicit import explicit_fact, explicit_facts, explicit_request
 from .gating import writes_allowed
+from .longrecall import model_of
 from .passages import SMALL_CHARS, Fit, Match, fit_facts, room_for
 from .record import MemoryRecord
 from .store import (K_CAP, MAX_TEXT_LEN, N_MAX, TRUSTED_SOURCES, DeferredEmbed,
@@ -39,6 +40,7 @@ __all__ = [
     "explicit_request", "FactTooLong", "check_length", "writes_allowed", "principal_of",
     "namespace_hash", "namespace_file", "MAX_TEXT_LEN", "N_MAX", "K_CAP",
     "TRUSTED_SOURCES", "DeferredEmbed", "EmbedderUnavailable", "MAX_INJECT", "SMALL_CHARS",
+    "model_of",
 ]
 
 # How many memories to inject per turn (passages.py says how much of them). A module

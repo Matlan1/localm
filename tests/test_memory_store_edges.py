@@ -102,7 +102,7 @@ def test_remember_twice_stores_one_fact(memhome):
 
 
 def test_a_fact_as_long_as_the_cap_is_found_the_second_time(memhome):
-    long_fact = "User likes " + "tea " * 122 + "."
+    long_fact = "User likes " + "tea " * 4997 + "."
     assert len(long_fact) == MAX_TEXT_LEN
     for _ in range(2):
         asyncio.run(plug.memory_append(plug.MemoryAppend(text=long_fact), None))

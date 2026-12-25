@@ -1801,6 +1801,14 @@ class IsolatedEmbedder(VramSizingMixin):
         texts = list(texts)
         return self._call_worker(lambda runner: runner.embed(texts))
 
+    def embed_within(self, texts: list[str], seconds: float) -> list[list[float]]:
+        """``embed``, but raises TimeoutError when other calls keep the worker for more than
+        *seconds* before this one's turn."""
+        if self.effective_pooling == _POOLING_RANK:
+            return self.embed(texts)                      # refuses
+        texts = list(texts)
+        return self._call_worker(lambda runner: runner.embed(texts), wait=seconds)
+
     def rerank(self, pairs: list[tuple[str, str]]) -> list[dict]:
         """Score ``(query, document)`` pairs via the isolated worker, with the
         same respawn, serialisation and CPU-fallback behaviour as :meth:`embed`.
@@ -1824,7 +1832,7 @@ class IsolatedEmbedder(VramSizingMixin):
             self.active_requests = max(0, self.active_requests - 1)
         return out
 
-    def _call_worker(self, call: Callable):
+    def _call_worker(self, call: Callable, wait: Optional[float] = None):
         """Run ``call(runner)`` against the worker: pinned via
         ``active_requests`` for the whole call, serialised on ``_rpc_lock``,
         respawning a dead worker first and recovering from a GPU crash as
@@ -1840,7 +1848,9 @@ class IsolatedEmbedder(VramSizingMixin):
         self.active_requests += 1
         try:
             for attempt in range(_RESPAWN_ATTEMPTS):
-                with self._rpc_lock:
+                if not self._rpc_lock.acquire(timeout=-1 if wait is None else wait):
+                    raise TimeoutError(f"the embedding model was busy for {wait:g} s")
+                try:
                     if self._stopped:
                         raise RuntimeError(self._stopped_message())
                     last = attempt == _RESPAWN_ATTEMPTS - 1
@@ -1850,6 +1860,8 @@ class IsolatedEmbedder(VramSizingMixin):
                                 f"the embedding worker for {Path(self.model_path).name} "
                                 "could not be started")
                         return self._call_locked(call)
+                finally:
+                    self._rpc_lock.release()
                 self._respawn_dead_worker()
             raise AssertionError("unreachable")
         finally:
