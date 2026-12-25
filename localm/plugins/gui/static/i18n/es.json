@@ -5069,7 +5069,7 @@
   "parts.undone": "La actualización a {any} se deshizo.",
   "parts.runs": "LocaLM {any} está como antes.",
   "parts.ownFiles": "Archivos tuyos se movieron a {path} ({count}).",
-  "parts.ownFilesNamed": "Archivos tuyos se movieron a {path}: {why}.",
+  "parts.ownFilesNamed": "Archivos tuyos ({why}) se movieron a {path}.",
   "parts.notTidied": "La limpieza tras la actualización no terminó.",
   "parts.notStarted": "La actualización a {any} no se inició.",
   "parts.halfBack": "La actualización a {any} falló ({why}) y LocaLM {name} no se pudo restaurar por completo.",
