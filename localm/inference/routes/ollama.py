@@ -226,6 +226,7 @@ def register(app: FastAPI, ctx) -> None:
     _require_auth = _hs._require_auth
     chat_scope = [Depends(require_scope(scopes.CHAT))]
     read_models = [Depends(require_scope(scopes.MODELS_READ))]
+    read_or_chat = [Depends(_hs.require_any_scope(scopes.MODELS_READ, scopes.CHAT))]
     write_models = [Depends(require_scope(scopes.MODELS_WRITE))]
 
     def route(path: str, *, methods: list, **kwargs):
@@ -262,10 +263,24 @@ def register(app: FastAPI, ctx) -> None:
     async def ollama_version():
         return {"version": localm.__version__}
 
-    @route("/api/tags", methods=["HEAD"], include_in_schema=False, dependencies=read_models)
-    @route("/api/tags", methods=["GET"], dependencies=read_models)
-    async def ollama_tags():
+    async def _only_model(request: Request) -> tuple[bool, dict | None]:
+        """``(True, row)`` for a caller that may chat but not list models, *row*
+        being the model that answers it or None; ``(False, None)`` otherwise."""
+        if _hs.caller_grants(request, scopes.MODELS_READ):
+            return False, None
+        return True, await asyncio.get_running_loop().run_in_executor(
+            get_plugin_executor(), _hs.model_in_use)
+
+    @route("/api/tags", methods=["HEAD"], include_in_schema=False, dependencies=read_or_chat)
+    @route("/api/tags", methods=["GET"], dependencies=read_or_chat)
+    async def ollama_tags(request: Request):
         from localm.config import load_registry
+        limited, row = await _only_model(request)
+        if limited:
+            return {"models": [] if row is None else [
+                {"name": row["name"], "model": row["name"],
+                 "modified_at": P.iso_from_timestamp(0), "size": 0,
+                 "digest": P.digest_of({}, row["name"]), "details": {}}]}
         listed = _listed_models(load_registry())
 
         def _collect() -> list[dict]:
@@ -308,11 +323,18 @@ def register(app: FastAPI, ctx) -> None:
         loop = asyncio.get_running_loop()
         return {"models": await loop.run_in_executor(get_plugin_executor(), _collect)}
 
-    @route("/api/show", methods=["POST"], dependencies=read_models)
-    async def ollama_show(req: P.OllamaShowRequest):
+    @route("/api/show", methods=["POST"], dependencies=read_or_chat)
+    async def ollama_show(req: P.OllamaShowRequest, request: Request):
         from localm.config import load_registry
         from localm.model_manager.capabilities import model_capabilities
         name = P.request_model_name(req)
+        limited, row = await _only_model(request)
+        if limited:
+            if row is None or P.resolve_model_name(name, {row["name"]}) != row["name"]:
+                raise P.OllamaError(403, f"Key lacks required scope: {scopes.MODELS_READ}")
+            return {"modelfile": "", "parameters": "", "template": "", "details": {},
+                    "model_info": {}, "modified_at": P.iso_from_timestamp(0),
+                    "capabilities": ["completion"] + (["vision"] if row.get("vision") else [])}
         registry = load_registry()
         listed = _listed_models(registry)
         name = P.resolve_model_name(name, listed)

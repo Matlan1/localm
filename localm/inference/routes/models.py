@@ -66,9 +66,21 @@ def _opt_bool(value, name: str, default: bool) -> bool:
 def register(app: FastAPI, ctx) -> None:
     require_scope = _hs.require_scope
 
+    def _openai_row(row: dict) -> dict:
+        """*row* of ``model_in_use`` as an entry of ``GET /v1/models``."""
+        return {"id": row["name"], "object": "model", "created": int(time.time()),
+                "owned_by": "localm", **{k: v for k, v in row.items() if k != "name"}}
+
     @app.get("/v1/models",
-             dependencies=[Depends(require_scope(scopes.MODELS_READ))])
-    async def list_models():
+             dependencies=[Depends(_hs.require_any_scope(scopes.MODELS_READ, scopes.CHAT))])
+    async def list_models(request: Request):
+        """The registered models. A key that may chat but not list models is told
+        only the model that answers it, with ``limited`` true."""
+        if not _hs.caller_grants(request, scopes.MODELS_READ):
+            row = await asyncio.get_running_loop().run_in_executor(
+                get_plugin_executor(), _hs.model_in_use)
+            return {"object": "list", "data": [_openai_row(row)] if row else [],
+                    "limited": True}
         from localm.config import load_registry
         from localm.model_manager.registry import is_unlisted_entry
         registry = load_registry()
@@ -117,9 +129,17 @@ def register(app: FastAPI, ctx) -> None:
         }
 
     @app.get("/v1/models/{model_id}",
-             dependencies=[Depends(require_scope(scopes.MODELS_READ))])
+             dependencies=[Depends(_hs.require_any_scope(scopes.MODELS_READ, scopes.CHAT))])
     async def model_detail(request: Request, model_id: str):
-        """Registry metadata for one model: path, source, size, hash, aliases."""
+        """Registry metadata for one model: path, source, size, hash, aliases. A
+        key that may chat but not list models gets the short entry of the model
+        that answers it, and 403 for any other name."""
+        if not _hs.caller_grants(request, scopes.MODELS_READ):
+            row = await asyncio.get_running_loop().run_in_executor(
+                get_plugin_executor(), _hs.model_in_use)
+            if row is None or model_id != row["name"]:
+                raise HTTPException(403, f"Key lacks required scope: {scopes.MODELS_READ}")
+            return {**_openai_row(row), "limited": True}
         from localm.config import load_registry
         from localm.model_manager import _entry_path
         registry = load_registry()
@@ -352,7 +372,7 @@ def register(app: FastAPI, ctx) -> None:
         if name in _hs._engines and _hs._engines[name].loaded:
             already = True
 
-        engine = await _hs.get_engine(name)
+        engine = await _hs.get_engine(name, caller=request)
         status = "already_loaded" if already else "loaded"
         # Adds gpu_layers_offloaded/gpu_layers_total/degraded when the backend can
         # report them, so a partial GPU offload is distinguishable from a full one.
