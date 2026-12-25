@@ -31,6 +31,7 @@ from localm.storekit import (  # noqa: F401  (re-exported: callers use config.<n
 from localm.storekit import read_json as _read_json
 from localm.storekit import read_json_checked as _read_json_checked
 from localm.storekit import read_json_state as _read_json_state
+from localm.storekit import read_json_state as _read_json_state
 from localm.storekit import (_REPLACE_RETRIES, _is_transient_permission_error,
                              _transient_backoff, retry_refused)
 from localm.storekit import replace_atomic as _replace_atomic
@@ -2317,7 +2318,7 @@ def config_is_current() -> bool:
     """Whether load_config() answers what was saved last: config.json can be read, or
     nothing was saved yet. False when it answers the ``.bak`` copy or the defaults."""
     if CONFIG_FILE.is_file():
-        return read_json_state(CONFIG_FILE, {})[1] == READ_CURRENT
+        return _read_json_state(CONFIG_FILE, {})[1] == READ_CURRENT
     return not CONFIG_FILE.with_name(CONFIG_FILE.name + ".bak").is_file()
 
 
