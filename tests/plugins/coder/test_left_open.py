@@ -279,6 +279,47 @@ def test_an_edit_without_a_line_of_its_own(tmp_path, text, old, new, line):
     assert _open(tmp_path, edit, X, then=[("m.py", old, new)]) == []
 
 
+EXCEPT = "class E(Exception):\n    pass\n\n\ntry:\n    run()\nexcept E:\n    log()\n"
+NEVER = ("except E:\n    pass", "except E:\n    raise")
+RIGHT = ("except E:\n    log()", "except E:\n    raise")
+CLOSE = "def one():\n    close()\n\n\ndef two():\n    open_it()\n    close()\n"
+CART = "int main() {\n  assert(t() == 0);\n  add(1);\n  assert(t() == 3);\n}\n"
+TOTALS = ("assert(t() == 0);\nassert(t() == 3);", "assert(s() == 0);\nassert(s() == 3);")
+BLOCK = "  assert(t() == 0);\n  add(1);\n  assert(t() == 3);"
+CHAIN = [("v = 1", "v = 2"), ("v = 2", "v = 3")]
+
+
+@pytest.mark.parametrize("text, edits, made, lines", [
+    (EXCEPT, [NEVER, ("run()", "run(1)")], [RIGHT, ("run()", "run(1)")], []),
+    (EXCEPT + "except F:\n    pass\n", [NEVER], [RIGHT], []),
+    ("a = 1\nb = 2\n", [("a = 1", "a = 10"), ("b = 2", "b = 20")], [("a = 1\nb = 2", "a = 10\nb = 2")], [2]),
+    (CLOSE, [("    open_it()\n    close()", "    open_all()\n    close_all()")], [("open_it()", "open_all()")], [7]),
+    ("go()\ngo()\n", [("go()", "went()")] * 2, [("go()", "went()")], [2]),
+    ("go()\ngo()\n", [("go()", "went()")] * 2, [("go()", "went()")] * 2, []),
+    (CART, [TOTALS], [], [2, 4]),
+    (CART, [TOTALS], [("assert(t() == 0);", "assert(s() == 0);")], [4]),
+    (CART, [TOTALS], [(BLOCK, BLOCK.replace("t()", "s()"))], []),
+    ("v = 1\n", CHAIN, [], [1]), ("v = 1\n", CHAIN, CHAIN[:1], [1]), ("v = 1\n", CHAIN, CHAIN, []),
+    ("t = 30\n", [("t = 30", "t = 60")], [("= 30", "= 30  # seconds")], [1]),
+    ('{"a": 1,\n "b": 2\n}\n', [('"b": 2', '"b": 3')], [("2\n}", '2,\n "c": 4\n}')], [2]),
+], ids=["a line of another place", "a line of the next block", "kept as context", "the nearest line", "one of two equal edits",
+        "both equal edits", "lines apart", "one line apart", "a block around them", "chain", "half a chain", "a whole chain",
+        "a comment behind", "a comma behind"])
+def test_what_is_open_after_other_edits(tmp_path, text, edits, made, lines):
+    (tmp_path / "m.py").write_text(text, encoding="utf-8", newline="\n")
+    kept = refused_edits(tmp_path, [*({"path": "m.py", "old": old, "new": new} for old, new in edits), X])
+    for old, new in made:
+        assert tool_edit_file(tmp_path, "m.py", old, new).ok
+        kept = left_open.without_made(tmp_path, kept, [{"path": "m.py", "old": old, "new": new}])
+    assert [p.line for p in open_places(tmp_path, kept)] == lines
+
+
+def test_the_same_line_of_two_edits_is_two_things(tmp_path):
+    (tmp_path / "m.py").write_text(TWO, encoding="utf-8")
+    keys = {p.key for p in open_places(tmp_path, refused_edits(tmp_path, [IN_A, IN_B]))}
+    assert len(keys) == 2 and {text for _path, text, _of in keys} == {"timeout = 30"}
+
+
 GROWN = {"path": "m.py", "old": "def f(x):\n    return x", "new": "def f(x):\n    return x or 0"}
 
 
@@ -306,9 +347,9 @@ def test_an_edit_inside_a_line_is_looked_for_inside_lines(tmp_path):
 
 
 @pytest.mark.parametrize("made, still", [
-    ({"path": "m.py", "old": "a()", "new": "z()"}, 0), ({"path": "m.py", "old": "# call\na()", "new": "a()"}, 0),
+    ({"path": "m.py", "old": "a()", "new": "z()"}, 0), ({"path": "m.py", "old": "# call\na()", "new": "a()"}, 1),
     ({"path": "n.py", "old": "a()", "new": "z()"}, 1), ({"path": "m.py", "old": "b()", "new": "z()"}, 1)],
-    ids=["the same text", "a longer text around it", "another file", "another text"])
+    ids=["the same text", "a longer text that keeps it", "another file", "another text"])
 def test_which_edit_a_made_one_stands_for(tmp_path, made, still):
     for name in ("m.py", "n.py"):
         (tmp_path / name).write_text("# call\na()\nb()\n", encoding="utf-8")

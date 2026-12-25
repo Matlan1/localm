@@ -3648,7 +3648,7 @@ class _LoopMixin:
         asks = _is_question(request.rstrip(" ?!\n")) and not demands_action(request)
         acted = bool(answer and ((st.acted or st.plan_submitted or tests.last_run) and not asks
                                  or answer == "empty" and st.spoke))
-        left = [p for p in self._open_edits() if p.sure and (p.path, p.text) not in self._not_needed]
+        left = [p for p in self._open_edits() if p.sure and p.key not in self._not_needed]
         return Facts(self._broke_off, self._user_stopped, ", ".join(denied),
                      tuple(dict.fromkeys(red)),
                      tuple(sorted(tests.deleted() - set(self.created_and_deleted_files()))),
@@ -3657,7 +3657,7 @@ class _LoopMixin:
                          self._last_user_request or "", st),
                      passed, "" if passed else self._why_not_tested(changed),
                      tuple(f for f in tests.weakened() if (self.cwd / f).is_file()),
-                     tuple(f for f in self._never_written() if (f, "") not in self._not_needed),
+                     tuple(f for f in self._never_written() if Place(f).key not in self._not_needed),
                      answer, delivered, acted,
                      in_short(left), any(map(self._was_asked, left)))
 
@@ -4438,12 +4438,12 @@ class _LoopMixin:
                         [Place(path) for path in self._never_written()]),
                  Source("These edits were refused together with others and never made. The places still have their old text:",
                         self._open_edits() if self._predone_checks_apply() else []))
-        left = [Source(says, [p for p in places if (p.path, p.text) not in self._not_needed]) for says, places in kinds]
+        left = [Source(says, [p for p in places if p.key not in self._not_needed]) for says, places in kinds]
         return [source for source in left if source.places]
 
     def _was_asked(self, place: Place) -> bool:
         """True when a question of this task named *place*."""
-        return any((place.path, place.text) in asked for asked in self._questions)
+        return any(place.key in asked for asked in self._questions)
 
     def _note_not_needed(self, reply) -> None:
         """Remember that *reply* calls what stood in the last question not needed."""
@@ -4467,7 +4467,7 @@ class _LoopMixin:
                 if (new := [p for p in places if not self._was_asked(p)])]
         if not left or not self._task_turns_left():
             return None, response
-        self._questions.append({(p.path, p.text) for source in left for p in source.places})
+        self._questions.append({p.key for source in left for p in source.places})
         st.left_open_asked, st.answer_before = True, response
         self._add_assistant(response)
         self._add_user(question(left))
