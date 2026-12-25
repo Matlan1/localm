@@ -34,6 +34,12 @@ NOTE_ON = ("[run nothing] The user has switched running off. Read and change fil
 NOTE_OFF = "[run nothing is off] The user allows commands and tests again."
 
 
+def goal_refusal(command) -> str:
+    """What the person reads when a task with the goal *command* does not start."""
+    from ..verify import command_text
+    return f'The goal needs `{command_text(command)}`, and "run nothing" is on. Turn it off or leave out the goal.'
+
+
 def refusal(name: str, args: dict, tool_def: Any, cwd: Path, can_ask: bool) -> Optional[str]:
     """What the model reads when tool *name* may not run with *args* while the switch is on,
     or None when it may. An added tool may where somebody can be asked (*can_ask*)."""

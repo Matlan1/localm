@@ -225,6 +225,8 @@ def _resolve_languages(work_dir: Path, languages, toolchains, ci: bool,
                    "writes are asked about unless auto-approved.")
 @click.option("--dry-run",          is_flag=True,
               help="Show what the agent would do without executing destructive tools.")
+@click.option("--run-nothing",      is_flag=True,
+              help="Read and change files, but start no command and no test.")
 @click.option("--estimate",         is_flag=True,
               help=(
                   "Plan only: one LLM turn that outlines the approach and rough "
@@ -353,7 +355,7 @@ def main(
     show_episodes, forget_episodes, forget_episode_id, show_archive,
     restore_episode_id, consolidate_episodes,
     until_cmd, goal_max_iters, verify_cmd, no_verify, resume, languages, toolchains,
-    trust_hooks,
+    trust_hooks, run_nothing,
 ):
     """
     Offline AI coding agent powered by local LLMs.
@@ -422,6 +424,11 @@ def main(
     if until_cmd and not task:
         print_error("--until requires a TASK to work on.")
         sys.exit(2 if ci else 1)
+
+    if until_cmd and run_nothing:
+        from ..agent.run_nothing import goal_refusal
+        print_error(goal_refusal(until_cmd))
+        sys.exit(2)
 
     # --estimate and a misused --resume are settled from the arguments alone, so
     # they refuse before any server is attached, model switched or transcript
@@ -558,6 +565,8 @@ def main(
         from ..turn_limit import ask_on_terminal
         agent.turn_limit_asker = ask_on_terminal
 
+    if run_nothing:
+        agent.set_run_nothing(True)
     agent.verify_off = bool(no_verify)
     agent.typed_verify = verify_cmd if session_verify else None
     if asks_about_jobs and not task:

@@ -194,7 +194,7 @@ _SLASH_COMMANDS = (
     "/reindex", "/verbose", "/approve", "/history", "/undo", "/resume",
     "/sessions", "/compact", "/memory", "/remember", "/forget", "/save",
     "/export", "/scope", "/changes", "/diff", "/bg", "/verify", "/goal",
-    "/review", "/doctor", "/hooks", "/plan",
+    "/review", "/doctor", "/hooks", "/plan", "/run-nothing",
 )
 
 
@@ -341,6 +341,11 @@ def _repl(agent: Agent) -> None:
             if stop:
                 break
             _ask_about_jobs(agent)
+            continue
+
+        if agent.goal_cmd is not None and agent.run_nothing and not agent.plan_mode:
+            from ..agent.run_nothing import goal_refusal
+            print_warning(goal_refusal(agent.goal_cmd))
             continue
 
         if agent.goal_cmd is not None and agent.goal_detected and not agent.plan_mode:
@@ -637,6 +642,14 @@ def _handle_command(raw: str, agent: Agent) -> bool:
                     "proposes a plan and you approve it. /plan off leaves it.")
             else:
                 print_info("Plan mode off.")
+
+    elif cmd == "run-nothing":
+        if arg not in ("", "on", "off"):
+            print_info("Usage: /run-nothing, /run-nothing on, /run-nothing off")
+        else:
+            agent.set_run_nothing((not agent.run_nothing) if not arg else arg == "on")
+            print_info("The coder reads and changes files, but starts no command and no test until /run-nothing off."
+                       if agent.run_nothing else "The coder may run commands and tests again.")
 
     elif cmd == "reindex":
         n = agent.reindex()
