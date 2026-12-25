@@ -5,7 +5,8 @@
     python scripts/open_adapted_engine.py pictures  # the installed stable-diffusion.cpp runtimes
 
 Run by .github/workflows/older-linux.yml. Exit 1 when a library was not adapted or does not
-open, or when one that is recorded to need the C++ streams opens without them being set up."""
+open, or when the C++ streams of one that is recorded to need them can be written to without
+them being set up."""
 
 from __future__ import annotations
 
@@ -24,6 +25,13 @@ def open_all(folder: Path, parts: list, set_up: bool) -> None:
     for part in parts:
         ctypes.CDLL(str(folder / f"lib{part}.so"), mode=ctypes.RTLD_GLOBAL)
         print(f"  {part} opened", flush=True)
+    cxx = ctypes.CDLL("libstdc++.so.6")
+    cout = ctypes.addressof(ctypes.c_char.in_dll(cxx, "_ZSt4cout"))
+    write = cxx._ZStlsISt11char_traitsIcEERSt13basic_ostreamIcT_ES5_PKc      # cout << text
+    write.argtypes, write.restype = [ctypes.c_void_p, ctypes.c_char_p], ctypes.c_void_p
+    cxx._ZNSo5flushEv.argtypes = [ctypes.c_void_p]
+    write(cout, b"  written through std::cout\n")
+    cxx._ZNSo5flushEv(cout)
 
 
 def check(folder: Path, parts: list) -> bool:
