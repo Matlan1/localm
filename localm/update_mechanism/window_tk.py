@@ -166,8 +166,8 @@ def _button(tk, master, text: str, command, face, kind: str, outside: str, looks
     text colour)`` at rest, under the mouse and with the keyboard's focus. Enter presses it."""
     size = (face.measure(text) + 2 * PADDING[kind][1],
             face.metrics("linespace") + 2 * PADDING["primary"][0])
-    rest, hover, focus = pictures = [(_rounded(tk, master, *size, *look[:3], outside), look[3])
-                                     for look in looks]
+    rest, hover, focus = pictures = [(_rounded(tk, master, *size, fill, edge, line, outside), colour)
+                                     for fill, edge, line, colour in looks]
     button = tk.Button(master, text=text, command=command, font=face, image=rest[0],
                        compound="center", fg=rest[1], activeforeground=hover[1], bg=outside,
                        activebackground=outside, relief="flat", bd=0, highlightthickness=0,

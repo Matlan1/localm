@@ -90,7 +90,7 @@ class Prepared:
         while process and process["purpose"] in SERVER_OWNED:
             if process.get("parent") in self.servers:
                 return True
-            process = by_key.get(process.get("parent"))
+            process = by_key.get(process.get("parent"), {})
         return False
 
     def lost(self) -> list:
@@ -424,7 +424,7 @@ def other_processes(root) -> list:
         return False
 
     def starter(e):   # a venv's python.exe on Windows stands between a process and the one it starts
-        above = by_key.get(tuple(e.parent or ()))
+        above = by_key.get(tuple(e.parent)) if e.parent else None
         up = above.parent if above and not above.recorded else e.parent
         return f"{up[0]}-{up[1]}" if up else None
     return [{"key": _key(e), "pid": e.pid, "purpose": e.purpose, "parent": starter(e)} for e in running
