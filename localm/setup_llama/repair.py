@@ -34,32 +34,23 @@ def command(backend: str) -> list:
                         "--yes", "--keep-choice", "--only")
 
 
-def _run(cmd: list, root: Path, say: Callable, ready: Optional[Callable] = None) -> tuple:
+def _run(cmd: list, root: Path, say: Callable) -> tuple:
     """Run the setup-llama argv *cmd* in the install at *root* without a window, with the
     environment of an update's re-provision (``updater._deps_env``), passing each line it
     prints to *say*. Returns ``(exit code, last lines)``. Raises OSError when it cannot
-    be started. With *ready*, *cmd* carries ``--ask``: *ready* is called when the new build
-    is there, and the installed one is replaced once it returned."""
+    be started."""
     import subprocess
 
     from localm import updater
-    from localm.model_manager import PROGRESS_SENTINEL
     flags = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     lines: list = []
     with subprocess.Popen(cmd, cwd=str(root), env=updater._deps_env(root),
-                          stdin=subprocess.PIPE if ready else subprocess.DEVNULL,
-                          stdout=subprocess.PIPE,
+                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                           errors="replace", **flags) as proc:
         assert proc.stdout is not None
         for line in proc.stdout:
             line = line.rstrip()
-            if ready and line.startswith(PROGRESS_SENTINEL) and '"ready"' in line:
-                assert proc.stdin is not None
-                with proc.stdin:
-                    ready()
-                    proc.stdin.write("go\n")
-                continue
             if line.strip():
                 say(line)
                 lines.append(line)
@@ -104,8 +95,7 @@ def _put_choice_back(value: str) -> Optional[str]:
 
 
 def repair_runtime(*, root=None, say: Optional[Callable] = None,
-                   runner: Optional[Callable] = None,
-                   ready: Optional[Callable] = None) -> dict:
+                   runner: Optional[Callable] = None) -> dict:
     """Install the native runtime of the install at *root* (default the running one)
     again when files of it differ from its list or are missing: setup-llama for the
     installed backend and build (:func:`command`, :func:`_with_build`), which tests the
@@ -120,8 +110,7 @@ def repair_runtime(*, root=None, say: Optional[Callable] = None,
     is not recorded or is a build the user supplied, or an update of the install is in
     progress. *say* receives each step and each line
     setup-llama prints; *runner* stands in for running the setup-llama argv:
-    ``(argv, root, say) -> (exit code, last lines)``. *ready*, when given, is called once
-    the new build is tested and before the installed one is replaced."""
+    ``(argv, root, say) -> (exit code, last lines)``."""
     from localm import _apply_update as au
     from localm import updater
     from localm.bugreport import LocalmError
@@ -166,10 +155,7 @@ def repair_runtime(*, root=None, say: Optional[Callable] = None,
         with updater._apply_lock("repair"):
             say(f"Installing the {backend} runtime{' ' + build if build else ''} again...")
             try:
-                if ready:
-                    rc, tail = (runner or _run)(cmd + ["--ask"], root, say, ready)
-                else:
-                    rc, tail = (runner or _run)(cmd, root, say)
+                rc, tail = (runner or _run)(cmd, root, say)
             except OSError as e:
                 return refuse(f"setup-llama could not be started: {e}", manual)
             finally:

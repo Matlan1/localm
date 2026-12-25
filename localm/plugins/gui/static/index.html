@@ -1551,7 +1551,7 @@
                   <option value="metal" data-i18n="settings.runtime.optMetal">metal - for Apple Silicon</option>
                   <option value="amd-rocm" data-i18n="settings.runtime.optAmdRocm">amd-rocm - for AMD cards, RX 6000 or newer</option>
                 </select>
-                <div class="sub" data-i18n="settings.runtime.backendHelp">Which prebuilt to install. The button below downloads and installs it. On Windows it is refused while a model is loaded; on Linux and macOS a loaded model keeps its build until it is loaded again. If your pick does not load here, LocaLM installs one that does and says so.</div>
+                <div class="sub" data-i18n="settings.runtime.backendHelp">Which prebuilt to install. The button below downloads it, tests it and then replaces the installed one; running replies are finished first. If your pick does not work here, the installed one stays. A reply running in another LocaLM breaks off.</div>
                 <label for="runtime-tag" data-i18n="settings.runtime.buildLabel">Build</label>
                 <input type="text" id="runtime-tag" style="max-width:min(340px,100%)"
                        placeholder="blank = the build that applies now" data-i18n-placeholder="settings.runtime.tagPlaceholder">

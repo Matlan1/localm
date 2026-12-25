@@ -318,8 +318,7 @@ def main(from_dir: Optional[str], backend: str, url: Optional[str],
                     if ask:
                         _wait_for_go()
                     else:
-                        from localm.inference.runtime_exchange import finish_replies
-                        finish_replies(_say_waiting)
+                        _warn_of_cut_replies(target)
                     _put_in_place(target, staged)
             if into is None:
                 if installed_now:
@@ -382,11 +381,12 @@ def _wait_for_go() -> None:
         sys.exit(1)
 
 
-def _say_waiting(models: list, until: float) -> None:
-    import time
-    console.print(f"The new build is ready. Waiting for the running reply of "
-                  f"{escape(', '.join(models))}, until "
-                  f"{time.strftime('%H:%M', time.localtime(until))} at the latest.")
+def _warn_of_cut_replies(target: Path) -> None:
+    """Say so when a process has the runtime in *target* loaded."""
+    from localm import updater_runtime
+    if updater_runtime.holders(target):
+        console.print("[yellow]A running LocaLM has the runtime loaded: a reply it is writing "
+                      "now breaks off.[/yellow]")
 
 
 def _put_in_place(target: Path, staged: Path) -> None:

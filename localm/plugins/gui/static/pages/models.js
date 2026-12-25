@@ -3725,7 +3725,6 @@ export function runtimeJobText(ev) {
     return t("settings.runtime.waiting", { models: (ev.models || []).join(", "),
       time: new Date(ev.until * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) });
   }
-  if (ev.state === "others") return t("settings.runtime.others", { programs: (ev.programs || []).join(", ") });
   if (ev.state === "loading") return t("settings.runtime.loadingAgain", { model: ev.model });
   if (ev.state === "not_loaded") return t("settings.runtime.notLoaded", { model: ev.model, error: ev.error });
   return t("settings.runtime.replacing");
@@ -3752,10 +3751,6 @@ async function followRuntimeJob(jobId, rollback) {
     keepReason(tail, raw);
   }, null, null, (ev) => {
     if (ev.type !== "runtime") return;
-    if (ev.state === "others") {
-      if (log) log.textContent += runtimeJobText(ev) + "\n";
-      return;
-    }
     if (ev.state === "not_loaded") notLoaded = runtimeJobText(ev);
     if (out) { out.hidden = false; out.textContent = runtimeJobText(ev); }
     runtimeAction(ev.state === "waiting" ? t("settings.runtime.finishNow") : "", runtimeFinishNow);

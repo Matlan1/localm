@@ -8322,9 +8322,11 @@ def driving_engine(engine):
             503, f"The model '{name}' is being unloaded and cannot run this "
             "task now; retry once it has finished unloading.")
     _touch_activity(name)
+    held = _answering_here.set(True)
     try:
         yield engine
     finally:
+        _answering_here.reset(held)
         _unpin(engine)
         _touch_activity(name)
 

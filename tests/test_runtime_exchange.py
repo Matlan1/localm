@@ -220,7 +220,6 @@ def server(monkeypatch):
     monkeypatch.setattr(hs, "unload_all_models", unload)
     monkeypatch.setattr(hs, "switch_engine", switch)
     monkeypatch.setattr(hs, "_loads_in_flight", {})
-    monkeypatch.setattr(runtime_exchange, "_other_servers", lambda: ([], []))
     yield state
     loop.call_soon_threadsafe(loop.stop)
     thread.join(10)
@@ -285,21 +284,6 @@ def test_a_model_that_does_not_load_afterwards_is_named(server):
                               "error": "unknown architecture"}
 
 
-def test_setup_in_the_terminal_waits_for_the_replies_of_running_servers(monkeypatch):
-    from localm import selfclient
-    answers = [{"confirm_required": {"my-model": "1 active request"}}, {}]
-    asked, said = [], []
-
-    def request(method, path, *, base_url, json, **k):
-        asked.append((path, base_url, json["force"]))
-        return types.SimpleNamespace(status_code=200, json=lambda: answers.pop(0))
-    monkeypatch.setattr(selfclient, "self_request", request)
-    monkeypatch.setattr(runtime_exchange, "_other_servers",
-                        lambda: ([{"url": "u", "token": None}], []))
-    runtime_exchange.finish_replies(lambda models, until: said.append(models))
-    assert asked == [("/models/unload", "u", False)] * 2 and said == [["my-model"]]
-
-
 def test_a_model_being_loaded_is_waited_for_too(server):
     server.busy = False
     hs._loads_in_flight["other"] = 1
@@ -311,24 +295,6 @@ def test_a_model_being_loaded_is_waited_for_too(server):
     thread.join(10)
     assert job.states() == ["waiting", "replacing"]
     exchange.after(job, True)
-
-
-def test_the_other_programs_are_named_and_servers_are_asked(monkeypatch):
-    from localm import updater_handoff
-    found = [{"key": "1", "pid": 11, "purpose": "gui"}, {"key": "2", "pid": 22, "purpose": "run"},
-             {"key": "3", "pid": 33, "purpose": "worker"}]
-    monkeypatch.setattr(updater_handoff, "other_processes", lambda root: found)
-    monkeypatch.setattr(updater_handoff, "servers_of", lambda processes: {"1": {"url": "u"}})
-    assert runtime_exchange._other_servers() == ([{"url": "u"}], ["localm run (pid 22)"])
-
-
-def test_a_repair_waits_before_the_installed_runtime_is_replaced(tmp_path, monkeypatch):
-    from localm.setup_llama import repair
-    monkeypatch.setattr("localm.updater._deps_env", lambda root: None)
-    said, seen = [], []
-    code, _tail = repair._run([sys.executable, "-c", _COMMAND], tmp_path, said.append,
-                              lambda: seen.append(list(said)))
-    assert (code, seen, said) == (0, [[]], ["read 'go'"])
 
 
 def test_the_page_can_end_the_wait_only_while_one_runs():
@@ -364,3 +330,20 @@ def test_the_users_newer_model_stays(server, monkeypatch):
     exchange.ready(job)
     monkeypatch.setattr(hs, "_active_model_name", "another")
     assert exchange.after(job, True) is True and server.loads == []
+
+
+@pytest.mark.parametrize("held, warned", [([{"pid": 1, "name": "python"}], True), ([], False)])
+def test_the_terminal_says_that_a_running_reply_breaks_off(monkeypatch, capsys, tmp_path,
+                                                           held, warned):
+    from localm import updater_runtime
+    from localm.setup_llama import cli
+    monkeypatch.setattr(updater_runtime, "holders", lambda lib: held)
+    cli._warn_of_cut_replies(tmp_path)
+    assert ("breaks off" in " ".join(capsys.readouterr().out.split())) is warned
+
+
+def test_a_reply_driven_by_a_plugin_is_not_held_back_and_only_while_it_runs():
+    engine = types.SimpleNamespace(display_name="m", active_requests=0, unloading=False)
+    with hs.driving_engine(engine):
+        assert hs._answering_here.get() is True
+    assert hs._answering_here.get() is False
