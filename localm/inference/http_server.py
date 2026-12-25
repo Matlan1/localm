@@ -4813,27 +4813,30 @@ async def _idle_unload_loop() -> None:
             _dbg.warning("idle-unload check failed (continuing)", exc_info=True)
 
 
+_found_checker_lock = threading.Lock()
+
+
 def offer_found_models(app, registry: dict) -> None:
     """Start the check of the models of *registry* that were found in a folder and not
     checked since (``found_scan.Checker``). Does nothing without a job manager; a failure is
     logged."""
     from localm.debuglog import logger as _dbg
     try:
-        checker = getattr(app.state, "found_checker", None)
-        if checker is None:
-            jobs = getattr(app.state, "jobs", None)
-            if jobs is None:
-                return
-            from localm.model_manager.found_scan import Checker
-            checker = app.state.found_checker = Checker(jobs, _loads_or_answers)
-        checker.offer(registry)
+        jobs = getattr(app.state, "jobs", None)
+        if jobs is None:
+            return
+        from localm.model_manager.found_scan import Checker
+        with _found_checker_lock:
+            if getattr(app.state, "found_checker", None) is None:
+                app.state.found_checker = Checker(jobs, _loads_or_answers)
+        app.state.found_checker.offer(registry)
     except Exception:  # noqa: BLE001 - logged; the models stay marked as not checked.
         _dbg.warning("the check of new models did not start", exc_info=True)
 
 
 def _loads_or_answers() -> bool:
     engines = [*_engines.values(), *([_engine] if _engine is not None else [])]
-    return _switch_loading is not None or any(
+    return bool(_loads_in_flight) or any(
         getattr(e, "active_requests", 0) > 0 for e in engines)
 
 

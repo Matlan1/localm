@@ -4145,7 +4145,8 @@ def _remove_moved_source(p: _Placed) -> None:
         if (not p.dest.is_dir() or placing.stamp(p.dest) != p.stamp
                 or placing.same_file(p.src, p.dest)):
             raise OSError(f"{p.dest} does not hold the folder")
-        shutil.rmtree(p.src)
+        from .found_scan import in_use_by_the_check
+        in_use_by_the_check(p.src, shutil.rmtree, p.src)
     elif p.how == "copy":
         if placing.stamp(p.dest) != p.stamp:
             raise OSError(f"{p.dest} is not the file that was put there")

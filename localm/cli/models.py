@@ -1690,8 +1690,11 @@ def scan_cmd(target, sanitize, chat_template_file, drop_chat_template, keep_anyw
 
     if found:
         from ..model_manager import found_scan
-        n = found_scan.check_waiting(
-            lambda name, _path, report, rec: model_scan.print_report(name, rec, report=report))
+        if target:
+            found_scan.check_one(target, lambda name, _path, report, rec:
+                                 model_scan.print_report(name, rec, report=report))
+            return
+        n = found_scan.check_waiting()
         console.print(f"{n} new model{'' if n == 1 else 's'} checked.")
         return
     if (chat_template_file or drop_chat_template) and not sanitize:
