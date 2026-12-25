@@ -558,6 +558,10 @@ class TestAmbiguousCalls:
 #  Q4: several native edit_file calls in one reply
 
 class TestEditGroup:
+    # Under a change that was made and under one that was refused.
+    _NOTE = ("[edit group] Your 2 edit_file calls ran as one edit_files call (edits[0] to edits[1]): all of "
+             "them are made or none, as its result says, and they are one undo step.")
+
     def _files(self, tmp_path):
         (tmp_path / "a.py").write_text("a = 1\n")
         (tmp_path / "b.py").write_text("b = 1\n")
@@ -576,8 +580,8 @@ class TestEditGroup:
         agent.backend.chat.assert_not_called()
         assert (tmp_path / "a.py").read_text() == "a = 2\n"
         assert (tmp_path / "b.py").read_text() == "b = 2\n"
-        assert any("[edit group] Your 2 edit_file calls ran as one edit_files call" in s
-                   for s in _sent(agent))
+        told = "\n".join(_sent(agent))
+        assert self._NOTE in told and "Applied 2 edit(s)" in told
         agent.undo()
         assert (tmp_path / "a.py").read_text() == "a = 1\n"
         assert (tmp_path / "b.py").read_text() == "b = 1\n"
@@ -591,7 +595,8 @@ class TestEditGroup:
         assert (tmp_path / "a.py").read_text() == "a = 1\n"
         assert (tmp_path / "b.py").read_text() == "b = 1\n"
         told = "\n".join(_sent(agent))
-        assert "no file was changed: edits[1]" in told and "were applied" not in told
+        assert self._NOTE in told and "no file was changed: edits[1]" in told
+        assert "applied together" not in told and "Applied" not in told
         assert not agent.changed_files()
 
     def test_json_edit_calls_are_not_grouped(self, tmp_path):
