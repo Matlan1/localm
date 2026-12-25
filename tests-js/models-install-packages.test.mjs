@@ -124,10 +124,12 @@ test("install packages: a failed install is reported as an error with the reason
             JSON.stringify(toasts));
 });
 
-const BASE = readFileSync(new URL("../localm/inference/backends/base.py", import.meta.url), "utf-8").replace(/\r/g, "");
-const NO_GRAMMAR = /GRAMMAR_UNSUPPORTED_MESSAGE = \(\n([\s\S]*?)\n\)/.exec(BASE)[1]
-  .split("\n").map((line) => line.trim().slice(1, -1)).join("");
-const NO_PACKAGE = /GRAMMAR_PACKAGE_MISSING_MESSAGE = \(\n\s*"([^"]*)" \+ GRAMMAR_UNSUPPORTED_MESSAGE\)/.exec(BASE)[1] + NO_GRAMMAR;
+// The server's refusals as the page's list has them; tests/test_server_texts_are_swapped_whole.py holds it to the server.
+const REFUSALS = JSON.parse(/export const REMEDIES = (\{[\s\S]*?\n\});/.exec(
+  readFileSync(new URL("../localm/plugins/gui/static/app/remedies.js", import.meta.url), "utf-8").replace(/\r/g, ""))[1])
+  .list.filter((entry) => entry.to === "remedy.noGrammar").flatMap((entry) => entry.says);
+const NO_PACKAGE = REFUSALS.find((says) => says.startsWith("The package for grammars"));
+const NO_GRAMMAR = REFUSALS.find((says) => says.startsWith("This model cannot constrain"));
 const XGRAMMAR = { plan_id: "g1", modules: ["xgrammar"], packages: ["xgrammar"],
                    adds: [{ name: "xgrammar", version: "0.2.9", source: "pypi.org" }] };
 
