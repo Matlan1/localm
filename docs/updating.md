@@ -15,6 +15,10 @@ never installs an update without your yes.
 On the page, open **Settings > System > Updates**, press **Check for updates**, then **Update now**. LocaLM stops, replaces its
 files, and starts again. Your data stays.
 
+After the download LocaLM stops and a small window shows what the update does. While it is only fetching and testing what it
+needs, closing that window stops the update and LocaLM starts as before. Without a screen, or on a page open from another
+computer, the page reconnects by itself when the update has ended.
+
 In a terminal:
 
 ```bash
