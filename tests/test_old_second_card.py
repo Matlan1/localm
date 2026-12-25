@@ -730,7 +730,7 @@ def test_every_caller_that_loads_a_gguf_model_asks_for_the_memory_of_its_cards()
 
 # ------------------------------------------------------------------ lists, estimate, scheduled jobs
 
-BIG = {"file": "m.gguf", "size_bytes": 30 * GIB, "n_parts": 1}      # fits two cards of 24 GB, not one
+BIG = {"file": "m.gguf", "size_bytes": 30 * GIB, "n_parts": 1, "quant": "Q4_K_M"}      # fits two cards of 24 GB, not one
 
 
 @pytest.fixture
