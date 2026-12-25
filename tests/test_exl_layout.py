@@ -168,4 +168,8 @@ def _stored(folder, code, loader):
 def test_only_a_warning_from_before_exl_folders_were_understood_is_dropped(tmp_path, method, code, old_view, state):
     folder = _folder(tmp_path, method)
     loader = unread_tensors.transformers_identity() + ("" if old_view else unread_tensors.EXL_VIEW)
-    assert model_scan.integrity_state(_stored(folder, code, loader), folder)[0] == state
+    entry = _stored(folder, code, loader)
+    record = entry[model_scan.INTEGRITY_KEY]
+    seen = (model_scan.stamp_current(folder, record["stamp"]), record["loader"], model_scan._loader_now(record["loader"]),
+            record["hf_trust"], model_scan._trust_setting(), model_scan._record_valid(record))
+    assert model_scan.integrity_state(entry, folder)[0] == state, seen

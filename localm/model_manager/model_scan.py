@@ -317,7 +317,8 @@ def _missing_shards(folder: Path, report: ScanReport) -> None:
     series of files is checked, and an index none of whose files exists is not read when the
     folder holds weight files and no series lacks one."""
     from . import exl_layout, unread_tensors
-    exl = unread_tensors.quantization_method(folder) in exl_layout.METHODS
+    exl = (any(folder.rglob("*.safetensors"))
+           and unread_tensors.quantization_method(folder) in exl_layout.METHODS)
     complete = exl and _missing_parts_of_a_series(folder, report)
     for index in sorted(folder.rglob("*.index.json")):
         try:
