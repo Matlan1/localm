@@ -28,7 +28,7 @@ _LEAST = 0.1
 
 
 class Found(NamedTuple):
-    """What a message found in one long fact: how strongly (0 to 1), "meaning" or "word", and
+    """What a message found in one long fact: how strongly, "meaning" or "word", and
     the places."""
 
     score: float

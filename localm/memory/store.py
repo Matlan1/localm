@@ -1548,7 +1548,8 @@ class MemoryStore:
 
     def _meant_long(self, texts: list[str], embed_fn: Optional[EmbedFn],
                     diagnostics: Optional[dict]) -> dict[int, longrecall.Found]:
-        """The long records that one of *texts* means, by their place in ``_long()``."""
+        """The long records that one of *texts* means, by their place in ``_long()``. Their score
+        is on the scale of ``_relevance``: a cosine counts by the best one of a short record."""
         long = self._long()
         whole = [r.text for r in long]
         best: dict = {}
@@ -1556,11 +1557,31 @@ class MemoryStore:
             words = longrecall.by_words(whole, text)
             near = self._long_cosines(text, long, embed_fn, diagnostics)
             meant = longrecall.by_meaning(whole, near, REL_COS_COMPANION if words else REL_COS_MIN)
+            top = self._best_short_cosine(text, embed_fn)
             for n in words.keys() | meant.keys():
                 found = [f for f in (meant.get(n), words.get(n), best.get(n)) if f]
-                best[n] = longrecall.Found(max(f.score for f in found), min(f.how for f in found),
+                score = max(f.score for f in (meant.get(n), words.get(n)) if f)
+                if top:
+                    cosine, word = max(near[n] or [0.0]) / top, words[n].score if n in words else 0.0
+                    score = (max(cosine, word) if len(self._short()) < TINY_CORPUS
+                             else REL_LEX_SHARE * word + (1.0 - REL_LEX_SHARE) * cosine)
+                best[n] = longrecall.Found(max(score, best[n].score if n in best else 0.0), min(f.how for f in found),
                                            tuple(sorted({p for f in found for p in f.places})))
         return best
+
+    def _best_short_cosine(self, text: str, embed_fn: Optional[EmbedFn]) -> float:
+        """The highest cosine of a short record to *text*, 0.0 when they are not compared by meaning."""
+        if not self._vector_status(embed_fn, text)[0]:
+            return 0.0
+        try:
+            vector = embed_fn([text])[0]
+        except Exception as e:
+            from localm.debuglog import logger as _dbg
+            _dbg.debug("memory query embed failed: %s", e)
+            return 0.0
+        if not vector or len(vector) != len(next(iter(self._vectors.values()))):
+            return 0.0
+        return max(self._cosines(text, vector, embed_fn), default=0.0)
 
     def _with_long(self, hits: list, meant: dict, now: float, k: int) -> tuple[list, dict]:
         """*hits*, the ``(score, record)`` of the short records, with the long ones of *meant*

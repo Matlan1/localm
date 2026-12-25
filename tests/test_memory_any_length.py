@@ -800,6 +800,19 @@ def test_a_long_fact_with_only_a_piece_of_a_joined_word_is_not_meant():
     assert longrecall.by_words([text], "Combien fait le loyer ?")
 
 
+def test_the_long_fact_that_is_nearest_of_all_is_not_pushed_out_by_short_ones(open_store):
+    class Near(Model):
+        def embed(self, texts):
+            return [[1.0, 0.0] if t.startswith("What does") else [0.95, 0.3122] if "deposit" in t else [0.8, 0.6] for t in texts]
+    store = open_store()
+    store.add(MemoryRecord(text=LEASE, source="user"))
+    for n in range(10):
+        store.add(MemoryRecord(text=f"The note number {n} is about trains.", source="user"))
+    _fill(store, Near())
+    records = open_store().recall("What does the note say about the deposit?", embed_fn=Near().embed)
+    assert len(records) == 6 and records[0].text == LEASE.strip()
+
+
 def test_a_single_word_brings_no_more_than_the_small_room(open_store):
     store = open_store()
     pills = " ".join(f"Entry {n}: the pill of box {n} is taken with water." for n in range(300))
