@@ -826,12 +826,11 @@ class VramSizingMixin:
             return total
         from localm.inference.backends.llamacpp import _loader
         mem = _loader.gpu_memory_isolated()
-        if mem == _loader.NO_ROOM:
-            # The card's size as the driver reports it.
-            from localm.discover import list_gpus, load_gpu_total
-            return load_gpu_total(list_gpus())
-        if mem is None:
-            from localm.discover import load_device_memory_isolated
+        if mem is None or mem == _loader.NO_ROOM:
+            from localm.discover import list_gpus, load_device_memory_isolated, load_gpu_total
+            if mem == _loader.NO_ROOM:
+                # The card's size as the driver reports it.
+                return load_gpu_total(list_gpus())
             mem = load_device_memory_isolated()
         return int(mem[1]) if mem is not None else None
 
