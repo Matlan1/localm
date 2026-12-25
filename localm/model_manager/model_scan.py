@@ -296,9 +296,9 @@ def _scan_folder_code(folder: Path, report: ScanReport, unread: tuple = ()) -> N
 _NUMBERED = re.compile(r"(.+)-(\d{1,5})-of-(\d{1,5})\.safetensors")
 
 
-def _missing_parts_of_a_series(folder: Path, report: ScanReport) -> None:
+def _missing_parts_of_a_series(folder: Path, report: ScanReport) -> bool:
     """Add to *report* each file of a ``name-00001-of-00003.safetensors`` series under *folder*
-    that is not there while another one is."""
+    that is not there while another one is. Returns whether none is missing."""
     series: dict = {}
     for path in folder.rglob("*.safetensors"):
         if (match := _NUMBERED.fullmatch(path.name)) is not None:
@@ -308,16 +308,17 @@ def _missing_parts_of_a_series(folder: Path, report: ScanReport) -> None:
                for n in range(1, int(total) + 1) if n not in have]
     if missing:
         report.incomplete.append(f"weight files are missing: {folder_code.listed(missing)}")
+    return not missing
 
 
 def _missing_shards(folder: Path, report: ScanReport) -> None:
     """Add to *report* each weight file a ``*.index.json`` under *folder* names
-    that is not there. ExLlama reads the weight files an EXL folder holds: there, an index
-    none of whose files exists is not read, and each numbered series of files is checked."""
+    that is not there. ExLlama reads the weight files an EXL folder holds: there, each numbered
+    series of files is checked, and an index none of whose files exists is not read when the
+    folder holds weight files and no series lacks one."""
     from . import exl_layout, unread_tensors
     exl = unread_tensors.quantization_method(folder) in exl_layout.METHODS
-    if exl:
-        _missing_parts_of_a_series(folder, report)
+    complete = exl and _missing_parts_of_a_series(folder, report)
     for index in sorted(folder.rglob("*.index.json")):
         try:
             weight_map = json.loads(index.read_text(encoding="utf-8"))["weight_map"]
@@ -327,7 +328,7 @@ def _missing_shards(folder: Path, report: ScanReport) -> None:
                 RecursionError) as exc:
             report.incomplete.append(f"{index.name} could not be read ({type(exc).__name__})")
             continue
-        if exl and missing and len(missing) == len(names) and any(index.parent.glob("*.safetensors")):
+        if complete and missing and len(missing) == len(names) and any(index.parent.glob("*.safetensors")):
             continue
         if missing:
             report.incomplete.append(f"weight files named by {index.name} are missing: {folder_code.listed(missing)}")

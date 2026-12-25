@@ -814,8 +814,8 @@ export const REMEDIES = {
       "the weight files hold {count} weights the model has no place for, so no loader uses them: {any}",
       "the weight files hold {count} weight the model has no place for, so no loader uses it: {any}"] },
     { "to": "scan.layersIncomplete", "of": "hf-incomplete-layers", "list": "any", "says": [
-      "the weight files hold {count} compressed layers with a part missing: {any}",
-      "the weight files hold {count} compressed layer with a part missing: {any}"] },
+      "the weight files have {count} places where a layer is missing or incomplete: {any}",
+      "the weight files have {count} place where a layer is missing or incomplete: {any}"] },
     { "to": "scan.code", "of": "hf-bundled-code", "key": "hf_trust_remote_code", "list": "any", "says": [
       "this folder ships code ({any}) and it runs when the model loads, because 'Allow model-bundled custom code' is on"] },
     { "to": "scan.codeCalls", "of": "hf-bundled-code-calls", "list": "any", "says": [

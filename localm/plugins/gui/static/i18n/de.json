@@ -4901,7 +4901,7 @@
   "scan.unusedNamed": "Diese Datei enthält Tensoren, die {any} nicht benutzt ({count}), deshalb lehnt llama.cpp sie ab (in der Datei: {path}, benutzt: {folder}). Unbenutzt sehen aus: {name}",
   "scan.unusedUnknown": "Diese Datei enthält Tensoren, die {any} nicht benutzt ({count}), deshalb lehnt llama.cpp sie ab (in der Datei: {path}, benutzt: {folder}). Welche das sind, lässt sich an den Namen nicht erkennen",
   "scan.weightsLeft": "Die Gewichtsdateien enthalten Gewichte, für die das Modell keinen Platz hat, deshalb benutzt sie kein Programm ({count}): {any}",
-  "scan.layersIncomplete": "In den Gewichtsdateien fehlt komprimierten Schichten ein Teil ({count}): {any}",
+  "scan.layersIncomplete": "In den Gewichtsdateien fehlen Schichten oder sind unvollständig ({count}): {any}",
   "scan.code": "Dieser Ordner bringt eigenen Code mit ({any}), und der läuft beim Laden des Modells, weil „{label}“ an ist",
   "scan.codeCalls": "Der Code, der beim Laden läuft, startet Programme, öffnet Verbindungen, lädt nativen Code oder führt Text als Code aus, oder er enthält einen großen eingebetteten Text: {any}",
   "scan.tplExpands": "{name}: Die Chat-Vorlage besteht aus Zeichen, die beim Lesen auf ein Vielfaches wachsen, was keine Chat-Vorlage braucht; nur ein Teil wurde geprüft",

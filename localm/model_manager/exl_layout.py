@@ -9,6 +9,7 @@ reads safetensors headers only, and imports neither torch nor transformers.
 from __future__ import annotations
 
 import json
+import re
 import struct
 from pathlib import Path
 
@@ -18,6 +19,8 @@ PARTS = {"exl3": ("trellis", "su", "suh", "sv", "svh", "signs", "mcg", "mul1"),
 METHODS = tuple(PARTS)
 # The longest safetensors header read, in bytes.
 _MAX_HEADER = 100 << 20
+# A tensor name of a numbered layer: what stands before the number, and the number.
+_LAYER = re.compile(r"(.*?(?:^|\.)layers)\.(\d{1,6})\.")
 
 
 def quant_method(config) -> str:
@@ -60,9 +63,29 @@ def _missing_parts(method: str, has) -> list:
     return lacks + [one for one, other in (("suh", "su"), ("svh", "sv")) if not (has(one) or has(other))]
 
 
+def missing_layers(names: set) -> list:
+    """One line per run of layer numbers missing between 0 and the highest number the tensor
+    *names* give the layers of one list (``<list>.layers.<number>.``)."""
+    lists: dict = {}
+    for name in names:
+        if (match := _LAYER.match(name)) is not None:
+            lists.setdefault(match[1], set()).add(int(match[2]))
+    lines = []
+    for stem, have in sorted(lists.items()):
+        below = -1
+        for number in sorted(have):
+            if number > below + 1:
+                first, last = below + 1, number - 1
+                lines.append(f"{stem}.{first} is not there" if first == last
+                             else f"{stem}.{first} to {stem}.{last} are not there")
+            below = number
+    return lines
+
+
 def incomplete_layers(folder: Path, method: str) -> list:
     """One line per compressed layer of the EXL folder *folder* that lacks a tensor its
-    *method* needs. Raises ValueError as :func:`tensor_names`."""
+    *method* needs, and per missing layer (:func:`missing_layers`). Raises ValueError as
+    :func:`tensor_names`."""
     names = tensor_names(folder)
     layers: dict = {}
     for name in names:
@@ -70,7 +93,7 @@ def incomplete_layers(folder: Path, method: str) -> list:
         # ``mcg`` and ``mul1`` only mark the codebook of a layer.
         if part in PARTS[method] and part not in ("mcg", "mul1"):
             layers.setdefault(layer, set()).add(part)
-    lines = []
+    lines = missing_layers(names)
     for layer in sorted(layers):
         lacks = _missing_parts(method, layers[layer].__contains__)
         if lacks:

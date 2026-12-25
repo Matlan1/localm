@@ -361,7 +361,7 @@ def quantization_method(folder) -> str:
 
 def _check_compressed_layers(folder, method: str, report, Finding, severity: str) -> None:
     """Add to *report* a finding naming the compressed layers of the EXL folder *folder* that
-    lack a tensor, or ``incomplete`` when a weight file's header cannot be read."""
+    lack a tensor and the layers missing from a list, or ``incomplete`` when a weight file's header cannot be read."""
     try:
         lacking = exl_layout.incomplete_layers(folder, method)
     except ValueError as exc:
@@ -371,7 +371,7 @@ def _check_compressed_layers(folder, method: str, report, Finding, severity: str
         count = len(lacking)
         report.findings.append(Finding(
             "hf-incomplete-layers", severity,
-            f"the weight files hold {count} compressed layer{'s' if count != 1 else ''} with a part missing: "
+            f"the weight files have {count} place{'s' if count != 1 else ''} where a layer is missing or incomplete: "
             f"{_listed(lacking)}"))
 
 

@@ -50,6 +50,18 @@ def test_packed_scales_a_codebook_mark_and_a_compressed_embedding_are_whole(tmp_
     assert exl_layout.incomplete_layers(_folder(tmp_path, "exl3", names), "exl3") == []
 
 
+@pytest.mark.parametrize("numbers,lines", [
+    ((0, 1, 2), []),
+    ((0, 2), ["model.layers.1 is not there"]),
+    ((3, 4), ["model.layers.0 to model.layers.2 are not there"]),
+    ((0, 1, 47), ["model.layers.2 to model.layers.46 are not there"]),
+])
+def test_a_hole_in_the_layer_numbers_is_named(tmp_path, numbers, lines):
+    names = [f"model.layers.{n}.input_layernorm.weight" for n in numbers]
+    names += ["model.visual.blocks.3.norm.weight", "vision_tower.encoder.layers.0.norm.weight"]
+    assert exl_layout.incomplete_layers(_folder(tmp_path, "exl3", names), "exl3") == lines
+
+
 def _check(folder, monkeypatch, answer):
     monkeypatch.setattr(unread_tensors, "ask_transformers", lambda f: answer)
     report = ScanReport(path=str(folder))
@@ -77,7 +89,7 @@ def test_a_layer_lacking_a_part_is_a_finding_even_when_transformers_cannot_run(t
     folder = _folder(tmp_path, "exl3", _layer("exl3", without=("svh",)))
     report = _check(folder, monkeypatch, unread_tensors.FolderAnswer("unavailable", reason="no torch"))
     assert [f.code for f in report.findings] == ["hf-incomplete-layers"]
-    assert "1 compressed layer with a part missing" in report.findings[0].message
+    assert "1 place where a layer is missing or incomplete" in report.findings[0].message
 
 
 def test_the_same_names_in_another_kind_of_folder_are_unused_weights(tmp_path, monkeypatch):
@@ -100,6 +112,13 @@ _OLD_INDEX = ("model-00001-of-00002.safetensors", "model-00002-of-00002.safetens
 def test_an_index_left_from_the_original_model_is_not_a_missing_file(tmp_path, method):
     folder = _folder(tmp_path, method, files=("output-00001-of-00002.safetensors", "output-00002-of-00002.safetensors"))
     assert _shard_report(folder, _OLD_INDEX) == []
+
+
+@pytest.mark.parametrize("files", [("model-00001-of-00002.safetensors",),
+                                   ("output-00002-of-00002.safetensors",)])
+def test_a_part_that_is_really_missing_is_still_named(tmp_path, files):
+    folder = _folder(tmp_path, "exl3", files=files)
+    assert _shard_report(folder, _OLD_INDEX)
 
 
 def test_a_missing_file_of_a_series_is_still_named(tmp_path):

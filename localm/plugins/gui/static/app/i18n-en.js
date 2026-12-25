@@ -5313,7 +5313,7 @@ export const I18N_EN = {
   "scan.unusedNamed": "This file holds tensors that {any} does not use ({count}), so llama.cpp refuses it (in the file: {path}, used: {folder}). These look unused: {name}",
   "scan.unusedUnknown": "This file holds tensors that {any} does not use ({count}), so llama.cpp refuses it (in the file: {path}, used: {folder}). Which ones they are cannot be told from their names",
   "scan.weightsLeft": "The weight files hold weights the model has no place for, so no program uses them ({count}): {any}",
-  "scan.layersIncomplete": "The weight files hold compressed layers with a part missing ({count}): {any}",
+  "scan.layersIncomplete": "Layers are missing or incomplete in the weight files ({count}): {any}",
   "scan.code": "This folder brings its own code ({any}), and it runs when the model loads, because \"{label}\" is on",
   "scan.codeCalls": "The code that runs when the model loads starts programs, opens connections, loads native code or runs text as code, or holds a large embedded text: {any}",
   "scan.tplExpands": "{name}: The chat template is made of characters that grow many times over when they are read, which no chat template needs; only a part was checked",

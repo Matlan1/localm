@@ -4901,7 +4901,7 @@
   "scan.unusedNamed": "Ce fichier contient des tenseurs que {any} n'utilise pas ({count}), c'est pourquoi llama.cpp le refuse (dans le fichier : {path}, utilisés : {folder}). Semblent inutilisés : {name}",
   "scan.unusedUnknown": "Ce fichier contient des tenseurs que {any} n'utilise pas ({count}), c'est pourquoi llama.cpp le refuse (dans le fichier : {path}, utilisés : {folder}). Leurs noms ne permettent pas de dire lesquels",
   "scan.weightsLeft": "Les fichiers de poids contiennent des poids pour lesquels le modèle n'a pas de place, donc aucun programme ne les utilise ({count}) : {any}",
-  "scan.layersIncomplete": "Dans les fichiers de poids, il manque une partie à des couches compressées ({count}) : {any}",
+  "scan.layersIncomplete": "Dans les fichiers de poids, des couches manquent ou sont incomplètes ({count}) : {any}",
   "scan.code": "Ce dossier apporte son propre code ({any}), et il s'exécute au chargement du modèle, car « {label} » est activé",
   "scan.codeCalls": "Le code qui s'exécute au chargement lance des programmes, ouvre des connexions, charge du code natif ou exécute du texte comme du code, ou contient un grand texte intégré : {any}",
   "scan.tplExpands": "{name} : le modèle de chat est fait de caractères qui grossissent de nombreuses fois à la lecture, ce dont aucun modèle de chat n'a besoin ; seule une partie a été vérifiée",

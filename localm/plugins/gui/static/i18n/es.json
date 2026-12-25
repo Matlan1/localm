@@ -4901,7 +4901,7 @@
   "scan.unusedNamed": "Este archivo contiene tensores que {any} no usa ({count}), por eso llama.cpp lo rechaza (en el archivo: {path}, usados: {folder}). Parecen sin usar: {name}",
   "scan.unusedUnknown": "Este archivo contiene tensores que {any} no usa ({count}), por eso llama.cpp lo rechaza (en el archivo: {path}, usados: {folder}). Por los nombres no se puede saber cuáles son",
   "scan.weightsLeft": "Los archivos de pesos contienen pesos para los que el modelo no tiene lugar, así que ningún programa los usa ({count}): {any}",
-  "scan.layersIncomplete": "En los archivos de pesos hay capas comprimidas a las que les falta una parte ({count}): {any}",
+  "scan.layersIncomplete": "En los archivos de pesos faltan capas o están incompletas ({count}): {any}",
   "scan.code": "Esta carpeta trae su propio código ({any}), y se ejecuta al cargar el modelo, porque «{label}» está activado",
   "scan.codeCalls": "El código que se ejecuta al cargar inicia programas, abre conexiones, carga código nativo o ejecuta texto como código, o contiene un texto incrustado grande: {any}",
   "scan.tplExpands": "{name}: la plantilla de chat está hecha de caracteres que crecen muchas veces al leerse, algo que ninguna plantilla necesita; solo se comprobó una parte",
