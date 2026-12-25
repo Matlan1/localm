@@ -435,7 +435,7 @@ def test_every_sentence_of_the_load_test_has_the_words_of_the_page():
 SCAN_FILES = ("gguf.py", "model_scan.py", "template_lint.py", "unread_tensors.py", "weight_scan.py")
 #: Lines whose values are sentences or endings themselves, with such a value.
 SCAN_WHOLE = {
-    "the metadata value '7' 7; no loader needs it": "the metadata value '7' holds 7; no loader needs it",
+    "the metadata value 7 7; no loader needs it": "the metadata value 7 holds 7; no loader needs it",
     "7 is a single weight file; 7": f"7 is a single weight file; {CANNOT_TELL}",
     "7 is a GGUF file inside a model folder; 7": f"7 is a GGUF file inside a model folder; {CANNOT_TELL}",
     "this file holds 7 tensor7 the 7 loader does not use, so llama.cpp refuses it (the file lists 7 tensors, the loader builds 7)7":
@@ -491,7 +491,7 @@ def test_every_line_of_the_scan_has_the_words_of_the_page():
 def test_every_remedy_has_its_words(lang):
     keys = {r["to"] for r in REMEDIES["list"] if r["to"]} | {"remedy.packagesElsewhere", "loadNotice.askOwner", "why.other"}
     keys |= {start["to"] for start in REMEDIES["starts"] + REMEDIES["checks"] + REMEDIES["reasons"] + REMEDIES["updates"] + REMEDIES["parts"] + REMEDIES["load"] if start["to"]}
-    keys |= {part["to"] for part in REMEDIES["scan"] + REMEDIES["scanParts"]} | {"scanPart.more", "scanPart.bytes"}
+    keys |= {part["to"] for part in REMEDIES["scan"] + REMEDIES["scanParts"]} | {"scanPart.more", "scanPart.bytes", "scanPart.length"}
     keys |= {"settings.field." + re.sub(r"_(\w)", lambda m: m.group(1).upper(), r["key"]) + ".label"
              for r in REMEDIES["list"] + REMEDIES["starts"] + REMEDIES["scan"] if "key" in r}
     for key in keys:

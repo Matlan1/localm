@@ -14,12 +14,15 @@ whatever their results, and passes only when:
     (``--mutation-modules``, a JSON list of module stems): a change that
     touches a mutation-tested module never merges without that module's
     result. With no shard selected a skipped mutation-test is neutral;
-  - without the `full-ci` label: python-pr-gate and python-pr-gate-windows
-    succeeded and the change is not a final release (VERSION is unchanged, or
+  - without the `full-ci` label: python-pr-gate-plan succeeded, the results of its
+    shards in ``--shards`` are, on each system, what the ``--plan`` file asks for
+    (run_affected_tests.collect), python-pr-gate-shard succeeded, or was skipped
+    under a plan that has no test, and the change is not a final release (VERSION is unchanged, or
     names a beta such as 1.2.3b1), or the pull request is tested from a
     commit whose two-platform matrix finished (``--since``, the file
     scripts/tests_since.py wrote);
-  - with the `full-ci` label: the test matrix and gui-tests succeeded.
+  - with the `full-ci` label: the test matrix and gui-tests succeeded, and the two
+    python-pr-gate jobs were skipped; their files are not looked at.
 
 The two-platform matrix runs at a final release, not on an ordinary pull
 request: a final release PR (one that changes VERSION to a version without a
@@ -30,11 +33,13 @@ a pass.
 The summary also lists the matrix categories the change touches (CATEGORIES
 below: the trust boundary, the plugin engine, inference/workers/the native
 binding, packaging and installers, the CI workflows and gates) for the
-release run to know what it covers; none of them blocks a merge.
+release run to know what it covers; none of them blocks a merge. When a shard is
+red the first line names its system, its number and its failed tests, and links
+to its job.
 
     python scripts/merge_policy.py --full-ci false \
-        --result python-pr-gate=success --result python-pr-gate-windows=success \
-        --result lint=success \
+        --result python-pr-gate-plan=success --result python-pr-gate-shard=success \
+        --plan plan.json --shards shard-out --result lint=success \
         --result gui-tests=skipped --result test=skipped --result proxy-tests=skipped \
         --result voice-stack=skipped --result optional-stacks=skipped \
         --scope '{"lint": {"ubuntu-latest": "run"}, ...}' \
@@ -44,14 +49,17 @@ The verdict, the results and the matched categories are printed, and appended
 to the file named by GITHUB_STEP_SUMMARY when that variable is set. Exit
 status 0 is a pass, 1 a fail.
 
-Stdlib only; imports scripts/affected_tests.py, scripts/ci_scope.py,
-scripts/run_affected_tests.py and scripts/tests_since.py.
+Stdlib only, apart from tests/_shard.py, which needs pytest; imports
+scripts/affected_tests.py, scripts/ci_scope.py, scripts/run_affected_tests.py and
+scripts/tests_since.py.
 """
 
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
+import os
 import re
 import sys
 from dataclasses import dataclass, field
@@ -70,10 +78,11 @@ import tests_since  # noqa: E402
 LABEL = "full-ci"
 #: The jobs that run only when mutation-scope decided so.
 SCOPED = ("lint", "gui-tests", "proxy-tests", "voice-stack", "optional-stacks")
-JOBS = ("python-pr-gate", "python-pr-gate-windows", *SCOPED, "test", "mutation-scope", "mutation-test")
+PLAN, SHARD = GATE = ("python-pr-gate-plan", "python-pr-gate-shard")
+JOBS = (*GATE, *SCOPED, "test", "mutation-scope", "mutation-test")
 ALWAYS_REQUIRED = ("mutation-scope",)
 LABELLED_REQUIRED = ("test", "gui-tests")
-UNLABELLED_REQUIRED = ("python-pr-gate", "python-pr-gate-windows")
+UNLABELLED_REQUIRED = (PLAN,)
 RELEASE = "release"
 BETA = re.compile(r"\d+(?:\.\d+)*b\d+")
 
@@ -183,6 +192,71 @@ def classify(changed: list[str]) -> dict[str, list[str]]:
 
 
 @dataclass
+class Gate:
+    """What the plan and the results of its shards say."""
+
+    problems: list[str]                         # why it fails, a red shard first
+    notes: list[str] = field(default_factory=list)
+    tests: bool = True                          # the plan has a test to run
+
+
+def _shard_jobs() -> dict[tuple[str, int], dict]:
+    """``{(runner, shard): job}`` of this run as GitHub lists them, each as it ended
+    last; empty, with a warning, when GitHub does not answer."""
+    try:
+        jobs = tests_since._jobs({"id": os.environ["GITHUB_RUN_ID"]}, os.environ["GITHUB_REPOSITORY"], tests_since._api)
+        found = [(tests_since._SHARD.fullmatch(str(job.get("name", ""))), job) for job in jobs]
+        return {(m["os"], int(m["i"])): job for m, job in found if m and m["gate"]}
+    except (OSError, ValueError, KeyError, AttributeError, http.client.HTTPException) as e:
+        print(f"::warning::the shard jobs could not be read, the links go to the run: {e!r}")
+        return {}
+
+
+def _text(path: Path) -> str:
+    return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+
+
+def red_shards(plan: dict, shards: Path) -> dict[tuple[str, int], str]:
+    """A line for each shard of *plan* that did not end in success: its system, its
+    number, its failed tests and a link. How GitHub says the job ended goes before
+    the shard's files, which can be those of an earlier attempt."""
+    env, jobs, lines = os.environ, _shard_jobs(), {}
+    run = f"{env.get('GITHUB_SERVER_URL', '')}/{env.get('GITHUB_REPOSITORY', '')}/actions/runs/{env.get('GITHUB_RUN_ID', '')}"
+    for system in (runner for runner, _ in run_affected_tests.PLATFORMS.values()):
+        for i in range(1, plan["count"] + 1) if run_affected_tests.has_tests(plan, system) else ():
+            job = jobs.get((system, i), {})
+            ended = job.get("conclusion") or _text(shards / system / f"status-{i}.txt").strip() or "without a result"
+            if ended == "success":
+                continue
+            failed = sorted(tests_since.outcomes(_text(shards / system / f"results-{i}.jsonl"))[1]) if ended == "failure" else []
+            what = (failed[0] + (f" and {len(failed) - 1} more" if failed[1:] else "") if failed
+                    else f"ended {ended}, no failed test recorded")
+            name = system.removesuffix("-latest").replace("ubuntu", "Linux").capitalize()
+            lines[system, i] = f"{name}, shard {i} of {plan['count']}: {what} ([job]({job.get('html_url') or run}))"
+    return lines
+
+
+def read_gate(plan_path: Path, shards: Path, shard_result: str) -> Gate:
+    """The plan at *plan_path* and the results of its shards, one folder of *shards*
+    for each runner. *shard_result* is how the shard jobs ended together."""
+    plan, problem = run_affected_tests.load_plan(plan_path)
+    if plan is None:
+        return Gate([problem])
+    gate = Gate([], tests=False)
+    for system in (runner for runner, _ in run_affected_tests.PLATFORMS.values()):
+        problems, notes = run_affected_tests.collect(shards / system, plan_path, system)
+        gate.problems += [f"{system}: {p}" for p in problems]
+        gate.notes += [f"{system}: {n}" for n in notes]
+        gate.tests = gate.tests or run_affected_tests.has_tests(plan, system)
+    if plan["mode"] == "selected" and (gate.problems or shard_result != "success"):
+        red = red_shards(plan, shards)
+        # What the status file of a shard named above says is left out.
+        gate.problems = [*red.values(), *(p for p in gate.problems if not any(
+            p.startswith(f"{system}: shard {i} ended ") for system, i in red))]
+    return gate
+
+
+@dataclass
 class Verdict:
     """The decision and everything it was made from."""
 
@@ -192,6 +266,7 @@ class Verdict:
     results: dict[str, str]                     # job -> result as reported
     categories: dict[str, list[str]] = field(default_factory=dict)
     mutation_modules: list[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
 
     @property
     def is_release(self) -> bool:
@@ -201,15 +276,24 @@ class Verdict:
 def decide(full_ci: bool, results: dict[str, str],
            categories: dict[str, list[str]],
            mutation_modules: list[str] | None = None, matrix_at: str = "",
-           beta: bool = False, scope: dict[str, dict[str, str]] | None = None) -> Verdict:
+           beta: bool = False, scope: dict[str, dict[str, str]] | None = None,
+           gate: Gate | None = None) -> Verdict:
     """Apply the policy to the label state, the needed jobs' results, the
     matched categories and the mutation shards mutation-scope selected. *scope*
     is its decision on each job of SCOPED, ``{job: {system: answer}}``.
     *matrix_at* is the commit whose finished matrix the pull request's tests
     start from, "" when there is none. *beta* says that the version the change
-    leaves in VERSION is a beta."""
-    reasons: list[str] = []
+    leaves in VERSION is a beta. *gate* is read_gate()'s answer; the label alone
+    says that there is none."""
     state = {job: results.get(job, "missing") for job in JOBS}
+    reasons: list[str] = []
+    if full_ci:
+        reasons += [f"{job}: {state[job]} (the label replaces it)" for job in GATE if state[job] == "success"]
+    elif state[PLAN] == "success":
+        gate = gate or Gate(["the plan and the results of the shards were not read"])
+        reasons += gate.problems
+        if gate.tests and state[SHARD] == "skipped":
+            reasons.append(f"{SHARD}: skipped (the plan has tests to run)")
     for job in JOBS:
         if state[job] not in ("success", "skipped"):
             reasons.append(f"{job}: {state[job]}")
@@ -236,7 +320,8 @@ def decide(full_ci: bool, results: dict[str, str],
             f"labelled `{LABEL}`: add the label, and merge-policy passes on the run the "
             "label starts once the matrix is green")
     return Verdict(ok=not reasons, reasons=reasons, full_ci=full_ci, results=dict(results),
-                   categories=categories, mutation_modules=list(mutation_modules or []))
+                   categories=categories, mutation_modules=list(mutation_modules or []),
+                   notes=[] if gate is None or full_ci else gate.notes)
 
 
 def is_beta(version: str) -> bool:
@@ -247,7 +332,7 @@ def is_beta(version: str) -> bool:
 def evaluate(full_ci: bool, results: dict[str, str], base: str,
              files: list[str] | None, mutation_modules: list[str] | None = None,
              matrix_at: str = "", version: str | None = None,
-             scope: dict[str, dict[str, str]] | None = None) -> Verdict:
+             scope: dict[str, dict[str, str]] | None = None, gate: Gate | None = None) -> Verdict:
     """The verdict for the change git reports since the merge base with *base*
     (or *files*). *version* is what VERSION holds after the change; None reads
     the file."""
@@ -255,16 +340,19 @@ def evaluate(full_ci: bool, results: dict[str, str], base: str,
     if version is None:
         version = (REPO / "VERSION").read_text(encoding="utf-8")
     return decide(full_ci, results, classify(changed), mutation_modules, matrix_at,
-                  beta=is_beta(version), scope=scope)
+                  beta=is_beta(version), scope=scope, gate=gate)
 
 
 def render_summary(verdict: Verdict) -> str:
     """Markdown for the step summary."""
-    lines = ["### Merge policy", ""]
+    lines = [] if verdict.ok else [f"**FAIL**: {verdict.reasons[0]}", ""]
+    lines += ["### Merge policy", ""]
     lines.append("**PASS**: this pull request may merge." if verdict.ok
-                 else "**FAIL**: this pull request may not merge yet.")
+                 else "This pull request may not merge yet:")
     for reason in verdict.reasons:
         lines.append(f"- {reason}")
+    if verdict.notes:
+        lines += ["", "Affected tests:", *(f"- {note}" for note in verdict.notes)]
     lines += ["", f"`{LABEL}` label: {'yes' if verdict.full_ci else 'no'}", "",
               "| job | result |", "| --- | --- |"]
     for job in JOBS:
@@ -327,6 +415,9 @@ def main(argv: list[str]) -> int:
                     help="what mutation-scope decided about each job (its `decisions` output)")
     ap.add_argument("--since", type=Path, metavar="FILE",
                     help="the file scripts/tests_since.py wrote")
+    ap.add_argument("--plan", type=Path, metavar="FILE", help="the plan of python-pr-gate-plan")
+    ap.add_argument("--shards", type=Path, metavar="DIR",
+                    help="the results of its shards, one folder for each runner")
     ap.add_argument("--version", help="use this version instead of the VERSION file")
     args = ap.parse_args(argv)
     if args.mutation_modules is None:
@@ -337,8 +428,14 @@ def main(argv: list[str]) -> int:
         # A narrowed selection has no matrix behind it.
         base = since["base"]
         matrix_at = "" if base == tests_since.MASTER or "only" in since else base
-    verdict = evaluate(args.full_ci == "true", dict(args.result), args.base, args.files,
-                       args.mutation_modules, matrix_at, args.version, args.scope)
+    full_ci, results = args.full_ci == "true", dict(args.result)
+    gate = None
+    if not full_ci and args.plan is not None and args.shards is not None and results.get(PLAN) == "success":
+        gate = read_gate(args.plan, args.shards, results.get(SHARD, "missing"))
+    verdict = evaluate(full_ci, results, args.base, args.files,
+                       args.mutation_modules, matrix_at, args.version, args.scope, gate)
+    for reason in verdict.reasons:
+        print(f"::error::{reason}")
     run_affected_tests._publish(render_summary(verdict))
     return 0 if verdict.ok else 1
 
