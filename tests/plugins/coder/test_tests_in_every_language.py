@@ -248,7 +248,7 @@ def test_the_question_names_the_test_tool_of_each_part(tmp_path, monkeypatch):
     monkeypatch.setattr(shell, "resolve_tool", lambda name, project=None: f"/bin/{name}")
     _put(tmp_path, {**{f"g/{name}": text for name, text in _GO.items()}, **{f"j/{name}": text for name, text in _JAVA.items()},
                     "c/CMakeLists.txt": "project(x C)\n", "c/test_a.c": ""})
-    assert project_checks.folder_checks(tmp_path, None) == ["go test", "mvn test"]
+    assert project_checks.folder_checks(tmp_path, None) == ["go test in g", "mvn test in j"]
 
 
 # --- what the output of localm's own run shows -------------------------------------------------------------- #

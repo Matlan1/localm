@@ -193,6 +193,16 @@ In the terminal, end a line with `\` to continue on the next one. Pasted text wi
 **files** on the page, or `/changes` and `/diff` in the terminal, show what changed in this session. **undo** or `/undo` reverts the
 last change the agent made to files, and you can repeat it. It does not revert commands or commits.
 
+### Text encodings
+
+A change keeps the file's encoding, byte order mark and line endings. Every line you did not ask to change keeps its bytes.
+
+- **Read:** UTF-8, UTF-16 with a byte order mark, your system's code page, Windows-1252 and Latin-1.
+- **Refused:** a new character the file's encoding cannot hold. To make a file UTF-8, convert it in an editor.
+- **Not changed:** a file with NUL bytes and no byte order mark.
+- **Patch mode** takes UTF-8 files only.
+- **Wrong letters** show for another old code page, such as a Cyrillic one on a Western system.
+
 ### Continue later
 
 The agent keeps its sessions, unless you use privacy mode. To continue the last one in this folder:
@@ -300,6 +310,7 @@ turn limit. It lifts an order to wait or only to report, such as "do not fix it 
 
 The first time, LocaLM asks whether it may run the project's own checks, because they are programs that can do anything you can.
 Your answer covers checks added to the project later. `/verify ask` on the terminal, or **controls** on the page, lets you change it.
+If you say no to a single test run of the agent, this answer still holds, and the agent is told when LocaLM runs the check itself at the end.
 
 To set the command yourself:
 

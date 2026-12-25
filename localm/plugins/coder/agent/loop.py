@@ -41,6 +41,7 @@ from .. import run_baseline as _run_baseline
 from ..hooks import Objections
 from ..session_tests import is_code
 from ..left_behind import MAY, NAMES, LeftBehind
+from .. import textfile
 from ..left_open import Place, Source, in_short, open_places, question
 from ..run_end import FINISHED, Facts, RunEnd, Said, broken_answer, changed_after_failing, decide, no_run_order, order_after, reason
 from ..run_end import Order
@@ -582,7 +583,7 @@ def unfounded_code(text: str, cwd, read_target=None) -> list[tuple[str, list[str
         if path not in contents:
             try:
                 ok = path.is_file() and path.stat().st_size <= _UNFOUNDED_MAX_BYTES
-                contents[path] = (path.read_text(encoding="utf-8", errors="replace")
+                contents[path] = (textfile.read_text(path)
                                   if ok else None)
             except OSError:
                 contents[path] = None
@@ -1105,6 +1106,8 @@ class _LoopMixin:
         def _emit(self, event_type: str, **data) -> None: ...
 
         def _record_typed_request(self, text: str) -> None: ...
+
+    goal_running: Any = None              # the goal command that runs after this answer
 
     def run_task(self, task: str, attachments: str = "", *,
                  record_request: bool = True, interactive: bool = False) -> str:
@@ -2417,7 +2420,7 @@ class _LoopMixin:
             target = self._unasked_read_target(path) if path else None
             if target is None or not target.is_file():
                 return ""
-            body = target.read_text(encoding="utf-8", errors="replace")
+            body = textfile.read_text(target)
         except (OSError, ValueError) as e:
             from localm.debuglog import logger
             logger.debug("coder: the size of a cut call's file was not read: %r", e)
@@ -2916,7 +2919,7 @@ class _LoopMixin:
             self._add_assistant(response)
             # Name the project's real check when one is known, so the nudge asks
             # for a command run rather than a re-read.
-            if project_checks.verify_declined(self):
+            if project_checks.verify_declined(self) or self._root_agent()._refused_tests:
                 how = "re-read the changed files to check for mistakes"
             elif self.verify_cmd is not None:
                 from ..verify import command_text
@@ -3757,6 +3760,7 @@ class _LoopMixin:
         unclear = [reason(why, command[:60]) for command, why in tests.unclear.items()]
         own = [f"{file} ({why})" for file, why in ((tests.result or {}).get("why") or {}).items()]
         return (self._verify_unproven or (unclear[-1] if unclear else self._tests_not_begun)
+                or (reason("missing", *gone) if last == "passed" and tests.unproven and (gone := (tests.result or {}).get("missing")) else "")
                 or (reason("unread") if last == "unknown" else "")
                 or (reason("changed", *later) if later else "")
                 or (reason("uncovered", *tests.uncovered) if tests.uncovered else "")
@@ -4053,6 +4057,34 @@ class _LoopMixin:
         "an earlier turn in this REPL session did"."""
         return sum(int(f.get("writes", 0)) for f in self._changed_files.values())
 
+    def _check_next(self, st) -> str:
+        """What ``_run_verify_gate`` does when the answer ends now: "due" the project's check is
+        owed, "failed" or "unchanged" nothing was written since it failed, or since it passed or
+        the task began, "" it does not run in this task any more."""
+        if st is None or self.verify_cmd is None or st.verify_settled or self.plan_mode:
+            return ""
+        if self._write_total() <= st.verify_checked_at:
+            return "" if self.patch_mode else "unchanged"
+        return "failed" if getattr(st, "asked_at", None) == self._work_done() else "due"
+
+    def _own_check_next(self, brief: bool) -> str:
+        """What is certain about the command LocaLM runs or asks about itself after this answer:
+        the goal's, else the project's check as ``_check_next`` and ``project_checks.stand`` tell
+        the gate too. "" when nothing is. *brief* names only a command that runs."""
+        from ..verify import command_text
+        command, due, state = self.goal_running, "due", "yes"
+        if command is None:
+            command = self.verify_cmd
+            due = "" if self.says_no() else self._check_next(getattr(self, "_run_state", None))
+            state = project_checks.stand(self, "verify", command)[0] if due else ""
+        then = "" if due == "due" else ", if you change a file first"
+        if state == "yes":
+            return f"LocaLM runs `{command_text(command)}` itself " + (
+                f"at the end{then}." if brief else f"when you end your answer{then}.")
+        if not brief and (state == "each" or state == "open" and self.parent is None and not self.checks_unanswered):
+            return f"LocaLM asks the person about `{command_text(command)}` itself{then}."
+        return ""
+
     def _run_verify_gate(self, response, interactive, st):
         """The harness-run exit-code oracle at the pre-done boundary.
 
@@ -4073,13 +4105,11 @@ class _LoopMixin:
         iteration. A parent that dispatches an isolated child and ALSO has its
         own verify_cmd runs two independent gates on two independent trees,
         which is by design, not a double-count of one."""
-        if self.verify_cmd is None or st.verify_settled or self.plan_mode:
-            return None
-        # Nothing written since the last passing check means nothing to verify.
-        if self._write_total() <= st.verify_checked_at:
-            return None
-        if getattr(st, "asked_at", None) == self._work_done():
+        due = self._check_next(st)
+        if due == "failed":
             return self._end_failed_check(response, interactive, st)
+        if due != "due":
+            return None
 
         from .. import verify as _verify
         cmd = self.verify_cmd
@@ -4960,8 +4990,7 @@ class _LoopMixin:
         if target is None:
             return ""
         try:
-            lines = target.read_text(encoding="utf-8",
-                                                errors="replace").split("\n")
+            lines = textfile.read_text(target).split("\n")
         except OSError:
             return ""
         for number, line in enumerate(lines, 1):

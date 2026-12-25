@@ -69,6 +69,22 @@ def _mtp_status_kind(status) -> str:
     return str(status or "").split(":", 1)[0]
 
 
+def _driver_card_for_worker(gpu_layers: int, gpus: list) -> Optional[tuple]:
+    """``(PCI bus number, total bytes)`` of the card the model process reads
+    free memory of from the driver, so that it starts no probe daemon of its own:
+    Linux with a CUDA runtime, layers on a GPU and exactly one GPU in *gpus*.
+    None otherwise. There the driver's free figure is what a process holding a
+    context on the card reads."""
+    if gpu_layers == 0 or not sys.platform.startswith("linux") or len(gpus) != 1:
+        return None
+    bus, total = gpus[0].get("pci_bus_id"), gpus[0].get("total")
+    if not (isinstance(bus, int) and isinstance(total, int) and total > 0):
+        return None
+    from .llamacpp._sizing import _discover_module
+    names = _discover_module()._native_backend_ggml_names()
+    return (bus, total) if any("cuda" in n for n in names) else None
+
+
 def _count(value) -> int:
     """A non-negative int from an envelope field, 0 when absent or not a number."""
     try:
@@ -895,6 +911,8 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                                      left_out_note, start_shared_gpu_reading)
         if self.n_gpu_layers != 0 and (note := left_out_note()):
             console.print(f"[yellow]  gpu:[/yellow] {note}", highlight=False)
+        if self.n_gpu_layers != 0:
+            self._start_probe_helper()
         # Place the draft model before the target's GPU layers are sized.
         if (getattr(self, "spec_source", None) == "draft"
                 and not self._decide_draft_placement()):
@@ -1443,6 +1461,9 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             vram_margin=self.vram_margin,
             vram_idle_cap=self._idle_cap_for_worker(gpu_layers, load_gpu_total),
         )
+        card = _driver_card_for_worker(gpu_layers, vram_before)
+        if card is not None:
+            params["driver_card"] = card
         if self.ctx_auto and ctx_max is not None and self.ctx_vram_window is not None:
             params["ctx_auto"] = True
             params["ctx_vram_window"] = int(self.ctx_vram_window)
@@ -2097,8 +2118,11 @@ class GgufBackend(VramSizingMixin, BaseBackend):
                 source = vram_margins.DEATH_AFTER_GROW
         if source is None or not (isinstance(budget, int) and isinstance(usage, int)
                                   and isinstance(per, int) and isinstance(step, int)):
-            _dbg.info("gguf: the model process died before a reply (exit %s) with no sign of a "
-                      "video memory fault; no margin is learned from it", exit_reason or "unknown")
+            _dbg.info("gguf: the model process died before a reply (exit %s) %s; no margin is "
+                      "learned from it", exit_reason or "unknown",
+                      "with no sign of a video memory fault" if source is None
+                      else f"({source}), and there is no Windows video memory budget to "
+                           "learn a margin below")
             return
         if live.get("budget_dropped") or live.get("budget_short") or live.get("evicted_by"):
             _dbg.info("gguf: the model process died before a reply (exit %s, a %s) while "

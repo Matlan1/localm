@@ -2663,6 +2663,7 @@ export const I18N_EN = {
   "models.switch.doneToast": "Model switched to {model}",
   "models.switch.layersOnGpu": "{offloaded}/{total} layers on GPU, rest on CPU",
   "models.switch.slower": "{parts} - slower",
+  "models.switch.heldBy": "Another LocaLM on this computer holds the graphics card (port {port}, {model}).",
   "models.switch.loadFailedToast": "Model load failed: {message}",
   "models.unload.failedToast": "Unload failed: {message}",
   "web.ask.title": "Allow web access?",

@@ -186,6 +186,8 @@ def read(params: dict, n_ctx: int, *, fetch: Optional[Callable] = None
         if default:
             from . import _loader
             reason = _loader.last_probe_error()
+            if reason == _loader.NO_ROOM_REASON:
+                return None, reason          # not remembered: room may be back by then
         return _failed(key, reason or "the runtime probe gave no answer")
     figures = answer["read"].get(int(n_ctx))
     if figures is None:

@@ -19,7 +19,7 @@ from typing import Callable, Optional
 
 from localm.audit import mode_writes
 
-from . import schedule_choices, schedule_rights
+from . import schedule_choices, schedule_rights, textfile
 from .mcp_launch import _BATCH, _SCRIPTS
 from .shell_guard import _INTERPRETERS
 
@@ -607,7 +607,7 @@ class Schedules:
                 try:
                     if path.stat().st_size > _READ_AT_MOST:
                         return []
-                    texts[file["path"]] = path.read_text(encoding="utf-8", errors="replace")
+                    texts[file["path"]] = textfile.read_text(path)
                 except OSError:
                     return []
         mine = {p for p in agent._created_files()
