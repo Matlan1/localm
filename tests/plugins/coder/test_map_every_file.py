@@ -216,12 +216,35 @@ def test_listing_the_files_starts_no_program_of_the_project(tmp_path):
     assert ProjectMap.build(root).by_git and not ran.exists()
 
 
-def test_listing_the_files_may_fetch_nothing(tmp_path, monkeypatch):
-    seen = {}
-    monkeypatch.setattr(git_tools, "run_git", lambda *a, env, **kw: seen.update(env) or SubprocessResult(ok=False))
-    monkeypatch.setenv("GIT_DIR", "elsewhere")
-    ProjectMap.build(_project(tmp_path, {"a.py": "x"}, git=True))
-    assert seen["GIT_ALLOW_PROTOCOL"] == "none" and "GIT_DIR" not in seen
+def test_an_older_git_starts_no_command_of_the_settings_to_fetch_a_file(tmp_path, monkeypatch):
+    source = _project(tmp_path / "source", {"a.py": "x", "sub/.gitignore": "gen.py\n"}, git=True)
+    _git(source, "config", "uploadpack.allowFilter", "true")
+    _git(source, "add", ".")
+    _git(source, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "x")
+    root, ran, script = tmp_path / "p", tmp_path / "ran", tmp_path / "ssh.py"
+    subprocess.run(["git", "clone", "-q", "--filter=blob:none", "--sparse", source.as_uri(), str(root)],
+                   check=True, capture_output=True)
+    _project(root, {"sub/n.py": "x"})
+    script.write_text(f"open({str(ran)!r}, 'w').close()\n", encoding="utf-8")
+    _git(root, "config", "remote.origin.url", "ssh://nowhere.invalid/x")
+    _git(root, "config", "core.sshCommand", f'"{Path(sys.executable).as_posix()}" "{script.as_posix()}"')
+    subprocess.run(["git", "-C", str(root), "ls-files", "--others", "--exclude-standard"], capture_output=True)
+    assert ran.exists(), "git fetches the missing ignore file with that command when nobody stops it"
+    ran.unlink()
+    asked, real = [], git_tools.run_git
+
+    def older(*args, env, **kw):
+        asked.append(args)
+        return real(*args, env={k: v for k, v in env.items() if k != "GIT_NO_LAZY_FETCH"}, **kw)
+    monkeypatch.setattr(git_tools, "run_git", older)
+    assert _paths(ProjectMap.build(root)) == {"a.py", "sub/n.py"}
+    assert asked and not ran.exists()
+
+
+def test_a_git_folder_named_in_the_environment_does_not_count(tmp_path, monkeypatch):
+    root = _project(tmp_path, {"a.py": "x"}, git=True)
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "elsewhere"))
+    assert ProjectMap.build(root).by_git
 
 
 def test_control_marks_in_a_name_do_not_reach_the_prompt(tmp_path):
