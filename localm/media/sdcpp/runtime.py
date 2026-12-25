@@ -562,7 +562,7 @@ def _fit_to_linux(staging: Path, say: Progress) -> None:
     try:
         setup.adapt_to_this_linux(staging, say)
         setup._bundle_missing_native_deps(staging)
-    except setup.older_glibc.Unknown as e:
+    except setup.NotAdaptable as e:
         raise LoadTestError(f"the {RUNTIME_LABEL} cannot run here: {e}") from e
     except setup.ArtifactError as e:
         raise DownloadError(f"the {RUNTIME_LABEL} cannot be installed: {e}") from e

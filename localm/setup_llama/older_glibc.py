@@ -77,9 +77,10 @@ class _Library:
 
     def __init__(self, data):
         self.data = data
-        self.older = _OLDER.get(self.read("H", 18)[0]) if data[:6] == b"\x7fELF\x02\x01" else None
-        if self.older is None:
+        older = _OLDER.get(self.read("H", 18)[0]) if data[:6] == b"\x7fELF\x02\x01" else None
+        if older is None:
             raise Unknown("it is no library for x86-64 or ARM64")
+        self.older = older
         at, = self.read("Q", 40)
         size, count = self.read("HH", 58)
         self.sections = [self.read(_SECTION, at + i * size) for i in range(count)]

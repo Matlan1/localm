@@ -69,7 +69,7 @@ def open_cxx_library(folder: Path) -> None:
         return
 
 
-def _dynamic_tables(data: bytes) -> Optional[tuple]:
+def _dynamic_tables(data: bytes | mmap.mmap) -> Optional[tuple]:
     """``(offset, size, offset, size)`` of the dynamic section of the 64-bit little-endian ELF
     file *data* and of the string table it links to; None for any other file."""
     if len(data) < 64 or data[:6] != _ELF64_LSB:

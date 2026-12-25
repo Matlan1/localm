@@ -90,7 +90,7 @@ from localm.http_ssl import verified_urlopen as _verified_urlopen
 from localm.setup_llama._common import (
     console, _flush_stdin, _require_network_allowed, _interactive, _confirm, _choose,
 )
-from localm.setup_llama.older_glibc import adapted_for
+from localm.setup_llama.older_glibc import adapted_for, Unknown as NotAdaptable
 from localm.setup_llama.pins import (
     DEFAULT_URL, DEFAULT_URL_SHA256, _ROCM_TAG, _ROCM_BUILD, _ROCM_CPU_ASSET, _ROCM_CPU_TAG,
     _AMD_ROCM_ASSET_TAG, _UPSTREAM_REPO,
@@ -186,7 +186,7 @@ def verified_urlopen(req, *, timeout=None, handlers=()):
 
 
 __all__ = [
-    "adapt_to_this_linux",
+    "NotAdaptable", "adapt_to_this_linux",
     "adapted_for",
     "_ABI_REJECT_PREFIX", "_AMD_ROCM_ASSET_TAG", "_apply_version_request",
     "_CHOICE_MARKER", "_record_backend_choice", "_read_backend_choice", "backend_choice",
