@@ -302,7 +302,29 @@ def test_a_package_whose_own_labels_are_wrong_is_updated_and_put_back(template, 
     mover.write_plan(root, ID, made)
     packages.forward(root, ID, made, command, env=own.env)
     assert versions(root)["alpha"] == "2.0" and versions(root)["decord"] == "0.6"
+    assert not [op.path for op in made.ops if op.edited]
     assert undo(root).state == "old" and tree(root) == before
+
+
+def test_only_what_a_person_changed_counts_as_theirs(template, tmp_path):
+    """The side files of a package (top_level.txt, DELVEWHEEL, a licence) are its own, also
+    one that a tool put there."""
+    own = World(tmp_path / "own")
+    root = tmp_path / "root"
+    for v in ("1.0", "2.0"):
+        info = f"alpha-{v}.dist-info"
+        wheel(own.wheels, "alpha", v, {
+            "alpha/__init__.py": f"V = {v}\n", "alpha/more.py": f"M = {v}\n", f"{info}/top_level.txt": f"alpha {v}\n",
+            f"{info}/DELVEWHEEL": f"Version: {v}\n", f"{info}/licenses/LICENSE": v})
+    own.install(root, ["alpha==1.0"])
+    (site(root) / "alpha-1.0.dist-info" / "a-tool-was-here").write_text("x", encoding="utf-8")
+    (site(root) / "alpha" / "more.py").write_text("M = 'mine'\n", encoding="utf-8")
+    begin(root)
+    command = [own.uv, "pip", "install", "--no-config", "--no-index", "--find-links", str(own.wheels),
+               "--python", str(root / ".venv"), "alpha==2.0"]
+    assert packages.stage_packages(root, ID, command, env=own.env)
+    made = packages.plan_packages(root, ID)
+    assert [op.path.rpartition("site-packages/")[2] for op in made.ops if op.edited] == ["alpha/more.py"]
 
 
 def test_the_way_back_needs_no_uv_no_cache_and_no_wheel(template, tmp_path):

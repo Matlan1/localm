@@ -1176,22 +1176,36 @@ def _install_uv_bridge(root: Path, uv: str, target: Path) -> None:
 
 #: ``(what localm 0.3.4 to 0.3.7b2 have, what this build has)`` in
 #: ``localm/update_mechanism/packages.py``: with the first of each pair an install that
-#: holds decord cannot be updated on Linux.
+#: holds decord cannot be updated on Linux, or its files count as the person's own.
 _PACKAGES_REPAIR = (
-    ('             "uv_build.json")\n',
-     '             "uv_build.json")\n_READ = (*_METADATA, "RECORD", "entry_points.txt")\n'),
-    ('            found[rel] = (row[1] if len(row) > 1 else "",\n'
-     '                          int(size) if size.isdecimal() and len(size) < 19 else None)\n',
-     '            own, _, file = rel.rpartition("/")\n'
-     '            found[rel] = None if own == f"{inner}/{folder}" and file not in _READ else (\n'
-     '                row[1] if len(row) > 1 else "",\n'
-     '                int(size) if size.isdecimal() and len(size) < 19 else None)\n'),
-    ('        if removed or installed:\n'
-     '            raise Refused("uv would still change packages: "\n'
-     '                          + ", ".join(sorted({e[0] for e in removed + installed})))\n',
-     '        left = {e[0] for e in {*removed} ^ {*installed}} | {e[0] for e in installed if e[2]}\n'
-     '        if left:\n'
-     '            raise Refused("uv would still change packages: " + ", ".join(sorted(left)))\n'),
+    (
+        '             "uv_build.json")\n',
+        '             "uv_build.json")\n'
+        '_READ = (*_METADATA, "RECORD", "entry_points.txt")\n'
+        '\n'
+        '\n'
+        'def _as_listed(path, row: tuple) -> bool:\n'
+        '    """Whether the file at *path* has the content *row* of its RECORD states, or is held."""\n'
+        '    stated = _stated(row)\n'
+        '    try:\n'
+        '        return stated is not None and disk.same(path, stated)\n'
+        '    except Held:\n'
+        '        return True\n'),
+    (
+        '            found[rel] = (row[1] if len(row) > 1 else "",\n'
+        '                          int(size) if size.isdecimal() and len(size) < 19 else None)\n',
+        '            states = (row[1] if len(row) > 1 else "",\n'
+        '                      int(size) if size.isdecimal() and len(size) < 19 else None)\n'
+        '            own, _, file = rel.rpartition("/")\n'
+        '            found[rel] = states if (own != f"{inner}/{folder}" or file in _READ\n'
+        '                                    or _as_listed(site / folder / file, states)) else None\n'),
+    (
+        '        if removed or installed:\n'
+        '            raise Refused("uv would still change packages: "\n'
+        '                          + ", ".join(sorted({e[0] for e in removed + installed})))\n',
+        '        left = {e[0] for e in {*removed} ^ {*installed}} | {e[0] for e in installed if e[2]}\n'
+        '        if left:\n'
+        '            raise Refused("uv would still change packages: " + ", ".join(sorted(left)))\n'),
 )
 
 

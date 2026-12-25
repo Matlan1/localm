@@ -665,7 +665,7 @@ def test_only_a_package_that_is_needed_and_not_there_keeps_dotnet_from_starting(
 
 @pytest.mark.parametrize("task, refused", [
     ('"deno test -A"', False), ('"DENO_ENV=test deno test -A"', False), ('{"description": "runs tests", "command": "deno test -A"}', False),
-    ('"deno test --allow-read=\\"./a\\""', False), ('"deno test $(deno run npm:x)"', True), ('"deno test -A && deno lint"', True),
+    ('"deno test --allow-read=\\"./a\\""', False), ('"deno test $(deno run npm:x)"', True), ('"deno test $FLAGS"', True), ('"deno test -A && deno lint"', True),
     ('{"command": "deno test", "dependencies": ["b"]}', True), ('"deno test > out.txt"', True), ('"deno test src/*_test.ts"', True), ('"deno testing"', True), ('"deno test -A --"', True)])
 def test_a_task_of_deno_that_only_tests_is_started(tmp_path, task, refused):
     _put(tmp_path, {"deno.jsonc": '{\n  // the tasks\n  "tasks": {"dev": "deno run a.ts", "test": %s,},\n}' % task})
@@ -974,7 +974,7 @@ def test_a_test_file_with_another_name_and_a_test_added_after_a_failed_build_are
 
 
 @pytest.mark.parametrize("path, test", [
-    *((path, True) for path in ("polls/tests.py", "tests/check_calc.py", "tests/conftest.py", "__tests__/calc.js", "HTTPTest.java", "spec/calc_spec.py", "testCalc.js", "test2.c", "tests/common/mod.rs")),
+    *((path, True) for path in ("polls/tests.py", "tests/check_calc.py", "tests/conftest.py", "__tests__/calc.js", "HTTPTest.java", "src/test/groovy/ASpec.groovy", "spec/calc_spec.py", "testCalc.js", "test2.c", "tests/common/mod.rs")),
     *((path, False) for path in ("check_calc.py", "latest.py", "contest.js", "src/testing/a.py", "src/special.rs", "attest/a.go", "tested.py", "tests/data.txt"))])
 def test_which_changed_files_are_named_as_tests(tmp_path, path, test):
     tests = SessionTests(_put(tmp_path, {"test_y.py": "y()\n", path: "one\n"}))
@@ -991,8 +991,8 @@ _IF_M = "\tif M() != 7 {\n\t\tt.Fatal(1)\n\t}\n"
 
 @pytest.mark.parametrize("first, second, named, asked", [
     ([], [("n_test.go", "t, 1", "t, 20"), ("m.go", "return 5", "return 7")], "tests pass, with changes in n_test.go:4 after a failed test run: check that they are", 0),
-    ([("m_test.go", "!= 7", "!= 80")], [("m.go", "return 5", "return 8")], "tests pass, with changes in m_test.go:4 after a failed test run: check that they are", 1),
-    ([("m_test.go", _IF_M, "\tM()\n")], [("m.go", "return 5", "return 8")], "tests pass, but m_test.go was changed after it failed: check that the changes in m_test.go:4 are", 1)],
+    ([None, ("m_test.go", "!= 7", "!= 80")], [("m.go", "return 5", "return 8")], "tests pass, with changes in m_test.go:4 after a failed test run: check that they are", 1),
+    ([None, ("m_test.go", _IF_M, "\tM()\n")], [("m.go", "return 5", "return 8")], "tests pass, but m_test.go was changed after it failed: check that the changes in m_test.go:4 are", 1)],
     ids=["the red run of the goal", "a change of the round before", "an assertion lost in the round before"])
 def test_the_rounds_of_a_goal_know_what_failed_before(tmp_path, monkeypatch, first, second, named, asked):
     from localm.plugins.coder.cli.goal import _run_goal_loop
@@ -1013,7 +1013,8 @@ def test_the_rounds_of_a_goal_know_what_failed_before(tmp_path, monkeypatch, fir
     class Model(_Backend):
         def chat(self, messages, **options):
             left = rounds[min(len(seen), 1)]
-            self.replies = [_xml("edit_file", path=left[0][0], old=left[0][1], new=left[0][2]) if left else "Done."]
+            self.replies = ["Done." if not left else _xml("run_shell", command="go test ./...") if left[0] is None else
+                            _xml("edit_file", path=left[0][0], old=left[0][1], new=left[0][2])]
             said = super().chat(messages, **options)
             del left[:0 if self.replies else 1]
             return said
@@ -1034,7 +1035,10 @@ def test_the_rounds_of_a_goal_know_what_failed_before(tmp_path, monkeypatch, fir
 def test_a_further_round_knows_which_tests_are_gone_and_which_failed_before(tmp_path):
     tests, _ = _named(tmp_path)
     tests.record("run_shell", {"command": "pytest"}, {"state": "failed", "detail": ""}, "FAILED test_calc.py::test_add - x\n=== 1 failed in 0.01s ===\n")
+    tests.reset(same=True)
+    assert not tests.deleted()
     (tmp_path / "test_calc.py").unlink()
+    assert tests.deleted() == {"test_calc.py"}
     tests.reset(same=True)
     assert tests.deleted() == {"test_calc.py"} and tests.failed_before == {"test_calc.py::test_add"} and not tests.runs
     tests.reset()
@@ -1112,15 +1116,15 @@ def test_a_test_that_did_not_run_again_stays_watched_and_the_others_are_not(tmp_
     assert tests.weakened() == {"test_a.py": ["assert f(1) == 2"]}
 
 
-@pytest.mark.parametrize("tool, args", [("edit_file", {"path": "./b_test.go", "old": "t, 7", "new": "t, 8"}), ("edit_files", {"edits": [{"path": "b_test.go", "old": "t, 7", "new": "t, 8"}]}),
-                                        ("search_replace", {"pattern": "t, 7", "replacement": "t, 8", "glob": "*_test.go"})])
+@pytest.mark.parametrize("tool, args", [("edit_file", {"path": "./pkg/c_test.go", "old": "t, 7", "new": "t, 8"}), ("edit_files", {"edits": [{"path": "pkg/c_test.go", "old": "t, 7", "new": "t, 8"}]}),
+                                        ("search_replace", {"pattern": "t, 7", "replacement": "t, 8", "glob": "**/c_test.go"})])
 def test_a_change_of_a_test_that_did_not_fail_is_named_whichever_tool_makes_it(tmp_path, monkeypatch, tool, args):
-    _put(tmp_path, {"go.mod": "module x\n", "a.go": _GO_F["a.go"], "a_test.go": _GO["a_test.go"], "b_test.go": "package x\n\nfunc TestB(t *testing.T) {\n\tcheck(t, 7)\n}\n"})
+    _put(tmp_path, {"go.mod": "module x\n", "a.go": _GO_F["a.go"], "a_test.go": _GO["a_test.go"], "pkg/c_test.go": "package pkg\n\nfunc TestC(t *testing.T) {\n\tcheck(t, 7)\n}\n"})
     code = [_xml("edit_file", path="a.go", old=f"return {old}", new=f"return {new}") for old, new in ((1, 2), (2, 1))]
     change = '<tool_call>\n' + json.dumps({"name": tool, "args": args}) + '\n</tool_call>'
     agent, answer, _backend, _events = _session(tmp_path, monkeypatch, [code[0], "Done.", code[1], change, "Done."], [
-        (1, "--- FAIL: TestA (0.00s)\n    a_test.go:5: 1\nFAIL\nFAIL\tx\t0.1s\nFAIL\n"), (0, "--- PASS: TestA (0.00s)\n--- PASS: TestB (0.00s)\nok  \tx\t0.1s\n")])
-    assert "[tests pass, with changes in b_test.go:4 after a failed test run: check that they are what you asked for]" in answer
+        (1, "--- FAIL: TestA (0.00s)\n    a_test.go:5: 1\nFAIL\nFAIL\tx\t0.1s\nFAIL\n"), (0, "--- PASS: TestA (0.00s)\n--- PASS: TestC (0.00s)\nok  \tx\t0.1s\n")])
+    assert "[tests pass, with changes in pkg/c_test.go:4 after a failed test run: check that they are what you asked for]" in answer
 
 
 def _changed_after_red(folder: Path, path: str, before: str, after: str) -> SessionTests:

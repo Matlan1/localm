@@ -995,6 +995,11 @@ export const REMEDIES = {
     { "to": "parts.leftFor", "says": ["left the {any} as it is for {package}"] },
     { "to": "parts.noBuildHere", "says": ["this release ships no {any} build for this platform"] },
     { "to": "parts.failedBefore", "says": ["it did not load on this machine before"] },
+    { "to": "parts.picturesOther", "says": [
+      "the {name} build of the {any} does not work here ({why}); pictures and videos are made with another one"] },
+    { "to": "parts.engineNotHere", "says": ["the {name} build of the {any} does not work here ({why})"] },
+    { "to": "parts.engineNeedsVisual", "says": [
+      "the {name} build of the {any} needs the Microsoft Visual C++ Redistributable, which is not installed"] },
     { "to": "parts.buildNotHere", "says": ["the {package} build does not work on this machine"] },
     { "to": "parts.setupEnded", "says": ["setup-llama exited {count}"] },
     { "to": "parts.moved", "says": ["moves the runtime from {any} to {backend}: the {name} build cannot use a graphics card of this PC"] },
@@ -1012,6 +1017,7 @@ export const REMEDIES = {
     { "to": "parts.failedUndone", "says": ["The update to {any} failed and was undone"] },
     { "to": "parts.undone", "says": ["The update to {any} was undone"] },
     { "to": "parts.runs", "says": ["localm {any} runs", "localm {any} is in place"] },
+    { "to": "parts.ownFilesNamed", "says": ["{count} file(s) that were your own ({why}) are in {path}"] },
     { "to": "parts.ownFiles", "says": ["{count} file(s) that were your own are in {path}"] },
     { "to": "parts.replacedStays", "says": ["What the update replaced stays in {path}"] },
     { "to": "parts.notTidied", "says": [
@@ -1386,7 +1392,7 @@ export function remedyPattern(says, to) {
       seen.add(gap);
       return `(${name}${REMEDIES.gaps[gap]})`;
     }).replace(/\s+/g, "\\s+").replace(/^\\s\+/, to ? "\\s+" : "\\s*");
-  return new RegExp(src + (to ? "(?:\\.(?!\\w)|(?=[,;)\\]]|:(?![\\\\/\\d])|\\s*(?:\\n|$)))" : "\\.?(?!\\w)"), "g");
+  return new RegExp(src + (to ? "(?:\\.(?!\\w)|(?=[,;\\]]|\\)(?![\\\\/])|:(?![\\\\/\\d])|\\s*(?:\\n|$)))" : "\\.?(?!\\w)"), "g");
 }
 
 const _patterns = (list) => list.flatMap((remedy) =>

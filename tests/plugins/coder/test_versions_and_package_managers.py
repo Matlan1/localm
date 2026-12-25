@@ -292,6 +292,7 @@ _VITEST_SKIPPED = " \u2193 a.test.js (1 test | 1 skipped)\n\n Test Files  1 skip
     ("php -d memory_limit=1G vendor/bin/phpunit", "OK (3 tests, 4 assertions)\n", 0, "passed"),
     ("bundle exec rspec -e X", "0 examples, 0 failures\n", 0, None), ("bundle exec rspec", "3 examples, 0 failures\n", 0, "passed"),
     ("dotnet test --no-restore", "", 0, "unknown"), ("dotnet test", "Test run summary: Zero tests ran\n  total: 1\n  failed: 0\n  succeeded: 0\n  skipped: 1\n", 0, None),
+    ("dotnet test --filter X", "Test run summary: Zero tests ran\n  error: 1\n  total: 0\n  failed: 0\n  succeeded: 0\n  skipped: 0\n", 8, None),
     ("go test -json -run X", '{"Action":"output","Package":"x","Output":"ok  \\tx\\t0.1s [no tests to run]\\n"}\n', 0, None),
     ("go test -json ./...", '{"Action":"output","Package":"x","Output":"--- PASS: TestA \\q (0.00s)\\n"}\n'
      '{"Action":"output","Package":"x","Output":"ok  \\tx\\t0.1s\\n"}\n', 0, "passed"),
