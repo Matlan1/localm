@@ -280,7 +280,7 @@ def test_only_the_cell_changes_in_a_notebook_however_it_is_written(tmp_path, cel
 
 def test_a_notebook_that_is_a_list_is_an_error_and_not_a_crash(tmp_path):
     (tmp_path / "n.ipynb").write_bytes(b"[]")
-    agent = _agent(tmp_path, auto_approve=True)
+    agent = _agent(tmp_path, auto_approve=False, confirm_handler=lambda call: True)
     agent._execute_tools([_call("edit_notebook_cell", path="n.ipynb", cell_index=0, source="b")], interactive=False)
     assert (tmp_path / "n.ipynb").read_bytes() == b"[]"
 
