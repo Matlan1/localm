@@ -256,16 +256,16 @@ def test_a_linux_too_old_for_the_engines_is_not_offered_the_download(monkeypatch
     monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
     monkeypatch.setattr(hwdetect, "detect", lambda: type("Card", (), {"vendors": ["nvidia"], "cuda_driver": "13.2"})())
     entry = catalog.get("exllama")
-    catalog._nvidia_linux.cache_clear()
+    catalog._card.cache_clear()
     try:
         monkeypatch.setattr(hwdetect, "system_too_old", lambda: "")
         assert catalog.runnable_here(entry)
-        catalog._nvidia_linux.cache_clear()
+        catalog._card.cache_clear()
         monkeypatch.setattr(hwdetect, "system_too_old", lambda: "This one has glibc 2.31.")
         assert not catalog.runnable_here(entry)
         assert catalog.not_runnable_reason(entry) == "This one has glibc 2.31."
     finally:
-        catalog._nvidia_linux.cache_clear()
+        catalog._card.cache_clear()
 
 
 def test_an_arm_computer_is_told_why(monkeypatch):
@@ -289,11 +289,17 @@ def test_the_mcp_tool_names_the_size_instead_of_downloading(monkeypatch):
 @pytest.mark.parametrize("driver,said", [("12.8", True), ("13.0", False), ("13.2", False), ("", False)])
 def test_a_driver_without_cuda_13_is_not_offered_the_download(monkeypatch, driver, said):
     from localm import hwdetect
+    monkeypatch.setattr(hwdetect, "platform_key", lambda: "linux")
+    monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
+    monkeypatch.setattr(hwdetect, "system_too_old", lambda: "")
     monkeypatch.setattr(hwdetect, "detect", lambda: type("Card", (), {"vendors": ["nvidia"], "cuda_driver": driver})())
-    monkeypatch.setattr(catalog, "_nvidia_linux", lambda: True)
     entry = catalog.get("exllama")
-    assert catalog.runnable_here(entry) is not said
-    assert ("CUDA 13.0 or newer" in catalog.not_runnable_reason(entry)) is said
+    catalog._card.cache_clear()
+    try:
+        assert catalog.runnable_here(entry) is not said
+        assert ("CUDA 13.0 or newer" in catalog.not_runnable_reason(entry)) is said
+    finally:
+        catalog._card.cache_clear()
 
 
 def test_triton_links_the_driver_library_under_either_name(tmp_path, monkeypatch):

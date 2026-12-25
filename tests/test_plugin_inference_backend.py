@@ -332,9 +332,9 @@ class TestPluginLifecycle:
         _enable("fakeexl")
         attach_engine(FastAPI())
         assert imports.read_text() == "x"
-        exl3 = _hf_dir(tmp_path / "exl3", {"architectures": ["LlamaForCausalLM"],
-                                           "quantization_config": {"quant_method": "exl3"}})
-        assert isinstance(create_backend(str(exl3)), HFBackend)
+        other = _hf_dir(tmp_path / "other", {"architectures": ["LlamaForCausalLM"],
+                                             "quantization_config": {"quant_method": "exl2"}})
+        assert isinstance(create_backend(str(other)), HFBackend)
         assert imports.read_text() == "x"
 
 
@@ -482,11 +482,11 @@ class TestCatalogGate:
         monkeypatch.setattr(hwdetect, "platform_key", lambda: plat)
         monkeypatch.setattr(hwdetect, "detect",
                             lambda: hwdetect.Detection(vendors=vendors, recommended="cpu", source="t"))
-        catalog._nvidia_linux.cache_clear()
+        catalog._card.cache_clear()
         try:
             assert catalog._nvidia_linux() is expected
         finally:
-            catalog._nvidia_linux.cache_clear()
+            catalog._card.cache_clear()
 
 
 class TestRunnerTypedLoadRefusal:

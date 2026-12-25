@@ -22,6 +22,7 @@ from __future__ import annotations
 import threading
 from dataclasses import dataclass
 from functools import lru_cache
+from typing import Optional
 
 # Base for first-party plugin repos; blank, so a first-party plugin is always
 # sourced from the bundled store. A set repo URL is not fetched.
@@ -106,12 +107,22 @@ def names() -> tuple:
 
 
 @lru_cache(maxsize=1)
-def _nvidia_linux() -> bool:
-    """Whether this machine is Linux with an NVIDIA GPU detected (cached for the
-    process; hwdetect never raises)."""
+def _card() -> Optional[str]:
+    """On an x86-64 Linux, new enough for the engines, with an NVIDIA GPU: the CUDA version
+    its driver supports, "" when that was not read. None on every other machine. Cached for
+    the process; hwdetect never raises."""
     from localm import hwdetect
-    return (hwdetect.platform_key() == "linux" and hwdetect.machine_arch() == "x64"
-            and not hwdetect.system_too_old() and "nvidia" in hwdetect.detect().vendors)
+    if (hwdetect.platform_key() == "linux" and hwdetect.machine_arch() == "x64"
+            and not hwdetect.system_too_old()):
+        found = hwdetect.detect()
+        if "nvidia" in found.vendors:
+            return found.cuda_driver
+    return None
+
+
+def _nvidia_linux() -> bool:
+    """Whether :func:`_card` found one."""
+    return _card() is not None
 
 
 # Held across the hardware check, which is bounded by hwdetect's subprocess
@@ -143,8 +154,8 @@ def driver_too_old(entry: CatalogEntry) -> str:
     needs, "" for every other machine and for a driver whose version was not read."""
     if not entry.needs_cuda:
         return ""
-    from localm import cuda_fit, hwdetect
-    have = hwdetect.detect().cuda_driver
+    from localm import cuda_fit
+    have = _card()
     if not have or cuda_fit.ver_at_least(cuda_fit.ver(have), cuda_fit.ver(entry.needs_cuda)):
         return ""
     return (f"LocaLM cannot run ExLlama here: it needs an NVIDIA driver with CUDA {entry.needs_cuda} "
