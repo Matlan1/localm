@@ -137,6 +137,20 @@ def runs_with(driver: Optional[tuple], needs: tuple) -> bool:
     return bool(needs) and (driver is None or ver_at_least(driver, needs))
 
 
+def one_build_runs(oldest_chip: tuple, major: int, caps: list, driver: str) -> str:
+    """"" when a program with one CUDA build, for chips from *oldest_chip* on and made with
+    toolkit *major*, can run on cards of *caps* with a driver for CUDA *driver*, or when these
+    were not read; else what is missing, as part of a sentence."""
+    def dots(version: tuple) -> str:
+        return ".".join(map(str, version))
+    if caps and max(caps) < oldest_chip:
+        return (f"the GPU has compute capability {dots(max(caps))} and the CUDA build "
+                f"needs {dots(oldest_chip)} or newer")
+    if driver and not runs_with(ver_tuple(driver), (major, 0)):
+        return f"the NVIDIA driver supports CUDA {driver} and the CUDA build needs {major}.0 or newer"
+    return ""
+
+
 def glibc_below(name: str, version: str, limit: tuple) -> str:
     """*version* when ``platform.libc_ver()`` named a glibc older than *limit*, else ""."""
     have = ver_tuple(version) if name == "glibc" else None

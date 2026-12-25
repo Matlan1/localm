@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import mmap
 import re
 import struct
 from pathlib import Path
@@ -35,11 +36,12 @@ def glibcxx(path: Path) -> tuple:
     libstdc++ the newest it has, for another library the newest it needs. In a file without a
     dynamic section the newest anywhere in it. () for none, or a file that cannot be read."""
     try:
-        data = path.read_bytes()
-    except OSError:
+        with path.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            _, _, start, size = _dynamic_tables(data) or (0, 0, 0, len(data))
+            text = data[start:start + size]
+    except (OSError, ValueError):
         return ()
-    _, _, start, size = _dynamic_tables(data) or (0, 0, 0, len(data))
-    found = re.findall(rb"GLIBCXX_(\d+(?:\.\d+)+)", data[start:start + size])
+    found = re.findall(rb"GLIBCXX_(\d+(?:\.\d+)+)", text)
     return max((tuple(map(int, v.split(b"."))) for v in found), default=())
 
 
@@ -99,9 +101,14 @@ def needed_libraries(path: Path) -> list[str]:
     section is ``.dynstr`` - a binary that also carries an unstripped
     ``.strtab`` symbol-name table would make that guess wrong."""
     try:
-        data = path.read_bytes()
-    except OSError:
+        with path.open("rb") as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            return _needed(data)
+    except (OSError, ValueError):
         return []
+
+
+def _needed(data) -> list[str]:
+    """The ``DT_NEEDED`` names of the ELF file *data*, [] for any other file."""
     tables = _dynamic_tables(data)
     if tables is None:
         return []

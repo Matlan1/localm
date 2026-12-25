@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import mmap
 import re
 import struct
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Optional
 
 from localm import elf_deps
 from localm.setup_llama.download import ArtifactError
@@ -70,8 +72,10 @@ def _elf_hash(name: str) -> int:
 
 
 class _Library:
-    def __init__(self, data: bytes):
-        self.data = bytearray(data)
+    """The tables of the library in *data*, a buffer that can be written."""
+
+    def __init__(self, data):
+        self.data = data
         self.older = _OLDER.get(self.read("H", 18)[0]) if data[:6] == b"\x7fELF\x02\x01" else None
         if self.older is None:
             raise Unknown("it is no library for x86-64 or ARM64")
@@ -95,7 +99,10 @@ class _Library:
 
     def text(self, table: tuple, offset: int) -> str:
         at = table[4] + offset
-        return self.data[at:self.data.index(b"\0", at)].decode()
+        end = self.data.find(b"\0", at)
+        if end < 0:
+            raise ValueError("a text without an end")
+        return self.data[at:end].decode()
 
     def _read_needs(self, at: int) -> None:
         while True:
@@ -171,15 +178,16 @@ class _Library:
             self.write("I", n.entry + 8, at)
 
 
-def adapt(data: bytes) -> tuple[bytes, list, bool]:
-    """*data*, a library, with the older names, the functions renamed, and whether it takes the
-    C++ streams to be set up; *data* itself, [] and False when it needs none of it. Raises
-    :class:`Unknown`."""
+def adapt(data) -> tuple[Optional[list], bool]:
+    """Give the library in *data*, a buffer that can be written, the older names. Returns the
+    functions renamed and whether the library takes the C++ streams to be set up; None in place
+    of the list when it needs nothing and is as it was. Raises :class:`Unknown`, with *data* as
+    far as it got."""
     try:
         lib = _Library(data)
         new = {number for number, n in lib.needs.items() if _too_new(n.version)}
         if not new:
-            return data, [], False
+            return None, False
         used, imports = lib.used(), list(lib.imports())
         wanted: dict = {number: {} for number in new}
         renamed, streams = [], False
@@ -207,7 +215,7 @@ def adapt(data: bytes) -> tuple[bytes, list, bool]:
         raise Unknown(f"it cannot be read ({e})") from e
     if left:
         raise Unknown(f"it still names {left}")
-    return bytes(lib.data), renamed, streams
+    return renamed, streams
 
 
 def adapt_folder(folder: Path, system: str) -> list:
@@ -218,12 +226,15 @@ def adapt_folder(folder: Path, system: str) -> list:
     files, functions, streams = {}, set(), False
     for path in sorted(p for p in folder.iterdir()
                        if p.is_file() and not p.is_symlink() and ".so" in p.name):
-        data = path.read_bytes()
-        if data[:4] != b"\x7fELF":
-            continue
+        with path.open("rb") as file:
+            if file.read(4) != b"\x7fELF":
+                continue
         opened = bool(OPENED.fullmatch(path.name))
         try:
-            changed, renamed, sets_up = adapt(data)
+            with path.open("r+b") as file, mmap.mmap(file.fileno(), 0) as data:
+                before = hashlib.sha256(data).hexdigest()
+                renamed, sets_up = adapt(data)
+                after = hashlib.sha256(data).hexdigest()
             other = [n for n in elf_deps.needed_libraries(path) if opened
                      and re.match(r"lib(?:llama|mtmd)\b", n) and not OPENED.fullmatch(n)]
             if other:
@@ -231,10 +242,9 @@ def adapt_folder(folder: Path, system: str) -> list:
         except Unknown as e:
             raise Unknown(f"{path.name} of the engine cannot be adapted to this Linux (glibc "
                           f"{system}): {e}") from e
-        if changed is data:
+        if renamed is None:
             continue
-        path.write_bytes(changed)
-        files[path.name] = [hashlib.sha256(d).hexdigest() for d in (data, changed)]
+        files[path.name] = [before, after]
         functions.update(renamed)
         streams |= sets_up and opened
     if files:

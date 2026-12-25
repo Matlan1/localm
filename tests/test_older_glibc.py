@@ -71,6 +71,13 @@ def asks_for(data):
             for _, _, name, n in lib.imports() if n in lib.needs}
 
 
+def adapted(data):
+    """``og.adapt`` on a copy of *data*: the library as it is then, the names, the streams."""
+    copy = bytearray(data)
+    renamed, streams = og.adapt(copy)
+    return (data, [], False) if renamed is None else (bytes(copy), renamed, streams)
+
+
 FAR = library(with_old=False)[:40] + b"\xff" * 8 + library(with_old=False)[48:]      # where its tables are
 
 
@@ -88,19 +95,19 @@ def test_the_hash_is_the_one_of_the_loader():
     (("fmod", LIBM), ("fmod", LIBM, "GLIBC_2.2.5"))])
 def test_each_function_gets_its_older_name(new, older):
     data = library((*new, "GLIBC_2.38"))
-    changed, renamed, _ = og.adapt(data)
+    changed, renamed, _ = adapted(data)
     assert asks_for(changed) == {*OLD, older}
     assert renamed == [new[0]] and len(changed) == len(data)
-    assert b"\0GLIBC_2.38\0" not in changed and og.adapt(changed) == (changed, [], False)
+    assert b"\0GLIBC_2.38\0" not in changed and adapted(changed) == (changed, [], False)
 
 
 def test_a_function_marked_as_hidden_keeps_its_place():
-    changed, _, _ = og.adapt(library(("fmod", LIBM, "GLIBC_2.38"), hidden={"fmod"}))
+    changed, _, _ = adapted(library(("fmod", LIBM, "GLIBC_2.38"), hidden={"fmod"}))
     assert ("fmod", LIBM, "GLIBC_2.2.5") in asks_for(changed)
 
 
 def test_two_libraries_and_two_older_versions_in_one_file():
-    changed, _, _ = og.adapt(library(
+    changed, _, _ = adapted(library(
         ("__isoc23_strtol", LIBC, "GLIBC_2.38"), ("__isoc23_sscanf", LIBC, "GLIBC_2.38"),
         ("fmod", LIBM, "GLIBC_2.38"), STREAMS, called={"__isoc23_strtol", "fmod"}))
     assert asks_for(changed) == {*OLD, ("strtol", LIBC, "GLIBC_2.2.5"), ("fmod", LIBM, "GLIBC_2.2.5"),
@@ -110,13 +117,13 @@ def test_two_libraries_and_two_older_versions_in_one_file():
 
 def test_a_version_the_file_has_already_is_used():
     c99 = ("__isoc99_sscanf", LIBC, "GLIBC_2.7")
-    changed, _, _ = og.adapt(library(c99, ("__isoc23_fscanf", LIBC, "GLIBC_2.38")))
+    changed, _, _ = adapted(library(c99, ("__isoc23_fscanf", LIBC, "GLIBC_2.38")))
     assert asks_for(changed) == {*OLD, c99, ("__isoc99_fscanf", LIBC, "GLIBC_2.7")}
 
 
 def test_a_library_that_needs_nothing_newer_stays_as_it_is():
     data = library(("powf", LIBM, "GLIBC_2.27"), ("f", CXX, "CXXABI_FLOAT128"), ("g", CXX, "CXXABI_TM_1"))
-    assert og.adapt(data)[0] is data
+    assert adapted(data)[0] is data
 
 
 @pytest.mark.parametrize("functions, called, said", [
@@ -129,7 +136,7 @@ def test_a_library_that_needs_nothing_newer_stays_as_it_is():
     ([("x", CXX, "CXXABI_1.3.15")], None, "CXXABI_1.3.15")])
 def test_anything_else_newer_is_refused_by_name(functions, called, said):
     with pytest.raises(og.Unknown, match=said.replace(".", r"\.")):
-        og.adapt(library(*functions, called=called))
+        adapted(library(*functions, called=called))
 
 
 def test_a_damaged_library_opens_nothing_and_names_no_version(tmp_path):
@@ -139,18 +146,18 @@ def test_a_damaged_library_opens_nothing_and_names_no_version(tmp_path):
 
 def test_a_need_without_a_function_is_refused_by_name():
     with pytest.raises(og.Unknown, match="it needs GLIBC_ABI_DT_RELR"):
-        og.adapt(library(only_asked=[(LIBC, "GLIBC_ABI_DT_RELR")]))
+        adapted(library(only_asked=[(LIBC, "GLIBC_ABI_DT_RELR")]))
 
 
 def test_a_library_that_is_not_asked_for_the_second_version_is_refused():
     with pytest.raises(og.Unknown, match="libc.so.6 is not asked for GLIBC_2.2.5"):
-        og.adapt(library(OLD[1], ("__isoc23_strtol", LIBC, "GLIBC_2.38"), ("__isoc23_sscanf", LIBC, "GLIBC_2.38"),
+        adapted(library(OLD[1], ("__isoc23_strtol", LIBC, "GLIBC_2.38"), ("__isoc23_sscanf", LIBC, "GLIBC_2.38"),
                          with_old=False))
 
 
 @pytest.mark.parametrize("stream", ["_ZSt4cout", "_ZSt4cerr", "_ZSt3cin", "_ZSt5wclog", "_ZSt4endl"])
 def test_a_library_that_uses_the_streams_is_named_as_such(stream):
-    changed, _, streams = og.adapt(library(STREAMS, (stream, CXX, "GLIBCXX_3.4"), called={stream}))
+    changed, _, streams = adapted(library(STREAMS, (stream, CXX, "GLIBCXX_3.4"), called={stream}))
     assert (STREAMS[0], CXX, "GLIBCXX_3.4") in asks_for(changed)
     assert streams is (stream != "_ZSt4endl")
 
@@ -159,7 +166,7 @@ def test_a_library_that_uses_the_streams_is_named_as_such(stream):
 def test_the_end_of_the_program_goes_by_its_older_name(machine):
     ends = ("_ZSt9terminatev", CXX, "GLIBCXX_3.4")
     data = library(ends, ENDS, STREAMS, called={ENDS[0], ends[0]}, machine=machine)
-    changed, renamed, _ = og.adapt(data)
+    changed, renamed, _ = adapted(data)
     asked = [(n, v) for _, _, n, v in og._Library(changed).imports() if n]
     assert [n for n, _ in asked].count("_ZSt9terminatev") == 2 and renamed == [ENDS[0]]
     assert ends in asks_for(changed) and b"\0CXXABI_1.3.15\0" not in changed and len(changed) == len(data)
@@ -168,7 +175,7 @@ def test_the_end_of_the_program_goes_by_its_older_name(machine):
 @pytest.mark.parametrize("new, older", [("__isoc23_strtol", "strtol"), ("__isoc23_sscanf", "__isoc99_sscanf")])
 def test_on_arm_the_older_names_are_in_the_first_glibc_of_arm(new, older):
     first = ("free", LIBC, "GLIBC_2.17")
-    changed, _, _ = og.adapt(library(first, (new, LIBC, "GLIBC_2.38"), with_old=False, machine=183))
+    changed, _, _ = adapted(library(first, (new, LIBC, "GLIBC_2.38"), with_old=False, machine=183))
     assert asks_for(changed) == {first, (older, LIBC, "GLIBC_2.17")}
 
 
@@ -180,7 +187,7 @@ def test_on_arm_the_older_names_are_in_the_first_glibc_of_arm(new, older):
     ids=["RISC-V", "32 bit", "cut off", "no older version in it", "only a start", "tables far outside"])
 def test_a_file_that_cannot_be_read_or_has_no_room_is_refused(data):
     with pytest.raises(og.Unknown):
-        og.adapt(data)
+        adapted(data)
 
 
 # ------------------------------------------------------------------ the folder of a build
@@ -382,7 +389,7 @@ def test_the_picture_engine_stays_as_published_on_a_newer_linux(linux, monkeypat
 def test_a_picture_engine_that_cannot_be_adapted_is_not_installed(linux, monkeypatch, tmp_path):
     from localm.media.sdcpp import runtime
     linux("2.35")
-    with pytest.raises(runtime.ProvisionError, match="strlcpy"):
+    with pytest.raises(runtime.LoadTestError, match="strlcpy"):
         _picture_engine(monkeypatch, tmp_path, ("strlcpy", LIBC, "GLIBC_2.38"))
 
 
@@ -427,7 +434,7 @@ def test_an_engine_installed_the_real_way_is_adapted_and_counts_as_undamaged(lin
     monkeypatch.setattr(cli, "note_cards", lambda *a, **k: None)
     for _ in range(2):
         assert cli._provision_release("cuda", target, None, True) == ("cuda", "b1")
-        assert (target / "libllama.so").read_bytes() == og.adapt(NEEDS_NEW)[0]
+        assert (target / "libllama.so").read_bytes() == adapted(NEEDS_NEW)[0]
         assert og.adapted_for(target) == "2.35"
         found = runtime_files.compare(target, full=True)
         assert found["checked"] and found["differ"] == found["missing"] == []

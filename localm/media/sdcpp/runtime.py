@@ -60,6 +60,10 @@ class VcRuntimeMissingError(ProvisionError):
     so no backend of it loads; nothing was installed."""
 
 
+class SystemTooOldError(LoadTestError):
+    """No build starts on this system; nothing was downloaded."""
+
+
 @dataclass
 class Runtime:
     """An installed runtime: its directory, backend, and the extra library
@@ -164,18 +168,14 @@ class Route(NamedTuple):
     note: str
 
 
-def _nvidia_route(plat: str) -> tuple[Optional[str], str]:
+def _nvidia_route(plat: str, det) -> tuple[Optional[str], str]:
     if (plat, "cuda") not in pins.ASSETS:
         return None, (pins.UPSTREAM_GAPS.get((plat, "nvidia"))
                       or "stable-diffusion.cpp publishes no CUDA build for this platform")
-    from localm import hwdetect
-    caps = hwdetect._cuda_compute_capabilities()
-    if caps and max(caps) < pins.CUDA_MIN_CAPABILITY:
-        have = ".".join(str(n) for n in max(caps))
-        need = ".".join(str(n) for n in pins.CUDA_MIN_CAPABILITY)
-        return None, (f"the GPU has compute capability {have} and the CUDA build "
-                      f"needs {need} or newer")
-    return "cuda", ""
+    from localm import cuda_fit, hwdetect
+    caps = det.cuda_caps or hwdetect._cuda_compute_capabilities()
+    why = cuda_fit.one_build_runs(pins.CUDA_MIN_CAPABILITY, pins.CUDA_MAJOR, caps, det.cuda_driver)
+    return (None, why) if why else ("cuda", "")
 
 
 def _amd_route(plat: str, det) -> tuple[Optional[str], str]:
@@ -188,6 +188,9 @@ def _amd_route(plat: str, det) -> tuple[Optional[str], str]:
     if ordered and ordered[0] not in pins.ROCM_ARCHS.get(plat, ()):
         return None, (f"the GPU ({ordered[0]}) is not one the ROCm build has kernels for "
                       f"({', '.join(pins.ROCM_ARCHS.get(plat, ()))})")
+    if det.rocm == "old":
+        return None, (f"the ROCm build needs ROCm 7 or newer, and {det.rocm_version or 'an older one'} "
+                      "is installed")
     if not rocm_library_dirs():
         return None, ("the ROCm build needs hipBLAS, which was not found (the ROCm libraries "
                       "in localm's environment, or a system ROCm)")
@@ -214,7 +217,7 @@ def route(det=None) -> Route:
     reasons = []
     for vendor in d.vendors:
         if vendor == "nvidia":
-            backend, why = _nvidia_route(plat)
+            backend, why = _nvidia_route(plat, d)
         elif vendor == "amd":
             backend, why = _amd_route(plat, d)
         else:
@@ -387,10 +390,18 @@ def installed(backend: str) -> Optional[Runtime]:
                    devices=devices)
 
 
+def machine_now() -> str:
+    """The cards, the drivers and the system of this machine, as a failed load test records them."""
+    import platform
+    d = _detected()
+    return "|".join([d.gpu_names, d.cuda_driver, d.rocm_version, "-".join(platform.libc_ver())])
+
+
 def load_test_failed(backend: str) -> Optional[str]:
-    """The recorded load-test failure for *backend* at the pinned tag, or None."""
+    """The recorded load-test failure for *backend* at the pinned tag, or None; None also once
+    the cards, a driver or the system are others than at the test."""
     meta = _read_json(runtime_dir(backend) / FAILED_MARKER)
-    if meta and meta.get("tag") == pins.TAG:
+    if meta and meta.get("tag") == pins.TAG and meta.get("machine") == machine_now():
         return str(meta.get("reason") or "load-test failed")
     return None
 
@@ -504,15 +515,18 @@ def _flatten(staging: Path) -> None:
 
 def _fit_to_linux(staging: Path, say: Progress) -> None:
     """Linux: adapt the build in *staging* to a system with an older glibc and add the libraries
-    this system lacks (libgomp, a newer libstdc++). Raises :class:`ProvisionError`."""
+    this system lacks (libgomp, a newer libstdc++). Raises :class:`LoadTestError` when it cannot
+    be adapted and :class:`DownloadError` when a library cannot be fetched."""
     if not sys.platform.startswith("linux"):
         return
     setup = _setup()
     try:
         setup.adapt_to_this_linux(staging, say)
         setup._bundle_missing_native_deps(staging)
+    except setup.older_glibc.Unknown as e:
+        raise LoadTestError(f"the {RUNTIME_LABEL} cannot run here: {e}") from e
     except setup.ArtifactError as e:
-        raise ProvisionError(f"the {RUNTIME_LABEL} cannot be installed: {e}") from e
+        raise DownloadError(f"the {RUNTIME_LABEL} cannot be installed: {e}") from e
 
 
 def _require_vc_runtime(staging: Path, say: Progress, ask: Optional[Ask]) -> None:
@@ -622,6 +636,7 @@ def _install(backend: str, *, force: bool, say: Progress,
             f"stable-diffusion.cpp publishes no '{backend}' build for this platform "
             f"(available: {', '.join(available_backends(plat)) or 'none'})."
             f"{_gap_sentence(plat, backend)}")
+    from localm.hwdetect import system_too_old
     from localm.media.runtime_files import (
         put_runtime, refused_download_message, settle_runtimes, twice)
     if into is None:
@@ -630,6 +645,8 @@ def _install(backend: str, *, force: bool, say: Progress,
         rt = installed(backend)
         if rt is not None:
             return rt
+    if sys.platform.startswith("linux") and (old := system_too_old()):
+        raise SystemTooOldError(f"{old} Pictures and video can still be made with ComfyUI.")
     if ask is None and sys.platform == "win32" and _vc_known_missing():
         raise _vc_missing_error()
     from localm import netpolicy
@@ -663,7 +680,8 @@ def _install(backend: str, *, force: bool, say: Progress,
             if into is None and installed(backend) is None and not damaged(backend):
                 dest.mkdir(exist_ok=True)
                 (dest / FAILED_MARKER).write_text(json.dumps(
-                    {"tag": pins.TAG, "backend": backend, "reason": str(e.__cause__ or e)}),
+                    {"tag": pins.TAG, "backend": backend, "reason": str(e.__cause__ or e),
+                     "machine": machine_now()}),
                     encoding="utf-8")
             raise
         (staging / MARKER).write_text(json.dumps(
@@ -744,7 +762,7 @@ def provision(choice: str = "auto", *, force: bool = False,
             continue
         try:
             return install(b, force=force, on_progress=say, probe=probe, ask=ask)
-        except (DownloadError, VcRuntimeMissingError):
+        except (DownloadError, SystemTooOldError, VcRuntimeMissingError):
             raise
         except ProvisionError as e:
             errors.append(f"{b}: {e}")

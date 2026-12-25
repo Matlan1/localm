@@ -153,7 +153,7 @@ def _provision_backend(chosen: str, target: Path, sha256: Optional[str],
     # cuda-12 default if one ever does).
     url, fallback_sha, tag = _sl._resolve_backend_asset(chosen, cuda_line, tag=tag)
     _sl._fetch_verified(url, target, sha256 or fallback_sha, "release asset")
-    if chosen == "cuda" or _sl._machine_arch() == "arm64":
+    if chosen in ("cuda", "hip") or _sl._machine_arch() == "arm64":
         adapt_to_this_linux(target)
     return tag
 
