@@ -1572,7 +1572,7 @@ class MemoryStore:
 
     def _best_short_cosine(self, text: str, embed_fn: Optional[EmbedFn]) -> float:
         """The highest cosine of a short record to *text*, 0.0 when they are not compared by meaning."""
-        if not self._vector_status(embed_fn, text)[0]:
+        if embed_fn is None or not self._vector_status(embed_fn, text)[0]:
             return 0.0
         try:
             vector = embed_fn([text])[0]
