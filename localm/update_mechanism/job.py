@@ -585,14 +585,16 @@ def _hand_over(root, update_id: str, result: Result, ask: Optional[disk.Ask] = N
     try:
         for plan in mover.read_plans(root, update_id) if mover.has_plans(root, update_id) else ():
             a = mover.area(root, update_id, plan.step, plan.number)
-            moved = 0
+            moved = []
             for op in plan.ops:
                 old, st = a.beside(a.old, op.path) if op.edited else (a.old, None)
                 if st is not None:
                     disk.move(old, mover.free(a, op.path), wait, through=True)
-                    moved += 1
+                    moved.append(op.path)
             if moved:
-                result.notes.append(f"{moved} file(s) that were your own are in {a.kept}.")
+                more = f", plus {len(moved) - 3} more" if len(moved) > 3 else ""
+                result.notes.append(f"{len(moved)} file(s) that were your own are in {a.kept} "
+                                    f"({', '.join(sorted(moved)[:3])}{more}).")
     except (Unreadable, Unsafe, Held, OSError) as e:
         result.note(f"What the update replaced stays in {mover.update_folder(root) / update_id}", e)
         return False

@@ -5481,6 +5481,7 @@ export const I18N_EN = {
   "parts.undone": "The update to {any} was undone.",
   "parts.runs": "LocaLM {any} is in place as before.",
   "parts.ownFiles": "Files of your own were moved to {path} ({count}).",
+  "parts.ownFilesNamed": "Files of your own were moved to {path}: {why}.",
   "parts.notTidied": "Tidying up after the update was not finished.",
   "parts.notStarted": "The update to {any} was not started.",
   "parts.halfBack": "The update to {any} failed ({why}), and LocaLM {name} could not be put back completely.",

@@ -178,6 +178,8 @@ const NOTES = [
     "Es wurde nichts aktualisiert. Schließen Sie python.exe (pid 12) und starten Sie LocaLM dann neu."],
   ["a note in words the page does not know", "a note in words the page does not know"],
   ["The update to 0.3.8 failed and was undone: x. localm 0.3.7 runs.", "Die Aktualisierung auf 0.3.8 ist fehlgeschlagen, und LocaLM hat sie rückgängig gemacht: x. LocaLM 0.3.7 ist unverändert installiert."],
+  ["1 file(s) that were your own are in D:\\LocaLM (x)\\kept (localm/updater.py).", "Eigene Dateien von Ihnen liegen jetzt in D:\\LocaLM (x)\\kept: localm/updater.py."],
+  ["5 file(s) that were your own are in D:\\LocaLM\\kept (a.py, b/c.py, d.txt, plus 2 more).", "Eigene Dateien von Ihnen liegen jetzt in D:\\LocaLM\\kept: a.py, b/c.py, d.txt, 2 weitere."],
   ["3 file(s) that were your own are in D:\\LocaLM\\kept. What the update replaced stays in D:\\LocaLM\\old: [Errno 13] x",
     "Eigene Dateien von Ihnen liegen jetzt in D:\\LocaLM\\kept (3). Die Dateien, die die Aktualisierung ersetzt hat, liegen noch in D:\\LocaLM\\old: [Errno 13] x"],
 ];

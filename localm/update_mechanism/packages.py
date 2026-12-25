@@ -42,6 +42,16 @@ _METADATA = ("METADATA", "WHEEL", "INSTALLER", "REQUESTED", "direct_url.json", "
              "uv_build.json")
 _READ = (*_METADATA, "RECORD", "entry_points.txt")
 
+
+def _as_listed(path, row: tuple) -> bool:
+    """Whether the file at *path* has the content *row* of its RECORD states, or is held."""
+    stated = _stated(row)
+    try:
+        return stated is not None and disk.same(path, stated)
+    except Held:
+        return True
+
+
 #: Runs a command: ``(argv, cwd, env) -> (exit status, output)``.
 Runner = Callable[[list, str, dict], tuple]
 
@@ -140,8 +150,8 @@ def _not_complete(name: str, why: str, venv: Path) -> Refused:
 def _records(site: Path, base: Path, folder: str, name: str) -> dict:
     """``{path in the venv: (stated hash, stated size or None)}`` of the files of the
     distribution *folder* in *site*: its RECORD and everything in its own folder, None
-    for what is only there and for a file there that neither uv nor Python reads
-    (decord's RECORD states a wrong hash and size for its ``top_level.txt``), compiled
+    for what is only there and for a file there that neither uv nor Python reads and that
+    is not as stated (decord's RECORD is wrong about its ``top_level.txt``), compiled
     Python files and interpreters excepted. Raises :class:`Refused` without a usable RECORD,
     and for a path outside the venv."""
     inner = site.relative_to(base).as_posix()
@@ -166,10 +176,11 @@ def _records(site: Path, base: Path, folder: str, name: str) -> dict:
                           f"{row[0][:80]!r}") from None
         if disk.PYCACHE not in rel.split("/") and not _PYTHON.fullmatch(rel):
             size = row[2] if len(row) > 2 else ""
+            states = (row[1] if len(row) > 1 else "",
+                      int(size) if size.isdecimal() and len(size) < 19 else None)
             own, _, file = rel.rpartition("/")
-            found[rel] = None if own == f"{inner}/{folder}" and file not in _READ else (
-                row[1] if len(row) > 1 else "",
-                int(size) if size.isdecimal() and len(size) < 19 else None)
+            found[rel] = states if (own != f"{inner}/{folder}" or file in _READ
+                                    or _as_listed(site / folder / file, states)) else None
     for entry in os.listdir(site / folder):
         st = os.lstat(site / folder / entry)
         if disk.is_link(st) or stat.S_ISREG(st.st_mode):
@@ -478,8 +489,8 @@ def plan_packages(root, update_id: str, step: str = PACKAGES) -> Plan:
                     said.setdefault(rel, []).append(_stated(row))
 
     def edited(rel: str, old: dict) -> bool:
-        return rel not in said or (
-            "link" not in old and not {None, old["copy"]} & {s and s["sha256"] for s in said[rel]})
+        return ".dist-info/" not in rel and (rel not in said or (
+            "link" not in old and not {None, old["copy"]} & {s and s["sha256"] for s in said[rel]}))
 
     number = mover.next_number(root, update_id)
     a = mover.area(root, update_id, step, number)

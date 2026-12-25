@@ -5069,6 +5069,7 @@
   "parts.undone": "Die Aktualisierung auf {any} wurde rückgängig gemacht.",
   "parts.runs": "LocaLM {any} ist unverändert installiert.",
   "parts.ownFiles": "Eigene Dateien von Ihnen liegen jetzt in {path} ({count}).",
+  "parts.ownFilesNamed": "Eigene Dateien von Ihnen liegen jetzt in {path}: {why}.",
   "parts.notTidied": "Das Aufräumen nach der Aktualisierung wurde nicht fertig.",
   "parts.notStarted": "Die Aktualisierung auf {any} wurde nicht begonnen.",
   "parts.halfBack": "Die Aktualisierung auf {any} schlug fehl ({why}), und LocaLM {name} ließ sich nicht ganz wiederherstellen.",
