@@ -959,6 +959,7 @@ export const I18N_EN = {
   "coder.remote.tooltip":
     "This session sends your prompts and the file contents it reads to {target}. They leave this machine.",
   "coder.schedule.title": "New scheduled job: {name}",
+  "coder.schedule.clock": "This is the time of day on the computer LocaLM runs on.",
   "coder.schedule.daily": "Every day at {time}.",
   "coder.schedule.weekly": "{days} at {time}.",
   "coder.schedule.monthly": "On day {day} of every month at {time}.",
@@ -2480,6 +2481,7 @@ export const I18N_EN = {
   "jobs.addTitle": "Add job",
   "jobs.schedulerStopped": "Scheduled jobs are not running: {warning}",
   "jobs.loadFailed": "Could not load jobs",
+  "jobs.clock": "The schedule shows the time of day on the computer LocaLM runs on. The last run is in your own time.",
   "jobs.colName": "Name",
   "jobs.colState": "State",
   "jobs.colSchedule": "Schedule",

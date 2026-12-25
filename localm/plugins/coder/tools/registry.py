@@ -776,8 +776,8 @@ TOOL_REGISTRY: dict[str, ToolDef] = {
             "Do something again and again at set times: every morning, each Friday, "
             "every 30 minutes. Whenever the user asks for that, call this. A coder does "
             "the task at each of those times, so write no script for it, and use no other "
-            "scheduler (schtasks, cron) unless the user names it. The user sees a card; "
-            "the result says whether the job waits for them to turn it on or is on."
+            "scheduler (schtasks, cron) unless the user names it. The user sees it in "
+            "the conversation; the result says whether the job waits for them to turn it on or is on."
         ),
         params={
             "name": {"type": "string", "description": "Short name of the job", "required": True},

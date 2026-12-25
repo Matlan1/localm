@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: AGPL-3.0-or-later
+"""What the words of a scheduled job's task and of the user's request say about starting programs."""
+
+from __future__ import annotations
+
+import re
+
+from .mcp_launch import _BATCH, _SCRIPTS
+
+_LONGEST = 4000
+# Every word a task may have that is work on files alone, in the page's four languages.
+_FILE_WORDS = frozenset((
+    "a again all alphabetical alphabetically an and any append are as at be below both but by content contents "
+    "count current currently directory each every exist exists file filename filenames files find first folder "
+    "for found from gather give has have heading headings here if in inside into is it its last line lines "
+    "list listed look missing name named names new no not note number of old on once one ones only or order "
+    "per please project read results same save search section shall should size sizes sort sorted still subfolder "
+    "subfolders sum summarise summarize summary table text texts than that the their them then there these they this those "
+    "to todo todos any day mentioned update comment comments collect compare check whether which with word words write "
+    # German
+    "aktuelle aktuellen erwähnte erwähnten tag aktueller alle allen aller alles alphabetisch als am an auf auflisten aufgelistet aus bitte "
+    "datei dateien dateiname dateinamen das dass dem den der des die diese diesem diesen dieser ein eine einem einen einer "
+    "ergänze ergänzen erste ersten es fehlende fehlenden fehlt finde finden gefundene genannte genannten gesammelt geschrieben größe größen "
+    "hinzu hinzufügen ihre ihren im in ist jede jeden jeder jedes kommentar kommentare liste listen mit nach name namen "
+    "neu neue neuen noch notiere notieren nur ob oder ordner ordners projekt projektordner prüfe prüfen sammeln sammle "
+    "schreibe schreiben sind sollen soll sortiere sortieren steht stehen suche suchen tabelle text todo-kommentare überschriften und "
+    "unterordner vergleiche vergleichen verzeichnis vom von vorhanden welche werden wird wort wörter zähle "
+    "zählen zeile zeilen zu zum zusammen zusammenfassen "
+    # French
+    "actuel actuelle jour mentionné mentionnés ajoute ajouter alphabétique au aux avec ce ces cet cette chaque cherche chercher commentaire "
+    "commentaires compare comparer compte compter contenu courant d dans de des dossier du écrire écris encore est et "
+    "existe existent fichier fichiers l la le les leur leurs ligne lignes lis lire liste lister manquant manquants "
+    "mot mots n nom nommé nommés noms nouveau nouveaux nouvelle ordre ou par pas pour projet qu que rassemble rassembler "
+    "résume résumé résumer s se si sont sous-dossiers sur taille tailles texte tous tout toute toutes trie trier trouve trouvés un une "
+    "vérifie vérifier "
+    # Spanish
+    "actual al día mencionado mencionados alfabéticamente alfabético añade añadir anota anotar archivo archivos busca buscar cada carpeta "
+    "comentario comentarios como compara comparar comprueba comprobar con contenido cuenta contar del directorio el en encontrados "
+    "escribe escribir esta este estos existe existen faltan faltantes fichero ficheros la las lee leer línea líneas lista "
+    "los nombrado nombrados nombre nombres nueva nuevo nuevos o orden ordena ordenar palabra palabras para proyecto recopila reúne "
+    "resume resumen si siguen sin sobre subcarpetas su sus tabla tamaño tamaños texto toda todas todo todos una uno y ya").split())
+_FILE_NAME = re.compile(r"(?<!\S)[\"'(`]?[\w./\\-]{0,200}\w\.\w{1,5}[\"')`]?(?=[\s.,;:!?]|$)")
+_WORD = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
+_COMMAND_SIGNS = re.compile(r"[>|&$<=*{}]|(?<!\S)-{1,2}\w")
+# Parts of words that may mean a program, the computer itself or the network.
+_MAY_START = re.compile(
+    r"(?i)test|lauf|lint|\b(?:free|ram|drive|call|frei|aufruf|libre|run|ran|execut|start|launch|build|compil|instal|s[ck]ript|program|command|shell|batch|git|commit|push|pull"
+    r"|merg|deploy|publish|releas|format|check that|ping|curl|download|fetch|web|url|http|sites?\b|pages?\b|server|servi[cz]|back ?up"
+    r"|zip|archive\b|archiv(?:e[rz]|ier)|docker|npm|pip|disk|memory|cpu|gpu|computer|process|port|database|sql|convert|imag|pictur"
+    r"|video|audio|pdf|print|e?-?mail|send|notif|remind|monitor|measur|benchmark|depend|upgrad|sync|upload|version|(?:re)?boot|shut"
+    r"|ausführ|ausgeführt|führ|bau|befehl|her?unter|lade|seite|netz|internet|sicher|schick|drucke|erinner|mess|platte|speicherplatz"
+    r"|rechner|bild|konvertier|exécut|lanc|démarr|commande|télécharg|sauvegard|envo[iy]|imprim|rappel|mesur|disque|réseau|ordinateur"
+    r"|ejecut|corre\b|correr|inici|lanz|arranc|prueb|guion|comando|descarg|sitio|página|respald|seguridad|env[ií]|recuerd|recordat"
+    r"|mid[ea]|disco|ordenador)")
+_OTHER_LETTERS = re.compile(r"[^\W\d_a-zA-ZÀ-ɏ]")
+_SCRIPT_ENDING = "|".join(re.escape(ending) for ending in sorted({*_BATCH, *_SCRIPTS, ".exe"}))
+# A sentence, or a part after "and", that orders to start something.
+_STARTS = re.compile(
+    r"(?i)(?:^|[.;:!?\n][ \t]*|\b(?:and|then|und|dann|et|puis|y|luego) )(?:please |then |bitte )?(?:"
+    r"(?:run|execute|start|launch|starte|führe?|lancer?|exécuter?|démarrer?|ejecuta\w*|corre|lanza|inicia)\b[^.;:,\n]{0,40}?"
+    rf"(?<![\w.])(?:tests?|suite|scripts?|build|programs?|linter|skripte?|programme?|commandes?|pruebas?|comandos?|programas?|\S+(?:{_SCRIPT_ENDING}))\b"
+    r"|(?:[^\W\d_]+ ){0,3}(?:tests?|skripte?|programme?) (?:ausführen|starten|laufen lassen)\b)")
+
+
+def only_files(task: str) -> bool:
+    """Whether every word of *task* is one of work on files alone. File names count for nothing."""
+    task = task[:_LONGEST]
+    words = _WORD.findall(_FILE_NAME.sub(" ", task).casefold())
+    return bool(words) and _FILE_WORDS.issuperset(words) and not _COMMAND_SIGNS.search(task)
+
+
+def plain(request: str) -> bool:
+    """Whether the user's *request* has words, and none that may mean a program."""
+    if not request.strip() or len(request) > _LONGEST:
+        return False
+    request = _FILE_NAME.sub(" ", request)
+    return not (_MAY_START.search(request) or _OTHER_LETTERS.search(request)
+                or _COMMAND_SIGNS.search(request))
+
+
+def starts(task: str) -> bool:
+    """Whether *task* orders to start tests, a script or another program."""
+    return bool(_STARTS.search(task[:_LONGEST]))
