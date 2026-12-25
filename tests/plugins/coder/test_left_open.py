@@ -96,8 +96,7 @@ def test_the_model_is_asked_once_and_the_end_goes_by_the_files(make, replies, la
     assert agent.last_run_ok is (not left), answer
     assert (f"[not finished: {NOT_MADE}{left}]" in answer) if left else NOT_MADE not in answer
     assert "[not needed]" not in answer
-    final = [e for e in agent.events if e["type"] == "final"][-1]
-    assert final["tests"]["left"] == ([p for p in left.split("; ")] if left else [])
+    assert agent._run_end.tests()["left"] == (left.split("; ") if left else [])
 
 
 @pytest.mark.parametrize("replies", [
@@ -199,19 +198,19 @@ LATE = _call("edit_files", edits=[{"path": "c.txt", "old": "late total", "new": 
 def test_not_needed_settles_only_what_stood_in_the_question(make):
     agent = make()
     (agent.cwd / "c.txt").write_text("late total\n", encoding="utf-8")
-    answer = _run(agent, [REFUSED, "Done.", LATE], last="[not needed] The two quote the old name.")
+    answer = _run(agent, [REFUSED, MAKE_A, "Done.", LATE], last="[not needed] It quotes the old name.")
     assert f"\n\n[{NOT_MADE}c.txt:1]" in answer and agent.last_run_ok is True
 
 
-def test_keep_fixing_asks_about_new_places_and_keeps_what_was_not_needed(make):
+def test_the_next_round_of_a_goal_asks_about_new_places_and_keeps_what_was_not_needed(make):
     agent = make()
     (agent.cwd / "c.txt").write_text("late total\n", encoding="utf-8")
-    _run(agent, [REFUSED, "Done."], last="[not needed] The two quote the old name.")
+    _run(agent, [REFUSED, MAKE_A, "Done."], last="[not needed] It quotes the old name.")
     left = iter([LATE, "Done.", "[not needed] That one too."])
     with patch.object(agent, "_call_llm", side_effect=lambda *_a, **_k: next(left)):
-        answer = agent.keep_fixing()
-    assert len(_asked(agent)) == 2 and "c.txt" in _asked(agent)[1] and "a.txt" not in _asked(agent)[1]
-    assert NOT_MADE not in answer and agent.last_run_ok is True
+        answer = agent.continue_task("The check fails, go on.")
+    assert len(_asked(agent)) == 2 and "c.txt" in _asked(agent)[1] and "b.txt" not in _asked(agent)[1]
+    assert NOT_MADE not in answer, answer
 
 
 def test_an_edit_made_with_another_new_text_is_made(make):
@@ -255,7 +254,9 @@ def test_failing_tests_decide_the_end_before_a_missing_edit():
 def _open(cwd, *edits, then=()):
     kept = refused_edits(cwd, list(edits))
     for path, old, new in then:
-        assert tool_edit_file(cwd, path, old, new).ok
+        made = tool_edit_file(cwd, path, old, new)
+        assert made.ok, made.output
+        kept = left_open.without_made(cwd, kept, [{"path": path, "old": old, "new": new}])
     return [tuple(p)[:3] for p in open_places(cwd, kept)]
 
 
@@ -281,10 +282,10 @@ def test_two_edits_that_share_a_line_are_open_each_at_its_own_place(tmp_path):
     ("a\nrun()\nrun()\n", "run()\nrun()", "run()", 2),
 ], ids=["indented", "indented from the edge", "swapped", "one of two equal lines"])
 def test_an_edit_without_a_line_of_its_own(tmp_path, text, old, new, line):
-    (tmp_path / "m.py").write_text(text, encoding="utf-8")
-    edit = {"path": "m.py", "old": old, "new": new}
-    assert _open(tmp_path, edit, X)[0] == ("m.py", line, old.splitlines()[0].strip())
-    assert _open(tmp_path, edit, X, then=[("m.py", old, new)]) == []
+    (tmp_path / "m.txt").write_text(text, encoding="utf-8")
+    edit = {"path": "m.txt", "old": old, "new": new}
+    assert _open(tmp_path, edit, X)[0] == ("m.txt", line, old.splitlines()[0].strip())
+    assert _open(tmp_path, edit, X, then=[("m.txt", old, new)]) == []
 
 
 EXCEPT = "class E(Exception):\n    pass\n\n\ntry:\n    run()\nexcept E:\n    log()\n"
