@@ -340,8 +340,9 @@ def test_the_build_is_adapted_before_nvidias_libraries_come(linux, monkeypatch, 
 
 
 @pytest.mark.parametrize("backend, arch, adapted", [
-    ("cpu", "arm64", True), ("vulkan", "arm64", True), ("cpu", "x64", False), ("vulkan", "x64", False)])
-def test_on_arm_every_engine_is_adapted(linux, monkeypatch, tmp_path, backend, arch, adapted):
+    ("cpu", "arm64", True), ("vulkan", "arm64", True), ("cpu", "x64", False), ("vulkan", "x64", False),
+    ("hip", "x64", True)])
+def test_every_engine_that_needs_it_is_adapted(linux, monkeypatch, tmp_path, backend, arch, adapted):
     linux("2.35", arch)
     monkeypatch.setattr(sl, "_resolve_backend_asset", lambda *a, **k: ("u", "s", "b1"))
     monkeypatch.setattr(sl, "_fetch_verified", lambda url, target, *a: (target / "libllama.so").write_bytes(NEEDS_NEW))
