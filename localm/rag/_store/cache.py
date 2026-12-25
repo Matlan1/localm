@@ -119,7 +119,9 @@ def _bm25_nbytes(index: BM25) -> int:
     size += sys.getsizeof(idf) + len(idf) * _FLOAT_BYTES
     lengths = getattr(index, "_lengths", ())
     size += sys.getsizeof(lengths) + len(lengths) * 2 * _INT_BYTES
-    size += sys.getsizeof(getattr(index, "_langs", None))
+    counting = getattr(index, "_counting", ())
+    size += (sys.getsizeof(getattr(index, "_langs", None)) + sys.getsizeof(counting)
+             + len(counting) * _INT_BYTES)
     return size
 
 

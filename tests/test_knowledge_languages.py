@@ -7,14 +7,18 @@ have nothing to do with them."""
 
 from __future__ import annotations
 
+import base64
+import gzip
+import hashlib
 import json
+import struct
 from pathlib import Path
 
 import pytest
 
 from localm.rag.bm25 import BM25, ENGLISH_STOP_WORDS, QUERY_FILLER
 from localm.rag.store import Collection
-from localm.textlang import ASKING_WORDS, SMALL_WORDS, leading_language
+from localm.textlang import ASKING_WORDS, SMALL_WORDS, language_of
 
 SET = json.loads((Path(__file__).parent / "fixtures" / "knowledge_languages.json").read_text(encoding="utf-8"))
 LANGS = SET["languages"]
@@ -53,6 +57,42 @@ def test_a_question_with_the_words_of_a_passage_finds_it(alone, together, where,
     assert len(found) >= least
     lost = set(SET["found_before"]["words"][where][lang]) - found
     assert lost <= ({"de22"} if where == "together" else set())
+
+
+class _Vectors:
+    """The recorded vectors of bge-small-en-v1.5 for the set."""
+
+    def __init__(self):
+        raw = json.loads(gzip.decompress((Path(__file__).parent / "fixtures" / "knowledge_languages_bge.json.gz").read_bytes()))
+        self.model, self.vectors = raw["model"], raw["vectors"]
+
+    def __call__(self, texts):
+        blobs = [base64.b64decode(self.vectors[hashlib.sha256(t.encode("utf-8")).hexdigest()[:20]]) for t in texts]
+        return [list(map(float, struct.unpack(f"<{len(b)}b", b))) for b in blobs]
+
+
+@pytest.fixture(scope="module")
+def vectors():
+    return _Vectors()
+
+
+def _with_vectors(coll, vectors, monkeypatch):
+    monkeypatch.setattr(coll, "_vectors", vectors([c["text"] for c in coll._chunks]))
+    monkeypatch.setattr(coll, "embedding_model", lambda: vectors.model)
+    return coll
+
+
+@pytest.mark.parametrize("lang, same, fresh, unrelated", [("en", 39, 24, 1), ("de", 40, 24, 8), ("fr", 40, 27, 4), ("es", 36, 25, 5)])
+@pytest.mark.parametrize("where", ["alone", "together"])
+def test_with_the_small_model_nothing_found_before_is_lost(
+        alone, together, vectors, monkeypatch, where, lang, same, fresh, unrelated):
+    coll = _with_vectors(together if where == "together" else alone[lang], vectors, monkeypatch)
+    d = LANGS[lang]
+    found = {p["id"] for p in d["passages"] if p["id"] in _found(coll, p["same"], embed_fn=vectors)}
+    assert set(SET["found_before"]["vectors"][where][lang]) <= found and len(found) >= same
+    assert all(p["id"] in _found(coll, p["word"], embed_fn=vectors) for p in d["passages"])
+    assert sum(f["id"] in _found(coll, f["question"], embed_fn=vectors) for f in d["fresh"]) >= fresh
+    assert sum(bool(_found(coll, q, embed_fn=vectors)) for q in d["unrelated"]) <= unrelated
 
 
 @pytest.mark.parametrize("lang", LANGS)
@@ -121,14 +161,14 @@ def test_english_texts_are_indexed_and_scored_as_without_languages():
 
 def test_a_small_word_of_the_texts_counts_when_a_text_holds_it():
     index = BM25([GERMAN, "Todo list for the garden"], stop_words=ENGLISH_STOP_WORDS, languages=True)
-    assert index.subject("garden einer") == {"garden"}
+    assert index._counted("garden einer") == {"garden"}
     assert index.scores("todo")[1] > 0
 
 
 @pytest.mark.parametrize("question, subject", [
     ("What does the document say about treacle?", {"treacle"}), ("Was steht auf welcher Seite zum Sauerteig?", {"sauerteig"}),
     ("Montre-moi les passages sur la mouture", {"mouture"}), ("¿Qué dice el documento sobre la tesorera?", {"tesorera"}),
-    ("Danke schön, super!", {"schön"}), ("Merci beaucoup", set())])
+    ("Danke schön, super, bis später!", {"schön"}), ("Merci beaucoup pour tout", set())])
 def test_the_subject_of_a_question_is_without_the_asking_words(question, subject):
     texts = [p["text"] for lang in LANGS for p in LANGS[lang]["passages"]]
     assert BM25(texts, stop_words=ENGLISH_STOP_WORDS, languages=True).subject(question) == subject
@@ -151,10 +191,72 @@ def test_the_asking_words_repeat_nothing_that_is_left_out_anyway():
 
 
 @pytest.mark.parametrize("text, lang", [
-    ("Kosten Umzug Klavier", None), ("Kündigung ohne Grund", "de"), ("prix des billets", "fr"), ("precio del billete", "es"),
-    ("What is the price?", None), ("", None)])
-def test_one_small_word_tells_the_language_of_a_question(text, lang):
-    assert leading_language(text) == lang
+    ("Kosten Umzug Klavier", None), ("Kündigung ohne Grund", None), ("Was kostet die Kündigung ohne Grund?", "de"),
+    ("Combien coûte la réparation de mon vélo ?", "fr"), ("¿Precio?", "es"), ("Los Angeles to Las Vegas", None),
+    ("What is the EU AI Act?", None), ("MIT license", None), ("", None)])
+def test_two_small_words_tell_the_language_of_a_text(text, lang):
+    assert language_of(text) == lang
+
+
+@pytest.mark.parametrize("text, expected, otherwise, lang", [
+    ("Kündigung ohne Grund", "de", None, "de"), ("Kündigung ohne Grund", "fr", None, None), ("AI safety", "fr", None, None),
+    ("EU AI rules", "fr", None, None), ("Klavier", "de", "de", "de"), ("the piano", "de", "de", None), ("mon piano", "fr", "fr", "fr")])
+def test_the_languages_of_a_collection_help_to_tell_a_question(text, expected, otherwise, lang):
+    assert language_of(text, frozenset({expected}), otherwise) == lang
+
+
+# ------------------------------------------------- short and awkward questions
+
+FRENCH = "Le chien que nous avons dans la maison est très gentil avec les enfants."
+SAFETY = ["The AI model must be audited before release.", "Road safety: wear a helmet and a vest.", "Fire safety rules for the kitchen."]
+
+
+@pytest.mark.parametrize("question, texts, right", [
+    ("AI safety", SAFETY, []), ("AI safety", [*SAFETY, FRENCH], []), ("ai", SAFETY, [0]),
+    ("AI", ["AI EU summary table", "Another page"], [0]), ("MIT license", ["The MIT license allows reuse.", "A fishing license costs 10.", GERMAN], [0]),
+    ("What is on page 3?", ["Invoice 3 was paid late.", "The garden has 3 apple trees."], []),
+    ("Wie geht's?", ["Anna's bike is red.", "Tom's house is old.", GERMAN], []),
+    ("tax filing", ["Tax rates for 2024", "Tax filing ends in May"], [1]),
+    ("car insurance", ["Car insurance covers theft.", "Home insurance covers fire.", FRENCH], [0]),
+    ("Frist der Kündigung", [GERMAN, SAFETY[0]], [0])])
+def test_no_abbreviation_number_or_ordinary_word_opens_the_door(tmp_path, question, texts, right):
+    coll = _collection(tmp_path, [{"id": n, "text": t} for n, t in enumerate(texts)])
+    assert _found(coll, question) == right
+
+
+def test_a_question_to_a_document_names_its_topic_itself(tmp_path):
+    coll = _collection(tmp_path, [{"id": "router", "text": "Router reset: hold the button."}, {"id": "boiler", "text": "Boiler reset: press the red key."}])
+    question = "What does it say about reset?"
+    assert sorted(_found(coll, question)) == ["boiler", "router"]
+    assert _found(coll, question, context="Tell me about the boiler") == ["boiler"]
+    assert _found(coll, "What did it say about that?") == []
+
+
+# ------------------------------------------------- beside a search model
+
+def _embedded(tmp_path, monkeypatch, texts, cosines, model="bge-small-en-v1.5"):
+    """A collection whose passages have the given cosines to every question."""
+    coll = _collection(tmp_path, [{"id": n, "text": t} for n, t in enumerate(texts)])
+    monkeypatch.setattr(coll, "_vectors", [[c, (1 - c * c) ** 0.5] for c in cosines])
+    monkeypatch.setattr(coll, "embedding_model", lambda: model)
+    return coll, lambda asked: [[1.0, 0.0] for _ in asked]
+
+
+def test_words_fill_the_places_the_similarity_leaves_free(tmp_path, monkeypatch):
+    texts = ["Notice period of the tenancy", "Tenancy notice and period, the form"] + [f"Something near number {n}" for n in range(4)]
+    coll, embed = _embedded(tmp_path, monkeypatch, texts, [0.1, 0.2, 0.9, 0.88, 0.86, 0.1])
+    assert _found(coll, "notice period tenancy", embed_fn=embed)[:3] == [2, 3, 4]
+    assert _found(coll, "notice period tenancy", embed_fn=embed)[3] in (0, 1)
+
+
+def test_an_english_model_is_asked_second_about_a_german_question(tmp_path, monkeypatch):
+    texts = [GERMAN, "Der Garten ist im Sommer für alle offen, und wir freuen uns.", ENGLISH]
+    question = "Was steht zur Kündigung?"
+    coll, embed = _embedded(tmp_path, monkeypatch, texts, [0.1, 0.9, 0.8])
+    hits = coll.query(question, k=4, relevant_only=True, embed_fn=embed)
+    assert [h["source"] for h in hits] == [0] and hits[0]["score"] == 1.0
+    assert _found(coll, "Was kostet das Klavier?", embed_fn=embed) == [1, 2]
+    assert coll._lexical_index().plain().scores("ich und der")[1] > 0
 
 
 # ------------------------------------------------- collections that are there already

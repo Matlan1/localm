@@ -15,8 +15,6 @@ from typing import Callable, Optional
 from localm.debuglog import logger as _log
 from localm.rag import store as _st
 
-from localm.textlang import leading_language
-
 from ..bm25 import BM25, ENGLISH_STOP_WORDS, tokenize
 from .cache import _COLLECTION_CACHE
 from .types import EmbedFn, RerankFn
@@ -74,6 +72,13 @@ def known_model(model: str) -> Optional[str]:
     return known_embedding_model_for_sha256(str(entry.get("sha256") or ""))
 
 
+def _blend(lexical: list[float], cosines: Optional[list[float]]) -> list[float]:
+    """*lexical* and the max-normalised *cosines* half and half; *lexical* without cosines."""
+    if cosines is None:
+        return lexical
+    return [0.5 * lex + 0.5 * vec for lex, vec in zip(lexical, _maxnorm(cosines), strict=True)]
+
+
 def _best_first(scores: list[float]) -> list[int]:
     """The indexes of *scores* above 0, the highest first."""
     return [i for i in sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
@@ -86,7 +91,7 @@ def _best_first(scores: list[float]) -> list[int]:
 _CONVERSATION_REF_RE = re.compile(
     r"\b(?:that|this|those|these|it)\W*\Z"
     r"|\b(?:why|how|what|when|where)\s+(?:did|does|do|is|was|were|has|had)\s+"
-    r"(?:that|this|those|these|it)\b(?!\s+(?:say|mention)\s+(?:about|on)\b)"
+    r"(?:that|this|those|these|it)\b"
     r"|\b(?:your|my|our)\s+(?:last|previous|earlier|first|second)\b"
     r"|\b(?:previous|last|earlier)\s+(?:answer|reply|message|response|question|search)\b"
     r"|\bwe\s+(?:just\s+)?(?:talked|discussed|said|did)\b"
@@ -98,6 +103,18 @@ _CONVERSATION_REF_RE = re.compile(
     r"|\b(?:as|like)\s+i\s+(?:said|mentioned|asked)\b"
     r"|\b(?:above|earlier|previous|prior)\s+one\b",
     re.IGNORECASE)
+
+
+#: "What does it say about treacle?", asked of a document.
+_ASKED_OF_A_DOCUMENT_RE = re.compile(
+    r"\b(?:did|does|do)\s+(?:that|this|those|these|it)\s+(?:say|mention)\s+(?:about|on)\s", re.IGNORECASE)
+
+
+def asks_a_document(text: str) -> bool:
+    """True for a *text* such as "What does it say about treacle?" that names a topic
+    after it and refers to the conversation by nothing else."""
+    return (_ASKED_OF_A_DOCUMENT_RE.search(text) is not None
+            and not refers_to_conversation(_ASKED_OF_A_DOCUMENT_RE.sub(" ", text)))
 
 
 def refers_to_conversation(text: str) -> bool:
@@ -187,10 +204,13 @@ class _CollectionSearch:
         ``DEEP_LEXICAL_RELEVANCE_COVERAGE`` below the top chunks), or every
         query word that some chunk holds together with a phrase of the query
         (``BM25.shares_phrase``), for a chunk with no calibrated cosine. A chunk that
-        holds the one word a query is about (``BM25.subject``) always clears it. A query
-        in German, French or Spanish on a collection whose embedding model tells only
-        English apart is judged and ranked by its words alone, and with the vectors only
-        when no chunk clears the floor that way. A query that ``refers_to_conversation``
+        holds the one word a query is about (``BM25.subject``; no number and no single
+        letter) always clears it. Chunks that clear the floor for a chunk without a cosine
+        follow those that clear it by their cosine. A query in German, French or Spanish on
+        a collection whose embedding model tells only English apart is judged and ranked by
+        its words alone, and as with ``BM25.plain`` when no chunk clears the floor that way.
+        One that ``asks_a_document`` is no reference to the conversation without *context*.
+        A query that ``refers_to_conversation``
         keeps only hits over the strong cosine floor, and none without one. A
         query unrelated to the collection then returns [].
 
@@ -236,32 +256,29 @@ class _CollectionSearch:
             text = f"{context.strip()} {text}"
             conversational = False
             self.context_applied = True
+        elif conversational:
+            conversational = not asks_a_document(text)
         index = self._lexical_index()
-        scores = index.scores(text)
-        top = max(scores) if scores else 0.0
-        if top > 0:
-            scores = [s / top for s in scores]
-        lexical = scores
-
         cosines = self._raw_cosines(text, embed_fn)
-        if cosines is not None:
-            vec_scores = _maxnorm(cosines)
-            scores = [0.5 * lex + 0.5 * vec
-                      for lex, vec in zip(scores, vec_scores, strict=True)]
-
+        lexical = _maxnorm(index.scores(text))
+        scores = _blend(lexical, cosines)
         k = max(1, k)
         pool = k if rerank_fn is None else max(k, rerank_candidates)
         ranked = _best_first(scores)
 
         def judged() -> tuple[list[int], list[float]]:
             """The chunks that clear the floor, best first, and every chunk's score."""
-            if cosines is not None and self._strange_to_model(text):
-                found = self._relevant(text, _best_first(lexical), index, None,
-                                       conversational, measured=pool)
-                if found:
-                    return found, lexical
-            return self._relevant(text, ranked, index, cosines, conversational,
-                                  measured=pool), scores
+            by_words = [] if cosines is None else self._relevant(
+                text, _best_first(lexical), index, None, conversational, measured=pool)
+            if cosines is not None and self._strange_to_model(index.language(text)):
+                if by_words:
+                    return by_words, lexical
+                plain = index.plain()
+                blended = _blend(_maxnorm(plain.scores(text)), cosines)
+                return self._relevant(text, _best_first(blended), plain, cosines,
+                                      conversational, measured=pool), blended
+            near = self._relevant(text, ranked, index, cosines, conversational, measured=pool)
+            return near + [i for i in by_words if i not in near], scores
 
         gate_min = None
         if relevant_only and rerank_fn is not None and not conversational:
@@ -359,10 +376,11 @@ class _CollectionSearch:
         about = list(zip(index.coverage(text, order, subject),
                          index.matched_terms(text, order, subject), strict=True))
         single_word = len(tokenize(text)) == 1
+        one_word = len(subject) == 1 and all(len(t) > 1 and not t.isdigit() for t in subject)
         head = len(order) if measured is None else measured
 
         def passes(rank: int, i: int, cov: float, terms: int) -> bool:
-            if len(subject) == 1 and about[rank][1] and not conversational:
+            if one_word and about[rank][1] and not conversational:
                 return True
             if floors is not None and i < len(vectors) and vectors[i]:
                 judged_by = floors if rank < head else deep
@@ -394,10 +412,10 @@ class _CollectionSearch:
                        ", conversation reference" if conversational else "")
         return keep
 
-    def _strange_to_model(self, text: str) -> bool:
-        """Whether *text* is in German, French or Spanish and the collection's vectors
-        come from a known model that tells only English texts apart."""
-        if self.embedding_model_mixed() or leading_language(text) is None:
+    def _strange_to_model(self, lang: Optional[str]) -> bool:
+        """Whether *lang* is not English (None) and the collection's vectors come from a
+        known model that tells only English texts apart."""
+        if self.embedding_model_mixed() or lang is None:
             return False
         from localm.inference.embedder import KNOWN_EMBEDDING_MODELS, is_english_only
         known = known_model(self.embedding_model() or "")

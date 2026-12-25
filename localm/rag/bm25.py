@@ -15,7 +15,7 @@ from collections import Counter
 from typing import Optional
 
 from localm.textlang import (
-    ASKING_WORDS, SMALL_WORDS, foreign_language, leading_language, left_out, telling_words)
+    ASKING_WORDS, ORDINARY_IN_ENGLISH, SMALL_WORDS, language_of, left_out)
 
 _K1 = 1.5
 _B = 0.75
@@ -76,6 +76,9 @@ QUERY_FILLER = frozenset(
 #: characters of a space-free script.
 _CJK_PHRASE_CHARS = 4
 
+#: Share of the indexed texts in one language from which a query is expected in it.
+_MOSTLY = 0.8
+
 _STEM_SUFFIXES = ("ing", "ed", "es", "s")
 
 
@@ -90,9 +93,6 @@ def stem(term: str) -> str:
     if term.endswith("e") and len(term) > 3:
         term = term[:-1]
     return term
-
-
-_ASKING_STEMS = {lang: frozenset(map(stem, words)) for lang, words in ASKING_WORDS.items()}
 
 
 def tokenize(text: str, stop_words: frozenset[str] | None = None) -> list[str]:
@@ -141,14 +141,16 @@ class BM25:
     def __init__(self, texts: list[str], stop_words: frozenset[str] | None = None,
                  languages: bool = False) -> None:
         """*stop_words* are left out of every text and query. With *languages*, the
-        small words of a German, French or Spanish text are left out of it too, and
-        those of a query's own language out of the query."""
+        small words of a German, French or Spanish text do not count in it either, nor
+        those of a query's own language in the query; ``plain`` is the index without that."""
         # Applied to BOTH sides: indexed here, queries in scores(). Filtering at
         # index time also keeps stopwords out of the IDF table and document
         # lengths, so a stopword contributes no lexical signal at all.
         self._stop_words = stop_words
-        # With *languages*: the language of each text, None for English and unknown.
+        # With *languages*: the language of each text, None for English and unknown,
+        # and how many of its words count. The postings hold every word.
         self._langs: list[Optional[str]] | None = [] if languages else None
+        self._counting: list[int] = []
         self._foreign: frozenset[str] = frozenset()
         self._lengths: list[int] = []
         self._postings: dict[str, list[tuple[int, int]]] = {}
@@ -156,9 +158,9 @@ class BM25:
         for i, text in enumerate(texts):
             tokens = tokenize(text, stop_words)
             if self._langs is not None:
-                self._langs.append(foreign_language(telling_words(text)))
+                self._langs.append(language_of(text))
                 small = left_out(self._langs[-1])
-                tokens = [t for t in tokens if t not in small] if small else tokens
+                self._counting.append(sum(t not in small for t in tokens) if small else len(tokens))
             tf = Counter(tokens)
             self._lengths.append(len(tokens))
             for term, count in tf.items():
@@ -166,10 +168,26 @@ class BM25:
                     self._postings[term] = []
                 self._postings[term].append((i, count))
             df.update(tf.keys())
-        self._foreign = frozenset(filter(None, self._langs or ()))
         self._n = len(texts)
-        self._avg_len = (sum(self._lengths) / self._n) if self._n else 0.0
+        self._set_languages()
         self._idf = {term: _idf(self._n, count) for term, count in df.items()}
+
+    def _set_languages(self) -> None:
+        """Set what follows from ``_langs`` and the lengths of the texts."""
+        self._foreign = frozenset(filter(None, self._langs or ()))
+        self._small = {word: frozenset(lang for lang in self._foreign if word in left_out(lang))
+                       for word in frozenset().union(*map(left_out, self._foreign))}
+        lang, count = Counter(self._langs or ()).most_common(1)[0] if self._langs else (None, 0)
+        self._mostly = lang if count >= _MOSTLY * self._n else None
+        counting = self._lengths if self._langs is None else self._counting
+        self._avg_len = (sum(counting) / self._n) if self._n else 0.0
+
+    def plain(self) -> BM25:
+        """This index as built without *languages*, sharing its postings."""
+        out = copy.copy(self)
+        out._langs = None
+        out._set_languages()
+        return out
 
     def visible(self, keep: list[int]) -> BM25:
         """This index as built from the texts *keep* (ascending) alone, sharing its
@@ -181,22 +199,26 @@ class BM25:
         out._lengths = [self._lengths[i] for i in keep]
         if self._langs is not None:
             out._langs = [self._langs[i] for i in keep]
-            out._foreign = frozenset(filter(None, out._langs))
+            out._counting = [self._counting[i] for i in keep]
         out._n = len(keep)
-        out._avg_len = (sum(out._lengths) / out._n) if out._n else 0.0
+        out._set_languages()
         out._idf = {}
         return out
 
     def _texts_with(self, term: str) -> list[tuple[int, int]]:
-        """``(text, count)`` of each indexed text that holds *term*."""
+        """``(text, count)`` of each indexed text that holds *term* as a word that
+        counts there."""
         found = self._postings.get(term) or []
-        if self._place is None:
-            return found
-        return [(self._place[i], f) for i, f in found if self._place[i] >= 0]
+        if self._place is not None:
+            found = [(self._place[i], f) for i, f in found if self._place[i] >= 0]
+        small_in = self._small.get(term)
+        if small_in and self._langs is not None:
+            found = [(i, f) for i, f in found if self._langs[i] not in small_in]
+        return found
 
     def _idf_of(self, term: str) -> float:
         """The idf of the indexed *term*."""
-        return (self._idf[term] if self._place is None
+        return (self._idf[term] if self._place is None and term not in self._small
                 else _idf(self._n, len(self._texts_with(term))))
 
     def scores(self, query: str) -> list[float]:
@@ -204,38 +226,44 @@ class BM25:
         out = [0.0] * self._n
         if not self._n or not self._avg_len:
             return out
+        lengths = self._lengths if self._langs is None else self._counting
         for term in self._terms(query):
             postings = self._texts_with(term)
             if not postings:
                 continue
             idf = self._idf_of(term)
             for i, f in postings:
-                denom = f + _K1 * (1 - _B + _B * self._lengths[i] / self._avg_len)
+                denom = f + _K1 * (1 - _B + _B * lengths[i] / self._avg_len)
                 out[i] += idf * (f * (_K1 + 1)) / denom
         return out
 
     def _terms(self, query: str) -> list[str]:
         """The words of *query* that are looked up: all but the stop words and, with
-        *languages*, the small words of its own language and those the indexed texts
-        were stripped of and hold nowhere. All but the stop words when nothing else is
+        *languages*, the small words of its own language and those that count in none of
+        the indexed texts. All but the stop words when nothing else is
         left."""
         terms = tokenize(query, self._stop_words)
         if self._langs is None:
             return terms
-        own = left_out(leading_language(query))
-        stripped = frozenset().union(*map(left_out, self._foreign))
+        own = left_out(self.language(query))
+        gone = self._small.keys() - ORDINARY_IN_ENGLISH
         return [t for t in terms if t not in own
-                and not (t in stripped and not self._texts_with(t))] or terms
+                and not (t in gone and not self._texts_with(t))] or terms
+
+    def language(self, query: str) -> Optional[str]:
+        """"de", "fr" or "es" when *query* is in it, else None (``textlang.language_of``):
+        a language some indexed text is in is expected, and one that nearly all are in is
+        taken when the query tells none."""
+        return language_of(query, self._foreign, self._mostly)
 
     def subject(self, query: str) -> set[str]:
         """The counted terms of *query* (see ``coverage``) without the small words and
-        the ``textlang.ASKING_WORDS`` (compared by ``stem``) of its language: what it is
-        about. When no small word tells its language, without those of English and of
-        the languages of the indexed texts."""
-        lang = leading_language(query)
-        langs = {lang} if lang else self._foreign | {"en"}
+        the ``textlang.ASKING_WORDS`` (or their plural with s) of its language, English
+        when none is told: what it is about."""
+        lang = self.language(query) or "en"
+        asking, small = ASKING_WORDS[lang], SMALL_WORDS[lang]
         return {t for t in self._counted(query)
-                if not any(t in SMALL_WORDS[each] or stem(t) in _ASKING_STEMS[each] for each in langs)}
+                if t not in small and t not in asking and t.removesuffix("s") not in asking}
 
     def language_of(self, doc: int) -> Optional[str]:
         """"de", "fr" or "es" for an indexed text known to be in it, else None."""

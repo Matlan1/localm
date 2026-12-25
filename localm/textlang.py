@@ -70,7 +70,7 @@ ASKING_WORDS: dict[str, frozenset[str]] = {
         sure t talk talks telling tells text today told topic trying ve versus wants whether whom whose
         wonder wondering written yeah yes""".split()),
     "de": frozenset("""
-        absatz abschnitt angabe angaben auftaucht auskunft aussage aussagen beachten bedeuten bedeutet
+        absatz abschnitt angabe angaben auftaucht auskunft aussage aussagen bald beachten bedeuten bedeutet
         beschreib beschreibe beschreiben beschrieben betreff betrifft bisschen brauch brauche brauchen
         bräuchte ciao cool dank danke dankeschön datei dateien denke details dokument dokumente dokumenten
         dokuments drin eben echt eigentlich einzelheiten entschuldigung erinnere erklär erkläre erklären
@@ -79,7 +79,7 @@ ASKING_WORDS: dict[str, frozenset[str]] = {
         guten hallo heißen heißt hilf info information informationen infos irgendwas irgendwie irgendwo
         kapitel kenne kennst kennt klar kommt kurz lies meinst melde moin möchtest nein nenn nenne nennen
         nennt nett nochmal notiert notizen oft passiert perfekt prima raus rausfinden sag sage sagen sagst
-        sagt schau schreib schreibe schreiben seite seiten servus sorry stehen steht stelle stellen
+        sagt schau schreib schreibe schreiben seite seiten servus sorry später stehen steht stelle stellen
         stichwort stimmt suche suchen super taucht text texte texten thema themen toll tschüss unterlage
         unterlagen vergleich vergleiche vergleichen vielen vielleicht vorkommt wegen weiß weißt weshalb
         wieso wieviele willst wirklich wissen wofür womöglich woran worauf worum worüber wovon wozu wärst
@@ -129,6 +129,14 @@ _WORD_RE = re.compile(r"\w+(?:['\u2019]\w+)*")
 _ENGLISH_ENDS = frozenset("t re ve ll m".split())
 _FRENCH_BEGINS = frozenset("c d j l m n s t qu".split())
 _TELLS.update({f"'{_end}": "en" for _end in _ENGLISH_ENDS} | {f"{_begin}'": "fr" for _begin in _FRENCH_BEGINS})
+#: Small words that are also a word, a name or an abbreviation in an English text ("AI", "EU", "MIT",
+#: "font", "soy"): they tell a language half as well as others to a search.
+ORDINARY_IN_ENGLISH = _ELSEWHERE_A_WORD | frozenset("""
+    ai al als alles au avec bis bist bitte comment como con das del dem des dies dir dos ein el ella ellas er era
+    eras eso esta este eu eux font fue gar gern han hasta hast hay hier ici im ins ist je la las lass le les lo
+    los lui ma mach mal me mes mi mis mit moi mon mucho nada ne non nun nur ob os ou par para pas pero pues puis
+    sa sais sans sea sei ser sera ses sin solo son sont soy su sur sus tan tanto tes ti todo toi ton tout tus um
+    una une uno va vas vers von vor vous voy vu wen wo ya yo zu""".split())
 _FRENCH_LEFT_OUT = SMALL_WORDS["fr"] | _FRENCH_BEGINS
 _FOREIGN_SMALL = SMALL_WORDS["de"] | SMALL_WORDS["fr"] | SMALL_WORDS["es"]
 _FOREIGN_SMALL -= SMALL_WORDS["en"] | _ELSEWHERE_A_WORD | frozenset("son sea sin solo era".split())
@@ -183,11 +191,32 @@ def small_words(telling: frozenset[str]) -> frozenset[str]:
     return SMALL_WORDS[lang] - {word for word in telling if _TELLS[word] == lang}
 
 
-def leading_language(text: str) -> Optional[str]:
+#: Asking word of German, French or Spanish -> its language, for the words no other list has.
+_ASKING_TELLS: dict[str, str] = {
+    word: lang for lang in ("de", "fr", "es") for word in ASKING_WORDS[lang]
+    if not any(word in ASKING_WORDS[other] | SMALL_WORDS[other] for other in SMALL_WORDS if other != lang)}
+
+
+def language_of(text: str, expected: frozenset[str] = frozenset(), otherwise: Optional[str] = None) -> Optional[str]:
     """"de", "fr" or "es" when the small words of *text* tell more of it than of any other
-    language, one word being enough, else None."""
-    lang, most, second = _leading(telling_words(text))
-    return lang if lang != "en" and most > second else None
+    language, else None. Two words are needed, for a language of *expected* one. Two words of
+    ORDINARY_IN_ENGLISH or ASKING_WORDS count as one, "ai" and "eu" not at all; an opening Spanish question
+    or exclamation mark is enough. *otherwise* is the answer when nothing in *text* tells
+    another language."""
+    if "\u00bf" in text or "\u00a1" in text:
+        return "es"
+    points: Counter[str] = Counter()
+    for word in telling_words(text) - {"ai", "eu"}:
+        points[_TELLS[word]] += 1 if word in ORDINARY_IN_ENGLISH else 2
+    for word in set(re.findall(r"\w+", text.lower())) & _ASKING_TELLS.keys():
+        points[_ASKING_TELLS[word]] += 1
+    leading = points.most_common(2)
+    if not leading:
+        return otherwise
+    lang, most = leading[0]
+    if lang == "en" or len(leading) > 1 and most == leading[1][1]:
+        return None
+    return lang if most >= (2 if lang in expected else 4) or lang == otherwise else None
 
 
 def left_out(lang: Optional[str]) -> frozenset[str]:
