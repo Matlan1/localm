@@ -1802,16 +1802,26 @@ def edit_call_refusal(cwd: Path, tool_name: str, args: dict) -> Optional[str]:
 
 def _missing_line_note(old: str, text: str) -> str:
     """For an `old` of several lines that is not in *text*: the first of its
-    non-blank lines that no line of *text* equals, and the line of *text* most
-    like it, numbered; "" when *old* is one line or every line is in *text*."""
-    olds = old.split("\n")
+    non-blank lines that no line of *text* equals, indentation aside, and the line of
+    *text* most like it, numbered; the places of its lines when *text* has all of them,
+    but not one after the other; else ""."""
+    olds = [ln for ln in old.split("\n") if ln.strip()]
     if len(olds) < 2:
         return ""
     lines = text.split("\n")
-    present = set(lines)
-    missing = next((ln for ln in olds if ln.strip() and ln not in present), None)
+    numbers: dict[str, list[int]] = {}
+    for n, ln in enumerate(lines, 1):
+        numbers.setdefault(ln.strip(), []).append(n)
+    places = [numbers.get(wanted.strip(), []) for wanted in olds]
+    missing = next((wanted for wanted, at in zip(olds, places, strict=True) if not at), None)
     if missing is None:
-        return ""
+        at = [places[0][0]]
+        for found in places[1:]:
+            at.append(next((n for n in found if n > at[-1]), found[0]))
+        if at == list(range(at[0], at[0] + len(at))):
+            return ""
+        return (f"Each line of `old` is in the file, but not one after the other: they are at lines {', '.join(map(str, at))}. "
+                "Put the lines between them into `old` and `new` as well, or make one edit for each place.\n")
     note = f"This line of `old` is not in the file: `{_shorten_tail(missing.strip())}`\n"
     near = difflib.get_close_matches(missing, lines, n=1, cutoff=0.6)
     if near:
