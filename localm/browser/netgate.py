@@ -182,7 +182,7 @@ def settings_now() -> Any:
     from localm import config
     try:
         stat = os.stat(config.CONFIG_FILE)
-        saved: Optional[tuple] = (stat.st_mtime_ns, stat.st_size)
+        saved: Optional[tuple] = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
     except OSError:
         saved = None
     return saved, os.environ.get(netpolicy.NET_MODE_ENV_VAR)

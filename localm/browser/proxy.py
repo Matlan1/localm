@@ -391,8 +391,9 @@ class Proxy:
 
         The browser's end ends both. The server's end is passed on, and what the
         browser still sends goes through for up to LINGER_S."""
-        out = asyncio.ensure_future(self._pump(sock, up, True))
-        back = asyncio.ensure_future(self._pump(up, sock, False))
+        owner = asyncio.current_task()
+        out = asyncio.ensure_future(self._pump(sock, up, owner, True))
+        back = asyncio.ensure_future(self._pump(up, sock, owner, False))
         try:
             await asyncio.wait({out, back}, return_when=asyncio.FIRST_COMPLETED)
             if not out.done() and back.exception() is None:
@@ -405,12 +406,18 @@ class Proxy:
                 task.cancel()
             await asyncio.gather(out, back, return_exceptions=True)
 
-    async def _pump(self, source: socket.socket, target: socket.socket, out: bool) -> None:
+    async def _pump(self, source: socket.socket, target: socket.socket,
+                    owner: Optional[asyncio.Task], out: bool) -> None:
+        """Pass on what *source* sends until its end. *out*: it comes from a page, and
+        goes on only when the settings have not changed since the last look."""
         loop = asyncio.get_running_loop()
         while data := await loop.sock_recv(source, _CHUNK):
-            if out and self._rules.settings() != self._seen:
+            while out and self._rules.settings() != self._seen:
                 await self.look()
+            if owner in self._broken:
+                raise ConnectionAbortedError
             await loop.sock_sendall(target, data)
+            await asyncio.sleep(0)
 
     async def _answer_probe(self, sock: socket.socket) -> None:
         await self._send(sock, _DONE)

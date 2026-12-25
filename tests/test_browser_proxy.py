@@ -5,13 +5,13 @@ here by plain sockets, and the session's lists of what was allowed and refused."
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import logging
 import os
 import socket
 import struct
 import threading
 import time
-from types import SimpleNamespace
 
 import pytest
 
@@ -339,6 +339,33 @@ def test_nothing_a_page_sends_goes_out_after_a_new_rule(serve, monkeypatch):
     assert events[1:] == [("cut", "a.test", port, "now denied"), ("changed",)]
 
 
+def test_a_second_new_rule_during_the_first_look_counts_too(serve, monkeypatch):
+    monkeypatch.setattr(proxy, "RECHECK_S", 3600)
+    got = []
+
+    def take(sock):
+        while data := sock.recv(65536):
+            got.append(data)
+    port = serve(take)
+
+    async def scenario(server, rules):
+        async def slow_change():
+            if rules.version == 2:
+                rules.deny("denied by the second")
+        server._events = dataclasses.replace(server._events, settings_changed=slow_change)
+        reader, writer = await _ask(server, "a.test", port)
+        await _code(reader)
+        writer.write(b"before")
+        while not got:
+            await asyncio.sleep(0.01)
+        rules.version = 2
+        writer.write(b"after")
+        return (await _until_end(reader))[1]
+    how, events = _run(scenario)
+    assert how != "end" and b"".join(got) == b"before"
+    assert events[1:] == [("cut", "a.test", port, "denied by the second")]
+
+
 def test_a_rule_that_comes_during_the_look_up_counts(serve):
     came = []
     port = serve(came.append)
@@ -433,13 +460,25 @@ def listing(monkeypatch):
     return run
 
 
-def _request(url, failure="net::ERR_SOCKS_CONNECTION_FAILED"):
-    return SimpleNamespace(url=url, failure=failure, is_navigation_request=lambda: False)
+class _Request:
+    def __init__(self, url, failure="net::ERR_SOCKS_CONNECTION_FAILED"):
+        self.url, self.failure = url, failure
+
+    def is_navigation_request(self):
+        return False
+
+
+class _WebSocket:
+    def __init__(self, url):
+        self.url, self.handlers = url, {}
+
+    def on(self, event, handler):
+        self.handlers[event] = handler
 
 
 def test_a_refused_request_stands_once_with_its_whole_address(listing):
     def steps(lists, session):
-        request = _request("http://no.test/a?b=1")
+        request = _Request("http://no.test/a?b=1")
         session._on_request(request)
         lists.refused("no.test", 80, "denied")
         session._on_request_failed(request)
@@ -450,11 +489,11 @@ def test_a_request_named_late_takes_the_place_of_its_host(listing):
     def steps(lists, session):
         lists.refused("no.test", 80, "denied")
         lists.connected("yes.test", 443)
-        refused = _request("http://no.test/a")
+        refused = _Request("http://no.test/a")
 
         def late():
             assert session.allowed_requests() == ["yes.test:443"]
-            session._on_request(_request("https://yes.test/b"))
+            session._on_request(_Request("https://yes.test/b"))
             session._on_request(refused)
             session._on_request_failed(refused)
         asyncio.get_running_loop().call_later(0.12, late)
@@ -470,31 +509,80 @@ def test_a_connection_no_page_event_names_is_listed_by_host_and_port(listing):
 
 def test_a_running_request_stays_allowed_when_another_one_is_refused(listing):
     def steps(lists, session):
-        running, refused = _request("http://a.test/1"), _request("http://a.test/2")
+        running, refused = _Request("http://a.test/1"), _Request("http://a.test/2")
         session._on_request(running)
         session._on_request(refused)
         lists.refused("a.test", 80, "denied")
         session._on_request_failed(refused)
-        session._on_request_failed(_request("http://a.test/1", "net::ERR_ABORTED"))
+        running.failure = "net::ERR_ABORTED"
+        session._on_request_failed(running)
     assert listing(steps) == (["http://a.test/1"], [("http://a.test/2", "denied")])
 
 
-def test_an_old_reason_is_not_given_to_a_host_that_is_allowed_again(listing):
+def test_a_refusal_stays_listed_when_the_host_is_allowed_the_next_time(listing):
+    """Two connections to one name, whose answer changed in between."""
+    def steps(lists, session):
+        first, second = _Request("http://flip.test/1"), _Request("http://flip.test/2")
+        session._on_request(first)
+        session._on_request(second)
+        lists.refused("flip.test", 80, "denied")
+        lists.connected("flip.test", 80)
+        session._on_request_failed(first)
+        lists.ended(second)
+    assert listing(steps) == (["http://flip.test/2"], [("http://flip.test/1", "denied")])
+
+
+def test_a_host_that_only_does_not_answer_now_is_not_called_refused(listing):
     def steps(lists, session):
         lists.refused("a.test", 80, "denied")
-        lists.connected("a.test", 80)
-        request = _request("http://a.test/")
+        lists.unreached("a.test", 80, proxy.NO_ANSWER)
+        request = _Request("http://a.test/")
         session._on_request(request)
         session._on_request_failed(request)
-    assert listing(steps) == (["http://a.test/"], [])
+    assert listing(steps) == (["http://a.test/"], [("a.test:80", "denied")])
+
+
+@pytest.mark.parametrize("error, refused", [
+    ("Error in connection establishment: net::ERR_SOCKS_CONNECTION_FAILED", True),
+    ("Invalid frame header", False)])
+def test_a_websocket_is_listed_by_how_it_failed(listing, error, refused):
+    def steps(lists, session):
+        lists.refused("a.test", 80, "denied")
+        ws = _WebSocket("ws://a.test/chat")
+        session._on_websocket(ws)
+        ws.handlers["socketerror"](error)
+        ws.handlers["close"](ws)
+    allowed, blocked = listing(steps)
+    assert (allowed == []) is refused
+    assert blocked == [("ws://a.test/chat" if refused else "a.test:80", "denied")]
+
+
+def test_a_closed_window_does_not_hide_the_refusal_of_the_same_host(listing):
+    def steps(lists, session):
+        session._refuse("http://w.test/", "opened without a click", kind="window")
+        lists.refused("w.test", 80, "denied")
+    assert listing(steps)[1] == [("http://w.test/", "opened without a click"),
+                                 ("w.test:80", "denied")]
+
+
+def test_a_port_the_browser_refuses_by_itself_is_judged_by_the_rules(listing, monkeypatch):
+    async def judge(url):
+        return "denied" if "no.test" in url else None
+    monkeypatch.setattr(bsession.netgate, "decide_async", judge)
+
+    def steps(lists, session):
+        for url in ("http://no.test:25/", "http://yes.test:25/"):
+            request = _Request(url, "net::ERR_UNSAFE_PORT")
+            session._on_request(request)
+            session._on_request_failed(request)
+    assert listing(steps) == (["http://yes.test:25/"], [("http://no.test:25/", "denied")])
 
 
 def test_a_cut_connection_is_listed_with_what_was_under_way(listing):
     def steps(lists, session):
         lists.connected("a.test", 80)
-        session._on_request(_request("http://a.test/big"))
-        socket_ = SimpleNamespace(url="ws://a.test/chat", on=lambda *a: None)
-        session._on_websocket(socket_)
+        session._on_request(_Request("http://a.test/big"))
+        session._on_websocket(_WebSocket("ws://a.test/chat"))
         lists.cut("a.test", 80, "now denied")
         lists.cut("b.test", 80, "now denied")
     allowed, refused = listing(steps)
@@ -504,15 +592,18 @@ def test_a_cut_connection_is_listed_with_what_was_under_way(listing):
 
 
 def test_a_reason_is_found_after_more_addresses_than_the_list_holds(listing):
+    """And an address that was allowed before keeps its entry from then."""
     def steps(lists, session):
+        session._on_request(_Request("http://no.test/"))
         for i in range(bsession._LOG_CAP + 20):
-            session._on_request(_request(f"http://a.test/{i}"))
-        refused = _request("http://no.test/")
+            session._on_request(_Request(f"http://a.test/{i}"))
+        refused = _Request("http://no.test/")
         session._on_request(refused)
         lists.refused("no.test", 80, "denied")
         session._on_request_failed(refused)
     allowed, refused = listing(steps)
-    assert len(allowed) == bsession._LOG_CAP and refused == [("http://no.test/", "denied")]
+    assert len(allowed) == bsession._LOG_CAP and allowed[0] == "http://no.test/"
+    assert refused == [("http://no.test/", "denied")]
 
 
 @pytest.mark.parametrize("url, port_in_list", [("http://NO.test:80/", "no.test:80"),

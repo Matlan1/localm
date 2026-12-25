@@ -113,7 +113,8 @@ def test_work_that_fails_logs_the_host_only(monkeypatch, caplog):
 def test_a_refusal_known_only_by_host_and_port_names_them(monkeypatch, caplog):
     monkeypatch.setenv("LOCALM_MODE", "privacy")
     caplog.set_level(logging.INFO, logger=bs.logger.name)
-    _session()._refuse("search.example.com:81", "host not allowed", address=False)
+    _session()._refuse("search.example.com:81", "host not allowed",
+                       destination=("search.example.com", 81))
     assert _messages(caplog)[-1] == "browser s1 blocked search.example.com:81: host not allowed"
 
 

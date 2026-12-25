@@ -177,6 +177,8 @@ class Blocked:
     #: "request" for a request or WebSocket the network gate refused, "window"
     #: for a new window this session closed.
     kind: str = "request"
+    #: (host, port) of a refusal no address is known for; *url* is "host:port" then.
+    destination: Optional[tuple] = None
 
 
 @dataclass
@@ -221,21 +223,22 @@ def _remember(known: dict, key, value=None) -> None:
 class _Listing:
     """Sorts what the pages asked for into the allowed and the refused list.
 
-    The browser's events name the addresses, and the proxy knows what was decided for
-    a host and port. An address is listed as allowed when it is asked for, and moves to
-    the refused ones when its request fails on a refusal. A connection that no event
-    names within _NAMED_WITHIN is listed as host:port. Runs on the session's loop."""
+    The browser's events name the addresses, and the proxy says what became of each
+    host and port. An address is listed as allowed when it is asked for, and moves to
+    the refused ones when the proxy did not connect it because of a refusal. A connection
+    that no event names within _NAMED_WITHIN is listed as host:port. Runs on the
+    session's loop."""
 
     def __init__(self, state: SessionState, refuse: Callable[..., None]):
         self._state, self._refuse = state, refuse
-        #: Requests and WebSockets under way: the event's object -> (destination, URL).
+        #: Requests and WebSockets under way: the event's object -> (destination, URL,
+        #: whether it stands in the allowed list).
         self._open: dict = {}
         #: Destinations an event has named.
         self._named: dict = {}
-        #: destination -> the reason it is refused, until it is allowed again.
-        self.reasons: dict = {}
-        #: destination -> how the last attempt to reach it failed.
-        self.failures: dict = {}
+        #: destination -> (reason, how) of the last connection to it that was not made:
+        #: the reason of a refusal, or how it was not reached.
+        self.outcomes: dict = {}
         self._timers: set = set()
 
     # -- what the browser says
@@ -245,52 +248,59 @@ class _Listing:
         at = _destination(url)
         if at is None:
             return
-        _remember(self._open, source, (at, url))
         _remember(self._named, at)
         requests = self._state.requests
         if (name := _name(at)) in requests:
             requests[requests.index(name)] = url
         elif len(requests) < _LOG_CAP:
             requests.append(url)
+        else:
+            _remember(self._open, source, (at, url, False))
+            return
+        _remember(self._open, source, (at, url, True))
 
     def ended(self, source) -> None:
         self._open.pop(source, None)
 
     def not_connected(self, source) -> None:
-        """The proxy did not connect *source*, which was asked for before."""
-        at, url = self._open.pop(source, (None, ""))
-        if at in self.reasons:
-            self.turned_down(at, url, self.reasons[at])
+        """The proxy made no connection for *source*."""
+        entry = self._open.get(source)
+        reason, _how = self.outcomes.get(entry[0], (None, None)) if entry else (None, None)
+        if reason is None:
+            self.ended(source)
+        else:
+            self.turned_down(source, reason)
 
-    def turned_down(self, at: Optional[tuple], url: str, reason: str) -> None:
-        """Move *url* from the allowed list to the refused one, where it takes the place
-        of its host:port."""
-        requests = self._state.requests
-        if url in requests:
-            del requests[len(requests) - 1 - requests[::-1].index(url)]
-        for entry in self._state.blocked:
-            if at and entry.url == _name(at) and entry.reason == reason:
-                entry.url = url
+    def turned_down(self, source, reason: str) -> None:
+        """Move the address of *source* from the allowed list to the refused one, where it
+        takes the place of its host:port."""
+        entry = self._open.pop(source, None)
+        if entry is None:
+            return
+        at, url, listed = entry
+        if listed:
+            self._take_off(url)
+        for known in self._state.blocked:
+            if known.destination == at and known.reason == reason:
+                known.url, known.destination = url, None
                 return
-        self._refuse(url, reason, address="://" in url)
+        self._refuse(url, reason)
 
     # -- what the proxy says
 
     def refused(self, host: str, port: int, reason: str) -> None:
         at = (host, port)
-        _remember(self.reasons, at, reason)
+        _remember(self.outcomes, at, (reason, None))
 
         def name() -> None:
-            if self.reasons.get(at) == reason and not any(
-                    _name(at) == entry.url or _destination(entry.url) == at
-                    for entry in self._state.blocked):
-                self.turned_down(at, _name(at), reason)
+            if not any(known.kind == "request" and known.reason == reason
+                       and at in (_destination(known.url), known.destination)
+                       for known in self._state.blocked):
+                self._refuse(_name(at), reason, destination=at)
         self._later(name)
 
     def connected(self, host: str, port: int) -> None:
         at = (host, port)
-        self.reasons.pop(at, None)
-        self.failures.pop(at, None)
 
         def name() -> None:
             if at not in self._named:
@@ -300,16 +310,22 @@ class _Listing:
         self._later(name)
 
     def unreached(self, host: str, port: int, how: str) -> None:
-        self.reasons.pop((host, port), None)
-        _remember(self.failures, (host, port), how)
+        _remember(self.outcomes, (host, port), (None, how))
 
     def cut(self, host: str, port: int, reason: str) -> None:
         at = (host, port)
-        under_way = [(source, url) for source, (to, url) in self._open.items() if to == at]
-        for source, _ in under_way:
-            del self._open[source]
-        for url in [url for _, url in under_way] or [_name(at)]:
-            self.turned_down(at, url, reason)
+        under_way = [source for source, entry in self._open.items() if entry[0] == at]
+        for source in under_way:
+            self.turned_down(source, reason)
+        if not under_way:
+            self._take_off(_name(at))
+            self._refuse(_name(at), reason, destination=at)
+
+    def _take_off(self, url: str) -> None:
+        """Remove the newest entry *url* from the allowed list, if there is one."""
+        requests = self._state.requests
+        if url in requests:
+            del requests[len(requests) - 1 - requests[::-1].index(url)]
 
     def _later(self, name: Callable[[], None]) -> None:
         def run() -> None:
@@ -878,6 +894,7 @@ class BrowserSession:
         self._listing.stop()
         for task in list(self._tasks):
             task.cancel()
+        await self._proxy.close()
         for closer in (self._ctx, self._browser):
             try:
                 if closer is not None:
@@ -889,7 +906,6 @@ class BrowserSession:
                 await self._pw.stop()
         except Exception:
             pass
-        await self._proxy.close()
         if self._profile_dir is not None:
             await self._remove_profile(self._profile_dir)
             self._profile_dir = None
@@ -956,12 +972,12 @@ class BrowserSession:
     # -- request gating ----------------------------------------------------- #
 
     def _refuse(self, url: str, reason: str, *, kind: str = "request",
-                address: bool = True) -> None:
-        """Record a refusal. *address* is False when *url* is only a host and port."""
+                destination: Optional[tuple] = None) -> None:
+        """Record a refusal. See :class:`Blocked`."""
         if len(self.state.blocked) < _LOG_CAP:
-            self.state.blocked.append(Blocked(url=url, reason=reason, kind=kind))
+            self.state.blocked.append(Blocked(url, reason, kind, destination))
         _log(logging.INFO, "browser %s blocked %s: %s", self.session_id,
-             url or _host_only(url), reason, urls=(url,) if address else ())
+             url or _host_only(url), reason, urls=() if destination else (url,))
 
     def _on_request(self, request) -> None:
         with contextlib.suppress(Exception):         # a page that is not there yet
@@ -974,31 +990,32 @@ class BrowserSession:
         failure = request.failure or ""
         if "ERR_SOCKS_CONNECTION" in failure:
             self._listing.not_connected(request)
+        elif "ERR_UNSAFE_PORT" in failure:
+            self._spawn(self._judge(request), "the decision on a refused port")
         else:
             self._listing.ended(request)
-        if "ERR_UNSAFE_PORT" in failure:
-            self._spawn(self._judge(request.url), "the decision on a refused port")
 
-    async def _judge(self, url: str) -> None:
-        """List *url*, which the browser itself did not open, as refused if the rules
-        refuse it too."""
-        reason = await netgate.decide_async(url)
-        if reason is not None:
-            self._listing.turned_down(_destination(url), url, reason)
+    async def _judge(self, request) -> None:
+        """List a request the browser itself did not send as refused if the rules refuse
+        it too."""
+        reason = await netgate.decide_async(request.url)
+        if reason is None:
+            self._listing.ended(request)
+        else:
+            self._listing.turned_down(request, reason)
 
     def _on_websocket(self, ws) -> None:
-        """A page's WebSocket is open, or has failed."""
-        at = _destination(ws.url)
-        if at in self._listing.reasons:
-            self._listing.turned_down(at, ws.url, self._listing.reasons[at])
-            return
+        """A page's WebSocket is open, or has failed and says so next."""
+        def failed(error: str) -> None:
+            if "ERR_SOCKS_CONNECTION" in error:
+                self._listing.not_connected(ws)
         self._listing.asked(ws, ws.url)
+        ws.on("socketerror", failed)
         ws.on("close", self._listing.ended)
 
     async def _forget_answers(self) -> None:
-        """After a change of the settings: forget old reasons, and empty the browser's
-        cache, so that nothing of a site refused now is shown from it."""
-        self._listing.reasons.clear()
+        """Empty the browser's cache after a change of the settings, so that nothing of a
+        site refused now is shown from it."""
         if self._page is None:
             return
         for last in (False, True):
@@ -1088,10 +1105,10 @@ class BrowserSession:
         ``refused_url``, or as ``error``."""
         url = self._heading_for or url
         at = _destination(url)
-        if at in self._listing.reasons:
-            return {"refused": self._listing.reasons[at], "refused_url": url}
-        host = at[0] if at else url
-        return {"error": _NOT_REACHED[self._listing.failures.get(at, proxy.NO_ANSWER)] % host}
+        reason, how = self._listing.outcomes.get(at, (None, proxy.NO_ANSWER))
+        if reason is not None:
+            return {"refused": reason, "refused_url": url}
+        return {"error": _NOT_REACHED[how] % (at[0] if at else url)}
 
     def read_text(self, *, max_chars: int = 20000, timeout_ms: int = 30000) -> str:
         async def read():

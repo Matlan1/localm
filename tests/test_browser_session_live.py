@@ -1226,3 +1226,112 @@ def test_an_installed_browser_asks_for_nothing_by_itself(browser, site, branded)
     elsewhere = [u for u in [*b.allowed_requests(), *(x["url"] for x in b.blocked_requests())]
                  if one.base.partition("://")[2] not in u]
     assert elsewhere == []
+
+
+def _open_websocket(h, path, body):
+    """Accept a WebSocket and keep it open until the other side ends it."""
+    import base64
+    import hashlib
+    if "Sec-WebSocket-Key" not in h.headers:
+        h.out(b"page")
+        return
+    key = h.headers["Sec-WebSocket-Key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+    accept = base64.b64encode(hashlib.sha1(key.encode()).digest()).decode()
+    h.wfile.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                   "Connection: Upgrade\r\nSec-WebSocket-Accept: %s\r\n\r\n" % accept).encode())
+    h.wfile.write(b"\x81\x05hello")
+    h.close_connection = True
+    try:
+        while h.rfile.read(1):
+            pass
+    except OSError:
+        pass
+
+
+def test_a_new_rule_ends_an_open_websocket(browser, site):
+    page = site("127.0.0.1", _open_websocket)
+    other = site("127.0.0.2", _open_websocket)
+    url = other.base.replace("http", "ws") + "/chat"
+    _set(net_mode="allow", net_allow_private=True)
+    b = browser()
+    assert b.navigate(page.base + "/")["ok"]
+    _js(b, "window.said = []; const w = new WebSocket('%s');"
+           "w.onmessage = e => said.push(e.data); w.onclose = () => said.push('closed'); 1" % url)
+    assert _wait_until(lambda: _js(b, "said.join()") == "hello")
+    assert url in b.allowed_requests()
+    _set(net_deny=["127.0.0.2"])
+    assert _wait_until(lambda: _js(b, "said.join()") == "hello,closed"), _js(b, "said.join()")
+    assert [x["url"] for x in b.blocked_requests()] == [url]
+    assert url not in b.allowed_requests()
+
+
+def test_many_refused_and_many_allowed_files_of_one_page_each_stand_in_their_list(
+        browser, site):
+    allowed = site("127.0.0.2", lambda h, p, b: h.out(b"x", ctype="image/png"))
+    denied = site("127.0.0.3", lambda h, p, b: h.out(b"x", ctype="image/png"))
+    urls = [[one.base + "/%d.png" % i for i in range(60)] for one in (allowed, denied)]
+    page = site("127.0.0.1", lambda h, p, b: h.out("".join(
+        "<img src='%s'><img src='%s'>" % pair for pair in zip(*urls)).encode()))
+    _set(net_mode="allow", net_allow_private=True, net_deny=["127.0.0.3"])
+    b = browser()
+    assert b.navigate(page.base + "/")["ok"]
+    time.sleep(1.5)
+    assert sorted(b.allowed_requests()) == sorted([page.base + "/", *urls[0]])
+    assert sorted(x["url"] for x in b.blocked_requests()) == sorted(urls[1])
+    assert denied.seen == []
+
+
+def test_nothing_gets_out_once_the_proxy_has_ended(browser, counter, engine):
+    _set(net_mode="allow", net_allow_private=True)
+    b = browser(engine=engine)
+    b._call(b._proxy.close)
+    assert b.navigate("http://127.0.0.1:%d/" % counter.port, timeout_ms=10000)["ok"] is False
+    assert counter.accepted == 0
+
+
+def test_saving_the_settings_again_and_again_disturbs_nothing(browser, site):
+    page = site("127.0.0.1", lambda h, p, b: h.out(b"ok"))
+    _set(net_mode="allow", net_allow_private=True)
+    b = browser()
+    assert b.navigate(page.base + "/")["ok"]
+    _js(b, "window.sent = 0; window.broken = 0; (async () => { while (!window.stop) {"
+           " try { await fetch('/up', {method: 'POST', body: 'y'.repeat(200000)}); sent++; }"
+           " catch (e) { broken++; } } })(); 1")
+    end, saves = time.monotonic() + 3, 0
+    while time.monotonic() < end:
+        _set(chat_style_note="note %d" % saves)
+        saves += 1
+    before = _js(b, "window.sent")
+    assert _wait_until(lambda: _js(b, "window.sent") > before), "nothing goes out any more"
+    assert _js(b, "window.stop = true, window.broken") == 0
+    assert saves > 10 and b.blocked_requests() == []
+
+
+def test_a_killed_browser_leaves_no_page_text_on_the_disk(browser, site, branded):
+    import os
+    psutil = pytest.importorskip("psutil")
+    marks = {b"UNIQUE-PAGE-TEXT": [], b"/unique-address": []}
+    page = site("127.0.0.1", lambda h, p, b: h.out(
+        b"UNIQUE-PAGE-TEXT" * 4000, headers=[("Cache-Control", "max-age=3600")]))
+    _set(net_mode="allow", net_allow_private=True)
+    b = browser(engine="system")
+    for i in range(3):
+        assert b.navigate(page.base + "/unique-address%d" % i)["ok"]
+    time.sleep(3)
+    for process in psutil.Process().children(recursive=True):
+        try:
+            if any(b._profile_dir in part for part in process.cmdline()):
+                process.kill()
+        except psutil.Error:
+            pass
+    time.sleep(1)
+    read = 0
+    for root, _dirs, files in os.walk(b._profile_dir):
+        for name in files:
+            data = Path(root, name).read_bytes()
+            read += 1
+            for mark, found in marks.items():
+                if mark in data:
+                    found.append(name)
+    assert read > 10, "the profile folder is empty, so this checks nothing"
+    assert marks == {b"UNIQUE-PAGE-TEXT": [], b"/unique-address": []}
