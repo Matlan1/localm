@@ -287,7 +287,7 @@ def test_ensure_comfy_reports_launcher_immediate_exit(tmp_path):
          patch("subprocess.Popen", ignore_background_threads(fake_popen)):
         ok, msg = comfy.ensure_comfy("http://127.0.0.1:8188")
     assert ok is False
-    assert "exited immediately with code 1" in msg
+    assert "exited with code 1" in msg
 
 
 def test_ensure_comfy_immediate_exit_includes_the_launch_log_tail(tmp_path):
@@ -320,7 +320,7 @@ def test_ensure_comfy_immediate_exit_includes_the_launch_log_tail(tmp_path):
          patch("subprocess.Popen", ignore_background_threads(fake_popen)):
         ok, msg = comfy.ensure_comfy("http://127.0.0.1:8188")
     assert ok is False
-    assert "exited immediately with code 1" in msg
+    assert "exited with code 1" in msg
     assert "ModuleNotFoundError" in msg
     assert "sqlalchemy" in msg
 

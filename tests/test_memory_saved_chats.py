@@ -14,7 +14,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from localm.audit import automatic_write_allowed
+from localm.audit import automatic_write_allowed, memory_learns
 from localm.memory import position
 from localm.plugins.builtin.chat import plug as chat
 from localm.plugins.builtin.jobs import runner
@@ -58,7 +58,8 @@ class _Page:
     def answered(self, row, *, stopped=False, failed=False, meanwhile=lambda: None, **more):
         """The server answers *row*: the memory's hooks at both ends, then the log. A stopped
         answer has no end, a failed one only the log."""
-        said = [{"role": "user", "content": row["content"], "turns": [row["turn"]], **more}]
+        learn = memory_learns()
+        said = [{"role": "user", "content": row["content"], "turns": [row["turn"]], "learn": learn, **more}]
         ctx = types.SimpleNamespace(outcome="success", scopes=("admin",), principal=None, state={})
         plug._note_said(said, ctx)
         meanwhile()
@@ -67,7 +68,7 @@ class _Page:
         if not failed:
             plug._memory_outlet("I see.", said, ctx)
         if automatic_write_allowed("server"):
-            self.log("server", row["content"], **more)
+            self.log("server", row["content"], **more, **({} if learn else {"learn": False}))
 
     def store(self, cid, *rows, **fields):
         self.chats.setdefault(cid, []).extend(rows)
@@ -135,7 +136,7 @@ def page(tmp_path, monkeypatch, modes):
 
 def _learn(model=None, **more):
     model = model or _Model()
-    return plug.synthesize_memory(model, **{"owner_chats": True, **more}), model
+    return plug.synthesize_memory(model, **{"owner_chats": True, "by_itself": True, **more}), model
 
 
 def _learn_all(model):
@@ -273,13 +274,28 @@ def test_a_reply_made_anew_repeats_nothing_in_any_mode(page, modes, before, afte
     assert "".join(model.read).count(NURSE) == 1
 
 
-def test_a_reply_made_anew_counts_when_learning_is_on_again(page, modes):
+@pytest.mark.parametrize("mode", ["privacy", "log"])
+def test_what_was_said_while_learning_was_off_is_read_only_when_asked_for(page, modes, mode):
+    modes(mode=mode)
+    _learn()
     modes(memory_auto_consolidate=False)
-    page.save("c1", TENNIS)
+    page.save("c1", LONG, NURSE, wait=plug.EPISODIC_SETTLE_SECONDS * 1000 + 60_000)
     modes(memory_auto_consolidate=True)
-    assert _learn()[1].read == []
     page.answered(page.chats["c1"][0], again=True)
-    assert _learn()[1].read == ["User: " + TENNIS]
+    page.now += 60_000
+    model = _learn()[1]
+    assert (model.read, model.summed) == ([], [])
+    model = _learn(by_itself=False)[1]
+    assert "".join(model.read).count("Danube") == 1 and "".join(model.read).count("nurse") == 1
+    assert _learn(by_itself=False)[1].read == []
+
+
+@pytest.mark.parametrize("before", [True, False])
+def test_the_switch_when_a_message_comes_decides(page, modes, before):
+    modes(memory_auto_consolidate=before)
+    page.answered(row := page.said(NURSE), meanwhile=lambda: modes(memory_auto_consolidate=not before))
+    page.store("c1", row)
+    assert bool(_learn()[1].read) is before
 
 
 def test_a_message_whose_answer_was_stopped_or_failed_is_learned_once(page, modes):

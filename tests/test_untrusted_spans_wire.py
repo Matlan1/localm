@@ -93,7 +93,7 @@ def test_the_caller_s_message_dict_is_not_mutated():
 def test_omitting_the_field_is_exactly_the_previous_behaviour():
     wire = {"model": "m", "messages": [{"role": "user", "content": "hi"}]}
     back = _protocol_messages_to_dicts(ChatRequest(**wire).messages)
-    assert back == [{"role": "user", "content": "hi"}]
+    assert back == [{"role": "user", "content": "hi", "learn": True}]
     assert untrusted_spans_of(back[0]["content"]) == ()
 
 

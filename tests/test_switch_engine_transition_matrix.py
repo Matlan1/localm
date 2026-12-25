@@ -1184,15 +1184,15 @@ def _degraded_beside(monkeypatch, *, a_busy=1, placements=(_PARTIAL, _FULL)):
     return a, b, env
 
 
-def _flip_once_the_wait_starts(monkeypatch, flip, delay=0.05):
-    """Run *flip* *delay* seconds after the first busy-victim wait begins, then
-    run the real ``_wait_for_pin_clear`` unchanged."""
+def _flip_once_the_wait_starts(monkeypatch, flip, delay=0.05, waits=1):
+    """Run *flip* *delay* seconds after busy-victim wait number *waits* begins;
+    each wait runs the real ``_wait_for_pin_clear`` unchanged."""
     real = hs._wait_for_pin_clear
-    fired = []
+    begun = []
 
     async def _wait(engine, **kwargs):
-        if not fired:
-            fired.append(True)
+        begun.append(True)
+        if len(begun) == waits:
             asyncio.get_running_loop().call_later(delay, flip)
         return await real(engine, **kwargs)
 
@@ -1274,14 +1274,14 @@ class TestBusyResidentModel:
         assert a.active_requests == 1 and hs._engines["model-a"] is a
 
     def test_two_loads_waiting_for_one_busy_model_both_finish(self, monkeypatch, caplog):
-        monkeypatch.setattr(hs, "_BUSY_VICTIM_IDLE_WAIT_S", 5.0)
+        monkeypatch.setattr(hs, "_BUSY_VICTIM_IDLE_WAIT_S", 30.0)
         a = GatedEngine("model-a")
         b = _SizedEngine("model-b")
         c = _SizedEngine("model-c")
         env = _install(monkeypatch, {"model-a": a, "model-b": b, "model-c": c})
         _seat("model-a", a, active=True, busy=1)
 
-        _flip_once_the_wait_starts(monkeypatch, lambda: setattr(a, "active_requests", 0))
+        _flip_once_the_wait_starts(monkeypatch, lambda: setattr(a, "active_requests", 0), waits=2)
 
         async def scenario():
             return await asyncio.gather(

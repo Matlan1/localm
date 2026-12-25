@@ -241,7 +241,7 @@ async def video(req: VideoRequest, request: Request):
             from localm.media import native_offer
             from .backends import native
             native_offer.push_missing(job, native_offer.job_missing("video", native, s), msg)
-        from localm.media.comfy_client import push_not_running
+        from localm.media.comfy_client import push_missing_models, push_not_running
         push_not_running(job, msg)
         job.push({"type": "line", "text": msg})
         if not ok:
@@ -338,6 +338,7 @@ async def video(req: VideoRequest, request: Request):
                 settle=_settle,
                 **kwargs,
             )
+            push_missing_models(job, "video", message, model_overrides=req.model_overrides)
             job.push({"type": "line", "text": message})
             if ok:
                 job.result = out_path.name

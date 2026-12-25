@@ -526,7 +526,8 @@ class NullAuditLog:
     def set_turn(self, turn: int) -> None:
         pass
 
-    def user(self, content: str, mark: str = "", again: bool = False) -> None:
+    def user(self, content: str, mark: str = "", again: bool = False,
+             learn: bool | None = None) -> None:
         pass
 
     def llm(self, content: str, tokens: int = 0, reasoning: str = "") -> None:
@@ -561,6 +562,21 @@ _SESSIONS_DIR = _HOME_DIR / "sessions"
 def _sessions_dir() -> Path:
     _SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
     return _SESSIONS_DIR
+
+
+def memory_learns() -> bool:
+    """Whether the memory learns from conversations by itself now; False when the settings
+    cannot be read."""
+    from localm.config import load_config_checked
+    try:
+        cfg, readable = load_config_checked()
+    except Exception as e:
+        logger.debug("memory: the settings cannot be read now: %s", e)
+        cfg, readable = {}, False
+    if not readable:
+        logger.warning("memory: the settings cannot be read, so a message is not learned from by itself")
+        return False
+    return bool(cfg.get("memory_enabled", True) and cfg.get("memory_auto_consolidate", True))
 
 
 class AuditLog:
@@ -600,11 +616,15 @@ class AuditLog:
     def set_turn(self, turn: int) -> None:
         self._turn = turn
 
-    def user(self, content: str, mark: str = "", again: bool = False) -> None:
+    def user(self, content: str, mark: str = "", again: bool = False,
+             learn: bool | None = None) -> None:
         """Record what the user wrote. *mark* (``memory.position.mark``) is what the memory
-        knows the whole turn by, and *again* says that it was sent before."""
+        knows the whole turn by, and *again* says that it was sent before. *learn* is what
+        :func:`memory_learns` said when the message came; None asks it now."""
+        learn = memory_learns() if learn is None else learn
         self._write("user", {"content": content[:2000], **({"mark": mark} if mark else {}),
-                             **({"again": True} if again else {})})
+                             **({"again": True} if again else {}),
+                             **({} if learn else {"learn": False})})
 
     def llm(self, content: str, tokens: int = 0, reasoning: str = "") -> None:
         """Record one LLM turn. ``reasoning`` (the separated

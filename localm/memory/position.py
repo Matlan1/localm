@@ -3,7 +3,8 @@
 
 One small file beside a memory holds, for every source it learns from ("logs"), a time in
 milliseconds since 1970, how often a pass failed there, marks of the turns behind it that
-were read out of order, and the stretches before it that were passed over; and the time of the last turn while learning was off. It holds no text.
+were read out of order, and up to when a pass was asked for: such a pass also reads what was
+said while the memory did not learn by itself. It holds no text.
 
 A second file holds the names of the messages the owner wrote on the page, each with the time
 it was said and where it is learned from."""
@@ -26,7 +27,8 @@ _MAX_MARKS = 400
 _MAX_NOTED = 3000
 _NOTED_LOCK = threading.Lock()
 #: Where a message of the page is learned from: the saved chat, not read yet or read; not
-#: there, because a log holds it; nowhere, because learning was off.
+#: there, because a log holds it; there, but only by an asked pass (said while the memory did
+#: not learn by itself).
 UNREAD, READ, LOGGED, OFF = range(4)
 
 
@@ -43,7 +45,7 @@ def _is_time(value) -> bool:
 
 
 def _load(store: Path) -> Optional[dict]:
-    """``{source: {"at", "tries", "marks"}, "off": time}``: empty when absent or damaged, None
+    """``{source: {"at", "tries", "marks", "from", "asked"}}``: empty when absent or damaged, None
     when the file is there and cannot be opened now."""
     try:
         data = json.loads(_file(store).read_text(encoding="utf-8"))
@@ -53,17 +55,11 @@ def _load(store: Path) -> Optional[dict]:
         return None
     out: dict = {}
     for source, entry in data.items() if isinstance(data, dict) else ():
-        if source == "off" and _is_time(entry):
-            out[source] = entry
-        elif isinstance(entry, dict) and _is_time(entry.get("at")):
+        if isinstance(entry, dict) and _is_time(entry.get("at")):
             tries, marks = entry.get("tries"), entry.get("marks")
             out[source] = {"at": entry["at"], "tries": tries if type(tries) is int else 0,
                            "marks": [m for m in marks if isinstance(m, str)] if isinstance(marks, list) else []}
-            if _is_time(entry.get("from")):
-                out[source]["from"] = entry["from"]
-            left_out = entry.get("left_out")
-            out[source]["left_out"] = [s for s in left_out if isinstance(s, list) and len(s) == 2 and all(
-                map(_is_time, s))] if isinstance(left_out, list) else []
+            out[source].update({k: entry[k] for k in ("from", "asked") if _is_time(entry.get(k))})
     return out
 
 
@@ -104,28 +100,29 @@ def begun(store: Path, source: str) -> float:
     return (_load(store) or {}).get(source, {}).get("from", -math.inf)
 
 
-def was_read(store: Path, source: str) -> Callable[[float], bool]:
-    """Tells of a time whether a pass has read what was said then."""
+def was_read(store: Path, source: str) -> Callable[..., bool]:
+    """Tells of the time of a turn whether a pass has read it; *learn* is False for one from
+    a time when the memory did not learn by itself, which only an asked pass reads."""
     known = (_load(store) or {}).get(source, {})
-    start, at, left_out = known.get("from", -math.inf), known.get("at", -math.inf), known.get("left_out", [])
-    return lambda t: start < t <= at and not any(a < t <= b for a, b in left_out)
+    start, at, asked = known.get("from", -math.inf), known.get("at", -math.inf), known.get("asked", -math.inf)
+    return lambda t, learn=True: start < t <= (at if learn else asked)
 
 
-def move(store: Path, source: str, at: float, *, keep_marks: bool = False, left_out: bool = False) -> None:
-    """Everything of *source* up to *at* is read, or, with *left_out*, is passed over; a
-    later place stays. The marks go unless *keep_marks* says that there is more to read."""
+def move(store: Path, source: str, at: float, *, keep_marks: bool = False, asked: bool = False) -> None:
+    """Everything of *source* up to *at* is read, with *asked* also what only an asked pass
+    reads; a later place stays. The marks go unless *keep_marks* says that there is more to
+    read."""
     if not _is_time(at):
         return
     known = (_load(store) or {}).get(source, {})
-    old = known.get("at", at)
-    spans = [*known.get("left_out", []), [old, at]] if left_out and at > old else known.get("left_out", [])
-    _change(store, source, at=max(at, old), tries=0, left_out=spans[-50:],
-            marks=known.get("marks", []) if keep_marks else [])
+    at = max(at, known.get("at", at))
+    _change(store, source, at=at, tries=0, marks=known.get("marks", []) if keep_marks else [],
+            **({"asked": at} if asked else {}))
 
 
 def move_all(store: Path) -> None:
     """Everything up to now is read, in every source the memory has read before."""
-    for source in (_load(store) or {}).keys() - {"off"}:
+    for source in _load(store) or {}:
         move(store, source, _now())
     with _NOTED_LOCK:
         try:
@@ -160,17 +157,16 @@ def noted(store: Path) -> dict[str, tuple[float, int]]:
 def note(store: Path, names: Iterable[str], state: Optional[int], *, anew: bool = False) -> list[str]:
     """The messages *names* were said now, one after the other, and are learned from as
     *state* says; None: their chat was deleted. A name that is noted already keeps its time
-    and, unless *anew* or while it is OFF, its state. Returns the names that got the state."""
+    and, unless *anew*, its state. Returns the names that got the state."""
     from localm.debuglog import logger
     with _NOTED_LOCK:
         try:
             known, now = noted(store), _now()
-            given = [n for n in names if anew or known.get(n, (0, OFF))[1] == OFF]
+            given = [n for n in names if anew or n not in known]
             for i, name in enumerate(given):
-                at = known.pop(name, (now + i, OFF)) if anew else (now + i, OFF)
-                if state is not None:
-                    known[name] = (at[0], state)
-            known = dict(sorted(known.items(), key=lambda item: item[1][0]))
+                known[name] = (known.get(name, (now + i,))[0], state)
+                if state is None:
+                    del known[name]
             for name in list(known)[:-_MAX_NOTED]:
                 if known.pop(name)[1] == UNREAD:
                     logger.warning("memory: a message in the saved chats is too long ago and is not learned from")
@@ -210,20 +206,3 @@ def add_marks(store: Path, source: str, new: Iterable[str], start: float) -> Non
     read_up_to(store, source, start)
     known = (_load(store) or {}).get(source, {}).get("marks", [])
     _change(store, source, marks=list(dict.fromkeys([*known, *new]))[-_MAX_MARKS:])
-
-
-def follow(store: Path, source: str, start: float, learning: bool) -> None:
-    """Called after every turn: what is said while *learning* is off is not learned from by
-    itself later on."""
-    read_up_to(store, source, start)
-    data = _load(store) or {}
-    try:
-        if not learning:
-            _save(store, {**data, "off": _now()})
-        elif "off" in data:
-            off = data.pop("off")
-            _save(store, data)
-            move(store, source, off, keep_marks=True, left_out=True)
-    except OSError as e:
-        from localm.debuglog import logger
-        logger.debug("memory: could not keep that learning is off: %s", e)
