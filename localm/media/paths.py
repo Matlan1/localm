@@ -23,12 +23,13 @@ Both policies live here, in one place, for every media plugin.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Callable, Optional
-
-from fastapi import HTTPException, Request
+from typing import TYPE_CHECKING, Callable, Optional
 
 from localm import pathsafe as _pathsafe
 from localm.media import held as _held
+
+if TYPE_CHECKING:
+    from fastapi import Request
 
 # The gallery subdirectories of the data dir, one per media plugin. Defined here
 # and consumed by each plug.py, so the input policy below and the directories the
@@ -90,6 +91,7 @@ def media_file(kind: str, gallery: Path, name: str, noun: str) -> Path:
 def rename_target(kind: str, path: Path, new_name: str) -> Path:
     """The path *path* becomes when renamed to *new_name* in its own folder. An
     unsafe name is a 400, a name a held or gallery file already has a 409."""
+    from fastapi import HTTPException
     target = _pathsafe.confined_name(path.parent, new_name)
     if any((d / target.name).exists() for d in media_dirs(kind)):
         raise HTTPException(409, f"Already exists: {new_name}")
@@ -299,6 +301,7 @@ def confined_input_image(raw: str, may_use: Optional[MayUse] = None) -> Path:
 
     A 500 for InputImageUnavailable and a 400 for everything else, so a fault
     the operator must fix is not returned as a caller mistake."""
+    from fastapi import HTTPException
     try:
         return check_input_image(raw, may_use)
     except InputImageUnavailable as e:
@@ -323,6 +326,8 @@ def confined_move_dest(request: Request, raw: str) -> Path:
     passes for ANY caller when the artifact has no recorded owner (open mode,
     legacy or hand-placed files).
     """
+    from fastapi import HTTPException
+
     from localm.config import home_dir
     from localm.inference.http_server import effective_fs_access
     # The credential check FIRST, because it costs no syscall, then the
