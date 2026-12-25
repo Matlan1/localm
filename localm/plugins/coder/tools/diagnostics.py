@@ -177,9 +177,11 @@ def run_diagnostics(cwd: Path, paths: Sequence[Path], before: Mapping[Path, Opti
                 argv, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
                 errors="replace", stdin=subprocess.DEVNULL, timeout=TIMEOUT_SECONDS,
                 **kwargs)
+        now = _without_place(_finding_lines(proc.stdout), lambda path: (cwd / path).read_text(
+            encoding="utf-8", errors="replace")) if proc.returncode == 1 and before else []
         had: list[tuple[str, str, str]] = []
-        for p in py if proc.returncode == 1 and before else ():
-            if old := before.get(p):
+        for p in py if now else ():
+            if (old := (before or {}).get(p)) and any(shown in old for *_, shown in now):
                 was = subprocess.run(
                     [*argv[:argv.index("--")], "--stdin-filename", _target_arg(p, cwd), "-"], cwd=str(cwd),
                     input=old, capture_output=True, text=True, encoding="utf-8", errors="replace",
@@ -204,7 +206,6 @@ def run_diagnostics(cwd: Path, paths: Sequence[Path], before: Mapping[Path, Opti
     if not findings:
         return "[ruff] reported issues but its output could not be read"
     if had:
-        now = _without_place(findings, lambda path: (cwd / path).read_text(encoding="utf-8", errors="replace"))
         findings = [line for i, line in enumerate(findings) if now[:i + 1].count(now[i]) > had.count(now[i])]
     if not findings:
         return None
