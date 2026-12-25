@@ -146,27 +146,13 @@ def test_remember_that_takes_a_short_statement_before_it_without_the_model(chat)
     assert stored == ["Ich bin gegen Nüsse allergisch"] and saved["status"] == "saved" and model.prompts == []
 
 
-def test_remember_that_after_an_answer_lets_the_model_pick_from_it(chat):
-    answer = "There are many. The best one is Cafe Sol in Harbour Street 5. It opens at 8."
-    saved, stored, model = chat({"what": "The best one is Cafe Sol in Harbour Street 5"}, "Where do I get good coffee?", answer, "Remember that")
-    assert stored == ["The best one is Cafe Sol in Harbour Street 5"] and answer in model.prompts[0]
-
-
-@pytest.mark.parametrize("reply", ["", "The Rhine flows through Bonn."])
-def test_remember_that_after_a_task_does_not_keep_the_task(chat, reply):
-    _, stored, model = chat({"what": "The Rhine flows through Bonn" if reply else ""}, "Tell me one sentence about the Rhine.", reply, "Remember that")
-    assert stored == (["The Rhine flows through Bonn"] if reply else []) and len(model.prompts) == 1
-
-
-def test_a_model_that_picks_the_task_itself_saves_nothing(chat):
-    task = "Tell me one sentence about the Rhine."
-    assert chat({"what": task}, task, "", "Remember that")[1] == []
+def test_a_task_without_an_answer_saves_nothing(chat):
+    assert chat({"line": 1}, "Tell me one sentence about the Rhine.", "", "Remember that")[1] == []
 
 
 def test_what_i_said_leaves_the_answer_out(chat):
     said = "I moved. My flat is in Bonn. Is that far from Cologne?"
-    _, stored, model = chat({"what": "My flat is in Bonn"}, said, "About 25 km.", "remember what I said")
-    assert stored == ["My flat is in Bonn"] and "25 km" not in model.prompts[0]
+    assert chat({"line": 1}, said, "About 25 km.", "remember what I said")[1] == ["I moved. My flat is in Bonn."]
 
 
 @pytest.mark.parametrize("answer", [{"what": ""}, {"what": "Something else entirely"}, RuntimeError("stopped")])
@@ -177,7 +163,7 @@ def test_remember_that_with_nothing_found_says_so(chat, answer):
 
 def test_the_grammars_are_well_formed_and_the_question_stays_short():
     check_grammar_structure(asked.GRAMMAR)
-    check_grammar_structure(asked._BACK_GRAMMAR)
+    check_grammar_structure(asked._PICK_GRAMMAR)
     assert len(asked.question("word " * 5000)) < 6000
     for raw in ("nonsense", "{", '{"wants": "something"}'):
         with pytest.raises(ValueError):
@@ -255,9 +241,52 @@ def test_long_text_with_unclosed_quotation_marks_is_read_fast():
 
 
 def test_remember_that_after_a_wish_keeps_the_answer(chat):
-    _, stored, model = chat({"what": "Boil the pasta for 9 minutes"}, "I need a good pasta recipe", "Boil the pasta for 9 minutes.", "Remember that")
-    assert stored == ["Boil the pasta for 9 minutes"] and len(model.prompts) == 1
-    assert chat(RuntimeError("stopped"), "I can't eat nuts", "Good to know.", "Remember that")[1][-1] == "I can't eat nuts"
+    _, stored, model = chat({"line": 1}, "I need a good pasta recipe", "Boil the pasta for 9 minutes.", "Remember that")
+    assert stored == ["Boil the pasta for 9 minutes."] and model.prompts == []
+    assert chat({"line": 1}, "I can't eat nuts", "Good to know.", "Remember that")[1][-1] == "I can't eat nuts"
+
+
+CODE = "Use this:\n\n```python\ndef f(x):\n    if x:\n        return 1\n```\nIt returns **1**."
+TABLE = "Here is the plan:\n\n| Day | Food |\n|---|---|\n| Mon | Rice |\n| Tue | Soup |"
+
+
+@pytest.mark.parametrize("said, reply, kept", [
+    ("What is the capital of Australia?", "Canberra", "Canberra"),
+    ("What is the capital of Australia?", "Sure, the capital is **Canberra**. Let me know if you need more!", "Sure, the capital is Canberra."),
+    ("Tell me a joke", "Why did the chicken cross the road? To get to the other side!", "Why did the chicken cross the road? To get to the other side!"),
+    ("Wie lange kocht ein Ei?", "Hallo! Ein Ei kocht 6 Minuten. Guten Appetit! M\u00f6chtest du ein Rezept?", "Ein Ei kocht 6 Minuten."),
+    ("write f", CODE, CODE), ("plan my meals", TABLE + "\n\nEnjoy!", TABLE),
+    ("My favourite drinks are:\n> tea\n> milk", "Your favourite drinks are:\n- tea\n- milk", "Your favourite drinks are:\n- tea\n- milk"),
+    ("My wife Anna is not allergic to nuts.\nBut Tom is, so no cake.", "Good to know.", "My wife Anna is not allergic to nuts.\nBut Tom is, so no cake")])
+def test_something_short_is_kept_whole_without_the_model(chat, said, reply, kept):
+    _, stored, model = chat({"line": 1}, said, reply, "Remember that")
+    assert stored == [kept] and model.prompts == []
+
+
+FILL = "It was a great event for many people all over the world. " * 6
+
+
+@pytest.mark.parametrize("reply, number, kept", [
+    ("Hello! " + FILL + "The best one is Cafe Sol. Shall I go on?", 7, "The best one is Cafe Sol."),
+    (FILL + "\n\n" + CODE, 7, CODE[:CODE.index("\nIt returns")]), (FILL + "\n\n" + TABLE, 7, TABLE),
+    (FILL + "It was in 1968.\n\nWait, that is wrong. It was in 1969.", 1, "It was in 1969."),
+    (FILL, 40, None)])
+def test_of_a_long_answer_the_model_picks_one_part_by_its_number(chat, reply, number, kept):
+    saved, stored, model = chat({"line": number}, "Tell me about it", reply, "Remember that")
+    assert stored == ([kept] if kept else []) and len(model.prompts) == 1 and saved["status"] == ("saved" if kept else "failed")
+    assert "Shall I" not in model.prompts[0] and "Remember that" not in model.prompts[0]
+
+
+def test_a_model_that_fails_or_answers_something_else_saves_no_part(chat):
+    for answer in (RuntimeError("stopped"), "nonsense", {"line": 0}):
+        assert chat(answer, "Tell me about it", FILL, "Remember that")[1] == []
+
+
+def test_long_answers_are_taken_apart_fast():
+    start = time.perf_counter()
+    for text in ("a. " * 60000, "|" * 100000, "- x\n" * 40000, "```\n" * 40000, "\n \n- a" * 30000, "1. " * 60000):
+        asked._parts(text)
+    assert time.perf_counter() - start < 10
 
 
 def test_the_model_of_the_request_is_asked(chat, monkeypatch):
@@ -326,11 +355,10 @@ def test_a_stump_beside_a_hidden_text_is_not_reported_as_saved(chat):
     assert stored == [] and saved["status"] == "failed"
 
 
-@pytest.mark.parametrize("what", ["that", "I've got that", "Okay, I\u2019ve got that", "it"])
-def test_words_that_say_nothing_are_never_a_memory(chat, what):
-    drinks = "My favourite drinks are:\n> green tea\n> warm milk"
-    saved, stored, _ = chat({"what": what}, drinks, "Okay, I\u2019ve got that. I've got that, it is tea.", "remember that")
-    assert stored == [] and saved["status"] == "failed"
+@pytest.mark.parametrize("reply", ["Nice!", "Okay, I\u2019ve got that.", "Noted. Let me know if you need anything else!", "That sounds lovely, both of them.", "Hello! How can I help you today?"])
+def test_an_answer_that_says_nothing_is_no_memory(chat, reply):
+    saved, stored, model = chat({"line": 1}, "My favourite drinks are:\n> green tea\n> warm milk", reply, "remember that")
+    assert stored == [] and saved["status"] == "failed" and model.prompts == []
 
 
 @pytest.mark.parametrize("statement", ["That is my dog Rex", "OK is my favourite word", "My favourite word is OK", "I will have it all"])
@@ -338,15 +366,6 @@ def test_a_persons_own_short_statement_of_such_words_is_saved(chat, statement):
     assert chat({"what": "that"}, statement, "Nice, I've got that!", "remember that")[1] == [statement]
     assert explicit_request(f"Remember that: {statement}.")[0] == [statement]
     assert asked.read_answer(_keep(statement), statement + ", keep that in mind for me").startswith(statement)
-
-
-def test_a_short_piece_with_a_content_is_kept(chat):
-    assert chat({"what": "Canberra"}, "What is the capital of Australia?", "Canberra", "Remember that")[1] == ["Canberra"]
-
-
-def test_remember_that_keeps_only_a_connected_piece(chat):
-    said = "My wife Anna is not allergic to nuts.\nBut Tom is, so no cake."
-    assert chat({"what": "Anna is allergic to nuts"}, said, "Good to know.", "Remember that")[1] == []
 
 
 def test_another_chat_does_not_wait_while_the_model_is_asked(tmp_path, monkeypatch):
