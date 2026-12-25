@@ -1472,3 +1472,224 @@ def test_the_check_before_the_end_knows_the_text_at_the_start_of_the_task(bench,
     _run(agent, "add a line", [*([_call("read_file", path=file)] if existed else []), _call("write_file", path=file, content=text + "int b;\n"),
                                "Done.", _call("write_file", path=file, content=wanted)])
     assert len([m for m in agent._messages if m.get("role") == "user" and "[lint]" in str(m.get("content", ""))]) == asked
+
+
+# --- a problem in a line the task did not change ------------------------------------- #
+
+_BAD_LINE, _USES = "BAD = 1\nb = 2\n", "def helper():\n    return 1\n\n\nc = helper()\n"
+
+
+def _marks(bench, form: str = "{0}:{1}:1: error: {2}", end: str = "Found 1 error in 1 file (checked 1 source file)\n"):
+    """Lets every linter name each line with BAD, and each call of helper in a file that does not define it."""
+    def answer(argv, given):
+        lines = (bench.folder / argv[-1]).read_text(encoding="utf-8").split("\n")
+        said = [form.format(argv[-1], n, "the word BAD  [bad]" if "BAD" in line else 'Name "helper" is not defined  [name-defined]')
+                for n, line in enumerate(lines, 1) if "BAD" in line or "helper()" in line and "def helper():" not in lines]
+        return (1, "\n".join(said) + "\n" + end) if said else (0, "Success: no issues found in 1 source file\n")
+    return answer
+
+
+def _checked_task(bench, start, *texts, file: str = "a.py", answer=None, **kwargs):
+    """A task that writes each of *texts* into *file*, which had the text *start*, with an answer behind each, for None the
+    answer alone: the agent, its last answer, the messages about linters it got, and what was told meanwhile."""
+    bench.write({"mypy.ini": "[mypy]\n", **({file: start} if start is not None else {})})
+    bench.answer = answer or _marks(bench)
+    told: list = []
+    agent = _make_agent(bench.folder, on_event=told.append, **kwargs)
+    answers = iter(("Done.", "The file is changed.", "That was all of it.", "I leave the rest.", "Nothing else to do here.", "It stays like this."))
+    replies = [reply for text in texts for reply in (*([_call("write_file", path=file, content=text)] if text is not None else []), next(answers))]
+    result, _ = _run(agent, "change the file", [*([_call("read_file", path=file)] if start is not None else []), *replies, *answers])
+    return agent, result, _about_linters(agent), [str(event.get("text")) for event in told if event.get("type") == "info"]
+
+
+def _about_linters(agent) -> list[str]:
+    return [str(m["content"]) for m in agent._messages if m.get("role") == "user" and "[lint]" in str(m.get("content", ""))]
+
+
+_ONCE = ("For those in lines this task did not change: fix one only if your change caused it, for example because you removed or renamed something the "
+         "line uses, and leave the others as they are. You are told this once.")
+_LEFT = "\n\n[lint] mypy names 1 problem in lines this task did not change: a.py: error: "
+
+
+def test_a_problem_in_a_line_the_task_did_not_change_is_told_once(bench):
+    _, result, asked, told = _checked_task(bench, _BAD_LINE, _BAD_LINE + "c = 3\n")
+    assert len(asked) == 1 and asked[0].endswith("[lint] The project's linter (mypy) reports problems in files you changed:\n"
+                                                 "mypy, in lines this task did not change: 1 problem\na.py:1:1: error: the word BAD  [bad]\n\n" + _ONCE)
+    assert _LEFT + "the word BAD  [bad]" in result and "still reports" not in result
+    assert "the project's linter names problems in lines this task did not change; telling the agent once" in told and (_LEFT + "the word BAD  [bad]").strip() in told
+
+
+def test_a_file_held_shut_after_the_linter_ran_does_not_cost_what_it_found(bench, monkeypatch):
+    bench.write({"mypy.ini": "[mypy]\n", "a.py": _BAD_LINE, "b.py": _BAD_LINE})
+    real, ran = Path.read_bytes, []
+
+    def answer(argv, given):
+        ran.extend(word for word in argv if word == "b.py")
+        return 1, "a.py:1:1: error: the word BAD  [bad]\nb.py:1:1: error: the word BAD  [bad]\nFound 2 errors in 2 files (checked 2 source files)\n"
+
+    def read(path):
+        if ran and path.name == "a.py":
+            raise PermissionError(13, "in use")
+        return real(path)
+    bench.answer = answer
+    monkeypatch.setattr(Path, "read_bytes", read)
+    run = bench.lint("a.py", "b.py", task=(lambda rel: _BAD_LINE, {}))
+    assert ran and [*run.findings] == ["a.py: error: the word BAD  [bad]"] and [*run.once] == ["mypy"]
+
+
+def test_a_call_of_a_function_the_task_removed_is_told_and_repaired(bench):
+    """The first answer is followed by the question about the name that is gone, the second by the linter."""
+    _, result, asked, _ = _checked_task(bench, _USES, "\n\nc = helper()\n", None, "\n\nc = 1\n")
+    assert len(asked) == 1 and 'a.py:3:1: error: Name "helper" is not defined' in asked[0] and asked[0].endswith(_ONCE)
+    assert "[lint]" not in result
+
+
+def test_a_call_of_a_function_the_task_removed_is_named_in_the_answer_when_it_stays(bench):
+    _, result, asked, _ = _checked_task(bench, _USES, "\n\nc = helper()\n")
+    assert len(asked) == 1 and _LEFT + 'Name "helper" is not defined  [name-defined]' in result
+
+
+def test_a_problem_a_repair_causes_in_an_old_line_counts(bench):
+    _, result, asked, _ = _checked_task(bench, _USES, _USES + "BAD = 1\n", "\n\nc = helper()\nd = 1\n")
+    assert len(asked) == 3 and all(text.endswith("\n\nFix them in the code.") for text in asked)
+    assert '[lint] mypy still reports 1 problem(s) after 3 fix attempt(s): a.py: error: Name "helper" is not defined' in result
+    assert "in lines this task did not change" not in result
+
+
+def test_the_same_problem_in_a_new_and_in_an_old_line(bench):
+    _, result, asked, told = _checked_task(bench, _BAD_LINE, _BAD_LINE + "BAD = 3\n")
+    assert asked[0].endswith("mypy:\na.py:3:1: error: the word BAD  [bad]\nmypy, in lines this task did not change: 1 problem\n"
+                             "a.py:1:1: error: the word BAD  [bad]\n\nFix them in the code. " + _ONCE)
+    assert len(asked) == 2 and "this task did not change" not in asked[1]
+    assert result.index(_LEFT + "the word BAD") < result.index("[lint] mypy still reports 1 problem(s) after 2 fix attempt(s): a.py: error: the word BAD")
+
+
+def test_an_old_problem_that_has_another_number_is_not_told_again(bench):
+    _, result, asked, _ = _checked_task(bench, _BAD_LINE, _BAD_LINE + "c = 3\n", "a = 0\n" + _BAD_LINE + "c = 3\n")
+    assert len(asked) == 1 and _LEFT + "the word BAD  [bad]" in result and "still reports" not in result
+
+
+def test_problems_behind_a_compile_error_are_told_once(bench):
+    """While the code does not compile, golangci-lint names only that."""
+    old = "package a\nvar BAD = 1\n"
+    bench.write({".golangci.yml": 'version: "2"\n'})
+    whole = _marks(bench, "{0}:{1}:1: {2} (x)", "1 issues:\n")
+    broken = 1, "a.go:3:1: expected declaration (typecheck)\n1 issues:\n"
+    _, result, asked, _ = _checked_task(bench, old, old + "oops\n", old + "var c = 1\n", file="a.go", answer=lambda argv, given: (
+        broken if "oops" in (bench.folder / "a.go").read_text(encoding="utf-8") else whole(["a.go"], given)))
+    assert len(asked) == 2 and asked[0].endswith("Fix them in the code.") and asked[1].endswith(_ONCE) and "Fix them" not in asked[1]
+    assert "[lint] golangci-lint names 1 problem in lines this task did not change: a.go: the word BAD" in result and "still reports" not in result
+
+
+def test_every_problem_of_a_new_file_counts(bench):
+    empty = 1, "a.py:2:1: error: an empty line  [empty]\nFound 1 error in 1 file (checked 1 source file)\n"
+    _, result, asked, _ = _checked_task(bench, None, "a = 1\n\nb = 2\n", answer=lambda argv, given: empty)
+    assert len(asked) == 2 and all(text.endswith("\n\nFix them in the code.") for text in asked)
+    assert "still reports 1 problem(s)" in result and "this task did not change" not in result
+
+
+def test_nothing_is_told_of_a_linter_that_changed_the_file_it_was_asked_about(bench):
+    marks = _marks(bench)
+    _, result, asked, _ = _checked_task(bench, _BAD_LINE, _BAD_LINE + "c = 3\n", answer=lambda argv, given: (
+        bench.write({"a.py": _BAD_LINE + "x = 1\n"}) or marks(argv, given)))
+    assert bench.started and not asked and "[lint]" not in result
+
+
+def test_the_further_rounds_of_a_task_know_what_was_told(bench):
+    agent, result, asked, _ = _checked_task(bench, _BAD_LINE, _BAD_LINE + "c = 3\n")
+    replies = [_call("write_file", path="a.py", content=_BAD_LINE + "c = 4\n"), "Done."]
+    with patch.object(agent, "_call_llm", side_effect=lambda *_a, **_k: replies.pop(0) if replies else "Done."):
+        further = agent.continue_task("the goal command failed")
+        again = agent.keep_fixing()
+    assert not replies and len(_about_linters(agent)) == len(asked) == 1
+    assert all(answer.count(_LEFT + "the word BAD  [bad]") == 1 for answer in (result, further, again))
+
+
+def test_a_line_that_an_earlier_round_of_the_goal_wrote_is_one_the_task_changed(bench):
+    """In the first round the linter could not run."""
+    marks, ready = _marks(bench), []
+    agent, _, asked, _ = _checked_task(bench, "a = 1\n", "a = 1\nBAD = 1\n", answer=lambda argv, given: marks(argv, given) if ready else (2, "mypy: cannot start\n"))
+    ready.append(True)
+    replies = [_call("write_file", path="a.py", content="a = 1\nBAD = 1\nc = 3\n"), "Done."]
+    with patch.object(agent, "_call_llm", side_effect=lambda *_a, **_k: replies.pop(0) if replies else "Done."):
+        result = agent.continue_task("the goal command failed")
+    assert not asked and _about_linters(agent) and all(text.endswith("Fix them in the code.") for text in _about_linters(agent))
+    assert "mypy still reports 1 problem(s)" in result and "this task did not change" not in result
+
+
+def test_two_linters_tell_their_own_problems_in_old_lines(bench):
+    bench.write({".flake8": ""})
+    flake8, mypy = _marks(bench, "{0}:{1}:1: E1 {2}", "1     total files processed\n"), _marks(bench)
+    _, result, asked, _ = _checked_task(bench, _BAD_LINE, _BAD_LINE + "c = 3\n", answer=lambda argv, given: (flake8 if "flake8" in argv else mypy)(argv, given))
+    assert len(asked) == 1 and "(flake8, mypy) reports" in asked[0]
+    assert ("flake8, in lines this task did not change: 1 problem\na.py:1:1: E1 the word BAD  [bad]\n"
+            "mypy, in lines this task did not change: 1 problem\na.py:1:1: error: the word BAD  [bad]\n\n") in asked[0]
+    assert all(f"[lint] {name} names 1 problem in lines this task did not change: a.py: " in result for name in ("flake8", "mypy"))
+
+
+def test_a_problem_that_does_not_count_starts_no_fix_rounds(bench):
+    agent, *_ = _checked_task(bench, _BAD_LINE, _BAD_LINE + "c = 3\n")
+    assert not hasattr(agent._run_state, "fix_started") and not hasattr(agent._run_state, "lint_rounds")
+
+
+def test_without_fix_attempts_an_old_problem_stands_only_in_the_answer(bench):
+    _, result, asked, _ = _checked_task(bench, _BAD_LINE, _BAD_LINE + "c = 3\n", verify_max_retries=0)
+    assert not asked and _LEFT + "the word BAD  [bad]" in result
+
+
+@pytest.mark.parametrize("since", ["nothing", "another text", "gone"])
+def test_an_old_problem_is_named_only_when_the_file_is_as_the_last_look_saw_it(bench, since):
+    """The problems stand in an empty line and behind the first 400,000 characters."""
+    text = "\n" + "x = 1\n" * 80_000 + "BAD = 1\n"
+    kept: dict = {}
+    bench.write({"mypy.ini": "[mypy]\n", "a.py": text})
+    bench.says(1, "a.py:1:1: error: empty  [x]\na.py:80002:1: error: far down  [x]\nFound 2 errors in 1 file (checked 1 source file)\n")
+    bench.lint("a.py", task=(lambda rel: text, kept))
+    if since == "another text":
+        bench.write({"a.py": text + "y = 1\n"})
+    elif since == "gone":
+        (bench.folder / "a.py").unlink()
+    assert predone_checks.untouched_left(bench.folder, kept) == (
+        "\n\n[lint] mypy names 2 problems in lines this task did not change: a.py: error: empty  [x]; a.py: error: far down  [x]" if since == "nothing" else "")
+
+
+@pytest.mark.parametrize("start, now, line, counts", [
+    ("a = 1\nb = 2\n", "a = 0\nb = 2", 2, True), ("a = 1\nb = 2\n", "a = 0\nb = 2\n\n", 3, True),
+    ("a = 1\nb = 2", "a = 0\nb = 2", 2, False), ("a = 1\n\n", "a = 0\n\n", 2, False), ("a = 1\r\nb = 2\r\n", "a = 0\nb = 2\n", 2, False)],
+    ids=["line break taken away", "empty line added", "never had a line break", "old empty line", "other line breaks"])
+def test_the_end_of_a_file_is_a_part_of_its_last_line(bench, start, now, line, counts):
+    bench.write({".flake8": "", "a.py": now})
+    bench.says(1, f"a.py:{line}:1: W1 the end of the file\n1     total files processed\n")
+    run = bench.lint("a.py", task=(lambda rel: start, {}))
+    assert (len(run.findings), [*run.once]) == ((1, []) if counts else (0, ["flake8"]))
+
+
+def test_a_stop_during_a_later_linter_tells_nothing(bench, monkeypatch):
+    stopped: list = []
+    monkeypatch.setattr("localm.plugins.coder.agent.Agent._cancel_check", lambda self: bool(stopped))
+    bench.write({".flake8": ""})
+    marks = _marks(bench, "{0}:{1}:1: E1 {2}", "1     total files processed\n")
+    _, result, asked, told = _checked_task(bench, "a = 1\n", "BAD = 1\n", answer=lambda argv, given: stopped.append(1) or marks(argv, given))
+    assert stopped and "lint: stopped while mypy ran" in told and not asked and "[lint]" not in result
+
+
+def test_what_was_told_is_kept_over_looks_that_compile_errors_cut_short(bench):
+    old, kept = "var BAD = 1\nvar b = 2\n", {}
+    bench.write({".golangci.yml": 'version: "2"\n'})
+    bad, broken = "a.go:{}:1: the word BAD (x)\n", "a.go:3:1: expected declaration (typecheck)\n"
+    runs = []
+    for text, said in ((old + "oops\n", bad.format(1) + broken), (old + "ooops\n", broken), ("var a = 0\n" + old, bad.format(2)), ("var a = 1\n" + old, bad.format(2))):
+        bench.write({"a.go": text})
+        bench.says(1, said + "1 issues:\n")
+        runs.append(bench.lint("a.go", task=(lambda rel: old, kept)))
+    assert [[*run.once] for run in runs] == [["golangci-lint"], [], [], []] and [len(run.findings) for run in runs] == [1, 1, 0, 0]
+    assert "names 1 problem in lines this task did not change: a.go: the word BAD" in predone_checks.untouched_left(bench.folder, kept)
+
+
+@pytest.mark.parametrize("start, now", [("x = '1\r2'\nb = 2\n", "x = '1\r2'\nNEW\nb = 2\n"), ("b = 2\nc = 3\n", "x = '1\r2'\nNEW\nb = 2\nc = 3\n")])
+def test_every_problem_of_a_file_with_a_lone_carriage_return_counts(bench, start, now):
+    """Such a character ends a line for some programs and not for others."""
+    bench.write({".flake8": "", "a.py": now})
+    bench.says(1, "a.py:3:1: E1 in NEW\n1     total files processed\n")
+    run = bench.lint("a.py", task=(lambda rel: start, {}))
+    assert len(run.findings) == 1 and not run.once
