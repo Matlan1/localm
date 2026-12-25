@@ -236,6 +236,9 @@ class CompletionRequest(SamplingFields):
     # A request-level cap is >= 1, or 0 for "no request cap" (read as omitted:
     # the configured default applies). A negative value is refused.
     max_tokens: Optional[int] = Field(None, ge=1)
+    # True: without a cap in the request the reply has none, whatever the configured
+    # default. It ends when the model stops or its context is full.
+    no_reply_limit: bool = False
 
     @field_validator("max_tokens", mode="before")
     @classmethod
@@ -301,6 +304,8 @@ class ChatRequest(SamplingFields):
     max_tokens: Optional[int] = Field(None, ge=1)
     # The current OpenAI name for max_tokens.
     max_completion_tokens: Optional[int] = Field(None, ge=1)
+    # As on CompletionRequest.
+    no_reply_limit: bool = False
 
     @field_validator("max_tokens", "max_completion_tokens", mode="before")
     @classmethod

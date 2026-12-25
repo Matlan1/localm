@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from localm.audit import SessionMode
+from tests._coder_agent import hold_the_real_agent
 
 
 @pytest.fixture
@@ -60,6 +61,7 @@ def _capture_agent(monkeypatch) -> tuple:
 
     monkeypatch.setattr(runner, "_coder_backend", lambda job: object())
     import localm.plugins.coder.agent as agent_mod
+    hold_the_real_agent()
     monkeypatch.setattr(agent_mod, "Agent", _FakeAgent)
     return runner, captured
 
@@ -92,15 +94,15 @@ def test_without_a_project_pin_the_coder_mode_applies(home, tmp_path, monkeypatc
     assert captured["mode"] == SessionMode.FULL
 
 
-def test_an_unreadable_project_config_runs_the_job_in_privacy(home, tmp_path,
-                                                              monkeypatch):
+def test_an_unreadable_project_config_refuses_the_job(home, tmp_path, monkeypatch):
     _write_config(home, coder_mode="full")
     proj = _project(tmp_path, 'mode = "privacy\n')
     runner, captured = _capture_agent(monkeypatch)
 
-    assert _run(runner, proj)["status"] == "ok"
+    result = _run(runner, proj)
 
-    assert captured["mode"] == SessionMode.PRIVACY
+    assert result["status"] == "error" and "could not be read" in result["error"]
+    assert not captured
 
 
 def test_localm_mode_still_outranks_the_project_pin(home, tmp_path, monkeypatch):
@@ -114,8 +116,7 @@ def test_localm_mode_still_outranks_the_project_pin(home, tmp_path, monkeypatch)
     assert captured["mode"] == SessionMode.PRIVACY
 
 
-def test_a_project_dir_that_cannot_be_searched_runs_the_job_in_privacy(
-        home, tmp_path, monkeypatch, caplog):
+def test_a_project_dir_that_cannot_be_searched_refuses_the_job(home, tmp_path, monkeypatch):
     _write_config(home, coder_mode="full")
     proj = _project(tmp_path, 'mode = "log"\n')
     real_is_file = Path.is_file
@@ -128,11 +129,10 @@ def test_a_project_dir_that_cannot_be_searched_runs_the_job_in_privacy(
     monkeypatch.setattr(Path, "is_file", _is_file)
     runner, captured = _capture_agent(monkeypatch)
 
-    with caplog.at_level("WARNING"):
-        assert _run(runner, proj)["status"] == "ok"
+    result = _run(runner, proj)
 
-    assert captured["mode"] == SessionMode.PRIVACY
-    assert any("privacy mode" in r.getMessage() for r in caplog.records)
+    assert result["status"] == "error" and "could not be read" in result["error"]
+    assert not captured
 
 
 @pytest.mark.parametrize("global_cfg, pin, expected", [

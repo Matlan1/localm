@@ -610,6 +610,8 @@ def _handle_command(raw: str, agent: Agent) -> bool:
                     had_goal, had_typed = agent.goal_cmd, agent.typed_verify
                     agent.set_cwd(new_dir)
                     print_info(f"Working directory: {new_dir}")
+                    for note in agent.demand_notes:
+                        print_info(note)
                     if had_goal is not None and agent.goal_cmd is None:
                         print_info("Goal mode off: the folder changed. Set it again with /goal.")
                     from .hooks_cli import resolve_hook_trust

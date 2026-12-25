@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from pathlib import PurePath
+from pathlib import Path, PurePath
 from typing import Optional, Union
 
 from . import languages
@@ -79,7 +79,7 @@ _GRADLE_BUILDS = (r"(?:compile|javaPreCompile|process|assemble|install|uninstall
                   r"(?!Test$|\w*ScreenshotTest$)[A-Z]\w*"
                   r"|(?:pmd|checkstyle|spotbugs|detekt|lint|ktlint|hilt|kapt|ksp)[A-Z]\w*"
                   r"|test(?:Classes|Fixtures\w*)|\w*(?:Classes|Jar|Resources|Metadata)")
-_GRADLE_NAME = rf"(?!(?:{_GRADLE_BUILDS})$)(?:test|test[A-Z]\w*UnitTest|\w*[a-z0-9]Test)"
+_GRADLE_NAME = rf"(?!(?:{_GRADLE_BUILDS})$)(?:test|allTests|test[A-Z]\w*UnitTest|\w*[a-z0-9]Test)"
 _GRADLE_TEST = re.compile(rf"^(?:[\w.:-]*:)?{_GRADLE_NAME}$")
 
 
@@ -204,13 +204,65 @@ def _gradle(text: str) -> tuple[str, str]:
     # Android's plain "test" task only starts the test<Variant>UnitTest tasks of its project.
     android = {project for project, name, _ in tasks if re.fullmatch(r"test\w+UnitTest", name)}
     tasks = [t for t in tasks if "test" in t[1].lower() and not re.fullmatch(_GRADLE_BUILDS, t[1])
-             and not (t[1] == "test" and t[0] in android)]
+             and not (t[1] == "test" and t[0] in android) and t[1] != "allTests"]
     busy = [name for _, name, state in tasks if state not in ("NO-SOURCE", "SKIPPED")]
     if any(re.fullmatch(_GRADLE_NAME, name) for name in busy):
         return RAN, ""
     if tasks and not busy:
         return NONE, "Gradle found no test sources, or its test task is switched off"
     return UNREAD, ""
+
+
+_GRADLE_SUITE = re.compile(r'<testsuite [^>]*?\btests="(\d+)" skipped="(\d+)"')
+
+
+def _result_folders(cwd: Path, task: str) -> list[Path]:
+    """The ``test-results/<task>/binary`` folders up to six folders below *cwd*."""
+    found = []
+    for top, folders, _ in os.walk(cwd):
+        if os.path.basename(top) == "test-results" and task in folders and os.path.isdir(os.path.join(top, task, "binary")):
+            found.append(Path(top, task, "binary"))
+        deep = len(Path(top).relative_to(cwd).parts) >= 6
+        folders[:] = [] if deep else [name for name in folders if name not in (".git", "node_modules", "src")]
+    return found
+
+
+def _gradle_reports(text: str, cwd: Path, named: bool) -> tuple[str, str]:
+    """:func:`_read_reports`, and ``unsure`` when a report is gone or cannot be opened."""
+    try:
+        return _read_reports(text, cwd, named)
+    except OSError:
+        return UNSURE, "Gradle shows no report of the tests"
+
+
+def _read_reports(text: str, cwd: Path, named: bool) -> tuple[str, str]:
+    """What the reports of the test tasks in *text* say, which Gradle itself does not print: ``ran``, ``none`` when no
+    test ran, ``unsure`` without reports. A report older than the last run of its task is not read. *named* is True when
+    the run was limited to some tests."""
+    from .testrunners import gradle_projects
+    folders = {project: folder for folder, project in (gradle_projects(cwd) or {}).items()}
+    counts, there = [], False
+    for project, name in re.findall(r"^> Task (:(?:[^\n:]*:)*)(\w+)(?: UP-TO-DATE| FROM-CACHE)?[ \t]*$", text, re.M):
+        if not re.fullmatch(_GRADLE_NAME, name) or name == "allTests":
+            continue
+        module = cwd / (folders.get(project[:-1]) or project.strip(":").replace(":", "/"))
+        runs = [run for deep in ("*", "*/*") for run in module.glob(f"{deep}/test-results/{name}/binary") if any(run.iterdir())]
+        runs = runs or [run for run in _result_folders(cwd, name) if any(run.iterdir()) and (       # a build folder elsewhere
+            module == cwd or module.name in (cwd.name, *run.relative_to(cwd).parts))]
+        if not runs and not re.fullmatch(r"test|jvmTest|test\w+UnitTest", name):        # its reports lie elsewhere
+            return RAN, ""
+        there = there or bool(runs)
+        for run in runs:
+            began = min(file.stat().st_mtime for file in run.iterdir())
+            for file in run.parent.glob("*.xml"):
+                if file.stat().st_mtime >= began - 2:
+                    with file.open(encoding="utf-8", errors="replace") as report:
+                        counts += [tuple(map(int, found)) for found in _GRADLE_SUITE.findall(report.read(4000))[:1]]
+    if any(tests > skipped for tests, skipped in counts):
+        return RAN, ""
+    if counts:
+        return NONE, SKIPPED
+    return (NONE, "Gradle found no test that matches") if there and named else (UNSURE, "Gradle shows no report of the tests")
 
 
 # "Failed!  - Failed: 1, Passed: 1, Skipped: 0, Total: 2, Duration: 6 ms - x.dll", in the language of the tool.
@@ -399,10 +451,14 @@ def _make(text: str) -> tuple[str, str]:
     return said
 
 
-def read_run(command: Union[list, tuple, str], output: str) -> tuple[str, str]:
+# node's line for a test that passed; a file in which no test matched has one too.
+_NODE_PASSED = re.compile(r"^\s*(?:\u2714|ok \d+ -) (.+?)(?: \([\d.]+ms\))?$", re.M)
+
+
+def read_run(command: Union[list, tuple, str], output: str, cwd: Optional[Path] = None) -> tuple[str, str]:
     """:func:`read_tests` for *command*, an argument list or a typed command line
-    that ended with exit code 0; ``unsure`` too when an option of make takes the
-    meaning from its exit code."""
+    that ended with exit code 0 in the folder *cwd*; ``unsure`` too when an option of
+    make takes the meaning from its exit code."""
     from .testcalls import _MAKES, _WORD, _name, _split, all_skipped, started
     command = started(command)
     program = test_program(command)
@@ -410,6 +466,11 @@ def read_run(command: Union[list, tuple, str], output: str) -> tuple[str, str]:
     text = _ANSI.sub("", (output or "").replace("\r\n", "\n"))
     if program is None and (_JS_NONE.search(text) and _js(text)[0] == NONE or _ALL_SKIPPED.search(text) and all_skipped(text)):
         return NONE, SKIPPED if all_skipped(text) else _js(text)[1]
+    if state in (RAN, UNREAD) and "--test-name-pattern" in str(command) and (names := _NODE_PASSED.findall(text)) and all(
+            re.fullmatch(r"\S+\.[mc]?[jt]sx?", name) for name in names):
+        return NONE, "node found no test that matches"
+    if state == RAN and program == "gradle" and cwd is not None:
+        return _gradle_reports(text, cwd, "--tests" in str(command))
     words = ([str(a) for a in command] if isinstance(command, (list, tuple))
              else _WORD.findall(_split(command)[0][-1]))
     if state not in (RAN, UNREAD) or not words or _name(words[0]) not in _MAKES - {"just"}:
@@ -440,14 +501,60 @@ _NOT_BUILT = {
 }
 # A part of a command line that only enters a folder or sets a variable.
 _ENTERS_ONLY = re.compile(r"[\s(]*(?:cd|pushd|export|set)\s")
+_GRADLE_NO_MATCH = re.compile(r"^(Execution failed for task .*)\n> No tests found for given includes", re.M)
 _NO_MATCH = re.compile(r"No tests matching pattern .* were executed|^> No tests found for given includes"
                        r"|^> There are test sources present and .* did not discover any tests|^Test run summary: Zero tests ran", re.M)
 
 
-def read_failed(command: Union[list, tuple, str], output: str) -> tuple[str, str]:
+# How pytest and Meson say that a test they were asked for is not there; they then run none.
+_NOT_THERE = re.compile(r"^ERROR: (?:not found:|file or directory not found:|found no collectors for) (.+)$|^ERROR: (.+) test name does not match any test$", re.M)
+
+
+def not_there(output: str, names: list[str]) -> list[str]:
+    """Those of the tests *names* the *output* says are not there, each compared as a whole name."""
+    said = [re.sub(r"\[([][*?])\]", r"\1", (one or two).replace("\\", "/").removeprefix("*:")) for one, two in _NOT_THERE.findall(output)]
+    def is_it(text: str, name: str) -> bool:         # with its folder, or without the suite meson prints before it
+        return name == text or text.endswith(f"/{name}") or name.endswith((f" - {text}", f":{text}"))
+    return [name for name in names if any(is_it(text, name.replace("\\", "/")) for text in said)]
+
+
+def _asked_as(shown: str) -> set[str]:
+    """The whole names by which the test that a run shows as *shown* can be asked for."""
+    if re.match(r"[^:]*\.py::", shown):                        # pytest: without its values, its file, its class
+        parts = re.sub(r"\[.*\]$", "", shown).split("::")
+        return {shown, parts[-1], shown.split("::")[-1], *("::".join(parts[:end]) for end in range(1, len(parts) + 1))}
+    if "::" in shown:                                          # cargo: without its modules
+        return {shown, shown.rpartition("::")[2]}
+    if inside := re.match(r"(\w+) \(([\w.]+)\)", shown):        # unittest
+        test, owner = inside.groups()
+        return {shown, test, owner.removesuffix(f".{test}"), f"{owner.removesuffix(f'.{test}')}.{test}"}
+    valued = re.match(r"([\w.+`<>]+) ?\(|([A-Z]\w*) > ", shown)             # .NET: without its values, Gradle: its class
+    return {shown, valued.group(1) or valued.group(2)} if valued else {shown}
+
+
+def _in_groups(output: str) -> set[str]:
+    """The names of the tests with a check mark in *output*, behind the indented names of the groups (mocha) they stand below."""
+    above, names = [], set()
+    for line in _ANSI.sub("", output).splitlines():
+        if found := re.match(r"( +)(\u2714 )?(\S.*?)(?: \([\d.]+ms\))?$", line):
+            above = [one for one in above if one[0] < len(found[1])] + [(len(found[1]), found[3])]
+            names |= {" ".join(text for _, text in above)} if found[2] else set()
+    return names
+
+
+def not_shown(output: str, names: list[str]) -> list[str]:
+    """Those of the tests *names* that the *output* of a green run, which names each test that passed, does not name."""
+    from .shown_tests import shown_tests
+    listed = shown_tests(output)
+    said = {form for one in (*listed.passed, *listed.skipped) for form in _asked_as(one)} | _in_groups(output) if listed.passed else set()
+    return [name for name in names if said and not {name, re.sub(r"\s", "_", name)} & said and not re.fullmatch(r"\S+\.[mc]?[jt]sx?", name)]
+
+
+def read_failed(command: Union[list, tuple, str], output: str, cwd: Optional[Path] = None) -> tuple[str, str]:
     """``(state, reason)`` of the *output* of *command*, which ended with an exit
-    code other than 0: ``not built`` when the code or a part of it does not
-    compile, ``none`` when no test ran, ``("", "")`` for any other failure, and
+    code other than 0 in the folder *cwd*: ``not built`` when the code or a part of it does not
+    compile, ``none`` when no test ran, ``ran`` when the chosen tests of a Gradle build passed and only its other modules
+    have none of them, ``("", "")`` for any other failure, and
     when another program stands before the test run in a command line."""
     from .testcalls import _split, started
     if isinstance(command, str) and not all(map(_ENTERS_ONLY.match, _split(command)[0][:-1])):
@@ -459,6 +566,10 @@ def read_failed(command: Union[list, tuple, str], output: str) -> tuple[str, str
         return NONE, "the test script found no tests"
     if program == "deno" and re.search(r"^error: No test modules found", text, re.M):
         return NONE, "deno found no test files"
+    if program in (None, "meson") and _NOT_THERE.search(text):
+        return NONE, "no test matches"
+    if program == "gradle" and cwd is not None and _GRADLE_NO_MATCH.findall(text) == re.findall(r"^Execution failed for task .*$", text, re.M) != []:
+        return NONE if (state := _gradle_reports(text, cwd, True)[0]) != RAN else state, "no test matches" if state != RAN else ""
     if program not in _NOT_BUILT:
         return "", ""
     broken, tested, failed = _NOT_BUILT[program]

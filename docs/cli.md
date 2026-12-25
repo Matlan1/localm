@@ -333,6 +333,7 @@ localm pull civitai:135867                       # a CivitAI version
 | `--redownload` | Downloads again and replaces the file once the new one is complete | |
 | `--store copy`, `--store move` | For a path on your disk: copies or moves it into the models folder | stays in place |
 | `--keep-anyway` | Keeps a model in which the [scan](#localm-scan) found something, without asking | asks |
+| `--legacy-formats` | CivitAI: also downloads a file in an [old format](managing-models.md#civitai) that can contain code | refused |
 | `--list-interrupted` | Lists downloads that stopped early | |
 | `--resume [ID]` | Continues one of them | the only one, or asks |
 | `--delete-interrupted ID` | Deletes its data | |
@@ -712,7 +713,7 @@ localm video "waves rolling in at dusk" --image beach.png -d 5
 |---|---|---|
 | `-o`, `--out FILE` | The MP4 file to write | `video_DATE_TIME.mp4` here |
 | `-d`, `--duration SECONDS` | 0.1 to 20 | 5 |
-| `--fps N` | Frames per second | 24 |
+| `--fps N` | Frames per second | the model's or the workflow's own |
 | `--width N`, `--height N` | Size in multiples of 16 | the model's own |
 | `--negative TEXT` | What to avoid | blur, watermarks and similar |
 | `--image FILE` | First frame | |
@@ -897,6 +898,7 @@ Options of `add`:
 | `--cwd FOLDER` | Project folder of a coding job | |
 | `--scope GLOB` | Limits a coding job's file tools to matching paths | the whole project |
 | `--allow-shell` | Lets a coding job run commands | |
+| `--allow-web` | With `--allow-shell`: the job uses the web without asking and goes on working after it has read a page. See the [warning](jobs.md#coding-jobs). | |
 | `--rag` | Re-syncs a Knowledge collection. Needs `--collection`. | |
 | `--collection NAME` | The collection for `--rag` | |
 | `--memory` | Collects facts from recent chats into the memory | |

@@ -18,6 +18,7 @@ import time
 import pytest
 
 from localm import scopes as S
+from tests._coder_agent import hold_the_real_agent
 
 # The privileged opt-in flag for the full shell-capable coder, as a named
 # constant so the test never spells the literal that the subprocess-shell linter
@@ -63,6 +64,7 @@ def _fake_agent_capture(monkeypatch):
 
     monkeypatch.setattr(runner, "_coder_backend", lambda job: object())
     import localm.plugins.coder.agent as agent_mod
+    hold_the_real_agent()
     monkeypatch.setattr(agent_mod, "Agent", _FakeAgent)
     return runner, captured
 

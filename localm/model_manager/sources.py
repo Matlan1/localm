@@ -22,7 +22,8 @@ class ResolvedDownload:
     destination (HF's current layout); a source that routes into the
     ComfyUI-subfoldered tree (CivitAI) sets it to a managed_comfy.py
     _MODEL_FOLDER_TYPES name. *file_id* is the provider's own id for the
-    picked file, when it has one."""
+    picked file, when it has one. *legacy* says that the provider lists it in a format
+    outside ``CIVITAI_SAFE_FORMATS``."""
 
     url: str
     filename: str
@@ -32,6 +33,7 @@ class ResolvedDownload:
     sha256: Optional[str] = None
     comfy_subfolder: Optional[str] = None
     file_id: Optional[str] = None
+    legacy: bool = False
 
 
 @runtime_checkable
@@ -255,12 +257,18 @@ def civitai_search(query: str = "", *, limit: int = 20,
             "next_cursor": (data.get("metadata") or {}).get("nextCursor")}
 
 
+class LegacyFormatRefused(CivitAIError):
+    """The file is in a format outside ``CIVITAI_SAFE_FORMATS`` and was not asked for as
+    such."""
+
+
 def civitai_list_files(version_id: object, *,
                         include_legacy_formats: bool = False,
                         api_key: Optional[str] = None) -> list[dict]:
     """The downloadable files for one CivitAI model VERSION id, each still
     carrying its own hashes/scan-status/format fields for display. Defaults to
-    CIVITAI_SAFE_FORMATS only; include_legacy_formats=True also returns
+    CIVITAI_SAFE_FORMATS only, and says in ``legacy`` whether a file is in another one;
+    include_legacy_formats=True also returns
     PickleTensor/Other/unset-format files. *api_key* as in
     :func:`civitai_search`."""
     api_key = _saved_civitai_key() if api_key is None else api_key
@@ -272,7 +280,7 @@ def civitai_list_files(version_id: object, *,
         fmt = (f.get("metadata") or {}).get("format")
         if not include_legacy_formats and fmt not in CIVITAI_SAFE_FORMATS:
             continue
-        out.append(f)
+        out.append({**f, "legacy": fmt not in CIVITAI_SAFE_FORMATS})
     return out
 
 
@@ -365,10 +373,9 @@ class CivitAISource:
             raise CivitAIError(f"No matching file on CivitAI version {version_id}.")
         fmt = (picked.get("metadata") or {}).get("format")
         if not include_legacy_formats and fmt not in CIVITAI_SAFE_FORMATS:
-            raise CivitAIError(
-                f"{picked.get('name', '(unnamed file)')} is a legacy "
-                f"({fmt or 'unknown'}) format - pass include_legacy_formats=True "
-                "to download it anyway.")
+            raise LegacyFormatRefused(
+                f"{picked.get('name', '(unnamed file)')} is in an older format "
+                f"({fmt or 'unknown'}) that can run code when it is loaded.")
 
         download_url = picked.get("downloadUrl")
         if not download_url:
@@ -387,6 +394,7 @@ class CivitAISource:
             sha256=sha256,
             comfy_subfolder=subfolder,
             file_id=str(picked_id) if picked_id is not None else None,
+            legacy=fmt not in CIVITAI_SAFE_FORMATS,
         )
 
 

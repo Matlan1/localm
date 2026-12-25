@@ -35,6 +35,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from localm import scopes as S
+from tests._coder_agent import hold_the_real_agent
 
 JOBS = "jobs"
 OPT_IN = True
@@ -97,6 +98,7 @@ def _fake_agent_capture(monkeypatch):
 
     monkeypatch.setattr(runner, "_coder_backend", lambda job: object())
     import localm.plugins.coder.agent as agent_mod
+    hold_the_real_agent()
     monkeypatch.setattr(agent_mod, "Agent", _FakeAgent)
     return runner, captured
 

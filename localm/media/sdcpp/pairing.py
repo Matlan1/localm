@@ -773,8 +773,7 @@ def preview(media: str, model_name: str, explicit: Optional[dict] = None,
     ``needs`` lists the slots the family needs and ``optional`` the ones it
     can use; ``capabilities`` is
     ``families.capabilities`` of the model (None until it is read);
-    ``defaults`` is ``{"steps", "cfg_scale",
-    "width", "height"}`` the family works with, or None; ``hires`` is
+    ``defaults`` is ``families.Defaults.shown`` of what the model works with, or None; ``hires`` is
     ``sampling.suggested_hires`` for the native size in ``defaults`` (the
     unknown-size suggestion without one); ``error`` is a
     user-facing reason it cannot run, or None. *recommended* maps a curated
@@ -795,9 +794,7 @@ def preview(media: str, model_name: str, explicit: Optional[dict] = None,
                    needs=[r.slot for r in families.requirements(info) if r.required],
                    optional=[r.slot for r in families.requirements(info) if not r.required],
                    capabilities=families.capabilities(info),
-                   defaults=None if dflt is None else {
-                       "steps": dflt.steps, "cfg_scale": dflt.cfg_scale,
-                       "width": dflt.width, "height": dflt.height})
+                   defaults=None if dflt is None else dflt.shown())
         chosen = {}
         for slot, name in (explicit or {}).items():
             if name:

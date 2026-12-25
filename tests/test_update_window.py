@@ -293,7 +293,7 @@ def test_a_question_nobody_answers_is_cancelled_at_its_deadline(tmp_path):
                     "Nobody answered within 1 s: Cancel."]
     shown.end("The update to 2 was not started.")
     sent = _sent(log)
-    assert sent[0] == {"ask": "x.dll is held by editor (pid 9).", "closing": "cancel"}
+    assert sent[0] == {"ask": "x.dll is held by editor.", "closing": "cancel"}
     assert sent[1] == {"unask": "Nobody answered within 1 s: Cancel."}
     assert sent[-1] == {"end": "The update to 2 was not started."}
 
@@ -337,7 +337,7 @@ def test_the_put_back_question_cannot_be_answered_by_closing_the_window(tmp_path
     log = tmp_path / "window.log"
     update = applier.Applier.__new__(applier.Applier)
     update.lines, update.window, update.ask_back = ["Replacing..."], None, None
-    update.root, update.h = tmp_path, {"old": "1"}
+    update.root, update.id, update.h = tmp_path, ID, {"old": "1"}
     update.show_window(_fake(tmp_path / "w.py", log, ["cancel", "again"]))
     assert update.window is not None
     assert update._held("x.dll is held") is False
@@ -345,7 +345,7 @@ def test_the_put_back_question_cannot_be_answered_by_closing_the_window(tmp_path
     update.close_window("Done.")
     asks = [m for m in _sent(log) if "ask" in m]
     assert [m["closing"] for m in asks] == ["cancel", None], asks
-    assert "Cancel leaves localm 1 not put back completely" in asks[1]["ask"]
+    assert "Cancel leaves LocaLM 1 not put back completely" in asks[1]["ask"]
     with allow_window():
         root = _tk_root()
         answers: list = []
@@ -381,9 +381,9 @@ def test_a_server_update_asks_in_its_window_about_a_process_in_the_way(update, t
         assert log.is_file(), err
         sent = _sent(log)
         asks = [m["ask"] for m in sent if "ask" in m]
-        assert len(asks) == 2 and all("nobody agreed to end" in a for a in asks), sent
+        assert len(asks) == 2 and all(a.startswith("LocaLM is still open: ") for a in asks), sent
         # The outcome once, as the window's heading; the lines say what led to it.
-        note = update.result()["note"]
+        note = window.worded(update.result()["note"])
         assert sent[-1] == {"end": note} and "was not started" in note
         assert note not in [m.get("say") for m in sent], sent
     finally:
@@ -437,11 +437,12 @@ def test_the_applier_asks_for_the_going_back_window_only_for_a_downgrade(monkeyp
     import types
     asked: list = []
     monkeypatch.setattr(window.Window, "start",
-                        classmethod(lambda cls, say, program=None, show_s=0, back=False:
+                        classmethod(lambda cls, say, program=None, show_s=0, back=False, preparing=False:
                                     asked.append(back)))
     handoff = {"downgrade": True} if downgrade else {}
     from typing import cast
-    stand_in = cast(applier.Applier, types.SimpleNamespace(h=handoff, lines=[], window=None))
+    stand_in = cast(applier.Applier, types.SimpleNamespace(h=handoff, lines=[], window=None,
+                                                          _prepared=lambda: True))
     applier.Applier.show_window(stand_in)
     assert asked == [downgrade]
 
@@ -459,3 +460,219 @@ def test_a_window_left_open_says_which_way_the_update_went(downgrade, ended):
                                                            close_window=closed.append))
     applier.Applier.end_window(stand_in)
     assert closed == [ended]
+
+
+def test_the_window_can_be_closed_only_while_the_update_is_prepared():
+    """While preparing the window heads so, says it can be closed and closing it asks to
+    stop; afterwards it is headed as the update again and closing does nothing."""
+    with allow_window():
+        root = _tk_root()
+        answers: list = []
+        shown = window_tk.UpdateWindow(root, answers.append, heading=window.GOING_BACK)
+        shown.stop_allowed(True)
+        assert shown.heading.cget("text") == window.PREPARING_BACK
+        assert shown.hint.winfo_manager() == "pack" and shown.hint.cget("text") == window.STOP_HINT
+        shown.stop_allowed(False)
+        assert answers == [window.KEPT] and shown.heading.cget("text") == window.GOING_BACK
+        assert shown.hint.winfo_manager() == ""
+        shown._close_pressed()
+        assert answers == [window.KEPT]
+        shown.stop_allowed(True)
+        shown._close_pressed()
+        shown._close_pressed()
+        assert answers == [window.KEPT, window.STOP]
+        assert shown.heading.cget("text") == window.STOPPING
+        shown.stop_allowed(False)
+        assert answers == [window.KEPT, window.STOP, window.KEPT]
+        assert shown.heading.cget("text") == window.STOPPING
+        shown.close()
+
+
+def test_the_window_program_says_it_will_stop_no_more(tmp_path):
+    """The real program over its pipes: ending the stoppable time is answered at once."""
+    stand_in = tmp_path / "withdrawn.py"
+    stand_in.write_text(_WITHDRAWN.replace("PROGRAM", repr(str(window.PROGRAM))),
+                        encoding="utf-8")
+    said: list = []
+    shown = window.Window.start(said.append, stand_in)
+    if shown is None:
+        pytest.skip(f"no window can be made here: {said}")
+    shown.stoppable(True)
+    begun = time.monotonic()
+    shown.stoppable(False, wait_s=20.0)
+    assert time.monotonic() - begun < 10
+    assert not shown.stopped.is_set()
+    shown.end("Done.")
+
+
+def test_a_window_that_does_not_say_it_will_stop_no_more_is_ended(tmp_path):
+    """A window that stays silent could still show a stop the update no longer hears."""
+    said: list = []
+    shown = window.Window.start(said.append, _fake(tmp_path / "w.py", tmp_path / "w.log", []))
+    assert shown is not None, said
+    shown.stoppable(False, wait_s=1.0)
+    assert shown.proc.wait(timeout=10) is not None
+    shown.end("Done.")
+
+
+#: Lines of real updates and what the window says for them; None: nothing.
+_LINES = [
+    ("Ending what localm 0.3.6 left running (pid 8320, 10228)...", "Closing LocaLM 0.3.6..."),
+    ("Waiting until localm 0.3.6 has stopped...", "Closing LocaLM 0.3.6..."),
+    ("Ending chat (pid 7), coder (pid 9)...", "Closing chat, coder..."),
+    ("Fetching Python packages: anyio 4.16.0, av 19.1.0 and 30 more ...", "Fetching 32 Python packages..."),
+    ("INFO    localm: localm: memory priority very low (read back 1)", None),
+    ("WARNING localm.browser.provision: playwright install --dry-run exited with 1:", None),
+    ("it is read as is and not rewritten.", None),
+    ("Downloading the uv 0.13.17 installer ...", None),
+    ("everything's installed!", None),
+    (r"D:\a\trial\LocaLM\.localm-update\ca722789f9be\uv\new ...", None),
+    ("Downloading https://github.com/ggml-org/llama.cpp/releases/download/b1/x.zip", None),
+    ("OK - cpu runtime loads on this machine.", None),
+    ("Replacing the uv inside localm by uv 0.13.17...", None),
+    ("Replacing the files of localm 0.3.6 by those of 0.3.8...",
+     "Replacing the files of LocaLM 0.3.6 by those of 0.3.8..."),
+    ("Replacing the cpu runtime...", "Replacing the cpu runtime..."),
+    ("Checking that localm 0.3.8 starts...", "Checking that LocaLM 0.3.8 starts..."),
+    ("Waiting until localm 0.3.8 answers...", "Waiting until LocaLM 0.3.8 answers..."),
+    ("Fetching ComfyUI 0123456789ab (from ba9876543210) from a/b ...", "Fetching ComfyUI..."),
+]
+
+
+def _shown_by(log, *lines) -> list:
+    shown = window.Window.start(lambda _t: None, _fake(log.with_suffix(".py"), log, []))
+    assert shown is not None
+    for line in lines:
+        shown.say(line)
+    shown.end("Done.")
+    return _sent(log)[:-1]
+
+
+def test_the_window_says_only_what_a_person_needs(tmp_path):
+    for n, (line, said) in enumerate(_LINES):
+        got = _shown_by(tmp_path / f"{n}.log", line)
+        assert [m.get("say") or m.get("count") for m in got] == ([said] if said else []), line
+
+
+def test_a_download_is_one_line_that_counts_up(tmp_path):
+    got = _shown_by(tmp_path / "w.log", "Fetching the cpu runtime b13683...", "    0%  (26 MB)",
+                    "   45%  (26 MB)", "  100%  (26 MB)", "Downloading sd.cpp: 10% of 40 MB")
+    assert got == [{"count": "Downloading the cpu runtime..."},
+                   {"count": "Downloading the cpu runtime: 0% of 26 MB"},
+                   {"count": "Downloading the cpu runtime: 45% of 26 MB"},
+                   {"count": "Downloading the cpu runtime: 100% of 26 MB"},
+                   {"count": "Downloading sd.cpp: 10% of 40 MB"}]
+    with allow_window():
+        root = _tk_root()
+        real = window_tk.UpdateWindow(root, lambda _a: None)
+        real.say("Closing LocaLM 0.3.6...")
+        real.count("Downloading: 0%")
+        real.count("Downloading: 45%")
+        real.say("Replacing the cpu runtime...")
+        real.count("Downloading: 1%")
+        assert real.lines() == ["Closing LocaLM 0.3.6...", "Downloading: 45%",
+                                "Replacing the cpu runtime...", "Downloading: 1%"]
+        real.close()
+
+
+def test_the_window_words_questions_and_outcomes_for_a_person():
+    question = ("these processes of localm run and nobody agreed to end them: chat (pid 4312). "
+                "Close them, then try again; cancel leaves localm 0.3.7b3 as it is.")
+    assert window.worded(question) == (
+        "LocaLM is still open: chat. Close it, then press Try again. Cancel leaves LocaLM "
+        "0.3.7b3 as it is.")
+    assert window.worded("The update to 0.3.8 was not started: these processes of localm run and "
+                         "nobody agreed to end them: chat (pid 4312)") == (
+        "The update to 0.3.8 was not started: LocaLM is still open: chat")
+    note = r"1 file(s) that were your own (localm/updater.py) are in \\?\D:\x\.localm-update\kept."
+    assert window.worded(note) == (
+        r"1 file(s) that were your own (localm/updater.py) are in D:\x\.localm-update\kept.")
+    assert window.worded("Updated to localm 0.3.8.") == "Updated to LocaLM 0.3.8."
+
+
+def test_the_window_opens_headed_as_preparing(tmp_path):
+    out = tmp_path / "heading.txt"
+    stand_in = tmp_path / "withdrawn.py"
+    stand_in.write_text(_HEADING.replace("PROGRAM", repr(str(window.PROGRAM))).replace("OUT", repr(str(out)))
+                        .replace("        with open(", "        self.root.after(500, lambda: open(")
+                        .replace(', "w", encoding="utf-8") as f:\n            f.write(self.heading.cget("text"))',
+                                 ', "w", encoding="utf-8").write(self.heading.cget("text")))'), encoding="utf-8")
+    said: list = []
+    shown = window.Window.start(said.append, stand_in, preparing=True)
+    if shown is None:
+        pytest.skip(f"no window can be made here: {said}")
+    time.sleep(2)
+    shown.end("Done.")
+    assert out.read_text(encoding="utf-8") == window.PREPARING
+
+
+#: The files whose sentences an update says, and the calls that say them.
+_SOURCES = ("update_mechanism/applier.py", "update_mechanism/steps_update.py",
+            "update_mechanism/steps_packages.py", "cli/update_prepare.py", "updater_components.py",
+            "media/managed_comfy_update.py", "browser/provision.py", "media/sdcpp/runtime.py",
+            "media/koboldcpp/runtime.py")
+#: The sentences the window leaves to the log, each value written as 7.
+_LOG_ONLY = {
+    "The update cannot be made: 7",
+    "Press Ctrl+C to stop the update; nothing has been changed yet.",
+    "What the server of localm 7 restarted into could not be ended: 7",
+    "Replacing the uv inside localm by uv 7...",
+    "Stopping the managed ComfyUI (pid 7)...",
+    "Moving custom node 7 to 7 (from 7) ...",
+    "Already at the pinned ComfyUI (7); re-verifying patches ...",
+    "patch 7: 7 (7)",
+    "Reinstalling ComfyUI requirements into the managed venv ...",
+    "The 7 is ready (7): 7",
+    "The 7 runtime did not work here (7); 7.",
+    "7. Until then localm uses the installed 7 runtime.",
+    "Testing the 7 (7)...",
+    "The native image and video runtime is damaged (missing or incomplete: 7); localm downloads it again.",
+    "Installing the 7 (stable-diffusion.cpp 7, 7): 7",
+    "The 7 runtime could not be downloaded (7); using the installed 7 runtime.",
+    "Native music runtime ready (KoboldCpp 7, 7 build)",
+    "Installing the native music runtime (KoboldCpp 7, 7 build, 7 MB)",
+    "Unpacking the native music runtime...",
+}
+
+
+def _written(node) -> str:
+    """The sentence of the source *node*, each value as 7; "" when it is not written there."""
+    import ast
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(_written(part) if isinstance(part, ast.Constant) else "7" for part in node.values)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        return (_written(node.left) or "7") + (_written(node.right) or "7")
+    return ""
+
+
+def _sentences() -> set:
+    import ast
+    found = set()
+    for name in _SOURCES:
+        for node in ast.walk(ast.parse((REPO / "localm" / name).read_text(encoding="utf-8"))):
+            if not (isinstance(node, ast.Call) and node.args):
+                continue
+            call = node.func
+            said = call.id if isinstance(call, ast.Name) else (
+                call.attr if isinstance(call, ast.Attribute) and isinstance(call.value, ast.Name)
+                and call.value.id == "self" else "")
+            if said in ("say", "_say", "on_progress") and _written(node.args[0]):
+                found.add(_written(node.args[0]))
+    return found
+
+
+def test_every_sentence_of_an_update_is_shown_or_known_to_stay_in_the_log():
+    """A reworded or new sentence fails here until the window shows it or it is listed."""
+    sentences = _sentences()
+    assert len(sentences) > 40
+    hidden = set()
+    for sentence in sentences:
+        sent: list = []
+        shown = window.Window.__new__(window.Window)
+        shown._loading, shown._last, shown._send = "the x", "", sent.append
+        shown.say(sentence)
+        if not sent:
+            hidden.add(sentence)
+    assert hidden == _LOG_ONLY

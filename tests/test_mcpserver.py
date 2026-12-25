@@ -172,6 +172,8 @@ def _cfg(**over):
 def _server(default_model="stub-model", enable_images=True):
     engines = EngineCache(default_model=default_model,
                           engine_factory=_stub_engine_factory)
+    if default_model:
+        engines.get(default_model)
     return MCPStdioServer(build_tools(engines, enable_images=enable_images)), engines
 
 
@@ -1485,6 +1487,41 @@ class TestGenerateImageSafety:
         # back to the client.
         assert str(home) not in body, body
 
+    @pytest.mark.parametrize("bare", [False, True])
+    def test_a_picture_this_tool_made_can_be_changed(self, bare):
+        """A picture in mcp-images, by path or by its name alone, is an input here and
+        stays refused on the page's route, which a limited key reaches."""
+        from localm.config import home_dir
+        from localm.media import paths
+        made = home_dir() / "mcp-images" / "cat.png"
+        made.parent.mkdir(parents=True, exist_ok=True)
+        made.write_bytes(b"\x89PNG\r\n\x1a\n")
+        raw = made.name if bare else str(made)
+        server, _ = _server()
+        with patch("localm.image_gen.comfy.generate_image",
+                   return_value=(True, "ok")) as mock_gen:
+            r = self._call(server, {"prompt": "x", "input_image": raw})
+        assert r["result"].get("isError") is not True, r["result"]
+        assert mock_gen.call_args.kwargs["input_image"] == made.resolve()
+        with pytest.raises(paths.InputImageRefused):
+            paths.check_input_image(raw)
+
+    def test_a_link_out_of_the_pictures_folder_is_refused(self, tmp_path):
+        from localm.config import home_dir
+        folder = home_dir() / "mcp-images"
+        folder.mkdir(parents=True, exist_ok=True)
+        secret = tmp_path / "secret.png"
+        secret.write_bytes(b"x")
+        try:
+            (folder / "link.png").symlink_to(secret)
+        except OSError:
+            pytest.skip("this system does not let a test make a link")
+        server, _ = _server()
+        with patch("localm.image_gen.comfy.generate_image") as mock_gen:
+            r = self._call(server, {"prompt": "x", "input_image": str(folder / "link.png")})
+        assert r["result"]["isError"] is True
+        mock_gen.assert_not_called()
+
     def test_input_image_from_the_uploads_inbox_is_accepted(self):
         """The legitimate flow must survive: a file in the upload inbox still
         reaches generate_image. Without this the test above passes just as well
@@ -2375,6 +2412,8 @@ def _project(tmp_path, name="proj"):
 
 def _coder_server(factory, default_model="stub-model", **build_kw):
     engines = EngineCache(default_model=default_model, engine_factory=factory)
+    if default_model:
+        engines.get(default_model)
     return MCPStdioServer(build_tools(engines, enable_images=False,
                                       **build_kw)), engines
 

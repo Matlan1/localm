@@ -104,7 +104,27 @@ def test_cuda_compute_capabilities_parses_multi_gpu_output(monkeypatch):
 
 def test_xpu_for_intel_sycl():
     args = hwdetect.torch_pip_args("sycl", _det("intel arc a770", ("intel",)))
+    assert args == "torch==2.14.1 torchvision==0.29.1 --torch-backend=xpu"
+
+
+@pytest.mark.parametrize("have", [{"torch": "xpu", "torchvision": "xpu"}, {"torch": "", "torchvision": ""}])
+def test_an_installed_pytorch_on_intel_is_asked_for_without_a_version(have):
+    """uv then keeps it, whatever its version: an update exchanges nothing."""
+    args = hwdetect.torch_pip_args("sycl", _det("intel arc a770", ("intel",)), installed=have)
     assert args == "torch torchvision --torch-backend=xpu"
+
+
+def test_a_pytorch_for_another_card_is_replaced_by_the_release_on_intel():
+    args = hwdetect.torch_pip_args("sycl", _det("intel arc a770", ("intel",)), installed={"torch": "cu126", "torchvision": "cu126"})
+    assert args == ("torch==2.14.1 torchvision==0.29.1 --torch-backend=xpu "
+                    "--reinstall-package=torch --reinstall-package=torchvision")
+
+
+def test_the_docs_and_setup_name_the_same_release():
+    pair = " ".join(f"{name}=={version}" for name, version in hwdetect._TORCH_RELEASE.items())
+    named = {doc: re.findall(r"torch==(?:(?!\+)\S)+ torchvision==(?:(?!\+)\S)+(?=\s)", (_GPU_SETUP_DOC.parents[1] / doc).read_text(encoding="utf-8"))
+             for doc in ("docs/gpu-setup.md", "docs/flux-setup.md", "setup.sh")}
+    assert named == {"docs/gpu-setup.md": [pair] * 3, "docs/flux-setup.md": [pair], "setup.sh": [pair] * 2}
 
 
 def test_torch_backend_avoids_the_setuptools_conflict_index_url_hits():

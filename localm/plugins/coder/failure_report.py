@@ -318,6 +318,16 @@ def _parse_vitest(lines: list[str]) -> _Parsed:
     return _Parsed(summary, sections, [n for n, _ in sections], _JS_KEY)
 
 
+def _mocha_name(body: list[str]) -> str:
+    """The name of a test, which mocha prints over several lines: its groups first, the last one ends with a colon."""
+    found = [_item_name(_MOCHA_ITEM, body[0])]
+    for line in body[1:]:
+        if found[-1].endswith(":") or not line.strip():
+            break
+        found.append(line.strip())
+    return " ".join(found).removesuffix(":")
+
+
 def _parse_mocha(lines: list[str]) -> _Parsed:
     try:
         group = next(i for i, ln in enumerate(lines) if _MOCHA_GROUP.match(ln))
@@ -327,7 +337,7 @@ def _parse_mocha(lines: list[str]) -> _Parsed:
     if not starts:
         return _Parsed()
     ends = starts[1:] + [len(lines)]
-    sections = [(_item_name(_MOCHA_ITEM, lines[a]),
+    sections = [(_mocha_name(lines[a:b]),
                  "\n".join(lines[a:b]).rstrip())
                 for a, b in zip(starts, ends, strict=True)]
     summary = lines[group].strip()

@@ -456,12 +456,12 @@ def test_the_verify_oracle_does_not_configure_a_build_folder(tmp_path, monkeypat
     assert "--test-dir" in command and "&&" in command
 
 
-def test_a_path_is_refused_with_the_runners_own_filter(tmp_path, monkeypatch):
+def test_a_path_is_refused_with_the_way_to_name_tests(tmp_path, monkeypatch):
     from localm.plugins.coder.tools.shell import tool_run_tests
     _fake_tools(monkeypatch, "mvn")
     (tmp_path / "pom.xml").write_text("<project/>")
     result = tool_run_tests(tmp_path, path="src/test/java/ATest.java")
-    assert not result.ok and "-Dtest=" in result.output
+    assert not result.ok and "tests=" in result.output
 
 
 # --------------------------------------------------------------------------- #
@@ -1047,7 +1047,7 @@ def test_a_maven_module_runs_from_the_parent_pom(tmp_path, monkeypatch):
     assert result.ok, result.output
     (cmd, cwd), = seen
     assert Path(cwd) == tmp_path
-    assert cmd[cmd.index("-pl") + 1] == "core" and "-am" in cmd and cmd[-1] == "test"
+    assert cmd[cmd.index("-pl") + 1] == "core" and "-am" in cmd and "test" in cmd and cmd[-1] == "-Dtest=CoreTest"
 
 
 def test_a_folder_with_a_build_of_its_own_stays_a_part(tmp_path):

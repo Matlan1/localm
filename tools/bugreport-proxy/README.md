@@ -147,7 +147,8 @@ Send `X-Localm-Token: <SHARED_SECRET>` with every request except `GET /a/...`. E
 | `GET /a/KEY.png` (`.jpg`, `.txt`) | A file of a filed report |
 
 The first three update routes take `channel=prerelease` to include prereleases. `GET /update` without `client=<version>` offers nothing
-newer than v0.3.2, because the updater of older versions cannot install more.
+newer than v0.3.2, because the updater of older versions cannot install more. With a `client` older than 0.3.4 it offers nothing newer
+than v0.3.6; from there the next update goes to the newest release.
 
 | Code | Meaning |
 |---|---|

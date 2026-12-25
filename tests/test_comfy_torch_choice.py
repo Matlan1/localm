@@ -204,6 +204,50 @@ def test_intels_pytorch_on_an_intel_card_is_no_topic(tmp_path, machine):
     assert packages.unfit_torch(root) is None
 
 
+RELEASE = ("torch==2.14.1", "torchvision==0.29.1")
+
+
+@pytest.mark.parametrize("platform, macos, det, packages_", [
+    ("win32", "", _det(["intel"], "Intel Arc B580 Graphics"), RELEASE),
+    ("linux", "", _det(["intel"], "Intel Arc B580 Graphics"), RELEASE),
+    ("darwin", "15.6", _det(["apple"], "Apple M4"), RELEASE),
+    ("darwin", "13.7", _det(["apple"], "Apple M1"), ("torch", "torchvision")),
+    ("linux", "", _det([]), ("torch", "torchvision")),
+    ("win32", "", _det(["nvidia"], "NVIDIA GeForce RTX 4090"), ("torch", "torchvision"))])
+def test_a_new_comfyui_gets_the_pytorch_of_a_new_install_on_intel_and_a_mac(monkeypatch, platform, macos, det, packages_):
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(hwdetect.platform, "mac_ver", lambda: (macos, ("", "", ""), "arm64"))
+    spec, asked = fresh.new_torch_spec(det), fresh.comfy_torch_spec(det)
+    assert spec.packages == packages_ and asked.packages == ("torch", "torchvision")
+    assert (spec.variant, spec.index_url) == (asked.variant, asked.index_url)
+
+
+def test_setting_a_comfyui_up_asks_for_that_pytorch(monkeypatch):
+    class Asked(Exception):
+        pass
+
+    def asked(det):
+        raise Asked(det)
+    monkeypatch.setattr(fresh, "new_torch_spec", asked)
+    with pytest.raises(Asked):
+        fresh.provision_fresh({}, det=_det(["intel"], "Intel Arc B580 Graphics"))
+
+
+def test_an_installed_comfyui_on_an_intel_card_keeps_its_newer_pytorch(tmp_path, machine):
+    """Through an update, also to another ComfyUI version, and through the user's own command."""
+    machine(_det(["intel"], "Intel Arc B580 Graphics"))
+    site = _install(uc.comfy_root(tmp_path), XPU)
+    for commit in ("1" * 40, "2" * 40):
+        assert not any("PyTorch" in i for i in _plan(tmp_path, commit=commit)["items"])
+    assert packages.torch_args(site) is packages.torch_args(site, keep=True) is None
+
+
+def test_a_comfyui_that_moves_to_an_intel_card_gets_the_release(tmp_path, machine):
+    machine(_det(["intel"], "Intel Arc B580 Graphics"))
+    site = _install(uc.comfy_root(tmp_path), "2.14.1+cu126")
+    assert packages.torch_args(site)[:3] == ["torch==2.14.1+xpu", "torchvision==0.29.1+xpu", "--index-url"]
+
+
 def test_the_unfit_pytorch_is_told_with_the_card(tmp_path, machine):
     machine(AMD_BESIDE_INTEL)
     root = uc.comfy_root(tmp_path)

@@ -146,6 +146,17 @@ test("a job the coder set up waits for the user and names its folder", async () 
   assert.doesNotMatch(own.textContent, /waits for you|Set up by the coder/);
 });
 
+test("a job that may use the web says so", async () => {
+  const { win } = makeEnv({ jobs: [{ ...JOB, id: "a", allow_web: true }, { ...JOB, id: "b", allow_web: false }] });
+  const mod = await importJobs();
+  await mod.register({ toast: () => {}, authHeaders: () => ({}) });
+  win.onViewShown("jobs");
+  await settle();
+  const [web, other] = win.document.querySelectorAll("#view-jobs tbody tr");
+  assert.match(web.textContent, /Uses the web without asking/);
+  assert.doesNotMatch(other.textContent, /Uses the web/);
+});
+
 test("a scheduler_warning from the server shows above the jobs list", async () => {
   const { win } = makeEnv({ schedulerWarning: "RuntimeError: jobs.json unreadable" });
   const mod = await importJobs();

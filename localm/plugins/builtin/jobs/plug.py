@@ -99,6 +99,7 @@ class JobCreate(BaseModel):
     scope: str | None = None
     collection: str | None = None     # rag jobs: the collection to re-sync
     allow_shell: bool = False           # coder jobs: opt in to full shell exec
+    allow_web: bool = False             # with allow_shell: the web without asking
     enabled: bool = True
 
 
@@ -117,6 +118,7 @@ class JobUpdate(BaseModel):
     scope: str | None = None
     collection: str | None = None
     allow_shell: bool | None = None
+    allow_web: bool | None = None
     enabled: bool | None = None
 
 
@@ -441,9 +443,9 @@ async def list_jobs(request: Request):
 async def create_job(req: JobCreate, request: Request):
     # Opting a job into shell execution is privileged: owner / coder:full only.
     # Reject (do not silently downgrade) so the caller knows the opt-in was denied.
-    if req.allow_shell and not _caller_can_allow_shell(request):
+    if (req.allow_shell or req.allow_web) and not _caller_can_allow_shell(request):
         raise HTTPException(
-            403, "allow_shell needs the owner key or a coder:full key; a scheduled "
+            403, ("allow_shell" if req.allow_shell else "allow_web") + " needs the owner key or a coder:full key; a scheduled "
             "coder job otherwise runs restricted (read + confined edit, no shell).")
     required = TASK_KIND_SCOPES.get(req.task_kind)
     if required is not None and not _caller_has_scope(request, required):
@@ -469,6 +471,7 @@ async def create_job(req: JobCreate, request: Request):
             scope=req.scope,
             collection=req.collection,
             allow_shell=req.allow_shell,
+            allow_web=req.allow_web,
             enabled=req.enabled,
             owner=principal_id(request),    # bind the job to its creator
             # Capture WHAT KIND of credential that creator was, while it is still
@@ -498,9 +501,12 @@ async def update_job(job_id: str, req: JobUpdate, request: Request,
     can_shell = _caller_can_allow_shell(request)
     # Escalating an existing job to shell execution is privileged (same gate as
     # create); de-escalating (allow_shell -> False) is always allowed.
-    if changes.get("allow_shell") and not can_shell:
-        raise HTTPException(
-            403, "allow_shell needs the owner key or a coder:full key.")
+    for right in ("allow_shell", "allow_web"):
+        if changes.get(right) and not can_shell:
+            raise HTTPException(
+                403, f"{right} needs the owner key or a coder:full key.")
+    if changes.get("allow_shell") is False:
+        changes.setdefault("allow_web", False)
     # EDITING an ALREADY shell-enabled job is privileged too. Without this a
     # caller who may not schedule shell could poison the prompt/cwd of an
     # allow_shell job it reaches - which the run_now re-check protects,
@@ -510,7 +516,7 @@ async def update_job(job_id: str, req: JobUpdate, request: Request,
         raise HTTPException(
             403, "editing a shell-enabled job needs the owner key or a coder:full key.")
     # Pausing a job or taking its shell away spends nothing.
-    if not (set(changes) <= {"enabled", "allow_shell"} and not any(changes.values())):
+    if not (set(changes) <= {"enabled", "allow_shell", "allow_web"} and not any(changes.values())):
         await run_in_threadpool(_check_owner_spending, job, request, changes)
     # PUT is the second write path into `model` (and `cwd`) and needs the same
     # gates as POST, or the create-time checks are simply routed around with an

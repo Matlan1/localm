@@ -367,6 +367,9 @@ changed:
 They only check. Nothing is installed or downloaded. LocaLM leaves out a program that is missing, or that with the settings of your
 project would download something or write a file outside of the build folders, and says so.
 
+A problem in a line the task did not change is told to the agent once. The answer names it if the file stayed as it was checked.
+LocaLM does not know whether the task caused it.
+
 LocaLM cannot prevent that code of your project itself, such as a plug-in or a build script, writes a file. It compares the files
 of the project before and after each program, also when you stop it. Files that git ignores, the build folders and folders of
 editors are not compared.
@@ -433,8 +436,16 @@ max_turns = 60
 
 (T): used only after you trust the project.
 
-Warning: a session on the page ignores `always_confirm`. Tick **Still confirm shell commands** there. It also ignores `model`,
-`auto_approve`, `max_turns`, `max_tokens`, `temperature`, `repeat_penalty` and `seed`; use the setup form.
+A session on the page and a [scheduled job](jobs.md) follow the project too:
+
+- `always_confirm` holds there as well: **Auto-approve** and "always allow" do not lift it. A job cannot ask, so it does not use these
+  tools, and its result names them.
+- On the page, an empty field of the setup form means what the project says, and shows it. What you type there wins. The page does not use
+  `model` and `auto_approve` of the project.
+- In a job, a project can lower the turn limit. It can raise or remove it only when you [trusted](#trust-a-project) the project.
+
+A value that cannot be used, for example a tool name with a typing mistake in `always_confirm`, is named when the session starts. When
+the file itself cannot be read, nothing starts until you fix or remove it.
 
 ### Trust a project
 
@@ -773,3 +784,24 @@ someone who uses your server with a key that has the `coder` scope but not `code
 - Tests run with the project's own virtual environment (`.venv`, `venv` or `env`) if it has pytest. Other test tools are taken from
   `PATH`, never from inside the project, except `mvnw` and `gradlew`.
 - `/cd` keeps the MCP servers of the first folder. Those of the new folder start in the next session.
+
+## Running only the failed tests
+
+After a run with failures the agent can run just these: `run_tests` with `tests="failed"`, or `tests` with the names of tests, one per
+line, as a run prints them. It works with pytest, unittest, cargo, Go, Maven, Gradle, .NET, CTest, Meson, Jest, Vitest, Mocha, node,
+Deno and Bun, not with make.
+
+A name that matches no test is reported and does not count as passed. A green run of some tests does not
+replace the run of all of them: the agent still owes that before it is done.
+
+## Compile check
+
+Before it is done, the agent has a change compiled where the project has a compiler: `tsc`, `go vet`, `cargo check`,
+`dotnet build`, Maven, Gradle and CMake, in every part of the project (`frontend/`, `backend/`). It is asked about like a
+linter, downloads nothing and changes no file of the project.
+
+If the changed files, or files that use what they declare, do
+not compile in Go, Rust, C#, F#, Java, Kotlin, C or C++, the run ends as not finished. Errors in other files, TypeScript errors and
+what could not be checked are named at the end.
+
+`localm coder doctor` shows for each language what runs its tests and checks, and what is missing.

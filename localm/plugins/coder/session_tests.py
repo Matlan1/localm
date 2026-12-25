@@ -23,6 +23,7 @@ from typing import Callable, Iterable, NamedTuple, Optional, Union
 
 from . import languages
 from .shown_tests import Shown, shown_tests
+from .testresults import narrows
 from .testrunners import TEST_IDLE_TIMEOUT_S
 from . import textfile
 
@@ -50,7 +51,7 @@ _MAX_TEST_BYTES = 400_000
 _SKIPPED_DIRS = languages.folders("session_tests", ".localcoder")
 # The code, test and configuration files whose change outdates a test run.
 _COUNTED = re.compile(
-    r"\.(?:pyi?|[mc]?[jt]sx?|vue|svelte|go|rs|java|kts?|scala|groovy|gradle|cs|fs[ix]?|vb|cc?|c(?:pp|xx)|hh?|h(?:pp|xx)|rb|php"
+    r"\.(?:pyi?|[mc]?[jt]sx?|vue|svelte|go|rs|java|kts?|scala|groovy|gradle|cs|fs[ix]?|vb|\w\wproj|slnx?|props|targets|cmake|cc?|c(?:pp|xx)|hh?|h(?:pp|xx)|rb|php"
     r"|swift|sh|toml|json|ya?ml|ini|cfg|sql|html?|css)$|(?:^|/)(?:g?makefile|justfile|dockerfile"
     r"|cmakelists\.txt|requirements[\w-]*\.txt|go\.(?:mod|sum)|pom\.xml|\.env)$", re.IGNORECASE)
 _NO_DOCUMENT = re.compile(r"^(?!.*\.(?:md|rst|adoc|log)$)", re.IGNORECASE)
@@ -191,7 +192,22 @@ _CHOOSES = re.compile(rf"(?:{_PICKS_BY_NAME.pattern}|--run|--tests?)(?:=.*)?|-Dt
 # A command that runs what was built before, and the endings of what a build makes.
 _BUILDS_NOTHING = re.compile(r"(?:^|[\s/\\])ctest(?:\.exe)?(?=\s|$)(?!.*--build-and-test)|\s--no-(?:re)?build\b")
 _ALONE_MAX = 5      # test files that are run one by one
+# The runner of run_tests for the program of a typed test run.
+_STARTS = {"pytest": "pytest", "unittest": "unittest", **{program: program if tool.name == "js" else tool.called
+           for tool in languages.STARTED for program in tool.programs}, **{
+           tool.called: tool.called for tool in languages.STARTED if tool.name != "js"}}
 _BUILT = re.compile(r"\.(?:o|obj|a|lib|so|dylib|dll|exe|pdb)$")
+
+
+def _without_picks(program: str, extra: str) -> str:
+    """*extra*, options of a run of *program*, without the options and words that pick tests."""
+    kept, value, before = [], False, ""
+    for word in extra.split():
+        picks = bool(_PICKS_BY_NAME.fullmatch(word.split("=")[0])) and (program, word) != ("meson", "-t") or narrows(
+            program, word if word.startswith("-") else f"{before} {word}")
+        kept += [] if value or picks else [word]
+        value, before = picks and word.startswith("-") and "=" not in word, word
+    return " ".join(kept)
 
 
 def _said(name: str) -> str:
@@ -214,7 +230,7 @@ def _is_picked(word: str, name: str) -> bool:
     commands name one: a file with ``::``, a dotted name, ``-Dtest=Class#test`` or the
     value of a .NET filter."""
     word = word.strip("\"'")
-    if "::" in word:
+    if "::" in word or word == name:
         return name == word
     if inside := _CLASS.search(name):                                  # unittest
         full = inside.group(0).strip(" ()")
@@ -552,6 +568,28 @@ class SessionTests:
         tests and no code changed since that run began."""
         return bool(red.names) and not red.more and self._tests_of(red) <= red.again and not self.moved(red.again_at, code=True)
 
+    def failed_again(self) -> list[dict]:
+        """How ``run_tests`` runs the failed tests that are still open: for each tool and folder their *names* with its
+        *runner*, *path* and *extra_args*, no names when the run named none, or the *command* that has to run as typed."""
+        found: dict[tuple, dict] = {}
+        for red in self.open_reds():
+            names, args = sorted(() if "Test suite failed to run" in red.names else self._tests_of(red) - red.again), red.args
+            runner, path, extra, command = "auto", ".", "", ""
+            if red.tool == "run_tests":
+                runner, path, extra = args.get("runner") or "auto", args.get("path") or ".", args.get("extra_args") or ""
+            elif red.tool and (red.own_way or not names):
+                command = red.command()
+            elif not red.tool and (red.failing or red.files):
+                path = sorted(red.failing or red.files)[0]
+            if runner == "auto" and not command:        # the tool the run started, not the first one of the project
+                runner = _STARTS.get(red.runner.split(" ")[0], "auto")
+            program = {name: tool.called for tool in languages.STARTED for name in tool.programs}.get(runner, runner)
+            extra = _without_picks(program, extra) if names else extra
+            group = found.setdefault((runner, path, extra, command), {
+                "runner": runner, "path": path, "extra_args": extra, "command": command, "names": []})
+            group["names"] += [name for name in names if name not in group["names"]]
+        return list(found.values())
+
     @staticmethod
     def _tests_of(red: TestRun) -> set[str]:
         """The failing names of *red* without the packages go names beside its tests."""
@@ -646,7 +684,8 @@ class SessionTests:
         if tool == "run_tests":
             runner = runner or (label.group(1) if label else "")
             everything = "./..." if runner.startswith("go") else ""
-            command = f"pytest {args.get('path') or everything} {args.get('extra_args') or ''}"
+            where = args.get("path")
+            command = f"pytest {everything if where in (None, '', '.', './') else where} {args.get('extra_args') or ''}"
         base, command = entered_folder(command, self.cwd)
         call = runner_call(command)
         moved = [part.strip() for part in _split(command)[0] if _MOVES.match(part)]
@@ -656,7 +695,8 @@ class SessionTests:
             runner, command = "make test", " ".join(_without_neutral(command))
         words = run_words(command)
         entered = [part.strip("( ") for part in moved if re.match(r"[\s(]*(?:cd|pushd)\s", part)]
-        what = " ".join([*entered, *words[0]]) if words else str(args)
+        asked = set(str(args.get("tests") or "").splitlines())
+        what = " ".join([*entered, *words[0], *sorted(asked)]) if words else str(args)
         if by_make and words:
             folder = args.get("path") or "."
             what = " ".join(moved) + _make_key(call.part if call and tool != "run_tests" else f"make {_makefile_target(self.cwd / folder) or 'test'} "
@@ -690,6 +730,7 @@ class SessionTests:
             new.part = new.part or "::" in word or not named
             new.own_way = new.own_way or not (named or picks or _CHOOSES.fullmatch(word) or word in new.picked and runner.startswith("cargo"))
             picks = bool(_CHOOSES.fullmatch(word)) and "=" not in word
+        new.part, new.picked = new.part or bool(asked), new.picked | asked
         new.place = None if words is None or moved else tuple(sorted(place))
         if call and tool != "run_tests" and _BUILDS_NOTHING.search(call.part) and self._changed_since_built():
             new.part, new.own_way = True, False
@@ -841,10 +882,10 @@ class SessionTests:
     def _passed_in(self, new: TestRun) -> set[str]:
         """The tests that passed in *new*: those its output names, and a failed one that
         its command picks when it was the only one that ran."""
-        found = set(new.passed)
+        found, asked = set(new.passed), set(str(new.args.get("tests") or "").splitlines())
         if new.state == "passed" and new.counted and not new.left_out and new.place is not None:
             within = new.base.resolve().relative_to(self.cwd.resolve())
-            found |= {name for red in self.reds() for name in red.names if (new.counted == 1 or "::" in name) and any(
+            found |= {name for red in self.reds() for name in red.names if (new.counted == 1 and len(asked) < 2 or "::" in name or asked == {name}) and any(
                 _is_picked(word, name) or _is_picked((within / word).as_posix(), name) for word in new.picked)}
         return found
 
@@ -852,6 +893,8 @@ class SessionTests:
         """Whether the test *name* of *new* is the one that failed in *red*: the same
         runner in the same place, and no word but a part of its name picks the tests."""
         more = {word for word in new.picked - red.picked if not word.startswith("-")}
+        asked = set(str(new.args.get("tests") or "").splitlines())       # each of these names picks its own test
+        more -= asked if name in asked else set()
         return (None not in (red.place, new.place) and red.languages() == new.languages() != [] and red.base == new.base and red.place == new.place
                 and (bool(_IN_FILE.match(name)) or red.picked <= new.picked and all(
                     word in name or _is_picked(word, name) for word in more)))

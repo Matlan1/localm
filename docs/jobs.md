@@ -95,23 +95,30 @@ localm job add nightly-tests --coder --cwd PROJECT_FOLDER --allow-shell --cron "
 
 What a coding job may do:
 
-| | Default | With `--allow-shell` |
-|---|---|---|
-| Read, search and edit files in the project | yes | yes |
-| Run commands and tests | no | yes |
-| Commit, use sub-agents, MCP servers and skills | no | yes |
-| Change `.localcoder` and `.git` | no | yes |
-| Use the web | no | depends on **Network access** |
+| | Default | With `--allow-shell` | With `--allow-shell --allow-web` |
+|---|---|---|---|
+| Read, search and edit files in the project | yes | yes | yes |
+| Run commands and tests | no | yes | yes |
+| Commit, use sub-agents, MCP servers and skills | no | yes | yes |
+| Change `.localcoder` and `.git` | no | yes | yes |
+| Use the web | no | depends on **Network access** | yes, unless **Network access** is off |
+| Change files and run commands after it has read a web page, a skill or the answer of an MCP server | no | no | yes |
+
+Warning: a web page or an MCP server's answer can hold orders for the model, and nobody is there to stop the job when it follows them. It could then change
+files, run commands or send data away. Use `--allow-web` only for a job that needs it.
 
 - The project's own MCP servers and skills are used only if you trusted the project for good, with `/hooks trust` in a
   [coding session](coder.md).
 - `--scope` limits the file tools only. Commands can still reach every file your account can.
 - If **Network access** is on **Ask first**, web tools and `git push` are refused in a job, because nobody is there to answer. To allow
-  them, set **Network tools in unattended coder runs** to **Allow**.
+  them for one job, use `--allow-web`. To allow them for all, set **Network tools in unattended coder runs** to **Allow**.
 - A step that asks even in an auto-approved session is refused. Examples are reaching LocaLM's own data folder, and changing
-  files or running commands after the agent has read a web page.
+  files or running commands after the agent has read a web page in a job without `--allow-web`.
+- The job follows the project's [settings](coder.md#project-settings). It does not use a tool that `always_confirm` names, because nobody
+  is there to answer. When the settings file cannot be read, the job does not start.
 - A coding job needs the [Coder](coder.md) plugin and a running server.
-- `--allow-shell` is not on the Jobs page. Use the terminal or the HTTP API.
+- `--allow-shell` and `--allow-web` are not on the Jobs page. Use the terminal or the HTTP API. The page says when a job has
+  `--allow-web`. The coding agent sets up its jobs without it.
 
 A run in which the project's tests fail is marked `tests fail`. One that did not finish, or was refused a step, is marked
 `error`, and its result names the refused steps.
@@ -281,7 +288,7 @@ A create/update body carries:
 | `schedule` | seconds, or the cron expression. Default: 3600 |
 | `prompt` | required for `chat` and `coder` |
 | `model` | the name of a registered model |
-| `cwd`, `scope`, `allow_shell` | for `coder`; `cwd` is required |
+| `cwd`, `scope`, `allow_shell`, `allow_web` | for `coder`; `cwd` is required, `allow_web` needs `allow_shell` |
 | `collection` | required for `rag` |
 | `enabled` | default true |
 
@@ -294,7 +301,7 @@ once it was turned on), `session_mode` and `next_run`. Its line on the page uses
 
 - Creating a job also needs the scope of its task: `chat`, `coder`, `memory` or `rag`.
 - A key sees only its own jobs, others answer `404`. The owner key and `admin` keys see all.
-- Setting `allow_shell`, and editing, running, stopping or deleting a job that has it, needs the owner key or `coder:full`.
+- Setting `allow_shell` or `allow_web`, and editing, running, stopping or deleting a job that has it, needs the owner key or `coder:full`.
 - Without one of those, `cwd` is replaced by the server's project folder. The answer shows the folder that will be used.
 - A key limited to certain [Knowledge folders](rag.md#per-key-folder-scoping) gets `403` for a collection with documents from
   elsewhere.

@@ -100,7 +100,6 @@ def _mcp(default_model="stub", *, can_embed):
     def factory(model_name):
         engine = MagicMock()
         engine.display_name = model_name
-        # The capability probe inspects the backend's can_embed flag.
         engine._backend.can_embed = can_embed
         if can_embed:
             engine.embed.return_value = [[0.1, 0.2]]
@@ -120,32 +119,13 @@ def _tool_names(server):
 
 
 class TestMcpEmbedToolCapability:
-    def test_embed_listed_when_backend_can_embed(self):
-        server, _ = _mcp(can_embed=True)
-        assert "embed" in _tool_names(server)
-
-    def test_embed_hidden_when_backend_cannot_embed(self):
-        server, _ = _mcp(can_embed=False)
-        assert "embed" not in _tool_names(server)
-        # The other tools are unaffected.
-        assert {"chat", "list_models"} <= _tool_names(server)
-
-    def test_embed_call_when_hidden_returns_graceful_error(self):
-        # When embed is hidden, invoking it directly must produce a clean
-        # JSON-RPC "unknown tool" error rather than crashing the server.
-        server, _ = _mcp(can_embed=False)
-        resp = server.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-                              "params": {"name": "embed",
-                                         "arguments": {"texts": ["a"]}}})
-        assert "result" not in resp
-        assert resp["error"]["code"] == -32602
-        assert "embed" in resp["error"]["message"].lower()
+    @pytest.mark.parametrize("can_embed", [True, False])
+    def test_embed_is_listed_whatever_the_backend_can_do(self, can_embed):
+        server, _ = _mcp(can_embed=can_embed)
+        assert {"embed", "chat", "list_models"} <= _tool_names(server)
 
     def test_embed_handler_degrades_when_backend_raises(self):
-        # If embed IS advertised but the backend nonetheless raises at call time
-        # (e.g. a model that only reveals it once loaded), the handler reports
-        # the error rather than crashing. The tool is registered by claiming
-        # can_embed=True, then the engine raises NotImplementedError.
+        # A backend that raises at call time is reported, not a crash.
         from localm.plugins.mcpserver.server import (
             EngineCache, MCPStdioServer, build_tools)
 

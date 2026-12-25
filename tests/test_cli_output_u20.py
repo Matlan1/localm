@@ -15,6 +15,7 @@ from rich.table import Table
 from localm import debuglog, instances
 from localm.cli import main
 from localm.console import SafeConsole
+from tests._coder_agent import hold_the_real_agent
 
 _LONG = "D:/models/" + "very-long-folder-name/" * 12 + "model.gguf"
 
@@ -257,6 +258,7 @@ def test_a_coder_job_without_a_server_says_to_start_one(monkeypatch):
         def run_task(self, prompt):
             raise requests.exceptions.ConnectionError("refused")
 
+    hold_the_real_agent()
     monkeypatch.setattr(agent_mod, "Agent", _Agent)
     monkeypatch.setattr(runner, "_coder_backend", lambda job: object())
     from localm.plugins.builtin.jobs.store import Job

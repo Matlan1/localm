@@ -130,8 +130,6 @@ def setup_embeddings(model, yes=False):
     string (``probe_embedding_model``). A model that cannot is reported with the
     reason and the command exits 1; with ``--model`` the configured embedding
     model then stays as it was."""
-    from pathlib import Path
-
     from rich.markup import escape
 
     from ..config import load_config, update_config
@@ -213,37 +211,10 @@ def setup_embeddings(model, yes=False):
     if switching:
         update_config(lambda c: c.update({"embedding_model": model}))
 
-    synced_note = ""
-    try:
-        p = Path(path).resolve()
-        # Only register a KNOWN-key download (lives directly under the dedicated
-        # embeddings dir) - never a user-pointed external GGUF or an already
-        # registered model, which keep whatever registration/type they already
-        # have (never silently override an existing choice).
-        from ..inference.embedder import _EMBEDDING_PINS, _embeddings_dir
-        if p.parent == _embeddings_dir().resolve():
-            from localm.config import load_registry
-            from ..model_manager import find_aliases_by_path, _register, _sanitize_name
-            if not find_aliases_by_path(p, load_registry()):
-                reg_name = _sanitize_name(f"embedding-{name}")
-                known = KNOWN_EMBEDDING_MODELS.get(name)
-                pin = _EMBEDDING_PINS.get(known) if known else None
-                digest = None
-                if pin is not None:
-                    from ..inference.embedder import file_sha256
-                    if file_sha256(p) == pin[1].lower():
-                        digest = pin[1]
-                _register(reg_name, p, source="setup-embeddings", model_type="embedding",
-                          sha256=digest)
-                synced_note = (f"\nRegistered as [bold]{escape(reg_name)}[/bold] "
-                               "(type 'embedding') - visible in `localm list` / the GUI.")
-    except Exception as e:
-        # Best-effort visibility sync only - the embedding model itself is
-        # already installed and fully functional regardless of whether this
-        # optional Model-Manager registration succeeds. Surfaced at debug
-        # level rather than silenced.
-        from ..debuglog import logger as _logger
-        _logger.debug("setup-embeddings: could not sync into the model registry (%s)", e)
+    from ..inference.embedding_entry import register_embedding_download
+    reg_name = register_embedding_download(path, name)
+    synced_note = (f"\nRegistered as [bold]{escape(reg_name)}[/bold] "
+                   "(type 'embedding') - visible in `localm list` / the GUI.") if reg_name else ""
 
     # Memory records written before an embedder existed carry NO vector, and
     # nothing else fills them in: backfill_vectors' only other caller is the

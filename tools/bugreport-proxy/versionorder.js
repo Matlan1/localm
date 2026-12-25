@@ -35,6 +35,13 @@ export function tagAtMost(a, b) {
   return true;
 }
 
+// True when *client*, a version with or without the leading "v", orders below app tag
+// *tag*. A value that is not a version is not older.
+export function clientOlderThan(client, tag) {
+  const c = "v" + String(client).replace(/^v/, "");
+  return tagAtMost(c, tag) && !tagAtMost(tag, c);
+}
+
 // True when *tag* is an app tag with a prerelease suffix (v0.3.4-dev1, v0.3.4rc1).
 export function isPrereleaseTag(tag) {
   const k = tagKey(tag);

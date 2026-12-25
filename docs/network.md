@@ -51,8 +51,8 @@ localm config coder_unattended_network allow      # the default is deny
 ```
 
 Once such a run has read something from the web, it refuses further web access, file changes and commands, unless you also started it
-with `--yes`. A scheduled job has no such option. It has web tools only if you made it with `--allow-shell`, see
-[Scheduled jobs](jobs.md).
+with `--yes`. A scheduled job has web tools only if you made it with `--allow-shell`, and goes on after reading only with
+`--allow-web`, see [Scheduled jobs](jobs.md#coding-jobs).
 
 ### What still works when it is off
 

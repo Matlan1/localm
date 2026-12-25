@@ -142,6 +142,9 @@ class Job:
     # shell-capable coder by setting allow_shell; the API route gates that opt-in
     # to owner / coder:full callers.
     allow_shell: bool = False
+    # With allow_shell only: network tools run without asking, and the run goes on with
+    # changes and commands after it has read a page or other outside content.
+    allow_web: bool = False
     enabled: bool = True
     id: str = ""
     created: Optional[float] = None
@@ -190,6 +193,8 @@ class Job:
         if self.task_kind not in TASK_KINDS:
             raise ValueError(
                 f"task_kind must be one of {TASK_KINDS}, got {self.task_kind!r}")
+        if self.allow_web and not (self.allow_shell and self.task_kind == "coder"):
+            raise ValueError("allow_web needs a coder job with allow_shell")
         if self.schedule_kind not in SCHEDULE_KINDS:
             raise ValueError(
                 f"schedule_kind must be one of {SCHEDULE_KINDS}, "

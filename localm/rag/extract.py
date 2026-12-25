@@ -36,6 +36,7 @@ _MAX_LZMA_DICT_BYTES = 64 * 1024 * 1024
 MAX_ARCHIVE_MEMBERS = 5_000
 _ARCHIVE_TRUNCATED_NOTE = "[archive truncated: content budget reached]"
 _ARCHIVE_NOT_READ_NOTE = "[{} archive member(s) not read: packed in a way localm does not unpack]"
+_ARCHIVE_PICTURES_NOTE = "[{} image(s) in this archive not read: no model that reads images]"
 
 # Hard caps on PDF extraction: a page count and a wall-clock deadline,
 # checked between pages (a single page's own extract_text() call is not
@@ -73,6 +74,7 @@ _IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 AUDIO_SUFFIXES = {".mp3", ".wav", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".aac"}
 MAX_TRANSCRIBE_BYTES = 25 * 1024 * 1024
 AUDIO_NO_TRANSCRIBER_REASON = "audio, not transcribed here (needs a speech model)"
+PICTURE_NOT_READ_REASON = "image, not read here (needs a model that reads images)"
 AUDIO_TOO_LARGE_REASON = ("audio over 25 MB (reading it in parts needs the voice plugin: "
                           "install it with its packages on the Plugins page)")
 AUDIO_NO_SPEECH_REASON = "audio with no speech"
@@ -638,6 +640,15 @@ class NoTextToIndex(ExtractError):
         self.reason = reason
 
 
+class PictureNotRead(NoTextToIndex):
+    """A picture, or an archive holding nothing else, read without a function that
+    describes pictures."""
+
+    def __init__(self, filename: str):
+        super().__init__(f"No text in {filename}: it is an image, and nothing here reads "
+                         "images.", PICTURE_NOT_READ_REASON)
+
+
 class PartialDescription(str):
     """An image description a model's output limit cut short."""
 
@@ -645,20 +656,23 @@ class PartialDescription(str):
 class ExtractedText(str):
     """Extracted text with ``cut_short``: the parts of the document ("page 3",
     "the image", "notes.zip, page 2") whose description a model's output limit
-    cut short. Each such part carries ``DESCRIPTION_CUT_NOTE`` in the text."""
+    cut short. Each such part carries ``DESCRIPTION_CUT_NOTE`` in the text.
+    ``pictures_left`` counts the pictures of an archive that nothing read."""
 
     cut_short: tuple = ()
+    pictures_left: int = 0
 
-    def __new__(cls, text: str, cut_short=()):
+    def __new__(cls, text: str, cut_short=(), pictures_left: int = 0):
         obj = super().__new__(cls, text)
         obj.cut_short = tuple(cut_short)
+        obj.pictures_left = pictures_left
         return obj
 
 
-def _with_cut(text: str, cut: list) -> str:
-    """*text* as ``ExtractedText`` carrying *cut*, or *text* unchanged when
-    *cut* is empty."""
-    return ExtractedText(text, cut) if cut else text
+def _with_cut(text: str, cut: list, pictures: int = 0) -> str:
+    """*text* as ``ExtractedText`` carrying *cut* and *pictures* unread ones, or
+    *text* unchanged when there are neither."""
+    return ExtractedText(text, cut, pictures) if cut or pictures else text
 
 
 def binary_skip_reason(suffix: str) -> str:
@@ -837,10 +851,7 @@ def extract_bytes(data: bytes, filename: str,
                                       archive_keys=archive_keys, _depth=_depth)
     elif inferred_ext in _IMAGE_SUFFIXES:
         if not describe_image_fn:
-            raise ExtractError(
-                f"No extractable text in {filename}. "
-                "To index images, load a vision-capable model/projector."
-            )
+            raise PictureNotRead(filename)
         mime_type = "image/png"
         if inferred_ext == ".jpg" or inferred_ext == ".jpeg":
             mime_type = "image/jpeg"
@@ -887,11 +898,14 @@ def extract_bytes(data: bytes, filename: str,
             + ", ".join(sorted(EXTRACTABLE_SUFFIXES)), binary_skip_reason(suffix))
 
     cut = cut or getattr(text, "cut_short", ())
+    pictures = getattr(text, "pictures_left", 0)
     text = text.strip()
+    if not text and pictures:
+        raise PictureNotRead(filename)
     if not text:
         raise NoTextToIndex(f"No extractable text in {filename}",
                             "empty file" if not data.strip() else "no extractable text")
-    return _with_cut(text[:MAX_TEXT_CHARS], list(cut))
+    return _with_cut(text[:MAX_TEXT_CHARS], list(cut), pictures)
 
 
 def _archive_log():
@@ -917,14 +931,16 @@ def _archive_budget() -> int:
     return max(0, MAX_TEXT_CHARS - len(_ARCHIVE_TRUNCATED_NOTE) - 4)
 
 
-def _join_archive(texts: list, truncated: bool, not_read: int = 0) -> str:
-    """The merged text of an archive, ending with a note when it was truncated or when
-    *not_read* members could not be unpacked. With no text at all a *not_read* note
-    is left out, so the archive counts as having no extractable text."""
+def _join_archive(texts: list, truncated: bool, not_read: int = 0, pictures: int = 0) -> str:
+    """The merged text of an archive, ending with a note when it was truncated, when
+    *not_read* members could not be unpacked or when *pictures* of them were not read.
+    With no text at all the last two notes are left out, so the archive counts as having
+    no extractable text."""
     out = "\n\n".join(texts)
-    if not_read and out:
-        note = _ARCHIVE_NOT_READ_NOTE.format(not_read)
-        out = out[:_archive_budget() - len(note) - 2] + "\n\n" + note
+    for count, words in ((not_read, _ARCHIVE_NOT_READ_NOTE), (pictures, _ARCHIVE_PICTURES_NOTE)):
+        if count and out:
+            note = words.format(count)
+            out = out[:_archive_budget() - len(note) - 2] + "\n\n" + note
     if truncated:
         cap = _archive_budget()
         if len(out) > cap:
@@ -1036,6 +1052,7 @@ def _extract_zip(data: bytes, filename: str,
     processed = 0
     inflated = 0
     not_read = 0
+    pictures = 0
     truncated = False
     limit = MAX_ARCHIVE_MEMBER_BYTES
     try:
@@ -1085,6 +1102,8 @@ def _extract_zip(data: bytes, filename: str,
                             cut.extend(f"{member}, {c}" for c in getattr(txt, "cut_short", ()))
                 except Cancelled:
                     raise
+                except PictureNotRead:
+                    pictures += 1
                 except _MemberNotUnpacked as e:
                     not_read += 1
                     _archive_log().warning("rag: an archive member is packed in a way localm "
@@ -1097,7 +1116,7 @@ def _extract_zip(data: bytes, filename: str,
         raise
     except Exception as e:
         raise ExtractError(f"Cannot parse {filename} as zip: {e}") from e
-    return _with_cut(_join_archive(texts, truncated, not_read), cut)
+    return _with_cut(_join_archive(texts, truncated, not_read, pictures), cut, pictures)
 
 
 def _extract_tar_or_stream(data: bytes, filename: str,
@@ -1140,6 +1159,7 @@ def _extract_tar_members(tf, filename: str, describe_image_fn, *,
     cut: list = []
     total = 0
     inflated = 0
+    pictures = 0
     truncated = False
     limit = MAX_ARCHIVE_MEMBER_BYTES
     # Collect at most MAX_ARCHIVE_MEMBERS headers by iterating the tar LAZILY, so
@@ -1203,6 +1223,8 @@ def _extract_tar_members(tf, filename: str, describe_image_fn, *,
                                    for c in getattr(txt, "cut_short", ()))
             except Cancelled:
                 raise
+            except PictureNotRead:
+                pictures += 1
             except Exception as e:
                 _archive_log().debug("rag: could not read archive member %s in %s: %s",
                                      member.name, filename, e)
@@ -1210,7 +1232,7 @@ def _extract_tar_members(tf, filename: str, describe_image_fn, *,
         raise
     except Exception as e:
         raise ExtractError(f"Cannot parse {filename} as tar archive: {e}") from e
-    return _with_cut(_join_archive(texts, truncated), cut)
+    return _with_cut(_join_archive(texts, truncated, pictures=pictures), cut, pictures)
 
 
 def _decompress_single_stream(data: bytes, filename: str) -> bytes:

@@ -45,6 +45,7 @@ from localm.media.comfy_client import (
     apply_model_overrides,
     comfy_console_tail_start,
     comfy_console_warnings_since,
+    launch_log_hint,
     comfy_exec_error_message,
     comfy_fetch_output,
     comfy_http_error_detail,
@@ -99,12 +100,15 @@ def workflow_path() -> Path:
     return _WORKFLOW_LOCAL_PATH if _WORKFLOW_LOCAL_PATH.is_file() else _WORKFLOW_PATH
 
 
-def _snap_frames(seconds: float, fps: int) -> int:
+def _snap_frames(seconds: float, fps: float) -> int:
     """Wan generates 4k+1 frames; snap the requested duration to the
     nearest valid count (minimum 5 frames)."""
     frames = round(seconds * fps)
     return max(5, 4 * round((frames - 1) / 4) + 1)
 
+
+# The frame rate for a workflow without one.
+DEFAULT_FPS = 24
 
 # Spatial tile side and overlap, in output pixels, of the VAE decode on an AMD GPU.
 AMD_VAE_DECODE_TILE_PX = 192
@@ -150,7 +154,7 @@ def _build_video_workflow(
     prompt: str,
     negative_prompt: Optional[str],
     frames: int,
-    fps: int,
+    fps: Optional[float],
     width: Optional[int],
     height: Optional[int],
     steps: Optional[int],
@@ -176,7 +180,7 @@ def _build_video_workflow(
     The prompt and negative prompt go to the text nodes traced back from the
     first sampler through conditioning nodes; steps and cfg to every sampler of
     the chain (with a two-stage split rescaled); the frame count and size to the
-    first sampler's latent source. *loras* (``[{"name", "file", "strength",
+    first sampler's latent source; *fps*, when given, to the video save nodes. *loras* (``[{"name", "file", "strength",
     "stage"}]``) each get a LoRA loader after the diffusion model loader of their
     stage (:func:`localm.media.comfy_inputs.insert_loras`). *workflow_inputs* go first, so the call's own
     values win where both set an input (each such field is a note). *check_only* shapes the
@@ -232,7 +236,8 @@ def _build_video_workflow(
                             "of this workflow runs no step; give more steps to use every stage.")
     if cfg is not None:
         ci.set_chain_value(workflow, chain, "cfg", cfg)
-    set_video_fps(workflow, fps)
+    if fps is not None:
+        set_video_fps(workflow, fps)
     dtype_note = apply_weight_dtype(workflow, float_type)
     if dtype_note:
         warnings.append(dtype_note)
@@ -286,7 +291,8 @@ def _write_video_sidecar(
     prompt: str,
     negative_prompt: Optional[str],
     frames: int,
-    fps: int,
+    fps: float,
+    seconds: float,
     width: Optional[int],
     height: Optional[int],
     seed: int,
@@ -313,7 +319,7 @@ def _write_video_sidecar(
         sidecar = {
             "prompt": prompt,
             "negative_prompt": negative_prompt,
-            "seconds": round(frames / fps, 2),
+            "seconds": round(seconds, 2),
             "frames": frames,
             "fps": fps,
             "width": width,
@@ -349,7 +355,7 @@ def generate_video(
     *,
     negative_prompt: Optional[str] = None,
     seconds: float = 5.0,
-    fps: int = 24,
+    fps: Optional[float] = None,
     width: Optional[int] = None,
     height: Optional[int] = None,
     steps: Optional[int] = None,
@@ -395,7 +401,9 @@ def generate_video(
         sweet spot; longer single-pass clips cost VRAM and time linearly and
         degrade in coherence.
     fps
-        Output frame rate (default 24, the Wan 2.2 native rate).
+        Output frame rate. None keeps the workflow's own (:func:`comfy_client.video_rates`),
+        or writes ``DEFAULT_FPS`` where it has none that can be read. Frames that a node of
+        the workflow adds between the sampled ones are not sampled.
     width / height
         Output resolution.  None keeps the template default (1280x704 -
         the model's NATIVE resolution; Wan 2.2 5B was trained at 720p and
@@ -471,7 +479,7 @@ def generate_video(
     api_url = (api_url or default_api_url()).rstrip("/")
     if seconds <= 0:
         return False, "Duration must be positive."
-    if fps <= 0:
+    if fps is not None and fps <= 0:
         return False, "FPS must be positive."
 
     files = dict(images or {})
@@ -503,7 +511,11 @@ def generate_video(
         apply_model_overrides(workflow, model_overrides)
 
     seed = seed if seed is not None else random.randint(1, 10 ** 12)
-    frames = _snap_frames(seconds, fps)
+    own_fps, factor = _comfy_client.video_rates(workflow, workflow_inputs)
+    write_fps = fps or (None if own_fps else DEFAULT_FPS)
+    fps = fps or own_fps or DEFAULT_FPS
+    sampled_fps = fps / factor
+    frames = _snap_frames(seconds, sampled_fps)
 
     info = _comfy_client.comfy_object_info(api_url)
     ok, msg, prepared = _build_video_workflow(
@@ -511,7 +523,7 @@ def generate_video(
         prompt=prompt,
         negative_prompt=negative_prompt,
         frames=frames,
-        fps=fps,
+        fps=write_fps,
         width=width,
         height=height,
         steps=steps,
@@ -594,7 +606,7 @@ def generate_video(
         prompt_id = value
         input_copy.prompt_id = str(prompt_id)
 
-        _say(f"Rendering {frames} frames ({frames / fps:.1f}s at {fps} fps)…")
+        _say(f"Rendering {frames} frames ({frames / sampled_fps:.1f}s at {fps:g} fps)…")
 
         # Poll history until the clip is rendered, reporting the ComfyUI queue
         # position while queued and the elapsed rendering time every 15s. start_time
@@ -638,7 +650,7 @@ def generate_video(
             "WARNING: ComfyUI's own console reported: "
             + comfy_console_warning_text
             + ". The generation still completed, but the requested model weights "
-              "may not have fully applied - see comfy-launch.log."
+              "may not have fully applied" + launch_log_hint(api_url) + "."
         ) if comfy_console_warning_text else ""
 
         video_info = select_output_info(payload, _OUTPUT_KEYS)
@@ -695,6 +707,7 @@ def generate_video(
             negative_prompt=negative_prompt,
             frames=frames,
             fps=fps,
+            seconds=frames / sampled_fps,
             width=width,
             height=height,
             seed=seed,

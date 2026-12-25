@@ -121,7 +121,7 @@ ALL_TOOLS = frozenset(CONTRACTS)
 
 # Tools whose advertisement depends on a flag or a probe. Everything else is
 # always advertised.
-GATED = frozenset({"embed", "run_coder_task", "start_coder_task", "coder_task_status",
+GATED = frozenset({"run_coder_task", "start_coder_task", "coder_task_status",
                    "cancel_coder_task", "generate_image", "memory_recall",
                    "memory_append"})
 UNCONDITIONAL = ALL_TOOLS - GATED
@@ -165,8 +165,7 @@ def _engines(default_model="stub-model"):
                        engine_factory=_stub_engine_factory)
 
 
-def _force_gates(monkeypatch, *, embed=True, coder=True, memory=True):
-    monkeypatch.setattr(srv, "_backend_can_embed", lambda *a, **k: embed)
+def _force_gates(monkeypatch, *, coder=True, memory=True):
     monkeypatch.setattr(srv, "_coder_available", lambda: coder)
     monkeypatch.setattr(srv, "_memory_available", lambda: memory)
     monkeypatch.setattr(srv, "_memory_embed_fn", lambda: None)
@@ -202,7 +201,7 @@ class TestInventory:
         assert names == set(ALL_TOOLS)
 
     def test_all_gates_closed_advertises_exactly_the_unconditional_tools(self, monkeypatch):
-        _force_gates(monkeypatch, embed=False, coder=False, memory=False)
+        _force_gates(monkeypatch, coder=False, memory=False)
         tools = build_tools(_engines(), enable_images=False, enable_coder=False,
                             enable_memory=False, enable_memory_write=False)
         assert set(tools) == set(UNCONDITIONAL)
@@ -318,29 +317,8 @@ class TestAnnotationInvariants:
 # --------------------------------------------------------------------- #
 
 class TestFeatureGates:
-    @pytest.mark.parametrize("can_embed", [True, False])
-    def test_embed_is_advertised_only_when_the_backend_can_embed(self, monkeypatch, can_embed):
-        seen = []
-
-        def probe(engines):
-            seen.append(engines)
-            return can_embed
-
-        from localm.plugins.mcpserver.tools import chat as chat_tools
-        _force_gates(monkeypatch)
-        monkeypatch.setattr(srv, "_backend_can_embed", probe)
-        monkeypatch.setattr(chat_tools, "_registered_embedding_model", lambda: False)
-        engines = _engines()
-        tools = build_tools(engines)
-        assert ("embed" in tools) is can_embed
-        # The probe is asked once, about this server's own engine cache.
-        assert seen == [engines]
-
-    def test_embed_is_advertised_for_a_backend_that_cannot_embed_when_an_embedding_model_is_registered(
-            self, monkeypatch):
-        from localm.plugins.mcpserver.tools import chat as chat_tools
-        _force_gates(monkeypatch, embed=False)
-        monkeypatch.setattr(chat_tools, "_registered_embedding_model", lambda: True)
+    def test_embed_is_always_listed(self, monkeypatch):
+        _force_gates(monkeypatch, coder=False, memory=False)
         assert "embed" in build_tools(_engines())
 
     @pytest.mark.parametrize("flag,available,expected", [
@@ -398,7 +376,7 @@ class TestFeatureGates:
         (True, False, True, False), (False, True, False, True)])
     def test_unconditional_tools_are_advertised_under_every_gate_state(
             self, monkeypatch, images, coder, memory, write):
-        _force_gates(monkeypatch, embed=coder, coder=coder, memory=memory)
+        _force_gates(monkeypatch, coder=coder, memory=memory)
         tools = build_tools(_engines(), enable_images=images, enable_coder=coder,
                             enable_memory=memory, enable_memory_write=write)
         assert set(UNCONDITIONAL) <= set(tools)
