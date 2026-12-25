@@ -85,8 +85,7 @@ def test_an_edit_that_repairs_one_error_and_drops_a_brace_is_told(name):
     ("a.c", "FOO(a, int b) BAR\nint a(void) { return 1; }\n", "int z(void) { f(1) g(2); }"), ("A.java", "class Q { int q = ;\n}\n", "class Z { void f() { g(1) h(2); } }"),
     ("a.js", "let q = ;\n", "function z() { f(1) g(2); }"), ("a.ts", "let q = ;\n", "function z() { f(1) g(2); }"),
     ("P.cs", "class Q { int q = ; }\n", "class Z { void F() { G(1) H(2); } }"), ("a.go", "var q = \n", "func z() { f(1) g(2) }"),
-    ("a.rs", "const Q: i32 = ;\n", "fn z() { f(1) g(2); }"), ("A.fs", "let q = \n", "let z = f (1"),
-    ("A.fsi", "module A\nval q: (int\n", "val z: (int -> int"), ("a.fsx", "let q = 1\n", 'printfn "%d" (1 + 2')])
+    ("a.rs", "const Q: i32 = ;\n", "fn z() { f(1) g(2); }"), ("a.fsx", "let q = 1\n", 'printfn "%d" (1 + 2')])
 def test_a_new_line_with_an_error_is_told_whatever_stood_before(name, before, line):
     assert line in (other_syntax_note(Path(name), before + line + "\n", before=before) or "")
 
@@ -306,7 +305,10 @@ _TS_ROWS = "export const T = {\n" + "".join(f"  k{n}: 'word',\n" for n in range(
     ("w.ts", _TS_ROWS, _TS_ROWS.replace("k5:", "k55555:"), ()), ("w.ts", _TS_ROWS, _TS_ROWS.replace("  k5:", "  k77: 'word',\n  k5:"), ()),
     ("m.rs", _RUST_ROWS.partition("}")[0], _RUST_ROWS.partition("}")[0] + "  77,\n", ()),
     ("m.rs", _RUST_ROWS.partition("  0")[0], _RUST_ROWS.partition("  0")[0] + "  77,\n", ()), ("A.fs", "let q = \n", "let q = \nlet z = f (1)\n", ()),
-    ("a.kt", "fun q( { return 1 }\n", "fun q( { return 1 }\nfun z() { }\n", ())])
+    ("a.kt", "fun q( { return 1 }\n", "fun q( { return 1 }\nfun z() { }\n", ()), ("a.go", "var q = (1\n", "var q = (1\nvar z = 1\n", ()),
+    *(("A.fsi", "module A\nval q: (int\nval b: int\n", text, ()) for text in (
+        "module A\nval q: (int\nval b: int\nval z: (int -> int)\n", "module A\nval q: (int\nval b: string\n", "module A\nval q: (int\nval d: int\nval b: int\n")),
+    ("A.fsi", "module A\nval q: int\n", "module A\nval q: (int\n", (2,))])
 def test_a_note_names_the_place_of_a_new_error_and_never_a_right_line(name, before, after, lines):
     note = other_syntax_note(Path(name), after, before=before) or ""
     assert tuple(int(line) for line in re.findall(r" at line (\d+) ", note)) == lines

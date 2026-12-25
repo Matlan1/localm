@@ -225,21 +225,18 @@ def _new_tree_errors(key: str, text: str, before: Optional[str]) -> Optional[lis
     """:func:`_tree_sitter_errors` of *text* that *before* did not have, by their place: those at a line the edit wrote, at the
     line behind one, on both sides of lines it took out, and at the end of the file. Without one, the lines it wrote that the
     grammar does not read beside one it read before, else, when there are fewer lines now, those it read before and reads no
-    more. No line is named when comparing takes too long or too much was written."""
+    more. No line is named when comparing takes too long or too much was written, or in an F# signature file that had an error."""
     errors = _tree_sitter_errors(key, text, _COMPARED)
     had = _tree_sitter_errors(key, before, _COMPARED) if errors and before else []
-    if had is None or len(had) == _COMPARED:
+    if had is None or len(had) == _COMPARED or had and key == "fsharp_signature":
         return []
     if not errors or not had:
         return errors and errors[:_NOTE_ERRORS]
     old, new = (before or "").split("\n"), text.split("\n")
     same, rows = line_map(old, new), range(len(new))
 
-    def indent(line: str) -> int:
-        return len(line) - len(line.lstrip())
-
-    def said(found: list[_Error], lines: list[str]) -> list[tuple[int, str]]:
-        return [(e.line, e.missing or f"at {e.column - indent(lines[e.line - 1])}") for e in found]
+    def said(found: list[_Error], lines: list[str]) -> list[tuple[int, str]]:      # the column of an error counts from the first word
+        return [(e.line, e.missing or f"at {e.column - len(lines[e.line - 1]) + len(lines[e.line - 1].lstrip())}") for e in found]
     fresh = [errors[n] for n in not_there(said(errors, new), said(had, old), old, new, same)]
 
     def beside(row: int, among: list[int]) -> list[int]:
@@ -261,10 +258,7 @@ def _new_tree_errors(key: str, text: str, before: Optional[str]) -> Optional[lis
         return []
     kept, dark = [row for row in said_rows if row in same], [row for row in said_rows if row in now]
     moved = {old[row].strip() for row in was - set(same.values())}
-    # Behind the last kept line, when that held an error itself, begins a line that is not indented more.
-    behind = kept[-1] if kept and same[kept[-1]] in {e.line - 1 for e in had} else len(new)
-    lost = [row for row in dark if row not in same and new[row].strip() not in moved and (
-        any(same[at] not in was for at in beside(row, kept)) or row > behind and indent(new[row]) <= indent(new[behind]))] or [
+    lost = [row for row in dark if row not in same and new[row].strip() not in moved and any(same[at] not in was for at in beside(row, kept))] or [
         row for row in dark if len(new) < len(old) and row in same and same[row] not in was]
     return [_Error(row + 1, 0, "") for row in lost[:_NOTE_ERRORS]]
 

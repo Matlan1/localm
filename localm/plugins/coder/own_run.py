@@ -149,29 +149,25 @@ def _not_restored(root: Path) -> str:
     return ""
 
 
-def _deno_task(root: Path) -> str:
-    """The command of the ``test`` task in the settings of Deno in *root*, "" when it starts other tasks or cannot be read."""
+def _deno_test(root: Path) -> Optional[tuple[dict, list[str]]]:
+    """The variables and the arguments with which the ``test`` task in the settings of Deno in *root* starts ``deno test``,
+    None when it does more, a shell would change its words or it cannot be read."""
     text = re.sub(r'("(?:[^"\\]|\\.)*")|//[^\n]*|/\*[\s\S]*?\*/', r"\1", "".join(_read(root / name) for name in languages.DENO_FILES))
     try:
         task = json.loads(re.sub(r",(\s*[}\]])", r"\1", text))["tasks"]["test"]
-        return str(task if isinstance(task, str) else "" if task.get("dependencies") else task["command"]).strip()
+        said = str(task if isinstance(task, str) else "" if task.get("dependencies") else task["command"]).strip()
     except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
-        return ""
-
-
-def _deno_test(root: Path) -> Optional[tuple[dict, list[str]]]:
-    """The variables and the arguments with which the ``test`` task in *root* starts ``deno test``, None when it does more
-    or a shell would change its words."""
-    task, plain = _deno_task(root), r"[^\s$`(&|;<>*?\[{~\"'\\]"
-    if not re.fullmatch(rf"(?:\w+={plain}* +)*deno test(?![^ ])(?:(?! -- )(?:{plain}| |\"[^\"$`\\\n]*\"|'[^'\n]*'))*", task):
         return None
-    words = shlex.split(task)
+    plain = r"[^\s$`(&|;<>*?\[{~\"'\\]"
+    if not re.fullmatch(rf"(?:\w+={plain}* +)*deno test(?![^ ])(?:(?! -- )(?:{plain}| |\"[^\"$`\\\n]*\"|'[^'\n]*'))*", said):
+        return None
+    words = shlex.split(said)
     at = words.index("deno")
     return dict(word.split("=", 1) for word in words[:at]), words[at + 2:]
 
 
 def _fetches(file: Path) -> bool:
-    """Whether the build file *file* of CMake or Meson, or the list of packages it installs, tells the build to download code."""
+    """Whether the build file *file* of CMake or Meson tells the build to download code; any change to a list of packages counts."""
     return file.suffix == ".wrap" or file.name in ("vcpkg.json", "vcpkg-configuration.json", "conanfile.txt", "conanfile.py") or (file.name in ("CMakeLists.txt", "meson.build") or file.suffix == ".cmake") and bool(re.search(
         r"(?i)\bFetchContent_|\bExternalProject_Add|\bCPMAddPackage|\bfile\s*\(\s*DOWNLOAD|\bsubproject\s*\(", _read(file)))
 
