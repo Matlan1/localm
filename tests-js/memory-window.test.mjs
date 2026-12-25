@@ -733,9 +733,11 @@ test("the search model: a download that runs already is found, a stopped one is 
   const running = page({ more: { ...OFFER }, jobs: [{ id: "j9", kind: "embedding-model-download", status: "running" }] }), job = jobOf(running);
   await running.open();
   assert.equal(job.id, "j9");
-  const dismissed = page({ jobs: [{ id: "j8", kind: "embedding-model-download", status: "running" }] }), other = jobOf(dismissed);
+  const dismissed = page({ jobs: [{ id: "j8", kind: "embedding-model-download", status: "running" }] });
+  jobOf(dismissed);
   await dismissed.open();
-  assert.equal(other.id, "j8", "a running download is shown after Not now, too");
+  assert.match(offer(dismissed), /The download is starting/, "a running download is shown after Not now, too");
+  assert.ok(dismissed.labels().includes("Stop"));
   const p = page({ more: { ...OFFER, embedder_partial: 10_000_000 } });
   await p.open();
   assert.match(offer(p), /Stopped at 10 of 25 MB/);
