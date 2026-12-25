@@ -815,6 +815,28 @@ def _fill_one(path, failed: set) -> bool:
     return bool(filled) and store.lacks_vector()
 
 
+@_router.post("/api/memory/from-message")
+async def memory_from_message(req: MemoryAppend, request: Request = None):
+    """Store what the message *text*, the user's own words, asks to remember, also where the
+    request was not clear. Answers ``{"saved": ...}`` in the form of the chat's outcome."""
+    _require_writable()
+    from localm.memory import read_request
+    facts, rest, unclear = read_request(req.text)
+    words = facts or [unclear]
+    if not words[0]:
+        raise HTTPException(400, "Nothing to remember")
+
+    def _do_save():
+        store = _request_store(request)
+        _migrate_legacy(store, embed=False)
+        statuses = [_add_explicit_fact(store, fact, None) for fact in words]
+        _fill_vectors_later(store)
+        return statuses
+
+    statuses = await _off_loop(_do_save, embedder_bound=False)
+    return {"saved": _saved_header(words, statuses, rest)}
+
+
 @_router.post("/api/memory/append")
 async def memory_append(req: MemoryAppend, request: Request = None):
     _require_writable()
@@ -2304,7 +2326,7 @@ def _note_where(messages, ctx, at_the_end: bool) -> None:
         last = next((m for m in reversed(messages or []) if is_user_written(m)), {})
         names, learned, before = [n for n in last.get("turns") or [] if isinstance(n, str) and
                                   _TURN_NAME.match(n)], last.get("learn") is not False, None
-        known = position.noted(_chat_store(None).path) if names and learned else {}
+        known = position.noted(_chat_path(None)) if names and learned else {}
         if any(known.get(n, (0, None))[1] in (position.OFF, position.SILENT) for n in names):
             last["learn"] = False                    # the log's line holds these words, too
     state = ((position.UNREAD if learned else position.OFF) if _only_chats_are_kept()
@@ -2710,7 +2732,8 @@ def _remember_explicit(messages, ctx, before_embed=None) -> None:
     ...", "merk dir ..."), without the model. The outcome goes to
     ``ctx.state["memory_saved"]`` for the response header: ``{"text", "status"}``
     with status "saved", "exists" (the same fact is already stored), "full" (the
-    store is at its cap), "too_long" or "failed", or, with several facts, each one's own status
+    store is at its cap), "too_long", "failed" or "not_understood" (the message opens with remember
+    words and nothing was stored, "text" is what stands behind them), or, with several facts, each one's own status
     (see _saved_header); "off" is set by the caller. Only the user's
     own words count; a user row the client marked with an ``origin`` is not
     examined. Blocking (embedder); the caller runs it off the loop. Nothing is
@@ -2719,12 +2742,16 @@ def _remember_explicit(messages, ctx, before_embed=None) -> None:
     if ctx is None or not _persist_enabled():
         return
     from localm.inference.protocol import is_user_written, user_turns, user_written_text
-    from localm.memory import explicit_request
+    from localm.memory import read_request
     last = next((m for m in reversed(messages) if m.get("role") == "user"), None)
     if last is None or not is_user_written(last):
         return
-    facts, rest = explicit_request(user_written_text(last))
+    facts, rest, unclear = read_request(user_written_text(last))
     if not facts:
+        if unclear is not None:
+            key = _fact_key(unclear)
+            kept = any(_fact_key(r.text) == key for r in _chat_store(_ctx_principal(ctx)).all())
+            ctx.state["memory_saved"] = {"text": unclear, "status": "exists" if kept else "not_understood"}
         return
     ctx.state["memory_saved"] = _saved_header(facts, ["failed"] * len(facts))
     store = _chat_store(_ctx_principal(ctx))

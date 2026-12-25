@@ -13,7 +13,7 @@ import { mayDo } from "./remedies.js";
 import { emptyState, iconEl } from "./icons.js";
 import { modelCache, modelSelect, unpinnedModel, warnOnModelPick } from "./models-sidebar.js";
 import { openMemoryModal } from "./memory-window.js";
-import { askReasonText, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, stripInferenceError, toolEventPrompt, webNameList } from "./settings-perf.js";
+import { saveAsked, askReasonText, pageInferenceError, pluginState, processChatQueue, renderQueuedIndicator, runCompletion, speak, setWebAskSession, stripInferenceError, toolEventPrompt, webNameList } from "./settings-perf.js";
 import { appendSearchOffer } from "./search-services.js";
 import { namesUnusedCard, onSetupCard, setupCardButton, setupCardNoAnswer } from "./setup-card.js";
 import { chatSamplers, mountChatSamplers, showSamplerReport } from "./samplers.js";
@@ -3903,7 +3903,7 @@ export function memoryPartText(mem) {
 
 /** The sentence for the outcome of a "remember ..." request the server handled
  *  for a message: `saved` is `{ text, status }`, status "saved" | "exists" | "full" |
- *  "failed" | "off" | "too_long" (with `chars` and `limit`). `rest` is what the request
+ *  "failed" | "off" | "not_understood" | "too_long" (with `chars` and `limit`). `rest` is what the request
  *  went on with and was not saved. For a message with several requests it is `{ status, facts }`:
  *  `facts` ([{ text, status }]) gives one line per outcome, naming the facts it
  *  applies to. */
@@ -3926,7 +3926,7 @@ function memoryOutcomeText(saved) {
   }
   const key = { saved: "chat.memory.saved", exists: "chat.memory.exists",
                 full: "chat.memory.full", off: "chat.memory.off",
-                too_long: "chat.memory.tooLong" }[saved && saved.status] || "chat.memory.saveFailed";
+                too_long: "chat.memory.tooLong", not_understood: "chat.memory.notUnderstood" }[saved && saved.status] || "chat.memory.saveFailed";
   return t(key, { text: (saved && saved.text) || "", count: saved && saved.chars, limit: saved && saved.limit });
 }
 
@@ -3935,6 +3935,12 @@ function memoryOutcomeText(saved) {
 export function buildMemorySavedNote(saved) {
   const note = el("span", "mem-saved", memorySavedText(saved));
   note.setAttribute("role", "status");
+  if (saved.ask) {
+    const save = el("button", "", t("chat.memory.saveAnyway"));
+    const conv = currentConv();
+    save.onclick = () => { save.disabled = true; saveAsked(conv, saved.ask).finally(() => { save.disabled = false; }); };
+    note.append(" ", save);
+  }
   return note;
 }
 

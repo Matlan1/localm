@@ -62,7 +62,7 @@ class FactTooLong(ValueError):
         whole = start.rpartition(" ")[0]
         self.begins = whole if len(whole) > 15 else start
         super().__init__(f"this text has {self.chars} characters, and one fact can have at "
-                         f"most {self.limit}. Shorten it or save it as several facts.")
+                         f"most {self.limit}. Shorten it or add it as a document in Knowledge.")
 
 
 def check_length(text: str, before: str = "") -> None:

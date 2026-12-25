@@ -128,3 +128,38 @@ test("a command that cannot be carried out now goes back into the message box", 
   await window.sendChat();
   assert.equal(box.value, "/imagine a red house");
 });
+
+test("a remember request that was not understood gets a line and a button that saves the message", async () => {
+  const sent = [], long = "the wifi password " + "x".repeat(300);
+  const { window } = loadAppWithPages({ fetchImpl: async (url, opts = {}) => {
+    const chat = String(url).includes("/v1/chat/completions"), ask = String(url) === "/api/memory/from-message";
+    if (ask) sent.push(JSON.parse(opts.body).text);
+    return { ok: true, status: 200, text: async () => "", json: async () => (ask ? { saved: { text: long, status: "saved" } } : {}),
+      headers: { get: (name) => (chat && name === "X-Localm-Memory"
+        ? JSON.stringify({ n: 0, items: [], saved: { text: long.slice(0, 197) + "...", status: "not_understood" } }) : null) } };
+  } });
+  window.maybeCompactConversation = async () => {};
+  window.readSSE = async (_r, onData) => {
+    onData(JSON.stringify({ choices: [{ delta: { content: "ok" }, finish_reason: "stop" }] }));
+    onData("[DONE]");
+  };
+  window.document.getElementById("p-web").checked = false;
+  const conv = window.__testConv = { id: "c1", title: "t", messages: [{ role: "user", content: "Remember " + long }] };
+  runScript(window, "chat.conversations = [window.__testConv]; chat.activeId = window.__testConv.id;");
+  await window.runCompletion(conv);
+  const line = () => window.document.querySelector(".mem-saved");
+  assert.equal(line().firstChild.textContent, "Nothing was saved to memory.");
+  assert.equal(window.document.getElementById("toast").classList.contains("error"), false);
+  line().querySelector("button").click();
+  await flush();
+  assert.deepEqual(sent, ["Remember " + long]);
+  assert.match(line().textContent, /^Saved to memory: the wifi password x+\.\.\.$/);
+  assert.equal(line().querySelector("button"), null);
+  assert.equal(conv.messages.at(-1).memory.saved.ask, undefined);
+});
+
+test("a request with nothing behind it gets the line without a button", async () => {
+  const { said, alarm } = await answered({ text: "", status: "not_understood" });
+  assert.equal(alarm, false);
+  assert.doesNotMatch(said, /Could not save/);
+});

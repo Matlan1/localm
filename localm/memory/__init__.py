@@ -24,7 +24,7 @@ from typing import Optional
 from .consolidate import (ConsolidationModelError, ConsolidationReplyError, extract, judge_episode,
                           run_consolidation, summarize_session)
 from .corrections import PendingCorrection
-from .explicit import explicit_fact, explicit_facts, explicit_request
+from .explicit import explicit_fact, explicit_facts, explicit_request, read_request
 from .gating import writes_allowed
 from .longrecall import model_of
 from .passages import SMALL_CHARS, Fit, Match, fit_facts, room_for
@@ -37,7 +37,7 @@ __all__ = [
     "MemoryRecord", "MemoryStore", "PendingCorrection", "open_store",
     "fit_facts", "Fit", "Match", "room_for", "run_consolidation", "extract", "summarize_session", "judge_episode",
     "ConsolidationModelError", "ConsolidationReplyError", "explicit_fact", "explicit_facts",
-    "explicit_request", "FactTooLong", "check_length", "writes_allowed", "principal_of",
+    "explicit_request", "read_request", "FactTooLong", "check_length", "writes_allowed", "principal_of",
     "namespace_hash", "namespace_file", "MAX_TEXT_LEN", "N_MAX", "K_CAP",
     "TRUSTED_SOURCES", "DeferredEmbed", "EmbedderUnavailable", "MAX_INJECT", "SMALL_CHARS",
     "model_of",

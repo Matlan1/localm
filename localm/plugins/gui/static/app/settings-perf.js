@@ -2871,6 +2871,28 @@ export function memoryRefusal(data, r) {
     : data.detail || r.statusText);
 }
 
+/** Saves what the message *ask* wants remembered, for the button under its reply in *conv*.
+ *  The reply then says that it was saved. */
+export async function saveAsked(conv, ask) {
+  try {
+    const r = await fetch("/api/memory/from-message", { method: "POST", headers: authHeaders(privateChatHeader()),
+      body: JSON.stringify({ text: ask }) });
+    const data = await r.json();
+    if (!r.ok) throw memoryRefusal(data, r);
+    const { saved } = data, kept = saved.status === "saved" || saved.status === "exists";
+    if (!kept) { toast(memorySavedText(saved), true); return; }
+    const text = saved.text && saved.text.length > 200 ? saved.text.slice(0, 200) + "..." : saved.text;
+    for (const m of conv.messages) {
+      if (m.memory && m.memory.saved && m.memory.saved.ask === ask) m.memory.saved = { ...saved, text };
+    }
+    saveConversations(conv);
+    if (currentConv() === conv) renderChat();
+    refreshMemory();
+  } catch (e) {
+    toast(t("memory.couldNotSave", { message: e.message }), true);
+  }
+}
+
 /** Saves *fact* for `/remember`. One that was not saved goes back into the message box
  *  of the conversation it was typed in. */
 export async function rememberFact(fact) {
@@ -3335,6 +3357,10 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   const turns = conv.messages.slice(answered, lastOwn + 1).filter((m) => m.turn && !m.refused).map((m) => m.turn);
   const asks = messages.findLast((m) => m.role === "user" && !m.origin && (m.own === undefined || m.own.length));
   if (asks && turns.length && !conv.tabOnly) asks.turns = turns.slice(-20);
+  // What the user wrote in it, for the button that saves a message LocaLM did not understand.
+  const ownWords = !asks ? "" : typeof asks.content === "string"
+    ? ownOf(asks).map(([a, b]) => asks.content.slice(a, b)).join("\n\n")
+    : asks.content.filter((p) => p.type === "text").map((p) => p.text).join(" ");
   // Spans go on the wire in Unicode code points, which is how the server
   // indexes content, not in UTF-16 units.
   for (const m of messages) {
@@ -3856,7 +3882,9 @@ export async function runCompletion(conv, webDepth = 0, web = null) {
   // F11: record which remembered facts steered this reply so the transcript can
   // show a "used N memories" chip (survives reload; opens the memory modal).
   if (memUsed && (memUsed.n > 0 || memUsed.saved)) reply.memory = memUsed;
-  if (memUsed && memUsed.saved) {
+  if (memUsed && memUsed.saved && memUsed.saved.status === "not_understood") {
+    if (memUsed.saved.text) memUsed.saved.ask = ownWords;
+  } else if (memUsed && memUsed.saved) {
     const facts = memUsed.saved.facts || [memUsed.saved];
     const kept = facts.filter((f) => f.status === "saved" || f.status === "exists").length;
     toast(memorySavedText(memUsed.saved), kept < facts.length, true,
