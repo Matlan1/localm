@@ -253,7 +253,7 @@ def setup_embeddings(model, yes=False):
     # what actually happened in the ready message below.
     mem_note = ""
     try:
-        from ..inference.embedder import embed_texts
+        from ..inference.embedder import embed_texts, get_embedder
         from ..memory.backfill import backfill_all, vectorless_scan
         from ..memory.store import _memory_root as _mem_root
 
@@ -264,7 +264,8 @@ def setup_embeddings(model, yes=False):
                 console.print(f"  Embedding {pending} stored memory item(s) ...")
             from ..debuglog import native_console_paused
             with native_console_paused():
-                res = backfill_all(_root, embed_texts)
+                embedder = get_embedder() if pending else None
+                res = backfill_all(_root, embedder.embed if embedder else embed_texts)
             if res["remaining"] or res["unreadable"]:
                 bits = []
                 if res["embedded"]:

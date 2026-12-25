@@ -56,6 +56,7 @@ function makeEnv(job) {
   giveCatalog(win);
   win.confirm = () => true;
   win.scheduleText = (when) => when.schedule;
+  win.otherClock = () => false;
   win.fetch = async (url, opts = {}) => {
     const method = (opts.method || "GET").toUpperCase();
     if (method === "GET" && /\/api\/jobs$/.test(url)) {

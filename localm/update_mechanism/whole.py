@@ -374,7 +374,8 @@ def fetch(root, again=False):
     st = load(n / "state.json")
     if not st: return 0
     (n / "builder").write_text(str(os.getpid()))
-    if again and st["mode"] == "window": st["mode"] = "meanwhile"; save(n / "state.json", st)
+    if again and st.get("begun") and st["mode"] == "window": st["mode"] = "meanwhile"      # the first try of this press ended
+    st["begun"] = True; save(n / "state.json", st)
     os.environ["LOCALM_HOME"] = st["home"]; home = st["home"]; said = ""
     log(root, f"fetching begins: {st['old']} -> {st['new']}, {'complete' if st.get('complete') else 'not complete'}")
     while there(job.record_path(root)): time.sleep(0.3)      # a start puts something back
@@ -539,7 +540,7 @@ def main(argv):
                 end_builder(n)
                 for p in ([root / st["set"]] if st.get("set") else []) + ([n] if there(n) else []): disk.remove_tree(p)
                 n.mkdir(); shutil.copytree(work / "new", n / "new"); shutil.copytree(HERE.parent, n / "applier"); st = {}
-            st.update(tries=0, old=handoff["old"], new=handoff["new"], downgrade=bool(handoff.get("downgrade")), home=str(u.home), relaunch=list(argv[3:]), watch=handoff["watch"], mode=mode, cwd=u.cwd)
+            st.update(tries=0, begun=False, old=handoff["old"], new=handoff["new"], downgrade=bool(handoff.get("downgrade")), home=str(u.home), relaunch=list(argv[3:]), watch=handoff["watch"], mode=mode, cwd=u.cwd)
             (n / "go.py").write_text(f"ROOT = {str(root)!r}\n" + GO, encoding="utf-8"); (n / "stopped").unlink(missing_ok=True); save(n / "state.json", st)
             p = str(n / "go.py"); line = f"try:\n p = {p!r}\n exec(compile(open(p, encoding='utf-8').read(), p, 'exec'), {{}})\nexcept BaseException:\n pass"
             (site_of(root / ".venv") / "localm_fetch.pth").write_text(f"import sys; exec({line!r})\n", encoding="utf-8")

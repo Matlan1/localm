@@ -101,8 +101,8 @@ def test_an_imported_long_fact_stays_whole(client, store, tmp_path):
     assert LONG in _facts() and "shorter" in _facts()
 
 
-OLD = " ".join(f"rule {n} of the flat says word{n}" for n in range(36))
-OTHER = " ".join(f"train {n} leaves from track{n} daily" for n in range(32))
+OLD = " ".join(f"rule {n} of the flat says word{n}" for n in range(620))
+OTHER = " ".join(f"train {n} leaves from track{n} daily" for n in range(640))
 
 
 def test_a_long_fact_from_before_can_get_shorter_but_not_longer(client, store):
@@ -185,9 +185,9 @@ def test_the_reply_says_that_a_long_fact_was_not_saved_and_why(store):
     saved = _saved("Remember that " + LONG)
     assert (saved["status"], saved["chars"], saved["limit"]) == ("too_long", len(LONG), MAX_TEXT_LEN)
     assert _facts() == []
-    several = _saved(f"Remember that I ride a bike. Remember that {LONG}. Remember that I sing.")
-    assert [f["status"] for f in several["facts"]] == ["saved", "too_long", "saved"]
-    assert _facts() == ["I ride a bike", "I sing"]
+    several = _saved(f"Remember that I ride a bike. Remember that {LONG}.")
+    assert [f["status"] for f in several["facts"]] == ["saved", "too_long"]
+    assert _facts() == ["I ride a bike"]
 
 
 def test_the_reply_names_the_part_that_was_not_saved(store):

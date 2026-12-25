@@ -1225,7 +1225,7 @@ async function paintGone(box, name) {
     row.append(foldOut(said, () => docs.map((path) => el("div", "log-entry", path))), remove);
     box.appendChild(row);
   };
-  const { folders = [], docs: files = [], drives = [], unsure = [], error } = await ask("gone").catch((e) => ({ error: e.message }));
+  const { folders = [], docs: files = [], drives = [], empty = [], unsure = [], error } = await ask("gone").catch((e) => ({ error: e.message }));
   if (error) box.appendChild(el("div", "sub", pageText(error)));
   for (const drive of drives) {
     const away = folders.filter((f) => f.folder.startsWith(drive));
@@ -1234,6 +1234,7 @@ async function paintGone(box, name) {
   }
   const here = (path) => !drives.some((drive) => path.startsWith(drive));
   for (const { folder, docs } of folders.filter((f) => here(f.folder))) line(tn("knowledge.gone.folder", docs.length, { folder }), docs, [folder]);
+  for (const { folder, docs, folders: inside } of empty) line(tn("knowledge.gone.empty", docs.length, { folder }), docs, inside);
   const single = files.filter(here);
   if (single.length) line(tn("knowledge.gone.files", single.length), single, []);
   for (const folder of unsure) box.appendChild(el("div", "sub", t("knowledge.gone.unsure", { folder })));

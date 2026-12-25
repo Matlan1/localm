@@ -260,6 +260,7 @@ def test_run_job_reports_a_deleted_file_without_removing_it(home, docs):
 
     _collection_with(home, docs)
     (docs / "one.txt").unlink()
+    (docs / "stays.txt").write_text("a list of harbours", encoding="utf-8")
 
     result = run_job(_rag_job(collection="kb"), engine=None)
 

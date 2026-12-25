@@ -1637,7 +1637,7 @@ is refused (`403`).
 | `400` | The text is empty |
 | `404` | No such fact, correction or archived fact |
 | `409` | Another program is writing, or uses a file of the memory. Nothing was changed. |
-| `413` | More than 256 facts, or a fact over 500 characters. Nothing was saved. A longer one from an older version may stay or lose parts. A list that is already over 256 may be edited, but not made longer. |
+| `413` | More than 256 facts, or a fact over 20,000 characters. Nothing was saved. A list that is already over 256 may be edited, but not made longer. |
 | `500` | The old value could not be archived, or the model gave no usable list |
 | `503` | No model is loaded |
 

@@ -72,6 +72,16 @@ for (const [name, change, state, actions] of STATES) {
   });
 }
 
+test("a time on a computer with another clock says whose time it is", async () => {
+  const here = -new Date().getTimezoneOffset();
+  const what = async (change) => seen((await cardFor(() => ({ ...JOB, ...change }))).card, ".sched-what");
+  const said = "This is the time of day on the computer LocaLM runs on.";
+  assert.match(await what({ utc_offset: here + 60 }), new RegExp(`^Every day at 0?9:00.*\\. ${said} Can run programs\\.$`));
+  assert.ok((await what({ utc_offset: here - 60, when: { kind: "other", schedule: "0 9 * 1 *" } })).includes(said));
+  assert.ok(!(await what({ utc_offset: here })).includes(said));
+  assert.ok(!(await what({ utc_offset: here + 60, when: { kind: "minutes", minutes: 30 } })).includes(said));
+});
+
 test("rights, money and a file limit are said", async () => {
   const { card } = await cardFor(() => ({ ...JOB, programs: false, paid: "OpenAI", scope: "src/**" }));
   assert.match(seen(card, ".sched-what"),
@@ -389,7 +399,7 @@ test("the texts are there in every language with their placeholders", () => {
   const english = Object.fromEntries([...readFileSync(new URL("app/i18n-en.js", base), "utf8")
     .matchAll(/^ {2}"((?:coder\.schedule\.|jobs\.(?:waiting|byCoder))[^"]*)": (".*"),\r?$/gm)]
     .map((m) => [m[1], JSON.parse(m[2])]));
-  assert.equal(Object.keys(english).length, 64);
+  assert.equal(Object.keys(english).length, 65);
   const marks = (s) => [...s.matchAll(/\{\w+\}/g)].map((m) => m[0]).sort();
   for (const code of ["de", "es", "fr"]) {
     const texts = JSON.parse(readFileSync(new URL(`i18n/${code}.json`, base), "utf8"));

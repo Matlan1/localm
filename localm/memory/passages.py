@@ -9,7 +9,7 @@ import re
 from typing import NamedTuple, Optional, Sequence
 
 from localm.textguard import compose, compose_join, neutralise, untrusted_span
-from localm.textlang import small_words, telling_words
+from localm.textlang import one_each, small_words, telling_words
 
 from .explicit import _TERMINATOR_RE, _ends_there
 from .store import _content_tokens, shared_words
@@ -110,12 +110,15 @@ class _Fact:
         self.places = match.places
         self.long = len(self.text) > WHOLE_CHARS
         self.telling = telling_words(" ".join([self.text, *asked]))
-        sentences = [_words(asked_text[a:b]) for asked_text in asked for a, b in parts(asked_text, 1)]
+        said = [asked_text[a:b] for asked_text in asked for a, b in parts(asked_text, 1)]
+        sentences = [_words(text) for text in said]
         self.words = set().union(*sentences)
         if self.words - common:
             self.words -= common
             sentences = [words - common for words in sentences]
-        self.clear = self._is_clear(match, sentences)
+        self.clear = self._is_clear(match, [one_each(words, text) for words, text in zip(sentences, said, strict=True)])
+        self.by_words = (match.how == "word" and bool(match.places) and not self.clear
+                         and len(self.text) > 2 * WHOLE_CHARS)
         self.taken: list[tuple[int, int]] = []
         self.line = ""
         self._ranked: Optional[list[int]] = None
@@ -141,7 +144,8 @@ class _Fact:
 
     def _order(self) -> list[int]:
         """The sentences in the order in which they are taken: the first, the matching ones,
-        those with rare words first, the ones after and before these, then all the others."""
+        those with rare words first, the ones after and before these, then all the others
+        unless only the places of single words tell that the fact is meant."""
         if self._ranked is None:
             self.sentences = parts(self.text, 1)
             hits = [self._shared(self.words, _words(self.text[a:b])) for a, b in self.sentences]
@@ -154,7 +158,8 @@ class _Fact:
                       for found, (start, end) in zip(hits, self.sentences, strict=True)]
             self.matching = [i for i in sorted(range(len(weight)), key=lambda i: -weight[i]) if weight[i]]
             beside = [j for i in self.matching for j in (i + 1, i - 1) if 0 <= j < len(weight)]
-            self._ranked = list(dict.fromkeys([0, *self.matching, *beside, *range(len(weight))]))
+            every = [] if self.by_words else range(len(weight))
+            self._ranked = list(dict.fromkeys([0, *self.matching, *beside, *every]))
         return self._ranked
 
     def _written(self, taken: list[tuple[int, int]]) -> str:
@@ -171,11 +176,11 @@ class _Fact:
 
     def grow(self, fits, *, passages: bool = True) -> None:
         """Take the whole fact when *fits*, asked with a line and whether it is a part, allows
-        it, else, with *passages*, as many of its sentences as fit. The fact stays as it is
+        it and more than the places of single words tells that the fact is meant, else, with *passages*, as many of its sentences as fit. The fact stays as it is
         when the sentence that matches best would not be among them."""
         whole = [(0, len(self.text))]
         line = self._written(whole)
-        if fits(line, False):
+        if not self.by_words and fits(line, False):
             self.taken, self.line = whole, line
             return
         if not passages:
@@ -224,7 +229,8 @@ def fit_facts(records: Sequence, asked: Sequence[str] = (), matches: Optional[di
     *asked* are the texts that were searched for, *matches* says per record id why it was
     recalled (:class:`Match`, a word when missing), and the words *common* to many facts count
     for nothing. A block has at most *small* characters or at most *room* bytes. Facts with a
-    clear match grow in the larger room, all others share *small*. A fact that does not fit
+    clear match grow in the larger room, all others share *small*; of long ones found by single
+    words it is their text that has at most SMALL_CHARS together. A fact that does not fit
     whole is given in passages; none ends the list."""
     asked = [text[:_ASKED_CHARS] for text in asked]
     facts = [_Fact(r, (matches or {}).get(getattr(r, "id", None)) or Match(), asked, common)
@@ -269,6 +275,10 @@ def fit_facts(records: Sequence, asked: Sequence[str] = (), matches: Optional[di
     weak = [f for f in facts if not f.clear]
     for fact in weak:
         if not fact.line or fact.part:
+            if fact.by_words:
+                fits, left = allowed(fact, facts, room, octets), SMALL_CHARS - sum(len(f.line) for f in weak if f is not fact)
+                fact.grow(lambda line, part, fits=fits, left=left: len(line) <= left and fits(line, part))
+                continue
             fits, within = in_block(fact), allowed(fact, weak, small)
             fact.grow(lambda line, part, fits=fits, within=within: fits(line, part) and within(line, part))
     sent = [f for f in facts if f.line]

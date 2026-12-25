@@ -122,7 +122,8 @@ def test_consolidate_route_follows_a_model_switch(home, monkeypatch):
     client = TestClient(app)
 
     # Startup: register() ran, but no model is loaded yet.
-    assert client.post("/api/memory/consolidate").status_code == 503
+    refused = client.post("/api/memory/consolidate")
+    assert refused.status_code == 503 and refused.json()["no_model"] is True
 
     # First model loads.
     eng_a = _StubEngine(_facts_reply())

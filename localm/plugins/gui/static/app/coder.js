@@ -4153,6 +4153,11 @@ export function buildJobPortCard(s, ev) {
 // The page's language for dates; English keeps the browser's own format.
 const dateLanguage = () => (currentLanguage() === "en" ? undefined : currentLanguage());
 
+/** Whether *job* has a time of day and the clock of LocaLM's computer (`utc_offset`, minutes
+ *  ahead of UTC) differs from this browser's. */
+export const otherClock = (job) => job.utc_offset !== undefined
+  && job.utc_offset !== -new Date().getTimezoneOffset() && !!(job.when.time || job.when.kind === "other");
+
 /** The time line of a scheduled job (schedules.when on the server) as a sentence. */
 export function scheduleText(when) {
   const [hour, minute] = String(when.time || "0:0").split(":").map(Number);
@@ -4249,7 +4254,7 @@ export function buildScheduleCard(s, ev) {
       state.textContent = t("coder.schedule.removed");
       return;
     }
-    what.textContent = [scheduleText(job.when),
+    what.textContent = [scheduleText(job.when), otherClock(job) ? t("coder.schedule.clock") : "",
       t(job.programs ? "coder.schedule.programs" : "coder.schedule.files"),
       job.paid ? t("coder.schedule.paid", { provider: job.paid }) : ""].filter(Boolean).join(" ");
     if (job.on) {
