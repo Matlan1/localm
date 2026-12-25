@@ -72,7 +72,11 @@ def _platform_refusal(fmt: str) -> Optional[str]:
     """The sentence refusing a load on an operating system the plugin does not
     run on (anything but Linux), or None."""
     if sys.platform.startswith("linux"):
-        return None
+        from localm.hwdetect import machine_arch
+        if machine_arch() == "x64":
+            return None
+        return (f"This model is quantized with {_LABELS.get(fmt, fmt)}; localm's ExLlama "
+                f"plugin runs it on x86-64 computers only. {_ALTERNATIVE}")
     return (f"This model is quantized with {_LABELS.get(fmt, fmt)}; localm's ExLlama "
             f"plugin runs it on Linux with an NVIDIA GPU only. {_ALTERNATIVE}")
 

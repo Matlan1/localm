@@ -134,7 +134,21 @@ def usable(name: str, spec: EnvSpec, requirements: Optional[Path] = None) -> Opt
 def current(name: str, spec: EnvSpec, requirements: Path) -> bool:
     """Whether the environment built from *requirements* as it is now is installed."""
     folder = usable(name, spec, requirements)
-    return folder is not None and _stamp(folder).get("requirements") == _digest(requirements)
+    return (folder is not None and requirements.is_file()
+            and _stamp(folder).get("requirements") == _digest(requirements))
+
+
+def busy(name: str) -> bool:
+    """Whether an install of plugin *name*'s environment is running, in this process
+    or another."""
+    from filelock import FileLock, Timeout
+    if not env_root(name).is_dir():
+        return False
+    try:
+        with FileLock(str(env_root(name) / ".lock"), timeout=0):
+            return False
+    except Timeout:
+        return True
 
 
 def _can_link(root: Path) -> bool:
@@ -171,7 +185,7 @@ def install(name: str, spec: EnvSpec, requirements: Path, *,
     *finish* (the folder, a line sink) adapts and checks the built folder before it is put
     in place; what it raises fails the install. A failed install leaves the environments
     that were there. One install per plugin runs at a time."""
-    from filelock import FileLock
+    from filelock import FileLock, Timeout
 
     def say(line: str) -> None:
         deps._emit(on_progress, line)
@@ -185,22 +199,26 @@ def install(name: str, spec: EnvSpec, requirements: Path, *,
         return deps.InstallResult(ok=True, skipped=[name])
     root = env_root(name)
     root.mkdir(parents=True, exist_ok=True)
-    with FileLock(str(root / ".lock")):
+    lock = FileLock(str(root / ".lock"))
+    try:
+        lock.acquire(timeout=0)
+    except Timeout:
+        say("Waiting for another install to finish...")
+        lock.acquire()
+    with lock:
+        lock.release()
         if current(name, spec, requirements):
             return deps.InstallResult(ok=True, skipped=[name])
         install_root = uv_tool.install_root()
         uv = uv_tool.own_uv(install_root)
         if not uv:
             return failed(deps.NO_INSTALLER)
-        try:
-            pyinstall.check_network()
-        except pyinstall.InstallRefused as e:
-            return failed(str(e))
         digest = _digest(requirements)
         target = root / _key(spec, digest)
         staging = root / (target.name + _STAGING)
         cache = root / _CACHE
         shutil.rmtree(staging, ignore_errors=True)
+        shutil.rmtree(cache, ignore_errors=True)
         refusal = room_refusal(spec, root)
         if refusal:
             return failed(refusal)
@@ -210,6 +228,10 @@ def install(name: str, spec: EnvSpec, requirements: Path, *,
         env["UV_CACHE_DIR"] = str(cache)
         command = [uv, "pip", "install", "--link-mode=hardlink", "--python", sys.executable,
                    "--target", str(staging), "--require-hashes", "--no-deps", "-r", str(requirements)]
+        try:
+            pyinstall.check_command(command)
+        except pyinstall.InstallRefused as e:
+            return failed(str(e))
         try:
             ok, output = deps._run_attempts([command], env, on_progress)
             if not ok:

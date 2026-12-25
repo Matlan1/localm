@@ -2611,7 +2611,7 @@ class PluginManager:
         spec = self._spec_for(name)
         if spec and spec.environment and self._environment_fits(spec):
             env = spec.environment
-            if own_env.usable(spec.name, env) is None:
+            if not own_env.current(spec.name, env, Path(spec.path) / env.requirements):
                 missing.append(f"{env.label or spec.name} ({own_env.gigabytes(env.download_bytes)})")
         return missing
 
@@ -2714,6 +2714,10 @@ class PluginManager:
         env = spec.environment
         if not self._environment_fits(spec):
             message = f"{spec.name} cannot run on this machine, so nothing was downloaded."
+            deps._emit(on_progress, message)
+            return deps.InstallResult(ok=False, failed=[spec.name], error=message)
+        if spec.name not in self._installed_set():
+            message = f"Install the {spec.name} plugin first, then its packages."
             deps._emit(on_progress, message)
             return deps.InstallResult(ok=False, failed=[spec.name], error=message)
         folder = Path(spec.path)
@@ -2828,6 +2832,11 @@ class PluginManager:
             raise self._resolve_missing_plugin_error(name, hint_ok=False)
         if self._is_protected(name):
             raise ValueError(f"plugin {name!r} is protected and cannot be uninstalled")
+        if spec is not None and spec.environment:
+            from localm.plugins import own_env
+            if own_env.busy(spec.name):
+                raise ValueError(f"the packages of {name!r} are being installed; "
+                                 "uninstall it when that has finished")
         # Cascade-unload dependents: disable and unload (transitively) every
         # plugin that declares this one in requires, and log each.
         for dep in self._dependents(name):

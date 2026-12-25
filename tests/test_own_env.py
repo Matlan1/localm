@@ -188,3 +188,91 @@ def test_the_stamp_is_json_the_next_start_can_read(requirements, uv):
     own_env.install("p", SPEC, requirements)
     stamp = json.loads((own_env.usable("p", SPEC, requirements) / own_env.STAMP).read_text(encoding="utf-8"))
     assert stamp["abi"] == 1 and len(stamp["requirements"]) == 64
+
+
+def test_the_download_addresses_of_the_list_pass_the_network_policy(requirements, uv, monkeypatch):
+    requirements.write_text("thing @ https://downloads.example/thing.whl --hash=sha256:00\n", encoding="utf-8")
+    seen: list = []
+    monkeypatch.setattr(pyinstall, "check_network", lambda urls=(): seen.extend(urls))
+    assert own_env.install("p", SPEC, requirements).ok
+    assert any("downloads.example" in url for url in seen)
+
+
+def test_a_left_over_download_is_dropped_before_the_room_is_judged(requirements, uv, monkeypatch):
+    cache = own_env.env_root("p") / ".cache"
+    cache.mkdir(parents=True)
+    (cache / "big").write_bytes(b"x")
+    seen: list = []
+    monkeypatch.setattr(own_env, "room_refusal", lambda spec, root: seen.append(cache.exists()) or "")
+    assert own_env.install("p", SPEC, requirements).ok and seen == [False]
+
+
+def _exllama(monkeypatch):
+    manager = PluginManager(None)
+    monkeypatch.setattr(own_env, "supported", lambda env: True)
+    monkeypatch.setattr(catalog, "_nvidia_linux", lambda: True)
+    return manager
+
+
+def test_a_changed_list_is_offered_again(monkeypatch):
+    manager = _exllama(monkeypatch)
+    folder = own_env.env_root("exllama") / "abi1-old"
+    folder.mkdir(parents=True)
+    stamp = {"abi": _shipped_spec().abi, "python": own_env._python_tag(), "requirements": "0" * 64}
+    (folder / own_env.STAMP).write_text(json.dumps(stamp), encoding="utf-8")
+    assert manager.plugin_missing_deps("exllama") == ["PyTorch, ExLlama (4.7 GB)"]
+    stamp["requirements"] = own_env._digest(PLUGIN / _shipped_spec().requirements)
+    (folder / own_env.STAMP).write_text(json.dumps(stamp), encoding="utf-8")
+    assert manager.plugin_missing_deps("exllama") == []
+
+
+def test_the_packages_are_not_built_for_a_plugin_that_is_not_installed(monkeypatch):
+    manager = _exllama(monkeypatch)
+    monkeypatch.setattr(own_env, "install", lambda *a, **k: pytest.fail("downloaded"))
+    result = manager.install_plugin_deps("exllama")
+    assert not result.ok and "Install the exllama plugin first" in result.error
+
+
+def test_uninstall_waits_for_a_running_install(monkeypatch):
+    manager = _exllama(monkeypatch)
+    manager.set_installed_state("exllama", True)
+    monkeypatch.setattr(own_env, "busy", lambda name: True)
+    with pytest.raises(ValueError, match="being installed"):
+        manager.uninstall_report("exllama")
+    assert "exllama" in manager._installed_set()
+
+
+def test_busy_is_said_while_the_lock_is_held():
+    from filelock import FileLock
+    own_env.env_root("p").mkdir(parents=True)
+    assert not own_env.busy("p")
+    with FileLock(str(own_env.env_root("p") / ".lock")):
+        assert own_env.busy("p")
+
+
+def test_a_linux_too_old_for_the_engines_is_not_offered_the_download(monkeypatch):
+    from localm import hwdetect
+    monkeypatch.setattr(hwdetect, "platform_key", lambda: "linux")
+    monkeypatch.setattr(hwdetect, "machine_arch", lambda: "x64")
+    monkeypatch.setattr(hwdetect, "system_too_old", lambda: "This one has glibc 2.31.")
+    entry = catalog.get("exllama")
+    assert not catalog.runnable_here(entry)
+    assert catalog.not_runnable_reason(entry) == "This one has glibc 2.31."
+
+
+def test_an_arm_computer_is_told_why(monkeypatch):
+    from localm import hwdetect
+    from localm.plugins.builtin.exllama import backend
+    monkeypatch.setattr(backend.sys, "platform", "linux")
+    monkeypatch.setattr(hwdetect, "machine_arch", lambda: "arm64")
+    assert "x86-64" in backend._platform_refusal("exl3")
+
+
+def test_the_mcp_tool_names_the_size_instead_of_downloading(monkeypatch):
+    from localm.plugins.mcpserver.tools import plugin_admin
+    monkeypatch.setattr(own_env, "supported", lambda env: True)
+    monkeypatch.setattr(catalog, "_nvidia_linux", lambda: True)
+    monkeypatch.setattr(own_env, "install", lambda *a, **k: pytest.fail("downloaded"))
+    reply = plugin_admin.build()["install_plugin"]["handler"]({"plugin": "exllama"})
+    text = " ".join(part["text"] for part in reply["content"])
+    assert "4.7 GB" in text and "with_deps=true" in text

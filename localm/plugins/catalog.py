@@ -110,7 +110,7 @@ def _nvidia_linux() -> bool:
     process; hwdetect never raises)."""
     from localm import hwdetect
     return (hwdetect.platform_key() == "linux" and hwdetect.machine_arch() == "x64"
-            and "nvidia" in hwdetect.detect().vendors)
+            and not hwdetect.system_too_old() and "nvidia" in hwdetect.detect().vendors)
 
 
 # Held across the hardware check, which is bounded by hwdetect's subprocess
@@ -146,6 +146,11 @@ def not_runnable_reason(entry: CatalogEntry) -> str:
     """Why *entry* cannot run on this machine, or "" when it can."""
     if runnable_here(entry):
         return ""
+    from localm import hwdetect
+    if hwdetect.system_too_old():
+        return hwdetect.system_too_old()
+    if hwdetect.platform_key() == "linux" and hwdetect.machine_arch() != "x64":
+        return "needs an x86-64 computer, which this one is not"
     return "needs Linux with an NVIDIA GPU, which this machine does not have"
 
 
