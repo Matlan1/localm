@@ -17,7 +17,7 @@ FILES = {"src/cart.py": "class Cart:\n    def total(self):\n        return 1\n",
          "src/bill.py": "from cart import Cart\n\nprint(Cart.total)\n",
          "src/shop.py": "from cart import Cart\n\n\ndef due(c):\n    return c.total()\n",
          "other/bill.py": "from cart import Cart\n\nprint(Cart.total)\n"}
-NOTE, ASKED, MAY_ASKED = "[left behind]", "A name you took away still stands here.", "These may mean a name you took away"
+NOTE, ASKED, MAY_ASKED = "[left behind]", "You took `total` away, and these places still use the old name.", "These may mean `total`, which you took away"
 FACT = "a name that was taken away still stands at: "
 
 

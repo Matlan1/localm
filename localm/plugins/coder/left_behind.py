@@ -28,10 +28,11 @@ _HEADED = ("c", "cpp")                                               # a functio
 
 
 class Spot(NamedTuple):
-    """One place: the file, its line, the text there and whether it NAMES the removed thing or MAY mean it."""
+    """One place: the file, its line, the text there, the name, and whether it NAMES the removed thing or MAY mean it."""
     path: str
     line: int
     text: str
+    name: str
     means: str
 
 
@@ -182,7 +183,7 @@ def look(found: list[Gone], files: Files, came: set[tuple[str, str]], late: Call
             else:
                 means = _means(one, use, path, about)
             if means:
-                spot = spots.setdefault((path, use.line), Spot(path, use.line, use.line_text, means))
+                spot = spots.setdefault((path, use.line), Spot(path, use.line, use.line_text, one.name, means))
                 spots[path, use.line] = spot._replace(means=NAMES if NAMES in (means, spot.means) else MAY)
         one.spots = list(spots.values())
         if one.homes:                                   # it moved: only its old place can be wrong now

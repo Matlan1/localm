@@ -3672,7 +3672,7 @@ class _LoopMixin:
                      tuple(f for f in self._never_written() if Place(f).key not in self._not_needed),
                      answer, delivered, acted,
                      in_short(left), any(map(self._was_asked, left)),
-                     named=in_short([p for p in self._old_names(NAMES) if p.key not in self._not_needed]),
+                     named=in_short([p for p in self._old_names(NAMES).places if p.key not in self._not_needed]),
                      no_job=self.schedules.missing() if getattr(st, "job_asked", False) and not st.nocall_declined else "")
 
     def _why_not_tested(self, changed: list[str]) -> str:
@@ -4455,16 +4455,17 @@ class _LoopMixin:
                         [p for p in edits if p.sure]),
                  Source("These belong to refused edits too and may be done in another way. Look whether each is done, and "
                         "leave the same text alone where it belongs to something else:", [p for p in edits if not p.sure]),
-                 Source("A name you took away still stands here. Change these places:", self._old_names(NAMES)),
-                 Source("These may mean a name you took away, or something else that is called the same. Look at each, and change "
-                        "only those that mean the one you took away:", self._old_names(MAY)))
+                 self._old_names(NAMES, "You took {} away, and these places still use the old name. Change them:"),
+                 self._old_names(MAY, "These may mean {}, which you took away, or something else with that name. Look at each, and "
+                                      "change only those that mean what you took away:"))
         left = [Source(says, [p for p in places if p.key not in self._not_needed]) for says, places in kinds]
         return [source for source in left if source.places]
 
-    def _old_names(self, means: str) -> list[Place]:
-        """Where a name an edit of this task took away still stands, as *means* says."""
+    def _old_names(self, means: str, says: str = "") -> Source:
+        """Where a name an edit of this task took away still stands, as *means* says; *says* with those names in it."""
         kept = self.__dict__.get("_names_left") if self._predone_checks_apply() else None
-        return [Place(*spot[:3]) for spot in kept.places(self.cwd, means, self._scope_filter())] if kept else []
+        places = [Place(*spot[:3], of=spot.name) for spot in kept.places(self.cwd, means, self._scope_filter())] if kept else []
+        return Source(says.format(", ".join(dict.fromkeys(f"`{place.of}`" for place in places))), places)
 
     def _was_asked(self, place: Place) -> bool:
         """True when a question of this task named *place*."""
