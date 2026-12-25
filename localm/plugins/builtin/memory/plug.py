@@ -151,8 +151,11 @@ class MemoryBack(BaseModel):
 
 
 class MemoryPatch(BaseModel):
+    """What to change. *base*, when given, is the text the change started from: a fact that
+    has another one by now is left as it is."""
     text: str | None = None
     importance: float | None = None
+    base: str | None = None
 
 
 # ------------------------------------------------------------------ #
@@ -828,17 +831,25 @@ async def memory_patch(mem_id: str, req: MemoryPatch, request: Request = None):
     # as the words of the person who changed it.
     def _do_patch():
         store = _request_store(request)
-        before = store.get(mem_id)
-        if not fields or before is None:
-            return before
-        if isinstance(fields.get("text"), str) and fields["text"].strip() != before.text:
-            fields.update(source="user", importance=fields.get("importance", max(before.importance, 0.8)))
-        rec = store.update(mem_id, **fields)
+        with store.lock():
+            store._load()
+            before = store.get(mem_id)
+            if not fields or before is None:
+                return before, True
+            if req.base is not None and before.text != req.base:
+                return before, False
+            if isinstance(fields.get("text"), str) and fields["text"].strip() != before.text:
+                fields.update(source="user", importance=fields.get("importance", max(before.importance, 0.8)))
+            rec = store.update(mem_id, **fields)
         if rec is not None and store.lacks_vector([rec]):
             _fill_vectors_later(store)
-        return rec
+        return rec, True
 
-    rec = await _off_loop(_do_patch, embedder_bound=False)
+    rec, done = await _off_loop(_do_patch, embedder_bound=False)
+    if not done:
+        from starlette.responses import JSONResponse
+        return JSONResponse({"detail": "This memory was changed meanwhile. Nothing was changed now.",
+                             "changed": _item(rec)}, status_code=409)
     if rec is None:
         raise HTTPException(404, "No such memory")
     return {"status": "saved", "item": _item(rec)}

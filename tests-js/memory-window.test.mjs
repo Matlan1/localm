@@ -54,6 +54,7 @@ function page(state = {}) {
     }
     if (one && method === "PATCH") {
       if (at < 0) return reply({ detail: "No such memory" }, 404);
+      if (body.base !== s.items[at].text) return reply({ detail: "changed", changed: { ...s.items[at] } }, 409);
       s.items[at].text = body.text;
       return reply({ status: "saved", item: s.items[at] });
     }
@@ -121,7 +122,7 @@ test("editing saves only that memory and leaves it in its place", async () => {
   assert.equal(p.doc.activeElement, p.root().querySelector("textarea"));
   p.type("Mia plays chess.");
   await p.press("Save");
-  assert.deepEqual(p.sent, [["PATCH", "/api/memory/b", { text: "Mia plays chess." }, undefined]]);
+  assert.deepEqual(p.sent, [["PATCH", "/api/memory/b", { text: "Mia plays chess.", base: "Mia plays football." }, undefined]]);
   assert.deepEqual(p.rows(), ["I am allergic to nuts.", "Mia plays chess.", "Works as a nurse."]);
 });
 
@@ -182,6 +183,49 @@ test("a memory deleted elsewhere does not take the typed text along", async () =
   assert.equal(p.root().querySelector("textarea").value, "Mia plays chess.");
   await p.press("Save");
   assert.deepEqual(p.asked("/api/memory/append").map(([, , b]) => b.text), ["Mia plays chess."]);
+});
+
+test("a memory changed elsewhere meanwhile is not overwritten without a word", async () => {
+  const p = page();
+  await p.open();
+  await p.press("Edit", p.row("Mia plays"));
+  p.type("Mia plays chess.");
+  p.s.items[1].text = "Mia plays the violin.";
+  await p.press("Save");
+  assert.equal(p.s.items[1].text, "Mia plays the violin.");
+  assert.match(p.root().querySelector(".mem-error").textContent, /changed elsewhere meanwhile\. It now says: Mia plays the violin\./);
+  assert.equal(p.root().querySelector("textarea").value, "Mia plays chess.");
+  await p.press("Save");
+  assert.equal(p.s.items[1].text, "Mia plays chess.");
+});
+
+test("the box cannot be typed in while it is saved", async () => {
+  const p = page();
+  await p.open();
+  await p.press("Edit", p.row("Mia plays"));
+  const box = p.type("Mia plays chess.");
+  [...p.root().querySelectorAll("button")].find((b) => b.textContent === "Save").click();
+  assert.equal(box.readOnly, true);
+  await settle();
+  assert.equal(p.root().querySelector("textarea"), null);
+});
+
+test("a question of the page that comes in between gives the window back as it was", async () => {
+  const p = page();
+  await p.open();
+  await p.press("Delete", p.row("allergic"));
+  await p.press("Edit", p.row("Mia plays"));
+  p.type("Mia plays chess.");
+  p.window.openModal("Search the web?", (body) => { body.textContent = "May I?"; });
+  assert.equal(p.root().querySelector("textarea"), null);
+  await settle(50);
+  assert.equal(p.doc.getElementById("modal-title").textContent, "Search the web?", "not while the question is open");
+  p.doc.getElementById("modal").style.display = "none";
+  await settle(80);
+  assert.equal(p.shown(), true);
+  assert.equal(p.root().querySelector("textarea").value, "Mia plays chess.");
+  await p.press("Undo");
+  assert.equal(p.rows()[0], "I am allergic to nuts.");
 });
 
 test("adding goes to the new memory; one that is there already is said", async () => {
@@ -296,6 +340,31 @@ test("privacy mode only deletes, and asks first", async () => {
   }
 });
 
+test("privacy mode switched on elsewhere: Delete asks, typed text stays readable", async () => {
+  const p = page();
+  await p.open();
+  await p.press("Add");
+  p.type("I like tea.");
+  await p.press("Delete", p.row("allergic"));
+  p.s.writable = false;
+  await p.press("Delete", p.row("Mia plays"));
+  assert.deepEqual(p.sent.map(([m, u]) => m + " " + u), ["DELETE /api/memory/a"], "nothing deleted before the answer");
+  assert.match(p.root().textContent, /In privacy mode this cannot be undone/);
+  assert.equal(p.labels().includes("Undo"), false);
+  assert.equal(p.root().querySelector("textarea").value, "I like tea.");
+  assert.equal([...p.root().querySelectorAll("button")].find((b) => b.textContent === "Save").disabled, true);
+});
+
+test("the focus stays where the person types", async () => {
+  const p = page();
+  await p.open();
+  [...p.row("allergic").querySelectorAll("button")].find((b) => b.textContent === "Delete").click();
+  [...p.row("Mia plays").querySelectorAll("button")].find((b) => b.textContent === "Edit").click();
+  await settle();
+  assert.ok(p.row("Deleted:"));
+  assert.equal(p.doc.activeElement, p.root().querySelector("textarea"));
+});
+
 test("a page in privacy mode asks the server to treat every request as private", async () => {
   const p = page({ answers: [async () => ({ status: "ok", added: 0 })] });
   runScript(p.window, "chat.privacy = true;");
@@ -330,6 +399,19 @@ test("editing a memory oneself settles the suggestion", async () => {
   assert.equal(p.root().querySelector(".mem-ask"), null);
 });
 
+test("a suggestion that was answered elsewhere does not keep the box open", async () => {
+  for (const [status, note] of [[404, ""], [500, "Could not update memory: disk"]]) {
+    const p = page({ corrections: [{ id: "k1", action: "delete", target_id: "c", target_text: "Works as a nurse.", proposed_text: "" }],
+                     refuse: { "POST /api/memory/corrections/k1/reject": [{ detail: "disk" }, status] } });
+    await p.open();
+    await p.press("Edit it myself");
+    p.type("Worked as a nurse.");
+    await p.press("Save");
+    assert.equal(p.root().querySelector("textarea"), null);
+    assert.equal(p.note(), note);
+  }
+});
+
 test("a suggestion for a long memory shows only the sentences that differ", () => {
   const { window } = page();
   assert.deepEqual([...window.changedPassage(LONG, LONG.replace("until 2031", "until 2035"))],
@@ -353,6 +435,11 @@ test("closing with unsaved text asks, a second Escape does not throw it away", a
   assert.equal(p.root().querySelector("textarea").value, "Mia plays chess.");
   await p.press("Keep writing");
   assert.equal(p.doc.getElementById("mem-unsaved"), null);
+  p.doc.getElementById("modal-close").click();
+  await p.press("Cancel");
+  assert.equal(p.doc.getElementById("mem-unsaved"), null, "nothing unsaved is left, so nothing is asked");
+  await p.press("Edit", p.row("Mia plays"));
+  p.type("Mia plays chess.");
   p.doc.getElementById("modal-close").click();
   await p.press("Discard");
   assert.equal(p.shown(), false);
@@ -392,6 +479,58 @@ test("learning reads part after part and keeps with the chat what was read", asy
   assert.deepEqual(kept && [...p.window.memoryMarks(kept[2].messages)], ["m1", "m2", "m3"], "the marks are saved with the chat");
   await p.press("Learn from conversations now");
   assert.deepEqual(p.asked("/api/memory/consolidate")[2][2].read, ["m1", "m2", "m3"]);
+});
+
+test("with an empty chat the saved ones are read on until nothing is left", async () => {
+  const p = page({ answers: [async () => ({ status: "ok", added: 0, more: true }), async () => ({ status: "ok", added: 1, more: true }), async () => ({ status: "ok", added: 0 })] });
+  await p.open();
+  await p.press("Learn from conversations now");
+  assert.equal(p.asked("/api/memory/consolidate").length, 3);
+  assert.equal(p.note(), "Added 1 new memory.");
+});
+
+test("a changed memory and a suggestion are named, too", async () => {
+  const p = page({ answers: [async () => ({ status: "ok", added: 0, updated: 1, deleted: 1, proposed: 1 })] });
+  await p.open();
+  await p.press("Learn from conversations now");
+  assert.equal(p.note(), "Changed 2 memories. There is 1 new suggestion.");
+});
+
+test("a window opened again meanwhile shows what was learned", async () => {
+  let go;
+  const p = page({ answers: [() => new Promise((r) => { go = () => { p.s.items.push(item("x", "Moves to Lisbon.", { source: "synth" })); r({ status: "ok", added: 1 }); }; })] });
+  await p.open();
+  await p.press("Learn from conversations now");
+  p.doc.getElementById("modal-close").click();
+  await p.open();
+  assert.ok(p.labels().includes("Stop") && !p.labels().includes("Learn from conversations now"), "it still says that it reads");
+  go();
+  await settle();
+  assert.ok(p.row("Moves to Lisbon.").querySelector(".fresh"));
+  assert.equal(p.note(), "Added 1 new memory.");
+});
+
+test("what was read stays known when a later message is edited, and makes no copy of a chat", () => {
+  const { window } = page();
+  const conv = { messages: [{ role: "assistant", content: "Hi" }, { role: "user", content: "one" }, { role: "user", content: "two" }] };
+  assert.equal(window.addMemoryMarks(conv, ["m1", "m2"]), true);
+  assert.equal(window.addMemoryMarks(conv, ["m2"]), false);
+  assert.deepEqual([...conv.messages[1].memoryRead], ["m1", "m2"]);
+  conv.messages.pop();
+  assert.deepEqual([...window.memoryMarks(conv.messages)], ["m1", "m2"]);
+  window.__a = [{ role: "user", content: "one", memoryRead: ["m1"] }];
+  window.__b = [{ role: "user", content: "one" }];
+  runScript(window, "window.__same = bodyPrint({ messages: window.__a }) === bodyPrint({ messages: window.__b });");
+  assert.equal(window.__same, true);
+});
+
+test("a chat taken over from another device keeps the marks of this one", () => {
+  const { window } = page();
+  window.__c = { id: "c1", title: "t", updated_at: 1, rev: 1, messages: [{ role: "user", content: "one", memoryRead: ["m1"] }], branches: [] };
+  runScript(window, `chat.conversations = [window.__c]; chat.activeId = "c1"; window.__c.sync = syncPoint(window.__c);
+    takeStoredCopy(window.__c, { title: "t", rev: 2, updated_at: 2, messages: [{ role: "user", content: "one" }, { role: "user", content: "two" }] }, { body: true });`);
+  assert.equal(window.__c.messages.length, 2);
+  assert.deepEqual([...window.memoryMarks(window.__c.messages)], ["m1"]);
 });
 
 test("the marks stay when earlier messages go into an archive", () => {
@@ -516,6 +655,28 @@ test("the search model: a failed download says why in plain words and can be tri
     await p.press("Try again");
     assert.equal(p.asked("/api/rag/embedding/download").length, 2);
   }
+});
+
+test("the search model: a lost connection is no failure, and only an error line is a reason", async () => {
+  const p = page({ more: { ...OFFER } }), job = jobOf(p);
+  await p.open();
+  await p.press("Download (25 MB)");
+  p.s.jobs = [{ id: "j1", kind: "embedding-model-download", status: "running" }];
+  await job.end("disconnected", "Downloading the embedding model x: 12 of 25 MB");
+  assert.match(offer(p), /The download is starting|of 25 MB downloaded/);
+  await job.end("failed", "Downloading the embedding model x: 12 of 25 MB");
+  assert.match(offer(p), /The download failed\. LocaLM/);
+});
+
+test("the search model: opened again, what the server says counts", async () => {
+  const p = page({ more: { ...OFFER } }), job = jobOf(p);
+  await p.open();
+  await p.press("Download (25 MB)");
+  await job.end("failed", "error: x");
+  p.doc.getElementById("modal-close").click();
+  p.s.more = {};
+  await p.open();
+  assert.equal(offer(p), "");
 });
 
 test("the search model: a download that runs already is found, a stopped one is offered, Not now hides it", async () => {

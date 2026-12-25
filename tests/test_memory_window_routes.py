@@ -556,6 +556,20 @@ def test_a_learned_fact_that_somebody_changes_is_theirs(home):
     assert patch(text="I am a nurse in York.", importance=0.3)["importance"] == 0.3
 
 
+def test_a_change_from_an_old_text_leaves_the_newer_one(home):
+    store = plug._chat_store()
+    fact = store.add(MemoryRecord(text="I like tea.", source="user"))
+
+    def patch(**fields):
+        return asyncio.run(plug.memory_patch(fact.id, plug.MemoryPatch(**fields), None))
+    assert patch(text="I like coffee.", base="I like tea.")["item"]["text"] == "I like coffee."
+    refused = patch(text="I like water.", base="I like tea.")
+    assert refused.status_code == 409
+    assert json.loads(refused.body)["changed"]["text"] == "I like coffee."
+    assert [r.text for r in plug._chat_store().all()] == ["I like coffee."]
+    assert patch(text="I like water.")["item"]["text"] == "I like water."
+
+
 def test_every_known_search_model_has_its_size():
     from localm.inference import embedder
     assert set(embedder.EMBEDDING_FILE_BYTES) == set(embedder.KNOWN_EMBEDDING_MODELS)
