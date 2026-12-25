@@ -82,6 +82,11 @@ def _blend(lexical: list[float], cosines: Optional[list[float]]) -> list[float]:
     return [0.5 * lex + 0.5 * vec for lex, vec in zip(lexical, _maxnorm(cosines), strict=True)]
 
 
+def _is_word(term: str) -> bool:
+    """Whether *term* is more than a number or a single Latin letter."""
+    return not (term.isdigit() or len(term) == 1 and term.isascii())
+
+
 def _best_first(scores: list[float]) -> list[int]:
     """The indexes of *scores* above 0, the highest first."""
     return [i for i in sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)
@@ -383,7 +388,8 @@ class _CollectionSearch:
         about = list(zip(index.coverage(text, order, subject),
                          index.matched_terms(text, order, subject), strict=True))
         single_word = len(tokenize(text)) == 1
-        named = any(len(t) > 1 and not t.isdigit() for t in subject)
+        named = any(map(_is_word, subject))
+        words = index.matched_terms(text, order, {t for t in index.counted(text) if _is_word(t)})
         one_word = named and len(subject) == 1
         head = len(order) if measured is None else measured
 
@@ -405,7 +411,7 @@ class _CollectionSearch:
                 return False
             if named and about[rank][1] >= LEXICAL_RELEVANCE_MIN_TERMS and about[rank][0] >= wanted:
                 return True
-            if not (terms >= LEXICAL_RELEVANCE_MIN_TERMS or single_word):
+            if not (words[rank] >= LEXICAL_RELEVANCE_MIN_TERMS or single_word):
                 return False
             return cov >= wanted or (
                 terms == held and index.shares_phrase(text, self._chunks[i]["text"]))

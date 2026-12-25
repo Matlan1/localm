@@ -162,7 +162,7 @@ def test_english_texts_are_indexed_and_scored_as_without_languages():
 
 def test_a_small_word_of_the_texts_counts_when_a_text_holds_it():
     index = BM25([GERMAN, "Todo list for the garden"], stop_words=ENGLISH_STOP_WORDS, languages=True)
-    assert index._counted("garden einer") == {"garden"}
+    assert index.counted("garden einer") == {"garden"}
     assert index.scores("todo")[1] > 0
 
 

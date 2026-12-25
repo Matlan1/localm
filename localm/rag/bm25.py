@@ -15,7 +15,7 @@ from collections import Counter
 from typing import Optional
 
 from localm.textlang import (
-    ASKING_WORDS, ORDINARY_IN_ENGLISH, SMALL_WORDS, language_of, left_out, tells_no_language)
+    ORDINARY_IN_ENGLISH, SMALL_WORDS, asking_words, language_of, left_out, tells_no_language)
 
 _K1 = 1.5
 _B = 0.75
@@ -266,11 +266,11 @@ class BM25:
 
     def subject(self, query: str) -> set[str]:
         """The counted terms of *query* (see ``coverage``) without the small words and
-        the ``textlang.ASKING_WORDS`` (or their plural with s) of its language, English
+        the ``textlang.asking_words`` (or their plural with s) of its language, English
         when none is told: what it is about."""
         lang = self._read_as(query) or "en"
-        asking, small = ASKING_WORDS[lang], SMALL_WORDS[lang]
-        return {t for t in self._counted(query)
+        asking, small = asking_words(query, lang), SMALL_WORDS[lang]
+        return {t for t in self.counted(query)
                 if t not in small and t not in asking and t.removesuffix("s") not in asking}
 
     def language_of(self, doc: int) -> Optional[str]:
@@ -285,7 +285,7 @@ class BM25:
         Words in ``QUERY_FILLER`` are not counted; *terms* are the terms to count
         instead of all others. A query term matches any indexed term with the same
         ``stem`` and weighs as the rarest of them; a term with no indexed match
-        weighs as much as the rarest possible term. Every value is 0.0 when there are
+        weighs as much as one in a single text (without *languages* more than that). Every value is 0.0 when there are
         no counted terms or the index is empty; otherwise each lies in [0, 1]."""
         total, weight, _ = self._match(query, docs, terms)
         if not total:
@@ -302,17 +302,17 @@ class BM25:
     def counted_terms(self, query: str) -> int:
         """How many distinct terms of *query* ``coverage`` and ``matched_terms``
         count."""
-        return len(self._counted(query))
+        return len(self.counted(query))
 
     def unindexed_terms(self, query: str) -> set[str]:
         """The counted terms of *query* (see ``coverage``) that no indexed text
         holds in any form ``coverage`` would match."""
-        return {term for term in self._counted(query) if not self._variants(term)}
+        return {term for term in self.counted(query) if not self._variants(term)}
 
     def held_terms(self, query: str) -> int:
         """How many counted terms of *query* (see ``coverage``) some indexed
         text holds."""
-        return len(self._counted(query) - self.unindexed_terms(query))
+        return len(self.counted(query) - self.unindexed_terms(query))
 
     def shares_phrase(self, query: str, text: str) -> bool:
         """Whether two words that stand next to each other in *query* stand next
@@ -321,7 +321,7 @@ class BM25:
         no more than half of the indexed texts (in any number of them when
         there are at most two). Characters of space-free scripts need
         ``_CJK_PHRASE_CHARS`` in a row instead."""
-        counted = self._counted(query)
+        counted = self.counted(query)
         most = max(2, self._n // 2)
 
         def distinctive(term: str) -> bool:
@@ -340,7 +340,8 @@ class BM25:
         return (any(tuple(map(stem, run)) in pairs for run in runs(held, 2))
                 or any(run in chars for run in runs(held, _CJK_PHRASE_CHARS)))
 
-    def _counted(self, query: str) -> set[str]:
+    def counted(self, query: str) -> set[str]:
+        """The terms of *query* that ``coverage`` and ``matched_terms`` count."""
         return set(self._terms(query)) - QUERY_FILLER
 
     def _variants(self, term: str) -> list[str]:
@@ -354,12 +355,12 @@ class BM25:
         """``(total weight, matched weight per doc, matched term count per doc)``
         of *query*'s counted terms against *docs*; the total is 0.0 when the
         query has no counted terms or the index is empty."""
-        terms = self._counted(query) if terms is None else terms
+        terms = self.counted(query) if terms is None else terms
         weight = dict.fromkeys(docs, 0.0)
         count = dict.fromkeys(docs, 0)
         if not terms or not self._n:
             return 0.0, weight, count
-        unseen = math.log(1 + (self._n + 0.5) / 0.5)
+        unseen = _idf(self._n, 0 if self._langs is None else 1)
         total = 0.0
         for term in terms:
             variants = self._variants(term)
