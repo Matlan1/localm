@@ -135,6 +135,7 @@ def test_the_detection_reads_card_and_driver(monkeypatch):
     monkeypatch.setattr(hwdetect, "_win_gpu_names", lambda: (names, True))
     monkeypatch.setattr(hwdetect, "_win_driverless", lambda listed: ([], False))
     monkeypatch.setattr(hwdetect, "_nvidia_smi_cards", lambda: [])
+    monkeypatch.setattr(hwdetect.shutil, "which", lambda name: None)
     monkeypatch.setattr(hwdetect, "amd_gpu_archs", lambda: [])
     monkeypatch.setattr(hwdetect, "_cuda_compute_capabilities", lambda: [(8, 6)])
     monkeypatch.setattr(hwdetect, "_cuda_of_driver", lambda: "12.4")

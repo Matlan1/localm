@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import pytest
 
 from localm import install_manifest
+from localm.hwdetect import Detection
 from localm.media.koboldcpp import pins, runtime
 
 BODY = b"MZ-not-really-koboldcpp" + os.urandom(4096)
@@ -166,8 +167,8 @@ def test_unknown_builds_are_refused(monkeypatch):
         runtime.install("nocuda")
 
 
-def _det(state="present", vendors=()):
-    return SimpleNamespace(gpu_state=state, vendors=list(vendors))
+def _det(vendors=()):
+    return Detection(vendors=list(vendors))
 
 
 @pytest.mark.parametrize("plat,det,expected", [
@@ -175,7 +176,7 @@ def _det(state="present", vendors=()):
     ("linux", _det(vendors=["nvidia"]), "cuda"),
     ("windows", _det(vendors=["amd"]), "vulkan"),
     ("linux", _det(vendors=["intel"]), "vulkan"),
-    ("windows", _det(state="none"), "cpu"),
+    ("windows", _det(), "cpu"),
     ("macos-arm64", _det(vendors=["apple"]), "metal"),
 ])
 def test_recommended_backend(monkeypatch, plat, det, expected):
