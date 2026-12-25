@@ -1346,6 +1346,8 @@ def test_kill_says_so_when_it_cannot_verify_the_tree(
     assert outcome.startswith("killed; its descendants could not be checked"), (
         f"the kill's outcome claimed a checked tree: {outcome!r}")
     assert any("could not verify" in w for w in job.warnings), job.warnings
+    assert job.status()["left"] is None, "what was not counted is said to be gone"
+    assert job.kill() == "already killed"
 
 
 def test_a_missing_psutil_and_a_failed_lookup_report_DIFFERENT_reasons(
