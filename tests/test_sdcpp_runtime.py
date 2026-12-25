@@ -489,9 +489,9 @@ def engine(fake_release, monkeypatch):
     fake_release.clear()
     said = []
 
-    def use(probe=_ok_probe):
+    def use(probe=_ok_probe, choice="vulkan"):
         said.clear()
-        return runtime.ensure("vulkan", on_progress=said.append, probe=probe)
+        return runtime.ensure(choice, on_progress=said.append, probe=probe)
 
     return SimpleNamespace(path=path, use=use, said=said, loads=fake_release,
                            lib=path / _binding.lib_filename(), part=path / PART)
@@ -521,21 +521,35 @@ def test_a_library_that_is_gone_or_cut_short_is_fetched_again(engine, name, harm
 def test_a_library_of_the_users_own_is_never_replaced(engine, size):
     own = os.urandom(size)
     engine.part.write_bytes(own)
+    other = engine.path / PART.replace("part", "more")
+    listed = json.loads((engine.path / runtime.MARKER).read_text(encoding="utf-8"))
+    listed["files"][other.name] = [1000, "0"]                            # and one that is missing
+    (engine.path / runtime.MARKER).write_text(json.dumps(listed), encoding="utf-8")
     assert engine.use().path == engine.path
-    (engine.path / "ggml.txt").unlink()
-    engine.use()
     assert engine.loads == [] and engine.part.read_bytes() == own and engine.said == []
+    engine.lib.unlink()                                                  # without it nothing runs
+    engine.use()
+    assert engine.lib.is_file() and (engine.path / f"{PART}.own").read_bytes() == own
 
 
-def test_a_runtime_that_does_not_start_with_whole_files_is_not_fetched_again(engine):
-    def bad_probe(rt):
-        raise RuntimeError("no driver")
-
-    assert engine.use(bad_probe).path == engine.path and engine.loads == []
-    (engine.path / runtime.MARKER).write_text(json.dumps(
-        {**json.loads((engine.path / runtime.MARKER).read_text(encoding="utf-8")), "libraries": None}), encoding="utf-8")
+def test_what_the_user_added_to_the_folder_is_still_there_after_a_repair(engine):
+    (engine.path / "mine").mkdir()
+    (engine.path / "mine" / "notes.txt").write_text("my notes", encoding="utf-8")
+    (engine.path / PART.replace("part", "mine")).write_bytes(b"my library")
     engine.part.unlink()
-    assert engine.use().path == engine.path and engine.loads == []      # installed before localm kept a list
+    for _ in range(2):
+        engine.use()
+        assert (engine.path / "mine" / "notes.txt").read_text(encoding="utf-8") == "my notes"
+        assert (engine.path / PART.replace("part", "mine")).read_bytes() == b"my library"
+    assert engine.part.is_file() and engine.loads == ["fake-vulkan.zip"]
+    assert not list(engine.path.glob("*.own"))
+
+
+def test_a_runtime_installed_before_localm_kept_a_list_is_left_alone(engine):
+    (engine.path / runtime.MARKER).write_text(json.dumps(
+        {**json.loads((engine.path / runtime.MARKER).read_text(encoding="utf-8")), "files": None}), encoding="utf-8")
+    engine.part.unlink()
+    assert engine.use().path == engine.path and engine.loads == []
 
 
 def test_what_goes_missing_again_is_not_fetched_a_third_time(engine):
@@ -575,8 +589,9 @@ def test_a_repair_that_cannot_download_is_tried_at_the_next_job(engine, monkeypa
         raise runtime.DownloadError("no network")
 
     monkeypatch.setattr(runtime, "_download", refuse)
-    with pytest.raises(runtime.DownloadError):
-        engine.use()
+    for _ in range(2):
+        with pytest.raises(runtime.ProvisionError, match="no network$"):
+            engine.use()
     monkeypatch.setattr(runtime, "_download", served)
     engine.use()
     assert engine.part.is_file()
@@ -590,3 +605,52 @@ def test_a_damaged_runtime_that_a_job_uses_is_left_alone(engine):
     assert engine.loads == []
     engine.use()
     assert engine.part.is_file()
+
+
+def _auto(monkeypatch, best="rocm"):
+    monkeypatch.setattr(runtime, "recommended_backend", lambda det=None: best)
+
+
+def test_auto_repairs_the_runtime_it_would_use_although_another_one_is_installed(engine, monkeypatch):
+    _auto(monkeypatch)
+    best = runtime.install("rocm", probe=_ok_probe).path
+    engine.loads.clear()
+    (best / PART).unlink()
+    assert engine.use(choice="auto").path == best
+    assert engine.loads == ["fake-rocm.zip"] and (best / PART).is_file()
+
+
+@pytest.mark.parametrize("other_installed", [True, False])
+def test_auto_does_not_download_another_runtime_when_files_go_missing_again(engine, monkeypatch, other_installed):
+    _auto(monkeypatch, "rocm" if other_installed else "vulkan")
+    best = runtime.install("rocm", probe=_ok_probe).path if other_installed else engine.path
+    for _ in range(2):
+        engine.loads.clear()
+        (best / PART).unlink(missing_ok=True)
+        if _ == 0:
+            engine.use(choice="auto")
+            (best / PART).unlink()
+            engine.loads.clear()
+        if other_installed:
+            assert engine.use(choice="auto").backend == "vulkan"
+            assert len(engine.said) == 1 and "A virus scanner may have removed the files" in engine.said[0]
+        else:
+            with pytest.raises(runtime.ProvisionError, match="^The native .* A virus scanner may have"):
+                engine.use(choice="auto")
+        assert engine.loads == []
+
+
+def test_auto_does_not_download_another_runtime_while_the_damaged_one_is_in_use(engine, monkeypatch):
+    from localm.media.sdcpp import shared
+    _auto(monkeypatch, "vulkan")
+    engine.part.unlink()
+    with shared.lock, pytest.raises(runtime.ProvisionError, match="^The native .* in use, so localm"):
+        engine.use(choice="auto")
+    assert engine.loads == []
+
+
+def test_files_that_are_being_moved_do_not_look_missing(engine, monkeypatch):
+    from localm.update_mechanism import steps
+    engine.part.unlink()
+    monkeypatch.setattr(steps, "unsettled", lambda root: "another program moves them")
+    assert runtime.damaged("vulkan") == ()
