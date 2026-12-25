@@ -216,8 +216,9 @@ def test_the_buttons_are_rounded_alike_change_under_the_mouse_and_take_the_keybo
             shown.ask("Still held.")
             button.focus_force()
             root.update()
+            before = len(answers)
             button.event_generate(key)
-            root.update()
+            _pump(root, lambda n=before: len(answers) > n)   # Tk presses 100 ms after Space
         assert answers == [window_tk.AGAIN, window_tk.CANCEL]
         shown.close()
 
