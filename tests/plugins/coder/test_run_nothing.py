@@ -287,12 +287,13 @@ def _left_out(folder, change=_FIXED):
 
 
 @pytest.mark.parametrize("change, end, note", [(_write(_RIGHT), "finished", "[tests pass]"),
-                                               (_OTHER_WRONG, "tests fail", "[tests fail: test_add in test_calc.py")])
+                                               (_OTHER_WRONG, "tests fail", "[tests fail: test_add in test_calc.py]")])
 def test_the_tests_run_without_the_model(tmp_path, change, end, note):
     agent, backend = _left_out(tmp_path, change)
-    asked = len(backend.calls)
+    asked, told = len(backend.calls), len(agent._messages)
     answer = agent.run_tests_now()
     assert _ran(tmp_path) and len(backend.calls) == asked and note in answer
+    assert not [m for m in agent._messages[told:] if m["role"] == "user"], "nothing waits for the model"
     assert agent._run_end.end == end and not agent.may_run_tests() and not agent._no_run_order
     assert agent.may_keep_fixing() is (end == "tests fail")
 

@@ -24,7 +24,7 @@ function open({ running = 0, ok = true } = {}) {
     activateSession("s1");
   `);
   return { win, calls, s: win.__s, btn: win.document.getElementById("coder-run-nothing"),
-           said: () => win.document.body.textContent };
+           said: () => win.document.getElementById("toast").textContent };
 }
 
 for (const [running, words] of [[0, null], [1, "1 background command is still running. Stop it under \"bg\"."], [3, "3 background commands are still running. Stop them under \"bg\"."]]) {
@@ -34,9 +34,7 @@ for (const [running, words] of [[0, null], [1, "1 background command is still ru
     page.btn.click();
     await ticks();
     assert.deepEqual(page.calls.at(-1).body, { run_nothing: true });
-    assert.ok(page.said().includes("The coder runs nothing until you turn this off"));
-    assert.equal(/background commands? (is|are) still running/.test(page.said()), !!words);
-    if (words) assert.ok(page.said().includes(words));
+    assert.equal(page.said(), "The coder runs nothing until you turn this off" + (words ? `. ${words}` : ""));
   });
 }
 
