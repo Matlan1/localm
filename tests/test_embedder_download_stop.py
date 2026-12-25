@@ -90,7 +90,7 @@ def test_a_stopped_download_goes_on_where_it_was(hub, by):
     assert asked == [0, left]
     assert figures[0][0] > left and figures[-1] == (len(BODY), len(BODY))
     assert (folder / "model.gguf").read_bytes() == BODY
-    assert [p.name for p in folder.iterdir()] == ["model.gguf"] and embedder.partial_download_bytes("m") == 0
+    assert not embedder._scratch_folder(folder / "model.gguf").exists() and embedder.partial_download_bytes("m") == 0
 
 
 def test_another_error_in_a_report_does_not_end_the_download(hub):

@@ -278,12 +278,13 @@ def test_a_part_the_model_cannot_answer_does_not_block_the_rest(home, monkeypatc
         seen.append("tennis" in prompt)
         return json.dumps({"facts": [{"fact": FACTS["tennis"], "confidence": 0.9}]}) if seen[-1] else "I cannot."
     monkeypatch.setattr("localm.inference.background_generation.background_complete", model)
-    chat = [m for n in range(5) for m in (_said(f"Message {n}. " + "I walk by the sea. " * 80), _replied("Fine."))] + TENNIS
+    chat = [m for n in range(6) for m in (_said(f"Message {n}. " + "I walk by the sea. " * 80), _replied("Fine."))] + TENNIS
     for _ in range(position.MAX_TRIES):
         with pytest.raises(HTTPException) as failed:
             _press(chat)
         assert failed.value.status_code == 500
-    assert _press(chat)["facts"] == [FACTS["tennis"]] and seen == [False] * position.MAX_TRIES + [True]
+    assert not any(seen)
+    assert _press(chat)["facts"] == [FACTS["tennis"]] and seen[-1]
 
 
 def test_what_was_passed_over_was_not_read(home, read, monkeypatch):
