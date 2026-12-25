@@ -1123,10 +1123,6 @@ def _cuda_compute_capabilities() -> list:
     return caps
 
 
-#: The oldest macOS the text engine starts on.
-MACOS_OLDEST = (13, 3)
-
-
 def _cuda_of_driver() -> str:
     """The CUDA version the NVIDIA driver supports ("12.4"), "" when nvidia-smi names none."""
     smi = sysprog.find("nvidia-smi")
@@ -1138,17 +1134,12 @@ def _cuda_of_driver() -> str:
 
 
 def system_too_old() -> str:
-    """The sentence for a system on which none of the engines LocaLM installs starts, "" for
-    every other one and for one whose version was not read."""
-    if sys.platform.startswith("linux"):
-        have = cuda_fit.glibc_below(*platform.libc_ver(), cuda_fit.LINUX_GLIBC_ADAPTED)
-        return have and ("LocaLM's engines need a Linux with glibc 2.34 or newer, such as Ubuntu 22.04, "
-                         f"Debian 12 or Red Hat 9. This one has glibc {have}.")
-    if sys.platform == "darwin":
-        have = platform.mac_ver()[0]
-        if not cuda_fit.runs_with(cuda_fit.ver_tuple(have), MACOS_OLDEST):
-            return f"LocaLM's engine needs macOS 13.3 or newer. This Mac has macOS {have}."
-    return ""
+    """The sentence for a Linux on which none of the engines LocaLM installs starts, "" for
+    every other system and for one whose version was not read."""
+    have = cuda_fit.glibc_below(*platform.libc_ver(), cuda_fit.LINUX_GLIBC_ADAPTED) if (
+        sys.platform.startswith("linux")) else ""
+    return have and ("LocaLM's engines need a Linux with glibc 2.34 or newer, such as Ubuntu 22.04, "
+                     f"Debian 12 or Red Hat 9. This one has glibc {have}.")
 
 
 def cuda_obstacle(d: Detection) -> cuda_fit.Obstacle | None:

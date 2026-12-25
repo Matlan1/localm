@@ -20,21 +20,19 @@ from localm.setup_llama import cli
 
 @pytest.fixture
 def system(monkeypatch):
-    """``system("linux", "2.31")`` or ``system("darwin", "12.7")``: the system this PC has."""
+    """``system("linux", "2.31")``: this PC has that system, with that glibc."""
     def make(name, version):
         monkeypatch.setattr(hwdetect.sys, "platform", name)
         monkeypatch.setattr(platform, "libc_ver", lambda *a, **k: ("glibc", version) if version else ("", ""))
-        monkeypatch.setattr(platform, "mac_ver", lambda *a, **k: (version, ("", "", ""), "arm64"))
     return make
 
 
 @pytest.mark.parametrize("name, version, said", [
     ("linux", "2.31", "need a Linux with glibc 2.34 or newer, such as Ubuntu 22.04, Debian 12 or Red Hat 9. "
                       "This one has glibc 2.31."),
-    ("linux", "2.28", "glibc 2.28"), ("darwin", "12.7.6", "needs macOS 13.3 or newer. This Mac has macOS 12.7.6."),
-    ("darwin", "13.2", "13.2"),
+    ("linux", "2.28", "glibc 2.28"),
     ("linux", "2.34", ""), ("linux", "2.39", ""), ("linux", "", ""), ("linux", "odd", ""),
-    ("darwin", "13.3", ""), ("darwin", "26.0", ""), ("darwin", "", ""), ("win32", "2.0", "")])
+    ("darwin", "2.0", ""), ("win32", "2.0", "")])
 def test_only_a_system_known_to_be_too_old_is_named(system, name, version, said):
     system(name, version)
     got = hwdetect.system_too_old()

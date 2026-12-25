@@ -645,7 +645,7 @@ def _install(backend: str, *, force: bool, say: Progress,
         rt = installed(backend)
         if rt is not None:
             return rt
-    if sys.platform.startswith("linux") and (old := system_too_old()):
+    if old := system_too_old():
         raise SystemTooOldError(f"{old} Pictures and video can still be made with ComfyUI.")
     if ask is None and sys.platform == "win32" and _vc_known_missing():
         raise _vc_missing_error()
