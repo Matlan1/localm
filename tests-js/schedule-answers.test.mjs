@@ -216,7 +216,7 @@ test("a replaced folder is shown as replaced and can be answered again", async (
     answer: { choice: "ask", of: "folder", chosen: false, replaced: true } }));
   await window.showFolderAnswer("D:\\shop");
   const select = window.document.querySelector("#setup-schedules select");
-  assert.match(select.selectedOptions[0].textContent, /^This folder was replaced since you chose/);
+  assert.match(String(select.selectedOptions[0]?.textContent), /^This folder was replaced since you chose/);
   await window.keepFolderAnswer("D:\\shop");
   assert.deepEqual(sent, []);
   select.value = "start";
@@ -270,7 +270,7 @@ test("the window has the newest answer whenever the Coder page is opened", async
   const shown = async () => {
     window.onViewShown("coder");
     await settle();
-    return window.document.querySelector("#setup-schedules option").textContent;
+    return window.document.querySelector("#setup-schedules option")?.textContent;
   };
   assert.equal(await shown(), "General answer: Ask me first");
   without = { choice: "start", of: "all", chosen: true };
