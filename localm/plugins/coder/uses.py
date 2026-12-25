@@ -10,7 +10,7 @@ import time
 from bisect import bisect_left, bisect_right
 from collections import Counter
 from dataclasses import dataclass
-from itertools import islice
+from itertools import accumulate, islice
 from typing import Any, Callable, Iterator, Optional
 
 from . import grammars, languages
@@ -24,7 +24,7 @@ _DOLLAR = frozenset(languages.endings("syntax", "js"))
 
 # A name stands in one of these nodes ...
 _LEAF = re.compile(r"identifier$|^name$|^constant$|^metavariable$|^operator|^op_identifier|^destructor_name"
-                   r"|^simple_symbol$|^setter$")
+                   r"|^simple_symbol$|^setter$|^active_pattern$")
 # ... never inside one of these, when looked for from the outside.
 _ASIDE = re.compile(r"type_argument|template_argument|^arguments$|parameter|call_suffix|comment|^types$|attribute"
                     r"|modifier|_qualifier$|^array_rank|^size|_type$|^annotated_lambda|^value_arguments"
@@ -60,7 +60,7 @@ _DESCRIBES = re.compile(r"staticmethod|classmethod|(?:cached_)?property|setter|g
                         r"|wraps|(?:async)?contextmanager|abstractmethod|overload|final|deprecated|obsolete|inline|must_use"
                         r"|derive|allow|warn|deny|doc|cfg|repr|suppress\w*|null\w*|notnull|nonnull|jvm\w+|serializable|serial"
                         r"|available|discardableresult|mainactor|flags|safevarargs|functionalinterface", re.I)
-_CLASS_LIKE = re.compile(r"^(?:class|struct|impl|object|interface|enum|trait|protocol|record)\w*(?<!body)(?<!list)$")
+_CLASS_LIKE = re.compile(r"^(?:class|struct|impl|object|interface|enum|trait|protocol|record)\w*(?<!body)(?<!list)$|_type_defn$")
 # A header that is C++ and no C.
 _CPP = re.compile(rb"^\s*(?:class|namespace|template|public|private|protected|using)\b[^=\n]*[{<:;]|^\s*(?:class|namespace)\s+\w+", re.M)
 # A declaration that only its own body can use.
@@ -73,7 +73,7 @@ _GIVES = re.compile(r"parameter|declarator$|variable_declaration|let_declaration
 _GIVES_ALL = re.compile(r"^(?:implicit_parameter|parenthesized_variable_designation|catch_declaration|inferred_parameters|resource|value_argument_label"
                         r"|case_class_pattern|typed_pattern|enumerator|exception_variable|keyword_pattern|field_designator|as_pattern_target"
                         r"|case_pattern|jsx_attribute|property_signature|pair_pattern|enum_body|pattern|list_pattern|tuple_pattern)$")
-_FIELDS = ("name", "pattern", "left", "declarator", "bound_identifier", "parameter", "parameters", "key")
+_FIRST = ("name", "pattern", "left", "declarator", "bound_identifier", "parameter", "parameters", "key")
 # What a C or C++ function cannot be declared in.
 _INSIDE = re.compile(r"_statement$|^else_clause$")
 # A module of Ruby or a trait of PHP that a class takes in, looked for in the first bytes of its body.
@@ -263,6 +263,25 @@ def _parsed(key: str, data: bytes, late: Callable[[], bool], seconds: float) -> 
     return root, unread_lines(root, late) if root is not None and root.has_error else set()
 
 
+def read_code(data: bytes, ending: str, late: Callable[[], bool], seconds: float) -> tuple[str, Any, set[int]]:
+    """The grammar a file with *ending* is read with (``.h`` as C or C++, whichever leaves fewer lines
+    unread), the root of *data* and its unread rows; no root without a grammar that loads."""
+    key = GRAMMARS.get(ending, ("",))[0]
+    if key == "c" and _CPP.search(data):
+        key = "cpp"
+    root, rows = _parsed(key, data, late, seconds) if key else (None, set())
+    if key == "c" and rows:
+        other, fewer = _parsed("cpp", data, late, seconds)
+        if other is not None and len(fewer) < len(rows):
+            return "cpp", other, fewer
+    return key, root, rows
+
+
+def line_starts(text: str) -> list[int]:
+    """Where each line of *text* begins in its UTF-8 bytes, and the end; lines as read_file counts them."""
+    return [0, *accumulate(len(line.encode("utf-8", "replace")) for line in text.splitlines(keepends=True))]
+
+
 def _word(node: Any) -> str:
     """What another use at *node* is called."""
     if node.parent is not None and _exports_default(node.parent):
@@ -282,7 +301,7 @@ def _binds(node: Any) -> str:
                 return ""
             if _GIVES_ALL.search(around.type) and around == node.parent:
                 return around.type
-            first = next((c for field in _FIELDS if (c := around.child_by_field_name(field)) is not None), around.named_children[0])
+            first = next((c for field in _FIRST if (c := around.child_by_field_name(field)) is not None), around.named_children[0])
             if first.start_byte <= node.start_byte < first.end_byte:
                 return around.type
     return ""
@@ -308,15 +327,11 @@ def _owner(text: str) -> str:
     return re.sub(r"<[^<>]*>|\[[^\[\]]*\]", "", text).split("(")[0].strip("*& \t\r\n")
 
 
-def _places(key: str, data: bytes, hits: list[tuple[int, int]], late: Callable[[], bool],
+def _places(ending: str, data: bytes, hits: list[tuple[int, int]], late: Callable[[], bool],
             seconds: float) -> Optional[list[tuple[str, str, str, str]]]:
     """Kind, word, the definitions around it and what :func:`_binds` it for each of *hits*
-    (start and end in *data*, in order), or None when the grammar *key* cannot be loaded."""
-    root, rows = _parsed(key, data, late, seconds)
-    if root is not None and key == "c" and rows:
-        other, fewer = _parsed("cpp", data, late, seconds)
-        if other is not None and len(fewer) < len(rows):
-            key, root, rows = "cpp", other, fewer
+    (start and end in *data*, in order), or None when *ending* has no grammar that loads."""
+    key, root, rows = read_code(data, ending, late, seconds)
     if root is None:
         return None
     starts = [start for start, _end in hits]
@@ -369,12 +384,9 @@ def declared(data: bytes, ending: str, late: Callable[[], bool], seconds: float)
     """How often the file text *data* declares each name, as (the class around it, name, whether it is only
     announced), without what lies in a function, how many lines could not be read, and the names in the
     head of each class. None for a file that is not read as code or takes too long."""
-    key = GRAMMARS.get(ending, ("",))[0]
-    if key == "c" and _CPP.search(data):
-        key = "cpp"
     end = time.monotonic() + seconds
     try:
-        root, rows = _parsed(key, data, late, seconds) if key else (None, set())
+        key, root, rows = read_code(data, ending, late, seconds)
         if root is None:
             return None
         spans, names, heads = [], [], {}
@@ -428,12 +440,9 @@ def find(data: bytes, ending: str, name: str, late: Callable[[], bool], seconds:
     if not hits:
         return [], True
     key = GRAMMARS.get(ending, ("",))[0] if as_code else ""
-    places = _places(key, data, hits, over, seconds) if key else None
+    places = _places(ending, data, hits, over, seconds) if as_code else None
     short = _written(name, ending)[1].encode("utf-8")
-    ends, total = [], 0
-    for line in text.splitlines(keepends=True):
-        total += len(line.encode("utf-8"))
-        ends.append(total)
+    ends = line_starts(text)[1:]
     uses = []
     for i, (start, stop) in enumerate(hits):
         if over():
