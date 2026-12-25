@@ -162,7 +162,8 @@ class Install:
         ending = ".exe" if WINDOWS else ""
         self.localm, self.python, self.uv = (tools / f"{n}{ending}" for n in ("localm", "python", "uv"))
         self.env = {k: v for k, v in os.environ.items()
-                    if not k.startswith(("LOCALM_", "UV_")) and k not in ("GH_TOKEN", "VIRTUAL_ENV", "PYTHONPATH")}
+                    if not k.startswith(("LOCALM_", "UV_")) and k.upper() not in (
+                        "GH_TOKEN", "VIRTUAL_ENV", "PYTHONPATH", "NODEFAULTCURRENTDIRECTORYINEXEPATH")}
         self.env.update(SSL_CERT_FILE=str(trusted), NO_COLOR="1", PYTHONUTF8="1")
 
     def run(self, *argv, ok: bool = True, stdin=subprocess.DEVNULL, limit: float = 3600) -> str:
@@ -188,7 +189,7 @@ class Install:
         answers = self.root.parent / "answers.txt"
         answers.write_text("\n" * 200, encoding="ascii")
         with open(answers, encoding="ascii") as enter:
-            said = (self.run("cmd", "/c", "setup.bat", ok=False, stdin=enter) if WINDOWS
+            said = (self.run("cmd", "/c", self.root / "setup.bat", ok=False, stdin=enter) if WINDOWS
                     else self.run("env", f"PATH={self._no_card()}:{self.env['PATH']}", "bash", "setup.sh", "--yes",
                                   ok=False))
         if not self.localm.is_file() or not self.home.is_dir():
