@@ -159,7 +159,8 @@ def test_a_git_that_was_slow_once_is_asked_again_at_the_next_start(tmp_path, mon
     _project(root, {"own.py": "x", "new/n.py": "x"})
     with monkeypatch.context() as slow:
         slow.setattr(git_tools, "run_git", lambda *a, **kw: SubprocessResult(ok=False, timed_out=True))
-        assert not ProjectMap.build(root, cache_path=cache).by_git
+        pm = ProjectMap.build(root, cache_path=cache)
+        assert pm.from_cache and pm.look_cut and _paths(pm) == {"a.py"}
     pm = ProjectMap.build(root, cache_path=cache)
     assert pm.from_cache and pm.by_git and _paths(pm) == {"a.py", "new/n.py"}
 
@@ -264,7 +265,7 @@ def test_a_folder_that_cannot_be_opened_for_a_moment_keeps_its_files(tmp_path, m
     real = os.scandir
 
     def locked(folder):
-        if Path(folder).name == "sub":
+        if not isinstance(folder, int) and Path(folder).name == "sub":
             raise PermissionError(13, "locked", str(folder))
         return real(folder)
     with monkeypatch.context() as moment:

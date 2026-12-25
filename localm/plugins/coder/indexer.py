@@ -450,11 +450,13 @@ class _Found:
         ending = os.path.splitext(name)[1].lower()
         if _is_indexable_ext(ending):
             self.files.append(name)
-            self.capped = len(self.files) >= self.cap
+            if len(self.files) >= self.cap:
+                self.capped = True
+                return False
         else:
             kind = ending if _ENDING_RE.fullmatch(ending) else ""
             self.others[kind] = self.others.get(kind, 0) + 1
-        return not self.capped
+        return True
 
 
 def _enters(name: str) -> bool:
