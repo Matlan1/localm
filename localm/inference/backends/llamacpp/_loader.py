@@ -1231,6 +1231,8 @@ def device_pci_id(dev) -> Optional[str]:
 # False when unavailable (no GPU / no symbol / multi-GPU). The native lib is loaded
 # once for the process lifetime, so the device handle is stable.
 _gpu_mem_cache = None
+# Whether the device in that cache is of ggml's GPU type.
+_gpu_mem_is_gpu = False
 
 
 def _resolve_gpu_memory():
@@ -1269,12 +1271,22 @@ def _resolve_gpu_memory():
     # load that runs on one of them through discover.load_device_memory_isolated.
     if len(gpus) != 1:
         return None
+    global _gpu_mem_is_gpu
+    _gpu_mem_is_gpu = int(type_fn(gpus[0])) == GGML_DEV_TYPE_GPU
     return (gpus[0], mem_fn)
+
+
+# What gpu_memory answers for a GPU device that reports 0 of 0 bytes: the runtime
+# sees the card and cannot open it (no video memory left, or its driver fails).
+NO_ROOM = (0, 0)
+# The probe daemon's refusal to measure a load on such a card.
+NO_ROOM_REASON = "the graphics card has no room for a reading"
 
 
 def gpu_memory() -> Optional[tuple]:
     """(free, total) VRAM bytes of the GPU compute device as the ACTIVE ggml
-    backend itself sees it (ggml_backend_dev_memory), or None when unavailable.
+    backend itself sees it (ggml_backend_dev_memory), :data:`NO_ROOM` when the
+    one GPU device reports 0 of 0 bytes, or None when unavailable.
 
     DO NOT CALL THIS DIRECTLY from a process that must not crash - use
     gpu_memory_isolated() below instead, which runs this exact query in a
@@ -1315,7 +1327,8 @@ def gpu_memory() -> Optional[tuple]:
     except Exception:
         return None
     if total.value <= 0:
-        return None
+        # An accelerator such as BLAS has no memory and reports 0 of 0 too.
+        return NO_ROOM if free.value == 0 and _gpu_mem_is_gpu else None
     return (int(free.value), int(total.value))
 
 

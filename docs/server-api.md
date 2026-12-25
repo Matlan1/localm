@@ -1010,6 +1010,7 @@ load.
 | `gpu_layers_offloaded`, `gpu_layers_total` | How much of the model is on the graphics card |
 | `degraded` | `true` when a part is not. The model works, but slower. |
 | `moe_cpu_layers`, `moe_ram_read_bytes` | Layers whose experts are in system memory, and how much is read there |
+| `held_by` | `{"port", "model"}` of another LocaLM on this computer that holds the graphics card, when that is why layers are not on it |
 | `parallel_slots` | How many requests it answers at once, when more than one |
 | `adapters` | The LoRA adapters applied |
 | `use_mmap`, `mmap`, `mmap_from_disk`, `mmap_cpu_from_disk` | How the file is read (memory mapping) |

@@ -412,8 +412,9 @@ def test_an_edit_inside_a_line_is_looked_for_inside_lines(tmp_path):
 
 @pytest.mark.parametrize("made, still", [
     ({"path": "m.py", "old": "a()", "new": "z()"}, 0), ({"path": "m.py", "old": "# call\na()", "new": "a()"}, 1),
-    ({"path": "n.py", "old": "a()", "new": "z()"}, 1), ({"path": "m.py", "old": "b()", "new": "z()"}, 1)],
-    ids=["the same text", "a longer text that keeps it", "another file", "another text"])
+    ({"path": "n.py", "old": "a()", "new": "z()"}, 1), ({"path": "m.py", "old": "b()", "new": "z()"}, 1),
+    ({"path": "m.py", "old": "c()", "new": "a()"}, 0), ({"path": "m.py", "old": "b()", "new": "a()"}, 1)],
+    ids=["the same text", "a longer text that keeps it", "another file", "another text", "the way back", "the step before"])
 def test_which_edit_a_made_one_stands_for(tmp_path, made, still):
     for name in ("m.py", "n.py"):
         (tmp_path / name).write_text("# call\na()\nb()\n", encoding="utf-8")

@@ -34,6 +34,7 @@ from ..display import (
     SEARCH_WIKIPEDIA, SearchQuestion, confirm_search, offering_search_choice,
     search_question,
 )
+from .. import textfile
 from ..diffutil import (
     compute_multifile_diff, compute_tool_diff, leading_diffs, line_feeds, unified_diff_lines,
     read_old_content_checked, resolve_new_content,
@@ -338,6 +339,11 @@ def _test_key(call) -> str:
     return " ".join(str(call.args.get("command") or "").split()) or f"{call.name} {_call_key(call)}"
 
 
+def _is_test_run(call) -> bool:
+    """Whether *call* is ``run_tests`` or a command that runs tests."""
+    return call.name == "run_tests" or bool(runner_call(str(call.args.get("command", ""))))
+
+
 def denied_test(name: str, key: str, cwd: Path) -> bool:
     """True when the denied call with the tool *name* and the arguments *key*
     (``_call_key``, also with a sub-agent's prefix) was a test run and nothing
@@ -507,6 +513,7 @@ class _ExecutionMixin:
         def run_nothing(self) -> bool: ...
 
         def says_no(self) -> str: ...
+        def _own_check_next(self, brief: bool) -> str: ...
         _refused_tests: dict
         _last_test_run_at: float
         _test_jobs_read: set[str]
@@ -1186,7 +1193,7 @@ class _ExecutionMixin:
                 if now != old:
                     if old is None:
                         created.append(path)
-                    changes.append((path, old or b"", (now or b"").decode("utf-8", "replace")))
+                    changes.append((path, old or b"", textfile.decode(now or b"")))
         if not result.outcome and result.ok and not changes:
             outcome = NOTHING
         facts: dict[str, Any] = {"files": [path for path, _, _ in changes[:_EVENT_FILES_MAX]]}
@@ -1195,7 +1202,7 @@ class _ExecutionMixin:
         if created:
             facts["created"] = created[:_EVENT_FILES_MAX]
         diffs = ("".join(unified_diff_lines(
-            line_feeds(old.decode("utf-8", "replace")), line_feeds(new),
+            line_feeds(textfile.decode(old)), line_feeds(new),
             f"a/{path}", f"b/{path}")) for path, old, new in changes)
         return outcome, {**facts, **self._shown_diff(call, diffs, len(changes))}
 
@@ -1204,7 +1211,7 @@ class _ExecutionMixin:
         kept = self.__dict__.setdefault("_names_left", LeftBehind())
         changes = [] if call.args.get("dry_run") else [(str(rel), old, new.encode("utf-8")) for rel, old, new in result.changes or ()]
         changes += [(path, old, self._bytes_now(path)) for path, old in snapshots.items()]
-        texts = [(rel, (old or b"").decode("utf-8", "replace"), (new or b"").decode("utf-8", "replace"))
+        texts = [(rel, textfile.decode(old or b""), textfile.decode(new or b""))
                  for path, old, new in changes if old != new and (rel := self._scope_rel(path))]
         if not texts:
             return result
@@ -1933,6 +1940,8 @@ class _ExecutionMixin:
                 except Exception:
                     old_bytes = None
                 snapshots[path_arg] = old_bytes
+                if old_bytes is not None:
+                    self._session_tests.keep(path_arg, old_bytes)
                 self._undo_stack.append({
                     "path": abs_path,
                     "old_content": old_bytes,
@@ -1940,6 +1949,9 @@ class _ExecutionMixin:
                     "call_id": undo_call_id,
                     "step": current_call_id(),
                 })
+
+        elif call.name == "search_replace" and not call.args.get("dry_run"):
+            self._session_tests.look()
 
         # Change-detection baseline: snapshot the git work-tree state just before
         # the FIRST run_shell, pre-execution, so a mutating shell command's writes
@@ -2106,7 +2118,7 @@ class _ExecutionMixin:
         text = self._patch_overlay.current(path) if self.patch_mode else None
         if text is None:
             try:
-                text = path.read_text(encoding="utf-8", errors="replace")
+                text = textfile.read_text(path)
             except (OSError, ValueError) as e:
                 from localm.debuglog import logger
                 logger.debug("coder: no syntax check of %r, it cannot be read: %s", str(path), e)
@@ -2188,7 +2200,8 @@ class _ExecutionMixin:
         self._audit.notice("confirmation_denied", result.output)
         self._step_ended(call, NOT_RUN, summary, because(
             "own_data" if reason.startswith("localm-") else "needs_approval"))
-        return result
+        own = self._own_check_next(brief=True) if _is_test_run(call) else ""
+        return result.noted(f" {own}") if own else result
 
     def _not_approved(self, call: ToolCall, interactive: bool) -> ToolResult:
         """The result of *call* after its confirmation was not approved: it was
@@ -2196,12 +2209,14 @@ class _ExecutionMixin:
         reject_reason = consume_reject_reason()
         unanswered = consume_unanswered()
         ended = consume_prompt_ended()
+        tested = _is_test_run(call)
+        stopped = tested and self.stop_pending and not (reject_reason or unanswered or ended)
         if self.schedules and reject_reason:
             self.schedules.said_more = True
         if not unanswered and not ended:
             self._user_declines += 1
         self._remember_refusal(call, asked_again=unanswered or bool(ended))
-        if call.name == "run_tests" or runner_call(str(call.args.get("command", ""))):
+        if tested:
             self._root_agent()._refused_tests[_test_key(call)] = (
                 "nobody answered the question about it" if unanswered or ended else "you said no to running it")
         if ended:
@@ -2221,6 +2236,9 @@ class _ExecutionMixin:
                 "it; do not report that they did.")
             summary = APPROVAL_TIMEOUT_SUMMARY
             outcome, code = NOT_RUN, "no_answer"
+        elif stopped:
+            err_msg = f"{call.name} was not run: the run is stopping."
+            summary, outcome, code = "stopped", NOT_RUN, "stopped"
         else:
             err_msg = (f"Rejected by user: {reject_reason}" if reject_reason
                        else "Rejected by user.")
@@ -2233,6 +2251,11 @@ class _ExecutionMixin:
         if interactive:
             print_tool_result(call.name, result, verbose=False)
         self._step_ended(call, outcome, summary, because(code))
+        if tested and outcome == DECLINED:
+            own = self._own_check_next(brief=bool(reject_reason))
+            result.output = f"{err_msg}\nThis run did not start" + (
+                f". {own}" if own else "." if reject_reason else
+                "; do not start it again. When your change is done, end your answer and say what was not tested.")
         return result
 
     def _search_root(self):
@@ -2381,7 +2404,7 @@ class _ExecutionMixin:
             if not target.is_file():
                 return None
             try:
-                before = target.read_text(encoding="utf-8", errors="replace")
+                before = textfile.read_text(target)
             except OSError as e:
                 return (f"write_file was NOT run: {path} could not be read ({e}), "
                         "so what the write would replace is not known.")
@@ -2405,6 +2428,16 @@ class _ExecutionMixin:
         if call.name == "write_file":
             from ..tools.files import write_call_refusal
             return write_call_refusal(self.cwd, call.args)
+        if call.name in ("search_replace", "edit_notebook_cell"):
+            from ..tools.files import notebook_call_refusal, search_replace_call_refusal
+            try:
+                if call.name == "edit_notebook_cell":
+                    return notebook_call_refusal(self.cwd, call.args)
+                return search_replace_call_refusal(self.cwd, call.args, self.restricted, self._scope_filter())
+            except Exception as e:
+                # The call goes on to the tool, which raises and reports the same.
+                from localm.debuglog import logger
+                logger.debug("coder: %s was not checked before approval: %r", call.name, e)
         if call.name == "spawn_agent_background":
             from ..tools.agents import background_terminal_refusal
             return background_terminal_refusal(self)
@@ -3023,6 +3056,7 @@ class _ExecutionMixin:
         job = call.name == "check_shell_job"
         tests, args = self._session_tests, {"command": command} if job else call.args
         if job:
+            took = result.test_took
             began = next((files for at, files in reversed(tests.job_starts)
                           if at <= result.test_started), None)
         elif began is None:
@@ -3127,6 +3161,7 @@ class _ExecutionMixin:
             undo_call_id = self._undo_seq
             for rel, old_bytes, _new_text in result.changes:
                 self._record_changed_file(rel, old_bytes, call.name)
+                self._session_tests.keep(rel, old_bytes, self._session_tests.now)
                 self._undo_stack.append({
                     "path": (self.cwd / rel).resolve(),
                     "old_content": old_bytes,
@@ -3198,6 +3233,14 @@ class _ExecutionMixin:
         this call added, or None when no file differs from what a tool sees now.
         ``_captured`` holds the same diff file by file."""
         overlay = self._patch_overlay
+        for path_arg, _new in changes:
+            target = self.cwd / str(path_arg)
+            try:
+                loaded = textfile.load(target.read_bytes()) if target.is_file() else None
+            except OSError as e:
+                raise _CaptureRefused(f"{path_arg} could not be read: {e}") from e
+            if target.is_file() and (loaded is None or loaded.codec != "utf-8"):
+                raise _CaptureRefused(f"{path_arg} is not a UTF-8 file, and patch mode makes patches of UTF-8 files only.")
         chunks = []
         for path_arg, new_text in changes:
             path_arg = str(path_arg)

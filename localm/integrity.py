@@ -194,6 +194,7 @@ def check(root=None, *, full: bool = False, write_record: bool = True,
     *full* the record of the last check is not used. With *write_record* the
     identities found are recorded for the next check. Raises :class:`Stopped` when
     *stop* is set before the check ends; never raises for a file it cannot read."""
+    from localm import update_package
     root = _root(root)
     result = {"available": False, "reason": None, "version": None, "checked": 0,
               "differ": [], "missing": [], "unreadable": [], "kept": [], "hashed": 0,
@@ -235,7 +236,7 @@ def check(root=None, *, full: bool = False, write_record: bool = True,
                     continue
                 result["hashed"] += 1
         found[rel] = [st.st_size, st.st_mtime_ns, sha]
-        if sha != entry["sha256"]:
+        if update_package.is_changed(manifest["files"], rel, {"sha256": sha, "size": st.st_size}):
             (result["kept"] if mine.get(rel) == entry["sha256"] else result["differ"]).append(rel)
     if stop is not None and stop.is_set():
         raise Stopped()

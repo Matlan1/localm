@@ -9,6 +9,8 @@ import re
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from . import textfile
+
 MOST_PLACES = 30      # how many places of one source are named
 _MOST_LINES = 10      # how many lines of one file stand in the short form
 _SHOWN = 100          # how much of a line is shown
@@ -73,7 +75,7 @@ def _file(cwd: Path, path: Any) -> tuple[str, str | None]:
     from .tools.base import _confine
     try:
         found = _confine(cwd, str(path))
-        return found.relative_to(cwd.resolve()).as_posix(), found.read_text(encoding="utf-8", errors="replace")
+        return found.relative_to(cwd.resolve()).as_posix(), textfile.read_text(found)
     except (OSError, ValueError):      # PermissionError for a path outside of cwd is one of them
         return str(path), None
 
@@ -111,10 +113,12 @@ def refused_edits(cwd: Path, edits: Any) -> dict[tuple[str, str], RefusedEdit]:
 def without_made(cwd: Path, kept: dict[tuple[str, str], RefusedEdit], edits: Any) -> dict[tuple[str, str], RefusedEdit]:
     """*kept* without those that look for the same text of the same file as one of *edits*,
     which were made, whatever that wrote in its place. One inside a longer text of a made edit
-    stays, as one that is no longer sure to be missing."""
+    stays, as one that is no longer sure to be missing. One that would take a made edit back is left out."""
     made = [(_file(cwd, path)[0], old) for path, old, _new in _usable(edits)] if kept else []
+    wrote = [(_file(cwd, path)[0], old, new) for path, old, new in _usable(edits)] if kept else []
     return {key: edit._replace(times=0) if any(path == edit.path and edit.old in old for path, old in made) else edit
-            for key, edit in kept.items() if key not in made}
+            for key, edit in kept.items() if key not in made and not any(
+                path == edit.path and edit.old in new and edit.old not in old and edit.new and edit.new in old for path, old, new in wrote)}
 
 
 def open_places(cwd: Path, edits: dict[tuple[str, str], RefusedEdit]) -> list[Place]:

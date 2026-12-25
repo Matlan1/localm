@@ -9,20 +9,24 @@ package imports nothing else from localm.
 
 from __future__ import annotations
 
+import re
+from typing import Optional
+
 from . import c_family, dotnet, go, javascript, jvm, partly, python, rust
 from .linters import LINTERS
-from .spec import USES, Language, Lexer, Linter, TestTool
+from .spec import DENO_FILES, USES, Language, Lexer, Linter, TestTool
 from .testtools import STARTED, TYPED
 
-__all__ = ["ALL", "KNOWN", "LINTERS", "STARTED", "TEST_TOOLS", "USES", "Language", "Lexer",
+__all__ = ["ALL", "DENO_FILES", "KNOWN", "LINTERS", "STARTED", "TEST_TOOLS", "USES", "Language", "Lexer",
            "Linter", "TestTool", "aliases", "build_files", "by_ending",
            "endings", "folders", "grammar_names", "grammars", "helping_files", "lexers", "module_roots",
-           "of_ending", "tools_of"]
+           "of_ending", "of_file", "test_family", "tools_of"]
 
 # Every entry.
 ALL: tuple[Language, ...] = (
     *python.LANGUAGES, *jvm.LANGUAGES, *c_family.LANGUAGES, *dotnet.LANGUAGES,
     *javascript.LANGUAGES, *go.LANGUAGES, *rust.LANGUAGES, *partly.LANGUAGES)
+_BY_ENDING = {ending: lang for lang in ALL for ending in lang.endings}
 # The languages a project can have.
 KNOWN: tuple[Language, ...] = tuple(lang for lang in ALL if not lang.partly)
 # Every program that runs tests.
@@ -52,6 +56,17 @@ def by_ending(use: str) -> dict[str, str]:
 def of_ending() -> dict[str, str]:
     """Ending -> language name for every ending of every entry."""
     return {ending: lang.name for lang in ALL for ending in lang.endings}
+
+
+def of_file(path: str) -> Optional[Language]:
+    """The language of the file *path* by its ending."""
+    return _BY_ENDING.get("." + path.rpartition(".")[2].lower())
+
+
+def test_family(path: str) -> str:
+    """The test family of *path* (relative to the project) when it is named like a test file, else ""."""
+    lang = of_file(path)
+    return lang.test_family if lang and lang.test_files and re.search(lang.test_files, path.replace("\\", "/")) else ""
 
 
 def endings(use: str, family: str = "") -> tuple[str, ...]:

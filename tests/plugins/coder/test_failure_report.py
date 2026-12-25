@@ -199,4 +199,4 @@ def test_the_pre_done_message_carries_the_failing_assertions(tmp_path):
                          output="x", failed_runs=[(["test_own.py"], 1, output)])
     message = session_tests.tests_feedback(outcome)
     assert "Left contains one more item: '.localcoder/sessions/x.json'" in message
-    assert "Do not remove or loosen an assertion" in message
+    assert "What the person asked for goes first" in message and "Do not weaken" in message

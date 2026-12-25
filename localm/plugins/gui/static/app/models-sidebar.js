@@ -2367,12 +2367,15 @@ export function toastLoadResult(res, model, head = t("models.switch.doneToast", 
   const extra = readFailed ? `; ${res.mmap_note}`
     : fromDisk ? `; ${diskNote}`
       : (res && (res.mmap_ram_short || readBeyond) && res.mmap_note ? `; ${res.mmap_note}` : "");
+  // res.held_by names the other LocaLM that pushed this load off the graphics card.
+  const held = res && res.held_by
+    ? ` ${t("models.switch.heldBy", { port: res.held_by.port, model: res.held_by.model })}` : "";
   if (res && res.degraded && res.gpu_layers_offloaded < res.gpu_layers_total) {
     const parts = [t("models.switch.layersOnGpu", { offloaded: res.gpu_layers_offloaded, total: res.gpu_layers_total })];
     if (moeText) parts.push(moeText);
-    toast(`${head} (${t("models.switch.slower", { parts: parts.join("; ") })}${extra})`, true);
+    toast(`${head} (${t("models.switch.slower", { parts: parts.join("; ") })}${extra})${held}`, true);
   } else if (res && res.degraded && moeText) {
-    toast(`${head} (${moeText}${extra})`, !!extra);
+    toast(`${head} (${moeText}${extra})${held}`, !!extra);
   } else if (res && (res.mmap_ram_short || readBeyond || readFailed) && res.mmap_note) {
     toast(`${head} (${res.mmap_note})`, true);
   } else if (fromDisk) {

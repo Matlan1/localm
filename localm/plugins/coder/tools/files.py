@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import ast
 import contextvars
+import collections
 import difflib
 import functools
 import glob as _glob
@@ -19,7 +20,7 @@ import textwrap
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Iterable, Optional
+from typing import Callable, Iterable, Optional, cast
 
 from localm import storekit as _storekit
 from localm.pathsafe import is_unc_or_device_path
@@ -35,6 +36,7 @@ from .base import (
 # The indexer's skip and file-type tables, shared so grep and the project map
 # classify files the same way.
 from .. import data_guard as _data_guard
+from .. import textfile
 from ..indexer import _SKIP_DIRS, _TEXT_EXTS
 from ..languages import endings as _endings
 from .._patch import closest_snippet as _closest_snippet
@@ -476,19 +478,20 @@ def _with_test_shrink(result: ToolResult, changes: list) -> ToolResult:
                         because("tests_removed", n=sum(n for _, n, _ in notes)))
 
 
-def _with_diagnostics(result: ToolResult, cwd: Path, paths: list[Path],
+def _with_diagnostics(result: ToolResult, cwd: Path, written: dict[Path, Optional[str]],
                       restricted: bool) -> ToolResult:
-    """*result* with the syntax notes for *paths* (:func:`_syntax_notes`) and
-    the ruff block for the Python files among them appended.
+    """*result* with the syntax notes for the files *written* (:func:`_syntax_notes`) and the ruff block for the Python
+    files among them appended. *written* maps each to its text before, None for a new file; what it had then is left out.
 
     The ruff block is left out for a restricted session (no process may be
     spawned). Unchanged when there is nothing to report."""
-    notes = _syntax_notes(paths)
+    written = {p: before and _EOL_RE.sub("\n", before) for p, before in written.items()}
+    notes = _syntax_notes(written)
     if notes:
         result = result.noted("\n\n" + "\n".join(notes), "syntax note", because("syntax_note"))
     if restricted:
         return result
-    block = run_diagnostics(cwd, paths)
+    block = run_diagnostics(cwd, list(written), written)
     if not block:
         return result
     if "issue(s):" not in block:
@@ -496,29 +499,29 @@ def _with_diagnostics(result: ToolResult, cwd: Path, paths: list[Path],
     return result.noted("\n\n" + block, "ruff", because("ruff"))
 
 
-def _syntax_notes(paths: list[Path]) -> list[str]:
-    """Notes for the written files in *paths* whose syntax check cannot refuse
+def _syntax_notes(written: dict[Path, Optional[str]]) -> list[str]:
+    """Notes for the files in *written* (with their text before) whose syntax check cannot refuse
     a change: a ``.py`` file of a project whose Python version is not installed
     (:func:`python_fallback_note`), and other source files
     (:func:`other_syntax_note`). The text is read from disk; a file that cannot
     be read gets no note."""
     notes: list[str] = []
-    for p in paths:
+    for p, before in written.items():
         if p.suffix.lower() not in CHECKED_SUFFIXES:
             continue
         try:
             if p.stat().st_size > MAX_TREE_SITTER_BYTES:
                 continue
-            text = _EOL_RE.sub("\n", p.read_text(encoding="utf-8", errors="replace"))
+            text = textfile.read_text(p)
         except OSError:
             continue
         if p.suffix.lower() == ".py":
             judge = current_python_judge(path=p)
-            note = None if judge.refuses else python_fallback_note(p, text, judge)
+            note = None if judge.refuses else python_fallback_note(p, text, judge, before)
             if note:
                 notes.append(f"[syntax check] {note}")
         else:
-            note = other_syntax_note(p, text)
+            note = other_syntax_note(p, text, before=before)
             if note:
                 notes.append(note)
     return notes
@@ -554,7 +557,7 @@ def tool_read_file(cwd: Path, path: str, offset: int = 0, limit: int = 0,
         if not p.is_file():
             return ToolResult.error(f"Not a file: {p}")
         try:
-            raw = p.read_text(encoding="utf-8", errors="replace")
+            raw = textfile.read_text(p)
         except Exception as e:
             return ToolResult.error(str(e))
     else:
@@ -670,10 +673,20 @@ def _reports_in_place_writes(tool: Callable) -> Callable:
     return run
 
 
-def _written_bytes(content: str) -> bytes:
-    """The bytes ``tool_write_file`` writes for *content*: UTF-8 with each
-    newline written as ``os.linesep``."""
-    return content.replace("\n", os.linesep).encode("utf-8")
+def _not_text(rel) -> str:
+    """The refusal of a change to a file that is no text (``textfile.load``)."""
+    return f"{rel} is not a text file (it holds NUL bytes or broken UTF-16), so it is not changed"
+
+
+def _written_bytes(content: str, like: Optional[textfile.TextFile] = None) -> bytes:
+    """The bytes ``tool_write_file`` writes for *content*. A new file (*like* is
+    None) is UTF-8 with each newline written as ``os.linesep``. An existing file
+    keeps its encoding, its byte order mark and the line endings of its lines."""
+    if like is None:
+        return content.replace("\n", os.linesep).encode("utf-8")
+    if like.bom:
+        content = content.removeprefix("\ufeff")
+    return textfile.encode(like, _keeping_eol(like.text, content, os.linesep))
 
 
 def _bytes_or_none(p: Path) -> Optional[bytes]:
@@ -761,26 +774,31 @@ def overwrite_loss_refusal(rel, before: str, content: str, context: list,
 
 
 def _plan_write(cwd: Path, path: str, content: str):
-    """``(p, existed, before, rel)`` for a ``write_file`` call, or the error it
+    """``(p, existed, before, rel, data)`` for a ``write_file`` call, or the error it
     answers with. Writes nothing."""
     try:
         p = _confine(cwd, path)
     except PermissionError as e:
         return str(e)
     existed = p.exists()
-    before = ""
-    if existed:
-        try:
-            before = p.read_text(encoding="utf-8", errors="replace")
-        except Exception:
-            before = ""
     rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
-    if existed and before == content and _bytes_or_none(p) == _written_bytes(content):
-        return f"{rel} already holds exactly this content: nothing changed"
+    old = _bytes_or_none(p) if existed else None
+    if old is None and p.is_file():
+        return f"write_file was NOT run: {rel} could not be read, so what it would replace is not known."
+    like = None if old is None else textfile.load(old)
+    if old is not None and like is None:
+        return f"write_file was NOT run: {_not_text(rel)}."
+    before = "" if like is None else textfile.line_feeds(like.text)
     broken = _refusal_reason(p, before if existed else None, content, whole=True)
     if broken:
         return _write_refusal(rel, existed, broken, content)
-    return p, existed, before, rel
+    unfit = like and textfile.unwritable(like, content.removeprefix("\ufeff") if like.bom else content)
+    if unfit:
+        return f"write_file was NOT run and {rel} is unchanged: it would hold {unfit}."
+    data = _written_bytes(content, like)
+    if existed and data == old:
+        return f"{rel} already holds exactly this content: nothing changed"
+    return p, existed, before, rel, data
 
 
 def write_call_refusal(cwd: Path, args: dict) -> Optional[str]:
@@ -809,10 +827,10 @@ def tool_write_file(cwd: Path, path: str, content: str,
     plan = _plan_write(cwd, path, content)
     if isinstance(plan, str):
         return ToolResult.error(plan)
-    p, existed, before, rel = plan
+    p, existed, before, rel, data = plan
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
-        replace_file(p, _written_bytes(content))
+        replace_file(p, data)
     except Exception as e:
         return ToolResult.error(f"{rel} was not written: {e}")
     verb = "updated" if existed else "created"
@@ -832,7 +850,7 @@ def tool_write_file(cwd: Path, path: str, content: str,
             shown=broken,
         )
     else:
-        result = _with_diagnostics(result, cwd, [p], _restricted)
+        result = _with_diagnostics(result, cwd, {p: before if existed else None}, _restricted)
     changes = [(p, before, content)]
     return _with_test_shrink(_with_cut_notes(result, changes), changes)
 
@@ -1018,13 +1036,6 @@ def _widen_tolerant_span(text: str, old: str, start: int, end: int) -> tuple[int
 _EOL_RE = re.compile(r"\r\n|\r|\n")
 
 
-def _read_raw(p: Path) -> str:
-    """*p* decoded as UTF-8 (undecodable bytes replaced) with its line endings
-    left as they are."""
-    with open(p, encoding="utf-8", errors="replace", newline="") as f:
-        return f.read()
-
-
 def _split_keep_eol(text: str) -> list[tuple[str, str]]:
     """*text* as ``(line, ending)`` pairs; ending is ``"\\r\\n"``, ``"\\r"``,
     ``"\\n"`` or ``""`` for a last line without one."""
@@ -1038,15 +1049,19 @@ def _split_keep_eol(text: str) -> list[tuple[str, str]]:
     return out
 
 
-def _write_keeping_eol(p: Path, before_raw: str, new_text: str) -> None:
-    """Write *new_text* (LF line endings, as read_text gives) to *p* so that
-    every line unchanged from *before_raw* keeps its original line ending and a
-    changed or added line takes the file's most common ending."""
+def _keeping_eol(before_raw: str, new_text: str, default: str = "\n") -> str:
+    """*new_text* (LF line endings) with the line endings of *before_raw*: an
+    unchanged line and a line that replaces one keep that line's ending, an added
+    line takes the file's most common one, *default* when the file has none."""
     old = _split_keep_eol(before_raw)
     new = _split_keep_eol(new_text)
-    crlf = sum(1 for _, e in old if e == "\r\n")
-    lf = sum(1 for _, e in old if e == "\n")
-    dominant = "\r\n" if crlf > lf else "\n"
+    count = collections.Counter(e for _, e in old if e)
+    if count["\r\n"] > max(count["\n"], count["\r"]):
+        dominant = "\r\n"
+    elif count["\r"] > count["\n"]:
+        dominant = "\r"
+    else:
+        dominant = "\n" if count else default
     sm = difflib.SequenceMatcher(
         None, [(line, bool(e)) for line, e in old],
         [(line, bool(e)) for line, e in new], autojunk=False)
@@ -1054,9 +1069,18 @@ def _write_keeping_eol(p: Path, before_raw: str, new_text: str) -> None:
     for tag, i1, i2, j1, j2 in sm.get_opcodes():
         if tag == "equal":
             parts.extend(line + end for line, end in old[i1:i2])
-        else:
-            parts.extend(line + (dominant if end else "") for line, end in new[j1:j2])
-    replace_file(p, "".join(parts).encode("utf-8"))
+            continue
+        for k, (line, end) in enumerate(new[j1:j2]):
+            if end:
+                end = old[i1 + k][1] if i1 + k < i2 and old[i1 + k][1] else dominant
+            parts.append(line + end)
+    return "".join(parts)
+
+
+def _write_keeping_eol(p: Path, like: textfile.TextFile, new_text: str) -> None:
+    """Write *new_text* (LF line endings) to *p* in the encoding, with the byte
+    order mark and the line endings of *like*, the file as it was read."""
+    replace_file(p, textfile.encode(like, _keeping_eol(like.text, new_text)))
 
 
 def _reindented(text: str, start: int, new: str) -> Optional[str]:
@@ -1689,10 +1713,12 @@ def tool_edit_file(cwd: Path, path: str, old: str, new: str,
     if not p.exists():
         return ToolResult.error(f"File not found: {p}")
     try:
-        raw = _read_raw(p)
+        like = textfile.load(p.read_bytes())
     except Exception as e:
         return ToolResult.error(str(e))
-    text = _EOL_RE.sub("\n", raw)
+    if like is None:
+        return ToolResult.error(_not_text(path))
+    text = textfile.line_feeds(like.text)
 
     # Reject an empty old: the empty string is contained in every string.
     if not old:
@@ -1707,9 +1733,12 @@ def tool_edit_file(cwd: Path, path: str, old: str, new: str,
     rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
     if broken:
         return ToolResult.error(_syntax_refusal(rel, broken, new_text, start, new, old))
+    unfit = textfile.unwritable(like, new_text)
+    if unfit:
+        return ToolResult.error(f"Edit NOT applied - {rel} is unchanged: it would hold {unfit}.")
     inote = " (`new` re-indented to match the line it replaces)" if reindented else ""
     try:
-        _write_keeping_eol(p, raw, new_text)
+        _write_keeping_eol(p, like, new_text)
     except Exception as e:
         return ToolResult.error(str(e))
 
@@ -1726,7 +1755,7 @@ def tool_edit_file(cwd: Path, path: str, old: str, new: str,
         result = result.noted(f"\n\n[syntax check] {warn}", "syntax error",
                               because("syntax_error"))
     else:
-        result = _with_diagnostics(result, cwd, [p], _restricted)
+        result = _with_diagnostics(result, cwd, {p: text}, _restricted)
     changes = [(p, text, new_text)]
     return _with_test_shrink(_with_cut_notes(result, changes), changes)
 
@@ -1753,9 +1782,12 @@ def edit_call_refusal(cwd: Path, tool_name: str, args: dict) -> Optional[str]:
     if not p.exists():
         return f"File not found: {p}"
     try:
-        text = _EOL_RE.sub("\n", _read_raw(p))
+        like = textfile.load(p.read_bytes())
     except Exception as e:
         return str(e)
+    if like is None:
+        return _not_text(path)
+    text = textfile.line_feeds(like.text)
     if not old:
         return _EMPTY_OLD_MESSAGE
     if old == new:
@@ -1763,6 +1795,10 @@ def edit_call_refusal(cwd: Path, tool_name: str, args: dict) -> Optional[str]:
     plan = _plan_edit(p, text, old, new)
     if plan is None:
         return _edit_miss_message(path, old, text)
+    unfit = not plan[5] and textfile.unwritable(like, plan[0])
+    if unfit:
+        rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
+        return f"Edit NOT applied - {rel} is unchanged: it would hold {unfit}."
     return None
 
 
@@ -1936,7 +1972,10 @@ def plan_edit_files(cwd: Path, edits: object,
             try:
                 if read is None:
                     snapshots[p] = p.read_bytes()
-                    text = p.read_text(encoding="utf-8", errors="replace")
+                    like = textfile.load(snapshots[p])
+                    if like is None:
+                        return _not_text(path)
+                    text = textfile.line_feeds(like.text)
                 else:
                     text = read(str(path))
             except Exception as e:
@@ -1958,11 +1997,15 @@ def plan_edit_files(cwd: Path, edits: object,
     if problems:
         return _edits_refused(problems, len(edits), unchecked)
     for p in targets:
-        base = snapshots[p].decode("utf-8", "replace") if p in snapshots else before[p]
+        base = textfile.decode(snapshots[p]) if p in snapshots else before[p]
+        rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
         broken = _broken_by_edit(p, base, current[p])
         if broken:
-            rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
             problems.append(("", f"{rel} would have a {broken}. " + _refusal_advice(broken, current[p], "edits")))
+            continue
+        unfit = p in snapshots and textfile.unwritable(cast(textfile.TextFile, textfile.load(snapshots[p])), current[p])
+        if unfit:
+            problems.append(("", f"{rel} would hold {unfit}."))
     if problems:
         return _edits_refused(problems, len(edits))
     return EditFilesPlan(targets, labels, snapshots, before, current, len(edits))
@@ -1994,7 +2037,7 @@ def tool_edit_files(cwd: Path, edits: list, _restricted: bool = True) -> ToolRes
     written: list[Path] = []
     for p in targets:
         try:
-            _write_keeping_eol(p, snapshots[p].decode("utf-8", "replace"), current[p])
+            _write_keeping_eol(p, cast(textfile.TextFile, textfile.load(snapshots[p])), current[p])
             written.append(p)
         except Exception as e:
             # The failing file is restored too: a file with hard links is written
@@ -2015,15 +2058,15 @@ def tool_edit_files(cwd: Path, edits: list, _restricted: bool = True) -> ToolRes
 
     # ---- Phase 3: post-write syntax check (same soft check as edit_file) ----
     warnings: list[str] = []
-    syntax_ok: list[Path] = []
+    syntax_ok: dict[Path, Optional[str]] = {}
     for p in targets:
         rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
-        warn = _syntax_warning(p, snapshots[p].decode("utf-8", "replace"),
+        warn = _syntax_warning(p, textfile.decode(snapshots[p]),
                                current[p], "edit", rel)
         if warn:
             warnings.append(f"{rel}: {warn}")
         else:
-            syntax_ok.append(p)
+            syntax_ok[p] = textfile.decode(snapshots[p])
 
     touched = len(targets)
     lines = [f"Applied {plan.n_edits} edit(s) across {touched} file(s):"]
@@ -2033,7 +2076,7 @@ def tool_edit_files(cwd: Path, edits: list, _restricted: bool = True) -> ToolRes
     for p in targets:
         rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
         lines.append(_changed_lines_note(
-            rel, _EOL_RE.sub("\n", snapshots[p].decode("utf-8", "replace")),
+            rel, textfile.line_feeds(textfile.decode(snapshots[p])),
             _EOL_RE.sub("\n", current[p])))
     summary = f"edited {touched} file(s) ({plan.n_edits} edit(s))"
     output  = "\n".join(lines)
@@ -2042,13 +2085,13 @@ def tool_edit_files(cwd: Path, edits: list, _restricted: bool = True) -> ToolRes
         result = result.noted("\n\n[syntax check] " + "\n[syntax check] ".join(warnings),
                               "syntax error", because("syntax_error"))
     result = _with_diagnostics(result, cwd, syntax_ok, _restricted)
-    changes = [(p, snapshots[p].decode("utf-8", "replace"), current[p])
+    changes = [(p, textfile.decode(snapshots[p]), current[p])
                for p in targets]
     return _with_test_shrink(_with_cut_notes(result, changes), changes)
 
 
 def _plan_patch(cwd: Path, path: str, diff: str):
-    """``(p, raw, original, patched)`` for a ``patch_file`` call, or the
+    """``(p, like, original, patched)`` for a ``patch_file`` call, or the
     error it answers with. Writes nothing."""
     from .._patch import apply_diff, PatchError
 
@@ -2061,11 +2104,13 @@ def _plan_patch(cwd: Path, path: str, diff: str):
     if not p.is_file():
         return f"Not a file: {p}"
     try:
-        raw = _read_raw(p)
+        like = textfile.load(p.read_bytes())
     except Exception as e:
         return str(e)
-    original = _EOL_RE.sub("\n", raw)
     rel = p.relative_to(cwd) if p.is_relative_to(cwd) else p
+    if like is None:
+        return f"Patch NOT applied - {_not_text(rel)}."
+    original = textfile.line_feeds(like.text)
     try:
         patched = apply_diff(original, diff)
     except PatchError as e:
@@ -2078,7 +2123,10 @@ def _plan_patch(cwd: Path, path: str, diff: str):
     if broken:
         return (f"Patch NOT applied - {rel} is unchanged: the result would have a "
                 f"{broken}. " + _refusal_advice(broken, patched, "patch"))
-    return p, raw, original, patched
+    unfit = textfile.unwritable(like, patched)
+    if unfit:
+        return f"Patch NOT applied - {rel} is unchanged: it would hold {unfit}."
+    return p, like, original, patched
 
 
 def patch_call_refusal(cwd: Path, args: dict) -> Optional[str]:
@@ -2116,10 +2164,10 @@ def tool_patch_file(cwd: Path, path: str, diff: str,
     plan = _plan_patch(cwd, path, diff)
     if isinstance(plan, str):
         return ToolResult.error(plan)
-    p, raw, original, patched = plan
+    p, like, original, patched = plan
 
     try:
-        _write_keeping_eol(p, raw, patched)
+        _write_keeping_eol(p, like, patched)
     except Exception as e:
         return ToolResult.error(str(e))
 
@@ -2140,7 +2188,7 @@ def tool_patch_file(cwd: Path, path: str, diff: str,
         result = result.noted(f"\n\n[syntax check] {warn}", "syntax error",
                               because("syntax_error"))
     else:
-        result = _with_diagnostics(result, cwd, [p], _restricted)
+        result = _with_diagnostics(result, cwd, {p: original}, _restricted)
     changes = [(p, original, patched)]
     return _with_test_shrink(_with_cut_notes(result, changes), changes)
 
@@ -2291,6 +2339,108 @@ def tool_tree(
     )
 
 
+_JSON_GAP = re.compile(r"[ \t\r\n,:]*")
+
+
+def _past_gap(text: str, at: int) -> int:
+    return cast("re.Match[str]", _JSON_GAP.match(text, at)).end()
+
+def _json_parts(text: str, at: int) -> tuple[dict, int]:
+    """The values of the JSON object or array that starts at *at* in *text*, as
+    ``{key or index: (start, end)}``, and the place of its closing bracket."""
+    decoder, parts, keyed = json.JSONDecoder(), {}, text[at] == "{"
+    at = _past_gap(text, at + 1)
+    while text[at] not in "]}":
+        key = len(parts)
+        if keyed:
+            key, at = decoder.raw_decode(text, at)
+            at = _past_gap(text, at)
+        end = decoder.raw_decode(text, at)[1]
+        parts[key] = (at, end)
+        at = _past_gap(text, end)
+    return parts, at
+
+
+def _json_like(text: str, span: tuple[int, int], value, step: str) -> str:
+    """*value* as JSON laid out as the text at *span*, which it is to replace."""
+    old = text[span[0]:span[1]]
+    ascii_only = old.isascii() and "\\u" in old
+    if not isinstance(value, list) or not value or "\n" not in (old if old.strip("[] \n") else text):
+        return json.dumps(value, ensure_ascii=ascii_only)
+    line = text[text.rfind("\n", 0, span[0]) + 1:span[0]]
+    outer = line[:len(line) - len(line.lstrip())]
+    items = ",\n".join(outer + step + json.dumps(item, ensure_ascii=ascii_only) for item in value)
+    return f"[\n{items}\n{outer}]"
+
+
+def _with_cell(text: str, index: int, source: str, cell_type: Optional[str]) -> str:
+    """The notebook *text* (LF line endings) with the source, and the type when
+    given, of cell *index* replaced. Everything else stays as written."""
+    lines = source.splitlines()
+    values: dict = {"source": [line + "\n" for line in lines[:-1]] + lines[-1:]}
+    top = _json_parts(text, text.index("{"))[0]
+    cell = _json_parts(text, top["cells"][0])[0][index]
+    parts, close = _json_parts(text, cell[0])
+    if "source" in parts and text[parts["source"][0]] == '"':
+        values["source"] = source
+    if cell_type is not None:
+        values["cell_type"] = cell_type
+        if cell_type == "code":
+            values.update({k: v for k, v in (("outputs", []), ("execution_count", None)) if k not in parts})
+    indent = re.match(r"\s*\{[ \t]*\n([ \t]+)", text)
+    step = indent[1] if indent else " "
+    changes = [(*parts[k], _json_like(text, parts[k], v, step)) for k, v in values.items() if k in parts]
+    added = "".join(f", {json.dumps(k)}: {json.dumps(v)}" for k, v in values.items() if k not in parts)
+    if added:
+        last = max(end for _start, end in parts.values()) if parts else close
+        changes.append((last, last, added))
+    for start, end, new in sorted(changes, reverse=True):
+        text = text[:start] + new + text[end:]
+    return text
+
+
+def _plan_notebook(cwd: Path, path: str, cell_index: int, source: str,
+                   cell_type: Optional[str] = None):
+    """``(p, like, text)`` for an ``edit_notebook_cell`` call, or the error it
+    answers with. Writes nothing."""
+    try:
+        p = _confine(cwd, path)
+    except PermissionError as e:
+        return str(e)
+    if not p.exists():
+        return f"File not found: {p}"
+    if p.suffix != ".ipynb":
+        return f"Not a notebook: {p}"
+    try:
+        like = textfile.load(p.read_bytes())
+        if like is None:
+            return _not_text(path)
+        nb = json.loads(like.text)
+    except Exception as e:
+        return f"Failed to parse notebook: {e}"
+
+    cells = nb.get("cells", [])
+    if not (0 <= cell_index < len(cells)):
+        return f"Cell index {cell_index} out of range (notebook has {len(cells)} cells)"
+
+    if cell_type is not None and cell_type not in ("code", "markdown", "raw"):
+        return f"Invalid cell_type: {cell_type!r}  (use code/markdown/raw)"
+    text = _with_cell(textfile.line_feeds(like.text), cell_index, source, cell_type)
+    unfit = textfile.unwritable(like, text)
+    if unfit:
+        return f"Cell NOT updated - {path} is unchanged: it would hold {unfit}."
+    return p, like, text
+
+
+def notebook_call_refusal(cwd: Path, args: dict) -> Optional[str]:
+    """Why an ``edit_notebook_cell`` call is certain to be refused, or None."""
+    path, index, source = args.get("path"), args.get("cell_index"), args.get("source")
+    if not isinstance(path, str) or not isinstance(index, int) or not isinstance(source, str):
+        return None
+    plan = _plan_notebook(cwd, path, index, source, args.get("cell_type"))
+    return plan if isinstance(plan, str) else None
+
+
 @_reports_in_place_writes
 def tool_edit_notebook_cell(
     cwd: Path,
@@ -2300,42 +2450,12 @@ def tool_edit_notebook_cell(
     cell_type: Optional[str] = None,
 ) -> ToolResult:
     """Replace the source of a single notebook cell."""
+    plan = _plan_notebook(cwd, path, cell_index, source, cell_type)
+    if isinstance(plan, str):
+        return ToolResult.error(plan)
+    p, like, text = plan
     try:
-        p = _confine(cwd, path)
-    except PermissionError as e:
-        return ToolResult.error(str(e))
-    if not p.exists():
-        return ToolResult.error(f"File not found: {p}")
-    if p.suffix != ".ipynb":
-        return ToolResult.error(f"Not a notebook: {p}")
-    try:
-        nb = json.loads(p.read_text(encoding="utf-8"))
-    except Exception as e:
-        return ToolResult.error(f"Failed to parse notebook: {e}")
-
-    cells = nb.get("cells", [])
-    if not (0 <= cell_index < len(cells)):
-        return ToolResult.error(
-            f"Cell index {cell_index} out of range (notebook has {len(cells)} cells)"
-        )
-
-    cell = cells[cell_index]
-    # source is stored as a list of lines in the format
-    cell["source"] = [line if line.endswith("\n") else line + "\n"
-                      for line in source.splitlines()]
-    # strip trailing newline from the last line (notebook convention)
-    if cell["source"]:
-        cell["source"][-1] = cell["source"][-1].rstrip("\n")
-    if cell_type is not None:
-        if cell_type not in ("code", "markdown", "raw"):
-            return ToolResult.error(f"Invalid cell_type: {cell_type!r}  (use code/markdown/raw)")
-        cell["cell_type"] = cell_type
-        if cell_type == "code":
-            cell.setdefault("outputs", [])
-            cell.setdefault("execution_count", None)
-
-    try:
-        replace_file(p, _written_bytes(json.dumps(nb, indent=1, ensure_ascii=False)))
+        _write_keeping_eol(p, like, text)
     except Exception as e:
         return ToolResult.error(f"Failed to write notebook: {e}")
 
@@ -2470,7 +2590,8 @@ def _is_probably_binary(fp: Path) -> bool:
         return False
     try:
         with fp.open("rb") as fh:
-            return b"\x00" in fh.read(_GREP_SNIFF_BYTES)
+            head = fh.read(_GREP_SNIFF_BYTES)
+            return b"\x00" in head and not head.startswith((b"\xff\xfe", b"\xfe\xff"))
     except Exception:
         return False   # unreadable is reported separately, not as "binary"
 
@@ -2488,6 +2609,8 @@ def _grep_file_hits(fp: Path, rx, context: int, cap: int,
     The file is never materialised: only the trailing *context* lines are held,
     plus the windows of hits still collecting their following context.
     """
+    if text is None and not textfile.is_utf8(fp):
+        text = textfile.read_text(fp)
     before: deque = deque(maxlen=context)
     pending: list = []   # [lineno, window, hit_offset, wanted_len] - awaiting trailing context
     hits:    list = []
@@ -2732,6 +2855,18 @@ def tool_grep(cwd: Path, pattern: str, path: str = ".", glob: str = "",
     )
 
 
+def search_replace_call_refusal(cwd: Path, args: dict, restricted: bool = False,
+                                allowed: _Allowed = None) -> Optional[str]:
+    """Why a ``search_replace`` call is certain to change nothing and fail, or
+    None. Writes nothing: it is the tool's own dry run."""
+    pattern, replacement = args.get("pattern"), args.get("replacement")
+    if not isinstance(pattern, str) or not isinstance(replacement, str) or flag_is_set(args.get("dry_run")):
+        return None
+    result = tool_search_replace(cwd, pattern, replacement, args.get("glob") or "**/*",
+                                 dry_run=True, _restricted=restricted, _allowed=allowed)
+    return None if result.ok else result.output
+
+
 @_reports_in_place_writes
 def tool_search_replace(
     cwd: Path,
@@ -2807,6 +2942,7 @@ def tool_search_replace(
     oversized: list[str] = []   # skipped by the size cap, reported not silenced
     guarded: list[str] = []     # localm's own keys or settings, never read or written
     unchanged: list[str] = []   # matched, but the replacement gives the same text
+    binary: list[str] = []      # matching files that are no text
     guard_targets = _data_guard.protected_targets()
     for fp in candidates:
         if _data_guard.protected_file(fp, targets=guard_targets):
@@ -2831,7 +2967,7 @@ def tool_search_replace(
             overlaid = _overlay.current(fp) if _overlay is not None else None
             if overlaid is None:
                 old_bytes = fp.read_bytes()
-                text = fp.read_text(encoding="utf-8", errors="replace")
+                text = textfile.line_feeds(textfile.decode(old_bytes))
             else:
                 old_bytes = overlaid.encode("utf-8")
                 text = overlaid
@@ -2859,6 +2995,10 @@ def tool_search_replace(
         if new_text == text:
             unchanged.append(str(rel))
             continue
+        like = textfile.load(old_bytes)
+        if like is None:
+            binary.append(str(rel))
+            continue
         if _restricted and (
                 unwritable_component(rel.parts) is not None
                 or unwritable_file_name(fp.name)
@@ -2873,6 +3013,10 @@ def tool_search_replace(
                 f"search_replace {_NO_FILE_CHANGED}{rel} would "
                 f"have a {cut}. Make `replacement` close every bracket, brace and "
                 "string it opens.")
+        unfit = textfile.unwritable(like, new_text)
+        if unfit:
+            return ToolResult.error(
+                f"search_replace {_NO_FILE_CHANGED}{rel} would hold {unfit}.")
         changes.append((fp, rel, new_text, len(matches), old_bytes))
         note = _joined_lines_note(rel, text, new_text, joined)
         if note:
@@ -2911,6 +3055,9 @@ def tool_search_replace(
         unreadable_note += (
             f"\n[not searched, localm's own keys or settings: {shown}]")
 
+    if binary:
+        unreadable_note += f"\n[not changed, no text files: {', '.join(binary[:20])}]"
+
     locked_note = ""
     if locked:
         shown = ", ".join(locked[:20])
@@ -2922,6 +3069,8 @@ def tool_search_replace(
         )
 
     if not changes:
+        if binary:
+            return ToolResult.error(f"search_replace changed nothing.{unreadable_note}{locked_note}{oversized_note}")
         if locked:
             return ToolResult.error(
                 f"search_replace changed nothing.{locked_note}{oversized_note}{unreadable_note}")
@@ -2962,7 +3111,7 @@ def tool_search_replace(
     applied: list[tuple[str, bytes, str]] = []  # files actually written, for changes=
     for fp, rel, new_text, _, old_bytes in changes:
         try:
-            _write_keeping_eol(fp, old_bytes.decode("utf-8", "replace"), new_text)
+            _write_keeping_eol(fp, cast(textfile.TextFile, textfile.load(old_bytes)), new_text)
         except Exception as e:
             # A file whose own write failed and could not be put back is
             # modified: it is reported and tracked for undo like the files
@@ -2992,18 +3141,18 @@ def tool_search_replace(
         applied.append((str(rel), old_bytes, new_text))
 
     warnings: list[str] = []
-    syntax_ok: list[Path] = []
+    syntax_ok: dict[Path, Optional[str]] = {}
     notes: list[str] = []
     edits: list[tuple[Path, str, str]] = []
     for fp, rel, new_text, _, old_bytes in changes:
-        before = _EOL_RE.sub("\n", old_bytes.decode("utf-8", "replace"))
+        before = textfile.line_feeds(textfile.decode(old_bytes))
         edits.append((fp, before, new_text))
         warn = _syntax_warning(fp, None if fp in joined_files else before,
                                new_text, "edit", rel)
         if warn:
             warnings.append(f"{rel}: {warn}")
         else:
-            syntax_ok.append(fp)
+            syntax_ok[fp] = before
         note = _changed_lines_note(rel, before, new_text)
         if note:
             notes.append(note)

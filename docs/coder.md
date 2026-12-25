@@ -193,6 +193,16 @@ In the terminal, end a line with `\` to continue on the next one. Pasted text wi
 **files** on the page, or `/changes` and `/diff` in the terminal, show what changed in this session. **undo** or `/undo` reverts the
 last change the agent made to files, and you can repeat it. It does not revert commands or commits.
 
+### Text encodings
+
+A change keeps the file's encoding, byte order mark and line endings. Every line you did not ask to change keeps its bytes.
+
+- **Read:** UTF-8, UTF-16 with a byte order mark, your system's code page, Windows-1252 and Latin-1.
+- **Refused:** a new character the file's encoding cannot hold. To make a file UTF-8, convert it in an editor.
+- **Not changed:** a file with NUL bytes and no byte order mark.
+- **Patch mode** takes UTF-8 files only.
+- **Wrong letters** show for another old code page, such as a Cyrillic one on a Western system.
+
 ### Continue later
 
 The agent keeps its sessions, unless you use privacy mode. To continue the last one in this folder:
@@ -277,6 +287,11 @@ says that the check fails.
 On the page, the last line of a task says what the tests say:
 
 - `Task finished · tests pass · changed: calc.py`
+- `Task finished · the tests ran and none failed · changed: Calc.kt`. Gradle and .NET do not print which tests passed,
+  and with CTest and Meson no test that passed may be named for the file.
+- `Task finished · tests pass, with changes in test_calc.py:4 after a failed test run: check that they are what you asked for`.
+  After the first failed test run, LocaLM names every test file that existed then and reads differently at the end, whether a test
+  in it failed or not, and also a source file with tests in it. Without a line number, a command changed the file.
 - `Tests fail: test_add, test_sub · changed: calc.py`
 - `Task finished · not tested: pytest is not installed · changed: calc.py`
 - `Task ended, the answer broke off`, for a question. When work was done all the same, the task counts as finished and the line says both.
@@ -295,6 +310,7 @@ turn limit. It lifts an order to wait or only to report, such as "do not fix it 
 
 The first time, LocaLM asks whether it may run the project's own checks, because they are programs that can do anything you can.
 Your answer covers checks added to the project later. `/verify ask` on the terminal, or **controls** on the page, lets you change it.
+If you say no to a single test run of the agent, this answer still holds, and the agent is told when LocaLM runs the check itself at the end.
 
 To set the command yourself:
 
@@ -322,14 +338,18 @@ next.
 
 ### Which tests it finds
 
-LocaLM recognises Cargo, Go, npm and yarn, Maven, Gradle, .NET, pytest, CMake, Meson, and a Makefile with a `test` or `check`
-target. The tool has to be installed. If a project has several, a language you set yourself goes first.
+LocaLM recognises Cargo, Go, npm, yarn, pnpm, bun, Deno, Maven, Gradle, .NET, pytest, CMake, Meson, and a Makefile with a `test`
+or `check` target. The tool has to be installed. If a project has several, a language you set yourself goes first.
+
+A task without a check command first runs the tests of the files it changed: those named after a file or using it, in Go those of its
+folder. These runs download nothing; if something is missing, the answer says so. If a test that failed asserts less afterwards or
+is switched off, the agent is asked about it once.
 
 A test run that prints nothing and uses no processor time for 5 minutes is stopped. A build may run for 10 minutes.
 
 ### Checks on every edit
 
-LocaLM checks the syntax after each edit and tells the agent about errors. An edit that breaks a working Python or TOML file is
+LocaLM checks the syntax after each edit and tells the agent about new errors. An edit that breaks a working Python or TOML file is
 usually refused. If `ruff` is on your `PATH`, unused imports and undefined names in Python files are reported too. Turn that off with
 `diagnostics = false` in the [project settings](#project-settings).
 
@@ -453,7 +473,8 @@ classes in them as far as there is room.
 - **Names beside a file** are its types and functions first, then the members of its classes.
 - **The outline of a file** (`outline_file`) lists what it declares, with first and last lines. Where the parser could not read the
   file, a line is marked `[by pattern]` and its last line is an estimate. Shell and Lua are listed by pattern as a whole.
-- **F# files** (`.fs`, `.fsi`, `.fsx`) are in the map, the outline and the search for uses. An edit in them gets no syntax check.
+- **F# files** (`.fs`, `.fsi`, `.fsx`) are in the map, the outline and the search for uses. An edit that brings a new
+  syntax error into one is told to the agent. A new F# file is not checked, because the parser does not know all of the language.
 
 ### Language and version
 

@@ -58,7 +58,7 @@ class TestVramHolderHint:
 
         hint = _backend(tmp_path)._vram_holder_hint()
 
-        assert "another localm instance" not in hint
+        assert "another LocaLM" not in hint
         assert "gemma-4-12b" in hint
 
     def test_genuine_other_instance_is_still_named(self, tmp_path, seams):
@@ -66,9 +66,8 @@ class TestVramHolderHint:
 
         hint = _backend(tmp_path)._vram_holder_hint()
 
-        assert "another localm instance (port 9111)" in hint
-        assert "peer-model" in hint
-        assert "POST /v1/models/unload on port 9111 to free it." in hint
+        assert hint == ("another LocaLM on this computer (port 9111, 'peer-model') "
+                        "holds the graphics card.")
 
     def test_own_model_and_a_peer_both_present_names_the_peer(self, tmp_path, seams):
         """This server and a genuine peer both hold a model on this GPU: the peer
@@ -80,7 +79,7 @@ class TestVramHolderHint:
 
         hint = _backend(tmp_path)._vram_holder_hint()
 
-        assert "another localm instance (port 9222)" in hint
+        assert "another LocaLM on this computer (port 9222" in hint
         assert "peer-model" in hint
 
     def test_no_peers_and_no_own_model_falls_back_to_generic(self, tmp_path, seams):

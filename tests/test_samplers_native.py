@@ -20,7 +20,7 @@ from tests.test_tool_format_grammar_real import _byte_vocab_gguf, _oracle_env
 pytestmark = pytest.mark.real_gguf
 
 _CHILD = r'''
-import ctypes, json, math, sys
+import ctypes, json, math, random, sys
 from localm.inference import samplers as S
 from localm.inference.backends.llamacpp import _api as api, llama as L
 from localm.inference.backends.llamacpp._structs import LlamaTokenData, LlamaTokenDataArray
@@ -149,6 +149,46 @@ out["grammar"] = {name: draws(60, flat, grammar=letters, **fields) for name, fie
 same = [draws(40, zipf), draws(40, zipf, dry_multiplier=0.0, xtc_probability=0.0,
                                typical_p=1.0, mirostat=0, adaptive_target=-1.0)]
 out["off is off"] = same
+
+
+def pick(chain, rows, idx):
+    """llama_sampler_sample over the logits row *idx* of *rows*."""
+    data = (LlamaTokenData * N)(*[LlamaTokenData(i, x, 0.0) for i, x in enumerate(rows[idx])])
+    arr = LlamaTokenDataArray(ctypes.cast(data, ctypes.POINTER(LlamaTokenData)), N, -1, False)
+    api.llama_sampler_apply(chain, ctypes.byref(arr))
+    token = arr.data[arr.selected].id
+    api.llama_sampler_accept(chain, token)
+    return token
+
+
+api.llama_sampler_sample = pick
+api.llama_get_logits_ith = lambda rows, idx: rows[idx]
+noise = random.Random(3)
+rows = [(ctypes.c_float * N)(*[noise.gauss(0, 2) for _ in range(N)]) for _ in range(3)]
+untouched = [bytes(r) for r in rows]
+out["penalties"] = []
+for repeat, freq, present in ((1.1, 0, 0), (0.8, 0, 0), (1.0, 0.5, 0), (1.0, 0, 0.7), (1.3, 0.3, 0.2),
+                              (1.7, -0.4, 1.9)):
+    for temperature, bound, extra in ((0.0, None, {}), (0.8, None, {}), (0.8, letters, {}),
+                                      (0.8, None, {"dry_multiplier": 0.8})):
+        def build(**kw):
+            return L._build_sampler(vocab, temperature=temperature, seed=7, grammar=bound,
+                                    samplers=S.resolve(extra, temperature=temperature).values or None,
+                                    window=4096, **kw)
+        ours = build(repeat_penalty=repeat, penalty_freq=freq, penalty_present=present)
+        theirs, beside = build(), None
+        if bound:
+            theirs, beside = theirs.chain, theirs.grammar
+        own = api.llama_sampler_init_penalties(64, repeat, freq, present, n_vocab=N)
+        whole = api.llama_sampler_chain_init(api.llama_sampler_chain_default_params())
+        api.llama_sampler_chain_add(whole, own)
+        api.llama_sampler_chain_add(whole, theirs)
+        theirs = L._GrammarSampler(whole, beside) if bound else whole
+        out["penalties"].append([[L._sample_token(s, rows, i % 3) for i in range(200)]
+                                 for s in (ours, theirs)])
+        L._free_sampler(ours)
+        L._free_sampler(theirs)
+out["rows untouched"] = [bytes(r) for r in rows] == untouched
 print(json.dumps(out))
 '''
 
@@ -165,6 +205,60 @@ def ran(tmp_path_factory):
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert proc.returncode == 0, proc.stderr[-3000:]
     return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+_DECODED = r"""
+import json, sys
+from localm.inference.backends.llamacpp import _api as api, llama as L
+
+api.llama_backend_init()
+params = api.llama_model_default_params()
+params.n_gpu_layers = 0
+model = api.llama_model_load_from_file(sys.argv[1], params)
+vocab = api.llama_model_get_vocab(model)
+
+
+def reply(temperature, ours, **penalties):
+    params = api.llama_context_default_params()
+    params.n_ctx = 512
+    ctx = api.llama_init_from_model(model, params)
+    sampler = L._build_sampler(vocab, temperature=temperature, seed=7, **(penalties if ours else {}))
+    if penalties and not ours:
+        whole = api.llama_sampler_chain_init(api.llama_sampler_chain_default_params())
+        api.llama_sampler_chain_add(whole, api.llama_sampler_init_penalties(
+            64, *penalties.values(), n_vocab=api.llama_vocab_n_tokens(vocab)))
+        api.llama_sampler_chain_add(whole, sampler)
+        sampler = whole
+    said, tokens = [], [1, 5, 9]
+    for turn in range(40):
+        batch = L.LlamaCpp._create_batch(None, tokens, 3 * turn, logits_at_last_only=False)
+        assert api.llama_decode(ctx, batch) == 0
+        api.llama_batch_free(batch)
+        tokens = [L._sample_token(sampler, ctx, row) for row in (0, 1, 2)]
+        said += tokens
+    L._free_sampler(sampler)
+    api.llama_free(ctx)
+    return said
+
+
+print(json.dumps([[reply(t, ours, **p) for ours, p in (
+    (True, dict(repeat_penalty=1.5, penalty_freq=0.1, penalty_present=0.3)),
+    (False, dict(repeat_penalty=1.5, penalty_freq=0.1, penalty_present=0.3)), (True, {}))] for t in (0.0, 0.8)]))
+"""
+
+
+def test_a_decoded_reply_has_the_words_of_llama_cpps_own_penalties(tmp_path):
+    """A model of a few kilobytes on the processor, three outputs per step."""
+    from localm.setup_llama import tiny_model
+    from tests._real_gguf import require_native_runtime
+    require_native_runtime()
+    proc = subprocess.run(
+        [sys.executable, "-c", _DECODED, str(tiny_model.write(tmp_path / "tiny.gguf"))], capture_output=True,
+        text=True, encoding="utf-8", errors="replace", env=_oracle_env(), timeout=300,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert proc.returncode == 0, proc.stderr[-3000:]
+    for ours, theirs, without in json.loads(proc.stdout.strip().splitlines()[-1]):
+        assert ours == theirs and ours != without
 
 
 def _close(got: dict, expected: list):
@@ -257,6 +351,15 @@ def test_ruled_out_words_do_not_upset_typical_and_mirostat(ran):
     one, two = ran["mirostat under a grammar"]
     assert one >= 10 and two >= 10
     assert ran["mirostat at a low temperature"] == [5, 5]
+
+
+def test_the_penalties_pick_the_words_llama_cpps_own_stage_picks(ran):
+    """Greedy, seeded, under a grammar and with DRY, on rows of several outputs; the row is as
+    it was afterwards."""
+    assert len(ran["penalties"]) == 24
+    for ours, theirs in ran["penalties"]:
+        assert ours == theirs and len(set(ours)) > 2
+    assert ran["rows untouched"]
 
 
 def test_off_values_change_nothing(ran):

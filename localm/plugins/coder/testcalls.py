@@ -16,7 +16,7 @@ import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import NamedTuple, Optional
+from typing import NamedTuple, Optional, Union
 
 from .run_end import reason
 from .testresults import _ANSI, test_program
@@ -76,7 +76,7 @@ _VALUE_OPTIONS = frozenset({
     "--include", "-u", "--import", "--require", "--loader", "--signal", "--kill-after",
     "--spec", "--user", "--workdir", "--env"})
 # The same for one program, where the option takes no value elsewhere.
-_OWN_VALUE_OPTIONS = {"timeout": frozenset({"-s", "-k"}), "npm": frozenset({"-w"}),
+_OWN_VALUE_OPTIONS = {"timeout": frozenset({"-s", "-k"}), "npm": frozenset({"-w"}), "php": frozenset({"-d", "-c"}),
                       "wsl": frozenset({"-d", "--distribution", "--cd"}),
                       "docker": frozenset({"-e", "-w", "-u", "-v", "--volume", "--mount", "--network", "--entrypoint",
                                            "--platform", "-l", "--label", "--add-host", "--hostname"})}
@@ -199,7 +199,7 @@ def _task_runner(manager: str, words: list[str]) -> Optional[str]:
     words = _skip_options(words, manager)
     if manager == "yarn" and words[:1] == ["workspace"]:
         words = _skip_options(words[2:])
-    if words[:1] in (["run"], ["run-script"]):
+    if words[:1] in (["run"], ["run-script"]) or manager == "deno" and words[:1] == ["task"]:
         words = _skip_options(words[1:])
     task = words[0].strip("\"'") if words else ""
     if manager == "npm" and task in ("t", "tst"):
@@ -287,6 +287,20 @@ def _started_program(words: list[str]) -> Optional[list[str]]:
             and name not in _JS_MANAGERS and name not in _MAKES:
         return rest[rest.index("--") + 1:]
     return None
+
+
+def started(command: Union[list, tuple, str]) -> Union[list, tuple, str]:
+    """*command*, or the argument list of the program that the last part of a typed one starts through others
+    (``timeout 60 go test``, ``php vendor/bin/phpunit``, ``CI=1 npx jest``)."""
+    if not isinstance(command, str):
+        return command
+    words = typed = _WORD.findall(_without_redirect(_split(command)[0][-1]))
+    while words and not test_program(" ".join(words)) and _name(words[0]) not in _SHELLS:
+        inner = words[1:] if _ASSIGNMENT.match(words[0]) else _started_program(words)
+        if not inner:
+            return command
+        words = inner
+    return command if words is typed else [word.strip("\"'") for word in words]
 
 
 def _known_runner(part: str) -> bool:
@@ -379,7 +393,7 @@ def runner_call(command: str) -> Optional[RunnerCall]:
 # Options that change what a run prints or when it stops, not its result.
 _SHOWS_ONLY = re.compile(
     r"-[qvslxB]+|-r(?!un)\w+|--|--?(?:verbose|quiet|silent|showlocals|no-header|no-summary|disable-warnings"
-    r"|nologo|nocapture|exitfirst|batch-mode)|--(?:tb|color|durations|capture|reporter|maxfail)(?:=.*)?")
+    r"|nologo|nocapture|exitfirst|batch-mode)|--(?:tb|color|durations|capture|reporter|maxfail|console)(?:=.*)?")
 # Options that can change the result, not which tests run.
 _SAME_TESTS = re.compile(
     r"-[nW]\S*|--?(?:race|cover|all|workspace|all-features|release|no-fail-fast|ci|coverage|runInBand|no-cache"
@@ -785,7 +799,7 @@ def _said_not_started(call: RunnerCall, code: str, text: str) -> bool:
     program that starts it in ``call.part`` or the shell reports that no test was
     started."""
     if call.runner == "pytest" and (code == "5" or code == "4" and re.search(
-            r"^ERROR: (?:usage: |file or directory not found: )", text, re.MULTILINE)):
+            r"^ERROR: (?:usage: |(?:file or directory )?not found: )", text, re.MULTILINE)):
         return "INTERNALERROR" not in text
     if call.runner in ("unittest", "pytest") and code == "5":
         return True

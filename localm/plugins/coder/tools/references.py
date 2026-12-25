@@ -13,7 +13,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Callable, Iterable, Iterator, Optional
 
-from .. import data_guard, uses
+from .. import data_guard, textfile, uses
 from ..indexer import _SKIP_DIRS, _find_files, _Found, _shown
 from ..spill import spill
 from ..syntaxcheck import MAX_TREE_SITTER_BYTES
@@ -83,11 +83,11 @@ def _text_of(path: Path, holds: Callable[[bytes, str], object], overlay, late: C
             return None
         if len(data) <= MAX_TREE_SITTER_BYTES:
             if code != "utf-8":
-                data = data[2:].decode(code, "replace").encode("utf-8", "replace")
+                data = textfile.decode(data).encode("utf-8", "replace")
             try:
                 data.decode("utf-8" if not ascii_name else "latin-1")
             except UnicodeDecodeError:
-                data = data.decode("cp1252", "replace").encode("utf-8")
+                data = textfile.decode(data).encode("utf-8", "replace")
                 if not holds(data, "utf-8"):
                     raise
             return data if holds(data, "utf-8") else None

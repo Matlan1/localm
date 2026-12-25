@@ -101,7 +101,7 @@ class TestVramPreflight:
         with patch.object(GgufBackend, "_free_vram_bytes", return_value=40_000_000),              patch.object(GgufBackend, "_total_vram_bytes", return_value=16_000_000_000):
             b._check_vram()
         out = " ".join(capsys.readouterr().out.split())
-        assert f"is running '{model}'" in out
+        assert f"(port 8650, '{model}') holds the graphics card" in out
 
     def test_low_vram_warning_notes_a_possibly_blind_reading(self, tmp_path, capsys):
         """The warning fires only when even a possibly over-stated free already

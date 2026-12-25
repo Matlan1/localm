@@ -5530,14 +5530,6 @@
                     "endColumn": 42,
                     "lineCount": 1
                 }
-            },
-            {
-                "code": "reportOperatorIssue",
-                "range": {
-                    "startColumn": 25,
-                    "endColumn": 70,
-                    "lineCount": 1
-                }
             }
         ],
         "./localm/plugins/engine.py": [

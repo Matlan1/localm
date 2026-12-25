@@ -56,11 +56,12 @@ def _run_goal_loop(agent: Agent, task: str, until_cmd: str, max_iters: int,
 
     Success is judged solely by the command's exit code, so the model cannot
     declare a premature success; on exhaustion it reports failure honestly rather
-    than papering over it."""
+    than papering over it. ``agent.goal_running`` names the command; the caller clears it."""
     # Live-attribute access so a test patching cli._run_verify is honoured (the
     # name moved into this submodule when cli.py became a package).
     _run_verify = _cli._run_verify
     shown = command_text(until_cmd)
+    agent.goal_running = until_cmd
     print_info(
         f"Goal mode: iterating on the task until `{shown}` exits 0 "
         f"(max {max_iters} iteration(s)).")
@@ -110,7 +111,9 @@ def _run_goal_loop(agent: Agent, task: str, until_cmd: str, max_iters: int,
                 told, before = True, agent._work_done()
                 print_warning(f"The goal command did not finish: {STOPPED}. Telling the agent "
                               "that this is no failure.")
+                agent.goal_running = None
                 response = agent.continue_task(_stopped_feedback(until_cmd, output), **mode)
+                agent.goal_running = until_cmd
                 if agent._work_done() != before:
                     continue
             print_error(f"Goal NOT verified: `{shown}` did not finish: {STOPPED}. It gave "
@@ -128,5 +131,6 @@ def _run_goal_loop(agent: Agent, task: str, until_cmd: str, max_iters: int,
         print_warning(
             f"Verification failed (exit {code}); fixing and retrying "
             f"({attempt}/{max_iters})...")
+        agent.goal_failed(until_cmd, outcome)
         response = agent.continue_task(_goal_feedback(until_cmd, code, output), **mode)
     return False, response

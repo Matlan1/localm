@@ -60,8 +60,9 @@ def folder_checks(cwd: Path, command, linters_only: bool = False) -> list[str]:
     and the project's linters. Starts no program of the project."""
     from .predone_checks import project_linters
     from .session_tests import runners_of
-    tests = [] if linters_only else [command] if command is not None else runners_of(cwd)
-    return list(dict.fromkeys([*map(check_name, tests), *project_linters(cwd)]))
+    tests = [] if linters_only else [(command, "")] if command is not None else runners_of(cwd)
+    names = [check_name(test) + (f" in {own}" if own else "") for test, own in tests]
+    return list(dict.fromkeys([*names, *project_linters(cwd)]))
 
 
 def _typed(agent, command) -> bool:
@@ -90,10 +91,12 @@ def set_by_person(agent, command) -> bool:
 
 
 def names(agent, command) -> list[str]:
-    """The checks the question lists, *command* among them unless the person
-    typed it; empty when none of them needs an answer."""
+    """The checks the question lists: *command*, or the runners of the tests where the person typed it, and the linters;
+    empty when none of them needs an answer."""
     typed = _typed(agent, command)
-    listed = folder_checks(agent.cwd, command, linters_only=typed)
+    if typed and not folder_checks(agent.cwd, command, linters_only=True):
+        return []
+    listed = folder_checks(agent.cwd, None if typed else command)
     return [] if not typed and len(listed) == 1 and _own_config(agent, command) else listed
 
 
@@ -185,7 +188,7 @@ def refusal(agent, check: str, label: str, interactive: bool) -> Optional[str]:
     """None when *check* (``verify``, ``tests`` or ``lint``) may run now, else why
     it does not: a Refusal, or the reason of the hook-run gate. Asks the person
     when their answer is missing."""
-    command = agent.verify_cmd
+    command = None if check == "tests" and set_by_person(agent, agent.verify_cmd) else agent.verify_cmd
     state, error = stand(agent, check, command, may_ask=True)
     if state == "yes":
         return None

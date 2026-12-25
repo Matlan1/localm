@@ -243,8 +243,7 @@ def _values(**fields):
 def test_nothing_set_builds_the_chain_as_before(temperature, nothing):
     stages, api, _ = _chain(nothing, temperature=temperature, repeat_penalty=1.1,
                             history=[1, 2, 3])
-    head = [("penalties", (64, 1.1, 0.0, 0.0))]
-    assert stages == head + ([("greedy", ())] if temperature == 0 else [
+    assert stages == ([("greedy", ())] if temperature == 0 else [
         ("top_k", (40,)), ("top_p", (0.95, 1)), ("min_p", (0.05, 1)), ("temp", (0.7,)),
         ("dist", (9,))])
     api.llama_sampler_accept.assert_not_called()
@@ -255,9 +254,9 @@ def test_the_stages_stand_in_llama_cpps_order():
     stages, _, _ = _chain(_values(**{k: v for k, v in ON.items()
                                      if not k.startswith("mirostat")}), repeat_penalty=1.1)
     assert [name for name, _ in stages] == [
-        "penalties", "dry", "top_n_sigma", "top_k", "min_p", "typical", "top_p", "min_p",
+        "dry", "top_n_sigma", "top_k", "min_p", "typical", "top_p", "min_p",
         "xtc", "temp_ext", "adaptive_p"]
-    assert stages[4] == ("min_p", (1e-30, 1))
+    assert stages[3] == ("min_p", (1e-30, 1))
     by_name = dict(stages)
     assert by_name["dry"] == (1, 0.8, 1.5, 3, 256, ["\n", "§"], 4096)
     assert by_name["top_n_sigma"] == (1.5,) and by_name["typical"] == (0.9, 1)
@@ -269,10 +268,10 @@ def test_the_stages_stand_in_llama_cpps_order():
 @pytest.mark.parametrize("version, last", [
     (1, ("mirostat", (32000, 9, 4.0, 0.2))), (2, ("mirostat_v2", (9, 4.0, 0.2)))])
 def test_mirostat_keeps_dry_and_the_penalties(version, last):
-    stages, _, _ = _chain(_values(mirostat=version, mirostat_tau=4.0, mirostat_eta=0.2,
+    stages, _, built = _chain(_values(mirostat=version, mirostat_tau=4.0, mirostat_eta=0.2,
                                   dry_multiplier=0.8), repeat_penalty=1.1)
-    assert [name for name, _ in stages[:2]] == ["penalties", "dry"]
-    assert stages[2:] == [("temp", (0.7,)), ("min_p", (1e-30, 1)), last]
+    assert stages[0][0] == "dry" and isinstance(built, L._PenalizedSampler)
+    assert stages[1:] == [("temp", (0.7,)), ("min_p", (1e-30, 1)), last]
 
 
 @pytest.mark.parametrize("asked, window, used", [
