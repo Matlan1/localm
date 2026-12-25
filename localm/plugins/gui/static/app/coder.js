@@ -3860,11 +3860,14 @@ function newNotice(cls) {
 const fact = (text) => el("span", "", text);
 
 /** Draw the buttons `[action, label, run, danger]` of the notice *n* again. The keyboard
- *  stays on the button it was on; when that is gone, it goes to the line itself. */
+ *  stays on the button it was on; when that is gone, it goes to the line itself. Other
+ *  buttons than before are held, so that a second click does not press what took the place. */
 function drawButtons(n, list) {
   const at = document.activeElement;
   const held = n.buttons.contains(at) ? at.dataset.action : at === document.body && n.pressed;
   n.pressed = null;
+  const before = [...n.buttons.children].map((b) => b.dataset.action).join();
+  if (before && before !== list.map(([action]) => action).join()) holdCard(n.line);
   n.buttons.replaceChildren(...list.map(([action, label, run, danger]) => {
     const b = el("button", `btn-secondary${danger ? " btn-danger" : ""}`, label);
     b.dataset.action = action;

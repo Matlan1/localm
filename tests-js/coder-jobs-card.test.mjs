@@ -434,6 +434,15 @@ test("a program that ended before the second stop gives no error, and a second p
   assert.deepEqual([other.title(), other.buttons()], ["Server stopped", []]);
 });
 
+test("buttons that take the place of others are held, the same ones are not", async () => {
+  const v = await serverLine();
+  v.line.classList.remove("held");
+  await v.tell({ type: "job_changed", job_id: "job_p", state: "running" });
+  assert.ok(!v.line.classList.contains("held"));
+  await v.click("keep");
+  assert.ok(v.line.classList.contains("held"), "a second click would press what is there now");
+});
+
 test("the keyboard stays on its button, and goes to the line when that is gone", async () => {
   const v = await serverLine();
   const at = () => v.window.document.activeElement;
