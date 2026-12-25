@@ -205,6 +205,9 @@ def _keeps_failure(command):
 @click.option("--prove", "prove", default=None, hidden=True,
               type=click.Path(file_okay=False, path_type=Path),
               help="Test the runtime in this folder and exit (used by 'localm update').")
+@click.option("--ask", "ask", is_flag=True, hidden=True,
+              help="Report when the new build is ready and replace the installed one once "
+                   "\"go\" was read (used by the page).")
 @click.option("--yes", "-y", "assume_yes", is_flag=True,
               help="Non-interactive: accept the recommended action at every prompt "
                    "(e.g. fetch the self-contained CUDA runtime). Used by the "
@@ -214,7 +217,7 @@ def main(from_dir: Optional[str], backend: str, url: Optional[str],
          sha256: Optional[str], force: bool, tag: Optional[str],
          rollback: bool, assume_yes: bool, cuda_line: Optional[str] = None,
          keep_choice: bool = False, only: bool = False, into: Optional[Path] = None,
-         prove: Optional[Path] = None) -> None:
+         prove: Optional[Path] = None, ask: bool = False) -> None:
     """Download or copy the native llama.cpp binaries into localm's own venv.
 
     The chosen backend is load-tested after provisioning. If it cannot load on
@@ -299,8 +302,6 @@ def main(from_dir: Optional[str], backend: str, url: Optional[str],
     installed_now: Optional[tuple] = None
     try:
         with _sl._provisioning_lock(target), _restoring_pin(pin_before):
-            if into is None:
-                _refuse_in_use(target)
             with _sl.staged_runtime(target, into) as staged:
                 if cuda_line:
                     installed_now = _provision_staged_cuda(cuda_line, staged, lib_name, sha256)
@@ -314,6 +315,8 @@ def main(from_dir: Optional[str], backend: str, url: Optional[str],
                 vc_absent = (not cuda_line and _sl.vc_runtime_missing(staged)
                              and not _sl._native_loads_ok()[0])
                 if into is None:
+                    if ask:
+                        _wait_for_go()
                     _put_in_place(target, staged)
             if into is None:
                 if installed_now:
@@ -364,11 +367,16 @@ def _settle(target: Path) -> bool:
     return broken
 
 
-def _refuse_in_use(target: Path) -> None:
-    try:
-        _sl.refuse_runtime_in_use(target)
-    except RuntimeInUseError as e:
-        _exit_runtime_in_use(e)
+def _wait_for_go() -> None:
+    """Say that the build is ready (a ``ready`` frame for the job that runs this) and wait for
+    "go". Exits when the program that asked ended instead."""
+    import json
+
+    from localm.model_manager import PROGRESS_SENTINEL
+    print(PROGRESS_SENTINEL + json.dumps({"type": "ready"}), flush=True)
+    if sys.stdin.readline().strip() != "go":
+        console.print("[yellow]Stopped before the installed runtime was touched.[/yellow]")
+        sys.exit(1)
 
 
 def _put_in_place(target: Path, staged: Path) -> None:
@@ -377,8 +385,6 @@ def _put_in_place(target: Path, staged: Path) -> None:
     from localm.update_mechanism import steps
     try:
         _sl.put_in_place(target, staged)
-    except RuntimeInUseError as e:
-        _exit_runtime_in_use(e)
     except (steps.STEP_ERRORS + (steps.Failed,)) as e:
         console.print(f"[red]The new build could not be put in place:[/red] {escape(str(e))}")
         if not getattr(e, "errors", None):

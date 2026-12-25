@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, StrictBool, field_validator, model_valida
 from localm.inference import samplers
 from localm.inference.backends.base import (
     AUDIO_CPU_FALLBACK_STATUS, GROWING_CONTEXT_STATUS, LOADING_MODEL_STATUS,
-    VISION_CPU_FALLBACK_STATUS, WAITING_FOR_MODEL_STATUS)
+    REPLACING_RUNTIME_STATUS, VISION_CPU_FALLBACK_STATUS, WAITING_FOR_MODEL_STATUS)
 from localm.inference.stop_sequences import normalize_stop
 
 
@@ -639,6 +639,7 @@ STATUS_CODE_BY_TEXT: dict[str, str] = {
     COMPACTING_STATUS: "compacting",
     LOADING_MODEL_STATUS: "loading_model",
     GROWING_CONTEXT_STATUS: "growing_context",
+    REPLACING_RUNTIME_STATUS: "replacing_runtime",
     RECALLING_MEMORY_STATUS: "recalling_memory",
     DOWNLOADING_EMBEDDER_STATUS: "downloading_embedder",
     RUNNING_CHAT_HOOKS_STATUS: "chat_hooks",

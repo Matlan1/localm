@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import contextlib
 import contextvars
 import json
 import logging
@@ -1478,9 +1479,16 @@ class JobManager:
                   result_path: str | None = None,
                   extra_env: dict | None = None,
                   host_label: str | None = None,
-                  owner: str | None = None) -> Job:
+                  owner: str | None = None,
+                  ready: Optional[Callable[[Job], None]] = None,
+                  after: Optional[Callable[[Job, bool], bool]] = None) -> Job:
         """
         Run ``python -m localm <cli_args>`` as a job.
+
+        *ready* is called in the job's thread when the command sends a ``ready`` frame; the
+        command then reads "go", or the end of its input when *ready* raised. *after* is called
+        once the command has ended or could not run, with whether it succeeded, and returns
+        whether the job did.
 
         result_path, when given, is stored on the job as the expected output
         artifact (e.g. the image file an imagine job writes). extra_env adds
@@ -1513,8 +1521,9 @@ class JobManager:
                 job.raise_if_cancelled()
                 job._proc = subprocess.Popen(
                     job.argv,
-                    stdin=subprocess.DEVNULL,   # no inherited TTY, so interactive
+                    # No inherited TTY, so interactive
                     # dedup/overwrite prompts take their non-interactive default.
+                    stdin=subprocess.PIPE if ready else subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     text=True,
@@ -1553,6 +1562,16 @@ class JobManager:
                             if status in ("done", "failed"):
                                 reported_outcome = status
                             continue
+                        if etype == "ready" and ready and job._proc.stdin:
+                            with contextlib.closing(job._proc.stdin):
+                                try:
+                                    ready(job)
+                                    job._proc.stdin.write("go\n")
+                                except JobCancelled:
+                                    pass
+                                except Exception as e:
+                                    job.push({"type": "line", "text": f"job error: {e}"})
+                            continue
                         job.push({"type": "progress", **data})
                         if announcer:
                             announcer.emit({"type": "progress", **data})
@@ -1575,6 +1594,13 @@ class JobManager:
                 if announcer:
                     announcer.record_line(f"job error: {e}")
             finally:
+                if after:
+                    try:
+                        if not after(job, job.status == "done") and job.status == "done":
+                            job.status = "failed"
+                    except Exception as e:
+                        job.status = "failed"
+                        job.push({"type": "line", "text": f"job error: {e}"})
                 # Stamp BEFORE the end event goes out, so a subscriber that lists
                 # jobs on "end" never sees this one still in flight.
                 job.mark_finished()

@@ -68,7 +68,7 @@ from localm.inference.stop_sequences import StopFilter, apply_stop_matched
 from localm.inference.tool_calling import ToolCallStream
 from localm.inference.protocol import (
     COMPACTING_STATUS, GROWING_CONTEXT_STATUS, LOADING_MODEL_STATUS, ChatChunk, ChatResponse, ChoiceDelta,
-    FullChoice, Message, MtpUsage, PROCESSING_PROMPT_STATUS, SpeculationUsage,
+    FullChoice, Message, MtpUsage, PROCESSING_PROMPT_STATUS, REPLACING_RUNTIME_STATUS, SpeculationUsage,
     StatusText, StreamChoice, UsageInfo, WAITING_FOR_MODEL_STATUS, make_chunk_id,
     is_warn_status, status_code_of, grammar_field,
 )
@@ -191,6 +191,9 @@ _inference_sem: InferenceGate | None = None
 # lifespan runs (a bare create_app() test app / headless import never sets it), so an
 # off-loop caller detects "no loop" and degrades safely instead of racing the registry.
 _server_loop: asyncio.AbstractEventLoop | None = None
+
+# Set when the runtime has been replaced; None while nobody replaces it (runtime_exchange).
+_runtime_hold: asyncio.Event | None = None
 
 # Preemptive model switching (see switch_engine). _switch_desired = most-recent
 # switch request; _switch_loading = model whose load is in flight; _switch_cancel
@@ -3523,6 +3526,11 @@ async def get_engine(model_name: str | None, *, load: bool = True,
     it is. *on_status* and *spare_busy* are passed to switch_engine.
     """
     global _engines, _engines_lru, _active_model_name, _default_model_name, _last_active_model_name, _inference_sems, _engine, _inference_sem
+
+    if _runtime_hold is not None:
+        if on_status is not None:
+            on_status(REPLACING_RUNTIME_STATUS)
+        await _runtime_hold.wait()
 
     # Back-compat: if a test or script set _engine directly, import it into the multi-model dicts
     if _engine is not None and _engine.display_name not in _engines:

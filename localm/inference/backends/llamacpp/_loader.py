@@ -592,8 +592,9 @@ def _register_compute_backends(binary_dir, lib) -> bool:
 
 def _settled_binary_dir(explicit: Optional[str]) -> Optional[Path]:
     """:func:`runtime_binary_dir`; when that is the bundled runtime, or nothing was found,
-    an unfinished replacement of the bundled runtime's files is undone first
-    (``update_mechanism.steps``). Raises RuntimeError while its files are incomplete."""
+    an unfinished replacement of the bundled runtime's files is undone first, and one that
+    runs is waited for (``update_mechanism.steps``). Raises RuntimeError while its files are
+    incomplete."""
     found = runtime_binary_dir()
     try:
         from localm import runtime_location
@@ -603,7 +604,8 @@ def _settled_binary_dir(explicit: Optional[str]) -> Optional[Path]:
     if Path(os.path.realpath(found)) != bundled if found else explicit:
         return found
     from localm.update_mechanism import steps
-    why = steps.unsettled(bundled.parent, repair="Install it again: localm setup-llama")
+    why = steps.unsettled(bundled.parent, wait_s=steps.SETTLE_WAIT_S,
+                          repair="Install it again: localm setup-llama")
     if why:
         raise RuntimeError(f"{_RUNTIME_UNSETTLED_TEXT}: {why}")
     return runtime_binary_dir()

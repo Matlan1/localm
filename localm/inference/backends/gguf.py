@@ -1496,7 +1496,7 @@ class GgufBackend(VramSizingMixin, BaseBackend):
             # child over its control queue.
             from localm.discover import end_shared_gpu_reading
             end_shared_gpu_reading()
-            meta, mmap_decision = self._spawn_and_load(params, mmap_decision, timeout)
+            meta, mmap_decision = self._load_in_worker(params, mmap_decision, timeout)
 
         self._loaded = True
         self._supports_images = bool(meta.get("supports_images"))
@@ -1760,6 +1760,29 @@ class GgufBackend(VramSizingMixin, BaseBackend):
         from localm.debuglog import logger as _dbg
         _dbg.warning("mmap on: %s", note)
         return "mmap on: " + note
+
+    def _load_in_worker(self, params: dict, decision, timeout: float):
+        """:meth:`_spawn_and_load`, once more in a new worker when it fails and the runtime
+        was replaced while it ran."""
+        def runtime():
+            from localm.setup_llama import runtime_in_use_identity
+            try:
+                return runtime_in_use_identity()
+            except OSError:
+                return None
+        before = runtime()
+        try:
+            return self._spawn_and_load(params, decision, timeout)
+        except ModelLoadCancelled:
+            raise
+        except Exception as e:
+            if runtime() == before:
+                raise
+            from localm.debuglog import logger as _dbg
+            _dbg.info("the runtime was replaced during this load (%s); loading again", e)
+        from .llamacpp._runner import ModelRunner
+        self._runner = ModelRunner()
+        return self._spawn_and_load(params, decision, timeout)
 
     def _spawn_and_load(self, params: dict, decision, timeout: float):
         """``(meta, decision)`` of the worker's load of *params*. A load that
