@@ -18,11 +18,13 @@ PARSE_S = 5.0
 # Bytes handed to the parser at a time; it asks for the time in between.
 _PIECE = 65536
 
-# Grammar -> its package and the function that returns it, where they are not
-# ``tree_sitter_<grammar>`` and ``language``.
-_NAMED_OTHERWISE = {
-    "csharp": ("tree_sitter_c_sharp", "language"),
-    "php": ("tree_sitter_php", "language_php"),
+# Grammar -> its package, and the function that returns it where that is not ``language``.
+_PACKAGES = {
+    "c": ("tree_sitter_c",), "cpp": ("tree_sitter_cpp",), "csharp": ("tree_sitter_c_sharp",),
+    "go": ("tree_sitter_go",), "java": ("tree_sitter_java",), "javascript": ("tree_sitter_javascript",),
+    "kotlin": ("tree_sitter_kotlin",), "php": ("tree_sitter_php", "language_php"),
+    "python": ("tree_sitter_python",), "ruby": ("tree_sitter_ruby",), "rust": ("tree_sitter_rust",),
+    "scala": ("tree_sitter_scala",), "swift": ("tree_sitter_swift",),
     "tsx": ("tree_sitter_typescript", "language_tsx"),
     "typescript": ("tree_sitter_typescript", "language_typescript"),
 }
@@ -36,7 +38,7 @@ _load_errors: dict[str, str] = {}
 def _grammar(key: str) -> Any:
     """The grammar *key* as its package gives it. Raises ImportError when the
     package is not installed."""
-    package, function = _NAMED_OTHERWISE.get(key, (f"tree_sitter_{key}", "language"))
+    package, function = (*_PACKAGES[key], "language")[:2]
     return getattr(importlib.import_module(package), function)()
 
 
@@ -59,11 +61,11 @@ def language(key: str) -> Any:
     what stops working (:func:`lost`)."""
     with _loading:
         if key not in _loaded:
-            _loaded[key] = None
             try:
                 import tree_sitter
                 _loaded[key] = tree_sitter.Language(_grammar(key))
             except (ImportError, OSError, ValueError, TypeError, AttributeError) as e:
+                _loaded[key] = None
                 _load_errors[key] = f"{type(e).__name__}: {e}"
                 logger.warning("coder: the tree-sitter grammar for %s cannot be loaded "
                                "(%s): %s. Reinstall localm to restore it.", key,

@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -22,6 +23,23 @@ _LONG_JAVA = "class A { void f() { g(1, h(2)); } }\n" * 20_000
 def test_every_grammar_loads_and_reads_a_text(key):
     assert grammars.language(key) is not None, grammars.load_error(key)
     assert grammars.parse(key, b"x\n").root_node.end_byte >= 1
+
+
+def test_the_packages_are_those_localm_installs():
+    root = Path(__file__).resolve().parents[3]
+    wanted = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]["dependencies"]
+    installed = {d.split("~")[0].replace("-", "_") for d in wanted if d.startswith("tree-sitter-")}
+    assert {package for package, *_function in grammars._PACKAGES.values()} == installed
+    assert set(grammars._PACKAGES) == set(languages.grammar_names())
+
+
+def test_an_unexpected_error_while_loading_is_tried_again(monkeypatch):
+    monkeypatch.setattr(grammars, "_loaded", {})
+    with monkeypatch.context() as once:
+        once.setattr(grammars, "_grammar", lambda key: (_ for _ in ()).throw(RuntimeError("busy")))
+        with pytest.raises(RuntimeError):
+            grammars.language("go")
+    assert grammars.language("go") is not None
 
 
 def test_a_text_longer_than_one_piece_is_read_whole(monkeypatch):
