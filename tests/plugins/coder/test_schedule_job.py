@@ -754,6 +754,23 @@ def test_a_time_of_day_counts_where_the_same_sentence_wants_it_again_and_again(s
     assert _asks_again(sentence) and _asks_again(sentence, True) is named
 
 
+def test_the_hint_after_an_answer_ends_with_what_to_do_and_not_with_the_way_out(proj):
+    _result, agent, _read = _run(proj, "Run the tests every day at 9:00.", ["All done."])
+    (hint,) = [m["content"] for m in agent._messages if "[not scheduled]" in str(m["content"])]
+    assert 0 < hint.index("[no tool needed]") < hint.index("Call schedule_job")
+
+
+@pytest.mark.parametrize("before, left_of_it", [("[no tool needed]\n", ""), ("I see.\n\n[No tool needed] ", "I see.\n\n")])
+def test_the_mark_in_front_of_a_call_is_not_shown(proj, before, left_of_it):
+    events = []
+    agent = _agent(proj, Schedules(), auto_approve=True, max_turns=5, on_event=events.append)
+    left = iter(["All done.", before + "I set it up now.\n" + _job(), "It waits for you."])
+    with patch.object(agent, "_call_llm", side_effect=lambda *a, **k: next(left)):
+        agent.run_task("Look at the TODO comments every Friday at 18:00.")
+    (shown,) = [e["text"] for e in events if e["type"] == "assistant_text" and "I set it up now." in e["text"]]
+    assert shown.strip() == left_of_it + "I set it up now."
+
+
 _ENDS = "no scheduled job was set up"
 _LOOKS = '<tool_call>\n{"name": "list_dir", "args": {}}\n</tool_call>'
 

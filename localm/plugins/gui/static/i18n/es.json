@@ -803,6 +803,7 @@
   "coder.remote.badge": "envía datos a {host}",
   "coder.remote.tooltip": "Tus prompts y los archivos que lee el coder se envían a {target}, es decir, salen de este equipo.",
   "coder.schedule.title": "Nuevo trabajo programado: {name}",
+  "coder.schedule.clock": "Es la hora del ordenador en el que se ejecuta LocaLM.",
   "coder.schedule.daily": "Cada día a las {time}.",
   "coder.schedule.weekly": "{days} a las {time}.",
   "coder.schedule.monthly": "El día {day} de cada mes a las {time}.",

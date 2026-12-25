@@ -336,6 +336,7 @@ def facts(job, stored: bool) -> dict:
     return {
         "id": job.id, "name": job.name, "task": job.prompt, "folder": job.cwd,
         "scope": job.scope, "programs": job.allow_shell, "when": when(job),
+        "utc_offset": _jobs("scheduler").utc_offset(),
         "paid": _paid_by(job), "private": not mode_writes(job.session_mode),
         "stored": stored, "on": job.enabled, "ran_at": store.ran_at(job),
         "next_run": _jobs("scheduler").next_run(job) if job.enabled else None,
@@ -540,8 +541,9 @@ class Schedules:
                                   for part in _SENTENCE.split(text)):
             self._told.add("sent away")
         hint = self._hint("answer", self._wished() and (self._told or (not asks and _asks_again(self._request, True))))
-        return hint and ("[not scheduled] Nothing is set up yet. " + hint + "Only if the user wants no such job, "
-                         "begin your reply with [no tool needed] and give your answer again.")
+        return hint and ("[not scheduled] Nothing is set up yet. If the user wants no such job, begin your reply "
+                         "with [no tool needed] and give your answer again. In every other case do this now: "
+                         + hint.rstrip())
 
     def missing(self) -> str:
         """What the regular work asked for lacks after the hint at the answer: "other" is no job because the

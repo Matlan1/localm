@@ -153,7 +153,7 @@ function confirmDangerous(title, message, confirmLabel, onConfirm) {
 // --- schedule / time formatting -------------------------------------------
 // The cell with the times of a job, in the words of the coder's card.
 function scheduleCell(job) {
-  const cell = el("td", "shrink-cell when-cell", window.scheduleText(job.when));
+  const cell = el("td", "shrink-cell when-cell", window.scheduleText(job.when, job.utc_offset));
   if (job.schedule_kind === "cron") cell.title = tr("jobs.cron", { expression: job.schedule });
   return cell;
 }

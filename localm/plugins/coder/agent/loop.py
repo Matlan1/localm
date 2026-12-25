@@ -85,6 +85,7 @@ _RE_POLITE_VERB = re.compile(
     r"(?:\s+(?:also|just|please|kindly|now|then|quickly|first|simply))*"
     r"\s+(?=([a-z]+)\b)", re.IGNORECASE)
 _RE_NO_TOOL_NEEDED = re.compile(r"\s*\[no tool needed\][ \t]*", re.IGNORECASE)
+_RE_NO_TOOL_NEEDED_LINE = re.compile(r"^[ \t]*\[no tool needed\][ \t]*\n?", re.IGNORECASE | re.MULTILINE)
 _RUN_WORDS = frozenset({"run", "rerun", "execute"})
 # "[not needed]" at the start of a line or a sentence or behind "[no tool needed]", outside a code block.
 _RE_NOT_NEEDED = re.compile(r"(?:^[ \t>]*|(?<=[.!?]) |(?<=\[no tool needed\])[ \t]*)[*_]*\[(?:file )?not needed\][*_]*[ \t]*",
@@ -2143,14 +2144,16 @@ class _LoopMixin:
         hider (context.py) only recognises the <tool_call>/<|tool_call>
         wrappers. `segments` is the source of truth for what was consumed as a
         call, so the real leftover text is re-sent and the GUI replaces what it
-        streamed, for every call shape. A no-op when nothing leaked."""
+        streamed, for every call shape. A no-op when nothing leaked. A line that
+        starts with "[no tool needed]" is shown without it."""
         shown = _without_head_fragments(segments)
         if interactive and not getattr(self, "_streamed_to_terminal", False):
             for seg in shown:
-                if isinstance(seg, str) and seg.strip():
-                    console.print(safe_markup(strip_provenance_tags(seg.strip())))
-        self._emit("assistant_text", text=strip_provenance_tags(
-            "".join(seg for seg in shown if isinstance(seg, str))))
+                text = _RE_NO_TOOL_NEEDED_LINE.sub("", seg).strip() if isinstance(seg, str) else ""
+                if text:
+                    console.print(safe_markup(strip_provenance_tags(text)))
+        self._emit("assistant_text", text=strip_provenance_tags(_RE_NO_TOOL_NEEDED_LINE.sub(
+            "", "".join(seg for seg in shown if isinstance(seg, str)))))
 
     def _unfinished_call(self, text: str, tool_names: set) -> str:
         """The tool whose call *text*, the reply just read, ends in the middle

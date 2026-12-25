@@ -790,6 +790,7 @@
   "coder.remote.badge": "sendet an {host}",
   "coder.remote.tooltip": "Ihre Prompts und die Dateien, die der Coder liest, gehen an {target} und verlassen damit diesen Computer.",
   "coder.schedule.title": "Neuer geplanter Job: {name}",
+  "coder.schedule.clock": "Das ist die Uhrzeit des Computers, auf dem LocaLM läuft.",
   "coder.schedule.daily": "Jeden Tag um {time}.",
   "coder.schedule.weekly": "{days} um {time}.",
   "coder.schedule.monthly": "Am {day}. jedes Monats um {time}.",

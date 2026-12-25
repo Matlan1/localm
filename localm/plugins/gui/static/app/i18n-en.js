@@ -949,6 +949,7 @@ export const I18N_EN = {
   "coder.remote.tooltip":
     "This session sends your prompts and the file contents it reads to {target}. They leave this machine.",
   "coder.schedule.title": "New scheduled job: {name}",
+  "coder.schedule.clock": "This is the time of day on the computer LocaLM runs on.",
   "coder.schedule.daily": "Every day at {time}.",
   "coder.schedule.weekly": "{days} at {time}.",
   "coder.schedule.monthly": "On day {day} of every month at {time}.",

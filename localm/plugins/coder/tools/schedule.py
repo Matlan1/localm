@@ -12,8 +12,8 @@ _DONE = ("Nothing more to do for it, no script and no trial run. Tell the user t
 _STARTED = ("Nothing more to do for it, no script and no trial run. Tell the user that it is on and when "
             "it runs.")
 _WHICH = ("Not set up yet: 'programs' is missing. Call this again with 'programs' alone, the rest stays as you gave "
-          "it: true when the task has to run anything (tests, a script, a command), false when its runs only "
-          "list, read and change files.")
+          "it. false: each run lists, reads, checks and writes files with its own tools, which is no program. "
+          "true: the task cannot be done without starting something, like tests or a build.")
 _TIMES = ("Not set up yet: you first gave the time as '{}' and now as '{}'. Call this again with 'when' alone, as the "
           "user asked for it.")
 _FILES_ONLY = (" Its runs can read and change files but start nothing: no tests, no script, no "

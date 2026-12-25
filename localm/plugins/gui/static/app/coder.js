@@ -4126,8 +4126,15 @@ export function buildJobPortCard(s, ev) {
 // The page's language for dates; English keeps the browser's own format.
 const dateLanguage = () => (currentLanguage() === "en" ? undefined : currentLanguage());
 
-/** The time line of a scheduled job (schedules.when on the server) as a sentence. */
-export function scheduleText(when) {
+/** The time line of a scheduled job (schedules.when on the server) as a sentence. *utcOffset* is
+ *  how many minutes the server's clock is ahead of UTC: where the browser's differs, a second
+ *  sentence says whose time of day it is. */
+export function scheduleText(when, utcOffset) {
+  const differs = utcOffset !== undefined && utcOffset !== -new Date().getTimezoneOffset();
+  return differs && (when.time || when.kind === "other") ? `${timeSentence(when)} ${t("coder.schedule.clock")}` : timeSentence(when);
+}
+
+function timeSentence(when) {
   const [hour, minute] = String(when.time || "0:0").split(":").map(Number);
   const time = new Date(2024, 0, 1, hour, minute)
     .toLocaleTimeString(dateLanguage(), { hour: "2-digit", minute: "2-digit" });
@@ -4222,7 +4229,7 @@ export function buildScheduleCard(s, ev) {
       state.textContent = t("coder.schedule.removed");
       return;
     }
-    what.textContent = [scheduleText(job.when),
+    what.textContent = [scheduleText(job.when, job.utc_offset),
       t(job.programs ? "coder.schedule.programs" : "coder.schedule.files"),
       job.paid ? t("coder.schedule.paid", { provider: job.paid }) : ""].filter(Boolean).join(" ");
     if (job.on) {
