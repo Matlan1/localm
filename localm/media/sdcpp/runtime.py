@@ -352,7 +352,7 @@ def _carry_over(old: Path, new: Path, *, clean: bool) -> None:
     try:
         for name, have in _files(old).items():
             was = listed.get(name)
-            if was is not None and (have == was or _harmed(have, was)):
+            if have == was or was and _harmed(have, was) and (_LIBRARY.search(name) or _ZEROS in have):
                 continue
             target = new / (name if was is None and not (clean and _LIBRARY.search(name)) else f"{name}.own")
             while target.exists():
