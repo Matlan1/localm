@@ -1834,10 +1834,11 @@ def _prune_trivial_episodes(store, complete, allowed=lambda: True) -> int:
     call and each write; a False answer ends the run with nothing more written."""
     from localm.debuglog import logger
     from localm.memory.consolidate import judge_episode
+    from localm.memory.longtext import SHORT_TEXT_LEN
     try:
         pending = [r for r in store.all()
                    if r.kind == "episodic" and r.source == "synth"
-                   and not (r.meta or {}).get("judged") and _own_summary(store, r)][:EPISODIC_JUDGE_MAX_PER_RUN]
+                   and not (r.meta or {}).get("judged") and len(r.text) <= SHORT_TEXT_LEN][:EPISODIC_JUDGE_MAX_PER_RUN]
         removed = 0
         for r in pending:
             if not allowed():
