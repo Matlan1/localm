@@ -39,6 +39,7 @@ What privacy mode CANNOT suppress:
 
 from __future__ import annotations
 
+import bisect
 import os
 import re
 import shlex
@@ -248,7 +249,12 @@ def _unparsed_history_paths() -> list[Path]:
 _ZSH_PREFIX = re.compile(rb"^: \d+:\d+;")
 _BASH_TIME = re.compile(rb"^#\d+\r?\n?$")
 _BETWEEN_COMMANDS = "|&;()\n"
-_HEREDOC = re.compile(rb"(?<!<)<<-?[ \t]*[\\'\"]?([A-Za-z_]\w*)")
+_HEREDOC = re.compile(rb"(?<![<\d])<<-?[ \t]*[\\'\"]?([A-Za-z_]\w*)")
+# The text of a here-document or here-string, from behind its first line to its end.
+_HERE_TEXT = re.compile(r"(?<![<\d])<<-?[ \t]*[\\'\"]?([A-Za-z_]\w*)['\"]?([^\n]*)\n(?:[^\n]*\n)*?"
+                        r"[ \t]*\1[ \t]*(?=\n|$)|@(['\"])[ \t]*\n(?:[^\n]*\n)*?\3@")
+_QUOTE = {b"": re.compile(rb"(?s)\\.|(?:^|(?<=\s))#[^\n]*|['\"]"),
+          b"'": re.compile(rb"'"), b'"': re.compile(rb'(?s)\\.|"')}
 
 
 def _history_kind(path: Path, data: bytes) -> str:
@@ -259,40 +265,65 @@ def _history_kind(path: Path, data: bytes) -> str:
     return "zsh" if "zsh" in path.name or _ZSH_PREFIX.match(data) else "bash"
 
 
-def _quote_is_open(command: bytes) -> bool:
-    try:
-        shlex.split(command.decode("latin-1"), comments=True)
-        return False
-    except ValueError as e:
-        return "quotation" in str(e)
+def _quote_after(line: bytes, quote: bytes = b"") -> bytes:
+    """The quote that is open behind *line*, b"" for none, when *quote* was open before it."""
+    at = 0
+    while found := _QUOTE[quote].search(line, at):
+        at, mark = found.end(), found[0]
+        if mark == quote:
+            quote = b""
+        elif not quote and mark in _QUOTE:
+            quote = mark
+    return quote
 
 
-def _goes_on(kind: str, entry: bytes, line: bytes, task: list[bytes]) -> bool:
-    """Whether *line* belongs to the history entry *entry* before it. bash marks a further
-    line only by the time line before the next entry; without times it counts only in a
-    here-document and where it is the next line of *task*, the lines of the task this run
-    was started with."""
+def _history_entries(kind: str, data: bytes, task: list[bytes]) -> list[bytes]:
+    """*data* cut into its commands, each with all its lines. bash marks a further line only
+    by the time line before the next command. Without times it counts only in a
+    here-document whose end stands below, and where it is the next line of *task*, the
+    lines of the task this run was started with. Linear in the length of *data*."""
+    lines = re.findall(rb"[^\n]*\n|[^\n]+", data)
     if kind != "bash":
-        return entry.rstrip(b"\r\n").endswith(b"`" if kind == "powershell" else b"\\")
-    if _BASH_TIME.match(line):
-        return False
-    first, _, command = entry.partition(b"\n")
-    timed = _BASH_TIME.match(first)
-    body = _HEREDOC.search((command if timed else entry).partition(b"\n")[0])
-    if body and not _is_coder_entry(kind, entry, "localcoder"):
-        return entry.rstrip(b"\r\n").rpartition(b"\n")[2].strip() != body[1]
-    if timed:
-        return not command or _quote_is_open(command)
-    at = entry.count(b"\n")
-    if at >= len(task) or not _quote_is_open(entry):
-        return False
-    return line.startswith(task[at]) if at == len(task) - 1 else line.rstrip(b"\r\n") == task[at]
+        mark = b"`" if kind == "powershell" else b"\\"
+        ends = [n + 1 for n, line in enumerate(lines) if not line.rstrip(b"\r\n").endswith(mark)]
+        if not ends or ends[-1] < len(lines):
+            ends.append(len(lines))
+        return [b"".join(lines[a:b]) for a, b in zip([0, *ends], ends, strict=False)]
+    times = [n for n, line in enumerate(lines) if _BASH_TIME.match(line)] + [len(lines)]
+    where: dict[bytes, list[int]] = {}
+    for n, line in enumerate(lines):
+        where.setdefault(line.strip(), []).append(n)
+    entries, start = [], 0
+    while start < len(lines):
+        timed = _BASH_TIME.match(lines[start])
+        first = start + 1 if timed else start
+        limit = times[bisect.bisect_left(times, first)]
+        end = min(first + 1, limit)
+        body = _HEREDOC.search(lines[first]) if first < limit else None
+        below = where.get(body[1], []) if body else []
+        n = bisect.bisect_right(below, first)
+        if n < len(below) and below[n] < limit and not _is_coder_entry(kind, lines[first], "localcoder"):
+            end = below[n] + 1
+        elif first < limit:
+            quote = _quote_after(lines[first])
+            while quote and end < limit and (timed or _is_line_of(task, end - first, lines[end])):
+                quote = _quote_after(lines[end], quote)
+                end += 1
+        entries.append(b"".join(lines[start:end]))
+        start = end
+    return entries
+
+
+def _is_line_of(task: list[bytes], at: int, line: bytes) -> bool:
+    if at >= len(task) - 1:
+        return at == len(task) - 1 and line.startswith(task[at])
+    return line.rstrip(b"\r\n") == task[at]
 
 
 def _starts_coder(command: str, binary_name: str) -> bool:
     """Whether one of the commands in the line *command* is ``localcoder``, ``localm ...
-    coder`` or ``python -m localm ... coder``, behind any ``sudo`` and ``NAME=value``. Of a
-    command with a here-document or here-string only the first line is read."""
+    coder`` or ``python -m localm ... coder``, behind any ``sudo`` and ``NAME=value``. The
+    text of a here-document or here-string is no command."""
     def ours(words: list[str]) -> bool:
         while words and (words[0] == "sudo" or re.match(r"\w+=|-", words[0])):
             words = words[1:]
@@ -309,9 +340,7 @@ def _starts_coder(command: str, binary_name: str) -> bool:
         return program == binary_name.lower() or program == "localm" and next(
             (word.lower() for word in rest if not word.startswith("-")), "") == "coder"
 
-    if re.search(r"(?<!<)<<(?!<)|@['\"][ \t]*\n", command):
-        command = command.partition("\n")[0]
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=_BETWEEN_COMMANDS)
+    lexer = shlex.shlex(_HERE_TEXT.sub(lambda m: m[2] or "", command), posix=True, punctuation_chars=_BETWEEN_COMMANDS)
     lexer.whitespace, lexer.whitespace_split = " \t\r", True
     words: list[str] = []
     try:
@@ -328,6 +357,8 @@ def _starts_coder(command: str, binary_name: str) -> bool:
 
 
 def _is_coder_entry(kind: str, entry: bytes, binary_name: str) -> bool:
+    if not any(name in entry.lower() for name in (b"coder", binary_name.lower().encode())):
+        return False
     text = _ZSH_PREFIX.sub(b"", entry)
     first, _, command = text.partition(b"\n")
     text = (command if _BASH_TIME.match(first) else text).decode("latin-1")
@@ -376,14 +407,11 @@ def _scrub_history_file(path: Path, task: str = "", binary_name: str = "localcod
             )
             return False
         kind = _history_kind(path, data)
-        entries: list[bytes] = []
-        for line in re.findall(rb"[^\n]*\n|[^\n]+", data):
-            if entries and _goes_on(kind, entries[-1], line, lines_of_task):
-                entries[-1] += line
-            else:
-                entries.append(line)
-        kept = [e for e in entries if not _is_coder_entry(kind, e, binary_name)]
-        changed = len(kept) < len(entries)
+        kept: list[bytes] = []
+        gone: list[bytes] = []
+        for entry in _history_entries(kind, data, lines_of_task):
+            (gone if _is_coder_entry(kind, entry, binary_name) else kept).append(entry)
+        changed = bool(gone)
         if not changed:
             break
         try:
@@ -401,8 +429,7 @@ def _scrub_history_file(path: Path, task: str = "", binary_name: str = "localcod
             )
             return False
         break
-    if kind == "bash" and any(e not in kept and not _BASH_TIME.match(e.partition(b"\n")[0])
-                              and _quote_is_open(e) for e in entries):
+    if kind == "bash" and any(_quote_after(e) for e in gone if not e.startswith(b"#")):
         _say_task_stays(path)
     else:
         _warn_if_task_stays(path, kind, kept, task)

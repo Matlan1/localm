@@ -74,12 +74,37 @@ def test_bash_without_times_takes_only_the_lines_of_this_task(tmp_path):
      "cat > r.sh <<EOF\nlocalm coder x\nEOF\nls\n"),
     ("#1700000000\ncat <<'E'\nlocalcoder\nE\n#1700000001\nlocalcoder\n",
      "#1700000000\ncat <<'E'\nlocalcoder\nE\n"),
+    ("echo $((1<<n))\nls\nlocalcoder 'x'\nn\n", "echo $((1<<n))\nls\nn\n"),
+    ("echo $((a<<b))\nlocalcoder 'x'\npwd\n", "echo $((a<<b))\npwd\n"),
+    ("python3 -c 'print(1<<k)'\nlocalm coder 'x'\npwd\n", "python3 -c 'print(1<<k)'\npwd\n"),
+    ("cat <<EOF\nls\nlocalcoder 'no end below'\n", "cat <<EOF\nls\n"),
+    ("#1700000000\necho $((a<<b))\n#1700000001\nlocalcoder 'x'\n", "#1700000000\necho $((a<<b))\n"),
     ("ls\n: 1:0;x\ndir c:\\\nlocalm coder T\n", "ls\n: 1:0;x\ndir c:\\\n"),
 ])
 def test_nothing_of_another_bash_command_goes(tmp_path, content, left):
     path = tmp_path / ".bash_history"
     path.write_bytes(content.encode())
     assert _scrub_history_file(path) and path.read_bytes().decode() == left
+
+
+def test_a_shift_in_a_zsh_command_hides_no_coder_behind_it(tmp_path):
+    path = tmp_path / ".zsh_history"
+    path.write_bytes(b"echo $((a<<b))\\\nlocalcoder 'x'\nls\n")
+    assert _scrub_history_file(path) and path.read_bytes() == b"ls\n"
+
+
+@pytest.mark.parametrize("first, last", [
+    ("echo $((a<<b))\n", ""), ("#1700000001\necho 'x\n", "'\n#1700000002\n"), ("localcoder 'x'\n" * 9, "")])
+def test_a_long_file_takes_time_by_its_length(tmp_path, first, last):
+    import time
+    path = tmp_path / ".bash_history"
+    rest = "ls -la some/folder/with/a/name\n" * 100_000
+    path.write_text(first + rest + last + "localcoder 'x'\n", encoding="utf-8", newline="\n")
+    began = time.monotonic()
+    assert _scrub_history_file(path)
+    assert time.monotonic() - began < 60
+    left = path.read_bytes()
+    assert b"coder" not in left and left.count(b"ls -la") == 100_000
 
 
 def test_a_command_whose_end_is_not_known_is_said(tmp_path, capsys):
