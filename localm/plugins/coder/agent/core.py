@@ -38,6 +38,7 @@ from .execution import _ExecutionMixin
 from .context import _ContextMixin
 from .persistence import _PersistenceMixin
 from .planmode import INTERACTION_TOOLS, _PlanModeMixin
+from .run_nothing import _RunNothingMixin
 from .session import _SessionMixin
 from .tooldefs import _build_openai_tool_defs
 
@@ -106,6 +107,7 @@ class Agent(
     _PersistenceMixin,
     _SessionMixin,
     _PlanModeMixin,
+    _RunNothingMixin,
 ):
     """
     Stateful agentic loop.

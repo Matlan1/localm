@@ -1176,7 +1176,7 @@ class _LoopMixin:
         end = self._run_end
         return bool(end is not None and self.parent is None and (end.facts.red or end.facts.cut)
                     and (end.end == TESTS_FAIL or end.end == NOT_FINISHED and self._broke_off == "the turn limit was reached")
-                    and not (self.plan_mode or self.restricted or self.dry_run or self.patch_mode))
+                    and not (self.plan_mode or self.run_nothing or self.restricted or self.dry_run or self.patch_mode))
 
     def keep_fixing(self, *, interactive: bool = False) -> str:
         """Go on with the task of the last run until its tests pass: its record, its
@@ -1361,7 +1361,7 @@ class _LoopMixin:
         self._tests_not_begun = ""
         if again:
             return
-        self._checks_refused = False
+        self._checks_refused = self._hooks_left_out = False
         self._files_at_task_start = {f["path"]: f["writes"]
                                      for f in self._written_files(keep_gone=True)}
         self._refused_tests = {}
@@ -2857,7 +2857,7 @@ class _LoopMixin:
             and self._unverified_writes
             and not self.plan_mode
             and self._task_turns_left()
-            and not self._no_run_order
+            and not self.says_no()
         ):
             st.verify_nudged = True
             st.verify_answer = response
@@ -3679,11 +3679,10 @@ class _LoopMixin:
         if again := tests.not_again():
             return again
         if not any(map(is_code, changed)):
-            known = self._verify_unproven or (reason("order", self._no_run_order.words) if self._no_run_order
-                                              else reason("checks") if self._checks_refused else "")
+            known = self._verify_unproven or self.says_no() or (reason("checks") if self._checks_refused else "")
             return known if self._last_verify_state == "inconclusive" else ""
-        if self._no_run_order:
-            return reason("order", self._no_run_order.words)
+        if no := self.says_no():
+            return no
         last = tests.last_run[0] if tests.last_run else ""
         if not last and self._last_verify_state == "passed" and not self._verify_unproven:
             return ""
@@ -3717,7 +3716,7 @@ class _LoopMixin:
             run.why = f"it takes {round(run.took / 60)} minutes"
         elif run.tool != "run_tests" and not only_tests(str(run.args.get("command")), self.cwd):
             run.why = "its command does more than run tests"
-        elif self._no_run_order or project_checks.declined(self):
+        elif self.says_no() or project_checks.declined(self):
             run.why = "you said no to running it"
         else:
             run.why = refused.get(_test_key(call), "")

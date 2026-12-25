@@ -72,6 +72,7 @@ from .constants import (
 )
 from ..left_open import refused_edits, without_made
 from .planmode import INTERACTION_TOOLS, plan_mode_refusal
+from .run_nothing import refusal as run_nothing_refusal
 from .scope import _leads_to_scope, _scope_pattern
 
 # The file tools whose result carries the language note of the project part a
@@ -499,6 +500,9 @@ class _ExecutionMixin:
         _tests_not_begun: str
         _hook_objections: Any
         _no_run_order: Any
+        _hooks_left_out: bool
+        run_nothing: bool
+        def says_no(self) -> str: ...
         _refused_tests: dict
         _last_test_run_at: float
         _test_jobs_read: set[str]
@@ -1308,6 +1312,12 @@ class _ExecutionMixin:
                     print_tool_error(call.name, result.output)
                 return result
 
+        # Fourth hard gate: with "run nothing" on, no tool starts a program (agent/run_nothing.py).
+        # Asked again right before the tool starts.
+        stopped = self._stopped_by_switch(call, tool_def, interactive)
+        if stopped is not None:
+            return stopped
+
         if tool_def is None:
             available = [n for n in TOOL_REGISTRY if n not in self.disabled_tools]
             result = ToolResult.error(
@@ -1630,6 +1640,8 @@ class _ExecutionMixin:
         lenient_call = isinstance(call, ToolCall) and call.lenient
         # Confirmation always_confirm requires, which a session allow never waives.
         configured = confirm_forced(self.always_confirm, call.name, tool_def)
+        if self.run_nothing and getattr(tool_def, "untrusted_docs", False) is True:
+            gated = configured = True
         forced = configured or getattr(tool_def, "confirm_always", False) is True
         # Programs of the repository that this git call may start and nobody
         # has approved yet. Under auto_approve they face the same gate as
@@ -1872,6 +1884,10 @@ class _ExecutionMixin:
             refused_loss = self._refuse_lost_text(call, interactive)
             if refused_loss is not None:
                 return refused_loss
+
+        stopped = self._stopped_by_switch(call, tool_def, interactive)
+        if stopped is not None:
+            return stopped
 
         # Snapshot file content before undoable writes so /undo can restore it and
         # the changed-files tracker can diff against the original. A list, because
@@ -2659,15 +2675,31 @@ class _ExecutionMixin:
             return "the user declined to run it"
         return _permit
 
+    def _stopped_by_switch(self, call: ToolCall, tool_def, interactive: bool) -> Optional[ToolResult]:
+        """The result of *call* when the switch "run nothing" keeps it from running, else None.
+        It counts as no failure of the tool and as no call that somebody denied."""
+        if not self.run_nothing:
+            return None
+        can_ask = interactive or getattr(self, "confirm_handler", None) is not None
+        said = run_nothing_refusal(call.name, call.args or {}, tool_def, self.cwd, can_ask)
+        if said is None:
+            return None
+        self._audit.notice("run_nothing_refused", said)
+        self._audit_refused(call, said)
+        self._step_ended(call, NOT_RUN, "not run: running is switched off", because("run_nothing"))
+        if interactive:
+            print_tool_error(call.name, said)
+        return ToolResult.error(said, why=because("run_nothing"))
+
     def _verify_refusal(self, label: str, interactive: bool,
                         check: str = "verify") -> Optional[str]:
         """None when the project's own *check* (``verify``, ``tests`` or
-        ``lint``) may run, else the reason it does not (project_checks). A
-        request to run nothing (``run_end.no_run_order``) refuses each of them, and
+        ``lint``) may run, else the reason it does not (project_checks). The switch
+        "run nothing" and a request to run nothing (``says_no``) refuse each of them, and
         a test run refused in this task refuses ``tests``."""
         from ..project_checks import NoRunOrder, refusal
-        if self._no_run_order and not (check == "lint" and self._no_run_order.tests):
-            return NoRunOrder(self._no_run_order.words)
+        if self.run_nothing or self._no_run_order and not (check == "lint" and self._no_run_order.tests):
+            return NoRunOrder(self.says_no())
         if check == "tests" and self._root_agent()._refused_tests:
             return "a test run was refused in this task"
         return refusal(self, check, label, interactive)
@@ -2751,6 +2783,11 @@ class _ExecutionMixin:
         from ..hooks import POST
         hooks = self._hooks_for(POST, call.name)
         if hooks is None or not hooks.trusted:
+            return result
+        if self.run_nothing:
+            if not self._hooks_left_out:
+                self._hooks_left_out = True
+                self._emit("info", text="\"run nothing\" is on: the project's hooks after a change do not run")
             return result
         report = hooks.run_post(call.name, dict(call.args), self.cwd,
                                 ok=result.ok, output=str(result.output),
