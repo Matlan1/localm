@@ -214,7 +214,7 @@ def _cause(error: Exception) -> str:
     """What a person needs of the *error* of a test: which library is missing, not where it
     was looked for nor the command to install it again."""
     text = " ".join(str(error).split())
-    inner = re.search(r" runtime from .+? \((.+)\)\. Reinstall it with ", text)
+    inner = re.search(r"[\\/]staging \((.+)\)\. Reinstall it with ", text)
     return textwrap.shorten(inner[1].split("; ")[0] if inner else text, 250, placeholder=" ...").rstrip(".")
 
 

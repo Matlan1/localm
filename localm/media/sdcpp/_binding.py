@@ -378,7 +378,7 @@ def load_library(runtime_dir: Path, extra_dll_dirs: Optional[list] = None) -> ct
     if extra_dll_dirs:
         from localm import rocm_paths
         from localm.debuglog import logger
-        for why in rocm_paths.open_libraries(runtime_dir):
+        for why in elf_deps.open_libraries(runtime_dir, rocm_paths.rocm_runtime_dirs()):
             logger.warning("sdcpp runtime: a library of ROCm did not open: %s", why)
     mode = 0 if sys.platform == "win32" else ctypes.RTLD_GLOBAL
     lib = ctypes.CDLL(str(runtime_dir / lib_filename()), mode=mode)

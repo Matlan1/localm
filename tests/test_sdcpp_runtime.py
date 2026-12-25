@@ -815,7 +815,8 @@ def test_every_engine_finds_in_the_environment_of_an_update_what_it_finds_instal
         (folder / inside / steps_packages._LINK).write_text("".join(lines), encoding="utf-8")
         said = subprocess.run([str(steps_packages.python_in(folder)), "-c", _WHAT_THE_ENGINES_FIND], check=True,
                               capture_output=True, text=True, cwd=Path(runtime.__file__).parents[3]).stdout
-        return {engine: [Path(d) for d in found] for engine, found in json.loads(said.splitlines()[-1]).items()}
+        return {engine: [Path(d) for d in found if tmp_path in Path(d).parents]         # this PC can have its own
+                for engine, found in json.loads(said.splitlines()[-1]).items()}
 
     both = ["_rocm_sdk_core", "_rocm_sdk_libraries"]
     installed = environment(tmp_path / "installed", both, ours)
@@ -869,8 +870,8 @@ def test_an_engine_opens_amds_libraries_of_the_python_packages(tmp_path):
                     str(tmp_path / "a.c")], check=True)
     subprocess.run([cc, "-shared", "-fPIC", "-o", str(engine / "libengine.so"), str(tmp_path / "e.c"),
                     str(amd / "libhipblas.so.3")], check=True)
-    code = ("import ctypes, sys\nfrom pathlib import Path\nfrom localm import rocm_paths\n"
-            "assert rocm_paths.open_libraries(Path(sys.argv[1])) == []\n"
+    code = ("import ctypes, sys\nfrom pathlib import Path\nfrom localm import elf_deps, rocm_paths\n"
+            "assert elf_deps.open_libraries(Path(sys.argv[1]), rocm_paths.rocm_runtime_dirs()) == []\n"
             "print(ctypes.CDLL(sys.argv[1] + '/libengine.so').ask())")
     done = subprocess.run([sys.executable, "-c", code, str(engine)], capture_output=True, text=True,
                           env={**os.environ, "PYTHONPATH": os.pathsep.join([str(Path(runtime.__file__).parents[3]), str(site_dir)])})
