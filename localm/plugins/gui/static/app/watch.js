@@ -168,7 +168,8 @@ async function connect() {
   try {
     const query = new URLSearchParams(sources.map((s) => ["s", s.name === "live" ? s.name : `${s.name}:${s.at}`]));
     if (!hold) query.set("hold", "0");
-    const r = await rawFetch(`/api/watch?${query}`, { headers: authHeaders(), signal: me.signal });
+    // Past the browser's cache, which can let in one request at a time for an address.
+    const r = await rawFetch(`/api/watch?${query}`, { headers: authHeaders(), signal: me.signal, cache: "no-store" });
     if (!r.ok) {
       const { status, statusText, headers } = r;
       const text = await r.text();
