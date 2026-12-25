@@ -576,6 +576,7 @@ class BrowserSession:
     async def _launch_bundled(self):
         """Launch the Chromium build localm downloads, in a fresh profile. With a window it
         is a full browser, without one a smaller build that has no profile preferences."""
+        assert self._pw is not None
         try:
             browser = (await self._pw.chromium.launch(headless=True, args=self._launch_args())
                        if self.headless else (await self._launch_with_profile()).browser)
@@ -590,6 +591,7 @@ class BrowserSession:
     async def _launch_with_profile(self, **options):
         """Launch a full browser in a fresh profile folder that holds _PROFILE_PREFERENCES
         and is removed when the session stops. Returns the browser context of that profile."""
+        assert self._pw is not None
         profile = _new_profile_dir()
         try:
             self._outer = await self._pw.chromium.launch_persistent_context(
@@ -604,6 +606,7 @@ class BrowserSession:
         """Launch the first browser already installed on this machine that
         starts: none of the user's own profile data is used. Returns the browser
         context of its profile."""
+        assert self._pw is not None
         candidates = discovery.find_system_browsers()
         if not candidates:
             raise BrowserUnavailableError(
