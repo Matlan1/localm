@@ -212,6 +212,11 @@ The agent can start long-running commands such as a development server. They sto
 job opens a network port, a line in the conversation shows its address, with **Keep running** and **Stop**. Your answer counts for this
 job, for this session or always in this project. The line also tells you when the server has ended or could not be fully stopped.
 
+A start script that starts a server and ends leaves that server running. It counts as the job: it has its line, **Stop** ends it, and
+so does the end of the session. The same holds for a build server that a build leaves behind, such as the one of Gradle; **Keep
+running** spares it. LocaLM cannot find a program that runs under another service (`docker run -d`), or one that drops the environment
+variable `STARTED_BY_LOCALM` once the script that started it has ended.
+
 In a session, use the **bg** button or `/bg`. From any terminal:
 
 ```bash

@@ -73,6 +73,7 @@ class RemoteJob:
             "result": rec.get("result"), "error": rec.get("error"),
             "warnings": list(rec.get("warnings") or []),
             "disposition": self.disposition, "run_label": rec.get("run_label"),
+            "left": rec.get("left"),
             "ports": [dict(p) for p in self.ports],
         }
 

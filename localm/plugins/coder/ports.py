@@ -14,7 +14,7 @@ samples in a row miss it. Each change is recorded on ``job.ports`` and sent to
 every listener added with :func:`add_listener` as a ``job_port`` event.
 
 Samples are taken :data:`SCHEDULE_S` seconds after the job started, then every
-:data:`REPEAT_S` seconds while it runs, by one daemon thread, and whenever
+:data:`REPEAT_S` seconds while it or something it started runs, by one daemon thread, and whenever
 :func:`sample_now` is called.
 """
 
@@ -166,8 +166,8 @@ def observe(job: Any, memo: Optional[dict] = None) -> dict:
     that answered counts without a probe for :data:`ANSWERED_TTL_S` seconds,
     so the probes of the next samples reach the ports not probed yet."""
     seen: dict = {}
-    proven = psutil_listening(job.pid)
-    for host, port in sorted(proven) if proven else []:
+    proven = [psutil_listening(pid) or set() for pid in getattr(job, "pids", None) or [job.pid]]
+    for host, port in sorted(set().union(*proven)):
         if port not in seen or seen[port][0] not in _LOOPBACK:
             seen[port] = (host, True)
     output: Optional[Callable[[], tuple[str, str, int]]] = getattr(job, "output", None)
@@ -264,7 +264,7 @@ class Sampler:
         self._thread: Optional[threading.Thread] = None
 
     def watch(self, job) -> None:
-        """Start sampling *job*, a running shell job."""
+        """Start sampling *job*, an active shell job."""
         if getattr(job, "kind", "") != "shell":
             return
         with self._lock:
@@ -286,12 +286,12 @@ class Sampler:
         with self._lock:
             track = self._tracks.get(job.id)
         if track is None:
-            if getattr(job, "kind", "") != "shell" or job.state != "running":
+            if getattr(job, "kind", "") != "shell" or not job.active:
                 return [dict(p) for p in getattr(job, "ports", [])]
             self.watch(job)
             with self._lock:
                 track = self._tracks[job.id]
-        if job.state == "running":
+        if job.active:
             for event in track.sample():
                 _emit(job, event)
         return [dict(p) for p in job.ports]
@@ -301,7 +301,7 @@ class Sampler:
             now = time.time()
             with self._lock:
                 for job_id, track in list(self._tracks.items()):
-                    if track.job.state != "running":
+                    if not track.job.active:
                         del self._tracks[job_id]
                 due = [t for t in self._tracks.values() if t.due_at() <= now]
                 if not self._tracks:

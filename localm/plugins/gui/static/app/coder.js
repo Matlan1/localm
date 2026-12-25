@@ -3919,6 +3919,9 @@ export async function coderJobAction(id, action, scope = "job") {
   return data;
 }
 
+/** Whether the command of a job runs, or a program it started before it ended. */
+const jobRuns = (job) => job.state === "running" || (job.state === "done" && job.left > 0);
+
 /** The addresses a job listens on, as links. Only http(s) URLs are linked. */
 function jobAddresses(job) {
   const box = el("span", "job-addresses");
@@ -3972,7 +3975,7 @@ function jobNotice(job, { ev = null, onDone = null, closed = () => false } = {})
   let again = false;
 
   const draw = () => {
-    const running = job.state === "running";
+    const running = jobRuns(job);
     const kept = running && job.disposition === "keep";
     const left = running || job.left === undefined ? 0 : job.left;
     const agent = job.kind === "agent";
@@ -4325,8 +4328,8 @@ export async function openBackgroundModal(s = activeSession()) {
   openModal(t("coder.bg.modalTitle", { label: sessionLabel(s.info) }), (body) => {
     _bindModalToSession(body, s);
     const jobs = data.jobs || [];
-    const running = jobs.filter((j) => j.state === "running");
-    const done = jobs.filter((j) => j.state !== "running");
+    const running = jobs.filter(jobRuns);
+    const done = jobs.filter((j) => !jobRuns(j));
 
     if (!jobs.length) {
       // "none yet" and "this session can never have any" are different answers
