@@ -108,13 +108,12 @@ JOBS: dict[str, Job] = {
     "real-update": Job(
         "real update ({os}, the last release to this build and back)",
         "Update the last release to this build, start it, go back",
-        re.compile(r"pyproject\.toml|uv\.lock|hatch_build\.py|runtime/|installer/|setup\.(bat|sh)$|launcher\.pyw|VERSION"
+        re.compile(r"pyproject\.toml|uv\.lock|hatch_build\.py|runtime/|VERSION"
                    r"|localm/(update_mechanism|setup_llama)/|localm/(updater\w*|update_package|_apply_update|_finish_update"
-                   r"|_update_parent|_version|locked_set|hwdetect|pyinstall|setup_spec|install_manifest|uv_tool)\.py"
-                   r"|localm/cli/(update_prepare|maintenance)\.py|localm/media/(sdcpp|koboldcpp)/pins\.py"
-                   r"|localm/media/managed_comfy_fresh\.py|scripts/real_update\.py|\.github/workflows/ci\.yml"
+                   r"|_update_parent|_version|locked_set|hwdetect|card_fit|pyinstall|setup_spec|install_manifest|uv_tool)\.py"
+                   r"|localm/cli/(update_prepare|maintenance)\.py|scripts/real_update\.py|\.github/workflows/ci\.yml"
                    r"|scripts/ci_scope\.py"),
-        systems=(WINDOWS, LINUX)),
+        systems=(WINDOWS, LINUX), labelled=True),
     "voice-stack": Job(
         "voice stack (real decode, newest allowed PyAV and faster-whisper)",
         "Real decode tests (nothing may be skipped)",

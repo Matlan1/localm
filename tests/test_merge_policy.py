@@ -304,7 +304,7 @@ def test_an_unlabelled_pr_passes_with_gui_tests_skipped_or_green(mp, gui):
     assert v.ok, v.reasons
 
 
-SCOPED = ("lint", "gui-tests", "proxy-tests", "voice-stack", "optional-stacks")
+SCOPED = ("lint", "gui-tests", "proxy-tests", "voice-stack", "optional-stacks", "real-update")
 
 
 @pytest.mark.parametrize("job", SCOPED)
@@ -464,7 +464,7 @@ def _run(args, env_extra=None):
 
 
 _SCOPE_ARGS = ["--result", "proxy-tests=skipped", "--result", "voice-stack=skipped",
-               "--result", "optional-stacks=skipped", "--scope", json.dumps(SCOPE)]
+               "--result", "optional-stacks=skipped", "--result", "real-update=skipped", "--scope", json.dumps(SCOPE)]
 _GREEN_UNLABELLED_ARGS = ["--full-ci", "false", "--result", "python-pr-gate-plan=success",
                           "--result", "python-pr-gate-shard=skipped",
                           "--result", "lint=success", "--result", "gui-tests=success",
@@ -569,7 +569,7 @@ def test_main_refuses_a_result_for_a_job_the_policy_does_not_know():
     proc = _run(["--full-ci", "false", "--result", "abi-check=success"])
     assert proc.returncode == 2
     assert ("python-pr-gate-plan, python-pr-gate-shard, lint, gui-tests, proxy-tests, voice-stack, "
-            "optional-stacks, test, mutation-scope, mutation-test") in proc.stderr
+            "optional-stacks, real-update, test, mutation-scope, mutation-test") in proc.stderr
 
 
 def test_evaluate_reads_the_change_from_git_when_no_files_are_given(mp, monkeypatch):
@@ -773,7 +773,8 @@ def test_the_merge_policy_job_cannot_be_skipped_green():
     job = ci["jobs"]["merge-policy"]
     assert _merge_policy_names(job["name"]) == ("merge-policy", "merge-policy (pull_request runs only)")
     assert sorted(job["needs"]) == ["gui-tests", "lint", "mutation-scope", "mutation-test", "optional-stacks",
-                                    "proxy-tests", "python-pr-gate-plan", "python-pr-gate-shard", "test", "voice-stack"]
+                                    "proxy-tests", "python-pr-gate-plan", "python-pr-gate-shard", "real-update", "test",
+                                    "voice-stack"]
     cond = _norm(job["if"])
     assert "!cancelled()" in cond or "always()" in cond, (
         "without a status function success() is implied and a failed or skipped needed job "

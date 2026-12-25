@@ -1558,8 +1558,8 @@ jobs:
   # mutation-scope must have succeeded; without the `full-ci` label
   # the plan and every shard it asks for must have succeeded and the change must not be a
   # final release (VERSION unchanged, or a beta); with the label the test matrix and
-  # gui-tests must have succeeded; lint, gui-tests, proxy-tests, voice-stack and
-  # optional-stacks must have succeeded or been skipped because mutation-scope decided
+  # gui-tests must have succeeded; lint, gui-tests, proxy-tests, voice-stack,
+  # optional-stacks and real-update must have succeeded or been skipped because mutation-scope decided
   # so; mutation-test must have succeeded when mutation-scope selected any
   # shard, and must not have failed otherwise (skipped is neutral then). A final release PR without the label fails here with the
   # label named; every other PR merges without the matrix. A job skipped for any

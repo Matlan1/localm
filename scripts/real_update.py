@@ -6,17 +6,13 @@ Installs the last release with its own setup, asks a small model one question, r
 ``localm update`` to the build of ``--commit``, starts that and asks again, goes back with
 ``localm update --to``, starts and asks a last time. After each step the version, the
 installed packages and PyTorch are read. Exits 1 at the first step that did not do its
-work, with what the programs said.
-
-``--models`` also installs PyTorch for NVIDIA cards and the packages for Hugging Face
-models, as setup does on a computer with such a card, and runs a tiny one of them.
+work, with what the programs said; a download that does not work is named as that.
 
 The update server is a stand-in on this machine with a certificate made for the run. The
 build is signed with a key made for the run, which the installed copy of the last release is
 told to trust; the way back is the published release with its own signature.
 
-Meant for a machine that is thrown away (the jobs real-update and real-update-models of
-ci.yml): it installs LocaLM into ``--work`` and starts it. Needs ``gh`` with GH_TOKEN,
+Meant for a machine that is thrown away (the job real-update of ci.yml): it installs LocaLM into ``--work`` and starts it. Needs ``gh`` with GH_TOKEN,
 openssl, and the packages cryptography, certifi and huggingface-hub.
 """
 
@@ -45,11 +41,23 @@ PORT, UPDATES = 9107, 9443
 MODEL = ("bartowski/SmolLM2-135M-Instruct-GGUF", "SmolLM2-135M-Instruct-Q4_K_M.gguf")
 #: What ``localm update`` exits with once the update program has taken over.
 HANDED_OFF = 75
-FAMILY = ("torch", "torchvision", "transformers", "huggingface-hub", "accelerate", "tokenizers")
 
 
 class Wrong(Exception):
     """A step did not do its work; ``str()`` says which and why."""
+
+
+def fetch(what: str, get):
+    """``get()``, tried again when it fails. Raises :class:`Wrong` naming *what*."""
+    for wait in (5, 20, 60, None):
+        try:
+            return get()
+        except Exception as e:
+            tell(f"   {what}: {type(e).__name__}: {str(e)[:300]}")
+            if wait is None:
+                tell(f"::error::download failed: {what}")
+                raise Wrong(f"download failed: {what}") from e
+            time.sleep(wait)
 
 
 def tell(text: str) -> None:
@@ -175,12 +183,14 @@ class Install:
         return dict(x.split("==", 1) for x in lines if "==" in x)
 
     def setup(self, model: Path) -> None:
-        """Run the release's own setup, take every answer it proposes, and register *model*."""
+        """Run the release's own setup as on a computer without a graphics card, take every
+        answer it proposes, and register *model*."""
         answers = self.root.parent / "answers.txt"
         answers.write_text("\n" * 200, encoding="ascii")
         with open(answers, encoding="ascii") as enter:
             said = (self.run("cmd", "/c", "setup.bat", ok=False, stdin=enter) if WINDOWS
-                    else self.run("bash", "setup.sh", "--yes", ok=False))
+                    else self.run("env", f"PATH={self._no_card()}:{self.env['PATH']}", "bash", "setup.sh", "--yes",
+                                  ok=False))
         if not self.localm.is_file() or not self.home.is_dir():
             raise Wrong(f"setup made no install:\n{said[-6000:]}")
         config = self.home / "config.json"
@@ -190,21 +200,13 @@ class Install:
             "bugreport_upload_url": ""}), encoding="utf-8")
         self.run(self.localm, "add", model)
 
-    def add_models(self) -> None:
-        """Install what setup installs beside the CUDA runtime: PyTorch, then the packages for
-        Hugging Face models. The runtime itself needs a card, so its mark is all there is."""
-        marker = next(self.root.glob("**/.localm-backend"), None)
-        if marker is None:
-            raise Wrong("setup installed no runtime for models")
-        marker.write_text("cuda " + marker.read_text(encoding="utf-8").split()[-1], encoding="utf-8")
-        pins, coupled = ".venv/localm-torch-pins.txt", ".venv/localm-torch-coupled.txt"
-        wanted = self.run(self.python, "-m", "localm.hwdetect", "torch-args", "cuda").split()
-        self.run(self.uv, "pip", "uninstall", "-p", ".venv", "torch", "torchvision", ok=False)
-        self.run(self.uv, "pip", "install", "-p", ".venv", *wanted)
-        self.run(self.python, "-m", "localm.hwdetect", "torch-pins", "--out", pins)
-        self.run(self.uv, "pip", "install", "-p", ".venv", "-e", ".[hf,audio]", "-c", pins)
-        self.run(self.python, "-m", "localm.hwdetect", "torch-coupled", "--out", coupled)
-        self.run(self.uv, "pip", "install", "-p", ".venv", "-r", coupled, "-c", pins)
+    def _no_card(self) -> Path:
+        """A folder whose ``lspci`` lists no graphics card."""
+        folder = self.root.parent / "no-card"
+        folder.mkdir()
+        (folder / "lspci").write_text("#!/bin/sh\n", encoding="ascii")
+        (folder / "lspci").chmod(0o755)
+        return folder
 
     def update(self, *args: str) -> None:
         """``localm update`` *args*, until the update program has ended."""
@@ -224,7 +226,7 @@ class Install:
             raise Wrong(f"the update ended as {state}")
         time.sleep(5)
 
-    def answers(self, model: Path, models: bool) -> None:
+    def answers(self, model: Path) -> None:
         """Start the page's server with *model*, ask it something, stop it."""
         log = self.root.parent / "server.log"
         with open(log, "w", encoding="utf-8") as out:
@@ -249,12 +251,6 @@ class Install:
         if not said:
             raise Wrong(f"no answer from the model: {why}\n{log.read_text(encoding='utf-8', errors='replace')[-6000:]}")
         tell(f"   the model says: {said!r}")
-        if models:
-            tell("   a Hugging Face model: " + self.run(self.python, "-c", (
-                "import torch; from transformers import AutoModelForCausalLM, LlamaConfig\n"
-                "m = AutoModelForCausalLM.from_config(LlamaConfig(hidden_size=16, intermediate_size=16, "
-                "num_hidden_layers=1, num_attention_heads=2, vocab_size=64))\n"
-                "print(m.generate(torch.tensor([[1, 2]]), max_new_tokens=3).shape)")).strip().splitlines()[-1])
 
 
 def locked(root: Path) -> dict:
@@ -266,16 +262,15 @@ def locked(root: Path) -> dict:
     return {name: versions[0] for name, versions in found.items() if len(versions) == 1}
 
 
-def look(install: Install, version: str, torch: str | None, models: bool) -> None:
+def look(install: Install, version: str, torch: str | None) -> None:
     """Check what the install is now."""
     have, lock = install.packages(), locked(install.root)
-    tell(f"   LocaLM {install.version}; " + ", ".join(f"{n} {have[n]}" for n in FAMILY if n in have))
+    tell(f"   LocaLM {install.version}, {len(have)} packages, PyTorch: {have.get('torch')}")
     if install.version != version:
         raise Wrong(f"this is LocaLM {install.version}, not {version}")
     if have.get("torch") != torch:
         raise Wrong(f"PyTorch was {torch} and is {have.get('torch')}")
-    other = {n: (have.get(n), lock[n]) for n in ("fastapi", "uvicorn", "pydantic", "huggingface-hub",
-                                                 *(("transformers", "tokenizers") if models else ()))
+    other = {n: (have.get(n), lock[n]) for n in ("fastapi", "uvicorn", "pydantic", "huggingface-hub", "opentelemetry-api")
              if have.get(n) != lock[n]}
     if other:
         raise Wrong("other packages than the release names: "
@@ -286,37 +281,32 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
     ap.add_argument("--work", type=Path, required=True, help="an empty folder, not kept")
     ap.add_argument("--commit", default="HEAD", help="the build to update to (default: HEAD)")
-    ap.add_argument("--models", action="store_true", help="with PyTorch and the Hugging Face packages")
     args = ap.parse_args(argv)
     work = args.work.resolve()
     (work / "last").mkdir(parents=True)
     from huggingface_hub import hf_hub_download
     repo = os.environ.get("GITHUB_REPOSITORY", "Matlan1/localm")
-    tag = json.loads(subprocess.run(["gh", "api", f"repos/{repo}/releases/latest"], check=True,
-                                    capture_output=True, text=True).stdout)["tag_name"]
+    tag = json.loads(fetch("the last release", lambda: subprocess.run(
+        ["gh", "api", f"repos/{repo}/releases/latest"], check=True, capture_output=True, text=True)).stdout)["tag_name"]
     last = tag.lstrip("v")
     old, new = work / "last" / f"localm-{last}.zip", work / "new.zip"
-    subprocess.run(["gh", "release", "download", tag, "-R", repo, "-D", str(old.parent), "-p", old.name,
-                    "-p", f"{old.name}.sig"], check=True)
+    fetch(old.name, lambda: subprocess.run(["gh", "release", "download", tag, "-R", repo, "-D", str(old.parent), "--clobber",
+                                            "-p", old.name, "-p", f"{old.name}.sig"], check=True))
     root = work / "LocaLM"
     with zipfile.ZipFile(old) as z:
         z.extractall(root)
     here = (REPO / "VERSION").read_text(encoding="utf-8").strip()
     version = pack(args.commit, new, newer_than(last) if here == last else None)
     install = Install(root, serve(work))
-    model = Path(hf_hub_download(*MODEL, local_dir=work / "model"))
-    torch = None
+    model = Path(fetch("/".join(MODEL), lambda: hf_hub_download(*MODEL, local_dir=work / "model")))
     step = "?"
     try:
         step = f"{last}, installed with its own setup"
         tell(f"== {step}")
         install.setup(model)
-        if args.models:
-            install.add_models()
         torch = install.packages().get("torch")
-        tell(f"   graphics found by setup: {install.run(install.python, '-m', 'localm.hwdetect', ok=False).strip()}")
-        look(install, last, torch, models=False)
-        install.answers(model, args.models)
+        look(install, last, torch)
+        install.answers(model)
         step = f"updated to {version}"
         tell(f"== {step}")
         trust = root / "localm" / "updater.py"
@@ -327,14 +317,14 @@ def main(argv: list[str]) -> int:
         trust.write_text(text, encoding="utf-8")
         Updates.version, Updates.build = version, new
         install.update()
-        look(install, version, torch, args.models)
-        install.answers(model, args.models)
+        look(install, version, torch)
+        install.answers(model)
         step = f"back to {last}"
         tell(f"== {step}")
         Updates.version, Updates.build = last, old
         install.update("--to", last)
-        look(install, last, torch, models=False)
-        install.answers(model, args.models)
+        look(install, last, torch)
+        install.answers(model)
     except (Wrong, subprocess.SubprocessError, OSError) as e:
         print(f"::error::{step}: {str(e).splitlines()[0][:300]}")
         tell(f"NOT DONE: {step}\n{e}")

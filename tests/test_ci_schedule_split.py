@@ -2,8 +2,8 @@
 """The nightly and weekly crons of .github/workflows/ci.yml.
 
 The nightly cron runs exactly test, gui-tests, optional-stacks, lint,
-voice-stack, proxy-tests and native-decode, behind the changes job that may skip
-them; it fires on every day but Monday, when the weekly cron runs them. A pull request
+voice-stack, proxy-tests, native-decode and real-update, behind the changes job that
+may skip them; it fires on every day but Monday, when the weekly cron runs them. A pull request
 without a label runs no pin-currency check. Each job's `if:` is evaluated here, from
 the real workflow text, under each trigger, by a small evaluator for the
 GitHub Actions expression subset the file uses.

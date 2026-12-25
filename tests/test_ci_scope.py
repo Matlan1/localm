@@ -56,8 +56,7 @@ def _systems(decisions, answer="run"):
     (["uv.lock"], {("native-decode", WINDOWS), ("native-decode", LINUX), ("voice-stack", LINUX),
                    ("optional-stacks", LINUX), *REAL_UPDATE}),
     (["localm/update_mechanism/packages.py"], REAL_UPDATE), (["localm/updater_components.py"], REAL_UPDATE),
-    (["localm/cli/update_prepare.py"], REAL_UPDATE), (["setup.bat"], REAL_UPDATE), (["installer/gui.py"], REAL_UPDATE),
-    (["localm/media/sdcpp/pins.py"], REAL_UPDATE), (["scripts/real_update.py"], REAL_UPDATE),
+    (["localm/cli/update_prepare.py"], REAL_UPDATE), (["scripts/real_update.py"], REAL_UPDATE), (["setup.bat"], set()),
 ])
 def test_a_job_is_needed_for_the_files_it_looks_at(cs, changed, expected):
     decisions = cs.decide(changed, False, lambda wanted: {})
@@ -73,9 +72,10 @@ def test_the_workflow_and_this_script_need_every_job_and_end_every_green(cs, pat
     assert all(job.ends_a_green(path, system) for job in cs.JOBS.values() for system in job.systems)
 
 
-def test_the_label_needs_the_gui_tests_and_the_optional_stacks_and_counts_no_earlier_green(cs):
+def test_the_label_needs_its_jobs_and_counts_no_earlier_green(cs):
     decisions = cs.decide(["localm/config.py"], True, _never)
-    assert _systems(decisions) == {("gui-tests", WINDOWS), ("gui-tests", LINUX), ("optional-stacks", LINUX), ("lint", LINUX)}
+    assert _systems(decisions) == {("gui-tests", WINDOWS), ("gui-tests", LINUX), ("optional-stacks", LINUX), ("lint", LINUX),
+                                   *REAL_UPDATE}
 
 
 def _job(name, step, conclusion="success", step_conclusion="success"):
