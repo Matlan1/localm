@@ -2521,6 +2521,7 @@
   "activity.staleBody": "Der Server antwortet gerade nicht. Unten steht, was zuletzt bekannt war.",
   "activity.stop": "Stoppen",
   "activity.stopTitle": "Diesen Vorgang stoppen. Bei einem Download bleibt bereits Geladenes erhalten; beim erneuten Start wird dort fortgesetzt.",
+  "jobs.mayUseWeb": "Nutzt das Internet ohne Rückfrage und arbeitet nach dem Lesen einer Seite weiter",
   "jobs.running": "läuft, {time}",
   "jobs.stop": "Stoppen",
   "jobs.stopping": "Wird gestoppt...",

@@ -103,13 +103,18 @@ def _fmt_ts(ts) -> str:
                    "scheduled coder job runs restricted (read + confined edit, no "
                    "shell/network) so an unattended run cannot be steered into "
                    "run_shell by hostile content.")
+@click.option("--allow-web", "allow_web", is_flag=True, default=False,
+              help="Coder jobs with --allow-shell only: the job uses the web without "
+                   "asking and goes on working after it has read a page. A page can hold "
+                   "orders for the model, and nobody is there to stop the job when it "
+                   "follows them.")
 @click.option("--model", default=None,
               help="Registered model to run the job with (a name from "
                    "'localm list', not a path).")
 @click.option("--disabled", is_flag=True, default=False,
               help="Create the job disabled (it will not run until enabled).")
 def job_add(name, prompt, cron, every, coder, memory, rag, collection, cwd,
-            scope, allow_shell, model, disabled):
+            scope, allow_shell, allow_web, model, disabled):
     """Add a new scheduled job."""
     _stop_the_coder(by_its_tool=True)
     from localm.plugins.builtin.jobs.store import Job, cwd_unc_error
@@ -138,6 +143,9 @@ def job_add(name, prompt, cron, every, coder, memory, rag, collection, cwd,
     if len(picked) > 1:
         click.echo(f"Use only one of {', '.join(picked)}.", err=True)
         sys.exit(1)
+    if allow_web and not (coder and allow_shell):
+        click.echo("--allow-web needs --coder and --allow-shell.", err=True)
+        sys.exit(1)
     if cron and every is not None:
         click.echo("Use either --cron or --every, not both.", err=True)
         sys.exit(1)
@@ -165,6 +173,7 @@ def job_add(name, prompt, cron, every, coder, memory, rag, collection, cwd,
             scope=scope,
             collection=collection,
             allow_shell=allow_shell,
+            allow_web=allow_web,
             enabled=not disabled,
         )
         _store().add(job)
@@ -227,6 +236,7 @@ def job_show(job_id):
     click.echo(f"  scope:       {d['scope'] or '-'}")
     click.echo(f"  collection:  {d['collection'] or '-'}")
     click.echo(f"  allow_shell: {'yes' if d['allow_shell'] else 'no'}")
+    click.echo(f"  allow_web:   {'yes' if d['allow_web'] else 'no'}")
     click.echo(f"  prompt:      {d['prompt'] or '-'}")
     click.echo(f"  created:     {_fmt_ts(d['created'])}")
     last_run = _fmt_ts(d['last_run'])
