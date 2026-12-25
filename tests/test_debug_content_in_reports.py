@@ -267,6 +267,7 @@ def test_memory_consolidation(capture, monkeypatch, tmp_path):
     monkeypatch.setenv("LOCALM_MODE", "log")
     monkeypatch.setattr(plug, "_stop", plug._threading.Event())
     monkeypatch.setattr(plug, "_auto_running", False)
+    monkeypatch.setattr(plug, "_LOADED_MS", 0.0)
     sessions = tmp_path / "sessions"
     sessions.mkdir()
     (sessions / "s1.jsonl").write_text("\n".join(json.dumps(row) for row in (
