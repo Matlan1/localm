@@ -72,7 +72,7 @@ _GUI_ROUTES = {
     ('api', 'GET', '/api/media/runtimes'): ('scope:models:read',),
     ('api', 'POST', '/api/media/runtimes/unload'): ('scope:models:write',),
     ('api', 'POST', '/api/media/{kind}/preflight'): ('scope:models:write',),
-    ('api', 'GET', '/api/models'): ('scope:models:read',),
+    ('api', 'GET', '/api/models'): ('any:models:read|chat',),
     ('api', 'POST', '/api/models/adapters/attach'): ('scope:models:write',),
     ('api', 'POST', '/api/models/adapters/detach'): ('scope:models:write',),
     ('api', 'POST', '/api/models/alias'): ('scope:models:write',),

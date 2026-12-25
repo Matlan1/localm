@@ -244,7 +244,7 @@ test("gate-hidden sub-content never matches, but the card's always-shown content
   // red for a reason that had nothing to do with the property. "itself" is
   // chosen instead because it appears nowhere else on the page, so the probe
   // discriminates on a word the sentence is actually about.
-  const gatedProbe = "localm never updates itself";
+  const gatedProbe = "LocaLM never updates itself";
   type(gatedProbe);
   assert.equal(activeIds().includes("sec-updates"), false,
     "text scoped to the gated-off app-update sub-block does not match");

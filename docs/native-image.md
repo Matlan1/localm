@@ -240,7 +240,7 @@ own, in Settings > Media or with `localm plugin config image KEY VALUE`:
 
 | Setting | Key | Values |
 |---|---|---|
-| **Media VRAM swap** | `swap_policy` | `auto` (default): unload the chat model only if the image model does not fit beside it. `always`: always unload it. `never`: leave it loaded. |
+| **Unload the chat model for pictures, music and video** | `swap_policy` | `auto` (default): unload the chat model only if the image model does not fit beside it. `always`: always unload it. `never`: leave it loaded. |
 | **Reload chat model after generating** | `reload_after` | On (default): the chat model comes back after each job. Off: the image model stays loaded, which is faster for many images in a row. |
 
 The image model is unloaded after 10 minutes without a job.

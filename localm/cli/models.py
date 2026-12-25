@@ -237,7 +237,7 @@ _SPEC_LABELS = {"mtp": "MTP", "ngram": "N-gram drafting", "draft": "Draft model"
 
 
 def _spec_source_overriding(source):
-    """The Speculative drafting setting when it names a source other than
+    """The Drafts setting when it names a source other than
     *source* (an explicit source takes precedence over the MTP toggle), else
     None."""
     from ..inference.backends.llamacpp._drafting import SPEC_SOURCES
@@ -448,15 +448,15 @@ def _run_spec_bench(model, label, arm, rounds, kinds=None):
     if ratio >= 1.03:
         overriding = _spec_source_overriding("mtp") if label == "MTP" else None
         if overriding:
-            how = (f"Speculative drafting is set to [cyan]{overriding}[/cyan], which "
+            how = (f"Drafts is set to [cyan]{overriding}[/cyan], which "
                    "takes precedence over the MTP toggle. Set it to mtp (or \"Like the MTP switch\") "
-                   "in Settings > Model > Speculative drafting, or set "
+                   "in Settings > Model > Drafts, or set "
                    "[cyan]spec_source[/cyan].")
         elif label == "MTP":
             how = ("Turn it on in Settings > Model > Multi-Token Prediction (MTP), or "
                    "set [cyan]mtp_enabled[/cyan] to true.")
         else:
-            how = ("Choose it in Settings > Model > Speculative drafting, or set "
+            how = ("Choose it in Settings > Model > Drafts, or set "
                    "[cyan]spec_source[/cyan].")
         console.print(
             f"[green]{label} is {ratio:.2f}x faster for this model[/green] "

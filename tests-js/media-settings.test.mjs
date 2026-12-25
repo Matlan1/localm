@@ -30,7 +30,7 @@ const MEDIA = {
         help: "", value: false, is_override: false },
       { key: "fast_dequant", widget: "toggle", label: "Fast GGUF dequant",
         help: "", value: true, is_override: false },
-      { key: "swap_policy", widget: "select", label: "Media VRAM swap", help: "",
+      { key: "swap_policy", widget: "select", label: "Unload the chat model for pictures, music and video", help: "",
         value: "auto", is_override: false, options: ["auto", "always", "never"] },
     ] },
     { plugin: "music", label: "Music", fields: [

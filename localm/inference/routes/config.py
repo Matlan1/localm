@@ -121,11 +121,61 @@ def _engine_call_markers(engine) -> dict:
 def register(app: FastAPI, ctx) -> None:
     require_scope = _hs.require_scope
 
-    @app.get("/v1/config", dependencies=[Depends(require_scope(scopes.CONFIG_READ))])
+    async def _engine_facts(request: Request) -> dict:
+        """What the loaded model means for a chat: its context ceiling, the values
+        an added sampler starts with, and its tool-call format."""
+        out: dict = {}
+        # Resolved context ceiling (VRAM-derived when ctx_auto) - the GUI
+        # bases its compaction threshold on this, not the static config.
+        # ?refresh=1 recomputes it from the memory available now first.
+        refresh = getattr(_hs._engine, "refresh_context_capacity", None) if _hs._engine else None
+        if request.query_params.get("refresh") == "1" and callable(refresh):
+            try:
+                await run_in_threadpool(refresh)
+            except Exception as exc:
+                from localm.debuglog import logger as _dbg
+                _dbg.debug("config: context ceiling not refreshed (%s)", type(exc).__name__)
+        eff_ctx = getattr(_hs._engine, "effective_ctx_max", None) if _hs._engine else None
+        out["effective_ctx_max"] = eff_ctx if isinstance(eff_ctx, int) else None
+        # The model that ceiling belongs to.
+        ctx_model = getattr(_hs._engine, "display_name", None) if _hs._engine else None
+        out["effective_ctx_model"] = ctx_model if isinstance(ctx_model, str) else None
+        ctx_key = _hs._active_model_name if _hs._engine else None
+        out["effective_ctx_model_key"] = ctx_key if isinstance(ctx_key, str) else None
+        # What each value of an optional sampler starts with when a person adds it.
+        out["sampler_start"] = START
+        # The tool-call format that model's chat template teaches, and whether
+        # the template has a reasoning block.
+        out["tool_format"], out["chat_template_reasoning"] = await run_in_threadpool(
+            _engine_tool_format, _hs._engine)
+        # The model's own tool-call openings and closings its template writes,
+        # which the coder holds to its json calls.
+        out["tool_call_markers"] = await run_in_threadpool(_engine_call_markers, _hs._engine)
+        return out
+
+    async def _chat_config(request: Request) -> dict:
+        """``GET /v1/config`` for a caller that may chat but not read settings:
+        what a chat client works with, and no other setting."""
+        from localm.audit import limited_chat_mode
+        from localm.config import instance_id, load_config
+        cfg = load_config()
+        return {"limited": True, "instance_id": instance_id(),
+                "effective_mode": ctx.mode.value,
+                "effective_chat_mode": limited_chat_mode(ctx.mode).value,
+                "memory_enabled": cfg.get("memory_enabled", True) is not False,
+                "chat_tool_grammar": cfg.get("chat_tool_grammar", True) is not False,
+                **await _engine_facts(request)}
+
+    @app.get("/v1/config", dependencies=[
+        Depends(_hs.require_any_scope(scopes.CONFIG_READ, scopes.CHAT))])
     async def get_config(request: Request):
+        """The settings with the server's current state. A key that may chat but
+        not read settings gets the few values a chat needs, with ``limited`` true."""
         from localm.config import load_config
         from localm.audit import effective_mode
         from localm.settings_schema import admin_only_keys
+        if not _hs.caller_grants(request, scopes.CONFIG_READ):
+            return await _chat_config(request)
         cfg = load_config()
         # Owner-only keys widen a trust boundary, so their values are not exposed
         # to a non-owner config:read caller; the schema hides the control too. The
@@ -156,32 +206,7 @@ def register(app: FastAPI, ctx) -> None:
             cfg["net_mode_from_env"] = (
                 os.environ.get(netpolicy.NET_MODE_ENV_VAR, "").strip().lower()
                 in netpolicy.NET_MODES)
-        # Resolved context ceiling (VRAM-derived when ctx_auto) - the GUI
-        # bases its compaction threshold on this, not the static config.
-        # ?refresh=1 recomputes it from the memory available now first.
-        refresh = getattr(_hs._engine, "refresh_context_capacity", None) if _hs._engine else None
-        if request.query_params.get("refresh") == "1" and callable(refresh):
-            try:
-                await run_in_threadpool(refresh)
-            except Exception as exc:
-                from localm.debuglog import logger as _dbg
-                _dbg.debug("config: context ceiling not refreshed (%s)", type(exc).__name__)
-        eff_ctx = getattr(_hs._engine, "effective_ctx_max", None) if _hs._engine else None
-        cfg["effective_ctx_max"] = eff_ctx if isinstance(eff_ctx, int) else None
-        # The model that ceiling belongs to.
-        ctx_model = getattr(_hs._engine, "display_name", None) if _hs._engine else None
-        cfg["effective_ctx_model"] = ctx_model if isinstance(ctx_model, str) else None
-        ctx_key = _hs._active_model_name if _hs._engine else None
-        cfg["effective_ctx_model_key"] = ctx_key if isinstance(ctx_key, str) else None
-        # What each value of an optional sampler starts with when a person adds it.
-        cfg["sampler_start"] = START
-        # The tool-call format that model's chat template teaches, and whether
-        # the template has a reasoning block.
-        cfg["tool_format"], cfg["chat_template_reasoning"] = await run_in_threadpool(
-            _engine_tool_format, _hs._engine)
-        # The model's own tool-call openings and closings its template writes,
-        # which the coder holds to its json calls.
-        cfg["tool_call_markers"] = await run_in_threadpool(_engine_call_markers, _hs._engine)
+        cfg.update(await _engine_facts(request))
         # A stable per-data-directory id, so the GUI can tell a restart of this
         # install apart from a different install that shares the browser origin
         # (localStorage is scoped by origin only, not by data directory).

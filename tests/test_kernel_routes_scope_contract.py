@@ -19,15 +19,18 @@ from localm.inference.http_server import create_app
 #   - require_scope(...)'s returned closure (dep), used via
 #     ``dependencies=[Depends(require_scope(scopes.X))]`` at the route
 #     decorator - the normal case, most kernel routes.
+#   - require_any_scope(...)'s closure: the same for a route that any one of
+#     several scopes opens (the short answers for a key that may only chat).
 #   - _require_auth: the "any valid key, no specific scope required" gate
 #     (embeddings, rerank, job and activity reads).
 #   - require_fs_host: layers a host-filesystem-access check on top of the
 #     same base ``_enforce_request`` used by require_scope/_require_auth,
 #     used by /debug/stacks.
-# All three ultimately call ``_enforce_request``, so any of them satisfies
+# All of them ultimately call ``_enforce_request``, so any of them satisfies
 # "this route is gated."
 _GATED_DEP_QUALNAMES = {
     "require_scope.<locals>.dep",
+    "require_any_scope.<locals>.dep",
     "_require_auth",
     "require_fs_host",
 }

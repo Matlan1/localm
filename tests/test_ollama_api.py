@@ -849,6 +849,7 @@ def protected(home, engine):
     keys = {
         "owner": auth.create_key("owner", [S.ADMIN], allow_privileged=True)["key"],
         "chat": auth.create_key("chat", [S.CHAT])["key"],
+        "none": auth.create_key("none", [])["key"],
         "reader": auth.create_key("reader", [S.MODELS_READ])["key"],
     }
     return app, keys
@@ -879,9 +880,11 @@ def test_a_wrong_key_is_refused(protected, method, path, body, scope):
 
 @pytest.mark.parametrize("method,path,body,scope", [c for c in CASES if c[3]])
 def test_a_key_without_the_scope_is_refused_with_a_403(protected, method, path, body, scope):
+    """/api/tags and /api/show also open for ``chat`` (test_chat_only_key_answers.py)."""
     app, keys = protected
+    key = keys["none"] if path in ("/api/tags", "/api/show") else keys["chat"]
     with TestClient(app) as c:
-        r = _call(c, method, path, body, key=keys["chat"])
+        r = _call(c, method, path, body, key=key)
     assert r.status_code == 403
     if method != "HEAD":
         assert scope in _error_of(r)

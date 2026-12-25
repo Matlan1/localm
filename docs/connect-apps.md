@@ -108,7 +108,7 @@ do everything:
 localm key generate
 ```
 
-Then make a key that can only chat and list the models:
+Then make a key that can only chat and list the models. Without `models:read` the program sees only the model in use:
 
 ```bash
 localm key create "my editor" --scope chat --scope models:read

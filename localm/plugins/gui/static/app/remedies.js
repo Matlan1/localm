@@ -1149,7 +1149,7 @@ export const REMEDIES = {
 };
 
 /** What this person may do from the page. Until the server has answered, everything. */
-const _rights = { owner: true, settings: true, models: true, packages: true };
+const _rights = { owner: true, settings: true, models: true, packages: true, web: true };
 
 /** Take the rights over from the /api/capabilities answer *data*: `may` names them,
  *  and packages are installed from the page only while no other device can reach it. */

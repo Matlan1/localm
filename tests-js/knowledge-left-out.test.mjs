@@ -122,7 +122,7 @@ test("the Info window lists the files with folder and button, and adds one", asy
   assert.deepEqual(rows, [".env D:\\docsAdd", "b.zip: a.pem, p.env D:\\docs\\oldAdd",
     "prod.env D:\\docskey file, only you can search itRemove",
     "k.zip D:\\docskey files inside, only you can search itRemove",
-    "notes.md D:\\docs2 chunksRemove"]);
+    "notes.md D:\\docs2 passagesRemove"]);
   assert.equal(button(body, "Add").getAttribute("aria-label"), "Add: .env, D:\\docs");
   button(body, "Add").click();
   assert.ok([...body.querySelectorAll(".kb-left button")].every((b) => b.disabled), "the buttons rest");

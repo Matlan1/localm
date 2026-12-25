@@ -675,7 +675,7 @@ def test_keys_endpoint_reports_no_owner_key_warning_when_keyed(auth, monkeypatch
 
 def test_model_read_routes_require_models_read_scope(auth, monkeypatch):
     """docs/security.md promises every /v1 route is auth-gated when a key is set.
-    /v1/models and /v1/models/{id} must require models:read; /health stays open."""
+    /v1/models and /v1/models/{id} need models:read or chat; /health stays open."""
     from fastapi.testclient import TestClient
     from localm import scopes as S
     from localm.inference.http_server import create_app
@@ -683,8 +683,8 @@ def test_model_read_routes_require_models_read_scope(auth, monkeypatch):
     fake = {"m1": {"path": "m1.gguf", "source": "local", "sha256": "abc"}}
     monkeypatch.setattr("localm.config.load_registry", lambda: fake)
 
-    # A key exists -> auth enforced. This key lacks models:read.
-    weak = auth.create_key("weak", [S.CHAT])
+    # A key exists -> auth enforced. This key lacks models:read and chat.
+    weak = auth.create_key("weak", [S.CONFIG_READ])
     app = create_app(None)
     with TestClient(app) as client:
         # No credentials -> 401 on both model-read routes.
