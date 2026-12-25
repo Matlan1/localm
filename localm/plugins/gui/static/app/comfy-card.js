@@ -22,7 +22,7 @@ const OFFERS = {
 };
 /** Names the page whose card began a setup, for the time after a reload. */
 const MARK = "localm.comfySetup";
-const _mark = (media) => {
+const _comfyMark = (media) => {
   try {
     if (media) sessionStorage.setItem(MARK, media);
     else if (media === null) sessionStorage.removeItem(MARK);
@@ -89,12 +89,12 @@ export function createComfyCard(media, log, again = null) {
     begin("comfyCard.settingUp");
     say("comfyCard.download");
     if (!job) { say("settings.comfy.noLiveOutput"); return; }
-    _mark(media);
+    _comfyMark(media);
     log.style.display = "block";
     log.textContent = "";
     const end = await streamJob(job, (line) => { log.textContent += line + "\n"; log.scrollTop = log.scrollHeight; });
     if (!card.isConnected) return;
-    _mark(null);
+    _comfyMark(null);
     if (end.status === "done") { await useOwn(own); return; }
     begin(`comfyCard.title.${media}`);
     say("settings.comfy.setupUnfinishedToast");
@@ -161,7 +161,7 @@ export function createComfyCard(media, log, again = null) {
     async resume() {
       const own = await _own();
       if (own?.state === "installing") { await setUp(own); return; }
-      _mark(null);
+      _comfyMark(null);
       if (own?.installed) await useOwn(own);
     },
   };
@@ -169,5 +169,5 @@ export function createComfyCard(media, log, again = null) {
 
 /** After a reload: the setup that this page's card began is shown to its end and starts no job. */
 export function resumeComfySetup(media, log) {
-  if (_mark() === media && !log.parentElement.querySelector(".comfy-card")) createComfyCard(media, log).resume();
+  if (_comfyMark() === media && !log.parentElement.querySelector(".comfy-card")) createComfyCard(media, log).resume();
 }
