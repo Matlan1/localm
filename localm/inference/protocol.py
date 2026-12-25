@@ -519,6 +519,10 @@ COMPACTING_STATUS = "Compacting conversation..."
 # turn, before the reply starts.
 RECALLING_MEMORY_STATUS = "Recalling memories..."
 
+# Emitted by the SSE route while the model says what a message wants remembered, before the
+# reply starts.
+CHECKING_MEMORY_STATUS = "Checking what to remember..."
+
 # Emitted by the SSE route while the embedding model memory recall needs is
 # downloaded for the first time, before the reply starts.
 DOWNLOADING_EMBEDDER_STATUS = "Downloading the embedding model..."
@@ -646,6 +650,7 @@ STATUS_CODE_BY_TEXT: dict[str, str] = {
     GROWING_CONTEXT_STATUS: "growing_context",
     REPLACING_RUNTIME_STATUS: "replacing_runtime",
     RECALLING_MEMORY_STATUS: "recalling_memory",
+    CHECKING_MEMORY_STATUS: "checking_memory",
     DOWNLOADING_EMBEDDER_STATUS: "downloading_embedder",
     RUNNING_CHAT_HOOKS_STATUS: "chat_hooks",
     CHECKING_GRAMMAR_STATUS: "checking_grammar",

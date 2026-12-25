@@ -38,8 +38,16 @@ If you do not see a setting named here, choose **Advanced** at the top of the Se
 
 - Type `/remember I use metric units` in the chat.
 - Or start a message with "Remember that I use metric units." End each fact with a full stop; up to 8 fit in one message. This works
-  in English and German. The reply shows what was saved.
+  in English, German, French and Spanish. The reply shows what was saved. You can also
+  say it first: "I use metric units. Remember that."
 - Or in a terminal: `localm memory add "I use metric units"`.
+
+In the chat and in `localm run` you can also ask in your own words: "my exam is on the 14th, keep that in mind for me". LocaLM then asks
+the model before it answers. It recognizes most of these requests, not all of them, and small models recognize fewer. "Remember that"
+saves what you said just before, or the answer to it, up to 2,000 characters. No model is asked for this.
+
+In the chat, the reply shows what was saved. If something is wrong or missing, open the window with `/memory` and change, delete or
+add it. `localm run` does not show it; `localm memory list` does. With `--no-server` nothing is remembered.
 
 The same fact is not stored twice.
 
@@ -79,7 +87,7 @@ It also stores one line about each session, such as "Debugged a flaky upload tes
 while **Memory** or **Grow memory automatically** is off, are not read by themselves later.
 
 When only your chats are kept (**Saved from chats**), it reads your saved chats and the logs of the terminal and the coder instead.
-The top of `/memory` says what it learns from at the moment, or why it learns nothing.
+**More** at the top of `/memory` says what it learns from at the moment, or why it learns nothing.
 
 The logs contain your chats, your coding sessions and requests from other programs. They also contain what other API keys wrote, so
 facts from one person's chat can end up in the memory of another.
@@ -130,7 +138,7 @@ Memory then matches words. What happens next depends on [Network access](network
 | Network access | Missing model |
 |---|---|
 | allow | Downloaded when memory first needs it. If you have not chosen a model and another suitable one is installed, it is not downloaded; choose one or press **Download**. |
-| ask (default) | Not downloaded. `/memory` offers it with a **Download** button if the Knowledge plugin is installed. You can stop the download and continue it later. `localm setup-embeddings` always works. |
+| ask (default) | Not downloaded. `/memory` offers it, or first the Knowledge plugin it comes with. It offers nothing after **Not now**, or when all your memories are in German, French or Spanish. You can stop the download and continue it later. `localm setup-embeddings` always works. |
 | off | Not downloaded. The button and the command work only if `net_allow_model_downloads` is on. |
 
 Facts you stored earlier are prepared for the new model in the background.

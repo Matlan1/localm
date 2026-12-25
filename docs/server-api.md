@@ -378,6 +378,7 @@ While a reply is prepared, a stream sends chunks whose `delta` has `status` (a t
 | `evicted_reload` | The model reloads to get its video memory back | `mib` |
 | `evicted_reload_timed` | The same, with the time the last load took | `mib`, `seconds` |
 | `recalling_memory` | Memories are being looked up | |
+| `checking_memory` | The model says what the message wants remembered | |
 | `downloading_embedder` | The model for that is being downloaded, once | |
 | `chat_hooks` | Plugins are working on the request | |
 | `checking_grammar` | The grammar is being checked | |
@@ -1622,7 +1623,8 @@ is refused (`403`).
 - `learning` in the list says what this memory learns from by itself: `logs` (all that is said to this server) or `saved` (the owner's
   saved chats, the terminal and the coder). Or why it does not: `not_kept` (what this key says is not kept for it), `recall_off`,
   `grow_off` or `privacy`.
-- `embedder_missing` in the list names an embedding model that is not installed. `embedder_bytes` is its size, and `embedder_partial` how
+- `embedder_missing` in the list names an embedding model that is not installed. `knowledge` is `install` or `enable` when the
+  Knowledge plugin has to come first, otherwise empty. `embedder_bytes` is its size, and `embedder_partial` how
   many bytes of it a stopped download has left.
 - `POST /consolidate` with `messages` leaves out what LocaLM has already learned from. When nothing is left, `status` is `ask`. Send
   `again: true` to have it read once more; facts that were deleted can come back then.

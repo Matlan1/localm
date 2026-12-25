@@ -1045,6 +1045,8 @@ DEFAULT_CONFIG: dict = {
     # (labels only), "short" (one line) or "full". A config.json from a version
     # without this key reads as "full" (_CONFIG_STEPS).
     "settings_help": "short",
+    # Whether the memory window offers the search by meaning. False once "Not now" was pressed.
+    "memory_search_offer": True,
     # A background image behind chat messages: "" or a data:image URI. See
     # settings_schema.py's _validate_background_value / _AVATAR_DATA_URI_RE.
     "chat_background": "",

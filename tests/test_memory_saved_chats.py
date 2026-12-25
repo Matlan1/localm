@@ -660,7 +660,7 @@ def test_what_is_learned_from_is_said(page, modes, monkeypatch, caplog):
         return asyncio.run(plug.memory_get(types.SimpleNamespace(headers={})))["learning"]
 
     monkeypatch.setattr("localm.inference.http_server.path_formatter", lambda request: str)
-    monkeypatch.setattr(plug, "_embedder_download_status", lambda request: {})
+    monkeypatch.setattr(plug, "_embedder_download_status", lambda request, texts: {})
     assert (said(), said("a" * 64)) == ("saved", "not_kept")
     modes(mode="log")
     assert (said(), said("a" * 64)) == ("logs", "logs")

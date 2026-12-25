@@ -36,6 +36,7 @@ import functools
 import json
 import re
 import threading as _threading
+import weakref as _weakref
 import time as _time
 from collections import Counter
 from collections.abc import Callable, Set as AbstractSet
@@ -260,7 +261,16 @@ def _ensure_embedder(embed_fn) -> None:
         embed_fn.ensure()
 
 
-def _embedder_download_status(request: Request | None) -> dict:
+def _foreign(text: str) -> bool:
+    """Whether *text* is told as German, French or Spanish: by several of their small words, or
+    by one and no English one."""
+    from localm.textlang import SMALL_WORDS, foreign_language, has_foreign_word, telling_words
+    if foreign_language(telling_words(text)):
+        return True
+    return has_foreign_word(text) and not SMALL_WORDS["en"] & set(re.findall(r"\w+", text.lower()))
+
+
+def _embedder_download_status(request: Request | None, texts: list[str] | None = None) -> dict:
     """Whether semantic (vector) recall is degraded to lexical-only for lack of
     an installed embedding model, and whether THIS caller could fetch it with
     one click via the SAME one-time action the Knowledge page offers (POST
@@ -280,13 +290,16 @@ def _embedder_download_status(request: Request | None) -> dict:
     it is not told what it is either. ``embedder_missing`` names the missing
     model for whoever gets the button and for the owner even when the button
     cannot be offered (the owner can run ``localm setup-embeddings``); None
-    otherwise."""
+    otherwise. ``knowledge`` says what the owner can do about a missing button:
+    "install" or "enable" the Knowledge plugin, "" when it is there. Nothing is offered with
+    ``memory_search_offer`` off, nor when every one of *texts*, the memories, is in a language
+    the model does not understand."""
     try:
         from localm import scopes
         from localm.config import load_config
         from localm.inference.embedder import (
             DEFAULT_EMBEDDING_MODEL, EMBEDDING_FILE_BYTES, KNOWN_EMBEDDING_MODELS,
-            configured_model_path, embedding_download_refusal, partial_download_bytes)
+            configured_model_path, embedding_download_refusal, is_english_only, partial_download_bytes)
         import localm.inference.http_server as _hs
         rag_mounted = False
         if request is not None:
@@ -300,18 +313,22 @@ def _embedder_download_status(request: Request | None) -> dict:
                   and _hs.caller_grants(request, scopes.CONFIG_WRITE))
         if button or (request is not None and _hs.caller_is_operator(request)):
             model = str(load_config().get("embedding_model") or DEFAULT_EMBEDDING_MODEL)
-            if (model in KNOWN_EMBEDDING_MODELS and not configured_model_path()
+            if (load_config().get("memory_search_offer", True)
+                    and model in KNOWN_EMBEDDING_MODELS and not configured_model_path()
+                    and not (texts and is_english_only(model) and all(map(_foreign, texts)))
                     and embedding_download_refusal() is None):
+                manager = None if rag_mounted or request is None else getattr(request.app.state, "plugin_manager", None)
+                knowledge = "" if manager is None else "enable" if manager.is_installed("rag") else "install"
                 return {"can_download_embedder": button,
                         "embedder_partial": partial_download_bytes(model) if button else 0,
                         "embedder_bytes": EMBEDDING_FILE_BYTES.get(model, 0) if button else 0,
                         "embedder_model": model if button else None,
-                        "embedder_missing": model}
+                        "embedder_missing": model, "knowledge": knowledge}
     except Exception as e:
         from localm.debuglog import logger
         logger.debug("memory embedder-download hint skipped: %s", e)
     return {"can_download_embedder": False, "embedder_partial": 0, "embedder_bytes": 0,
-            "embedder_model": None, "embedder_missing": None}
+            "embedder_model": None, "embedder_missing": None, "knowledge": ""}
 
 
 async def _off_loop(fn, *, embedder_bound: bool = True):
@@ -593,7 +610,7 @@ async def memory_get(request: Request = None):
                 "items": [_item(r) for r in store.all()], "limit": MAX_TEXT_LEN,
                 "corrections": _corrections_payload(store) if writable else [],
                 "path": _path_formatter(request)(store.path),
-                **_embedder_download_status(request)}
+                **_embedder_download_status(request, [r.text for r in store.all()])}
 
     return await _off_loop(_read, embedder_bound=False)
 
@@ -2299,7 +2316,7 @@ def _note_where(messages, ctx, at_the_end: bool) -> None:
         last = next((m for m in reversed(messages or []) if is_user_written(m)), {})
         names, learned, before = [n for n in last.get("turns") or [] if isinstance(n, str) and
                                   _TURN_NAME.match(n)], last.get("learn") is not False, None
-        known = position.noted(_chat_store(None).path) if names and learned else {}
+        known = position.noted(_chat_path(None)) if names and learned else {}
         if any(known.get(n, (0, None))[1] in (position.OFF, position.SILENT) for n in names):
             last["learn"] = False                    # the log's line holds these words, too
     state = ((position.UNREAD if learned else position.OFF) if _only_chats_are_kept()
@@ -2600,13 +2617,14 @@ def _note_unsaved_request(messages, ctx) -> None:
     if ctx is None:
         return
     try:
-        from localm.inference.protocol import is_user_written, user_written_text
-        from localm.memory import explicit_facts
-        last = next((m for m in reversed(messages) if m.get("role") == "user"), None)
-        if last is not None and is_user_written(last):
-            facts = explicit_facts(user_written_text(last))
-            if facts:
-                ctx.state["memory_saved"] = _saved_header(facts, ["off"] * len(facts))
+        from localm.memory import asked, explicit_facts
+        text = _last_own_text(messages)
+        facts = explicit_facts(text)
+        if not facts and ctx.state.get("client_id") == "chat":
+            piece = asked.loose_piece(text)
+            facts = [piece] if piece else [""] if asked.refers_back(text) else []
+        if facts:
+            ctx.state["memory_saved"] = _saved_header(facts, ["off"] * len(facts))
     except Exception as e:
         from localm.debuglog import logger
         logger.debug("memory: could not check for a remember request: %s", e)
@@ -2700,7 +2718,111 @@ def _saved_header(facts: list, statuses: list, rest: str = "") -> dict:
     return {**out, "rest": {"text": rest}} if rest else out
 
 
-def _remember_explicit(messages, ctx, before_embed=None) -> None:
+class _ClientGone(BaseException):
+    """The person stopped or left while the model was asked. Not an ``Exception``, so that it is
+    not taken for a model that failed."""
+
+
+def _is_gone(ctx) -> bool:
+    gone = getattr(ctx, "gone", None)
+    return gone is not None and gone.is_set()
+
+
+def _ask(ctx, prompt: str, grammar: str, announce) -> str:
+    """The answer to *prompt* by the model that answers this request, thinking off. Raises
+    RuntimeError when there is none that can, _ClientGone when the client left."""
+    from localm.inference.backends.base import stream_stop_check
+    from localm.inference.http_server import _engine_is_encoder_decoder, driving_engine
+    from localm.inference.protocol import CHECKING_MEMORY_STATUS
+    from localm.memory import asked
+    from localm.textnorm import strip_think
+    eng = ctx.state.get("engine") or _live_engine()
+    if eng is None or not getattr(eng, "loaded", False):
+        raise RuntimeError("no chat model is loaded")
+    if _engine_is_encoder_decoder(eng) or getattr(getattr(eng, "_backend", None), "is_diffusion", False) is True:
+        raise RuntimeError("this kind of model is not asked")
+    if announce is not None:
+        announce(CHECKING_MEMORY_STATUS)
+    extra = {"grammar": grammar} if getattr(eng, "supports_grammar", False) else {}
+    parts: list[str] = []
+    with driving_engine(eng), stream_stop_check(lambda: _is_gone(ctx)):
+        stream = eng.chat_stream([{"role": "user", "content": prompt}], max_tokens=asked.MAX_ANSWER_TOKENS,
+                                 temperature=0.0, thinking=False, **extra)
+        try:
+            for chunk in stream:
+                if _is_gone(ctx):
+                    raise _ClientGone()
+                parts.append(chunk)
+        finally:
+            close = getattr(stream, "close", None)
+            if close is not None:
+                close()
+    return strip_think("".join(parts))
+
+
+def _asked_of_the_model(messages, ctx, text: str, announce=None) -> list:
+    """What the message *text* of the chat page or ``localm run`` wants remembered where the
+    rules find no fact, by the judgement of the chat model: ``[fact]``, [] when nothing is asked,
+    ``[""]`` when something is and it cannot be told what, or is too long. *announce*, when given,
+    gets ``CHECKING_MEMORY_STATUS`` before the model is asked. A model that fails leaves the
+    result to the rules: a piece without a sentence is kept whole. Blocking."""
+    from localm.debuglog import logger
+    from localm.inference.protocol import user_turns
+    from localm.memory import asked
+    back = asked.refers_back(text)
+    if not back and not asked.worth_asking(text):
+        return []
+
+    def complete(prompt: str, grammar: str) -> str:
+        return _ask(ctx, prompt, grammar, announce)
+
+    try:
+        if back:
+            *before, turn = user_turns(messages)
+            if len(turn.parts) > 1:              # sent right after a message without a reply
+                said, reply = turn.parts[-2], ""
+            else:
+                said, reply = before[-1].text if before else "", turn.reply
+            return [asked.ask_back(text, said, reply)]
+        kept = asked.ask(complete, text)
+        return [] if kept is None else [kept]
+    except _ClientGone:
+        return []
+    except Exception as e:
+        logger.warning("memory: the model could not say what to remember: %s", e)
+        piece = asked.loose_piece(text)
+        return [piece] if piece else []
+
+
+def _last_own_text(messages) -> str:
+    """What the person wrote in the last user message, "" when it is not theirs."""
+    from localm.inference.protocol import is_user_written, user_written_text
+    last = next((m for m in reversed(messages) if m.get("role") == "user"), None)
+    return user_written_text(last) if last is not None and is_user_written(last) else ""
+
+
+def _asks_the_model(messages, ctx) -> bool:
+    """True when this turn's message is one for :func:`_asked_of_the_model`."""
+    from localm.memory import asked
+    if getattr(ctx, "state", None) is None or ctx.state.get("client_id") != "chat" or not (
+            _recall_enabled() and _persist_enabled()):
+        return False
+    text = _last_own_text(messages)
+    return bool(asked.refers_back(text)) or asked.worth_asking(text)
+
+
+def _all_kept(turn, fact: str) -> bool:
+    """True when *turn* says nothing besides *fact* and the words that ask to keep it."""
+    own = " ".join(turn.text.split())
+    at = own.find(fact)
+    if at < 0:
+        return False
+    from localm.memory.explicit import only_asks
+    left = f"{own[:at]} {own[at + len(fact):]}"
+    return not any(ch.isalnum() for ch in left) or only_asks(left)
+
+
+def _remember_explicit(messages, ctx, before_embed=None, announce=None) -> None:
     """Store the fact the latest user message asks to remember ("remember that
     ...", "merk dir ..."), without the model. The outcome goes to
     ``ctx.state["memory_saved"]`` for the response header: ``{"text", "status"}``
@@ -2708,7 +2830,10 @@ def _remember_explicit(messages, ctx, before_embed=None) -> None:
     store is at its cap), "too_long" or "failed", or, with several facts, each one's own status
     (see _saved_header); "off" is set by the caller. Only the user's
     own words count; a user row the client marked with an ``origin`` is not
-    examined. Blocking (embedder); the caller runs it off the loop. Nothing is
+    examined. Where the rules find no fact, the chat model is asked (see _asked_of_the_model), or what
+    it said is taken from ``ctx.state["memory_asked"]``. Of the model's answer
+    nothing is stored when the client left.
+    Blocking (embedder, model); the caller runs it off the loop. Nothing is
     stored in privacy mode. *before_embed*, when given, is called before the
     embedder is first resolved; it must not block."""
     if ctx is None or not _persist_enabled():
@@ -2719,9 +2844,16 @@ def _remember_explicit(messages, ctx, before_embed=None) -> None:
     if last is None or not is_user_written(last):
         return
     facts, rest = explicit_request(user_written_text(last))
-    if not facts:
+    by_model = not facts and ctx.state.get("client_id") == "chat"
+    if by_model:
+        facts = ctx.state.pop("memory_asked", None)
+        if facts is None:
+            facts = _asked_of_the_model(messages, ctx, user_written_text(last), announce)
+    if not facts or by_model and _is_gone(ctx):
         return
     ctx.state["memory_saved"] = _saved_header(facts, ["failed"] * len(facts))
+    if facts == [""]:
+        return
     store = _chat_store(_ctx_principal(ctx))
     if before_embed is not None:
         before_embed()
@@ -2730,6 +2862,7 @@ def _remember_explicit(messages, ctx, before_embed=None) -> None:
     statuses = [_add_explicit_fact(store, fact, embed_fn) for fact in facts]
     ctx.state["memory_saved"] = _saved_header(facts, statuses, rest)
     if (not rest and set(statuses) <= {"saved", "exists"}
+            and (not by_model or _all_kept(user_turns(messages)[-1], facts[0]))
             and all(line.strip() for line in user_written_text(last).strip().splitlines())):
         # All of the message is stored: a pass does not learn it a second time.
         from localm.memory import position
@@ -2784,7 +2917,7 @@ def _memory_inlet(messages, ctx, announce=None):
 
     if writes_ok:
         try:
-            _remember_explicit(messages, ctx, before_embed=before_embed)
+            _remember_explicit(messages, ctx, before_embed=before_embed, announce=announce)
         except Exception as e:
             from localm.debuglog import logger
             logger.warning("memory: could not store a remember request: %s", e)
@@ -2899,10 +3032,31 @@ async def _memory_inlet_hook(messages, ctx):
         def announce(status: str) -> None:
             loop.call_soon_threadsafe(on_status, status)
 
-    def run():
+    def first() -> bool:
         _note_said(messages, ctx)
-        return _memory_inlet(messages, ctx, announce=announce)
-    return await _off_loop(run)
+        try:
+            return _asks_the_model(messages, ctx)
+        except Exception as e:
+            from localm.debuglog import logger
+            logger.warning("memory: could not look for a remember request: %s", e)
+            return False
+
+    if await _off_loop(first, embedder_bound=False):
+        # Outside the embedder's bound: a question can wait for another chat's reply.
+        async with _questions():
+            ctx.state["memory_asked"] = await _off_loop(
+                lambda: _asked_of_the_model(messages, ctx, _last_own_text(messages), announce), embedder_bound=False)
+    return await _off_loop(lambda: _memory_inlet(messages, ctx, announce=announce))
+
+
+_MAX_QUESTIONS = 4                     # at a time, so that waiting ones leave pool workers free
+_question_slots: _weakref.WeakKeyDictionary = _weakref.WeakKeyDictionary()
+
+
+def _questions() -> asyncio.Semaphore:
+    """The bound on questions to the model at a time, one for each event loop."""
+    loop = asyncio.get_running_loop()
+    return _question_slots.setdefault(loop, asyncio.Semaphore(_MAX_QUESTIONS))
 
 
 def register(host) -> None:

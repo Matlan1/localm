@@ -9,6 +9,7 @@ import { currentLanguage, hasKey, t, tn } from "./i18n.js";
 import { iconEl } from "./icons.js";
 import { pageText } from "./remedies.js";
 import { memory, memoryConversation, memoryRefusal, privateChatHeader, refreshMemory } from "./settings-perf.js";
+import { pluginCatalogAction } from "../pages/plugins.js";
 
 /** Characters and lines from which on only the first lines of a memory are shown. */
 const LONG_CHARS = 280;
@@ -433,7 +434,7 @@ async function startDownload() {
 /** Finds a download that another window or an earlier load of the page started. */
 async function findDownload() {
   if (download && download.state !== "running") { download = null; redraw(); }
-  if (download || !memory.canDownloadEmbedder) return;
+  if (download || !memory.writable) return;
   try {
     const r = await fetch("/api/activity", { headers: authHeaders() });
     const data = r.ok ? await r.json() : {};
@@ -467,38 +468,53 @@ function offerNode(w) {
     ? { state: "stopped", done: memory.embedderPartial, total: memory.embedderBytes } : null);
   const running = d && d.state === "running";
   if (!memory.writable || (!running && !memory.items.length)) return null;
-  if (!d && memory.embedderMissing && !memory.canDownloadEmbedder) {
-    const hint = el("p", "mem-intro", t("memory.embedder.setupHint"));
-    hint.id = "mem-embed-setup-hint";
-    return hint;
-  }
-  if (!running && (offerDismissed || !(d || memory.canDownloadEmbedder))) return null;
+  if (!running && (offerDismissed || !(d || memory.canDownloadEmbedder || memory.knowledge))) return null;
   const node = el("div", "mem-offer");
   node.id = "mem-offer";
   const side = el("div");
   const text = el("span", "", d ? downloadText(d) : t("memory.window.offer"));
-  side.append(el("b", "", t("memory.window.offerTitle")), " ", text);
+  side.append(text);
   const buttons = el("div", "mem-buttons");
   if (running) {
     const bar = el("progress", "mem-bar");
     bar.max = 1;
     bar.value = d.total ? d.done / d.total : 0;
-    bar.setAttribute("aria-label", t("memory.window.offerTitle"));
+    bar.setAttribute("aria-label", t("memory.window.download"));
     Object.assign(d, { bar, text });
     side.append(bar);
     const stop = other(t("memory.window.stop"), () => { stop.disabled = true; cancelJob(d.job); }, "stop-download");
     stop.disabled = !d.job;
     buttons.append(stop);
   } else {
-    const label = d ? t(d.state === "stopped" ? "memory.window.goOn" : "memory.window.tryAgain")
-      : memory.embedderBytes ? t("memory.window.download", { size: megabytes(memory.embedderBytes) })
-        : t("memory.window.downloadPlain");
-    buttons.append(main(label, startDownload, "download"),
-                   other(t("memory.window.notNow"), () => { offerDismissed = true; draw(w); }, "later"));
+    const size = memory.embedderBytes ? ` (${t("memory.window.size", { size: megabytes(memory.embedderBytes) })})` : "";
+    const go = d || memory.canDownloadEmbedder
+      ? main(d ? t(d.state === "stopped" ? "memory.window.goOn" : "memory.window.tryAgain")
+        : t("memory.window.download") + size, startDownload, "download")
+      : main(t("memory.window.knowledge." + memory.knowledge), () => getKnowledge(w, go), "knowledge");
+    buttons.append(go, other(t("memory.window.notNow"), () => notNow(w), "later"));
   }
   side.append(buttons);
   node.append(iconEl("search"), side);
   return node;
+}
+
+/** Installs or switches on the Knowledge plugin; the window then offers the search model. */
+async function getKnowledge(w, button) {
+  await pluginCatalogAction(memory.knowledge, "rag", button, t("plugins.label.rag"));
+  await reload(w);
+}
+
+/** Takes the offer of the search by meaning away for good. */
+async function notNow(w) {
+  offerDismissed = true;
+  draw(w);
+  try {
+    const r = await fetch("/v1/config", { method: "PATCH", headers: authHeaders(),
+      body: JSON.stringify({ memory_search_offer: false }) });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  } catch (e) {
+    say(w, t("memory.window.notNowFailed", { message: e.message }), true);
+  }
 }
 
 /* ---- the window ---- */
@@ -632,19 +648,27 @@ function newNode(w) {
   // What was typed before privacy mode was switched on stays readable.
   if (!box || (!memory.writable && !box.changed())) return null;
   const row = el("div", "mem-row"), side = el("div", "mem-side");
-  if (memory.writable && empty) side.append(el("p", "mem-intro", t("memory.window.addHint")));
   side.append((empty ? box : withCancel(w, "new")).node);
   row.append(side);
   return row;
 }
 
-/** The line that says what LocaLM learns from by itself, or why it does not; null in privacy
- *  mode and with the memory switched off, where the window says so in a line of its own. */
-function learningNode() {
-  if (!hasKey("memory.learning." + memory.learning)) return null;
-  const line = el("p", "mem-intro", t("memory.learning." + memory.learning));
-  line.id = "mem-learning";
-  return line;
+/** What the window is for, with "More" beside it, and what stands behind that: whether the model
+ *  gets the memories and what LocaLM learns from. */
+function introNodes(w) {
+  const off = !memory.writable ? "memory.window.privacy" : !memory.recall ? "memory.window.recallOff" : "";
+  const line = el("p", "mem-intro", t("memory.window.intro") + " ");
+  const more = el("button", "setting-help-more", t(w.more ? "settings.help.less" : "settings.help.more"));
+  more.type = "button";
+  more.dataset.act = "more";
+  more.setAttribute("aria-expanded", String(!!w.more));
+  more.onclick = () => { w.more = !w.more; draw(w); };
+  line.append(more);
+  const given = memory.recall ? memory.writable ? "given" : "givenAnyway" : "notGiven";
+  const learned = memory.recall && hasKey("memory.learning." + memory.learning) ? t("memory.learning." + memory.learning) : "";
+  const rest = el("p", "mem-intro", [t("memory.window." + given), learned].filter(Boolean).join(" "));
+  rest.id = "mem-more";
+  return [line, off && el("p", "mem-privacy", t(off)), w.more && rest];
 }
 
 /** Draws the window *w* from `memory` and its own state. The boxes for typing, the place in
@@ -664,11 +688,7 @@ function draw(w) {
     w.leaving && aside([el("div", "", t("memory.window.unsaved"))], [
       main(t("memory.window.keepWriting"), () => { w.leaving = false; draw(w); }, "stay"),
       other(t("memory.window.discard"), closeWindow, "discard")], "mem-unsaved"),
-    el("p", "mem-intro", t("memory.window.intro")),
-    learningNode(),
-    !memory.writable && el("p", "mem-privacy", t(memory.recall ? "memory.window.privacyGiven" : "memory.window.privacyNotGiven")),
-    memory.writable && !memory.recall && el("p", "mem-privacy", t("memory.window.recallOff")),
-    offerNode(w), headNode(w), w.noteNode,
+    ...introNodes(w), offerNode(w), headNode(w), w.noteNode,
     w.asking && aside([el("div", "", t(w.asking))], [
       main(t("memory.window.readAgain"), () => learn(w, true), "again"),
       other(t("common.modal.cancel"), () => { w.asking = ""; draw(w); }, "cancel")], "mem-ask-again"),

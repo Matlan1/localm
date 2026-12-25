@@ -53,6 +53,30 @@ test("the reply names what was too long and what was not saved", () => {
     "Saved to memory: a\nNot saved, it has 612 characters and one fact can have at most 500: b...");
 });
 
+test("a long saved text shows its beginning, and the rest at a click", () => {
+  const window = page(null);
+  const row = window.document.createElement("div"), text = "The plan has many parts.\n\n- a part\n".repeat(60).trim();
+  window.addMessageRow(row, "assistant", "ok", { memory: { n: 0, items: [], saved: { text, status: "saved" } } });
+  const note = row.querySelector(".mem-saved"), more = note.querySelector("button");
+  assert.match(note.firstChild.textContent, /^Saved to memory: The plan has many parts\. - a part The plan .*\S\u2026$/);
+  assert.ok(note.firstChild.textContent.length <= 301);
+  assert.equal(more.textContent, "Show all");
+  assert.equal(more.getAttribute("aria-expanded"), "false");
+  more.click();
+  assert.equal(note.firstChild.textContent, "Saved to memory: " + text);
+  assert.equal(more.textContent, "Show less");
+  assert.equal(more.getAttribute("aria-expanded"), "true");
+  more.click();
+  assert.equal(more.textContent, "Show all");
+  assert.ok(note.firstChild.textContent.length <= 301);
+});
+
+test("the message that pops up holds only the beginning of a long saved text", async () => {
+  const { said } = await answered({ text: "The plan has many parts. ".repeat(60).trim(), status: "saved" });
+  assert.match(said, /^Saved to memory: The plan has /);
+  assert.ok(said.length < 340 && said.includes("\u2026"));
+});
+
 async function answered(saved) {
   const { window } = loadApp({ fetchImpl: async (url) => ({ ok: true, status: 200, text: async () => "",
     json: async () => ({}), headers: { get: (name) => name === "X-Localm-Memory" && String(url).includes("/v1/chat/completions")
