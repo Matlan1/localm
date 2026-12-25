@@ -29,7 +29,7 @@ import localm.plugins.gui.web as _web
 from localm.inference.http_server import _require_auth
 from localm.streaming_response import StreamingResponse
 
-MAX_SOURCES = 64
+MAX_SOURCES = 256
 QUIET_S = 0.1
 LOOK_S = 1.0
 _SOURCE = re.compile(r"live|(coder|job):([A-Za-z0-9_-]{1,64}):([0-9]{1,15}|replay)")

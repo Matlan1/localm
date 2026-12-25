@@ -79,7 +79,7 @@ def test_an_unknown_source_is_refused(app, source):  # noqa: F811
 
 def test_the_number_of_sources_is_bounded(app):  # noqa: F811
     with TestClient(app) as client:
-        ask = {"s": ["live"] * 65, "hold": "0"}
+        ask = {"s": ["live"] * 257, "hold": "0"}
         assert client.get("/api/watch", params=ask).status_code == 422
 
 
