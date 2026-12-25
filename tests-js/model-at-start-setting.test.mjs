@@ -85,10 +85,11 @@ test("Thinking is a choice in words", async () => {
   assert.deepEqual(p.patches, [{ thinking: "off" }, { thinking: "auto" }]);
 });
 
-test("a text that is as short as it gets has no More", async () => {
+test("a text that is as short as it gets has no More, a longer one has it", async () => {
   const p = await page();
+  assert.equal(p.row("thinking").querySelector(".setting-help-more"), null);
+  assert.ok(p.row("start_model").querySelector(".setting-help-more"));
   for (const key of ["start_model", "thinking"]) {
-    assert.equal(p.row(key).querySelector(".setting-help-more"), null);
     assert.equal(p.pick(key).classList.contains("auto-detected"), false, "drawn like the other choices of Basic");
   }
 });
