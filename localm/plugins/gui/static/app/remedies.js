@@ -20,6 +20,7 @@ import { currentLanguage, hasKey, t } from "./i18n.js";
 export const REMEDIES = {
   "gaps": {
     "backend": "(?:amd-rocm|vulkan|cuda|hip|sycl|metal|cpu|auto)",
+    "system": "\\w{1,20}",
     "tag": "(?:latest|default|b\\d{3,7})",
     "plugin": "[a-z][a-z0-9_-]*",
     "spec": "[\\w.-]+/[\\w./@:-]*\\w",
@@ -283,11 +284,11 @@ export const REMEDIES = {
     { "to": "said.packageBroken", "says": [
       "the package {name} is not complete ({any}), so it cannot be replaced safely"] },
     { "to": "said.driverMissing", "says": [
-      "There is an {any} card in this PC, but Windows has no working driver for it. Install its driver and start LocaLM again, then LocaLM can use the card"] },
+      "There is an {any} card in this PC, but {system} has no working driver for it. Install its driver and start LocaLM again, then LocaLM can use the card"] },
     { "to": "said.driverRestart", "says": [
       "There is an {any} card in this PC, but Windows uses its driver only after a restart. Restart the PC, then LocaLM can use the card"] },
     { "to": "said.runtimeNoDriver", "says": [
-      "kept the {backend} runtime {name}: Windows has no working driver for its graphics card"] },
+      "kept the {backend} runtime {name}: {system} has no working driver for its graphics card"] },
     { "to": "said.runtimeCardAway", "says": [
       "kept the {backend} runtime {name}: no graphics card it can use is in this PC now"] },
     { "to": "said.netNoDownload", "says": [
