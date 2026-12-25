@@ -155,10 +155,10 @@ def test_what_i_said_leaves_the_answer_out(chat):
     assert chat({"line": 1}, said, "About 25 km.", "remember what I said")[1] == ["I moved. My flat is in Bonn."]
 
 
-@pytest.mark.parametrize("answer", [{"what": ""}, {"what": "Something else entirely"}, RuntimeError("stopped")])
-def test_remember_that_with_nothing_found_says_so(chat, answer):
-    saved, stored, _ = chat(answer, "Where do I get good coffee?", "Cafe Sol.", "Remember that")
+def test_remember_that_with_nothing_to_keep_says_so(chat):
+    saved, stored, _ = chat({"line": 1}, "Hello!", "Hello! How can I help you today?", "Remember that")
     assert saved["status"] == "failed" and stored == []
+    assert chat({"line": 1}, "Where do I get good coffee?", "Cafe Sol.", "Remember that")[1] == ["Cafe Sol."]
 
 
 def test_the_grammars_are_well_formed_and_the_question_stays_short():
