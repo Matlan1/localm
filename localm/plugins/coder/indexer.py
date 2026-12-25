@@ -539,7 +539,7 @@ def _real_local(path: str, root: str) -> Optional[str]:
     anything follows it. None when one leads in a circle, to a network path or to a
     mapped network drive, other than the one the project at *root* is on."""
     from .data_guard import _MAX_LINK_HOPS, _first_link_target, _is_network_path
-    own = os.path.splitdrive(os.path.abspath(root))[0].lower()
+    own = os.path.splitdrive(os.path.abspath(root))[0].lower() or None      # None: a system without drives
     for _hop in range(_MAX_LINK_HOPS):
         path = os.path.abspath(path)
         if _is_network_path(path) and os.path.splitdrive(path)[0].lower() != own:
