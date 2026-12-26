@@ -13,7 +13,6 @@ import pytest
 
 from localm.plugins.coder import left_behind, marks, own_run, predone_checks, session_tests, testcalls, testresults, testrunners, uses
 from localm.plugins.coder.languages import queries
-from localm.plugins.coder.outline import outline_source
 
 LONG = 400_000
 
@@ -80,10 +79,6 @@ def _gives(key: str):
     return _text(lambda text: re.search(pattern, text, re.MULTILINE))
 
 
-def _outline(ending: str):
-    return _text(lambda text: outline_source("\n".join(text[at:at + 399] for at in range(0, LONG, 399)), ending))
-
-
 @pytest.mark.parametrize("read, part", [
     pytest.param(read, part, id=f"{name.replace(' ', '_')}-{n}") for name, read, parts in (
         ("bare_xml", BARE_XML, ("<!--", "<!--a--")), ("bare_gradle", BARE_GRADLE, ("/*a", '"\\"', "'\"", "//")),
@@ -100,7 +95,7 @@ def _outline(ending: str):
         ("cpp", _lines(".cpp", "asserts"), ("assert",)), ("rust", _lines(".rs", "asserts"), ("assert",)),
         ("rust off", _lines(".rs", "switches_off"), ("#[cfg_attr(",)), ("java off", _lines(".java", "switches_off"), ("@a(",)),
         ("cs off", _lines(".cs", "switches_off"), ("[",)), ("js off", _lines(".js", "switches_off"), ("it(",)),
-        ("rust outline", _outline(".rs"), (" impl a ",)), ("cs gives", _gives("csharp"), ("class a(", "class a" + "a" * 3000)),
+        ("cs gives", _gives("csharp"), ("class a(", "class a" + "a" * 3000)),
         ("js gives", _gives("javascript"), ("const{foo}", "module.exports={")), ("php gives", _gives("php"), ("public ",)),
         ("python gives", _gives("python"), ("foo, ", "self.foo:")),
     ) for n, part in enumerate(parts)])
@@ -198,6 +193,24 @@ def test_the_outline_of_rust_still_names_an_impl():
     assert [pattern.match(line)[2] for line in ("impl<T> Shape for Circle<T> {", "  impl Square", "unsafe impl Send for A {  ")] == [
         "Shape for Circle<T>", "Square", "Send for A"]
     assert not pattern.match("impl A { fn b() }")
+    line = " impl " * 65 + "{ x"
+    for lines, most in ((1, 0.05), (1_000, 1)):
+        quick(lambda: [pattern.match(line) for _ in range(lines)], most)
+
+
+@pytest.mark.parametrize("key, before, parts", [
+    ("csharp", r"\b(?:class|record|struct)\s+\w+[^{;(]{0,200}\([^)]{0,2000}\bfoo\s*[,):=]",
+     "record User(|int id, |string foo|foo|)| {}|;|{|// class of |record in the table\n|/* struct with (|: B(|, |\n| = f(|class A|<T>|("),
+    ("javascript", r"\b(?:const|let|var)\s*[\[{][^=]{0,500}\bfoo\b[^=]{0,500}[\]}]\s*=|\bmodule\.exports\s*=\s*\{[^}]{0,2000}\bfoo\s*[:,}]",
+     "const {|let [|foo|, |a|}| =|]|// const {\n|// const \n|module.exports = {|module.exports =|: |f(|;|\n"),
+    ("php", r"\b(?:public|private|protected|readonly)\b[^;(){}]*\$foo\b", "public |private |readonly |int |$foo|, |// public\n|;|(|)|{|\n|$fo"),
+])
+def test_what_gives_a_name_is_what_it_was(key, before, parts):
+    now, was, seen = re.compile(queries.QUERIES[key].gives.replace("@", "foo"), re.MULTILINE), re.compile(before, re.MULTILINE), 0
+    for text in _mixtures(parts):
+        assert bool(now.search(text)) == bool(was.search(text)), repr(text)
+        seen += bool(was.search(text))
+    assert seen > 100
 
 
 POM = """<project><!-- <parent><artifactId>no</artifactId></parent> -->
@@ -223,7 +236,7 @@ def test_a_normal_pom_is_read_as_before(tmp_path):
 
 def test_a_normal_project_of_net_is_read_as_before(tmp_path):
     (tmp_path / "obj").mkdir()
-    # A real assets file is often longer than the 400,000 characters that are read of a project's own files.
+    # Longer than 400,000 characters.
     (tmp_path / "obj" / "project.assets.json").write_text('{"x": "' + "a" * LONG + '", "Here": {"version": "[1.2.0, )"}}', encoding="utf-8")
     project = tmp_path / "a.csproj"
     said = '<Project><!-- <PackageReference Include="No" /> --><ItemGroup Condition="a"><PackageReference Include="Either" /></ItemGroup>{}</Project>'
