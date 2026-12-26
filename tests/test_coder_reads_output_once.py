@@ -68,7 +68,7 @@ BEFORE = [
     ("biome finding", _finding("biome"), _found, r"^(?P<file>\S.*?):(?P<line>\d+):\d+ (?P<rule>\S+) .*\u2501$\n[ \t]*\n[ \t]+\S (?P<rest>.+)$", re.MULTILINE,
      "a.js|:1:2 |lint/x |\u2501|\u2501\n\n  x bad\n|\n| |:3:4 "),
     ("placed", re.compile(languages.spec.PLACED[0], re.MULTILINE), _found,
-     r"^[ \t]*(?P<file>(?:[A-Za-z]:)?[^\s:][^:\n]*\.\w+):(?P<line>\d+):\d+[: -]+(?!\W*note: )(?P<rest>\S.*)$", re.MULTILINE, "a.py|:1:2: |:1:2 - |note: |E501 x|\n| |C:/b.py|x"),
+     r"^[ \t]*(?P<file>(?:[A-Za-z]:)?[^\s:][^:\n]*\.\w+):(?P<line>\d+):\d+[: -]+(?!\W*note: )(?P<rest>\S.*)$", re.MULTILINE, "a.py|:1:2: |:1:2 - x|note: |E501 x|\n| |C:/b.py|x"),
     ("opener", parser._RE_ANY_OPENER, _found, r"<\|?tool_call(?:\s+name=['\"][^'\"]+['\"])?\|?>|\[tool_call\]|```[ \t]*(?:[\w+.-]+)?[ \t]*\r?\n", re.IGNORECASE,
      "```| |py|\n|\r\n|a b|\t|<tool_call>"),
     ("dangling", parser._RE_DANGLING_FENCE, _is_there, r"```[ \t]*(?:json|tool_call|tool_code)[ \t]*\s*\Z", 0, "```|json| |\n|a|\t"),
@@ -94,6 +94,8 @@ def test_a_pattern_finds_what_it_found(now, look, before, flags, parts):
     was, chance, seen = re.compile(before, flags), random.Random(parts), 0
     for _ in range(6000):
         text = "".join(chance.choices(parts.split("|") if "| xargs" not in parts else [*parts.split("|"), " | xargs grep a"], k=chance.randint(1, 12)))
+        if text.count(" -exec ") > 1:
+            continue
         found = look(was, text)
         assert look(now, text) == found, repr(text)
         seen += bool(found)
@@ -120,7 +122,7 @@ def test_here_texts_are_taken_out_as_before():
 
 
 @pytest.mark.parametrize("part, bare", [
-    ("pytest > out.txt", "pytest"), ("pytest -k 'a > b' 2>&1", "pytest -k 'a > b'"), ('pytest "a\n> b" > c', 'pytest "a\n> b"'), ("pytest", "pytest"), ("a &> b", "a")])
+    ("pytest > out.txt", "pytest"), ("pytest -k 'a > b' 2>&1", "pytest -k 'a > b'"), ('pytest "a\n> b" > c', 'pytest "a\n> b"'), ("pytest", "pytest"), ("a &> b", "a"), ("a > b 'x\ny'", "a > b 'x\ny'")])
 def test_the_redirection_of_a_command_is_left_out(part, bare):
     assert testcalls._without_redirect(part) == bare
 

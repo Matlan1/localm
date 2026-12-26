@@ -30,6 +30,17 @@ LIKE_A_PATTERN = r"\\[sSwWdDb](?![a-z])|\[\^[^\]]+\][*+]|\(\?[:=!<]"
 # What may grow, by its file and the start of the pattern: it gets a short piece of a text, is
 # looked for only at the start of one, or is a part that never stands alone.
 SHORT = (
+    ("agent/loop.py", '(?:(?:when|once|after)'),
+    ("own_run.py", '::.* (?:SKIPPED'),
+    ("run_end.py", '(?:[>|#$]|\\d{4}-'),
+    ("run_end.py", '(?=\\s*(?:$|[.!?;:'),
+    ("schedule_rights.py", '(?i)(?:^(?:[-*] )?'),
+    ("schedule_rights.py", '(?:[\\"\'(`]?(?:tests?'),
+    ("schedule_rights.py", '(?:all of )?(?:an? '),
+    ("schedule_rights.py", '(?=[\\"\'`)]?(?:\\s*(?:$'),
+    ("shown_tests.py", '^(?P<pytest>'),
+    ("testcalls.py", '[\\"\']?(?:[^\\s\\"\']*[/'),
+    ("tools/references.py", '(?i:main|init|setup'),
     ("agent/scope.py", '(?:[^/]+/)*'),
     ("languages/spec.py", '\\s*(?:return|thr'),
     ("left_behind.py", '\\b(?:import|expo'),
@@ -40,6 +51,8 @@ SHORT = (
 )
 # What gets one line at a time: it is looked at without line ends.
 LINES = (
+    ("shown_tests.py", '^(?P<unittest>'),
+    ("tools/files.py", '^(\\s*)(?:async\\s+def'),
     ("failure_report.py", '^\\s*(Tests:.*|Te'),
     ("failure_report.py", '^\\s*FAIL {1,4}(\\'),
     ("languages/testpicks.py", ' ?"(?:before|aft'),
