@@ -974,6 +974,12 @@ class _ContextMixin:
         @property
         def disabled_tools(self) -> frozenset: ...
 
+        @property
+        def hidden_tools(self) -> frozenset: ...
+
+        @property
+        def refused_tools(self) -> frozenset: ...
+
         def _always_denied(self) -> list[str]: ...
 
         def _say_progress(self, text: str) -> None: ...
@@ -2671,7 +2677,7 @@ ws     ::= [ \t\n\r]*
             if forced:
                 return self._forced_call_grammar(), None
             fmt = self.tool_format
-            names = sorted(set(_agent.TOOL_REGISTRY) - self.disabled_tools)
+            names = sorted(set(_agent.TOOL_REGISTRY) - self.hidden_tools)
             tools = self._callable_tools() if fmt.lazy_reads_tools else ()
             if fmt.lazy_reads_tools:
                 names = [t.name for t in tools]
@@ -2688,7 +2694,7 @@ ws     ::= [ \t\n\r]*
         always-denied tools and those in *but_not*."""
         from localm.inference.tool_calling import Tool
         from .tooldefs import _build_openai_tool_defs
-        skip = (self.disabled_tools | frozenset(self._always_denied()) | frozenset(but_not))
+        skip = (self.hidden_tools | frozenset(self._always_denied()) | frozenset(but_not))
         return [Tool(name=f["name"], description="", parameters=f["parameters"])
                 for f in (d["function"] for d in _build_openai_tool_defs())
                 if f["name"] not in skip]
@@ -2960,7 +2966,7 @@ ws     ::= [ \t\n\r]*
             answer = None
         if answer:
             return answer, []
-        names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
+        names = set(_agent.TOOL_REGISTRY) - self.hidden_tools
         forced = ("grammar" in kw
                   and self.tool_format.name == tf.TOOL_FORMAT_QWEN3_CODER_XML)
         calls = [c for c in parse_tool_calls(said, tool_names=names,
@@ -2994,7 +3000,7 @@ ws     ::= [ \t\n\r]*
         from ..parser import calls_standing_in
         calls, unread = calls_standing_in(
             _without_tool_docs(str(text or "")),
-            set(_agent.TOOL_REGISTRY) - self.disabled_tools, self._call_schemas())
+            set(_agent.TOOL_REGISTRY) - self.hidden_tools, self._call_schemas())
         self._foreign_unread |= unread
         for call in calls:
             known = self._foreign_calls.setdefault(call.name, [])
@@ -3059,7 +3065,8 @@ ws     ::= [ \t\n\r]*
         from ..prompts import build_system_prompt
         own, _unread = calls_standing_in(str(build_system_prompt(
             self.cwd, agent_name=self.name,
-            disabled_tools=self.disabled_tools | self._foreign_tools())), {call.name}, schemas)
+            disabled_tools=self.disabled_tools | self._foreign_tools(),
+            refused_tools=self.refused_tools)), {call.name}, schemas)
         documented = [_comparable_args(c) for c in own]
         if any(_comparable_args(c) not in documented for c in same):
             return _QUOTED
@@ -3271,7 +3278,7 @@ ws     ::= [ \t\n\r]*
 
         # The same name-gate parse_tool_calls uses, so the fenced calls the live
         # hider hides are exactly the set parse_tool_calls will later execute.
-        tool_names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
+        tool_names = set(_agent.TOOL_REGISTRY) - self.hidden_tools
         schemas = self._call_schemas()
 
         raw_stream = self.backend.chat_stream(
@@ -3480,7 +3487,7 @@ ws     ::= [ \t\n\r]*
                     self._note_dropped_grammar()
                     self._note_lone_reasoning(list(self._stream_hiding_tool_calls(
                         iter([result]),
-                        tool_names=set(_agent.TOOL_REGISTRY) - self.disabled_tools,
+                        tool_names=set(_agent.TOOL_REGISTRY) - self.hidden_tools,
                         schemas=self._call_schemas())))
                     self._record_prompt_usage(messages)
                     self._accumulate_usage()
@@ -3600,7 +3607,7 @@ ws     ::= [ \t\n\r]*
                 for k in ("temperature", "top_p", "top_k", "max_tokens")
                 if k in explicit and k in self.gen_kwargs}
         tools = [d for d in _build_openai_tool_defs()
-                 if d["function"]["name"] not in self.disabled_tools]
+                 if d["function"]["name"] not in self.hidden_tools]
         offered = {d["function"]["name"] for d in self._native_tool_defs()}
         record.project_notes = ""
         if self._notes_apart():

@@ -216,6 +216,14 @@ class _SessionMixin:
         @property
         def tool_format(self) -> Any: ...
 
+        @property
+        def hidden_tools(self) -> frozenset: ...
+
+        @property
+        def refused_tools(self) -> frozenset: ...
+
+        def rights_text(self) -> Optional[str]: ...
+
     def _keeps_something(self) -> bool:
         """Whether something of the conversation outlives :meth:`reset`: the task list, or
         a background job whose output can still be read."""
@@ -311,6 +319,8 @@ class _SessionMixin:
                 d for d in (self._mcp_docs, self._plugin_docs, self._skill_docs) if d
             ]),
             disabled_tools=self.disabled_tools,
+            refused_tools=self.refused_tools,
+            rights=self.rights_text(),
             untrusted_provenance=self._untrusted_provenance,
             custom_instructions=self._custom_instructions,
             role_brief=self._role_brief(),
@@ -883,7 +893,7 @@ class _SessionMixin:
         # json/bare-JSON call shapes are recognised here as they were when the
         # model called them. Computed once, not per message: neither operand
         # changes while this method runs.
-        tool_names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
+        tool_names = set(_agent.TOOL_REGISTRY) - self.hidden_tools
         schemas = self._call_schemas()
 
         # The transcript strips every recognised tool-call shape with the

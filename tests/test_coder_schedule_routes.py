@@ -64,6 +64,19 @@ def test_the_card_reads_turns_and_removes_the_job(app, tmp_path, mode, stored): 
         assert JobStore().list() == []
 
 
+def test_only_who_may_run_programs_lets_the_job_run_them(app, tmp_path):  # noqa: F811
+    from localm.auth import _hash_key
+    limited, full = _key(["coder", "jobs"]), _key(["coder:full", "jobs"], privileged=True)
+    with TestClient(app) as client:
+        for number, (key, status, programs) in enumerate([(limited, 403, False), (full, 200, True), (OWNER, 200, True)]):
+            (tmp_path / str(number)).mkdir()
+            owner = None if key is OWNER else _hash_key(key["Authorization"].split()[1])
+            _s, url = _session(app, tmp_path / str(number), principal=owner)
+            r = client.post(f"{url}/programs", headers=key)
+            card = client.get(url, headers=key).json()
+            assert (r.status_code, card["programs"], card["on"]) == (status, programs, False)
+
+
 def test_a_job_only_in_memory_ends_with_its_session(app, tmp_path):  # noqa: F811
     with TestClient(app):
         session, _url = _session(app, tmp_path, "privacy")

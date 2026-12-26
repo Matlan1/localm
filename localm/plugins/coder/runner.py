@@ -63,7 +63,7 @@ class TaskResult:
     ``"repository-programs"`` (git would start programs the repository names),
     ``"localm-data"`` (it reaches localm's own data, which needs an approval)
     or ``"localm-restricted"`` (a restricted session, refused that data);
-    ``"untrusted-content"`` too. A denied call that later
+    ``"untrusted-content"`` and ``"no-right"`` (a restricted run) too. A denied call that later
     ran with identical arguments is not listed. A sub-agent's denied calls
     are listed with their tool name prefixed ``sub-agent:``."""
     success: bool
@@ -99,6 +99,7 @@ _DENIED_REASONS = {
     "localm-data": ("the call reaches LocaLM's own data and needs an approval "
                     "an unattended run cannot give"),
     "localm-restricted": "a restricted session may not touch LocaLM's own data",
+    "no-right": "this run has no right to it",
 }
 
 

@@ -54,6 +54,7 @@ from .constants import (
     _AMOUNT_WORDS, _EXPLAINING_VERBS, _OUTCOME_WORDS, _SUBJECT_LINKS, _SUBJECT_WORDS,
 )
 from .planmode import INTERACTION_TOOLS
+from .rights import NO_RIGHT
 from localm.textguard import compose, compose_join, strip_provenance_tags
 
 
@@ -1075,6 +1076,17 @@ class _LoopMixin:
         def disabled_tools(self) -> frozenset: ...
 
         @property
+        def hidden_tools(self) -> frozenset: ...
+
+        def barred(self, request: str, changed: list, written: list, denied: bool = False) -> tuple[str, ...]: ...
+
+        def make_nothing_up(self) -> str: ...
+
+        def _refused_rights(self) -> list: ...
+
+        def _orders_what_it_may_not(self, request: str) -> bool: ...
+
+        @property
         def run_nothing(self) -> bool: ...
 
         def says_no(self) -> str: ...
@@ -1634,7 +1646,7 @@ class _LoopMixin:
                 # ---- parse tool calls ------------------------------------
                 # Pass the known tool names so the name-gated formats (bare JSON
                 # and json / bare fences) are recognised.
-                tool_names = set(TOOL_REGISTRY) - self.disabled_tools
+                tool_names = set(TOOL_REGISTRY) - self.hidden_tools
                 response, parsed_calls, invented = self._read_reply_calls(
                     response, tool_names)
                 calls, duplicate_calls = _dedupe_calls(parsed_calls)
@@ -2090,7 +2102,7 @@ class _LoopMixin:
             logger.warning("closing summary of a run that used its turns failed: %r", e)
             reply = ""
         reply = self._without_lone_reasoning(reply) if isinstance(reply, str) else ""
-        tool_names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
+        tool_names = set(_agent.TOOL_REGISTRY) - self.hidden_tools
         _calls, text, _malformed = strip_tool_calls(reply, tool_names=tool_names,
                                                     schemas=self._call_schemas())
         text = text.strip()
@@ -2872,7 +2884,7 @@ class _LoopMixin:
         loop, ``(True, text)`` to end it with that final response."""
         # Live attribute lookup, so a patched agent.TOOL_REGISTRY is honoured;
         # disabled_tools can differ per agent.
-        tool_names = set(_agent.TOOL_REGISTRY) - self.disabled_tools
+        tool_names = set(_agent.TOOL_REGISTRY) - self.hidden_tools
         response = self._without_lone_reasoning(response)
         if st.verify_answer and (not response.strip()
                                  or _RE_NO_TOOL_NEEDED.fullmatch(response.strip())):
@@ -2948,7 +2960,7 @@ class _LoopMixin:
                 from ..verify import command_text
                 how = (f"run `{command_text(self.verify_cmd)}` (via run_shell, "
                        "or run_tests if it is the project's test command)")
-            elif "run_tests" in self._always_denied():
+            elif self.restricted or "run_tests" in self._always_denied():
                 how = "re-read the changed files to check for mistakes"
             else:
                 how = ("run run_tests if this project has a test suite, otherwise "
@@ -3329,6 +3341,7 @@ class _LoopMixin:
         if self._change_still_owed(request, st) and not _asks_a_question(response):
             escalated = st.nocall_escalation and not self._used_tools_this_task(st)
             if (st.code_nudged and not st.code_forced and turns_left
+                    and (not self.run_nothing or _has_file_code_block(response))
                     and "```" in response and self._arm_forced_call()):
                 # It shows the change again instead of making it.
                 st.code_forced = True
@@ -3358,7 +3371,7 @@ class _LoopMixin:
                           "was written or edited in this task, so nothing on disk "
                           "changed. If the code belongs in the project, write it now "
                           "with a tool call: write_file for a new file or a complete "
-                          "rewrite, edit_file to change part of a file.")
+                          "rewrite, edit_file to change part of a file." + self.make_nothing_up())
                 info = "the reply showed code but wrote no file - asking the agent to write it"
             else:
                 self._audit.notice("change_not_made",
@@ -3367,7 +3380,7 @@ class _LoopMixin:
                           "project, but nothing has been written in this task, so "
                           "nothing on disk changed. Make the change now with a tool "
                           "call: write_file for a new file or a complete rewrite, "
-                          "edit_file to change part of a file.")
+                          "edit_file to change part of a file." + self.make_nothing_up())
                 info = "the request asked for a change and nothing was written - asking the agent to make it"
             self._add_assistant(response)
             self._add_user(prompt)
@@ -3423,7 +3436,8 @@ class _LoopMixin:
         in plan mode, and nothing that can write has run this task: no write
         the tracker saw, no unverified changed file, no patch-mode capture, no
         call :func:`_may_write_files` counts as a possible write, no dry-run
-        session (its writes are shown, never made), no call the user refused
+        session (its writes are shown, never made), nothing the run needed and may not do
+        (rights.py), no call the user refused
         at an approval prompt (their answer stands) and no scheduled job set up
         whose task names every file the request names (it does the work at its times)."""
         if self.plan_mode:
@@ -3436,6 +3450,7 @@ class _LoopMixin:
                     or self.dry_run or st.possible_write
                     or bool(self._unverified_writes)
                     or self._user_declines > st.declines_at_start
+                    or bool(self._refused_rights()) or self._orders_what_it_may_not(request)
                     or self._scheduled_instead(request, st))
 
     def _jobs_set_up(self) -> list:
@@ -3454,7 +3469,7 @@ class _LoopMixin:
         it, so the ``[no tool needed]`` escape does not."""
         if self._used_tools_this_task(st) or not demands_action(request):
             return False
-        return orders_a_tool(request, set(_agent.TOOL_REGISTRY) - self.disabled_tools)
+        return orders_a_tool(request, set(_agent.TOOL_REGISTRY) - self.hidden_tools)
 
     def _tool_as_command(self, text: str, request: str, st, tool_names: set) -> bool:
         """True, for a reply with no call, when *request* asks for an action and
@@ -3612,6 +3627,7 @@ class _LoopMixin:
                    ' If this genuinely needs no tool at all, begin your reply '
                    'with "[no tool needed]" and answer in plain text, and I will '
                    "accept that as your answer.")
+                + self.make_nothing_up()
             )
             if interactive:
                 print_info("(no tool call: re-prompting with the tool-call format)")
@@ -3723,7 +3739,7 @@ class _LoopMixin:
         changed, red = tests.changed(), []
         denied = dict.fromkeys(
             name for name, key, reason in self._denied_unconfirmed
-            if not (reason == "lenient" and getattr(st, "quoted_calls", False))
+            if reason != NO_RIGHT and not (reason == "lenient" and getattr(st, "quoted_calls", False))
             and not (denied_test(name, key, self.cwd) and (changed or st.possible_write)))
         for run in tests.open_reds():
             said, tested = run.label(), run.names or run.failing
@@ -3752,6 +3768,7 @@ class _LoopMixin:
                                  or answer == "empty" and st.spoke))
         left = [p for p in self._open_edits() if p.sure and p.key not in self._not_needed]
         later = tests.moved(st.checked_at, code=True) if (not_built := getattr(st, "not_built", "")) else []
+        written = [f["path"] for f in self._files_changed_this_task(st)]
         return Facts(self._broke_off, self._user_stopped, ", ".join(denied),
                      tuple(dict.fromkeys(red)),
                      tuple(sorted(tests.deleted() - set(self.created_and_deleted_files()))),
@@ -3765,7 +3782,7 @@ class _LoopMixin:
                      in_short(left), any(map(self._was_asked, left)), unnamed=tests.unnamed, touched=tests.touched(),
                      named=in_short([p for p in self._old_names(NAMES).places if p.key not in self._not_needed]),
                      no_job=self.schedules.missing() if getattr(st, "job_asked", False) and not st.nocall_declined else "",
-                     by_check=by_check,
+                     by_check=by_check, barred=self.barred(request, changed, written, bool(denied)),
                      unneeded=tuple(self.schedules.leftovers(self)) if self.schedules else (),
                      not_built="" if later else not_built, not_checked=(*getattr(st, "not_checked", ()), *(
                          [f"{' and '.join(st.built_by)} did not check the last changes in {', '.join(later[:3])}, and before them the code did not compile"] if later else ())))
@@ -5070,7 +5087,8 @@ class _LoopMixin:
 
         A result that :func:`provenance.taints_session` names sets
         ``_untrusted_in_context`` on this agent and every agent above it, which
-        re-arms confirmation until each one's next user message.
+        re-arms confirmation until each one's next user message. The answer to a call of a
+        tool this run may not use (``refused_tools``) is LocaLM's own text and does neither.
 
         Results from untrusted (network / MCP) tools are re-framed as
         data-not-instructions with a hardened boundary (provenance.py); trusted
@@ -5082,8 +5100,9 @@ class _LoopMixin:
         from ..provenance import build_result_block, is_untrusted_tool, reads_network, taints_session
         if id(call) not in self._answered_with_example:
             self._note_foreign_text(result.output)
-        taints = taints_session(call.name, TOOL_REGISTRY.get(call.name), result)
-        if taints or (result.outcome not in (NOT_RUN, DECLINED) and reads_network(call.name, call.args)):
+        refused = call.name in getattr(self, "refused_tools", ())
+        taints = not refused and taints_session(call.name, TOOL_REGISTRY.get(call.name), result)
+        if taints or (not refused and result.outcome not in (NOT_RUN, DECLINED) and reads_network(call.name, call.args)):
             agent = self
             while agent is not None:
                 agent._untrusted_in_context = taints or agent._untrusted_in_context
@@ -5092,7 +5111,7 @@ class _LoopMixin:
         if not getattr(self, "_untrusted_provenance", True):
             block = result.to_xml(call.name)
         else:
-            untrusted = is_untrusted_tool(call.name, TOOL_REGISTRY.get(call.name), result)
+            untrusted = not refused and is_untrusted_tool(call.name, TOOL_REGISTRY.get(call.name), result)
             block = build_result_block(call.name, result, untrusted)
         record = self.__dict__.get("_provider_rec")
         if record is not None:

@@ -1473,7 +1473,7 @@ class CoderSession:
         # agent package. Imported locally because sessions.py reaches into the
         # agent package lazily, at the point of use.
         import localm.plugins.coder.agent as _agent
-        tool_names = set(_agent.TOOL_REGISTRY) - self.agent.disabled_tools
+        tool_names = set(_agent.TOOL_REGISTRY) - self.agent.hidden_tools
         from .kept_page import played
         shown = played(data.get("page"))
         if not shown:

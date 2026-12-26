@@ -4162,12 +4162,14 @@ export function buildScheduleCard(s, ev) {
   const state = el("span", "sched-state");
   state.setAttribute("aria-live", "polite");
   const task = el("div", "sched-task");
+  const needs = el("div", "modal-warn sched-needs");
   const problem = el("div", "modal-warn sched-problem");
   const lines = el("div", "sched-details");
   lines.hidden = true;
   const next = scheduleQuestion(ev.job_id, () => job.folder, readScheduleCards);
   n.facts.append(what, state);
   n.row.insertBefore(task, n.buttons);
+  n.row.insertBefore(needs, n.buttons);
   n.row.insertBefore(problem, n.buttons);
   n.text.append(lines, next.box);
 
@@ -4197,7 +4199,10 @@ export function buildScheduleCard(s, ev) {
     const title = job && (job.gone || job.on || job.ran_at) ? name : t("coder.schedule.title", { name });
     if (n.title.textContent !== title) n.title.textContent = title;
     const buttons = [];
+    needs.hidden = !(there && job.needs_programs);
+    needs.textContent = needs.hidden ? "" : t("coder.schedule.needsPrograms");
     if (there && known) {
+      if (job.needs_programs) buttons.push(["programs", t("coder.schedule.allowPrograms"), (action) => act(action, "POST", undefined, `${url}/programs`)]);
       buttons.push([job.on ? "off" : "on", t(job.on ? "coder.schedule.turnOff" : "coder.schedule.turnOn"),
         (action) => act(action, "POST", { on: !job.on })]);
       if (job.on && !started && job.running === null) buttons.unshift(["run", t("jobs.runNow"), runNow]);
@@ -4250,11 +4255,11 @@ export function buildScheduleCard(s, ev) {
     }
   };
 
-  const act = async (action, method, body) => {
+  const act = async (action, method, body, to) => {
     busy = true;
     sendingNotice(n, action);
     try {
-      job = await ask(method, body);
+      job = await ask(method, body, to);
       draw();
     } catch (e) {
       draw(t("coder.schedule.failed", { error: e.message }));

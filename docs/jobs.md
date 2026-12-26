@@ -123,6 +123,10 @@ files, run commands or send data away. Use `--allow-web` only for a job that nee
 A run in which the project's tests fail is marked `tests fail`. One that did not finish, or was refused a step, is marked
 `error`, and its result names the refused steps.
 
+A job whose task orders a program in plain words ("Run report.py") while the job may not run any is not started, and its result
+says so. When it only turns out during the run that a program is needed, the result says what was not run and which files were
+written without it.
+
 ## Jobs the coder sets up
 
 Ask the [coding agent](coder.md) for something regular, for example "every morning at 9, run the tests and write the result to a
@@ -131,6 +135,7 @@ otherwise](#how-much-the-coder-may-schedule-on-its-own):
 
 - **On the page** a line in the conversation shows when it runs, how its task begins, and whether it may run programs or can cost money.
   **Details** shows the whole task and the folder. Press **Turn on**, or **Remove**. A job that is on also has **Turn off** and **Run now**.
+  When the task starts a program and the job may not run any, the line says so and offers **Allow programs**.
 - **In a terminal** you see the same and are asked once.
 - **On the Jobs page** the job is marked "waits for you".
 
@@ -294,8 +299,9 @@ A create/update body carries:
 
 A job in an answer also has `last_run`, `last_status`, `running` and `when`, its times taken apart (`kind` is `daily`, `weekly`, `monthly`,
 `minutes`, `seconds`, or `other` for a cron expression without a simple sentence). A job the coding agent set up has `by_coder`, `waiting` (empty
-once it was turned on), `session_mode` and `next_run`. Its line on the page uses `/api/coder/sessions/{session}/schedules/{id}`: `GET`, `POST` with
-`{"on": true}` or `false`, and `DELETE`.
+once it was turned on), `session_mode` and `next_run`.
+
+Its line on the page uses `/api/coder/sessions/{session}/schedules/{id}`: `GET`, `POST` with `{"on": true}` or `false`, and `DELETE`. `POST` to its `/programs` lets it run programs; that needs the owner key or `coder:full`.
 
 ### What a key may do
 

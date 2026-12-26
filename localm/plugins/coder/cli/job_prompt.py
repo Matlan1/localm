@@ -160,6 +160,8 @@ def _print_schedule(job: dict) -> None:
     lines.append(("Can run programs." if job["programs"]
                   else "Only reads and changes files in its folder.")
                  + (f" Can cost money: {job['paid']} checks its changes." if job["paid"] else ""))
+    if job["needs_programs"]:
+        lines.append("This task needs to run a program, but the job may not run any. It would not finish.")
     if job["why"]:
         lines.append(_WHY[job["why"]])
     if job["replaces"]:
@@ -171,11 +173,15 @@ def _ask_schedule(schedules, job: dict) -> Optional[dict]:
     """Show *job* and ask whether to turn it on. Returns it as it is then, or None when it is gone."""
     _print_schedule(job)
     leave = "leave it off" if job["stored"] else "do not save it"
+    programs, keys = ("   [p] yes, and let it run programs", "y, p, r") if job["needs_programs"] else ("", "y, r")
     while True:
-        raw = _read(f"  Turn it on?  [y] yes   [Enter] {leave}   [r] remove it: ")
-        if raw in (None, "", "n", "r", "y"):
+        raw = _read(f"  Turn it on?  [y] yes{programs}   [Enter] {leave}   [r] remove it: ")
+        if raw in (None, "", "n", "r", "y") or raw == "p" and programs:
             break
-        print_info("  Answer y, r or Enter.")
+        print_info(f"  Answer {keys} or Enter.")
+    if raw == "p":
+        schedules.allow_programs(job["id"])
+        raw = "y"
     if schedules.get(job["id"]) is None:
         print_info("  This job was removed.")
     elif raw == "r" or (raw != "y" and not job["stored"]):

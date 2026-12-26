@@ -101,7 +101,7 @@ class Facts:
     checks of the project did not look at, each with why.
     *no_job* is not "" when regular work was asked for and nothing is set up: "other" when the
     model turned to the system's scheduler, else "none". *unneeded* names the scripts of the task
-    that the job it set up does not need."""
+    that the job it set up does not need. *barred* says what the task needed and the run may not do."""
     broke_off: str = ""
     stopped: bool = False
     denied: str = ""
@@ -126,6 +126,7 @@ class Facts:
     by_check: tuple[tuple[str, bool, tuple[str, ...]], ...] = ()
     not_built: str = ""
     not_checked: tuple[str, ...] = ()
+    barred: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -156,6 +157,7 @@ class RunEnd:
         facts, said, kept = self.facts, [], []
         if facts.denied:
             kept.append(f"{facts.denied} needed a yes and nobody could give it")
+        kept += facts.barred
         if facts.never_written:
             one = len(facts.never_written) == 1
             kept.append(', '.join(facts.never_written)
@@ -268,7 +270,7 @@ def decide(facts: Facts) -> RunEnd:
     else came of the run; any other run is finished."""
     if facts.stopped:
         end = STOPPED
-    elif facts.broke_off or facts.denied or facts.never_written:
+    elif facts.broke_off or facts.denied or facts.barred or facts.never_written:
         end = NOT_FINISHED
     elif facts.red or facts.cut:
         end = TESTS_FAIL

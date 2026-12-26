@@ -74,6 +74,7 @@ from .constants import (
 from ..left_behind import LeftBehind
 from ..left_open import refused_edits, without_made
 from .planmode import INTERACTION_TOOLS, plan_mode_refusal
+from .rights import NO_RIGHT
 from .run_nothing import refusal as run_nothing_refusal
 from .scope import _leads_to_scope, _scope_pattern
 
@@ -587,6 +588,11 @@ class _ExecutionMixin:
 
         @property
         def disabled_tools(self) -> frozenset: ...
+
+        @property
+        def hidden_tools(self) -> frozenset: ...
+
+        def no_right(self, call) -> tuple[str, bool]: ...
 
         def _emit(self, event_type: str, **data) -> None: ...
 
@@ -1307,8 +1313,12 @@ class _ExecutionMixin:
         # emits. This is the security boundary; the prompt/parse exclusions below
         # only stop the model wasting turns.
         if call.name in self.disabled_tools:
+            said, missed = self.no_right(call)
             result = ToolResult.error(
-                f"'{call.name}' is disabled for this session and was not run.")
+                said or f"'{call.name}' is disabled for this session and was not run.")
+            if missed:
+                with self._denied_lock:
+                    self._denied_unconfirmed.append((call.name, _call_key(call), NO_RIGHT))
             if interactive:
                 print_tool_error(call.name, result.output)
             self._audit_refused(call, "not run: disabled for this session")
@@ -1352,7 +1362,7 @@ class _ExecutionMixin:
             return stopped
 
         if tool_def is None:
-            available = [n for n in TOOL_REGISTRY if n not in self.disabled_tools]
+            available = [n for n in TOOL_REGISTRY if n not in self.hidden_tools]
             result = ToolResult.error(
                 f"Unknown tool '{call.name[:_MAX_SHOWN_NAME]}': no tool has that name, "
                 "so nothing ran. Call one of the available tools by its exact name: "
