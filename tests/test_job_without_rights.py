@@ -98,7 +98,7 @@ def test_a_job_that_did_its_task_stays_ok(tmp_path, monkeypatch, task, replies):
 @pytest.mark.usefixtures("home")
 def test_a_job_that_is_ordered_to_run_a_program_does_not_start(tmp_path, monkeypatch):
     said = ("This job was not started, and nothing was changed: its task needs to run a program, but the job may not run any. "
-            "Allow it to run programs, or change the task.")
+            "Change the task, or have the coder set the job up again with the right to run programs.")
     result, seen = _run(tmp_path / "p", monkeypatch, _TASK, _MADE_UP, _SAYS_DONE)
     assert (result["status"], result["error"], seen) == ("error", said, []) and not (tmp_path / "p" / "report.txt").exists()
     result, seen = _run(tmp_path / "p", monkeypatch, _TASK, _MADE_UP, _SAYS_DONE, allow_shell=True)
@@ -239,6 +239,19 @@ def test_the_person_gives_the_right_and_the_job_stays_off(tmp_path, monkeypatch,
     assert agent.schedules.turn(job.id, True)["programs"] and JobStore().get(job.id).allow_shell
     agent.schedules.remove(job.id)
     assert agent.schedules.allow_programs(job.id) is None
+
+
+@pytest.mark.usefixtures("home")
+def test_the_coder_sets_up_again_what_a_person_made_without_the_right(tmp_path, monkeypatch):
+    own = JobStore().add(Job(name="Mine", task_kind="coder", prompt=_TASK, cwd=str(tmp_path.resolve()), schedule_kind="cron", schedule="0 9 * * *"))
+    agent, job = _set_up(tmp_path, _TASK, monkeypatch)
+    card = agent.schedules.get(job.id)
+    assert job.id != own.id and card["needs_programs"] and card["replaces"] == "Mine" and not card["on"]
+    again, new = agent.schedules.propose(agent, "Report", _TASK, "every day at 09:00", programs=False)
+    assert (again.id, new) == (job.id, False), "asked for once more in the same session"
+    agent.schedules.allow_programs(job.id)
+    agent.schedules.turn(job.id, True)
+    assert {j.id: (j.enabled, j.allow_shell) for j in JobStore().list()} == {own.id: (False, False), job.id: (True, True)}
 
 
 @pytest.mark.parametrize("task, answer, offered, programs", [(_TASK, "p", True, True), (_TASK, "y", True, False), ("Describe the project", "y", False, False)])

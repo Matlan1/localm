@@ -64,7 +64,7 @@ _NO_MODEL = ("No model to run this job. Add one on the Models page, or with "
 
 
 _NOT_STARTED = ("This job was not started, and nothing was changed: its task needs to run a program, but the job "
-                "may not run any. Allow it to run programs, or change the task.")
+                "may not run any. Change the task, or have the coder set the job up again with the right to run programs.")
 
 
 class _Skipped(Exception):

@@ -495,10 +495,11 @@ class Schedules:
         return None, ask
 
     def _check(self, job, jobs: list):
-        """The job that is *job* already, or None. Raises :class:`Refused` at a limit."""
+        """The job that is *job* already, or None. One of another session or of the user that needs programs and may
+        run none is not: the card of *job* offers the right, and *job* takes its place when it is turned on. Raises :class:`Refused` at a limit."""
         everything = [*jobs, *self._unsaved.values()]
         for other in everything:
-            if _same(job, other):
+            if _same(job, other) and (other.id in self._made or not needs_programs(other)):
                 return other
         gone = {j.id for j in self._replaced(job, jobs)}
         if sum(1 for j in everything if j.id in self._made and j.id not in gone) >= PER_SESSION:
