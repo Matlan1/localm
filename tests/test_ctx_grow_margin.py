@@ -40,8 +40,15 @@ def gate(tmp_path, monkeypatch):
     return _backend(tmp_path, per_token=1000)
 
 
-def test_the_margin_is_a_small_part_of_a_card():
-    assert 64 * MIB <= SHIPPED <= 512 * MIB
+@pytest.mark.parametrize("experts, width", [
+    (1, 12288),      # a dense 9B, its feed-forward width
+    (8, 2048),       # a 30B with 8 experts per token
+    (8, 7168),       # the widest: 671B with 8 experts per token
+])
+def test_the_margin_holds_the_scratch_of_the_widest_batch(experts, width):
+    """llama.cpp's scratch for one full batch (2048 tokens of *width* values per expert
+    used, 36 bytes per 32 values) and 56 MiB of kernels and compute graphs."""
+    assert 2048 * experts * width * 36 // 32 + 56 * MIB <= SHIPPED < 256 * MIB
 
 
 @pytest.mark.parametrize("platform, margin", [("linux", MARGIN), ("win32", 0), ("darwin", 0)])

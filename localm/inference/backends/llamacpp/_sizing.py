@@ -69,9 +69,11 @@ HOST_RAM_HEADROOM_BYTES = 2 * 1024 ** 3
 CTX_RAM_MARGIN_BYTES = 256 * 1024 ** 2
 
 # Free VRAM a growing context leaves on Linux for what llama.cpp takes itself
-# while it decodes (scratch buffers, kernels, compute graphs), which no figure of
-# it names. An allocation of these that fails ends the process.
-ENGINE_DECODE_BYTES = 128 * 1024 ** 2
+# while it decodes, which no figure of it names: kernels and compute graphs, and a
+# scratch buffer of 36/32 bytes per value of the widest batch (2048 tokens times
+# the experts used per token times the embedding width). It does not grow with the
+# context. An allocation of these that fails ends the process.
+ENGINE_DECODE_BYTES = 192 * 1024 ** 2
 
 # Compute buffer bytes released below their reserved size from which the growth
 # check logs a WARNING; below it the log line is DEBUG.
