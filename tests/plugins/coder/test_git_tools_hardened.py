@@ -311,8 +311,8 @@ def test_a_users_own_hooks_path_that_is_no_folder_refuses_nothing(tmp_path, monk
     ('[gpg]\n\tprogram = ./sign\n', '"./sign"'),
     ('[filter "x"]\n\tclean =\n', ""),
     ('[includeIf "onbranch:x"]\n\tpath = more\n', '"settings from more"'),
-    (f'[filter "x"]\n\tclean = "cat{" " * 90}; other"\n', '"cat ; other"'),
-    (f'[filter "x"]\n\tclean = {"a" * 99}\n', f'"{"a" * 80}" (cut)'),
+    (f'[filter "x"]\n\tclean = "cat{" " * 90}; other"\n', f'"cat{" " * 90}; other"'),
+    (f'[filter "x"]\n\tclean = {"a" * 99}\n', f'"{"a" * 99}"'),
     ("[core]\n\tfsmonitor = ./x\n\thooksPath = /h\n\tpager = less\n[diff]\n\texternal = ./x\n", ""),
     ("", ""),
 ])

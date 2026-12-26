@@ -156,6 +156,8 @@ test("characters that cannot be seen are written out, in the question and in the
   for (const part of ["k\\u202eid", "why\\u200b"]) assert.ok(c.feedEl.textContent.includes(part), part);
   c.tell({ type: "confirm_resolved", confirm_id: "q", approved: true });
   assert.equal(c.line(), "k\\u202eid: Run lsallowed");
+  const gaps = app().ask("run_shell", { command: "a\u3164\u2800\u115f\ufe00b \u2764\ufe0f" });
+  assert.ok(gaps.textContent.includes("a\\u3164\\u2800\\u115f\\ufe00b \u2764\ufe0f"), gaps.textContent);
 });
 
 test("whatever is cut off at the size it is drawn in can be shown whole, by one button that answers nothing", () => {

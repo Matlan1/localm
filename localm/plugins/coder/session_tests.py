@@ -351,7 +351,10 @@ def test_file_kind(path: str, cwd: Optional[Path] = None) -> Optional[str]:
 
 def _ignored(folder: Path) -> tuple[Optional[bool], set[str]]:
     """Whether git can tell what it ignores below *folder*, None when it did not answer in time, and the paths of that."""
+    from .near_git import far_setting
     from .tools.git import run_git
+    if far_setting(str(folder), look=True):
+        return False, set()
     listed = run_git(("ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory"), folder, timeout=10)
     paths = {path.rstrip("/") for path in str(listed.stdout or "").split("\0")} - {""}
     told = None if listed.timed_out else listed.returncode == 0 and "." not in paths

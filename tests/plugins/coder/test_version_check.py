@@ -139,12 +139,12 @@ def test_compile_commands_flags_keep_only_include_paths_and_macros(tmp_path):
     entry = {"directory": str(tmp_path), "file": "a.cpp", "arguments": [
         "g++", "-I", "inc", "-Ilib", "-isystem", "sys", "-DX=1", "-D", "Y",
         "-fplugin=evil.so", "-include", "boom.h", "-o", "a.o", "-c", "a.cpp"]}
-    flags = versioncheck._entry_flags(entry)
+    flags = versioncheck._entry_flags(entry, tmp_path)
     assert flags == [f"-I{tmp_path / 'inc'}", f"-I{tmp_path / 'lib'}",
                      f"-isystem{tmp_path / 'sys'}", "-DX=1", "-DY"]
     string_entry = {"directory": str(tmp_path), "file": "a.cpp",
                     "command": "g++ -Iinc -DZ=2 -fplugin=evil.so -c a.cpp"}
-    assert versioncheck._entry_flags(string_entry) == [f"-I{tmp_path / 'inc'}", "-DZ=2"]
+    assert versioncheck._entry_flags(string_entry, tmp_path) == [f"-I{tmp_path / 'inc'}", "-DZ=2"]
 
 
 def test_compile_commands_are_found_by_file(tmp_path):
@@ -218,7 +218,7 @@ def test_javac_is_given_a_fixed_file_name_never_the_projects(tmp_path, monkeypat
 def test_network_include_paths_from_compile_commands_are_dropped(tmp_path):
     entry = {"directory": str(tmp_path), "file": "a.cpp", "arguments": [
         "g++", "-I//host/share/inc", "-I", "\\\\host\\share\\inc", "-isystem//h/s", "-Iok"]}
-    assert versioncheck._entry_flags(entry) == [f"-I{tmp_path / 'ok'}"]
+    assert versioncheck._entry_flags(entry, tmp_path) == [f"-I{tmp_path / 'ok'}"]
 
 
 def test_compilers_run_with_the_english_locale(tmp_path, monkeypatch):

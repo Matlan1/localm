@@ -24,7 +24,10 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence, Union
 
+from localm.pathsafe import is_unc_or_device_path
+
 from . import languages
+from .data_guard import local_path
 from .languages.getting import comes_from
 from .testcalls import is_test_command, runs_tests  # noqa: F401
 from .toolchains import LanguageContext, active_context
@@ -95,8 +98,9 @@ def wrapped_tools(root: Path, wrapper: str) -> list[Path]:
     archive = said.get("distributionUrl", "").rsplit("/", 1)[-1]
     variable, folder = ("GRADLE_USER_HOME", ".gradle") if gradle else ("MAVEN_USER_HOME", ".m2")
     base = root if said.get("distributionBase") == "PROJECT" else Path(os.environ.get(variable) or Path.home() / folder)
-    kept, name = base / said.get("distributionPath", "wrapper/dists"), archive.rpartition(".")[0]
-    if not name or len(name) > 200:
+    name = archive.rpartition(".")[0]
+    kept = base / said.get("distributionPath", "wrapper/dists")
+    if not name or len(name) > 200 or any(local_path(str(path), str(base)) is None for path in (kept, kept / name)):
         return []
     names = _address_names(re.sub(r"\\(.)", r"\1", said["distributionUrl"]) if gradle else said["distributionUrl"], gradle, root)
     if gradle:
@@ -194,6 +198,8 @@ def _cache_source(build: Path) -> Optional[str]:
 
 
 def _same_folder(a: str, b: Path) -> bool:
+    if local_path(a, str(b)) is None:
+        return False
     try:
         return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
     except OSError:
@@ -202,7 +208,7 @@ def _same_folder(a: str, b: Path) -> bool:
 
 def _configured(build: Path, cwd: Path) -> bool:
     """True when *build* holds a ``CMakeCache.txt`` whose source folder is *cwd*."""
-    return build.is_dir() and (src := _cache_source(build)) is not None and _same_folder(src, cwd)
+    return local_path(str(build), str(cwd)) is not None and build.is_dir() and (src := _cache_source(build)) is not None and _same_folder(src, cwd)
 
 
 def configured_cmake_dirs(cwd: Path) -> list[Path]:
@@ -253,7 +259,7 @@ def _binary_dir(cwd: Path, name: str, configures: list) -> Optional[Path]:
     ``inherits``), with ``${sourceDir}``, ``${sourceParentDir}``,
     ``${sourceDirName}`` and ``${presetName}`` filled in and a relative path
     taken from *cwd*. None when no preset in the chain sets one or it uses
-    another macro."""
+    another macro or leads to another computer."""
     by_name = {p.get("name"): p for p in configures}
     queue, seen = [name], set()
     while queue:
@@ -269,8 +275,7 @@ def _binary_dir(cwd: Path, name: str, configures: list) -> Optional[Path]:
                 value = value.replace(macro, text)
             if "${" in value or "$env{" in value or "$penv{" in value:
                 return None
-            path = Path(value)
-            return path if path.is_absolute() else cwd / path
+            return cwd / value if local_path(value, str(cwd)) is not None else None
         parents = preset.get("inherits")
         queue += [parents] if isinstance(parents, str) else [
             x for x in parents or [] if isinstance(x, str)]
@@ -497,7 +502,9 @@ def gradle_projects(root: Path) -> Optional[dict[str, str]]:
     folders = {}
     for project in paths:
         project = ":" + project.lstrip(":")
-        folders[project] = project.strip(":").replace(":", "/")
+        folder = folders[project] = project.strip(":").replace(":", "/")
+        if is_unc_or_device_path(folder):
+            return None
     moved = list(re.finditer(
         r"project\s*\(\s*" + _QUOTED + r"\s*\)\s*\.projectDir\s*=\s*"
         r"(?:new\s+)?(?:file|File)\s*\(\s*(?:(?:settingsDir|rootDir|rootProject\.projectDir)"

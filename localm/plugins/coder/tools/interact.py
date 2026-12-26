@@ -130,10 +130,10 @@ def tool_ask_user(cwd: Path, question=None, options=None,
     console = _display.console
     console.print()
     console.print(_display.Panel(
-        _display._sanitized_text(question), title="Question from the agent",
+        _display._sanitized_text(_display.visible(question)), title="Question from the agent",
         border_style="cyan", expand=False))
     for i, opt in enumerate(opts, 1):
-        console.print(f"  [bold]{i}[/bold]. {_display.safe_markup(opt)}")
+        console.print(f"  [bold]{i}[/bold]. {_display.safe_markup(_display.visible(opt))}")
     hint = "number or your own answer" if opts else "your answer"
     raw = _read_answer(_display._sanitized_text(f"  Answer ({hint}): ",
                                                 style="cyan"), _session,
@@ -184,7 +184,7 @@ def _approve_on_terminal(plan: str, session: Any = None) -> tuple[str, str]:
     console = _display.console
     console.print()
     console.print(_display.Panel(
-        _display.Markdown(_display._strip_esc(plan)), title="Proposed plan",
+        _display.Markdown(_display.visible(plan)), title="Proposed plan",
         border_style="cyan"))
     console.print(
         "  [bold]y[/bold] approve   "

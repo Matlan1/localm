@@ -50,6 +50,8 @@ from localm.debuglog import logger
 from localm.textguard import neutralise
 
 from . import languages
+from .data_guard import real_local
+from .near_git import git_folders, text_of
 from .outline import names
 
 
@@ -205,7 +207,7 @@ def _load_gitignore_patterns(root: Path, level: int = logging.DEBUG) -> list[str
     """The patterns of the root's .gitignore. One that cannot be read counts as
     empty, with a line in the log at *level*."""
     try:
-        text = _text_of(os.path.join(root, ".gitignore"), str(root))
+        text = text_of(os.path.join(root, ".gitignore"), str(root))
     except OSError as e:
         logger.log(level, "coder: .gitignore could not be read (%s); the project map "
                    "may list files it names", type(e).__name__)
@@ -394,67 +396,18 @@ def _walk(found: _Found, git: Optional[_Git], level: int = logging.DEBUG, on_pro
                 pass
 
 
-def _real_local(path: str, root: str) -> Optional[str]:
-    """*path* with every link on the way replaced by its target, each read before
-    anything follows it. None when one leads in a circle, to a network path or to a
-    mapped network drive, other than the one the project at *root* is on."""
-    from .data_guard import _MAX_LINK_HOPS, _first_link_target, _is_network_path
-    own = os.path.splitdrive(os.path.abspath(root))[0].lower() or None      # None: a system without drives
-    for _hop in range(_MAX_LINK_HOPS):
-        path = os.path.abspath(path)
-        if _is_network_path(path) and os.path.splitdrive(path)[0].lower() != own:
-            return None
-        target = _first_link_target(path)
-        if target is None:
-            return path
-        path = target
-    return None
-
-
-def _text_of(path: str, root: str) -> str:
-    """The text of the file *path* of the project at *root*, "" when there is none. Raises
-    OSError when it is larger than the coder reads such a file or not on this machine
-    (:func:`_real_local`)."""
-    from .tools.base import _GIT_POINTER_MAX_BYTES     # tools import this module
-    real = _real_local(path, root)
-    if real is None:
-        raise OSError("a link or a path leads to the network")
-    if not os.path.isfile(real):
-        return ""
-    with open(real, "rb") as fh:
-        data = fh.read(_GIT_POINTER_MAX_BYTES + 1)
-    if len(data) > _GIT_POINTER_MAX_BYTES:
-        raise OSError(f"{os.path.basename(path)} is too large")
-    return data.decode("utf-8", "replace")
-
-
-def _git_folders(root: str) -> tuple[str, str]:
-    """The git folder of the project at *root* and the one its worktrees share, the same
-    for an ordinary project. Raises OSError when one is not on this machine
-    (:func:`_real_local`); none is opened then."""
-    dot_git = os.path.join(root, ".git")
-    pointer = _text_of(dot_git, root).strip().removeprefix("gitdir:").strip()
-    folder = _real_local(os.path.join(root, pointer or ".git"), root)
-    if folder is not None:
-        common = _text_of(os.path.join(folder, "commondir"), root).strip()
-        shared = _real_local(os.path.join(folder, common), root)
-        if shared is not None:
-            return folder, shared
-    raise OSError("the git folder is on the network")
-
-
 @contextmanager
 def _own_git_folder(root: str):
     """The environment for a git that lists the files of the project at *root* from a new
     empty git folder of localm's, with the project's index and its ``info/exclude``. git
     then reads no setting, no object and no remote of the project. Raises OSError when the
     project has no git folder on this machine."""
-    folder, common = _git_folders(root)
-    index = _real_local(os.path.join(folder, "index"), root)
+    folder, common = git_folders(os.path.join(root, ".git"), root)
+    index = real_local(os.path.join(folder, "index"), root)
     if index is None:
         raise OSError("the index is on the network")
-    config = _text_of(os.path.join(common, "config"), root)
-    exclude = _text_of(os.path.join(common, "info", "exclude"), root)
+    config = text_of(os.path.join(common, "config"), root)
+    exclude = text_of(os.path.join(common, "info", "exclude"), root)
     sha256 = re.search(r"(?im)^[ \t]*objectformat[ \t]*=[ \t]*\"?sha256", config) is not None
     with tempfile.TemporaryDirectory(prefix="localm-git-", ignore_cleanup_errors=True) as own:
         for name in ("objects", "refs", "info"):
@@ -465,7 +418,7 @@ def _own_git_folder(root: str):
                 ("config", f"[core]\n\trepositoryformatversion = {int(sha256)}\n\tbare = false\n\tignorecase = {any_case}\n"
                            "\tlongpaths = true\n\tprecomposeunicode = true\n"
                            + ("[extensions]\n\tobjectformat = sha256\n" if sha256 else ""))):
-            Path(own, name).write_text(text, encoding="utf-8", newline="\n")
+            Path(own, name).write_text(text, encoding="utf-8", errors="replace", newline="\n")
         env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_") or key.startswith("GIT_CONFIG")}
         yield {**env, "GIT_DIR": own, "GIT_WORK_TREE": root, "GIT_INDEX_FILE": index,
                "GIT_OPTIONAL_LOCKS": "0"}

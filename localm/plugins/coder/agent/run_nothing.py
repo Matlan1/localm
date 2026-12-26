@@ -50,7 +50,7 @@ def refusal(name: str, args: dict, tool_def: Any, cwd: Path, can_ask: bool) -> O
     if name in MAY_RUN and not added:
         if name.startswith("git_") or name in ("dispatch_parallel", "spawn_agent_background"):
             from ..tools.git import git_programs
-            if not git_programs(cwd):
+            if not git_programs(cwd, str(args.get("remote") or "origin") if name == "git_push" else None):
                 return None
             why = "the project names a program that git would start"
         elif name != "schedule_job" or not args.get("programs"):

@@ -17,8 +17,10 @@ import re
 from pathlib import Path
 from typing import IO, Optional
 
+from .. import near_git
+from ..data_guard import real_local
 from .base import (
-    NOTHING, ToolResult, _confine, _partial_on_timeout, _truncate, because, run_subprocess,
+    NOTHING, SubprocessResult, ToolResult, _confine, _partial_on_timeout, _truncate, because, run_subprocess,
 )
 
 _NULL_DEVICE = "NUL" if os.name == "nt" else "/dev/null"
@@ -74,13 +76,15 @@ def repo_runs_programs(cwd: Path) -> bool:
 _UNREAD_SETTINGS = "git settings that could not be read"
 
 
-def git_programs(cwd: Path) -> tuple[str, ...]:
+def git_programs(cwd: Path, push_to: Optional[str] = None) -> tuple[str, ...]:
     """The programs git may start when files of the repository at *cwd* are
-    committed or checked out (shell_guard.commit_programs); one entry saying so
-    when that cannot be told."""
+    committed or checked out (shell_guard.commit_programs), or when it is pushed to the
+    remote *push_to* (shell_guard.push_programs); one entry saying so when that cannot
+    be told."""
     from .. import shell_guard
     try:
-        return tuple(shell_guard.commit_programs(str(cwd)))
+        return tuple(shell_guard.commit_programs(str(cwd)) if push_to is None
+                     else shell_guard.push_programs(str(cwd), push_to.strip() or "origin"))
     except (OSError, ValueError) as e:
         return (f"{_UNREAD_SETTINGS} ({type(e).__name__})",)
 
@@ -90,7 +94,7 @@ def git_program_can_change(cwd: Path, program: str) -> bool:
     (:func:`git_programs`) does: a word of it names a file, folder or Python
     module that exists in the project now, or cannot be placed (a variable, a
     wildcard, an escaped space), or it stands for settings kept elsewhere."""
-    if program.startswith((_UNREAD_SETTINGS, "settings from ")) or re.search(r"[$`~*?\[]|\\ ", program):
+    if program.startswith((_UNREAD_SETTINGS, "settings from ", "hooks in ")) or re.search(r"[$`~*?\[]|\\ ", program):
         return True
     words = {w.strip("\"'") for w in re.split(r"[\s;|&=()<>]+", program)}
     words |= {a or b for a, b in re.findall(r'"([^"]+)"|\'([^\']+)\'', program)}
@@ -103,6 +107,8 @@ def git_program_can_change(cwd: Path, program: str) -> bool:
         for folder in folders:
             for name in (word, module, module + ".py"):
                 path = os.path.join(folder, name)
+                if real_local(path, str(folder), mapped=True) is None:
+                    return True
                 real = os.path.normcase(os.path.realpath(path))
                 if os.path.exists(path) and real.startswith(os.path.normcase(top)):
                     return True
@@ -110,22 +116,29 @@ def git_program_can_change(cwd: Path, program: str) -> bool:
 
 
 def git_start_note(programs: tuple[str, ...]) -> str:
-    """One line naming *programs* (:func:`git_programs`) for a question, each
-    quoted, with control and non-ASCII characters escaped, runs of spaces as
-    one and a long one marked as cut; "" when there are none."""
+    """One line naming all *programs* (:func:`git_programs`) for a question, each whole
+    and quoted, with control and non-ASCII characters escaped; "" when there are none."""
     if not programs:
         return ""
-    shown = []
-    for program in programs[:3]:
-        text = " ".join(program.split())
-        shown.append(json.dumps(text[:80]) + (" (cut)" if len(text) > 80 else ""))
-    more = f" and {len(programs) - 3} more" if len(programs) > 3 else ""
-    return f"This repository's git settings start programs here: {', '.join(shown)}{more}."
+    return f"This repository's git settings start programs here: {', '.join(map(json.dumps, programs))}."
+
+
+def far_refusal(cwd: Path, look: bool = False) -> Optional[str]:
+    """Why git is not run in *cwd*: its repository leads git to another computer
+    (near_git.far_setting, *look* as there). None when it may run."""
+    found = near_git.far_setting(str(cwd), look)
+    return None if found is None else (
+        f"git was not run: {found} in this repository "
+        + ("cannot be judged." if found.startswith("unreadable") else "leads to another computer."))
 
 
 def run_git(argv_args: tuple, cwd: Path, *, timeout: float,
             env: Optional[dict] = None, config: tuple[str, ...] = (), stdin: Optional[IO[bytes]] = None):
-    """Run a hardened git and return the raw SubprocessResult."""
+    """Run a hardened git and return the raw SubprocessResult, one with an error when the
+    repository leads git to another computer (:func:`far_refusal`)."""
+    refused = None if (os.environ if env is None else env).get("GIT_DIR") else far_refusal(cwd)
+    if refused is not None:
+        return SubprocessResult(ok=False, error=refused)
     return run_subprocess(git_argv(*argv_args, config=config), cwd, timeout=timeout,
                           env=git_env(env), stdin=stdin)
 
@@ -165,6 +178,9 @@ _FAR_PATH = re.compile(r"(?:^|[:)!^])(?:[\\/]{2}|[\\/]\?\?[\\/])")
 def _refuse_risky(cwd: Path, name: str, path: str = "") -> Optional[ToolResult]:
     if _FAR_PATH.search(str(path or "")):
         return ToolResult.error(f"{name} was not run: '{path}' is outside the project folder.")
+    far = far_refusal(cwd, look=True)
+    if far is not None:
+        return ToolResult.error(far)
     if repo_runs_programs(cwd):
         return ToolResult.error(f"{name} {_RISKY_REFUSAL}")
     return None
