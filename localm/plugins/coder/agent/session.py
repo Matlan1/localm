@@ -676,8 +676,8 @@ class _SessionMixin:
         session changed files (via the write-tool tracker, OR via run_shell detected
         against a git baseline), or when it FAILED (incomplete, or repeated tool /
         command errors) even with no file change. A clean read-only / no-op
-        session adds nothing, and neither does one with a task whose program "run nothing"
-        kept from running: its result was not seen. GUI/web sessions (event sink,
+        session adds nothing, and neither does one in which a task ended as not finished
+        because "run nothing" was on: its result was not seen. GUI/web sessions (event sink,
         still-running server) run the reflection in a background thread so the model
         call never blocks the close path / event loop; CLI runs reflect synchronously
         because the process is about to exit and a daemon thread might not finish.

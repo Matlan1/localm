@@ -31,7 +31,8 @@ _SHOWN_COMMAND = 60
 _GIT_LOOK = re.compile(r"git (?:status|diff|log --oneline|show [^\s:]+:\S+)(?: [^;&|<>`$\n]*)?")
 # A look at what find or another look found: the part that hands it to a program that only reads.
 _LOOKS_ON = re.compile(r" -exec (?:grep|cat|head|tail|wc) [^;&|<>`$\n]*?(?:\\;|';'|\+)(?=\s|$)"
-                       r"|\s*\|\s*xargs (?:-\S+ )*(?:grep|cat|head|tail|wc)(?: [^;&|<>`$\n]*)?$")
+                       r"|\s*\|\s*xargs (?:-(?:0|r|n ?\d+) )*(?:grep|cat|head|tail|wc)(?: [^;&|<>`$\n]*)?$")
+_ELSEWHERE = re.compile(r"[\s\"'=](?:/|~|\\(?!;)|[A-Za-z]:|\.\.)")
 _NO_FILE_TOOL = re.compile(r"(?:^|[;&|(]\s*)(?:git|which|where|du|stat|file)\b")
 
 
@@ -42,7 +43,7 @@ def _only_looks(call, cwd: Path) -> bool:
         return False
     from ..shell_guard import is_read_only
     from ..tools.shell import executed_forms
-    command = _LOOKS_ON.sub("", command.strip())
+    command = _LOOKS_ON.sub(lambda part: part[0] if _ELSEWHERE.search(part[0]) else "", command.strip())
     if _NO_FILE_TOOL.search(command):
         return bool(_GIT_LOOK.fullmatch(command))
     return all(is_read_only(form, cwd) for form in executed_forms(command))
