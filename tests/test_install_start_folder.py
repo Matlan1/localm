@@ -172,6 +172,8 @@ def test_the_paths_in_a_person_s_variables_keep_their_meaning(tmp_path, monkeypa
     given = {"UV_CONFIG_FILE": "company.toml", "PIP_CONSTRAINT": "c.txt https://a.example/c.txt",
              "UV_FIND_LINKS": "wheels,https://a.example/w", "PIP_CONFIG_FILE": "not-there.ini",
              "PIP_INDEX_URL": "https://a.example/simple", "OTHER": "c.txt"}
+    no_settings = {"PIP_CONFIG_FILE": os.devnull}
+    assert pyinstall.placed(["uv", "pip", "install", "x"], no_settings)[1] == no_settings
     _cmd, env, _folder = pyinstall.placed(["uv", "pip", "install", "x"], given)
     assert env == {**given, "UV_CONFIG_FILE": os.path.abspath("company.toml"),
                    "PIP_CONSTRAINT": os.path.abspath("c.txt") + " https://a.example/c.txt",

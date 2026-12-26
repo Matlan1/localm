@@ -222,9 +222,10 @@ def _absolute(value: str, named: bool = False) -> str:
 
 def _absolute_variables(env: Mapping) -> dict:
     """*env* with every relative path that its uv, pip and certificate variables name, and that
-    is there, made absolute against the current folder."""
+    is there, made absolute against the current folder. ``os.devnull``, which tells pip to read
+    no settings file, stays as it is."""
     def there(value: str) -> str:
-        return os.path.abspath(value) if value and os.path.exists(value) else value
+        return os.path.abspath(value) if value not in ("", os.devnull) and os.path.exists(value) else value
 
     out = dict(env)
     for name, value in env.items():
