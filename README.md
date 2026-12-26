@@ -66,7 +66,7 @@ Chat, the server and phone access are always there. The rest are [plugins](docs/
 the others when you want them. The page is available in English, German, Spanish and French.
 
 <p align="center">
-  <a href=".github/images/coder.png"><img src=".github/images/coder.png" width="410" alt="The coding agent editing a file and running the tests"></a>
+  <a href=".github/images/coder.png"><img src=".github/images/coder.png" width="410" alt="The coding agent shows its plan and a change to a file, and waits for your approval"></a>
   <a href=".github/images/models.png"><img src=".github/images/models.png" width="410" alt="The Models page with registered models, colored by type"></a>
 </p>
 
