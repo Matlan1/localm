@@ -5,6 +5,7 @@ long parse keeps nobody waiting."""
 from __future__ import annotations
 
 import logging
+import sys
 import threading
 import tomllib
 from pathlib import Path
@@ -106,8 +107,18 @@ def test_doctor_names_the_grammar_that_does_not_load(monkeypatch):
     assert "Java" not in check.detail and "Python" not in check.detail
 
 
+@pytest.fixture
+def untraced():
+    """No trace function, such as the one that measures coverage: Python 3.12 stands still
+    in one after an exception was raised inside a call from the parser."""
+    tracer = sys.gettrace()
+    sys.settrace(None)
+    yield
+    sys.settrace(tracer)
+
+
 @pytest.mark.parametrize("piece", [1, 2, 5])
-def test_ctrl_c_inside_the_parser_comes_out_as_ctrl_c(piece):
+def test_ctrl_c_inside_the_parser_comes_out_as_ctrl_c(piece, untraced):
     class Pressed(bytes):
         asked = 0
 
