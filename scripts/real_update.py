@@ -259,9 +259,20 @@ class Install:
             except OSError as e:
                 why = str(e)
         self.run(self.localm, "stop", ok=False, limit=180)
+        self._watchdog_ended()
         if not said:
             raise Wrong(f"no answer from the model: {why}\n{log.read_text(encoding='utf-8', errors='replace')[-6000:]}")
         tell(f"   the model says: {said!r}")
+
+    def _watchdog_ended(self, limit: float = 60) -> None:
+        """Wait until the crash watchdog has seen that its server is gone, which it looks for every
+        few seconds: ``localm update --yes`` of localm 0.3.6 does not end it."""
+        log, end = self.home / "logs" / "crash-watchdog.log", time.monotonic() + limit
+        while log.is_file() and time.monotonic() < end:
+            if " is gone" in log.read_text(encoding="utf-8", errors="replace").rstrip().rpartition("\n")[2]:
+                time.sleep(1)
+                return
+            time.sleep(1)
 
 
 def locked(root: Path) -> dict:
