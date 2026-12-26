@@ -853,6 +853,18 @@ def _load_crash_advice(phase: Optional[str]) -> str:
     return " Retry the load, or repair the runtime with 'localm setup-llama'."
 
 
+def _death_opening(native: bool, faults: list) -> str:
+    """The first words of the error for a worker that died during a reply:
+    that the GPU ran out of memory when one of *faults*, the native lines
+    written since the reply began, names a memory fault, else whether it was a
+    native fault (*native*)."""
+    from localm.debuglog import GPU_MEMORY_RE
+    if any(GPU_MEMORY_RE.search(line) for line in faults):
+        return ("The graphics card had no free memory left, so the model stopped in the "
+                "middle of this reply")
+    return "Native inference fault" if native else "The model process exited unexpectedly"
+
+
 def _stream_death(crash_phase: Optional[str], awaiting_first: bool,
                   chunks_received: int) -> tuple[str, str]:
     """``(phase, clause)`` for a worker that died while a reply was streaming:
@@ -908,6 +920,7 @@ class ModelRunner:
         # crash_phase_from_trace); None when none was captured.
         self._last_crash_phase = None
         self._last_fault_text = ""
+        self._last_faults: list = []
         # The death report of the child it was read for, as (proc, report),
         # read once under _death_lock however many streams see the death.
         self._death_cache = None
@@ -1035,6 +1048,7 @@ class ModelRunner:
         faults = self._native_fault_lines()
         trace = self._native_crash_trace()
         self._last_fault_text = trace + ("\n" + faults if faults else "")
+        self._last_faults = faults.splitlines()
         self._last_crash_phase = crash_phase_from_trace(trace)
         native = self._exit_was_native_fault(trace_captured=bool(trace))
         if not trace:
@@ -1322,6 +1336,7 @@ class ModelRunner:
             chunk_timeout = _STREAM_CHUNK_TIMEOUT
         awaiting_first = True
         chunks_received = 0
+        faults_before = len(self._native_fault_lines().splitlines())
         _stream_t0 = time.monotonic()
         with self._stream_turn():
             self._req_q.put(("chat_stream", _forward_native_console_pause(kwargs)))
@@ -1360,10 +1375,8 @@ class ModelRunner:
                                 # false in every clause (no native fault, no
                                 # native trace, model unharmed).
                                 native, detail = self._death_report()
-                                opening = (
-                                    "Native inference fault"
-                                    if native else
-                                    "The model process exited unexpectedly")
+                                opening = _death_opening(
+                                    native, getattr(self, "_last_faults", [])[faults_before:])
                                 phase, clause = _stream_death(
                                     self._last_crash_phase, awaiting_first,
                                     chunks_received)
@@ -1576,6 +1589,7 @@ class ModelRunner:
             chunk_timeout = _STREAM_CHUNK_TIMEOUT
         awaiting_first = True
         chunks_received = 0
+        faults_before = len(self._native_fault_lines().splitlines())
         last_status = None
         _stream_t0 = time.monotonic()
         self.last_done = None
@@ -1608,8 +1622,7 @@ class ModelRunner:
                             raise self._mux_unloaded_error() from e
                         if not self.is_alive():
                             native, detail = self._death_report()
-                            opening = ("Native inference fault" if native
-                                       else "The model process exited unexpectedly")
+                            opening = _death_opening(native, getattr(self, "_last_faults", [])[faults_before:])
                             phase, clause = _stream_death(
                                 self._last_crash_phase, awaiting_first, chunks_received)
                             logger.error("gguf worker: died mid-stream during %s", phase)

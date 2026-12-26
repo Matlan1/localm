@@ -1317,11 +1317,28 @@ def _gguf_f16_kv_bytes_per_token(path: Path) -> int:
     Returns 0 - never raises - when the file is not a readable GGUF, or the
     shape keys are absent, non-scalar, or non-positive. 0 means 'no signal', and
     the caller keeps its previous heuristic."""
+    return _gguf_f16_kv_shape(path)[0]
+
+
+def gguf_kv_largest_layer(path: Path) -> "tuple[float, bool]":
+    """``(share, indexed)`` of the KV cache of *path*'s model, from its header:
+    the part of a token's KV bytes that the layer with the most of them keeps
+    (0.0 when the header does not give the shape, under the same conditions as
+    :func:`_gguf_f16_kv_bytes_per_token`), and whether its attention picks the
+    cells it reads by an index of its own. Never raises."""
+    _total, share, indexed = _gguf_f16_kv_shape(path)
+    return share, indexed
+
+
+def _gguf_f16_kv_shape(path: Path) -> "tuple[int, float, bool]":
+    """``(bytes, share, indexed)``: :func:`_gguf_f16_kv_bytes_per_token` and
+    :func:`gguf_kv_largest_layer` of *path*, read once."""
+    none = 0, 0.0, False
     try:
         with open(path, "rb") as f:
             buf = f.read(_GGUF_META_PROBE_BYTES)
     except OSError:
-        return 0
+        return none
 
     architecture = None
     vals: dict = {}
@@ -1330,10 +1347,10 @@ def _gguf_f16_kv_bytes_per_token(path: Path) -> int:
     recurrent_keys: set = set()
     try:
         if buf[:4] != b"GGUF":
-            return 0
+            return none
         (version,) = struct.unpack_from("<I", buf, 4)
         if not gguf_version_supported(version):
-            return 0            # v1's 32-bit counts predate every arch we size
+            return none            # v1's 32-bit counts predate every arch we size
         _tensor_count, kv_count = struct.unpack_from("<QQ", buf, 8)
         off = 24
         for _ in range(kv_count):
@@ -1379,7 +1396,7 @@ def _gguf_f16_kv_bytes_per_token(path: Path) -> int:
         pass
 
     if not architecture:
-        return 0
+        return none
 
     def _get(suffix: str) -> int:
         v = vals.get(f"{architecture}{suffix}")
@@ -1400,17 +1417,18 @@ def _gguf_f16_kv_bytes_per_token(path: Path) -> int:
         # the same stack block_count does: a length mismatch means one of the
         # two is not what it appears to be, so refuse instead.
         if not n_layers or len(per_layer) != n_layers:
-            return 0
+            return none
         total_kv_heads = (sum(v for v in per_layer if v > 0)
                           + extra * sum(v for v in per_layer[start:end] if v > 0))
         attending_layers = (sum(1 for v in per_layer if v > 0)
                             + extra * sum(1 for v in per_layer[start:end] if v > 0))
+        largest = max(per_layer, default=0)
     else:
         n_head_kv = _get(_GGUF_KV_HEADS_SUFFIX)
         if not n_head_kv and encoder_decoder:
             n_head_kv = _get(".attention.head_count")
         if not n_layers or not n_head_kv:
-            return 0
+            return none
         if any(k.startswith(f"{architecture}{infix}")
                for infix in _GGUF_RECURRENT_KEY_INFIXES for k in recurrent_keys):
             # Hybrid, but stated as ONE number for a stack whose layers differ,
@@ -1419,16 +1437,18 @@ def _gguf_f16_kv_bytes_per_token(path: Path) -> int:
             # instead.
             attending = _gguf_attending_layers(path, n_layers)
             if not attending:
-                return 0        # could not tell - no signal, caller falls back
+                return none        # could not tell - no signal, caller falls back
             repeated = sum(1 for il in attending if start <= il < end)
             attending_layers = len(attending) + extra * repeated
         else:
             attending_layers = n_layers + extra * (end - start)
         total_kv_heads = attending_layers * n_head_kv
+        largest = n_head_kv
     if total_kv_heads <= 0:
-        return 0                # e.g. a fully recurrent stack: no KV cache
+        return none                # e.g. a fully recurrent stack: no KV cache
     loops = _get(".num_loops") or 1
     total_kv_heads *= loops
+    share = largest / total_kv_heads
     indexer = attending_layers * loops * _indexer_bytes_per_layer(
         architecture, _get(".attention.indexer.key_length"),
         compress.get(f"{architecture}{_GGUF_COMPRESS_RATIOS_SUFFIX}"))
@@ -1436,15 +1456,15 @@ def _gguf_f16_kv_bytes_per_token(path: Path) -> int:
     k_len = _get(".attention.key_length")
     v_len = _get(".attention.value_length")
     if k_len and v_len:
-        return total_kv_heads * (k_len + v_len) * 2 + indexer
+        return total_kv_heads * (k_len + v_len) * 2 + indexer, share, bool(indexer)
     n_embd = _get(".embedding_length")
     n_head = _get(".attention.head_count")
     if not n_embd or not n_head:
-        return 0
+        return none
     head_dim = n_embd // n_head
     if head_dim <= 0:
-        return 0
-    return total_kv_heads * head_dim * 2 * 2 + indexer
+        return none
+    return total_kv_heads * head_dim * 2 * 2 + indexer, share, bool(indexer)
 
 
 # The same four key spellings llamacpp/_api.py's _MTP_META_KEYS checks for MTP

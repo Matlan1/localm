@@ -1164,10 +1164,13 @@ def native_stderr_target() -> Optional[int]:
 
 
 # Words in native output, an exit reason or a fault trace that name a GPU
-# memory or device fault.
+# memory fault, and those that name one or a device fault.
+_GPU_MEMORY_WORDS = (
+    r"out of (?:device |gpu |video )?memory|outof(?:device)?memory|insufficient (?:gpu|video|device) memory"
+    r"|errormemoryallocation|error_out_of_device_memory")
+GPU_MEMORY_RE = re.compile(_GPU_MEMORY_WORDS, re.IGNORECASE)
 GPU_FAULT_RE = re.compile(
-    r"out of (?:device |gpu |video )?memory|outofmemory|insufficient (?:gpu|video|device) memory"
-    r"|errormemoryallocation|error_out_of_device_memory|device[ _]lost|device[ _]removed"
+    _GPU_MEMORY_WORDS + r"|device[ _]?lost|device[ _]removed"
     r"|device[ _]hung|device[ _]reset|driver reset|\btdr\b", re.IGNORECASE)
 
 # File the native lines matching GPU_FAULT_RE are appended to

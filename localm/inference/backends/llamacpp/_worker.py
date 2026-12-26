@@ -598,6 +598,7 @@ class GgufWorker(VramSizingMixin):
         if metadata_only:
             return {}
         self._report_released_pages()
+        self._llm.engine_copies = self._engine_copy_per_token() > 0
         self._start_budget_watch()
         self._measure_two_compute_sizes()
         meta = {

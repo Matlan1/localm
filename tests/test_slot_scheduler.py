@@ -105,6 +105,7 @@ class _SimContext:
         self.stop = threading.Event()
         self.fail = None          # entries -> rc, or None to decode normally
         self.stops = []           # the stop check of each decode that had one
+        self.copies = False       # engine_copies()
         self.during_decode = None  # entries -> None, called inside each decode
         self.step_delay = 0.0
         self.now = 0.0            # the scheduler's timer
@@ -133,6 +134,9 @@ class _SimContext:
         t = -(-needed // self.grow) * self.grow
         t = max(self.base, t)
         return min(t, self.max) if self.max else t
+
+    def engine_copies(self):
+        return self.copies
 
     def vram_fit(self, target):
         return self.vram_fits(target) if callable(self.vram_fits) else self.vram_fits

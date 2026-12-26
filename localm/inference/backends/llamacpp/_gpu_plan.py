@@ -125,17 +125,19 @@ class Placement:
     def need(self) -> int:
         return sum(d.need for d in self.loads)
 
-    def max_ctx(self, n_ctx: int, reserve_each: int = 0) -> Optional[int]:
+    def max_ctx(self, n_ctx: int, reserve_each: int = 0,
+                extra_per_token: int = 0) -> Optional[int]:
         """The largest context window every device still holds: each device's
         free bytes after its charge at *n_ctx* tokens and *reserve_each*,
-        divided by the KV bytes a token adds to its layers, plus *n_ctx*. None
+        divided by the KV bytes a token adds to its layers and
+        *extra_per_token*, plus *n_ctx*. None
         when no device holds a layer with a KV cache."""
         best = None
         for d in self.loads:
             if d.kv_per_token <= 0:
                 continue
             spare = d.device.free - d.need - int(reserve_each)
-            tokens = n_ctx + max(0, spare) // d.kv_per_token
+            tokens = n_ctx + max(0, spare) // (d.kv_per_token + int(extra_per_token))
             best = tokens if best is None else min(best, tokens)
         return best
 

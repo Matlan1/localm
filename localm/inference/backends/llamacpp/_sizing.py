@@ -22,6 +22,7 @@ see ``_free_total_vram_bytes``.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import re
 import sys
@@ -33,6 +34,8 @@ from typing import Any, NamedTuple, Optional
 from localm.console import console
 from localm.inference.backends.base import NotEnoughMemoryError
 from localm.vram import VRAM_OVERHEAD_BYTES
+
+from . import _vulkan_copy
 
 
 def embedder_ctx_reservation_bytes() -> int:
@@ -434,24 +437,27 @@ class _AutoLayerBudget(NamedTuple):
     n_ubatch: int = 0
 
 
-def grow_margin() -> int:
+def grow_margin(vulkan: bool = False) -> int:
     """Bytes of free VRAM a growing context leaves on each GPU:
-    :data:`ENGINE_DECODE_BYTES` on Linux, 0 on Windows and macOS."""
-    return ENGINE_DECODE_BYTES if sys.platform.startswith("linux") else 0
+    :data:`ENGINE_DECODE_BYTES` on Linux, or ``_vulkan_copy.MARGIN_BYTES`` with
+    the Vulkan runtime (*vulkan*); 0 on Windows and macOS."""
+    if not sys.platform.startswith("linux"):
+        return 0
+    return _vulkan_copy.MARGIN_BYTES if vulkan else ENGINE_DECODE_BYTES
 
 
-def grow_fits(charge: int, free: int) -> bool:
+def grow_fits(charge: int, free: int, vulkan: bool = False) -> bool:
     """True when growing a context by *charge* bytes of VRAM fits *free* bytes
     of free VRAM and leaves :func:`grow_margin` of them: the one rule the
     context-growth gate, each GPU of a split and the context window of a model
     on one GPU share. A *charge* of zero or less always fits."""
-    return charge <= 0 or charge + grow_margin() <= free
+    return charge <= 0 or charge + grow_margin(vulkan) <= free
 
 
-def _need_words(charge: int, free: int) -> str:
+def _need_words(charge: int, free: int, vulkan: bool = False) -> str:
     """What a growth that does not fit needs against *free*, in GB, naming the
     margin when the growth alone would fit."""
-    kept = " + %.2f GB kept free for the engine" % (grow_margin() / 1024**3) if charge <= free else ""
+    kept = " + %.2f GB kept free for the engine" % (grow_margin(vulkan) / 1024**3) if charge <= free else ""
     return "need %.2f GB%s > %.2f GB free" % (charge / 1024**3, kept, free / 1024**3)
 
 
@@ -1552,7 +1558,10 @@ class VramSizingMixin:
         if not getattr(self, "ctx_auto", False):
             return n_ctx_max
         share = -(-embedder_ctx_reservation_bytes() // max(1, len(placement.loads)))
-        tokens = placement.max_ctx(self.n_ctx, reserve_each=share)
+        copy = self._engine_copy_per_token()
+        tokens = placement.max_ctx(
+            self.n_ctx, reserve_each=share + _vulkan_copy.copy_bytes(copy, self.n_ctx),
+            extra_per_token=copy)
         if tokens is None:
             tokens = self._AUTO_CTX_FALLBACK
         source = "from the free VRAM of each GPU"
@@ -2104,9 +2113,11 @@ class VramSizingMixin:
         """VRAM a load with any layer on the GPU takes beside its weights and
         main KV cache, whatever its layer count: the compute overhead for
         *split_devices* devices (``_split_overhead_bytes``), the draft source
-        (``_spec_extra_vram_bytes``), the recurrent state and the projector
-        (:meth:`_projector_vram_bytes`)."""
+        (``_spec_extra_vram_bytes``), the recurrent state, the projector
+        (:meth:`_projector_vram_bytes`) and, on each device, the Vulkan
+        runtime's copy (:meth:`_planned_copy_bytes`)."""
         return (self._split_overhead_bytes(split_devices)
+                + self._planned_copy_bytes() * max(1, int(split_devices or 1))
                 + self._spec_extra_vram_bytes()
                 + self._recurrent_state_vram_bytes()
                 + self._projector_vram_bytes())
@@ -2507,6 +2518,53 @@ class VramSizingMixin:
                   allowed / 1024 ** 3, margin / 1024 ** 3, budget / 1024 ** 3)
         return allowed
 
+    def _vulkan_grows(self) -> bool:
+        """Whether contexts grow by the rules of the Vulkan runtime on Linux:
+        the margin and the copy of :mod:`._vulkan_copy`. Never raises."""
+        if not sys.platform.startswith("linux"):
+            return False
+        from localm.setup_llama.runtime_dir import runtime_in_use
+        return runtime_in_use()["backend"] == "vulkan"
+
+    # (share, indexed) of gguf_kv_largest_layer for this model, None until read.
+    _largest_kv_layer: Optional[tuple[float, bool]] = None
+
+    def _engine_copy_per_token(self) -> int:
+        """Bytes per token of the copy the Vulkan runtime makes of the layer
+        with the largest KV cache (:mod:`._vulkan_copy`), on each GPU: twice
+        that with a quantised KV cache and a draft source on the GPU, whose
+        context makes its own. 0 where no copy is made. Never raises."""
+        per_token = self._kv_bytes_per_token() if self._vulkan_grows() else 0
+        if per_token <= 0:
+            return 0
+        from localm.kv_cache import KV_CACHE_F16, f16_bytes_of
+        kind = getattr(self, "kv_cache_type", None) or KV_CACHE_F16
+        if self._largest_kv_layer is None:
+            from localm.model_manager.gguf import gguf_kv_largest_layer
+            self._largest_kv_layer = gguf_kv_largest_layer(Path(self.model_path))
+        share, indexed = self._largest_kv_layer
+        llm = getattr(self, "_llm", None)
+        slots = getattr(llm, "n_parallel", None) or getattr(self, "parallel_copies", 1)
+        gpus: list = []
+        if slots <= 1 and kind == KV_CACHE_F16 and not indexed:
+            from . import _loader
+            gpus = [str(d.get("description") or "") for d in _loader.gpu_devices_isolated() or []]
+        if not _vulkan_copy.makes_copy(slots, kind, indexed, gpus):
+            return 0
+        copies = 2 if kind != KV_CACHE_F16 and self._spec_kv_per_token() > 0 else 1
+        whole = f16_bytes_of(per_token, kind)
+        return copies * math.ceil(whole * (share or _vulkan_copy.UNREAD_SHARE))
+
+    def _engine_copy_growth(self, n_ctx: int, live_in_vram: bool = True) -> int:
+        """Bytes the Vulkan runtime's copy (:meth:`_engine_copy_per_token`) takes
+        on each GPU once a context of *n_ctx* tokens is full, less the one the
+        live context made so far (``LlamaCpp.copied_cells``, none unless
+        *live_in_vram*), which is freed with it. Never below 0."""
+        per_token = self._engine_copy_per_token()
+        held = getattr(getattr(self, "_llm", None), "copied_cells", 0) if live_in_vram else 0
+        return max(0, _vulkan_copy.copy_bytes(per_token, n_ctx)
+                   - _vulkan_copy.copy_bytes(per_token, held if isinstance(held, int) else 0))
+
     def _check_context_fit(self, n_ctx: int, current_ctx: int = 0,
                            hint: bool = True) -> Optional[bool]:
         """Decide WHERE the KV cache for a context of *n_ctx* tokens must live -
@@ -2570,20 +2628,23 @@ class VramSizingMixin:
             return None
         kv_charge, per_token, kv_in_ram = parts
         self._compute_target = None
-        compute = (self._compute_growth_bytes(n_ctx)
-                   if kv_in_ram or n_ctx > max(int(current_ctx), self.n_ctx) else 0)
-        charge = kv_charge + compute
+        grows = kv_in_ram or n_ctx > max(int(current_ctx), self.n_ctx)
+        compute = self._compute_growth_bytes(n_ctx) if grows else 0
+        copy = self._engine_copy_growth(n_ctx, not kv_in_ram) if grows else 0
+        charge = kv_charge + compute + copy
         from localm.debuglog import logger as _dbg
-        in_vram = grow_fits(charge, free)
+        vulkan = self._vulkan_grows()
+        in_vram = grow_fits(charge, free, vulkan)
         self._grow_prediction = (int(n_ctx), int(free), int(charge), bool(in_vram))
         if _dbg.isEnabledFor(logging.DEBUG):
             measured = self._compute_target[1] if self._compute_target else None
             from localm.gpu_usage import process_vram_budget
             reading = process_vram_budget()
             _dbg.debug("ctx-grow fit: target=%d free=%d per_token=%d kv=%d compute=%d "
-                       "(measured %s) charge=%d margin=%d kv_in_ram=%s budget=%s usage=%s -> KV in %s",
-                       n_ctx, free, per_token, kv_charge, compute, measured, charge,
-                       grow_margin(), kv_in_ram,
+                       "(measured %s) copy=%d charge=%d margin=%d kv_in_ram=%s budget=%s usage=%s "
+                       "-> KV in %s",
+                       n_ctx, free, per_token, kv_charge, compute, measured, copy, charge,
+                       grow_margin(vulkan), kv_in_ram,
                        reading[0] if reading else None, reading[1] if reading else None,
                        "VRAM" if in_vram else "system RAM")
         if in_vram:
@@ -2601,7 +2662,7 @@ class VramSizingMixin:
                 "(%s)%s, so it is kept in system RAM and "
                 "generation will be slower. Free VRAM or lower n_ctx_max for "
                 "full-speed GPU KV cache.",
-                f"{n_ctx:,}", _need_words(charge, free), blind_note)
+                f"{n_ctx:,}", _need_words(charge, free, vulkan), blind_note)
         return False
 
     def _split_load_cards(self) -> list[str]:
@@ -2891,8 +2952,8 @@ class VramSizingMixin:
     def _split_grow_fits(self, n_ctx: int, charges: dict[str, int],
                          hint: bool = True) -> Optional[bool]:
         """:meth:`_check_context_fit` for a load spread over several GPUs:
-        True when every card's growth (*charges*, :meth:`_split_grow_by_card`)
-        fits that card's free VRAM (:meth:`_split_cards_now`) less what Windows
+        True when every card's growth (*charges*, :meth:`_split_grow_by_card`,
+        plus the Vulkan runtime's copy, :meth:`_engine_copy_growth`) fits that card's free VRAM (:meth:`_split_cards_now`) less what Windows
         moved of this model out of that card (:meth:`_split_pushed_out`) by
         :func:`grow_fits`, False
         when any card's does not, with the once-per-session system-RAM warning
@@ -2910,11 +2971,16 @@ class VramSizingMixin:
         free, pci, uncounted = reading
         out = self._split_pushed_out(names, pci)
         room = {n: max(0, free[n] - out[n]) for n in names}
-        short = [n for n in names if not grow_fits(charges[n], room[n])]
+        vulkan = self._vulkan_grows()
+        copy = self._engine_copy_growth(
+            n_ctx, getattr(getattr(self, "_llm", None), "_offload_kqv", True) is not False)
+        charges = {n: c + copy if c > 0 else c for n, c in charges.items()}
+        short = [n for n in names if not grow_fits(charges[n], room[n], vulkan)]
         in_vram = not short
         self._grow_prediction = (int(n_ctx), int(sum(room.values())),
                                  int(sum(charges.values())), bool(in_vram))
-        _dbg.debug("ctx-grow fit per card: target=%d margin=%d %s -> KV in %s", n_ctx, grow_margin(),
+        _dbg.debug("ctx-grow fit per card: target=%d margin=%d copy=%d %s -> KV in %s", n_ctx,
+                   grow_margin(vulkan), copy,
                    " ".join(f"{n}:charge={charges[n]},free={free[n]},pushed_out={out[n]}"
                             for n in names),
                    "VRAM" if in_vram else "system RAM")
@@ -2933,7 +2999,7 @@ class VramSizingMixin:
                 "(%s on that GPU), so it is kept in system RAM "
                 "and generation will be slower. Free VRAM or lower n_ctx_max for "
                 "full-speed GPU KV cache.",
-                f"{n_ctx:,}", first, _need_words(charges[first], room[first]))
+                f"{n_ctx:,}", first, _need_words(charges[first], room[first], vulkan))
         return False
 
     def log_grow_outcome(self, n_ctx: int) -> None:
@@ -3343,7 +3409,8 @@ class VramSizingMixin:
         *live_offload_kqv*: the charge of growing to it
         (:meth:`_ctx_grow_charge` for that window; the whole KV cache when the
         live one is in system RAM) plus the compute buffer growth measured for
-        it (:meth:`_compute_growth_bytes`) within the free VRAM read now less
+        it (:meth:`_compute_growth_bytes`) and the growth of the Vulkan runtime's
+        copy (:meth:`_engine_copy_growth`) within the free VRAM read now less
         what Windows moved of this model out of VRAM (:meth:`_free_vram_to_grow`,
         :func:`grow_fits`). The first window tried is the free VRAM less
         :func:`grow_margin` over the bytes per token; one that does not fit is lowered by
@@ -3363,7 +3430,9 @@ class VramSizingMixin:
         per_token = parts[1]
         live = int(live_n_ctx)
         base = live if live_offload_kqv else 0
-        room = max(0, int(free) - grow_margin())
+        vulkan = self._vulkan_grows()
+        room = max(0, int(free) - grow_margin(vulkan))
+        per_token += self._engine_copy_per_token()
         window = ((base + room // per_token) // 1024) * 1024
         for _ in range(4):
             if window <= live:
@@ -3373,9 +3442,10 @@ class VramSizingMixin:
                 return None
             kv_charge, _per_token, charged_whole = grown
             if not live_offload_kqv and not charged_whole:
-                kv_charge += live * per_token
-            charge = kv_charge + self._compute_growth_bytes(window, measure=False)
-            if grow_fits(charge, int(free)):
+                kv_charge += live * parts[1]
+            charge = (kv_charge + self._compute_growth_bytes(window, measure=False)
+                      + self._engine_copy_growth(window, live_offload_kqv))
+            if grow_fits(charge, int(free), vulkan):
                 return window
             over = charge - room
             window = ((window - (over + per_token - 1) // per_token) // 1024) * 1024
@@ -3514,7 +3584,8 @@ class VramSizingMixin:
                       - spec_fixed
                       - self._recurrent_state_vram_bytes()
                       - self._projector_vram_bytes())
-            gpu_per_token = max(1, int(per_token * share) + spec_per_token)
+            gpu_per_token = max(1, int(per_token * share) + spec_per_token
+                                + self._engine_copy_per_token())
             limits.append(max(0, budget) // gpu_per_token)
         if ram_share > 0:
             ram_per_token = (per_token if ram_share >= 1.0
@@ -3732,13 +3803,22 @@ class VramSizingMixin:
         reserve for the GPU runtime. The reserve is
         ``_measured.runtime_context_bytes`` where that is not 0; else whatever
         brings *compute* up to ``_VRAM_OVERHEAD_BYTES``, and at least
-        ``_measured.RUNTIME_CONTEXT_BYTES``."""
+        ``_measured.RUNTIME_CONTEXT_BYTES``; with the Vulkan runtime on Linux at
+        least its margin, and its copy (:meth:`_planned_copy_bytes`) on top."""
         from . import _measured
+        least = _measured.RUNTIME_CONTEXT_BYTES
+        if self._vulkan_grows():
+            least = max(least, grow_margin(True))
         reserve = (_measured.runtime_context_bytes()
-                   or max(int(self._VRAM_OVERHEAD_BYTES) - int(compute),
-                          _measured.RUNTIME_CONTEXT_BYTES))
+                   or max(int(self._VRAM_OVERHEAD_BYTES) - int(compute), least))
         return (self._spec_extra_vram_bytes() + self._projector_vram_bytes()
-                + self._adapter_bytes() + reserve)
+                + self._adapter_bytes() + reserve + self._planned_copy_bytes())
+
+    def _planned_copy_bytes(self) -> int:
+        """The Vulkan runtime's copy (:meth:`_engine_copy_per_token`) for the
+        context this load is planned for (:meth:`_plan_kv_tokens`)."""
+        per_token = self._engine_copy_per_token()
+        return _vulkan_copy.copy_bytes(per_token, self._plan_kv_tokens()) if per_token else 0
 
     def _full_offload_parts(self, split_devices: int,
                             free: Optional[int] = None) -> tuple[int, int, int]:

@@ -5573,6 +5573,7 @@ export const I18N_EN = {
   "why.notAllowed": "The download of {any} was refused. Company networks often do that; trying again will not help until it is allowed.",
   "why.serverBusy": "A server error prevented {any} from being sent. Your connection is not the cause. Try again later.",
   "why.noArchive": "The server did not send the file, only the answer HTTP {any}. Check the address.",
+  "said.cardMemoryFull": "The graphics card had no free memory left, so the model stopped in the middle of this reply.",
   "said.noInstaller": "Nothing was installed: LocaLM cannot find its installer, uv. Start setup-gui in LocaLM's folder and choose \"Repair or reinstall\".",
   "said.latestNotRocm": "The amd-rocm build is fixed for each LocaLM release, so latest does not change it. It stays set for the other backends.",
   "why.pinKept": "The build you set stays set.",

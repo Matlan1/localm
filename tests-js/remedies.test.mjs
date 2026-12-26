@@ -31,6 +31,21 @@ async function page(lang = "en", may = ALL, network_bind = false, load = loadApp
   return window;
 }
 
+const CARD_FULL = {
+  en: "The graphics card had no free memory left, so the model stopped in the middle of this reply",
+  de: "Der Grafikspeicher war voll, deshalb ist das Modell mitten in dieser Antwort stehen geblieben",
+  es: "La tarjeta gráfica se quedó sin memoria libre, por eso el modelo se detuvo en mitad de esta respuesta",
+  fr: "La carte graphique n'avait plus de mémoire libre, le modèle s'est donc arrêté au milieu de cette réponse",
+};
+for (const [lang, said] of Object.entries(CARD_FULL)) {
+  test(`${lang}: a reply lost to a full graphics card says so`, async () => {
+    const { __p: p } = await page(lang);
+    const rest = " (worker exit -6 (killed by signal SIGABRT)). The model has been unloaded and will reload on the next request.]";
+    const shown = p.pageInferenceError(`Half an answer\n[inference error: ${CARD_FULL.en}${rest}`);
+    assert.equal(shown, `Half an answer\n[inference error: ${said}${rest}`);
+  });
+}
+
 for (const lang of Object.keys(LANGS)) {
   test(`${lang}: no ending keeps its command, with and without the rights`, async () => {
     for (const may of [ALL, NONE]) {

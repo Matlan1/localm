@@ -5161,6 +5161,7 @@
   "why.notAllowed": "Le téléchargement de {any} a été refusé. C'est fréquent dans les réseaux d'entreprise ; réessayer ne servira à rien tant qu'il n'est pas autorisé.",
   "why.serverBusy": "Le serveur a lui-même un problème et n'a pas pu envoyer {any}. Votre connexion n'est pas en cause. Réessayez plus tard.",
   "why.noArchive": "Le serveur n'a pas envoyé le fichier, seulement la réponse HTTP {any}. Vérifiez l'adresse.",
+  "said.cardMemoryFull": "La carte graphique n'avait plus de mémoire libre, le modèle s'est donc arrêté au milieu de cette réponse.",
   "said.noInstaller": "Rien n'a été installé : LocaLM ne trouve pas son programme d'installation, uv. Lancez setup-gui dans le dossier de LocaLM et choisissez « Repair or reinstall ».",
   "said.latestNotRocm": "La version d'amd-rocm est fixée pour chaque version de LocaLM ; latest ne la change donc pas. Ce réglage reste en place pour les autres moteurs.",
   "why.pinKept": "La version que vous avez définie reste définie.",

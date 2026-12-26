@@ -55,6 +55,8 @@ from typing import Any, Callable, Iterator, Optional
 from localm.inference.backends.base import WAITING_FOR_MODEL_STATUS, ContextCapacityExceededError
 from localm.inference.protocol import WARN_STATUS_CODES as _WARN_STATUS_CODES
 
+from ._vulkan_copy import MIN_BATCH_TOKENS
+
 GENERATING_STATUS = "Generating response..."
 PROCESSING_STATUS = "Processing prompt..."
 UNLOADED_MESSAGE = "Model was unloaded during generation - request aborted."
@@ -227,7 +229,7 @@ class SlotScheduler:
     ``recreate(n, offload_kqv)``,
     ``rightsize(need, others)``, ``step_reserve(need, step, others)``,
     ``note_decode(steps, seconds, depth)``,
-    ``n_batch()``, ``decode(entries)`` and ``decode(entries, stop)``,
+    ``engine_copies()``, ``n_batch()``, ``decode(entries)`` and ``decode(entries, stop)``,
     ``sample(sampler, row)``,
     ``is_eog(tok)``, ``seq_rm(seq, p0, p1)``, ``clear_memory()``,
     ``checkpoints_wanted()``, ``state_get(seq)``, ``state_set(seq, data)``,
@@ -1046,6 +1048,8 @@ class SlotScheduler:
             n = min(room, len(slot.todo))
             if slot.ck_at > base:
                 n = min(n, slot.ck_at - base)
+            if self._ops.engine_copies():
+                n = _unlike(n, [len(entries) for entries, _row in plan.values()])
             done = n == len(slot.todo)
             part = [(tok, base + i, slot.seq, done and i == n - 1)
                     for i, tok in enumerate(slot.todo[:n])]
@@ -1416,6 +1420,17 @@ def _common_prefix_len(a: list[int], b: list[int]) -> int:
     return n
 
 
+def _unlike(n: int, taken: list[int]) -> int:
+    """*n*, the prompt tokens a conversation puts into a batch, lowered until no
+    part of length *taken* in the same batch is as long; parts under
+    ``_vulkan_copy.MIN_BATCH_TOKENS`` stay. For parts of equal length the Vulkan
+    runtime copies a layer of the longest conversation once per part, which can
+    be more cells than the context has."""
+    while n >= MIN_BATCH_TOKENS and n in taken:
+        n -= 1
+    return n
+
+
 class LlamaSlotOps:
     """The native seam of :class:`SlotScheduler` over a loaded ``LlamaCpp``."""
 
@@ -1437,6 +1452,11 @@ class LlamaSlotOps:
 
     def ceiling_by_memory(self) -> bool:
         return bool(getattr(self._llm, "_ctx_ceiling_by_memory", False))
+
+    def engine_copies(self) -> bool:
+        """Whether prompts read in one batch need parts of unlike length
+        (:func:`_unlike`)."""
+        return self._llm.engine_copies
 
     def target_ctx(self, needed: int) -> int:
         return self._llm._target_ctx(needed)
@@ -1510,7 +1530,12 @@ class LlamaSlotOps:
                 seq[i][0] = s
                 logits[i] = 1 if want else 0
             with llm.stopping_decodes(stop), llm.abortable_decode():
-                return int(api.llama_decode(llm._ctx_ptr, batch))
+                rc = int(api.llama_decode(llm._ctx_ptr, batch))
+            if rc == 0:
+                for _seq, part in itertools.groupby(entries, key=lambda e: e[2]):
+                    of_one = list(part)
+                    llm.note_batch(of_one[-1][1] + 1, len(of_one))
+            return rc
         finally:
             api.llama_batch_free(batch)
 
