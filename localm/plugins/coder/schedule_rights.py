@@ -69,10 +69,10 @@ _MAY_START = re.compile(
 _OTHER_LETTERS = re.compile(r"[^\W\d_a-zA-ZÀ-ɏ]")
 _SCRIPT_ENDING = "|".join(re.escape(ending) for ending in sorted({*_BATCH, *_SCRIPTS, ".exe"}))
 # Words between the verb and its object with which the sentence orders something else: "run through the scripts".
-_NO_OBJECT = (r"(?:of|with|about|for|on|in|over|through|into|like|by|to|list|table|section|page|chapter|note|report|file"
-              r"|von|mit|über|für|zu|wie|ob|liste|tabelle|abschnitt|bericht|datei"
-              r"|de|des|du|sur|avec|pour|dans|tableau|section|rapport|fichier"
-              r"|del|sobre|con|para|en|lista|tabla|sección|informe|archivo)")
+_NO_OBJECT = (r"(?:of|with|about|for|on|in|over|through|into|like|by|to|and|or|that|which|whether|list|table|section|page|chapter|note|report|file"
+              r"|von|mit|über|für|zu|wie|ob|und|oder|am|an|im|zum|zur|liste|tabelle|abschnitt|bericht|datei"
+              r"|de|des|du|sur|avec|pour|dans|et|ou|que|tableau|section|rapport|fichier"
+              r"|del|sobre|con|para|en|y|o|lista|tabla|sección|informe|archivo)")
 # The programs of the languages by name, those of one word that is no short everyday one.
 _TOOLS = "|".join(sorted({re.escape(name) for name in (
     "pytest", "docker", *_INTERPRETERS, *(linter.name for linter in LINTERS), *(program for tool in TEST_TOOLS for program in tool.programs))
@@ -80,7 +80,8 @@ _TOOLS = "|".join(sorted({re.escape(name) for name in (
 _PROGRAM = (r"(?:[\"'(`]?(?:tests?|suite|scripts?|build|programs?|linter|skripte?|programme?s?|commandes?|pruebas?|comandos?"
             rf"|programas?|{_TOOLS}"
             rf"|[^\s,;:`\"']*(?:{_SCRIPT_ENDING}))(?![\w-])(?! (?:lists?|tables?|sections?|pages?|folders?|files?|names?)\b))")
-_WORDS_BETWEEN = rf"(?:all of )?(?:(?!{_NO_OBJECT} )[^\s.;:,`]+ ){{0,4}}"
+# "a" stands before a program itself and before no other word: "run a check of the scripts" orders none.
+_WORDS_BETWEEN = rf"(?:all of )?(?:an? |eine? |une? |una |(?:(?!{_NO_OBJECT} |an? |eine? |une? |una )[^\s.;:,`]+ ){{0,4}})"
 _ARTICLE = (r"(?:(?:the|all|my|our|your|das|die|den|der|alle|mein|meine|unser|unsere|le|la|les|mon|mes|el|los|las|mi|mis)"
             r" (?:(?!\w+ing )[^\W\d_]+ )?)?")
 # What follows a program that is started and not only named: "start the program description" orders none.
@@ -93,9 +94,9 @@ _WHEN = (r"(?:(?:(?:every|each|jede[nrs]?|chaque|cada) (?:\d+ )?[^\W\d_]+|daily|
 _STARTS = re.compile(
     r"(?i)(?:^(?:[-*] )?|[.;!?\n][ \t]*(?:[-*] )?|\b(?:and|then|und|dann|et|puis|y|luego) )"
     rf"{_WHEN}(?:(?:please|then|bitte|por favor),? |(?:can|could|would) you (?:please )?)?(?:"
-    rf"(?:run|execute|launch|exécuter?|ejecuta\w*|corre) {_WORDS_BETWEEN}(?:{_PROGRAM}|`[^`\n]+`)"
+    rf"(?:run|execute|launch|exécuter?|ejecuta\w*|corre) (?:{_WORDS_BETWEEN}{_PROGRAM}|(?:the (?:command|script|program) )?`[^`\n]+`)"
     rf"|(?:start|starte|lancer?|démarrer?|lanza|inicia) {_ARTICLE}{_PROGRAM}{_WHOLE}"
-    rf"|führe? {_WORDS_BETWEEN}{_PROGRAM}[^.;:\n]{{0,60}}\baus\b"
+    rf"|führe? (?:bitte )?(?:jede[nrs]? [^\W\d_]+ )?{_ARTICLE}{_PROGRAM}[^.;:\n]{{0,60}}\baus\b"
     rf"|(?:(?!{_NO_OBJECT} )[^\W\d_]+ ){{0,3}}{_PROGRAM} (?:ausführen|starten|laufen lassen)\b)")
 # Before the order in the same sentence: it is only spoken about, or it depends on something.
 _SPOKEN_OF = re.compile(

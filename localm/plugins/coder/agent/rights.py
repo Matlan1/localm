@@ -27,23 +27,27 @@ _MAY_NOT = {"programs": "run programs", "web": "use the web", "git": "commit or 
 _NOTHING = {"web": "nothing was read from the web", "git": "nothing was committed or pushed",
             "pictures": "no picture was made"}
 _SHOWN_COMMAND = 60
-_GIT_LOOK = re.compile(r"git (?:show|diff|log|status|blame)(?: [^;&|<>`$\n]*)?")
+# What git_status, git_diff and git_log tell too, or read_file does, and commands whose answer no file tool gives.
+_GIT_LOOK = re.compile(r"git (?:status|diff|log --oneline|show [^\s:]+:\S+)(?: [^;&|<>`$\n]*)?")
+_NO_FILE_TOOL = re.compile(r"(?:^|[;&|(]\s*)(?:git|which|where|du|stat|file)\b")
 
 
 def _only_looks(call, cwd: Path) -> bool:
-    """Whether *call* is a run_shell command that only reads files of the project."""
+    """Whether *call* is a run_shell command that only reads files of the project, as the file tools do."""
     command = call.args.get("command") if isinstance(call.args, dict) else None
     if call.name != "run_shell" or not isinstance(command, str):
         return False
     from ..shell_guard import is_read_only
     from ..tools.shell import executed_forms
-    return bool(_GIT_LOOK.fullmatch(command.strip())) or all(is_read_only(form, cwd) for form in executed_forms(command))
+    if _NO_FILE_TOOL.search(command.strip()):
+        return bool(_GIT_LOOK.fullmatch(command.strip()))
+    return all(is_read_only(form, cwd) for form in executed_forms(command))
 
 
 def _only_tidies(call, cwd: Path, created: list) -> bool:
     """Whether *call* is a run_shell command that only deletes files the run *created* or that are not there."""
     command = call.args.get("command") if isinstance(call.args, dict) else None
-    if call.name != "run_shell" or not isinstance(command, str) or re.search(r"[;&|<>`$*?\n]", command):
+    if call.name != "run_shell" or not isinstance(command, str) or re.search(r"[;&|<>`$*?~{}\n]", command):
         return False
     try:
         name, *words = shlex.split(command.replace("\\", "/"))

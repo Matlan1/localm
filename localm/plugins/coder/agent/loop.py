@@ -3340,7 +3340,8 @@ class _LoopMixin:
             return (False, "")
         if self._change_still_owed(request, st) and not _asks_a_question(response):
             escalated = st.nocall_escalation and not self._used_tools_this_task(st)
-            if (st.code_nudged and not st.code_forced and turns_left and not self.run_nothing
+            if (st.code_nudged and not st.code_forced and turns_left
+                    and (not self.run_nothing or _has_file_code_block(response))
                     and "```" in response and self._arm_forced_call()):
                 # It shows the change again instead of making it.
                 st.code_forced = True

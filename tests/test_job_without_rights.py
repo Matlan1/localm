@@ -184,6 +184,17 @@ def test_what_was_written_after_a_call_nobody_could_allow_is_named(tmp_path):
             in agent.run_task(_TASK))
 
 
+@pytest.mark.parametrize("command, counts", [
+    ("cat a.txt", False), ("ls -la", False), ("git show HEAD:a.txt", False), ("git diff", False), ("git blame a.txt", True), ("git show HEAD", True),
+    ("git log -1", True), ("du -sh .", True), ("which python", True), ("date", True), ("cat a.txt | which python", True),
+    ("rm gone.txt", False), ("rm a.txt", True), ("rm ~/a.txt", True), ("rm {a,b}.txt", True)])
+def test_what_the_file_tools_answer_too_does_not_count(tmp_path, command, counts):
+    (tmp_path / "a.txt").write_text("a", encoding="utf-8")
+    agent = _agent(tmp_path, _Canned([]), restricted=True)
+    agent._execute_tool(ToolCall(name="run_shell", args={"command": command}, raw="", start=0, end=0), interactive=False)
+    assert bool(agent.denied_unconfirmed) is counts
+
+
 def test_changed_code_is_read_again_and_not_run(tmp_path):
     (tmp_path / "calc.py").write_text("x = 1\n", encoding="utf-8")
     model = _Canned([_xml("read_file", path="calc.py"), _xml("edit_file", path="calc.py", old="x = 1", new="x = 2"), "Corrected.", "Checked."])
@@ -254,6 +265,8 @@ def test_words_that_order_a_program(task):
     "Every time you run the tests, a log is written: read it", "Every day the tests run and write log.txt: read it and note the failures",
     "Explain how to install and run the program in README.md", "Read the notes and start the program description in p.md", "Notiere wie wir Tests starten",
     "Explique comment installer et lancer le programme", "Explica cómo instalar y ejecutar el programa", "Lancer un débat sur les tests",
+    "Führe die Änderungen am Skript aus", "Run a search and replace `colour` with `color` in docs", "Run a global replace `foo` -> `bar`",
+    "Run a check that every script has a license header", "Run a spell check and fix the scripts", "Führe eine Prüfung der Skripte aus",
     "If a.txt exists, run the tests", "If a.txt is new, read it and run the tests", "Never run the tests.", "Run-time of the tests: collect it from log.txt", "Read run.py and describe it",
     "Bring CHANGELOG.md up to date with the new functions in src", "Check the links in docs and note the dead ones in links.txt"])
 def test_words_that_order_none(task):
