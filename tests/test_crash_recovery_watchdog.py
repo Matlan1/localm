@@ -39,6 +39,27 @@ def _free_port() -> int:
     return port
 
 
+@pytest.mark.parametrize("answer", [
+    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 83\r\n\r\n",
+    b"HTTP/1.1 200 OK\r\nContent-Length: 83\r\n\r\n{\"instance_id\": \"a",
+    b"not HTTP\r\n\r\n",
+], ids=["after the head", "in the body", "no HTTP"])
+def test_a_server_that_stops_in_the_middle_of_its_answer_counts_as_none(answer):
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        def serve():
+            connection, _ = listener.accept()
+            with connection:
+                connection.recv(4096)
+                connection.sendall(answer)
+                connection.shutdown(socket.SHUT_WR)
+                connection.recv(4096)
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        assert _load_wd().probe_whoami("127.0.0.1", listener.getsockname()[1], "http", 5.0) is None
+        thread.join(10)
+
+
 def _whoami_server(instance_id_holder: list):
     """A ThreadingHTTPServer whose /whoami reports instance_id_holder[0], or 503s
     when it is None (nothing bound yet). Returns (server, thread, port); caller

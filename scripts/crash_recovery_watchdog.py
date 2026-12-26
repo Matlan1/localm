@@ -71,6 +71,7 @@ Run standalone for manual testing:
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import ssl
@@ -820,7 +821,7 @@ def _insecure_ssl_context() -> ssl.SSLContext:
 
 def probe_whoami(host: str, port: int, scheme: str, timeout: float) -> Optional[dict]:
     """One GET against the instance's own /whoami. None on any failure - a
-    refused connection, a timeout, a non-200, or an unparseable body all just
+    refused connection, a timeout, a non-200, an answer that is cut off, or an unparseable body all just
     mean "nothing answering yet". localm's own local CA is self-signed, so an
     https probe never verifies the certificate - the watchdog only needs to
     know the instance answered, not to validate the LAN-exposure cert chain."""
@@ -837,7 +838,7 @@ def probe_whoami(host: str, port: int, scheme: str, timeout: float) -> Optional[
             if resp.status != 200:
                 return None
             return json.loads(resp.read().decode("utf-8"))
-    except (urllib.error.URLError, TimeoutError, OSError, ValueError):
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError, ValueError):
         return None
 
 
