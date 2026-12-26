@@ -14,6 +14,7 @@ either side. ``split_foreign`` takes out what the user quotes or pastes.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Callable, Iterator
 
 from localm.textlang import SMALL_WORDS, without_accents
@@ -412,13 +413,16 @@ def _without_quotes(turn: str, instead: Callable[[str], str]) -> str:
 
 def _handed_over(flat: str) -> Iterator[re.Match]:
     """The matches of ``_HANDED_OVER`` in *flat*. Where one does not fit, none up to the same colon or line end does."""
-    at = 0
-    for asked in _ASKED_OF_A_TEXT.finditer(flat):
-        if asked.start() >= at:
-            found = _HANDED_OVER.match(flat, asked.start())
-            at = (found or _UP_TO_A_STOP.match(flat, asked.end()) or asked).end()
-            if found:
-                yield found
+    at = stop = 0
+    while asked := _ASKED_OF_A_TEXT.search(flat, at):
+        at = asked.start() + 1
+        if asked.end() <= stop:
+            continue
+        if found := _HANDED_OVER.match(flat, asked.start()):
+            at = found.end()
+            yield found
+        else:
+            stop = (_UP_TO_A_STOP.match(flat, asked.end()) or asked).end()
 
 
 def split_foreign(turn: str, lang: str = "") -> tuple:
@@ -432,8 +436,8 @@ def split_foreign(turn: str, lang: str = "") -> tuple:
         return ' "" '
     own = _without_quotes(turn, lambda said: cut([said]) if said[0] in "`>" or (_I | _MY | _ME).intersection(
         _tokens(said, lang)) else said)
-    speakers = [m.group(1) for m in _SPEAKER.finditer(own) if without_accents(m.group(1).lower()) not in _NO_SPEAKER]
-    own = _SPEAKER.sub(lambda m: cut(m) if speakers.count(m.group(1)) > 1 else m.group(), own)
+    speakers = Counter(m.group(1) for m in _SPEAKER.finditer(own) if without_accents(m.group(1).lower()) not in _NO_SPEAKER)
+    own = _SPEAKER.sub(lambda m: cut(m) if speakers[m.group(1)] > 1 else m.group(), own)
     own = _THE_USER.sub(cut, own)
     flat = "".join((without_accents(c.lower()) or " ")[0] for c in own)
     for m in _handed_over(flat):
