@@ -306,7 +306,7 @@ def _run_attempts(attempts: list, env: dict, on_progress: ProgressCb):
     failed: list = []
     for cmd in attempts:
         try:
-            cmd, folder = pyinstall.placed(cmd)
+            cmd, placed_env, folder = pyinstall.placed(cmd, env)
         except pyinstall.InstallRefused as e:
             _emit(on_progress, str(e))
             return False, str(e)
@@ -314,7 +314,7 @@ def _run_attempts(attempts: list, env: dict, on_progress: ProgressCb):
         try:
             proc = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                encoding="utf-8", errors="replace", bufsize=1, env=env, cwd=folder)
+                encoding="utf-8", errors="replace", bufsize=1, env=placed_env, cwd=folder)
         except FileNotFoundError:
             _emit(on_progress, f"{cmd[0]} not found, trying next installer...")
             continue

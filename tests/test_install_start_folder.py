@@ -74,14 +74,16 @@ def elsewhere(package, monkeypatch):
     return folder
 
 
-@pytest.fixture(params=["a checkout", "installed with pip"])
+@pytest.fixture(params=["a checkout", "installed with pip", "beside a foreign pyproject.toml"])
 def installed(request, tmp_path, monkeypatch):
     """Where LocaLM is installed: a folder with its own pyproject.toml, or one inside the
     environment of the folder it was started in."""
-    if request.param == "installed with pip":
+    if request.param != "a checkout":
         site = tmp_path / "person" / ".venv" / "site-packages"
         site.mkdir(parents=True)
         monkeypatch.setattr(uv_tool, "install_root", lambda: site)
+        if request.param == "beside a foreign pyproject.toml":
+            (site / "pyproject.toml").write_text('[project]\nname = "x"\nversion = "1"\n', encoding="utf-8")
     monkeypatch.setenv("LOCALM_HOME", str(tmp_path / "person" / "data"))
     return request.param
 
@@ -125,8 +127,9 @@ def test_a_person_s_own_uv_settings_still_count(elsewhere, installed, tmp_path, 
     (own / "uv").mkdir(parents=True)
     (own / "uv" / "uv.toml").write_text('index-url = "https://packages.company.example/simple"\n', encoding="utf-8")
     monkeypatch.setenv("APPDATA" if os.name == "nt" else "XDG_CONFIG_HOME", str(own))
-    cmd, folder = pyinstall.placed([_uv(), "pip", "install", "--show-settings", "x"])
-    done = subprocess.run(cmd, cwd=folder, env=config.contained_pip_env(), capture_output=True, text=True)
+    cmd, env, folder = pyinstall.placed([_uv(), "pip", "install", "--show-settings", "x"],
+                                        config.contained_pip_env())
+    done = subprocess.run(cmd, cwd=folder, env=env, capture_output=True, text=True)
     assert "packages.company.example" in done.stdout, done.stderr
 
 
@@ -149,11 +152,24 @@ def test_only_local_paths_are_made_absolute(tmp_path, monkeypatch):
     given = ["uv", "pip", "install", "-r", "req.txt", "-e", ".[gpu]", "--target=out", "a/b", "torch==2.1",
              "x>=1,<2", "--index-url", "https://pypi.org/simple/", "y @ https://a.example/y.whl",
              "git+https://a.example/z", "--only-binary", ":all:", "localm[voice]"]
-    cmd, _folder = pyinstall.placed(given)
+    cmd, _env, _folder = pyinstall.placed(given, {})
     changed = {a: b for a, b in zip(given, cmd, strict=True) if a != b}
     assert {k: os.path.realpath(v.partition("=")[2] if "=" in v else v) for k, v in changed.items()} == {
         "req.txt": os.path.join(here, "req.txt"), ".[gpu]": os.path.join(here, ".[gpu]"),
         "--target=out": os.path.join(here, "out"), "a/b": os.path.join(here, "a", "b")}
+
+
+def test_the_paths_in_a_person_s_variables_keep_their_meaning(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for name in ("company.toml", "c.txt", "wheels"):
+        (tmp_path / name).mkdir()
+    given = {"UV_CONFIG_FILE": "company.toml", "PIP_CONSTRAINT": "c.txt https://a.example/c.txt",
+             "UV_FIND_LINKS": "wheels,https://a.example/w", "PIP_CONFIG_FILE": "not-there.ini",
+             "PIP_INDEX_URL": "https://a.example/simple", "OTHER": "c.txt"}
+    _cmd, env, _folder = pyinstall.placed(["uv", "pip", "install", "x"], given)
+    assert env == {**given, "UV_CONFIG_FILE": os.path.abspath("company.toml"),
+                   "PIP_CONSTRAINT": os.path.abspath("c.txt") + " https://a.example/c.txt",
+                   "UV_FIND_LINKS": os.path.abspath("wheels") + ",https://a.example/w"}
 
 
 #: Files whose install commands start in the install folder by themselves.

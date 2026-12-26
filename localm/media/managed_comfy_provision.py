@@ -226,11 +226,12 @@ def _run(cmd: list, *, cwd: Optional[Path] = None, on_progress: ProgressCb = Non
     (:func:`localm.pyinstall.check_command`) is not started: (False, reason). One
     without a *cwd* starts where :func:`localm.pyinstall.placed` says."""
     from localm import pyinstall
+    env = _isolated_env()
     if pyinstall.is_install_command(cmd):
         try:
             pyinstall.check_command(cmd, cwd)
             if cwd is None:
-                cmd, cwd = pyinstall.placed(cmd)
+                cmd, env, cwd = pyinstall.placed(cmd, env)
         except pyinstall.InstallRefused as e:
             _emit(on_progress, str(e))
             return False, str(e)
@@ -239,7 +240,7 @@ def _run(cmd: list, *, cwd: Optional[Path] = None, on_progress: ProgressCb = Non
         proc = subprocess.Popen(
             cmd, cwd=(str(cwd) if cwd else None), stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace",
-            bufsize=1, env=_isolated_env())
+            bufsize=1, env=env)
     except FileNotFoundError as e:
         return False, f"{cmd[0]} not found: {e}"
     except OSError as e:

@@ -376,12 +376,13 @@ def _install_runtime_wheel(pkg_dir: Path) -> bool:
         commands.insert(0, [uv, "pip", "install", "--python", sys.executable, "-e", str(pkg_dir)])
     for cmd in commands:
         try:
-            cmd, folder = pyinstall.placed(cmd)
+            cmd, placed_env, folder = pyinstall.placed(cmd, env)
         except pyinstall.InstallRefused as e:
             last_err = str(e)
             break
         try:
-            r = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace", env=env, cwd=folder)
+            r = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace",
+                               env=placed_env, cwd=folder)
             if r.returncode == 0:
                 return True
             # Keep the real pip/uv failure instead of discarding it, so the user

@@ -49,9 +49,9 @@ for (const key of ["keygate.sessionEnded", "models.keyRequired", "keygate.keyCre
 test("every caller gives the sign-in screen a sentence of the catalog", () => {
   const { window } = loadApp({ fetchImpl: async () => reply(200, {}) });
   const given = ["app/init.js", "app/models-sidebar.js", "pages/models.js"].flatMap((file) =>
-    [...readFileSync(new URL(file, STATIC), "utf8").matchAll(/(?<!function )\b(?:lockUI|showKeyGate)\(([^)]*)/g)]
+    [...readFileSync(new URL(file, STATIC), "utf8").matchAll(/(?<!function )\b(?:lockUI|showKeyGate)\(((?:[^()]|\([^()]*\))*)\)/g)]
       .flatMap((m) => [...m[1].matchAll(/"([^"]+)"/g)].map((k) => k[1])));
-  assert.ok(given.length >= 6);
+  assert.ok(given.length >= 7, given.join());
   for (const key of given) assert.ok(window.eval("I18N_EN")[key], key);
 });
 

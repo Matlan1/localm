@@ -7,9 +7,9 @@ a failing installer surfaces the real error and never reports success, and a pip
 that exits 0 without actually providing the package is still reported failed.
 """
 
+import os
 import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 
@@ -256,7 +256,7 @@ class _FakeProc:
 
 def test_run_pip_uv_missing_falls_back_to_pip(monkeypatch):
     calls = []
-    fake_uv = str(Path("/somewhere/uv"))
+    fake_uv = os.path.abspath("/somewhere/uv")
     monkeypatch.setattr(deps.uv_tool, "own_uv", lambda root: fake_uv)
     monkeypatch.setattr(deps, "_has_pip", lambda: True)
 
@@ -293,7 +293,7 @@ def test_run_pip_never_runs_a_bare_uv_when_none_is_found(monkeypatch):
 
 def test_run_pip_runs_the_uv_find_uv_returns_by_that_path(monkeypatch):
     calls = []
-    fake_uv = str(Path("/somewhere/uv"))
+    fake_uv = os.path.abspath("/somewhere/uv")
     monkeypatch.setattr(deps.uv_tool, "own_uv", lambda root: fake_uv)
     monkeypatch.setattr(subprocess, "Popen",
                         lambda cmd, **kw: calls.append(cmd) or _FakeProc(["ok\n"], 0))
