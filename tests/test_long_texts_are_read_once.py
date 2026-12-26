@@ -116,7 +116,9 @@ def test_long_lyrics_are_refused_before_all_of_them_are_read(monkeypatch):
             read.append(line)
             return type("Encoded", (), {"ids": [1] * 10})
 
-    with pytest.raises(V1Error, match="too long"):
+    with pytest.raises(V1Error, match=r"too long .*\(more than 4096 tokens\)"):
         text.lyric_ids(Tokenizer(), "la la\n" * 50_000)
     assert len(read) < 500
+    with pytest.raises(V1Error, match=r"too long .*\(33002 tokens, at most 4096\)"):
+        text.lyric_ids(Tokenizer(), "la la\n" * 3_000)
     assert len(text.lyric_ids(Tokenizer(), "la la\n" * 100)) == 1 + 100 * 11 + 1

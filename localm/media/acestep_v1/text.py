@@ -81,6 +81,7 @@ def optional_modules(lyrics: str, is_importable) -> list:
 
 
 _lyric_tokenizer = None
+_COUNTED_CHARS = 20_000         # of longer lyrics that do not fit the tokens are not counted to the end
 
 
 def check_lyrics(lyrics: str) -> None:
@@ -125,8 +126,11 @@ def lyric_ids(tokenizer, lyrics: str) -> list:
                 lang = "en"
             ids.extend(tokenizer.encode(f"[{lang}]" + re.sub(r"\s+", "[SPACE]", line)).ids)
         ids.append(2)
-        if len(ids) > MAX_LYRIC_TOKENS:
+        if len(ids) > MAX_LYRIC_TOKENS and len(lyrics) > _COUNTED_CHARS:
             raise V1Error(f"The lyrics are too long for ACE-Step v1 (more than {MAX_LYRIC_TOKENS} tokens); shorten them")
+    if len(ids) > MAX_LYRIC_TOKENS:
+        raise V1Error(f"The lyrics are too long for ACE-Step v1 ({len(ids)} tokens, "
+                      f"at most {MAX_LYRIC_TOKENS}); shorten them")
     return ids
 
 
